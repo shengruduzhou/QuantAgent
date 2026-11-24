@@ -110,6 +110,7 @@ def deflated_sharpe_ratio(
     periods_per_year: int = 252,
     *,
     n_trials: int | None = None,
+    sr_variance: float | None = None,
 ) -> float:
     """Deflated SR: PSR threshold inflated by max-of-N selection bias.
 
@@ -136,17 +137,31 @@ def deflated_sharpe_ratio(
     gate easier to pass -- backwards for a multiple-testing correction. With
     the two passed separately the benchmark is non-decreasing in ``n_trials``,
     so the returned probability is non-increasing in it.
+
+    ``sr_variance`` (per-period units, optional) replaces the sample variance
+    of ``candidate_sharpes`` when the family's trials were not measured as
+    Sharpe ratios on comparable return series -- e.g. a pre-registered
+    dispersion such as the null estimation variance ``1 / (T - 1)``. It then
+    requires an explicit ``n_trials >= 2``; ``candidate_sharpes`` may hold the
+    single measured trial.
     """
     clean = returns.dropna()
     n = len(clean)
+    if sr_variance is not None:
+        var_declared = float(sr_variance)
+        if not np.isfinite(var_declared) or var_declared <= 0:
+            raise ValueError(f"sr_variance must be finite and > 0, got {sr_variance!r}")
+        if n_trials is None or int(n_trials) < max(2, candidate_sharpes.size):
+            raise ValueError("a declared sr_variance needs an explicit n_trials >= 2 "
+                             "and >= the measured candidate sample")
     if n_trials is not None and int(n_trials) < candidate_sharpes.size:
         raise ValueError(
             "n_trials cannot be smaller than the measured candidate sample: "
             f"n_trials={int(n_trials)}, candidate_sharpes={candidate_sharpes.size}"
         )
-    if n < 4 or candidate_sharpes.size < 2:
+    if n < 4 or (sr_variance is None and candidate_sharpes.size < 2):
         return np.nan
-    var_sr = float(np.var(candidate_sharpes, ddof=1))
+    var_sr = float(sr_variance) if sr_variance is not None else float(np.var(candidate_sharpes, ddof=1))
     if var_sr <= 0:
         return np.nan
     n_trials = candidate_sharpes.size if n_trials is None else int(n_trials)
