@@ -66,6 +66,9 @@ SLIPPAGE_BPS = 8.0
 STRATEGY_CASH = 1_000_000.0
 R0_CASH = 1_000_000_000.0
 FAMILY_N = 135
+#: Reported alongside, not binding: the Cycle-32 persistent trial ledger re-counted
+#: the nonlinear_fusion baseline as 146 after the prereg was committed (146 + this 1).
+LEDGER_FAMILY_N = 147
 N_BOOT = 2000
 BOOT_SEED = 0
 FULL_YEARS = (2019, 2020, 2021, 2022, 2023, 2024)
@@ -413,7 +416,9 @@ def verdict(out: Path, meta: dict) -> dict:
         "criteria": {
             "a_excess_cagr_ci_lower_gt_0": {"pass": bool(crit_a), **boot,
                                             "evaluator_ann_strategy": sv["ann"], "evaluator_ann_r0": bv["ann"]},
-            "b_dsr_ge_095": {"pass": bool(crit_b), "absolute_net": dsr_abs, "active_vs_r0": dsr_act},
+            "b_dsr_ge_095": {"pass": bool(crit_b), "absolute_net": dsr_abs, "active_vs_r0": dsr_act,
+                             "not_binding_at_ledger_n": {"absolute_net": dsr_declared(r_s, LEDGER_FAMILY_N),
+                                                         "active_vs_r0": dsr_declared(r_s - r_0, LEDGER_FAMILY_N)}},
             "c_ge4_of_6_years_positive": {"pass": bool(crit_c), "positive_years": n_pos,
                                           "full_years_measured": int(len(full))},
         },
