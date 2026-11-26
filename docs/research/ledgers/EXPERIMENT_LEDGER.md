@@ -469,3 +469,27 @@
 - **§4 补充上市真正接入（修复半成品）**：先前 reconcile 只把 920079/920117 写入 master_supplemental_additions.parquet"留待未来重建"，**无任何消费者**。本续跑加 `load_master()`（backfill fetch+assemble）+ 等价 union（provider_coverage、build_security_master），去重且冻结 master 优先 ⇒ 2 只补充 BSE **真正进入回填 todo（1782→1784）与装配/覆盖矩阵/身份 master（master 5888→5890、BSE 327→329）**，零重复身份。
 - **决定复算（含补充）**：BAR=U0_BAR_NOT_READY_COVERAGE（identity+provider PASS、五板全在列、coverage/quality 待回填）；PIT=FULL_UNIVERSE_DATA_NOT_READY_PIT（blocked=st/suspension/corp-action；delisting/IPO/price-limit 已溯源闭合）。训练门=PIT ⇒ 正式训练禁；条就绪仅解锁 smoke。Track F 3/7 未改；S4 哈希未变→不重跑。
 - **测试**：backend 132 pass + 1 skip（新增 h032c 2：补充上市真进回填 master、union 去重冻结优先）；compileall OK；git diff --check 干净。改动文件：scripts/{u0_full_universe_backfill,u0_provider_coverage,u0_build_security_master}.py、tests/test_h032c_pit_closure.py。
+
+## E1_ECON_C32 · 2026-11-25→27 · E1 类 ridge top-50 周频成本后经济检验（ROADMAP P1-1）— **FAIL（三项全不过）**
+
+- 预注册 `docs/research/preregistrations/E1_ECON_C32_preregistration.md`（`f96a840`，先于任何预测/回测单独提交；
+  偏差 D1/D2 `5aca94e`，先于任何 R0/裁决数字）。代码 `f74b320`（runner + 评估器 opt-in `top_k=None`/`initial_cash`
+  + DSR `sr_variance`）、`f4ff0b0`（`OrderBook.history_of` 索引，O(E²)→O(1)）、`410bcaa`/`5aca94e`（裁决 N）。
+- 设定：158 个 R29 E1 量价特征（sha256 `af6aea28…c45`）截面 rank、ridge α=1e-3×n、目标=截面 rank 的 delay-1
+  `forward_return_5d`；2016-01-04 起每第 5 个交易日为网格；测试年 2019–2025 年度扩窗，训练截止 = 首信号前 20 个交易日，
+  标签退出 ≤ 截止且 `clean_label_mask` 干净；variant C、8 bps、1M CNY、top-50 等权；R0 = 同信号日全部合格名字 1/n、1e9 CNY。
+  信号 323 个（2019-01-08 → 2025-08-27），估值窗 2019-01-09 → 2025-08-28（1,611 日）。
+- **裁决**（trust `research_certified_panel_st_incomplete`，N=147，`runtime/research/cycle32_e1/run1/verdict.json`）：
+  (a) 净超额 CAGR +2.26 pp（策略 16.80% vs R0 14.54%），配对平稳自助 95% CI **[−6.90, +10.63] pp** ⇒ ✗；
+  (b) DSR（N=147，var_SR=1/(T−1)）绝对 **0.316**（Sharpe 0.86）、主动 **0.010**（主动 Sharpe 0.13）⇒ ✗；N=135（非约束）0.326 / 0.011；
+  (c) 2019–2024 正超额 **3/6**（2019 −7.9、2020 +12.0、2021 +11.7、2022 +10.5、2023 −0.2、2024 −14.6 pp）⇒ ✗；
+  2025（1–8 月，不计）+6.2 pp。
+- 描述：成本拖累 **16.4 pp/年**（毛 33.2% → 净 16.8%；总成本 149 万 CNY，其中滑点 76 万、显式费用 69 万、冲击 3.7 万）；
+  评估器 turnover 0.32/日；最大回撤 35.3%（R0 32.3%）；PSR 0.98、Sharpe 自助 CI [0.12, 1.71]；评估器无摩擦全 A 等权 14.92%；
+  OOS rank-IC 诊断 0.096（322 周，正比例 81%，毛）；容量（前 50 名 min 0.1×ADV20 ×50）中位 2,358 万、10 分位 176 万 CNY；
+  **54% 的买入金额落在当日 ST 状态 UNKNOWN 的名字上**（沪/北无历史 ST）。
+- 资源：predict 2.6 min / RSS 25 GiB；策略 844 s / 10 GiB；R0 首跑因 O(E²) 12.6 h 只到 68/323 被终止，修复后重跑
+  32.6 h / 23 GiB（仍明显超线性，未进一步定位）。等价证明：前 20 信号 NAV 逐字节相同（`r0_equiv_probe/`）。
+- 台账：`nonlinear_fusion` 族入账 1 次（`runtime/state/trial_ledger.jsonl`，记录哈希 `1116694a…ccb9`）⇒ 族 N=147。
+- **决策后果（预注册）**：日频量价 long-only 方向停止，工作转向数据（基本面/一致预期）。毛 IC 真实存在（0.096），
+  但约一半毛收益被周频 top-50 的换手成本吃掉，剩余超额在统计上与 0 无法区分且逐年不稳。
