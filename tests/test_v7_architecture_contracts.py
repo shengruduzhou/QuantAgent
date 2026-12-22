@@ -1,6 +1,4 @@
-import pytest
 
-from quantagent.v7.dag import V7_DAILY_DAG, validate_dag
 from quantagent.v7.schemas import EvidenceRecord, EventType, SourceType, ThemeLifecycleStage, UniverseBucket
 from quantagent.v7.scoring import (
     classify_theme_lifecycle,
@@ -44,11 +42,6 @@ def test_v7_evidence_record_hash_is_stable_and_point_in_time():
 
 
 
-
-
-def test_v7_daily_dag_dependencies_are_ordered():
-    assert not validate_dag(V7_DAILY_DAG)
-    assert V7_DAILY_DAG[-1].task_id == "write_audit_log"
 
 
 def test_v7_scoring_enforces_theme_fraud_news_and_execution_rules():

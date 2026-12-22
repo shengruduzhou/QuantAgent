@@ -8,7 +8,6 @@ from quantagent.training.feature_contract import (
     PRODUCTION_CONTRACT,
     RESEARCH_CONTRACT,
     Requirement,
-    attach_v11_features_with_contract,
     contract_from_mapping,
     validate_attach_log,
 )
@@ -21,7 +20,6 @@ __all__ = [
     "PRODUCTION_CONTRACT",
     "RESEARCH_CONTRACT",
     "Requirement",
-    "attach_v11_features_with_contract",
     "contract_from_mapping",
     "validate_attach_log",
 ]

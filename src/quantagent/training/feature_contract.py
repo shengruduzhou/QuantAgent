@@ -1,10 +1,9 @@
 """Feature-product contracts for training and production inference.
 
-The legacy v11 integration intentionally skipped missing products.  That is
-acceptable for exploratory research but unsafe for a declared production model:
-a run must not silently train or score with a materially different feature
-surface.  This module wraps the existing attachment pipeline and validates its
-attach log against an explicit contract.
+A declared production model must not silently train or score with a materially
+different feature surface: :func:`validate_attach_log` checks a run's attach log
+against an explicit contract. ``governance-status`` reports the contract names;
+no training command produces an attach log or calls the validator today.
 """
 
 from __future__ import annotations
@@ -13,14 +12,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Iterable, Mapping
 
-import pandas as pd
 
-from quantagent.training.v11_integration import (
-    AttachLogEntry,
-    V11IntegrationConfig,
-    V11IntegrationResult,
-    attach_v11_features,
-)
+@dataclass
+class AttachLogEntry:
+    """Outcome of attaching one feature product to a panel."""
+
+    product: str
+    attempted: bool
+    attached: bool
+    reason: str
+    columns_added: list[str] = field(default_factory=list)
 
 
 class Requirement(str, Enum):
@@ -148,20 +149,6 @@ def validate_attach_log(
 
     report.passed = not report.violations
     return report
-
-
-def attach_v11_features_with_contract(
-    panel: pd.DataFrame,
-    *,
-    integration_config: V11IntegrationConfig | None = None,
-    contract: FeatureContract = PRODUCTION_CONTRACT,
-    fail_closed: bool = True,
-) -> tuple[V11IntegrationResult, FeatureContractReport]:
-    result = attach_v11_features(panel, config=integration_config)
-    report = validate_attach_log(result.attach_log, contract)
-    if fail_closed and not report.passed:
-        raise FeatureContractError(report)
-    return result, report
 
 
 def contract_from_mapping(

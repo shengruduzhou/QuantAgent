@@ -81,25 +81,6 @@ def _frozen_blender_daily_ic(subset, target_column):
     return daily_ic
 
 
-def _frozen_blend_optimizer_per_date_rank_ic(merged, score_col, label_col):
-    if score_col not in merged.columns or label_col not in merged.columns:
-        return float("nan")
-    sub = merged[["trade_date", score_col, label_col]].dropna()
-    if sub.empty:
-        return float("nan")
-    grouped = sub.groupby("trade_date", sort=False)
-    rows = []
-    for _, g in grouped:
-        if len(g) < 5:
-            continue
-        s = g[score_col].rank(method="average")
-        r = g[label_col].rank(method="average")
-        c = s.corr(r, method="pearson")
-        if pd.notna(c):
-            rows.append(float(c))
-    return float(np.mean(rows)) if rows else float("nan")
-
-
 def _frozen_governance_rank_ic_by_date(frame, factor_col, return_col):
     if frame.empty:
         return pd.Series(dtype=float)
@@ -302,18 +283,6 @@ def test_multi_horizon_blender_daily_ic_unchanged(seed: int) -> None:
     old = _frozen_blender_daily_ic(frame, "label")
     assert len(new) == len(old)
     assert np.all(np.abs(np.asarray(new) - np.asarray(old)) <= TOL)
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_blend_optimizer_rank_ic_unchanged(seed: int) -> None:
-    from quantagent.ensemble.blend_optimizer import _per_date_rank_ic
-
-    frame = _panel(seed, big=True)
-    _assert_float_close(
-        _per_date_rank_ic(frame, "prediction", "label"),
-        _frozen_blend_optimizer_per_date_rank_ic(frame, "prediction", "label"),
-    )
-    assert np.isnan(_per_date_rank_ic(frame, "missing", "label"))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
