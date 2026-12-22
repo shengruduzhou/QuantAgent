@@ -43,7 +43,7 @@ def _calendar(*years: int, quality: str = "OK") -> pd.DataFrame:
 
 @pytest.mark.parametrize("tier,year", [
     *[("state_council", y) for y in (2016, 2017, 2021, 2022, 2023, 2024, 2025, 2026)],
-    *[("exchange", y) for y in (2024, 2025, 2026)]])
+    *[("exchange", y) for y in (2023, 2024, 2025, 2026)]])
 def test_rule_reproduces_every_validated_year(tier, year) -> None:
     derived = cn.derive_sessions(year, _notice(tier, year).closures)
     assert cn.sessions_difference(_sessions(year), derived) == {

@@ -1,5 +1,5 @@
 {
- "_about": "Festival paragraphs of official notices (gov.cn, sse.com.cn), copied 2026-12-22, and the weekday closures of the vendor calendar (Sina) for the same years.",
+ "_about": "Festival paragraphs of official notices (gov.cn, sse.com.cn), copied 2026-12-22, and the weekday closures of the vendor calendar (Sina) for the same years. The 2023 exchange text is the China Securities Journal reprint of 2022-12-27 (cs.com.cn t20221227_6315730); the SSE no longer lists the original.",
  "truth_weekday_closures": {
   "2016": [
    "2016-01-01",
@@ -303,6 +303,14 @@
   ]
  },
  "exchange": {
+  "2023": [
+   "（一）元旦：2022年12月31日（星期六）至2023年1月2日（星期一）休市，1月3日（星期二）起照常开市。",
+   "（二）春节：1月21日（星期六）至1月27日（星期五）休市，1月30日（星期一）起照常开市。另外，1月28日（星期六）、1月29日（星期日）为周末休市。",
+   "（三）清明节：4月5日（星期三）休市，4月6日（星期四）起照常开市。",
+   "（四）劳动节：4月29日（星期六）至5月3日（星期三）休市，5月4日（星期四）起照常开市。另外，4月23日（星期日）、5月6日（星期六）为周末休市。",
+   "（五）端午节：6月22日（星期四）至6月24日（星期六）休市，6月26日（星期一）起照常开市。另外，6月25日（星期日）为周末休市。",
+   "（六）中秋节、国庆节：9月29日（星期五）至10月6日（星期五）休市，10月9日（星期一）起照常开市。另外，10月7日（星期六）、10月8日（星期日）为周末休市。"
+  ],
   "2024": [
    "（一）元旦：2023年12月30日（星期六）至2024年1月1日（星期一）休市，1月2日（星期二）起照常开市。",
    "（二）春节：2月9日（星期五）至2月17日（星期六）休市，2月19日（星期一）起照常开市。另外，2月4日（星期日）、2月18日（星期日）为周末休市。",
