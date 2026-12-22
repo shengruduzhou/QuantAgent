@@ -61,13 +61,18 @@ refresh_evidence halts --start 2026-04-01 --max-minutes 20
 # before today stops the chain: guessing weekdays would fetch for hours for a
 # holiday, and the vendor calendar has no rows for a new year until it begins.
 read_target() {
-  local line
-  if ! line=$($PY scripts/catchup_panel_chunked.py --print-target); then
-    echo "TARGET_UNKNOWN -- no newest session to catch up to (calendar expired or unreadable, message above)"
+  local out
+  # last line only: an imported library may print to stdout first
+  if out=$($PY scripts/catchup_panel_chunked.py --print-target); then
+    read -r pmax target state <<< "${out##*$'\n'}"
+  else
+    state=""
+  fi
+  if [ "$state" != CURRENT ] && [ "$state" != BEHIND ]; then
+    echo "TARGET_UNKNOWN -- no newest session to catch up to (calendar expired or unreadable; got: '$out')"
     echo "=== catchup supervisor ABORT $(date -Is) ==="
     exit 6
   fi
-  read -r pmax target state <<< "$line"
 }
 
 for i in $(seq 1 "$MAX_ITERS"); do

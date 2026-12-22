@@ -201,11 +201,19 @@ def evidence_check(today: date) -> dict:
             (fail if age > EVIDENCE_FAIL_DAYS else warn).append(f"EVIDENCE_STALE {name} as of {as_of}")
 
     halts = PIT / "suspension_exchange/suspension_manifest.json"
-    last_read = json.loads(halts.read_text()).get("last_read", {}) if halts.exists() else {}
+    manifest = json.loads(halts.read_text()) if halts.exists() else {}
+    last_read = manifest.get("last_read", {})
+    warn += [f"EVIDENCE_READ_FAILED halts {e}" for e in manifest.get("errors", [])]
     for exchange in ("SSE", "SZSE"):
         judge(f"halts_{exchange}", last_read.get(exchange))
     gone = PIT / "delisting_fresh/delisting_manifest.json"
-    judge("delistings", str(json.loads(gone.read_text())["generated"])[:10] if gone.exists() else None)
+    manifest = json.loads(gone.read_text()) if gone.exists() else {}
+    refused = manifest.get("refused")
+    if refused:
+        warn.append(f"EVIDENCE_REFUSED delistings {refused}")
+    # a refused refresh is newer than the table in force and says nothing about its age
+    accepted = manifest.get("accepted_at") or (None if refused else manifest.get("generated"))
+    judge("delistings", accepted and str(accepted)[:10])
     return check("exchange_evidence", "Exchange halt and delisting registers", fail, warn, as_of=ages)
 
 

@@ -418,12 +418,40 @@ def _halt_windows(start: pd.Timestamp, today: pd.Timestamp) -> list[tuple[str, s
     return [(str(m.start_time.date()), str(m.end_time.date())) for m in months]
 
 
+def _settled_halt_month(path: Path, exchange: str, end: str) -> dict | None:
+    """A stored month read after it closed; None if it must be asked for (again)."""
+    if not path.exists():
+        return None
+    cached = json.loads(path.read_text())
+    if pd.Timestamp(cached["retrieved_at"]).tz_localize(None) \
+            < pd.Timestamp(end) + pd.Timedelta(days=HALT_WINDOW_SETTLE_DAYS):
+        return None
+    try:
+        exchange_halts.validate_month(exchange, cached["records"], end=end,
+                                      retrieved_at=cached["retrieved_at"])
+    except exchange_halts.HaltRegisterError:
+        return None
+    return cached
+
+
+def _reject_halt_months(raw_dir: Path, exchange: str, windows: list[tuple[str, str]],
+                        lost_starts: pd.Series) -> None:
+    """Set aside the stored months a known halt is missing from, so they are read again."""
+    starts = pd.to_datetime(lost_starts)
+    # a halt announced on a month's last afternoon starts on the next session
+    first, last = starts.min() - pd.Timedelta(days=10), starts.max()
+    for lo, hi in windows:
+        path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
+        if pd.Timestamp(hi) >= first and pd.Timestamp(lo) <= last and path.exists():
+            os.replace(path, path.with_suffix(".rejected.json"))
+
+
 def cmd_halts(args: argparse.Namespace) -> int:
     """Exchange halt registers (SZSE + SSE) folded into dated halt intervals.
 
     One raw file per exchange and month; closed months are read once, the rest
-    again on every run. An exchange that cannot be read keeps its previous
-    intervals, and the run exits non-zero.
+    again on every run. An exchange that cannot be read, or whose read lacks a
+    halt the current table holds for the same period, keeps its previous intervals, and the run exits non-zero.
     """
     out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT / "suspension_exchange"
     raw_dir = out_dir / "_register"
@@ -438,27 +466,31 @@ def cmd_halts(args: argparse.Namespace) -> int:
     client = HttpClient(timeout=25, max_attempts=4)
     today = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize()
     deadline = time.monotonic() + args.max_minutes * 60
+    target = out_dir / "suspension_intervals.parquet"
+    existing = pd.read_parquet(target) if target.exists() else None
+    # a month this read cannot speak for yet (the 1st, before the open) is not asked
+    windows = [(lo, hi) for lo, hi in _halt_windows(pd.Timestamp(args.start), today)
+               if pd.Timestamp(lo) <= exchange_halts.register_as_of(_now())]
     frames, report, errors = [], {}, []
     for exchange, fetch in exchange_halts.FETCH.items():
-        windows = _halt_windows(pd.Timestamp(args.start), today)
         payloads = []
         for lo, hi in windows:
             path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
-            cached = json.loads(path.read_text()) if path.exists() else None
-            settled = cached and (pd.Timestamp(cached["retrieved_at"]).tz_localize(None)
-                                  >= pd.Timestamp(hi) + pd.Timedelta(days=HALT_WINDOW_SETTLE_DAYS))
-            if not settled:
+            cached = _settled_halt_month(path, exchange, hi)
+            if cached is None:
                 try:
                     if time.monotonic() > deadline:
                         raise TimeoutError("time budget reached")
                     cached = {"exchange": exchange, "start": lo, "end": hi, "retrieved_at": _now(),
                               "records": fetch(client, lo, hi)}
+                    exchange_halts.validate_month(exchange, cached["records"], end=hi,
+                                                  retrieved_at=cached["retrieved_at"])
                     _atomic_text(json.dumps(cached, ensure_ascii=False), path)
                 except (ConnectionError, TimeoutError, exchange_halts.HaltRegisterError) as exc:
                     errors.append(f"{exchange} {lo[:7]}: {type(exc).__name__}: {str(exc)[:200]}")
                     break                 # a blocked host only stays blocked longer if hammered
             payloads.append(cached)
-        if len(payloads) < len(windows):
+        if len(payloads) < len(windows) or not windows:
             continue                      # a hole in an event log cannot be replayed
         # an open halt is only known up to the oldest read of the newest window
         read_at = payloads[-1]["retrieved_at"]
@@ -470,14 +502,22 @@ def cmd_halts(args: argparse.Namespace) -> int:
         except exchange_halts.HaltRegisterError as exc:
             errors.append(f"{exchange} fold: {str(exc)[:200]}")
             continue
+        if existing is not None:
+            lost = exchange_halts.lost_intervals(exchange, existing, folded,
+                                                 start=windows[0][0], as_of=as_of)
+            if len(lost):
+                named = [f"{r.symbol}@{pd.Timestamp(r.effective_start).date()}"
+                         for r in lost.itertuples()]
+                errors.append(f"{exchange} refused: the read lacks {len(lost)} known halts: "
+                              f"{', '.join(named)}")
+                _reject_halt_months(raw_dir, exchange, windows, lost["effective_start"])
+                continue
         frames.append(folded)
         report[exchange] = {"records": len(records), "intervals": int(len(folded)),
                             "open_halts": int(folded["halt_open"].sum()), "as_of": str(as_of.date()),
                             "window": [windows[0][0], str(as_of.date())]}
-    target = out_dir / "suspension_intervals.parquet"
-    if len(report) < len(exchange_halts.FETCH) and target.exists():
-        old = pd.read_parquet(target)
-        frames.append(old[~old["source"].isin([exchange_halts.SOURCE[e] for e in report])])
+    if len(report) < len(exchange_halts.FETCH) and existing is not None:
+        frames.append(existing[~existing["source"].isin([exchange_halts.SOURCE[e] for e in report])])
     intervals = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if len(intervals):
         _atomic_parquet(intervals, target)
@@ -492,7 +532,11 @@ def cmd_halts(args: argparse.Namespace) -> int:
     last_read.update({exchange: r["as_of"] for exchange, r in report.items()})
     payload = {"dataset": "suspension_exchange", "exchanges": report, "errors": errors,
                "last_read": last_read,          # last complete register read per exchange
-               "intervals": int(len(intervals)), "generated": _now()}
+               "intervals": int(len(intervals)), "generated": _now(),
+               # from the rows, so exchange_halts.SEEDED stays visible while such rows remain
+               "quality_status": {} if intervals.empty else {
+                   source: {str(k): int(n) for k, n in status.value_counts().items()}
+                   for source, status in intervals.groupby("source")["quality_status"]}}
     _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), manifest)
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     lock.close()
@@ -554,13 +598,17 @@ def cmd_delistings(args: argparse.Namespace) -> int:
     table["effective_end"], table["status"] = None, "delisted"
     table["available_at"], table["retrieved_at"] = table["effective_start"], now
     table["quality_status"] = "OK"
-    target, problem = out_dir / "delisting_intervals.parquet", None
+    target, problem, accepted_at = out_dir / "delisting_intervals.parquet", None, now
     if target.exists():
-        problem = delisting_regression(pd.read_parquet(target), table)
+        current = pd.read_parquet(target)
+        problem = delisting_regression(current, table)
+        if problem:
+            accepted_at = str(current["retrieved_at"].max())
     if problem is None:
         _atomic_parquet(table.sort_values(["effective_start", "symbol"]).reset_index(drop=True), target)
     payload = {"dataset": "delisting_intervals", "rows": int(len(table)),
                "last": str(table["effective_start"].max()), "refused": problem,
+               "accepted_at": accepted_at,      # read behind the table in force
                "sources": sorted(table["source"].unique()), "generated": now}
     _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out_dir / "delisting_manifest.json")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
