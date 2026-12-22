@@ -43,7 +43,6 @@ def test_authoritative_docs_exist_and_cover_required_boundaries():
         "DO NOT ENABLE",
     ]:
         assert term in combined, term
-    assert (REPO / "configs/v7.default.yaml").exists()
 
 
 _LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")

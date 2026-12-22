@@ -14,10 +14,8 @@ Every URL or named source produced by an ingestor must resolve to a
   re-publication is delayed by one trading day so we never read tomorrow's
   story today).
 
-The registry ships with a deterministic default list covering the most
-common A-share public sources. Users can override or extend it from
-`configs/v7.default.yaml` under ``ingestion.source_registry`` without
-touching code.
+The registry is a deterministic default list covering the most common A-share
+public sources.
 """
 
 from __future__ import annotations
