@@ -228,6 +228,14 @@ def test_fetch_is_paced_without_sdk_retries_and_ends_before_the_catch_up(fetchin
         run("--allow-network", "--per-minute", "9")
 
 
+def test_fetch_waits_while_another_quota_owner_runs(fetching, ext, monkeypatch):
+    run, asked, _ = fetching
+    owners, waits = ["fresh_blind_daily.py", None, None], []
+    monkeypatch.setattr(ext, "quota_owner_running", lambda: owners.pop(0))
+    monkeypatch.setattr("quantagent.data.ashare.acquire.time.sleep", lambda s: waits.append((s, len(asked))))
+    assert run("--allow-network") == 0 and waits == [(60, 0)]
+
+
 def test_two_windows_share_one_quota_lock(fetching, ext):
     import fcntl
 
@@ -377,6 +385,13 @@ def test_a_vwap_outside_the_range_without_a_unit_explanation_stays_as_suspect(la
     assert manifest["quarantined_rows"] == {} and manifest["suspect_rows"] == 1
     rows = pd.read_parquet(folder / "extension_rows.parquet")
     assert rows.loc[rows["quality_status"].eq("SUSPECT"), "symbol"].tolist() == ["920792.BJ"]
+
+
+def test_a_window_whose_last_session_has_no_bar_at_all_is_refused(lake, monkeypatch):
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    stage(lake, bars[bars["trade_date"].lt(THROUGH)])       # otherwise the gap search ends one session early
+    with pytest.raises(SystemExit, match="no bar at all on the last session"):
+        assemble(lake, monkeypatch)
 
 
 def test_an_unfinished_fetch_never_becomes_a_full_panel(lake, monkeypatch):

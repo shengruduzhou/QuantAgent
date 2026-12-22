@@ -257,6 +257,12 @@ def test_a_live_name_answered_as_not_listed_is_missing():
     assert caught.value.report["missing_live"] == ["600519.SH"]
 
 
+def test_only_a_few_names_that_never_traded_may_be_excused(monkeypatch):
+    assert build(reference=set()).report["missing_live"] == []
+    monkeypatch.setattr(eod, "MAX_NEVER_LIVE", 3)
+    assert "4 names never seen live answered as not trading" in reasons(reference=set())
+
+
 def test_too_many_new_halts_are_refused_and_known_halts_are_not_counted(monkeypatch):
     monkeypatch.setattr(eod, "MAX_NEW_HALTS", 3)
     assert "4 names newly halted" in reasons()
@@ -662,6 +668,12 @@ def test_previous_close_limits_and_names_are_compared(pair):
     wrong.loc[wrong["symbol"].eq("600519.SH"), "vendor_limit_up"] += 0.01
     result = compare(pair, bars, instruments=wrong)
     assert result["limit_mismatch"] == result["prev_close_unconfirmed"] == ["600519.SH"] and not result["passed"]
+    result = compare(pair, instruments=wrong)                           # the limit alone is enough to fail
+    assert result["prev_close_unconfirmed"] == [] and not result["passed"]
+    unprinted = instruments.copy()
+    unprinted.loc[unprinted["symbol"].eq("600519.SH"), "vendor_limit_up"] = float("nan")
+    result = compare(pair, bars, instruments=unprinted)                 # nothing confirms the move
+    assert result["limit_mismatch"] == [] and not result["passed"]
     renamed = instruments.copy()
     renamed.loc[renamed["symbol"].eq("600519.SH"), "name"] = "ST茅台"
     result = compare(pair, instruments=renamed)
