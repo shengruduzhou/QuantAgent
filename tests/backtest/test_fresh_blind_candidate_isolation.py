@@ -6,8 +6,10 @@ which names. Runs the real step on a synthetic tree in a temp directory.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +24,29 @@ HOLE = pd.Timestamp("2026-06-03")
 
 
 @pytest.fixture()
-def tree(tmp_path, monkeypatch):
+def fernet(monkeypatch):
+    """CI installs only the ``[test]`` extra; these tests are not about encryption."""
+    if importlib.util.find_spec("cryptography"):
+        return
+
+    class Fernet:
+        def __init__(self, key):
+            pass
+
+        @staticmethod
+        def generate_key():
+            return b"stand-in"
+
+        def encrypt(self, data):
+            return b"stand-in:" + data
+    module = types.ModuleType("cryptography.fernet")
+    module.Fernet = Fernet
+    monkeypatch.setitem(sys.modules, "cryptography", types.ModuleType("cryptography"))
+    monkeypatch.setitem(sys.modules, "cryptography.fernet", module)
+
+
+@pytest.fixture()
+def tree(tmp_path, monkeypatch, fernet):
     repo = Path(runner.__file__).resolve().parents[1]
     sys.path[:0] = [str(repo / "scripts"), str(repo / "scripts/analysis")]
     import exp009_exposure_overlay as exp009

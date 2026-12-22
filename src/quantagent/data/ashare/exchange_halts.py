@@ -190,6 +190,45 @@ def fold_sse(records: Iterable[dict[str, Any]], *, as_of: Any, retrieved_at: str
 
 
 FOLD = {"SZSE": fold_szse, "SSE": fold_sse}
+#: ``quality_status`` of register rows queried per security, not from a complete
+#: read of the market: valid halts, but the absence of a security says nothing.
+#: A refresh carries such rows unchanged until a complete read replaces them.
+SEEDED = "SEEDED_PER_SECURITY_QUERY"
+#: Keys every record carries (checked on all stored records, 2024-01..2026-12).
+REQUIRED_KEYS = {"SZSE": {"zqdm", "tpkssj", "fpkssj"},
+                 "SSE": {"productCode", "controlType", "startStopDate", "endStopDate"}}
+
+
+def validate_month(exchange: str, records: list[dict[str, Any]], *, end: str,
+                   retrieved_at: str) -> None:
+    """Refuse one month's read unless it is non-empty and every record parses.
+
+    No whole market goes a month without a halt or resumption, so an empty
+    reply is a failed read, not evidence that nothing was halted.
+    """
+    if not records:
+        raise HaltRegisterError(f"{exchange} returned no records for the month to {end}")
+    for record in records:
+        missing = REQUIRED_KEYS[exchange] - set(record)
+        if missing:
+            raise HaltRegisterError(f"{exchange} record without {sorted(missing)}: {record}")
+    FOLD[exchange](records, as_of=end, retrieved_at=retrieved_at)
+
+
+def lost_intervals(exchange: str, existing: pd.DataFrame, new: pd.DataFrame, *, start: Any,
+                   as_of: Any) -> pd.DataFrame:
+    """Known halts that a read of ``[start, as_of]`` should contain but does not.
+
+    SZSE's event log shows a halt that began in the period, SSE's interval list
+    every halt overlapping it.
+    """
+    old = existing[existing["source"] == SOURCE[exchange]]
+    column = "effective_start" if exchange == "SZSE" else "effective_end"
+    old = old[(pd.to_datetime(old[column]) >= pd.Timestamp(start))
+              & (pd.to_datetime(old["effective_start"]) <= pd.Timestamp(as_of))]
+    have = set(zip(new["symbol"], pd.to_datetime(new["effective_start"])))
+    keep = [key not in have for key in zip(old["symbol"], pd.to_datetime(old["effective_start"]))]
+    return old[keep]
 
 
 def _frame(rows: list[tuple], exchange: str, retrieved_at: str) -> pd.DataFrame:

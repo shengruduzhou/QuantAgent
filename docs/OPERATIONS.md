@@ -69,7 +69,8 @@
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
 - `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。
 - `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
-- `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN。
+- `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
+  天数从生效表的那次读取算起，不从被拒绝的读取算起。
 - `WARN` 不写 `ALERT.txt`，不改变退出码。
 
 ## 2. 任务控制 / Job control（JobRunner）

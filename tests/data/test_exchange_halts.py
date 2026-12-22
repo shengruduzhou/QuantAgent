@@ -127,3 +127,131 @@ def test_an_unreachable_exchange_keeps_its_intervals_and_does_not_hide_the_other
     # the unread exchange's open halt is not extended past its last read
     assert intervals.set_index("symbol").loc["000016.SZ", "effective_end"] == pd.Timestamp("2026-12-01")
     assert pd.Timestamp("2026-07-03") in covered
+
+
+def _halts(tmp_path, monkeypatch, szse, sse=None, now=None):
+    """Run the real refresh against stubbed registers; returns (exit code, manifest)."""
+    import argparse
+    import json
+
+    import scripts.u0_pit_intervals as pit
+
+    monkeypatch.setattr(eh, "FETCH", {
+        "SZSE": szse, "SSE": sse or (lambda c, lo, hi: [_ss("600193", "20260630", "20260703")])})
+    if now:
+        monkeypatch.setattr(pit, "_now", lambda: now)
+    code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
+                                            max_minutes=5))
+    return code, json.loads((tmp_path / "suspension_manifest.json").read_text())
+
+
+def _known(tmp_path, *codes):
+    rows = [_sz(c, "2026-09-04 开市", "2026-09-08 开市") for c in codes]
+    table = eh.fold_szse(rows, as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
+    table.to_parquet(tmp_path / "suspension_intervals.parquet")
+    return table
+
+
+def _szse_rows(tmp_path):
+    table = pd.read_parquet(tmp_path / "suspension_intervals.parquet")
+    return table[table["source"] == eh.SOURCE["SZSE"]].reset_index(drop=True)
+
+
+def test_a_reply_without_records_does_not_replace_the_known_halts(tmp_path, monkeypatch) -> None:
+    known = _known(tmp_path, "000016", "300029")
+    code, manifest = _halts(tmp_path, monkeypatch, lambda c, lo, hi: [])
+    assert code != 0 and "no records" in manifest["errors"][0]
+    assert "SZSE" not in manifest["last_read"] and "SSE" in manifest["last_read"]
+    pd.testing.assert_frame_equal(_szse_rows(tmp_path), known, check_dtype=False)
+    assert not list((tmp_path / "_register").glob("szse_*"))
+
+
+def test_a_read_that_lost_a_known_halt_is_refused_by_name(tmp_path, monkeypatch) -> None:
+    known = _known(tmp_path, "000016", "300029")
+    asked = []
+
+    def partial(client, lo, hi):
+        asked.append(lo)
+        return [_sz("000016", "2026-09-04 开市", "2026-09-08 开市")]
+    code, manifest = _halts(tmp_path, monkeypatch, partial)
+    assert code != 0 and "SZSE" not in manifest["last_read"]
+    assert "300029.SZ@2026-09-04" in manifest["errors"][0]
+    assert "000016" not in manifest["errors"][0]
+    pd.testing.assert_frame_equal(_szse_rows(tmp_path), known, check_dtype=False)
+    # the settled month it is missing from is read again, so a good reply heals it
+    asked.clear()
+
+    def complete(client, lo, hi):
+        asked.append(lo)
+        return [_sz(c, "2026-09-04 开市", "2026-09-08 开市") for c in ("000016", "300029")]
+    code, manifest = _halts(tmp_path, monkeypatch, complete)
+    assert code == 0 and "2026-09-01" in asked and "2026-05-01" not in asked
+    assert set(_szse_rows(tmp_path)["symbol"]) == {"000016.SZ", "300029.SZ"}
+
+
+def test_sse_must_repeat_every_known_halt_overlapping_the_period(tmp_path, monkeypatch) -> None:
+    old = eh.fold_sse([_ss("600193", "20260320", "20260410"), _ss("600001", "20260301", "20260305")],
+                      as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
+    new = eh.fold_sse([_ss("600002", "20260630", "20260703")],
+                      as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
+    lost = eh.lost_intervals("SSE", old, new, start="2026-04-01", as_of="2026-12-01")
+    assert list(lost["symbol"]) == ["600193.SH"]          # 600001 ended before the period
+
+
+def test_an_unparseable_month_is_not_stored_and_heals_on_the_next_run(
+        tmp_path, monkeypatch) -> None:
+    good = [_sz("000016", "2026-09-04 开市", "2026-09-08 开市")]
+    code, manifest = _halts(tmp_path, monkeypatch,
+                            lambda c, lo, hi: [_sz("000016", "not a date", "")])
+    assert code != 0 and "SZSE" not in manifest["last_read"]
+    assert not list((tmp_path / "_register").glob("szse_*"))
+    code, manifest = _halts(tmp_path, monkeypatch, lambda c, lo, hi: good)
+    assert code == 0 and manifest["errors"] == []
+
+
+def test_a_bad_month_already_stored_is_read_again(tmp_path, monkeypatch) -> None:
+    import json
+
+    raw = tmp_path / "_register"
+    raw.mkdir()
+    (raw / "szse_2026-05.json").write_text(json.dumps({
+        "exchange": "SZSE", "start": "2026-05-01", "end": "2026-05-31",
+        "retrieved_at": "2026-12-01T10:00:00+00:00", "records": [_sz("000016", "not a date", "")]}))
+    code, _ = _halts(tmp_path, monkeypatch,
+                     lambda c, lo, hi: [_sz("000016", "2026-09-04 开市", "2026-09-08 开市")])
+    assert code == 0
+
+
+@pytest.mark.parametrize(("exchange", "record"), [("SZSE", {"zqdm": "000016"}),
+                                                  ("SSE", {"productCode": "600193"})])
+def test_a_renamed_field_is_refused_before_it_is_stored(exchange, record) -> None:
+    with pytest.raises(eh.HaltRegisterError, match="without"):
+        eh.validate_month(exchange, [record], end="2026-05-31",
+                          retrieved_at="2026-12-01T10:00:00+00:00")
+
+
+def test_seeded_rows_keep_their_label_until_a_complete_read_replaces_them(
+        tmp_path, monkeypatch) -> None:
+    from quantagent.data.ashare.session_gaps import (
+        GAP_SUSPENDED, classify_session_gaps, load_suspension_evidence)
+
+    assert eh.SEEDED == "SEEDED_PER_SECURITY_QUERY"
+    _known(tmp_path, "000016", "300029").assign(quality_status=eh.SEEDED).to_parquet(
+        tmp_path / "suspension_intervals.parquet")
+
+    def refused(client, lo, hi):
+        raise ConnectionError("refused")
+    good = [_sz(c, "2026-09-04 开市", "2026-09-08 开市") for c in ("000016", "300029")]
+    for szse in (refused, lambda c, lo, hi: [], lambda c, lo, hi: good[:1], refused):
+        code, manifest = _halts(tmp_path, monkeypatch, szse)
+        assert code != 0 and set(_szse_rows(tmp_path)["quality_status"]) == {eh.SEEDED}
+        assert manifest["quality_status"][eh.SOURCE["SZSE"]] == {eh.SEEDED: 2}
+    # the label is provenance, not a rejection: the halts still explain gaps
+    intervals, covered = load_suspension_evidence([tmp_path])
+    gaps = pd.DataFrame({"symbol": ["300029.SZ"], "trade_date": [pd.Timestamp("2026-09-07")],
+                         "gap_kind": ["interior"]})
+    out = classify_session_gaps(gaps, suspension_intervals=intervals, snapshot_dates=covered)
+    assert (out["classification"][0], out["evidence"][0]) == (GAP_SUSPENDED, eh.EVIDENCE)
+    code, manifest = _halts(tmp_path, monkeypatch, lambda c, lo, hi: good)
+    assert code == 0 and set(_szse_rows(tmp_path)["quality_status"]) == {"OK"}
+    assert manifest["quality_status"][eh.SOURCE["SZSE"]] == {"OK": 2}

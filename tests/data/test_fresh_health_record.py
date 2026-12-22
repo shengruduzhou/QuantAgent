@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from datetime import date, datetime
 from pathlib import Path
 
@@ -114,6 +115,53 @@ def test_evidence_age_is_judged_per_exchange(health) -> None:
     assert status("2026-12-22", "2026-12-01") == "FAIL"
 
 
+def test_a_rejected_refresh_is_not_ok_and_does_not_reset_the_age(health) -> None:
+    halts, gone = health.PIT / "suspension_exchange", health.PIT / "delisting_fresh"
+    halts.mkdir()
+    gone.mkdir()
+
+    def check(errors=(), **delistings):
+        (halts / "suspension_manifest.json").write_text(json.dumps(
+            {"last_read": {"SSE": "2026-12-22", "SZSE": "2026-12-22"}, "errors": list(errors)}))
+        (gone / "delisting_manifest.json").write_text(
+            json.dumps({"generated": "2026-12-22T00:00:00+00:00", **delistings}))
+        return health.evidence_check(TODAY)
+    assert check(refused=None)["status"] == "OK"
+    one = check(refused="lost 3 rows", accepted_at="2026-12-21T00:00:00+00:00")
+    assert one["status"] == "WARN" and "lost 3 rows" in json.dumps(one)
+    assert check(refused="lost 3 rows", accepted_at="2026-12-01T00:00:00+00:00")["status"] == "FAIL"
+    assert check(refused="lost 3 rows")["status"] == "WARN"               # age unknown
+    assert check(errors=["SZSE 2026-12: no records"], refused=None)["status"] == "WARN"
+
+
+def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
+        tmp_path, monkeypatch) -> None:
+    import argparse
+    import types
+
+    import scripts.u0_pit_intervals as pit
+
+    def register(codes):
+        return pd.DataFrame({"公司代码": codes, "暂停上市日期": "2020-01-02", "终止上市日期": "2020-01-02"})
+    served = {"sh": ["600001", "600002"]}
+    monkeypatch.setitem(sys.modules, "akshare", types.SimpleNamespace(
+        stock_info_sh_delist=lambda symbol: register(served["sh"]),
+        stock_info_sz_delist=lambda symbol: register(["000003"])))
+    args = argparse.Namespace(out_dir=str(tmp_path))
+
+    def run(now):
+        monkeypatch.setattr(pit, "_now", lambda: now)
+        return pit.cmd_delistings(args), json.loads(
+            (tmp_path / "delisting_manifest.json").read_text())
+    code, manifest = run("2026-12-01T00:00:00+00:00")
+    assert code == 0 and manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
+    served["sh"] = ["600001"]
+    code, manifest = run("2026-12-22T00:00:00+00:00")
+    assert code != 0 and manifest["refused"]
+    assert manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
+    assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 3
+
+
 def _run_main(health, monkeypatch, integrity=()):
     pd.DataFrame({"trade_date": [pd.Timestamp(date.today())]}).to_parquet(health.PANEL)
     health.CERT.write_text(json.dumps({"passes": True}))
@@ -162,3 +210,37 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
         "$PY scripts/catchup_panel_chunked.py", "scripts/repair_panel_holes.py --allow-network --apply",
         "bash scripts/auto_repair_20260715.sh --from-catchup")]
     assert order == sorted(order)
+
+
+@pytest.mark.parametrize(("printed", "code", "logged"), [
+    ("a library banner\n2026-12-22 2026-12-22 CURRENT", 0, "state=CURRENT"),
+    ("2026-12-22 2026-12-22 CURRENT\nunexpected trailer", 6, "TARGET_UNKNOWN"),
+    ("2026-12-22 2026-12-22 current", 6, "TARGET_UNKNOWN"),
+    ("", 6, "TARGET_UNKNOWN")])
+def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, logged) -> None:
+    """Runs the real script on a temp tree whose python and helper scripts are stubs."""
+    import os
+    import subprocess
+
+    text = (SCRIPTS / "catchup_supervisor.sh").read_text()
+    assert text.count("cd /home/shanhefu/QuantAgent\n") == 1
+    for name in ("AI_quant_venv/bin", "scripts", "runtime/paper/fresh_blind",
+                 "runtime/data/u0/pit/_st_announcements"):
+        (tmp_path / name).mkdir(parents=True)
+    script = tmp_path / "scripts/catchup_supervisor.sh"
+    script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
+    for name in ("u0_st_register_refresh.sh", "auto_repair_20260715.sh"):
+        (tmp_path / "scripts" / name).write_text("exit 0\n")
+    (tmp_path / "printed").write_text(printed)
+    python = tmp_path / "AI_quant_venv/bin/python3"
+    python.write_text('#!/bin/bash\necho "$*" >> calls\n'
+                      'case "$*" in *--print-target*) cat printed ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False,
+                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1"})
+    log = (tmp_path / "runtime/paper/fresh_blind/catchup_supervisor.log").read_text()
+    assert done.returncode == code and logged in log, log
+    # an unknown target starts neither the catch-up nor the hole repair
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert "scripts/catchup_panel_chunked.py" not in calls
+    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
