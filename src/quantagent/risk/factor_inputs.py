@@ -1,0 +1,160 @@
+"""Point-in-time wide inputs for the factor risk model.
+
+Turns the certified execution panel plus the dated share-capital history into
+``(sessions, names)`` arrays. A session without a trade is *missing*, never a zero
+return: suspended, gap and write-off rows only carry the last traded price so that a
+holding can be marked, and the first return after a halt is kept apart from ordinary
+one-day returns (``gap`` counts the sessions it spans).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from quantagent.backtest.quarantine import QuarantineViolation, check_window, violation_message
+from quantagent.data.ashare.gold_bridge import exchange_suffix
+from quantagent.data.ashare.share_capital import shares_asof
+
+SCORING_EXCHANGES = ("SH", "SZ")
+_PANEL_COLUMNS = ["symbol", "trade_date", "close", "volume", "adjust_factor",
+                  "gap_classification", "limit_up_status", "limit_down_status"]
+
+
+class RiskModelInputError(ValueError):
+    """A required input is missing, malformed or inconsistent."""
+
+
+@dataclass(frozen=True)
+class RiskInputs:
+    """Aligned ``(T, N)`` arrays; every value at row ``t`` was known at the close of ``t``."""
+
+    dates: pd.DatetimeIndex
+    symbols: pd.Index
+    traded: np.ndarray        # bool, an actual trade print exists
+    locked: np.ndarray        # bool, close at (or not provably off) a price limit
+    price: np.ndarray         # float64 adjusted close, last traded value carried
+    ret: np.ndarray           # float32 return since the previous trade, NaN if no trade
+    gap: np.ndarray           # int16 sessions spanned by ``ret`` (1 = ordinary day)
+    turnover: np.ndarray      # float32 volume / listed A shares, 0 when not traded
+    total_cap: np.ndarray     # float32 CNY, total shares x last raw close
+    float_cap: np.ndarray     # float32 CNY, listed A shares x last raw close
+    age: np.ndarray           # int32 sessions since listing (0 = listing session)
+    in_estimation_market: np.ndarray  # (N,) bool, Shanghai / Shenzhen
+
+    @property
+    def clean(self) -> np.ndarray:
+        """Traded today and in the previous session, so ``ret`` is a one-day return."""
+        return self.traded & (self.gap == 1) & np.isfinite(self.ret)
+
+    def truncate(self, end: object) -> "RiskInputs":
+        """The same inputs as they stood at the close of ``end``."""
+        stop = int(self.dates.searchsorted(pd.Timestamp(end), side="right"))
+        cut = {f.name: getattr(self, f.name)[:stop] for f in fields(self)
+               if f.name not in ("symbols", "in_estimation_market")}
+        return replace(self, **cut)
+
+
+def refuse_quarantined(start: object, end: object) -> None:
+    """Raise if ``[start, end]`` touches a quarantined window (no override here)."""
+    window = check_window(start, end)
+    if window is not None:
+        raise QuarantineViolation(violation_message(start, end, window), window)
+
+
+def load_inputs(panel_path: str | Path, shares_path: str | Path, master_path: str | Path,
+                *, end: str) -> RiskInputs:
+    """Read the panel up to ``end`` and align it with share counts and listing dates."""
+    table = pq.read_table(
+        panel_path, columns=_PANEL_COLUMNS,
+        filters=[("trade_date", "<=", pd.Timestamp(end))],
+        read_dictionary=["symbol", "gap_classification", "limit_up_status", "limit_down_status"])
+    if table.num_rows == 0:
+        raise RiskModelInputError(f"{panel_path} has no rows up to {end}")
+
+    def equals(column: str, value: str) -> np.ndarray:
+        return pc.equal(table[column], value).to_numpy()
+
+    codes, names = pd.factorize(table["symbol"].to_pandas(), sort=True)
+    trade_date = table["trade_date"].to_pandas()
+    frame = {
+        "close": table["close"].to_numpy(), "volume": table["volume"].to_numpy(),
+        "factor": table["adjust_factor"].to_numpy(),
+        "traded": equals("gap_classification", "TRADED"),
+        "locked": ~(equals("limit_up_status", "FALSE") & equals("limit_down_status", "FALSE")),
+    }
+    del table
+    dates = pd.DatetimeIndex(np.sort(trade_date.unique()))
+    refuse_quarantined(dates[0], dates[-1])
+    row = dates.get_indexer(trade_date)
+    symbols = pd.Index(np.asarray(names, dtype=object).astype(str), name="symbol")
+    if len(np.unique(row.astype(np.int64) * len(symbols) + codes)) != len(row):
+        raise RiskModelInputError("duplicate (symbol, trade_date) rows in the panel")
+
+    def wide(key: str, fill: object, dtype: type) -> np.ndarray:
+        out = np.full((len(dates), len(symbols)), fill, dtype=dtype)
+        out[row, codes] = frame.pop(key)
+        return out
+
+    traded = wide("traded", False, bool)
+    locked = wide("locked", False, bool)
+    close, volume = wide("close", np.nan, np.float64), wide("volume", 0.0, np.float64)
+    factor = wide("factor", np.nan, np.float64)
+    history = pd.read_parquet(shares_path)
+    master = pd.read_parquet(master_path, columns=["symbol", "listing_date"])
+    listing = master.drop_duplicates("symbol").set_index("symbol")["listing_date"].reindex(symbols)
+    return assemble(dates, symbols, traded=traded, locked=locked, close=close, factor=factor,
+                    volume=volume, total_shares=shares_asof(history, dates, symbols, "total_shares"),
+                    float_shares=shares_asof(history, dates, symbols, "listed_a_shares"),
+                    listing=pd.to_datetime(listing))
+
+
+def assemble(dates: pd.DatetimeIndex, symbols: pd.Index, *, traded: np.ndarray, locked: np.ndarray,
+             close: np.ndarray, factor: np.ndarray, volume: np.ndarray, total_shares: np.ndarray,
+             float_shares: np.ndarray, listing: pd.Series) -> RiskInputs:
+    """Derive returns, gaps, turnover and capitalisations from aligned raw arrays."""
+    shape = (len(dates), len(symbols))
+    for name, value in dict(traded=traded, locked=locked, close=close, factor=factor, volume=volume,
+                            total_shares=total_shares, float_shares=float_shares).items():
+        if value.shape != shape:
+            raise RiskModelInputError(f"{name} has shape {value.shape}, expected {shape}")
+    if not dates.is_monotonic_increasing or dates.has_duplicates:
+        raise RiskModelInputError("dates must be strictly increasing")
+    valid = traded & (close > 0) & (factor > 0)
+    session = np.arange(shape[0], dtype=np.int32)[:, None]
+    last = np.maximum.accumulate(np.where(valid, session, -1), axis=0)   # last trade up to t
+    previous = np.vstack([np.full((1, shape[1]), -1, dtype=last.dtype), last[:-1]])
+    column = np.arange(shape[1])[None, :]
+
+    def carried(values: np.ndarray, where: np.ndarray) -> np.ndarray:
+        return np.where(where >= 0, values[np.maximum(where, 0), column], np.nan)
+
+    adjusted = close * factor
+    price = carried(adjusted, last)
+    known = valid & (previous >= 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ret = np.where(known, adjusted / carried(adjusted, previous) - 1.0, np.nan)
+        turnover = np.where(valid, volume / float_shares, 0.0)
+        raw_close = carried(close, last)
+        total_cap, float_cap = total_shares * raw_close, float_shares * raw_close
+    gap = np.where(known, session - previous, 0)
+    # Listing sessions before the panel's first date count as "old enough".
+    listed = dates.searchsorted(listing.to_numpy(dtype="datetime64[ns]"))
+    before = (listing < dates[0]).to_numpy()
+    first = np.where(before, -10_000, listed)
+    age = np.where(listing.isna().to_numpy()[None, :], -1, session - first[None, :])
+    exchange = exchange_suffix(pd.Series(symbols.to_numpy())).to_numpy()
+    return RiskInputs(
+        dates=dates, symbols=symbols, traded=valid, locked=locked & valid, price=price,
+        ret=ret.astype(np.float32), gap=np.minimum(gap, 32_000).astype(np.int16),
+        turnover=turnover.astype(np.float32), total_cap=total_cap.astype(np.float32),
+        float_cap=float_cap.astype(np.float32), age=age.astype(np.int32),
+        in_estimation_market=np.isin(exchange, SCORING_EXCHANGES))
+
+
+__all__ = ["RiskInputs", "RiskModelInputError", "assemble", "load_inputs", "refuse_quarantined"]
