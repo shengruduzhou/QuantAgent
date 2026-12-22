@@ -55,17 +55,19 @@ def standing(
     if reasons:
         return {"standing": WITHDRAWN, "standingReasons": reasons}
     if verdict in {"FAIL", "DO_NOT_ENABLE"}:
-        return {"standing": FAILED, "standingReasons": ["研究裁决为未通过"]}
+        return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
     if verdict == "PASS":
-        return {"standing": PASSED, "standingReasons": ["研究裁决为通过"]}
-    return {"standing": UNVERIFIED, "standingReasons": ["没有研究裁决"]}
+        return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
+    return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
 
 
 def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
     """The experiment verdict this backtest belongs to, from its own run folder.
 
     A pre-registered experiment writes ``verdict.json`` (experiment, verdict,
-    criteria) above the backtests it judged.
+    criteria) above the backtests it judged. Each criterion keeps its measured
+    estimate and interval: a failed test on a wide interval says "cannot tell",
+    and a bare FAIL would be read as "no effect".
     """
     for parent in (directory, *directory.parents[:3]):
         path = parent / "verdict.json"
@@ -73,13 +75,13 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
         if not isinstance(payload, dict) or not payload.get("experiment") or not payload.get("verdict"):
             continue
         criteria = payload.get("criteria")
-        checks = [item.get("pass") for item in criteria.values() if isinstance(item, dict)] \
-            if isinstance(criteria, dict) else []
         return {
             "experiment": str(payload["experiment"]),
             "verdict": str(payload["verdict"]),
-            "criteriaTotal": len(checks) or None,
-            "criteriaPassed": sum(check is True for check in checks) if checks else None,
+            "criteria": [
+                {"id": name, "passed": item.get("pass"), "estimate": item.get("point"), "interval": item.get("ci95")}
+                for name, item in criteria.items() if isinstance(item, dict)
+            ] if isinstance(criteria, dict) else [],
             "path": path,
         }
     return None

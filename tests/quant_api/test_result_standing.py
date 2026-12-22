@@ -55,16 +55,27 @@ def _backtest(settings: ApiSettings, name: str, **metrics: object) -> Path:
 def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(settings: ApiSettings) -> None:
     judged = _backtest(settings, "e1", execution_timing_semantics=EXECUTION_TIMING_SEMANTICS,
                        trust_class="research_certified_panel_st_incomplete")
-    (judged.parents[1] / "verdict.json").write_text(json.dumps(
-        {"experiment": "E1", "verdict": "FAIL", "criteria": {"a": {"pass": False}, "b": {"pass": True}}}))
+    (judged.parents[1] / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL", "criteria": {
+        "excess_ci_lower_gt_0": {"pass": False, "point": 0.02, "ci95": [-0.07, 0.11]}, "years": {"pass": True}}}))
     _backtest(settings, "old")
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
     assert rows["e1"]["standing"] == "failed"
     assert rows["e1"]["trustClass"] == "research_certified_panel_st_incomplete"
+    # The interval travels with the verdict: this failure means "cannot tell".
     assert rows["e1"]["preregistration"] == {
-        "experiment": "E1", "verdict": "FAIL", "criteriaTotal": 2, "criteriaPassed": 1,
-        "sourcePath": "runtime/research/e1/verdict.json"}
+        "experiment": "E1", "verdict": "FAIL", "sourcePath": "runtime/research/e1/verdict.json", "criteria": [
+            {"id": "excess_ci_lower_gt_0", "passed": False, "estimate": 0.02, "interval": [-0.07, 0.11]},
+            {"id": "years", "passed": True, "estimate": None, "interval": None}]}
     assert rows["old"]["standing"] == "withdrawn"  # no clock stamp
+
+
+def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(settings: ApiSettings) -> None:
+    for name, weighting in (("strategy_run", "top_k_equal"), ("control", "all_eligible_equal")):
+        directory = _backtest(settings, name, execution_timing_semantics=EXECUTION_TIMING_SEMANTICS, top_k=50)
+        (directory.parent / "evaluator.json").write_text(json.dumps({"weighting": weighting}))
+    rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
+    assert {name: row["isReference"] for name, row in rows.items()} == {"strategy_run": False, "control": True}
+    assert rows["strategy_run"]["namesHeld"] == 50
 
 
 def _register(settings: ApiSettings, version: str, output_dir: str | None) -> None:

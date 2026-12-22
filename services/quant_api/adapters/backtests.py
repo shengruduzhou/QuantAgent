@@ -174,14 +174,16 @@ class BacktestAdapter:
             _day(_first(metrics, key) or fallback)
             for key, fallback in zip(("start_date", "end_date"), window)
         )
+        # The evaluator's own summary is the only record that says a book is the
+        # equal-weight comparison and not a strategy.
+        evaluator = self._nearby_json(directory, "evaluator.json")
         return {
             "id": backtest_id,
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
-            "strategyVersion": _first(config, "strategy_version"),
-            "modelVersion": _first(config, "model_version"),
             "startDate": start,
             "endDate": end,
-            "universeSize": _first(metrics, "universe_size", "n_unique_names_held"),
+            "namesHeld": _first(metrics, "top_k") or _first(config, "top_k"),
+            "isReference": evaluator.get("weighting") == "all_eligible_equal",
             "initialCash": _first(config, "initial_cash"),
             "totalReturn": _first(metrics, "total_return", "total"),
             "annualReturn": _first(metrics, "annualized_return", "annualised_return", "annualized", "annualised", "ann"),

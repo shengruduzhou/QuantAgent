@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from hashlib import sha256
 import os
 from threading import RLock
@@ -12,54 +12,26 @@ class ConnectionSpec:
     id: str
     label: str
     variables: tuple[str, ...]
-    capabilities: tuple[str, ...]
+    #: What stops working without it, in the operator's words.
     note: str
 
 
 CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ConnectionSpec(
-        id="tickflow",
-        label="TickFlow",
-        variables=("TICKFLOW_API_KEY",),
-        capabilities=("daily", "minute", "tick", "depth"),
-        note="A股行情采集；会话密钥仅注入白名单数据任务。",
+        "tickflow", "TickFlow", ("TICKFLOW_API_KEY",),
+        "从网页补日行情、分钟线和盘口快照。",
     ),
     ConnectionSpec(
-        id="hithink",
-        label="同花顺 Fuyao",
-        variables=("HITHINK_FINANCE_API_KEY",),
-        capabilities=(
-            "daily",
-            "market_dump",
-            "pit_fundamentals",
-            "valuations",
-            "calendar",
-            "index_sector",
-            "fund",
-            "special_data",
-        ),
-        note="同花顺官方 A 股数据；统一 Key 只注入 allowlisted 后端数据任务，不回传浏览器。",
+        "hithink", "同花顺 Fuyao", ("HITHINK_FINANCE_API_KEY",),
+        "市场情报和个股图表的数据来源，没有它这两页是空的。",
     ),
     ConnectionSpec(
-        id="tushare",
-        label="TuShare",
-        variables=("TUSHARE_TOKEN",),
-        capabilities=("pit_fundamentals",),
-        note="PIT 财务数据；不会回传或写入 Runtime。",
+        "tushare", "TuShare", ("TUSHARE_TOKEN",),
+        "从网页构建带公告日期的财务数据。",
     ),
     ConnectionSpec(
-        id="openai",
-        label="OpenAI Research",
-        variables=("OPENAI_API_KEY",),
-        capabilities=("factor_proposal",),
-        note="只用于显式开启网络的研究因子提案，不参与订单链。",
-    ),
-    ConnectionSpec(
-        id="alpaca",
-        label="Alpaca Market Data",
-        variables=("ALPACA_API_KEY", "ALPACA_API_SECRET"),
-        capabilities=("market_data", "paper_only"),
-        note="预留市场数据/纸面连接；当前没有实盘路由。",
+        "openai", "OpenAI", ("OPENAI_API_KEY",),
+        "让语言模型提出候选因子，默认关闭，不参与下单。",
     ),
 )
 
@@ -171,18 +143,15 @@ class ConnectionManager:
             for name in spec.variables
             if name in session_values or name in environment_values
         }
-        payload = asdict(spec)
-        payload.update(
-            {
-                "variables": list(spec.variables),
-                "capabilities": list(spec.capabilities),
-                "connected": connected,
-                "source": source,
-                "fingerprints": fingerprints,
-                "persistence": "process_memory" if source == "session" else "server_environment" if source == "environment" else "none",
-            }
-        )
-        return payload
+        return {
+            "id": spec.id,
+            "label": spec.label,
+            "note": spec.note,
+            "variables": list(spec.variables),
+            "connected": connected,
+            "source": source,
+            "fingerprints": fingerprints,
+        }
 
     @staticmethod
     def _spec(provider_id: str) -> ConnectionSpec:

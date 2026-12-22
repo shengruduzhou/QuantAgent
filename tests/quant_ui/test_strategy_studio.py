@@ -416,7 +416,6 @@ def test_connection_vault_never_returns_or_persists_secret(quant_ui_settings) ->
     body = connected.text
     assert secret not in body
     assert connected.json()["data"]["source"] == "session"
-    assert connected.json()["data"]["persistence"] == "process_memory"
     assert app.state.services.connections.environment_for({"tickflow"})["TICKFLOW_API_KEY"] == secret
     state_path = quant_ui_settings.jobs_root / "jobs.json"
     assert not state_path.exists() or secret not in state_path.read_text(encoding="utf-8")
