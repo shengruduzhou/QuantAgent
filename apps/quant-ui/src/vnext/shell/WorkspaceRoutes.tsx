@@ -4,7 +4,6 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StateView } from "../../components/StateView";
 
 const VNextDashboard = lazy(() => import("../dashboard/VNextDashboard").then((module) => ({ default: module.VNextDashboard })));
-const TrainingLab = lazy(() => import("../training/TrainingLabPage").then((module) => ({ default: module.TrainingLabPage })));
 const StrategyStudio = lazy(() => import("../strategy/StrategyStudioPage").then((module) => ({ default: module.StrategyStudioPage })));
 const ResearchRuns = lazy(() => import("../runs/ResearchRunsPage").then((module) => ({ default: module.ResearchRunsPage })));
 const DecisionCouncil = lazy(() => import("../council/DecisionCouncilPage").then((module) => ({ default: module.DecisionCouncilPage })));
@@ -14,7 +13,7 @@ const MarketIntelligence = lazy(() => import("../market/MarketIntelligencePage")
 const Backtests = lazy(() => import("../../pages/BacktestLabPage").then((module) => ({ default: module.BacktestLabPage })));
 const PaperAccount = lazy(() => import("../paper/PaperAccountPage").then((module) => ({ default: module.PaperAccountPage })));
 const Factors = lazy(() => import("../../pages/FactorCenterPage").then((module) => ({ default: module.FactorCenterPage })));
-const Models = lazy(() => import("../../pages/ModelLabPage").then((module) => ({ default: module.ModelLabPage })));
+const Models = lazy(() => import("../research/ModelsPage").then((module) => ({ default: module.ModelsPage })));
 const Runtime = lazy(() => import("../../pages/RuntimeExplorerPage").then((module) => ({ default: module.RuntimeExplorerPage })));
 const Governance = lazy(() => import("../governance/GovernancePage").then((module) => ({ default: module.GovernancePage })));
 const Settings = lazy(() => import("../../pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
@@ -26,7 +25,6 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
     <Suspense fallback={<StateView state="loading" detail="正在恢复工作区上下文。" />}>
       <Routes location={location}>
         <Route path="/" element={<VNextDashboard />} />
-        <Route path="/training" element={<TrainingLab />} />
         <Route path="/strategy" element={<StrategyStudio />} />
         <Route path="/runs" element={<ResearchRuns />} />
         <Route path="/fusion" element={<AlphaFoundry />} />

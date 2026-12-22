@@ -526,7 +526,7 @@
 .vnext-shell .withdrawn-notice strong { margin-right: var(--vnx-space-2); color: var(--vnx-danger); }
 
 /* Figures of a withdrawn result are struck through wherever they are drawn. */
-.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .iw-metric strong, .iw-metric small, td.num) {
+.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .iw-metric strong, .iw-metric small, td.num:not([data-fact])) {
   text-decoration: line-through;
   color: var(--vnx-muted);
 }

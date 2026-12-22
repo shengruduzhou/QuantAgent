@@ -1,6 +1,6 @@
 export type WorkspaceDensity = "compact" | "comfortable";
 export type WorkspaceTheme = "night" | "dawn" | "day";
-export type WorkspaceDockTab = "tasks" | "logs" | "alerts" | "events" | "resources";
+export type WorkspaceDockTab = "tasks" | "logs" | "alerts" | "resources";
 export type WorkspaceSplitDirection = "right" | "bottom";
 export type WorkspaceTabStatus = "idle" | "loading" | "error";
 

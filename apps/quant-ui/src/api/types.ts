@@ -766,84 +766,40 @@ export interface Factor {
 
 export interface ModelSummary extends StandingFields {
   id: string;
-  modelType?: string | null;
-  version?: string | null;
-  featureVersion?: string | null;
-  createdAt?: string | null;
-  trainStart?: string | null;
-  trainEnd?: string | null;
-  testEnd?: string | null;
+  name: string;
+  modelType: string;
+  createdAt: string;
+  trainStart: string | null;
+  trainEnd: string | null;
+  evaluationStart: string | null;
+  evaluationEnd: string | null;
   horizons: number[];
-  featureCount?: number | null;
-  sampleCount?: number | null;
-  device?: string | null;
-  gpuName?: string | null;
-  productionReady?: boolean | null;
-  status: DataStatus;
+  featureCount: number | null;
+  sampleCount: number | null;
+  /** The training panel the run recorded. */
+  dataset: string | null;
   path: string;
-  issues: DataIssue[];
-  modelFamily?: string | null;
-  sourceKind?: string | null;
-  verdict?: string | null;
-  capabilities?: Record<string, boolean>;
+  /** The run directory; its backtest, if any, is `<runPath>/backtest`. */
+  runPath: string;
 }
 
 export interface ModelMetric {
   key: string;
   label: string;
   value: number;
-  source: string;
-  group: "return" | "risk" | "quality" | "scale" | "other";
-  unit: "ratio" | "bps" | "count" | "number";
+  unit: "ratio" | "count" | "number";
 }
 
-export interface TrainingMetricPoint {
+export interface TrainingPoint {
   epoch: number;
-  step?: number | null;
-  loss?: number | null;
-  validationLoss?: number | null;
-  learningRate?: number | null;
-  rankIc?: number | null;
-  gradientNorm?: number | null;
-  gpuMemory?: number | null;
-  samplesPerSecond?: number | null;
-  metrics: Record<string, number>;
+  loss: number | null;
+  validationLoss: number | null;
 }
 
-export interface ModelArtifact {
-  role: string;
-  name: string;
-  path: string;
-  extension: string;
-  sizeBytes: number;
-  modifiedAt: string;
-  previewable: boolean;
-}
-
-export interface ModelObservability extends ModelSummary {
+export interface ModelDetail extends ModelSummary {
   metrics: ModelMetric[];
-  artifacts: ModelArtifact[];
-  evaluations: Array<{ name: string; path: string; data: Record<string, unknown> }>;
-  config: Record<string, unknown>;
-  availability: Record<string, boolean>;
-  checkpoint: {
-    contentExposed: boolean;
-    count: number;
-    sizeBytes: number;
-  };
-}
-
-export interface ModelComparison {
-  models: Array<{
-    id: string;
-    version?: string | null;
-    modelType?: string | null;
-    modelFamily?: string | null;
-    verdict?: string | null;
-    status: string;
-    metrics: Record<string, number>;
-  }>;
-  metricKeys: string[];
+  trainingCurve: TrainingPoint[];
+  files: Array<{ path: string; sizeBytes: number; modifiedAt: string }>;
 }
 
 export interface CleanupCandidate {

@@ -65,9 +65,9 @@ test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown
 
 test("a link to a removed page opens the page that took over", async () => {
   installFetchMock();
-  renderApp("/parity");
+  renderApp("/training?job=job_1");
 
-  expect(await screen.findByRole("heading", { name: "帮助中心" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "模型" })).toBeInTheDocument();
 });
 
 test("a retired legacy query still opens the workstation", async () => {
@@ -107,16 +107,16 @@ test("supports duplicate workspace instances and a real split pane", async () =>
   renderApp("/");
 
   const rail = await screen.findByLabelText("QuantAgent 模块栏");
-  fireEvent.click(within(rail).getByTitle("训练实验室 · 训练实验"));
-  expect(await screen.findByRole("heading", { name: "训练实验室" })).toBeInTheDocument();
+  fireEvent.click(within(rail).getByTitle("回测 · 结论 净值 委托"));
+  expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "管理 训练实验室 标签" }));
+  fireEvent.click(screen.getByRole("button", { name: "管理 回测 标签" }));
   fireEvent.click(screen.getByRole("button", { name: /复制实例/ }));
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "管理 训练实验室 标签" })).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "管理 回测 标签" })).toHaveLength(2));
 
-  fireEvent.click(screen.getAllByRole("button", { name: "管理 训练实验室 标签" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "管理 回测 标签" })[0]);
   fireEvent.click(screen.getByRole("button", { name: /在右侧打开/ }));
-  expect(await screen.findByLabelText(/训练实验室 分屏工作区/)).toBeInTheDocument();
+  expect(await screen.findByLabelText(/回测 分屏工作区/)).toBeInTheDocument();
 });
 
 test("provider keys are unknown, not missing, when the API is down", async () => {

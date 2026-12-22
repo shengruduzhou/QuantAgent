@@ -46,8 +46,8 @@ test("a crashing page shows a contained diagnosis while the shell and safety chr
   expect(screen.getByRole("button", { name: "切换界面主题" })).toBeInTheDocument();
 
   // Moving to another workspace clears the contained error.
-  fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("训练实验室 · 训练实验"));
-  expect(await screen.findByRole("heading", { name: "训练实验室" })).toBeInTheDocument();
+  fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("回测 · 结论 净值 委托"));
+  expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
   expect(screen.queryByRole("alert", { name: "工作区渲染失败" })).not.toBeInTheDocument();
 });
 

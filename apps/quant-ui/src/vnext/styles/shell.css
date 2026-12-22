@@ -836,305 +836,89 @@
   border-left: 1px solid var(--vnx-line-soft);
 }
 
-.vnext-dock-summary .state-ready,
-.vnext-dock-summary strong {
-  color: var(--vnx-success);
-}
-
-.vnext-dock-summary .state-warning {
-  color: var(--vnx-warning);
-}
-
 .vnext-dock-body {
   height: calc(100% - 32px);
   overflow: auto;
 }
 
-.vnext-task-list,
-.vnext-alert-list {
-  padding: 5px 9px;
+.dock-list,
+.dock-logs ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.vnext-task-row {
-  width: 100%;
-  min-height: 36px;
+.dock-job {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  gap: 0 var(--vnx-space-3);
+  padding-right: var(--vnx-space-3);
   border-bottom: 1px solid var(--vnx-line-soft);
-  background: transparent;
 }
 
-.vnext-task-actions {
-  display: flex;
-  gap: 4px;
-  padding-right: 6px;
-}
+.dock-job:hover,
+.dock-job[aria-current="true"] { background: var(--vnx-surface-2); }
 
-.vnext-task-actions button {
-  min-height: 25px;
-  padding: 0 7px;
-  border: 1px solid var(--vnx-line-strong);
-  border-radius: 3px;
-  background: transparent;
-  color: var(--vnx-text-soft);
-  font-size: var(--vnx-text-micro);
-  cursor: pointer;
-}
-
-.vnext-task-actions .vnext-purge-job {
-  border-color: color-mix(in srgb, var(--vnx-danger) 56%, var(--vnx-line-strong));
-  color: var(--vnx-danger);
-}
-
-.vnext-task-main {
-  min-width: 0;
-  min-height: 35px;
+.dock-job-main {
   display: grid;
-  grid-template-columns: 10px minmax(220px, 1fr) 54px 80px;
+  grid-template-columns: 84px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  padding: 3px 7px;
+  gap: var(--vnx-space-2);
+  min-height: 44px;
+  padding: var(--vnx-space-1) var(--vnx-space-3);
   border: 0;
-  background: transparent;
+  background: none;
   color: var(--vnx-text-soft);
+  font-size: var(--vnx-text-body);
   text-align: left;
   cursor: pointer;
 }
 
-.vnext-task-row:hover,
-.vnext-task-row.active {
-  background: var(--vnx-surface-2);
-}
+.dock-job-main strong,
+.dock-alert strong { color: var(--vnx-text-bright); font-weight: 600; }
 
-.vnext-job-state {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--vnx-muted);
-}
+.dock-job small,
+.dock-alert small,
+.dock-logs small,
+.dock-resources small { display: block; color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; }
 
-.vnext-job-state.state-running,
-.vnext-job-state.state-succeeded {
-  background: var(--vnx-success);
-}
+.dock-job-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 
-/* A live process that is advancing gets the realtime accent and a pulse; a
-   suspended one keeps its dot but stops moving, matching what it is doing. */
-.vnext-job-state.state-running,
-.vnext-job-state.state-starting {
-  background: var(--vnx-realtime);
-  animation: vnext-job-pulse 1.6s var(--vnx-ease) infinite;
-}
+.dock-job p { grid-column: 1 / -1; margin: 0; padding: 0 var(--vnx-space-3) var(--vnx-space-2) 104px; color: var(--vnx-warning); font-size: var(--vnx-text-small); }
 
-.vnext-job-state.state-succeeded {
-  background: var(--vnx-success);
-  animation: none;
-}
-
-.vnext-job-state.state-paused {
-  background: var(--vnx-warning);
-}
-
-.vnext-job-state.state-cancelling {
-  background: var(--vnx-muted-2);
-}
-
-.vnext-job-state.state-failed {
-  background: var(--vnx-danger);
-}
-
-@keyframes vnext-job-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .35; }
-}
-
-.vnext-pause-job,
-.vnext-resume-job {
-  color: var(--vnx-text-soft);
-}
-
-.vnext-resume-job {
-  color: var(--vnx-realtime);
-}
-
-.vnext-task-list strong,
-.vnext-task-list small {
-  display: block;
-}
-
-.vnext-task-list strong {
-  font-size: var(--vnx-text-small);
-}
-
-.vnext-task-list small {
-  color: var(--vnx-muted-2);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-}
-
-.vnext-task-list em,
-.vnext-task-list b {
-  color: var(--vnx-muted);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-  font-style: normal;
-}
-
-.vnext-cancel-job {
-  min-height: 27px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: 0;
-  background: transparent;
-  color: var(--vnx-danger);
-  font-size: var(--vnx-text-micro);
-  cursor: pointer;
-}
-
-.vnext-log-viewer {
-  height: 100%;
-  display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
-}
-
-.vnext-log-viewer aside {
-  overflow: auto;
-  border-right: 1px solid var(--vnx-line);
-}
-
-.vnext-log-viewer aside button {
+.dock-alert {
   width: 100%;
   display: block;
-  padding: 6px 9px;
+  padding: var(--vnx-space-2) var(--vnx-space-3);
   border: 0;
   border-bottom: 1px solid var(--vnx-line-soft);
-  background: transparent;
-  color: var(--vnx-text-soft);
-  font-size: var(--vnx-text-micro);
+  background: none;
+  font-size: var(--vnx-text-body);
   text-align: left;
+  cursor: pointer;
 }
 
-.vnext-log-viewer aside button.active {
-  background: var(--vnx-surface-selected);
-}
+.dock-alert:hover { background: var(--vnx-surface-2); }
 
-.vnext-log-viewer aside small {
-  display: block;
-  color: var(--vnx-muted-2);
-}
+.dock-logs { height: 100%; display: grid; grid-template-columns: 210px minmax(0, 1fr); }
+.dock-logs ul { overflow: auto; border-right: 1px solid var(--vnx-line); }
+.dock-logs li button { width: 100%; padding: var(--vnx-space-2) var(--vnx-space-3); border: 0; border-bottom: 1px solid var(--vnx-line-soft); background: none; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); text-align: left; cursor: pointer; }
+.dock-logs li button[aria-pressed="true"] { background: var(--vnx-surface-selected); }
+.dock-logs pre { margin: 0; overflow: auto; padding: var(--vnx-space-3); background: var(--vnx-code); color: var(--vnx-text-soft); font: var(--vnx-text-small)/1.6 var(--vnx-font-mono); white-space: pre-wrap; }
 
-.vnext-log-viewer pre {
-  margin: 0;
-  overflow: auto;
-  padding: 10px 12px;
-  background: var(--vnx-code);
-  color: var(--vnx-text-soft);
-  font: var(--vnx-text-micro)/1.6 var(--vnx-font-mono);
-  white-space: pre-wrap;
-}
+.dock-resources { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--vnx-space-4); margin: 0; padding: var(--vnx-space-4); }
+.dock-resources dt { color: var(--vnx-muted); font-size: var(--vnx-text-small); }
+.dock-resources dd { margin: 0; color: var(--vnx-text-bright); font: 600 var(--vnx-text-title) var(--vnx-font-mono); }
 
-.vnext-alert-list > button {
-  width: 100%;
-  min-height: 42px;
-  display: grid;
-  grid-template-columns: 20px 1fr 70px;
-  align-items: center;
-  gap: 9px;
-  border: 0;
-  border-bottom: 1px solid var(--vnx-line-soft);
-  background: transparent;
-  color: var(--vnx-warning);
-  text-align: left;
-}
+.dock-empty { margin: 0; padding: var(--vnx-space-4); color: var(--vnx-muted); font-size: var(--vnx-text-body); }
 
-.vnext-alert-list strong,
-.vnext-alert-list small {
-  display: block;
-}
-
-.vnext-alert-list small {
-  color: var(--vnx-muted);
-}
-
-.vnext-event-state,
-.vnext-resource-grid {
-  padding: 18px;
-}
-
-.vnext-event-state {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  color: var(--vnx-realtime);
-}
-
-.vnext-event-state strong,
-.vnext-event-state small {
-  display: block;
-}
-
-.vnext-event-state small {
-  margin-top: 3px;
-  color: var(--vnx-muted);
-}
-
-.vnext-resource-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(130px, 1fr));
-  gap: 16px;
-}
-
-.vnext-resource-grid small,
-.vnext-resource-grid strong {
-  display: block;
-}
-
-.vnext-resource-grid small {
-  color: var(--vnx-muted);
-}
-
-.vnext-resource-grid strong {
-  margin-top: 5px;
-  font: 600 17px var(--vnx-font-mono);
-}
-
-.vnext-resource-grid p {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--vnx-muted);
-}
-
-.vnext-resource-grid .vnext-gpu-card {
-  grid-column: span 2;
-  padding: 11px;
-  border: 1px solid var(--vnx-line-soft);
-  background: var(--vnx-surface-2);
-}
-
-.vnext-gpu-card i {
-  display: block;
-  height: 5px;
-  margin: 8px 0 5px;
-  overflow: hidden;
-  background: var(--vnx-track);
-}
-
-.vnext-gpu-card i b {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, var(--vnx-accent), var(--vnx-realtime));
-}
-
-.vnext-gpu-card em {
-  color: var(--vnx-muted);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-}
-
-.vnext-dock-empty,
-.vnext-dock-error {
-  margin: 20px;
-  color: var(--vnx-muted);
+@media (max-width: 760px) {
+  .dock-job { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--vnx-space-2); }
+  .dock-job-actions { justify-content: flex-start; padding-left: var(--vnx-space-3); }
+  .dock-job p { padding-left: var(--vnx-space-3); }
+  .dock-logs { grid-template-columns: minmax(0, 1fr); grid-template-rows: 96px minmax(0, 1fr); }
+  .dock-logs ul { border-right: 0; border-bottom: 1px solid var(--vnx-line); }
 }
 
 .vnext-dock-error {

@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
-import { recentFailures } from "./JobsBrief";
+import { recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
 
 afterEach(() => {

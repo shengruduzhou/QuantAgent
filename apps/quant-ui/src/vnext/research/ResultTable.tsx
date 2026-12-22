@@ -59,6 +59,8 @@ export interface ResultColumn<T> {
   header: string;
   cell: (result: T) => ReactNode;
   numeric?: boolean;
+  /** A fact about the run (a count, a size), not a result: never struck through. */
+  fact?: boolean;
 }
 
 /** The one list of results: verdict first, one subject at a time. */
@@ -79,7 +81,7 @@ export function ResultTable<T extends Result>({ label, results, columns, name, s
             <tr key={result.id} aria-selected={result.id === subjectId} data-withdrawn={result.standing === "withdrawn"} onClick={() => onSelect(result.id)}>
               <td><StandingChip result={result} /></td>
               <th scope="row"><button type="button" aria-pressed={result.id === subjectId} onClick={() => onSelect(result.id)}>{name(result)}</button></th>
-              {columns.map((column) => <td key={column.header} className={column.numeric ? "num" : undefined}>{column.cell(result)}</td>)}
+              {columns.map((column) => <td key={column.header} className={column.numeric ? "num" : undefined} data-fact={column.fact}>{column.cell(result)}</td>)}
             </tr>
           ))}
         </tbody>

@@ -110,7 +110,6 @@ export function InstitutionalShell(): JSX.Element {
         size={workspace.state.dockSize}
         jobs={jobItems}
         operations={operations}
-        realtime={realtime}
         setTab={workspace.setDockTab}
         toggle={workspace.toggleDock}
         setSize={workspace.setDockSize}

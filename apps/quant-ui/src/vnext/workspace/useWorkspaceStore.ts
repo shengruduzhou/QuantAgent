@@ -103,7 +103,7 @@ function loadState(path: string): SavedWorkspaceState {
       version: 3,
       railExpanded: parsed.railExpanded !== false,
       dockOpen: Boolean(parsed.dockOpen),
-      dockTab: ["tasks", "logs", "alerts", "events", "resources"].includes(String(parsed.dockTab))
+      dockTab: ["tasks", "logs", "alerts", "resources"].includes(String(parsed.dockTab))
         ? parsed.dockTab as WorkspaceDockTab
         : "tasks",
       dockSize: Math.min(420, Math.max(160, Number(parsed.dockSize) || 230)),

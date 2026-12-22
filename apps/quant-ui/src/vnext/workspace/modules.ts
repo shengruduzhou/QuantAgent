@@ -10,7 +10,6 @@ import {
   Gauge,
   Gavel,
   Gear,
-  HardDrives,
   Question,
   ShieldStar,
   Sparkle,
@@ -43,8 +42,7 @@ export const vnextModules: VNextModule[] = [
   { id: "fusion", path: "/fusion", label: "因子融合", caption: "组合方案搜索", group: "research", icon: Sparkle, keywords: "fusion blend pareto frontier robustness pbo dsr spa 融合 前沿 稳健" },
   { id: "strategy-studio", path: "/strategy", label: "策略实验室", caption: "编写与提交", group: "research", icon: Strategy, keywords: "strategy authoring factor model portfolio backtest risk 策略 编写 回测 风控" },
   { id: "runs", path: "/runs", label: "研究运行", caption: "结论与诊断", group: "research", icon: Gauge, keywords: "run job conclusion gate diagnosis retry 运行 结论 诊断 重试 闸门" },
-  { id: "training", path: "/training", label: "训练实验室", caption: "训练实验", group: "research", icon: HardDrives, keywords: "training experiment run gpu checkpoint 训练" },
-  { id: "model", path: "/models", label: "模型注册表", caption: "模型证据", group: "research", icon: Brain, keywords: "model registry prediction 模型" },
+  { id: "model", path: "/models", label: "模型", caption: "结论 训练 评估", group: "research", icon: Brain, keywords: "model registry training experiment 模型 训练 评估" },
   { id: "backtest", path: "/backtests", label: "回测", caption: "结论 净值 委托", group: "research", icon: Flask, keywords: "backtest strategy experiment report 回测 报告" },
   { id: "chart", path: "/stock-replay", label: "个股图表", caption: "K 线 区间收益 估值", group: "trading", icon: ChartLine, keywords: "market chart kline stock k线 行情 个股 估值" },
   { id: "paper", path: "/paper", label: "纸面账户", caption: "净值 限额 熔断", group: "trading", icon: Wallet, keywords: "paper account risk limit kill switch exposure position execution t+1 纸面 账户 风控 限额 熔断 持仓 执行" },
@@ -65,6 +63,7 @@ const RETIRED_PATHS: Record<string, string> = {
   "/parity": "/help",
   "/risk": "/paper",
   "/t-plus-one": "/paper",
+  "/training": "/models",
 };
 
 export function currentPath(path: string): string {
