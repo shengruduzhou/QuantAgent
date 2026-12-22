@@ -22,6 +22,14 @@ REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
 REASON_INVALID_RUN = "该运行已被标记为无效"
 
+#: A registered criterion in plain words, what it measures, and the key of the
+#: measured value where that is not the usual ``point`` with ``ci95``.
+_CRITERIA: dict[str, tuple[str, str, str | None]] = {
+    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", None),
+    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR", "absolute_net.dsr"),
+    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", "positive_years"),
+}
+
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path", "universe_market_panel_path")
 
 
@@ -65,9 +73,9 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
     """The experiment verdict this backtest belongs to, from its own run folder.
 
     A pre-registered experiment writes ``verdict.json`` (experiment, verdict,
-    criteria) above the backtests it judged. Each criterion keeps its measured
-    estimate and interval: a failed test on a wide interval says "cannot tell",
-    and a bare FAIL would be read as "no effect".
+    criteria) above the backtests it judged. ``inconclusive`` marks a failure
+    whose interval contains zero: the data cannot tell, and a bare FAIL would be
+    read as "no effect".
     """
     for parent in (directory, *directory.parents[:3]):
         path = parent / "verdict.json"
@@ -75,13 +83,33 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
         if not isinstance(payload, dict) or not payload.get("experiment") or not payload.get("verdict"):
             continue
         criteria = payload.get("criteria")
+        items = {name: item for name, item in criteria.items() if isinstance(item, dict)} \
+            if isinstance(criteria, dict) else {}
         return {
             "experiment": str(payload["experiment"]),
             "verdict": str(payload["verdict"]),
-            "criteria": [
-                {"id": name, "passed": item.get("pass"), "estimate": item.get("point"), "interval": item.get("ci95")}
-                for name, item in criteria.items() if isinstance(item, dict)
-            ] if isinstance(criteria, dict) else [],
+            "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
+            "criteria": [_criterion(name, item) for name, item in items.items()],
             "path": path,
         }
     return None
+
+
+def _spans_zero(interval: object) -> bool:
+    return isinstance(interval, list) and len(interval) == 2 and interval[0] <= 0 <= interval[1]
+
+
+def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
+    label, quantity, key = _CRITERIA.get(name, (name, "估计", None))
+    measured = None
+    if isinstance(item.get("point"), (int, float)):
+        measured = f"{quantity} {item['point'] * 100:+.2f} 个百分点"
+        if isinstance(item.get("ci95"), list) and len(item["ci95"]) == 2:
+            measured += "，95% 区间 {:+.2f} 到 {:+.2f}".format(*(value * 100 for value in item["ci95"]))
+    elif key:
+        value: Any = item
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        if isinstance(value, (int, float)):
+            measured = f"{quantity} {value}" if isinstance(value, int) else f"{quantity} {value:.2f}"
+    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured}

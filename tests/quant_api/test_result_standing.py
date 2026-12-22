@@ -56,25 +56,48 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
     judged = _backtest(settings, "e1", execution_timing_semantics=EXECUTION_TIMING_SEMANTICS,
                        trust_class="research_certified_panel_st_incomplete")
     (judged.parents[1] / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL", "criteria": {
-        "excess_ci_lower_gt_0": {"pass": False, "point": 0.02, "ci95": [-0.07, 0.11]}, "years": {"pass": True}}}))
+        "a_excess_cagr_ci_lower_gt_0": {"pass": False, "point": 0.0226, "ci95": [-0.069, 0.1063]},
+        "b_dsr_ge_095": {"pass": False, "absolute_net": {"dsr": 0.3158}},
+        "c_ge4_of_6_years_positive": {"pass": False, "positive_years": 3}, "new_rule": {"pass": True}}}))
     _backtest(settings, "old")
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
     assert rows["e1"]["standing"] == "failed"
     assert rows["e1"]["trustClass"] == "research_certified_panel_st_incomplete"
-    # The interval travels with the verdict: this failure means "cannot tell".
-    assert rows["e1"]["preregistration"] == {
-        "experiment": "E1", "verdict": "FAIL", "sourcePath": "runtime/research/e1/verdict.json", "criteria": [
-            {"id": "excess_ci_lower_gt_0", "passed": False, "estimate": 0.02, "interval": [-0.07, 0.11]},
-            {"id": "years", "passed": True, "estimate": None, "interval": None}]}
+    experiment = rows["e1"]["preregistration"]
+    assert experiment["sourcePath"] == "runtime/research/e1/verdict.json"
+    assert [(item["label"], item["passed"], item["measured"]) for item in experiment["criteria"]] == [
+        ("超额年化的 95% 区间下限高于 0", False, "超额年化 +2.26 个百分点，95% 区间 -6.90 到 +10.63"),
+        ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", False, "DSR 0.32"),
+        ("6 个完整年份里至少 4 年跑赢对照", False, "跑赢的年份 3"),
+        ("new_rule", True, None)]
     assert rows["old"]["standing"] == "withdrawn"  # no clock stamp
+
+
+@pytest.mark.parametrize(("interval", "passed", "inconclusive"), [
+    ([-0.07, 0.11], False, True),   # the data cannot tell
+    ([-0.12, -0.02], False, False),  # it did worse, and that is a finding
+    ([0.01, 0.09], True, False),
+    (None, False, False),
+])
+def test_a_failure_whose_interval_spans_zero_is_inconclusive(
+    settings: ApiSettings, interval: list[float] | None, passed: bool, inconclusive: bool,
+) -> None:
+    judged = _backtest(settings, "e1", execution_timing_semantics=EXECUTION_TIMING_SEMANTICS)
+    (judged.parents[1] / "verdict.json").write_text(json.dumps({
+        "experiment": "E1", "verdict": "PASS" if passed else "FAIL",
+        "criteria": {"excess": {"pass": passed, "point": 0.02, "ci95": interval}}}))
+    row = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()[0]
+    assert row["preregistration"]["inconclusive"] is inconclusive
 
 
 def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(settings: ApiSettings) -> None:
     for name, weighting in (("strategy_run", "top_k_equal"), ("control", "all_eligible_equal")):
         directory = _backtest(settings, name, execution_timing_semantics=EXECUTION_TIMING_SEMANTICS, top_k=50)
         (directory.parent / "evaluator.json").write_text(json.dumps({"weighting": weighting}))
+        (directory.parent / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL"}))
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
     assert {name: row["isReference"] for name, row in rows.items()} == {"strategy_run": False, "control": True}
+    assert {name: row["standing"] for name, row in rows.items()} == {"strategy_run": "failed", "control": "unverified"}
     assert rows["strategy_run"]["namesHeld"] == 50
 
 

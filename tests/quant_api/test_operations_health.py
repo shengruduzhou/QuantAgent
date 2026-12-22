@@ -175,7 +175,7 @@ def test_a_complete_run_is_judged_by_the_healthcheck_too(
                                  "SOMETHING_NEW 3", since="2026-12-20", days=3))
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == status
-    assert "面板是否完整" in pipeline["reason"]
+    assert "面板完整性" in pipeline["reason"]
     (finding,) = pipeline["healthcheck"]["findings"]
     assert (finding["since"], finding["days"]) == ("2026-12-20", 3)
     assert "42" in finding["details"][0]["text"] and "946" in finding["details"][0]["text"]

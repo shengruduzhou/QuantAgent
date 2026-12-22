@@ -176,14 +176,14 @@ class BacktestAdapter:
         )
         # The evaluator's own summary is the only record that says a book is the
         # equal-weight comparison and not a strategy.
-        evaluator = self._nearby_json(directory, "evaluator.json")
+        reference = self._nearby_json(directory, "evaluator.json").get("weighting") == "all_eligible_equal"
         return {
             "id": backtest_id,
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
             "startDate": start,
             "endDate": end,
             "namesHeld": _first(metrics, "top_k") or _first(config, "top_k"),
-            "isReference": evaluator.get("weighting") == "all_eligible_equal",
+            "isReference": reference,
             "initialCash": _first(config, "initial_cash"),
             "totalReturn": _first(metrics, "total_return", "total"),
             "annualReturn": _first(metrics, "annualized_return", "annualised_return", "annualized", "annualised", "ann"),
@@ -199,7 +199,7 @@ class BacktestAdapter:
             "validationStatus": artifact.get("validationStatus", "unverified"),
             "manifestPath": artifact.get("manifestPath"),
             "capabilities": has,
-            **self._standing(directory, _evaluation_caveats(metrics, start, end), config),
+            **self._standing(directory, _evaluation_caveats(metrics, start, end), config, reference),
         }
 
     def equity(self, backtest_id: str) -> list[dict[str, Any]]:
@@ -328,8 +328,11 @@ class BacktestAdapter:
                 result[(row_symbol, str(row.get("sell_date") or "")[:10])].append(value)
         return result
 
-    def _standing(self, directory: Path, caveats: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-        verdict = preregistered_verdict(directory)
+    def _standing(
+        self, directory: Path, caveats: dict[str, Any], config: dict[str, Any], reference: bool,
+    ) -> dict[str, Any]:
+        # The verdict is about the strategy; its comparison book passed or failed nothing.
+        verdict = None if reference else preregistered_verdict(directory)
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
         return {
