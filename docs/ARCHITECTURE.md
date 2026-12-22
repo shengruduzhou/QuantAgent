@@ -72,10 +72,9 @@
 
 | 模块 | 为什么保留 |
 |---|---|
-| `reconciliation/*`、`streaming/*` | Module One/Two 四引擎复合回放证据（`scripts/module1_composite_replay.py`、`phase2_ledger.py`） |
+| `reconciliation/*`、`streaming/*` | Module One/Two 四引擎复合回放证据（`scripts/module1_composite_replay.py`、`module1_fault_injection.py`；报告写入 `runtime/reports/engineering/`） |
 | `backtest/microstructure_simulator`、`data/microstructure/*` | Phase-2 微观结构证据脚本 |
 | `rl/*` | 预注册结论 DO NOT ENABLE；保留 harness 以便复现，默认不进入任何生产路径 |
 | `backtest/trace_proven_strict_v8`、`execution/live_model_trust*` | 生产证据封装（模型信任证书） |
 | `execution/qmt_gateway`、`safety/readiness_tiers` | 实盘接缝与就绪证书契约（安全边界） |
 | `fundamental/*`、`data/providers/{financial_cache,pit_cache,akshare_financial_provider,tushare_financial_provider}` | PIT 基本面方向的基础（ROADMAP P1-1）：带 `available_at` 的报表缓存与 `pit_wide_merge_statements` |
-| `docs/architecture/*.json` | `scripts/phase2_ledger.py` 要求存在的证据；由 `scripts/module1_composite_replay.py`、`module1_fault_injection.py`、`m5_leakage_audit.py` 重新生成（`parallel_model_audit.json` 已无生成脚本）。台账本身不入库：`python scripts/phase2_ledger.py --json` |

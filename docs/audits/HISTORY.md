@@ -187,7 +187,8 @@ RL 预注册 DO NOT ENABLE；E1 非线性 +0.0126 IC（t 3.51，毛）。
 四引擎复合回放（canonical / paper / streaming / legacy）0 个无法解释的经济差异；修复重复
 execution_id 记两次、手续费费用化、wall-clock 回退改写 T+1 结算日、fsync 失败断链、
 corporate action 只改 portfolio 不写 canonical（DEF-020）、无行情持仓按零计价（DEF-021）、
-基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。证据 JSON 保存在 `docs/architecture/`（需求台账由 `scripts/phase2_ledger.py --json` 输出，不入库）。
+基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。需求台账脚本与四份证据 JSON 已在 Cycle 33 删除：阶段已结束，
+台账只检查文件是否存在。重新生成证据用 `scripts/module1_composite_replay.py`、`module1_fault_injection.py`、`m5_leakage_audit.py`。
 
 ## 更早（2026-05 → 07）
 
