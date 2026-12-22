@@ -36,3 +36,14 @@ def test_script_refuses_the_quarantine_window(tmp_path):
     done = subprocess.run([sys.executable, str(script), "--allow-network", "--end", "2025-09-30",
                            "--out", str(tmp_path / "x")], capture_output=True, text=True, timeout=120)
     assert done.returncode == 2 and not (tmp_path / "x").exists()
+
+
+def test_script_never_overwrites_a_published_vintage(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "scripts" / "u0_share_capital.py"
+    published = tmp_path / "share_capital"
+    published.mkdir()
+    (published / "share_capital.parquet").write_bytes(b"old vintage")
+    done = subprocess.run([sys.executable, str(script), "--allow-network", "--end", "2025-08-29",
+                           "--out", str(published)], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 2 and "exists" in done.stderr
+    assert (published / "share_capital.parquet").read_bytes() == b"old vintage"

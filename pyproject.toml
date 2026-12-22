@@ -53,6 +53,8 @@ data = [
   "tushare",
   # ENG_ST30 risk-warning register: text of cninfo announcement PDFs.
   "pypdf>=5,<7",
+  # Shenwan publishes its industry history as .xls (scripts/u0_industry_sw.py).
+  "xlrd>=2.0,<3",
   # Real public A-share daily/minute history provider used by the research-only
   # factor cycle. Production certification remains governed by router integrity;
   # installing a package is not evidence of PIT/production quality.
@@ -107,6 +109,7 @@ test = [
 ]
 all = [
   "akshare==1.18.84",
+  "xlrd>=2.0,<3",
   "tushare",
   "baostock>=0.9.3",
   "tickflow",

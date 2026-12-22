@@ -2,7 +2,8 @@
 """Acquire the dated A-share share-capital history (point-in-time market cap input).
 
 Writes ``<out>/share_capital.parquet`` + a DataManifest. Requests are bounded by
-``--end`` so that no record effective inside a quarantined window is fetched.
+``--end`` so that no record effective inside a quarantined window is fetched. A published
+vintage is referenced by its hash, so an existing ``--out`` is refused, never overwritten.
 
   AI_quant_venv/bin/python3 scripts/u0_share_capital.py --allow-network \\
       --end 2025-08-29 --out runtime/data/u0/pit/share_capital
@@ -37,6 +38,8 @@ def main() -> int:
     hit = check_window(FIRST_DATE, args.end)
     if hit is not None:
         parser.error(violation_message(FIRST_DATE, args.end, hit))
+    if args.out.exists():
+        parser.error(f"{args.out} exists; publish a new vintage to a new directory")
     end = pd.Timestamp(args.end)
     years = range(2000, end.year + 1)
     windows = [(FIRST_DATE, "1999-12-31")] + [
@@ -49,9 +52,11 @@ def main() -> int:
     frame = pd.concat([p for p in parts if len(p)], ignore_index=True)
     # A record disclosed after --end was not public by then either.
     frame = frame[~(frame["notice_date"] > end)].reset_index(drop=True)
-    args.out.mkdir(parents=True, exist_ok=True)
+    args.out.mkdir(parents=True)
     target = args.out / "share_capital.parquet"
-    frame.to_parquet(target, index=False)
+    partial = target.with_suffix(".partial")
+    frame.to_parquet(partial, index=False)
+    partial.replace(target)
     manifest = build_manifest_for_frame(
         dataset_name="share_capital", vendor="eastmoney", frame=frame, output_paths=[target],
         start_date=str(frame["effective_date"].min().date()), end_date=args.end,

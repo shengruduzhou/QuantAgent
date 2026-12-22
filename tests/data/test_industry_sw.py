@@ -1,6 +1,9 @@
 """Dated Shenwan membership: availability, one system per date, unknown stays unknown."""
 from __future__ import annotations
 
+import hashlib
+import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +13,7 @@ import pandas as pd
 import pytest
 
 from quantagent.data.ashare.industry_sw import (
-    SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes)
+    FILES, SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes)
 
 LEVEL1 = {"SW2014": {"220101": "化工", "210101": "采掘", "270101": "电子"},
           "SW2021": {"220101": "基础化工", "750101": "石油石化", "270101": "电子"}}
@@ -123,3 +126,39 @@ def test_script_refuses_the_quarantine_window(tmp_path):
                            "--master", str(tmp_path / "master.parquet"), "--out", str(tmp_path / "x")],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 2 and not (tmp_path / "x").exists()
+
+
+def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_path, monkeypatch, capsys):
+    path = Path(__file__).resolve().parents[2] / "scripts" / "u0_industry_sw.py"
+    spec = importlib.util.spec_from_file_location("u0_industry_sw", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    # The workbook parsers need the optional Excel reader; what is tested here is around them.
+    monkeypatch.setattr(script, "parse_level1", lambda content: LEVEL1[content.decode()])
+    monkeypatch.setattr(script, "parse_history", lambda _: pd.DataFrame({
+        "code": ["000001"], "inclusion": [pd.Timestamp("2015-01-05")], "industry_code": ["270101"],
+        "updated": [pd.Timestamp("2015-01-06")]}))
+    raw = tmp_path / "vintage" / "_raw"
+    raw.mkdir(parents=True)
+    for name, file in FILES.items():
+        (raw / file).write_bytes(name.encode())
+    digests = {f: hashlib.sha256((raw / f).read_bytes()).hexdigest() for f in FILES.values()}
+    (raw.parent / "manifest.json").write_text(json.dumps(
+        {"fetch_time": "2026-12-22T11:08:34Z", "extra": {"raw_sha256": digests}}))
+    pd.DataFrame({"symbol": ["000001.SZ"]}).to_parquet(tmp_path / "master.parquet")
+
+    def rebuild(out):
+        monkeypatch.setattr(sys, "argv", ["u0_industry_sw.py", "--raw", str(raw), "--end", "2025-08-29", "--master",
+                                          str(tmp_path / "master.parquet"), "--out", str(tmp_path / out)])
+        return script.main()
+
+    assert rebuild("again") == 0
+    table = pd.read_parquet(tmp_path / "again" / "industry_sw.parquet")
+    assert set(table["retrieved_at"]) == {"2026-12-22T11:08:34Z"} and len(table) == 2
+    assert not list((tmp_path / "again").glob("*.partial"))
+    with pytest.raises(SystemExit):                      # a published vintage is never overwritten
+        rebuild("again")
+    (raw / FILES["SW2021"]).write_bytes(b"altered")
+    with pytest.raises(SystemExit):
+        rebuild("other")
+    assert "differ from their manifest" in capsys.readouterr().err and not (tmp_path / "other").exists()
