@@ -6,6 +6,7 @@ a text file, so each test below is a way the view could have stayed green.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+import importlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ def service(tmp_path: Path) -> OperationsHealthService:
         project_root=runtime.parent, runtime_root=runtime,
         cache_root=runtime / "cache", jobs_root=runtime / "jobs"))
     _calendar(result, last=date(2026, 12, 31))
+    _healthcheck(result)
     return result
 
 
@@ -53,6 +55,21 @@ def _record(service: OperationsHealthService, day: str, *, weights: dict | None 
     stamp = datetime.fromisoformat(f"{day}T15:31").replace(tzinfo=CHINA).timestamp()
     os.utime(path, (stamp, stamp))
     return path
+
+
+def _check(check_id: str, status: str, *detail: str, since: str = "2026-12-20", days: int = 3) -> dict:
+    return {"id": check_id, "title": f"title of {check_id}", "status": status, "detail": list(detail),
+            "evidence": {}, "since": since, "consecutive_failures": days}
+
+
+def _healthcheck(service: OperationsHealthService, *checks: dict, **fields: object) -> None:
+    """A fresh_health/1 record from that evening; without arguments every check passed."""
+    rows = [_check("ledger_chain", "OK", days=0), *checks]
+    worst = next(state for state in ("FAIL", "WARN", "OK") if state in {row["status"] for row in rows})
+    service.health_record.write_text(json.dumps({
+        "schema_version": "fresh_health/1", "generated_at": "2026-12-22T18:30:00+09:00",
+        "stale_after": "2026-12-23T19:00:00+09:00", "overall": worst, "last_without_failures": None,
+        "checks": rows, "deadlines": [], **fields}), encoding="utf-8")
 
 
 def _failed(service: OperationsHealthService, day: str, error: str) -> None:
@@ -96,9 +113,32 @@ def _new_vocabulary(service: OperationsHealthService) -> None:
     _record(service, "2026-12-22", fill_status="DONE")
 
 
+def _complete_run_but(**fields: object):
+    def arrange(service: OperationsHealthService) -> None:
+        _record(service, "2026-12-22")
+        _healthcheck(service, **fields)
+    return arrange
+
+
+def _no_healthcheck(service: OperationsHealthService) -> None:
+    _record(service, "2026-12-22")
+    service.health_record.unlink()
+
+
+def _truncated_healthcheck(service: OperationsHealthService) -> None:
+    _record(service, "2026-12-22")
+    service.health_record.write_text(service.health_record.read_text()[:80], encoding="utf-8")
+
+
 @pytest.mark.parametrize("arrange", [
     _missing_directory, _no_records, _truncated, _wrong_date, _no_run_today,
-    _integrity_not_measured, _new_vocabulary,
+    _integrity_not_measured, _new_vocabulary, _no_healthcheck, _truncated_healthcheck,
+    pytest.param(_complete_run_but(stale_after="2026-12-22T19:30:00+08:00"), id="overdue"),
+    pytest.param(_complete_run_but(stale_after="2026-12-23T19:00:00"), id="no_timezone"),
+    pytest.param(_complete_run_but(stale_after=None), id="no_expiry"),
+    pytest.param(_complete_run_but(schema_version="fresh_health/2"), id="other_schema"),
+    pytest.param(_complete_run_but(overall="GREEN"), id="new_status"),
+    pytest.param(_complete_run_but(checks=[]), id="no_checks"),
 ])
 def test_missing_or_unreadable_evidence_is_unknown(service: OperationsHealthService, arrange) -> None:
     arrange(service)
@@ -121,16 +161,73 @@ def test_anything_short_of_every_candidate_is_a_failed_run(service: OperationsHe
     assert pipeline["outage"]["runs"] == 1
 
 
-def test_incomplete_panel_is_degraded_with_readable_problems(service: OperationsHealthService) -> None:
-    path = _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
-    record = json.loads(path.read_text())
-    record["panel_integrity_problems"] = ["INTERIOR_HOLES_UNEXPLAINED 946 (42 symbols)", "SOMETHING_NEW 3"]
-    path.write_text(json.dumps(record), encoding="utf-8")
+def test_an_incomplete_panel_is_not_a_healthy_run(service: OperationsHealthService) -> None:
+    _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
+    assert service.view(NOW)["pipeline"]["status"] == "degraded"
+
+
+@pytest.mark.parametrize(("state", "status"), [("FAIL", "failed"), ("WARN", "degraded")])
+def test_a_complete_run_is_judged_by_the_healthcheck_too(
+    service: OperationsHealthService, state: str, status: str,
+) -> None:
+    _record(service, "2026-12-22")
+    _healthcheck(service, _check("panel_integrity", state, "PANEL_INTERIOR_HOLES_UNEXPLAINED 946 (42 symbols)",
+                                 "SOMETHING_NEW 3", since="2026-12-20", days=3))
     pipeline = service.view(NOW)["pipeline"]
-    assert pipeline["status"] == "degraded"
-    texts = [item["text"] for item in pipeline["panel"]["problems"]]
-    assert "42" in texts[0] and "946" in texts[0]
-    assert texts[1] == "SOMETHING_NEW 3"  # an unmapped code is shown as recorded, not dropped
+    assert pipeline["status"] == status
+    assert "面板是否完整" in pipeline["reason"]
+    (finding,) = pipeline["healthcheck"]["findings"]
+    assert (finding["since"], finding["days"]) == ("2026-12-20", 3)
+    assert "42" in finding["details"][0]["text"] and "946" in finding["details"][0]["text"]
+    assert finding["details"][1]["text"] == "SOMETHING_NEW 3"  # an unmapped code is shown, not dropped
+
+
+def test_a_new_run_supersedes_findings_about_the_previous_one(service: OperationsHealthService) -> None:
+    _record(service, "2026-12-22")  # recorded 15:31 in China
+    about_the_last_run = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"), _check("candidate_S1", "FAIL", "x")]
+    _healthcheck(service, *about_the_last_run, generated_at="2026-12-22T06:40:00+09:00")
+    assert service.view(NOW)["pipeline"]["status"] == "healthy"
+    certificate = _check("fidelity_certificate", "FAIL", "FIDELITY_CERT_MISSING_OR_FAILING")
+    _healthcheck(service, *about_the_last_run, certificate, generated_at="2026-12-22T06:40:00+09:00")
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["status"] == "failed"
+    assert [row["id"] for row in pipeline["healthcheck"]["findings"]] == ["fidelity_certificate"]
+
+
+def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHealthService) -> None:
+    findings = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"),
+                _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SSE")]
+    _failed(service, "2026-12-22", "boom")
+    _healthcheck(service, *findings)
+    shown = service.view(NOW)["pipeline"]["healthcheck"]["findings"]
+    assert [row["id"] for row in shown] == ["exchange_evidence"]  # stages and outage already say the run failed
+    _record(service, "2026-12-22")
+    _healthcheck(service, *findings)  # judged after the run, and it disagrees with a clean-looking record
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["status"] == "failed"
+    assert [row["id"] for row in pipeline["healthcheck"]["findings"]] == ["daily_run", "exchange_evidence"]
+
+
+def test_the_reader_accepts_what_the_healthcheck_writes(
+    service: OperationsHealthService, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Contract with scripts/fresh_blind_healthcheck.py, through its own writer."""
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.syspath_prepend(str(root / "scripts"))
+    producer = importlib.import_module("fresh_blind_healthcheck")
+    if not hasattr(producer, "write_health"):
+        pytest.skip("this checkout's healthcheck does not write health.json yet")
+    monkeypatch.setattr(producer, "HEALTH", service.health_record)
+    _record(service, "2026-12-22")
+    evening = NOW.replace(hour=17, minute=30).astimezone().replace(tzinfo=None)
+    deadline = {"id": "trading_calendar_expiry", "date": "2026-12-31", "days_remaining": 9, "action": "x"}
+    producer.write_health([producer.check("ledger_chain", "Ledger hash chain")], [deadline], evening)
+    assert service.view(NOW)["pipeline"]["status"] == "healthy"
+    producer.write_health([producer.check("ledger_chain", "Ledger hash chain", ["LEDGER_CHAIN_BROKEN at record 12"])],
+                          [], evening)
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["status"] == "failed"
+    assert pipeline["healthcheck"]["findings"][0]["details"][0]["text"] == "账本哈希链在第 12 条记录处断开"
 
 
 def test_outage_and_cause_are_counted_separately(service: OperationsHealthService) -> None:
@@ -169,18 +266,6 @@ def test_per_candidate_failures_are_merged_without_candidate_results(service: Op
     assert not [name for name in ("n_holdings", "weights_hash", "cafe", "S1", "S2") if name in body]
 
 
-def test_a_later_alert_contradicts_a_clean_record(service: OperationsHealthService) -> None:
-    record = _record(service, "2026-12-22")
-    alert = service.settings.runtime_root / "paper/fresh_blind/ALERT.txt"
-    alert.write_text("2026-12-22T18:30:03\nLEDGER_CHAIN_BROKEN at record 12\n", encoding="utf-8")
-    pipeline = service.view(NOW)["pipeline"]
-    assert pipeline["status"] == "degraded"
-    assert pipeline["alert"]["problems"] == ["LEDGER_CHAIN_BROKEN at record 12"]
-    before_run = record.stat().st_mtime - 3600
-    os.utime(alert, (before_run, before_run))
-    assert service.view(NOW)["pipeline"]["status"] == "healthy"
-
-
 def _panel(service: OperationsHealthService, through: date) -> None:
     path = service.settings.runtime_root / "data/v7/silver/market_panel/market_panel.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -200,6 +285,21 @@ def test_a_daily_dataset_is_judged_by_what_the_last_run_needed(
     row = next(item for item in service.view(NOW.replace(hour=hour))["datasets"] if item["id"] == "market_panel")
     assert (row["status"], row["sessionsBehind"]) == (status, behind)
     assert row["coveredThrough"] == through.isoformat()
+
+
+def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(service: OperationsHealthService) -> None:
+    def halts() -> tuple[str, str]:
+        row = next(item for item in service.view(NOW)["datasets"] if item["id"] == "halt_evidence")
+        return row["coveredThrough"], row["sourcePath"].split("/")[-2]
+
+    pit = service.settings.runtime_root / "data/u0/pit"
+    for folder, manifest in (("suspension_fresh", {"snapshot_date_range": ["2026-07-27", "2026-12-17"]}),
+                             ("suspension_exchange", {"last_read": {"SSE": "2026-12-21", "SZSE": "2026-12-18"}})):
+        (pit / folder).mkdir()
+        (pit / folder / "suspension_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert halts() == ("2026-12-18", "suspension_exchange")
+    (pit / "suspension_exchange/suspension_manifest.json").unlink()
+    assert halts() == ("2026-12-17", "suspension_fresh")
 
 
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
@@ -227,3 +327,11 @@ def test_missing_calendar_is_unknown(service: OperationsHealthService) -> None:
     (service.settings.runtime_root / "data/u0/pit/trading_calendar.parquet").unlink()
     deadline = service.view(NOW)["deadlines"][0]
     assert (deadline["status"], deadline["date"], deadline["sessionsLeft"]) == ("unknown", None, None)
+
+
+def test_a_deadline_only_the_healthcheck_knows_is_shown(service: OperationsHealthService) -> None:
+    known = {"id": "trading_calendar_expiry", "date": "2026-12-31", "days_remaining": 9, "action": "extend"}
+    _healthcheck(service, deadlines=[known, {**known, "id": "vendor_contract", "date": "2026-12-24"}])
+    rows = service.view(NOW)["deadlines"]
+    assert [(row["id"], row["status"], row["sessionsLeft"]) for row in rows] == [
+        ("trading_calendar", "urgent", 7), ("vendor_contract", "urgent", 2)]

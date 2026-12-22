@@ -16,7 +16,13 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import pyarrow.parquet as pq
 
-from services.quant_api.adapters.pipeline_runs import STAGES, PipelineRun, PipelineRunReader
+from services.quant_api.adapters.pipeline_runs import (
+    STAGES,
+    Healthcheck,
+    PipelineRun,
+    PipelineRunReader,
+    read_healthcheck,
+)
 from services.quant_api.config import ApiSettings, project_relative
 
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -40,10 +46,9 @@ class DatasetSpec:
     id: str
     label: str
     feeds: str
-    #: Candidate artifacts; the one covering the latest date wins.
-    paths: tuple[str, ...]
-    #: Parquet column, or a dotted key into a JSON manifest.
-    date_field: str
+    #: Candidate artifacts, each with the parquet column or dotted JSON key that
+    #: holds its date. The one covering the latest date wins.
+    sources: tuple[tuple[str, str], ...]
     #: daily = the scheduled run needs it; reference = refreshed by hand, so only
     #: its age is judged; snapshot = certified as of a fixed date, never moves.
     cadence: str
@@ -51,19 +56,20 @@ class DatasetSpec:
 
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
-                ("data/v7/silver/market_panel/market_panel.parquet",), "trade_date", "daily"),
+                (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily"),
     DatasetSpec("forward_scores", "前向打分", "下单",
-                ("paper/fresh_blind/daily/composite_forward.parquet",), "trade_date", "daily"),
+                (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily"),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
-                ("data/u0/pit/st_manifest_v2.json",), "as_of", "daily"),
+                (("data/u0/pit/st_manifest_v2.json", "as_of"),), "daily"),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
-                ("data/u0/pit/suspension_fresh/suspension_manifest.json",), "snapshot_date_range.1", "daily"),
+                (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
+                 ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily"),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
-                ("data/u0/pit/corporate_actions_manifest.json",), "generated", "reference"),
+                (("data/u0/pit/corporate_actions_manifest.json", "generated"),), "reference"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
-                ("data/u0/security_master_manifest.json",), "generated", "reference"),
+                (("data/u0/security_master_manifest.json", "generated"),), "reference"),
     DatasetSpec("research_gold", "认证研究集 r29", "训练与回测",
-                ("data/gold/full_universe_r29/dataset.parquet",), "trade_date", "snapshot"),
+                (("data/gold/full_universe_r29/dataset.parquet", "trade_date"),), "snapshot"),
 )
 
 #: (pattern, code, what it means, next action, workstation path or None).
@@ -82,34 +88,64 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
      "查看当日日志，修复代码后重跑。", None),
 )
 
-_PANEL_PROBLEMS: tuple[tuple[str, str], ...] = (
+#: Healthcheck findings in reader's words; an unknown code is shown verbatim.
+_FINDINGS: tuple[tuple[str, str], ...] = (
     (r"INTERIOR_HOLES_UNEXPLAINED (\d+) \((\d+) symbols\)", "{1} 只股票共有 {0} 个无法解释的缺失交易日"),
     (r"SYMBOLS_STOPPED_WITHOUT_EVIDENCE (\d+)", "{0} 只股票停止更新，且没有停牌或退市证据"),
     (r"VENDOR_EMPTY_NO_EVIDENCE (\d+)", "{0} 只股票供应商返回空，且没有停牌证据"),
     (r"EXPECTED_SYMBOLS_NEVER_IN_WINDOW (\d+)", "{0} 只应有股票在窗口内从未出现"),
     (r"DATE_COVERAGE_BELOW_([\d.]+) on (\d+) sessions \(min ([\d.]+)\)", "{1} 个交易日覆盖率低于 {0}（最低 {2}）"),
     (r"ST_PROVENANCE_UNVERIFIED (\d+) rows", "{0} 行 ST 状态没有带日期的出处"),
+    (r"PANEL_STALE max=(\S+) (\d+) sessions", "面板只到 {0}，落后 {1} 个交易日"),
+    (r"^(\d{6}\.\w+) (\w+) (\d+) sessions (\S+)\.\.(\S+)", "{0} 被模拟器拒绝 {2} 个交易日，{3} 至 {4}（{1}）"),
+    (r"LEDGER_CHAIN_BROKEN at record (\d+)", "账本哈希链在第 {0} 条记录处断开"),
+    (r"STALE_DAILY_RECORD last=(\S+) age=(\d+)d", "最后一次运行是 {0}，已过 {1} 天"),
+    (r"CALENDAR_EXPIRES (\S+) \((-?\d+) days\)", "交易日历到 {0} 为止，还剩 {1} 天"),
+    (r"CALENDAR_PROVISIONAL from ([\d-]+)", "{0} 起的交易日还没有交易所公告支持"),
+    (r"EVIDENCE_NEVER_READ (\w+)", "{0} 从未完整读取"),
+    (r"EVIDENCE_STALE (\w+) as of (\S+)", "{0} 只更新到 {1}"),
+    (r"FIDELITY_CERT_MISSING_OR_FAILING", "打分一致性证书缺失或没有通过"),
 )
+
+_REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记"}
+_CHECK_LABELS = {
+    "ledger_chain": "账本哈希链",
+    "daily_run_recent": "当日是否运行",
+    "daily_run": "运行有失败步骤",
+    "orders": "下单",
+    "panel_freshness": "面板是否最新",
+    "panel_integrity": "面板是否完整",
+    "fidelity_certificate": "打分一致性证书",
+    "trading_calendar": "交易日历",
+    "exchange_evidence": "交易所停复牌与退市登记",
+    "auto_remediation": "自动补数",
+    "healthcheck": "健康检查自身",
+}
+#: Findings about one run, which the run's own record already states.
+_RUN_CHECKS = {"daily_run_recent", "daily_run", "orders"}
 
 
 class OperationsHealthService:
     def __init__(self, settings: ApiSettings) -> None:
         self.settings = settings
         self.runs = PipelineRunReader(settings.runtime_root / _PIPELINE / "daily")
+        self.health_record = settings.runtime_root / _PIPELINE / "health.json"
 
     def view(self, now: datetime | None = None) -> dict[str, Any]:
         moment = (now or datetime.now(timezone.utc)).astimezone(CHINA)
         sessions, calendar_error = self._sessions()
+        check = read_healthcheck(self.health_record, moment)
         return {
             "generatedAt": moment.isoformat(),
-            "pipeline": self._pipeline(moment, sessions),
+            "pipeline": self._pipeline(moment, sessions, check),
             "datasets": [self._dataset(spec, moment, sessions) for spec in DATASETS],
-            "deadlines": [self._calendar_deadline(moment, sessions, calendar_error)],
+            "deadlines": [self._calendar_deadline(moment, sessions, calendar_error),
+                          *self._other_deadlines(moment, sessions, check)],
         }
 
     # -- pipeline ---------------------------------------------------------
 
-    def _pipeline(self, moment: datetime, sessions: list[date]) -> dict[str, Any]:
+    def _pipeline(self, moment: datetime, sessions: list[date], check: Healthcheck) -> dict[str, Any]:
         records_dir = self._relative(self.runs.records_dir)
         try:
             runs = self.runs.runs()
@@ -120,15 +156,16 @@ class OperationsHealthService:
         expected = _expected_run(moment, sessions)
         base = {
             "expectedRunDate": expected.isoformat(), "runbook": RUNBOOK, "sourcePath": records_dir,
-            "latestRun": None, "outage": None, "cause": None, "panel": None, "alert": None,
+            "latestRun": None, "outage": None, "cause": None,
+            "healthcheck": self._healthcheck(check, _findings(check, None)),
         }
         if not runs:
             return {**base, "status": "unknown", "reason": reason,
                     "nextAction": _action("确认定时任务是否运行，并检查运行记录目录。", None)}
 
         latest = runs[-1]
-        alert = self._alert(latest)
-        status, reason = _judge(latest, expected, alert)
+        findings = _findings(check, latest)
+        status, reason = _judge(latest, expected, check, findings)
         cause = _cause(runs)
         action = _action(cause["action"], cause["path"]) if cause else None
         if action is None and status != "healthy":
@@ -148,39 +185,33 @@ class OperationsHealthService:
             "outage": _outage(runs),
             "cause": None if cause is None else {key: cause[key] for key in
                                                  ("code", "stage", "summary", "detail", "since", "runs", "blocking")},
-            "panel": _panel(latest),
-            "alert": alert,
+            "healthcheck": self._healthcheck(check, findings),
             "nextAction": action,
         }
 
-    def _alert(self, latest: PipelineRun) -> dict[str, Any] | None:
-        """The healthcheck's alert file, unless a later run has superseded it."""
-        path = self.settings.runtime_root / _PIPELINE / "ALERT.txt"
-        try:
-            lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-        except FileNotFoundError:
-            return None
-        except (OSError, UnicodeDecodeError) as exc:
-            return {"writtenAt": None, "problems": [f"告警文件不可读：{type(exc).__name__}"],
-                    "sourcePath": self._relative(path)}
-        if written < latest.recorded_at:
-            return None
-        return {"writtenAt": written.isoformat(), "problems": lines[1:] or lines,
-                "sourcePath": self._relative(path)}
+    def _healthcheck(self, check: Healthcheck, findings: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "status": check.status,
+            "reason": check.reason,
+            "generatedAt": check.generated_at.isoformat() if check.generated_at else None,
+            "lastWithoutFailures": check.last_without_failures,
+            "checks": len(check.checks),
+            "findings": findings,
+            "sourcePath": self._relative(self.health_record),
+        }
 
     # -- datasets ---------------------------------------------------------
 
     def _dataset(self, spec: DatasetSpec, moment: datetime, sessions: list[date]) -> dict[str, Any]:
         covered: date | None = None
-        source = self.settings.runtime_root / spec.paths[0]
+        source = self.settings.runtime_root / spec.sources[0][0]
         error = "产物不存在"
-        for relative in spec.paths:
+        for relative, date_field in spec.sources:
             path = self.settings.runtime_root / relative
             if not path.exists():
                 continue
             try:
-                found = _covered_through(path, spec.date_field)
+                found = _covered_through(path, date_field)
             except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
                 error = f"无法读取日期：{type(exc).__name__}"
                 continue
@@ -225,7 +256,7 @@ class OperationsHealthService:
             "id": "trading_calendar",
             "label": "交易日历最后一天",
             "consequence": "之后行情补数拒绝运行，每日流水线停止。",
-            "action": "用交易所休市公告延长日历。",
+            "action": "运行 scripts/u0_pit_intervals.py calendar --allow-network，用休市公告延长日历。",
             "sourcePath": self._relative(self.settings.runtime_root / _CALENDAR),
         }
         if not sessions:
@@ -233,16 +264,68 @@ class OperationsHealthService:
                     "consequence": error or "交易日历为空"}
         last = sessions[-1]
         left = sum(day > today for day in sessions)
-        status = ("expired" if last < today else "urgent" if left <= _URGENT_SESSIONS
-                  else "soon" if left <= _SOON_SESSIONS else "ok")
-        return {**row, "status": status, "date": last.isoformat(),
+        return {**row, "status": _deadline_status(last, today, left), "date": last.isoformat(),
                 "daysLeft": (last - today).days, "sessionsLeft": left}
+
+    def _other_deadlines(self, moment: datetime, sessions: list[date], check: Healthcheck) -> list[dict[str, Any]]:
+        """Deadlines the healthcheck knows and this view does not measure itself."""
+        today, rows = moment.date(), []
+        for item in check.deadlines:
+            if item["id"] == "trading_calendar_expiry":
+                continue
+            due = _as_date(item["date"])
+            left = sum(today < day <= due for day in sessions)
+            rows.append({
+                "id": item["id"], "label": item["id"], "consequence": "由健康检查登记。", "action": item["action"],
+                "sourcePath": self._relative(self.health_record), "status": _deadline_status(due, today, left),
+                "date": due.isoformat(), "daysLeft": (due - today).days, "sessionsLeft": left,
+            })
+        return rows
 
     def _relative(self, path: Path) -> str:
         return project_relative(self.settings, path)
 
 
-def _judge(latest: PipelineRun, expected: date, alert: dict[str, Any] | None) -> tuple[str, str]:
+def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
+           findings: list[dict[str, Any]]) -> tuple[str, str]:
+    """Healthy needs two proofs: a complete latest run and a current, clean healthcheck."""
+    status, reason = _judge_run(latest, expected)
+    if status == "failed":
+        return status, reason
+    if check.status != "unknown":
+        failed = [row["label"] for row in findings if row["state"] == "failed"]
+        if failed:
+            return "failed", "健康检查未通过：" + "、".join(failed)
+    if status == "unknown":
+        return status, reason
+    if check.status == "unknown":
+        return "unknown", check.reason or "健康检查状态未知"
+    if status == "healthy" and findings:
+        return "degraded", "健康检查有提醒：" + "、".join(row["label"] for row in findings)
+    return status, reason
+
+
+def _findings(check: Healthcheck, latest: PipelineRun | None) -> list[dict[str, Any]]:
+    """What the healthcheck adds to the latest run's own record."""
+    superseded = latest is not None and check.generated_at is not None and check.generated_at < latest.recorded_at
+    rows = []
+    for row in check.checks:
+        about_run, candidate = row["id"] in _RUN_CHECKS, row["id"].startswith("candidate_")
+        if row["state"] == "ok" or (superseded and (about_run or candidate)):
+            continue
+        if about_run and latest is not None and not latest.completed:
+            continue  # the stages and the outage already say it
+        rows.append({
+            "id": row["id"],
+            "label": f"候选 {row['id'].removeprefix('candidate_')} 下单与成交" if candidate
+            else _CHECK_LABELS.get(row["id"], row["title"]),
+            "state": row["state"], "since": row["since"], "days": row["days"],
+            "details": [_finding(text) for text in row["detail"]],
+        })
+    return rows
+
+
+def _judge_run(latest: PipelineRun, expected: date) -> tuple[str, str]:
     """failed > unknown > degraded > healthy, so nothing unmeasured reads as healthy."""
     if latest.run_date < expected:
         return "unknown", f"{expected.isoformat()} 没有运行记录，最后一次记录是 {latest.run_date.isoformat()}"
@@ -263,8 +346,6 @@ def _judge(latest: PipelineRun, expected: date, alert: dict[str, Any] | None) ->
     degraded = [stage for stage, state in states.items() if state != "ok"]
     if degraded:
         return "degraded", "、".join(labels[stage] for stage in degraded) + "不完整"
-    if alert:
-        return "degraded", "健康检查在本次运行后仍有告警"
     return "healthy", "所有阶段都已完成"
 
 
@@ -312,19 +393,12 @@ def _cause(runs: list[PipelineRun]) -> dict[str, Any] | None:
     }
 
 
-def _panel(latest: PipelineRun) -> dict[str, Any]:
-    return {
-        "state": latest.states["panel"],
-        "window": list(latest.panel_window) if latest.panel_window else None,
-        "problems": [_panel_problem(text) for text in latest.panel_problems],
-    }
-
-
-def _panel_problem(text: str) -> dict[str, str]:
-    for pattern, wording in _PANEL_PROBLEMS:
+def _finding(text: str) -> dict[str, str]:
+    for pattern, wording in _FINDINGS:
         match = re.search(pattern, text)
         if match:
-            values = [f"{int(value):,}" if value.isdigit() else value for value in match.groups()]
+            values = [f"{int(value):,}" if value.isdigit() else _REGISTERS.get(value, value)
+                      for value in match.groups()]
             return {"text": wording.format(*values), "raw": text}
     return {"text": text, "raw": text}
 
@@ -347,6 +421,12 @@ def _expected_run(moment: datetime, sessions: list[date]) -> date:
     return judged_through
 
 
+def _deadline_status(due: date, today: date, sessions_left: int) -> str:
+    if due < today:
+        return "expired"
+    return "urgent" if sessions_left <= _URGENT_SESSIONS else "soon" if sessions_left <= _SOON_SESSIONS else "ok"
+
+
 def _due_data_date(moment: datetime, sessions: list[date]) -> date | None:
     """The session whose data the most recent scheduled run needed (T-1 cadence)."""
     today = moment.date()
@@ -361,7 +441,8 @@ def _covered_through(path: Path, date_field: str) -> date:
         value: Any = json.loads(path.read_text(encoding="utf-8"))
         for key in date_field.split("."):
             value = value[int(key)] if isinstance(value, list) else value[key]
-        return _as_date(value)
+        # One date per exchange: the set is only as current as the oldest register.
+        return min(_as_date(day) for day in value.values()) if isinstance(value, dict) else _as_date(value)
     metadata = pq.ParquetFile(path).metadata
     column = metadata.schema.names.index(date_field)
     latest: date | None = None

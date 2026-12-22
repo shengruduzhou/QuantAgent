@@ -1,8 +1,9 @@
 """Reader for the daily paper pipeline's own health records.
 
-This is the only module that knows how `scripts/fresh_blind_daily.py` lays out
-`runtime/paper/fresh_blind/daily/<date>_health.json`. A new producer schema is a
-change here and nowhere else.
+This is the only module that knows how `runtime/paper/fresh_blind` lays them out:
+`daily/<date>_health.json` (one run, `scripts/fresh_blind_daily.py`) and
+`health.json` (the verdict on all checks, `scripts/fresh_blind_healthcheck.py`,
+schema in docs/OPERATIONS.md section 1).
 
 Blinding: these records hold run status, never candidate performance. Holdings
 counts and weight hashes are present in them and are deliberately not returned.
@@ -54,8 +55,6 @@ class PipelineRun:
     error: str | None = None
     #: Names the strict simulator refused, merged over candidates.
     blocking: tuple[dict[str, Any], ...] = ()
-    panel_problems: tuple[str, ...] = ()
-    panel_window: tuple[str, str] | None = None
     #: Why the record could not be read; None when it was.
     unreadable: str | None = None
 
@@ -97,6 +96,55 @@ class PipelineRunReader:
         return sorted(found, key=lambda run: run.run_date)
 
 
+HEALTH_SCHEMA = "fresh_health/1"
+_CHECK_STATES = {"OK": "ok", "WARN": "warning", "FAIL": "failed"}
+
+
+@dataclass(frozen=True)
+class Healthcheck:
+    """The healthcheck's own verdict, or the reason there is none to rely on."""
+
+    #: ok | warning | failed | unknown
+    status: str
+    #: Why the status is unknown; None otherwise.
+    reason: str | None = None
+    generated_at: datetime | None = None
+    last_without_failures: str | None = None
+    checks: tuple[dict[str, Any], ...] = ()
+    deadlines: tuple[dict[str, Any], ...] = ()
+
+
+def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
+    """A missing, unreadable, unrecognised or overdue record is unknown, never ok."""
+    try:
+        record = _mapping(json.loads(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return Healthcheck("unknown", "健康检查没有写出记录")
+    except (OSError, ValueError) as exc:
+        return Healthcheck("unknown", f"健康检查记录不可读（{type(exc).__name__}）")
+    if record.get("schema_version") != HEALTH_SCHEMA:
+        return Healthcheck("unknown", f"不认识健康检查记录的版本（{record.get('schema_version')}）")
+    try:
+        generated_at = datetime.fromisoformat(record["generated_at"])
+        overdue = now > datetime.fromisoformat(record["stale_after"])
+        checks = tuple({
+            "id": str(row["id"]), "title": str(row["title"]), "state": _CHECK_STATES[row["status"]],
+            "since": row["since"], "days": row["consecutive_failures"], "detail": [str(text) for text in row["detail"]],
+        } for row in record["checks"])
+        deadlines = tuple({key: row[key] for key in ("id", "date", "days_remaining", "action")}
+                          for row in record["deadlines"])
+        states = {_CHECK_STATES[record["overall"]], *(row["state"] for row in checks)}
+    except (KeyError, TypeError, ValueError) as exc:
+        return Healthcheck("unknown", f"健康检查记录的字段缺失或无法识别（{type(exc).__name__}: {exc}）")
+    if not checks:
+        return Healthcheck("unknown", "健康检查记录里没有任何检查")
+    status = next(state for state in ("failed", "warning", "ok") if state in states)
+    return Healthcheck(
+        "unknown" if overdue else status,
+        "健康检查没有按时更新" if overdue else None,
+        generated_at, record.get("last_without_failures"), checks, deadlines)
+
+
 def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -109,9 +157,6 @@ def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
     states = {stage: stage_state(value) for stage, value in raw.items()}
     steps = record.get("steps") if isinstance(record.get("steps"), dict) else {}
     error_stage, error = _first_error(steps, states)
-    integrity = _mapping(_mapping(steps.get("freshness")).get("integrity"))
-    window = integrity.get("window")
-    problems = record.get("panel_integrity_problems") or integrity.get("problems") or []
     return PipelineRun(
         run_date=run_date,
         path=path,
@@ -121,8 +166,6 @@ def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
         error_stage=error_stage,
         error=error,
         blocking=_blocking(steps),
-        panel_problems=tuple(str(item) for item in problems if item),
-        panel_window=(str(window[0]), str(window[1])) if isinstance(window, list) and len(window) == 2 else None,
     )
 
 
