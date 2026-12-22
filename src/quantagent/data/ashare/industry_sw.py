@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 
+import numpy as np
 import pandas as pd
 
 from quantagent.data.ashare.http import HttpClient
@@ -36,7 +37,7 @@ COLUMNS = ["symbol", "industry", "industry_code", "system", "start_date", "end_d
 
 
 class IndustrySourceError(RuntimeError):
-    """The vendor answer cannot be turned into a trustworthy history."""
+    """The vendor answer or a stored table is not a trustworthy dated history."""
 
 
 def download(client: HttpClient, name: str) -> tuple[bytes, str]:
@@ -116,5 +117,46 @@ def build_intervals(history: pd.DataFrame, level1: dict[str, dict[str, str]],
     return pd.DataFrame(rows, columns=COLUMNS[:10])
 
 
+def industry_codes(membership: pd.DataFrame, dates: pd.DatetimeIndex, symbols: pd.Index,
+                   ) -> tuple[np.ndarray, tuple[str, ...]]:
+    """Dated industry membership as ``(T, N)`` codes (``-1`` = unknown) plus industry names.
+
+    ``membership`` needs ``symbol, industry, start_date, end_date`` (NaT = still open, else
+    inclusive) and ``available_at``. A row applies from the later of start and availability, so
+    a snapshot taken at one date says nothing about earlier dates. The old row stays in force until
+    an adjoining successor is usable: ending it earlier would announce a change nobody knew of.
+    """
+    required = ["symbol", "industry", "start_date", "end_date", "available_at"]
+    missing = [c for c in required if c not in membership.columns]
+    if missing:
+        raise IndustrySourceError(f"industry membership lacks {missing}; an undated map is look-ahead")
+    table = membership[required].copy()
+    for column in required[2:]:
+        table[column] = pd.to_datetime(table[column])
+    if table[["symbol", "industry", "start_date", "available_at"]].isna().any().any():
+        raise IndustrySourceError("industry membership has rows without symbol, industry or dates")
+    names = tuple(sorted(table["industry"].astype(str).unique()))
+    out = np.full((len(dates), len(symbols)), -1, dtype=np.int16)
+    table["code"] = pd.Index(names).get_indexer(table["industry"].astype(str))
+    table["column"] = symbols.get_indexer(table["symbol"].astype(str))
+    table["start"] = dates.searchsorted(table["start_date"].to_numpy())
+    table["usable"] = dates.searchsorted(table[["start_date", "available_at"]].max(axis=1).to_numpy())
+    table["stop"] = np.where(table["end_date"].isna(), len(dates),
+                             dates.searchsorted(table["end_date"].to_numpy(), side="right"))
+    for j, rows in table[table["column"] >= 0].groupby("column", sort=False):
+        rows = rows.sort_values("start_date", kind="stable")
+        ends, starts = rows["end_date"], rows["start_date"].shift(-1)
+        if (starts.notna() & (ends.isna() | (ends > starts) | (rows["start_date"] == starts))).any():
+            raise IndustrySourceError(f"{symbols[j]} has overlapping industry intervals")
+        superseded = len(dates)                     # first session a later row is usable
+        following = len(dates) + 1
+        for row in rows.iloc[::-1].itertuples(index=False):
+            adjoining = following <= row.stop
+            out[row.usable:superseded if adjoining else min(row.stop, superseded), j] = row.code
+            superseded, following = min(superseded, row.usable), row.start
+    return out, names
+
+
 __all__ = ["ASSUMED_LAG", "COLUMNS", "FILES", "IndustrySourceError", "SWITCH_2014", "SWITCH_2021",
-           "attach_availability", "build_intervals", "download", "parse_history", "parse_level1"]
+           "attach_availability", "build_intervals", "download", "industry_codes", "parse_history",
+           "parse_level1"]

@@ -340,3 +340,10 @@ change in the fix; that was corrected before C2 was built. C2 was scored once.
   **HS 0.05 / 0.11 / 0.07, 5 of 15**; LW 0.16 / 0.21 / 0.16, 2 of 15; SI 1.05 / 1.18 / 1.24, 4 of 15
   (its bias for dollar-neutral portfolios is about 4). HS still under-forecasts: equal-weight bias
   1.06 at h = 1 overall, 1.52 in early 2020 and 2.32 in early 2024. For reference C1 is 0.02 / 0.04 / 0.02, 6 of 15.
+- *Code*: the model was removed from the tree after the rejection. The last version that produced these
+  numbers is commit `6bf2555`; it rebuilds the full history in about a minute, so the model artifacts are
+  not kept. The reports and daily scores stay in `runtime/reports/risk_model/ENG_RISK33/`. The dated
+  industry lookup moved unchanged to `quantagent.data.ashare.industry_sw.industry_codes`.
+- *Second check*: the lead recomputed the stress bias, the paired QLIKE differences and the realised
+  minimum-variance volatility ratios from the stored daily scores with a separate bootstrap; every point
+  estimate agrees and none of the recomputed comparisons changes its verdict.

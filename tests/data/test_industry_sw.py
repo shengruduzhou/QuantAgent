@@ -5,11 +5,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pytest
 
 from quantagent.data.ashare.industry_sw import (
-    SWITCH_2014, SWITCH_2021, attach_availability, build_intervals)
-from quantagent.risk.factor_inputs import industry_codes
+    SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes)
 
 LEVEL1 = {"SW2014": {"220101": "化工", "210101": "采掘", "270101": "电子"},
           "SW2021": {"220101": "基础化工", "750101": "石油石化", "270101": "电子"}}
@@ -17,7 +18,7 @@ LEVEL1 = {"SW2014": {"220101": "化工", "210101": "采掘", "270101": "电子"}
 
 def history(*rows: tuple[str, str, str, str]) -> pd.DataFrame:
     frame = pd.DataFrame(rows, columns=["symbol", "inclusion", "industry_code", "updated"])
-    return frame.assign(inclusion=pd.to_datetime(frame["inclusion"], format="ISO8601"), 
+    return frame.assign(inclusion=pd.to_datetime(frame["inclusion"], format="ISO8601"),
                         updated=pd.to_datetime(frame["updated"], format="ISO8601"))
 
 
@@ -74,7 +75,7 @@ def test_later_inclusion_wins_even_if_an_older_row_becomes_usable_afterwards():
     assert in_force(table, "A.SZ", "2018-12-28") == "SW2014:采掘"
 
 
-def test_risk_model_interface_accepts_the_table():
+def test_as_of_lookup_accepts_the_published_table():
     table = build_intervals(history(
         ("A.SH", "2010-01-04", "210101", "2015-10-27"), ("A.SH", "2021-07-30", "750101", "2021-07-31 16:18"),
         ("B.SZ", "2020-08-03 09:00", "270101", "2020-08-05 10:00")), LEVEL1)
@@ -83,6 +84,37 @@ def test_risk_model_interface_accepts_the_table():
     label = [[names[c] if c >= 0 else None for c in row] for row in codes]
     assert label == [["SW2014:采掘", None, None], ["SW2014:采掘", "SW2014:电子", None],
                      ["SW2014:采掘", "SW2014:电子", None], ["SW2021:石油石化", "SW2021:电子", None]]
+
+
+def test_a_late_reclassification_carries_the_old_industry_until_it_is_public():
+    dates = pd.bdate_range("2020-01-01", periods=10)
+    rows = pd.DataFrame({
+        "symbol": ["A.SZ", "A.SZ", "B.SZ", "B.SZ", "C.SZ", "C.SZ"], "industry": ["x", "y"] * 3,
+        "start_date": [dates[0], dates[4], dates[0], dates[4], dates[0], dates[6]],
+        "end_date": [dates[3], pd.NaT, dates[4], pd.NaT, dates[3], pd.NaT],   # B: end equals next start
+        "available_at": [dates[0], dates[7], dates[0], dates[4], dates[0], dates[6]]})
+    codes, _ = industry_codes(rows, dates, pd.Index(["A.SZ", "B.SZ", "C.SZ"]))
+    np.testing.assert_array_equal(codes[:, 0], [0] * 7 + [1] * 3)
+    np.testing.assert_array_equal(codes[:, 1], [0] * 4 + [1] * 6)
+    np.testing.assert_array_equal(codes[:, 2], [0] * 4 + [-1] * 2 + [1] * 4)  # a declared gap stays a gap
+
+
+def test_industry_membership_must_be_dated():
+    dates = pd.bdate_range("2020-01-01", periods=10)
+    symbols = pd.Index(["A.SZ", "B.SZ", "C.SZ"])
+    rows = pd.DataFrame({
+        "symbol": ["A.SZ", "A.SZ", "B.SZ"], "industry": ["x", "y", "y"],
+        "start_date": [dates[0], dates[4], dates[0]], "end_date": [dates[3], pd.NaT, pd.NaT],
+        "available_at": [dates[0], dates[4], dates[7]]})
+    codes, names = industry_codes(rows, dates, symbols)
+    assert names == ("x", "y")
+    np.testing.assert_array_equal(codes[:, 0], [0] * 4 + [1] * 6)
+    np.testing.assert_array_equal(codes[:, 1], [-1] * 7 + [1] * 3)     # known only once available
+    assert (codes[:, 2] == -1).all()
+    with pytest.raises(IndustrySourceError, match="look-ahead"):
+        industry_codes(rows[["symbol", "industry"]], dates, symbols)
+    with pytest.raises(IndustrySourceError, match="overlapping"):
+        industry_codes(rows.assign(end_date=pd.NaT), dates, symbols)
 
 
 def test_script_refuses_the_quarantine_window(tmp_path):
