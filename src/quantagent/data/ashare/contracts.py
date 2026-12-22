@@ -159,12 +159,36 @@ TRADING_CALENDAR = DatasetContract(
     notes="exchange session calendar used for missing-session detection",
 )
 
+EOD_SNAPSHOT_BARS = DatasetContract(
+    name="eod_snapshot_bars",
+    key_columns=("symbol", "trade_date"),
+    value_columns=("open", "high", "low", "close", "prev_close", "volume", "amount",
+                   "after_hours_volume", "after_hours_amount", "quote_time"),
+    price_unit=PRICE_CNY,
+    volume_unit=VOLUME_SHARES,
+    amount_unit=AMOUNT_CNY,
+    adjustment=ADJUST_NONE,
+    notes="one closed session of the whole market from Tencent quotes; traded names only; "
+          "NOT a panel source until ENG_EOD1 is ACCEPTED",
+)
+
+SECURITY_DAY_EVIDENCE = DatasetContract(
+    name="security_day_evidence",
+    key_columns=("symbol", "trade_date"),
+    value_columns=("security_name", "risk_warning", "st_kind", "delisting_period",
+                   "trading_status", "vendor_status", "prev_close", "limit_up", "limit_down",
+                   "float_shares", "total_shares", "quote_time"),
+    price_unit=PRICE_CNY,
+    notes="dated observation of name, halt state, limit prices and share counts; "
+          "available_at is the retrieval time, never earlier",
+)
+
 CONTRACTS: Mapping[str, DatasetContract] = {
     c.name: c
     for c in (
         DAILY_BARS, MINUTE_BARS, ADJUST_FACTORS, CORPORATE_ACTIONS,
         SUSPENSION_INTERVALS, ST_INTERVALS, SECURITY_MASTER, QUOTES,
-        MONEY_FLOW, TRADING_CALENDAR,
+        MONEY_FLOW, TRADING_CALENDAR, EOD_SNAPSHOT_BARS, SECURITY_DAY_EVIDENCE,
     )
 }
 
