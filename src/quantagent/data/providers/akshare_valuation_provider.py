@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import time
+import warnings
 
 import pandas as pd
 
@@ -92,6 +93,15 @@ def _ensure_akshare(allow_network: bool):
     return ak
 
 
+def _symbols_from_codes(codes: pd.Series) -> pd.Series:
+    """Canonical symbols; a malformed vendor code becomes missing and is logged."""
+    text = codes.astype(str).str.strip()
+    good = text.str.fullmatch(r"\d{1,6}")        # vendors drop leading zeros
+    if not good.all():
+        warnings.warn(f"{int((~good).sum())} malformed codes dropped: {text[~good].head(5).tolist()}", stacklevel=2)
+    return text.where(good).map(_suffix_from_code, na_action="ignore")
+
+
 def _suffix_from_code(code: str) -> str:
     code = str(code).zfill(6)
     return f"{code}.{exchange_suffix(code)}"
@@ -145,7 +155,8 @@ class AkShareUniverseProvider:
                 "名称": "name",
             }
         ).copy()
-        frame["symbol"] = frame["symbol_raw"].apply(_suffix_from_code)
+        frame["symbol"] = _symbols_from_codes(frame["symbol_raw"])
+        frame = frame.dropna(subset=["symbol"])
         frame["exchange"] = frame["symbol"].str.split(".").str[-1]
         if "list_date" not in frame.columns:
             frame["list_date"] = pd.NaT
@@ -406,8 +417,8 @@ class AkShareValuationProvider:
         keep = [c for c in keep_candidates if c in frame.columns]
         data = frame[keep].rename(columns=_VALUATION_RENAME).copy()
         if "symbol_raw" in data.columns:
-            data["symbol"] = data["symbol_raw"].astype(str).apply(_suffix_from_code)
-            data = data.drop(columns=["symbol_raw"])
+            data["symbol"] = _symbols_from_codes(data["symbol_raw"])
+            data = data.dropna(subset=["symbol"]).drop(columns=["symbol_raw"])
         data["trade_date"] = observed_at.tz_localize(None).normalize()
         data["available_at"] = observed_at.isoformat()
         for column in (
@@ -671,8 +682,7 @@ class AkShareSectorProvider:
             )
             if code_col is None:
                 continue
-            for raw_code in members[code_col].astype(str):
-                symbol = _suffix_from_code(raw_code)
+            for symbol in _symbols_from_codes(members[code_col]).dropna():
                 if symbols_filter is not None and symbol not in symbols_filter:
                     continue
                 rows.append(
