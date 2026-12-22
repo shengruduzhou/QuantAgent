@@ -48,6 +48,13 @@ HOST_MIN_INTERVAL: dict[str, float] = {
     "vip.stock.finance.sina.com.cn": 0.5,
     "query.sse.com.cn": 0.5,
     "www.szse.cn": 0.5,
+    # Measured 2026-12-22/23 from this host, with no throttling observed: cninfo
+    # answered 15 announcement queries/s, Sina's statement endpoint 6 real payloads/s
+    # (~2 MB each, ~170 kB gzipped). Paced well below both.
+    "www.cninfo.com.cn": 0.25,
+    "static.cninfo.com.cn": 0.25,
+    "quotes.sina.cn": 0.25,
+    "reportapi.eastmoney.com": 0.5,
 }
 DEFAULT_MIN_INTERVAL = 0.3
 
@@ -128,6 +135,17 @@ class HttpClient:
     def get(self, url: str, params: Mapping[str, Any] | None = None,
             headers: Mapping[str, str] | None = None,
             encoding: str | None = None) -> FetchOutcome:
+        return self._request("GET", url, params=params, headers=headers, encoding=encoding)
+
+    def post(self, url: str, data: Mapping[str, Any],
+             headers: Mapping[str, str] | None = None) -> FetchOutcome:
+        """Form POST with the same pacing, retries and classification as ``get``."""
+        return self._request("POST", url, data=data, headers=headers)
+
+    def _request(self, method: str, url: str, *, params: Mapping[str, Any] | None = None,
+                 data: Mapping[str, Any] | None = None,
+                 headers: Mapping[str, str] | None = None,
+                 encoding: str | None = None) -> FetchOutcome:
         host = urlparse(url).netloc
         started = time.monotonic()
         last_error: str | None = None
@@ -135,8 +153,8 @@ class HttpClient:
         for attempt in range(1, self.max_attempts + 1):
             self.rate_limit_waits += _PACER.wait(host)
             try:
-                resp = self._session.get(url, params=params, headers=dict(headers or {}),
-                                         timeout=self.timeout)
+                resp = self._session.request(method, url, params=params, data=data,
+                                             headers=dict(headers or {}), timeout=self.timeout)
                 status = resp.status_code
                 if encoding:
                     resp.encoding = encoding
@@ -171,7 +189,14 @@ class HttpClient:
 
     def get_json(self, url: str, params: Mapping[str, Any] | None = None,
                  headers: Mapping[str, str] | None = None) -> FetchOutcome:
-        outcome = self.get(url, params=params, headers=headers)
+        return self._decode_json(self.get(url, params=params, headers=headers))
+
+    def post_json(self, url: str, data: Mapping[str, Any],
+                  headers: Mapping[str, str] | None = None) -> FetchOutcome:
+        return self._decode_json(self.post(url, data, headers=headers))
+
+    @staticmethod
+    def _decode_json(outcome: FetchOutcome) -> FetchOutcome:
         if not outcome.ok:
             return outcome
         try:
