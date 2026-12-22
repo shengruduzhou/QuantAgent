@@ -260,7 +260,11 @@ def cmd_audit_compare(args) -> None:
 
 def cmd_fetch_filings(args) -> None:
     first = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
-    first = first[first["report_period"] >= args.since].sort_values("ann_date", ascending=False)
+    first = first[first["report_period"] >= args.since]
+    gone = load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"]
+    # delisted names first, then annual reports, then the rest, newest first
+    first = first.assign(_order=np.where(first["symbol"].isin(gone), 0, np.where(first["report_type"].eq("annual"), 1, 2)))
+    first = first.sort_values(["_order", "ann_date"], ascending=[True, False])
     jobs = list(zip(first["announcementId"], first["document_url"], first["report_type"]))
     print(filing_store.fetch_filings(jobs, args.root / "_raw" / "filings.sqlite",
                                      threads=args.threads, workers=args.workers))

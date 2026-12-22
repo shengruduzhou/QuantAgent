@@ -31,7 +31,8 @@ _TYPE_PATTERNS = (
     ("annual", re.compile(r"年度报告|年报|年度报|年年度")),
 )
 _NOTICE = re.compile(r"公告|说明|意见|提示|决议|通知|声明|回复|函|附件|审计报告|专项|制度|补充资料|更正事项|承诺|事项")
-_FOREIGN = re.compile(r"英文|境外|H股|Ｈ股|国际|[A-Za-z]{6,}")
+# "国际" alone is part of many company names (中国国际航空, 中芯国际), never a language mark
+_FOREIGN = re.compile(r"英文|境外|H股|Ｈ股|国际(?:财务报告|会计)?准则|^[^\u4e00-\u9fff]*[A-Za-z]{6,}[^\u4e00-\u9fff]*$")
 _REVISED = re.compile(r"更正|修订|修正|更新|修改|调整后|补充|补正|订正|[更修改]后")
 _REPORT_BODY = re.compile(r"报告|年报|季报|中报|半年报")
 
@@ -68,7 +69,7 @@ def _first_type(text: str) -> str | None:
 
 def classify_title(title: object) -> dict[str, object]:
     """``doc_kind`` in {full, abstract, notice, foreign, other}, plus flags."""
-    text = _clean(title)
+    text = re.sub(r"^公告[\d\-—第号]+", "", _clean(title))      # 公告2022-013（…2022年第一季度报告）
     revised, cancelled = bool(_REVISED.search(text)), "取消" in text
     if _FOREIGN.search(text):
         kind = "foreign"

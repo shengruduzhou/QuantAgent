@@ -198,6 +198,18 @@ def test_title_periods(title, expected):
     assert disclosures.title_periods(title) == expected
 
 
+@pytest.mark.parametrize("title, kind", [
+    ("中国国际航空股份有限公司2021年第三季度报告", "full"),       # a name, not a foreign-language filing
+    ("中芯国际2020年年度报告摘要", "abstract"),
+    ("公告2022-013（中国第一重型机械股份公司2022年第一季度报告）", "full"),
+    ("2020 Annual Report", "foreign"),
+    ("2010年年度报告（英文版）", "foreign"),
+    ("2010年年度报告（国际财务报告准则）", "foreign"),
+])
+def test_foreign_language_filings_are_told_from_company_names(title, kind):
+    assert disclosures.classify_title(title)["doc_kind"] == kind
+
+
 # -- adapters: offline payload shapes ----------------------------------------
 
 class _Client:
