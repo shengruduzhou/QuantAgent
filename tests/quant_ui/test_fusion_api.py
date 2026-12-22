@@ -1,12 +1,15 @@
-"""API contract for the factor-fusion workstation surface."""
+"""API contract for the factor-fusion page."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
+import pytest
 
 from services.quant_api.app import create_app
+from services.quant_api.config import CERTIFIED_DATASET
 from services.quant_api.services.container import ServiceContainer
 from services.quant_api.services.jobs import COMMANDS
 
@@ -20,91 +23,199 @@ def request(app, method: str, url: str, **kwargs):
     return asyncio.run(run())
 
 
-def _first_run_id(app) -> str:
-    payload = request(app, "GET", "/api/fusion/runs").json()
-    assert payload["status"] == "ready"
-    return payload["data"][0]["id"]
+def _detail(settings, run_id: str = "fixture_search") -> dict:
+    return request(create_app(settings), "GET", f"/api/fusion/runs/{run_id}").json()["data"]
 
 
-def test_fusion_runs_list_reports_search_provenance(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    payload = request(app, "GET", "/api/fusion/runs").json()
-    assert payload["status"] == "ready"
-    run = payload["data"][0]
-    assert run["nTrials"] == 4
-    assert run["contentHash"] == "abcdef0123456789"
-    assert run["benchmarkMode"] == "index:000300.SH"
-    assert run["frontierSize"] == 2
-    assert run["factorNames"] == ["alpha001", "alpha002"]
+def _gates(detail: dict) -> dict[str, dict]:
+    return {gate["name"]: gate for gate in detail["acceptance"]["gates"]}
 
 
-def test_fusion_run_detail_marks_frontier_and_preference_rank(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = _first_run_id(app)
-    payload = request(app, "GET", f"/api/fusion/runs/{run_id}").json()
-    assert payload["status"] == "ready"
-    by_id = {item["id"]: item for item in payload["data"]["candidates"]}
-    assert by_id["ic_weighted"]["onFrontier"] is True
-    assert by_id["ic_weighted"]["preferenceRank"] == 0
-    assert by_id["random_00"]["onFrontier"] is False
-    assert by_id["random_00"]["preferenceRank"] is None
-    assert by_id["random_00"]["isControl"] is True
+def _edit(settings, name: str, change) -> None:
+    path = settings.runtime_root / "reports" / "fusion" / "fixture_search" / name
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    change(payload)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-def test_fusion_nav_returns_one_column_per_candidate(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = _first_run_id(app)
-    payload = request(app, "GET", f"/api/fusion/runs/{run_id}/nav").json()
-    assert payload["status"] == "ready"
-    assert set(payload["data"][0]) == {"trade_date", "ic_weighted", "equal", "random_00"}
+def _set_check(settings, name: str, *, observed, passed: bool) -> None:
+    def change(promotion: dict) -> None:
+        next(item for item in promotion["checks"] if item["name"] == name).update(observed=observed, passed=passed)
 
-
-def test_fusion_compare_rejects_more_than_four_candidates(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = _first_run_id(app)
-    response = request(
-        app,
-        "GET",
-        f"/api/fusion/runs/{run_id}/compare?candidates=a,b,c,d,e",
-    )
-    assert response.status_code == 422
-
-
-def test_fusion_compare_returns_only_requested_candidates(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = _first_run_id(app)
-    payload = request(
-        app,
-        "GET",
-        f"/api/fusion/runs/{run_id}/compare?candidates=ic_weighted,equal",
-    ).json()
-    assert [item["id"] for item in payload["data"]["candidates"]] == ["ic_weighted", "equal"]
-
-
-def test_fusion_compare_404s_on_unknown_candidate(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = _first_run_id(app)
-    response = request(
-        app, "GET", f"/api/fusion/runs/{run_id}/compare?candidates=does_not_exist"
-    )
-    assert response.status_code == 404
-
-
-def test_fusion_run_404s_on_unknown_id(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    assert request(app, "GET", "/api/fusion/runs/nope").status_code == 404
-
-
-def test_empty_runtime_reports_actionable_empty_state(empty_quant_ui_settings) -> None:
-    app = create_app(empty_quant_ui_settings)
-    payload = request(app, "GET", "/api/fusion/runs").json()
-    assert payload["status"] == "empty"
-    assert payload["issues"][0]["code"] == "no_fusion_runs"
+    _edit(settings, "promotion_gate.json", change)
 
 
 # --------------------------------------------------------------------------- #
-# Governed launch contract                                                    #
+# Reading a search                                                            #
 # --------------------------------------------------------------------------- #
+
+
+def test_a_search_is_named_by_its_directory(quant_ui_settings) -> None:
+    app = create_app(quant_ui_settings)
+    [run] = request(app, "GET", "/api/fusion/runs").json()["data"]
+    assert run["id"] == "fixture_search"
+    assert run["path"] == "runtime/reports/fusion/fixture_search"
+    assert run["evaluation"] == {"start": "2023-07-10", "end": "2024-12-31"}
+    assert run["preferred"] == {"id": "ic_weighted", "label": "IC 加权", "isControl": False, "excessReturn": 0.14}
+    assert (run["standing"], run["nTrials"]) == ("passed", 4)
+
+
+@pytest.mark.parametrize(("preferred", "change", "headline"), [
+    ("ic_weighted", {}, "融合跑赢了最好的单因子"),
+    ("ic_weighted", {"single_alpha002": 0.14}, "融合没有跑赢最好的单因子"),
+    ("ic_weighted", {"ic_weighted": -0.02, "single_alpha002": -0.04}, "融合比单因子好，但没有跑赢基准"),
+    ("equal", {}, "对照方案胜出：等权基线。融合没有带来增量"),
+    ("ic_weighted", {"single_alpha002": None}, "没有单因子基准，不能判断融合有没有用"),
+    ("ic_weighted", {"ic_weighted": None}, "没有方案产生样本外结果"),
+])
+def test_the_headline_compares_the_blend_with_the_best_single_factor(quant_ui_settings, preferred, change, headline) -> None:
+    def update(candidates: list[dict]) -> None:
+        for item in candidates:
+            if item["id"] in change:
+                value = change[item["id"]]
+                item["metrics"].update({"observations": 0} if value is None else {"excessReturn": value})
+
+    _edit(quant_ui_settings, "fusion_candidates.json", update)
+    _edit(quant_ui_settings, "promotion_gate.json", lambda gate: gate.update(preferredCandidate=preferred))
+    assert _detail(quant_ui_settings)["headline"] == headline
+
+
+def test_only_a_search_directly_inside_the_root_is_served(quant_ui_settings) -> None:
+    assert request(create_app(quant_ui_settings), "GET", "/api/fusion/runs/nope").status_code == 404
+    root = quant_ui_settings.runtime_root / "reports" / "fusion"
+    for directory in (root, root.parent):
+        (directory / "manifest.json").write_text((root / "fixture_search" / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+    fusion = ServiceContainer.create(quant_ui_settings).fusion
+    for run_id in ("..", ".", "", "../fusion/fixture_search", str(root / "fixture_search")):
+        with pytest.raises(KeyError):
+            fusion.detail(run_id)
+
+
+def test_no_search_is_an_empty_list(empty_quant_ui_settings) -> None:
+    payload = request(create_app(empty_quant_ui_settings), "GET", "/api/fusion/runs").json()
+    assert (payload["status"], payload["data"]) == ("empty", [])
+
+
+def test_candidates_follow_the_searches_ranking_then_excess(quant_ui_settings) -> None:
+    detail = _detail(quant_ui_settings)
+    assert [item["id"] for item in detail["candidates"]] == ["ic_weighted", "equal", "single_alpha002", "random_00"]
+    assert [item["onFrontier"] for item in detail["candidates"]] == [True, True, False, False]
+    assert detail["trials"] == {"run": 4, "prior": None, "cumulative": 150}
+
+
+def test_checks_state_what_was_measured_and_required(quant_ui_settings) -> None:
+    gates = _gates(_detail(quant_ui_settings))
+    assert (gates["pbo"]["measured"], gates["pbo"]["requirement"]) == ("0.180", "不超过 0.25")
+    assert gates["dsr_probability"]["requirement"] == "至少 0.95"
+    assert {gate["outcome"] for gate in gates.values()} == {"passed"}
+
+
+def test_a_vanishing_probability_is_written_for_people(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "dsr_probability", observed=5.4e-10, passed=False)
+    assert _detail(quant_ui_settings)["standingReasons"] == ["按试验次数校正后的 Sharpe 概率（DSR）：小于 0.001，要求至少 0.95"]
+
+
+def test_a_single_factor_scheme_is_named_in_words(quant_ui_settings) -> None:
+    _edit(quant_ui_settings, "fusion_candidates.json", lambda candidates: candidates[-1].update(weights={"ret_5d": 1.0}))
+    labels = {item["id"]: item["label"] for item in _detail(quant_ui_settings)["candidates"]}
+    assert (labels["single_alpha002"], labels["ic_weighted"]) == ("单因子：5 日涨跌幅", "IC 加权")
+
+
+def test_a_typed_symbol_is_not_a_benchmark(quant_ui_settings) -> None:
+    """The command passes ``explicit_benchmark`` on the symbol even when it read no index series."""
+    _edit(quant_ui_settings, "fusion_summary.json", lambda summary: summary.update(benchmarkMode="universe_equal_weight"))
+    detail = _detail(quant_ui_settings)
+    assert _gates(detail)["explicit_benchmark"]["outcome"] == "unmeasured"
+    assert detail["standing"] == "unverified"
+    assert any("股票池等权" in note for note in detail["caveats"])
+
+
+def test_an_unstated_holdout_is_not_a_failure_and_not_a_pass(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "untouched_holdout", observed=False, passed=False)
+    detail = _detail(quant_ui_settings)
+    assert _gates(detail)["untouched_holdout"]["outcome"] == "unmeasured"
+    assert (detail["standing"], detail["standingReasons"]) == ("unverified", ["没有测量：最终留出段没有用过"])
+
+
+def test_a_missed_check_fails_the_search_with_the_reason(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "pbo", observed=0.41, passed=False)
+    _set_check(quant_ui_settings, "spa_p_value", observed=None, passed=False)
+    detail = _detail(quant_ui_settings)
+    assert detail["standing"] == "failed"
+    assert detail["standingReasons"] == ["过拟合概率（PBO）：0.410，要求不超过 0.25"]
+    assert _gates(detail)["spa_p_value"]["measured"] == "没有测量"
+
+
+def test_a_search_without_checks_is_never_a_pass(quant_ui_settings) -> None:
+    (quant_ui_settings.runtime_root / "reports/fusion/fixture_search/promotion_gate.json").unlink()
+    detail = _detail(quant_ui_settings)
+    assert (detail["standing"], detail["acceptance"]) == ("unverified", None)
+
+
+def test_a_search_judged_on_a_quarantined_window_is_withdrawn(quant_ui_settings) -> None:
+    _edit(quant_ui_settings, "fusion_summary.json", lambda summary: summary["foldWindows"][-1].update(testEnd="2025-12-31"))
+    detail = _detail(quant_ui_settings)
+    assert detail["standing"] == "withdrawn"
+    assert "隔离窗" in detail["standingReasons"][0]
+
+
+def test_caveats_name_the_cost_actually_charged(quant_ui_settings) -> None:
+    """The cost is charged once per replaced holding, so 8 bps is a third of the standard rates."""
+    assert not any("标准费率" in note for note in _detail(quant_ui_settings)["caveats"])
+    _edit(quant_ui_settings, "fusion_summary.json", lambda summary: summary.update(transactionCostBps=8.0))
+    notes = _detail(quant_ui_settings)["caveats"]
+    assert "成本只按每次换仓 8 bps 计。按标准费率至少要 27 bps，收益偏高。" in notes
+    assert any("每 5 个交易日一期" in note and "下限" in note for note in notes)
+
+
+def test_curves_are_sent_only_for_the_candidates_asked_for(quant_ui_settings) -> None:
+    app = create_app(quant_ui_settings)
+    url = "/api/fusion/runs/fixture_search/nav?candidates="
+    data = request(app, "GET", f"{url}ic_weighted,equal,missing").json()["data"]
+    assert data["dates"] == ["2023-07-10", "2024-01-09", "2024-12-31"]
+    assert data["series"] == {"ic_weighted": [1.0, 1.08, 1.19], "equal": [1.0, 1.03, 1.09]}
+    assert request(app, "GET", f"{url}a,b,c,d,e").status_code == 422
+    assert request(app, "GET", "/api/fusion/runs/nope/nav?candidates=a").status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Launching a search                                                          #
+# --------------------------------------------------------------------------- #
+
+
+def _write_certified_panel(settings) -> None:
+    root = settings.runtime_root / CERTIFIED_DATASET
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("dataset.parquet", "labels.parquet"):
+        (root / name).write_bytes(b"PAR1")
+    (root / "manifest.json").write_text(json.dumps({
+        "feature_columns": ["ret_5d", "brand_new"], "horizons": [1, 5, 20],
+        "date_range": ["2016-01-04", "2026-07-23"], "rows": 100, "symbols": 3,
+    }), encoding="utf-8")
+
+
+def test_options_come_from_the_certified_panel(quant_ui_settings) -> None:
+    _write_certified_panel(quant_ui_settings)
+    data = request(create_app(quant_ui_settings), "GET", "/api/fusion/options").json()["data"]
+    assert data["factors"] == [{"name": "ret_5d", "label": "5 日涨跌幅"}, {"name": "brand_new", "label": "brand_new"}]
+    assert (data["horizons"], data["quarantinedFrom"]) == ([1, 5, 20], "2025-09-01")
+    assert (data["roundTripCostBps"], data["roundTripCostBpsNow"]) == (32, 27)
+    # The documented pre-ledger trials count even before anything is recorded.
+    assert data["priorTrials"] >= 146
+
+
+def test_a_damaged_trial_ledger_gives_no_count(quant_ui_settings) -> None:
+    _write_certified_panel(quant_ui_settings)
+    ledger = quant_ui_settings.runtime_root / "state" / "trial_ledger.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text('{"broken": true}\n', encoding="utf-8")
+    assert request(create_app(quant_ui_settings), "GET", "/api/fusion/options").json()["data"]["priorTrials"] is None
+
+
+def test_without_a_certified_panel_nothing_is_offered(empty_quant_ui_settings) -> None:
+    payload = request(create_app(empty_quant_ui_settings), "GET", "/api/fusion/options").json()
+    assert (payload["status"], payload["data"]) == ("empty", None)
+    assert payload["issues"][0]["code"] == "certified_panel_missing"
 
 
 def test_fusion_search_is_a_governed_command() -> None:
@@ -120,103 +231,84 @@ def test_operator_cannot_declare_the_trial_count() -> None:
     assert not any("trial" in name for name in allowed)
 
 
-def test_fusion_search_rejects_unknown_parameters(quant_ui_settings) -> None:
+#: What the page sends, apart from the paths.
+PAGE_PARAMETERS = {
+    "factor_names": "alpha_a,alpha_b", "forward_column": "forward_return_5d", "horizon_days": 5,
+    "top_k": 5, "n_folds": 3, "transaction_cost_bps": 32, "include_genetic": False,
+    "random_controls": 2, "single_factor_baselines": 2,
+}
+
+
+def test_the_page_request_is_accepted_and_a_trial_count_is_not(quant_ui_settings) -> None:
     container = ServiceContainer.create(quant_ui_settings)
-    panel = quant_ui_settings.runtime_root / "data" / "v7" / "silver" / "market_panel" / "market_panel.parquet"
-    relative = "runtime/data/v7/silver/market_panel/market_panel.parquet"
-    assert panel.exists()
-    try:
-        container.jobs.validate(
-            "fusion-search",
-            "search-factor-fusion",
-            {
-                "factor_panel_path": relative,
-                "forward_returns_path": relative,
-                "factor_names": "alpha001",
-                "output_dir": "runtime/reports/fusion/new_run",
-                "n_trials": 3,
-            },
-        )
-    except ValueError as exc:
-        assert "n_trials" in str(exc)
-    else:  # pragma: no cover - guard against a silently permissive allowlist
-        raise AssertionError("expected the allowlist to reject n_trials")
+    panel = "runtime/data/v7/silver/market_panel/market_panel.parquet"
+    parameters = {
+        "factor_panel_path": panel, "forward_returns_path": panel,
+        "output_dir": "runtime/reports/fusion/search_20261223-101500", **PAGE_PARAMETERS,
+    }
+    assert container.jobs.validate("fusion-search", "search-factor-fusion", parameters)["valid"] is True
+    with pytest.raises(ValueError, match="n_trials"):
+        container.jobs.validate("fusion-search", "search-factor-fusion", {**parameters, "n_trials": 3})
 
 
-def test_fusion_search_validates_a_well_formed_request(quant_ui_settings) -> None:
-    container = ServiceContainer.create(quant_ui_settings)
-    relative = "runtime/data/v7/silver/market_panel/market_panel.parquet"
-    result = container.jobs.validate(
-        "fusion-search",
-        "search-factor-fusion",
-        {
-            "factor_panel_path": relative,
-            "forward_returns_path": relative,
-            "factor_names": "alpha001,alpha002",
-            "output_dir": "runtime/reports/fusion/new_run",
-            "horizon_days": 5,
-            "top_k": 30,
-            "include_genetic": False,
-        },
-    )
-    assert result["valid"] is True
+def test_the_real_command_round_trips_through_the_adapter_and_the_council(quant_ui_settings, monkeypatch) -> None:
+    """The fixture above is hand-written; this reads what the command itself writes.
 
-
-def test_a_real_search_round_trips_through_the_adapter(quant_ui_settings) -> None:
-    """The writer and the reader must agree on the artifact schema.
-
-    Every other fusion API test reads a hand-written fixture, which would keep
-    passing if `save_fusion_artifacts` changed its field names. This one runs a
-    genuine (small) search, saves it, and reads it back through the adapter.
+    It also pins what a search launched here can reach: no index series, no
+    visibility column and no holdout statement leave three checks unmeasured.
     """
     import numpy as np
     import pandas as pd
+    from typer.testing import CliRunner
 
-    from quantagent.fusion import FusionSearchConfig, run_fusion_search, save_fusion_artifacts
+    from quantagent.cli import app as cli
 
+    runtime = quant_ui_settings.runtime_root
+    monkeypatch.setenv("QUANTAGENT_HOME", str(runtime))
     rng = np.random.default_rng(3)
-    dates = pd.bdate_range("2023-01-02", periods=300)
-    symbols = [f"{600000 + index}.SH" for index in range(25)]
-    frames = []
-    for date in dates:
-        signal = rng.normal(size=len(symbols))
-        frames.append(pd.DataFrame({
-            "trade_date": date,
-            "symbol": symbols,
-            "alpha_a": signal,
-            "alpha_b": rng.normal(size=len(symbols)),
-            "forward_return": 0.02 * signal + 0.01 * rng.normal(size=len(symbols)),
-        }))
-    panel = pd.concat(frames, ignore_index=True)
+    dates, symbols = pd.bdate_range("2023-01-02", periods=420), [f"{600000 + index}.SH" for index in range(25)]
+    index = pd.MultiIndex.from_product([dates, symbols], names=["trade_date", "symbol"])
+    signal = rng.normal(size=len(index))
+    panel = pd.DataFrame({
+        "alpha_a": signal, "alpha_b": rng.normal(size=len(index)),
+        "forward_return_5d": 0.02 * signal + 0.01 * rng.normal(size=len(index)),
+    }, index=index).reset_index()
+    source = runtime / "panel.parquet"
+    panel.to_parquet(source, index=False)
+    options = [
+        part for name, value in PAGE_PARAMETERS.items() if name != "include_genetic"
+        for part in (f"--{name.replace('_', '-')}", str(value))
+    ]
+    result = CliRunner().invoke(cli, [
+        "search-factor-fusion", "--factor-panel-path", str(source), "--forward-returns-path", str(source),
+        "--output-dir", str(runtime / "reports/fusion/round_trip"), "--no-include-genetic", *options,
+    ])
+    assert result.exit_code == 0, result.output
 
-    result = run_fusion_search(
-        factor_panel=panel[["trade_date", "symbol", "alpha_a", "alpha_b"]],
-        forward_panel=panel[["trade_date", "symbol", "forward_return"]],
-        config=FusionSearchConfig(
-            factor_names=("alpha_a", "alpha_b"),
-            horizon_days=5, top_k=5, n_folds=2, embargo_days=5,
-            min_train_days=100, min_test_days=40,
-            include_genetic=False, random_controls=2, single_factor_baselines=2,
-        ), prior_family_trials=0
-    )
-    output = quant_ui_settings.runtime_root / "reports" / "fusion" / "round_trip"
-    save_fusion_artifacts(result, output_dir=output)
-
-    app = create_app(quant_ui_settings)
-    runs = request(app, "GET", "/api/fusion/runs").json()["data"]
-    run = next(item for item in runs if item["name"] == "round_trip")
-    assert run["nTrials"] == result.n_trials
-    assert run["factorNames"] == ["alpha_a", "alpha_b"]
-
-    detail = request(app, "GET", f"/api/fusion/runs/{run['id']}").json()["data"]
-    assert len(detail["candidates"]) == result.n_trials
+    detail = _detail(quant_ui_settings, "round_trip")
+    outcomes = {name: gate["outcome"] for name, gate in _gates(detail).items()}
+    assert {name for name, outcome in outcomes.items() if outcome == "unmeasured"} == {
+        "spa_p_value", "explicit_benchmark", "point_in_time", "untouched_holdout",
+    }
+    assert detail["standing"] != "passed"
+    assert len(detail["candidates"]) == detail["trials"]["run"] == 8
+    assert detail["trials"]["cumulative"] == detail["trials"]["prior"] + 8
+    assert detail["preferred"]["id"] == detail["candidates"][0]["id"]
     for candidate in detail["candidates"]:
-        # Field names the workstation renders must survive the round trip.
         assert set(candidate["metrics"]) >= {
-            "excessReturn", "annualReturn", "maxDrawdown", "robustness", "observations",
+            "excessReturn", "annualReturn", "maxDrawdown", "sharpe", "averageTurnover", "robustness",
         }
         assert set(candidate["robustnessBreakdown"]) >= {
-            "foldConsistency", "overfittingResistance", "deflatedSharpeProbability",
+            "foldConsistency", "overfittingResistance", "deflatedSharpeProbability", "regimeConsistency",
         }
-    frontier_ids = {item["id"] for item in detail["candidates"] if item["onFrontier"]}
-    assert frontier_ids == set(result.frontier)
+        assert [set(fold["weights"]) for fold in candidate["folds"]] == [{"alpha_a", "alpha_b"}] * 3
+
+    app = create_app(quant_ui_settings)
+    chosen = detail["candidates"][0]["id"]
+    curve = request(app, "GET", f"/api/fusion/runs/round_trip/nav?candidates={chosen}").json()["data"]
+    assert len(curve["dates"]) == len(curve["series"][chosen]) > 100
+    review = request(app, "GET", "/api/council/review/fusion/round_trip").json()["data"]
+    verdicts = {item["roleId"]: item["verdict"] for item in review["findings"]}
+    assert (verdicts["data_acquisition"], verdicts["model_validation"]) == ("pass", "pass")
+    assert verdicts["data_quality"] == "unknown" and verdicts["fusion_search"] != "pass"
+    assert review["decision"]["eligibleForHumanGate"] is False

@@ -571,13 +571,12 @@
 /* ------------------------------------------------------------ result lists */
 
 .vnext-shell .result-table { max-height: 340px; overflow-y: auto; }
-.vnext-shell .result-table tbody tr { cursor: pointer; }
-.vnext-shell .result-table tbody th { padding-block: 0; }
-.vnext-shell .result-table tbody th button {
+.vnext-shell .atlas-grid tbody tr[aria-selected] { cursor: pointer; }
+.vnext-shell .atlas-grid tbody th:has(button) { padding-block: 0; }
+.vnext-shell .atlas-grid tbody th button {
   display: flex;
   align-items: center;
   gap: var(--vnx-space-2);
-  width: 100%;
   min-height: 32px;
   padding: var(--vnx-space-1) 0;
   border: 0;
@@ -587,7 +586,8 @@
   text-align: left;
   cursor: pointer;
 }
-.vnext-shell .result-table tbody tr[aria-selected="true"] button { color: var(--vnx-text-bright); }
+.vnext-shell .atlas-grid tbody th > button { width: 100%; }
+.vnext-shell .atlas-grid tbody tr[aria-selected="true"] th button { color: var(--vnx-text-bright); }
 .vnext-shell .result-table td { white-space: nowrap; }
 .vnext-shell .orders-table { max-height: 420px; overflow-y: auto; }
 .vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }
@@ -617,11 +617,12 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.vnext-shell .atlas-surface details > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
+.vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
 
 @media (max-width: 760px) {
   .vnext-shell .atlas-grid :is(td, th):first-child { min-width: 7em; }
+  .vnext-shell .atlas-grid tbody th:has(button) { min-width: 9em; }
   .vnext-shell .result-table :is(td, th):first-child { min-width: 0; }
   .vnext-shell .result-table tbody th { min-width: 11em; }
 }

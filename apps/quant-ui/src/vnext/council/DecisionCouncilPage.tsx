@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ArrowRight, Gavel } from "@phosphor-icons/react";
 import { Link, useNavigate } from "react-router-dom";
-import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionRunSummary, JudgedRun, StandingFields } from "../../api/types";
+import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionSearch, JudgedRun, StandingFields } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime } from "../../utils/format";
@@ -26,12 +26,12 @@ const COLUMNS: ResultColumn<Subject>[] = [
   { header: "运行结果", cell: ({ result }) => result },
 ];
 
-function asSubjects(runs: JudgedRun[], searches: FusionRunSummary[]): Subject[] {
+function asSubjects(runs: JudgedRun[], searches: FusionSearch[]): Subject[] {
   return [
     ...runs.map((run) => ({ ...run, id: run.runId, kind: "strategy_run" as const, name: run.strategyName, at: run.createdAt, result: run.conclusion.headline })),
     ...searches.map((search) => ({
-      id: search.id, kind: "fusion_run" as const, name: search.name, at: search.generatedAt, standing: "unverified" as const, standingReasons: [],
-      result: `${search.nTrials ?? "未记录"} 次试验，${search.frontierSize} 个前沿候选`,
+      ...search, kind: "fusion_run" as const, name: search.id, at: search.generatedAt,
+      result: search.headline,
     })),
   ];
 }
@@ -47,7 +47,7 @@ function RoleRow({ role, finding, review }: { role: CouncilRole; finding: Counci
       <div>
         <strong>{finding.headline}</strong>
         {finding.detail ? <p>{finding.detail}</p> : null}
-        {finding.nextAction && finding.nextAction !== "无" ? <p>下一步：{finding.nextAction}</p> : null}
+        {finding.nextAction ? <p>下一步：{finding.nextAction}</p> : null}
         {override ? <p><strong>人工改判：{VERDICT[override.replacedVerdict].label} → {VERDICT[override.verdict].label}</strong>{override.author}，{chinaTime(override.recordedAt)}：{override.reason}</p> : null}
       </div>
       <button type="button" className="atlas-action" aria-expanded={open} aria-label={`${role.label}的依据`} onClick={() => setOpen(!open)}>{open ? "收起" : "依据"}</button>
@@ -88,9 +88,9 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
           </details>
         </div>
       </section>
-      <section className="atlas-surface" aria-label="改判记录">
-        <header className="atlas-surface-header"><h3>改判记录</h3><small>{review.overrides.length} 条，不能删除</small></header>
-        {review.overrides.length ? (
+      {review.overrides.length ? (
+        <section className="atlas-surface" aria-label="改判记录">
+          <header className="atlas-surface-header"><h3>改判记录</h3><small>{review.overrides.length} 条，不能删除</small></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               {[...review.overrides].reverse().map((item) => (
@@ -98,8 +98,8 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
               ))}
             </dl>
           </div>
-        ) : null}
-      </section>
+        </section>
+      ) : null}
     </aside>
   );
 }
@@ -137,7 +137,7 @@ function Review({ subject }: { subject: Subject }): JSX.Element {
 export function DecisionCouncilPage(): JSX.Element {
   const navigate = useNavigate();
   const runs = useApi<JudgedRun[]>(["strategy-runs"], "/strategies/runs");
-  const searches = useApi<FusionRunSummary[]>(["fusion-runs"], "/fusion/runs");
+  const searches = useApi<FusionSearch[]>(["fusion-runs"], "/fusion/runs");
   const subjects = useMemo(() => (runs.data && searches.data ? asSubjects(runs.data.data, searches.data.data) : undefined), [runs.data, searches.data]);
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(subjects, ["run"]);
   const withdrawn = countByStanding(subjects ?? []).withdrawn;

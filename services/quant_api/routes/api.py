@@ -347,56 +347,44 @@ def backtest_trades(
         raise HTTPException(404, "backtest not found")
 
 
-@router.get("/fusion/runs")
-def list_fusion_runs(request: Request) -> dict:
-    data = services(request).fusion.list()
+@router.get("/fusion/options")
+def fusion_options(request: Request) -> dict:
+    data = services(request).fusion.options()
     return response(
         data,
         status="ready" if data else "empty",
         issues=[] if data else [{
-            "code": "no_fusion_runs",
-            "message": "尚无因子融合搜索产物。在因子融合工场配置并启动一次搜索后再回到此处。",
+            "code": "certified_panel_missing",
+            "message": "没有认证的训练面板，不能启动搜索。请先构建认证数据集。",
             "recoverable": True,
         }],
     )
 
 
-@router.get("/fusion/runs/{run_id}")
-def get_fusion_run(request: Request, run_id: str) -> dict:
-    try:
-        data = services(request).fusion.detail(run_id)
-    except KeyError:
-        raise HTTPException(404, "fusion run not found")
-    return response(data, status="ready" if data["candidates"] else "empty")
-
-
-@router.get("/fusion/runs/{run_id}/nav")
-def get_fusion_nav(
-    request: Request,
-    run_id: str,
-    limit: int = Query(4_000, le=20_000),
-) -> dict:
-    try:
-        data = services(request).fusion.navs(run_id, limit)
-    except KeyError:
-        raise HTTPException(404, "fusion run not found")
+@router.get("/fusion/runs")
+def list_fusion_runs(request: Request) -> dict:
+    data = services(request).fusion.list()
     return response(data, status="ready" if data else "empty")
 
 
-@router.get("/fusion/runs/{run_id}/compare")
-def compare_fusion_candidates(
-    request: Request,
-    run_id: str,
-    candidates: str = Query("", max_length=500),
-) -> dict:
-    ids = [item.strip() for item in candidates.split(",") if item.strip()]
+@router.get("/fusion/runs/{run_id}")
+def get_fusion_run(request: Request, run_id: str) -> dict:
     try:
-        data = services(request).fusion.compare(run_id, ids)
-    except KeyError as exc:
-        raise HTTPException(404, f"candidate not found: {exc}")
+        return response(services(request).fusion.detail(run_id))
+    except KeyError:
+        raise HTTPException(404, "fusion run not found")
+
+
+@router.get("/fusion/runs/{run_id}/nav")
+def get_fusion_nav(request: Request, run_id: str, candidates: str = Query("", max_length=500)) -> dict:
+    names = [item for item in candidates.split(",") if item]
+    try:
+        data = services(request).fusion.navs(run_id, names)
+    except KeyError:
+        raise HTTPException(404, "fusion run not found")
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return response(data)
+    return response(data, status="ready" if data["series"] else "empty")
 
 
 @router.get("/council/roster")

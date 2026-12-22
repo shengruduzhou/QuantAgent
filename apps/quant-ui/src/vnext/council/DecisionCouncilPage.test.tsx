@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import type { CouncilFinding, CouncilOverride, CouncilReview, CouncilRoster, FusionRunSummary, JudgedRun } from "../../api/types";
+import type { CouncilFinding, CouncilOverride, CouncilReview, CouncilRoster, FusionSearch, JudgedRun } from "../../api/types";
 import { RUN, WITHDRAWN_RUN } from "../../test/run";
 import { DecisionCouncilPage } from "./DecisionCouncilPage";
 
@@ -18,11 +18,11 @@ const LABELS: Record<string, string> = {
   data_acquisition: "数据采购", data_quality: "数据质量", microstructure: "市场微观结构",
   factor_integrity: "因子完整性", model_validation: "模型验证", fusion_search: "搜索统计",
   portfolio_risk: "组合风险", execution_realism: "执行可实现性", challenger: "独立挑战者",
-  compliance: "合规与模型风险", governance: "CIO / 决策主席",
+  compliance: "合规与模型风险", governance: "决策主席",
 };
 
 const ROSTER: CouncilRoster = {
-  protocolVersion: 2, policyFingerprint: HASH, protocolEffectiveAt: "2026-08-27", protocol: "", migration: "",
+  protocolVersion: 2, policyFingerprint: HASH, protocolEffectiveAt: "2026-08-27",
   roles: Object.entries(LABELS).map(([id, label]) => ({ id, label, domain: `${label}的职责`, vetoScope: `${label}的否决范围`, veto: true, phase: "data_admission", introducedInProtocol: 2 })),
   thresholds: { maxPbo: 0.25 },
 };
@@ -45,12 +45,12 @@ function review(changes: Record<string, Partial<CouncilFinding>> = {}, overrides
 
 const BLOCKED = { factor_integrity: { verdict: "blocked" as const, headline: "结论主要来自一个因子", evidence: { singleFactorDominance: 0.72 }, nextAction: "扩大因子集合" } };
 const UNKNOWN = { fusion_search: { verdict: "unknown" as const, headline: "过拟合检验不完整", evidence: { pbo: null } } };
-const SEARCH: FusionRunSummary = {
-  id: "search_1", name: "融合搜索一", path: "x", generatedAt: "2026-12-01T00:00:00+00:00", contentHash: HASH, nTrials: 4, pbo: 0.18, benchmarkMode: null, horizonDays: 5,
-  topK: 30, transactionCostBps: 8, factorNames: ["alpha001"], frontierSize: 1, candidateCount: 4, evaluatedCandidateCount: 4, foldCount: 3,
+const SEARCH: FusionSearch = {
+  id: "search_1", path: "x", generatedAt: "2026-12-01T00:00:00+00:00", standing: "unverified", standingReasons: ["没有测量：SPA 检验 p 值"],
+  evaluation: null, horizonDays: 5, topK: 30, nTrials: 4, headline: "融合跑赢了最好的单因子", preferred: { id: "ic_weighted", label: "IC 加权", isControl: false, excessReturn: 0.14 },
 };
 
-interface Scenario { runs?: JudgedRun[]; searches?: FusionRunSummary[]; reviewed?: CouncilReview; roster?: CouncilRoster; path?: string }
+interface Scenario { runs?: JudgedRun[]; searches?: FusionSearch[]; reviewed?: CouncilReview; roster?: CouncilRoster; path?: string }
 
 function open({ runs = [RUN], searches = [], reviewed = review({ ...BLOCKED, ...UNKNOWN }), roster = ROSTER, path = "/council" }: Scenario = {}): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -87,7 +87,7 @@ test("strategy runs and fusion searches are both reviewed, each through its own 
   const fetchMock = open({ searches: [SEARCH] });
   expect(await role("数据质量")).toHaveTextContent("通过");
   expect(urls(fetchMock).some((url) => url.endsWith(`/council/review/run/${RUN.runId}`))).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "融合搜索一" }));
+  fireEvent.click(screen.getByRole("button", { name: "search_1" }));
   await waitFor(() => expect(urls(fetchMock).some((url) => url.endsWith("/council/review/fusion/search_1"))).toBe(true));
 });
 

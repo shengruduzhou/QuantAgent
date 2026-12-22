@@ -68,7 +68,6 @@ class ServiceContainer:
         def invalidate_runtime() -> None:
             indexer.invalidate()
             factors.invalidate()
-            fusion.invalidate()
             # Rebuilding the index takes tens of seconds on a large runtime.
             # Leaving that to the next request means every finished job is
             # followed by one operator waiting on a frozen page, so pay the cost

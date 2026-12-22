@@ -7,7 +7,7 @@ const VNextDashboard = lazy(() => import("../dashboard/VNextDashboard").then((mo
 const StrategyStudio = lazy(() => import("../strategy/StrategyPage").then((module) => ({ default: module.StrategyPage })));
 const ResearchRuns = lazy(() => import("../runs/ResearchRunsPage").then((module) => ({ default: module.ResearchRunsPage })));
 const DecisionCouncil = lazy(() => import("../council/DecisionCouncilPage").then((module) => ({ default: module.DecisionCouncilPage })));
-const AlphaFoundry = lazy(() => import("../fusion/AlphaFoundryPage").then((module) => ({ default: module.AlphaFoundryPage })));
+const Fusion = lazy(() => import("../fusion/FusionPage").then((module) => ({ default: module.FusionPage })));
 const Stock = lazy(() => import("../market/StockPage").then((module) => ({ default: module.StockPage })));
 const MarketIntelligence = lazy(() => import("../market/MarketIntelligencePage").then((module) => ({ default: module.MarketIntelligencePage })));
 const Backtests = lazy(() => import("../../pages/BacktestLabPage").then((module) => ({ default: module.BacktestLabPage })));
@@ -27,7 +27,7 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/" element={<VNextDashboard />} />
         <Route path="/strategy" element={<StrategyStudio />} />
         <Route path="/runs" element={<ResearchRuns />} />
-        <Route path="/fusion" element={<AlphaFoundry />} />
+        <Route path="/fusion" element={<Fusion />} />
         <Route path="/council" element={<DecisionCouncil />} />
         <Route path="/market-intelligence" element={<MarketIntelligence />} />
         <Route path="/stock-replay" element={<Stock />} />

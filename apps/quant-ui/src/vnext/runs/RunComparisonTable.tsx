@@ -1,18 +1,11 @@
-import type { RunComparison, RunGate } from "../../api/types";
+import type { RunComparison } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
+import { OUTCOME } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { ScrollTable } from "../workbench/parts";
-
-/** A check nobody asked for, or nobody measured, has not passed. */
-export const OUTCOME: Record<RunGate["outcome"], { label: string; tone?: "success" | "danger" | "warning" }> = {
-  passed: { label: "通过", tone: "success" },
-  failed: { label: "未通过", tone: "danger" },
-  unmeasured: { label: "没有测量", tone: "warning" },
-  not_required: { label: "未评估" },
-};
 
 /** The API refuses more: a wider table invites picking a winner out of noise. */
 export const COMPARISON_LIMIT = 4;

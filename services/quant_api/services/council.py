@@ -21,12 +21,16 @@ Three rules make the council trustworthy rather than decorative:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Literal
+
+from services.quant_api.adapters.fusion import EQUAL_WEIGHT, round_trip_cost_bps
 
 Verdict = Literal["pass", "warn", "blocked", "unknown"]
 
@@ -38,8 +42,8 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_acquisition",
         "label": "数据采购",
-        "domain": "供应商、抓取批次、时间戳与输入产物完整性",
-        "vetoScope": "数据来源与采集证据",
+        "domain": "数据来源、抓取批次和输入文件是否完整",
+        "vetoScope": "数据来源",
         "veto": True,
         "phase": "data_admission",
         "introducedInProtocol": 2,
@@ -47,8 +51,8 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_quality",
         "label": "数据质量",
-        "domain": "PIT 完整性、provenance、复权口径、基准口径",
-        "vetoScope": "输入数据不可信时阻塞整条链",
+        "domain": "数据在决策时是否可见，复权和基准是否正确",
+        "vetoScope": "数据不可信时，后面的全部结论",
         "veto": True,
         "phase": "data_admission",
         "introducedInProtocol": 1,
@@ -56,8 +60,8 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "microstructure",
         "label": "市场微观结构",
-        "domain": "频率、时钟、撮合粒度与日内假设适用边界",
-        "vetoScope": "日内或微观结构相关主张",
+        "domain": "数据频率和交易时点，日内结论是否成立",
+        "vetoScope": "日内结论",
         "veto": True,
         "phase": "data_admission",
         "introducedInProtocol": 2,
@@ -65,7 +69,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "factor_integrity",
         "label": "因子完整性",
-        "domain": "因子冗余、单因子支配、融合是否带来增量",
+        "domain": "因子是否重复，是否靠单一因子，融合有没有增量",
         "vetoScope": "因子入池",
         "veto": True,
         "phase": "research_validation",
@@ -74,7 +78,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "model_validation",
         "label": "模型验证",
-        "domain": "折切分、embargo、训练/测试隔离",
+        "domain": "折的切分，训练段和测试段是否分开",
         "vetoScope": "模型与权重晋级",
         "veto": True,
         "phase": "research_validation",
@@ -83,7 +87,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "fusion_search",
         "label": "搜索统计",
-        "domain": "试验计数、PBO、收缩后显著性、前沿合法性",
+        "domain": "试验次数、过拟合概率、校正后的显著性",
         "vetoScope": "融合候选晋级",
         "veto": True,
         "phase": "research_validation",
@@ -102,7 +106,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
         "id": "execution_realism",
         "label": "执行可实现性",
         "domain": "成本、T+1、涨跌停、可卖库存",
-        "vetoScope": "回测可实现性主张",
+        "vetoScope": "回测收益能否实现",
         "veto": True,
         "phase": "portfolio_delivery",
         "introducedInProtocol": 1,
@@ -110,8 +114,8 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "challenger",
         "label": "独立挑战者",
-        "domain": "基线、随机对照、负面结论与替代解释",
-        "vetoScope": "未经过对照挑战的候选晋级",
+        "domain": "和基准、随机对照相比是否更好",
+        "vetoScope": "没有对照的候选晋级",
         "veto": True,
         "phase": "independent_decision",
         "introducedInProtocol": 2,
@@ -119,17 +123,17 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "compliance",
         "label": "合规与模型风险",
-        "domain": "研究/生产边界、授权范围、模型风险披露",
-        "vetoScope": "越权或 production/live 声明",
+        "domain": "研究和实盘的边界，有没有越权声明",
+        "vetoScope": "越权或实盘声明",
         "veto": True,
         "phase": "independent_decision",
         "introducedInProtocol": 2,
     },
     {
         "id": "governance",
-        "label": "CIO / 决策主席",
-        "domain": "汇总各部门裁决、readiness tier、人工 Gate 与审计链",
-        "vetoScope": "公司级晋级结论与任何 live 意图",
+        "label": "决策主席",
+        "domain": "汇总前面的裁决，决定能否交人工复核",
+        "vetoScope": "晋级结论和任何实盘意图",
         "veto": True,
         "phase": "independent_decision",
         "introducedInProtocol": 1,
@@ -296,72 +300,32 @@ class CouncilService:
             **self._protocol_envelope(),
             "roles": [dict(role) for role in COUNCIL_ROLES],
             "thresholds": self.thresholds.as_dict(),
-            "protocol": (
-                "Council v2 固定 11 岗与四阶段；证据缺失记为 unknown 并阻止晋级；"
-                "人工推翻只对同一候选、同一产物 hash、同一 finding 与同一 policy 生效。"
-            ),
-            "migration": (
-                "v1 七岗裁决与无版本 override 仅保留为历史记录，不参与 v2 effective decision。"
-            ),
         }
 
     # ------------------------------------------------------------- review --
 
     def review_fusion_run(self, run_id: str, candidate_id: str | None = None) -> dict[str, Any]:
-        """Review one fusion search run, optionally focused on one candidate."""
-        detail = self.fusion.detail(run_id)
-        summary = detail.get("summary") or {}
-        # promotion_gate.json is the canonical PBO/DSR/SPA and research/live
-        # boundary evidence. Keep it out of persisted summary files but make it
-        # available to the role checks in this review invocation.
-        summary = {
-            **summary,
-            "_promotionGate": detail.get("promotionGate"),
-            "_manifest": detail.get("manifest"),
-        }
-        candidates = detail.get("candidates") or []
-        frontier = [item for item in candidates if item.get("onFrontier")]
-        subject = None
-        if candidate_id:
-            subject = next(
-                (item for item in candidates if str(item.get("id")) == candidate_id), None
-            )
-            if subject is None:
-                raise KeyError(candidate_id)
-        else:
-            subject = frontier[0] if frontier else (candidates[0] if candidates else None)
+        """Review one fusion search, for one candidate: the asked one, else the search's own choice."""
+        search = self.fusion.detail(run_id)
+        candidates = search["candidates"]
+        chosen = candidate_id or (search["preferred"] or {}).get("id")
+        subject = next((item for item in candidates if str(item.get("id")) == chosen), None)
+        if candidate_id and subject is None:
+            raise KeyError(candidate_id)
+        subject = subject or {}
 
+        void = search["standingReasons"] if search["standing"] == "withdrawn" else None
         findings = [
-            check(summary, subject, candidates, self.thresholds)
-            for check in (
-                _review_data_acquisition,
-                _review_data_quality,
-                _review_microstructure,
-                _review_factor_integrity,
-                _review_model_validation,
-                _review_fusion_search,
-                _review_portfolio_risk,
-                _review_execution_realism,
-                _review_challenger,
-                _review_compliance,
-            )
+            _run_void(role_id, void) if reads_numbers and void is not None else check(search, subject, self.thresholds)
+            for role_id, check, reads_numbers in _SEARCH_CHECKS
         ]
-        findings.append(
-            _review_governance(summary, subject, candidates, self.thresholds, findings)
-        )
-        subject_content_hash = _canonical_hash({
-            "manifest": detail.get("manifest"),
-            "summary": detail.get("summary"),
-            "promotionGate": detail.get("promotionGate"),
-            "ranking": detail.get("ranking"),
-            "candidates": detail.get("candidates"),
-        })
-        candidate_scope = str(subject.get("id")) if subject and subject.get("id") is not None else None
+        findings.append(_search_governance(search, subject, findings))
+        subject_content_hash = _canonical_hash(search)
         overrides = self._apply_overrides(
             findings=findings,
             records=self.overrides(subject_type="fusion_run", subject_id=run_id),
             subject_content_hash=subject_content_hash,
-            candidate_id=candidate_scope,
+            candidate_id=subject.get("id"),
         )
 
         return {
@@ -369,10 +333,10 @@ class CouncilService:
             "subject": {
                 "type": "fusion_run",
                 "id": run_id,
-                "path": detail.get("path"),
+                "path": search["path"],
                 "contentHash": subject_content_hash,
-                "candidateId": candidate_scope,
-                "candidateLabel": subject.get("label") if subject else None,
+                "candidateId": subject.get("id"),
+                "candidateLabel": subject.get("label"),
             },
             "roles": [dict(role) for role in COUNCIL_ROLES],
             "thresholds": self.thresholds.as_dict(),
@@ -513,565 +477,344 @@ class CouncilService:
 
 
 # --------------------------------------------------------------------------- #
-# Role checks. Each reads only what it declares in `evidence`.                 #
+# Checks of one fusion search. Each reads only what it declares in `evidence`. #
 # --------------------------------------------------------------------------- #
 
-def _metric(candidate: dict[str, Any] | None, key: str) -> float | None:
-    if not candidate:
-        return None
+Review = Callable[[dict[str, Any], dict[str, Any], CouncilThresholds], dict[str, Any]]
+
+
+def _metric(candidate: dict[str, Any], key: str) -> float | None:
     value = (candidate.get("metrics") or {}).get(key)
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def _promotion_gate(summary: dict[str, Any]) -> dict[str, Any] | None:
-    value = summary.get("_promotionGate")
-    return value if isinstance(value, dict) else None
-
-
-def _review_data_acquisition(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    manifest = summary.get("_manifest")
-    manifest = manifest if isinstance(manifest, dict) else {}
-    generated = summary.get("generatedAt")
-    factors = summary.get("factorNames")
-    declared = summary.get("candidateCount")
-    evaluated = summary.get("evaluatedCandidateCount")
+def _search_data_acquisition(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    declared, evaluated, saved = search["declaredCandidates"], search["evaluatedCandidates"], len(search["candidates"])
     evidence = {
-        "generatedAt": generated,
-        "factorNames": factors,
-        "declaredCandidateCount": declared,
-        "persistedCandidateCount": len(candidates),
-        "evaluatedCandidateCount": evaluated,
-        "manifestContentHash": manifest.get("contentHash"),
+        "generatedAt": search["generatedAt"], "contentHash": search["contentHash"], "factorCount": len(search["factors"]),
+        "declaredCandidates": declared, "savedCandidates": saved, "evaluatedCandidates": evaluated,
     }
-    if (
-        not generated
-        or not isinstance(factors, list)
-        or not factors
-        or not isinstance(manifest.get("contentHash"), str)
-        or not manifest["contentHash"].strip()
-    ):
+    if not all((search["generatedAt"], search["contentHash"], search["factors"])) or None in (declared, evaluated):
         return _finding(
-            "data_acquisition", "unknown", "采集批次证据不完整",
-            "缺少生成时间或输入因子清单，无法把本次搜索绑定到一个可审计的数据批次。",
-            evidence, "补齐 manifest 的时间戳与输入清单后重跑",
+            "data_acquisition", "unknown", "搜索记录不完整",
+            "缺少生成时间、内容指纹、因子清单或方案数量，不能确认结果完整。",
+            evidence, "重新运行搜索",
         )
-    if not isinstance(declared, int) or not isinstance(evaluated, int):
+    if declared != saved or not 0 < evaluated <= declared:
         return _finding(
-            "data_acquisition", "unknown", "候选落盘计数未声明",
-            "缺少声明候选数或已评估候选数，无法证明搜索输出完整落盘。",
-            evidence, "重新生成带计数的搜索产物",
-        )
-    if declared != len(candidates) or evaluated <= 0 or evaluated > declared:
-        return _finding(
-            "data_acquisition", "blocked", "搜索产物计数不一致",
-            "声明数量、实际落盘数量与已评估数量不一致，产物可能被截断或混入其他批次。",
-            evidence, "清理该运行目录并从同一数据快照完整重跑",
+            "data_acquisition", "blocked", "方案数量对不上",
+            f"声明 {declared} 个方案，保存了 {saved} 个，评估了 {evaluated} 个。结果可能被截断，或者混进了别的运行。",
+            evidence, "换一个新目录重新运行",
         )
     return _finding(
-        "data_acquisition", "pass", "输入批次与产物计数可追溯",
-        f"{len(factors)} 个输入因子，{evaluated}/{declared} 个候选完成评估并落盘。",
-        evidence, "无",
+        "data_acquisition", "pass", "方案都有记录",
+        f"{len(search['factors'])} 个因子，{evaluated} / {declared} 个方案有样本外结果。",
+        evidence, "",
     )
 
 
-def _review_data_quality(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    benchmark = summary.get("benchmarkMode")
-    observations = _metric(subject, "observations")
-    promotion = _promotion_gate(summary)
-    checks = {
-        str(item.get("name")): item
-        for item in ((promotion or {}).get("checks") or [])
-        if isinstance(item, dict)
-    }
-    pit = checks.get("point_in_time")
-    benchmark_check = checks.get("explicit_benchmark")
-    evidence = {
-        "benchmarkMode": benchmark,
-        "observations": observations,
-        "pointInTime": pit.get("observed") if pit else None,
-        "explicitBenchmark": benchmark_check.get("observed") if benchmark_check else None,
-    }
-    if benchmark is None or pit is None or benchmark_check is None:
+def _search_data_quality(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    visible, observations = _gate(search, "point_in_time"), _metric(subject, "observations")
+    evidence = {"pointInTime": _actual(visible), "observations": observations, "benchmark": search["benchmark"]}
+    if search["standing"] == "withdrawn":
+        reasons = search["standingReasons"]
         return _finding(
-            "data_quality", "unknown", "PIT 或基准证据未记录",
-            "必须同时记录 benchmarkMode、point_in_time 与 explicit_benchmark 检查。",
-            evidence, "用完整 research promotion gate 重新运行搜索",
+            "data_quality", "blocked", "这次搜索已经作废",
+            f"{'；'.join(reasons)}。它的数字都不能引用。",
+            {**evidence, "standingReasons": reasons}, "重新运行搜索",
         )
-    if observations is None or pit.get("observed") is None or benchmark_check.get("observed") is None:
+    if not _judged(visible) or observations is None:
         return _finding(
-            "data_quality", "unknown", "数据质量实测值缺失",
-            "passed 标记不能替代 PIT、基准与样本外观测的实际证据。",
-            evidence, "持久化每项 gate 的 observed 值后重跑",
+            "data_quality", "unknown", "不能确认因子在决策时已经可见",
+            "数据里没有可见时间，或者方案没有样本外结果。",
+            evidence, "请数据工程师给面板补上每一行的可见时间",
         )
-    if pit.get("passed") is not True or benchmark_check.get("passed") is not True:
+    if visible["outcome"] == "failed":
         return _finding(
-            "data_quality", "blocked", "PIT 或显式基准检查失败",
-            "输入可得时点或超额收益基准不满足研究晋级契约。",
-            evidence, "修复数据时序与基准输入后重跑",
+            "data_quality", "blocked", "用到了决策之后才有的数据",
+            "有因子的可见时间晚于决策日，结果不成立。",
+            evidence, "修复数据时点后重新运行",
         )
     if observations < thresholds.min_observations:
         return _finding(
-            "data_quality", "blocked", "样本外观测不足",
-            f"候选只有 {observations if observations is not None else 0} 个样本外观测，"
-            f"低于 {thresholds.min_observations} 的最低要求。",
-            evidence, "延长面板区间或降低最少测试日要求",
+            "data_quality", "blocked", "样本外观测太少",
+            f"只有 {observations:.0f} 个观测，至少要 {thresholds.min_observations} 个。",
+            evidence, "延长数据区间后重新运行",
         )
-    if str(benchmark).startswith("universe_equal_weight"):
+    if search["benchmark"] == EQUAL_WEIGHT:
         return _finding(
-            "data_quality", "warn", "基准为宇宙等权而非指数",
-            "等权宇宙基准会包含不可交易标的（停牌、ST、一字涨跌停），"
-            "超额收益会被系统性高估。晋级前应改用可交易指数基准。",
-            evidence, "提供指数基准序列后重跑",
+            "data_quality", "warn", "基准不是指数",
+            "基准是股票池等权，包含实际不能买的股票，超额可能偏高。",
+            evidence, "提供指数收益后重新运行",
         )
     return _finding(
-        "data_quality", "pass", "输入口径可追溯",
-        f"基准 {benchmark}，样本外观测 {int(observations)}。",
-        evidence, "无",
+        "data_quality", "pass", "数据时点和基准可以核对",
+        f"基准 {search['benchmark']}，样本外观测 {observations:.0f} 个。",
+        evidence, "",
     )
 
 
-def _review_microstructure(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    horizon = summary.get("horizonDays")
-    frequency = summary.get("barFrequency")
-    intraday_claim = summary.get("intradayClaim")
-    evidence = {
-        "horizonDays": horizon,
-        "barFrequency": frequency,
-        "intradayClaim": intraday_claim,
-    }
-    if not isinstance(horizon, int) or not isinstance(frequency, str) or not isinstance(intraday_claim, bool):
+def _search_microstructure(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    horizon = search["horizonDays"]
+    evidence = {"horizonDays": horizon}
+    if not isinstance(horizon, int):
         return _finding(
-            "microstructure", "unknown", "研究时钟未声明",
-            "没有持有期或频率字段，无法判断需要日频还是日内微观结构证据。",
-            evidence, "写入 horizonDays 与 barFrequency",
+            "microstructure", "unknown", "没有记录持有周期", "不能判断要核对哪种交易约束。",
+            evidence, "重新运行搜索",
         )
     if horizon < 1:
         return _finding(
-            "microstructure", "blocked", "持有期不符合日频协议",
-            "持有期小于一个交易日，却没有盘口、成交队列或事件时钟证据。",
-            evidence, "使用日内专用数据和撮合协议重新研究",
-        )
-    if intraday_claim or frequency.lower() not in {"1d", "daily", "day"}:
-        return _finding(
-            "microstructure", "blocked", "日内能力没有对应证据",
-            "当前 Council 只认证日频边界，不能凭日线产物提出日内成交或排队主张。",
-            evidence, "提交盘口、事件时钟与延迟/冲击证据后走独立协议",
+            "microstructure", "blocked", "持有周期不到一个交易日", "日线数据不能支持日内结论。",
+            evidence, "把持有周期改为至少 1 个交易日",
         )
     return _finding(
-        "microstructure", "pass", "日频研究时钟已明确",
-        "barFrequency 与 intradayClaim 明确限定为日频，不包含日内能力声明。",
-        evidence, "无",
+        "microstructure", "warn", "只核对了日频约束",
+        "没有盘口数据，排队、延迟和日内冲击都不在核对范围内。",
+        evidence, "不要用它支持日内结论",
     )
 
 
-def _review_factor_integrity(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    factors = summary.get("factorNames") or []
-    subject_id = str((subject or {}).get("id") or "")
-    # The subject is excluded from its own baseline set: a single-factor
-    # candidate cannot be faulted for failing to beat itself.
+def _search_factor_integrity(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    factors, excess = len(search["factors"]), _metric(subject, "excessReturn")
     singles = [
-        item for item in candidates
-        if str(item.get("scheme")) == "single_factor"
-        and str(item.get("id")) != subject_id
-        and int((item.get("metrics") or {}).get("observations") or 0) > 0
+        value for item in search["candidates"]
+        if item.get("scheme") == "single_factor" and item.get("id") != subject.get("id")
+        and _metric(item, "observations") and (value := _metric(item, "excessReturn")) is not None
     ]
-    if str((subject or {}).get("scheme")) == "single_factor":
-        best_other = max(
-            (_metric(item, "excessReturn") or float("-inf") for item in singles),
-            default=float("-inf"),
-        )
-        evidence = {
-            "factorCount": len(factors),
-            "subjectIsSingleFactor": True,
-            "candidateExcessReturn": _metric(subject, "excessReturn"),
-            "bestOtherSingleFactorExcessReturn":
-                None if best_other == float("-inf") else best_other,
-        }
-        return _finding(
-            "factor_integrity", "blocked", "候选本身是单因子，不构成融合",
-            "该候选没有融合任何因子。它可以作为基线结论保留，但不应作为融合策略晋级。",
-            evidence, "改用融合候选，或接受单因子这一结论",
-        )
-    subject_excess = _metric(subject, "excessReturn")
-    best_single = max(
-        (_metric(item, "excessReturn") or float("-inf") for item in singles),
-        default=None,
-    )
+    best = max(singles, default=None)
+    is_single = subject.get("scheme") == "single_factor"
     evidence = {
-        "factorCount": len(factors),
-        "singleFactorBaselines": len(singles),
-        "candidateExcessReturn": subject_excess,
-        "bestSingleFactorExcessReturn": None if best_single in (None, float("-inf")) else best_single,
+        "factorCount": factors, "subjectIsSingleFactor": is_single, "singleFactorBaselines": len(singles),
+        "candidateExcessReturn": excess, "bestSingleFactorExcessReturn": best,
     }
-    if len(factors) < thresholds.min_factor_count:
+    if is_single:
         return _finding(
-            "factor_integrity", "blocked", "参与融合的因子过少",
-            f"只有 {len(factors)} 个因子，无法构成融合；这实际上是单因子策略。",
-            evidence, "增加已审核因子后重跑",
+            "factor_integrity", "blocked", "这个方案只有一个因子，不构成融合",
+            "它可以作为基准保留，不能作为融合方案晋级。",
+            evidence, "改选融合方案，或者接受单因子更好这个结论",
         )
-    if not singles:
+    if factors < thresholds.min_factor_count:
         return _finding(
-            "factor_integrity", "unknown", "缺少单因子基线",
-            "本次搜索没有生成单因子基线，无法判断融合是否带来增量。",
-            evidence, "把单因子基线数设为大于 0 后重跑",
+            "factor_integrity", "blocked", "因子太少",
+            f"只有 {factors} 个因子，至少要 {thresholds.min_factor_count} 个。",
+            evidence, "增加因子后重新运行",
         )
-    if subject_excess is None or best_single in (None, float("-inf")):
+    if excess is None or best is None:
         return _finding(
-            "factor_integrity", "unknown", "无法比较融合与单因子",
-            "候选或单因子基线缺少可用的超额收益。",
-            evidence, "检查标签覆盖率",
+            "factor_integrity", "unknown", "没有单因子可以对照",
+            "不能判断融合有没有带来增量。",
+            evidence, "保留单因子基准后重新运行",
         )
-    if subject_excess <= best_single:
+    if excess <= max(best, 0.0):
         return _finding(
-            "factor_integrity", "blocked", "融合没有跑赢最好的单因子",
-            f"候选超额 {subject_excess:.4f} 未超过最好单因子基线 {best_single:.4f}；"
-            "融合在此配置下没有增量，复杂度不成立。",
-            evidence, "改用单因子，或换一组更互补的因子",
+            "factor_integrity", "blocked", "融合没有跑赢最好的单因子" if excess <= best else "融合没有跑赢基准",
+            f"年化超额 {excess:.2%}，最好的单因子是 {best:.2%}。融合没有增量。",
+            evidence, "改用单因子，或者换一组更互补的因子",
         )
     return _finding(
-        "factor_integrity", "pass", "融合优于最好单因子",
-        f"候选超额 {subject_excess:.4f} 高于最好单因子 {best_single:.4f}。",
-        evidence, "无",
+        "factor_integrity", "pass", "融合跑赢了最好的单因子",
+        f"年化超额 {excess:.2%}，最好的单因子是 {best:.2%}。",
+        evidence, "",
     )
 
 
-def _review_model_validation(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    folds = summary.get("foldWindows") or []
-    horizon = summary.get("horizonDays")
-    evidence = {"foldCount": len(folds), "horizonDays": horizon}
-    if not folds:
+def _search_model_validation(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    folds = [fold for fold in search["folds"] if isinstance(fold, dict)]
+    complete = folds and all(fold.get(key) for fold in folds for key in ("trainStart", "trainEnd", "testStart", "testEnd"))
+    overlapping = [fold.get("foldIndex") for fold in folds if complete and fold["testStart"] <= fold["trainEnd"]]
+    evidence = {"foldCount": len(folds), "horizonDays": search["horizonDays"], "overlappingFolds": overlapping}
+    if not complete:
         return _finding(
-            "model_validation", "unknown", "折窗口未记录",
-            "产物没有 foldWindows，无法验证训练与测试是否隔离。",
-            evidence, "重新运行搜索以写入折窗口",
-        )
-    required_fold_fields = ("trainStart", "trainEnd", "testStart", "testEnd")
-    incomplete: list[dict[str, Any]] = []
-    for fold in folds:
-        if not isinstance(fold, dict):
-            incomplete.append({"foldIndex": None, "missing": list(required_fold_fields)})
-            continue
-        missing = [key for key in required_fold_fields if not fold.get(key)]
-        if missing:
-            incomplete.append({"foldIndex": fold.get("foldIndex"), "missing": missing})
-    evidence["incompleteFolds"] = incomplete
-    if not isinstance(horizon, int) or incomplete:
-        return _finding(
-            "model_validation", "unknown", "折窗口字段不完整",
-            "每折必须记录 train/test 起止日期，且研究必须声明 horizonDays。",
-            evidence, "重新持久化完整折窗口与持有期",
+            "model_validation", "unknown", "没有完整的折窗口",
+            "不能确认训练段和测试段是分开的。",
+            evidence, "重新运行搜索",
         )
     if len(folds) < thresholds.min_folds:
         return _finding(
-            "model_validation", "blocked", "折数不足",
-            f"只有 {len(folds)} 折，低于建议的 {thresholds.min_folds} 折；"
-            "折间一致性的统计意义有限。",
-            evidence, "提高折数后重跑",
+            "model_validation", "blocked", "折数不够",
+            f"只有 {len(folds)} 折，至少要 {thresholds.min_folds} 折。",
+            evidence, "增加折数后重新运行",
         )
-    overlaps = [
-        {"foldIndex": fold.get("foldIndex"), "trainEnd": fold.get("trainEnd"), "testStart": fold.get("testStart")}
-        for fold in folds
-        if str(fold.get("testStart") or "") <= str(fold.get("trainEnd") or "")
-    ]
-    evidence["overlappingFolds"] = overlaps
-    if overlaps:
+    if overlapping:
         return _finding(
-            "model_validation", "blocked", "训练段与测试段重叠",
-            f"{len(overlaps)} 折的测试起点不晚于训练终点，样本外结论无效。",
-            evidence, "检查 embargo 与折切分实现",
+            "model_validation", "blocked", "训练段和测试段重叠",
+            f"{len(overlapping)} 折的测试段在训练段结束之前就开始了，样本外结果无效。",
+            evidence, "检查折的切分后重新运行",
         )
     return _finding(
-        "model_validation", "pass", "折切分与隔离成立",
-        f"{len(folds)} 折，测试段均严格晚于训练段。",
-        evidence, "无",
+        "model_validation", "pass", "训练段和测试段分开",
+        f"{len(folds)} 折，每一折的测试段都在训练段之后。",
+        evidence, "",
     )
 
 
-def _review_fusion_search(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    trials = summary.get("nTrials")
-    pbo = summary.get("pbo")
-    breakdown = (subject or {}).get("robustnessBreakdown") or {}
-    promotion = _promotion_gate(summary) or {}
-    statistical = promotion.get("statisticalEvidence")
-    statistical = statistical if isinstance(statistical, dict) else {}
-    dsr = statistical.get("dsrProbability", breakdown.get("deflatedSharpeProbability"))
-    spa = statistical.get("spaPValue")
+def _search_statistics(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    trials = search["trials"]
     evidence = {
-        "nTrials": trials,
-        "pbo": pbo,
-        "deflatedSharpeProbability": dsr,
-        "spaPValue": spa,
-        "evaluatedCandidates": summary.get("evaluatedCandidateCount"),
+        "nTrials": trials["run"], "cumulativeTrials": trials["cumulative"],
+        **{key: _actual(_gate(search, name)) for key, name in (
+            ("pbo", "pbo"), ("dsrProbability", "dsr_probability"), ("spaPValue", "spa_p_value"),
+        )},
     }
-    if trials is None:
-        return _finding(
-            "fusion_search", "unknown", "试验次数未记录",
-            "没有 nTrials 就无法收缩 Sharpe，任何显著性主张都不可信。",
-            evidence, "重新运行搜索",
-        )
-    if pbo is None:
-        return _finding(
-            "fusion_search", "unknown", "PBO 无估计",
-            "样本外时间切片不足以做组合对称交叉验证；抗过拟合项按无证据计入，"
-            "不能当作通过。",
-            evidence, "延长样本外区间后重跑",
-        )
-    if float(pbo) > thresholds.max_pbo:
-        return _finding(
-            "fusion_search", "blocked", "过拟合概率过高",
-            f"PBO {float(pbo):.3f} 超过上限 {thresholds.max_pbo:.2f}；"
-            "样本内冠军很可能只是选择偏差的产物。",
-            evidence, "缩小搜索空间或延长样本外区间",
-        )
-    if not isinstance(dsr, (int, float)) or not isinstance(spa, (int, float)):
-        return _finding(
-            "fusion_search", "unknown", "DSR / SPA 证据不完整",
-            "PBO 不能替代多重试验收缩后的 DSR 与 SPA；缺失任一项都不能记为通过。",
-            evidence, "使用 promotion_gate.json 持久化完整统计证据",
-        )
-    if float(dsr) < thresholds.min_deflated_sharpe:
-        return _finding(
-            "fusion_search", "blocked", "收缩后显著性未达标",
-            f"按 {trials} 次试验收缩后的 Sharpe 显著性只有 {float(dsr):.3f}，"
-            f"低于 {thresholds.min_deflated_sharpe:.2f}。",
-            evidence, "减少试验或提高单候选质量",
-        )
-    if float(spa) > thresholds.max_spa_pvalue:
-        return _finding(
-            "fusion_search", "blocked", "SPA 未排除数据挖掘偏差",
-            f"SPA p-value {float(spa):.3f} 高于 {thresholds.max_spa_pvalue:.2f}。",
-            evidence, "缩小候选集合并在更长的样本外窗口复核",
-        )
-    return _finding(
-        "fusion_search", "pass", "统计口径成立",
-        f"{trials} 次试验，PBO {float(pbo):.3f}，DSR {float(dsr):.3f}，SPA {float(spa):.3f}。",
-        evidence, "无",
+    return _overfitting_finding(
+        evidence, trials["run"] and (trials["cumulative"] or trials["run"]), thresholds, evidence,
+        missing_next="提供指数收益（SPA 检验要用），延长样本外区间后重新运行",
     )
 
 
-def _review_portfolio_risk(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    drawdown = _metric(subject, "maxDrawdown")
-    turnover = _metric(subject, "averageTurnover")
-    top_k = summary.get("topK")
-    evidence = {"maxDrawdown": drawdown, "averageTurnover": turnover, "topK": top_k}
-    if drawdown is None or turnover is None or not isinstance(top_k, int):
+def _search_portfolio_risk(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    drawdown, turnover = _metric(subject, "maxDrawdown"), _metric(subject, "averageTurnover")
+    evidence = {"maxDrawdown": drawdown, "averageTurnover": turnover, "topK": search["topK"]}
+    if None in evidence.values():
         return _finding(
-            "portfolio_risk", "unknown", "风险证据不完整",
-            "候选必须同时记录回撤、换手与 Top-K 集中度口径。", evidence, "检查候选是否产生了完整样本外指标",
+            "portfolio_risk", "unknown", "没有完整的风险数据",
+            "回撤、换手和持仓数缺一不可。",
+            evidence, "确认这个方案有样本外结果",
         )
+    measured = f"回撤 {drawdown:.2%}，每次调仓换手 {turnover:.0%}。回撤按调仓频率计算，日频回撤只会更深。"
     if drawdown > thresholds.max_drawdown:
         return _finding(
-            "portfolio_risk", "blocked", "最大回撤超过限额",
-            f"回撤 {drawdown:.2%} 超过 {thresholds.max_drawdown:.0%} 上限。"
-            "注意该回撤按调仓频率净值计算，日频标记只会更深。",
-            evidence, "提高回撤偏好权重或收紧约束后重跑",
+            "portfolio_risk", "blocked", "回撤超过上限", f"{measured}上限 {thresholds.max_drawdown:.0%}。",
+            evidence, "收紧风险约束后重新运行",
         )
-    if turnover is not None and turnover > thresholds.max_turnover:
+    if turnover > thresholds.max_turnover:
         return _finding(
-            "portfolio_risk", "warn", "换手偏高",
-            f"平均换手 {turnover:.2f} 超过 {thresholds.max_turnover:.2f}；"
-            "成本与冲击对结论的敏感度显著上升。",
-            evidence, "提高成本假设复核稳健性",
+            "portfolio_risk", "warn", "换手偏高", f"{measured}结论对成本很敏感。",
+            evidence, "用更高的成本复核",
+        )
+    return _finding("portfolio_risk", "pass", "回撤在上限以内", measured, evidence, "")
+
+
+def _search_execution_realism(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    cost, horizon, drag = search["transactionCostBps"], search["horizonDays"], _metric(subject, "costDrag")
+    evidence = {"transactionCostBps": cost, "horizonDays": horizon, "costDrag": drag}
+    if None in evidence.values() or not search["evaluation"]:
+        return _finding(
+            "execution_realism", "unknown", "没有完整的成本记录",
+            "成本假设、持有周期和实际成本缺一不可。",
+            evidence, "重新运行搜索",
+        )
+    standard = round_trip_cost_bps(search["evaluation"]["end"])
+    evidence["standardCostBps"] = round(standard, 1)
+    if cost < thresholds.min_transaction_cost_bps:
+        return _finding(
+            "execution_realism", "blocked", "没有计入交易成本",
+            f"每次换仓只按 {cost:g} bps 计。按标准费率至少要 {standard:.0f} bps。",
+            evidence, "用标准费率重新运行",
+        )
+    if cost < math.floor(standard):
+        return _finding(
+            "execution_realism", "warn", "成本低于标准费率",
+            f"每次换仓只按 {cost:g} bps 计。按标准费率至少要 {standard:.0f} bps，收益偏高。",
+            evidence, "用标准费率重新运行",
         )
     return _finding(
-        "portfolio_risk", "pass", "风险指标在限额内",
-        f"回撤 {drawdown:.2%}"
-        + (f"，换手 {turnover:.2f}" if turnover is not None else ""),
-        evidence, "无",
+        "execution_realism", "warn", "没有模拟成交",
+        f"每次换仓按 {cost:g} bps 计。整手、跌停卖不出和成交量上限都没有模拟。",
+        evidence, "用 A 股回测复核后再引用收益",
     )
 
 
-def _review_execution_realism(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    cost = summary.get("transactionCostBps")
-    horizon = summary.get("horizonDays")
-    cost_drag = _metric(subject, "costDrag")
-    evidence = {"transactionCostBps": cost, "horizonDays": horizon, "costDrag": cost_drag}
-    if cost is None or not isinstance(horizon, int) or cost_drag is None:
+def _search_challenger(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    controls = [item for item in search["candidates"] if item.get("isControl") is True]
+    random = sum(str(item.get("scheme")).startswith("random") for item in controls)
+    singles = sum(item.get("scheme") == "single_factor" for item in controls)
+    evidence = {"controls": len(controls), "randomControls": random, "singleFactorBaselines": singles, "subjectIsControl": subject.get("isControl")}
+    if subject.get("isControl") is True:
         return _finding(
-            "execution_realism", "unknown", "执行成本证据不完整",
-            "必须记录成本假设、持有周期与候选实际 cost drag。", evidence, "重新运行搜索",
+            "challenger", "blocked", "选中的是对照方案",
+            "拟合的方案没有赢过对照。这是有效的研究结论，但对照方案不能晋级。",
+            evidence, "记录这个结论",
         )
-    if float(cost) < thresholds.min_transaction_cost_bps:
+    if not random or not singles:
         return _finding(
-            "execution_realism", "blocked", "成本假设不成立",
-            f"成本 {float(cost)} bps 低于最低 {thresholds.min_transaction_cost_bps} bps；"
-            "A 股实际佣金、印花税与冲击不可能低于此。",
-            evidence, "使用真实成本重跑",
+            "challenger", "blocked", "对照不齐",
+            "随机对照和单因子基准都要有，否则不能排除运气。",
+            evidence, "补齐对照后重新运行",
         )
-    if horizon is not None and int(horizon) < 2:
+    if any(_metric(item, key) is None for item in controls for key in ("observations", "excessReturn")):
         return _finding(
-            "execution_realism", "warn", "持有周期与 T+1 边界接近",
-            "1 日持有周期在 T+1 制度下没有日内退出空间，"
-            "实际可执行性需要单独用可卖库存约束验证。",
-            evidence, "在 T+1 实验室验证可卖库存约束",
+            "challenger", "unknown", "对照的结果不完整",
+            "有对照方案没有样本外结果，不能比较。",
+            evidence, "重新运行搜索",
         )
     return _finding(
-        "execution_realism", "pass", "成本与周期假设成立",
-        f"成本 {float(cost)} bps，持有周期 {horizon} 日。",
-        evidence, "无",
+        "challenger", "pass", "和对照比较过",
+        f"{random} 个随机对照，{singles} 个单因子基准。",
+        evidence, "",
     )
 
 
-def _review_challenger(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    controls = [item for item in candidates if item.get("isControl") is True]
-    random_controls = [
-        item for item in controls if str(item.get("scheme") or "").startswith("random")
-    ]
-    single_controls = [
-        item for item in controls if item.get("scheme") == "single_factor"
-    ]
-    evidence = {
-        "controlCount": len(controls),
-        "randomControlCount": len(random_controls),
-        "singleFactorControlCount": len(single_controls),
-        "selectedIsControl": (subject or {}).get("isControl"),
-    }
-    if not candidates:
+def _search_compliance(search: dict[str, Any], subject: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
+    evidence = dict(search["boundary"])
+    if None in evidence.values():
         return _finding(
-            "challenger", "unknown", "没有可挑战的候选集合",
-            "候选列表为空，挑战者无法比较冠军、基线与负面对照。",
-            evidence, "恢复完整候选产物",
+            "compliance", "unknown", "没有写明使用范围",
+            "结果里没有研究和实盘的边界声明。",
+            evidence, "重新运行搜索",
         )
-    if (subject or {}).get("isControl") is True:
+    if evidence["researchOnly"] is not True or evidence["productionEligible"] is not False:
         return _finding(
-            "challenger", "blocked", "对照组赢得本轮搜索",
-            "这是有效的负面研究结论，但对照组本身不应被包装成可晋级策略。",
-            evidence, "保留负面结论并停止本候选晋级",
-        )
-    if not controls:
-        return _finding(
-            "challenger", "blocked", "没有独立对照组",
-            "搜索只比较了拟合候选，没有随机或单因子基线，无法排除复杂度幻觉。",
-            evidence, "加入预注册随机对照与单因子基线后重跑",
-        )
-    if not random_controls or not single_controls:
-        return _finding(
-            "challenger", "blocked", "挑战集合不完整",
-            "已有对照，但随机对照与单因子基线没有同时覆盖。",
-            evidence, "补齐缺失的一类对照后复核",
-        )
-    controls_have_metrics = all(
-        _metric(item, "observations") is not None and _metric(item, "excessReturn") is not None
-        for item in controls
-    )
-    if not controls_have_metrics:
-        return _finding(
-            "challenger", "unknown", "对照组指标不完整",
-            "对照方案存在，但缺少样本外观测或成本后超额收益，无法完成独立挑战。",
-            evidence, "保留每个对照的完整样本外指标",
+            "compliance", "blocked", "结果声称可以实盘",
+            "融合搜索只能给出研究结论，无权授予实盘资格。",
+            evidence, "删除这项声明",
         )
     return _finding(
-        "challenger", "pass", "候选通过双重对照挑战",
-        f"已比较 {len(random_controls)} 个随机对照与 {len(single_controls)} 个单因子基线。",
-        evidence, "无",
+        "compliance", "pass", "只能用于研究",
+        "没有越权声明。进入纸面之前还要独立验证。",
+        evidence, "保持实盘禁用",
     )
 
 
-def _review_compliance(summary, subject, candidates, thresholds) -> dict[str, Any]:
-    promotion = _promotion_gate(summary)
-    evidence = {
-        "promotionGatePresent": promotion is not None,
-        "researchOnly": promotion.get("researchOnly") if promotion else None,
-        "productionEligible": promotion.get("productionEligible") if promotion else None,
-        "stage4Governed": promotion.get("stage4Governed") if promotion else None,
-        "productionBlockers": promotion.get("productionBlockers") if promotion else None,
-    }
-    if promotion is None:
-        return _finding(
-            "compliance", "unknown", "研究/生产边界证据缺失",
-            "没有 promotion_gate.json，无法确认该产物是否明确禁止 production/live 使用。",
-            evidence, "生成研究晋级门并保留 production blockers",
-        )
-    if (
-        not isinstance(promotion.get("researchOnly"), bool)
-        or not isinstance(promotion.get("productionEligible"), bool)
-        or not isinstance(promotion.get("stage4Governed"), bool)
-        or not isinstance(promotion.get("productionBlockers"), list)
-        or not promotion.get("productionBlockers")
-    ):
-        return _finding(
-            "compliance", "unknown", "权限边界字段不完整",
-            "researchOnly、productionEligible、stage4Governed 与 productionBlockers 必须同时落盘。",
-            evidence, "重新生成完整 promotion_gate.json",
-        )
-    if promotion.get("researchOnly") is not True or promotion.get("productionEligible") is not False:
-        return _finding(
-            "compliance", "blocked", "研究产物出现越权声明",
-            "本层产物必须显式 researchOnly=true 且 productionEligible=false。",
-            evidence, "撤销越权状态并走完整 Stage-4 独立认证",
-        )
-    return _finding(
-        "compliance", "pass", "研究与生产权限已隔离",
-        "该运行明确是 research-only，并保留了进入生产前仍需解决的阻塞项。",
-        evidence, "不得把本裁决解释为 live 授权",
-    )
-
-
-def _review_governance(
-    summary,
-    subject,
-    candidates,
-    thresholds,
-    prior_findings: list[dict[str, Any]],
+def _search_governance(
+    search: dict[str, Any], subject: dict[str, Any], prior_findings: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    generated = summary.get("generatedAt")
-    promotion = _promotion_gate(summary)
     evidence = {
-        "generatedAt": generated,
-        "mode": "RESEARCH",
-        "liveIntent": False,
-        "candidateIsControl": bool((subject or {}).get("isControl")),
-        "researchPromotionEligible": (
-            promotion.get("researchPromotionEligible") if promotion else None
-        ),
-        "upstreamVerdicts": {
-            item["roleId"]: item["verdict"] for item in prior_findings
-        },
+        "generatedAt": search["generatedAt"],
+        "candidateIsControl": subject.get("isControl") is True,
+        "researchChecks": search["standing"],
+        "upstreamVerdicts": {item["roleId"]: item["verdict"] for item in prior_findings},
     }
-    if (subject or {}).get("isControl"):
+    if evidence["candidateIsControl"]:
         return _finding(
-            "governance", "blocked", "首选候选是对照组",
-            "当前首选是一个不读取训练段的对照方案。这是一个有效的研究结论"
-            "（拟合方案没有赢过基线），但它不构成可晋级的策略。",
-            evidence, "接受该负面结论，或更换因子集合重跑",
+            "governance", "blocked", "选中的是对照方案",
+            "拟合的方案没有赢过对照。这是有效的研究结论，但不能据此晋级。",
+            evidence, "记录结论，或者换一组因子",
         )
-    if not generated or promotion is None:
+    if not search["generatedAt"] or search["acceptance"] is None:
         return _finding(
-            "governance", "unknown", "主席缺少完整审计证据",
-            "生成时间或研究晋级门缺失，无法形成公司级决议。", evidence, "重新运行搜索",
+            "governance", "unknown", "没有完整的结论",
+            "缺少生成时间或研究检查。",
+            evidence, "重新运行搜索",
         )
-    if promotion.get("researchPromotionEligible") is not True:
+    if search["standing"] in {"failed", "withdrawn"}:
         return _finding(
-            "governance", "blocked", "研究晋级门未通过",
-            "统计或 PIT/基准/holdout 门未全部通过，CIO 不得将候选提交到人工晋级 Gate。",
-            evidence, "按 promotion_gate.json 的 blockers 修复后重跑",
+            "governance", "blocked", "没有达到晋级条件",
+            f"{'；'.join(search['standingReasons'])}。",
+            evidence, "记录结论，修改研究设计",
         )
-    blocked = [item["roleId"] for item in prior_findings if item["verdict"] == "blocked"]
-    unknown = [item["roleId"] for item in prior_findings if item["verdict"] == "unknown"]
-    warned = [item["roleId"] for item in prior_findings if item["verdict"] == "warn"]
-    if blocked:
+    if search["standing"] == "unverified":
         return _finding(
-            "governance", "blocked", "前置部门存在否决",
-            f"CIO 不得绕过前置部门否决：{', '.join(blocked)}。",
-            evidence, "先解决对应部门 blocker 后重新提交",
+            "governance", "unknown", "研究检查不完整",
+            f"{'；'.join(search['standingReasons'])}。",
+            evidence, "补齐后重新运行",
         )
-    if unknown:
-        return _finding(
-            "governance", "unknown", "前置部门证据不足",
-            f"以下部门尚不能形成裁决：{', '.join(unknown)}。",
-            evidence, "补齐对应结构化证据后重新提交",
-        )
-    if warned:
-        return _finding(
-            "governance", "warn", "主席附保留意见提交人工 Gate",
-            f"前置部门保留意见：{', '.join(warned)}；人工 Gate 必须逐项复核。",
-            evidence, "人工 Gate 逐项确认保留意见",
-        )
-    return _finding(
-        "governance", "pass", "主席同意提交人工 Gate",
-        "各角色的结构化裁决可供人工复核；该决议仍处于 RESEARCH，未产生任何订单意图。",
-        evidence, "人工复核后决定是否晋级",
-    )
+    return _closing_finding(prior_findings, evidence)
+
+
+# Order follows the protocol. The flag marks roles whose verdict rests on the search's numbers.
+_SEARCH_CHECKS: tuple[tuple[str, Review, bool], ...] = (
+    ("data_acquisition", _search_data_acquisition, False),
+    ("data_quality", _search_data_quality, False),
+    ("microstructure", _search_microstructure, True),
+    ("factor_integrity", _search_factor_integrity, True),
+    ("model_validation", _search_model_validation, True),
+    ("fusion_search", _search_statistics, True),
+    ("portfolio_risk", _search_portfolio_risk, True),
+    ("execution_realism", _search_execution_realism, True),
+    ("challenger", _search_challenger, True),
+    ("compliance", _search_compliance, False),
+)
 
 
 def _aggregate_decision(findings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1144,6 +887,70 @@ __all__ = [
 # --------------------------------------------------------------------------- #
 
 RERUN = "用认证 r29 数据重新运行"
+
+
+def _overfitting_finding(
+    measured: dict[str, Any], trials: int | None, thresholds: CouncilThresholds, evidence: dict[str, Any], *, missing_next: str,
+) -> dict[str, Any]:
+    """PBO, DSR and SPA against the council's bars. One measured miss decides, whatever else is absent."""
+    pbo, dsr, spa = (
+        value if isinstance(value, (int, float)) else None
+        for value in (measured.get("pbo"), measured.get("dsrProbability"), measured.get("spaPValue"))
+    )
+    missed = []
+    if pbo is not None and pbo > thresholds.max_pbo:
+        missed.append(f"PBO {pbo:.3f}，上限 {thresholds.max_pbo}")
+    if dsr is not None and dsr < thresholds.min_deflated_sharpe:
+        missed.append(f"DSR {dsr:.3f}，下限 {thresholds.min_deflated_sharpe}")
+    if spa is not None and spa > thresholds.max_spa_pvalue:
+        missed.append(f"SPA 检验 p 值 {spa:.3f}，上限 {thresholds.max_spa_pvalue}")
+    if missed:
+        return _finding(
+            "fusion_search", "blocked", "没有达到议事会的标准",
+            f"{'；'.join(missed)}。",
+            evidence, "减少试验次数或延长样本外区间，再重新预登记",
+        )
+    if None in (pbo, dsr, spa) or not isinstance(trials, int) or trials <= 0:
+        return _finding(
+            "fusion_search", "unknown", "过拟合检验不完整",
+            "缺少 PBO、DSR、SPA 或试验次数。标记为通过不能代替实测值。",
+            evidence, missing_next,
+        )
+    return _finding(
+        "fusion_search", "pass", "通过过拟合检验",
+        f"PBO {pbo:.3f}，DSR {dsr:.3f}，SPA 检验 p 值 {spa:.3f}，累计 {trials} 次试验。",
+        evidence, "",
+    )
+
+
+def _closing_finding(prior_findings: list[dict[str, Any]], evidence: dict[str, Any]) -> dict[str, Any]:
+    """The chair repeats the gravest verdict before it and never overrules one."""
+    def named(verdict: str) -> str:
+        return "、".join(_ROLE_LABELS[item["roleId"]] for item in prior_findings if item["verdict"] == verdict)
+
+    if named("blocked"):
+        return _finding(
+            "governance", "blocked", "前面的角色有否决",
+            f"主席不能绕过它们：{named('blocked')}。",
+            evidence, "先解决被否决的项目",
+        )
+    if named("unknown"):
+        return _finding(
+            "governance", "unknown", "前面的角色证据不足",
+            f"还不能下结论：{named('unknown')}。",
+            evidence, "补齐证据后再审查",
+        )
+    if named("warn"):
+        return _finding(
+            "governance", "warn", "带保留意见，交人工复核",
+            f"有保留意见：{named('warn')}。",
+            evidence, "人工逐项确认保留意见",
+        )
+    return _finding(
+        "governance", "pass", "可以记录为研究结论",
+        "检查通过，证据齐全。晋级还要人工复核和独立验证，这不是实盘授权。",
+        evidence, "人工决定是否进入纸面跟踪",
+    )
 
 
 def _gate(result: dict[str, Any], name: str) -> dict[str, Any] | None:
@@ -1295,42 +1102,18 @@ def _run_model_validation(result: dict[str, Any], thresholds: CouncilThresholds)
 
 def _run_search_statistics(result: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
     governance = result.get("governance") or {}
-    pbo, dsr, spa, trials = (governance.get(key) for key in ("pbo", "dsrProbability", "spaPValue", "cumulativeTrials"))
-    evidence = {"pbo": pbo, "dsrProbability": dsr, "spaPValue": spa, "cumulativeTrials": trials, "observedDays": governance.get("observedDays")}
+    trials = governance.get("cumulativeTrials")
+    evidence = {key: governance.get(key) for key in ("pbo", "dsrProbability", "spaPValue", "cumulativeTrials", "observedDays")}
     if governance.get("accepted") is False:
         return _finding(
             "fusion_search", "blocked", "没有通过过拟合检验",
             "；".join(governance.get("rejectionReasons") or ["检验没有写明原因"]) + "。",
             evidence, "减少候选数量或延长观测区间，再重新预登记",
         )
-    if (
-        governance.get("accepted") is not True
-        or not all(isinstance(value, (int, float)) for value in (pbo, dsr, spa))
-        or not isinstance(trials, int) or trials <= 0
-        or not governance.get("sourcePath")
-    ):
-        return _finding(
-            "fusion_search", "unknown", "过拟合检验不完整",
-            "缺少 PBO、DSR、SPA 或试验次数。标记为通过不能代替实测值。",
-            evidence, "确认组合选择阶段写出了检验结果",
-        )
-    missed = [
-        text for failed, text in (
-            (pbo > thresholds.max_pbo, f"PBO {pbo:.3f}，上限 {thresholds.max_pbo}"),
-            (dsr < thresholds.min_deflated_sharpe, f"DSR {dsr:.3f}，下限 {thresholds.min_deflated_sharpe}"),
-            (spa > thresholds.max_spa_pvalue, f"SPA 检验 p 值 {spa:.3f}，上限 {thresholds.max_spa_pvalue}"),
-        ) if failed
-    ]
-    if missed:
-        return _finding(
-            "fusion_search", "blocked", "没有达到议事会的标准",
-            f"{'；'.join(missed)}。",
-            evidence, "减少试验次数或延长样本外区间，再重新预登记",
-        )
-    return _finding(
-        "fusion_search", "pass", "通过过拟合检验",
-        f"PBO {pbo:.3f}，DSR {dsr:.3f}，SPA 检验 p 值 {spa:.3f}，累计 {trials} 次试验。",
-        evidence, "",
+    complete = governance.get("accepted") is True and bool(governance.get("sourcePath"))
+    return _overfitting_finding(
+        evidence, trials if complete else None, thresholds, evidence,
+        missing_next="确认组合选择阶段写出了检验结果",
     )
 
 
@@ -1448,10 +1231,6 @@ def _run_governance(
 ) -> dict[str, Any]:
     conclusion = result.get("conclusion") or {}
     outcome, promotable = conclusion.get("outcome"), conclusion.get("promotable")
-
-    def named(verdict: str) -> str:
-        return "、".join(_ROLE_LABELS[item["roleId"]] for item in prior_findings if item["verdict"] == verdict)
-
     evidence = {
         "outcome": outcome,
         "promotable": promotable,
@@ -1469,29 +1248,7 @@ def _run_governance(
             "检查没有通过。这是有效的研究结论，但不能据此晋级。",
             evidence, "记录结论，修改研究设计",
         )
-    if named("blocked"):
-        return _finding(
-            "governance", "blocked", "前面的角色有否决",
-            f"主席不能绕过它们：{named('blocked')}。",
-            evidence, "先解决被否决的项目",
-        )
-    if named("unknown"):
-        return _finding(
-            "governance", "unknown", "前面的角色证据不足",
-            f"还不能下结论：{named('unknown')}。",
-            evidence, "补齐证据后再审查",
-        )
-    if named("warn"):
-        return _finding(
-            "governance", "warn", "带保留意见，交人工复核",
-            f"有保留意见：{named('warn')}。",
-            evidence, "人工逐项确认保留意见",
-        )
-    return _finding(
-        "governance", "pass", "可以记录为研究结论",
-        "检查通过，证据齐全。晋级还要人工复核和独立验证，这不是实盘授权。",
-        evidence, "人工决定是否进入纸面跟踪",
-    )
+    return _closing_finding(prior_findings, evidence)
 
 
 # Roles whose verdict rests on the run's own numbers, in protocol order.

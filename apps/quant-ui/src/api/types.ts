@@ -746,28 +746,24 @@ export interface FusionCandidate {
   id: string;
   label: string;
   scheme: string;
-  /** Controls never read the training segment; they exist to be beaten. */
+  /** Never read the training segment: they exist to be beaten. */
   isControl: boolean;
+  onFrontier: boolean;
   weights: Record<string, number>;
   metrics: {
     observations: number;
     annualReturn: number;
     excessReturn: number;
-    benchmarkAnnualReturn: number;
     maxDrawdown: number;
     sharpe: number;
-    calmar: number;
     averageTurnover: number;
-    costDrag: number;
-    winRate: number;
     robustness: number;
   };
   robustnessBreakdown: {
-    foldConsistency: number;
-    overfittingResistance: number;
-    deflatedSharpeProbability: number;
-    regimeConsistency: number;
-    pbo: number | null;
+    foldConsistency: number | null;
+    overfittingResistance: number | null;
+    deflatedSharpeProbability: number | null;
+    regimeConsistency: number | null;
   };
   folds: Array<{
     foldIndex: number;
@@ -776,66 +772,63 @@ export interface FusionCandidate {
     testStart: string;
     testEnd: string;
     weights: Record<string, number>;
-    metrics: Record<string, number>;
+    metrics: { excessReturn?: number; maxDrawdown?: number };
   }>;
-  onFrontier: boolean;
-  preferenceRank: number | null;
-  preferenceScore: number | null;
 }
 
-export interface FusionRunSummary {
+export interface FusionSearch extends StandingFields {
+  /** The directory name. */
   id: string;
-  name: string;
   path: string;
   generatedAt: string | null;
-  contentHash: string | null;
-  nTrials: number | null;
-  pbo: number | null;
-  benchmarkMode: string | null;
+  evaluation: { start: string; end: string } | null;
   horizonDays: number | null;
   topK: number | null;
-  transactionCostBps: number | null;
-  factorNames: string[];
-  frontierSize: number;
-  candidateCount: number | null;
-  evaluatedCandidateCount: number | null;
-  foldCount: number;
+  nTrials: number | null;
+  headline: string;
+  /** The search's own choice, the only candidate its significance checks judged. */
+  preferred: { id: string; label: string; isControl: boolean; excessReturn: number | null } | null;
 }
 
-export interface FusionRunDetail {
-  id: string;
-  path: string;
-  summary: {
-    generatedAt?: string;
-    nTrials?: number;
-    pbo?: number | null;
-    benchmarkMode?: string;
-    horizonDays?: number;
-    topK?: number;
-    transactionCostBps?: number;
-    factorNames?: string[];
-    foldWindows?: Array<{
-      foldIndex: string;
-      trainStart: string;
-      trainEnd: string;
-      testStart: string;
-      testEnd: string;
-    }>;
-    frontier?: string[];
-    preferenceWeights?: Record<string, number>;
-    candidateCount?: number;
-    evaluatedCandidateCount?: number;
-  };
-  manifest: Record<string, unknown>;
-  ranking: Array<{
-    id: string;
-    preferenceScore: number;
-    contributions: Record<string, number>;
-  }>;
+export interface NamedFactor {
+  name: string;
+  label: string;
+}
+
+export interface FusionSearchDetail extends FusionSearch {
+  acceptance: { passedCount: number; totalCount: number; gates: RunGate[] } | null;
+  caveats: string[];
+  trials: { run: number | null; prior: number | null; cumulative: number | null };
+  transactionCostBps: number | null;
+  benchmark: string | null;
+  preference: Record<string, number>;
+  factors: NamedFactor[];
   candidates: FusionCandidate[];
 }
 
-export type FusionNavRow = Record<string, string | number | null>;
+export interface FusionCurves {
+  dates: string[];
+  series: Record<string, Array<number | null>>;
+}
+
+/** The only inputs a new search is offered. */
+export interface FusionOptions {
+  panelPath: string;
+  labelsPath: string;
+  sourcePath: string;
+  factors: NamedFactor[];
+  horizons: number[];
+  start: string;
+  end: string;
+  quarantinedFrom: string;
+  rows: number | null;
+  symbols: number | null;
+  /** Cost of replacing one holding under the older and the current stamp duty. */
+  roundTripCostBps: number;
+  roundTripCostBpsNow: number;
+  /** Trials already counted against this research family; null when the ledger cannot be read. */
+  priorTrials: number | null;
+}
 
 /* --------------------------------------------------------------- council --- */
 
@@ -858,8 +851,6 @@ export interface CouncilRoster {
   protocolEffectiveAt: string;
   roles: CouncilRole[];
   thresholds: Record<string, number>;
-  protocol: string;
-  migration: string;
 }
 
 export interface CouncilOverride {

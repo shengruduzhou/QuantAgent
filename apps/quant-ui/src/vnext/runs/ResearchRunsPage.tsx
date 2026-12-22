@@ -4,90 +4,25 @@ import { Link, useNavigate } from "react-router-dom";
 import type { JobSummary, JudgedRun, RunResult, StrategyRunDetail } from "../../api/types";
 import { EquityChart } from "../../components/EquityChart";
 import { StateView } from "../../components/StateView";
-import { isActive, jobProgress, jobStatus } from "../../domain/jobs";
+import { isActive } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobStream } from "../../hooks/useJobStream";
 import { chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
+import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
+import { CheckTable } from "../research/CheckTable";
 import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact, ScrollTable } from "../workbench/parts";
-import { COMPARISON_LIMIT, OUTCOME, RunComparisonTable } from "./RunComparisonTable";
+import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
 
 type Run = JudgedRun & { id: string };
-
-/** A stage may be silent for a while; ten minutes is worth a look, not a verdict. */
-const QUIET_SECONDS = 600;
 
 const count = (value: number | null): string => (value === null ? "未记录" : formatNumber(value, 0));
 
 function Figure({ children }: { children: ReactNode }): JSX.Element {
   return <span className="atlas-figure">{children}</span>;
-}
-
-function JobChip({ job }: { job: JobSummary | null | undefined }): JSX.Element {
-  if (!job) return <span className="atlas-chip" data-tone="warning">任务记录已删除</span>;
-  const { label, tone } = jobStatus(job.status);
-  return <span className="atlas-chip" data-tone={tone}>{label}{isActive(job) ? ` ${jobProgress(job)}` : ""}</span>;
-}
-
-function Progress({ job, lines, streamError }: { job: JobSummary; lines: string[]; streamError: string }): JSX.Element {
-  const quiet = job.lastOutputAt ? (Date.now() - new Date(job.lastOutputAt).getTime()) / 1000 : null;
-  return (
-    <section className="atlas-surface" data-rail="live" aria-label="进度">
-      <header className="atlas-surface-header"><h3>进度</h3><small>{jobProgress(job)}</small></header>
-      <div className="atlas-surface-body">
-        <dl className="atlas-facts" data-columns="2">
-          <Fact label="当前阶段">{job.stages?.at(-1)?.label ?? job.stage ?? "还没有开始"}</Fact>
-          <Fact label="已用时间">{formatDuration(job.elapsedSeconds)}</Fact>
-          <Fact label="最近输出">{quiet === null ? "还没有输出" : `${formatDuration(quiet)}前`}{quiet !== null && quiet > QUIET_SECONDS ? <small>很久没有输出，请确认任务还在推进。</small> : null}</Fact>
-          <Fact label="资源">{job.resources?.cpuPercent == null ? "没有采样" : `CPU ${formatNumber(job.resources.cpuPercent, 0)}%，内存 ${formatBytes(job.resources.rssBytes)}`}<small>{job.resources?.gpuMemoryMiB ? `显存 ${formatNumber(job.resources.gpuMemoryMiB, 0)} MiB` : "没有占用显存"}</small></Fact>
-        </dl>
-        {job.adopted ? <TruthNotice>服务重启后重新接管了这个任务。进程没有中断，进度来自它自己写的日志。</TruthNotice> : null}
-        <pre className="log-view" tabIndex={0} aria-label="实时日志">{streamError || (lines.length ? lines.slice(-200).join("\n") : "等待输出。")}</pre>
-      </div>
-    </section>
-  );
-}
-
-function Failure({ job }: { job: JobSummary }): JSX.Element | null {
-  const failure = job.failure;
-  if (!failure) return null;
-  return (
-    <section className="atlas-surface" data-rail="danger" aria-label="失败原因">
-      <header className="atlas-surface-header"><h3>{failure.title}</h3><small>{failure.exitCode == null ? "退出码未知" : `退出码 ${failure.exitCode}`}</small></header>
-      <div className="atlas-surface-body">
-        <dl className="atlas-facts">
-          <Fact label="下一步">{failure.remediation}</Fact>
-          <Fact label="依据"><code>{failure.detail}</code></Fact>
-        </dl>
-        {job.exitStatusObserved === false ? <TruthNotice tone="warning">没有观测到退出码，不能断定它是完成还是中断。上面的判断只依据日志。</TruthNotice> : null}
-        {failure.logTail.length ? <details><summary>日志最后 {failure.logTail.length} 行</summary><pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre></details> : null}
-      </div>
-    </section>
-  );
-}
-
-function Checks({ acceptance }: { acceptance: NonNullable<RunResult["acceptance"]> }): JSX.Element {
-  return (
-    <section className="atlas-surface" aria-label="验收检查">
-      <header className="atlas-surface-header"><h3>验收检查</h3><small>{acceptance.passedCount} / {acceptance.totalCount} 通过</small></header>
-      <ScrollTable label="验收检查">
-        <thead><tr><th scope="col">检查</th><th scope="col">实测</th><th scope="col">要求</th><th scope="col">结果</th></tr></thead>
-        <tbody>
-          {acceptance.gates.map((gate) => (
-            <tr key={gate.name}>
-              <th scope="row">{gate.label}</th>
-              <td>{gate.outcome === "not_required" ? "" : gate.measured}</td>
-              <td>{gate.requirement}</td>
-              <td><span className="atlas-chip" data-tone={OUTCOME[gate.outcome].tone}>{OUTCOME[gate.outcome].label}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </ScrollTable>
-    </section>
-  );
 }
 
 function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boolean }): JSX.Element | null {
@@ -186,11 +121,11 @@ function Detail({ run }: { run: Run }): JSX.Element {
     <div className="atlas-split">
       <Verdict run={run} job={job} result={result} />
       <div className="atlas-stack">
-        {job && isActive(job) ? <Progress job={job} lines={stream.lines} streamError={stream.error} /> : null}
-        {job ? <Failure job={job} /> : null}
+        {job && isActive(job) ? <JobProgress job={job} lines={stream.lines} streamError={stream.error} /> : null}
+        {job ? <JobFailure job={job} /> : null}
         {!result ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? "正在读取这次运行的产物。"} /> : (
           <>
-            {result.acceptance ? <Checks acceptance={result.acceptance} /> : null}
+            {result.acceptance ? <CheckTable title="验收检查" acceptance={result.acceptance} /> : null}
             <Measurements result={result} withdrawn={withdrawn} />
             {result.candidates?.length ? <Candidates candidates={result.candidates} withdrawn={withdrawn} /> : null}
           </>
