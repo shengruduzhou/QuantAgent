@@ -255,21 +255,22 @@ def test_all_three_skip_the_delisting_period(tree, tmp_path, monkeypatch) -> Non
         assert market["delisting_writeoff"].sum() == 1
 
 
-def test_a_book_that_is_not_named_keeps_its_inputs(tree, tmp_path, monkeypatch) -> None:
+def test_the_result_without_the_rule_can_be_produced(tree, tmp_path, monkeypatch) -> None:
+    """The final verdict reports it: the name is held into its delisting, then written off."""
     calls = _spy_on_inputs(monkeypatch)
     panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
-    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ("S1",))
-    decided, orders = _run(panel, root)
-    assert decided["status"] == "OK" and orders == {"S1", "S2", "S3"}
+    with_rule, _ = _run(panel, root)
     monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ())
-    before, _ = _run(panel, root)
-    assert before["books"]["S1"]["status"] == "FAILED" and before["delisting_period"] == {"books": []}
-    assert before["books"]["S1"]["blocking"][0]["first"] == str(GONE.date())
-    assert len(calls) == 6 and not calls[0][0].equals(calls[3][0])
-    for with_rule, without in ((calls[1], calls[4]), (calls[2], calls[5])):
-        pd.testing.assert_frame_equal(with_rule[0], without[0])
-        pd.testing.assert_frame_equal(with_rule[1], without[1])
-        assert "delisting_writeoff" not in with_rule[1]
+    without, orders = _run(panel, root)
+    assert without["status"] == with_rule["status"] == "OK" and orders == {"S1", "S2", "S3"}
+    assert without["delisting_period"]["books"] == [] and without["delisting_period"]["names"] == [HELD_BY_S1]
+    assert calls[3][0].loc["2026-06-05", HELD_BY_S1] > 0 == calls[0][0].loc["2026-06-05", HELD_BY_S1]
+    rows = calls[3][1].query("symbol == @HELD_BY_S1 and trade_date >= @GONE")
+    # untradeable on the delisting day, zero on the first session after it
+    assert list(rows["trade_date"].dt.strftime("%m-%d")) == ["06-08", "06-09"]
+    assert list(rows["delisting_writeoff"]) == [False, True] and rows["is_suspended"].all()
+    for other in (1, 2):                                               # S2 and S3 never held it
+        pd.testing.assert_frame_equal(calls[other][0], calls[other + 3][0])
 
 
 def test_without_delisting_evidence_no_book_runs(tree, tmp_path, monkeypatch) -> None:
@@ -297,11 +298,10 @@ def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypa
                       "delisted_without_period_evidence": []}
 
 
-def test_without_a_dated_notice_the_position_is_written_off(tree, tmp_path, monkeypatch) -> None:
-    report, seen = _book_with(tree, tmp_path, monkeypatch, notice=False)
-    assert report["names"] == [] and report["delisted_without_period_evidence"] == [HELD_BY_S1]
-    assert seen["book"].loc["2026-06-05", HELD_BY_S1] > 0             # held into the delisting
-    rows = seen["market"].query("symbol == @HELD_BY_S1 and trade_date >= @GONE")
-    # untradeable on the delisting day, zero on the first session after it
-    assert list(rows["trade_date"].dt.strftime("%m-%d")) == ["06-08", "06-09"]
-    assert list(rows["delisting_writeoff"]) == [False, True] and rows["is_suspended"].all()
+def test_a_name_delisted_without_a_period_stops_its_holder(tree, tmp_path, monkeypatch) -> None:
+    """A merger pays its holders: no evidence of a delisting period, no write-off at zero."""
+    out, orders = _run(*_delisting_tree(tree, tmp_path, monkeypatch, notice=False))
+    assert {c: b["status"] for c, b in out["books"].items()} == {"S1": "FAILED", "S2": "OK", "S3": "OK"}
+    assert out["books"]["S1"]["blocking"][0]["symbol"] == HELD_BY_S1 and orders == {"S2", "S3"}
+    assert out["delisting_period"]["names"] == []
+    assert out["delisting_period"]["delisted_without_period_evidence"] == [HELD_BY_S1]

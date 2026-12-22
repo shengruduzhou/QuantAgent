@@ -455,6 +455,7 @@ def _derive_tradability_flags(raw: pd.DataFrame) -> pd.DataFrame:
         raise HistoricalSTCoverageError(
             "tradability derivation requires explicit non-null is_st for every row"
         )
+    from quantagent.market_rules.ashare import half_up_cents, limit_price_cents
     from quantagent.quant_math.ashare import board_price_limit_vector
 
     out_frames: list[pd.DataFrame] = []
@@ -470,16 +471,10 @@ def _derive_tradability_flags(raw: pd.DataFrame) -> pd.DataFrame:
             frame["is_st"],
             trade_dates=frame["trade_date"],
         )
-        cap_up = (frame["prev_close"] * (1.0 + ratio)).round(2)
-        cap_down = (frame["prev_close"] * (1.0 - ratio)).round(2)
-        close_round = frame["close"].round(2)
+        up, down = limit_price_cents(frame["prev_close"], ratio)
+        close = half_up_cents(frame["close"])
         frame["is_suspended"] = (frame["volume"].fillna(0) == 0).astype(bool)
-        frame["is_limit_up"] = (
-            (close_round - cap_up).abs() < 0.005
-        ).fillna(False).astype(bool)
-        frame["is_limit_down"] = (
-            (close_round - cap_down).abs() < 0.005
-        ).fillna(False).astype(bool)
+        frame["is_limit_up"], frame["is_limit_down"] = close == up, close == down
         keep = [
             "symbol",
             "trade_date",

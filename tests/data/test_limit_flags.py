@@ -47,6 +47,19 @@ def test_a_limit_down_the_old_rounding_missed() -> None:
         cu.tradability_flags(_row(), "x")
 
 
+def test_the_vendor_adapters_round_the_same_way() -> None:
+    from quantagent.data.providers.baostock_provider import _normalise_daily_frame
+    from quantagent.data.providers.tickflow_provider import _derive_tradability_flags
+
+    days = pd.to_datetime(["2026-07-09", "2026-07-10"])
+    bars = pd.DataFrame({"symbol": "000001.SZ", "trade_date": days, "close": [2.05, 1.85],
+                         "volume": 1e6, "is_st": False})
+    vendor = pd.DataFrame({"symbol": "000001.SZ", "date": days, "close": [2.05, 1.85],
+                           "preclose": [np.nan, 2.05], "volume": 1e6, "isST": "0", "tradestatus": "1"})
+    for flags in (_derive_tradability_flags(bars), _normalise_daily_frame(vendor, point_in_time=False)):
+        assert list(flags["is_limit_down"]) == [False, True] and not flags["is_limit_up"].any()
+
+
 def _bars(symbol, closes, **changed):
     return pd.DataFrame({"symbol": symbol, "trade_date": DAYS, "close": closes, "volume": 1e6,
                          "is_limit_up": 0.0, "is_limit_down": 0.0, "is_suspended": 0.0,

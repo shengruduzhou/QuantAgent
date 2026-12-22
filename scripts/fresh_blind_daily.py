@@ -65,11 +65,10 @@ SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
                    REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
 BOOKS = ("S1", "S2", "S3")
-# Owner decisions of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3). For the books named here
-# a name in its delisting period on the signal date is not eligible, as at the
-# freeze, and a position still held on the delisting day is written off at zero on
-# the first session after it (r29 convention). Any change needs its own deviation
-# record; the final verdict also reports the books without this rule.
+# Owner decisions of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3): for the books named here
+# a name in its delisting period on the signal date is not eligible, as at the freeze.
+# Any change needs its own deviation record. The final verdict also reports the books
+# without the rule: set this to () and recompute, every run starts at FRESH_START.
 EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3")
 DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
@@ -150,11 +149,15 @@ def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[p
 
 
 def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
-    """``market`` plus the rows that end a position in a delisted name (``bars``: no halt rows)."""
-    from quantagent.data.ashare.session_gaps import delisting_execution_rows
+    """``market`` plus the rows that end a position when a delisting period ends (``bars``:
+    no halt rows). A name delisted without such a period (merger, below one yuan) gets
+    none: the evidence does not say what its holders received, so a book holding it stops."""
+    from quantagent.data.ashare.session_gaps import delisting_execution_rows, load_delisting_periods
 
+    periods = load_delisting_periods(DELISTING_PERIOD_EVENTS, _dated_delistings())
+    ended = periods.dropna(subset=["effective_end"]).set_index("symbol")["effective_end"]
     market = market.assign(delisting_writeoff=False)
-    rows = delisting_execution_rows(bars, _open_sessions(), _dated_delistings())
+    rows = delisting_execution_rows(bars, _open_sessions(), ended)
     return pd.concat([market, rows], ignore_index=True) if len(rows) else market
 
 
@@ -403,11 +406,11 @@ def step_books_and_fills(today: str) -> dict:
         def run(cand=cand, col=col, style=style) -> dict:
             score = m[["trade_date", "symbol"]].copy()
             score["alpha_score"] = m[col].to_numpy()
-            p, market = score.merge(flags, on=["symbol", "trade_date"], how="left"), bt_panel
+            p = score.merge(flags, on=["symbol", "trade_date"], how="left")
+            inside, detail = delisting_period_rows(m)
+            delisting.update(detail)
             if cand in EXCLUDE_DELISTING_PERIOD:
-                inside, detail = delisting_period_rows(m)
-                delisting.update(detail)
-                p, market = p[~inside], with_delisting_rows(bt_panel, bars)
+                p = p[~inside]
             book = build_book(eligible_rank_lists(p), style, {"n": 10})
             # Targets stay on their signal sessions: the strict simulator is the
             # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
@@ -415,7 +418,7 @@ def step_books_and_fills(today: str) -> dict:
             last_w = holdings_in_effect(book, trade_dates)
             holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
             cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
-            r = run_strict_backtest_v8(tw, market, sector_map=sector, config=cfg)
+            r = run_strict_backtest_v8(tw, with_delisting_rows(bt_panel, bars), sector_map=sector, config=cfg)
             nav = r.nav.copy()
             perf = {"candidate": cand, "as_of": today,
                     "nav": {str(k): float(v) for k, v in nav.items()}}

@@ -125,12 +125,9 @@ class AshareRuleEngine:
         )
         if prev <= 0 or not np.isfinite(prev):
             return {"board": rule.board, "ratio": ratio, "limit_up": np.nan, "limit_down": np.nan}
-        return {
-            "board": rule.board,
-            "ratio": float(ratio),
-            "limit_up": float(round(prev * (1.0 + ratio), 2)),
-            "limit_down": float(round(prev * (1.0 - ratio), 2)),
-        }
+        up, down = exchange_rules.limit_price_cents(prev, ratio)
+        return {"board": rule.board, "ratio": float(ratio),
+                "limit_up": float(up) / 100.0, "limit_down": float(down) / 100.0}
 
     def board_lot_rule(self, symbol: str, side: str, trade_date: Any | None = None) -> dict[str, int | str | bool]:
         rule = self.get_rule(symbol, trade_date)
