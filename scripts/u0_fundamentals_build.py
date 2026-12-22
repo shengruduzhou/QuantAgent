@@ -168,7 +168,7 @@ def audit_population(args) -> pd.DataFrame:
         pop = pop.merge(keys, on=["symbol", "report_period"])
     year = pop["report_period"].dt.year
     pop["block"] = np.select([year.between(a, b) for a, b in YEAR_BLOCKS],
-                             [f"{a}-{b}" for a, b in YEAR_BLOCKS])
+                             [f"{a}-{b}" for a, b in YEAR_BLOCKS], default="")
     pop["delisted"] = pop["delisting_date"].notna()
     return pop.sort_values(["symbol", "report_period"]).reset_index(drop=True)
 
