@@ -9,15 +9,32 @@ Two sources are combined per (symbol, report_period):
 A row of the PIT table is one publication of one period. ``value_vintage``:
 
 ``verified_first_reported``  the five headline values were read from the document
-    published on ``ann_date``. Vendor line items are attached only when every
-    headline value agrees with the document; otherwise they are withheld and
-    ``detail_withheld`` is True.
+    published on ``ann_date``. Accepted vendor items (balance sheet) are
+    attached only when every headline value agrees with the document; otherwise they
+    are withheld and ``detail_withheld`` is True.
 ``restated``    the vendor's values differ from the first-reported ones, or a dated
     correction names this period. Usable only from the restatement: the session
     after the vendor's last publication date, or the latest correction if later.
-``unverified``  no original value could be read. Usable from the first
-    announcement only for fields the ENG_FV33 audit accepted; the rest from the
-    vendor's last publication date.
+``unverified``  no original value could be read. The row holds only the vendor
+    fields the ENG_FV33 audit accepted (balance-sheet items), from the first
+    announcement.
+``no_value``    the report was published, and neither a filing value nor an accepted
+    vendor value exists for that date. Everything is missing (only registered capital
+    is kept). The row must exist: without it the previous period would stay "current",
+    and which reports lack a row would depend on corrections published later.
+
+A flow (revenue, profit, cash flow) without a filing value is MISSING in every row, at
+every date: the audit rejected vendor flows, and a vendor flow is never put in the
+place of an unread filing, not even after the vendor's own publication date. That is
+stricter than the registered consequence. A vendor flow appears only as the dated
+restatement of a figure whose first-reported value was read.
+
+Rejected fields the filings were not read for (cost, expenses, capex, EPS) are left out
+altogether. Matching headlines do not clear them: 97% of such vendor rows are copies
+published a year later, in which costs may have been reclassified. Showing them only
+from a restatement would make their presence a mark of companies that restated.
+
+A filing that prints only 营业总收入 fills ``total_revenue`` and leaves ``revenue`` missing.
 
 Nothing is joined on the original notice date unless it was proven, or measured, to
 have been that day's information. Periods with no dated publication are excluded.
@@ -35,7 +52,7 @@ from quantagent.fundamental.financial_features import pit_wide_merge_statements
 
 CORE = {"revenue": "income", "net_profit_parent": "income", "operating_cash_flow": "cashflow",
         "total_assets": "balance", "equity_parent": "balance"}
-VINTAGES = ("verified_first_reported", "restated", "unverified")
+VINTAGES = ("verified_first_reported", "restated", "unverified", "no_value")
 KEYS = ["symbol", "report_period", "ann_date", "available_at"]
 VENDOR_META = {"vendor_publish_date", "vendor_entry_time", "vendor_document", "consolidation",
                "currency", "audit_opinion", "source", "source_endpoint", "retrieved_at"}
@@ -93,7 +110,8 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     ``reports``   first publications (``disclosures.first_publications``)
     ``vendor``    {"income"|"balance"|"cashflow": latest-vintage frame}
     ``original``  first-reported headline values keyed by (symbol, report_period)
-    ``accepted_fields`` vendor fields usable from the announcement date while unverified
+    ``accepted_fields`` vendor fields usable from the announcement date while unverified;
+    every other vendor field is blank wherever no filing value was read
     """
     sessions = list(sessions)
     accepted = set(accepted_fields)
@@ -110,9 +128,12 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     all_vendor = set().union(*(f.index for f in frames.values()))
     counts["excluded_vendor_period_without_announcement"] = len(all_vendor - set(base.index))
     aligned = {k: f.reindex(base.index) for k, f in frames.items()}
-    wide = pd.concat([f.drop(columns=[c for c in f if c in VENDOR_META]) for f in aligned.values()], axis=1)
+    allowed = {*accepted, *CORE, "total_revenue", *SHARE_FACTS}
+    everything = pd.concat([f.drop(columns=[c for c in f if c in VENDOR_META]) for f in aligned.values()], axis=1)
+    wide = everything[[c for c in everything if c in allowed]]
+    frames = {k: f[[c for c in f if c in allowed or c in VENDOR_META]] for k, f in frames.items()}
     published = pd.concat([f["vendor_publish_date"] for f in aligned.values()], axis=1).max(axis=1)
-    has_vendor = wide.notna().any(axis=1)
+    has_vendor = everything.notna().any(axis=1)
 
     doc = original.set_index(["symbol", "report_period"]).reindex(base.index)
     agree = core_agreement(wide, doc)
@@ -164,37 +185,45 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     first_values = wide.where(confirmed, np.nan)
     total = doc["revenue_is_total"].fillna(False).astype(bool)
     for field in CORE:
-        printed = doc[field].where(~total) if field == "revenue" else doc[field]
+        printed = doc[field]
         # The printed figure always wins, so a first-reported value never depends on
-        # anything published later. A figure the parser missed is taken from the
-        # vendor only when the other headline values prove the vendor row original.
+        # anything published later. A balance figure the parser missed is taken from the
+        # vendor when the other headline values prove the vendor row original; a flow is not.
         counts[f"core_filled_from_confirmed_vendor_{field}"] = int(
-            (printed.isna() & doc[field].isna() & first_values[field].notna()).sum())
-        first_values[field] = printed.fillna(first_values[field])
-    first_values["total_revenue"] = doc["revenue"].where(total).fillna(first_values["total_revenue"])
+            (field in accepted) and (doc[field].isna() & first_values[field].notna()).sum())
+        first_values[field] = printed.fillna(first_values[field]) if field in accepted else printed
+    first_values["total_revenue"] = doc["revenue"].where(total)
+    first_values["revenue"] = doc["revenue"].where(~total)
     for fact in SHARE_FACTS:
         first_values[fact] = wide[fact]
     piece(has_doc, first_values, base["ann_date"], "verified_first_reported", ~confirmed)
 
-    open_now = unresolved & ~has_doc
-    if accepted:
-        early = wide.copy()
-        early[[c for c in early if c not in accepted and c not in SHARE_FACTS]] = np.nan
-        piece(open_now, early, base["ann_date"], "unverified", True)
+    early = wide.copy()
+    early[[c for c in early if c not in accepted and c not in SHARE_FACTS]] = np.nan
+    admissible = unresolved & ~has_doc & early[[c for c in early if c not in SHARE_FACTS]].notna().any(axis=1)
+    piece(admissible, early, base["ann_date"], "unverified", True)
+    nothing = early.copy()
+    nothing[[c for c in nothing if c not in SHARE_FACTS]] = np.nan
+    piece(~has_doc & ~admissible, nothing, base["ann_date"], "no_value", True)
     late = vendor_date > base["ann_date"]
-    piece(restated & late, wide, vendor_date, "restated", False)
+    later_values = wide.copy()
+    for column in (c for c in (*CORE, "total_revenue") if c not in accepted):
+        read = doc["revenue" if column == "total_revenue" else column].notna()
+        if "revenue" in column:                 # the same line the filing printed
+            read &= total if column == "total_revenue" else ~total
+        later_values[column] = wide[column].where(read)
+    counts["restated_reports_whose_flows_stay_missing"] = int((restated & late & ~has_doc).sum())
+    piece(restated & late & later_values.drop(columns=[*SHARE_FACTS], errors="ignore").notna().any(axis=1),
+          later_values, vendor_date, "restated", False)
     # Same-day conflict between vendor and document: the vendor is simply wrong or
     # reflects a same-day correction. It is never promoted to a dated restatement.
     counts["vendor_conflict_without_later_date"] = int((restated & ~late).sum())
-    # vendor detail for unresolved periods, usable once the vendor's date has passed
-    piece(unresolved & (late | ~pd.Series(bool(accepted), index=base.index)), wide, vendor_date,
-          "unverified", False)
 
     table = pd.concat(pieces, ignore_index=True)
     table["available_at"] = next_session(table["ann_date"], sessions)
     counts["excluded_beyond_calendar"] = int(table["available_at"].isna().sum())
     table = table[table["available_at"].notna()]
-    order = table["value_vintage"].map({"verified_first_reported": 0, "unverified": 1, "restated": 2})
+    order = table["value_vintage"].map({"no_value": 0, "verified_first_reported": 1, "unverified": 2, "restated": 3})
     table = table.assign(_o=order).sort_values([*KEYS[:2], "available_at", "_o"])
     clash = table.duplicated(["symbol", "report_period", "available_at"], keep=False)
     counts["same_session_rows_merged"] = int(clash.sum() - table[clash].drop_duplicates(
@@ -212,6 +241,17 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     counts["first_rows_with_detail_withheld"] = int(
         (merged["value_vintage"].eq("verified_first_reported") & merged["detail_withheld"]).sum())
     validate_pit_statements(merged)
+    prefixed = {f"{name}_{c}" for name, f in frames.items() for c in f
+                if c not in VENDOR_META and c not in accepted and c not in SHARE_FACTS}
+    facts = {c for c in merged if c.endswith(SHARE_FACTS)}
+    detail = {c for c in merged if c.startswith(tuple(f"{name}_" for name in frames))} - facts
+    if merged.loc[merged["value_vintage"].eq("no_value"), sorted(detail)].notna().any().any():
+        raise PITContractError("a no_value row holds a value")
+    seen = merged.groupby(["symbol", "report_period"])["available_at"].min()
+    if not seen.reindex(base.index).eq(base["available_at"]).all():
+        raise PITContractError("a dated report has no row at its first notice")
+    if merged.loc[merged["value_vintage"].eq("unverified"), sorted(prefixed & set(merged))].notna().any().any():
+        raise PITContractError("a rejected vendor field stands in for an unread filing")
     return merged, counts
 
 
@@ -239,3 +279,28 @@ def as_known_at(table: pd.DataFrame, when) -> pd.DataFrame:
     """The state of knowledge at ``when``: the latest visible row of every period."""
     seen = table[table["available_at"] <= pd.Timestamp(when)]
     return seen.sort_values("available_at").drop_duplicates(["symbol", "report_period"], keep="last")
+
+
+def values_from_after(full: pd.DataFrame, known: pd.DataFrame, cut) -> pd.DataFrame:
+    """Values the full table shows before ``cut`` that the table built at ``cut`` lacks.
+
+    Per (vintage, column): ``checked`` values visible by ``cut`` in ``full`` and
+    ``from_later`` of them that ``known`` does not hold identically, that is, values
+    that can only have come from something published after the cut. The reverse (known
+    has more) is not look-ahead: a later correction makes the table withhold a row.
+    """
+    keys = ["symbol", "report_period", "available_at"]
+    seen = full[full["available_at"] <= pd.Timestamp(cut)].set_index(keys)
+    then = known.set_index(keys)
+    columns = [c for c in seen if c.startswith(("income_", "balance_", "cashflow_"))]
+    then = then.reindex(seen.index)
+    rows = []
+    for column in columns:
+        ours, theirs = seen[column], then[column]
+        shown = ours.notna()
+        same = (ours - theirs).abs() <= 1e-9 * ours.abs()
+        for vintage, mask in shown.groupby(seen["value_vintage"]):
+            index = mask.index[mask]
+            rows.append((vintage, column, len(index), int((~same & shown)[seen["value_vintage"].eq(vintage)].sum())))
+    return pd.DataFrame(rows, columns=["value_vintage", "column", "checked", "from_later"]).set_index(
+        ["value_vintage", "column"])

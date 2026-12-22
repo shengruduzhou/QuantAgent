@@ -21,7 +21,10 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import re
+import subprocess
+import sys
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, time
@@ -30,6 +33,9 @@ from time import sleep
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from quantagent.data.ashare import (disclosures, filing_store, fundamental_events, pit_fundamentals,
                                     slow_characteristics)
@@ -50,13 +56,17 @@ def read_gz(path: Path):
 
 
 def save(frame: pd.DataFrame, path: Path, *, vendor: str, pit_violations: int | None,
-         warnings: tuple[str, ...] = (), extra: dict | None = None, raw: tuple = ()) -> None:
-    """Write a new parquet + manifest; refuses to replace an existing artifact."""
-    if path.exists():
+         warnings: tuple[str, ...] = (), extra: dict | None = None, raw: tuple = (), written: bool = False) -> None:
+    """Write a new parquet + manifest; refuses to replace an existing artifact.
+
+    ``written``: the file was streamed to disk already and ``frame`` holds its keys.
+    """
+    if path.exists() and not written:
         raise SystemExit(f"refusing to overwrite {path}; use a new --version")
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(path, index=False, compression="zstd")
-    dates = frame[next(c for c in ("available_at", "ann_date", "report_period") if c in frame)]
+    if not written:
+        frame.to_parquet(path, index=False, compression="zstd")
+    dates = frame[next(c for c in ("available_at", "trade_date", "ann_date", "report_period") if c in frame)]
     manifest = build_manifest_for_frame(
         dataset_name=path.stem, vendor=vendor, frame=frame, output_paths=[path], raw_paths=raw,
         start_date=str(dates.min()), end_date=str(dates.max()),
@@ -636,62 +646,76 @@ def cmd_events(args) -> None:
 GOLD = Path("/home/shanhefu/QuantAgent/runtime/data/gold/full_universe_r29")
 
 
-def feature_inputs(args, until: str | None = None) -> dict:
-    out, master = args.root / args.version, load_master()
-    window = [("trade_date", "<=", pd.Timestamp(until))] if until else None
+def feature_keys(window: list) -> pd.DataFrame:
+    """Certified (symbol, trade_date) rows with the raw close, for a parquet filter."""
     keys = pd.read_parquet(GOLD / "eligibility.parquet", columns=["symbol", "trade_date"], filters=window)
     close = pd.read_parquet(GOLD / "execution_panel.parquet", columns=["symbol", "trade_date", "close"], filters=window)
     keys["trade_date"], close["trade_date"] = pd.to_datetime(keys["trade_date"]), pd.to_datetime(close["trade_date"])
-    keys = keys.merge(close, on=["symbol", "trade_date"], how="left", validate="one_to_one")
+    return keys.merge(close, on=["symbol", "trade_date"], how="left", validate="one_to_one")
+
+
+def feature_inputs(args) -> dict:
+    out = args.root / args.version
     actions = pd.read_parquet(DATA / "pit" / "corporate_actions.parquet", columns=["symbol", "ex_date", "stock_dividend_ratio"])
     actions["ex_date"] = pd.to_datetime(actions["ex_date"])
-    return {"keys": keys, "table": pd.read_parquet(out / "pit_statements.parquet"),
-            "listing": pd.to_datetime(master.set_index("symbol")["listing_date"]), "actions": actions,
+    return {"table": pd.read_parquet(out / "pit_statements.parquet"), "actions": actions,
             "guidance": pd.read_parquet(out / "guidance_events.parquet"),
             "ratings": pd.read_parquet(out / "rating_events.parquet")}
 
 
 def cmd_features(args) -> None:
     out, master = args.root / args.version, load_master().set_index("symbol")
-    inputs = feature_inputs(args)
-    symbols = np.array(sorted(inputs["keys"]["symbol"].unique()))
-    parts = []
-    for chunk in np.array_split(symbols, 6):        # companies are independent; bounds memory
-        part = {k: inputs[k][inputs[k]["symbol"].isin(chunk)] for k in ("keys", "table", "actions", "guidance", "ratings")}
-        parts.append(slow_characteristics.daily_panel(**part, listing=inputs["listing"]))
-    panel = pd.concat(parts, ignore_index=True)
-    del parts
-    # the vendor's report index starts in 2017-01; a 90-day count is complete from April
-    early = panel["trade_date"] < "2017-04-03"
-    panel.loc[early, ["analyst_reports_90d", "net_rating_changes_90d"]] = np.nan
-    panel.loc[~early, ["analyst_reports_90d", "net_rating_changes_90d"]] = \
-        panel.loc[~early, ["analyst_reports_90d", "net_rating_changes_90d"]].fillna(0)
-    values = [c for c in panel if c not in ("symbol", "trade_date", "report_period", "fundamentals_available_at")]
-    lookahead = int((panel["fundamentals_available_at"] > panel["trade_date"]).sum())
-    if lookahead or len(panel) != len(inputs["keys"]):
-        raise SystemExit(f"lookahead rows={lookahead}, rows={len(panel)} of {len(inputs['keys'])}")
-    label = pd.DataFrame({"year": panel["trade_date"].dt.year, "board": panel["symbol"].map(master["board"]),
-                          "delisted": panel["symbol"].map(master["delisting_date"].notna())})
-    present = panel[values].notna()
-    coverage = pd.concat([label, present], axis=1).groupby(["year", "board", "delisted"])[values].mean()
-    coverage = coverage.assign(rows=label.groupby(["year", "board", "delisted"]).size()).reset_index()
-    coverage.to_parquet(out / "slow_characteristics_coverage.parquet", index=False)
-    total = pd.concat([label, present], axis=1)
-    summary = {str(k): total[total["delisted"].eq(k)].groupby("year")[
-        ["roe_ttm", "earnings_yield_ttm", "gross_profitability_ttm", "guidance_surprise_to_assets"]].mean().round(4).to_dict()
-        for k in (False, True)}
-    save(panel, out / "slow_characteristics.parquet", vendor="derived", pit_violations=lookahead,
+    path, inputs = out / "slow_characteristics.parquet", feature_inputs(args)
+    if path.exists():
+        raise SystemExit(f"refusing to overwrite {path}; use a new --version")
+    listing = pd.to_datetime(master["listing_date"])
+    symbols = np.array(pc.unique(pq.read_table(GOLD / "eligibility.parquet", columns=["symbol"])["symbol"]).to_pylist())
+    symbols.sort()
+    expected = pq.ParquetFile(GOLD / "eligibility.parquet").metadata.num_rows
+    coverage, writer, rows, columns = [], None, 0, []
+    for chunk in np.array_split(symbols, 24):       # companies are independent; bounds memory
+        keys = feature_keys([("symbol", ">=", chunk[0]), ("symbol", "<=", chunk[-1])])
+        part = {k: f[f["symbol"].isin(chunk)] for k, f in inputs.items()}
+        panel = slow_characteristics.daily_panel(keys, **part, listing=listing)
+        # the vendor's report index starts in 2017-01; a 90-day count is complete from April
+        early = panel["trade_date"] < "2017-04-03"
+        counts = ["analyst_reports_90d", "net_rating_changes_90d"]
+        panel[counts] = panel[counts].astype(float).fillna(0).mask(early)
+        if (panel["fundamentals_available_at"] > panel["trade_date"]).any():
+            raise SystemExit("lookahead rows")
+        values = [c for c in panel if c not in ("symbol", "trade_date", "report_period", "fundamentals_available_at")]
+        panel[values] = panel[values].astype(float)
+        label = pd.DataFrame({"year": panel["trade_date"].dt.year, "board": panel["symbol"].map(master["board"]),
+                              "delisted": panel["symbol"].map(master["delisting_date"].notna())})
+        present = pd.concat([label, panel[values].notna()], axis=1).groupby(["year", "board", "delisted"])[values].sum()
+        coverage.append(present.assign(rows=label.groupby(["year", "board", "delisted"]).size()))
+        data = pa.Table.from_pandas(panel, preserve_index=False)
+        writer = writer or pq.ParquetWriter(path, data.schema, compression="zstd")
+        writer.write_table(data.cast(writer.schema))
+        rows, columns = rows + len(panel), list(panel)
+    writer.close()
+    if rows != expected:
+        path.unlink()
+        raise SystemExit(f"{rows} rows of {expected}")
+    coverage = pd.concat(coverage).groupby(level=[0, 1, 2]).sum()
+    shown = ["roe_ttm", "earnings_yield_ttm", "book_yield", "guidance_surprise_to_assets"]
+    yearly = coverage.groupby(level=["delisted", "year"]).sum()
+    summary = {str(k): yearly.loc[k][shown].div(yearly.loc[k]["rows"], axis=0).round(4).to_dict() for k in (False, True)}
+    blocked = [c for c in values if coverage[c].sum() == 0]
+    coverage[values] = coverage[values].div(coverage["rows"], axis=0)
+    coverage.reset_index().to_parquet(out / "slow_characteristics_coverage.parquet", index=False)
+    save(pd.read_parquet(path, columns=["symbol", "trade_date"]), path, vendor="derived", pit_violations=0, written=True,
          warnings=("detail_characteristics_missingness_depends_on_later_restatements",
                    "no_predictive_statistic_was_computed_first_look_must_be_preregistered"),
-         extra={"core": list(slow_characteristics.CORE_CHARACTERISTICS), "detail": list(slow_characteristics.DETAIL_CHARACTERISTICS),
-                "coverage_by_year_delisted": summary})
+         extra={"columns": columns, "blocked_all_missing": blocked, "core": list(slow_characteristics.CORE_CHARACTERISTICS),
+                "detail": list(slow_characteristics.DETAIL_CHARACTERISTICS), "coverage_by_year_delisted": summary})
     print(json.dumps(summary, indent=1))
 
 
 def cmd_truncation(args) -> None:
     """Rebuild everything as if collected on each cut-off date and compare history."""
-    full = pd.read_parquet(args.root / args.version / "slow_characteristics.parquet")
-    source, features, report = pit_inputs(args), feature_inputs(args), {}
+    source, features, report, failures = pit_inputs(args), feature_inputs(args), {}, 0
+    listing = pd.to_datetime(load_master().set_index("symbol")["listing_date"])
     keyed = {k: f.set_index(["symbol", "report_period"]) for k, f in source["vendor"].items()}
     source["vendor"]["balance"] = keyed["balance"].assign(
         par_ratio=pit_fundamentals.par_ratio(keyed["income"], keyed["balance"])).reset_index()
@@ -713,11 +737,14 @@ def cmd_truncation(args) -> None:
                  "vendor": {k: as_of(f, cut) for k, f in source["vendor"].items()}}
         table, _ = pit_fundamentals.build_pit_statements(**known)
         table = table[table["available_at"] <= cut]
+        leaks = pit_fundamentals.values_from_after(features["table"], table, cut)
+        shown = leaks.loc[[i for i in leaks.index if i[1] in slow_characteristics.COLUMNS.values()]]
+        window = [("trade_date", ">=", cut - pd.Timedelta(days=400)), ("trade_date", "<=", cut)]
         past = slow_characteristics.daily_panel(**{
-            **features, "table": table, "keys": features["keys"][features["keys"]["trade_date"].between(cut - pd.Timedelta(days=400), cut)],
+            **features, "table": table, "keys": feature_keys(window), "listing": listing,
             "guidance": features["guidance"][features["guidance"]["available_at"] <= cut],
             "ratings": features["ratings"][features["ratings"]["available_at"] <= cut]})
-        now = full[full["trade_date"].between(cut - pd.Timedelta(days=400), cut)].reset_index(drop=True)
+        now = pd.read_parquet(args.root / args.version / "slow_characteristics.parquet", filters=window).reset_index(drop=True)
         if not (past["symbol"].equals(now["symbol"]) and past["trade_date"].equals(now["trade_date"])):
             raise SystemExit("key mismatch")
         result = {}
@@ -728,13 +755,52 @@ def cmd_truncation(args) -> None:
             result[column] = {"rows": int(len(a)), "both": int(both.sum()),
                               "value_changed": int(((a - b).abs()[both] > 1e-9 * b.abs()[both].clip(lower=1e-6)).sum()),
                               "only_in_full": int((a.isna() & b.notna()).sum()), "only_in_truncated": int((a.notna() & b.isna()).sum())}
-        report[str(cut.date())] = result
-        print(cut.date(), json.dumps(result), flush=True)
+        report[str(cut.date())] = {"panel": result, "table_values_from_after_cut": {
+            f"{vintage}|{column}": row.to_dict() for (vintage, column), row in shown.iterrows()}}
+        print(cut.date(), json.dumps(report[str(cut.date())]), flush=True)
+        # accepted balance items may rest on a later vendor copy; that is what the audit measured
+        must_hold = [i for i in leaks.index if i[0] == "restated" or i[1].startswith(("income_", "cashflow_"))]
+        failures += int(leaks.loc[must_hold, "from_later"].sum())
     path = args.root / args.version / f"truncation_report_{args.tag}.json"
     path.write_text(json.dumps(report, indent=1))
+    if failures:
+        raise SystemExit(f"FAILED: {failures} headline values were not known at the cut")
 
 
-COMMANDS = {"index": cmd_index, "vendor": cmd_vendor, "audit-sample": cmd_audit_sample,
+MEMORY_LIMIT_GB = 6.0
+
+
+def cmd_build(args) -> None:
+    """original -> pit -> events -> features -> truncation, each in its own process.
+
+    Refuses to start until every filing the registered test needs is stored, unless
+    ``--allow-partial`` (for rehearsals under another --root).
+    """
+    first, needed = filing_jobs(args)
+    db = filing_store.open_store(args.root / "_raw" / "filings.sqlite")
+    have = first["announcementId"].astype(str).isin(filing_store.stored_ids(db))
+    status = {"needed_filings": int(needed.sum()), "needed_stored": int((needed & have).sum()),
+              "later_filings": int((~needed).sum()), "later_stored": int((~needed & have).sum())}
+    print(json.dumps(status), flush=True)
+    if status["needed_stored"] < status["needed_filings"] and not args.allow_partial:
+        raise SystemExit("BLOCKED: needed filings are not all stored")
+    stages = {}
+    for stage in ("original", "pit", "events", "features", "truncation"):
+        command = [sys.executable, __file__, stage, "--root", str(args.root), "--version", args.version,
+                   "--tag", args.tag, "--workers", str(args.workers), "--cuts", args.cuts]
+        begun = datetime.now(JST)
+        process = subprocess.Popen(command)
+        _, code, usage = os.wait4(process.pid, 0)
+        stages[stage] = {"seconds": round((datetime.now(JST) - begun).total_seconds()),
+                         "peak_gb": round(usage.ru_maxrss / 1024 ** 2, 2)}
+        print(f"STAGE {stage} {stages[stage]} exit={os.waitstatus_to_exitcode(code)}", flush=True)
+        if code or stages[stage]["peak_gb"] > MEMORY_LIMIT_GB:
+            raise SystemExit(f"{stage} failed or exceeded {MEMORY_LIMIT_GB} GB")
+    (args.root / args.version / f"build_{args.tag}.json").write_text(
+        json.dumps({**status, "stages": stages}, indent=1))
+
+
+COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "audit-sample": cmd_audit_sample,
             "audit-fetch": cmd_audit_fetch, "audit-compare": cmd_audit_compare,
             "audit-report": cmd_audit_report, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
@@ -754,6 +820,7 @@ def main() -> int:
                              "morning supervisor has logged that day's end line")
     parser.add_argument("--needed-until", default="2025-06-30",
                         help="fetch-filings, build: last SH/SZ report period the registered test needs")
+    parser.add_argument("--allow-partial", action="store_true", help="build: rehearse on what is stored")
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", default="2017-06-30,2019-04-26,2021-10-29,2024-05-10")

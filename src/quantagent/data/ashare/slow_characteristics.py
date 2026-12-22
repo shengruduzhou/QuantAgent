@@ -23,7 +23,7 @@ FLOWS = ("revenue", "net_profit_parent", "operating_cash_flow", "operating_cost"
 STOCKS = ("total_assets", "equity_parent", "goodwill")
 
 COLUMNS = {
-    "revenue": "income_revenue", "net_profit_parent": "income_net_profit_parent",
+    "revenue": "income_revenue", "total_revenue": "income_total_revenue", "net_profit_parent": "income_net_profit_parent",
     "operating_cost": "income_operating_cost",
     "operating_cash_flow": "cashflow_operating_cash_flow", "capex": "cashflow_capex",
     "total_assets": "balance_total_assets", "equity_parent": "balance_equity_parent",
@@ -35,7 +35,9 @@ YIELDS = {"earnings_yield_ttm": "net_profit_ttm", "sales_yield_ttm": "revenue_tt
 #: built from the five headline values only (first-reported where verified)
 CORE_CHARACTERISTICS = ("roe_ttm", "roa_ttm", "accruals_ttm", "asset_growth_1y", "revenue_growth_ttm_1y",
                         "profit_change_1y_to_assets", "ytd_profit_change_to_assets", "equity_to_assets")
-#: need vendor line items, which are withheld for periods later restated
+#: need items the filings were not read for. Goodwill is an accepted vendor item and is
+#: withheld for periods later restated; cost and capex are rejected vendor flows, so the
+#: other three are BLOCKED (all missing) until their vintage has been audited
 DETAIL_CHARACTERISTICS = ("gross_profitability_ttm", "gross_margin_ttm", "capex_to_assets_ttm",
                           "goodwill_to_assets")
 
@@ -59,8 +61,10 @@ def _as_of(values: pd.DataFrame, events: pd.DataFrame, period: pd.Series) -> pd.
 
 def characteristic_events(table: pd.DataFrame) -> pd.DataFrame:
     """One row per (symbol, session on which knowledge changed)."""
-    values = table[["symbol", "report_period", "available_at", "value_vintage",
-                    *COLUMNS.values()]].rename(columns={v: k for k, v in COLUMNS.items()})
+    values = table.reindex(columns=["symbol", "report_period", "available_at", "value_vintage",
+                                    *COLUMNS.values()]).rename(columns={v: k for k, v in COLUMNS.items()})
+    # a filing prints 营业收入 or only 营业总收入; they differ for groups with a finance arm
+    values["revenue"] = values["revenue"].fillna(values.pop("total_revenue"))
     values["is_verified"] = values.pop("value_vintage").eq("verified_first_reported").astype(float)
     # A field withheld in the newest row keeps its last visible value for that period.
     values = values.sort_values(["symbol", "report_period", "available_at"])

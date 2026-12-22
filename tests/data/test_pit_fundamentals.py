@@ -92,27 +92,60 @@ def test_restated_profit_is_never_visible_on_the_original_notice_date():
     assert _profit(table, "2019-05-01") == pytest.approx(2_149_836_281.41)
 
 
-@pytest.mark.parametrize("accepted", [(), ("net_profit_parent", "revenue", "total_assets")])
-def test_without_the_original_document_the_restated_value_waits_for_its_restatement(accepted):
+AUDITED = ("total_assets", "equity_parent", "goodwill", "inventory")          # what ENG_FV33 accepted
+
+
+def test_without_the_original_document_an_accepted_value_waits_for_its_restatement():
     """The naive join (vendor value on the first notice date) must be impossible."""
-    table, *_ = _build("kangmei_600518.json", with_documents=False, accepted=accepted)
-    assert _profit(table, "2019-04-30") is None
+    table, *_ = _build("kangmei_600518.json", with_documents=False,
+                       accepted=("net_profit_parent", "revenue", "total_assets"))
+    assert np.isnan(_profit(table, "2019-04-30"))
     assert _profit(table, "2019-05-01") == pytest.approx(2_149_836_281.41)
-    row = table[table["report_period"].eq(FY2017)].iloc[0]
-    assert row["value_vintage"] == "restated"
+    rows = table[table["report_period"].eq(FY2017)]
+    assert rows["value_vintage"].tolist() == ["no_value", "restated"]
+
+
+def test_an_unread_filing_leaves_flows_missing_at_every_date():
+    """Missing, never the vendor's flow, not even after the vendor's publication date."""
+    table, counts, *_ = _build("kangmei_600518.json", "kangdexin_002450.json", with_documents=False, accepted=AUDITED)
+    flows = [c for c in table if c.startswith(("income_", "cashflow_"))]
+    assert len(flows) == 4 and len(table) >= 10
+    assert table[flows].isna().all().all()
+    assert table.loc[table["value_vintage"].eq("unverified"), "balance_total_assets"].notna().all()
+    assert set(table["value_vintage"]) == {"unverified", "restated", "no_value"}
+    assert counts["restated_reports_whose_flows_stay_missing"] >= 1
+
+
+def test_one_unread_flow_stays_missing_while_the_rest_of_the_filing_is_used(monkeypatch):
+    real = parse_main_table
+    monkeypatch.setitem(globals(), "parse_main_table", lambda text, kind: {
+        k: v for k, v in real(text, kind).items() if k != "net_profit_parent"})
+    table, *_ = _build("kangmei_600518.json", accepted=AUDITED)
+    row = table[table["report_period"].eq(FY2017)]
+    assert set(row["value_vintage"]) == {"verified_first_reported", "restated"}
+    assert row["income_net_profit_parent"].isna().all()
+    assert row["cashflow_operating_cash_flow"].notna().all()
 
 
 def test_vendor_detail_is_withheld_when_a_headline_value_was_restated():
-    table, *_ = _build("kangmei_600518.json")
+    table, *_ = _build("kangmei_600518.json", accepted=AUDITED)
     first = table[table["report_period"].eq(FY2017) & table["value_vintage"].eq("verified_first_reported")]
     assert first["detail_withheld"].all()
-    assert first["income_operating_cost"].isna().all()       # the vendor's cost is the 2019 figure
+    assert first["balance_inventory"].isna().all()           # the vendor's inventory is the 2019 figure
     restated = table[table["report_period"].eq(FY2017) & table["value_vintage"].eq("restated")]
-    assert restated["income_operating_cost"].notna().all()
+    assert restated["balance_inventory"].notna().all()
+
+
+def test_rejected_vendor_items_are_not_in_the_table_and_block_their_characteristics():
+    table, *_ = _build("kangmei_600518.json", accepted=AUDITED)
+    assert not {"income_operating_cost", "cashflow_capex", "income_basic_eps"} & set(table)
+    events = slow_characteristics.characteristic_events(table)
+    assert events["roe_ttm"].notna().any()
+    assert events[["gross_profitability_ttm", "gross_margin_ttm", "capex_to_assets_ttm"]].isna().all().all()
 
 
 def test_delisted_company_is_present_and_dated():
-    table, counts, reports, _ = _build("kangmei_600518.json", "kangdexin_002450.json", with_documents=False)
+    table, counts, reports, _ = _build("kangmei_600518.json", "kangdexin_002450.json", with_documents=False, accepted=AUDITED)
     delisted = table[table["symbol"].eq("002450.SZ")]
     periods = set(delisted["report_period"].dt.strftime("%Y-%m-%d"))
     assert {"2010-09-30", "2010-12-31", "2011-03-31", "2011-06-30", "2011-09-30", "2011-12-31"} <= periods
@@ -122,7 +155,7 @@ def test_delisted_company_is_present_and_dated():
 
 
 def test_first_publication_survives_cancellation_and_a_corrected_version():
-    _, _, reports, events = _build("kangdexin_002450.json", with_documents=False)
+    _, _, reports, events = _build("kangdexin_002450.json", with_documents=False, accepted=AUDITED)
     half = reports[reports["report_period"].eq("2011-06-30")].iloc[0]
     assert not half["first_doc_is_revised"]                  # titled 已取消, still the original
     assert half["first_revised_version_date"] > half["ann_date"]
@@ -296,7 +329,9 @@ def test_truncating_later_data_changes_no_historical_value(cutoff):
 
 
 def test_restatement_moves_characteristics_only_from_its_own_date():
-    table, *_ = _build("kangmei_600518.json")
+    whole, *_ = _build("kangmei_600518.json")
+    # reports whose filing is not in the fixture; next test covers what they do
+    table = whole[whole["value_vintage"].ne("no_value")]
     panel = slow_characteristics.daily_panel(**_panel_inputs(table)).set_index("trade_date")
     ttm = panel["net_profit_ttm"]
     assert ttm["2018-04-27"] != ttm["2018-04-26"]
@@ -305,6 +340,16 @@ def test_restatement_moves_characteristics_only_from_its_own_date():
     # a 5-for-10 bonus issue scales the share count from its ex-date
     value = panel["market_value"]
     assert value["2018-07-02"] / value["2018-06-29"] == pytest.approx(1.5)
+
+
+def test_a_report_without_a_usable_value_makes_the_company_missing_not_stale():
+    """Showing last quarter's figure instead would depend on what is corrected later."""
+    table, *_ = _build("kangmei_600518.json")
+    late = table[table["value_vintage"].eq("no_value") & table["report_period"].eq("2019-03-31")]
+    assert len(late) == 1 and late["income_net_profit_parent"].isna().all()
+    ttm = slow_characteristics.daily_panel(**_panel_inputs(table)).set_index("trade_date")["net_profit_ttm"]
+    day = late["available_at"].iloc[0]
+    assert np.isfinite(ttm[day - pd.offsets.BDay(1)]) and np.isnan(ttm[day])
 
 
 def test_percentage_guidance_uses_the_profit_known_at_the_time():
@@ -367,6 +412,19 @@ def test_vendor_guidance_is_dated_at_the_last_notice_of_its_period():
     assert moved == 1
     assert dated["ann_date"].dt.strftime("%m-%d").tolist() == ["02-27", "03-01", "01-10"]   # never earlier
     assert (dated["available_at"] > dated["ann_date"]).all()
+
+
+def test_values_from_after_the_cut_are_found_by_the_table_comparison():
+    table, *_ = _build("kangmei_600518.json")
+    cut = pd.Timestamp("2018-12-31")
+    known = table[table["available_at"] <= cut]
+    clean = pit_fundamentals.values_from_after(table, known, cut)
+    assert clean["checked"].sum() > 20 and clean["from_later"].sum() == 0
+    leaked = table.copy()
+    row = leaked["report_period"].eq(FY2017) & leaked["value_vintage"].eq("verified_first_reported")
+    leaked.loc[row, "income_net_profit_parent"] = 2_149_836_281.41      # the 2019 figure on the 2018 row
+    found = pit_fundamentals.values_from_after(leaked, known, cut)
+    assert found.loc[("verified_first_reported", "income_net_profit_parent"), "from_later"] == 1
 
 
 # --- downloads keep clear of the morning job and stop when the host refuses -------------------
