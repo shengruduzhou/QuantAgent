@@ -32,7 +32,7 @@ import os
 import random
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +40,7 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(REPO / "scripts"))
 
 from quantagent.config.paths import quant_paths  # noqa: E402
 
@@ -54,6 +55,7 @@ from quantagent.data.ashare.acquire import (  # noqa: E402
     trading_day_cutoff,
     write_run_manifest,
 )
+from quantagent.data.ashare.contracts import SourceBoundary  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
 from quantagent.data.ashare.sources import TickFlowSource  # noqa: E402
@@ -61,6 +63,9 @@ from quantagent.data.ashare.symbols import SymbolError, identify  # noqa: E402
 from quantagent.data.ashare.units import implied_vwap_in_band  # noqa: E402
 
 CERTIFIED_LAST = pd.Timestamp("2026-07-24")
+#: 670 names were fetched before the close of 2026-07-24, so the certified panel
+#: ends one session earlier for them. Each name is extended from ITS last bar.
+FIRST_NEW_SESSION = CERTIFIED_LAST
 OVERLAP_START = pd.Timestamp("2026-07-20")   # five certified sessions re-fetched on purpose
 ORDER_SEED = 20261222
 MAX_PER_MINUTE = 8.0
@@ -221,6 +226,225 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 0 if not payload["remaining"] else 75
 
 
+# ---------------------------------------------------------------------------
+# Assembly
+# ---------------------------------------------------------------------------
+PRICES = ("open", "high", "low", "close")
+
+
+def continuity(certified: pd.DataFrame, fetched: pd.DataFrame) -> pd.DataFrame:
+    """Do the re-fetched sessions up to each name's last certified bar match it?
+
+    A name whose overlap disagrees (a restated price, a changed unit) must not be
+    spliced onto the certified history, so its extension is withheld and listed.
+    """
+    fetched = fetched[fetched["trade_date"] <= fetched["symbol"].map(certified.groupby("symbol")["trade_date"].max())]
+    pair = certified.merge(fetched, on=["symbol", "trade_date"], how="outer",
+                           suffixes=("", "_new"), indicator=True)
+    both = pair["_merge"].eq("both")
+    price = pd.concat([(pair[c] - pair[f"{c}_new"]).abs() < 0.005 for c in PRICES], axis=1).all(axis=1)
+    # Some certified providers publish no turnover; there is then nothing to compare.
+    amount = ((pair["amount"] - pair["amount_new"]).abs()
+              <= (pair["amount"].abs() * 1e-4).clip(lower=10_000.0)) | pair["amount"].isna()
+    volume = (pair["volume"] - pair["volume_new"]).abs() <= 100.0
+    pair["ok"] = both & price & volume & amount
+    pair["reason"] = np.select([~both, ~price, ~volume, ~amount],
+                               ["session present on one side only", "price", "volume", "amount"], "")
+    out = pair.groupby("symbol").agg(overlap_sessions=("ok", "size"), agreeing=("ok", "sum"),
+                                     reason=("reason", lambda r: ",".join(sorted(set(r) - {""})))).reset_index()
+    out["continuous"] = out["overlap_sessions"].eq(out["agreeing"])
+    return out
+
+
+def split_quality(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(usable rows, quarantined rows with a reason). Nothing is repaired."""
+    prices = rows[list(PRICES)]
+    reason = pd.Series("", index=rows.index)
+    checks = (
+        ("not_a_session", ~rows["trade_date"].isin(sessions)),
+        ("null_or_non_positive_price", prices.isna().any(axis=1) | prices.le(0).any(axis=1)),
+        ("ohlc", (rows["high"] < prices.max(axis=1)) | (rows["low"] > prices.min(axis=1))),
+        ("no_turnover", ~(rows["volume"].gt(0) & rows["amount"].gt(0))),
+        ("unit", implied_vwap_in_band(rows["volume"], rows["amount"], rows["low"], rows["high"]).eq(0.0)),
+    )
+    for label, failed in checks:
+        reason = reason.mask(reason.eq("") & failed, label)
+    bad = reason.ne("")
+    return rows[~bad], rows[bad].assign(quarantine_reason=reason[bad])
+
+
+def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
+                  sessions: pd.DatetimeIndex) -> pd.DataFrame:
+    """Published EOD snapshots after ``through``; refused unless ENG_EOD1 is ACCEPTED."""
+    import u0_eod_snapshot as eod_script
+
+    state = eod_script.acceptance_state()
+    if state["state"] != "ACCEPTED":
+        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD1 is {state}")
+    wanted = sessions[(sessions > through) & (sessions <= snapshot_through)]
+    missing = [str(d.date()) for d in wanted if d not in set(eod_script.published_sessions())]
+    if missing:
+        raise SystemExit(f"no published snapshot for {missing}")
+    if not len(wanted):
+        raise SystemExit("--snapshot-through adds no session")
+    return pd.concat([eod_script.load_published(d)[0] for d in wanted], ignore_index=True)
+
+
+def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
+               snapshot: pd.DataFrame | None) -> pd.DataFrame:
+    """One ``SourceBoundary`` per seam where the provider of a symbol changes."""
+    seams = []
+    for symbol, first in extended.groupby("symbol")["trade_date"].min().items():
+        before = serving_before.get(symbol)
+        if before is not None and not before.startswith("tickflow"):
+            seams.append(SourceBoundary(symbol, str(first.date()), before, "tickflow",
+                                        "forward extension; overlap sessions agree exactly"))
+    if snapshot is not None:
+        for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
+            seams.append(SourceBoundary(symbol, str(first.date()), "tickflow", "tencent_eod_snapshot",
+                                        "explicit --allow-snapshot-bars; ENG_EOD1 ACCEPTED"))
+    return pd.DataFrame([{k: v for k, v in asdict(s).items() if k != "metrics"} for s in seams],
+                        columns=["symbol", "boundary_date", "provider_before", "provider_after", "reason"])
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 22), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def cmd_assemble(args: argparse.Namespace) -> int:
+    import polars as pl
+
+    from quantagent.data.ashare.session_gaps import (
+        classify_session_gaps, find_session_gaps, load_suspension_evidence)
+
+    through = pd.Timestamp(args.through)
+    if bool(args.snapshot_through) != args.allow_snapshot_bars:
+        raise SystemExit("--allow-snapshot-bars and --snapshot-through go together")
+    certified_path = U0 / "panel/daily_bars_raw.parquet"
+    certified_sha = _sha256(certified_path)
+    recorded = json.loads((U0 / "panel/panel_manifest.json").read_text())["panel_sha256"]
+    if not certified_sha.startswith(recorded):
+        raise SystemExit(f"certified panel hash {certified_sha[:16]} is not the recorded {recorded}")
+    staging = staging_dir(through)
+    symbols, stats = _universe(through)
+    partitions = load_partitions(staging)
+    partitions = partitions[partitions["symbol"].isin(symbols)]
+    ledger = pd.read_csv(staging.with_name(f"{staging.name}_ledger.csv"))
+    last = ledger.groupby("symbol")["retry_class"].last()
+    fetched = set(partitions["symbol"])
+    empty = sorted(s for s in symbols if s not in fetched and last.get(s) == RETRY_EMPTY)
+    pending = sorted(set(symbols) - fetched - set(empty))
+    if pending and not args.allow_partial:
+        raise SystemExit(f"{len(pending)} of {len(symbols)} names not fetched yet; resume `fetch` "
+                         "(or --allow-partial for a delta-only preview)")
+
+    calendar = pd.read_parquet(U0 / "pit/trading_calendar.parquet")
+    sessions = pd.DatetimeIndex(pd.to_datetime(
+        calendar.loc[calendar["is_open"].astype(bool), "trade_date"])).sort_values()
+    if partitions.duplicated(["symbol", "trade_date"]).any():
+        raise SystemExit("duplicate (symbol, trade_date) in the staging partitions")
+    if not partitions["trade_date"].between(OVERLAP_START, through).all():
+        raise SystemExit("a staging partition leaves the requested window")
+
+    certified = pl.scan_parquet(certified_path)
+    recent = (certified.filter(pl.col("trade_date") >= OVERLAP_START.to_pydatetime())
+              .select("symbol", "trade_date", *PRICES, "volume", "amount").collect().to_pandas())
+    ends = certified.group_by("symbol").agg(pl.col("serving_provider").first(), pl.col("trade_date").max())
+    ends = ends.collect().to_pandas().set_index("symbol")
+    ends = ends[ends.index.isin(fetched)]
+    serving = ends["serving_provider"].to_dict()
+    seam = continuity(recent[recent["symbol"].isin(fetched)],
+                      partitions[["symbol", "trade_date", *PRICES, "volume", "amount"]])
+    # A name halted through the whole overlap has nothing to compare. Same vendor:
+    # accepted and counted. Another vendor: an unproven splice, withheld.
+    unanchored = ends[~ends.index.isin(seam["symbol"])]
+    foreign = unanchored[~unanchored["serving_provider"].str.startswith("tickflow")]
+    broken = pd.concat([seam.loc[~seam["continuous"], ["symbol", "reason"]],
+                        pd.DataFrame({"symbol": foreign.index, "reason": "no overlap with another provider"})],
+                       ignore_index=True)
+
+    last_bar = partitions["symbol"].map(ends["trade_date"])
+    new = partitions[(last_bar.isna() | (partitions["trade_date"] > last_bar))
+                     & ~partitions["symbol"].isin(broken["symbol"])]
+    good, quarantined = split_quality(new, sessions)
+    good = good.assign(serving_provider="tickflow")
+    snapshot = None
+    end = through
+    if args.allow_snapshot_bars:
+        end = pd.Timestamp(args.snapshot_through)
+        snapshot = snapshot_rows(through, end, sessions)
+        snapshot = snapshot[~snapshot["symbol"].isin(broken["symbol"])].assign(serving_provider="tencent_eod_snapshot")
+        good = pd.concat([good, snapshot[good.columns]], ignore_index=True)
+
+    window = sessions[(sessions >= FIRST_NEW_SESSION) & (sessions <= end)]
+    intervals, covered = load_suspension_evidence([U0 / "pit", U0 / "pit/suspension_fresh"])
+    # The last certified bar anchors names halted from the first new session on.
+    anchor = ends.loc[~ends.index.isin(broken["symbol"]), "trade_date"].reset_index()
+    gaps = classify_session_gaps(
+        find_session_gaps(pd.concat([anchor, good[["symbol", "trade_date"]]], ignore_index=True),
+                          sessions[sessions <= end],
+                          start=window[0]),
+        suspension_intervals=intervals, snapshot_dates=covered,
+        delisting_dates=_delistings())
+    per_session = good.groupby("trade_date")["symbol"].nunique().reindex(window, fill_value=0)
+
+    target = U0 / "panel/extended" / (f"{end.date()}" + ("_partial" if pending else ""))
+    if target.exists():
+        raise SystemExit(f"{target} exists; versions are immutable")
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    tmp.mkdir(parents=True)
+    columns = certified.collect_schema().names()
+    good = good.sort_values(["symbol", "trade_date"])[columns]
+    good.to_parquet(tmp / "extension_rows.parquet", index=False)
+    quarantined.to_parquet(tmp / "quarantine.parquet", index=False)
+    gaps.to_parquet(tmp / "session_gaps.parquet", index=False)
+    seam.to_parquet(tmp / "continuity.parquet", index=False)
+    boundaries(serving, good[good["serving_provider"].eq("tickflow")], snapshot).to_parquet(
+        tmp / "source_boundaries.parquet", index=False)
+    if not pending:
+        full = pl.concat([certified.collect(), pl.from_pandas(good).cast(certified.collect_schema())])
+        full = full.sort(["symbol", "trade_date"])
+        if full.select(pl.struct("symbol", "trade_date").is_duplicated().any()).item():
+            raise SystemExit("extension overlaps the certified panel")
+        full.write_parquet(tmp / "daily_bars_raw.parquet", row_group_size=1 << 20)
+    manifest = {
+        "dataset": "u0_daily_bars_raw_extended", "status": "PARTIAL_PREVIEW" if pending else "COMPLETE",
+        "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "base_panel": str(certified_path.relative_to(U0)), "base_panel_sha256": certified_sha,
+        "adjustment_method": "none", "volume_unit": "shares", "amount_unit": "CNY",
+        "extension_window": [str(window[0].date()), str(window[-1].date())], "sessions": len(window),
+        "universe": {**stats, "size": len(symbols), "fetched": len(fetched), "vendor_empty": empty,
+                     "not_fetched": len(pending)},
+        "extension_rows": int(len(good)), "extension_symbols": int(good["symbol"].nunique()),
+        "continuity": {"names_checked": int(len(seam)), "overlap_rows": int(seam["overlap_sessions"].sum()),
+                       "agreeing_rows": int(seam["agreeing"].sum()),
+                       "halted_through_overlap": sorted(set(unanchored.index) - set(foreign.index)),
+                       "withheld": broken.to_dict("records")},
+        "rows_filling_certified_last_session": int(good["trade_date"].eq(CERTIFIED_LAST).sum()),
+        "quarantined_rows": quarantined["quarantine_reason"].value_counts().to_dict(),
+        "session_gaps": gaps["classification"].value_counts().to_dict(),
+        "names_per_session": {str(d.date()): int(n) for d, n in per_session.items()},
+        "snapshot_bars": args.allow_snapshot_bars,
+        "holdout_note": "2026-05-19 onward is the frozen FRESH window: data validation only",
+        "files": {p.name: _sha256(p) for p in sorted(tmp.iterdir())},
+    }
+    write_run_manifest(tmp / "manifest.json", manifest)
+    os.rename(tmp, target)
+    print(json.dumps({**manifest, "names_per_session": {
+        "min": int(per_session.min()), "max": int(per_session.max())}, "written": str(target)},
+        indent=2, ensure_ascii=False))
+    return 0
+
+
+def _delistings() -> pd.Series:
+    master = pd.read_parquet(U0 / "security_master.parquet", columns=["symbol", "delisting_date"])
+    return master.set_index("symbol")["delisting_date"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +456,13 @@ def main() -> int:
     fetch.add_argument("--limit", type=int, default=0)
     fetch.add_argument("--env-file", default=None)
     fetch.set_defaults(func=cmd_fetch)
+    assemble = sub.add_parser("assemble")
+    assemble.add_argument("--through", required=True)
+    assemble.add_argument("--allow-partial", action="store_true", help="delta-only preview; never a full panel")
+    assemble.add_argument("--allow-snapshot-bars", action="store_true",
+                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD1 ACCEPTED)")
+    assemble.add_argument("--snapshot-through", default=None)
+    assemble.set_defaults(func=cmd_assemble)
     args = parser.parse_args()
     return args.func(args)
 

@@ -114,3 +114,140 @@ def test_interrupted_partition_write_is_not_a_completed_symbol(tmp_path, monkeyp
         worker.run(["600519.SH"])
     assert completed_symbols(tmp_path / "s") == set()
     assert not list((tmp_path / "s").iterdir())
+
+
+# -- assembly, on rows cut from the certified panel and the real TickFlow answers ------------
+FIXTURES = REPO / "tests/fixtures/eod_snapshot"
+THROUGH = "2026-07-29"
+
+
+@pytest.fixture
+def lake(ext, tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    u0 = tmp_path / "u0"
+    monkeypatch.setattr(ext, "U0", u0)
+    for folder in ("panel", "pit/_st_forward/instrument_snapshots"):
+        (u0 / folder).mkdir(parents=True)
+    certified = pd.read_parquet(FIXTURES / "u0_certified_tail.parquet")
+    certified.to_parquet(u0 / "panel/daily_bars_raw.parquet", index=False)
+    digest = hashlib.sha256((u0 / "panel/daily_bars_raw.parquet").read_bytes()).hexdigest()
+    (u0 / "panel/panel_manifest.json").write_text(json.dumps({"panel_sha256": digest[:16]}))
+    names = sorted(certified["symbol"].unique())
+    pd.DataFrame({"symbol": names, "security_type": "A_share", "delisting_date": pd.NaT}).to_parquet(
+        u0 / "security_master.parquet")
+    pd.DataFrame({"symbol": names, "instrument_type": "stock", "listing_date": pd.Timestamp("2010-01-04")}).to_parquet(
+        u0 / "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet")
+    pd.DataFrame({"trade_date": pd.bdate_range("2026-07-01", "2026-08-31"), "is_open": True}).to_parquet(
+        u0 / "pit/trading_calendar.parquet")
+    return ext
+
+
+def stage(module, bars=None, skip=()):
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet") if bars is None else bars
+    staging = module.staging_dir(pd.Timestamp(THROUGH))
+    staging.mkdir(parents=True)
+    done = [s for s in sorted(bars["symbol"].unique()) if s not in skip]
+    for symbol in done:
+        bars[bars["symbol"].eq(symbol)].to_parquet(staging / f"sym_{symbol.replace('.', '_')}.parquet", index=False)
+    pd.DataFrame({"symbol": done, "retry_class": "OK"}).to_csv(
+        staging.with_name(f"{staging.name}_ledger.csv"), index=False)
+
+
+def assemble(module, monkeypatch, *extra):
+    import json
+
+    monkeypatch.setattr(sys, "argv", ["u0_extend_panel.py", "assemble", "--through", THROUGH, *extra])
+    code = module.main()
+    folder = next((module.U0 / "panel/extended").glob("[0-9]*"))
+    return code, folder, json.loads((folder / "manifest.json").read_text())
+
+
+def test_each_name_continues_from_its_own_last_certified_bar(lake, monkeypatch):
+    stage(lake)
+    before = (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes()
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert code == 0 and manifest["status"] == "COMPLETE"
+    full = pd.read_parquet(folder / "daily_bars_raw.parquet")
+    certified = pd.read_parquet(FIXTURES / "u0_certified_tail.parquet")
+    assert not full.duplicated(["symbol", "trade_date"]).any()
+    assert full.groupby("symbol")["trade_date"].max().eq(pd.Timestamp(THROUGH)).all()
+    # Certified 688244 stops on 07-23; the missing 07-24 session is filled, not skipped.
+    assert certified.loc[certified["symbol"].eq("688244.SH"), "trade_date"].max() == pd.Timestamp("2026-07-23")
+    assert len(full[full["symbol"].eq("688244.SH") & full["trade_date"].eq("2026-07-24")]) == 1
+    assert manifest["rows_filling_certified_last_session"] == 2
+    assert manifest["continuity"]["withheld"] == []
+    assert (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes() == before
+
+
+def test_a_restated_overlap_price_withholds_the_name(lake, monkeypatch):
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    hit = bars["symbol"].eq("000655.SZ") & bars["trade_date"].eq("2026-07-22")
+    bars.loc[hit, ["open", "high", "low", "close"]] -= 0.05
+    stage(lake, bars)
+    _, folder, manifest = assemble(lake, monkeypatch)
+    assert manifest["continuity"]["withheld"] == [{"symbol": "000655.SZ", "reason": "price"}]
+    full = pd.read_parquet(folder / "daily_bars_raw.parquet")
+    assert full.loc[full["symbol"].eq("000655.SZ"), "trade_date"].max() == pd.Timestamp("2026-07-24")
+
+
+def test_unit_and_ohlc_defects_are_quarantined_with_the_gap_reported(lake, monkeypatch):
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    one = bars["symbol"].eq("920792.BJ")
+    bars.loc[one & bars["trade_date"].eq("2026-07-28"), "volume"] /= 100
+    bars.loc[one & bars["trade_date"].eq("2026-07-27"), "high"] = 0.01
+    stage(lake, bars)
+    _, folder, manifest = assemble(lake, monkeypatch)
+    assert manifest["quarantined_rows"] == {"unit": 1, "ohlc": 1}
+    assert manifest["session_gaps"] == {"MISSING_UNEXPLAINED": 2}
+
+
+def test_an_unfinished_fetch_never_becomes_a_full_panel(lake, monkeypatch):
+    stage(lake, skip=("920792.BJ",))
+    with pytest.raises(SystemExit, match="1 of 3 names not fetched"):
+        assemble(lake, monkeypatch)
+    _, folder, manifest = assemble(lake, monkeypatch, "--allow-partial")
+    assert manifest["status"] == "PARTIAL_PREVIEW" and folder.name.endswith("_partial")
+    assert not (folder / "daily_bars_raw.parquet").exists()
+
+
+def test_a_changed_certified_panel_is_refused(lake, monkeypatch):
+    stage(lake)
+    path = lake.U0 / "panel/daily_bars_raw.parquet"
+    pd.read_parquet(path).iloc[1:].to_parquet(path, index=False)
+    with pytest.raises(SystemExit, match="certified panel hash"):
+        assemble(lake, monkeypatch)
+
+
+def _snapshot_day(monkeypatch, state):
+    """A published snapshot for 2026-07-30 carrying the real 07-29 values."""
+    import u0_eod_snapshot as eod_script
+
+    day = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    day = day[day["trade_date"].eq(THROUGH)].assign(trade_date=pd.Timestamp("2026-07-30"), source="tencent")
+    monkeypatch.setattr(eod_script, "acceptance_state", lambda: {"state": state})
+    monkeypatch.setattr(eod_script, "published_sessions", lambda: [pd.Timestamp("2026-07-30")])
+    monkeypatch.setattr(eod_script, "load_published", lambda session: (day, None))
+
+
+def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, monkeypatch):
+    stage(lake)
+    _snapshot_day(monkeypatch, "NOT_ACCEPTED")
+    with pytest.raises(SystemExit, match="ENG_EOD1"):
+        assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
+    with pytest.raises(SystemExit, match="go together"):
+        assemble(lake, monkeypatch, "--snapshot-through", "2026-07-30")
+    _, folder, manifest = assemble(lake, monkeypatch)
+    assert manifest["snapshot_bars"] is False
+    assert set(pd.read_parquet(folder / "extension_rows.parquet")["serving_provider"]) == {"tickflow"}
+
+
+def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypatch):
+    stage(lake)
+    _snapshot_day(monkeypatch, "ACCEPTED")
+    _, folder, _ = assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
+    seams = pd.read_parquet(folder / "source_boundaries.parquet")
+    assert sorted(seams["symbol"]) == ["000655.SZ", "688244.SH", "920792.BJ"]
+    assert set(seams["provider_after"]) == {"tencent_eod_snapshot"}
+    assert set(seams["boundary_date"]) == {"2026-07-30"}
