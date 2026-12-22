@@ -598,7 +598,13 @@ def feature_inputs(args, until: str | None = None) -> dict:
 def cmd_features(args) -> None:
     out, master = args.root / args.version, load_master().set_index("symbol")
     inputs = feature_inputs(args)
-    panel = slow_characteristics.daily_panel(**inputs)
+    symbols = np.array(sorted(inputs["keys"]["symbol"].unique()))
+    parts = []
+    for chunk in np.array_split(symbols, 6):        # companies are independent; bounds memory
+        part = {k: inputs[k][inputs[k]["symbol"].isin(chunk)] for k in ("keys", "table", "actions", "guidance", "ratings")}
+        parts.append(slow_characteristics.daily_panel(**part, listing=inputs["listing"]))
+    panel = pd.concat(parts, ignore_index=True)
+    del parts
     # the vendor's report index starts in 2017-01; a 90-day count is complete from April
     early = panel["trade_date"] < "2017-04-03"
     panel.loc[early, ["analyst_reports_90d", "net_rating_changes_90d"]] = np.nan
