@@ -24,6 +24,10 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import repair_fresh_window_20260704 as rep  # noqa: E402
 
+from quantagent.data.ashare.session_gaps import (  # noqa: E402
+    load_delisting_evidence,
+    load_suspension_evidence,
+)
 from quantagent.data.providers.st_pit import (  # noqa: E402
     HistoricalSTCoverageError,
     attach_historical_st,
@@ -38,8 +42,10 @@ PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 STAGING = PANEL.parent / "_staging_catchup"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
-DELISTINGS = REPO / "runtime/data/u0/pit/delisting_intervals.parquet"
-SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit", REPO / "runtime/data/u0/pit/suspension_fresh"]
+DELISTINGS = [REPO / "runtime/data/u0/pit/delisting_intervals.parquet",
+              REPO / "runtime/data/u0/pit/delisting_fresh/delisting_intervals.parquet"]
+SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange", REPO / "runtime/data/u0/pit",
+                   REPO / "runtime/data/u0/pit/suspension_fresh"]
 # Frozen FRESH cohort: names printing in the 30 days before the freeze (3,653 =
 # the freeze manifest's seed). Immutable pre-window rows, so it cannot ratchet.
 COHORT_START = pd.Timestamp("2026-05-19")
@@ -172,7 +178,7 @@ def seed_universe(
     ``mode="cohort"``: master-listed names of the frozen FRESH cohort.
     ``mode="master"``: every master-listed SH/SZ name (adds names never in the
     FRESH universe -- a protocol change, opt-in only).
-    Both exclude names whose dated delisting precedes the window.
+    Both exclude names already delisted when the window opens.
     """
     win_start, win_end = pd.Timestamp(win_start), pd.Timestamp(win_end)
     uni = master[["symbol", "listing_date"]].copy()
@@ -195,7 +201,7 @@ def seed_universe(
     elif mode != "master":
         raise ValueError(f"unknown seed mode {mode!r}")
     dated = dated_delistings(master, delistings)
-    gone = listed["symbol"].map(dated) < win_start
+    gone = listed["symbol"].map(dated) <= win_start    # no trading on the delisting day
     report["excluded_dated_delisting"] = int(gone.sum())
     seed = sorted(listed.loc[~gone, "symbol"])
     report["seed"] = len(seed)
@@ -324,7 +330,7 @@ def main() -> int:
     if not MASTER.exists():
         raise SystemExit(f"refusing catch-up: security master {MASTER} missing (seed source)")
     master = pd.read_parquet(MASTER)
-    delistings = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else None
+    delistings = load_delisting_evidence(DELISTINGS)
     seed_symbols, seed_report = seed_universe(panel, master, delistings, win_start, win_end,
                                               mode=args.seed_universe)
     # Names the dated ST evidence cannot attribute are not fetched (appending them
@@ -386,8 +392,6 @@ def main() -> int:
         f"| staged {len(done_symbols)} | todo {len(todo)}",
         flush=True,
     )
-
-    from quantagent.data.ashare.session_gaps import load_suspension_evidence
 
     halt_intervals, _ = load_suspension_evidence(SUSPENSION_DIRS)
     tf = rep._tf_client()

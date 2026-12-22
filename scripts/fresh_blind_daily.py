@@ -48,16 +48,20 @@ CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 ELIG = REPO / "runtime/reports/h028/fresh_first_read_eligibility.json"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
-DELISTINGS = REPO / "runtime/data/u0/pit/delisting_intervals.parquet"
+# frozen U0 table + the daily register refresh (u0_pit_intervals.py delistings)
+DELISTINGS = [REPO / "runtime/data/u0/pit/delisting_intervals.parquet",
+              REPO / "runtime/data/u0/pit/delisting_fresh/delisting_intervals.parquet"]
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
 # FRESH cohort = names that printed in the 30 sessions-ish before the freeze
 # (immutable pre-window rows, so it cannot ratchet); the expected set per day is
 # that cohort restricted by the security master's listing and dated delisting.
 COHORT_LOOKBACK_DAYS = 30
-# Dated halt evidence: the U0 snapshot set (2019-09..2026-07) plus the FRESH
-# refresh written by step_suspension_refresh (u0_pit_intervals --out-dir).
+# Dated halt evidence, strongest first: the exchanges' own registers (06:00
+# chain, u0_pit_intervals.py halts), the U0 snapshot set (2019-09..2026-07), the
+# FRESH Eastmoney refresh written by step_suspension_refresh.
 SUSPENSION_FRESH = REPO / "runtime/data/u0/pit/suspension_fresh"
-SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
+SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
+                   REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
               "S3_L1_D1_regime_w05", "S4_RW1_4state"]
@@ -94,6 +98,13 @@ def ledger_append(record: dict) -> str:
     return record["record_hash"]
 
 
+def _dated_delistings() -> pd.Series | None:
+    from quantagent.data.ashare.session_gaps import load_delisting_evidence
+
+    table = load_delisting_evidence(DELISTINGS)
+    return table.set_index("symbol")["effective_start"] if len(table) else None
+
+
 def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[pd.DataFrame, dict]:
     """Add explicit SUSPENDED rows for evidenced halts; report every other gap.
 
@@ -108,18 +119,20 @@ def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[p
     cal = pd.read_parquet(CALENDAR)
     sessions = pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
     intervals, covered = load_suspension_evidence(SUSPENSION_DIRS)
-    delist = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else pd.DataFrame()
-    dated = (delist.dropna(subset=["effective_start"]).set_index("symbol")["effective_start"]
-             if len(delist) else None)
+    dated = _dated_delistings()
     out, classified = augment_with_suspended_rows(
         bt_panel, sessions=sessions, suspension_intervals=intervals,
         snapshot_dates=covered, delisting_dates=dated, start=start)
     report = gap_summary(classified)
     report["halt_snapshot_sessions"] = [str(covered[0].date()), str(covered[-1].date())] \
         if covered else None
-    report["unexplained"] = [
-        f"{r.symbol}@{r.trade_date.date()}" for r in
-        classified[classified["classification"] != "SUSPENDED"].itertuples()][:200]
+    # one entry per name, never truncated: the old flat list stopped at 200 rows
+    # and mixed evidenced delistings into "unexplained"
+    unexplained = classified[classified["classification"] == "MISSING_UNEXPLAINED"]
+    report["unexplained"] = {
+        str(symbol): {"sessions": int(len(g)), "first": str(g["trade_date"].min().date()),
+                      "last": str(g["trade_date"].max().date())}
+        for symbol, g in unexplained.groupby("symbol")}
     return out, report
 
 
@@ -140,9 +153,7 @@ def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
     cal = pd.read_parquet(CALENDAR)
     sessions = pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
     intervals, covered = load_suspension_evidence(SUSPENSION_DIRS)
-    delist = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else pd.DataFrame()
-    dated = (delist.dropna(subset=["effective_start"]).set_index("symbol")["effective_start"]
-             if len(delist) else None)
+    dated = _dated_delistings()
     return panel_integrity(panel, sessions=sessions, suspension_intervals=intervals,
                            snapshot_dates=covered, delisting_dates=dated, start=start,
                            expected_universe=fresh_expected_universe(panel, dated, start),
