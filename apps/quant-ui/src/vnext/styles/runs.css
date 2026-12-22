@@ -82,7 +82,7 @@
 .research-run-rows em {
   font-style: normal;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--muted);
 }
 
@@ -284,7 +284,7 @@
   background: var(--vnx-code);
   border: 1px solid var(--border-soft);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   line-height: 1.5;
   color: var(--text-soft, var(--muted));
   white-space: pre;
@@ -336,7 +336,7 @@
   vertical-align: top;
 }
 
-.research-gate-table td.mono { font-family: var(--mono); font-size: 11px; }
+.research-gate-table td.mono { font-family: var(--mono); font-size: var(--vnx-text-small); }
 .research-gate-table tr.failed { background: var(--red-soft); }
 .research-gate-table .pass { color: var(--green); font-weight: 600; }
 .research-gate-table .fail { color: var(--red); font-weight: 600; }
@@ -379,7 +379,7 @@
 .research-console code,
 .research-console span {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   line-height: 1.5;
   color: var(--muted);
   word-break: break-all;
@@ -506,7 +506,7 @@
   padding: 6px 9px;
   border-bottom: 1px solid var(--border-soft);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   white-space: nowrap;
 }
 
@@ -535,7 +535,7 @@
   background: var(--blue);
   color: var(--vnx-canvas);
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   font-weight: 700;
   letter-spacing: .04em;
 }
@@ -603,7 +603,7 @@
 .research-council-evidence dd {
   margin: 0;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;

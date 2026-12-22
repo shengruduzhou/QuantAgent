@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    css: false,
+    // Only the token sheet is read by a test; every other stylesheet stays stubbed.
+    css: { include: [/tokens\.css/] },
   },
 });

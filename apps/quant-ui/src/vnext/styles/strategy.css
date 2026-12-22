@@ -53,7 +53,7 @@
   display: block;
   margin-bottom: 5px;
   color: var(--vnx-muted);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .05em;
   text-transform: uppercase;
 }
@@ -89,7 +89,7 @@
   display: block;
   margin-top: 5px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -112,13 +112,13 @@
 
 .strategy-section-title strong {
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-section-title small {
   margin-top: 2px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-advanced {
@@ -162,13 +162,13 @@
 
 .strategy-advanced > summary strong {
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-advanced > summary small {
   margin-top: 2px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-advanced > .strategy-form-grid {
@@ -186,7 +186,7 @@
   border-left: 2px solid var(--vnx-info);
   background: color-mix(in srgb, var(--vnx-info) 6%, var(--vnx-surface-1));
   color: var(--vnx-muted);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -203,7 +203,7 @@
 .strategy-search-budget strong {
   margin-bottom: 3px;
   color: var(--vnx-text-soft);
-  font: 700 11px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-small) var(--vnx-font-mono);
 }
 
 .strategy-search-budget.invalid {
@@ -227,7 +227,7 @@
   gap: 9px;
   min-height: 32px;
   color: var(--vnx-muted);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-objective-slider input {
@@ -237,7 +237,7 @@
 
 .strategy-objective-slider strong {
   color: var(--vnx-primary-strong);
-  font: 700 11px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-small) var(--vnx-font-mono);
   text-align: right;
 }
 
@@ -275,7 +275,7 @@
 
 .strategy-pipeline article > span {
   color: var(--vnx-muted-2);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .strategy-pipeline article > svg {
@@ -290,14 +290,14 @@
 
 .strategy-pipeline article strong {
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.3;
 }
 
 .strategy-pipeline article small {
   margin-top: 3px;
   color: var(--vnx-muted-2);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .strategy-pipeline article > i {
@@ -362,7 +362,7 @@
   top: 6px;
   right: 9px;
   color: var(--vnx-muted);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .strategy-council {
@@ -396,7 +396,7 @@
 .strategy-council > button > span {
   display: block;
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .08em;
 }
 
@@ -409,14 +409,14 @@
 .strategy-council > button > strong {
   margin-top: 7px;
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-council > button > small {
   min-height: 28px;
   margin: 3px 0 8px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
 }
 
@@ -456,20 +456,20 @@
 
 .strategy-council-inspector span {
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .06em;
 }
 
 .strategy-council-inspector strong {
   margin-top: 5px;
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-council-inspector small {
   margin-top: 4px;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
 }
 
@@ -488,7 +488,7 @@
   display: block;
   margin-bottom: 5px;
   color: var(--vnx-muted);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .05em;
   text-transform: uppercase;
 }
@@ -566,13 +566,13 @@
 
 .strategy-arm strong {
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-arm small {
   margin-top: 3px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
 }
 
@@ -618,13 +618,13 @@
 
 .strategy-validation-head strong {
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-validation-head small {
   margin-top: 3px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-issue {
@@ -665,13 +665,13 @@
 
 .strategy-issue strong {
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-issue small {
   margin-top: 3px;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
 }
 
@@ -686,7 +686,7 @@
   padding: 5px 6px;
   background: var(--vnx-surface-2);
   color: var(--vnx-muted-2);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .strategy-issue-actions {
@@ -702,7 +702,7 @@
 
 .strategy-issue-actions button {
   min-height: 29px;
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-protocols {
@@ -716,7 +716,7 @@
   gap: 6px;
   padding: 8px 0 2px;
   color: var(--vnx-primary-strong);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   cursor: pointer;
 }
 
@@ -733,13 +733,13 @@
 
 .strategy-protocols strong {
   color: var(--vnx-text-soft);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-protocols span {
   margin-top: 2px;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   line-height: 1.45;
 }
 
@@ -749,7 +749,7 @@
   align-items: flex-start;
   gap: 8px;
   color: var(--vnx-danger);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .strategy-error span,
@@ -768,7 +768,7 @@
 .strategy-error strong {
   margin-bottom: 4px;
   color: var(--vnx-danger);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .strategy-error small {
@@ -781,7 +781,7 @@
 
 .strategy-saved small {
   color: var(--vnx-muted-2);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .strategy-console {
@@ -792,7 +792,7 @@
   border: 1px solid var(--vnx-line-soft);
   background: var(--vnx-code);
   color: var(--vnx-text-soft);
-  font: 10px/1.6 var(--vnx-font-mono);
+  font: var(--vnx-text-micro)/1.6 var(--vnx-font-mono);
 }
 
 .strategy-console code {

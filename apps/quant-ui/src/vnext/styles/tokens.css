@@ -93,12 +93,12 @@
   --vnx-negative: var(--market-down);
 
   /* -------------------------------------------------------- data viz ----- */
-  --viz-1: #5b9dff;
-  --viz-2: #2fb98d;
-  --viz-3: #e0a838;
-  --viz-4: #a98bff;
-  --viz-5: #3ec9e0;
-  --viz-6: #ef7d63;
+  --viz-1: #569aff;
+  --viz-2: #38b58c;
+  --viz-3: #c99218;
+  --viz-4: #a386f7;
+  --viz-5: #34aec3;
+  --viz-6: #e37c64;
   --viz-7: #7e93a8;
   --viz-8: #d08fc4;
   --viz-grid: rgba(148, 178, 208, .10);
@@ -107,8 +107,8 @@
   /* ------------------------------------------------------------- type --- */
   --vnx-font-sans: "Inter Variable", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   --vnx-font-mono: "JetBrains Mono Variable", "Noto Sans CJK SC", "Microsoft YaHei", ui-monospace, monospace;
-  --vnx-text-micro: 10px;
-  --vnx-text-small: 11px;
+  --vnx-text-micro: 11px;
+  --vnx-text-small: 12px;
   --vnx-text-body: 13px;
   --vnx-text-lead: 15px;
   --vnx-text-title: 19px;
@@ -220,12 +220,12 @@
   --vnx-danger: #f37580;
   --state-critical: #f37580;
   --market-up: #ff7a84;
-  --viz-1: #63b0ff;
-  --viz-2: #35c295;
-  --viz-3: #e6b24a;
-  --viz-4: #b49aff;
-  --viz-5: #4bcfc7;
-  --viz-6: #f28a70;
+  --viz-1: #58a1ec;
+  --viz-2: #44b48d;
+  --viz-3: #c7931c;
+  --viz-4: #a488f0;
+  --viz-5: #3cb1aa;
+  --viz-6: #df7f66;
   --viz-7: #8ea3b6;
   --viz-8: #d79ecd;
   --viz-grid: rgba(163, 195, 215, .12);
@@ -285,12 +285,12 @@
   --market-ask: #2c7a53;
   --trade-t-buy: #2f5fc4;
   --trade-t-sell: #7a45c0;
-  --viz-1: #1667c4;
-  --viz-2: #10795e;
-  --viz-3: #8f6210;
-  --viz-4: #6d45c4;
-  --viz-5: #077e88;
-  --viz-6: #c05a37;
+  --viz-1: #1566c4;
+  --viz-2: #0a7e62;
+  --viz-3: #8c6114;
+  --viz-4: #6e43c7;
+  --viz-5: #0f97a2;
+  --viz-6: #c25c39;
   --viz-7: #566b78;
   --viz-8: #9c4a8c;
   --viz-grid: rgba(45, 78, 100, .12);

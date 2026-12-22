@@ -13,7 +13,7 @@
   border-radius: 7px;
   background: var(--vnx-surface-2);
   color: var(--vnx-text-soft);
-  font: 700 10px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   cursor: pointer;
 }
 
@@ -72,7 +72,7 @@
 .paper-evidence-lead > div > span {
   margin-top: 2px;
   color: var(--vnx-muted);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   line-height: 1.45;
 }
 
@@ -82,7 +82,7 @@
   border-radius: 999px;
   background: var(--vnx-surface-3);
   color: var(--vnx-text-soft);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -132,7 +132,7 @@
 
 .paper-evidence-cert-grid span {
   color: var(--vnx-muted-2);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .03em;
   text-transform: uppercase;
 }
@@ -154,7 +154,7 @@
 .paper-evidence-cert-grid small {
   margin-top: 3px;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   overflow-wrap: anywhere;
 }
 
@@ -202,7 +202,7 @@
 
 .paper-evidence-identity small {
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .03em;
   text-transform: uppercase;
 }
@@ -211,7 +211,7 @@
 .paper-evidence-identity code {
   margin-top: 3px;
   color: var(--vnx-text-soft);
-  font: 700 10px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -245,13 +245,13 @@
 
 .paper-evidence-metrics small {
   color: var(--vnx-muted-2);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .paper-evidence-metrics strong {
   margin-top: 4px;
   color: var(--vnx-text-soft);
-  font: 700 11px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-small) var(--vnx-font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -271,12 +271,12 @@
 
 .paper-evidence-history > header strong {
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .paper-evidence-history > header span {
   color: var(--vnx-muted-2);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .paper-evidence-records {
@@ -324,18 +324,18 @@
 
 .paper-evidence-records article strong {
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .paper-evidence-records article small {
   margin-top: 2px;
   color: var(--vnx-muted);
-  font: 650 9px var(--vnx-font-mono);
+  font: 650 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .paper-evidence-records code {
   color: var(--vnx-muted-2);
-  font: 650 9px var(--vnx-font-mono);
+  font: 650 var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .paper-evidence-empty {
@@ -343,7 +343,7 @@
   align-items: center;
   gap: 6px;
   color: var(--vnx-muted);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 @media (max-width: 1100px) {

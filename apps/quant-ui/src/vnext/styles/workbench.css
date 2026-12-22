@@ -27,7 +27,7 @@
 .iw-header-copy > span,
 .iw-panel-header > div > span {
   color: var(--vnx-muted-2);
-  font: 700 10px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .12em;
   text-transform: uppercase;
 }
@@ -66,7 +66,7 @@
 .iw-header-context > div:last-child > span {
   margin-top: 3px;
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .08em;
 }
 
@@ -150,7 +150,7 @@
   justify-content: space-between;
   gap: 8px;
   color: var(--vnx-muted);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .iw-metric > strong {
@@ -169,7 +169,7 @@
   margin-top: 2px;
   overflow: hidden;
   color: var(--vnx-muted-2);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -220,7 +220,7 @@
 .iw-panel-header small {
   margin-left: 7px;
   color: var(--vnx-muted);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .iw-panel-body {
@@ -247,7 +247,7 @@
   border-color: transparent;
   background: transparent;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-small);
 }
 
 .iw-segmented-tabs button span {
@@ -255,7 +255,7 @@
   padding: 1px 4px;
   border-radius: 10px;
   background: var(--vnx-surface-3);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .iw-segmented-tabs button:hover,
@@ -289,14 +289,14 @@
 .iw-actionable-state > div > strong {
   display: block;
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .iw-actionable-state p {
   max-width: 520px;
   margin: 3px 0 0;
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .iw-actionable-state.compact .iw-state-actions {
@@ -311,7 +311,7 @@
 
 .iw-state-actions button {
   min-height: 27px;
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .iw-truth-notice {
@@ -322,7 +322,7 @@
   border-left: 2px solid var(--vnx-info);
   background: color-mix(in srgb, var(--vnx-info) 8%, transparent);
   color: var(--vnx-muted);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .iw-truth-notice.tone-warning { border-color: var(--iw-warning); background: color-mix(in srgb, var(--iw-warning) 8%, transparent); }
@@ -418,15 +418,15 @@
 .selection-empty-gates article > span,
 .selection-empty-gates article > i {
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .08em;
 }
 
 .selection-empty-gates article > svg { color: var(--vnx-primary-strong); }
 .selection-empty-gates strong,
 .selection-empty-gates small { display: block; }
-.selection-empty-gates strong { color: var(--vnx-text-soft); font-size: 11px; }
-.selection-empty-gates small { margin-top: 3px; color: var(--vnx-muted-2); font-size: 9px; }
+.selection-empty-gates strong { color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
+.selection-empty-gates small { margin-top: 3px; color: var(--vnx-muted-2); font-size: var(--vnx-text-micro); }
 .selection-empty-gates i { padding: 3px 6px; border: 1px solid color-mix(in srgb, var(--iw-warning) 45%, var(--vnx-line)); color: var(--iw-warning); font-style: normal; }
 
 .selection-readiness-list {
@@ -444,7 +444,7 @@
   padding: 0 10px;
   background: var(--vnx-surface-1);
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .selection-readiness-list svg { color: var(--vnx-muted-2); }
@@ -485,14 +485,14 @@
 .t1-empty-timeline article > span,
 .t1-empty-timeline article > strong,
 .t1-empty-timeline article > small { display: block; }
-.t1-empty-timeline article > span { color: var(--vnx-primary-strong); font: 700 9px var(--vnx-font-mono); }
-.t1-empty-timeline article > strong { margin-top: 18px; color: var(--vnx-text-soft); font-size: 11px; }
-.t1-empty-timeline article > small { margin-top: 5px; color: var(--vnx-muted-2); font-size: 8px; }
+.t1-empty-timeline article > span { color: var(--vnx-primary-strong); font: 700 var(--vnx-text-micro) var(--vnx-font-mono); }
+.t1-empty-timeline article > strong { margin-top: 18px; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
+.t1-empty-timeline article > small { margin-top: 5px; color: var(--vnx-muted-2); font-size: var(--vnx-text-micro); }
 .t1-empty-timeline > svg { color: var(--vnx-muted-2); }
 
 .t1-empty-thresholds { display: grid; gap: 1px; padding: 10px; background: var(--vnx-line-soft); }
-.t1-empty-thresholds span { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 10px; background: var(--vnx-surface-1); color: var(--vnx-muted); font-size: 9px; }
-.t1-empty-thresholds i { color: var(--iw-warning); font: 700 8px var(--vnx-font-mono); font-style: normal; }
+.t1-empty-thresholds span { min-height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 10px; background: var(--vnx-surface-1); color: var(--vnx-muted); font-size: var(--vnx-text-micro); }
+.t1-empty-thresholds i { color: var(--iw-warning); font: 700 var(--vnx-text-micro) var(--vnx-font-mono); font-style: normal; }
 
 .vnext-shell .t1-verdict {
   border-color: color-mix(in srgb, var(--vnx-warning) 52%, var(--vnx-line));

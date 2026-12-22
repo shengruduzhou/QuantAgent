@@ -40,7 +40,7 @@ export function WorkbenchHeader({
       </div>
       <div className="iw-header-context">
         {actions ? <div className="iw-header-actions">{actions}</div> : null}
-        {asOf || context ? <div><strong>{asOf ?? "runtime"}</strong><span>{context ?? "source-backed context"}</span></div> : null}
+        {asOf || context ? <div>{asOf ? <strong>{asOf}</strong> : null}{context ? <span>{context}</span> : null}</div> : null}
       </div>
     </header>
   );
@@ -55,7 +55,7 @@ export function WorkbenchMetricStrip({ metrics }: { metrics: WorkbenchMetric[] }
           <article className={`iw-metric tone-${metric.tone ?? "neutral"}`} key={metric.label}>
             <header><span>{metric.label}</span>{MetricIcon ? <MetricIcon size={15} weight="duotone" /> : null}</header>
             <strong>{metric.value}</strong>
-            <small>{metric.detail ?? "persisted runtime"}</small>
+            {metric.detail ? <small>{metric.detail}</small> : null}
           </article>
         );
       })}

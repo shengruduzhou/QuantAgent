@@ -30,7 +30,7 @@
 }
 
 .governance-facts dt {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--vnx-muted);
@@ -46,7 +46,7 @@
 
 .governance-excluded h3,
 .governance-boards h3 {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--vnx-muted);
@@ -80,7 +80,7 @@
 }
 
 .governance-excluded li span {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--vnx-text-soft);
   font-family: var(--vnx-font-mono);
   word-break: break-word;
@@ -135,7 +135,7 @@
 }
 
 .governance-train-gate small {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--vnx-muted);
 }
 
@@ -161,14 +161,14 @@
 }
 
 .governance-command-type {
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--vnx-muted);
 }
 
 .governance-network {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--vnx-warning);
   display: inline-flex;
   align-items: center;
@@ -176,12 +176,12 @@
 }
 
 .governance-local {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--vnx-positive);
 }
 
 .governance-commands li small {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   color: var(--vnx-text-soft);
   font-family: var(--vnx-font-mono);
 }

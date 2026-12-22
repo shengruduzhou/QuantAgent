@@ -47,7 +47,7 @@
 
 .vnext-rail-brand strong {
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   line-height: 12px;
   letter-spacing: .06em;
   text-transform: uppercase;
@@ -70,7 +70,7 @@
   margin: 0;
   padding: 6px 9px 5px;
   color: var(--vnx-muted-2);
-  font: 700 10px/12px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro)/12px var(--vnx-font-mono);
   letter-spacing: .12em;
 }
 
@@ -134,7 +134,7 @@
   border-radius: 8px;
   background: var(--vnx-warning);
   color: var(--vnx-canvas);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   font-style: normal;
 }
 
@@ -158,7 +158,7 @@
 .vnext-module-link small {
   margin-top: 2px;
   color: var(--vnx-muted-2);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   line-height: 12px;
 }
 
@@ -207,7 +207,7 @@
   display: block;
   margin-top: 7px;
   color: var(--vnx-success);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   text-align: center;
 }
 
@@ -291,7 +291,7 @@
 .vnext-workspace-name span {
   grid-column: 1;
   color: var(--vnx-muted-2);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .12em;
 }
 
@@ -328,7 +328,7 @@
 .vnext-global-search span {
   overflow: hidden;
   flex: 1;
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -341,7 +341,7 @@
   border-radius: var(--vnx-radius-sm);
   background: var(--vnx-surface-1);
   color: var(--vnx-muted);
-  font: 10px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-context-strip {
@@ -349,6 +349,8 @@
   gap: 2px;
   overflow: hidden;
 }
+
+.vnext-context-strip > span:last-child { flex: none; }
 
 .vnext-context-strip > span {
   min-width: 0;
@@ -360,7 +362,7 @@
 
 .vnext-context-strip small {
   color: var(--vnx-muted-2);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   text-transform: uppercase;
 }
 
@@ -368,7 +370,7 @@
   max-width: 112px;
   overflow: hidden;
   color: var(--vnx-text-soft);
-  font: 10px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -407,13 +409,13 @@
 
 .vnext-theme-menu > header span {
   color: var(--vnx-primary);
-  font: 700 8px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .14em;
 }
 
 .vnext-theme-menu > header strong {
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .vnext-theme-menu > button {
@@ -445,13 +447,13 @@
 
 .vnext-theme-menu > button strong {
   color: var(--vnx-text);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .vnext-theme-menu > button small {
   margin-top: 2px;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .vnext-status-chip,
@@ -465,7 +467,7 @@
   border-radius: var(--vnx-radius-sm);
   background: var(--vnx-surface-1);
   color: var(--vnx-muted);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   white-space: nowrap;
 }
 
@@ -565,12 +567,12 @@
 }
 
 .vnext-tab-main strong {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .vnext-tab-main small {
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-tab-main > i {
@@ -583,7 +585,7 @@
 
 .vnext-tab-main > em {
   color: var(--vnx-warning);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   font-style: normal;
 }
 
@@ -637,7 +639,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--vnx-text);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -645,7 +647,7 @@
 .vnext-tab-menu > header span {
   flex: 0 0 auto;
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-tab-menu button {
@@ -659,7 +661,7 @@
   border-radius: 3px;
   background: transparent;
   color: var(--vnx-text-soft);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
   text-align: left;
   cursor: pointer;
 }
@@ -743,7 +745,7 @@
   flex: 1;
   overflow: hidden;
   color: var(--vnx-muted);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -768,7 +770,7 @@
   background: color-mix(in srgb, var(--vnx-warning) 18%, var(--vnx-surface-1));
   color: var(--vnx-warning);
   box-shadow: 0 12px 30px var(--vnx-shadow);
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .vnext-operations-dock {
@@ -817,7 +819,8 @@
   border-radius: 3px;
   background: transparent;
   color: var(--vnx-muted);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -832,7 +835,7 @@
   border-radius: 8px;
   background: var(--vnx-line-strong);
   color: var(--vnx-text-soft);
-  font: 8px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   font-style: normal;
   text-align: center;
 }
@@ -844,7 +847,7 @@
 
 .vnext-dock-summary {
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-dock-summary span {
@@ -894,7 +897,7 @@
   border-radius: 3px;
   background: transparent;
   color: var(--vnx-text-soft);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   cursor: pointer;
 }
 
@@ -980,18 +983,18 @@
 }
 
 .vnext-task-list strong {
-  font-size: 11px;
+  font-size: var(--vnx-text-small);
 }
 
 .vnext-task-list small {
   color: var(--vnx-muted-2);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-task-list em,
 .vnext-task-list b {
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   font-style: normal;
 }
 
@@ -1004,7 +1007,7 @@
   border: 0;
   background: transparent;
   color: var(--vnx-danger);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
   cursor: pointer;
 }
 
@@ -1027,7 +1030,7 @@
   border-bottom: 1px solid var(--vnx-line-soft);
   background: transparent;
   color: var(--vnx-text-soft);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
   text-align: left;
 }
 
@@ -1046,7 +1049,7 @@
   padding: 10px 12px;
   background: var(--vnx-code);
   color: var(--vnx-text-soft);
-  font: 10px/1.6 var(--vnx-font-mono);
+  font: var(--vnx-text-micro)/1.6 var(--vnx-font-mono);
   white-space: pre-wrap;
 }
 
@@ -1144,7 +1147,7 @@
 
 .vnext-gpu-card em {
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-dock-empty,
@@ -1219,7 +1222,7 @@
 .vnext-command-results h3 {
   margin: 8px 6px 4px;
   color: var(--vnx-muted-2);
-  font: 700 9px var(--vnx-font-mono);
+  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
   letter-spacing: .12em;
   text-transform: uppercase;
 }
@@ -1257,12 +1260,12 @@
 .vnext-command-results small {
   margin-top: 2px;
   color: var(--vnx-muted);
-  font-size: 10px;
+  font-size: var(--vnx-text-micro);
 }
 
 .vnext-command-results em {
   color: var(--vnx-muted);
-  font: 9px var(--vnx-font-mono);
+  font: var(--vnx-text-micro) var(--vnx-font-mono);
   font-style: normal;
 }
 
@@ -1280,7 +1283,7 @@
   padding: 0 12px;
   border-top: 1px solid var(--vnx-line-soft);
   color: var(--vnx-muted-2);
-  font-size: 9px;
+  font-size: var(--vnx-text-micro);
 }
 
 .vnext-command-palette > footer span:last-child {
@@ -1323,8 +1326,10 @@
    phone scrolled sideways through the whole workstation (round-29 R5/R6).
    The rail stays at its 58px icon width (the <=1240px rule), the command bar
    wraps onto a second line instead of overflowing, and only convenience
-   controls are dropped - never the API / BT EVENTS / LIVE / KILL chips. */
+   controls are dropped - never the pipeline, live-trading or kill-switch chips. */
 @media (max-width: 760px) {
+  .vnext-dock-summary span,
+  .vnext-dock-tabs svg { display: none; }
   .vnext-shell,
   .vnext-shell.rail-collapsed,
   .vnext-shell.rail-expanded {
