@@ -20,9 +20,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
-from quantagent.data.ashare.http import RETRY_OK, HttpClient  # noqa: E402
+from quantagent.data.ashare.http import RETRY_OK, HttpClient, utc_now  # noqa: E402
 from quantagent.data.ashare.industry_sw import (  # noqa: E402
-    BASE_URL, COLUMNS, FILES, build_intervals, download, parse_history, parse_level1)
+    ASSUMED_LAG, BASE_URL, COLUMNS, FILES, build_intervals, download, parse_history, parse_level1)
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 
 
@@ -32,18 +32,24 @@ def main() -> int:
     parser.add_argument("--end", required=True, help="last inclusion/usable date to keep")
     parser.add_argument("--master", required=True, type=Path, help="security master (code -> symbol)")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--raw", type=Path, help="rebuild from stored vendor workbooks, no network")
+    parser.add_argument("--assumed-lag-days", type=int, default=ASSUMED_LAG.days,
+                        help="sensitivity runs only; the registered rule is 31")
     args = parser.parse_args()
-    if not args.allow_network:
-        parser.error("refusing to touch the network without --allow-network")
+    if not args.allow_network and args.raw is None:
+        parser.error("refusing to touch the network without --allow-network (or --raw)")
     hit = check_window("1990-01-01", args.end)
     if hit is not None:
         parser.error(violation_message("1990-01-01", args.end, hit))
     if args.out.exists():
         parser.error(f"{args.out} exists; publish a new vintage to a new directory")
     end = pd.Timestamp(args.end)
-    # Some of the vendor's servers present an incomplete TLS chain; retry, never skip verification.
-    client = HttpClient(timeout=60, max_attempts=8)
-    raw = {name: download(client, name) for name in FILES}
+    if args.raw is not None:
+        raw = {name: ((args.raw / file).read_bytes(), utc_now()) for name, file in FILES.items()}
+    else:
+        # Some of the vendor's servers present an incomplete TLS chain; retry, never skip verification.
+        client = HttpClient(timeout=60, max_attempts=8)
+        raw = {name: download(client, name) for name in FILES}
 
     history = parse_history(raw["history"][0])
     kept = history[history["inclusion"].dt.normalize() <= end]
@@ -52,7 +58,8 @@ def main() -> int:
     kept = kept.assign(symbol=kept["code"].map(lookup))
     unmatched = sorted(kept.loc[kept["symbol"].isna(), "code"].unique())
     table = build_intervals(kept.dropna(subset=["symbol"]),
-                            {s: parse_level1(raw[s][0]) for s in ("SW2014", "SW2021")})
+                            {s: parse_level1(raw[s][0]) for s in ("SW2014", "SW2021")},
+                            pd.Timedelta(days=args.assumed_lag_days))
     table = table[table["start_date"] <= end].reset_index(drop=True)
     # An interval closed by a row usable after --end was still open at --end.
     table["end_date"] = table["end_date"].where(table["end_date"] <= end)
@@ -71,7 +78,7 @@ def main() -> int:
         extra={"file_sha256": hash_file(target),
                "raw_sha256": {FILES[n]: hashlib.sha256(c).hexdigest() for n, (c, _) in raw.items()},
                "vendor_rows": len(history), "vendor_rows_kept": len(kept),
-               "codes_not_in_master": unmatched,
+               "codes_not_in_master": unmatched, "assumed_lag_days": args.assumed_lag_days,
                "availability_basis": table["availability_basis"].value_counts().to_dict(),
                "rules": "docs/research/preregistrations/ENG_RISK33_preregistration.md#A3",
                "vintage_note": "current vendor vintage; an old row corrected later is not detectable"})

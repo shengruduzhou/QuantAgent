@@ -72,13 +72,13 @@ def parse_level1(content: bytes) -> dict[str, str]:
     return dict(zip(frame["行业代码"], frame["一级行业名称"]))
 
 
-def attach_availability(history: pd.DataFrame) -> pd.DataFrame:
+def attach_availability(history: pd.DataFrame, assumed_lag: pd.Timedelta = ASSUMED_LAG) -> pd.DataFrame:
     """Add ``available_at``, its basis and the first calendar day whose close may use the row."""
     out = history.copy()
-    assumed = out["inclusion"].dt.normalize() + ASSUMED_LAG
+    assumed = out["inclusion"].dt.normalize() + assumed_lag
     edited = out["updated"] <= assumed
     out["available_at"] = out["updated"].where(edited, assumed)
-    out["availability_basis"] = edited.map({True: "EDIT_TIME", False: "ASSUMED_31D"})
+    out["availability_basis"] = edited.map({True: "EDIT_TIME", False: f"ASSUMED_{assumed_lag.days}D"})
     announced = (out["inclusion"].dt.normalize() == RECLASSIFIED_2021) & ~out["symbol"].str.endswith(".BJ")
     out.loc[announced, "available_at"] = SWITCH_2021
     out.loc[announced, "availability_basis"] = "SHENWAN_NOTICE"
@@ -88,15 +88,17 @@ def attach_availability(history: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def build_intervals(history: pd.DataFrame, level1: dict[str, dict[str, str]]) -> pd.DataFrame:
+def build_intervals(history: pd.DataFrame, level1: dict[str, dict[str, str]],
+                    assumed_lag: pd.Timedelta = ASSUMED_LAG) -> pd.DataFrame:
     """Non-overlapping ``[start_date, end_date]`` rows (NaT = still open) from dated rows.
 
     ``history`` needs ``symbol, inclusion, industry_code, updated``. On any day the usable row with
-    the latest inclusion date is in force.
+    the latest inclusion date is in force. ``assumed_lag`` differs from the registered 31 days only in
+    the sensitivity runs of amendment A6.
     """
     rows = []
     systems = (("SW2014", SWITCH_2014, SWITCH_2021), ("SW2021", SWITCH_2021, pd.NaT))
-    for symbol, group in attach_availability(history).groupby("symbol", sort=True):
+    for symbol, group in attach_availability(history, assumed_lag).groupby("symbol", sort=True):
         group = group.sort_values(["usable_from", "inclusion"], kind="mergesort")
         group = group[group["inclusion"] == group["inclusion"].cummax()]
         group = group.drop_duplicates("usable_from", keep="last")
@@ -114,5 +116,5 @@ def build_intervals(history: pd.DataFrame, level1: dict[str, dict[str, str]]) ->
     return pd.DataFrame(rows, columns=COLUMNS[:10])
 
 
-__all__ = ["COLUMNS", "FILES", "IndustrySourceError", "SWITCH_2014", "SWITCH_2021",
+__all__ = ["ASSUMED_LAG", "COLUMNS", "FILES", "IndustrySourceError", "SWITCH_2014", "SWITCH_2021",
            "attach_availability", "build_intervals", "download", "parse_history", "parse_level1"]
