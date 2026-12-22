@@ -44,6 +44,20 @@ def test_repeated_saves_are_versions_of_one_strategy_not_new_strategies(quant_ui
     assert listing[0]["version"] == third["version"]  # newest is the head
 
 
+def test_two_unnamed_strategies_never_become_versions_of_one(quant_ui_settings) -> None:
+    """Ids keep only the ASCII part of a name, so every Chinese name was one strategy."""
+    app = create_app(quant_ui_settings)
+
+    reversal, momentum = _save(app, name="均值回归"), _save(app, name="低频动量")
+    assert reversal["id"] != momentum["id"]
+    assert _save(app, name="均值回归")["id"] == reversal["id"]
+    # A shared ASCII part is not an identity either.
+    assert _save(app, name="A 股反转 OOS")["id"] != _save(app, name="A 股动量 OOS")["id"]
+
+    listing = request(app, "GET", "/api/strategies").json()["data"]
+    assert sorted(item["name"] for item in listing) == sorted(["均值回归", "低频动量", "A 股反转 OOS", "A 股动量 OOS"])
+
+
 def test_a_strategy_exposes_its_full_version_history(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
     _save(app, id="alpha-two", name="Alpha Two")
@@ -120,6 +134,20 @@ def test_run_outputs_are_only_removed_on_an_explicit_request(quant_ui_settings) 
 
     service.delete("alpha-six", delete_outputs=False)
     assert output.exists(), "a plain delete must not destroy research outputs"
+
+
+def test_a_strategy_with_an_unfinished_run_cannot_be_archived(quant_ui_settings, monkeypatch) -> None:
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-busy", name="Alpha Busy")
+    app.state.services.strategies.register_run(
+        strategy_id="alpha-busy", version="v1", job_id="job_busy", output_dir="runtime/reports/x/runs/run_1", name="Alpha Busy",
+    )
+    job = {"id": "job_busy", "terminal": False}
+    monkeypatch.setattr(app.state.services.jobs, "get", lambda job_id: job)
+
+    assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 409
+    job["terminal"] = True
+    assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 200
 
 
 def test_output_deletion_refuses_paths_outside_the_runtime_subtree(quant_ui_settings) -> None:

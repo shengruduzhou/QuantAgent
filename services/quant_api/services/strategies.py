@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,8 +13,13 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
+import pandas as pd
+
+from quantagent.data.label_contract import CONVENTION_TEXT, STAMPED_BASES, read_label_convention
 from quantagent.research.verdict import required_oos_days as _required_oos_days
-from services.quant_api.config import ApiSettings, project_relative, safe_project_path
+from services.quant_api.adapters.standing import quarantine_overlap
+from services.quant_api.adapters.trading_calendar import read_sessions
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative, safe_project_path
 from services.quant_api.schemas.strategy import StrategyDraft
 from services.quant_api.services.council import (
     COUNCIL_POLICY_FINGERPRINT,
@@ -21,15 +29,8 @@ from services.quant_api.services.council import (
 from services.quant_api.services.run_results import RunResultResolver
 
 
-# Strategy preflight is a phase of the same Council v2 protocol, not a second
-# eight-role council with incompatible ids. The canonical registry lives in
-# ``services.quant_api.services.council`` and is reused verbatim here.
-DECISION_COUNCIL = tuple(
-    (role["id"], role["label"], role["domain"], role["veto"])
-    for role in COUNCIL_ROLES
-)
-
 HORIZON_COLUMN = re.compile(r"^forward_return_(\d+)d$")
+LABEL_END_COLUMN = re.compile(r"^label_end_(\d+)d$")
 
 # `run-full-real-training-v7` fixes the per-fold validation window at 20 trading
 # days and the web layer does not expose it, so the OOS days a run will produce
@@ -37,49 +38,103 @@ HORIZON_COLUMN = re.compile(r"^forward_return_(\d+)d$")
 OOS_DAYS_PER_FOLD = 20
 
 # Mirrors the CLI defaults for `run-full-real-training-v7`; the web layer does
-# not expose either, so the pre-flight projection has to assume them.
+# not expose them, so the pre-flight projection has to assume them.
 _MIN_TRAIN_DAYS = 120
 _EMBARGO_DAYS = 5
+_MIN_SELECTION_PRESSURE = 3
+
+#: Shorter than this is a placeholder, not a hypothesis.
+_MIN_STATEMENT = 10
+
+#: A file of symbols small enough to try a configuration on this machine.
+PILOT_SYMBOLS = Path("data/u0/pilot_symbols.txt")
+
+_INPUT_LABELS = {
+    "marketPanelPath": "行情面板",
+    "labelsPath": "标签",
+    "sectorMapPath": "行业归属",
+    "synthesizedFactorsPath": "新因子",
+    "fundamentalsRoot": "财务数据",
+    "valuationPath": "估值数据",
+    "disclosuresPath": "披露日期",
+    "minutePanelPath": "分钟行情",
+    "universeSymbolsFile": "股票清单",
+}
+
+#: Which issues each council role answers for; governance answers for all.
+_ROLE_ISSUES: dict[str, set[str]] = {
+    "data_acquisition": {"input_missing", "labels_unreadable", "pilot_empty"},
+    "data_quality": {
+        "input_missing", "input_unsafe", "input_lineage_mismatch", "legacy_input", "labels_unreadable",
+        "labels_unstamped", "missing_horizons", "fundamentals_missing",
+    },
+    "factor_integrity": {"fundamentals_missing"},
+    "model_validation": {
+        "missing_horizons", "label_end_missing", "evaluation_quarantined", "insufficient_oos_days",
+        "panel_too_short", "insufficient_memory",
+    },
+    "fusion_search": {"insufficient_oos_days", "too_few_candidates"},
+    "portfolio_risk": {"benchmark_missing", "benchmark_absent", "selection_pressure", "too_few_candidates"},
+    "execution_realism": {"benchmark_absent"},
+    "challenger": {"evaluation_quarantined", "pilot_scope", "statement_missing"},
+}
 
 _SYMBOL_CACHE: dict[tuple[str, float, str], bool] = {}
-_PANEL_DAYS_CACHE: dict[tuple[str, float], int | None] = {}
+
+AddIssue = Callable[..., None]
 
 
-def _panel_trading_days(path: Path) -> int | None:
-    """Distinct trading days in a panel. None when it cannot be determined."""
-    try:
-        key = (str(path), path.stat().st_mtime)
-    except OSError:
-        return None
-    if key in _PANEL_DAYS_CACHE:
-        return _PANEL_DAYS_CACHE[key]
-    try:
-        import pyarrow.compute as compute
-        import pyarrow.dataset as parquet_dataset
+@dataclass(frozen=True)
+class LabelsFile:
+    """What a labels file can support, read once per version of the file."""
 
-        dataset = parquet_dataset.dataset(path, format="parquet")
-        if "trade_date" not in dataset.schema.names:
-            return None
-        column = dataset.to_table(columns=["trade_date"]).column("trade_date")
-        days = int(compute.count_distinct(column).as_py())
-    except Exception:
-        return None
-    if len(_PANEL_DAYS_CACHE) > 32:
-        _PANEL_DAYS_CACHE.clear()
-    _PANEL_DAYS_CACHE[key] = days
-    return days
+    rows: int
+    symbols: frozenset[str]
+    horizons: tuple[int, ...]
+    #: Horizons whose label also states the date it was realised on.
+    measured_ends: tuple[int, ...]
+    days: pd.DatetimeIndex
+    #: The last day that carries a label, per horizon.
+    last_labelled: dict[int, pd.Timestamp]
+    stamped: bool
+
+    def usable_days(self, horizons: list[int]) -> pd.DatetimeIndex:
+        """Trading days up to the last one every requested horizon can be judged on."""
+        ends = [self.last_labelled[horizon] for horizon in horizons if horizon in self.last_labelled]
+        return self.days[self.days <= min(ends)] if ends else self.days[:0]
 
 
-def _parquet_horizons(path: Path) -> list[int]:
+def read_labels(path: Path) -> LabelsFile:
+    return _read_labels(str(path), path.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=8)
+def _read_labels(path: str, _mtime_ns: int) -> LabelsFile:
+    import pyarrow.compute as compute
     import pyarrow.dataset as parquet_dataset
 
-    columns = parquet_dataset.dataset(path, format="parquet").schema.names
-    return sorted(
-        {
-            int(match.group(1))
-            for column in columns
-            if (match := HORIZON_COLUMN.fullmatch(column))
-        }
+    dataset = parquet_dataset.dataset(path, format="parquet")
+    names = dataset.schema.names
+
+    def horizons(pattern: re.Pattern[str]) -> tuple[int, ...]:
+        return tuple(sorted({int(match.group(1)) for name in names if (match := pattern.fullmatch(name))}))
+
+    keys = dataset.to_table(columns=["symbol", "trade_date"])
+    last_labelled = {}
+    for horizon in horizons(HORIZON_COLUMN):
+        label = compute.field(f"forward_return_{horizon}d")
+        dates = dataset.to_table(columns=["trade_date"], filter=label.is_valid() & ~label.is_nan()).column("trade_date")
+        if len(dates):
+            last_labelled[horizon] = pd.Timestamp(compute.max(dates).as_py())
+    convention, basis = read_label_convention(path)
+    return LabelsFile(
+        rows=keys.num_rows,
+        symbols=frozenset(compute.unique(keys.column("symbol")).to_pylist()),
+        horizons=horizons(HORIZON_COLUMN),
+        measured_ends=horizons(LABEL_END_COLUMN),
+        days=pd.DatetimeIndex(compute.unique(keys.column("trade_date")).to_pandas()).sort_values(),
+        last_labelled=last_labelled,
+        stamped=basis in STAMPED_BASES and convention in CONVENTION_TEXT,
     )
 
 
@@ -475,728 +530,277 @@ class StrategyService:
             return f"{output_dir}: {exc}"
         return None
 
-    def defaults(self) -> dict[str, Any]:
-        # Candidates are listed in PRIORITY order: certified r29 artifacts first.
-        # Selection used to be newest-mtime, which picked the REFUTED v7 silver
-        # panel (qfq prices + raw volume) and a 14-row synthetic labels file a
-        # test had written into runtime/ (Round 31 D-03).
-        groups = {
-            "marketPanelPath": (
-                "runtime/data/gold/full_universe_r29/adjusted_market_panel.parquet",
-                "runtime/data/gold/full_universe/adjusted_market_panel.parquet",
-                "runtime/data/u0/panel/daily_bars_raw.parquet",
-                "runtime/data/v7/full_universe/full_universe_market_panel.parquet",
-                "runtime/data/v7/silver/market_panel/market_panel.parquet",
-            ),
-            "labelsPath": (
-                "runtime/data/gold/full_universe_r29/labels.parquet",
-                "runtime/data/gold/full_universe/labels.parquet",
-            ),
-            "fundamentalsRoot": (
-                "runtime/data/v7/silver/fundamentals",
-                "runtime/data/u0/pit/fundamentals",
-            ),
-            "valuationPath": (
-                "runtime/data/v7/silver/valuation/valuation.parquet",
-                "runtime/data/u0/pit/valuation.parquet",
-            ),
-            "disclosuresPath": (
-                "runtime/data/v7/silver/disclosures/disclosures.parquet",
-                "runtime/data/u0/pit/disclosures.parquet",
-            ),
-            "trainingDatasetPath": (
-                "runtime/data/gold/full_universe_r29/dataset.parquet",
-                "runtime/data/gold/full_universe/training_dataset.parquet",
-                "runtime/data/v7/gold/training_dataset/training_dataset.parquet",
-            ),
-            "sectorMapPath": (
-                "runtime/data/v7/silver/sector_map/sector_map.parquet",
-                "runtime/data/v7/silver/sector_map.parquet",
-                "runtime/data/u0/pit/sector_map.parquet",
-            ),
-        }
-        selected: dict[str, str | None] = {}
-        evidence: list[dict[str, Any]] = []
-        options: dict[str, list[dict[str, Any]]] = {}
-        for field, candidates in groups.items():
-            found: list[tuple[int, int, str]] = []
-            field_options: list[dict[str, Any]] = []
-            for priority, candidate in enumerate(candidates):
-                path = safe_project_path(self.settings, candidate)
-                is_expected_input = path.is_dir() if field == "fundamentalsRoot" else path.is_file()
-                available_horizons: list[int] = []
-                if is_expected_input and field == "labelsPath":
-                    try:
-                        available_horizons = _parquet_horizons(path)
-                    except Exception:
-                        available_horizons = []
-                if is_expected_input:
-                    stat = path.stat()
-                    modified_at = datetime.fromtimestamp(
-                        stat.st_mtime,
-                        timezone.utc,
-                    ).isoformat(timespec="seconds")
-                    option = {
-                        "field": field,
-                        "path": candidate,
-                        "exists": True,
-                        "isDirectory": path.is_dir(),
-                        "sizeBytes": stat.st_size,
-                        "modifiedAt": modified_at,
-                        "availableHorizons": available_horizons,
-                    }
-                    evidence.append(option)
-                    coverage_score = len(available_horizons) if field == "labelsPath" else 0
-                    found.append((coverage_score, -priority, candidate))
-                else:
-                    option = {
-                        "field": field,
-                        "path": candidate,
-                        "exists": False,
-                        "isDirectory": field == "fundamentalsRoot",
-                        "sizeBytes": 0,
-                        "modifiedAt": None,
-                        "availableHorizons": [],
-                    }
-                field_options.append(option)
-            found.sort(reverse=True, key=lambda item: (item[0], item[1]))
-            selected[field] = found[0][2] if found else None
-            options[field] = field_options
-        # Panel and labels must come from ONE build: picking each by newest file
-        # paired the 15.3M-row v7 silver panel with the 10.9M-row gold labels of
-        # another build, and validation still passed (round-29 R6).
-        panel_family = _input_family(selected.get("marketPanelPath"))
-        if panel_family and _input_family(selected.get("labelsPath")) != panel_family:
-            same_family = [
-                option["path"] for option in options.get("labelsPath", [])
-                if option["exists"] and _input_family(option["path"]) == panel_family
-            ]
-            selected["labelsPath"] = same_family[0] if same_family else None
+    def defaults(self) -> dict[str, Any] | None:
+        """The certified inputs a new strategy starts from, or None when not built.
+
+        Nothing else on disk is offered: the other panels are refuted, unstamped
+        or unadjusted, so any result from them would be void.
+        """
+        root = self.settings.runtime_root / CERTIFIED_DATASET
+        panel, labels = root / "adjusted_market_panel.parquet", root / "labels.parquet"
+        if not panel.is_file() or not labels.is_file():
+            return None
+        facts = read_labels(labels)
+        pilot = self.settings.runtime_root / PILOT_SYMBOLS
         return {
-            "selected": selected,
-            "options": options,
-            "evidence": sorted(
-                evidence,
-                key=lambda item: item["modifiedAt"] or "",
-                reverse=True,
-            ),
-            "selectionRule": (
-                "inputs follow a declared priority with the certified r29 build first; "
-                "labels prefer the widest horizon schema, then priority; panel and labels "
-                "must come from the same build"
-            ),
+            "marketPanelPath": project_relative(self.settings, panel),
+            "labelsPath": project_relative(self.settings, labels),
+            "symbolsFile": project_relative(self.settings, pilot) if pilot.is_file() else None,
+            "horizons": list(facts.horizons),
+            "start": str(facts.days[0].date()),
+            "end": str(facts.days[-1].date()),
+            "rows": facts.rows,
+            "symbols": len(facts.symbols),
         }
+
+    # ------------------------------------------------------------------
+    # pre-flight: everything the pipeline is known to refuse, before it costs
+    # an hour to find out
+    # ------------------------------------------------------------------
 
     def validate(self, draft: StrategyDraft) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
 
-        def add_issue(
-            code: str,
-            severity: str,
-            title: str,
-            detail: str,
-            *,
-            field: str | None = None,
-            action: dict[str, str] | None = None,
-            evidence: dict[str, Any] | None = None,
-        ) -> None:
-            issue: dict[str, Any] = {
-                "code": code,
-                "severity": severity,
-                "title": title,
-                "detail": detail,
-            }
-            if field:
-                issue["field"] = field
-            if action:
-                issue["action"] = action
-            if evidence:
-                issue["evidence"] = evidence
-            issues.append(issue)
+        def add(code: str, title: str, detail: str, *, blocking: bool = True, **evidence: Any) -> None:
+            issue = {"code": code, "severity": "blocking" if blocking else "warning", "title": title, "detail": detail}
+            issues.append({**issue, "evidence": evidence} if evidence else issue)
 
+        unwritten = [
+            label for label, text, shortest in (
+                ("名称", draft.name, 1),
+                ("研究假设", draft.hypothesis, _MIN_STATEMENT),
+                ("放弃条件", draft.invalidation_criteria, _MIN_STATEMENT),
+            ) if len(text.strip()) < shortest
+        ]
+        if unwritten:
+            add(
+                "statement_missing", "还没有写清要验证什么",
+                f"请填写{'、'.join(unwritten)}。假设和放弃条件至少 {_MIN_STATEMENT} 个字；看到结果之后再写就没有意义了。",
+            )
+        paths = self._check_inputs(draft, add)
+        labels = self._check_labels(draft, paths.get("labelsPath"), add)
+        evaluation = None
+        if labels is not None:
+            evaluation = self._check_evaluation(draft, labels, add)
+            self._check_scope(draft, paths, labels, add)
+        self._check_preferences(draft, paths, add)
+
+        issues.sort(key=lambda issue: issue["severity"] != "blocking")
+        valid = not any(issue["severity"] == "blocking" for issue in issues)
+        return {
+            "councilProtocolVersion": COUNCIL_PROTOCOL_VERSION,
+            "councilPolicyFingerprint": COUNCIL_POLICY_FINGERPRINT,
+            "valid": valid,
+            "issues": issues,
+            "evaluation": evaluation,
+            "availableHorizons": list(labels.horizons) if labels else [],
+            "launch": {
+                "jobType": "strategy-pipeline",
+                "commandId": "run-full-real-training-v7",
+                "parameters": self.launch_parameters(draft),
+                "armed": draft.human_approved and valid,
+            },
+            "decisionCouncil": _council(draft, issues),
+        }
+
+    def _check_inputs(self, draft: StrategyDraft, add: AddIssue) -> dict[str, Path]:
         inputs = {
             "marketPanelPath": draft.market_panel_path,
             "labelsPath": draft.labels_path,
             "sectorMapPath": draft.sector_map_path,
-            "trainingDatasetPath": draft.training_dataset_path,
             "synthesizedFactorsPath": draft.synthesized_factors_path,
             "fundamentalsRoot": draft.fundamentals_root,
             "valuationPath": draft.valuation_path,
             "disclosuresPath": draft.disclosures_path,
             "minutePanelPath": draft.minute_panel_path,
-            "universeSymbolsFile": draft.universe_symbols_file,
+            "universeSymbolsFile": draft.universe_symbols_file if draft.universe_scope == "pilot" else None,
         }
-        panel_family = _input_family(draft.market_panel_path)
-        labels_family = _input_family(draft.labels_path)
-        if panel_family and labels_family and panel_family != labels_family:
-            add_issue(
-                "input_lineage_mismatch",
-                "blocking",
-                "行情面板与标签来自不同构建",
-                (
-                    f"market panel family '{panel_family}' vs labels family '{labels_family}': "
-                    "labels must be built from the same panel (row sets, adjustment and "
-                    "calendars differ between builds)"
-                ),
-                field="labelsPath",
-                evidence={"marketPanelFamily": panel_family, "labelsFamily": labels_family},
-            )
-        resolved_inputs: dict[str, str] = {}
-        resolved_paths: dict[str, Path] = {}
-        required_paths = {"marketPanelPath", "labelsPath"}
-        if draft.do_t_mode in {"intraday", "both"}:
-            required_paths.add("minutePanelPath")
+        paths: dict[str, Path] = {}
         for key, value in inputs.items():
             if not value:
                 continue
             try:
                 path = safe_project_path(self.settings, value)
-                resolved_inputs[key] = project_relative(self.settings, path)
-                resolved_paths[key] = path
-                if not path.exists():
-                    required = key in required_paths
-                    fundamental_input = key in {
-                        "fundamentalsRoot",
-                        "trainingDatasetPath",
-                    } and "fundamental" in draft.stock_selection_modes
-                    if required or not fundamental_input:
-                        add_issue(
-                            f"{key}_missing",
-                            "blocking" if required else "warning",
-                            "必需输入不存在" if required else "可选输入不可用",
-                            (
-                                f"{key}: input path does not exist"
-                                if required
-                                else (
-                                    f"{key}: optional input path does not exist; "
-                                    "dependent candidate will fail closed."
-                                )
-                            ),
-                            field=key,
-                            action={
-                                "kind": "choose_input",
-                                "label": "选择可用输入",
-                            },
-                        )
-            except ValueError as exc:
-                add_issue(
-                    f"{key}_unsafe",
-                    "blocking",
-                    "输入路径不安全",
-                    f"{key}: {exc}",
-                    field=key,
-                )
-
-        requested_horizons = sorted(
-            {int(value) for value in draft.horizons.split(",")}
-        )
-        available_horizons: list[int] = []
-        labels_path = resolved_paths.get("labelsPath")
-        if labels_path is not None and labels_path.exists():
-            try:
-                available_horizons = _parquet_horizons(labels_path)
-            except Exception as exc:
-                add_issue(
-                    "labels_unreadable",
-                    "blocking",
-                    "Labels 无法读取",
-                    (
-                        "labelsPath: unreadable Parquet schema; rebuild the label artifact "
-                        f"({type(exc).__name__})"
-                    ),
-                    field="labelsPath",
-                    action={"kind": "rebuild_labels", "label": "重建 Labels"},
-                )
+            except ValueError:
+                add("input_unsafe", f"{_INPUT_LABELS[key]}不在项目目录内", value, field=key)
+                continue
+            if path.exists():
+                paths[key] = path
             else:
-                missing_horizons = sorted(
-                    set(requested_horizons) - set(available_horizons)
+                # The job runner refuses any missing path, optional or not.
+                add("input_missing", f"{_INPUT_LABELS[key]}不存在", value, field=key)
+            if _input_family(value) == "v7":
+                required = key in {"marketPanelPath", "labelsPath"}
+                add(
+                    "legacy_input",
+                    f"{_INPUT_LABELS[key]}来自旧数据",
+                    "这份数据已被证伪，用它得到的结果一律作废。" if required
+                    else "旧数据没有认证，可能含有当时还不知道的信息。",
+                    blocking=required, field=key,
                 )
-                if missing_horizons:
-                    missing_columns = [
-                        f"forward_return_{horizon}d"
-                        for horizon in missing_horizons
-                    ]
-                    add_issue(
-                        "missing_horizon_columns",
-                        "blocking",
-                        "Labels 缺少研究周期",
-                        (
-                            "labelsPath: missing requested horizon columns "
-                            f"{', '.join(missing_columns)}; rebuild labels or remove "
-                            "those Horizons"
-                        ),
-                        field="horizons",
-                        action={
-                            "kind": "resolve_horizons",
-                            "label": "选择修复方式",
-                        },
-                        evidence={
-                            "requestedHorizons": requested_horizons,
-                            "availableHorizons": available_horizons,
-                            "missingHorizons": missing_horizons,
-                        },
-                    )
+        # Row sets, adjustment and calendars differ between builds.
+        families = {_input_family(draft.market_panel_path), _input_family(draft.labels_path)}
+        if len(families) > 1 and None not in families:
+            add("input_lineage_mismatch", "行情和标签不是同一次构建", "标签必须由同一份行情面板算出来。")
+        return paths
+
+    @staticmethod
+    def _check_labels(draft: StrategyDraft, path: Path | None, add: AddIssue) -> LabelsFile | None:
+        if path is None:
+            return None
         try:
-            output = safe_project_path(self.settings, draft.output_dir)
-            runtime = self.settings.runtime_root.resolve()
-            if output != runtime and runtime not in output.parents:
-                add_issue(
-                    "output_outside_runtime",
-                    "blocking",
-                    "输出目录越界",
-                    "outputDir must remain inside runtime",
-                    field="outputDir",
-                )
-        except ValueError as exc:
-            add_issue(
-                "output_path_unsafe",
-                "blocking",
-                "输出目录不安全",
-                f"outputDir: {exc}",
-                field="outputDir",
+            labels = read_labels(path)
+        except Exception as exc:  # noqa: BLE001 - any unreadable file is one finding
+            add("labels_unreadable", "标签文件读不出来", f"{type(exc).__name__}。请改用认证标签。")
+            return None
+        if not labels.stamped:
+            add("labels_unstamped", "标签没有写明计算口径", "数据集构建会拒绝它。请改用认证标签。")
+        requested = _horizons(draft)
+        missing = [horizon for horizon in requested if horizon not in labels.horizons]
+        if missing:
+            add(
+                "missing_horizons", "标签里没有这些周期",
+                f"缺少 {_days(missing)}，现有 {_days(labels.horizons)}。",
+                missing=missing, available=list(labels.horizons),
             )
+        if draft.model == "ft_transformer" and set(requested) - set(missing) - set(labels.measured_ends):
+            add(
+                "label_end_missing", "这份标签训练不了 FT-Transformer",
+                "它要靠每个标签的结束日期隔离验证数据，这份标签没有记录。运行会在建完数据集之后失败。",
+            )
+        return labels
 
-        if not draft.human_approved:
-            add_issue(
-                "human_gate_pending",
-                "warning",
-                "等待 Human Gate",
-                "Human Gate 尚未授权；可保存草稿和验证，但不能启动。",
-                field="humanApproved",
-                action={"kind": "arm_human_gate", "label": "人工确认后授权"},
-            )
-        if draft.model == "ft_transformer" and not draft.require_gpu:
-            add_issue(
-                "gpu_not_enforced",
-                "warning",
-                "GPU 契约未锁定",
-                "FT-Transformer 未强制 GPU；运行时将 fail closed。",
-                field="requireGpu",
-            )
+    def _check_evaluation(self, draft: StrategyDraft, labels: LabelsFile, add: AddIssue) -> dict[str, Any] | None:
+        """The days this run would be judged on: always the last ones with labels."""
+        from quantagent.training.splitters import WalkForwardSplitConfig, split_walk_forward
 
-        fundamentals_path = resolved_paths.get("fundamentalsRoot")
-        training_path = resolved_paths.get("trainingDatasetPath")
-        fundamentals_available = bool(
-            (fundamentals_path and fundamentals_path.is_dir())
-            or (training_path and training_path.is_file())
-        )
-        if (
-            "fundamental" in draft.stock_selection_modes
-            and not fundamentals_available
-        ):
-            has_baseline = "none" in draft.stock_selection_modes
-            add_issue(
-                "fundamentals_missing",
-                "warning" if has_baseline else "blocking",
-                "基本面候选缺少 PIT 输入",
-                (
-                    "基本面选股候选缺少 PIT 财务输入；该候选将 fail closed，"
-                    + (
-                        "无筛选基线仍可比较。"
-                        if has_baseline
-                        else "且没有无筛选基线可回退。"
-                    )
-                ),
-                field="fundamentalsRoot",
-                action={
-                    "kind": "resolve_fundamentals",
-                    "label": "选择目录或关闭基本面候选",
-                },
-            )
-
-        if len(set(draft.top_k_candidates)) > 1:
-            add_issue(
-                "pareto_top_k_protocol",
-                "info",
-                "Top-K 使用同成本候选赛",
-                "Top-K 将逐候选执行同一成本后回测，再从 Pareto 前沿按研究偏好选冠军。",
-            )
-        if (
-            draft.fundamental_selection_mode == "auto"
-            and "fundamental" in draft.stock_selection_modes
-        ):
-            candidate_count = len(set(draft.top_k_candidates)) * (
-                (1 if "none" in draft.stock_selection_modes else 0)
-                + len(set(draft.fundamental_threshold_candidates))
-                * len(set(draft.fundamental_blend_candidates))
-            )
-            add_issue(
-                "bounded_early_oos_search",
-                "info",
-                "参数只在早期 OOS 学习",
-                (
-                    "基本面权重、入围分位和 Top-K 将只在早期滚动 OOS 上搜索 "
-                    f"{candidate_count} 组；参数冻结后，最终 holdout 只验收一次。"
-                ),
-                evidence={
-                    "candidateCount": candidate_count,
-                    "candidateLimit": draft.selection_max_candidates,
-                },
-            )
-
-        blend_details = {
-            "adaptive_oos": (
-                "以早期 OOS 横截面 RankIC/稳定性学习非负权重；"
-                "按各周期清除 forward-label 重叠区，并在最终 holdout 前冻结。"
-            ),
-            "balanced": "以 20D/60D 中周期为主的固定审计权重。",
-            "short_tactical": "以 1D/5D 短周期为主，强调战术响应。",
-            "long_fundamental": "以 20D/60D/120D 中长周期为主，强调基本面兑现。",
-            "primary_only": "仅使用主周期，作为最易解释的消融基线。",
-        }
-        add_issue(
-            "horizon_blend_policy",
-            "info",
-            "周期融合已声明",
-            blend_details[draft.horizon_blend_method],
-            evidence={"method": draft.horizon_blend_method},
-        )
-
-        add_issue(
-            "overfit_gates",
-            "info",
-            "过拟合闸门",
-            (
-                f"PBO ≤ {draft.max_pbo:.2f}、"
-                f"DSR probability ≥ {draft.min_dsr_probability:.2f}、"
-                f"SPA p-value ≤ {draft.max_spa_pvalue:.2f}；任一失败即阻止晋级。"
-            ),
-        )
-        if not draft.benchmark_symbol:
-            add_issue(
-                "benchmark_missing",
-                "blocking" if draft.objective_weights.excess_return > 0 else "warning",
-                "缺少超额收益基准",
-                "未指定 benchmarkSymbol；无法验证最大超额目标。",
-                field="benchmarkSymbol",
-                action={"kind": "clear_excess_objective", "label": "把超额权重改为 0"},
-            )
-        else:
-            # Measured against the actual panel, not assumed. A full-universe
-            # stock panel normally holds no index symbol, and the run aborts on
-            # this at ~60% progress — after the entire training has been paid for.
-            panel = resolved_paths.get("marketPanelPath")
-            present = (
-                _panel_contains_symbol(panel, draft.benchmark_symbol)
-                if panel is not None and panel.is_file()
-                else None
-            )
-            if present is False:
-                add_issue(
-                    "benchmark_absent_from_panel",
-                    "blocking",
-                    "基准标的不在行情面板内",
-                    (
-                        f"benchmarkSymbol={draft.benchmark_symbol} 在所选行情面板中不存在。"
-                        "运行会在组合阶段中止，而训练成本已经付出。"
-                        "个股全宇宙面板通常不含指数标的。"
-                    ),
-                    field="benchmarkSymbol",
-                    action={"kind": "resolve_benchmark", "label": "改用面板内标的或清空基准"},
-                    evidence={
-                        "benchmarkSymbol": draft.benchmark_symbol,
-                        "marketPanelPath": resolved_inputs.get("marketPanelPath"),
-                    },
-                )
-
-        # The nested selection protocol needs more OOS days than a short
-        # walk-forward produces. This is pure arithmetic and knowable now; left
-        # unchecked it aborts the run after training completes.
-        projected_oos_days = draft.n_splits * OOS_DAYS_PER_FOLD
-        # Uses the run's own definition, which reserves the day that NAV
-        # differencing consumes before governance ever sees the segment.
-        required_oos_days = _required_oos_days(
-            draft.selection_min_oos_days, draft.selection_min_holdout_days
-        )
-        if projected_oos_days < required_oos_days:
-            minimum_splits = -(-required_oos_days // OOS_DAYS_PER_FOLD)  # ceil
-            add_issue(
-                "insufficient_projected_oos_days",
-                "blocking",
-                "样本外交易日不足以执行选择与 holdout 协议",
-                (
-                    f"{draft.n_splits} 折 × {OOS_DAYS_PER_FOLD} 天 = {projected_oos_days} 个"
-                    f"样本外交易日，少于协议所需的 {required_oos_days} 天"
-                    f"（选择 {draft.selection_min_oos_days} + holdout "
-                    f"{draft.selection_min_holdout_days}）。"
-                    f"至少需要 {minimum_splits} 折。"
-                ),
-                field="nSplits",
-                action={"kind": "resolve_oos_days", "label": f"提高到 {minimum_splits} 折"},
-                evidence={
-                    "nSplits": draft.n_splits,
-                    "oosDaysPerFold": OOS_DAYS_PER_FOLD,
-                    "projectedOosDays": projected_oos_days,
-                    "requiredOosDays": required_oos_days,
-                    "minimumSplits": minimum_splits,
-                },
-            )
-        else:
-            # The fold count above is what the request asks for; whether the
-            # panel's date span can seat that many folds is a separate question,
-            # and answering it needs the data.
-            self._check_panel_supports_fold_budget(
-                draft, resolved_paths.get("labelsPath"), required_oos_days, add_issue
-            )
-        if draft.do_t_mode in {"daily_swing", "both"}:
-            add_issue(
-                "daily_swing_contract",
-                "info",
-                "T+1 日线能力边界",
-                "日线波段使用 ATR timing gate 与持有期软锁，不冒充盘中成交能力。",
-            )
-        if draft.universe_scope == "pilot":
-            add_issue(
-                "pilot_universe_scope",
-                "warning",
-                "试点宇宙：结论不可外推到全宇宙",
-                (
-                    "本次只在指定的试点股票集合上运行。它用于在投入数小时算力前"
-                    "验证配置与链路；任何 IC、回撤或超额结论都只对该子集成立，"
-                    "不得当作全宇宙结果引用。"
-                ),
-                field="universeScope",
-                evidence={
-                    "universeSymbolsFile": draft.universe_symbols_file,
-                    "inlineSymbolCount": len(
-                        [item for item in (draft.universe_symbols or "").split(",") if item.strip()]
-                    ),
-                },
-            )
-        add_issue(
-            "research_only",
-            "info",
-            "研究目标不是收益承诺",
-            "优化权重只表达研究偏好；验收只读取真实 OOS 与成本后回测产物。",
-        )
-        add_issue(
-            "public_principles_only",
-            "info",
-            "原创且可审计的系统边界",
-            (
-                "架构吸收公开可验证的机构工程原则，并由本项目独立实现；"
-                "不声称访问或复制任何机构未公开的私有系统。"
-            ),
-        )
-
-        errors = [
-            issue["detail"]
-            for issue in issues
-            if issue["severity"] == "blocking"
-        ]
-        warnings = [
-            issue["detail"]
-            for issue in issues
-            if issue["severity"] == "warning"
-        ]
-        role_issue_codes = {
-            "data_acquisition": {
-                "marketPanelPath_missing",
-                "labelsPath_missing",
-                "labels_unreadable",
-            },
-            "data_quality": {
-                "marketPanelPath_missing",
-                "labelsPath_missing",
-                "labels_unreadable",
-                "missing_horizon_columns",
-                "fundamentals_missing",
-            },
-            "microstructure": {
-                "minutePanelPath_missing",
-                "daily_swing_contract",
-            },
-            "factor_integrity": {
-                "fundamentals_missing",
-                "horizon_blend_policy",
-            },
-            "model_validation": {
-                "missing_horizon_columns",
-                "gpu_not_enforced",
-                "overfit_gates",
-                "insufficient_projected_oos_days",
-            },
-            "fusion_search": {
-                "overfit_gates",
-                "bounded_early_oos_search",
-                "insufficient_projected_oos_days",
-            },
-            "portfolio_risk": {
-                "pareto_top_k_protocol",
-                "benchmark_missing",
-                "benchmark_absent_from_panel",
-                "insufficient_projected_oos_days",
-            },
-            "execution_realism": {
-                "minutePanelPath_missing",
-                "daily_swing_contract",
-                "benchmark_missing",
-                "benchmark_absent_from_panel",
-            },
-            "challenger": {
-                "bounded_early_oos_search",
-                "overfit_gates",
-                "public_principles_only",
-            },
-            "compliance": {"research_only", "public_principles_only"},
-            "governance": {
-                "human_gate_pending",
-                "overfit_gates",
-                "benchmark_missing",
-                "benchmark_absent_from_panel",
-            },
-        }
-        next_actions = {
-            "data_acquisition": "核对数据路径、批次和输入产物",
-            "data_quality": "核对 PIT、覆盖率与 Labels schema",
-            "microstructure": "确认日频边界；日内研究需独立证据",
-            "factor_integrity": "检查融合权重和因子冗余证据",
-            "model_validation": "复核滚动切分、embargo 与 holdout 隔离",
-            "fusion_search": "复核有界搜索、PBO、DSR 与 SPA 协议",
-            "portfolio_risk": "复核 Pareto 候选、集中度、回撤和换手",
-            "execution_realism": "复核 A 股撮合、成本、涨跌停与 T+1",
-            "challenger": "提交反证、敏感性和替代解释",
-            "compliance": "确认 research-only 与授权边界",
-            "governance": "人工核对前十岗结论后决定是否授权",
-        }
-        decision_council: list[dict[str, Any]] = []
-        for role_id, label, responsibility, veto in DECISION_COUNCIL:
-            relevant = (
-                list(issues)
-                if role_id == "governance"
-                else [
-                    issue
-                    for issue in issues
-                    if issue["code"] in role_issue_codes[role_id]
-                ]
-            )
-            blocking = [
-                issue for issue in relevant if issue["severity"] == "blocking"
-            ]
-            if role_id == "governance":
-                if blocking:
-                    status = "blocked"
-                else:
-                    status = "approved" if draft.human_approved else "waiting"
-            else:
-                status = "blocked" if blocking else "ready"
-            primary_issue = blocking[0] if blocking else next(
-                (
-                    issue
-                    for issue in relevant
-                    if issue["severity"] == "warning"
-                ),
-                None,
-            )
-            decision_council.append(
-                {
-                    "id": role_id,
-                    "label": label,
-                    "responsibility": responsibility,
-                    "status": status,
-                    "veto": bool(veto),
-                    "finding": (
-                        primary_issue["title"]
-                        if primary_issue
-                        else "当前契约无角色级阻塞"
-                    ),
-                    "nextAction": (
-                        primary_issue.get("action", {}).get("label")
-                        if primary_issue
-                        else next_actions[role_id]
-                    ) or next_actions[role_id],
-                    "issueCount": len(relevant),
-                    "issueCodes": [issue["code"] for issue in relevant],
-                }
-            )
-
-        return {
-            "councilProtocolVersion": COUNCIL_PROTOCOL_VERSION,
-            "councilPolicyFingerprint": COUNCIL_POLICY_FINGERPRINT,
-            "valid": not errors,
-            "errors": errors,
-            "warnings": warnings,
-            "issues": issues,
-            "requestedHorizons": requested_horizons,
-            "availableHorizons": available_horizons,
-            "resolvedInputs": resolved_inputs,
-            "launch": {
-                "jobType": "strategy-pipeline",
-                "commandId": "run-full-real-training-v7",
-                "parameters": self.launch_parameters(draft),
-                "armed": draft.human_approved and not errors,
-            },
-            "decisionCouncil": decision_council,
-        }
-
-    def _check_panel_supports_fold_budget(
-        self,
-        draft: StrategyDraft,
-        labels_path: Path | None,
-        required_oos_days: int,
-        add_issue,
-    ) -> None:
-        """Can this panel's date span actually seat the requested folds?
-
-        ``n_splits x 20`` is what the operator asked for. Whether the data can
-        deliver it depends on the panel's trading-day count minus the training
-        window, the embargo and the label purge. The run itself re-checks this
-        exactly once the dataset is built; this is the cheap early warning so an
-        operator is not told to raise ``nSplits`` to a number the panel cannot
-        support either.
-        """
-        if labels_path is None or not labels_path.is_file():
-            return
-        try:
-            from quantagent.training.splitters import WalkForwardSplitConfig, plan_walk_forward
-        except Exception:
-            return
-        panel_days = _panel_trading_days(labels_path)
-        if panel_days is None:
-            return
-
-        horizons = [int(value) for value in str(draft.horizons).split(",") if value.strip().isdigit()]
-        max_horizon = max(horizons) if horizons else int(draft.primary_horizon)
-        # Feature warm-up consumes leading dates before any row is complete. The
-        # exact cost depends on which factors survive screening, so this is a
-        # deliberate under-estimate: it only fires when the shortfall is certain.
-        optimistic_usable_days = panel_days - max_horizon
-        cfg = WalkForwardSplitConfig(
+        horizons = _horizons(draft)
+        required = _required_oos_days(draft.selection_min_oos_days, draft.selection_min_holdout_days)
+        requested = draft.n_splits * OOS_DAYS_PER_FOLD
+        minimum = -(-required // OOS_DAYS_PER_FOLD)
+        days = labels.usable_days(horizons)
+        folds = split_walk_forward(pd.DataFrame({"trade_date": days}), config=WalkForwardSplitConfig(
             n_splits=draft.n_splits,
             valid_size_days=OOS_DAYS_PER_FOLD,
             min_train_days=_MIN_TRAIN_DAYS,
             embargo_days=_EMBARGO_DAYS,
-            purge_days=max_horizon,
+            purge_days=max(horizons),
             mode=draft.split_mode,
-        )
-        plan = plan_walk_forward(optimistic_usable_days, cfg)
-        if plan.oos_days >= required_oos_days:
-            return
-        add_issue(
-            "panel_span_cannot_seat_folds",
-            "blocking",
-            "面板日期跨度不足以支撑所需折数",
-            (
-                f"标签面板有 {panel_days} 个交易日；扣除 {_MIN_TRAIN_DAYS} 天训练窗口、"
-                f"{_EMBARGO_DAYS} 天 embargo 与 {max_horizon} 天标签 purge 后，"
-                f"最多只能容纳 {plan.achievable_splits} 折 = {plan.oos_days} 个样本外交易日，"
-                f"少于协议所需的 {required_oos_days} 天。"
-                "提高 nSplits 无法解决，需要更长的数据跨度或更短的标签期限。"
-            ),
-            field="labelsPath",
-            evidence={
-                "panelTradingDays": panel_days,
-                "maxHorizon": max_horizon,
-                "achievableSplits": plan.achievable_splits,
-                "achievableOosDays": plan.oos_days,
-                "requiredOosDays": required_oos_days,
-                "note": "warm-up 未计入，实际可用交易日只会更少",
-            },
-        )
+        )) if len(days) else []
+        achieved = len(folds) * OOS_DAYS_PER_FOLD
+        if requested < required:
+            add(
+                "insufficient_oos_days", "滚动折数不够",
+                f"{draft.n_splits} 折共 {requested} 个评估交易日；挑选组合加最终验收需要 {required} 天，至少 {minimum} 折。",
+                projectedDays=requested, requiredDays=required, minimumSplits=minimum,
+            )
+        elif achieved < required:
+            add(
+                "panel_too_short", "标签覆盖的时间太短",
+                f"标签有 {len(days)} 个可用交易日，只排得下 {len(folds)} 折共 {achieved} 天，少于需要的 {required} 天。"
+                "请换用时间更长的标签，或去掉较长的预测周期。",
+                achievedDays=achieved, requiredDays=required,
+            )
+        if not folds:
+            return None
+        start, end = folds[0].valid_dates[0].date(), folds[-1].valid_dates[1].date()
+        # The last label is bought at the next close and sold `horizon` closes later, so
+        # a file cut at a clean signal date can still read prices inside a sealed window.
+        later = [day for day in read_sessions(self.settings.runtime_root)[0] if day > end]
+        reads_until = later[max(horizons)] if len(later) > max(horizons) else None
+        overlap = quarantine_overlap(start, reads_until)
+        if overlap:
+            sealed_from = min(window.split("..")[0] for window in overlap)
+            prices = f"，用到 {reads_until} 的价格" if reads_until else "，用到哪天的价格无法确认（没有交易日历）"
+            add(
+                "evaluation_quarantined", "评估会落在封存期",
+                f"这条流水线总在标签的最后一段评估，这次是 {start} 至 {end}{prices}，进了 {sealed_from} 开始的封存期。"
+                f"那里的结果一律作废，还会破坏盲测。需要数据工程提供一份只用 {sealed_from} 之前价格算出的认证标签。",
+                sealed=overlap,
+            )
+        return {
+            "start": str(start), "end": str(end), "days": achieved,
+            "readsUntil": str(reads_until) if reads_until else None,
+        }
+
+    @staticmethod
+    def _check_scope(draft: StrategyDraft, paths: dict[str, Path], labels: LabelsFile, add: AddIssue) -> None:
+        """How many stocks take part, and whether this machine can hold them."""
+        import psutil
+
+        from quantagent.cli._utils import merge_symbols
+        from quantagent.cli.v7_train import DATASET_BUILD_BYTES_PER_ROW, DATASET_BUILD_MEMORY_HEADROOM
+
+        count = len(labels.symbols)
+        if draft.universe_scope == "pilot":
+            asked = merge_symbols(draft.universe_symbols, paths.get("universeSymbolsFile"))
+            if not asked:
+                add("pilot_empty", "还没有选股票", "请填股票代码，或给出一份清单文件。")
+                return
+            count = len(labels.symbols.intersection(asked))
+            absent = f"另有 {len(asked) - count} 只不在标签里。" if len(asked) > count else ""
+            if not count:
+                add("pilot_empty", "清单里的股票都不在标签里", "请检查代码格式，例如 600519.SH。")
+                return
+            add("pilot_scope", "只用一部分股票", f"结论只对这 {count} 只股票成立，不能外推到全市场。{absent}", blocking=False)
+        crowded = sorted({top_k for top_k in draft.top_k_candidates if count < top_k * _MIN_SELECTION_PRESSURE})
+        if crowded:
+            add(
+                "selection_pressure", "可选股票太少",
+                f"持仓 {'、'.join(map(str, crowded))} 只的方案会被拒绝：可选股票至少要是持仓的 {_MIN_SELECTION_PRESSURE} 倍，现在有 {count} 只。",
+                blocking=len(crowded) == len(set(draft.top_k_candidates)),
+                crowded=crowded,
+            )
+        needed = labels.rows * count / len(labels.symbols) * DATASET_BUILD_BYTES_PER_ROW
+        machine = psutil.virtual_memory().total * DATASET_BUILD_MEMORY_HEADROOM
+        if needed > machine:
+            add(
+                "insufficient_memory", "这台机器内存不够",
+                f"为 {count} 只股票构建训练数据约需 {needed / 2**30:.0f} GiB，本机能用的约 {machine / 2**30:.0f} GiB。"
+                f"请先用不超过 {int(count * machine / needed)} 只股票。",
+            )
+
+    @staticmethod
+    def _check_preferences(draft: StrategyDraft, paths: dict[str, Path], add: AddIssue) -> None:
+        panel = paths.get("marketPanelPath")
+        if not draft.benchmark_symbol:
+            if draft.objective_weights.excess_return > 0:
+                add("benchmark_missing", "没有基准，算不了超额", "给超额设了权重，但没有选基准。")
+        elif panel is not None and panel.is_file() and _panel_contains_symbol(panel, draft.benchmark_symbol) is False:
+            add(
+                "benchmark_absent", "行情面板里没有这个基准",
+                f"{draft.benchmark_symbol} 不在所选面板里，面板通常只有个股。运行会在训练之后的组合阶段中止。",
+            )
+        if draft.candidate_count() < 2:
+            add("too_few_candidates", "至少要有两个候选组合", "过拟合检验是在候选之间比较，请至少给两个持仓数量。")
+        if "fundamental" in draft.stock_selection_modes and "fundamentalsRoot" not in paths:
+            baseline = "none" in draft.stock_selection_modes
+            add(
+                "fundamentals_missing", "基本面预筛没有数据",
+                "没有财务数据，做预筛的方案都会失败" + ("，只剩不预筛的方案。" if baseline else "，也没有别的方案可选。"),
+                blocking=not baseline,
+            )
+
+    def identity(self, draft: StrategyDraft) -> str:
+        """The strategy a draft belongs to; an unnamed draft never joins another one.
+
+        Ids come from the ASCII part of the name, so two Chinese names used to
+        become versions of the same strategy.
+        """
+        if draft.id:
+            return draft.id
+        slug = self._slug(draft.name)
+        directory = self._strategy_dir(slug)
+        versions = self._versions(directory) if directory else []
+        if slug != "strategy" and (not versions or versions[0]["name"] == draft.name):
+            return slug
+        return f"{slug[:41]}-{sha256(draft.name.encode('utf-8')).hexdigest()[:6]}"
 
     def save(self, draft: StrategyDraft) -> dict[str, Any]:
+        if not draft.name.strip():
+            raise ValueError("请先给策略起个名字。")
         validation = self.validate(draft)
-        strategy_id = draft.id or self._slug(draft.name)
+        strategy_id = self.identity(draft)
         strategy_dir = self.root / strategy_id
         strategy_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now(timezone.utc)
@@ -1217,11 +821,15 @@ class StrategyService:
         return self._public(payload, path)
 
     @staticmethod
+    def new_run_dir(strategy_id: str) -> str:
+        """Where one run writes everything, its training dataset included."""
+        return f"runtime/reports/strategy_studio/{strategy_id}/runs/run_{uuid4().hex[:12]}"
+
+    @staticmethod
     def launch_parameters(draft: StrategyDraft) -> dict[str, Any]:
         parameters: dict[str, Any] = {
             "market_panel_path": draft.market_panel_path,
             "labels_path": draft.labels_path,
-            "output_dir": draft.output_dir,
             "factor_library": draft.factor_library,
             "model": draft.model,
             "horizons": draft.horizons,
@@ -1258,14 +866,8 @@ class StrategyService:
             "acceptance_max_drawdown": draft.risk_limits.max_drawdown,
             "acceptance_min_sharpe": draft.risk_limits.min_sharpe,
         }
-        if draft.universe_scope == "pilot":
-            if draft.universe_symbols:
-                parameters["symbols"] = draft.universe_symbols
-            if draft.universe_symbols_file:
-                parameters["symbols_file"] = draft.universe_symbols_file
         optional = {
             "sector_map_path": draft.sector_map_path,
-            "training_dataset_path": draft.training_dataset_path,
             "synthesized_factors_path": draft.synthesized_factors_path,
             "benchmark_symbol": draft.benchmark_symbol,
             "fundamentals_root": draft.fundamentals_root,
@@ -1273,6 +875,8 @@ class StrategyService:
             "disclosures_path": draft.disclosures_path,
             "minute_panel_path": draft.minute_panel_path,
         }
+        if draft.universe_scope == "pilot":
+            optional |= {"symbols": draft.universe_symbols, "symbols_file": draft.universe_symbols_file}
         parameters.update({key: value for key, value in optional.items() if value})
         return parameters
 
@@ -1294,6 +898,38 @@ class StrategyService:
     def _slug(value: str) -> str:
         slug = re.sub(r"[^a-zA-Z0-9_.-]+", "-", value.strip()).strip("-").lower()
         return (slug or "strategy")[:48]
+
+
+def _horizons(draft: StrategyDraft) -> list[int]:
+    return sorted({int(value) for value in draft.horizons.split(",")})
+
+
+def _days(horizons: Iterable[int]) -> str:
+    return "、".join(map(str, horizons)) + " 天"
+
+
+def _council(draft: StrategyDraft, issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same issues, by the Council v2 role that answers for them."""
+    roles = []
+    for role in COUNCIL_ROLES:
+        relevant = issues if role["id"] == "governance" else [
+            issue for issue in issues if issue["code"] in _ROLE_ISSUES.get(role["id"], ())
+        ]
+        blocking = [issue for issue in relevant if issue["severity"] == "blocking"]
+        if blocking:
+            status = "blocked"
+        elif role["id"] == "governance":
+            status = "approved" if draft.human_approved else "waiting"
+        else:
+            status = "ready"
+        roles.append({
+            "id": role["id"],
+            "label": role["label"],
+            "veto": bool(role["veto"]),
+            "status": status,
+            "finding": next((issue["title"] for issue in (*blocking, *relevant)), ""),
+        })
+    return roles
 
 
 def _gate_value(result: dict[str, Any], name: str) -> Any:

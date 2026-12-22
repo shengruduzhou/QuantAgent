@@ -23,6 +23,7 @@ from services.quant_api.adapters.pipeline_runs import (
     PipelineRunReader,
     read_healthcheck,
 )
+from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR, read_sessions
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -33,7 +34,6 @@ RUN_JUDGED = time(17, 30)
 RUNBOOK = "docs/OPERATIONS.md"
 
 _PIPELINE = Path("paper/fresh_blind")
-_CALENDAR = Path("data/u0/pit/trading_calendar.parquet")
 #: Sessions left at which a dated deadline is shown as urgent / upcoming.
 _URGENT_SESSIONS = 10
 _SOON_SESSIONS = 40
@@ -143,7 +143,7 @@ class OperationsHealthService:
 
     def view(self, now: datetime | None = None) -> dict[str, Any]:
         moment = (now or datetime.now(timezone.utc)).astimezone(CHINA)
-        sessions, calendar_error = self._sessions()
+        sessions, calendar_error = read_sessions(self.settings.runtime_root)
         check = read_healthcheck(self.health_record, moment)
         return {
             "generatedAt": moment.isoformat(),
@@ -250,16 +250,6 @@ class OperationsHealthService:
 
     # -- calendar and deadlines -------------------------------------------
 
-    def _sessions(self) -> tuple[list[date], str | None]:
-        path = self.settings.runtime_root / _CALENDAR
-        try:
-            frame = pl.read_parquet(path)
-            if "is_open" in frame.columns:
-                frame = frame.filter(pl.col("is_open"))
-            return sorted({_as_date(value) for value in frame["trade_date"].to_list()}), None
-        except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
-            return [], f"交易日历不可读：{type(exc).__name__}"
-
     def _calendar_deadline(self, moment: datetime, sessions: list[date], error: str | None) -> dict[str, Any]:
         today = moment.date()
         row = {
@@ -267,7 +257,7 @@ class OperationsHealthService:
             "label": "交易日历最后一天",
             "consequence": "之后行情补数拒绝运行，每日流水线停止。",
             "action": "运行 scripts/u0_pit_intervals.py calendar --allow-network，用休市公告延长日历。",
-            "sourcePath": self._relative(self.settings.runtime_root / _CALENDAR),
+            "sourcePath": self._relative(self.settings.runtime_root / TRADING_CALENDAR),
         }
         if not sessions:
             return {**row, "status": "unknown", "date": None, "daysLeft": None, "sessionsLeft": None,

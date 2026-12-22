@@ -4,7 +4,7 @@ import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StateView } from "../../components/StateView";
 
 const VNextDashboard = lazy(() => import("../dashboard/VNextDashboard").then((module) => ({ default: module.VNextDashboard })));
-const StrategyStudio = lazy(() => import("../strategy/StrategyStudioPage").then((module) => ({ default: module.StrategyStudioPage })));
+const StrategyStudio = lazy(() => import("../strategy/StrategyPage").then((module) => ({ default: module.StrategyPage })));
 const ResearchRuns = lazy(() => import("../runs/ResearchRunsPage").then((module) => ({ default: module.ResearchRunsPage })));
 const DecisionCouncil = lazy(() => import("../council/DecisionCouncilPage").then((module) => ({ default: module.DecisionCouncilPage })));
 const AlphaFoundry = lazy(() => import("../fusion/AlphaFoundryPage").then((module) => ({ default: module.AlphaFoundryPage })));

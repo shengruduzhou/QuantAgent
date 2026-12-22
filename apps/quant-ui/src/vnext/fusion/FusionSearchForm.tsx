@@ -1,6 +1,5 @@
 import { useMemo, type ReactNode } from "react";
 import { Info } from "@phosphor-icons/react";
-import type { StrategyDefaults, StrategyInputOption } from "../../api/types";
 
 export interface FusionSearchDraft {
   factorPanelPath: string;
@@ -87,49 +86,13 @@ function Field({
   );
 }
 
-function PathField({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  options: StrategyInputOption[];
-  onChange: (value: string) => void;
-}): JSX.Element {
-  const listId = `fusion-path-${label.replace(/\W+/g, "-")}`;
-  return (
-    <Field
-      label={label}
-      wide
-      hint={
-        options.length
-          ? `${options.filter((item) => item.exists).length} 个可用 / ${options.length} 个候选`
-          : "无 canonical 候选，需手动输入项目内路径"
-      }
-    >
-      <input className="mono" list={listId} value={value} onChange={(event) => onChange(event.target.value)} />
-      <datalist id={listId}>
-        {options.map((option) => (
-          <option key={option.path} value={option.path}>
-            {option.exists ? "可用" : "尚未构建"}
-          </option>
-        ))}
-      </datalist>
-    </Field>
-  );
-}
-
 export function FusionSearchForm({
   draft,
   onChange,
-  defaults,
   disabled,
 }: {
   draft: FusionSearchDraft;
   onChange: (draft: FusionSearchDraft) => void;
-  defaults?: StrategyDefaults;
   disabled: boolean;
 }): JSX.Element {
   const update = <K extends keyof FusionSearchDraft>(key: K, value: FusionSearchDraft[K]): void => {
@@ -143,7 +106,6 @@ export function FusionSearchForm({
     onChange({ ...draft, preference: { ...draft.preference, [key]: value } });
   };
 
-  const options = (field: string): StrategyInputOption[] => defaults?.options?.[field] ?? [];
   const trials = useMemo(() => trialCount(draft), [draft]);
   const preferenceTotal =
     draft.preference.excessReturn
@@ -155,18 +117,12 @@ export function FusionSearchForm({
     <fieldset className="foundry-form" disabled={disabled}>
       <legend className="sr-only">因子融合搜索配置</legend>
 
-      <PathField
-        label="因子面板"
-        value={draft.factorPanelPath}
-        options={options("trainingDatasetPath")}
-        onChange={(value) => update("factorPanelPath", value)}
-      />
-      <PathField
-        label="前瞻收益面板"
-        value={draft.forwardReturnsPath}
-        options={options("labelsPath")}
-        onChange={(value) => update("forwardReturnsPath", value)}
-      />
+      <Field label="因子面板" wide>
+        <input className="mono" value={draft.factorPanelPath} onChange={(event) => update("factorPanelPath", event.target.value)} />
+      </Field>
+      <Field label="前瞻收益面板" wide>
+        <input className="mono" value={draft.forwardReturnsPath} onChange={(event) => update("forwardReturnsPath", event.target.value)} />
+      </Field>
       <Field label="前瞻收益列" hint="留空时回退到面板中第一个 forward_return* 列">
         <input
           className="mono"

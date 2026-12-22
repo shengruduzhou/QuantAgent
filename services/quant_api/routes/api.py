@@ -3,7 +3,6 @@ from __future__ import annotations
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -660,7 +659,8 @@ def list_strategies(request: Request, include_versions: bool = Query(False, alia
 
 @router.get("/strategies/defaults")
 def strategy_defaults(request: Request) -> dict:
-    return response(services(request).strategies.defaults())
+    data = services(request).strategies.defaults()
+    return response(data, status="ready" if data else "empty")
 
 
 @router.get("/strategies/runs")
@@ -732,8 +732,13 @@ def delete_strategy(
     delete_outputs: bool = Query(False, alias="deleteOutputs"),
 ) -> dict:
     """Archive a strategy or one of its versions; outputs only on request."""
+    svc = services(request)
+    if version is None and any(
+        (svc.jobs.get(run["jobId"]) or {}).get("terminal") is False for run in svc.strategies.runs(strategy_id)
+    ):
+        raise HTTPException(409, "这个策略还有运行没有结束，请先停止它。")
     try:
-        data = services(request).strategies.delete(
+        data = svc.strategies.delete(
             strategy_id, version=version, delete_outputs=delete_outputs
         )
     except KeyError:
@@ -750,35 +755,31 @@ def validate_strategy(request: Request, body: StrategyDraft) -> dict:
 
 @router.post("/strategies")
 def save_strategy(request: Request, body: StrategyDraft) -> dict:
-    return response(services(request).strategies.save(body))
+    try:
+        return response(services(request).strategies.save(body))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
 
 @router.post("/strategies/launch")
 def launch_strategy(request: Request, body: StrategyDraft) -> dict:
-    service_container = services(request)
-    run_output = f"{body.output_dir.rstrip('/')}/runs/run_{uuid4().hex[:12]}"
-    body = body.model_copy(update={"output_dir": run_output})
-    validation = service_container.strategies.validate(body)
+    svc = services(request)
+    validation = svc.strategies.validate(body)
     launch = validation["launch"]
-    if not validation["valid"] or not launch["armed"]:
-        raise HTTPException(
-            422,
-            {
-                "message": "strategy validation and Human Gate are required",
-                "errors": validation["errors"],
-                "warnings": validation["warnings"],
-            },
-        )
-    service_container.jobs.validate(
+    if not launch["armed"]:
+        blocking = [issue["title"] for issue in validation["issues"] if issue["severity"] == "blocking"]
+        raise HTTPException(422, {"message": "现在不能启动", "errors": blocking or ["还没有人工批准"]})
+    output_dir = svc.strategies.new_run_dir(svc.strategies.identity(body))
+    parameters = {**launch["parameters"], "output_dir": output_dir}
+    try:
+        svc.jobs.validate(launch["jobType"], launch["commandId"], parameters)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    manifest = svc.strategies.save(body)
+    job = svc.jobs.submit(
         launch["jobType"],
         launch["commandId"],
-        launch["parameters"],
-    )
-    manifest = service_container.strategies.save(body)
-    job = service_container.jobs.submit(
-        launch["jobType"],
-        launch["commandId"],
-        launch["parameters"],
+        parameters,
         # Labels travel with the job so a run found in the task centre can be
         # traced back to the strategy version that produced it.
         labels={
@@ -787,11 +788,11 @@ def launch_strategy(request: Request, body: StrategyDraft) -> dict:
             "strategyName": manifest["name"],
         },
     )
-    run = service_container.strategies.register_run(
+    run = svc.strategies.register_run(
         strategy_id=manifest["id"],
         version=manifest["version"],
         job_id=job["id"],
-        output_dir=run_output,
+        output_dir=output_dir,
         name=manifest["name"],
     )
     return response({"job": job, "strategy": manifest, "run": run})

@@ -276,7 +276,6 @@ export interface StrategyObjectiveWeights {
 
 export interface StrategyRiskLimits {
   maxDrawdown: number;
-  maxTurnover: number;
   minSharpe: number;
 }
 
@@ -291,9 +290,7 @@ export interface StrategyDraft {
   valuationPath?: string | null;
   disclosuresPath?: string | null;
   sectorMapPath?: string | null;
-  trainingDatasetPath?: string | null;
   synthesizedFactorsPath?: string | null;
-  outputDir: string;
   factorLibrary: "all_reviewed" | "basic" | "alpha101" | "alpha181" | "cicc_ashare80";
   model: "ridge" | "ft_transformer";
   researchPreset: "stable_alpha" | "drawdown_first" | "annual_growth" | "transparent_baseline" | "custom";
@@ -335,46 +332,18 @@ export interface StrategyDraft {
   humanApproved: boolean;
 }
 
-export interface DecisionCouncilMember {
-  id: string;
-  label: string;
-  responsibility: string;
-  status: "ready" | "approved" | "waiting" | "blocked";
-  veto: boolean;
-  finding?: string;
-  nextAction?: string;
-  issueCount?: number;
-  issueCodes?: string[];
-}
-
 export interface StrategyValidationIssue {
   code: string;
-  severity: "blocking" | "warning" | "info";
+  severity: "blocking" | "warning";
   title: string;
   detail: string;
-  field?: string;
-  action?: {
-    kind: string;
-    label: string;
-  };
   evidence?: {
-    requestedHorizons?: number[];
-    availableHorizons?: number[];
-    missingHorizons?: number[];
-    candidateCount?: number;
-    candidateLimit?: number;
-    method?: string;
-    // Pre-flight arithmetic for the nested selection protocol: what the
-    // configured folds will produce versus what the protocol requires.
-    nSplits?: number;
-    oosDaysPerFold?: number;
-    projectedOosDays?: number;
-    requiredOosDays?: number;
+    /** The draft field an input issue is about. */
+    field?: string;
+    missing?: number[];
+    available?: number[];
     minimumSplits?: number;
-    benchmarkSymbol?: string;
-    marketPanelPath?: string;
-    universeSymbolsFile?: string | null;
-    inlineSymbolCount?: number;
+    crowded?: number[];
   };
 }
 
@@ -382,19 +351,11 @@ export interface StrategyValidation {
   councilProtocolVersion: number;
   councilPolicyFingerprint: string;
   valid: boolean;
-  errors: string[];
-  warnings: string[];
-  issues?: StrategyValidationIssue[];
-  requestedHorizons?: number[];
-  availableHorizons?: number[];
-  resolvedInputs: Record<string, string>;
-  launch: {
-    jobType: "strategy-pipeline";
-    commandId: "run-full-real-training-v7";
-    parameters: Record<string, string | number | boolean | Array<string | number>>;
-    armed: boolean;
-  };
-  decisionCouncil: DecisionCouncilMember[];
+  issues: StrategyValidationIssue[];
+  /** The days this run would be judged on and the last price its labels read; null when no fold fits. */
+  evaluation: { start: string; end: string; days: number; readsUntil: string | null } | null;
+  availableHorizons: number[];
+  decisionCouncil: Array<{ id: string; label: string; status: "ready" | "approved" | "waiting" | "blocked"; finding: string }>;
 }
 
 export interface StrategyManifestSummary {
@@ -528,29 +489,16 @@ export interface StrategyLaunchResult {
   run: StrategyRun;
 }
 
+/** The certified build a new strategy starts from. */
 export interface StrategyDefaults {
-  selected: {
-    marketPanelPath?: string | null;
-    labelsPath?: string | null;
-    trainingDatasetPath?: string | null;
-    sectorMapPath?: string | null;
-    fundamentalsRoot?: string | null;
-    valuationPath?: string | null;
-    disclosuresPath?: string | null;
-  };
-  options?: Record<string, StrategyInputOption[]>;
-  evidence: Array<{ field: string; path: string; sizeBytes: number; modifiedAt: string }>;
-  selectionRule: string;
-}
-
-export interface StrategyInputOption {
-  field: string;
-  path: string;
-  exists: boolean;
-  isDirectory: boolean;
-  sizeBytes: number;
-  modifiedAt: string | null;
-  availableHorizons: number[];
+  marketPanelPath: string;
+  labelsPath: string;
+  symbolsFile: string | null;
+  horizons: number[];
+  start: string;
+  end: string;
+  rows: number;
+  symbols: number;
 }
 
 export interface SearchEntity {

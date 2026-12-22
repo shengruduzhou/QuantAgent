@@ -19,7 +19,6 @@ import type {
   FusionRunDetail,
   FusionRunSummary,
   JobSummary,
-  StrategyDefaults,
 } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { useApi } from "../../hooks/useApi";
@@ -76,7 +75,6 @@ export function AlphaFoundryPage(): JSX.Element {
   const runs = useApi<FusionRunSummary[]>(["fusion-runs"], "/fusion/runs", undefined, {
     refetchInterval: 30_000,
   });
-  const defaults = useApi<StrategyDefaults>(["strategy-runtime-defaults"], "/strategies/defaults");
   const runList = useMemo(
     () => (Array.isArray(runs.data?.data) ? runs.data.data : []),
     [runs.data],
@@ -552,7 +550,6 @@ export function AlphaFoundryPage(): JSX.Element {
             <FusionSearchForm
               draft={draft}
               onChange={setDraft}
-              defaults={defaults.data?.data}
               disabled={running || busy === "launch"}
             />
             <div className="foundry-actions">
