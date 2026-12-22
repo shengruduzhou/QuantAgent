@@ -145,6 +145,15 @@ def _regime_excess(nav: pd.Series, bench_daily: pd.Series) -> dict:
     return rows
 
 
+def _median_names_held(tw: pd.DataFrame) -> int:
+    """Median number of names with a positive target per signal date.
+
+    The all-eligible book has a different name count every date, and the frame's
+    column count is the union over all dates, which no single date ever held.
+    """
+    return int((tw > 0).sum(axis=1).median())
+
+
 def _target_weights(
     preds: pd.DataFrame,
     score_col: str,
@@ -353,6 +362,8 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
     dict is passed, receives each variant's ``StrictBacktestArtifactSet`` so a
     caller can read the NAV / trades without re-running the simulator.
     """
+    if top_k is not None and top_k <= 0:
+        raise ValueError(f"top_k must be a positive integer or None (all eligible names), got {top_k}")
     # Opt-in gross-exposure policy (round 30). Resolved before any data is read
     # so a bad spec fails fast; None keeps the canonical result bit-identical.
     policy = None
@@ -562,7 +573,7 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
             keep_results[name] = res
         if save_backtest_dir and name == save_variant:
             saved = _save_ui_backtest(save_backtest_dir, name, res, m, bench, bench_ann, start, end,
-                                      top_k if top_k is not None else int(tw.shape[1]),
+                                      top_k if top_k is not None else _median_names_held(tw),
                                       trust_class=(FORENSICS_TRUST_CLASS if q_record is not None
                                                    else panel_meta.get("trust_class")),
                                       exposure_policy=policy, initial_cash=initial_cash)
@@ -612,6 +623,8 @@ def main() -> int:
                           "target. Absent = the canonical evaluator, unchanged."))
     ap.add_argument("--output", default=None)
     args = ap.parse_args()
+    if args.top_k < 0:
+        ap.error("--top-k must be >= 0 (0 = every eligible name, the R0 book)")
     try:
         out = evaluate(args.predictions, top_k=(args.top_k if args.top_k > 0 else None),
                        start=args.start, end=args.end, initial_cash=args.initial_cash,

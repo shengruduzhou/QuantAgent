@@ -159,3 +159,26 @@ def test_daily_returns_keep_first_day_from_initial_cash():
     r = e1.daily_returns(nav, 100.0)
     assert r.iloc[0] == pytest.approx(-0.01)
     assert r.iloc[1] == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("bad", [0, -1, -50])
+def test_non_positive_top_k_is_refused_instead_of_running_the_all_eligible_book(bad):
+    # Before the guard, any top_k <= 0 on the CLI silently became the R0 book.
+    with pytest.raises(ValueError, match="top_k must be a positive integer or None"):
+        bp.evaluate("unused.parquet", top_k=bad, start="2019-01-01", end=None,
+                    slippage_bps=8.0, variants=["C_flags_eligible_delay1"])
+
+
+def test_negative_top_k_is_a_cli_error(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["baseline_protocol.py", "--predictions", "unused.parquet",
+                                      "--start", "2019-01-01", "--top-k", "-5"])
+    with pytest.raises(SystemExit) as exc:
+        bp.main()
+    assert exc.value.code == 2
+    assert "--top-k must be >= 0" in capsys.readouterr().err
+
+
+def test_all_eligible_book_reports_names_held_not_the_union_of_columns():
+    tw = pd.DataFrame({"A": [0.5, 0.5, 0.0], "B": [0.5, 0.0, 0.0], "C": [0.0, 0.5, 0.5],
+                       "D": [0.0, 0.0, 0.5]})
+    assert bp._median_names_held(tw) == 2 != tw.shape[1]
