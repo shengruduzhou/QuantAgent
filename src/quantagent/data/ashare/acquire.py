@@ -93,6 +93,16 @@ def partition_path(staging: Path, symbol: str) -> Path:
     return staging / f"sym_{symbol.replace('.', '_')}.parquet"
 
 
+def write_partition(frame: pd.DataFrame, path: Path) -> None:
+    """Atomic: an interrupted write must not look like a completed partition."""
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        frame.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def completed_symbols(staging: Path) -> set[str]:
     """Symbols that already have a partition on disk (resume state)."""
     return {p.stem.replace("sym_", "").replace("_", ".")
@@ -169,6 +179,9 @@ class BarAcquisition:
                     time.sleep(60)
                     if time.monotonic() > deadline:
                         break
+                if time.monotonic() > deadline:   # never fetch after the budget ran out
+                    report.stopped_reason = f"time_budget_{max_minutes}min"
+                    break
 
             report.attempted += 1
             board = boards.get(symbol, "")
@@ -194,7 +207,7 @@ class BarAcquisition:
                 report.by_retry_class[result.retry_class] = \
                     report.by_retry_class.get(result.retry_class, 0) + 1
                 if result.retry_class == RETRY_OK and rows:
-                    result.frame.to_parquet(partition_path(self.staging, symbol), index=False)
+                    write_partition(result.frame, partition_path(self.staging, symbol))
                     report.written += 1
                     report.by_provider[spec.name] = report.by_provider.get(spec.name, 0) + 1
                     pending.append(self._ledger_row(symbol, board, spec.name, "WRITTEN",

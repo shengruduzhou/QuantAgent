@@ -45,6 +45,8 @@ from quantagent.data.ashare.http import (
     RETRY_ENTITLEMENT,
     RETRY_OK,
     RETRY_PERMANENT,
+    RETRY_RATE_LIMITED,
+    RETRY_TRANSIENT,
     FetchOutcome,
     HttpClient,
     utc_now,
@@ -582,8 +584,8 @@ class TickFlowSource:
         try:
             raw = self.client.klines.get(ident.symbol, **kwargs)
         except Exception as exc:  # noqa: BLE001 - vendor SDK raises many error types
-            klass = RETRY_ENTITLEMENT if _is_entitlement_error(exc) else RETRY_PERMANENT
-            return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint, klass, now, 0,
+            return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint,
+                                _tickflow_retry_class(exc), now, 0,
                                 error=f"{type(exc).__name__}: {str(exc)[:160]}")
         if raw is None or not len(raw):
             return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint, RETRY_EMPTY,
@@ -619,6 +621,23 @@ class TickFlowSource:
                     "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
         size = len(result) if hasattr(result, "__len__") else 1
         return {"method": method_path, "status": "SUPPORTED" if size else "EMPTY", "rows": size}
+
+
+def _tickflow_retry_class(exc: BaseException) -> str:
+    """Retry class of a TickFlow SDK exception.
+
+    A throttled or dropped request says nothing about the symbol. Recording it
+    as PERMANENT made a resumable acquisition skip that symbol forever.
+    """
+    if _is_entitlement_error(exc):
+        return RETRY_ENTITLEMENT
+    name, text = type(exc).__name__, str(exc)
+    if name == "RateLimitError" or "429" in text or "请求频率" in text:
+        return RETRY_RATE_LIMITED
+    if (name in {"ConnectionError", "TimeoutError", "InternalServerError"}
+            or isinstance(exc, (ConnectionError, TimeoutError))):
+        return RETRY_TRANSIENT
+    return RETRY_PERMANENT
 
 
 def _is_entitlement_error(exc: BaseException) -> bool:
