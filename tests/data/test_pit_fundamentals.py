@@ -173,6 +173,27 @@ def test_q3_flow_rows_pick_year_to_date(name):
     assert parse_main_table(text, "q3")["revenue"]["blind"] == pytest.approx(expected)
 
 
+HEAD = "主要会计数据和财务指标 单位：元 \n"
+FILLER = "\n总资产 11,472,671,426.68 10,372,599,212.97\n归属于上市公司股东的净资产 1,084,366,546.37 701,352,027.89\n"
+
+
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # the by-quarter table of an annual report is not the annual figure
+    (HEAD + "第一季度 第二季度 第三季度 第四季度\n营业收入 110,427,726.28 131,017,845.84 85,104,359.47 313,759,461.62"
+     + FILLER, "annual", "revenue", None),
+    # running text in 万元 is not read as 元
+    (HEAD + "归属于上市公司股东的所有者权益为133,036.87 万元，" + FILLER.replace("归属于上市公司股东的净资产", "每股"),
+     "annual", "equity_parent", None),
+    # a minus sign detached from its digits is not dropped
+    (HEAD + "归属于上市公司股东的净利润 - 239,330,646.00 12,000,000.00" + FILLER, "annual", "net_profit_parent", None),
+    # variance table of a Q3 report: current | prior year, betrayed by its own growth rate
+    (HEAD + "本报告期(7-9月) 年初至报告期末(1-9月)\n营业收入 9,227,774,726.16 5,479,998,451.85 68.39%" + FILLER,
+     "q3", "revenue", None),
+])
+def test_layouts_that_misled_the_audit_yield_no_value(text, kind, field, expected):
+    assert parse_main_table(text, kind).get(field, {}).get("blind") == expected
+
+
 def test_ambiguous_q3_layout_gives_no_blind_value():
     text = ("(一)主要会计数据和财务指标 \n 本报告期 上年同期 \n本报告期比上年同期增减 \n年初至报告期末 \n上年同期 \n年初至报告期末比上年同期增减 \n"
             " 调整前 调整后 调整后 调整前 调整后 调整后 \n营业收入（元） \n1,619,957\n,122.63 \n1,287,782\n,807.58 1,287,782,807.58 25.79% "
@@ -201,6 +222,8 @@ def test_title_periods(title, expected):
 @pytest.mark.parametrize("title, kind", [
     ("中国国际航空股份有限公司2021年第三季度报告", "full"),       # a name, not a foreign-language filing
     ("中芯国际2020年年度报告摘要", "abstract"),
+    ("中国平安：平安银行股份有限公司2022年第一季度报告", "other"),   # the subsidiary's report
+    ("经纬恒润：北京经纬恒润科技股份有限公司2022年第一季度报告", "full"),
     ("公告2022-013（中国第一重型机械股份公司2022年第一季度报告）", "full"),
     ("2020 Annual Report", "foreign"),
     ("2010年年度报告（英文版）", "foreign"),

@@ -104,10 +104,11 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                     money = [(v, d) for v, _, d in tokens if d == tokens[0][2]]
                 else:
                     money = [(v, d) for v, is_money, d in tokens if is_money]
-                if not money:
+                if not money or not _is_table_row(body[: len(row) + 4], report_type, len(money), window[: label.start()]):
                     continue
                 # an unrecognised leading number means the column order is not known
-                first_known = scale > 1 or tokens[0][1]
+                first_known = (scale > 1 or tokens[0][1]) and _signs_and_order_provable(
+                    row, field, report_type, [v for v, _ in money], window[: label.start()])
                 header = window[: label.start()]
                 found[field] = {
                     "values": [v * scale for v, _ in money],
@@ -174,6 +175,28 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
                     "blind": blind}
         start = re.compile(r"合并利润表").search(clean, start.end())
     return None
+
+
+def _is_table_row(row: str, report_type: str, amounts: int, header: str) -> bool:
+    """False for running text (37,800万元) and for the by-quarter table of an annual report."""
+    if re.search(r"\d\s*(?:万元|亿元|百万元)", row):
+        return False
+    return not (report_type == "annual" and amounts == 4 and "第四季度" in re.sub(r"\s+", "", header)[-400:])
+
+
+def _signs_and_order_provable(row: str, field: str, report_type: str, values: list[float], header: str) -> bool:
+    """False when a detached minus or the row's own growth rate contradicts the assumed reading."""
+    if re.match(r"\s*[-－−–]\s+\d", row):
+        return False                   # "- 239,330,646": a minus sign, or an empty cell before the figure
+    if report_type != "q3" or field not in FLOW_FIELDS or len(values) != 2 or not values[1]:
+        return True
+    if _blind_choice(field, report_type, values, header) != values[1]:
+        return True
+    if abs(values[1]) < 1e-3 * abs(values[0]):
+        return False                   # the second number is a percentage printed with a separator
+    growth = (values[0] / values[1] - 1) * 100 * (1 if values[1] > 0 else -1)
+    printed = [float(x) for x in re.findall(r"-?\d+\.\d+(?=\s|%|$)", row.replace(",", ""))]
+    return not any(abs(x - growth) < 0.06 for x in printed)       # columns are current | prior year
 
 
 def _blind_choice(field: str, report_type: str, values: list[float], header: str) -> float | None:

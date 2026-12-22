@@ -38,7 +38,7 @@ from quantagent.data.manifest import build_manifest_for_frame, hash_file
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
-VERSION = "v1_20261223"
+VERSION = "v2_20261223"
 
 
 def read_gz(path: Path):
@@ -391,9 +391,8 @@ def cmd_original(args) -> None:
     out = args.root / args.version
     first = pd.read_parquet(out / "periodic_reports.parquet")
     rows = []
-    for aid, sha, parsed, error, when in filing_store.open_store(args.root / "_raw" / "filings.sqlite").execute(
-            "SELECT announcement_id, sha256, parsed, error, retrieved_at FROM filings"):
-        cells = json.loads(parsed or "{}")
+    kinds = dict(zip(first["announcementId"].astype(str), first["report_type"]))
+    for aid, sha, cells, error, when in filing_store.reparse(args.root / "_raw" / "filings.sqlite", kinds, args.workers):
         row = {"announcementId": aid, "document_sha256": sha, "retrieved_at": when, "extract_error": error,
                "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
         for field in FIELDS:

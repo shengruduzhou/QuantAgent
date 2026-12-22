@@ -141,3 +141,26 @@ def load_text(store: str | Path, announcement_id: str) -> str | None:
     row = open_store(store).execute("SELECT text_z FROM filings WHERE announcement_id=?",
                                     (str(announcement_id),)).fetchone()
     return zlib.decompress(row[0]).decode() if row and row[0] else None
+
+
+def _reparse_job(item: tuple) -> tuple:
+    aid, sha, text_z, kind, error, when = item
+    cells = parse_main_table(zlib.decompress(text_z).decode(), kind) if text_z else {}
+    return aid, sha, cells, error, when
+
+
+def reparse(store: str | Path, kinds: dict[str, str], workers: int = 4):
+    """(id, sha256, parsed table, error, retrieved_at) of each stored document in ``kinds``.
+
+    Parses the stored text again, so every row comes from the current parser no
+    matter which version ran when the document was downloaded.
+    """
+    db = open_store(store)
+    known = [r[0] for r in db.execute("SELECT announcement_id FROM filings") if r[0] in kinds]
+    with ProcessPoolExecutor(workers) as cpu:
+        for start in range(0, len(known), 2000):
+            ids = known[start: start + 2000]
+            rows = db.execute("SELECT announcement_id, sha256, text_z, error, retrieved_at FROM filings "
+                              f"WHERE announcement_id IN ({','.join('?' * len(ids))})", ids).fetchall()
+            yield from cpu.map(_reparse_job, [(a, s, t, kinds[a], e, w) for a, s, t, e, w in rows], chunksize=50)
+    db.close()

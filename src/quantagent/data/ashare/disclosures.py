@@ -67,12 +67,20 @@ def _first_type(text: str) -> str | None:
     return min(hits)[2] if hits else None
 
 
+def _names_another_company(text: str) -> bool:
+    """中国平安：平安银行股份有限公司2022年第一季度报告 is the subsidiary's report, not the filer's."""
+    match = re.match(r"([\u4e00-\u9fff]{3,8})[:：]([\u4e00-\u9fff()（）]*有限公司)(?:19|20)\d{2}年", text)
+    return bool(match) and match.group(1)[:2] not in match.group(2)
+
+
 def classify_title(title: object) -> dict[str, object]:
     """``doc_kind`` in {full, abstract, notice, foreign, other}, plus flags."""
     text = re.sub(r"^公告[\d\-—第号]+", "", _clean(title))      # 公告2022-013（…2022年第一季度报告）
     revised, cancelled = bool(_REVISED.search(text)), "取消" in text
     if _FOREIGN.search(text):
         kind = "foreign"
+    elif _names_another_company(text):
+        kind = "other"
     elif _NOTICE.search(text):
         kind = "notice"
     elif not _REPORT_BODY.search(text):
