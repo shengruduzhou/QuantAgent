@@ -138,6 +138,9 @@ class EastmoneyDatacenter:
     URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
     GUIDANCE = "RPT_PUBLIC_OP_NEWPREDICT"
     FLASH = "RPT_FCI_PERFORMANCEE"
+    #: Listed companies only. NOTICE_DATE is the first announcement (an independent
+    #: check on cninfo dates), but the values beside it are restated ones.
+    SUMMARY = "RPT_LICO_FN_CPD"
     PAGE_SIZE = 500
 
     def __init__(self, client: HttpClient | None = None) -> None:

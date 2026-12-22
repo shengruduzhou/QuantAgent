@@ -145,7 +145,9 @@ def cmd_crawl_events(args) -> int:
     center, reports = EastmoneyDatacenter(), EastmoneyReportSource()
     periods = [f"{y}-{md}" for y in range(int(args.start[:4]) - 1, int(args.end[:4]) + 1)
                for md in ("03-31", "06-30", "09-30", "12-31")]
-    jobs = [("guidance", p) for p in periods] + [("flash", p) for p in periods]
+    tables = {"guidance": (center.GUIDANCE, "REPORT_DATE"), "flash": (center.FLASH, "REPORT_DATE"),
+              "summary": (center.SUMMARY, "REPORTDATE")}
+    jobs = [(kind, p) for kind in tables for p in periods]
     jobs += [("research", w) for w in month_windows(args.start, args.end)]
 
     def fetch(job) -> None:
@@ -158,8 +160,8 @@ def cmd_crawl_events(args) -> int:
             rows, total = reports.window(*unit)
             endpoint = reports.URL
         else:
-            table = center.GUIDANCE if kind == "guidance" else center.FLASH
-            rows, total = center.rows(table, f"(REPORT_DATE='{unit}')")
+            table, date_column = tables[kind]
+            rows, total = center.rows(table, f"({date_column}='{unit}')")
             endpoint = f"{center.URL}?reportName={table}"
         if len(rows) < total:
             raise RuntimeError(f"incomplete: {len(rows)} of {total}")

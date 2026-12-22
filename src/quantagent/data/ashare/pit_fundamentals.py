@@ -1,0 +1,206 @@
+"""The point-in-time fundamentals contract: which value was knowable when.
+
+Two sources are combined per (symbol, report_period):
+
+* the ORIGINAL periodic report (cninfo), which gives the first publication date and
+  the five headline values as first reported;
+* the vendor statements (Sina), full line-item detail but only the latest vintage.
+
+A row of the PIT table is one publication of one period. ``value_vintage``:
+
+``verified_first_reported``  the five headline values were read from the document
+    published on ``ann_date``. Vendor line items are attached only when every
+    headline value agrees with the document; otherwise they are withheld and
+    ``detail_withheld`` is True.
+``restated``    the vendor's values differ from the first-reported ones, or a dated
+    correction names this period. Usable only from the restatement: the session
+    after the vendor's last publication date, or the latest correction if later.
+``unverified``  no original value could be read. Usable from the first
+    announcement only for fields the ENG_FV33 audit accepted; the rest from the
+    vendor's last publication date.
+
+Nothing is joined on the original notice date unless it was proven, or measured, to
+have been that day's information. Periods with no dated publication are excluded.
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Mapping
+
+import numpy as np
+import pandas as pd
+
+from quantagent.data.ashare.disclosures import next_session
+from quantagent.fundamental.financial_features import pit_wide_merge_statements
+
+CORE = {"revenue": "income", "net_profit_parent": "income", "operating_cash_flow": "cashflow",
+        "total_assets": "balance", "equity_parent": "balance"}
+VINTAGES = ("verified_first_reported", "restated", "unverified")
+KEYS = ["symbol", "report_period", "ann_date", "available_at"]
+VENDOR_META = {"vendor_publish_date", "vendor_entry_time", "vendor_document", "consolidation",
+               "currency", "audit_opinion", "source", "source_endpoint", "retrieved_at"}
+
+#: Vendor and document agree when they differ by no more than this (relative).
+#: Documents print to the yuan or to 万元/百万元; the per-value rounding step is
+#: applied on top by the caller through ``core_step``.
+AGREE_REL = 1e-6
+
+
+class PITContractError(ValueError):
+    """A fundamentals table that would let a row be seen before it existed."""
+
+
+def core_agreement(vendor: pd.DataFrame, original: pd.DataFrame) -> pd.DataFrame:
+    """Per-field agreement of vendor and first-reported values, aligned on keys.
+
+    ``original`` carries ``<field>`` and ``<field>_step`` (print resolution, CNY) and
+    ``revenue_is_total`` where the document prints 营业总收入. Returns booleans with
+    NA where either side is absent.
+    """
+    out = pd.DataFrame(index=original.index)
+    for field in CORE:
+        theirs = vendor[field]
+        if field == "revenue":
+            theirs = theirs.where(~original["revenue_is_total"].fillna(False).astype(bool),
+                                  vendor["total_revenue"])
+        ours, step = original[field], original[f"{field}_step"].fillna(0.0)
+        tolerance = np.maximum(np.maximum(0.51 * step, 1.0), AGREE_REL * ours.abs())
+        agree = (theirs - ours).abs() <= tolerance
+        out[field] = agree.astype("boolean").where(theirs.notna() & ours.notna())
+    return out
+
+
+def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFrame],
+                         original: pd.DataFrame, events: pd.DataFrame, sessions: Iterable,
+                         accepted_fields: Iterable[str] = ()) -> tuple[pd.DataFrame, dict]:
+    """Assemble the PIT table. Returns (table, exclusion and vintage counts).
+
+    ``reports``   first publications (``disclosures.first_publications``)
+    ``vendor``    {"income"|"balance"|"cashflow": latest-vintage frame}
+    ``original``  first-reported headline values keyed by (symbol, report_period)
+    ``accepted_fields`` vendor fields usable from the announcement date while unverified
+    """
+    sessions = list(sessions)
+    accepted = set(accepted_fields)
+    base = reports[["symbol", "report_period", "report_type", "ann_date", "available_at"]]
+    if base.duplicated(["symbol", "report_period"]).any():
+        raise PITContractError("reports must hold one first publication per period")
+    counts: dict[str, int] = {"reports": len(base),
+                              "excluded_undatable": int(base["available_at"].isna().sum())}
+    base = base[base["available_at"].notna()].set_index(["symbol", "report_period"]).sort_index()
+
+    frames = {k: f.set_index(["symbol", "report_period"]) for k, f in vendor.items()}
+    all_vendor = set().union(*(f.index for f in frames.values()))
+    counts["excluded_vendor_period_without_announcement"] = len(all_vendor - set(base.index))
+    aligned = {k: f.reindex(base.index) for k, f in frames.items()}
+    wide = pd.concat([f.drop(columns=[c for c in f if c in VENDOR_META]) for f in aligned.values()], axis=1)
+    published = pd.concat([f["vendor_publish_date"] for f in aligned.values()], axis=1).max(axis=1)
+    has_vendor = wide.notna().any(axis=1)
+
+    doc = original.set_index(["symbol", "report_period"]).reindex(base.index)
+    agree = core_agreement(wide, doc)
+    has_doc = doc[list(CORE)].notna().any(axis=1)
+    compared = agree.notna().sum(axis=1)
+    differs = agree.eq(False).fillna(False).any(axis=1)
+
+    later = events[events["report_period"].notna()
+                   & events["event_kind"].isin(["corrected_version", "report_correction",
+                                                "accounting_error_correction"])]
+    last_event = later.groupby(["symbol", "report_period"])["ann_date"].max().reindex(base.index)
+    flagged = (last_event > base["ann_date"]).fillna(False)
+
+    # A vendor row equals the first report only if every comparable headline value
+    # does, at least three were comparable, and no later correction names the period
+    # (a correction can change a line item and leave the headlines alone).
+    confirmed = has_doc & has_vendor & (compared >= 3) & ~differs & ~flagged
+    restated = has_vendor & (differs | flagged)
+    unresolved = has_vendor & ~confirmed & ~restated
+    # The vendor date is the last publication carrying the value; a later dated
+    # correction can only push availability further out.
+    vendor_date = pd.concat([published, last_event.where(flagged)], axis=1).max(axis=1)
+    vendor_date = vendor_date.where(vendor_date >= base["ann_date"], base["ann_date"])
+
+    pieces = []
+
+    def piece(mask, values: pd.DataFrame, dates: pd.Series, vintage: str, withheld) -> None:
+        if not mask.any():
+            return
+        part = values.loc[mask].copy()
+        part["ann_date"] = dates.loc[mask]
+        part["value_vintage"] = vintage
+        part["detail_withheld"] = withheld if isinstance(withheld, bool) else withheld.loc[mask]
+        part["report_type"] = base.loc[mask, "report_type"]
+        part["first_ann_date"] = base.loc[mask, "ann_date"]
+        pieces.append(part.reset_index())
+
+    first_values = wide.where(confirmed, np.nan)
+    for field in CORE:
+        first_values[field] = doc[field].where(has_doc, np.nan)
+    total = doc["revenue_is_total"].fillna(False).astype(bool)
+    first_values["total_revenue"] = first_values["total_revenue"].where(~total, doc["revenue"])
+    first_values["revenue"] = first_values["revenue"].where(~total, wide["revenue"].where(confirmed))
+    piece(has_doc, first_values, base["ann_date"], "verified_first_reported", ~confirmed)
+
+    open_now = unresolved & ~has_doc
+    if accepted:
+        early = wide.copy()
+        early[[c for c in early if c not in accepted]] = np.nan
+        piece(open_now, early, base["ann_date"], "unverified", True)
+    late = vendor_date > base["ann_date"]
+    piece(restated & late, wide, vendor_date, "restated", False)
+    # Same-day conflict between vendor and document: the vendor is simply wrong or
+    # reflects a same-day correction. It is never promoted to a dated restatement.
+    counts["vendor_conflict_without_later_date"] = int((restated & ~late).sum())
+    # vendor detail for unresolved periods, usable once the vendor's date has passed
+    piece(unresolved & (late | ~pd.Series(bool(accepted), index=base.index)), wide, vendor_date,
+          "unverified", False)
+
+    table = pd.concat(pieces, ignore_index=True)
+    table["available_at"] = next_session(table["ann_date"], sessions)
+    counts["excluded_beyond_calendar"] = int(table["available_at"].isna().sum())
+    table = table[table["available_at"].notna()]
+    order = table["value_vintage"].map({"verified_first_reported": 0, "unverified": 1, "restated": 2})
+    table = table.assign(_o=order).sort_values([*KEYS[:2], "available_at", "_o"])
+    clash = table.duplicated(["symbol", "report_period", "available_at"], keep=False)
+    counts["same_session_rows_merged"] = int(clash.sum() - table[clash].drop_duplicates(
+        ["symbol", "report_period", "available_at"]).shape[0])
+    # both became visible in one session: the later publication is the state of knowledge
+    table = table.drop_duplicates(["symbol", "report_period", "available_at"], keep="last").drop(columns="_o")
+
+    merged = pit_wide_merge_statements(
+        {name: table[[*KEYS, *[c for c in frames[name] if c not in VENDOR_META]]] for name in frames})
+    meta = table[["symbol", "report_period", "available_at", "report_type", "first_ann_date",
+                  "value_vintage", "detail_withheld"]]
+    merged = merged.merge(meta, on=["symbol", "report_period", "available_at"], how="left", validate="one_to_one")
+    counts.update({f"rows_{v}": int(merged["value_vintage"].eq(v).sum()) for v in VINTAGES})
+    counts["reports_without_any_value"] = int((~has_vendor & ~has_doc).sum())
+    counts["first_rows_with_detail_withheld"] = int(
+        (merged["value_vintage"].eq("verified_first_reported") & merged["detail_withheld"]).sum())
+    validate_pit_statements(merged)
+    return merged, counts
+
+
+def validate_pit_statements(table: pd.DataFrame) -> None:
+    """Fail closed on any row that would be visible before it was published."""
+    missing = [c for c in [*KEYS, "first_ann_date", "value_vintage", "detail_withheld"] if c not in table]
+    if missing:
+        raise PITContractError(f"missing columns {missing}")
+    if table[KEYS + ["first_ann_date", "value_vintage"]].isna().any().any():
+        raise PITContractError("undated or unlabelled rows")
+    if not table["value_vintage"].isin(VINTAGES).all():
+        raise PITContractError("unknown value_vintage")
+    if (table["available_at"] <= table["ann_date"]).any():
+        raise PITContractError("available_at must be a session after ann_date")
+    if (table["ann_date"] < table["first_ann_date"]).any() or \
+            (table["first_ann_date"] <= table["report_period"]).any():
+        raise PITContractError("a period was published before it ended or before its first report")
+    if (table["value_vintage"].eq("restated") & (table["ann_date"] <= table["first_ann_date"])).any():
+        raise PITContractError("restated values dated at the original announcement")
+    if table.duplicated(["symbol", "report_period", "available_at"]).any():
+        raise PITContractError("duplicate (symbol, report_period, available_at)")
+
+
+def as_known_at(table: pd.DataFrame, when) -> pd.DataFrame:
+    """The state of knowledge at ``when``: the latest visible row of every period."""
+    seen = table[table["available_at"] <= pd.Timestamp(when)]
+    return seen.sort_values("available_at").drop_duplicates(["symbol", "report_period"], keep="last")
