@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 
+from tests import repo_write_guard
+
 #: Variables the shipped `.env` injects that must not reach a test run. They are
 #: blanked rather than deleted: ``load_dotenv(override=False)`` skips names that
 #: already exist in ``os.environ``, so an empty value is what actually keeps the
@@ -64,11 +66,30 @@ def _isolate_runtime_home() -> None:
     """
     if os.environ.get("QUANTAGENT_TEST_USE_REAL_RUNTIME") == "1":
         return
+    import atexit
+    import shutil
     import tempfile
 
     home = tempfile.mkdtemp(prefix="quantagent-test-home-")
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
     os.environ["QUANTAGENT_HOME"] = home
     os.environ.pop("QUANTAGENT_DATA_ROOT", None)
 
 
 _isolate_runtime_home()
+
+
+def pytest_sessionstart(session) -> None:
+    allowed = [str(session.config.option.basetemp)] if session.config.option.basetemp else []
+    session.config._repo_listing = repo_write_guard.start(allowed)
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    found = repo_write_guard.finish(session.config._repo_listing)
+    if found:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.section("writes inside the repository", red=True, bold=True)
+            for line in found:
+                reporter.write_line(line)
+        session.exitstatus = 1
