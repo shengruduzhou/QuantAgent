@@ -327,6 +327,8 @@ def _cmd_suspension_locked(args: argparse.Namespace, out_dir: Path) -> int:
     # --out-dir writes a NEW versioned artifact (staging + intervals + manifest)
     # instead of the live U0 tables; the calendar is still read from OUT.
     end = pd.Timestamp(args.end) if getattr(args, "end", None) else today
+    # a calendar that ends early means "nothing left to fetch", not "refreshed"
+    calendar_notices.require_covers(calendar, min(today, end))
     dates = [d for d in dates if d <= end]
     staging = out_dir / "_suspension"
     staging.mkdir(parents=True, exist_ok=True)

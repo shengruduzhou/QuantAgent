@@ -428,3 +428,43 @@ def calendar_horizon(calendar: pd.DataFrame, today: Any) -> dict[str, Any]:
     return {"last_session": str(last.date()), "days_remaining": int((last - today).days),
             "sessions_remaining": int(len(ahead)),
             "sessions_remaining_by_quality": {str(k): int(v) for k, v in quality.items()}}
+
+
+class CalendarExpired(RuntimeError):
+    """The calendar ends before the day in question: whether it trades is unknown."""
+
+
+def require_covers(calendar: pd.DataFrame, day: Any) -> pd.DatetimeIndex:
+    """The calendar's open sessions, or CalendarExpired if they end before ``day``.
+
+    An ended calendar is not an error to whoever only filters it: "the last session
+    up to today" simply stops moving. Every reader that asks about now goes
+    through here.
+    """
+    is_open = calendar["is_open"].astype(bool) if "is_open" in calendar.columns else slice(None)
+    sessions = pd.DatetimeIndex(sorted(pd.to_datetime(
+        calendar.loc[is_open, "trade_date"]).dt.normalize().unique()))
+    day = pd.Timestamp(day).normalize()
+    if not len(sessions) or sessions[-1] < day:
+        last = sessions[-1].date() if len(sessions) else None
+        raise CalendarExpired(
+            f"trading calendar ends {last}, before {day.date()}; run "
+            "scripts/u0_pit_intervals.py calendar --allow-network")
+    return sessions
+
+
+def published_through(now: Any = None) -> pd.Timestamp:
+    """Last calendar day whose close is published: today from 16:00 CST."""
+    now = pd.Timestamp.now(tz="Asia/Shanghai") if now is None else pd.Timestamp(now)
+    if now.tz is not None:
+        now = now.tz_convert("Asia/Shanghai").tz_localize(None)
+    return now.normalize() - pd.Timedelta(days=0 if now.hour >= 16 else 1)
+
+
+def last_published_session(calendar: pd.DataFrame, now: Any = None) -> pd.Timestamp:
+    """Newest session whose close is published; raises if the calendar ends before today."""
+    now = pd.Timestamp.now(tz="Asia/Shanghai") if now is None else pd.Timestamp(now)
+    if now.tz is not None:
+        now = now.tz_convert("Asia/Shanghai").tz_localize(None)
+    sessions = require_covers(calendar, now)
+    return sessions[sessions <= published_through(now)][-1]

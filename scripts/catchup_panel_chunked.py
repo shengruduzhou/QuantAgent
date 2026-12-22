@@ -24,6 +24,11 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import repair_fresh_window_20260704 as rep  # noqa: E402
 
+from quantagent.data.ashare.calendar_notices import (  # noqa: E402
+    CalendarExpired,
+    last_published_session,
+    published_through,
+)
 from quantagent.data.ashare.session_gaps import (  # noqa: E402
     load_delisting_evidence,
     load_suspension_evidence,
@@ -51,6 +56,7 @@ SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange", REPO / "run
 COHORT_START = pd.Timestamp("2026-05-19")
 COHORT_LOOKBACK_DAYS = 30
 CHUNK = 250
+EXIT_CALENDAR_EXPIRED = 6
 # Extra bars beyond the window's session count (vendor returns the latest N bars).
 FETCH_COUNT_MARGIN = 10
 # Every session in the window must carry at least this share of the seed symbols
@@ -274,6 +280,13 @@ def _require_st_coverage(evidence, symbols, win_start, win_end) -> None:
         raise SystemExit(f"historical ST evidence does not cover the catch-up window: {exc}") from exc
 
 
+def target_and_state(now=None) -> str:
+    """``"<panel max> <newest published session> <CURRENT|BEHIND>"`` for the supervisor."""
+    target = last_published_session(pd.read_parquet(CALENDAR), now)
+    pmax = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
+    return f"{pmax.date()} {target.date()} {'CURRENT' if pmax >= target else 'BEHIND'}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end", default=None, help="last date to fetch (default: today)")
@@ -287,7 +300,16 @@ def main() -> int:
         help="cohort = master-listed names of the frozen FRESH cohort (default); "
              "master = every master-listed SH/SZ name (protocol change, opt-in)",
     )
+    parser.add_argument("--print-target", action="store_true",
+                        help="print panel max, newest published session and state; fetch nothing")
     args = parser.parse_args()
+    if args.print_target:
+        try:
+            print(target_and_state())
+        except CalendarExpired as exc:
+            print(f"CALENDAR_EXPIRED: {exc}", file=sys.stderr)
+            return EXIT_CALENDAR_EXPIRED
+        return 0
     evidence = _load_required_st_evidence(args.historical_st_path)
     started = time.time()
     lock = _acquire_staging_lock(STAGING)
@@ -308,11 +330,7 @@ def main() -> int:
     win_end = pd.Timestamp(args.end) if args.end else pd.Timestamp.now().normalize()
 
     cst_now = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)
-    last_available = (
-        cst_now.normalize()
-        if cst_now.hour * 60 + cst_now.minute >= 16 * 60
-        else cst_now.normalize() - pd.Timedelta(days=1)
-    )
+    last_available = published_through(cst_now)
     if win_end > last_available:
         print(
             f"clamping window end {win_end.date()} -> {last_available.date()} "

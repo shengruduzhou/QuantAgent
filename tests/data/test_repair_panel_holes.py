@@ -49,7 +49,9 @@ def repo(tmp_path, monkeypatch):
     rows = [_panel_row(SZ, d) for d in SESS if d not in HOLE]
     rows += [_panel_row("000001.SZ", d) for d in SESS]
     pd.DataFrame(rows).to_parquet(paths["PANEL"])
-    pd.DataFrame({"trade_date": SESS, "is_open": True}).to_parquet(paths["CALENDAR"])
+    # the repair refuses a calendar that ends before the real today
+    pd.DataFrame({"trade_date": [*SESS, pd.Timestamp("2099-12-31")],
+                  "is_open": True}).to_parquet(paths["CALENDAR"])
     evidence = tmp_path / "st.parquet"
     pd.DataFrame({"symbol": [SZ, SH], "start_date": ["2026-01-01", "2026-05-20"],
                   "end_date": ["2026-12-31"] * 2, "is_st": [False] * 2,

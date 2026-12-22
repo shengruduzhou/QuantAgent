@@ -117,6 +117,8 @@ def test_evidence_age_is_judged_per_exchange(health) -> None:
 def _run_main(health, monkeypatch, integrity=()):
     pd.DataFrame({"trade_date": [pd.Timestamp(date.today())]}).to_parquet(health.PANEL)
     health.CERT.write_text(json.dumps({"passes": True}))
+    pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
+        health.PIT / "trading_calendar.parquet")
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
