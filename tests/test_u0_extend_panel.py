@@ -225,8 +225,10 @@ def _snapshot_day(monkeypatch, state):
     import u0_eod_snapshot as eod_script
 
     day = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
-    day = day[day["trade_date"].eq(THROUGH)].assign(trade_date=pd.Timestamp("2026-07-30"), source="tencent")
-    monkeypatch.setattr(eod_script, "acceptance_state", lambda: {"state": state})
+    day = day[day["trade_date"].eq(THROUGH)].assign(trade_date=pd.Timestamp("2026-07-30"), source="tencent",
+                                                         after_hours_volume=100.0, after_hours_amount=1000.0)
+    monkeypatch.setattr(eod_script, "acceptance_state", lambda: {"state": state, "convention": {
+        "SZ_Main": "including_after_hours", "STAR": "excluding_after_hours", "BSE": "including_after_hours"}})
     monkeypatch.setattr(eod_script, "published_sessions", lambda: [pd.Timestamp("2026-07-30")])
     monkeypatch.setattr(eod_script, "load_published", lambda session: (day, None))
 
@@ -251,3 +253,6 @@ def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypat
     assert sorted(seams["symbol"]) == ["000655.SZ", "688244.SH", "920792.BJ"]
     assert set(seams["provider_after"]) == {"tencent_eod_snapshot"}
     assert set(seams["boundary_date"]) == {"2026-07-30"}
+    rows = pd.read_parquet(folder / "extension_rows.parquet").set_index(["symbol", "trade_date"])["volume"].unstack()
+    dropped = rows[pd.Timestamp(THROUGH)] - rows[pd.Timestamp("2026-07-30")]
+    assert dropped.to_dict() == {"000655.SZ": 0.0, "688244.SH": 100.0, "920792.BJ": 0.0}

@@ -99,16 +99,28 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     }
 
 
+def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> pd.DataFrame:
+    """Volume and amount under the after-hours convention TickFlow was proven to use."""
+    out = snapshot.copy()
+    chosen = out["symbol"].map(lambda s: convention[identify(s).board])
+    drop = chosen.eq("excluding_after_hours")
+    for column in ("volume", "amount"):
+        out[column] = out[column] - out[f"after_hours_{column}"].fillna(0).where(drop, 0.0)
+    return out
+
+
 def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any]) -> dict[str, Any]:
     """ACCEPTED only after 20 consecutive calendar sessions, each full and passing.
 
-    The newest entry per session decides. A calendar session without an entry
-    breaks the streak, and so does a board whose after-hours convention changed.
+    A session that failed once stays failed: a later rerun cannot replace it. A
+    partial pass may be replaced by a full one. A calendar session without an
+    entry breaks the streak, and so does a changed after-hours convention.
     """
-    latest = {}
+    latest: dict[pd.Timestamp, Mapping[str, Any]] = {}
     for entry in ledger:
-        if entry.get("rule") == RULE_ID:
-            latest[pd.Timestamp(entry["session"])] = entry
+        session = pd.Timestamp(entry["session"])
+        if entry.get("rule") == RULE_ID and latest.get(session, entry)["passed"]:
+            latest[session] = entry
     if not latest:
         return {"state": "NOT_RUN", "streak": 0, "required": REQUIRED_SESSIONS}
     streak, start, convention = 0, None, None
@@ -126,4 +138,4 @@ def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any]) -> 
         streak, start = streak + 1, start or str(session.date())
     state = "ACCEPTED" if streak >= REQUIRED_SESSIONS else "NOT_ACCEPTED"
     return {"state": state, "streak": streak, "streak_start": start, "required": REQUIRED_SESSIONS,
-            "last_session": str(max(latest).date())}
+            "convention": convention, "last_session": str(max(latest).date())}

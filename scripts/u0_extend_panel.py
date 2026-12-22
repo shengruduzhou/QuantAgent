@@ -56,6 +56,7 @@ from quantagent.data.ashare.acquire import (  # noqa: E402
     write_run_manifest,
 )
 from quantagent.data.ashare.contracts import SourceBoundary  # noqa: E402
+from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
 from quantagent.data.ashare.sources import TickFlowSource  # noqa: E402
@@ -287,7 +288,8 @@ def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
         raise SystemExit(f"no published snapshot for {missing}")
     if not len(wanted):
         raise SystemExit("--snapshot-through adds no session")
-    return pd.concat([eod_script.load_published(d)[0] for d in wanted], ignore_index=True)
+    rows = pd.concat([eod_script.load_published(d)[0] for d in wanted], ignore_index=True)
+    return align_to_tickflow(rows, state["convention"])
 
 
 def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,

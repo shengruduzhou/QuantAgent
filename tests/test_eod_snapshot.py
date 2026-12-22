@@ -312,5 +312,9 @@ def test_acceptance_needs_twenty_consecutive_full_sessions():
     assert rec.acceptance(_entries(days[:10] + days[11:]), days)["streak"] == 10
     assert rec.acceptance(_entries(days[:20]) + _entries(days[20:], full=False), days)["streak"] == 0
     assert rec.acceptance(_entries(days[:20]) + _entries(days[5:6], passed=False), days)["streak"] == 14
+    retried = _entries(days[:20], passed=False) + _entries(days[:20])
+    assert rec.acceptance(retried, days)["streak"] == 0             # a rerun cannot erase a failure
+    replaced = _entries(days[:1], full=False) + _entries(days[:20])
+    assert rec.acceptance(replaced, days)["state"] == "ACCEPTED"    # a sample may become a full pass
     changed = _entries(days[:19]) + _entries(days[19:20], convention={"STAR": "excluding_after_hours"})
     assert rec.acceptance(changed, days)["streak"] == 0
