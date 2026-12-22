@@ -138,15 +138,16 @@ class FraudRiskScore:
     beneish_m_score: float | None
     piotroski_f_score: float | None
     altman_z_score: float | None
-    accruals_quality_score: float
-    cashflow_quality_score: float
-    receivables_risk_score: float
-    inventory_risk_score: float
-    related_party_risk_score: float
-    regulatory_penalty_score: float
-    audit_opinion_score: float
-    overall_fraud_risk_score: float
+    accruals_quality_score: float | None
+    cashflow_quality_score: float | None
+    receivables_risk_score: float | None
+    inventory_risk_score: float | None
+    related_party_risk_score: float | None
+    regulatory_penalty_score: float | None
+    audit_opinion_score: float | None
+    overall_fraud_risk_score: float | None
     risk_flags: tuple[str, ...] = ()
+    unknown_components: tuple[str, ...] = ()
 
 
 def stable_record_hash(record: EvidenceRecord) -> str:
