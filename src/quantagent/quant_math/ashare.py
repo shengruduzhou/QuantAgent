@@ -43,6 +43,15 @@ class BoardRule:
     instrument_type: str = "equity"
 
 
+_STOCK_BOARD: dict[str, str] = {
+    exchange_rules.BSE: "bse",
+    exchange_rules.STAR: "star",
+    exchange_rules.CHINEXT: "chinext",
+    exchange_rules.SH_MAIN: "main_board",
+    exchange_rules.SZ_MAIN: "main_board",
+}
+
+
 @dataclass(frozen=True)
 class AshareRuleEngineConfig:
     # None = canonical, date-versioned exchange rule. A numeric value is an
@@ -71,13 +80,9 @@ class AshareRuleEngine:
             return "etf"
         if code.startswith(("110", "113", "118", "123", "127", "128")):
             return "convertible_bond"
-        if text.endswith(".BJ") or code.startswith(("8", "4", "920")):
-            return "bse"
-        if code.startswith(("688", "689")):
-            return "star"
-        if code.startswith(("300", "301", "302")):
-            return "chinext"
-        return "main_board"
+        # What is left is a stock. The board that sets its price limit also sets
+        # its lot rule, so the two cannot disagree.
+        return _STOCK_BOARD[exchange_rules.exchange_board_for_symbol(symbol)]
 
     def get_rule(self, symbol: str, trade_date: Any | None = None) -> BoardRule:
         # Lot/T+1 metadata in this compatibility adapter is not currently
