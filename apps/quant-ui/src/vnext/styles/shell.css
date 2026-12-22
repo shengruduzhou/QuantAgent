@@ -247,8 +247,7 @@
 }
 
 .vnext-brand-cluster,
-.vnext-system-strip,
-.vnext-context-strip {
+.vnext-system-strip {
   display: flex;
   align-items: center;
 }
@@ -308,6 +307,7 @@
 .vnext-global-search {
   width: min(470px, 33vw);
   min-width: 230px;
+  flex: 0 1 auto;
   height: 32px;
   display: flex;
   align-items: center;
@@ -344,36 +344,17 @@
   font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
-.vnext-context-strip {
-  min-width: 0;
-  gap: 2px;
-  overflow: hidden;
-}
-
-.vnext-context-strip > span:last-child { flex: none; }
-
-.vnext-context-strip > span {
-  min-width: 0;
+.vnext-market-date {
+  flex: none;
   display: flex;
   flex-direction: column;
   padding: 2px 9px;
   border-left: 1px solid var(--vnx-line-soft);
-}
-
-.vnext-context-strip small {
-  color: var(--vnx-muted-2);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-  text-transform: uppercase;
-}
-
-.vnext-context-strip strong {
-  max-width: 112px;
-  overflow: hidden;
-  color: var(--vnx-text-soft);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.vnext-market-date small { color: var(--vnx-muted); font-size: var(--vnx-text-micro); }
+.vnext-market-date strong { color: var(--vnx-text-soft); font: var(--vnx-text-micro) var(--vnx-font-mono); }
 
 .vnext-system-strip {
   flex: 0 0 auto;
@@ -1291,7 +1272,6 @@
 }
 
 @media (max-width: 1700px) {
-  .vnext-context-strip > span:not(:last-child) { display: none; }
   .vnext-global-search { width: min(430px, 31vw); }
 }
 
@@ -1315,7 +1295,7 @@
 
 @media (max-width: 1100px) {
   /* Collapse telemetry, never the safety chips (LIVE / KILL / RISK). */
-  .vnext-context-strip,
+  .vnext-market-date,
   .vnext-system-strip .vnext-collapsible-chip { display: none; }
   .vnext-global-search { width: 42vw; }
   .vnext-workspace.split-right { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(260px, 42%); }

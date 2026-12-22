@@ -10,18 +10,20 @@
 .institutional-workbench {
   min-width: 0;
   max-width: 2600px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--vnx-space-4);
   margin: 0 auto;
   padding: 14px 16px 28px;
   color: var(--vnx-text);
 }
 
 .iw-header {
-  min-height: 68px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
-  padding: 2px 2px 12px;
 }
 
 .iw-header-copy > span,
@@ -53,17 +55,17 @@
   text-align: right;
 }
 
-.iw-header-context > div:last-child > strong,
-.iw-header-context > div:last-child > span {
+.iw-header-asof > strong,
+.iw-header-asof > span {
   display: block;
 }
 
-.iw-header-context > div:last-child > strong {
+.iw-header-asof > strong {
   color: var(--vnx-text-soft);
   font: 650 12px var(--vnx-font-mono);
 }
 
-.iw-header-context > div:last-child > span {
+.iw-header-asof > span {
   margin-top: 3px;
   color: var(--vnx-muted-2);
   font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
@@ -113,7 +115,6 @@
   display: grid;
   grid-template-columns: repeat(6, minmax(130px, 1fr));
   gap: 1px;
-  margin-bottom: 10px;
   overflow: hidden;
   border: 1px solid var(--vnx-line-soft);
   border-radius: var(--vnx-radius);
@@ -121,28 +122,13 @@
 }
 
 .iw-metric {
-  position: relative;
   min-width: 0;
   min-height: 82px;
   padding: 9px 11px 8px;
   background: var(--vnx-surface-1);
 }
 
-.iw-metric::after {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 58%;
-  height: 2px;
-  background: var(--vnx-line-strong);
-  content: "";
-}
 
-.iw-metric.tone-info::after { background: var(--vnx-primary); }
-.iw-metric.tone-positive::after { background: var(--iw-positive); }
-.iw-metric.tone-warning::after { background: var(--iw-warning); }
-.iw-metric.tone-danger::after { background: var(--iw-danger); }
-.iw-metric.tone-ai::after { background: var(--iw-ai); }
 
 .iw-metric > header {
   display: flex;
@@ -521,6 +507,7 @@
   .iw-header { flex-direction: column; gap: 8px; }
   .iw-header-context { width: 100%; justify-content: space-between; text-align: left; }
   .iw-metric-strip { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+  .iw-metric > strong { font-size: 17px; }
 }
 
 .vnext-shell .connection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-3); }

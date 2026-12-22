@@ -45,7 +45,7 @@ describe("landing page", () => {
   test("other healthcheck findings are listed with their age, and a missing record is not silence", async () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
-    expect(region).toHaveTextContent("面板是否完整未通过，2026-12-20 起记录，3 天");
+    expect(region).toHaveTextContent("面板完整性未通过，2026-12-20 起记录，3 天");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
     cleanup();
     serve({ "/operations/health": operationsHealth({ healthcheck: { ...cleanHealthcheck, status: "unknown", reason: "健康检查没有写出记录", generatedAt: null } }) });
@@ -91,13 +91,13 @@ describe("landing page", () => {
       "/operations/health": operationsHealth(),
       "/backtests": [
         { id: "a", name: "retrain", totalReturn: 0.3652, ...withdrawn },
-        { id: "b", standing: "failed", standingReasons: ["研究裁决为未通过"], preregistration: { experiment: "E1", verdict: "FAIL", criteria: ["r2", "r3", "excess"].map((id) => ({ id, passed: false, estimate: 0.01, interval: [-0.1, 0.1] })), sourcePath: "runtime/research/e1/verdict.json" } },
+        { id: "b", standing: "failed", standingReasons: ["研究裁决为未通过"], preregistration: { experiment: "E1", verdict: "FAIL", inconclusive: true, criteria: [{ id: "years", label: "四年为正", passed: false, measured: null }, { id: "excess", label: "超额下限高于 0", passed: false, measured: "超额年化 +1.00 个百分点，95% 区间 -10.00 到 +10.00" }], sourcePath: "runtime/research/e1/verdict.json" } },
       ],
       "/models": [{ id: "m", ...withdrawn }],
     });
     const region = await screen.findByRole("region", { name: "研究结论" });
     await waitFor(() => expect(region).toHaveTextContent("没有策略通过预先登记的检验"));
-    expect(region).toHaveTextContent("3 项标准满足 0 项");
+    expect(region).toHaveTextContent("E1未通过，数据无法判定有没有超额。超额年化 +1.00 个百分点，95% 区间 -10.00 到 +10.00。");
     expect(within(region).getByRole("row", { name: /回测 0 0 1 1/ })).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("36.52");
   });

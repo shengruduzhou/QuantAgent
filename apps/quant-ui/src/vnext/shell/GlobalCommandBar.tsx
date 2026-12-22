@@ -2,14 +2,13 @@ import {
   ArrowsInLineHorizontal,
   CaretDown,
   CircleNotch,
-  Gear,
   HardDrives,
   LockKey,
   MagnifyingGlass,
+  Question,
   ShieldCheck,
   ShieldWarning,
   SidebarSimple,
-  UserCircle,
   WarningCircle,
   WifiHigh,
   WifiSlash,
@@ -64,7 +63,6 @@ export function GlobalCommandBar({
 }: GlobalCommandBarProps): JSX.Element {
   const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status)).length;
   const marketData = operations.health?.datasets.find((item) => item.id === "market_panel")?.coveredThrough;
-  const contexts = Object.entries(activeTab.context).filter((entry): entry is [string, string] => Boolean(entry[1]));
 
   return (
     <header className="vnext-commandbar">
@@ -85,12 +83,7 @@ export function GlobalCommandBar({
         <kbd>⌘K</kbd>
       </button>
 
-      <div className="vnext-context-strip" aria-label="当前工作区上下文">
-        {contexts.slice(0, 3).map(([key, value]) => (
-          <span key={key}><small>{key}</small><strong>{value}</strong></span>
-        ))}
-        <span title="日行情面板覆盖到的最后交易日"><small>行情截至</small><strong>{marketData ?? "未知"}</strong></span>
-      </div>
+      <div className="vnext-market-date" title="日行情面板覆盖到的最后交易日"><small>行情截至</small><strong>{marketData ?? "未知"}</strong></div>
 
       <div className="vnext-system-strip" aria-label="系统与安全状态">
         <PipelineChip view={operations} onOpen={() => openPath("/")} />
@@ -106,8 +99,7 @@ export function GlobalCommandBar({
         <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={density === "compact" ? "当前为紧凑密度" : "当前为舒适密度"}>
           <ArrowsInLineHorizontal size={17} />
         </button>
-        <button type="button" className="vnext-icon-button" onClick={() => openPath("/settings")} aria-label="打开系统设置"><Gear size={17} /></button>
-        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label="打开用户与帮助"><UserCircle size={18} /></button>
+        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label="打开帮助中心" title="帮助中心"><Question size={18} /></button>
       </div>
     </header>
   );

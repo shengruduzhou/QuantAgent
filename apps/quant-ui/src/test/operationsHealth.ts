@@ -31,7 +31,7 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
         blocking: [{ symbol: "600000.SH", reason: "没有停牌证据", sessions: 3, first: "2026-12-18", last: "2026-12-22" }],
       },
       healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, findings: [
-        { id: "panel_integrity", label: "面板是否完整", state: "failed", since: "2026-12-20", days: 3, details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
+        { id: "panel_integrity", label: "面板完整性", state: "failed", since: "2026-12-20", days: 3, details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
       ] },
       nextAction: { text: "补齐这些股票的 K 线。", path: "/runtime?view=data" },
       ...pipeline,

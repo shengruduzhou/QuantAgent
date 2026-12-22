@@ -40,7 +40,7 @@ export function WorkbenchHeader({
       </div>
       <div className="iw-header-context">
         {actions ? <div className="iw-header-actions">{actions}</div> : null}
-        {asOf || context ? <div>{asOf ? <strong>{asOf}</strong> : null}{context ? <span>{context}</span> : null}</div> : null}
+        {asOf || context ? <div className="iw-header-asof">{asOf ? <strong>{asOf}</strong> : null}{context ? <span>{context}</span> : null}</div> : null}
       </div>
     </header>
   );

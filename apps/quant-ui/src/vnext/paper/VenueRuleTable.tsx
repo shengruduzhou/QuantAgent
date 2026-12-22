@@ -13,7 +13,7 @@ function state({ enforced, reading }: VenueRuleRow): { text: string; tone?: stri
 export function VenueRuleTable({ rows }: { rows: VenueRuleRow[] }): JSX.Element {
   return (
     <div className="atlas-scroll-x">
-      <table className="atlas-grid paper-limits" aria-label="纸面账户限额">
+      <table className="atlas-grid" aria-label="纸面账户限额">
         <thead><tr><th scope="col">限额</th><th scope="col" className="num">上限</th><th scope="col" className="num">当前</th><th scope="col">状态</th></tr></thead>
         <tbody>
           {rows.map((row) => {

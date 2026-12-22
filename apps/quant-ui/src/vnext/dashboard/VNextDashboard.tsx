@@ -13,15 +13,16 @@ export function VNextDashboard(): JSX.Element {
     <div className="ops-dashboard">
       <header className="ops-title"><h1>今日总览</h1><span>{today}</span></header>
       <PipelineHealthPanel view={operations} />
-      {operations.health ? (
-        <div className="ops-columns">
-          <DatasetFreshness datasets={operations.health.datasets} />
-          <Deadlines deadlines={operations.health.deadlines} />
+      <div className="ops-columns">
+        <div className="atlas-stack">
+          {operations.health ? <DatasetFreshness datasets={operations.health.datasets} /> : null}
+          <ResearchState />
         </div>
-      ) : null}
-      <div className="ops-columns even">
-        <ResearchState />
-        <div className="atlas-stack"><PaperAccountStrip /><JobsBrief /></div>
+        <div className="atlas-stack">
+          {operations.health ? <Deadlines deadlines={operations.health.deadlines} /> : null}
+          <PaperAccountStrip />
+          <JobsBrief />
+        </div>
       </div>
     </div>
   );

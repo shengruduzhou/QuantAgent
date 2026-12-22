@@ -22,7 +22,6 @@ import "./vnext/styles/workbench.css";
 import "./vnext/styles/paper.css";
 import "./vnext/styles/market.css";
 import "./vnext/styles/factor-intelligence.css";
-import "./vnext/styles/governance.css";
 import "./vnext/styles/strategy.css";
 import "./vnext/styles/fusion.css";
 import "./vnext/styles/runs.css";

@@ -24,10 +24,16 @@ function experiments(backtests: BacktestSummary[]): Preregistration[] {
   return [...seen.values()];
 }
 
+function verdictText({ verdict, criteria, inconclusive }: Preregistration): string {
+  if (verdict !== "FAIL") return verdict === "PASS" ? "通过。" : `${verdict}。`;
+  const measured = criteria.find((criterion) => criterion.passed === false && criterion.measured);
+  return `未通过${inconclusive ? "，数据无法判定有没有超额" : ""}。${measured ? `${measured.measured}。` : ""}`;
+}
+
 export function ResearchState(): JSX.Element {
   const backtests = useApi<BacktestSummary[]>(["backtests"], "/backtests");
   const models = useApi<ModelSummary[]>(["models"], "/models");
-  const runs = backtests.data?.data;
+  const runs = backtests.data?.data?.filter((run) => !run.isReference);
   const judged = experiments(runs ?? []);
   const passed = runs?.filter((run) => run.standing === "passed").length;
   return (
@@ -43,7 +49,7 @@ export function ResearchState(): JSX.Element {
           </tbody>
         </table>
         {judged.map((item) => (
-          <p key={item.sourcePath}><strong>{item.experiment}</strong>{item.verdict === "PASS" ? "通过" : item.verdict === "FAIL" ? "未通过" : item.verdict}{item.criteria.length ? `，${item.criteria.length} 项标准满足 ${item.criteria.filter((criterion) => criterion.passed).length} 项` : ""}<code>{item.sourcePath}</code></p>
+          <p key={item.sourcePath}><strong>{item.experiment}</strong>{verdictText(item)}<code>{item.sourcePath}</code></p>
         ))}
         <Link className="ops-link" to="/backtests">查看回测 <ArrowRight size={12} aria-hidden="true" /></Link>
       </div>

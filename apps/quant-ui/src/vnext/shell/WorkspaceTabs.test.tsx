@@ -10,7 +10,6 @@ const tab: WorkspaceTab = {
   moduleId: "strategy",
   path: "/strategy",
   title: "策略实验室",
-  context: {},
   pinned: false,
   dirty: false,
   status: "idle",
@@ -46,4 +45,16 @@ test("ellipsis exposes visible, actionable tab operations", () => {
   fireEvent.click(menuButton);
   fireEvent.click(screen.getByRole("button", { name: "关闭标签" }));
   expect(closeTab).toHaveBeenCalledWith("strategy");
+});
+
+test("the active tab is scrolled into view when it changes", () => {
+  const scrolled: string[] = [];
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this.textContent ?? ""); };
+  const props = {
+    tabs: [tab, { ...tab, id: "runs", path: "/runs", title: "研究运行" }], canReopen: false, activateTab: vi.fn(), closeTab: vi.fn(), togglePin: vi.fn(),
+    duplicateTab: vi.fn(), closeOtherTabs: vi.fn(), reorderTabs: vi.fn(), reopenLastTab: vi.fn(), setSplit: vi.fn(), openLauncher: vi.fn(),
+  };
+  const view = render(<WorkspaceTabs {...props} activeTabId="strategy" />);
+  view.rerender(<WorkspaceTabs {...props} activeTabId="runs" />);
+  expect(scrolled).toEqual(["策略实验室", "研究运行"]);
 });

@@ -44,43 +44,47 @@ function Fact({ label, children }: { label: string; children: ReactNode }): JSX.
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-function BacktestFacts({ run }: { run: BacktestSummary }): JSX.Element {
+function Verdict({ run }: { run: BacktestSummary }): JSX.Element {
   const experiment = run.preregistration;
   return (
-    <aside className="atlas-stack" aria-label="回测证据">
-      <section className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined}>
-        <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[run.standing].label}</small></header>
-        <div className="atlas-surface-body">
-          <ul className="reason-list">{run.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-          {experiment ? (
-            <dl className="atlas-facts">
-              <Fact label="预登记实验">{experiment.experiment}</Fact>
-              {experiment.criteria.map((item) => (
-                <Fact key={item.id} label={item.passed === null ? "未评估" : item.passed ? "通过" : "未通过"}>
-                  <code>{item.id}</code>
-                  {item.estimate === null ? null : <small>估计 {formatNumber(item.estimate, 4)}{item.interval ? `，95% 区间 ${formatNumber(item.interval[0], 4)} 到 ${formatNumber(item.interval[1], 4)}` : ""}</small>}
-                </Fact>
-              ))}
-            </dl>
-          ) : null}
-        </div>
-      </section>
-      <section className="atlas-surface">
-        <header className="atlas-surface-header"><h3>口径</h3></header>
-        <div className="atlas-surface-body">
+    <aside className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
+      <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[run.standing].label}</small></header>
+      <div className="atlas-surface-body">
+        <ul className="reason-list">
+          {run.isReference ? <li>这是实验的等权对照组合，不是策略</li> : null}
+          {run.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}
+          {experiment?.inconclusive ? <li>区间包含 0：数据无法判定有没有超额，不等于证明了没有</li> : null}
+        </ul>
+        {experiment ? (
           <dl className="atlas-facts">
-            <Fact label="成交时点">{run.timingCanonical ? "信号日的下一个交易日成交" : "修复前的时钟"}</Fact>
-            <Fact label="基准">{benchmarkName(run)}{run.benchmark?.mode.startsWith("universe_equal_weight") ? <small>含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。</small> : null}</Fact>
-            <Fact label="成本">{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : "没有记录成本"}</Fact>
-            <Fact label="初始资金">{run.initialCash === null ? "未记录" : `${formatCompact(run.initialCash)} 元`}</Fact>
-            <Fact label="持仓数">{run.namesHeld === null ? "未记录" : `${formatNumber(run.namesHeld, 0)} 只`}</Fact>
-            <Fact label="数据可信度">{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
-            <Fact label="产物目录"><code>{run.path}</code></Fact>
-            {experiment ? <Fact label="裁决文件"><code>{experiment.sourcePath}</code></Fact> : null}
+            <Fact label="预登记实验">{experiment.experiment}</Fact>
+            {experiment.criteria.map((item) => (
+              <Fact key={item.id} label={item.passed === null ? "未评估" : item.passed ? "通过" : "未通过"}>{item.label}{item.measured ? <small>{item.measured}</small> : null}</Fact>
+            ))}
+            <Fact label="裁决文件"><code>{experiment.sourcePath}</code></Fact>
           </dl>
-        </div>
-      </section>
+        ) : null}
+      </div>
     </aside>
+  );
+}
+
+function Basis({ run }: { run: BacktestSummary }): JSX.Element {
+  return (
+    <section className="atlas-surface" aria-label="口径">
+      <header className="atlas-surface-header"><h3>口径</h3></header>
+      <div className="atlas-surface-body">
+        <dl className="atlas-facts" data-columns="2">
+          <Fact label="成交时点">{run.timingCanonical ? "信号日的下一个交易日成交" : "修复前的时钟"}</Fact>
+          <Fact label="基准">{benchmarkName(run)}{run.benchmark?.mode.startsWith("universe_equal_weight") ? <small>含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。</small> : null}</Fact>
+          <Fact label="成本">{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : "没有记录成本"}</Fact>
+          <Fact label="初始资金">{run.initialCash === null ? "未记录" : `${formatCompact(run.initialCash)} 元`}</Fact>
+          <Fact label="持仓数">{run.namesHeld === null ? "未记录" : `${formatNumber(run.namesHeld, 0)} 只`}</Fact>
+          <Fact label="数据可信度">{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
+          <Fact label="产物目录"><code>{run.path}</code></Fact>
+        </dl>
+      </div>
+    </section>
   );
 }
 
@@ -111,9 +115,10 @@ function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
                     : <StateView state="error" title="读不到净值" detail={equity.error?.message ?? "净值文件是空的。"} />}
             </div>
           </section>
+          <Basis run={run} />
           {run.capabilities.trades ? <BacktestOrders key={run.id} backtestId={run.id} /> : null}
         </div>
-        <BacktestFacts run={run} />
+        <Verdict run={run} />
       </div>
     </>
   );

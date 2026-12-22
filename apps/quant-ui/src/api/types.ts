@@ -657,8 +657,9 @@ export interface StandingFields {
 export interface Preregistration {
   experiment: string;
   verdict: string;
-  /** Estimates and intervals exactly as the experiment recorded them. */
-  criteria: Array<{ id: string; passed: boolean | null; estimate: number | null; interval: [number, number] | null }>;
+  /** It failed on an interval that contains zero: the data cannot tell. */
+  inconclusive: boolean;
+  criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
   sourcePath: string;
 }
 

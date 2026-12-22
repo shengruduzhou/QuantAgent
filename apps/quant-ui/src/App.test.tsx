@@ -81,7 +81,7 @@ test("opens QuantAgent help internally from the VNext command bar", async () => 
   installFetchMock();
   renderApp("/");
 
-  fireEvent.click(await screen.findByRole("button", { name: "打开用户与帮助" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开帮助中心" }));
   expect(await screen.findByRole("heading", { name: "帮助中心" })).toBeInTheDocument();
   expect(document.querySelector('a[href^="http"]')).toBeNull();
 });

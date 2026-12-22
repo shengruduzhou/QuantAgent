@@ -1,222 +1,94 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import { GovernancePage } from "./GovernancePage";
+import { GovernancePage, type GovernanceStatus } from "./GovernancePage";
+import { readinessState, type ReadinessCard } from "./readiness";
 
 afterEach(() => {
   cleanup();
-  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-const NOT_READY: unknown = {
-  shadow: {
-    status: "ready",
-    decision: "SHADOW_TEST_ACCUMULATING",
-    validDays: 2,
-    requiredDays: 7,
-    validDates: ["2026-07-21", "2026-07-22"],
-    excludedDates: [{ date: "2026-07-17", reason: "data_status=FAILED;failed_job_count=1" }],
-    nextExpectedValidDate: "2026-07-23",
-    ledgerChainValid: true,
-    ledgerRecordsTotal: 11,
-    fidelityCertificatePasses: true,
-    fidelityCertificateHash: "37193bb82a477",
-    unblindOrNonRoutineAccesses: 0,
-    certificateWritten: false,
-  },
-  s4: {
-    status: "ready",
-    decision: "S4_BATCH_REPLAY_READY",
-    exactReproduction: true,
-    deterministic: true,
-    archivedInputsComplete: true,
-    refitCutoffsReplayed: 26,
-    semanticsChanged: false,
-    freshAccess: false,
-    reverified: true,
-    codeOrTraceHashChanged: false,
-  },
-  u0: {
-    status: "ready",
-    dataReadinessState: "FULL_UNIVERSE_DATA_NOT_READY_COVERAGE",
-    trainingPermitted: false,
-    gatePass: { integration: true, provider: true, identity: true, coverage: false, quality: true, pit: false },
-    missingEvidence: [],
-    coverageByBoard: {
-      SH_Main: { covered: 232, total: 1848 },
-      SZ_Main: { covered: 275, total: 1661 },
-      ChiNext: { covered: 571, total: 1441 },
-      STAR: { covered: 613, total: 614 },
-      BSE: { covered: 329, total: 330 },
-    },
-    coverageByStatus: { listed: { covered: 2004, total: 5533 }, delisted: { covered: 226, total: 361 } },
-    boardsAbsent: [],
-    coveredSecurities: 2020,
-    masterSecurities: 5894,
-    coverageShare: 0.3427,
-    notYetAcquired: 3874,
-    identity: { securities: 5894, bseCurrent920: 330, bseLegacyCodes: 0, delistedInMaster: 361, symbolNormalisation: "PASS" },
-    provider: {
-      servingProvidersByFamily: { daily_bars: ["tickflow", "tencent"], adjust_factors: ["sina"], minute_bars: ["tencent"] },
-      familiesWithoutProvider: [],
-      fallbackProvidersExercised: true,
-      fallbackSymbolsServed: 128,
-      environmentBlockers: [{ provider: "baostock", detail: "TCP 10030 unreachable" }],
-    },
-    quality: {
-      verdicts: { adjustment_is_raw: "PASS", volume_unit_is_shares: "PASS" },
-      failures: [],
-      notRun: ["intraday_to_daily_reconciliation"],
-      adjustmentMethod: "none (raw traded prices) — verified against an independent provider",
-      volumeUnit: "shares",
-      amountUnit: "CNY",
-      amountCoverage: 1.0,
-    },
-    pitFieldAvailability: {
-      st_intervals: "BLOCKED_BY_DATA — current state AVAILABLE (333 names)",
-      suspension_intervals: "AVAILABLE — 460 vendor-dated halts",
-      corporate_action_identity: "AVAILABLE — 36155 ex-rights factor records",
-    },
-    blockedPitFields: ["st_intervals"],
-    suspensionCoverageWindow: ["20251029", "20260724"],
-    panel: {
-      sha256: "abc123",
-      rows: 2769268,
-      symbols: 2020,
-      dateRange: ["1990-12-19", "2026-07-24"],
-      sessionGapsSuspended: 523,
-      sessionGapsUnexplained: 44542,
-      servingProviderCounts: { tickflow: 128, tickflow_h032c_staging: 1892 },
-    },
-  },
-  ashareFoundation: {
-    status: "ready",
-    capability: {
-      probes: 71,
-      supportedProbes: 32,
-      providersWithAnySupport: ["sina", "tencent", "tickflow"],
-      servingProvidersByFamily: { daily_bars: ["tickflow", "tencent"], l2_depth: [] },
-      familiesWithoutAnyProvider: ["l2_depth"],
-      blockers: [{ provider: "baostock", dataset_family: "transport", status: "BLOCKED_BY_ENVIRONMENT", detail: "port 10030" }],
-      environment: { platform: "Linux", egress: "TCP 80/443 only" },
-    },
-    securityMaster: { securities: 5894, byBoard: { BSE: 330 }, byStatus: { listed: 5533, delisted: 361 }, currentStNames: 333, delistingDateCoverage: 361 },
-    intraday: { frequencyMinutes: 5, symbolsWithBars: 180, rows: 57600, symbolSessions: 1200, servingProviders: { tencent: 180 }, depthLimitation: "public feeds serve a rolling intraday window only" },
-    adjustmentForensics: {
-      results: [
-        { label: "u0/panel/daily_bars_raw.parquet", events_tested: 1853, sign_agreement: 0.945, verdict: "RAW" },
-        { label: "legacy panel · source_track=frozen_cohort", events_tested: 9407, sign_agreement: 0.5316, verdict: "ADJUSTED_OR_MIXED" },
-      ],
-    },
-    validation: { panelRows: 2769268, panelSymbols: 2020, dateRange: ["1990-12-19", "2026-07-24"], verdicts: { PASS: 20, WARN: 2 } },
-  },
-  u0BarPit: {
-    status: "ready",
-    barReadiness: { decision: "U0_BAR_NOT_READY_COVERAGE", gatePass: { identity: true, provider: true, coverage: false, quality: false }, coveredByBoard: { BSE: 54, STAR: 24 }, boardsAbsent: [], fetchableBacklog: 936, panelSha256: "abc123" },
-    strictPitReadiness: { decision: "FULL_UNIVERSE_DATA_NOT_READY_PIT", trainingPermitted: false, blockedPitFields: ["st_intervals", "suspension_intervals", "delisting_intervals", "corporate_action_identity"] },
-    pitSourceAudit: { st_intervals: "ALTERNATIVE_SOURCE_REQUIRED", corporate_action_identity: "ALTERNATIVE_SOURCE_REQUIRED" },
-    tickflowBenchmark: { sdkVersion: "0.1.22", count10000Works: true, batchEntitled: false, measuredRatePerMin: 10, recommendedPath: "single get(count=10000)", old100BarCause: "MISSING count PARAMETER" },
-    bseIdentity: { decision: "BSE_IDENTITY_CURRENT_RESOLVED", authoritativeCount: 329, masterCount: 327, truePlaceholders: [], missingFromMaster: ["920079", "920117"] },
-    pitMetadataSourcing: { closedFields: ["price_limit_regimes", "ipo_special_limit_intervals", "delisting_intervals"], blockedFields: ["st_intervals", "suspension_intervals", "corporate_action_identity"], delistingDatesSourced: 367 },
-    reconciliation: { supplementalAdditions: 2, supplementalSymbols: ["920079.BJ", "920117.BJ"], dualIdentityCollisions: 0, starCovered: 24, starTotal: 613 },
-  },
-  lineage: {
-    status: "ready",
-    headCommit: "731e61172121b5338a6f7e7d655d59432ccac6d0",
-    originMainCommit: "731e61172121b5338a6f7e7d655d59432ccac6d0",
-    headEqualsOriginMain: true,
-    h030RemotelyRecoverable: true,
-    overlappingFiles: ["tests/test_h030_operational_gates.py"],
-    expectedConflictAreas: [],
-    integrationBranch: "agent/h031-vnext-integration",
-  },
-  governedCommands: [
-    { commandId: "validate-shadow-days", type: "governance", requiresNetwork: false, parameters: ["quiet"] },
-    { commandId: "backfill-u0-market-panel", type: "data", requiresNetwork: true, parameters: ["allow_network", "max_minutes"] },
-  ],
-  blinding: "existence + gate level only",
-};
+const card = (key: string, state: string, reasons: string[], evidence: Record<string, unknown> = {}): ReadinessCard => ({ key, label: key, state, severity: "x", reasons, evidence });
 
-function renderWith(payload: unknown): void {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(
-    JSON.stringify({ status: "ready", data: payload, issues: [] }),
-    { status: 200, headers: { "Content-Type": "application/json" } },
-  )));
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const CARDS = [
+  card("orderRisk", "WIRED", ["wiring_presence_is_not_a_runtime_pass"]),
+  card("reconciliation", "NOT_CERTIFIED", ["runtime_evidence_missing:not_found"], { path: "runtime/certificates/reconciliation.json" }),
+  card("modelTrust", "BLOCKED", ["pbo_above_0.25:0.886", "spa_p_value_above_0.05:missing", "a_rule_added_later:7"], { manifest: "repo/configs/live_model_trust.json" }),
+];
+
+const EVIDENCE = {
+  blindTest: {
+    status: "ready", recordedAt: "2026-12-22T18:45:01+09:00", validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07",
+    ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0,
+    firstRead: { requiredSessions: 120, panelIntegrity: "failed", sourcePath: "configs/preregistered_evals.json" },
+    sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
+  },
+  dataset: {
+    status: "ready", certificate: "FULL_UNIVERSE_GOLD_READY", generatedAt: "2026-10-03T18:51:58+00:00", rows: 10_561_245, symbols: 5790,
+    dateRange: ["2016-01-04", "2026-07-23"], checks: 12, failedChecks: [], trainingPermitted: true, researchClaimsPermitted: false,
+    stUncoveredExchanges: ["BJ", "SH"], sourcePath: "runtime/data/gold/full_universe_r29/quality_certificate.json",
+  },
+} satisfies GovernanceStatus;
+
+function show(evidence: unknown = EVIDENCE, readiness: { status: number; cards?: ReadinessCard[] } = { status: 200, cards: CARDS }): void {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const production = String(url).includes("production-readiness");
+    return new Response(JSON.stringify({ status: "ready", data: production ? { cards: readiness.cards } : evidence, issues: [] }), {
+      status: production ? readiness.status : 200, headers: { "Content-Type": "application/json" },
+    });
+  }));
   render(
     <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <GovernancePage />
-      </QueryClientProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GovernancePage /></QueryClientProvider>
     </MemoryRouter>,
   );
 }
 
-test("renders governed operational state without any candidate performance", async () => {
-  renderWith(NOT_READY);
-  expect(await screen.findByText("运营治理总览")).toBeInTheDocument();
-  // shadow accumulating count is shown (metric strip + panel fact)
-  expect(screen.getAllByText("2 / 7").length).toBeGreaterThan(0);
-  // U0 state and absent boards are surfaced honestly
-  expect(screen.getAllByText("FULL_UNIVERSE_DATA_NOT_READY_COVERAGE").length).toBeGreaterThan(0);
-  // survivorship is surfaced from the coverage matrix, not a hardcoded claim
-  expect(screen.getByText(/226\/361 有行情/)).toBeInTheDocument();
-  // the declared adjustment convention and units are shown, and the forensic
-  // verdict that proves them is rendered next to the legacy mixed-panel result
-  expect(screen.getByText(/raw traded prices/)).toBeInTheDocument();
-  expect(screen.getByText(/RAW · 符号一致率 0.945/)).toBeInTheDocument();
-  expect(screen.getByText(/ADJUSTED_OR_MIXED/)).toBeInTheDocument();
-  // uncovered securities are stated as a number, never rounded away
-  expect(screen.getByText(/2020 \/ 5894/)).toBeInTheDocument();
-  expect(screen.getByText("3874")).toBeInTheDocument();
-  // a dataset family with no provider is rendered as a blocker, not omitted
-  expect(screen.getByText(/baostock · transport/)).toBeInTheDocument();
-  // H-032B: bar vs strict-PIT decisions shown separately, benchmark + BSE identity
-  expect(screen.getByText("U0_BAR_NOT_READY_COVERAGE")).toBeInTheDocument();
-  expect(screen.getAllByText("FULL_UNIVERSE_DATA_NOT_READY_PIT").length).toBeGreaterThan(0);
-  expect(screen.getByText("BSE_IDENTITY_CURRENT_RESOLVED")).toBeInTheDocument();
-  // H-032C: PIT delisting closure + reconciliation surfaced
-  expect(screen.getByText("367")).toBeInTheDocument();
-  expect(screen.getByText(/price_limit_regimes/)).toBeInTheDocument();
+test("the worst condition comes first, with its reasons in plain words", async () => {
+  show();
+  const rows = within(await screen.findByRole("table", { name: "上线条件" })).getAllByRole("row").slice(1);
+  expect(rows.map((row) => row.textContent?.slice(0, 5))).toEqual(["可信的模型", "逐单风控没", "券商对账没"]);
+  expect(within(rows[0]).getByText("不满足")).toBeInTheDocument();
+  expect(within(rows[0]).getByText("过拟合概率（PBO）0.886，上限 0.25")).toBeInTheDocument();
+  expect(within(rows[0]).getByText("优越性检验（SPA）p 值没有记录，上限 0.05")).toBeInTheDocument();
+  expect(within(rows[0]).getByText("a_rule_added_later:7")).toBeInTheDocument(); // an unknown rule is never dropped
+  expect(within(rows[2]).getByText("没有证据")).toBeInTheDocument();
+});
 
-  // NO performance token may appear as a standalone word in the DOM
-  // (word boundaries avoid false positives such as "nav" inside "unavailable").
-  const text = document.body.textContent?.toLowerCase() ?? "";
-  for (const banned of ["nav", "sharpe", "cagr", "drawdown", "calmar", "sortino", "pnl"]) {
-    expect(new RegExp(`\\b${banned}\\b`).test(text)).toBe(false);
+test("only a certified state reads as satisfied", () => {
+  for (const state of ["BLOCKED", "NOT_CERTIFIED", "NOT_CONFIGURED", "WIRED", "EXPIRED", "INVALID", "KILLED", "NOT_ARMED", "ARMED", "A_NEW_STATE"]) {
+    expect(readinessState(card("x", state, [])).tone, state).not.toBe("success");
   }
+  expect(readinessState(card("x", "CLEAN", [])).tone).toBe("success");
 });
 
-test("full-universe training control stays disabled until FULL_UNIVERSE_DATA_READY", async () => {
-  renderWith(NOT_READY);
-  const button = await screen.findByRole("button", { name: "全宇宙训练" });
-  expect(button).toBeDisabled();
-  expect(screen.getByText(/该控制保持禁用/)).toBeInTheDocument();
+test("incomplete data forbids the first read, and complete data does not grant it", async () => {
+  show();
+  expect((await screen.findByText("首次揭盲")).nextSibling?.textContent).toMatch(/^还不能.*面板完整性没有通过/);
+  expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
+  cleanup();
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, panelIntegrity: "ok" } } });
+  expect((await screen.findByText("首次揭盲")).nextSibling?.textContent).toMatch(/^等待人工裁决/);
 });
 
-test("training control enables only when readiness is verified", async () => {
-  const ready = JSON.parse(JSON.stringify(NOT_READY));
-  ready.u0.dataReadinessState = "FULL_UNIVERSE_DATA_READY";
-  ready.u0.trainingPermitted = true;
-  ready.u0.gatePass = { integration: true, provider: true, coverage: true, pit: true };
-  ready.u0.boardsAbsent = [];
-  renderWith(ready);
-  const button = await screen.findByRole("button", { name: "全宇宙训练" });
-  await waitFor(() => expect(button).not.toBeDisabled());
+test("what was not recorded is not shown as zero or as passed", async () => {
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: null, ledgerChainValid: null, validDays: null } });
+  expect((await screen.findByText("非例行访问")).nextSibling?.textContent).toBe("没有审计");
+  expect(screen.getByText("账本").nextSibling?.textContent).toMatch(/^未记录/);
+  expect(screen.getByText("有效交易日").nextSibling?.textContent).toMatch(/^未记录/);
 });
 
-test("exposes no free-form shell or credential input field", async () => {
-  renderWith(NOT_READY);
-  await screen.findByText("运营治理总览");
-  // governed contract: the surface submits allowlisted commands, never raw shell
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(document.querySelector("input[type=password]")).toBeNull();
+test("a missing record is unknown and names the file", async () => {
+  show({ ...EVIDENCE, dataset: { status: "unknown", reason: "没有质量证书", sourcePath: "runtime/x.json" } });
+  expect(await screen.findByText("未知：没有质量证书。")).toBeInTheDocument();
+  expect(screen.getByText("runtime/x.json")).toBeInTheDocument();
+  expect(screen.queryByText("可以")).toBeNull();
 });
 
-test("shows an explicit unavailable state when a manifest is missing", async () => {
-  const partial = JSON.parse(JSON.stringify(NOT_READY));
-  partial.shadow = { status: "unavailable", reason: "shadow_day_registry.json not found; run validate-shadow-days" };
-  renderWith(partial);
-  expect(await screen.findByText("影子注册表尚未生成")).toBeInTheDocument();
+test("unreadable conditions are an error, not an empty list of problems", async () => {
+  show(EVIDENCE, { status: 500 });
+  expect(await screen.findByText("读不到上线条件")).toBeInTheDocument();
+  expect(screen.getByText(/读不到不代表满足/)).toBeInTheDocument();
 });

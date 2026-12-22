@@ -71,17 +71,13 @@
 
 /* ------------------------------------------------------- supporting blocks */
 
-.vnext-shell .ops-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--vnx-space-4); align-items: start; }
-.vnext-shell .ops-columns.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.vnext-shell .ops-columns { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: var(--vnx-space-4); align-items: start; }
 
-.vnext-shell .ops-table { font-size: var(--vnx-text-body); }
-.vnext-shell .ops-table tbody th { position: static; padding: var(--vnx-space-2) var(--vnx-space-3); background: none; border-bottom-color: var(--vnx-line-soft); font-size: var(--vnx-text-body); letter-spacing: 0; text-transform: none; white-space: normal; color: var(--vnx-text); }
 .vnext-shell .ops-table { table-layout: fixed; }
 .vnext-shell .ops-table th:nth-child(1) { width: 40%; }
 .vnext-shell .ops-table th:nth-child(3) { width: 116px; }
 .vnext-shell .ops-table tbody th code { display: block; overflow: hidden; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .vnext-shell .ops-table td.num { white-space: nowrap; color: var(--vnx-text); }
-.vnext-shell .ops-table td small { display: block; }
 
 .vnext-shell .ops-deadlines,
 .vnext-shell .ops-jobs { margin: 0; padding: 0; list-style: none; }
@@ -97,19 +93,16 @@
 .vnext-shell .ops-paper { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
 .vnext-shell .ops-research p strong { margin-right: var(--vnx-space-2); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research p code { display: block; }
-.vnext-shell .ops-research .atlas-grid { font-size: var(--vnx-text-body); }
-.vnext-shell .ops-research tbody th { position: static; background: none; font-size: var(--vnx-text-body); letter-spacing: 0; text-transform: none; }
 .vnext-shell .ops-research tbody th a { color: var(--vnx-primary); }
 .vnext-shell .ops-research td.num { font-size: var(--vnx-text-lead); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research td[data-zero="true"] { color: var(--vnx-muted); }
 
-.vnext-shell .ops-paper dl { display: grid; grid-template-columns: repeat(4, minmax(0, auto)); gap: var(--vnx-space-3); margin: 0; }
+.vnext-shell .ops-paper dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-3); margin: 0; }
 .vnext-shell .ops-paper dt { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .ops-paper dd { margin: 0; font-size: var(--vnx-text-lead); font-variant-numeric: tabular-nums; color: var(--vnx-text-bright); }
 
 @media (max-width: 1080px) {
   .vnext-shell .ops-columns,
-  .vnext-shell .ops-columns.even,
   .vnext-shell .ops-cause { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -118,7 +111,6 @@
   .vnext-shell .ops-pipeline > * { padding: var(--vnx-space-3) var(--vnx-space-4); }
   .vnext-shell .ops-stages { grid-template-columns: minmax(0, 1fr); }
   .vnext-shell .ops-stages li span { flex-direction: row; gap: var(--vnx-space-2); align-items: baseline; }
-  .vnext-shell .ops-paper dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vnext-shell .ops-table td:nth-child(2),
   .vnext-shell .ops-table th:nth-child(2) { display: none; }
   .vnext-shell .ops-table th:nth-child(1) { width: auto; }

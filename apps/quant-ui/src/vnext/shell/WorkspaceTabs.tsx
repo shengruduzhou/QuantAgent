@@ -33,7 +33,11 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const activeRef = useRef<HTMLDivElement | null>(null);
   const menuTab = props.tabs.find((tab) => tab.id === menuTabId);
+
+  // On a narrow screen the strip scrolls; the page being read must stay in it.
+  useEffect(() => activeRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }), [props.activeTabId]);
 
   useEffect(() => {
     if (!menuTabId) return;
@@ -65,10 +69,11 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
         {props.tabs.map((tab) => {
           const module = moduleForVNextPath(tab.path);
           const Icon = module.icon;
-          const context = Object.values(tab.context).find(Boolean);
+          const symbol = new URL(tab.path, window.location.origin).searchParams.get("symbol");
           return (
             <div
               key={tab.id}
+              ref={tab.id === props.activeTabId ? activeRef : undefined}
               className={`vnext-workspace-tab ${tab.id === props.activeTabId ? "active" : ""} ${tab.id === props.splitTabId ? "split" : ""}`}
               draggable
               onDragStart={() => setDraggedTabId(tab.id)}
@@ -84,7 +89,7 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
             >
               <button type="button" className="vnext-tab-main" onClick={() => props.activateTab(tab.id)} title={tab.path}>
                 {tab.pinned ? <LockSimple size={12} /> : <Icon size={14} />}
-                <span><strong>{tab.title}</strong>{context ? <small>{context}</small> : null}</span>
+                <span><strong>{tab.title}</strong>{symbol ? <small>{symbol}</small> : null}</span>
                 {tab.dirty ? <i title="未保存更改" /> : null}
                 {tab.status !== "idle" ? <em className={`state-${tab.status}`}>{tab.status}</em> : null}
               </button>

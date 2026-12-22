@@ -13,7 +13,7 @@ const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standi
 const control = backtest("control", { name: "r0", isReference: true, standing: "failed", standingReasons: ["没有达到预先登记的标准"] });
 const strategy = backtest("strategy", {
   name: "strategy", standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", criteria: [{ id: "excess", passed: false, estimate: 0.0226, interval: [-0.069, 0.1063] }] },
+  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 -6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -104,10 +104,11 @@ test("when every run is withdrawn, the page has no result to show", async () => 
 
 test("a failed verdict shows its estimate and interval, and the benchmark its caveat", async () => {
   open([strategy]);
-  const facts = await screen.findByRole("complementary", { name: "回测证据" });
+  const facts = await screen.findByRole("complementary", { name: "结论" });
   expect(facts).toHaveTextContent("E1_ECON_C32");
-  expect(facts).toHaveTextContent("估计 0.0226，95% 区间 -0.0690 到 0.1063");
-  expect(facts).toHaveTextContent("含当天买不到的股票");
+  expect(facts).toHaveTextContent("超额下限高于 0+2.26 个百分点，95% 区间 -6.90 到 +10.63");
+  expect(facts).toHaveTextContent("数据无法判定有没有超额");
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("含当天买不到的股票");
 });
 
 test("a cost the run did not record is not a zero", async () => {
@@ -116,7 +117,7 @@ test("a cost the run did not record is not a zero", async () => {
   const metric = (label: string) => screen.getByText(label, { selector: ".iw-metric *" }).closest(".iw-metric");
   expect(metric("总成本（元）")).toHaveTextContent("未记录");
   expect(metric("日均换手")).toHaveTextContent("未记录");
-  expect(screen.getByRole("complementary", { name: "回测证据" })).toHaveTextContent("没有记录成本");
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("没有记录成本");
 });
 
 test("orders list what could not be filled, count every outcome, and filter by code", async () => {

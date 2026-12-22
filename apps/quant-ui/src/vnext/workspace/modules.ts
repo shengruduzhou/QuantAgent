@@ -50,7 +50,7 @@ export const vnextModules: VNextModule[] = [
   { id: "paper", path: "/paper", label: "纸面账户", caption: "净值 限额 熔断", group: "trading", icon: Wallet, keywords: "paper account risk limit kill switch exposure position execution t+1 纸面 账户 风控 限额 熔断 持仓 执行" },
   { id: "council", path: "/council", label: "决策议事会", caption: "复核与否决", group: "control", icon: Gavel, keywords: "council agent veto override audit evidence 议事会 否决 推翻 审计" },
   { id: "runtime", path: "/runtime", label: "数据与产物", caption: "数据 产物 血缘 清理", group: "control", icon: Database, keywords: "runtime artifact catalog cleanup data dataset provider coverage quarantine lineage pipeline 数据 产物 血缘 清理" },
-  { id: "governance", path: "/governance", label: "运营治理", caption: "闸门与就绪度", group: "control", icon: ShieldStar, keywords: "governance shadow lineage readiness operations 治理 影子 就绪" },
+  { id: "governance", path: "/governance", label: "上线条件", caption: "闸门 盲测 认证数据", group: "control", icon: ShieldStar, keywords: "governance live readiness blind test certificate gate 上线 实盘 条件 治理 盲测 揭盲 证书 闸门" },
   { id: "settings", path: "/settings", label: "数据源密钥", caption: "连接状态", group: "control", icon: Gear, keywords: "settings system connection api key credential 设置 连接 密钥" },
   { id: "help", path: "/help", label: "帮助中心", caption: "使用说明", group: "control", icon: Question, keywords: "help keyboard guide 帮助" },
 ];
@@ -74,16 +74,4 @@ export function currentPath(path: string): string {
 export function moduleForVNextPath(path: string): VNextModule {
   const { pathname } = new URL(path, window.location.origin);
   return vnextModules.find((module) => module.path === pathname) ?? vnextModules[0];
-}
-
-export function contextForPath(path: string) {
-  const url = new URL(path, window.location.origin);
-  const read = (key: string): string | undefined => url.searchParams.get(key) ?? undefined;
-  return {
-    symbol: read("symbol"),
-    experiment: read("experiment"),
-    run: read("run") ?? read("runId"),
-    model: read("model") ?? read("modelId"),
-    artifact: read("artifact") ?? read("query"),
-  };
 }

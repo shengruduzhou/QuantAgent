@@ -4,22 +4,11 @@ export type WorkspaceDockTab = "tasks" | "logs" | "alerts" | "events" | "resourc
 export type WorkspaceSplitDirection = "right" | "bottom";
 export type WorkspaceTabStatus = "idle" | "loading" | "error";
 
-export interface WorkspaceEntityContext {
-  symbol?: string;
-  experiment?: string;
-  run?: string;
-  model?: string;
-  portfolio?: string;
-  account?: string;
-  artifact?: string;
-}
-
 export interface WorkspaceTab {
   id: string;
   moduleId: string;
   path: string;
   title: string;
-  context: WorkspaceEntityContext;
   pinned: boolean;
   dirty: boolean;
   status: WorkspaceTabStatus;

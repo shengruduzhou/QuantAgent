@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { contextForPath, currentPath, moduleForVNextPath } from "./modules";
+import { currentPath, moduleForVNextPath } from "./modules";
 import type {
   SavedWorkspaceState,
   WorkspaceDockTab,
@@ -34,7 +34,6 @@ function createTab(path: string, pinned = false): WorkspaceTab {
     moduleId: module.id,
     path: normalizedPath,
     title: module.label,
-    context: contextForPath(normalizedPath),
     pinned,
     dirty: false,
     status: "idle",
@@ -73,7 +72,6 @@ function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
     path,
     moduleId: module.id,
     title: module.label,
-    context: contextForPath(path),
     pinned: Boolean(tab.pinned),
     dirty: Boolean(tab.dirty),
     status: ["idle", "loading", "error"].includes(tab.status) ? tab.status : "idle",
@@ -146,11 +144,7 @@ export function useWorkspaceStore() {
       if (active?.moduleId === routeModule.id) {
         return {
           ...current,
-          tabs: current.tabs.map((tab) => tab.id === active.id ? {
-            ...tab,
-            path: routePath,
-            context: contextForPath(routePath),
-          } : tab),
+          tabs: current.tabs.map((tab) => tab.id === active.id ? { ...tab, path: routePath } : tab),
         };
       }
       const tab = createTab(routePath, routePath === "/");
