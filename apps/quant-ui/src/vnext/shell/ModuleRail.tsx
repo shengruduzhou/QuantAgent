@@ -18,12 +18,11 @@ interface ModuleRailProps {
   expanded: boolean;
   activeModuleId: string;
   jobs: JobSummary[];
-  riskEventCount: number;
   onToggle: () => void;
   openPath: (path: string) => void;
 }
 
-export function ModuleRail({ expanded, activeModuleId, jobs, riskEventCount, onToggle, openPath }: ModuleRailProps): JSX.Element {
+export function ModuleRail({ expanded, activeModuleId, jobs, onToggle, openPath }: ModuleRailProps): JSX.Element {
   const [favorites, setFavorites] = useState(loadFavorites);
   const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status));
   const favoriteModules = useMemo(() => favorites.map((id) => vnextModules.find((module) => module.id === id)).filter((module): module is VNextModule => Boolean(module)), [favorites]);
@@ -41,8 +40,7 @@ export function ModuleRail({ expanded, activeModuleId, jobs, riskEventCount, onT
   const badgeFor = (module: VNextModule): number => {
     if (module.id === "training") return activeJobs.filter((job) => job.type === "train").length;
     if (module.id === "backtest") return activeJobs.filter((job) => job.type === "backtest").length;
-    if (module.id === "tasks") return activeJobs.length;
-    if (module.id === "risk") return riskEventCount;
+    if (module.id === "settings") return activeJobs.length;
     return 0;
   };
 
@@ -66,9 +64,9 @@ export function ModuleRail({ expanded, activeModuleId, jobs, riskEventCount, onT
 
   return (
     <aside className="vnext-module-rail" aria-label="QuantAgent 模块栏">
-      <div className="vnext-rail-brand"><span>QA</span>{expanded ? <strong>Institutional<br />Workstation</strong> : null}</div>
+      <div className="vnext-rail-brand"><span>QA</span>{expanded ? <strong>QuantAgent<br />研究工作站</strong> : null}</div>
       <nav>
-        {favoriteModules.length ? <section><h2>{expanded ? "FAVORITES" : "★"}</h2>{favoriteModules.map((module) => renderModule(module, true))}</section> : null}
+        {favoriteModules.length ? <section><h2>{expanded ? "收藏" : "★"}</h2>{favoriteModules.map((module) => renderModule(module, true))}</section> : null}
         {vnextModuleGroups.map((group) => (
           <section key={group.id}>
             <h2>{expanded ? group.label : group.label.slice(0, 1)}</h2>
@@ -79,9 +77,9 @@ export function ModuleRail({ expanded, activeModuleId, jobs, riskEventCount, onT
       <footer>
         <button type="button" onClick={onToggle} aria-label={expanded ? "收起模块栏" : "展开模块栏"}>
           {expanded ? <CaretLeft size={16} /> : <CaretRight size={16} />}
-          {expanded ? <span>Collapse rail</span> : null}
+          {expanded ? <span>收起</span> : null}
         </button>
-        {expanded ? <small>RESEARCH / PAPER ONLY</small> : null}
+        {expanded ? <small>仅研究与纸面交易</small> : null}
       </footer>
     </aside>
   );

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { operationsHealth } from "./test/operationsHealth";
 
 vi.mock("./components/EChart", () => ({
   EChart: () => <div data-testid="chart" />,
@@ -15,31 +16,10 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
 });
 
-const overview = {
-  modelStatus: "ready",
-  latestModel: null,
-  latestBacktest: null,
-  latestSelection: null,
-  stockPoolCount: 0,
-  candidateCount: 0,
-  signalCount: 0,
-  buySignalCount: 0,
-  sellSignalCount: 0,
-  doTSignalCount: 0,
-  riskStatus: "normal",
-  risk: { eventCounts: {}, rules: [] },
-  runtime: {
-    artifactCount: 0,
-    totalSizeBytes: 0,
-    byKind: {},
-    indexedAt: "2026-06-19T00:00:00+00:00",
-  },
-};
-
 function installFetchMock(): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/system/overview") ? overview : [];
+    const data = url.includes("/operations/health") ? operationsHealth() : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -62,41 +42,39 @@ function renderApp(path = "/"): void {
   );
 }
 
-test("renders the VNext institutional module rail with T+1 terminology", async () => {
+test("the shell shows the pipeline state on every page", async () => {
   installFetchMock();
-  renderApp("/");
+  renderApp("/help");
 
   expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(screen.getByText("T+1 分析")).toBeInTheDocument();
-  expect(screen.queryByText("T+0 Analysis")).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /流水线失败 · 连续 97 次/ })).toBeInTheDocument();
+  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
+  fireEvent.click(screen.getByRole("button", { name: /告警/ }));
+  expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();
 });
 
-test("VNext dashboard separates decision states from the primary canvas", async () => {
+test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+  renderApp("/help");
+
+  expect(await screen.findByRole("button", { name: /流水线状态未知/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /熔断未知/ })).toBeInTheDocument();
+  expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
+  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("未知");
+});
+
+test("a link to a removed page opens the page that took over", async () => {
   installFetchMock();
-  renderApp("/");
+  renderApp("/parity");
 
-  expect(await screen.findByRole("heading", { name: "今日决策总览" }, { timeout: 3_000 })).toBeInTheDocument();
-  expect(screen.getByText("Latest Backtest · research")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Paper Account & Risk" })).toBeInTheDocument();
-  expect(screen.getByText("Model State")).toBeInTheDocument();
-  expect(screen.getByText("Risk State")).toBeInTheDocument();
-  expect(screen.getByText("Operations State")).toBeInTheDocument();
-  expect(screen.getByText("PRIMARY DECISION CANVAS")).toBeInTheDocument();
-
-  const portfolio = screen.getByRole("button", { name: "Portfolio" });
-  const risk = screen.getByRole("button", { name: "Risk" });
-  expect(portfolio).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(risk);
-  expect(risk).toHaveAttribute("aria-pressed", "true");
-  expect(portfolio).toHaveAttribute("aria-pressed", "false");
+  expect(await screen.findByRole("heading", { name: "帮助中心" })).toBeInTheDocument();
 });
 
-test("keeps the institutional workstation active when a retired legacy query is present", async () => {
+test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");
 
-  expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(await screen.findByRole("heading", { name: "今日决策总览" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "今日总览" }, { timeout: 3_000 })).toBeInTheDocument();
 });
 
 test("opens QuantAgent help internally from the VNext command bar", async () => {
@@ -129,7 +107,7 @@ test("supports duplicate workspace instances and a real split pane", async () =>
   renderApp("/");
 
   const rail = await screen.findByLabelText("QuantAgent 模块栏");
-  fireEvent.click(within(rail).getByTitle("训练实验室 · Training Lab"));
+  fireEvent.click(within(rail).getByTitle("训练实验室 · 训练实验"));
   expect(await screen.findByRole("heading", { name: "训练实验室" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "管理 训练实验室 标签" }));
@@ -204,8 +182,7 @@ test("runtime explorer distinguishes verified production artifacts", async () =>
   };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/system/overview") ? overview
-      : url.includes("/system/runtime-catalog") ? {
+    const data = url.includes("/system/runtime-catalog") ? {
         summary: {
           artifactCount: 1, totalSizeBytes: 128, byKind: { backtest: 1 },
           byTrust: { production_ready: 1 }, byValidation: { verified: 1 },

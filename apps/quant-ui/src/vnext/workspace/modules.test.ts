@@ -1,18 +1,26 @@
 import { describe, expect, test } from "vitest";
-import { moduleForVNextPath } from "./modules";
+import { currentPath, moduleForVNextPath, vnextModules } from "./modules";
 
 describe("VNext module routing", () => {
-  test("prefers query-specific Runtime and Settings modules", () => {
-    expect(moduleForVNextPath("/runtime?view=data").id).toBe("data");
-    expect(moduleForVNextPath("/runtime?view=lineage&runId=run-42").id).toBe("pipeline");
-    expect(moduleForVNextPath("/runtime?view=cleanup").id).toBe("runtime");
-    expect(moduleForVNextPath("/runtime").id).toBe("runtime");
-    expect(moduleForVNextPath("/settings?view=jobs").id).toBe("tasks");
-    expect(moduleForVNextPath("/settings?job=train").id).toBe("settings");
+  test("each destination has exactly one navigation entry", () => {
+    const paths = vnextModules.map((module) => module.path);
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.every((path) => !path.includes("?"))).toBe(true);
   });
 
-  test("keeps entity context parameters from changing the owning module", () => {
+  test("views and entity context stay inside the owning module", () => {
+    expect(moduleForVNextPath("/runtime?view=data").id).toBe("runtime");
+    expect(moduleForVNextPath("/settings?view=jobs").id).toBe("settings");
     expect(moduleForVNextPath("/models?modelId=model-v12-4").id).toBe("model");
     expect(moduleForVNextPath("/backtests?run=backtest-vnext").id).toBe("backtest");
+  });
+
+  test("a retired page leads to the registered page that took over", () => {
+    for (const retired of ["/fuyao-research", "/market-playbooks?id=13", "/fund-research", "/selection", "/reports", "/parity"]) {
+      const target = currentPath(retired);
+      expect(target).not.toBe(retired);
+      expect(vnextModules.some((module) => module.path === new URL(target, window.location.origin).pathname)).toBe(true);
+    }
+    expect(currentPath("/models?modelId=m1")).toBe("/models?modelId=m1");
   });
 });

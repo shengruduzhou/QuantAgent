@@ -21,7 +21,6 @@ import type { EChartsOption } from "echarts";
 import { apiDelete, apiPost } from "../../api/client";
 import type {
   CouncilRunReview,
-  JobSummary,
   RunComparison,
   RunConclusion,
   StrategyManifestSummary,

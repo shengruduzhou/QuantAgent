@@ -1,0 +1,63 @@
+import { useEffect, useMemo, useState } from "react";
+import type { EChartsOption } from "echarts";
+import { EChart } from "../../components/EChart";
+import { useApi } from "../../hooks/useApi";
+import { useVNextChartPalette } from "../theme";
+import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
+import { DataTable, MarketPanel, SourceState, money, percentPoints, timeFromMs } from "./marketUi";
+
+interface Catalog { items: Array<{ thscode: string; name: string }> }
+interface Snapshot { symbol: string; name?: string | null; changePercent?: number | null; amount?: number | null }
+interface Overview { bars: Array<{ datetime: string; close: number }>; constituentCount: number; snapshots: Snapshot[] }
+
+export function SectorView(): JSX.Element {
+  const palette = useVNextChartPalette();
+  const [tag, setTag] = useState("industry");
+  const [selected, setSelected] = useState("");
+  const catalog = useApi<Catalog>(["market-index-catalog", tag], "/market/indexes", { tag }, { staleTime: 10 * 60_000 });
+  const items = catalog.data?.data?.items;
+  const overview = useApi<Overview>(["market-index-overview", selected], selected ? `/market/indexes/${encodeURIComponent(selected)}/overview` : null, { calendarDays: 180 }, { staleTime: 60_000 });
+  const data = overview.data?.data;
+
+  useEffect(() => {
+    if (items?.length && !items.some((item) => item.thscode === selected)) setSelected(items[0].thscode);
+  }, [items, selected]);
+
+  const option = useMemo<EChartsOption>(() => ({
+    animation: false,
+    tooltip: { trigger: "axis" },
+    grid: { left: 52, right: 16, top: 16, bottom: 32 },
+    xAxis: { type: "category", data: (data?.bars ?? []).map((bar) => bar.datetime.slice(0, 10)), axisLabel: { hideOverlap: true } },
+    yAxis: { type: "value", scale: true },
+    dataZoom: [{ type: "inside" }],
+    series: [{ name: "收盘", type: "line", showSymbol: false, data: (data?.bars ?? []).map((bar) => bar.close), lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
+  }), [data?.bars, palette.primary]);
+
+  if (!items?.length) return <SourceState query={catalog} empty="板块目录是空的。" />;
+  // A constituent without a quote is unmeasured, not flat.
+  const quoted = (data?.snapshots ?? []).filter((row) => typeof row.changePercent === "number");
+  const up = quoted.filter((row) => (row.changePercent as number) > 0).length;
+  const down = quoted.filter((row) => (row.changePercent as number) < 0).length;
+  const ranked = [...quoted].sort((a, b) => (b.changePercent as number) - (a.changePercent as number));
+  return (
+    <>
+      <div className="market-controls">
+        <label className="atlas-field"><span>目录</span><select value={tag} onChange={(event) => { setTag(event.target.value); setSelected(""); }}><option value="industry">同花顺行业</option><option value="cn_concept">A 股概念</option></select></label>
+        <label className="atlas-field"><span>板块</span><select value={selected} onChange={(event) => setSelected(event.target.value)}>{items.map((item) => <option value={item.thscode} key={item.thscode}>{item.name} · {item.thscode}</option>)}</select></label>
+      </div>
+      {data ? (
+        <>
+          <WorkbenchMetricStrip metrics={[
+            { label: "当前成分", value: String(data.constituentCount), detail: selected },
+            { label: "上涨 / 下跌", value: quoted.length ? `${up} / ${down}` : "—", detail: `${data.constituentCount} 只成分中 ${quoted.length} 只有报价` },
+            { label: "指数最后日期", value: data.bars.at(-1)?.datetime.slice(0, 10) ?? "—", detail: "日线" },
+          ]} />
+          <div className="market-columns">
+            <MarketPanel title="板块指数走势" note="日线收盘">{data.bars.length ? <EChart option={option} className="market-chart" ariaLabel="板块指数日线收盘走势" /> : <p>没有取到指数日线。</p>}</MarketPanel>
+            <MarketPanel title="成分涨跌" note={`当前成分，读取于 ${timeFromMs(overview.dataUpdatedAt)}`}>{ranked.length ? <DataTable label="成分涨跌" headers={["股票", "代码", "涨跌幅", "成交额"]} numeric={[2, 3]} rows={ranked.slice(0, 40).map((row) => [row.name ?? "—", row.symbol, { text: percentPoints(row.changePercent), change: row.changePercent }, money(row.amount)])} /> : <p>没有取到成分报价。</p>}</MarketPanel>
+          </div>
+        </>
+      ) : <SourceState query={overview} empty="这个板块没有返回数据。" />}
+    </>
+  );
+}

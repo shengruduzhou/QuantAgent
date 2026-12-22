@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { contextForPath, moduleForVNextPath } from "./modules";
+import { contextForPath, currentPath, moduleForVNextPath } from "./modules";
 import type {
   SavedWorkspaceState,
   WorkspaceDockTab,
@@ -20,7 +20,7 @@ function createId(): string {
 }
 
 function canonicalPath(path: string): string {
-  const url = new URL(path, window.location.origin);
+  const url = new URL(currentPath(path), window.location.origin);
   url.searchParams.delete("ui");
   const search = url.searchParams.toString();
   return `${url.pathname}${search ? `?${search}` : ""}`;

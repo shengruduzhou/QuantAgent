@@ -15,13 +15,7 @@ vi.mock("./pages/RiskCenterPage", () => ({
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const data = url.includes("/system/overview")
-      ? { modelStatus: "ready", riskStatus: "normal", risk: { eventCounts: {}, rules: [] }, runtime: { artifactCount: 0, totalSizeBytes: 0, byKind: {}, indexedAt: "2026-10-01T00:00:00+00:00" } }
-      : [];
-    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200 });
-  }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "ready", data: [], issues: [] }), { status: 200 })));
 });
 
 afterEach(() => {
@@ -52,7 +46,7 @@ test("a crashing page shows a contained diagnosis while the shell and safety chr
   expect(screen.getByRole("button", { name: "切换界面主题" })).toBeInTheDocument();
 
   // Moving to another workspace clears the contained error.
-  fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("训练实验室 · Training Lab"));
+  fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("训练实验室 · 训练实验"));
   expect(await screen.findByRole("heading", { name: "训练实验室" })).toBeInTheDocument();
   expect(screen.queryByRole("alert", { name: "工作区渲染失败" })).not.toBeInTheDocument();
 });
