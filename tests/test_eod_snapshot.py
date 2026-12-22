@@ -106,6 +106,12 @@ def test_quotes_stamped_before_after_hours_trading_ended_are_refused():
     assert "not final quotes" in reasons(body=body)
 
 
+def test_one_name_still_showing_the_previous_session_counts_as_missing():
+    with pytest.raises(eod.SnapshotRefused) as caught:
+        build(body=edit("sh600519", {30: "20261221161448"}))
+    assert caught.value.report["stale"] == caught.value.report["missing_live"] == ["600519.SH"]
+
+
 @pytest.mark.parametrize("stamp,message", [
     ("2026-12-22T07:10:00+00:00", "before after-hours trading has settled"),
     ("2026-12-23T00:30:00+00:00", "captured on 2026-12-23")])
@@ -138,7 +144,7 @@ def test_a_silent_code_is_missing_not_halted():
     with pytest.raises(eod.SnapshotRefused) as caught:
         build(body=body)
     assert caught.value.report["missing_live"] == ["600519.SH"]
-    assert "completeness" in str(caught.value)
+    assert any(r.startswith("completeness ") for r in caught.value.reasons)
 
 
 def test_a_lost_board_is_refused_even_when_the_total_passes():
