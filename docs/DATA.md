@@ -93,6 +93,45 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 `feature_version`、`schema_hash`（sha256）、`feature_columns`、`label_columns`、`forbidden_columns`、
 `refused_feature_columns`、`available_at_policy`、`schema_drift`。`--expected-feature-schema` 跨折/重建钉住特征集。
 
+## 3. PIT 基本面 / Point-in-time fundamentals（ENG_FV33，2026-12-23）
+
+代码：`src/quantagent/data/ashare/{disclosures,filing_store,filing_values,pit_fundamentals,slow_characteristics,fetch_window}.py`，
+命令：`scripts/u0_fundamentals.py`（巨潮目录、新浪报表、东财事件）与 `scripts/u0_fundamentals_build.py`（建表）。
+产物：`runtime/data/u0/fundamentals/<version>/`，每个文件带 manifest；已有文件不覆盖，重建换 `--version`。
+
+**一行 = 某一期报告的一次公布**。`available_at` = `ann_date` 之后第一个交易日。`value_vintage`：
+
+| 标签 | 含义 |
+|---|---|
+| `verified_first_reported` | 五个标题数从首次公告的原始文件读出 |
+| `unverified` | 文件没读出；只含审计接受的供应商存量字段，自首次公告可用（实测重大误差 1.4–1.7%） |
+| `no_value` | 报告已公布但没有可用值，全部为空；这一行必须保留 |
+| `restated` | 供应商值与首报不同或有更正公告；只自重述日可用 |
+
+- **两者都没有时为空，绝不用供应商流量顶替**（收入、净利润、现金流），任何日期都不例外。
+- 成本、费用、资本开支、EPS 不进表 ⇒ `gross_profitability_ttm`、`gross_margin_ttm`、`capex_to_assets_ttm` 为 BLOCKED（全空）。
+- 审计判定（`docs/research/preregistrations/ENG_FV33_preregistration.md`）：供应商流量 REJECT，总资产/归母净资产 ACCEPT，
+  文件读数可标首报；2010 年以前公告日无独立佐证。
+- **空值不是信号**：存量明细在"日后被重述"的期上被扣留，缺失与未来重述相关，不得用作特征或筛选。
+- 文件只印"营业总收入"的填 `total_revenue`；含金融业务的集团与"营业收入"口径不同（约 1.2% 的报告相差 >1%）。
+- 截断检查分两层：表层要求截断日前出现的每个流量值与重述值都已存在于当日重建的表中（不满足即失败）；
+  面板层另报差异数，来源是日后更正使某次重述被推迟显示（显示较旧的已公布值，不是前视）。
+
+**下载纪律**：巨潮每晨供 06:00 JST 纸面作业取风险警示证据。`fetch-*` 限 8 线程、4 份/秒；工作日 05:45 自停，
+直到 `catchup_supervisor.log` 出现当日 `=== catchup supervisor end` 才恢复；只读 `/proc/locks`，不去占锁。
+首个 403/429 或连续 5 次失败即停并写 `_raw/HOST_REFUSED.json`，须人工查看后删除才能再下载。
+
+```bash
+# 下载（可续跑，跳过已存；沪深 ≤2025-06-30 先行，退市优先）
+PYTHONPATH=src:. python scripts/u0_fundamentals_build.py fetch-filings --since 2013-12-31
+# 建表：original → pit → events → features → truncation（所需文件未齐则 BLOCKED；峰值 <6 GB）
+PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-31
+```
+
+不要用于 PIT 研究：`financial_features.build_financial_features`（全样本去极值；对累计值直接 shift）、
+`AkShareFinancialProvider`（把最后公布日当首次公告日）、`runtime/data/v7/silver/fundamentals`（同因，且约 3,650 只）。
+同花顺/扶摇：无凭据（`NO_CREDENTIAL`），文档中也未见首报口径字段。
+
 # A. A股数据底座 / A-share Data Foundation（原 ashare_data_foundation.md）
 
 本文档描述 U0 全宇宙数据底座的实现、供应商能力矩阵、运行命令与验收口径。所有
