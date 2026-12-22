@@ -57,7 +57,7 @@ def _isolate_runtime_home() -> None:
 
     Without this, any code path that resolves the default storage layout
     (``quant_paths()`` / ``ApiSettings`` defaults) writes into the operator's
-    real ``runtime/``: Round 31 found ``auto-train-v7`` tests leaving a 14-row
+    real ``runtime/``: Round 31 found training tests leaving a 14-row
     synthetic ``runtime/data/v7/labels.parquet`` that the Strategy Workbench
     then offered as its default labels, and importing ``services.quant_api.app``
     taking the real paper writer lock. Tests that genuinely read certified
@@ -71,7 +71,8 @@ def _isolate_runtime_home() -> None:
     import tempfile
 
     home = tempfile.mkdtemp(prefix="quantagent-test-home-")
-    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    owner = os.getpid()  # a forked child must not delete its parent's home
+    atexit.register(lambda: os.getpid() == owner and shutil.rmtree(home, ignore_errors=True))
     os.environ["QUANTAGENT_HOME"] = home
     os.environ.pop("QUANTAGENT_DATA_ROOT", None)
 

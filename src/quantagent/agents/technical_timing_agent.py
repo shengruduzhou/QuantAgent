@@ -1,11 +1,7 @@
 """Minimal ATR-based technical timing agent.
 
-The full ``TechnicalTimingPlan`` producer in
-``services/v7_pipeline_service.py`` returns ``entry_zone=None`` for every
-name — a stub for an unimplemented dependency. The portfolio layer needs
-something concrete so that ``portfolio.timing_gate`` can do its job, and
-nothing in the data we already have prevents us from running a
-rule-based timing producer entirely on the market panel.
+The rule-based timing producer behind ``portfolio.timing_gate``; it needs only
+the market panel.
 
 This module computes:
 
