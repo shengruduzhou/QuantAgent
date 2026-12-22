@@ -202,3 +202,7 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
   gets the same IPO rule. This can only help the baseline. Up to this point the model code had
   been run once on the burn-in segment (ending 2017-12-29) to check that it executes; no
   portfolio was formed and no forecast was scored.
+- **A2 (2026-12-22, after the certified run C1, before any extension-run number).** In the
+  2015 crash fewer than 300 names were off their price limit on some days, so a 300-name
+  random portfolio could not be drawn and the extension run stopped. RND now draws
+  min(300, eligible) names. The certified run never met this case and is unaffected.

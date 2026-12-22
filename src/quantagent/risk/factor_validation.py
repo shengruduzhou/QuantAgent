@@ -88,8 +88,9 @@ def build_portfolios(styles: np.ndarray, float_cap: np.ndarray, rng: np.random.G
     rows, labels = [], []
     for size in RANDOM_SIZES:
         for i in range(N_RANDOM):
+            held = min(size, n)        # amendment A2: crash days leave < 300 unlocked names
             w = np.zeros(n)
-            w[rng.choice(n, size, replace=False)] = 1.0 / size
+            w[rng.choice(n, held, replace=False)] = 1.0 / held
             rows.append(w)
             labels.append(("RND", f"{size}_{i}"))
     fifth = n // 5

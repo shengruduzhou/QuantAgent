@@ -206,6 +206,9 @@ def main() -> int:
             **{f"{m}:{f}": float(val.bias(daily_scores.realised[part][:, daily_scores.columns(f)] / np.sqrt(
                 daily_scores.variance[m][part][:, daily_scores.columns(f)])).mean())
                for m in ("MODEL", "SI") for f in val.FAMILIES}}
+    diagnostics["fewest_eligible_names"] = {
+        str(daily_scores.dates[i].date()): int(daily_scores.extra["eligible"][i])
+        for i in np.argsort(daily_scores.extra["eligible"], kind="stable")[:5]}
     traded = inputs.traded & inputs.in_estimation_market
     coverage = pd.DataFrame({"covered": (model.estimation & traded).sum(1), "traded": traded.sum(1)},
                             index=inputs.dates)[start:].groupby(lambda d: d.year).sum()
