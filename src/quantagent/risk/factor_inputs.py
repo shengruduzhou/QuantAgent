@@ -157,4 +157,38 @@ def assemble(dates: pd.DatetimeIndex, symbols: pd.Index, *, traded: np.ndarray, 
         in_estimation_market=np.isin(exchange, SCORING_EXCHANGES))
 
 
-__all__ = ["RiskInputs", "RiskModelInputError", "assemble", "load_inputs", "refuse_quarantined"]
+def industry_codes(membership: pd.DataFrame, dates: pd.DatetimeIndex, symbols: pd.Index,
+                   ) -> tuple[np.ndarray, tuple[str, ...]]:
+    """Dated industry membership as ``(T, N)`` codes (``-1`` = unknown) plus industry names.
+
+    ``membership`` needs ``symbol, industry, start_date, end_date`` (NaT = still open, else
+    inclusive) and ``available_at``. A row applies from the later of start and availability, so
+    a snapshot taken at one date says nothing about earlier dates.
+    """
+    required = ["symbol", "industry", "start_date", "end_date", "available_at"]
+    missing = [c for c in required if c not in membership.columns]
+    if missing:
+        raise RiskModelInputError(f"industry membership lacks {missing}; an undated map is look-ahead")
+    table = membership[required].copy()
+    for column in required[2:]:
+        table[column] = pd.to_datetime(table[column])
+    if table[["symbol", "industry", "start_date", "available_at"]].isna().any().any():
+        raise RiskModelInputError("industry membership has rows without symbol, industry or dates")
+    names = tuple(sorted(table["industry"].astype(str).unique()))
+    out = np.full((len(dates), len(symbols)), -1, dtype=np.int16)
+    column = symbols.get_indexer(table["symbol"].astype(str))
+    first = dates.searchsorted(table[["start_date", "available_at"]].max(axis=1).to_numpy())
+    last = np.where(table["end_date"].isna(), len(dates),
+                    dates.searchsorted(table["end_date"].to_numpy(), side="right"))
+    code = pd.Index(names).get_indexer(table["industry"].astype(str))
+    for j, lo, hi, c in zip(column, first, last, code):
+        if j < 0 or hi <= lo:
+            continue
+        held = out[lo:hi, j]
+        if ((held >= 0) & (held != c)).any():
+            raise RiskModelInputError(f"{symbols[j]} has overlapping industry intervals")
+        out[lo:hi, j] = c
+    return out, names
+
+
+__all__ = ["RiskInputs", "RiskModelInputError", "assemble", "industry_codes", "load_inputs", "refuse_quarantined"]

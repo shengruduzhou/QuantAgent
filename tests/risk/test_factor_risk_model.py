@@ -13,7 +13,8 @@ from quantagent.backtest.quarantine import QuarantineViolation
 from quantagent.data.ashare.share_capital import COLUMNS, normalise, shares_asof
 from quantagent.risk import factor_estimation as est
 from quantagent.risk.factor_exposures import STYLES, ExposureBuilder
-from quantagent.risk.factor_inputs import RiskModelInputError, assemble, load_inputs
+from quantagent.risk.factor_inputs import (
+    RiskModelInputError, assemble, industry_codes, load_inputs)
 from quantagent.risk.factor_risk_model import (
     FactorRiskModel, RiskModelError, save_run, stamp_acceptance)
 
@@ -251,6 +252,47 @@ def test_too_small_a_universe_is_an_error(market):
     traded[-1, 100:] = False
     with pytest.raises(RiskModelInputError, match="estimation"):
         ExposureBuilder(replace(inputs, traded=traded)).at(N_DAYS - 1)
+
+
+# -- dated industries (configuration C2) ------------------------------------------------
+def test_dated_industries_enter_the_model_and_are_recovered(market):
+    inputs, builder, daily, plain, _ = market
+    rng = np.random.default_rng(8)
+    codes = np.broadcast_to(np.arange(N_NAMES) % 4, inputs.price.shape).astype(np.int16).copy()
+    codes[:, 11] = -1
+    shocks = 0.01 * rng.standard_normal((N_DAYS, 4))
+    moved = replace(inputs, ret=(inputs.ret + shocks[np.arange(N_DAYS)[:, None], codes]).astype(np.float32))
+    run = est.estimate(moved, builder, daily, industry=codes, industry_names=("a", "b", "c", "d"))
+    assert run.factors[-4:] == ("a", "b", "c", "d")
+    got = run.factor_return[-300:, -4:]
+    want = shocks[-300:]
+    spread = lambda a: (a[:, 0] - a[:, 1])                                       # noqa: E731
+    assert np.corrcoef(spread(got), spread(want))[0, 1] > 0.98
+    api = FactorRiskModel.from_run(run)
+    assert inputs.symbols[11] not in api.exposures(inputs.dates[-1]).index      # no industry: uncovered
+    names = inputs.symbols[run.estimation[-1]]
+    in_a = names[np.arange(N_NAMES)[inputs.symbols.get_indexer(names)] % 4 == 0][:60]
+    bet = pd.Series(1 / 60, index=in_a)
+    assert (api.decompose(bet, inputs.dates[-1]).total_variance
+            > 1.2 * FactorRiskModel.from_run(plain).decompose(bet, inputs.dates[-1]).total_variance)
+
+
+def test_industry_membership_must_be_dated():
+    dates = pd.bdate_range("2020-01-01", periods=10)
+    symbols = pd.Index(["A.SZ", "B.SZ", "C.SZ"])
+    rows = pd.DataFrame({
+        "symbol": ["A.SZ", "A.SZ", "B.SZ"], "industry": ["x", "y", "y"],
+        "start_date": [dates[0], dates[4], dates[0]], "end_date": [dates[3], pd.NaT, pd.NaT],
+        "available_at": [dates[0], dates[4], dates[7]]})
+    codes, names = industry_codes(rows, dates, symbols)
+    assert names == ("x", "y")
+    np.testing.assert_array_equal(codes[:, 0], [0] * 4 + [1] * 6)
+    np.testing.assert_array_equal(codes[:, 1], [-1] * 7 + [1] * 3)     # known only once available
+    assert (codes[:, 2] == -1).all()
+    with pytest.raises(RiskModelInputError, match="look-ahead"):
+        industry_codes(rows[["symbol", "industry"]], dates, symbols)
+    with pytest.raises(RiskModelInputError, match="overlapping"):
+        industry_codes(rows.assign(end_date=pd.NaT), dates, symbols)
 
 
 # -- artifact ---------------------------------------------------------------------------

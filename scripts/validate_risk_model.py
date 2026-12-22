@@ -23,9 +23,10 @@ import pandas as pd
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.risk import factor_validation as val  # noqa: E402
 from quantagent.risk.factor_estimation import HORIZONS, all_exposures, estimate  # noqa: E402
-from quantagent.risk.factor_inputs import load_inputs  # noqa: E402
+from quantagent.risk.factor_inputs import industry_codes, load_inputs  # noqa: E402
 from quantagent.risk.factor_risk_model import FactorRiskModel, stamp_acceptance  # noqa: E402
 
 START = "2018-01-02"
@@ -152,9 +153,18 @@ def main() -> int:
     started = time.monotonic()
     stored = FactorRiskModel.load(args.artifact, allow_unaccepted=True)
     source = stored.manifest["extra"]["input_sha256"]
-    inputs = load_inputs(*source, end=stored.manifest["end_date"])
+    for path, digest in source.items():
+        if hash_file(path) != digest:
+            raise SystemExit(f"{path} changed since the artifact was built")
+    panel, shares, master, *industry = stored.manifest["raw_paths"]
+    inputs = load_inputs(panel, shares, master, end=stored.manifest["end_date"])
     builder, daily = all_exposures(inputs)
-    model, single = estimate(inputs, builder, daily), estimate(inputs, builder, daily, name="single_index")
+    extra = {}
+    if industry:
+        codes, names = industry_codes(pd.read_parquet(industry[0]), inputs.dates, inputs.symbols)
+        extra = {"industry": codes, "industry_names": names}
+    model = estimate(inputs, builder, daily, **extra)
+    single = estimate(inputs, builder, daily, name="single_index")
     for name, a, b in (("exposures", model.exposures, stored._x), ("covariance", model.factor_cov, stored._f),
                        ("specific", model.specific_vol, stored._s)):
         # BLAS thread count changes the last digits, so exact equality is only expected per setting.
@@ -216,7 +226,7 @@ def main() -> int:
 
     verdict = None if args.extension else gates(main_, mv, r2, stress)
     report = {"artifact": str(args.artifact), "window": [start, str(inputs.dates[-1].date())],
-              "configurations_tried": 1, "trust_class": stored.manifest["extra"]["trust_class"],
+              "configuration": stored.manifest["extra"]["configuration"], "trust_class": stored.manifest["extra"]["trust_class"],
               "input_sha256": source, "verdict": verdict, "horizons": main_, "minimum_variance": mv,
               "r2": r2, "stress": stress, "diagnostics": diagnostics,
               "seconds": round(time.monotonic() - started), "peak_rss_gib": round(
