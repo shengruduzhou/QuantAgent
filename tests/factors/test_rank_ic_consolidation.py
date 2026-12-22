@@ -152,16 +152,6 @@ def _frozen_quality_gates_adverse_ic(subset, label_column):
     ).dropna()
 
 
-def _frozen_v8_gated_mean_rank_ic(mj, target_label):
-    ics = []
-    for _, g in mj.groupby("trade_date"):
-        if len(g) >= 20:
-            c = g["composite_score"].rank().corr(g[target_label].rank())
-            if pd.notna(c):
-                ics.append(c)
-    return float(sum(ics) / len(ics)) if ics else float("nan")
-
-
 def _frozen_m5_per_date_rank_ic(frame, feature, label, min_names=2):
     valid = frame.dropna(subset=[feature, label])
     if valid.empty:
@@ -366,14 +356,6 @@ def test_quality_gates_adverse_ic_unchanged(seed: int) -> None:
 
     frame = _panel(seed).dropna(subset=["trade_date", "prediction", "label"])
     _assert_series_close(_adverse_dates_rank_ic(frame, "label"), _frozen_quality_gates_adverse_ic(frame, "label"))
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_v8_gated_headline_rank_ic_unchanged(seed: int) -> None:
-    from quantagent.cli.v8_gated import _mean_rank_ic
-
-    frame = _panel(seed, big=True).rename(columns={"prediction": "composite_score"}).dropna()
-    _assert_float_close(_mean_rank_ic(frame, "label"), _frozen_v8_gated_mean_rank_ic(frame, "label"))
 
 
 @pytest.mark.parametrize("seed", SEEDS)

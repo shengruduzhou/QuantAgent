@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pandas as pd
 
@@ -300,69 +299,3 @@ def test_overlay_helper_returns_none_when_pool_empty():
 
     assert sector_pool_for_weight_overlay(pd.DataFrame(), "ignored") is None
     assert sector_pool_for_weight_overlay(None, "ignored") is None
-
-
-def test_cli_build_sector_pool_from_csv(tmp_path):
-    from typer.testing import CliRunner
-
-    from quantagent.cli import app
-
-    ic_path = tmp_path / "sector_ic.csv"
-    ic_path.write_text(
-        "bucket,horizon,ic_mean,ic_std,ic_ir,n_dates,n_symbols\n"
-        "Food,20,0.08,0.04,2.0,200,50\n"
-        "Banks,20,0.02,0.05,0.3,200,50\n",
-        encoding="utf-8",
-    )
-    output_root = tmp_path / "lake"
-    result = CliRunner().invoke(
-        app,
-        [
-            "build-sector-pool-v7",
-            "--ic-report",
-            str(ic_path),
-            "--output-root",
-            str(output_root),
-            "--min-dates",
-            "60",
-            "--min-symbols",
-            "20",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert (output_root / "silver" / "sector_pool" / "sector_pool.parquet").exists()
-    assert (output_root / "manifests" / "sector_pool.json").exists()
-
-
-def test_cli_build_sector_pool_from_stratified_ic_json(tmp_path):
-    """Accept the JSON shape stratified_ic_report.py writes directly."""
-    from typer.testing import CliRunner
-
-    from quantagent.cli import app
-
-    payload = {
-        "tables": {
-            "sector_level_1": [
-                {"bucket": "Food", "horizon": 20, "ic_mean": 0.08, "ic_std": 0.04, "ic_ir": 2.0, "n_dates": 200, "n_symbols": 50},
-                {"bucket": "Coal", "horizon": 20, "ic_mean": -0.02, "ic_std": 0.05, "ic_ir": -0.4, "n_dates": 200, "n_symbols": 50},
-            ]
-        }
-    }
-    ic_path = tmp_path / "stratified_ic.json"
-    ic_path.write_text(json.dumps(payload), encoding="utf-8")
-    output_root = tmp_path / "lake"
-    result = CliRunner().invoke(
-        app,
-        [
-            "build-sector-pool-v7",
-            "--ic-report",
-            str(ic_path),
-            "--output-root",
-            str(output_root),
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    written = pd.read_parquet(output_root / "silver" / "sector_pool" / "sector_pool.parquet")
-    tiers = dict(zip(written["sector_level_1"], written["pool_tier"]))
-    assert tiers["Food"] == "core"
-    assert tiers["Coal"] == "excluded"

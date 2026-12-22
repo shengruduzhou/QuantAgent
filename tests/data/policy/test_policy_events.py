@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -324,23 +323,3 @@ def test_overlay_helper_handles_missing_inputs(tmp_path):
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-
-def test_cli_import_policy_events(tmp_path):
-    from typer.testing import CliRunner
-    from quantagent.cli import app
-
-    raw = _good_batch(n=10)
-    in_path = tmp_path / "policy.parquet"
-    raw.to_parquet(in_path, index=False)
-    out_root = tmp_path / "lake"
-    result = CliRunner().invoke(
-        app,
-        [
-            "import-policy-events-v7",
-            "--input", str(in_path),
-            "--output-root", str(out_root),
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert (out_root / "silver" / "policy_events" / "policy_events.parquet").exists()
-    assert (out_root / "manifests" / "policy_events.json").exists()

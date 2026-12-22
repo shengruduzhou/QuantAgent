@@ -166,7 +166,7 @@ def test_pit_wide_merge_raises_when_post_merge_duplicates_appear():
     # normalize_statement_frame will collapse income_a, but if we hand it a frame
     # that already passed prefixing AND has duplicates, the post-merge check
     # fires. Simulate that by handing the helper a pre-normalised, duplicated frame.
-    from quantagent.fundamental.financial_features import normalize_statement_frame, _PIT_KEYS  # type: ignore[attr-defined]
+    from quantagent.fundamental.financial_features import normalize_statement_frame
 
     pre = normalize_statement_frame(income_a, "income", prefix_collisions=False)
     assert len(pre) == 1  # confirm dedup ran on input
@@ -574,108 +574,5 @@ def test_new_cli_commands_are_registered():
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     output = result.stdout
-    for command in ("predict-alpha-v7", "build-target-weights-v7", "run-full-real-training-v7", "auto-train-v7", "materialize-factors-v7"):
+    for command in ("predict-alpha-v7", "build-target-weights-v7", "run-full-real-training-v7"):
         assert command in output, f"CLI is missing {command} in --help output"
-
-
-def test_auto_train_v7_uses_existing_market_panel_and_writes_labels(monkeypatch, tmp_path):
-    from typer.testing import CliRunner
-
-    from quantagent.cli import app
-    import quantagent.cli.v7_train as v7_train
-
-    dates = pd.date_range("2025-01-02", periods=8, freq="B")
-    rows = []
-    for symbol in ("600519.SH", "000001.SZ"):
-        for idx, date in enumerate(dates):
-            rows.append(
-                {
-                    "symbol": symbol,
-                    "trade_date": date.strftime("%Y-%m-%d"),
-                    "open": 10 + idx,
-                    "high": 11 + idx,
-                    "low": 9 + idx,
-                    "close": 10.5 + idx,
-                    "volume": 1000,
-                    "amount": 10000,
-                    "available_at": (date + pd.offsets.BDay(1)).strftime("%Y-%m-%d"),
-                }
-            )
-    market_path = tmp_path / "market.csv"
-    pd.DataFrame(rows).to_csv(market_path, index=False)
-
-    calls = {}
-
-    def fake_run_full_real_training_v7(**kwargs):
-        calls.update(kwargs)
-
-    monkeypatch.setattr(v7_train, "run_full_real_training_v7", fake_run_full_real_training_v7)
-    runner = CliRunner()
-    result = runner.invoke(
-        app,
-        [
-            "auto-train-v7",
-            "--symbols",
-            "600519.SH,000001.SZ",
-            "--market-panel",
-            str(market_path),
-            "--horizons",
-            "1,5",
-            "--min-rows",
-            "4",
-            "--min-train-rows",
-            "4",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.output.strip().splitlines()[-1])
-    assert payload["status"] == "started_and_completed"
-    assert calls["market_panel_path"] == market_path
-    assert Path(calls["labels_path"]).exists()
-
-
-def test_full_ai_refresh_pit_cache_requires_network(monkeypatch):
-    import typer
-
-    import quantagent.cli.v7_train as v7_train
-
-    monkeypatch.setattr(v7_train, "_resolve_full_ai_symbols", lambda **kwargs: ("600519.SH",))
-    with pytest.raises(typer.BadParameter, match="requires explicit --allow-network"):
-        v7_train._prepare_full_ai_quant_inputs(
-            symbols="600519.SH",
-            symbols_file=None,
-            max_symbols=0,
-            provider_uri=None,
-            market_panel_path=None,
-            allow_network=False,
-            refresh_akshare_market=False,
-            refresh_fundamentals=True,
-            refresh_valuation=True,
-            refresh_sector_map=False,
-            start_date="2020-01-01",
-            end_date="2020-12-31",
-            as_of_date="2020-12-31",
-            horizons="1,5",
-        )
-
-
-def test_walk_forward_backtest_v7_requires_predictions_or_weights(tmp_path):
-    from typer.testing import CliRunner
-
-    from quantagent.cli import app
-
-    runner = CliRunner()
-    result = runner.invoke(
-        app,
-        [
-            "walk-forward-backtest-v7",
-            "--market-panel",
-            str(tmp_path / "missing.csv"),
-            "--output",
-            str(tmp_path / "out.json"),
-        ],
-    )
-    # The BadParameter raised on missing --target-weights / --predictions
-    # surfaces as a non-zero Typer exit code (Typer/Click maps it to 2).
-    assert result.exit_code != 0

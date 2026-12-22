@@ -198,9 +198,3 @@ def test_pipeline_records_router_diagnostics(tmp_path):
     assert "stub" in diag["per_source"]
     on_disk = json.loads((tmp_path / "router_diagnostics.json").read_text(encoding="utf-8"))
     assert on_disk["primary_source"] == "stub"
-
-
-def test_train_v8_pipeline_cli_registered_on_app():
-    from quantagent.cli import app
-    names = {c.name for c in app.registered_commands}
-    assert "train-v8-pipeline" in names

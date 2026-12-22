@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -259,24 +258,3 @@ def test_overlay_helper_missing_inputs_return_none(tmp_path):
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-
-def test_cli_import_bond_flows(tmp_path):
-    from typer.testing import CliRunner
-    from quantagent.cli import app
-
-    raw = _good_batch(n_days=40)
-    in_path = tmp_path / "bond.parquet"
-    raw.to_parquet(in_path, index=False)
-    out_root = tmp_path / "lake"
-    result = CliRunner().invoke(
-        app,
-        [
-            "import-bond-flows-v7",
-            "--input", str(in_path),
-            "--output-root", str(out_root),
-            "--min-days", "30",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert (out_root / "silver" / "bond_flows" / "bond_flows.parquet").exists()
-    assert (out_root / "manifests" / "bond_flows.json").exists()

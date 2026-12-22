@@ -1,8 +1,6 @@
 """train-v8-deep — GPU FT-Transformer per horizon → predictions → strict v8 backtest.
 
-This is the GPU entry point for the v8 pipeline. The existing
-``train-v8-pipeline`` runs a pure-numpy GA over a couple of simple
-factors; that's quick but does not exercise the hardware. This CLI:
+This CLI:
 
 1. Loads the gold training dataset (``training_dataset_alpha181_*.parquet``)
    which already carries OHLCV + 181 alpha factors + macro indicators
@@ -36,7 +34,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from quantagent.cli._utils import app, default_reports_root
+from quantagent.cli._utils import app
 from quantagent.factors.core_policy import CORE_FEATURE_COLUMNS, core_feature_columns
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
 
@@ -668,7 +666,7 @@ def train_v8_deep(
     if feature_policy == "core30" and len(candidate_feats) < 20:
         typer.echo(
             f"[fatal] --feature-policy core30 found only {len(candidate_feats)} core features. "
-            "Run build-core-factor-dataset-v8 first.",
+            "No in-repo command produces that dataset any more; use auto or judgment.",
             err=True,
         )
         raise typer.Exit(code=1)
