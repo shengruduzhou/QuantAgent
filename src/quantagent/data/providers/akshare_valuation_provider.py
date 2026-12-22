@@ -19,6 +19,7 @@ import time
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.akshare_financial_provider import to_akshare_symbol
 from quantagent.data.providers.base import ProviderRequest, ProviderResult, ProviderUnavailable
 from quantagent.data.trading_calendar import TradingCalendar
@@ -93,11 +94,7 @@ def _ensure_akshare(allow_network: bool):
 
 def _suffix_from_code(code: str) -> str:
     code = str(code).zfill(6)
-    if code.startswith(("6", "9")):
-        return f"{code}.SH"
-    if code.startswith(("4", "8", "92")):
-        return f"{code}.BJ"
-    return f"{code}.SZ"
+    return f"{code}.{exchange_suffix(code)}"
 
 
 def _shanghai_now() -> pd.Timestamp:
@@ -542,11 +539,10 @@ def _plain_code(symbol: str) -> str:
 def _em_symbol(symbol: str) -> str:
     code = _plain_code(symbol)
     upper = str(symbol).upper()
-    if upper.endswith(".SH") or upper.startswith("SH") or code.startswith(("6", "9")):
-        return f"SH{code}"
-    if upper.endswith(".BJ") or upper.startswith("BJ") or code.startswith(("4", "8", "92")):
-        return f"BJ{code}"
-    return f"SZ{code}"
+    for exchange in ("SH", "SZ", "BJ"):
+        if upper.endswith(f".{exchange}") or upper.startswith(exchange):
+            return f"{exchange}{code}"
+    return f"{exchange_suffix(code)}{code}"
 
 
 def _series_from_item_value(frame: pd.DataFrame) -> pd.Series:

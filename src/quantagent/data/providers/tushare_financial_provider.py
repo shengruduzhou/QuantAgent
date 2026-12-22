@@ -19,6 +19,7 @@ from typing import Iterable
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.base import ProviderRequest, ProviderResult, ProviderUnavailable
 
 
@@ -215,9 +216,7 @@ def _tushare_code(symbol: str) -> str:
     text = str(symbol).upper()
     if "." in text:
         return text
-    if text.startswith("6"):
-        return f"{text}.SH"
-    return f"{text}.SZ"
+    return f"{text}.{exchange_suffix(text)}"
 
 
 def _available_at(ann_dates: pd.Series, lag_days: int) -> pd.Series:

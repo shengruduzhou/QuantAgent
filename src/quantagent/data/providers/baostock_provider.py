@@ -32,6 +32,7 @@ from typing import Iterable
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.base import (
     ProviderRequest,
     ProviderResult,
@@ -87,11 +88,8 @@ def to_baostock_symbol(symbol: str) -> str:
         if exch == "bj":
             return f"bj.{code}"
         raise ValueError(f"unknown exchange suffix in symbol {s!r}")
-    # bare 6-digit fall back to heuristic — Shanghai (6/9) vs Shenzhen
     if len(s) == 6 and s.isdigit():
-        if s.startswith("6") or s.startswith("9"):
-            return f"sh.{s}"
-        return f"sz.{s}"
+        return f"{exchange_suffix(s).lower()}.{s}"
     raise ValueError(f"cannot normalise symbol {s!r}")
 
 

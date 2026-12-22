@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
+
 
 @dataclass(frozen=True)
 class V7ResolvedDateRange:
@@ -32,11 +34,7 @@ def standard_a_symbol(symbol: str) -> str:
         exchange = lower[:2].upper()
         return f"{text[2:].zfill(6)}.{exchange}"
     code = upper.zfill(6)
-    if code.startswith(("6", "9")):
-        return f"{code}.SH"
-    if code.startswith(("4", "8")):
-        return f"{code}.BJ"
-    return f"{code}.SZ"
+    return f"{code}.{exchange_suffix(code)}"
 
 
 def to_qlib_instrument(symbol: str) -> str:

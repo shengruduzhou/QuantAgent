@@ -96,6 +96,11 @@ def classify_code(code: str) -> tuple[str, str, str]:
     return SZSE if c[0] in "0123" else SSE, BOARD_OTHER, "A_share"
 
 
+def exchange_suffix(code: str) -> str:
+    """``SH``, ``SZ`` or ``BJ`` for a bare six-digit code."""
+    return _SUFFIX_BY_EXCHANGE[classify_code(code)[0]]
+
+
 def identify(value: str) -> SecurityIdentity:
     """Resolve any common A-share code spelling into a canonical identity.
 
