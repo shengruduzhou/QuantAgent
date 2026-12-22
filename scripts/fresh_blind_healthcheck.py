@@ -140,16 +140,14 @@ def candidate_checks(records: list[dict]) -> list[dict]:
 
 
 def freshness_check(pmax: pd.Timestamp, lag: int, now=None) -> dict:
-    """Published sessions the panel lacks. The chain runs once a day before the
-    close, so one is normal in the evening; two mean a run did not deliver."""
+    """Published sessions the panel lacks (rule: ``calendar_notices``)."""
     title, fail, behind = "Panel is current", [], None
     try:
-        from quantagent.data.ashare.calendar_notices import last_published_session, require_covers
+        from quantagent.data.ashare.calendar_notices import (
+            MAX_SESSIONS_BEHIND, last_published_session, sessions_behind)
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
-        target = last_published_session(calendar, now)
-        sessions = require_covers(calendar, target)
-        behind = int(((sessions > pmax) & (sessions <= target)).sum())
-        if behind > 1:
+        target, behind = last_published_session(calendar, now), sessions_behind(calendar, pmax, now)
+        if behind > MAX_SESSIONS_BEHIND:
             fail.append(f"PANEL_STALE max={pmax.date()} {behind} sessions behind {target.date()}")
     except Exception as e:  # noqa: BLE001 - an unknown target is not "current"
         fail.append(f"PANEL_FRESHNESS_UNKNOWN {type(e).__name__}: {str(e)[:160]}")

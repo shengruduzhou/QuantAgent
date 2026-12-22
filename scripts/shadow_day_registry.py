@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND
+
 REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO / "runtime/paper/fresh_blind"
 LEDGER = ROOT / "append_only_ledger.jsonl"
@@ -133,6 +135,7 @@ def build() -> dict:
         enc = [(ROOT / "encrypted_performance" / f"{d}_{c}.bin").exists() for c in CANDIDATES]
         pmax = (steps.get("freshness", {}) or {}).get("panel_max")
         lag = (steps.get("freshness", {}) or {}).get("lag_calendar_days")
+        behind = (steps.get("freshness", {}) or {}).get("sessions_behind")
         pcov = cov.get(str(pmax), {}).get("ratio")
 
         reasons = []
@@ -148,7 +151,12 @@ def build() -> dict:
             reasons.append(f"order_status={auth.get('order_generation_status')}")
         if auth.get("fill_status") != "OK":
             reasons.append(f"fill_status={auth.get('fill_status')}")
-        if lag is not None and lag > 4:
+        # each day is judged by the rule its runner applied: sessions since Cycle 33,
+        # calendar days before (the seven-day certificate rests on those days)
+        if behind is not None:
+            if behind > MAX_SESSIONS_BEHIND:
+                reasons.append(f"stale_panel_sessions_behind={behind}")
+        elif lag is not None and lag > 4:
             reasons.append(f"stale_panel_lag={lag}d")
         if pcov is not None and pcov < 0.93:
             reasons.append(f"partial_cross_section_ratio={pcov}")

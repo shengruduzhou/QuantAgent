@@ -91,9 +91,9 @@ def tree(tmp_path, monkeypatch, fernet):
     return panel, root
 
 
-def _run(panel, root):
+def _run(panel, root, day="2026-06-12"):
     panel.to_parquet(runner.PANEL)
-    out = runner.step_books_and_fills("2026-06-12")
+    out = runner.step_books_and_fills(day)
     return out, {p.name.split("_")[1] for p in (root / "order_logs").iterdir()}
 
 
@@ -126,3 +126,139 @@ def test_no_candidate_running_is_failed_not_partial() -> None:
     assert one == {"status": "FAILED", "error": "ValueError: x", "blocking": []}
     assert runner.combined_status({"S1": one, "S2": one}) == "FAILED"
     assert runner.combined_status({}) == "FAILED"
+
+
+def _files(root, cand="S1"):
+    return {name: path.exists() for name, path in runner.output_paths("2026-06-12", cand).items()}
+
+
+@pytest.mark.parametrize("fails", ["encrypt", "disk"])
+def test_a_candidates_files_appear_together_or_not_at_all(tree, monkeypatch, fails) -> None:
+    """Old code wrote the orders first and left them behind when encryption failed."""
+    from cryptography.fernet import Fernet
+
+    def boom(*args, **kwargs):
+        raise OSError("no space left")
+    panel, root = tree
+    if fails == "encrypt":
+        monkeypatch.setattr(Fernet, "encrypt", boom)
+    else:
+        real = Path.write_bytes
+        monkeypatch.setattr(Path, "write_bytes", lambda self, data: boom()
+                            if "fills" in self.name else real(self, data))
+    out, _ = _run(panel, root)
+    assert out["status"] == "FAILED" and "no space left" in out["books"]["S1"]["error"]
+    left = [p for d in ("order_logs", "encrypted_performance", "fill_logs") for p in (root / d).iterdir()]
+    assert left == []
+
+
+def test_a_failed_publish_does_not_delete_the_earlier_set(tree, monkeypatch) -> None:
+    _, root = tree
+    runner.publish_outputs("2026-06-12", "S1", orders=b"1", performance=b"2", fills=b"3")
+    with pytest.raises(KeyError):
+        runner.publish_outputs("2026-06-12", "S1", orders=b"new", performance=b"new")
+    assert runner.output_paths("2026-06-12", "S1")["orders"].read_bytes() == b"1"
+    # a good rerun replaces the set and keeps the old one aside
+    runner.publish_outputs("2026-06-12", "S1", orders=b"4", performance=b"5", fills=b"6")
+    assert runner.output_paths("2026-06-12", "S1")["orders"].read_bytes() == b"4"
+    old, = (root / "superseded").iterdir()
+    assert sorted(p.read_bytes() for p in old.iterdir()) == [b"1", b"2", b"3"]
+
+
+@pytest.mark.parametrize("later", ["candidate", "upstream"])
+def test_a_later_failure_retires_the_earlier_success(tree, monkeypatch, later) -> None:
+    _, root = tree
+    today = runner.datetime.now().strftime("%Y-%m-%d")
+    monkeypatch.setattr(runner, "LEDGER", root / "ledger.jsonl")
+    monkeypatch.setattr(runner, "PANEL", root / "ledger.jsonl")          # only hashed
+    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
+    for step in ("step_update_data", "step_suspension_refresh"):
+        monkeypatch.setattr(runner, step, lambda dry: {"status": "OK"})
+    monkeypatch.setattr(runner, "step_freshness", lambda: {"status": "OK"})
+
+    def main(scoring, bad=()):
+        def books(day):
+            for cand in set(runner.BOOKS) - set(bad):
+                runner.publish_outputs(day, cand, orders=b"o", performance=b"p", fills=b"f")
+            return {"status": "PARTIAL" if bad else "OK",
+                    "books": {c: {"status": "FAILED" if c in bad else "OK"} for c in runner.BOOKS}}
+        monkeypatch.setattr(runner, "step_books_and_fills", books)
+        monkeypatch.setattr(runner, "step_score", lambda: {"status": scoring})
+        (root / "ledger.jsonl").touch()
+        return runner.main()
+
+    def present():
+        return {c for c in runner.BOOKS if all(
+            p.exists() for p in runner.output_paths(today, c).values())}
+    assert main("OK") == 0 and present() == {"S1", "S2", "S3"}
+    if later == "candidate":
+        assert main("OK", bad=["S1"]) == 1 and present() == {"S2", "S3"}
+    else:
+        assert main("FAILED") == 1 and present() == set()
+    assert any(d.name.startswith(f"{today}_S1_") for d in (root / "superseded").iterdir())
+
+
+GONE = pd.Timestamp("2026-06-08")                  # HELD_BY_S1 is delisted
+
+
+def _delisting_tree(tree, tmp_path, monkeypatch, *, notice=True):
+    """HELD_BY_S1: delisting period from 2026-06-01, last bar 06-05, delisted 06-08."""
+    panel, root = tree
+    events = pd.DataFrame({
+        "symbol": [HELD_BY_S1 if notice else "600999.SH"], "event": "DELIST_PERIOD",
+        "announcement_date": pd.Timestamp("2026-05-30"), "announcement_id": "1",
+        "effective_date": pd.Timestamp("2026-06-01"), "effective_basis": "body:x", "title": "t"})
+    events.to_parquet(tmp_path / "events.parquet")
+    pd.DataFrame({"symbol": [HELD_BY_S1], "effective_start": [GONE]}).to_parquet(
+        tmp_path / "delistings.parquet")
+    monkeypatch.setattr(runner, "DELISTINGS", [tmp_path / "delistings.parquet"])
+    monkeypatch.setattr(runner, "DELISTING_PERIOD_EVENTS", tmp_path / "events.parquet")
+    gone = (panel["symbol"] == HELD_BY_S1) & (panel["trade_date"] >= GONE)
+    path = root / "daily/sleeve_scores.parquet"
+    scores = pd.read_parquet(path)
+    scores[~((scores["symbol"] == HELD_BY_S1) & (scores["trade_date"] >= GONE))].to_parquet(path)
+    return panel[~gone], root
+
+
+def test_the_delisting_period_switch_is_off_and_changes_nothing(tree, tmp_path, monkeypatch) -> None:
+    assert runner.EXCLUDE_DELISTING_PERIOD is False
+    out, _ = _run(*_delisting_tree(tree, tmp_path, monkeypatch))
+    assert out["books"]["S1"]["status"] == "FAILED"
+    assert out["books"]["S1"]["blocking"][0]["first"] == str(GONE.date())
+    assert out["delisting_period"] == {"excluded": False}
+
+
+def _book_with(tree, tmp_path, monkeypatch, **options):
+    """Run with the switch on; S1's target book and corporate-action audit."""
+    from quantagent.backtest import strict_v8
+
+    seen, real = {}, strict_v8.run_strict_backtest_v8
+
+    def spy(tw, bt_panel, **kwargs):
+        result = real(tw, bt_panel, **kwargs)
+        seen.setdefault("book", tw)
+        seen.setdefault("market", bt_panel)
+        return result
+    monkeypatch.setattr(strict_v8, "run_strict_backtest_v8", spy)
+    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", True)
+    out, orders = _run(*_delisting_tree(tree, tmp_path, monkeypatch, **options))
+    assert out["status"] == "OK" and orders == {"S1", "S2", "S3"}, out
+    return out["delisting_period"], seen
+
+
+def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypatch) -> None:
+    report, seen = _book_with(tree, tmp_path, monkeypatch)
+    weight = seen["book"][HELD_BY_S1]
+    assert (weight[:"2026-05-29"] > 0).all() and (weight["2026-06-01":] == 0).all()
+    assert report == {"excluded": True, "names": [HELD_BY_S1],
+                      "delisted_without_period_evidence": []}
+
+
+def test_without_a_dated_notice_the_position_is_written_off(tree, tmp_path, monkeypatch) -> None:
+    report, seen = _book_with(tree, tmp_path, monkeypatch, notice=False)
+    assert report["names"] == [] and report["delisted_without_period_evidence"] == [HELD_BY_S1]
+    assert seen["book"].loc["2026-06-05", HELD_BY_S1] > 0             # held into the delisting
+    rows = seen["market"].query("symbol == @HELD_BY_S1 and trade_date >= @GONE")
+    # untradeable on the delisting day, zero on the first session after it
+    assert list(rows["trade_date"].dt.strftime("%m-%d")) == ["06-08", "06-09"]
+    assert list(rows["delisting_writeoff"]) == [False, True] and rows["is_suspended"].all()

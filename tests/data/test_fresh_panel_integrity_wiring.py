@@ -25,6 +25,10 @@ def test_freshness_is_incomplete_when_integrity_fails(tmp_path, monkeypatch) -> 
     pd.DataFrame({"symbol": ["600000.SH"], "trade_date": [pd.Timestamp.today().normalize()]}
                  ).to_parquet(panel)
     monkeypatch.setattr(daily, "PANEL", panel)
+    monkeypatch.setattr(daily, "CALENDAR", tmp_path / "calendar.parquet")
+    days = pd.date_range(end=pd.Timestamp.today().normalize(), periods=10)
+    pd.DataFrame({"trade_date": [*days, pd.Timestamp("2099-12-31")], "is_open": True}
+                 ).to_parquet(daily.CALENDAR)
     monkeypatch.setattr(daily, "integrity_report", lambda *a, **k: {
         "status": "INCOMPLETE", "problems": ["INTERIOR_HOLES_UNEXPLAINED 3 (1 symbols)"]})
     out = daily.step_freshness()

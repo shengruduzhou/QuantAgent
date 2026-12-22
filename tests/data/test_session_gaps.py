@@ -370,6 +370,30 @@ def test_the_exchange_register_overrides_eastmoney_where_it_was_read(tmp_path) -
     assert _halted(dirs, "920001.BJ", "2026-06-26")
 
 
+def test_a_delisting_period_runs_from_its_notice_to_the_dated_delisting(tmp_path) -> None:
+    from quantagent.data.ashare.session_gaps import in_delisting_period, load_delisting_periods
+
+    def write(**changed):
+        pd.DataFrame({
+            "symbol": ["600001.SH", "600001.SH", "000002.SZ"], "event": "DELIST_PERIOD",
+            "announcement_date": pd.to_datetime(["2026-05-23", "2026-06-01", "2026-06-10"]),
+            "effective_date": pd.to_datetime(["2026-06-01", "2026-06-01", "2026-06-18"]),
+            "announcement_id": ["1", "2", "3"], "effective_basis": "body:x", "title": "t",
+            **changed}).to_parquet(tmp_path / "events.parquet")
+        return load_delisting_periods(
+            tmp_path / "events.parquet", pd.Series({"600001.SH": pd.Timestamp("2026-06-29")}))
+    periods = write()
+    assert len(periods) == 2                                  # two notices, one period
+    days = [("600001.SH", "2026-05-29", False), ("600001.SH", "2026-06-01", True),
+            ("600001.SH", "2026-06-26", True), ("600001.SH", "2026-06-29", False),
+            ("000002.SZ", "2026-06-17", False), ("000002.SZ", "2026-09-01", True),   # still running
+            ("000003.SZ", "2026-06-18", False)]                                      # no evidence
+    rows = pd.DataFrame([d[:2] for d in days], columns=["symbol", "trade_date"])
+    assert list(in_delisting_period(rows, periods)) == [d[2] for d in days]
+    with pytest.raises(SessionGapError, match="dated after"):
+        write(announcement_date=pd.Timestamp("2026-06-30"))
+
+
 def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:
     dirs = _evidence_dirs(tmp_path, last_read={"SSE": "2026-07-31"}, seeded=True)
     assert not _halted(dirs, "002898.SZ", "2026-06-26")

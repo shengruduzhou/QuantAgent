@@ -403,6 +403,73 @@ def load_delisting_evidence(paths: Iterable[Any]) -> pd.DataFrame:
     return out.drop_duplicates().reset_index(drop=True)
 
 
+def load_delisting_periods(events_path: Any, delisting_dates: pd.Series | None) -> pd.DataFrame:
+    """Dated delisting periods (退市整理期): ``symbol, effective_start, effective_end``.
+
+    The start is the company's own notice on cninfo (events ``DELIST_PERIOD``, SSE,
+    SZSE and BSE), published on or before the first session of the period. The end
+    is the dated delisting, exclusive; without one the period is still running. A
+    name without such a notice has no row: most delistings below one yuan or by
+    merger have no delisting period at all.
+    """
+    from quantagent.data.ashare.st_announcements import DELIST_PERIOD, consolidate_delist_period
+
+    events = consolidate_delist_period(pd.read_parquet(events_path))
+    events = events[events["event"].eq(DELIST_PERIOD) & events["effective_date"].notna()]
+    out = pd.DataFrame({
+        "symbol": events["symbol"].astype(str),
+        "effective_start": pd.to_datetime(events["effective_date"]).dt.normalize(),
+        "available_at": pd.to_datetime(events["announcement_date"]).dt.normalize(),
+        "evidence_id": events["announcement_id"].astype(str)}).reset_index(drop=True)
+    if (out["available_at"] > out["effective_start"]).any():
+        raise SessionGapError("a delisting-period notice is dated after the period it starts")
+    dates = {} if delisting_dates is None else {
+        str(k): sorted(pd.to_datetime(g)) for k, g in delisting_dates.groupby(level=0)}
+    out["effective_end"] = pd.to_datetime([
+        next((d for d in dates.get(s, []) if d > start), pd.NaT)
+        for s, start in zip(out["symbol"], out["effective_start"])])
+    return out
+
+
+def in_delisting_period(rows: pd.DataFrame, periods: pd.DataFrame) -> np.ndarray:
+    """Which ``(symbol, trade_date)`` rows lie inside a delisting period."""
+    keyed = pd.DataFrame({"row": np.arange(len(rows)), "symbol": rows["symbol"].astype(str).to_numpy(),
+                          "day": pd.to_datetime(rows["trade_date"]).to_numpy()}).merge(periods, on="symbol")
+    hit = keyed[(keyed["day"] >= keyed["effective_start"])
+                & ~(keyed["day"] >= keyed["effective_end"])]
+    mask = np.zeros(len(rows), dtype=bool)
+    mask[hit["row"].to_numpy()] = True
+    return mask
+
+
+def delisting_execution_rows(panel: pd.DataFrame, sessions: Iterable[Any],
+                             delisting_dates: pd.Series | None) -> pd.DataFrame:
+    """Rows that let a strict simulator end a position in a delisted name.
+
+    The certified execution panel's convention: untradeable at the carried close
+    on the delisting day, written off at zero (``delisting_writeoff``) on the
+    first session after it. Sessions before the delisting get no row here, so an
+    unexplained one still stops the simulator.
+    """
+    days = pd.DatetimeIndex(sorted(pd.to_datetime(pd.Index(list(sessions))).normalize().unique()))
+    bars = pd.to_datetime(panel["trade_date"])
+    last_bar = bars.groupby(panel["symbol"].astype(str)).max()
+    days, records = days[days <= bars.max()], []
+    dated = pd.Series(dtype="datetime64[ns]") if delisting_dates is None else \
+        pd.to_datetime(delisting_dates).groupby(level=0).max()
+    for symbol, when in dated.items():
+        if symbol in last_bar.index and last_bar[symbol] < when:
+            records += [{"symbol": symbol, "trade_date": d, "delisting_writeoff": bool(d > when)}
+                        for d in days[days >= when][:days.isin([when]).sum() + 1]]
+    marks = pd.DataFrame(records, columns=["symbol", "trade_date", "delisting_writeoff"])
+    rows = suspended_execution_rows(panel, marks.assign(
+        classification=GAP_SUSPENDED, suspension_reason=""))
+    rows = rows[list(panel.columns)].astype(panel.dtypes.to_dict())
+    if "source" in rows.columns:
+        rows["source"] = "derived:dated_delisting"
+    return rows.merge(marks, on=["symbol", "trade_date"])
+
+
 def classified_gaps(panel, sessions, suspension_intervals, snapshot_dates, delisting_dates,
                      start) -> pd.DataFrame:
     """Classify every gap since each symbol's first bar, enforce the halt chain,
