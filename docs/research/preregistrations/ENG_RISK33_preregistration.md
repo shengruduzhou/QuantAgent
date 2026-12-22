@@ -235,7 +235,10 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
     to the lowest code; none ⇒ excluded). This uses the new system only in forecasts made after
     its publication, so it is not back-dated. The 2012-2016 diagnostic uses the same rule for the
     2014 switch and stays ungated.
-- **A4 (2026-12-22, same moment). Configuration C3 = C2 + faster volatility regime.** The idea comes
+- **A4 — WITHDRAWN 2026-12-23 (see A6): never run, C3 and E0 will not be scored.** Reasons: section 4
+  registered N = 2 at most and no other variant; the idea was tuned on windows already scored; its
+  trigger omitted G2. Text kept as written:
+  **(2026-12-22, same moment). Configuration C3 = C2 + faster volatility regime.** The idea comes
   from **having seen C1 fail in 2020 and early 2024**. Those windows are searched for C3, and so is
   the rest of 2018-2025: C1's worst days there (2024-09-27, 2024-10-08, 2025-04-07 among
   them) and the serial correlation of its squared standardised returns (about 0.2 at lags 1-2,
@@ -265,3 +268,33 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
   - Reading: 1 and 2 hold ⇒ use the model for limits and optimisation. Only 2 ⇒ optimisation and
     attribution only; HS for portfolio-level limits. Only 1 ⇒ no use in an optimiser. Neither ⇒
     recommend against it even if every gate passes. No reading overrides a failed gate.
+- **A6 (2026-12-23, after an independent audit confirmed the C1 rejection; before any code change and
+  before any C2 number).** The auditor rebuilt regression, covariance, minimum variance and bootstrap
+  separately, reproduced the gate numbers and found no look-ahead.
+  - *Code defects to fix first, nothing else changes*: (1) an industry that appears or disappears
+    mid-sample aborts the estimation; (2) the C2-versus-C1 rule of section 9 is not implemented and
+    ACCEPTED could be stamped on G1-G5 alone; (3) a reclassification published late uncovers the name
+    from the old end date, which leaks the coming change: the old industry is now carried until the new
+    row is usable, and an end date equal to the next start date is legal; (4) minimum-variance
+    returns, a portfolio-membership hash and the validator commit are not saved.
+    C1 is then re-run; **every gate number must equal run 1**, otherwise work stops.
+  - *C2 versus C1 (section 9)*: C1, estimated as always, forecasts exactly C2's portfolios on
+    C2's names. Paired six-family QLIKE difference C2 − C1, seed 0; its 95% interval must lie below 0 at
+    h = 1 **and** h = 5. ACCEPTED needs this and G1-G5.
+  - *G2 is stricter for C2*: at h = 1 and 5, against SI and LW, the seed-0 upper bound **and** the median
+    upper bound over bootstrap seeds 0-99 must both be below 0 (C1's h = 5 margin was seed noise: the
+    auditor's median is +0.0055, 95 of 100 seeds positive). Pooling, seed 0 and start phase 0 stand.
+    The five start phases of h = 5 are reported, not gating.
+  - *Reclassification (A3)*: the two chains stand. Clarification: a name's "own first new-system industry"
+    is the one in force on the **first session** of the new system; a later one would be look-ahead.
+    A cross-section holding two systems is an error. The 2012-2016 diagnostic is not run for C2:
+    the table has no named industries before 2014-03-24.
+  - *Sensitivities*: C2 is scored once with the 31-day rule, then with 1 and 183 days. These are
+    reported and cannot change the verdict.
+  - *Count*: N = 2 configurations (C1, C2). A5 applies to C2 only.
+  - *Expected beforehand*: C2 probably **fails G5**. The factor volatility multiplier averages over
+    all factors, so many industry factors dilute a market-wide shock: with 31 random placebo industries
+    the auditor saw the February 2024 multiplier fall from 1.60 to 1.09 and the equal-weight bias rise
+    from 1.97 to 2.34. This is the registered design and is not changed.
+  - *Recorded opinion*: the auditor considers the 2024 limit of 1.50 too tight for any standard-horizon
+    model. The limit does not move.
