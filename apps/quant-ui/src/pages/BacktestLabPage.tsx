@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { DownloadSimple, Flask } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { downloadJson } from "../api/client";
@@ -12,6 +11,7 @@ import { trustLabel, validationLabel } from "../vnext/research/labels";
 import { ResultTable, useSubject, type ResultColumn } from "../vnext/research/ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
+import { Fact } from "../vnext/workbench/parts";
 
 /** What the engine recorded as cost; a run without a record is not a free run. */
 const COST_BASIS: Record<string, string> = {
@@ -40,14 +40,12 @@ function runName(run: BacktestSummary): JSX.Element {
   return <>{run.name}{run.isReference ? <span className="atlas-chip" data-tone="control">等权对照</span> : null}</>;
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }): JSX.Element {
-  return <div><dt>{label}</dt><dd>{children}</dd></div>;
-}
-
-function Verdict({ run }: { run: BacktestSummary }): JSX.Element {
+/** The notice above a withdrawn result already says all there is to conclude. */
+function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
   const experiment = run.preregistration;
+  if (run.standing === "withdrawn") return null;
   return (
-    <aside className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
+    <aside className="atlas-surface" aria-label="结论">
       <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[run.standing].label}</small></header>
       <div className="atlas-surface-body">
         <ul className="reason-list">
@@ -105,6 +103,7 @@ function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
         ]} />
       </div>
       <div className="atlas-split">
+        <Verdict run={run} />
         <div className="atlas-stack">
           <section className="atlas-surface" aria-labelledby="backtest-nav-title">
             <header className="atlas-surface-header"><h3 id="backtest-nav-title">净值与回撤{withdrawn ? "（作废）" : ""}</h3><small>{period(run)}</small></header>
@@ -118,7 +117,6 @@ function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
           <Basis run={run} />
           {run.capabilities.trades ? <BacktestOrders key={run.id} backtestId={run.id} /> : null}
         </div>
-        <Verdict run={run} />
       </div>
     </>
   );
@@ -140,6 +138,7 @@ export function BacktestLabPage(): JSX.Element {
         description="默认只列出成交时点、数据和评估窗口都有效的回测。"
         actions={<>{toggle}{subject ? <button type="button" onClick={() => downloadJson(`${subject.name.replaceAll("/", "_")}.json`, subject)}><DownloadSimple size={14} aria-hidden="true" />导出记录</button> : null}</>}
       />
+      {missing ? <TruthNotice tone="warning">链接指定的回测 {missing} 不存在。{subject ? `下面是 ${subject.name}。` : ""}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail="正在读取回测目录。" />
         : !runs ? <StateView state="error" title="读不到回测" detail={query.error?.message ?? "接口没有返回内容。"} />
           : !subject ? (
@@ -151,7 +150,6 @@ export function BacktestLabPage(): JSX.Element {
             />
           ) : (
             <>
-              {missing ? <TruthNotice tone="warning">链接指定的回测 {missing} 不存在。下面是 {subject.name}。</TruthNotice> : null}
               <section className="atlas-surface" aria-label="回测列表">
                 <ResultTable label="回测列表" results={listed} columns={COLUMNS} name={runName} subjectId={subject.id} onSelect={select} />
               </section>

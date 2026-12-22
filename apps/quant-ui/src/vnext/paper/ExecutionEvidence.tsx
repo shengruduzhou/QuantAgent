@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
+import { Fact, ScrollTable } from "../workbench/parts";
 
 type EvidenceState = "valid" | "invalid" | "unavailable";
 
@@ -56,10 +56,6 @@ function headline({ journal, accountIdentity, canonicalPrefix, summary }: PaperE
   return { text: STATUS[summary.latestStatus ?? ""] ?? summary.latestStatus ?? "没有执行记录", critical: summary.attention === "critical" };
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }): JSX.Element {
-  return <div><dt>{label}</dt><dd>{children}</dd></div>;
-}
-
 function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Element {
   const { journal, canonicalPrefix, summary, records, operatorTruth } = evidence;
   const { text, critical } = headline(evidence);
@@ -76,12 +72,10 @@ function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Eleme
         <Fact label="实盘风控已认证">{yesNo(operatorTruth.productionLiveCertified)}<small>纸面结果再好也不等于可以实盘。</small></Fact>
       </dl>
       {records.length ? (
-        <div className="atlas-scroll-x">
-          <table className="atlas-grid" aria-label="最近的执行记录">
-            <thead><tr><th scope="col" className="num">序号</th><th scope="col">信号日</th><th scope="col">执行日</th><th scope="col">结果</th><th scope="col">记录时间</th></tr></thead>
-            <tbody>{records.map((record) => <tr key={record.sequence} title={record.recordSha256}><td className="num">{record.sequence}</td><td>{record.signalDate}</td><td>{record.executionDate}</td><td>{STATUS[record.status] ?? record.status}</td><td>{chinaTime(record.recordedAt)}</td></tr>)}</tbody>
-          </table>
-        </div>
+        <ScrollTable label="最近的执行记录">
+          <thead><tr><th scope="col" className="num">序号</th><th scope="col">信号日</th><th scope="col">执行日</th><th scope="col">结果</th><th scope="col">记录时间</th></tr></thead>
+          <tbody>{records.map((record) => <tr key={record.sequence} title={record.recordSha256}><td className="num">{record.sequence}</td><td>{record.signalDate}</td><td>{record.executionDate}</td><td>{STATUS[record.status] ?? record.status}</td><td>{chinaTime(record.recordedAt)}</td></tr>)}</tbody>
+        </ScrollTable>
       ) : null}
     </>
   );

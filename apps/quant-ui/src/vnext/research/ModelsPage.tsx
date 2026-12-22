@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo } from "react";
 import { ArrowRight, Brain } from "@phosphor-icons/react";
 import type { EChartsOption } from "echarts";
 import { Link, useNavigate } from "react-router-dom";
@@ -9,6 +9,7 @@ import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
+import { Fact, ScrollTable } from "../workbench/parts";
 import { ResultTable, useSubject, type ResultColumn } from "./ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "./standing";
 
@@ -41,10 +42,6 @@ function metricValue(metric: ModelMetric): string {
   return metric.unit === "count" ? formatNumber(metric.value, 0) : formatNumber(metric.value, 3);
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }): JSX.Element {
-  return <div><dt>{label}</dt><dd>{children}</dd></div>;
-}
-
 function TrainingCurve({ points, withdrawn }: { points: TrainingPoint[]; withdrawn: boolean }): JSX.Element {
   const palette = useVNextChartPalette();
   const option = useMemo<EChartsOption>(() => {
@@ -74,7 +71,7 @@ function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestS
     <aside className="atlas-surface" data-rail={model.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
       <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[model.standing].label}</small></header>
       <div className="atlas-surface-body">
-        <ul className="reason-list">{model.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+        {model.standing === "withdrawn" ? null : <ul className="reason-list">{model.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
         <dl className="atlas-facts">
           <Fact label="类型">{typeName(model)}</Fact>
           {model.horizons.length ? <Fact label="预测周期">{model.horizons.map((days) => `${days} 天`).join("、")}</Fact> : null}
@@ -99,6 +96,7 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
   const suffix = withdrawn ? "（作废）" : "";
   return (
     <div className="atlas-split">
+      <Verdict model={model} backtest={backtests.data?.data.find((run) => run.path === `${model.runPath}/backtest`)} />
       <div className="atlas-stack">
         {!data ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? "正在读取训练记录。"} /> : (
           <>
@@ -118,17 +116,14 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
             ) : null}
             <section className="atlas-surface" aria-label="文件">
               <header className="atlas-surface-header"><h3>文件</h3></header>
-              <div className="atlas-scroll-x">
-                <table className="atlas-grid">
-                  <thead><tr><th scope="col">路径</th><th scope="col" className="num">大小</th><th scope="col">写入时间</th></tr></thead>
-                  <tbody>{data.files.map((file) => <tr key={file.path}><td><code>{file.path}</code></td><td className="num">{formatBytes(file.sizeBytes)}</td><td>{chinaTime(file.modifiedAt)}</td></tr>)}</tbody>
-                </table>
-              </div>
+              <ScrollTable label="文件">
+                <thead><tr><th scope="col">路径</th><th scope="col" className="num">大小</th><th scope="col">写入时间</th></tr></thead>
+                <tbody>{data.files.map((file) => <tr key={file.path}><td><code>{file.path}</code></td><td className="num">{formatBytes(file.sizeBytes)}</td><td className="when">{chinaTime(file.modifiedAt)}</td></tr>)}</tbody>
+              </ScrollTable>
             </section>
           </>
         )}
       </div>
-      <Verdict model={model} backtest={backtests.data?.data.find((run) => run.path === `${model.runPath}/backtest`)} />
     </div>
   );
 }
@@ -148,6 +143,7 @@ export function ModelsPage(): JSX.Element {
         description="留下训练记录的模型。没有通过预先登记的检验，就不能用于决策。"
         actions={<WithdrawnToggle count={counts.withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
+      {missing ? <TruthNotice tone="warning">链接指定的模型 {missing} 不存在。{subject ? `下面是 ${subject.name}。` : ""}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail="正在读取模型记录。" />
         : !models ? <StateView state="error" title="读不到模型" detail={query.error?.message ?? "接口没有返回内容。"} />
           : !subject ? (
@@ -159,7 +155,6 @@ export function ModelsPage(): JSX.Element {
             />
           ) : (
             <>
-              {missing ? <TruthNotice tone="warning">链接指定的模型 {missing} 不存在。下面是 {subject.name}。</TruthNotice> : null}
               {counts.passed ? null : (
                 <TruthNotice tone="warning">
                   没有通过检验的模型，现在不能用任何模型做决策。共 {models.length} 个：{counts.withdrawn} 个作废，{counts.failed} 个未通过，{counts.unverified} 个未裁决。

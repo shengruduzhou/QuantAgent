@@ -885,7 +885,7 @@
 
 .dock-job-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 
-.dock-job p { grid-column: 1 / -1; margin: 0; padding: 0 var(--vnx-space-3) var(--vnx-space-2) 104px; color: var(--vnx-warning); font-size: var(--vnx-text-small); }
+.dock-job > .job-note { grid-column: 1 / -1; padding: 0 var(--vnx-space-3) var(--vnx-space-2) 104px; }
 
 .dock-alert {
   width: 100%;
@@ -916,7 +916,7 @@
 @media (max-width: 760px) {
   .dock-job { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--vnx-space-2); }
   .dock-job-actions { justify-content: flex-start; padding-left: var(--vnx-space-3); }
-  .dock-job p { padding-left: var(--vnx-space-3); }
+  .dock-job > .job-note { padding-left: var(--vnx-space-3); }
   .dock-logs { grid-template-columns: minmax(0, 1fr); grid-template-rows: 96px minmax(0, 1fr); }
   .dock-logs ul { border-right: 0; border-bottom: 1px solid var(--vnx-line); }
 }

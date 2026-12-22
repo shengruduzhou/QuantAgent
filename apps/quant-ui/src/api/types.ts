@@ -426,15 +426,14 @@ export interface StrategyRun {
   jobId: string;
   outputDir: string;
   createdAt: string;
+  /** A retry writes into the same directory: one run, several attempts. */
+  attempts: number;
   job?: JobSummary | null;
 }
 
-export interface RunGate {
-  name: string;
-  passed: boolean;
-  actual: unknown;
-  threshold: unknown;
-  reason?: string | null;
+/** A run with its conclusion and what its numbers may still be used for. */
+export interface JudgedRun extends StrategyRun, StandingFields {
+  conclusion: RunConclusion;
 }
 
 export interface RunConclusion {
@@ -445,142 +444,82 @@ export interface RunConclusion {
   promotable: boolean;
 }
 
-export interface RunResult {
-  status: "complete" | "rejected" | "partial" | "empty" | "absent" | "unavailable";
+export interface RunGate {
+  name: string;
+  label: string;
+  outcome: "passed" | "failed" | "unmeasured" | "not_required";
+  measured: string;
+  requirement: string;
+}
+
+export interface RunResult extends StandingFields {
+  status: "complete" | "rejected" | "partial" | "empty" | "absent";
   outputDir: string;
-  conclusion?: RunConclusion;
-  verdict?: JobVerdict | null;
-  acceptance?: {
-    failures: string[];
-    gates: RunGate[];
-    passedCount: number;
-    totalCount: number;
-    sourcePath: string;
-  } | null;
+  conclusion: RunConclusion;
+  stages: Array<{ id: string; label: string; present: boolean; path: string | null; sizeBytes?: number | null }>;
+  acceptance?: { gates: RunGate[]; passedCount: number; totalCount: number; sourcePath: string } | null;
   governance?: {
-    accepted: boolean;
-    pbo?: number | null;
-    dsrProbability?: number | null;
-    spaPValue?: number | null;
-    losingFoldRate?: number | null;
-    observedDays?: number | null;
-    cumulativeTrials?: number | null;
-    selectedCandidate?: string | null;
-    rejectionReasons: string[];
+    pbo: number | null;
+    dsrProbability: number | null;
+    spaPValue: number | null;
+    observedDays: number | null;
+    cumulativeTrials: number | null;
+    selectedCandidate: string | null;
     sourcePath: string;
   } | null;
   training?: {
-    backend?: string | null;
-    rankIcMean?: number | null;
-    icir?: number | null;
-    hitRate?: number | null;
-    foldCount?: number | null;
-    featureCount?: number | null;
-    evaluatedDays?: number | null;
-    dataRange?: { start?: string | null; end?: string | null };
-    annualisedReturn?: number | null;
-    annualisedSharpe?: number | null;
-    excessReturnAfterCosts?: number | null;
-    adverseRegimePassed?: boolean | null;
-    executable?: Record<string, unknown> | null;
-    annualisationWarning?: string | null;
+    rankIcMean: number | null;
+    icir: number | null;
+    hitRate: number | null;
+    foldCount: number | null;
+    horizons: number[];
+    featureCount: number | null;
+    evaluatedDays: number | null;
+    dataRange: { start: string | null; end: string | null };
+    sampleWarning: string | null;
     sourcePath: string;
   } | null;
   backtest?: {
     navPoints: number;
-    nav: Array<{ date: string; nav: number }>;
-    totalReturn?: number | null;
-    maxDrawdown?: number | null;
-    orderCount?: number | null;
-    skippedOrderCount?: number | null;
-    failedOrderCount?: number | null;
-    sourcePath: string;
-  } | null;
-  paper?: {
-    status?: string | null;
-    acceptanceStatus?: string | null;
-    summary?: Record<string, unknown> | null;
-    warnings: string[];
+    nav: EquityPoint[];
+    totalReturn: number | null;
+    maxDrawdown: number | null;
+    orderCount: number | null;
+    skippedOrderCount: number | null;
     sourcePath: string;
   } | null;
   candidates?: Array<{
     id: string;
+    name: string;
     selected: boolean;
-    annualisedReturn?: number | null;
-    netReturnAfterCosts?: number | null;
-    excessReturnAfterCosts?: number | null;
-    maxDrawdown?: number | null;
-    sharpe?: number | null;
-    informationRatio?: number | null;
-    tradeCount?: number | null;
-    skippedOrderCount?: number | null;
-    estimatedCosts?: number | null;
-    acceptanceStatus?: string | null;
+    annualisedReturn: number | null;
+    netReturnAfterCosts: number | null;
+    maxDrawdown: number | null;
+    sharpe: number | null;
+    tradeCount: number | null;
     sourcePath: string;
   }>;
-  stages?: Array<{ id: string; label: string; present: boolean; path?: string | null; sizeBytes?: number | null }>;
-  artifacts?: Array<{ name: string; path: string; relative: string; sizeBytes: number; extension: string }>;
-  issues?: Array<{ code: string; message: string }>;
+  artifacts?: { count: number; sizeBytes: number };
 }
 
 export interface StrategyRunDetail extends StrategyRun {
   result: RunResult;
 }
 
-export interface CouncilRunReview {
-  subject: {
-    type: string;
-    id: string;
-    path: string;
-    strategyId?: string;
-    strategyName?: string;
-    outcome?: string | null;
-  };
-  roles: Array<{ id: string; label: string; domain: string; vetoScope: string; veto: boolean }>;
-  findings: Array<{
-    roleId: string;
-    verdict: "pass" | "warn" | "blocked" | "unknown";
-    headline: string;
-    detail: string;
-    evidence: Record<string, unknown>;
-    nextAction: string;
-    override?: {
-      verdict: string;
-      reason: string;
-      author: string;
-      recordedAt: string;
-      replacedVerdict: string;
-    };
-  }>;
-  decision: { state: string; summary: string; blockedRoles?: string[]; unknownRoles?: string[] };
-  overrides: unknown[];
-}
-
 export interface RunComparison {
-  runs: Array<{
-    runId: string;
-    strategyId: string;
-    strategyName: string;
-    strategyVersion: string;
-    createdAt: string;
-    outputDir: string;
-    outcome?: RunConclusion["outcome"] | null;
-    headline?: string | null;
-    promotable: boolean;
-  }>;
+  runs: Array<Pick<JudgedRun, "runId" | "strategyId" | "strategyName" | "createdAt" | "conclusion" | keyof StandingFields>>;
   metrics: Array<{
     key: string;
     label: string;
     group: string;
     direction: "higher" | "lower" | null;
-    values: Array<number | string | null>;
+    unit: "percent" | "number" | "count";
+    values: Array<number | null>;
     bestIndex: number | null;
   }>;
-  gates: Array<{
-    name: string;
-    values: Array<{ passed: boolean; actual: unknown; threshold: unknown } | null>;
-  }>;
-  note?: string;
+  gates: Array<{ name: string; label: string; values: Array<Omit<RunGate, "name" | "label"> | null> }>;
+  /** What makes these runs incomparable; no cell is marked better when set. */
+  differences: string[];
 }
 
 export interface StrategyLaunchResult {

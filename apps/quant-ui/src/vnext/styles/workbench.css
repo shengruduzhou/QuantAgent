@@ -311,6 +311,7 @@
   font-size: var(--vnx-text-small);
 }
 
+.iw-truth-notice svg { flex: none; margin-top: 2px; }
 .iw-truth-notice.tone-warning { border-color: var(--iw-warning); background: color-mix(in srgb, var(--iw-warning) 8%, transparent); }
 .iw-truth-notice.tone-danger { border-color: var(--iw-danger); background: color-mix(in srgb, var(--iw-danger) 8%, transparent); }
 .iw-truth-notice.tone-ai { border-color: var(--iw-ai); background: color-mix(in srgb, var(--iw-ai) 8%, transparent); }

@@ -29,7 +29,6 @@
 .vnext-shell .ops-state[data-tone="warning"] { color: var(--vnx-warning); }
 .vnext-shell .ops-state[data-tone="danger"] { color: var(--vnx-danger); }
 
-.vnext-shell .ops-link { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 24px; color: var(--vnx-primary); font-size: var(--vnx-text-small); }
 
 /* ------------------------------------------------------- pipeline health */
 

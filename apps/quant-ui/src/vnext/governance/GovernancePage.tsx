@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
+import { Fact, ScrollTable } from "../workbench/parts";
 import { readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
 
 interface Unknown { status: "unknown"; reason: string; sourcePath: string }
@@ -45,10 +45,6 @@ export interface GovernanceStatus {
 
 const EXCHANGES: Record<string, string> = { SH: "沪市", SZ: "深市", BJ: "北交所" };
 
-function Fact({ label, children }: { label: string; children: ReactNode }): JSX.Element {
-  return <div><dt>{label}</dt><dd>{children}</dd></div>;
-}
-
 const count = (value: number | null, unit: string): string => (value === null ? "未记录" : `${formatNumber(value, 0)} ${unit}`);
 const verdict = (value: boolean | null, yes: string, no: string): string => (value === null ? "未记录" : value ? yes : no);
 
@@ -65,24 +61,22 @@ function Reasons({ codes }: { codes: string[] }): JSX.Element | null {
 
 function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   return (
-    <div className="atlas-scroll-x">
-      <table className="atlas-grid" aria-label="上线条件">
-        <thead><tr><th scope="col">条件</th><th scope="col">状态</th><th scope="col">依据</th></tr></thead>
-        <tbody>
-          {worstFirst(cards).map((card) => {
-            const { label, tone } = readinessState(card);
-            const source = readinessSource(card);
-            return (
-              <tr key={card.key}>
-                <td><strong>{readinessName(card)}</strong></td>
-                <td><span className="atlas-chip" data-tone={tone}>{label}</span></td>
-                <td><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <ScrollTable label="上线条件">
+      <thead><tr><th scope="col">条件</th><th scope="col">状态</th><th scope="col">依据</th></tr></thead>
+      <tbody>
+        {worstFirst(cards).map((card) => {
+          const { label, tone } = readinessState(card);
+          const source = readinessSource(card);
+          return (
+            <tr key={card.key}>
+              <td><strong>{readinessName(card)}</strong></td>
+              <td><span className="atlas-chip" data-tone={tone}>{label}</span></td>
+              <td><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </ScrollTable>
   );
 }
 

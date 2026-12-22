@@ -1,12 +1,13 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, WarningCircle, type Icon } from "@phosphor-icons/react";
-import { apiDelete, apiPost } from "../../api/client";
+import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
 import { commandName, isActive, jobProgress, jobStatus, recentFailures } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime, formatNumber } from "../../utils/format";
+import { JobControls } from "../operations/JobControls";
 import { PIPELINE } from "../operations/labels";
 import type { WorkspaceDockTab } from "../workspace/types";
 
@@ -44,16 +45,15 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
-  const run = async (action: () => Promise<unknown>): Promise<void> => {
+  const remove = async (): Promise<void> => {
     setError("");
     try {
-      await action();
+      await apiDelete(`/jobs/${job.id}?deleteOutputs=true`);
       await queryClient.invalidateQueries({ queryKey: ["global-activity-jobs"] });
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "操作没有完成");
+      setError(failure instanceof Error ? failure.message : "没有删除");
     }
   };
-  const post = (action: string) => () => void run(() => apiPost(`/jobs/${job.id}/${action}`, {}));
   const active = isActive(job);
   const results = runPath(job);
   const stage = job.stages?.at(-1)?.label ?? job.stage;
@@ -66,21 +66,17 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       {confirming ? (
         <div className="dock-job-actions" role="group" aria-label="确认删除">
           <span>{active ? "停止任务，并删除" : "删除"}它的记录、日志和产物，不能恢复。</span>
-          <button type="button" className="atlas-action" data-variant="danger" onClick={() => void run(() => apiDelete(`/jobs/${job.id}?deleteOutputs=true`))}>确认删除</button>
+          <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove()}>确认删除</button>
           <button type="button" className="atlas-action" onClick={() => setConfirming(false)}>保留</button>
         </div>
       ) : (
         <div className="dock-job-actions">
-          {job.status === "running" ? <button type="button" className="atlas-action" onClick={post("pause")}>暂停</button> : null}
-          {job.status === "paused" ? <button type="button" className="atlas-action" onClick={post("resume")}>继续</button> : null}
-          {active ? <button type="button" className="atlas-action" onClick={post("cancel")}>停止</button> : null}
-          {job.canRetry ? <button type="button" className="atlas-action" onClick={post("retry")}>重试</button> : null}
+          <JobControls job={job} />
           {results ? <button type="button" className="atlas-action" onClick={() => openPath(results)}>查看结果</button> : null}
           <button type="button" className="atlas-action" onClick={() => setConfirming(true)}>删除</button>
         </div>
       )}
-      {job.status === "paused" ? <p>暂停不会释放资源：进程仍占用内存和显存，要释放请停止任务。</p> : null}
-      {error ? <p role="alert">{error}</p> : null}
+      {error ? <p className="job-note" role="alert">{error}</p> : null}
     </li>
   );
 }

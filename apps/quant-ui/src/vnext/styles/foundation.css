@@ -60,8 +60,14 @@
 }
 
 .vnext-shell .atlas-surface-body {
+  display: grid;
+  align-content: start;
+  gap: var(--vnx-space-3);
   padding: var(--vnx-space-4);
 }
+
+.vnext-shell .atlas-surface-body > * { min-width: 0; }
+.vnext-shell .atlas-surface-body > p { margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; }
 
 /* ----------------------------------------------------------- micro-labels */
 
@@ -197,6 +203,8 @@
   font-family: var(--vnx-font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+.vnext-shell .atlas-grid td.when { white-space: nowrap; }
 
 .vnext-shell .atlas-grid tbody tr:hover > * {
   background: color-mix(in srgb, var(--vnx-primary) 6%, transparent);
@@ -354,15 +362,16 @@
 
 .vnext-shell .atlas-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--vnx-space-4);
   align-items: start;
 }
 
-@media (max-width: 1180px) {
-  .vnext-shell .atlas-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* An inspector written first is read first; where there is room it sits on the right. */
+@media (min-width: 1181px) {
+  .vnext-shell .atlas-split:has(> aside) { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
+  .vnext-shell .atlas-split > aside:first-child { grid-area: 1 / 2; }
+  .vnext-shell .atlas-split > aside:first-child + * { grid-area: 1 / 1; }
 }
 
 .vnext-shell .atlas-stack {
@@ -378,6 +387,8 @@
   gap: var(--vnx-space-2);
   flex-wrap: wrap;
 }
+
+.vnext-shell .atlas-row:empty { display: none; }
 
 /* Facts about one subject: label on the left, value and its caveat on the right. */
 .vnext-shell .atlas-facts {
@@ -513,8 +524,9 @@
 
 .vnext-shell .withdrawn-notice {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--vnx-space-3);
+  gap: var(--vnx-space-1) var(--vnx-space-3);
   padding: var(--vnx-space-3) var(--vnx-space-4);
   border: 1px solid color-mix(in srgb, var(--vnx-danger) 50%, var(--vnx-line));
   border-radius: var(--vnx-radius);
@@ -522,7 +534,7 @@
   color: var(--vnx-danger);
 }
 
-.vnext-shell .withdrawn-notice p { flex: 1; margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; color: var(--vnx-text); }
+.vnext-shell .withdrawn-notice p { flex: 1 1 200px; margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; color: var(--vnx-text); }
 .vnext-shell .withdrawn-notice strong { margin-right: var(--vnx-space-2); color: var(--vnx-danger); }
 
 /* Figures of a withdrawn result are struck through wherever they are drawn. */
@@ -542,7 +554,7 @@
   gap: var(--vnx-space-2);
   width: 100%;
   min-height: 32px;
-  padding: 0;
+  padding: var(--vnx-space-1) 0;
   border: 0;
   background: none;
   color: var(--vnx-text);
@@ -555,6 +567,28 @@
 .vnext-shell .orders-table { max-height: 420px; overflow-y: auto; }
 .vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }
 
+/* ------------------------------------------------------- links, logs, notes */
+
+.vnext-shell .ops-link { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 24px; color: var(--vnx-primary); font-size: var(--vnx-text-small); }
+.vnext-shell .job-note { flex-basis: 100%; margin: 0; color: var(--vnx-warning); font-size: var(--vnx-text-small); }
+.vnext-shell .log-view {
+  max-height: 280px;
+  margin: 0;
+  overflow: auto;
+  padding: var(--vnx-space-3);
+  border: 1px solid var(--vnx-line-soft);
+  border-radius: var(--vnx-radius);
+  background: var(--vnx-code);
+  color: var(--vnx-text-soft);
+  font: var(--vnx-text-small)/1.6 var(--vnx-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.vnext-shell .atlas-surface details > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
+.vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
+
 @media (max-width: 760px) {
   .vnext-shell .atlas-grid :is(td, th):first-child { min-width: 7em; }
+  .vnext-shell .result-table :is(td, th):first-child { min-width: 0; }
+  .vnext-shell .result-table tbody th { min-width: 11em; }
 }

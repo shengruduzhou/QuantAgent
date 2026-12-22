@@ -52,6 +52,15 @@ export function chinaTime(iso: string | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
 }
 
+/** 95 → "1 分 35 秒"; 4000 → "1 小时 7 分". */
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "未记录";
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total} 秒`;
+  if (total < 3_600) return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
+  return `${Math.floor(total / 3_600)} 小时 ${Math.floor((total % 3_600) / 60)} 分`;
+}
+
 export function valueTone(value: number | null | undefined): "positive" | "negative" | "neutral" {
   if (value === null || value === undefined || value === 0) return "neutral";
   return value > 0 ? "positive" : "negative";

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { StandingFields } from "../../api/types";
 import { StandingChip } from "./standing";
@@ -72,13 +72,16 @@ export function ResultTable<T extends Result>({ label, results, columns, name, s
   subjectId: string | undefined;
   onSelect: (id: string) => void;
 }): JSX.Element {
+  const selected = useRef<HTMLTableRowElement>(null);
+  // A linked result can sit far down the list, out of sight.
+  useEffect(() => selected.current?.scrollIntoView?.({ block: "nearest" }), [subjectId]);
   return (
     <div className="atlas-scroll-x result-table">
       <table className="atlas-grid" aria-label={label}>
         <thead><tr><th scope="col">结论</th><th scope="col">名称</th>{columns.map((column) => <th scope="col" key={column.header} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
         <tbody>
           {results.map((result) => (
-            <tr key={result.id} aria-selected={result.id === subjectId} data-withdrawn={result.standing === "withdrawn"} onClick={() => onSelect(result.id)}>
+            <tr key={result.id} ref={result.id === subjectId ? selected : undefined} aria-selected={result.id === subjectId} data-withdrawn={result.standing === "withdrawn"} onClick={() => onSelect(result.id)}>
               <td><StandingChip result={result} /></td>
               <th scope="row"><button type="button" aria-pressed={result.id === subjectId} onClick={() => onSelect(result.id)}>{name(result)}</button></th>
               {columns.map((column) => <td key={column.header} className={column.numeric ? "num" : undefined} data-fact={column.fact}>{column.cell(result)}</td>)}

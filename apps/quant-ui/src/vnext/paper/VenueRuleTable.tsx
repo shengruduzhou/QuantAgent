@@ -1,4 +1,5 @@
 import { formatPercent } from "../../utils/format";
+import { ScrollTable } from "../workbench/parts";
 import type { VenueRuleRow } from "./venueRules";
 
 function state({ enforced, reading }: VenueRuleRow): { text: string; tone?: string } {
@@ -12,23 +13,21 @@ function state({ enforced, reading }: VenueRuleRow): { text: string; tone?: stri
 
 export function VenueRuleTable({ rows }: { rows: VenueRuleRow[] }): JSX.Element {
   return (
-    <div className="atlas-scroll-x">
-      <table className="atlas-grid" aria-label="纸面账户限额">
-        <thead><tr><th scope="col">限额</th><th scope="col" className="num">上限</th><th scope="col" className="num">当前</th><th scope="col">状态</th></tr></thead>
-        <tbody>
-          {rows.map((row) => {
-            const { text, tone } = state(row);
-            return (
-              <tr key={row.rule.id}>
-                <td><strong>{row.rule.name}</strong><small>{row.rule.description}</small></td>
-                <td className="num">{row.limit}{row.limitFromAccount || row.rule.threshold === null ? null : <small>代码默认值</small>}</td>
-                <td className="num">{row.reading.kind === "measured" ? <>{formatPercent(row.reading.value)}{row.reading.used === null ? null : <small>已用 {formatPercent(row.reading.used, 0)}</small>}</> : "—"}</td>
-                <td><span className="atlas-chip" data-tone={tone}>{text}</span>{row.reading.kind === "unmeasured" ? <small>{row.reading.reason}</small> : null}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <ScrollTable label="纸面账户限额">
+      <thead><tr><th scope="col">限额</th><th scope="col" className="num">上限</th><th scope="col" className="num">当前</th><th scope="col">状态</th></tr></thead>
+      <tbody>
+        {rows.map((row) => {
+          const { text, tone } = state(row);
+          return (
+            <tr key={row.rule.id}>
+              <td><strong>{row.rule.name}</strong><small>{row.rule.description}</small></td>
+              <td className="num">{row.limit}{row.limitFromAccount || row.rule.threshold === null ? null : <small>代码默认值</small>}</td>
+              <td className="num">{row.reading.kind === "measured" ? <>{formatPercent(row.reading.value)}{row.reading.used === null ? null : <small>已用 {formatPercent(row.reading.used, 0)}</small>}</> : "—"}</td>
+              <td><span className="atlas-chip" data-tone={tone}>{text}</span>{row.reading.kind === "unmeasured" ? <small>{row.reading.reason}</small> : null}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </ScrollTable>
   );
 }
