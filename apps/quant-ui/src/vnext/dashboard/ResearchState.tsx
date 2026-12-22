@@ -43,7 +43,7 @@ export function ResearchState(): JSX.Element {
           </tbody>
         </table>
         {judged.map((item) => (
-          <p key={item.sourcePath}><strong>{item.experiment}</strong>{item.verdict === "PASS" ? "通过" : item.verdict === "FAIL" ? "未通过" : item.verdict}{item.criteriaTotal ? `，${item.criteriaTotal} 项标准满足 ${item.criteriaPassed} 项` : ""}<code>{item.sourcePath}</code></p>
+          <p key={item.sourcePath}><strong>{item.experiment}</strong>{item.verdict === "PASS" ? "通过" : item.verdict === "FAIL" ? "未通过" : item.verdict}{item.criteria.length ? `，${item.criteria.length} 项标准满足 ${item.criteria.filter((criterion) => criterion.passed).length} 项` : ""}<code>{item.sourcePath}</code></p>
         ))}
         <Link className="ops-link" to="/backtests">查看回测 <ArrowRight size={12} aria-hidden="true" /></Link>
       </div>

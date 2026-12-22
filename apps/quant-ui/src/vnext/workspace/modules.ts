@@ -12,7 +12,6 @@ import {
   Gear,
   HardDrives,
   Question,
-  ShieldCheck,
   ShieldStar,
   Sparkle,
   Strategy,
@@ -46,14 +45,13 @@ export const vnextModules: VNextModule[] = [
   { id: "runs", path: "/runs", label: "研究运行", caption: "结论与诊断", group: "research", icon: Gauge, keywords: "run job conclusion gate diagnosis retry 运行 结论 诊断 重试 闸门" },
   { id: "training", path: "/training", label: "训练实验室", caption: "训练实验", group: "research", icon: HardDrives, keywords: "training experiment run gpu checkpoint 训练" },
   { id: "model", path: "/models", label: "模型注册表", caption: "模型证据", group: "research", icon: Brain, keywords: "model registry prediction 模型" },
-  { id: "backtest", path: "/backtests", label: "回测工作站", caption: "结果与对比", group: "research", icon: Flask, keywords: "backtest strategy experiment report 回测 报告" },
-  { id: "chart", path: "/stock-replay", label: "个股图表", caption: "K 线与复盘", group: "trading", icon: ChartLine, keywords: "market chart kline replay stock k线 行情 个股" },
-  { id: "t1", path: "/t-plus-one", label: "纸面执行", caption: "账户与执行证据", group: "trading", icon: Wallet, keywords: "paper t+1 account execution position trading 纸面 账户 执行 持仓" },
+  { id: "backtest", path: "/backtests", label: "回测", caption: "结论 净值 委托", group: "research", icon: Flask, keywords: "backtest strategy experiment report 回测 报告" },
+  { id: "chart", path: "/stock-replay", label: "个股图表", caption: "K 线 区间收益 估值", group: "trading", icon: ChartLine, keywords: "market chart kline stock k线 行情 个股 估值" },
+  { id: "paper", path: "/paper", label: "纸面账户", caption: "净值 限额 熔断", group: "trading", icon: Wallet, keywords: "paper account risk limit kill switch exposure position execution t+1 纸面 账户 风控 限额 熔断 持仓 执行" },
   { id: "council", path: "/council", label: "决策议事会", caption: "复核与否决", group: "control", icon: Gavel, keywords: "council agent veto override audit evidence 议事会 否决 推翻 审计" },
-  { id: "risk", path: "/risk", label: "风险管理", caption: "限额与熔断", group: "control", icon: ShieldCheck, keywords: "risk gate kill switch exposure 风控 熔断 限额" },
   { id: "runtime", path: "/runtime", label: "数据与产物", caption: "数据 产物 血缘 清理", group: "control", icon: Database, keywords: "runtime artifact catalog cleanup data dataset provider coverage quarantine lineage pipeline 数据 产物 血缘 清理" },
   { id: "governance", path: "/governance", label: "运营治理", caption: "闸门与就绪度", group: "control", icon: ShieldStar, keywords: "governance shadow lineage readiness operations 治理 影子 就绪" },
-  { id: "settings", path: "/settings", label: "任务与设置", caption: "任务 连接", group: "control", icon: Gear, keywords: "jobs task logs settings system connection 任务 设置 连接" },
+  { id: "settings", path: "/settings", label: "数据源密钥", caption: "连接状态", group: "control", icon: Gear, keywords: "settings system connection api key credential 设置 连接 密钥" },
   { id: "help", path: "/help", label: "帮助中心", caption: "使用说明", group: "control", icon: Question, keywords: "help keyboard guide 帮助" },
 ];
 
@@ -65,6 +63,8 @@ const RETIRED_PATHS: Record<string, string> = {
   "/selection": "/backtests",
   "/reports": "/backtests",
   "/parity": "/help",
+  "/risk": "/paper",
+  "/t-plus-one": "/paper",
 };
 
 export function currentPath(path: string): string {
@@ -84,8 +84,6 @@ export function contextForPath(path: string) {
     experiment: read("experiment"),
     run: read("run") ?? read("runId"),
     model: read("model") ?? read("modelId"),
-    portfolio: read("portfolio"),
-    account: read("account"),
     artifact: read("artifact") ?? read("query"),
   };
 }

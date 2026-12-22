@@ -282,7 +282,7 @@
   cursor: not-allowed;
 }
 
-.vnext-shell .atlas-action[data-variant="primary"] {
+.vnext-shell .atlas-action:is([data-variant="primary"], [aria-pressed="true"]) {
   border-color: color-mix(in srgb, var(--vnx-primary) 55%, var(--vnx-line));
   background: color-mix(in srgb, var(--vnx-primary) 18%, transparent);
   color: var(--vnx-primary-strong);
@@ -367,6 +367,27 @@
   gap: var(--vnx-space-2);
   flex-wrap: wrap;
 }
+
+/* Facts about one subject: label on the left, value and its caveat on the right. */
+.vnext-shell .atlas-facts {
+  margin: 0;
+  font-size: var(--vnx-text-body);
+}
+
+.vnext-shell .atlas-facts > div {
+  display: grid;
+  grid-template-columns: var(--facts-label, 88px) minmax(0, 1fr);
+  gap: var(--vnx-space-3);
+  padding: var(--vnx-space-2) 0;
+  border-bottom: 1px solid var(--vnx-line-soft);
+}
+
+.vnext-shell .atlas-facts[data-labels="wide"] { --facts-label: 190px; }
+.vnext-shell .atlas-facts > div:last-child { border-bottom: 0; }
+.vnext-shell .atlas-facts dt { color: var(--vnx-muted); }
+.vnext-shell .atlas-facts dd { margin: 0; color: var(--vnx-text); overflow-wrap: anywhere; }
+.vnext-shell .atlas-facts dd small { display: block; font-size: var(--vnx-text-small); line-height: 1.6; color: var(--vnx-muted); }
+.vnext-shell .atlas-facts code { font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 
 /* Wide content must scroll inside its own container, never the page body. */
 .vnext-shell .atlas-scroll-x {
@@ -492,7 +513,43 @@
 .vnext-shell .withdrawn-notice strong { margin-right: var(--vnx-space-2); color: var(--vnx-danger); }
 
 /* Figures of a withdrawn result are struck through wherever they are drawn. */
-.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .workbench-metric strong, td.num) {
+.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .iw-metric strong, .iw-metric small, td.num) {
   text-decoration: line-through;
   color: var(--vnx-muted);
 }
+
+/* ------------------------------------------------------------ result lists */
+
+.vnext-shell .result-table { max-height: 340px; overflow-y: auto; }
+.vnext-shell .result-table .atlas-grid { font-size: var(--vnx-text-body); }
+.vnext-shell .result-table tbody tr { cursor: pointer; }
+.vnext-shell .result-table tbody th {
+  position: static;
+  padding: 0 var(--vnx-space-3);
+  background: none;
+  border-bottom-color: var(--vnx-line-soft);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.vnext-shell .result-table tbody th button {
+  display: flex;
+  align-items: center;
+  gap: var(--vnx-space-2);
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--vnx-text);
+  font: inherit;
+  font-size: var(--vnx-text-body);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.vnext-shell .result-table tbody tr[aria-selected="true"] th { background: var(--vnx-surface-selected); }
+.vnext-shell .result-table tbody tr[aria-selected="true"] button { color: var(--vnx-text-bright); }
+.vnext-shell .result-table td { white-space: nowrap; }
+.vnext-shell .orders-table { max-height: 420px; overflow-y: auto; }
+.vnext-shell .orders-table small { color: var(--vnx-muted); }
+.vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }

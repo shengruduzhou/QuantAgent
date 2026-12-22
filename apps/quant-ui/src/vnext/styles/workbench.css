@@ -522,3 +522,5 @@
   .iw-header-context { width: 100%; justify-content: space-between; text-align: left; }
   .iw-metric-strip { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
 }
+
+.vnext-shell .connection-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-3); }

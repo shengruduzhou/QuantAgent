@@ -19,6 +19,7 @@ import type { JobSummary } from "../../api/types";
 import type { JobEventStreamState } from "../../hooks/useJobEvents";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { PIPELINE } from "../operations/labels";
+import { killSwitchView } from "../paper/accountState";
 import type { WorkspaceTab } from "../workspace/types";
 import type { WorkspaceTheme } from "../workspace/types";
 import { ThemeSwitcher } from "./ThemeSwitcher";
@@ -37,6 +38,7 @@ interface GlobalCommandBarProps {
   theme: WorkspaceTheme;
   onToggleRail: () => void;
   onOpenCommand: () => void;
+  onOpenTasks: () => void;
   onToggleDensity: () => void;
   onSetTheme: (theme: WorkspaceTheme) => void;
   openPath: (path: string) => void;
@@ -55,6 +57,7 @@ export function GlobalCommandBar({
   theme,
   onToggleRail,
   onOpenCommand,
+  onOpenTasks,
   onToggleDensity,
   onSetTheme,
   openPath,
@@ -93,14 +96,14 @@ export function GlobalCommandBar({
         <PipelineChip view={operations} onOpen={() => openPath("/")} />
         <ConnectionChip apiState={apiState} realtime={realtime} />
         {activeJobs ? (
-          <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={() => openPath("/settings?view=jobs")}>
+          <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={onOpenTasks}>
             <HardDrives size={14} /> {activeJobs} 个任务运行中
           </button>
         ) : null}
         <LiveChip account={paperAccount} state={paperAccountState} />
-        <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/t-plus-one")} />
+        <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
         <ThemeSwitcher theme={theme} onChange={onSetTheme} />
-        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={`Density: ${density}`}>
+        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={density === "compact" ? "当前为紧凑密度" : "当前为舒适密度"}>
           <ArrowsInLineHorizontal size={17} />
         </button>
         <button type="button" className="vnext-icon-button" onClick={() => openPath("/settings")} aria-label="打开系统设置"><Gear size={17} /></button>
@@ -151,33 +154,10 @@ function LiveChip({ account, state }: { account?: PaperAccount; state: "loading"
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {
-  const risk = account?.riskState;
-  let label: string;
-  let tone: "ready" | "warning" | "error";
-  let title: string;
-  // Only an explicit boolean is a measurement: a payload without
-  // killSwitch.active (or riskEngineAttached) is unknown, never "armed".
-  if (state !== "ready" || !risk || typeof risk.killSwitch?.active !== "boolean"
-      || typeof risk.riskEngineAttached !== "boolean") {
-    label = "熔断未知";
-    tone = "warning";
-    title = "读不到纸面账户，熔断状态未知";
-  } else if (risk.killSwitch.active) {
-    label = `熔断已触发 · ${risk.killSwitch.scope ?? "?"}`;
-    tone = "error";
-    title = `${risk.killSwitch.reason ?? "no reason recorded"}${risk.killSwitch.reduceOnly ? " (reduce-only)" : ""}`;
-  } else if (!risk.riskEngineAttached) {
-    label = "熔断未接入";
-    tone = "error";
-    title = risk.reasons.riskEngine ?? "no risk engine attached";
-  } else {
-    label = "熔断待命";
-    tone = "ready";
-    title = "风险引擎已接入，熔断未触发";
-  }
+  const { label, tone, detail } = killSwitchView(state === "ready" ? account?.riskState : undefined);
   return (
-    <button type="button" className={`vnext-status-chip vnext-status-button state-${tone} vnext-safety-chip`} onClick={onOpen} title={title}>
-      {tone === "ready" ? <ShieldCheck size={14} /> : tone === "error" ? <ShieldWarning size={14} /> : <WarningCircle size={14} />} {label}
+    <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={detail}>
+      {tone === "success" ? <ShieldCheck size={14} /> : tone === "danger" ? <ShieldWarning size={14} /> : <WarningCircle size={14} />} {label}
     </button>
   );
 }

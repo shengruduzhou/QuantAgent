@@ -1,16 +1,16 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, MagnifyingGlass, X } from "@phosphor-icons/react";
-import type { GlobalSearchResult, SearchEntity } from "../../api/types";
+import type { GlobalSearchResult, ResultStanding } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
+import { StandingChip } from "../research/standing";
 import { vnextModules } from "../workspace/modules";
 
 interface CommandResult {
   id: string;
-  group: string;
   label: string;
   detail: string;
   path: string;
-  status?: string;
+  standing?: ResultStanding;
 }
 
 interface EntityCommandPaletteProps {
@@ -19,11 +19,13 @@ interface EntityCommandPaletteProps {
   openPath: (path: string, newInstance?: boolean) => void;
 }
 
+/** Exchange by code range; a code outside these is looked up, not guessed. */
+const EXCHANGE: Array<[RegExp, string]> = [[/^6/, "SH"], [/^[03]/, "SZ"], [/^(92|8|4)/, "BJ"]];
+
 function directStockPath(value: string): string | null {
-  const stock = value.trim().toUpperCase().match(/^(\d{6})(?:\.(SZ|SH|BJ))?$/);
-  if (!stock) return null;
-  const suffix = stock[2] ?? (stock[1].startsWith("6") ? "SH" : "SZ");
-  return `/stock-replay?symbol=${stock[1]}.${suffix}`;
+  const [, code, stated] = value.trim().toUpperCase().match(/^(\d{6})(?:\.(SZ|SH|BJ))?$/) ?? [];
+  const exchange = stated ?? (code && EXCHANGE.find(([range]) => range.test(code))?.[1]);
+  return exchange ? `/stock-replay?symbol=${code}.${exchange}` : null;
 }
 
 export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandPaletteProps): JSX.Element | null {
@@ -53,55 +55,21 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
 
   const groups = useMemo(() => {
     const needle = deferredQuery.toLowerCase();
-    const moduleItems: CommandResult[] = vnextModules
-      .filter((module) => !needle || `${module.label} ${module.caption} ${module.keywords}`.toLowerCase().includes(needle))
-      .slice(0, needle ? 8 : 10)
-      .map((module) => ({
-        id: `module-${module.id}`,
-        group: "Modules & commands",
-        label: module.label,
-        detail: module.caption,
-        path: module.path,
-      }));
     const stockPath = directStockPath(deferredQuery);
-    if (stockPath) {
-      const symbol = new URL(stockPath, window.location.origin).searchParams.get("symbol") ?? deferredQuery.toUpperCase();
-      moduleItems.unshift({
-        id: `stock-direct-${symbol}`,
-        group: "Stocks",
-        label: symbol,
-        detail: "Open exact symbol in Chart Workstation",
-        path: stockPath,
-      });
-    }
-    const remoteGroups = (remote.data?.data.groups ?? []).map((group) => ({
-      label: group.label,
-      items: group.items.map((item: SearchEntity): CommandResult => ({
-        id: `${item.kind}-${item.id}`,
-        group: group.label,
-        label: item.label,
-        detail: item.detail,
-        path: item.path,
-        status: item.status,
+    const found: Array<{ label: string; items: CommandResult[] }> = [
+      { label: "打开个股", items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: "个股图表", path: stockPath }] : [] },
+      {
+        label: "页面",
+        items: vnextModules
+          .filter((module) => !needle || `${module.label} ${module.caption} ${module.keywords}`.toLowerCase().includes(needle))
+          .map((module) => ({ id: `module-${module.id}`, label: module.label, detail: module.caption, path: module.path })),
+      },
+      ...(remote.data?.data.groups ?? []).map((group) => ({
+        label: group.label,
+        items: group.items.filter((item) => item.path !== stockPath).map((item) => ({ ...item, id: `${group.type}-${item.id}` })),
       })),
-    }));
-    const groupedModules = moduleItems.reduce<Array<{ label: string; items: CommandResult[] }>>((result, item) => {
-      const existing = result.find((group) => group.label === item.group);
-      if (existing) existing.items.push(item);
-      else result.push({ label: item.group, items: [item] });
-      return result;
-    }, []);
-    return [...groupedModules, ...remoteGroups].reduce<Array<{ label: string; items: CommandResult[] }>>((result, group) => {
-      const existing = result.find((item) => item.label === group.label);
-      if (!existing) {
-        result.push({ ...group, items: [...group.items] });
-        return result;
-      }
-      for (const item of group.items) {
-        if (!existing.items.some((candidate) => candidate.path === item.path)) existing.items.push(item);
-      }
-      return result;
-    }, []);
+    ];
+    return found.filter((group) => group.items.length);
   }, [deferredQuery, remote.data?.data.groups]);
 
   const flatResults = useMemo(() => groups.flatMap((group) => group.items), [groups]);
@@ -124,7 +92,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="股票 / 因子 / 模型 / Experiment / Run / Artifact / 命令"
+            placeholder="股票、因子、模型、回测、产物或页面"
             aria-label="搜索 QuantAgent 实体和命令"
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
@@ -135,9 +103,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
                 setSelectedIndex((current) => Math.max(current - 1, 0));
               } else if (event.key === "Enter") {
                 const stockPath = directStockPath(query);
-                const target = stockPath
-                  ? { id: stockPath, group: "Stocks", label: query, detail: "", path: stockPath }
-                  : flatResults[selectedIndex];
+                const target = stockPath ? { id: stockPath, label: query, detail: "", path: stockPath } : flatResults[selectedIndex];
                 if (!target) return;
                 event.preventDefault();
                 select(target);
@@ -162,17 +128,17 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
                     onClick={() => select(item)}
                   >
                     <span><strong>{item.label}</strong><small>{item.detail}</small></span>
-                    {item.status ? <em>{item.status}</em> : null}
+                    {item.standing ? <StandingChip result={{ standing: item.standing }} /> : null}
                     <ArrowRight size={15} />
                   </button>
                 );
               })}
             </section>
           ))}
-          {!flatResults.length && remote.isLoading ? <div className="vnext-command-empty">正在搜索可信实体…</div> : null}
-          {!flatResults.length && !remote.isLoading ? <div className="vnext-command-empty">没有匹配实体；结果不会使用模拟或模糊回退。</div> : null}
+          {remote.isError ? <div className="vnext-command-empty" role="alert">搜索失败：{remote.error.message}</div>
+            : flatResults.length ? null : <div className="vnext-command-empty">{remote.isLoading ? "正在搜索。" : "没有匹配的结果。"}</div>}
         </div>
-        <footer><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span><span>搜索结果来自 Runtime adapters</span></footer>
+        <footer><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></footer>
       </section>
     </div>
   );

@@ -1,21 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import type { EChartsOption } from "echarts";
 import type { EChartsType } from "echarts/core";
-import type { KlineBar, Trade } from "../../api/types";
-import { resolveKlineWindow, type KlineWindow } from "../../charting/kline";
+import type { KlineBar } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { useVNextChartPalette } from "../theme";
 
-interface MarketCandlestickChartProps {
-  bars: KlineBar[];
-  trades?: Trade[];
-  symbol?: string;
-  selectedTradeId?: string | null;
-  onTradeSelect?: (tradeId: string) => void;
-}
+interface KlineWindow { startIndex: number; endIndex: number }
 
-type RangeKey = "60D" | "120D" | "1Y" | "ALL";
-const RANGE_SESSIONS: Record<RangeKey, number | null> = { "60D": 60, "120D": 120, "1Y": 250, ALL: null };
+/** Preset ranges, in trading sessions counted back from the latest bar. */
+const RANGES = { "60 日": 60, "120 日": 120, "1 年": 250, 全部: Number.POSITIVE_INFINITY } as const;
+type RangeKey = keyof typeof RANGES;
 /** Keyboard pan steps, in bars: human-scale, not one bar per press. */
 const PAN_STEP = 5;
 const PAGE_STEP = 20;
@@ -24,9 +18,9 @@ const MIN_WINDOW = 20;
 /**
  * The window the user dragged, wheeled or keyed to, as bar indices. It is
  * React state (not just ECharts' internal state) because `EChart` re-applies
- * the option with `notMerge` on every option change — a theme switch, a trade
- * marker click or a refetch — and a window that lived only inside ECharts was
- * reset to the preset range each time (AGENTS.md K 线人类操作契约).
+ * the option with `notMerge` on every option change (a theme switch, a refetch)
+ * and a window that lived only inside ECharts was reset to the preset range each
+ * time (AGENTS.md K 线人类操作契约).
  */
 export function windowFromZoom(
   zoom: { start?: number; end?: number; startValue?: string | number; endValue?: string | number } | undefined,
@@ -62,27 +56,21 @@ function formatNumber(value: number | null | undefined, digits = 2): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 }
 
-export function MarketCandlestickChart({
-  bars,
-  trades = [],
-  symbol,
-  selectedTradeId,
-  onTradeSelect,
-}: MarketCandlestickChartProps): JSX.Element {
+export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; symbol: string }): JSX.Element {
   const palette = useVNextChartPalette();
-  const [range, setRange] = useState<RangeKey>("1Y");
+  const [range, setRange] = useState<RangeKey>("1 年");
   const [manualWindow, setManualWindow] = useState<KlineWindow | null>(null);
   const dates = useMemo(() => bars.map((bar) => bar.datetime.slice(0, 10)), [bars]);
-  const seriesIdentity = `${symbol ?? bars[0]?.symbol ?? ""}|${dates[0] ?? ""}`;
+  const seriesIdentity = `${symbol}|${dates[0] ?? ""}`;
   // A different instrument (or history) invalidates the manual window; a
-  // refetch of the same series, a theme change or a marker click does not.
+  // refetch of the same series or a theme change does not.
   useEffect(() => {
     setManualWindow(null);
   }, [seriesIdentity]);
   const viewWindow = useMemo<KlineWindow>(() => {
-    const preset = resolveKlineWindow(dates.length, range);
-    if (!manualWindow || !dates.length) return preset;
-    const endIndex = Math.min(dates.length - 1, manualWindow.endIndex);
+    const last = Math.max(0, dates.length - 1);
+    if (!manualWindow || !dates.length) return { startIndex: Math.max(0, dates.length - RANGES[range]), endIndex: last };
+    const endIndex = Math.min(last, manualWindow.endIndex);
     const startIndex = Math.min(endIndex, Math.max(0, manualWindow.startIndex));
     return { startIndex, endIndex };
   }, [dates.length, manualWindow, range]);
@@ -93,24 +81,6 @@ export function MarketCandlestickChart({
     const ma20 = movingAverage(bars, 20);
     const ma60 = movingAverage(bars, 60);
     const ma120 = movingAverage(bars, 120);
-    const markData = trades
-      .filter((trade) => dates.includes(trade.datetime.slice(0, 10)) && Number.isFinite(trade.price))
-      .map((trade) => {
-        const isBuy = trade.action.includes("BUY");
-        const isSelected = trade.id === selectedTradeId;
-        return {
-          id: trade.id,
-          name: trade.action,
-          value: trade.action,
-          coord: [trade.datetime.slice(0, 10), trade.price],
-          symbol: isBuy ? "arrow" : "pin",
-          symbolRotate: isBuy ? 0 : 180,
-          symbolSize: isSelected ? 20 : 14,
-          itemStyle: { color: isBuy ? palette.positive : palette.negative, borderColor: palette.tooltipText, borderWidth: isSelected ? 2 : 0 },
-          label: { show: isSelected, formatter: trade.action, color: palette.tooltipText, fontSize: 9 },
-        };
-      });
-
     return {
       animation: false,
       legend: { top: 2, left: 8, data: ["MA20", "MA60", "MA120"] },
@@ -126,7 +96,7 @@ export function MarketCandlestickChart({
           const previous = dataIndex > 0 ? bars[dataIndex - 1].close : null;
           const change = previous && previous !== 0 ? bar.close / previous - 1 : null;
           return [
-            `<strong>${bar.datetime.slice(0, 10)} · ${symbol ?? bar.symbol}</strong>`,
+            `<strong>${bar.datetime.slice(0, 10)}</strong>`,
             `开 ${formatNumber(bar.open)}　高 ${formatNumber(bar.high)}`,
             `低 ${formatNumber(bar.low)}　收 ${formatNumber(bar.close)}`,
             `涨跌 ${change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`}`,
@@ -137,8 +107,8 @@ export function MarketCandlestickChart({
       },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       grid: [
-        { left: 58, right: 22, top: 34, height: "61%" },
-        { left: 58, right: 22, top: "72%", height: "15%" },
+        { left: 12, right: 60, top: 34, height: "61%" },
+        { left: 12, right: 60, top: "72%", height: "15%" },
       ],
       xAxis: [
         { type: "category", data: dates, boundaryGap: false, axisLine: { onZero: false }, splitLine: { show: false }, min: "dataMin", max: "dataMax" },
@@ -146,7 +116,7 @@ export function MarketCandlestickChart({
       ],
       yAxis: [
         { scale: true, splitArea: { show: false }, position: "right" },
-        { scale: true, gridIndex: 1, splitNumber: 2, position: "right", axisLabel: { formatter: (value: number) => new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(value) } },
+        { min: 0, gridIndex: 1, splitNumber: 2, position: "right", axisLabel: { formatter: (value: number) => new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(value) } },
       ],
       dataZoom: [
         { type: "inside", xAxisIndex: [0, 1], startValue, endValue, zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false },
@@ -158,8 +128,8 @@ export function MarketCandlestickChart({
           type: "candlestick",
           data: bars.map((bar) => [bar.open, bar.close, bar.low, bar.high]),
           itemStyle: { color: palette.positive, color0: palette.negative, borderColor: palette.positive, borderColor0: palette.negative },
-          markPoint: markData.length ? { data: markData, silent: false } : undefined,
         },
+        // Slot 2 is green, which in this chart means "down", so the averages skip it.
         { name: "MA20", type: "line", data: ma20, smooth: false, showSymbol: false, lineStyle: { width: 1.2, color: palette.series[0] }, connectNulls: false },
         { name: "MA60", type: "line", data: ma60, smooth: false, showSymbol: false, lineStyle: { width: 1.2, color: palette.series[2] }, connectNulls: false },
         { name: "MA120", type: "line", data: ma120, smooth: false, showSymbol: false, lineStyle: { width: 1.4, color: palette.series[3] }, connectNulls: false },
@@ -168,17 +138,11 @@ export function MarketCandlestickChart({
           type: "bar",
           xAxisIndex: 1,
           yAxisIndex: 1,
-          data: bars.map((bar) => ({ value: bar.volume ?? 0, itemStyle: { color: bar.close >= bar.open ? palette.positive : palette.negative, opacity: 0.72 } })),
+          data: bars.map((bar) => ({ value: bar.volume ?? null, itemStyle: { color: bar.close >= bar.open ? palette.positive : palette.negative, opacity: 0.72 } })),
         },
       ],
     };
-  }, [bars, dates, endValue, palette, selectedTradeId, startValue, symbol, trades]);
-
-  const handleChartClick = (params: unknown): void => {
-    const payload = params as { componentType?: string; componentSubType?: string; data?: { id?: string } };
-    const tradeId = payload.data?.id;
-    if (payload.componentType === "markPoint" && tradeId) onTradeSelect?.(tradeId);
-  };
+  }, [bars, dates, endValue, palette, startValue]);
 
   const handleDataZoom = useCallback((_params: unknown, chart: EChartsType): void => {
     const current = chart.getOption() as { dataZoom?: Array<{ start?: number; end?: number; startValue?: string | number; endValue?: string | number }> };
@@ -226,7 +190,7 @@ export function MarketCandlestickChart({
       ArrowDown: () => zoom(1),
       // Latest keeps the current width and moves it to the newest bar.
       End: () => setManualWindow({ startIndex: Math.max(0, dates.length - 1 - width), endIndex: dates.length - 1 }),
-      Home: () => selectRange("ALL"),
+      Home: () => selectRange("全部"),
     };
     const action = actions[event.key];
     if (!action) return;
@@ -235,23 +199,22 @@ export function MarketCandlestickChart({
   };
 
   return (
-    <div className="market-kline-workstation">
-      <div className="market-chart-range" aria-label="K线区间">
-        {(Object.keys(RANGE_SESSIONS) as RangeKey[]).map((key) => (
-          <button key={key} type="button" className={!manualWindow && range === key ? "active" : ""} aria-pressed={!manualWindow && range === key} onClick={() => selectRange(key)}>{key}</button>
+    <>
+      <div className="kline-range" role="group" aria-label="K 线区间">
+        {(Object.keys(RANGES) as RangeKey[]).map((key) => (
+          <button key={key} type="button" className="atlas-action" aria-pressed={!manualWindow && range === key} onClick={() => selectRange(key)}>{key}</button>
         ))}
-        {manualWindow ? <em className="market-chart-window" aria-live="polite">手动窗口 {startValue} → {endValue} · {viewWindow.endIndex - viewWindow.startIndex + 1} 根</em> : null}
-        <span>滚轮只缩放 · 左键拖拽只平移 · ←/→ 5 根 · PgUp/PgDn 20 根 · +/− 缩放 · End 最新 · Home 全部</span>
+        {manualWindow ? <span aria-live="polite">{startValue} 至 {endValue}，{viewWindow.endIndex - viewWindow.startIndex + 1} 根</span> : null}
+        <small>滚轮只缩放，左键拖拽只平移。键盘：←→ 平移，+− 缩放，End 最新，Home 全部。</small>
       </div>
       <EChart
         option={option}
-        className="market-kline-chart"
-        ariaLabel={`${symbol ?? bars[0]?.symbol ?? "股票"} K 线、成交量与 MA20/60/120`}
+        className="kline-chart"
+        ariaLabel={`${symbol} K 线、成交量与 MA20、MA60、MA120`}
         interactive
-        onClick={handleChartClick}
         onDataZoom={handleDataZoom}
         onKeyDown={handleKeyboard}
       />
-    </div>
+    </>
   );
 }

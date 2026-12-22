@@ -45,7 +45,8 @@ export interface RuntimeArtifact {
   rows?: number | null;
   dateStart?: string | null;
   dateEnd?: string | null;
-  tags: string[];
+  /** Files this entry stands for: a directory of shards is one artifact. */
+  fileCount?: number;
   schemaVersion?: string | null;
   trustClass: ArtifactTrustClass;
   validationStatus: ArtifactValidationStatus;
@@ -260,12 +261,11 @@ export interface ConnectionStatus {
   id: string;
   label: string;
   variables: string[];
-  capabilities: string[];
   note: string;
   connected: boolean;
   source: "session" | "environment" | "none";
+  /** Short one-way hash per configured variable, never the key itself. */
   fingerprints: Record<string, string>;
-  persistence: "process_memory" | "server_environment" | "none";
 }
 
 export interface StrategyObjectiveWeights {
@@ -616,12 +616,11 @@ export interface StrategyInputOption {
 
 export interface SearchEntity {
   id: string;
-  kind: string;
   label: string;
   detail: string;
   path: string;
-  status: string;
-  source: string;
+  /** Models and backtests only. */
+  standing?: ResultStanding;
 }
 
 export interface SearchGroup {
@@ -658,106 +657,76 @@ export interface StandingFields {
 export interface Preregistration {
   experiment: string;
   verdict: string;
-  criteriaTotal: number | null;
-  criteriaPassed: number | null;
+  /** Estimates and intervals exactly as the experiment recorded them. */
+  criteria: Array<{ id: string; passed: boolean | null; estimate: number | null; interval: [number, number] | null }>;
   sourcePath: string;
 }
 
 export interface BacktestSummary extends StandingFields {
   id: string;
-  name?: string | null;
-  strategyVersion?: string | null;
-  modelVersion?: string | null;
-  factorVersion?: string | null;
-  horizon?: string | null;
-  startDate?: string | null;
-  endDate?: string | null;
-  universeSize?: number | null;
-  initialCash?: number | null;
-  totalReturn?: number | null;
-  annualReturn?: number | null;
-  maxDrawdown?: number | null;
-  sharpe?: number | null;
-  calmar?: number | null;
-  volatility?: number | null;
-  winRate?: number | null;
-  profitFactor?: number | null;
-  turnover?: number | null;
-  tradeCount?: number | null;
-  fillCount?: number | null;
-  tTradeCount?: number | null;
-  tContribution?: number | null;
-  /** Total trading cost in CNY; null = not recorded (never "zero cost"). */
-  totalCost?: number | null;
-  /**
-   * "all_fills_explicit_fees_plus_impact_plus_slippage" (round-29 fix) or
-   * "matched_round_trip_fees_only_pre_fix" (excludes slippage; understated).
-   */
-  totalCostBasis?: string | null;
-  slippageCost?: number | null;
-  benchmark?: BacktestBenchmark | null;
-  status: DataStatus;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  namesHeld: number | null;
+  /** The equal-weight comparison book of an experiment, not a strategy. */
+  isReference: boolean;
+  initialCash: number | null;
+  totalReturn: number | null;
+  annualReturn: number | null;
+  /** Positive magnitude. */
+  maxDrawdown: number | null;
+  sharpe: number | null;
+  calmar: number | null;
+  turnover: number | null;
+  tradeCount: number | null;
+  fillCount: number | null;
+  /** Total trading cost in CNY; null = not recorded, never "zero cost". */
+  totalCost: number | null;
+  totalCostBasis: string | null;
+  slippageCost: number | null;
+  benchmark: { mode: string; source: string; annualizedReturn: number | null; caveat: string | null } | null;
   path: string;
-  tags: string[];
-  trustClass?: string;
-  validationStatus?: ArtifactValidationStatus;
-  manifestPath?: string | null;
-  capabilities?: Record<string, boolean | string | null>;
-  /** The pre-registered experiment that judged this run, when there is one. */
-  preregistration?: Preregistration | null;
-  /** Clock stamp the run declared; "unstamped_pre_timing_fix" when absent. */
-  timingSemantics?: string;
-  timingCanonical?: boolean;
+  trustClass: string;
+  validationStatus: ArtifactValidationStatus;
+  manifestPath: string | null;
+  capabilities: { equity: boolean; trades: boolean };
+  timingSemantics: string;
+  timingCanonical: boolean;
   /** Quarantined holdout windows the evaluation window overlaps. */
-  quarantineOverlap?: string[];
-}
-
-export interface BacktestBenchmark {
-  /** e.g. "universe_equal_weight", "unlabelled", or an index code. */
-  mode: string | null;
-  source: string | null;
-  annualizedReturn?: number | null;
-  gapSessions?: number | null;
-  caveat?: string | null;
+  quarantineOverlap: string[];
+  /** The pre-registered experiment that judged this run, when there is one. */
+  preregistration: Preregistration | null;
 }
 
 export interface EquityPoint {
   datetime: string;
   nav: number;
-  dailyReturn?: number | null;
-  drawdown?: number | null;
-  benchmarkNav?: number | null;
-  excessNav?: number | null;
+  drawdown: number | null;
+  benchmarkNav: number | null;
 }
 
-export interface Trade {
+/** One order of a backtest's blotter; null = the blotter does not record it. */
+export interface BacktestTrade {
   id: string;
   datetime: string;
   symbol: string;
-  name?: string | null;
-  action: string;
-  price: number;
-  quantity: number;
-  amount?: number | null;
-  fee?: number | null;
-  commission?: number | null;
-  slippage?: number | null;
-  tax?: number | null;
-  transferFee?: number | null;
-  impactCost?: number | null;
-  positionAfter?: number | null;
-  positionWeightAfter?: number | null;
-  cashAfter?: number | null;
-  signalSource?: string | null;
-  modelScore?: number | null;
-  factorContributions?: Record<string, number> | null;
-  riskReason?: string | null;
-  pnl?: number | null;
-  cumulativePnl?: number | null;
-  success?: boolean | null;
-  failureReason?: string | null;
-  status?: string | null;
-  tPairId?: string | null;
+  name: string | null;
+  action: "BUY" | "SELL" | "UNKNOWN";
+  price: number | null;
+  quantity: number | null;
+  amount: number | null;
+  cost: number | null;
+  positionAfter: number | null;
+  pnl: number | null;
+  status: string | null;
+  reason: string | null;
+}
+
+export interface BacktestTrades extends Page<BacktestTrade> {
+  sourcePath?: string;
+  /** Every order of the blotter by outcome, not only the ones on this page. */
+  outcomes: Array<{ status: string; reason: string | null; count: number }>;
+  issues: DataIssue[];
 }
 
 export interface KlineBar {
@@ -769,25 +738,6 @@ export interface KlineBar {
   close: number;
   volume?: number | null;
   amount?: number | null;
-  isSt?: boolean | null;
-  isSuspended?: boolean | null;
-  isLimitUp?: boolean | null;
-  isLimitDown?: boolean | null;
-}
-
-export interface StockReplay {
-  backtestId: string;
-  symbol: string;
-  name?: string | null;
-  bars: KlineBar[];
-  trades: Trade[];
-  signals: Array<Record<string, unknown>>;
-  positions: Array<Record<string, unknown>>;
-  scoreSeries: Array<Record<string, unknown>>;
-  equity: EquityPoint[];
-  summary: Record<string, number | string | null>;
-  availability: Record<string, boolean>;
-  issues?: DataIssue[];
 }
 
 export interface Factor {
@@ -927,68 +877,6 @@ export interface CleanupResult {
   errors: Array<{ path: string; message: string }>;
   freedBytes: number;
   auditPath: string;
-}
-
-export interface SelectionRun {
-  id: string;
-  asOfDate?: string | null;
-  candidateCount?: number | null;
-  finalCount?: number | null;
-  usedFallback?: boolean | null;
-  noOrdersGenerated?: boolean | null;
-  path: string;
-  status: DataStatus;
-  modifiedAt: number;
-}
-
-export interface RiskOverview {
-  backtestId?: string | null;
-  maxDrawdown?: number | null;
-  maxSingleStockLoss?: number | null;
-  maxDailyLoss?: number | null;
-  consecutiveLossDays?: number | null;
-  concentration?: number | null;
-  sectorConcentration?: number | null;
-  volatilityExposure?: number | null;
-  liquidityRisk?: number | null;
-  limitDownRisk?: number | null;
-  suspensionRisk?: number | null;
-  doTFailureRisk?: number | null;
-  /** null when the backtest wrote no risk_events artifact: unmeasured, not zero. */
-  eventCounts: Record<string, number> | null;
-  /** False when the counts cover only the first page of persisted events. */
-  eventCountsExact?: boolean;
-  eventCountsBasis?: string;
-  backtestName?: string | null;
-  rules: Array<Record<string, unknown>>;
-}
-
-export interface SystemOverview {
-  modelStatus: string;
-  latestModel?: ModelSummary | null;
-  latestBacktest?: BacktestSummary | null;
-  latestSelection?: SelectionRun | null;
-  stockPoolCount?: number | null;
-  candidateCount?: number | null;
-  signalCount?: number | null;
-  buySignalCount?: number | null;
-  sellSignalCount?: number | null;
-  doTSignalCount?: number | null;
-  riskStatus: string;
-  risk: RiskOverview;
-  runtime: {
-    artifactCount: number;
-    totalSizeBytes: number;
-    byKind: Record<string, number>;
-    byTrust?: Record<string, number>;
-    byValidation?: Record<string, number>;
-    byFreshness?: Record<string, number>;
-    byCapability?: Record<string, number>;
-    byStatus?: Record<string, number>;
-    runCount?: number;
-    manifestCoverage?: number;
-    indexedAt: string;
-  };
 }
 
 export interface SystemResources {

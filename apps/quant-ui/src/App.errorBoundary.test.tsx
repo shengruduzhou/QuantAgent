@@ -7,8 +7,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 
 vi.mock("./components/EChart", () => ({ EChart: () => <div data-testid="chart" /> }));
 // A page whose artifact has an unexpected shape: it throws during render.
-vi.mock("./pages/RiskCenterPage", () => ({
-  RiskCenterPage: () => {
+vi.mock("./vnext/paper/PaperAccountPage", () => ({
+  PaperAccountPage: () => {
     throw new TypeError("Cannot read properties of undefined (reading 'eventCounts')");
   },
 }));
@@ -36,10 +36,10 @@ function renderApp(path: string): void {
 }
 
 test("a crashing page shows a contained diagnosis while the shell and safety chrome stay up", async () => {
-  renderApp("/risk");
+  renderApp("/paper");
   const panel = await screen.findByRole("alert", { name: "工作区渲染失败" });
   expect(within(panel).getByText(/TypeError: Cannot read properties of undefined/)).toBeInTheDocument();
-  expect(within(panel).getByText("/risk")).toBeInTheDocument();
+  expect(within(panel).getByText("/paper")).toBeInTheDocument();
   // The rest of the workstation is still rendered.
   expect(screen.getByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
   expect(screen.getByLabelText("系统与安全状态")).toBeInTheDocument();

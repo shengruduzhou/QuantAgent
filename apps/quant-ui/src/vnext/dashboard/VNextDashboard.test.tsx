@@ -91,7 +91,7 @@ describe("landing page", () => {
       "/operations/health": operationsHealth(),
       "/backtests": [
         { id: "a", name: "retrain", totalReturn: 0.3652, ...withdrawn },
-        { id: "b", standing: "failed", standingReasons: ["研究裁决为未通过"], preregistration: { experiment: "E1", verdict: "FAIL", criteriaTotal: 3, criteriaPassed: 0, sourcePath: "runtime/research/e1/verdict.json" } },
+        { id: "b", standing: "failed", standingReasons: ["研究裁决为未通过"], preregistration: { experiment: "E1", verdict: "FAIL", criteria: ["r2", "r3", "excess"].map((id) => ({ id, passed: false, estimate: 0.01, interval: [-0.1, 0.1] })), sourcePath: "runtime/research/e1/verdict.json" } },
       ],
       "/models": [{ id: "m", ...withdrawn }],
     });

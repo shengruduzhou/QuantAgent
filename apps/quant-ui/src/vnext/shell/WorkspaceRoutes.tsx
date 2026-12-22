@@ -9,13 +9,12 @@ const StrategyStudio = lazy(() => import("../strategy/StrategyStudioPage").then(
 const ResearchRuns = lazy(() => import("../runs/ResearchRunsPage").then((module) => ({ default: module.ResearchRunsPage })));
 const DecisionCouncil = lazy(() => import("../council/DecisionCouncilPage").then((module) => ({ default: module.DecisionCouncilPage })));
 const AlphaFoundry = lazy(() => import("../fusion/AlphaFoundryPage").then((module) => ({ default: module.AlphaFoundryPage })));
-const StockReplay = lazy(() => import("../market/MarketWorkbenchPage").then((module) => ({ default: module.MarketWorkbenchPage })));
+const Stock = lazy(() => import("../market/StockPage").then((module) => ({ default: module.StockPage })));
 const MarketIntelligence = lazy(() => import("../market/MarketIntelligencePage").then((module) => ({ default: module.MarketIntelligencePage })));
 const Backtests = lazy(() => import("../../pages/BacktestLabPage").then((module) => ({ default: module.BacktestLabPage })));
-const TPlusOne = lazy(() => import("../tplusone/TPlusOneExecutionWorkspace").then((module) => ({ default: module.TPlusOneExecutionWorkspace })));
+const PaperAccount = lazy(() => import("../paper/PaperAccountPage").then((module) => ({ default: module.PaperAccountPage })));
 const Factors = lazy(() => import("../../pages/FactorCenterPage").then((module) => ({ default: module.FactorCenterPage })));
 const Models = lazy(() => import("../../pages/ModelLabPage").then((module) => ({ default: module.ModelLabPage })));
-const Risk = lazy(() => import("../../pages/RiskCenterPage").then((module) => ({ default: module.RiskCenterPage })));
 const Runtime = lazy(() => import("../../pages/RuntimeExplorerPage").then((module) => ({ default: module.RuntimeExplorerPage })));
 const Governance = lazy(() => import("../governance/GovernanceOperatorPage").then((module) => ({ default: module.GovernanceOperatorPage })));
 const Settings = lazy(() => import("../../pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
@@ -33,12 +32,11 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/fusion" element={<AlphaFoundry />} />
         <Route path="/council" element={<DecisionCouncil />} />
         <Route path="/market-intelligence" element={<MarketIntelligence />} />
-        <Route path="/stock-replay" element={<StockReplay />} />
+        <Route path="/stock-replay" element={<Stock />} />
         <Route path="/backtests" element={<Backtests />} />
-        <Route path="/t-plus-one" element={<TPlusOne />} />
+        <Route path="/paper" element={<PaperAccount />} />
         <Route path="/factors" element={<Factors />} />
         <Route path="/models" element={<Models />} />
-        <Route path="/risk" element={<Risk />} />
         <Route path="/runtime" element={<Runtime />} />
         <Route path="/governance" element={<Governance />} />
         <Route path="/settings" element={<Settings />} />

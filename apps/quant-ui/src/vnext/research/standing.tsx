@@ -13,9 +13,9 @@ export const STANDING: Record<ResultStanding, { label: string; tone: "danger" | 
   unverified: { label: "未裁决", tone: "warning" },
 };
 
-export function StandingChip({ result }: { result: StandingFields }): JSX.Element {
+export function StandingChip({ result }: { result: Partial<StandingFields> & Pick<StandingFields, "standing"> }): JSX.Element {
   const { label, tone } = STANDING[result.standing];
-  return <span className="atlas-chip" data-tone={tone === "neutral" ? undefined : tone} title={result.standingReasons.join("；")}>{result.standing === "withdrawn" ? <Prohibit size={11} weight="bold" aria-hidden="true" /> : null}{label}</span>;
+  return <span className="atlas-chip" data-tone={tone === "neutral" ? undefined : tone} title={result.standingReasons?.join("；")}>{result.standing === "withdrawn" ? <Prohibit size={11} weight="bold" aria-hidden="true" /> : null}{label}</span>;
 }
 
 /** Shown above any view whose subject is withdrawn; its figures are struck through. */

@@ -119,20 +119,13 @@ test("supports duplicate workspace instances and a real split pane", async () =>
   expect(await screen.findByLabelText(/训练实验室 分屏工作区/)).toBeInTheDocument();
 });
 
-test("control center reports API and connector unavailability truthfully", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-    detail: "Quant API unavailable",
-  }), {
-    status: 503,
-    headers: { "Content-Type": "application/json" },
-  })));
+test("provider keys are unknown, not missing, when the API is down", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Quant API unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } })));
+  renderApp("/settings");
 
-  renderApp("/settings?view=jobs");
-
-  expect(await screen.findByRole("heading", { name: "控制中心" })).toBeInTheDocument();
-  expect(screen.getByText("API unavailable")).toBeInTheDocument();
-  expect(await screen.findByText("连接器状态不可用")).toBeInTheDocument();
-  expect(screen.queryByText("API ready")).not.toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "数据源密钥" })).toBeInTheDocument();
+  expect(await screen.findByText("连接状态未知")).toBeInTheDocument();
+  expect(screen.queryByText("未连接")).not.toBeInTheDocument();
 });
 
 test("renders explicit empty state without fabricated data", async () => {
@@ -143,16 +136,17 @@ test("renders explicit empty state without fabricated data", async () => {
   expect(screen.getAllByText(/只展示已持久化的真实 QuantAgent artifact/).length).toBeGreaterThan(0);
 });
 
-test("VNext command palette routes an exact stock code to Chart Workstation", async () => {
+test("the command palette opens an exact stock code, with its exchange", async () => {
   installFetchMock();
   renderApp("/");
 
   fireEvent.click(await screen.findByRole("button", { name: "打开全局实体与命令搜索" }));
   const input = screen.getByRole("textbox", { name: "搜索 QuantAgent 实体和命令" });
-  fireEvent.change(input, { target: { value: "000001.SZ" } });
+  // A bare Beijing code used to open as a Shenzhen one.
+  fireEvent.change(input, { target: { value: "920819" } });
   fireEvent.keyDown(input, { key: "Enter" });
 
-  expect(await screen.findByTitle("/stock-replay?symbol=000001.SZ")).toBeInTheDocument();
+  expect(await screen.findByTitle("/stock-replay?symbol=920819.BJ")).toBeInTheDocument();
 });
 
 test("runtime explorer distinguishes verified production artifacts", async () => {

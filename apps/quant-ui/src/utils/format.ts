@@ -46,6 +46,12 @@ export function formatDate(value: string | null | undefined): string {
       }).format(date);
 }
 
+/** "2026-12-22 18:30" on the exchange's clock, whatever clock the browser runs on. */
+export function chinaTime(iso: string | null | undefined): string | null {
+  const date = new Date(iso ?? Number.NaN);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
+}
+
 export function valueTone(value: number | null | undefined): "positive" | "negative" | "neutral" {
   if (value === null || value === undefined || value === 0) return "neutral";
   return value > 0 ? "positive" : "negative";

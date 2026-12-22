@@ -3,14 +3,13 @@ import type { EChartsOption } from "echarts";
 import type { EChartsType } from "echarts/core";
 import type { KeyboardEventHandler } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { KlineBar, Trade } from "../../api/types";
+import type { KlineBar } from "../../api/types";
 import { VNextThemeContext } from "../theme";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 
 /**
  * The K-line human-operation contract (AGENTS.md), tested on the component
- * the /stock-replay route actually renders. The previous contract tests
- * exercised components/CandlestickChart.tsx, which no route imported.
+ * the /stock-replay route renders.
  */
 
 let latestOption: EChartsOption = {};
@@ -54,33 +53,27 @@ function userZoomsTo(bars: KlineBar[], start: number, end: number): void {
   } as unknown as EChartsType));
 }
 
-const trade = (bars: KlineBar[], index: number): Trade => ({ id: `t-${index}`, datetime: bars[index].datetime, symbol: "000001.SZ", action: "BUY", price: bars[index].close, quantity: 100 });
-
 describe("MarketCandlestickChart human-operation contract", () => {
   test("wheel zooms and drag pans, without wheel-pan conflict", () => {
-    render(<MarketCandlestickChart bars={createBars(180)} />);
+    render(<MarketCandlestickChart bars={createBars(180)} symbol="000001.SZ" />);
     expect(zoomOf()).toMatchObject({ zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false });
-    expect(screen.getByText(/滚轮只缩放 · 左键拖拽只平移/)).toBeInTheDocument();
+    expect(screen.getByText(/滚轮只缩放，左键拖拽只平移/)).toBeInTheDocument();
   });
 
-  test("keeps the user's zoom window across rerenders: trade selection, theme change, refetch", async () => {
+  test("keeps the user's zoom window across rerenders: theme change, refetch", async () => {
     const bars = createBars(300);
-    const trades = [trade(bars, 40), trade(bars, 60)];
     // The shell always provides the theme; only its value changes.
-    const { rerender } = render(<VNextThemeContext.Provider value="night"><MarketCandlestickChart bars={bars} trades={trades} selectedTradeId={null} /></VNextThemeContext.Provider>);
+    const { rerender } = render(<VNextThemeContext.Provider value="night"><MarketCandlestickChart bars={bars} symbol="000001.SZ" /></VNextThemeContext.Provider>);
     userZoomsTo(bars, 30, 90);
     await waitFor(() => expect(zoomOf()).toMatchObject({ startValue: day(bars, 30), endValue: day(bars, 90) }));
     // The preset range button is no longer shown as active once the window is manual.
-    expect(screen.getByRole("button", { name: "1Y" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "1 年" })).toHaveAttribute("aria-pressed", "false");
 
-    rerender(<VNextThemeContext.Provider value="night"><MarketCandlestickChart bars={bars} trades={trades} selectedTradeId="t-40" /></VNextThemeContext.Provider>);
-    expect(zoomOf()).toMatchObject({ startValue: day(bars, 30), endValue: day(bars, 90) });
-
-    rerender(<VNextThemeContext.Provider value="day"><MarketCandlestickChart bars={bars} trades={trades} selectedTradeId="t-40" /></VNextThemeContext.Provider>);
+    rerender(<VNextThemeContext.Provider value="day"><MarketCandlestickChart bars={bars} symbol="000001.SZ" /></VNextThemeContext.Provider>);
     expect(zoomOf()).toMatchObject({ startValue: day(bars, 30), endValue: day(bars, 90) });
 
     const refetched = bars.map((bar) => ({ ...bar }));
-    rerender(<VNextThemeContext.Provider value="day"><MarketCandlestickChart bars={refetched} trades={trades} selectedTradeId="t-40" /></VNextThemeContext.Provider>);
+    rerender(<VNextThemeContext.Provider value="day"><MarketCandlestickChart bars={refetched} symbol="000001.SZ" /></VNextThemeContext.Provider>);
     expect(zoomOf()).toMatchObject({ startValue: day(bars, 30), endValue: day(bars, 90) });
   });
 
@@ -97,9 +90,9 @@ describe("MarketCandlestickChart human-operation contract", () => {
 
   test("keyboard: human-scale pan, zoom, latest and all", async () => {
     const bars = createBars(300);
-    render(<MarketCandlestickChart bars={bars} />);
+    render(<MarketCandlestickChart bars={bars} symbol="000001.SZ" />);
     const chart = screen.getByRole("application", { name: /000001.SZ K 线/ });
-    // Preset 1Y = last 250 bars.
+    // The 1-year preset = last 250 bars.
     expect(zoomOf()).toMatchObject({ startValue: day(bars, 50), endValue: day(bars, 299) });
 
     fireEvent.keyDown(chart, { key: "ArrowLeft" });
@@ -118,15 +111,24 @@ describe("MarketCandlestickChart human-operation contract", () => {
 
     fireEvent.keyDown(chart, { key: "Home" });
     await waitFor(() => expect(zoomOf()).toMatchObject({ startValue: day(bars, 0), endValue: day(bars, 299) }));
-    expect(screen.getByRole("button", { name: "ALL" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "全部" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("an unrecorded volume is a gap, and the volume bars start at zero", () => {
+    const bars = createBars(30);
+    bars[3] = { ...bars[3], volume: null };
+    render(<MarketCandlestickChart bars={bars} symbol="000001.SZ" />);
+    const volume = (latestOption.series as Array<{ name: string; data: Array<{ value: number | null }> }>).find((item) => item.name === "成交量");
+    expect(volume?.data[3].value).toBeNull();
+    expect((latestOption.yAxis as Array<{ min?: number }>)[1].min).toBe(0);
   });
 
   test("a range button replaces the manual window", async () => {
     const bars = createBars(300);
-    render(<MarketCandlestickChart bars={bars} />);
+    render(<MarketCandlestickChart bars={bars} symbol="000001.SZ" />);
     userZoomsTo(bars, 10, 40);
     await waitFor(() => expect(zoomOf().startValue).toBe(day(bars, 10)));
-    fireEvent.click(screen.getByRole("button", { name: "60D" }));
+    fireEvent.click(screen.getByRole("button", { name: "60 日" }));
     await waitFor(() => expect(zoomOf()).toMatchObject({ startValue: day(bars, 240), endValue: day(bars, 299) }));
   });
 });

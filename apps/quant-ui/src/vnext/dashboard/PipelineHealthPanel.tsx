@@ -2,6 +2,7 @@ import { ArrowRight, CaretDown, CheckCircle, Question, WarningCircle, XCircle } 
 import { Link } from "react-router-dom";
 import type { Healthcheck, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
+import { chinaTime } from "../../utils/format";
 import { PIPELINE, STAGE, type Tone } from "../operations/labels";
 import { moduleForVNextPath } from "../workspace/modules";
 
@@ -10,13 +11,6 @@ const TONE_ICON = { success: CheckCircle, warning: WarningCircle, danger: XCircl
 function StateIcon({ tone }: { tone: Tone }): JSX.Element {
   const Icon = TONE_ICON[tone];
   return <Icon size={16} weight="fill" aria-hidden="true" />;
-}
-
-function chinaMinute(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null
-    : date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 /** "Since when, how many runs in a row" — the sentence nobody could read before. */
@@ -29,7 +23,7 @@ function outageLine(pipeline: PipelineHealth): string {
 }
 
 function HealthcheckFindings({ check }: { check: Healthcheck }): JSX.Element {
-  const at = chinaMinute(check.generatedAt);
+  const at = chinaTime(check.generatedAt);
   if (check.status === "unknown") {
     return (
       <div>
@@ -59,7 +53,7 @@ function HealthcheckFindings({ check }: { check: Healthcheck }): JSX.Element {
 export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): JSX.Element {
   const { label, tone } = PIPELINE[view.status];
   const pipeline = view.health?.pipeline;
-  const recorded = chinaMinute(pipeline?.latestRun?.recordedAt);
+  const recorded = chinaTime(pipeline?.latestRun?.recordedAt);
   return (
     <section className="atlas-surface ops-pipeline" data-rail={tone === "neutral" ? undefined : tone} aria-labelledby="ops-pipeline-title" aria-busy={view.status === "loading"}>
       <header>

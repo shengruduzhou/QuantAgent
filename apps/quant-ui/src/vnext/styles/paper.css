@@ -1,0 +1,13 @@
+/* Paper account: blockers first, then limits against readings. */
+
+.vnext-shell .paper-blockers { margin: 0; padding: var(--vnx-space-3) var(--vnx-space-5); list-style: none; font-size: var(--vnx-text-body); line-height: 1.7; }
+.vnext-shell .paper-blockers li { display: flex; flex-wrap: wrap; gap: 0 var(--vnx-space-3); }
+.vnext-shell .paper-blockers strong { color: var(--vnx-text-bright); }
+.vnext-shell .paper-blockers span { color: var(--vnx-text-soft); }
+
+.vnext-shell .paper-limits { font-size: var(--vnx-text-body); }
+.vnext-shell .paper-limits strong { color: var(--vnx-text-bright); font-weight: 600; }
+.vnext-shell .paper-limits small { display: block; font-family: var(--vnx-font-sans); font-size: var(--vnx-text-small); line-height: 1.5; color: var(--vnx-muted); }
+
+.vnext-shell .paper-headline { margin: 0; font-size: var(--vnx-text-lead); font-weight: 600; color: var(--vnx-text-bright); }
+.vnext-shell .paper-headline[role="alert"] { color: var(--vnx-danger); }

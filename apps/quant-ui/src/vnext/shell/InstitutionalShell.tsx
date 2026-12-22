@@ -41,7 +41,7 @@ export function InstitutionalShell(): JSX.Element {
     return () => window.removeEventListener("keydown", shortcut);
   }, [workspace.reopenLastTab]);
 
-  if (!workspace.activeTab) return <div className="vnext-shell-fatal">Workspace state unavailable.</div>;
+  if (!workspace.activeTab) return <div className="vnext-shell-fatal">读不到工作区状态，请刷新页面。</div>;
 
   return (
     <VNextThemeContext.Provider value={workspace.state.theme}>
@@ -70,6 +70,7 @@ export function InstitutionalShell(): JSX.Element {
         theme={workspace.state.theme}
         onToggleRail={workspace.toggleRail}
         onOpenCommand={openCommand}
+        onOpenTasks={() => workspace.setDockTab("tasks")}
         onToggleDensity={workspace.toggleDensity}
         onSetTheme={workspace.setTheme}
         openPath={workspace.openPath}

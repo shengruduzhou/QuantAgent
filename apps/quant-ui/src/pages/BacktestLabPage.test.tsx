@@ -1,123 +1,140 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import type { BacktestSummary } from "../api/types";
+import { backtest } from "../test/backtest";
 import { BacktestLabPage } from "./BacktestLabPage";
 
-vi.mock("../components/EChart", () => ({ EChart: () => <div data-testid="backtest-chart" /> }));
+vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
 
-const runs = [
-  { id: "run-a", name: "Baseline", horizon: "short_5d", status: "ready", path: "runtime/a", tags: [], totalReturn: 0.1 },
-  { id: "run-b", name: "Candidate", horizon: "long_30d", status: "ready", path: "runtime/b", tags: [], totalReturn: 0.2 },
-];
+const CLOCK = "在执行时钟修复之前生成，成交时点有误";
+const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standingReasons: [CLOCK], annualReturn: 0.386 });
+const control = backtest("control", { name: "r0", isReference: true, standing: "failed", standingReasons: ["没有达到预先登记的标准"] });
+const strategy = backtest("strategy", {
+  name: "strategy", standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
+  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", criteria: [{ id: "excess", passed: false, estimate: 0.0226, interval: [-0.069, 0.1063] }] },
+});
+const ORDERS = {
+  items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
+  total: 3282, page: 1, pageSize: 50, hasNext: true, issues: [],
+  outcomes: [{ status: "filled", reason: null, count: 3270 }, { status: "rejected", reason: "insufficient_cash", count: 12 }],
+};
+
+function Location(): JSX.Element {
+  return <output data-testid="location">{useLocation().search}</output>;
+}
+
+function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const data = url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
+    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[`/backtests${search}`]}><BacktestLabPage /><Location /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return fetchMock;
+}
+
+const list = (): Promise<HTMLElement> => screen.findByRole("table", { name: "回测列表" });
+const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllByRole("button", { pressed: true }).map((button) => button.textContent);
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-test("keeps exactly one active backtest while changing the URL context", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const data = /\/backtests\/[^/]+\/equity/.test(url)
-      ? [{ datetime: "2026-01-01", nav: 1, drawdown: 0, dailyReturn: 0 }]
-      : runs;
-    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }));
-
-  function LocationProbe(): JSX.Element {
-    return <output data-testid="location">{useLocation().search}</output>;
-  }
-
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
-        <BacktestLabPage />
-        <LocationProbe />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-
-  const radios = await screen.findAllByRole("radio");
-  expect(radios).toHaveLength(2);
-  expect(radios[0]).toBeChecked();
-  expect(radios[1]).not.toBeChecked();
-
-  fireEvent.click(radios[1]);
-  await waitFor(() => expect(radios[1]).toBeChecked());
-  expect(radios[0]).not.toBeChecked();
-  expect(screen.getByTestId("location")).toHaveTextContent("run=run-b");
+test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {
+  open([old, control, strategy]);
+  const table = await list();
+  expect(chosen(table)).toEqual(["strategy"]);
+  // A withdrawn result is counted, but its number is not on the page.
+  expect(within(table).queryByText("v8.9 融合")).toBeNull();
+  expect(screen.queryByText("38.60%")).toBeNull();
+  expect(screen.getByRole("button", { name: "显示作废 1" })).toBeInTheDocument();
+  expect(within(table).getByText("等权对照")).toBeInTheDocument();
 });
 
-test("defaults to a run with NAV, never marks an empty run ready, and states cost/benchmark/clock caveats", async () => {
-  const caveatRuns = [
-    { id: "run-empty", name: "board_chase", status: "ready", path: "runtime/e", tags: [], endDate: "2026-06-11", capabilities: { equity: false }, trustClass: "unclassified", validationStatus: "unverified", timingCanonical: false, quarantineOverlap: ["2025-09-01..2026-05-18", "2026-05-19..2027-12-31"], totalCost: null },
-    { id: "run-nav", name: "retrain_plus7", status: "ready", path: "runtime/n", tags: [], endDate: "2026-05-07", totalReturn: 0.36, capabilities: { equity: true }, trustClass: "unclassified", validationStatus: "unverified", timingCanonical: false, quarantineOverlap: ["2025-09-01..2026-05-18"], totalCost: 64823.97, totalCostBasis: "matched_round_trip_fees_only_pre_fix", benchmark: { mode: "universe_equal_weight", source: "baseline_protocol_export", caveat: "x" } },
-  ];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const data = /\/backtests\/[^/]+\/equity/.test(url) ? [{ datetime: "2026-01-01", nav: 1, drawdown: 0, dailyReturn: 0 }] : caveatRuns;
-    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200 });
-  }));
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter><BacktestLabPage /></MemoryRouter>
-    </QueryClientProvider>,
-  );
-  const radios = await screen.findAllByRole("radio");
-  // The NAV-backed run is the default subject, not runs[0].
-  await waitFor(() => expect(radios[1]).toBeChecked());
-  expect(radios[0]).not.toBeChecked();
-  const emptyRow = radios[0].closest("tr") as HTMLElement;
-  expect(within(emptyRow).getByText("NO NAV")).toBeInTheDocument();
-  expect(within(emptyRow).queryByText(/^ready$/i)).not.toBeInTheDocument();
-  expect(within(emptyRow).getByText("未记录")).toBeInTheDocument();
-  expect(within(emptyRow).getByText("overlaps quarantined ×2")).toBeInTheDocument();
-  const navRow = radios[1].closest("tr") as HTMLElement;
-  expect(within(navRow).getByText("excl. slippage")).toBeInTheDocument();
-  expect(within(navRow).getByText("pre-fix clock")).toBeInTheDocument();
-  expect(within(navRow).getByText("宇宙等权 (universe_equal_weight)")).toBeInTheDocument();
-  expect(within(navRow).getByText("超额高估 · 含不可交易")).toBeInTheDocument();
-  expect(within(navRow).getByText("unclassified")).toBeInTheDocument();
-  expect(screen.getByText(/不可引用 · trust: unclassified/)).toHaveTextContent("cost excludes slippage");
-  expect(screen.getByText(/不可引用/)).toHaveTextContent("含不可交易标的");
+test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
+  open([old, strategy]);
+  await list();
+  fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
+  const table = await list();
+  // Showing the list does not change the subject.
+  expect(chosen(table)).toEqual(["strategy"]);
+  fireEvent.click(within(table).getByRole("button", { name: "v8.9 融合" }));
+
+  expect(screen.getByTestId("location")).toHaveTextContent("?run=old");
+  expect(screen.getByRole("note")).toHaveTextContent(`作废，数字不能引用。${CLOCK}`);
+  expect(screen.getByLabelText("决策指标").closest("[data-withdrawn]")).toHaveAttribute("data-withdrawn", "true");
+  expect(screen.getByRole("heading", { name: "净值与回撤（作废）" })).toBeInTheDocument();
+  expect(await screen.findByRole("img", { name: /（作废）/ })).toBeInTheDocument();
+
+  // Hiding withdrawn results leaves the withdrawn subject too.
+  fireEvent.click(screen.getByRole("button", { name: "隐藏作废 1" }));
+  expect(chosen(await list())).toEqual(["strategy"]);
+  expect(screen.getByTestId("location")).toBeEmptyDOMElement();
 });
 
-test("honours ?backtestId= from other pages and says so when the requested run is missing", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const data = /\/backtests\/[^/]+\/equity/.test(url)
-      ? [{ datetime: "2026-01-01", nav: 1, drawdown: 0, dailyReturn: 0 }]
-      : runs;
-    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }));
-  const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+test.each(["?run=old", "?backtestId=old"])("a link to a withdrawn run (%s) opens it, marked", async (search) => {
+  open([old, strategy], search);
+  expect(chosen(await list())).toEqual(["v8.9 融合"]);
+  expect(screen.getByRole("note")).toHaveTextContent("作废");
+});
 
-  render(
-    <QueryClientProvider client={client()}>
-      <MemoryRouter initialEntries={["/backtests?backtestId=run-b"]}>
-        <BacktestLabPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-  const radios = await screen.findAllByRole("radio");
-  await waitFor(() => expect(radios[1]).toBeChecked());
-  expect(radios[0]).not.toBeChecked();
-  expect(screen.queryByText(/不存在于当前 runtime/)).toBeNull();
-  cleanup();
+test("a link to a run that no longer exists says so instead of showing another as if it were asked for", async () => {
+  open([strategy], "?run=bt_gone");
+  await list();
+  expect(screen.getByText(/链接指定的回测 bt_gone 不存在。下面是 strategy。/)).toBeInTheDocument();
+});
 
-  render(
-    <QueryClientProvider client={client()}>
-      <MemoryRouter initialEntries={["/backtests?backtestId=ghost-run"]}>
-        <BacktestLabPage />
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-  expect(await screen.findByText(/ghost-run 不存在于当前 runtime/)).toBeInTheDocument();
+test("when every run is withdrawn, the page has no result to show", async () => {
+  open([old]);
+  expect(await screen.findByText("没有可用的回测")).toBeInTheDocument();
+  expect(screen.getByText(/现有 1 个回测全部作废/)).toBeInTheDocument();
+  expect(screen.queryByLabelText("决策指标")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
+  expect(chosen(await list())).toEqual(["v8.9 融合"]);
+  expect(screen.getByRole("note")).toHaveTextContent("作废");
+});
+
+test("a failed verdict shows its estimate and interval, and the benchmark its caveat", async () => {
+  open([strategy]);
+  const facts = await screen.findByRole("complementary", { name: "回测证据" });
+  expect(facts).toHaveTextContent("E1_ECON_C32");
+  expect(facts).toHaveTextContent("估计 0.0226，95% 区间 -0.0690 到 0.1063");
+  expect(facts).toHaveTextContent("含当天买不到的股票");
+});
+
+test("a cost the run did not record is not a zero", async () => {
+  open([backtest("bare", { totalCost: null, totalCostBasis: null, slippageCost: null, turnover: null, benchmark: null })]);
+  await list();
+  const metric = (label: string) => screen.getByText(label, { selector: ".iw-metric *" }).closest(".iw-metric");
+  expect(metric("总成本（元）")).toHaveTextContent("未记录");
+  expect(metric("日均换手")).toHaveTextContent("未记录");
+  expect(screen.getByRole("complementary", { name: "回测证据" })).toHaveTextContent("没有记录成本");
+});
+
+test("orders list what could not be filled, count every outcome, and filter by code", async () => {
+  const fetchMock = open([strategy]);
+  const orders = await screen.findByRole("region", { name: "委托与成交" });
+  expect(await within(orders).findByRole("row", { name: /贵州茅台 600519\.SH 买入 拒绝：现金不足 1,078\.50 100 未记录 —/ })).toBeInTheDocument();
+  expect(orders).toHaveTextContent("成交 3,270，拒绝（现金不足） 12");
+  fireEvent.click(within(orders).getByRole("button", { name: "下一页" }));
+  fireEvent.change(await within(orders).findByLabelText("证券代码"), { target: { value: "000001.sz" } });
+  fireEvent.click(within(orders).getByRole("button", { name: "筛选" }));
+  await vi.waitFor(() => {
+    const last = new URL(String(fetchMock.mock.calls.filter(([url]) => String(url).includes("/trades")).at(-1)?.[0]), "http://x");
+    expect([last.searchParams.get("symbol"), last.searchParams.get("page")]).toEqual(["000001.SZ", "1"]);
+  });
+});
+
+test("an unreadable catalogue is an error, not an empty one", async () => {
+  open(null);
+  expect(await screen.findByText("读不到回测")).toBeInTheDocument();
+  expect(screen.queryByText("还没有回测")).toBeNull();
 });
