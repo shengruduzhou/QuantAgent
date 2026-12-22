@@ -193,6 +193,8 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
 - Diebold & Mariano (1995), Comparing Predictive Accuracy, *JBES* 13(3), 253–263.
 - Politis & Romano (1994), The Stationary Bootstrap, *JASA* 89(428), 1303–1313.
 - Jegadeesh (1990), Evidence of Predictable Behavior of Security Returns, *J. Finance* 45(3), 881–898.
+- J.P. Morgan/Reuters (1996), *RiskMetrics Technical Document*, chapter 5 — text read: decay 0.94 for daily data (added with A4).
+- Shenwan Hongyuan Research (2021-08-20), 申万行业分类标准 2021 版说明 — abstract read on Sina Finance; the original PDF refused access (added with A3).
 
 ## 11. Amendments
 
@@ -206,3 +208,60 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
   2015 crash fewer than 300 names were off their price limit on some days, so a 300-name
   random portfolio could not be drawn and the extension run stopped. RND now draws
   min(300, eligible) names. The certified run never met this case and is unaffected.
+- **A3 (2026-12-22, after C1 was scored and rejected; before industry coverage was measured and
+  before any C2 score).** Industry history and its use in C2.
+  - *Source*: Shenwan's own file `StockClassifyUse_stock.xls` (symbol, inclusion date 计入日期, code,
+    last-edit time 更新日期), plus Shenwan's 2014 and 2021 code tables. Rows dated after 2025-08-29
+    are dropped.
+  - *Availability*: the edit time is refreshed without a change of code (122 rows between the
+    2026-09-21 and 2026-12-22 copies, none with a new code), so it is only an upper bound. A row is
+    usable from the earlier of its edit time and inclusion date + 31 days. The 31 days are an
+    assumption, not evidence. Exception: Shanghai/Shenzhen rows of the 2021-07-30
+    reclassification are usable from 2021-07-31, the day Shenwan announced it on its website
+    (Shenwan, 2021-08-20 note). First session on the new system: 2021-08-02.
+  - *Systems*: the 2014 system applies from 2014-02-21 + 31 days, the 2021 system from
+    2021-07-31, for every name at once. Level-1 names carry their system, so one cross-section
+    never contains both. A code kept across a switch counts only if the new table contains it.
+    Rows before 2014 use a system without a published table here and are not named.
+  - *Unknown*: a name with no usable dated industry on a date is **excluded** (uncovered), as
+    registered in section 4. No "unknown" factor is created and nothing is filled from a snapshot.
+  - *Reclassification*: the old and new industries are different factors, and a new one has no
+    history on the day it starts. C2 is therefore two estimation chains with identical
+    parameters. A forecast made at `t` comes from the chain of the system in force at `t`; that
+    chain re-expresses earlier sessions in its own system. For an earlier session `s`, a name whose
+    old level-1 at `s` equals its old level-1 just before the switch takes its own first
+    new-system industry; otherwise it takes the most frequent new level-1 among names that held
+    the same old code just before the switch (then the same 4-digit, then 2-digit prefix; ties
+    to the lowest code; none ⇒ excluded). This uses the new system only in forecasts made after
+    its publication, so it is not back-dated. The 2012-2016 diagnostic uses the same rule for the
+    2014 switch and stays ungated.
+- **A4 (2026-12-22, same moment). Configuration C3 = C2 + faster volatility regime.** The idea comes
+  from **having seen C1 fail in 2020 and early 2024**. Those windows are searched for C3, and so is
+  the rest of 2018-2025: C1's worst days there (2024-09-27, 2024-10-08, 2025-04-07 among
+  them) and the serial correlation of its squared standardised returns (about 0.2 at lags 1-2,
+  near 0.05 at lag 5) were looked at first. Passing G5 is therefore not independent evidence for C3.
+  - *Only change*: the half-life of both volatility-regime multipliers, 42 → ln 0.5 / ln 0.94 =
+    11.2 sessions, the published RiskMetrics decay for daily data. No other value will be tried.
+  - *Run only if* C2 passes G1, G3 and G4 and fails G5. A uniform volatility multiplier cannot
+    repair a covariance-structure failure, and if C2 passes every gate C3 is never run.
+  - *Evidence outside the search, required first (E0)*: a style-only extension panel, 2005-01-04 →
+    2011-12-30, same builder, uncertified; no configuration has been scored on it. Score C1
+    with half-life 42 and 11.2 on 2007-01-04 → 2011-12-30. E0 passes if the six-family QLIKE
+    difference (fast − base) has its 95% interval entirely below 0 at h = 1 and not entirely
+    above 0 at h = 5 and h = 20. The 2008 bias of both is reported. E0 fails ⇒ C3 is dropped unscored.
+  - *Acceptance*: E0 **and** G1-G5, every threshold unchanged. The verdict must repeat that
+    2018-2025 was searched.
+  - *Count*: at most **N = 3** configurations on the certified window (C1, C2, C3; section 4 said 2)
+    plus the E0 comparison. No further configuration.
+- **A5 (2026-12-22, same moment). What the factor model must add to HS** (EWMA of the portfolio's
+  own pro-forma returns). HS needs no covariance matrix, so accuracy on a fixed portfolio is
+  the least that complexity must buy. Reported for C2 (and C3), **not gating**; the C1 values of
+  item 1 are already known (h = 1: −0.036 [−0.084, −0.001]; h = 20: +0.052 [−0.017, 0.112]).
+  1. *Fixed portfolios*: QLIKE model − HS, six-family and per family. Worth it if the six-family
+     interval is below 0 at h = 1 and 5 and not above 0 at h = 20.
+  2. *Optimised portfolios*: for the model's own MV portfolio, bias of the HS and of the model
+     forecast and their QLIKE difference. Here HS is contaminated, because the weights were chosen
+     on the same history. Worth it if the interval is below 0 at h = 1.
+  - Reading: 1 and 2 hold ⇒ use the model for limits and optimisation. Only 2 ⇒ optimisation and
+    attribution only; HS for portfolio-level limits. Only 1 ⇒ no use in an optimiser. Neither ⇒
+    recommend against it even if every gate passes. No reading overrides a failed gate.
