@@ -49,6 +49,7 @@ U0 = quant_paths().data_root / "u0"
 
 from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions  # noqa: E402
+from quantagent.data.ashare.env import redact  # noqa: E402
 
 CST = dt.timezone(dt.timedelta(hours=8))
 FILES = ("daily_bars.parquet", "security_evidence.parquet")
@@ -235,6 +236,7 @@ def _refuse(session: pd.Timestamp, now: dt.datetime, reasons: list[str], raw: Pa
     """Every run that should have published and did not leaves a record."""
     folder = _root() / "refused"
     folder.mkdir(parents=True, exist_ok=True)
+    reasons = [redact(reason) for reason in reasons]
     _dump({"session": str(session.date()), "reasons": reasons, "raw_capture": raw, "report": report or {},
            "at": now.isoformat(timespec="seconds")}, folder / f"{session.date()}_{now:%Y%m%dT%H%M%S}.json")
     print(f"REFUSED {session.date()}:")
