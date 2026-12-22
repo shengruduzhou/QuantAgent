@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from services.quant_api.adapters.standing import quarantine_overlap, standing
+from services.quant_api.adapters.standing import pipeline_inputs, quarantine_overlap, ran_on_fixed_clock, standing
 from services.quant_api.adapters.utils import read_json, require_relative_path
 from services.quant_api.config import ApiSettings, safe_project_path, stable_id
 
@@ -42,7 +42,7 @@ _METRICS: dict[str, tuple[str, str]] = {
     "strict_sharpe": ("Sharpe", "number"),
     "turnover": ("日均换手", "ratio"),
     "mean_daily_turnover_policy": ("日均换手", "ratio"),
-    "evaluated_days": ("评估天数", "count"),
+    "evaluated_days": ("评估交易日", "count"),
     "n_fills": ("成交笔数", "count"),
     "executed_legs": ("成交笔数", "count"),
 }
@@ -134,25 +134,28 @@ class ModelAdapter:
             if directory is None:
                 self.registrations_without_artifact += 1
                 continue
-            window = _payload(directory / "training_manifest.json").get("data_range") or {}
+            manifest = _payload(directory / "training_manifest.json")
+            window = manifest.get("data_range") or {}
+            created_at = str(payload.get("created_at") or manifest.get("created_at") or _written_at(path))
             yield _Model(
                 summary=self._summary(
                     path,
                     directory.parent,
                     name=str(payload["model_version"]),
                     model_type=str(metadata.get("model") or "registered_model"),
-                    created_at=str(payload.get("created_at") or _written_at(path)),
-                    config=_payload(directory / "training_config.json"),
+                    created_at=created_at,
+                    config=pipeline_inputs(directory.parent),
                     window=(window.get("start"), window.get("end")),
                     train=(metadata.get("train_start"), metadata.get("train_end")),
                     horizons=metadata.get("horizons"),
                     features=metrics.get("feature_count"),
                     samples=metrics.get("prediction_rows"),
                     verdict=None,
+                    timing_canonical=ran_on_fixed_clock(created_at),
                 ),
                 files=(path, directory / "training_config.json", directory / "acceptance_report.json",
                        directory / "model_coefficients.json"),
-                evaluation=metrics,
+                evaluation=_per_date(metrics, metadata.get("horizons")),
             )
 
     def _training_directory(self, output_dir: object) -> Path | None:
@@ -225,6 +228,7 @@ class ModelAdapter:
     def _summary(
         self, source: Path, run: Path, *, name: str, model_type: str, created_at: str, config: dict[str, Any],
         window: tuple[Any, Any], train: tuple[Any, Any], horizons: Any, features: Any, samples: Any, verdict: Any,
+        timing_canonical: bool | None = None,
     ) -> dict[str, Any]:
         relative = require_relative_path(self.settings, source)
         return {
@@ -239,11 +243,29 @@ class ModelAdapter:
             "horizons": [int(value) for value in horizons or []],
             "featureCount": None if features is None else int(features),
             "sampleCount": None if samples is None else int(samples),
-            "dataset": config.get("dataset_path") or config.get("universe_market_panel_path"),
+            "dataset": _relative(self.settings, config.get("dataset_path") or config.get("market_panel_path")),
             "path": relative,
             "runPath": require_relative_path(self.settings, run),
-            **standing(source, config=config, verdict=verdict, quarantine_overlap=quarantine_overlap(*window)),
+            **standing(source, config=config, verdict=verdict, quarantine_overlap=quarantine_overlap(*window),
+                       timing_canonical=timing_canonical),
         }
+
+
+def _relative(settings: ApiSettings, path: Any) -> str | None:
+    if not path:
+        return None
+    try:
+        return require_relative_path(settings, safe_project_path(settings, str(path)))
+    except ValueError:
+        return str(path)
+
+
+def _per_date(metrics: dict[str, Any], horizons: Any) -> dict[str, Any]:
+    """The trainer counts an evaluation day once per horizon; report real days."""
+    days, count = metrics.get("evaluated_days"), len(horizons or [])
+    if not days or not count or days % count:
+        return {key: value for key, value in metrics.items() if key != "evaluated_days"}
+    return {**metrics, "evaluated_days": days // count}
 
 
 def _payload(path: Path) -> dict[str, Any]:

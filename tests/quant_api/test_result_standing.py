@@ -33,6 +33,10 @@ def settings(tmp_path: Path) -> ApiSettings:
     (RUN, {"quarantine_overlap": ["2025-09-01..2026-05-18"]}, "withdrawn"),
     (RUN, {"config": {"dataset_path": "runtime/data/v7/gold/x.parquet"}}, "withdrawn"),
     (RUN, {"config": {"dataset_path": "runtime/data/gold/full_universe_r29/dataset.parquet"}}, "unverified"),
+    # A path the config names but the run never opens is not an input.
+    (RUN, {"config": {"universe_market_panel_path": "runtime/data/v7/silver/x.parquet"}}, "unverified"),
+    (RUN, {"config": {"universe_market_panel_path": "runtime/data/v7/silver/x.parquet",
+                      "universe_filter_enabled": True}}, "withdrawn"),
     (Path("runtime/reports/_invalid_run4/ft"), {}, "withdrawn"),
     # A pass on invalid data is not a pass.
     (RUN, {"timing_canonical": False, "verdict": "PASS"}, "withdrawn"),
@@ -101,26 +105,47 @@ def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(setting
     assert rows["strategy_run"]["namesHeld"] == 50
 
 
-def _register(settings: ApiSettings, version: str, output_dir: str | None) -> None:
+def _register(settings: ApiSettings, version: str, output_dir: str | None, **extra: object) -> None:
     registry = settings.runtime_root / "models/v7_alpha/registry"
     registry.mkdir(parents=True, exist_ok=True)
     (registry / f"{version}.json").write_text(json.dumps(
-        {"model_version": version, "metadata": {"output_dir": output_dir}, "metrics": {"ICIR": 1.4}}), encoding="utf-8")
+        {"model_version": version, "metadata": {"output_dir": output_dir, "horizons": [1, 5, 20]},
+         "metrics": {"ICIR": 1.4, "evaluated_days": 480}, **extra}), encoding="utf-8")
 
 
 def test_registrations_without_an_artifact_are_counted_not_listed(settings: ApiSettings) -> None:
     kept = settings.runtime_root / "reports/studio/training"
     kept.mkdir(parents=True)
-    (kept / "training_config.json").write_text(json.dumps(
-        {"universe_market_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet"}))
     _register(settings, "kept", str(kept))
     _register(settings, "from_a_test_run", "/tmp/pytest-of-someone/pytest-1/out")
     _register(settings, "deleted", "runtime/models/gone")
     _register(settings, "unrecorded", None)
     adapter = ModelAdapter(settings)
     rows = adapter.list()
-    assert [(row["name"], row["standing"]) for row in rows] == [("kept", "withdrawn")]
+    assert [row["name"] for row in rows] == ["kept"]
     assert adapter.registrations_without_artifact == 3
+
+
+def test_a_pipeline_model_is_judged_on_what_its_run_read_and_when(settings: ApiSettings) -> None:
+    default = {"universe_market_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet"}
+    for name, panel, created in (
+        ("july", "runtime/data/gold/full_universe/adjusted_market_panel.parquet", "2026-07-31T21:45:26Z"),
+        ("legacy", "runtime/data/v7/silver/market_panel/market_panel.parquet", "2026-10-05T00:00:00Z"),
+        ("current", "runtime/data/gold/full_universe_r29/adjusted_market_panel.parquet", "2026-10-05T00:00:00Z"),
+    ):
+        run = settings.runtime_root / "reports/studio" / name
+        for part in ("training", "dataset"):
+            (run / part).mkdir(parents=True)
+        (run / "training/training_config.json").write_text(json.dumps(default))
+        (run / "dataset/training_dataset.manifest.json").write_text(json.dumps({"raw_paths": [panel, "labels"]}))
+        _register(settings, name, str(run / "training"), created_at=created)
+    adapter = ModelAdapter(settings)
+    rows = {row["name"]: row for row in adapter.list()}
+    assert {name: row["standingReasons"][0][:7] for name, row in rows.items()} == {
+        "july": "在执行时钟修复", "legacy": "使用已被证伪的", "current": "没有预先登记的"}
+    assert rows["current"]["dataset"] == "runtime/data/gold/full_universe_r29/adjusted_market_panel.parquet"
+    # 480 is 160 trading days counted once for each of three horizons.
+    assert {item["key"]: item["value"] for item in adapter.detail(rows["july"]["id"])["metrics"]}["evaluated_days"] == 160
 
 
 def test_a_rescan_keeps_the_previous_index_until_it_is_complete(settings: ApiSettings, monkeypatch) -> None:

@@ -8,6 +8,7 @@ that rule and still led with withdrawn returns; they now render this verdict.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +34,37 @@ _CRITERIA: dict[str, tuple[str, str, str | None]] = {
     "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", "positive_years"),
 }
 
-_INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path", "universe_market_panel_path")
+_INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
+
+#: Until this commit (dcce836) the simulator filled on the signal day, and the
+#: labels a run trained on counted returns from that same close.
+EXECUTION_CLOCK_FIXED_AT = datetime(2026, 8, 9, 0, 25, 37, tzinfo=timezone.utc)
 
 
 def uses_legacy_panel(config: Mapping[str, Any]) -> bool:
-    return any("data/v7/" in str(config.get(key) or "") for key in _INPUT_KEYS)
+    """True when the run read the legacy panel, not when its config names it.
+
+    Every training config carries a default ``universe_market_panel_path`` into
+    the legacy tree; the file is opened only with the universe filter on.
+    """
+    keys = (*_INPUT_KEYS, "universe_market_panel_path") if config.get("universe_filter_enabled") else _INPUT_KEYS
+    return any("data/v7/" in str(config.get(key) or "") for key in keys)
+
+
+def ran_on_fixed_clock(created_at: object) -> bool:
+    """A missing or unreadable time cannot prove the fixed clock."""
+    try:
+        created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (created if created.tzinfo else created.replace(tzinfo=timezone.utc)) >= EXECUTION_CLOCK_FIXED_AT
+
+
+def pipeline_inputs(run: Path) -> dict[str, Any]:
+    """What a strategy pipeline run read, from its own dataset manifest."""
+    manifest = read_json(run / "dataset" / "training_dataset.manifest.json", None)
+    paths = manifest.get("raw_paths") if isinstance(manifest, dict) else None
+    return {"market_panel_path": str(paths[0])} if paths else {}
 
 
 def quarantine_overlap(start: object, end: object) -> list[str]:
@@ -65,9 +92,8 @@ def standing(
 ) -> dict[str, Any]:
     """Classify a result as withdrawn, failed, passed or unverified, with reasons.
 
-    ``timing_canonical`` is None where no execution clock applies (a model, not a
-    backtest). A withdrawal always outranks a verdict: a pass obtained on invalid
-    data is not a pass.
+    ``timing_canonical`` is None where no execution clock applies. A withdrawal
+    always outranks a verdict: a pass obtained on invalid data is not a pass.
     """
     reasons: list[str] = []
     if any(part.startswith("_invalid") for part in directory.parts):
