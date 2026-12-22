@@ -65,7 +65,7 @@ def _amounts(segment: str) -> list[tuple[float, bool, int]]:
             continue
         value = -float(digits) if negative else float(digits)
         decimals = len(digits.split(".")[1]) if "." in digits else 0
-        out.append((value, bool(re.search(r"[,，]", token)) or abs(value) >= 1e5, decimals))
+        out.append((value, bool(re.search(r"[,，]", token)) or abs(value) >= 1e5 or value == 0, decimals))
     return out
 
 
@@ -94,20 +94,28 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                 # the row ends where the next row label starts (3+ consecutive CJK
                 # characters that are not a filler such as 不适用 / 个百分点)
                 body = rest[own.end():] if own else rest
+                body = re.sub(r"\(注\s*\d*\)", " ", body)
                 body = re.sub(r"\((?:元|万元|百万元|千元|人民币元|人民币)\)", " ", body)
                 body = re.sub(r"不适用|增加|减少|下降|上升|个?百分点|增长|扭亏为盈|注\d*|□|√|-{2,}", " ~ ", body)
                 stop = re.search(r"[\u4e00-\u9fff]{2,}", body)
                 row = body[: stop.start()] if stop else body
-                money = [(v, d) for v, is_money, d in _amounts(row) if is_money or scale > 1]
+                tokens = _amounts(row)
+                if scale > 1 and tokens:       # 千元/百万元 rows: percentages differ in decimals
+                    money = [(v, d) for v, _, d in tokens if d == tokens[0][2]]
+                else:
+                    money = [(v, d) for v, is_money, d in tokens if is_money]
                 if not money:
                     continue
+                # an unrecognised leading number means the column order is not known
+                first_known = scale > 1 or tokens[0][1]
                 header = window[: label.start()]
                 found[field] = {
                     "values": [v * scale for v, _ in money],
                     "decimals": [d for _, d in money],
                     "unit": scale, "unit_stated": bool(own or unit_name),
                     "label": label.group(0), "snippet": (label.group(0) + rest)[:160],
-                    "blind": _blind_choice(field, report_type, [v * scale for v, _ in money], header),
+                    "blind": _blind_choice(field, report_type, [v * scale for v, _ in money], header)
+                    if first_known else None,
                 }
                 break
             if field not in found and field in _SPLIT_TAIL:
@@ -122,9 +130,9 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                                                window[: window.find(split[2])])}
         if len(found) == len(FIELDS):
             break
-    if "revenue" not in found:
+    if found.get("revenue", {}).get("blind") is None:
         revenue = _income_statement_revenue(clean, report_type)
-        if revenue:
+        if revenue and (revenue["blind"] is not None or "revenue" not in found):
             found["revenue"] = revenue
     return found
 
