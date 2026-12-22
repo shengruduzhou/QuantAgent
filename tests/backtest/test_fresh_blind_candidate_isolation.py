@@ -239,11 +239,26 @@ def _spy_on_inputs(monkeypatch) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
     return calls
 
 
-def test_only_s1_skips_the_delisting_period(tree, tmp_path, monkeypatch) -> None:
-    """The owner decided for S1; S2 and S3 get the same book and market as without the rule."""
-    assert runner.EXCLUDE_DELISTING_PERIOD == ("S1",)
+def test_all_three_skip_the_delisting_period(tree, tmp_path, monkeypatch) -> None:
+    assert runner.EXCLUDE_DELISTING_PERIOD == runner.BOOKS == ("S1", "S2", "S3")
     calls = _spy_on_inputs(monkeypatch)
     panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    path = root / "daily/sleeve_scores.parquet"
+    scores = pd.read_parquet(path)                                     # now every book wants the name
+    scores.loc[scores["symbol"] == HELD_BY_S1, "score_long_30d_120d"] = 99.0
+    scores.to_parquet(path)
+    out, orders = _run(panel, root)
+    assert out["status"] == "OK" and orders == {"S1", "S2", "S3"} and len(calls) == 3
+    for book, market in calls:
+        assert (book.loc[:"2026-05-29", HELD_BY_S1] > 0).any()
+        assert (book.loc["2026-06-01":, HELD_BY_S1] == 0).all()
+        assert market["delisting_writeoff"].sum() == 1
+
+
+def test_a_book_that_is_not_named_keeps_its_inputs(tree, tmp_path, monkeypatch) -> None:
+    calls = _spy_on_inputs(monkeypatch)
+    panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ("S1",))
     decided, orders = _run(panel, root)
     assert decided["status"] == "OK" and orders == {"S1", "S2", "S3"}
     monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ())
@@ -257,12 +272,13 @@ def test_only_s1_skips_the_delisting_period(tree, tmp_path, monkeypatch) -> None
         assert "delisting_writeoff" not in with_rule[1]
 
 
-def test_missing_delisting_evidence_stops_only_s1(tree, tmp_path, monkeypatch) -> None:
+def test_without_delisting_evidence_no_book_runs(tree, tmp_path, monkeypatch) -> None:
+    """Who is eligible is then unknown; the failure is recorded, not read as "nobody"."""
     panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
     (tmp_path / "events.parquet").unlink()
     out, orders = _run(panel, root)
-    assert {c: b["status"] for c, b in out["books"].items()} == {"S1": "FAILED", "S2": "OK", "S3": "OK"}
-    assert orders == {"S2", "S3"} and "FileNotFoundError" in out["books"]["S1"]["error"]
+    assert out["status"] == "FAILED" and orders == set()
+    assert all("FileNotFoundError" in b["error"] for b in out["books"].values())
 
 
 def _book_with(tree, tmp_path, monkeypatch, **options):
@@ -277,7 +293,7 @@ def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypa
     report, seen = _book_with(tree, tmp_path, monkeypatch)
     weight = seen["book"][HELD_BY_S1]
     assert (weight[:"2026-05-29"] > 0).all() and (weight["2026-06-01":] == 0).all()
-    assert report == {"books": ["S1"], "names": [HELD_BY_S1],
+    assert report == {"books": ["S1", "S2", "S3"], "names": [HELD_BY_S1],
                       "delisted_without_period_evidence": []}
 
 

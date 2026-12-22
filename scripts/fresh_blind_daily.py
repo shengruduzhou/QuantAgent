@@ -65,12 +65,12 @@ SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
                    REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
 BOOKS = ("S1", "S2", "S3")
-# Owner decision of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3). For the books named here
+# Owner decisions of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3). For the books named here
 # a name in its delisting period on the signal date is not eligible, as at the
 # freeze, and a position still held on the delisting day is written off at zero on
-# the first session after it (r29 convention). Other books keep the current rule.
-# Any change needs its own deviation record.
-EXCLUDE_DELISTING_PERIOD = ("S1",)
+# the first session after it (r29 convention). Any change needs its own deviation
+# record; the final verdict also reports the books without this rule.
+EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3")
 DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
               "S3_L1_D1_regime_w05", "S4_RW1_4state"]
@@ -404,7 +404,7 @@ def step_books_and_fills(today: str) -> dict:
             score = m[["trade_date", "symbol"]].copy()
             score["alpha_score"] = m[col].to_numpy()
             p, market = score.merge(flags, on=["symbol", "trade_date"], how="left"), bt_panel
-            if cand in EXCLUDE_DELISTING_PERIOD:        # its evidence can fail only this book
+            if cand in EXCLUDE_DELISTING_PERIOD:
                 inside, detail = delisting_period_rows(m)
                 delisting.update(detail)
                 p, market = p[~inside], with_delisting_rows(bt_panel, bars)
