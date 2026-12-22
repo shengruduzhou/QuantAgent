@@ -298,3 +298,45 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
     from 1.97 to 2.34. This is the registered design and is not changed.
   - *Recorded opinion*: the auditor considers the 2024 limit of 1.50 too tight for any standard-horizon
     model. The limit does not move.
+
+## 12. Results (final)
+
+Certified window 2018-01-02 → 2025-08-29, T = 1,859 / 371 / 92, N = 2 configurations,
+`walk_forward_oos`, `research_certified_panel_st_incomplete`; 95% intervals. After the code
+fixes C1 was re-run (run 4): all 3,028 reported numbers are bit-identical to run 1. An
+intermediate run 3 differed in the last floating-point bit (≤ 2e-15) through a memory-layout
+change in the fix; that was corrected before C2 was built. C2 was scored once.
+
+| | C1 | C2 |
+|---|---|---|
+| **Verdict** | **REJECTED** (G2, G4, G5) | **REJECTED** (G4, G5, not better than C1) |
+| G1 calibration | pass, 1-day bias 0.93-1.01 | pass, 0.94-1.05 |
+| G2 vs LW, h = 1 | −0.144 [−0.285, −0.052] | −0.123 [−0.227, −0.052] |
+| G2 vs LW, h = 5 | **−0.133 [−0.326, +0.0003]**, seed median +0.0055 | −0.136 [−0.292, −0.013], seed median −0.0148, 0 of 100 seeds ≥ 0: pass |
+| G3 cross-validated R² | 0.091 (market + beta 0.031): pass | 0.163: pass |
+| G4 realised MV volatility vs SI | **1.071 [0.990, 1.151]** | **0.998 [0.927, 1.072]** |
+| G4 realised MV volatility vs LW | **1.135 [1.079, 1.189]** | **1.058 [1.014, 1.098]** |
+| G5 bias 2018 / 2020 / 2024, EW | 1.11 / **1.43** / **1.97** | 1.14 / **1.43** / **2.30** |
+| C2 − C1, same portfolios, h = 1 | | **+0.022 [−0.007, +0.063]** |
+| C2 − C1, same portfolios, h = 5 | | **−0.003 [−0.037, +0.039]** |
+
+- *Industries* add cross-sectional fit and remove more than half of the G4 excess, but forecasts are not
+  better. The registered expectation held: the February 2024 factor multiplier peaks at 1.13 instead
+  of 1.61, and January-February 2024 accounts for the whole 1-day loss to C1 (+0.0001 without it, post hoc).
+- *A5, own-history EWMA (HS)*: fixed portfolios h = 1 −0.014 [−0.038, +0.008], h = 5
+  −0.029 [−0.090, +0.019], h = 20 +0.057 [0.007, +0.106] (significantly worse); the model's own
+  minimum-variance portfolio, h = 1 −0.086 [−0.205, +0.018]. **Neither condition holds**, so the registered
+  reading is to recommend against the model even apart from the gates.
+- *Sensitivity to the assumed publication lag* (reported only):
+
+| lag, days | failed | C2 − C1, h = 1 | C2 − C1, h = 5 | vs LW, h = 5 | MV volatility vs LW | 2024 EW bias |
+|---|---|---|---|---|---|---|
+| 31 (registered) | BETTER_THAN_C1, G4, G5 | +0.022 [−0.007, +0.063] | −0.003 [−0.037, +0.039] | −0.136 [−0.292, −0.013] | 1.058 [1.014, 1.098] | 2.30 |
+| 1 | BETTER_THAN_C1, G4, G5 | +0.022 [−0.007, +0.064] | −0.003 [−0.037, +0.039] | −0.136 [−0.292, −0.013] | 1.058 [1.014, 1.098] | 2.30 |
+| 183 | BETTER_THAN_C1, G4, G5 | +0.022 [−0.007, +0.064] | −0.003 [−0.037, +0.039] | −0.136 [−0.292, −0.013] | 1.059 [1.015, 1.099] | 2.31 |
+
+- *Which simple estimator is least bad* (from the saved C1 scores, no tuning; mean |bias − 1| over the
+  six families at h = 1 / 5 / 20, then the share of the 15 G5 bias checks passed):
+  **HS 0.05 / 0.11 / 0.07, 5 of 15**; LW 0.16 / 0.21 / 0.16, 2 of 15; SI 1.05 / 1.18 / 1.24, 4 of 15
+  (its bias for dollar-neutral portfolios is about 4). HS still under-forecasts: equal-weight bias
+  1.06 at h = 1 overall, 1.52 in early 2020 and 2.32 in early 2024. For reference C1 is 0.02 / 0.04 / 0.02, 6 of 15.
