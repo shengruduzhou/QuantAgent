@@ -469,3 +469,50 @@
 - **§4 补充上市真正接入（修复半成品）**：先前 reconcile 只把 920079/920117 写入 master_supplemental_additions.parquet"留待未来重建"，**无任何消费者**。本续跑加 `load_master()`（backfill fetch+assemble）+ 等价 union（provider_coverage、build_security_master），去重且冻结 master 优先 ⇒ 2 只补充 BSE **真正进入回填 todo（1782→1784）与装配/覆盖矩阵/身份 master（master 5888→5890、BSE 327→329）**，零重复身份。
 - **决定复算（含补充）**：BAR=U0_BAR_NOT_READY_COVERAGE（identity+provider PASS、五板全在列、coverage/quality 待回填）；PIT=FULL_UNIVERSE_DATA_NOT_READY_PIT（blocked=st/suspension/corp-action；delisting/IPO/price-limit 已溯源闭合）。训练门=PIT ⇒ 正式训练禁；条就绪仅解锁 smoke。Track F 3/7 未改；S4 哈希未变→不重跑。
 - **测试**：backend 132 pass + 1 skip（新增 h032c 2：补充上市真进回填 master、union 去重冻结优先）；compileall OK；git diff --check 干净。改动文件：scripts/{u0_full_universe_backfill,u0_provider_coverage,u0_build_security_master}.py、tests/test_h032c_pit_closure.py。
+
+## E1_ECON_C32 · 2026-11-25→27 · E1 类 ridge top-50 周频成本后经济检验（ROADMAP P1-1）— **FAIL（三项全不过）**
+
+- 预注册 `docs/research/preregistrations/E1_ECON_C32_preregistration.md`（`f96a840`，先于任何预测/回测单独提交；
+  偏差 D1/D2 `5aca94e`，先于裁决数字，但晚于策略结果与 R0 探针，见预注册 §11 更正）。代码 `f74b320`（runner + 评估器 opt-in `top_k=None`/`initial_cash`
+  + DSR `sr_variance`）、`f4ff0b0`（`OrderBook.history_of` 索引，O(E²)→O(1)）、`410bcaa`/`5aca94e`（裁决 N）。
+- 设定：158 个 R29 E1 量价特征（sha256 `af6aea28…c45`）截面 rank、ridge α=1e-3×n、目标=截面 rank 的 delay-1
+  `forward_return_5d`；2016-01-04 起每第 5 个交易日为网格；测试年 2019–2025 年度扩窗，训练截止 = 首信号前 20 个交易日，
+  标签退出 ≤ 截止且 `clean_label_mask` 干净；variant C、8 bps、1M CNY、top-50 等权；R0 = 同信号日全部合格名字 1/n、1e9 CNY。
+  信号 323 个（2019-01-08 → 2025-08-27），估值窗 2019-01-09 → 2025-08-28（1,611 日）。
+- **裁决**（trust `research_certified_panel_st_incomplete`，N=147，`runtime/research/cycle32_e1/run1/verdict.json`）：
+  (a) 净超额 CAGR +2.26 pp（策略 16.80% vs R0 14.54%），配对平稳自助 95% CI **[−6.90, +10.63] pp** ⇒ ✗；
+  (b) DSR（N=147，var_SR=1/(T−1)）绝对 **0.316**（Sharpe 0.86）、主动 **0.010**（主动 Sharpe 0.13）⇒ ✗；N=135（非约束）0.326 / 0.011；
+  (c) 2019–2024 正超额 **3/6**（2019 −7.9、2020 +12.0、2021 +11.7、2022 +10.5、2023 −0.2、2024 −14.6 pp）⇒ ✗；
+  2025（1–8 月，不计）+6.2 pp。
+- 描述：成本拖累 **16.4 pp/年**（毛 33.2% → 净 16.8%；总成本 149 万 CNY，其中滑点 76 万、显式费用 69 万、冲击 3.7 万）；
+  评估器 turnover 0.32/日；最大回撤 35.3%（R0 32.3%）；PSR 0.98、Sharpe 自助 CI [0.12, 1.71]；评估器无摩擦全 A 等权 14.92%；
+  OOS rank-IC 诊断 0.096（322 周，正比例 81%，毛）；容量（前 50 名 min 0.1×ADV20 ×50）中位 2,358 万、10 分位 176 万 CNY；
+  **54% 的买入金额落在当日 ST 状态 UNKNOWN 的名字上**（沪/北无历史 ST）。
+- 资源：predict 2.6 min / RSS 25 GiB；策略 844 s / 10 GiB；R0 首跑因 O(E²) 12.6 h 只到 68/323 被终止，修复后重跑
+  32.6 h / 23 GiB（仍明显超线性，未进一步定位）。等价证明：前 20 信号 NAV 逐字节相同（`r0_equiv_probe/`）。
+- 台账：`nonlinear_fusion` 族入账 1 次（`runtime/state/trial_ledger.jsonl`，记录哈希 `1116694a…ccb9`）⇒ 族 N=147。
+- **决策后果（预注册）**：日频量价 long-only 方向停止，工作转向数据（基本面/一致预期）。毛 IC 真实存在（0.096），
+  但约一半毛收益被周频 top-50 的换手成本吃掉，剩余超额在统计上与 0 无法区分且逐年不稳。
+- **独立审计（2026-12-22，由产物重算）**：净 16.80% / 14.54%、DSR 0.316 / 0.010、3/6 年、毛 33.16%、成本拖累 16.36 pp 全部复现；
+  CI 重算 [−6.5, +10.4]（块长 5–60 时最宽 [−8.0, +12.2]）；未发现泄漏（7 折中重拟合 3 折，最大差 6e-5）。
+  **检验力**：80% 功效下 (a) 单项需真实净超额约 12–15 pp，三项合取约 36 pp ⇒ FAIL = 无法判定，不是“无 edge”。
+  **不利因素**（均不改变裁决）：现金拖累约 0.5 pp；未知 ST 约 1.5 pp（由深市名字粗估，沪/北无法核实）；两者修正后超额约 +4 pp。
+  成本 = 15.6 bps × 每周双边 1.71×NAV；毛超额 18.0 pp（t=3.8，事后计算、未做多重性校正），其中 15.7 pp 被成本吃掉。
+
+## FRESH 盲测协议偏离登记 · 2026-12-23（Cycle 33；登记前未读取任何候选业绩，后续修复在此追加）
+
+依据：`docs/governance/evidence/FRESH_HOLDOUT_FREEZE_MANIFEST.md`（2026-07-04 / 07-10 冻结）。
+
+- **D-F1 空洞回补与整窗重打分**（`scripts/repair_panel_holes.py`，由 06:00 链执行）：补入 630 根缺失日线
+  （29 只，2026-05-19 → 11-24；审计用腾讯独立核对 OHLCV 630/630 一致），重算 2 个涨跌停标志，其余单元格不变；
+  随后用冻结 checkpoint 对整窗重打分，日内截面分数秩相关最低 0.99758（long sleeve）。目标持仓因此改变：
+  S1 34/148 个交易日（36/1,480 个持仓位）、S2 110 日（191 位）、S3 129 日（225 位）。
+  面板 sha256 `de5a1f37…` → 〔06:00 链完成后填写〕。旧分数留档
+  `runtime/archives/audits/cycle33/data_continuity/scores_before_rescore/`
+  （composite `942a03b6…`、sleeve `a051fa78…`）。另 6 只仍不补入：bar 可得，但 ST 状态没有带日期证据。
+- **D-F2 Cycle 32 的 ST 重标改变了退市整理期证券的资格（当时未登记）**：冻结时的 ST 来自快照，退市整理期证券被标为 ST，
+  不可选；带日期重标后其 `is_st=False`（简称“XX退”不含 ST）而变为可选。已核对：300029.SZ、000004.SZ、002808.SZ
+  在窗内各 15 个交易日由 ST 翻为非 ST；002898.SZ 补入的 14 根整理期日线也为非 ST。后果：S1 持有 300029.SZ 至
+  2026-07-10 退市，随后因无法定价被严格模拟器拒绝。
+  **S1 的处理（排除整理期证券 / 退市归零 / 保持停记）会改变盲测账户，待项目所有者决定**；决定之前 S1 每日记 FAILED，不补造结果。
+- 候选隔离（S1/S2/S3 各自运行、各记状态）不改变任何候选的订单、资格或持仓（独立审计，合成数据验证）。
