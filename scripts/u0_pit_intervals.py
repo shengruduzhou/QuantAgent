@@ -3,8 +3,9 @@
 
 Sub-commands (all resumable, all writing provenance with every row):
 
-``calendar``    exchange trading calendar (Sina, 1990-12-19 onward). Required to
-                tell a missing session apart from a halted one.
+``calendar``    exchange trading calendar (Sina, 1990-12-19 onward), extended past
+                the vendor's last year from the SSE closure notice or, until that
+                is out, provisionally from the State Council holiday notice.
 ``factors``     cumulative backward-adjustment factor series per symbol (Sina).
                 A factor step IS an ex-rights event, so this doubles as the
                 machine-readable corporate-action identity.
@@ -43,6 +44,7 @@ import pandas as pd
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from quantagent.data.ashare import calendar_notices  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.ashare.session_gaps import fold_suspension_snapshots  # noqa: E402
@@ -64,6 +66,11 @@ def _load_master() -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+#: cmd_calendar exit codes
+EXIT_CALENDAR_CONFLICT = 4            # sources disagree; table untouched
+EXIT_CALENDAR_NOTHING_FETCHED = 5     # neither the vendor nor a notice answered
+
+
 def calendar_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None:
     """A refresh may extend the calendar, never shrink or rewrite its past."""
     old = set(pd.to_datetime(existing["trade_date"]).dt.normalize())
@@ -81,29 +88,112 @@ def calendar_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None
     return None
 
 
-def cmd_calendar(args: argparse.Namespace) -> int:
-    import akshare as ak
+def _notice_years(calendar: pd.DataFrame, today: pd.Timestamp) -> list[int]:
+    """Years a notice could still add or upgrade: everything after the confirmed
+    rows, up to next year (official notices never look further ahead)."""
+    confirmed = calendar.loc[~calendar_notices.is_derived(calendar), "trade_date"].max()
+    return list(range(pd.Timestamp(confirmed).year + 1, today.year + 2))
 
-    raw = ak.tool_trade_date_hist_sina()
-    dates = pd.to_datetime(raw.iloc[:, 0], errors="coerce").dropna()
-    frame = pd.DataFrame({
-        "trade_date": dates.values, "exchange": "SSE_SZSE", "is_open": True,
-        "source": "akshare.tool_trade_date_hist_sina", "source_endpoint": "sina trading calendar",
-        "retrieved_at": _now(), "available_at": dates.dt.strftime("%Y-%m-%d").values,
-        "quality_status": "OK",
-    }).sort_values("trade_date").reset_index(drop=True)
-    OUT.mkdir(parents=True, exist_ok=True)
-    existing_path = OUT / "trading_calendar.parquet"
-    if existing_path.exists():
-        problem = calendar_regression(pd.read_parquet(existing_path), frame)
-        if problem:
-            raise SystemExit(f"refusing to overwrite the trading calendar: {problem}")
-    frame.to_parquet(OUT / "trading_calendar.parquet", index=False)
-    payload = {"rows": int(len(frame)), "first": str(frame["trade_date"].min().date()),
-               "last": str(frame["trade_date"].max().date()),
-               "source": "akshare.tool_trade_date_hist_sina", "generated": _now()}
-    (OUT / "trading_calendar_manifest.json").write_text(json.dumps(payload, indent=2))
-    print(json.dumps(payload, indent=2))
+
+def _official_notices(client, calendar: pd.DataFrame, today: pd.Timestamp,
+                      raw_dir: Path) -> tuple[list, list[str]]:
+    """Best available notice per year (exchange before State Council)."""
+    notices, errors = [], []
+    for year in _notice_years(calendar, today):
+        for fetch in (calendar_notices.fetch_exchange_notice,
+                      calendar_notices.fetch_state_council_notice):
+            try:
+                found = fetch(client, year)
+            except (ConnectionError, calendar_notices.CalendarNoticeError) as exc:
+                errors.append(f"{fetch.__name__}({year}): {type(exc).__name__}: {str(exc)[:200]}")
+                continue
+            if found is None:
+                errors.append(f"{fetch.__name__}({year}): not published yet")
+                continue
+            notice, raw = found
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_text(raw, raw_dir / f"{notice.tier}_{year}_{notice.raw_sha256[:12]}.html")
+            notices.append(notice)
+            break
+    return notices, errors
+
+
+def cmd_calendar(args: argparse.Namespace) -> int:
+    """Refresh the trading calendar: vendor (Sina) rows, then official notices.
+
+    Confirmed rows are never rewritten. A disagreement between sources leaves the
+    table untouched, is recorded in the manifest (``conflict``, read by the FRESH
+    healthcheck) and exits non-zero.
+    """
+    out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "trading_calendar.parquet"
+    source = Path(args.calendar) if getattr(args, "calendar", None) else OUT / "trading_calendar.parquet"
+    existing = pd.read_parquet(source) if source.exists() else None
+    today = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize()
+
+    vendor, vendor_error = None, None
+    try:
+        import akshare as ak
+
+        raw = ak.tool_trade_date_hist_sina()
+        dates = pd.to_datetime(raw.iloc[:, 0], errors="coerce").dropna()
+        if not len(dates):
+            raise ValueError("vendor returned no dates")
+        vendor = pd.DataFrame({
+            "trade_date": dates.values, "exchange": "SSE_SZSE", "is_open": True,
+            "source": "akshare.tool_trade_date_hist_sina", "source_endpoint": "sina trading calendar",
+            "retrieved_at": _now(), "available_at": dates.dt.strftime("%Y-%m-%d").values,
+            "quality_status": "OK",
+        }).sort_values("trade_date").reset_index(drop=True)
+    except Exception as exc:  # noqa: BLE001 - the official notices do not depend on the vendor
+        vendor_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if existing is None:
+        if vendor is None:
+            raise SystemExit(f"no calendar on disk and the vendor failed: {vendor_error}")
+        existing, vendor = vendor, None
+
+    conflict, actions, notices, errors = None, [], [], []
+    table = existing
+    try:
+        table, actions = calendar_notices.merge_calendar(existing, vendor, [])
+        notices, errors = _official_notices(HttpClient(timeout=25, max_attempts=3), table, today,
+                                            out_dir / "_calendar_notices")
+        table, more = calendar_notices.merge_calendar(table, None, notices)
+        actions += more
+    except (calendar_notices.CalendarConflict, calendar_notices.CalendarNoticeError) as exc:
+        conflict, table, actions = f"{type(exc).__name__}: {exc}", existing, []
+    regression = calendar_regression(existing, table)
+    if regression and conflict is None:
+        conflict, table, actions = f"regression: {regression}", existing, []
+
+    if actions or not path.exists():
+        if path.exists():
+            backup = path.with_name(f"trading_calendar.pre_{datetime.now():%Y%m%dT%H%M%S}.parquet")
+            _atomic_parquet(pd.read_parquet(path), backup)
+        _atomic_parquet(table, path)
+    payload = {
+        "rows": int(len(table)), "first": str(table["trade_date"].min().date()),
+        "last": str(table["trade_date"].max().date()),
+        "source": " + ".join(sorted(table["source"].astype(str).unique())),
+        "rows_by_quality": {str(k): int(v) for k, v in
+                            table["quality_status"].value_counts().items()},
+        "horizon": calendar_notices.calendar_horizon(table, today),
+        "actions": actions, "conflict": conflict, "vendor_error": vendor_error,
+        "notices": [n.summary() for n in notices], "notice_lookups": errors, "generated": _now(),
+    }
+    if not notices:      # keep the provenance of a year derived on an earlier run
+        previous = out_dir / "trading_calendar_manifest.json"
+        if previous.exists():
+            payload["notices"] = json.loads(previous.read_text()).get("notices", [])
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                 out_dir / "trading_calendar_manifest.json")
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if conflict:
+        print(f"CALENDAR_CONFLICT: {conflict}; the table was NOT changed", file=sys.stderr)
+        return EXIT_CALENDAR_CONFLICT
+    if vendor_error and not notices:
+        return EXIT_CALENDAR_NOTHING_FETCHED
     return 0
 
 
@@ -494,10 +584,10 @@ def main() -> int:
     parser.add_argument("--start", default="2010-01-01")
     parser.add_argument("--end", default=None, help="suspension: last snapshot date (default today)")
     parser.add_argument("--calendar", default=None,
-                        help="suspension: trading calendar parquet (default runtime/data/u0/pit)")
+                        help="trading calendar parquet to read (default runtime/data/u0/pit)")
     parser.add_argument("--out-dir", default=None,
-                        help="suspension: write a new versioned artifact here instead of "
-                             "runtime/data/u0/pit (staging, intervals, manifest)")
+                        help="calendar/suspension/halts/delistings: write a new versioned "
+                             "artifact here instead of the live tables")
     args = parser.parse_args()
     if not args.allow_network:
         print("refusing to run: --allow-network was not confirmed")
