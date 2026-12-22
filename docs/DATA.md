@@ -53,7 +53,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   **每日监控**：`publish` 每天用同一方法重算深市并与当天登记对比，V1/V2/V5 低于阈值或 V4 超界即撤下沪/北行（fail-closed）。
 - **刷新**：`scripts/u0_st_register_refresh.sh`（由 06:00 `catchup_supervisor.sh` 调用）：重取未收盘月份的公告、
   深市登记、新快照、活跃公司简称，再 `u0_st_forward.py publish`（先发深市，再按决策规则与监控追加沪/北）。
-  交易日历 `pit/trading_calendar.parquet` 止于 2026-12-31，年底前必须延长，否则构建拒绝运行。
+  超出交易日历 `pit/trading_calendar.parquet` 的构建拒绝运行；日历的延长方式见 §5 末尾。
 
 ### r29 认证面板完整性（Round 31 复核，≤ 2025-08-29）
 
@@ -143,8 +143,9 @@ scripts/u0_audit.py / u0_bar_readiness.py / u0_pit_readiness.py
 |---|---|---|
 | 日线（raw / qfq / hfq） | TickFlow, 腾讯 | TickFlow 含 `amount`；腾讯**不提供成交额** |
 | 证券主表 | TickFlow `exchanges.get_instruments` | 含 name（带 ST/*ST 前缀）、listing_date、股本、涨跌停价 |
-| 退市名单 | SSE / SZSE（经 akshare 包装） | 361 条带退市日 |
-| 交易日历 | 新浪（akshare） | 8,797 个交易日，1990-12-19 起 |
+| 退市名单 | SSE / SZSE（经 akshare 包装） | 冻结表 361 条；`delisting_fresh/` 每日刷新（2026-12-22：371 条，原 361 条日期不变） |
+| 交易日历 | 新浪（akshare）；次年未出时用官方休市通知 | 8,797 个交易日，1990-12-19 起；2027 年 243 日（国办通知，暂定） |
+| 停复牌登记 | 深交所报表 1798 / 上交所 `GW_PL_JYTS_TFPXX` | 每只证券的**全部**历史停牌（东财只有最新一条） |
 | 复权因子 / 公司行动 | 新浪 `hfq.js` | 每个除权事件一条，含生效日；覆盖含退市股 |
 | 分红送转 | 新浪 F10 | 含公告日 / 登记日 / 除权除息日 |
 | 停牌区间 | 东财停复牌报表（按交易日快照） | 快照带停牌起始日，可折叠为区间 |
@@ -227,8 +228,32 @@ coverage summary 与就绪证书里统一声明 `adjustment_method = "none"`。
 因此"该交易日有快照文件在盘"这道门在此语义下**基本不起作用**（任何日期的查询都返回
 同一份最新列表），真正的证据只是记录自带的 (停牌时间, 停牌截止时间)。
 
+**交易所停复牌登记（Cycle 33，`u0_pit_intervals.py halts` → `pit/suspension_exchange/`）。**
+这是上述召回缺口的修法：两家交易所的登记都保留每只证券的全部停牌。深市是事件流水
+（停牌/取消停牌/盘中临停），按时间回放成区间；沪市是区间记录，只取 `controlType=TR`
+的整日停牌。盘中临停不产生停牌日。仍在停牌的区间只写到该交易所最后一次完整读取日。
+一次读取不完整、记录数与声明不符或字段变形都报错，保留旧表。实测：沪市 2024-01→2026-07
+U0 面板的 2,930 个缺口 100% 命中登记；深市 2024-01→08 的 1,235 个缺口命中 1,182 个（95.7%，
+其余 5 只中 4 只的停牌早于抓取起点）；两市声称停牌的日子里都是 0 根有成交的 bar。`www.szse.cn`
+在约 100 次请求（2 次/秒）后拒绝本机，至 2026-12-23 00:32 未恢复，所以现有 FRESH 窗的深市区间
+只来自当天逐只查询的 15 只证券，不是全市场读取。限速已改为 2.5 秒/次，遇拒绝即停、
+次日续读。
+
+**停牌证据目录的契约**（`session_gaps.load_suspension_evidence`，按强度排序，先命中者为准）：
+每个来源一个目录，含 `suspension_intervals.parquet`（`symbol, effective_start,
+effective_end`（含）`, suspension_reason, evidence` + 出处列）和 `covered_sessions.parquet`
+（`trade_date`）。每日收盘行情快照可直接作为又一个目录接入：每只停牌证券每日一条单日区间、
+自己的 `evidence` 名。
+
+**内部空洞重取（`scripts/repair_panel_holes.py`）。** catch-up 只追加面板末日之后的日期，
+当天供应商没给的 bar 以后永远不会再取。该脚本对每个无证据解释的缺口重新请求 TickFlow，
+只有当返回与面板已有 bar 的收盘价、成交量一致且 成交额/成交量 落在 [low, high] 内才采用，
+只加缺的那几天，来源标 `tickflow_hole_repair`，并重算空洞后第一根 bar 的涨跌停标志。
+供应商没有的仍为 MISSING_UNEXPLAINED，7 天后再问。ST 状态既无带日期证据、又无可承载值的
+行不加入（600037、601958、603156、603366、605116 的 05-19→07-24 与 600636 的退市整理期）。
+
 v7 silver 面板同样只保留成交日。FRESH 账簿用 `quantagent.data.ashare.session_gaps`
-把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市之后）/
+把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市**当日**及之后：361 个退市日无一成交）/
 `MISSING_UNEXPLAINED`；**只有** SUSPENDED 补成显式行（`is_suspended=1`、量额 0、
 OHLC = 上一成交日原始收盘价，仅作估值标记、不可成交），其余保持缺失，严格模拟器照旧
 以 `missing_execution_bar` 拒绝。与认证 r29 执行面板不同：后者把 MISSING_UNEXPLAINED
@@ -251,11 +276,17 @@ OHLC = 上一成交日原始收盘价，仅作估值标记、不可成交），�
 000016.SZ 有 52 个未解释交易日。真正被供应商空答的名单只以 catch-up 每次合并时写出的
 `vendor_empty_no_evidence.json` 为准。
 
-交易日历 `trading_calendar.parquet` 止于 2026-12-31。国务院 2027 年节假日安排已于
-2026-11-05 发布（国办发明电〔2026〕10号）；新浪日历（akshare）2026-11-25 实测仍无
-2027 行。**必须在 2027-01-04 16:00 CST 之前**用 `u0_pit_intervals.py calendar` 刷新
-（刷新只能延长，不能缩短或改写历史）。在此之前，所有写面板的路径（catch-up 与
-`update_market_panel_daily.py`）对超出日历的窗口一律拒绝。
+**交易日历的延长（Cycle 33，`quantagent.data.ashare.calendar_notices`）。** 每日 06:00 运行
+`u0_pit_intervals.py calendar`。新浪没有次年时依次取：上交所年度休市通知
+（`DERIVED_EXCHANGE_NOTICE`），否则国务院办公厅节假日通知（`PROVISIONAL_STATE_COUNCIL_NOTICE`，
+暂定）。推导规则：交易日 = 周一至周五 − 休市日 − 除夕；调休上班的周末**从不**开市。通知正文中的
+星期、天数和复市日期都要自洽，否则拒绝。原文存 `pit/_calendar_notices/`，manifest 记录 URL、
+发布日期和哈希。新浪出数后两者必须**完全一致**，否则退出码 4、表不变、健康检查报 FAIL；历史只能
+延长，不能缩短或改写。验证：国办规则对 2016、2017、2021–2026 年、交易所规则对 2023–2026 年与
+新浪均 0 差异；其他年份的差异都来自事后修改的安排（2015-09-03、2019-05-02、2020-01-31 等），
+这类修改正是对账要拦下的。2027 年：243 个交易日，首日 2027-01-04；工作日休市 01-01、02-05、
+02-08..12、04-05、05-03..05、06-09、09-15、10-01、10-04..07。超出日历的窗口，所有写面板的路径
+一律拒绝。
 
 ## 6. 操作命令 / Operator commands
 
@@ -280,6 +311,9 @@ AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors    --allow-network
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py dividends  --allow-network --max-minutes 150
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py suspension --allow-network --start 2012-01-01 --max-minutes 240
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py st
+# 每日证据（06:00 链自动运行）：交易所退市名单与停复牌登记
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py delistings --allow-network
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py halts      --allow-network --start 2026-04-01
 
 # 4) 分钟线（分板块抽样，公开源只有滚动窗口）
 AI_quant_venv/bin/python3 scripts/u0_acquire_intraday.py --allow-network --per-board 40 --frequency 5

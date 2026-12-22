@@ -10,13 +10,18 @@ Runs after the daily blind run (cron 17:30 weekdays). Checks, in order:
      window: per-date coverage, unexplained interior holes, names that stopped
      printing without a dated delisting, ST rows without dated provenance
      (fresh_blind_daily.integrity_report) -- "current" is not "complete";
-  5. fidelity certificate still passes=true (never relaxed silently).
+  5. fidelity certificate still passes=true (never relaxed silently);
+  6. every candidate's own status, the trading calendar's remaining horizon, and
+     the age of the exchange halt / delisting evidence.
+
+The result is written to ``health.json`` (schema: docs/OPERATIONS.md section 1),
+one entry per check with its status, since-when and consecutive failing days.
 
 Bounded auto-remediation (recorded, never silent):
   - if the ONLY failure is the data step's backlog timeout and the panel lag
     is <= 6 calendar days, run one standalone catch-up + one runner retry.
-Anything else -> ALERT file (runtime/paper/fresh_blind/ALERT.txt) + nonzero
-exit. A healthy check removes the ALERT file. All checks append to
+Any FAIL -> ALERT file (runtime/paper/fresh_blind/ALERT.txt) + nonzero exit; a
+WARN is only in health.json and the log. A healthy check removes the ALERT file. All checks append to
 healthcheck.log. NO candidate performance is read or printed here.
 """
 from __future__ import annotations
@@ -36,9 +41,17 @@ LEDGER = ROOT / "append_only_ledger.jsonl"
 ALERT = ROOT / "ALERT.txt"
 LOG = ROOT / "healthcheck.log"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
+PIT = REPO / "runtime/data/u0/pit"
+HEALTH = ROOT / "health.json"
+SCHEMA_VERSION = "fresh_health/1"
+CALENDAR_WARN_DAYS, CALENDAR_FAIL_DAYS = 30, 10
+#: a session this close that only the State Council notice supports is overdue
+PROVISIONAL_WARN_DAYS = 10
+EVIDENCE_WARN_DAYS, EVIDENCE_FAIL_DAYS = 4, 10
 CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
 
 sys.path.insert(0, str(REPO / "scripts"))
+sys.path.insert(0, str(REPO / "src"))
 from fresh_blind_status import verify_chain  # noqa: E402
 
 
@@ -67,63 +80,236 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def latest_record() -> dict | None:
+def check(check_id: str, title: str, fail=(), warn=(), **evidence) -> dict:
+    status = "FAIL" if fail else "WARN" if warn else "OK"
+    return {"id": check_id, "title": title, "status": status, "detail": [*fail, *warn],
+            "evidence": evidence}
+
+
+def daily_records() -> list[dict]:
+    """The last ``daily_run`` record of every run date, oldest first."""
     if not LEDGER.exists():
-        return None
+        return []
     lines = [json.loads(x) for x in LEDGER.read_text().strip().splitlines()]
-    daily = [r for r in lines if r.get("kind") == "daily_run"]
-    return daily[-1] if daily else None
+    last = {r["run_date"]: r for r in lines if r.get("kind") == "daily_run"}
+    return [last[day] for day in sorted(last)]
+
+
+def run_failure(record: dict) -> str | None:
+    if record.get("failed_job_count", 1) == 0:
+        return None
+    return (f"LAST_RUN_HAD_FAILURES ({record['run_date']}: data={record.get('data_status')} "
+            f"pred={record.get('prediction_status')} orders={record.get('order_generation_status')})")
+
+
+def ledger_streak(records: list[dict], failing) -> dict:
+    """Since when, and for how many runs in a row, ``failing(record)`` holds."""
+    streak = 0
+    while streak < len(records) and failing(records[-1 - streak]):
+        streak += 1
+    return {"since": records[-streak]["run_date"], "consecutive_failures": streak} if streak else {}
+
+
+def candidate_checks(records: list[dict]) -> list[dict]:
+    """One check per candidate from the last run's own status record (no numbers)."""
+    if not records:
+        return []
+    last = records[-1]
+    statuses = last.get("candidate_status") or {}
+    if not statuses and last.get("order_generation_status") != "OK":
+        return [{**check("orders", "Order generation", [
+            f"ORDERS_{last.get('order_generation_status')} (no per-candidate record)"]),
+            **ledger_streak(records, lambda r: r.get("order_generation_status") != "OK")}]
+    detail_path = ROOT / "daily" / f"{last['run_date']}_health.json"
+    books = {}
+    if detail_path.exists():
+        books = json.loads(detail_path.read_text()).get("steps", {}).get("weights", {}).get("books", {})
+    out = []
+    for name, status in statuses.items():
+        book = books.get(name, {})
+        blocking = book.get("blocking") or []
+        fail = [] if status == "OK" else [
+            f"{b['symbol']} {b['reason']} {b['sessions']} sessions {b['first']}..{b['last']}"
+            for b in blocking] or [str(book.get("error", status))]
+        one = check(f"candidate_{name}", f"Candidate {name} orders and fills", fail,
+                    blocking=blocking, run_date=last["run_date"])
+        out.append({**one, **ledger_streak(
+            records, lambda r, n=name: (r.get("candidate_status") or {}).get(
+                n, r.get("order_generation_status")) != "OK")})
+    return out
+
+
+def calendar_check(today: date) -> tuple[dict, dict | None]:
+    title = "Trading calendar horizon"
+    try:
+        from quantagent.data.ashare.calendar_notices import calendar_horizon
+        table = pd.read_parquet(PIT / "trading_calendar.parquet")
+        horizon = calendar_horizon(table, today)
+    except Exception as e:  # noqa: BLE001 - no readable calendar stops every writer
+        return check("trading_calendar", title, [f"CALENDAR_UNREADABLE {type(e).__name__}: {str(e)[:120]}"]), None
+    path = PIT / "trading_calendar_manifest.json"
+    manifest = json.loads(path.read_text()) if path.exists() else {}
+    left, fail, warn = horizon["days_remaining"], [], []
+    if left < CALENDAR_WARN_DAYS:
+        (fail if left < CALENDAR_FAIL_DAYS else warn).append(
+            f"CALENDAR_EXPIRES {horizon['last_session']} ({left} days)")
+    if manifest.get("conflict"):
+        fail.append(f"CALENDAR_CONFLICT {str(manifest['conflict'])[:200]}")
+    if manifest.get("vendor_error"):
+        warn.append(f"CALENDAR_VENDOR_ERROR {manifest['vendor_error'][:120]}")
+    if "quality_status" in table.columns:
+        dates = pd.to_datetime(table["trade_date"])
+        near = (dates >= pd.Timestamp(today)) & \
+               (dates <= pd.Timestamp(today) + pd.Timedelta(days=PROVISIONAL_WARN_DAYS)) & \
+            table["quality_status"].astype(str).str.startswith("PROVISIONAL")
+        if near.any():
+            warn.append(f"CALENDAR_PROVISIONAL from {dates[near].min().date()}: no exchange notice yet")
+    deadline = {"id": "trading_calendar_expiry", "date": horizon["last_session"],
+                "days_remaining": left, "action": "scripts/u0_pit_intervals.py calendar --allow-network"}
+    return check("trading_calendar", title, fail, warn, **horizon), deadline
+
+
+def evidence_check(today: date) -> dict:
+    """How old the exchange registers behind SUSPENDED / DELISTED are."""
+    fail, warn, ages = [], [], {}
+
+    def judge(name: str, as_of: str | None) -> None:
+        ages[name] = as_of
+        if as_of is None:
+            warn.append(f"EVIDENCE_NEVER_READ {name}")
+            return
+        age = (pd.Timestamp(today) - pd.Timestamp(as_of)).days
+        if age > EVIDENCE_WARN_DAYS:
+            (fail if age > EVIDENCE_FAIL_DAYS else warn).append(f"EVIDENCE_STALE {name} as of {as_of}")
+
+    halts = PIT / "suspension_exchange/suspension_manifest.json"
+    last_read = json.loads(halts.read_text()).get("last_read", {}) if halts.exists() else {}
+    for exchange in ("SSE", "SZSE"):
+        judge(f"halts_{exchange}", last_read.get(exchange))
+    gone = PIT / "delisting_fresh/delisting_manifest.json"
+    judge("delistings", str(json.loads(gone.read_text())["generated"])[:10] if gone.exists() else None)
+    return check("exchange_evidence", "Exchange halt and delisting registers", fail, warn, as_of=ages)
+
+
+def collect(today: date) -> tuple[list[dict], list[dict], dict]:
+    ok, n = verify_chain()
+    checks = [check("ledger_chain", "Ledger hash chain",
+                    [] if ok else [f"LEDGER_CHAIN_BROKEN at record {n}"], records=n)]
+    records = daily_records()
+    rec = records[-1] if records else None
+    fail = []
+    if rec is None:
+        fail.append("NO_DAILY_RECORDS")
+    else:
+        rec_age = (pd.Timestamp(today) - pd.Timestamp(rec["run_date"])).days
+        if today.weekday() < 5 and rec_age > 1:
+            fail.append(f"STALE_DAILY_RECORD last={rec['run_date']} age={rec_age}d")
+    checks.append(check("daily_run_recent", "Daily run happened", fail,
+                        last_run=rec and rec["run_date"]))
+    failure = run_failure(rec) if rec else None
+    checks.append({**check("daily_run", "Daily run without failed steps", [failure] if failure else []),
+                   **ledger_streak(records, run_failure)})
+    checks += candidate_checks(records)
+    pmax = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
+    lag = (pd.Timestamp(today) - pmax).days
+    checks.append(check("panel_freshness", "Panel is current",
+                        [f"PANEL_STALE max={pmax.date()} lag={lag}d"] if lag > 4 else [],
+                        panel_max=str(pmax.date()), lag_days=lag))
+    integrity_problems, integrity = panel_integrity_problems()
+    checks.append(check("panel_integrity", "FRESH window is complete", integrity_problems,
+                        window=integrity.get("window"),
+                        min_date_coverage=integrity.get("min_date_coverage"),
+                        interior_unexplained=integrity.get("interior_unexplained")))
+    cert_ok = CERT.exists() and json.loads(CERT.read_text()).get("passes") is True
+    checks.append(check("fidelity_certificate", "Scoring fidelity certificate",
+                        [] if cert_ok else ["FIDELITY_CERT_MISSING_OR_FAILING"]))
+    calendar, deadline = calendar_check(today)
+    checks += [calendar, evidence_check(today)]
+    facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok}
+    return checks, [deadline] if deadline else [], facts
+
+
+def with_history(checks: list[dict], previous: dict, today: date) -> list[dict]:
+    """Fill ``since`` / ``consecutive_failures`` the ledger did not provide.
+
+    Counted in days on which the healthcheck ran, so two runs on one day count
+    once; a check that failed before its first record starts at that record.
+    """
+    before = {c["id"]: c for c in previous.get("checks", [])}
+    same_day = str(previous.get("generated_at", ""))[:10] == str(today)
+    for one in checks:
+        old = before.get(one["id"], {})
+        if one["status"] == "OK":
+            one.update(since=old["since"] if old.get("status") == "OK" else str(today),
+                       consecutive_failures=0)
+        elif "since" not in one:
+            again = old.get("status") in ("WARN", "FAIL")
+            one["since"] = old["since"] if again else str(today)
+            one["consecutive_failures"] = old["consecutive_failures"] + (not same_day) if again else 1
+    return checks
+
+
+def write_health(checks: list[dict], deadlines: list[dict], now: datetime) -> dict:
+    try:
+        previous = json.loads(HEALTH.read_text()) if HEALTH.exists() else {}
+    except ValueError:
+        previous = {}
+    statuses = {c["status"] for c in checks}
+    overall = "FAIL" if "FAIL" in statuses else "WARN" if "WARN" in statuses else "OK"
+    following = pd.Timestamp(now.date()) + pd.offsets.BDay(1) + pd.Timedelta(hours=19)
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at": now.astimezone().isoformat(timespec="seconds"),
+        # a reader must treat an older file as "healthcheck itself did not run"
+        "stale_after": following.to_pydatetime().astimezone().isoformat(timespec="seconds"),
+        "overall": overall,
+        "last_without_failures": previous.get("last_without_failures") if overall == "FAIL"
+        else str(now.date()),
+        "checks": with_history(checks, previous, now.date()),
+        "deadlines": deadlines,
+        "blinding": "operational status only; no candidate performance",
+    }
+    tmp = HEALTH.with_name(f".{HEALTH.name}.tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=1, ensure_ascii=False))
+    os.replace(tmp, HEALTH)
+    return payload
 
 
 def main() -> int:
     os.chdir(REPO)
-    problems: list[str] = []
-    ok, n = verify_chain()
-    if not ok:
-        problems.append(f"LEDGER_CHAIN_BROKEN at record {n}")
-    rec = latest_record()
-    today = date.today()
-    if rec is None:
-        problems.append("NO_DAILY_RECORDS")
-    else:
-        rec_age = (pd.Timestamp(today) - pd.Timestamp(rec["run_date"])).days
-        if today.weekday() < 5 and rec_age > 1:
-            problems.append(f"STALE_DAILY_RECORD last={rec['run_date']} age={rec_age}d")
-        if rec.get("failed_job_count", 1) != 0:
-            problems.append(f"LAST_RUN_HAD_FAILURES ({rec['run_date']}: "
-                            f"data={rec.get('data_status')} pred={rec.get('prediction_status')} "
-                            f"orders={rec.get('order_generation_status')})")
-    pmax = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
-    lag = (pd.Timestamp(today) - pmax).days
-    if lag > 4:
-        problems.append(f"PANEL_STALE max={pmax.date()} lag={lag}d")
-    integrity_problems, integrity = panel_integrity_problems()
-    problems.extend(integrity_problems)
-    cert_ok = CERT.exists() and json.loads(CERT.read_text()).get("passes") is True
-    if not cert_ok:
-        problems.append("FIDELITY_CERT_MISSING_OR_FAILING")
-
-    # bounded auto-remediation: data backlog only, and only once per invocation
-    data_timeout = bool(rec) and str(rec.get("data_status", "")).startswith("FAILED") \
-        and "TIMEOUT" in json.dumps(rec)
-    if problems and data_timeout and lag <= 6 and cert_ok and ok:
-        log(f"AUTO_REMEDIATION: standalone catch-up (lag {lag}d) + runner retry")
-        # the guarded writer: calendar expiry + per-session window coverage
-        rc1 = run_remediation(["scripts/catchup_panel_chunked.py"], 7200, problems)
-        rc2 = run_remediation(["scripts/fresh_blind_daily.py"], 10800, problems)
-        log(f"AUTO_REMEDIATION result: catch-up rc={rc1} runner rc={rc2}")
-        if rc2 == 0:
-            problems = [p for p in problems if not p.startswith(("LAST_RUN_HAD_FAILURES", "PANEL_STALE"))]
-
+    now = datetime.now()
+    try:
+        checks, deadlines, facts = collect(now.date())
+        failing = [c["id"] for c in checks if c["status"] == "FAIL"]
+        # bounded auto-remediation: data backlog only, and only once per invocation
+        rec = facts["record"]
+        data_timeout = bool(rec) and str(rec.get("data_status", "")).startswith("FAILED") \
+            and "TIMEOUT" in json.dumps(rec)
+        if failing and data_timeout and facts["lag"] <= 6 and facts["cert_ok"] and facts["chain_ok"]:
+            log(f"AUTO_REMEDIATION: standalone catch-up (lag {facts['lag']}d) + runner retry")
+            timeouts: list[str] = []
+            # the guarded writer: calendar expiry + per-session window coverage
+            rc1 = run_remediation(["scripts/catchup_panel_chunked.py"], 7200, timeouts)
+            rc2 = run_remediation(["scripts/fresh_blind_daily.py"], 10800, timeouts)
+            log(f"AUTO_REMEDIATION result: catch-up rc={rc1} runner rc={rc2}")
+            checks, deadlines, facts = collect(now.date())
+            checks.append(check("auto_remediation", "Automatic data backlog repair", timeouts))
+    except Exception as e:  # noqa: BLE001 - a crashed healthcheck must not look like the last good one
+        checks, deadlines = [check("healthcheck", "Healthcheck itself", [
+            f"HEALTHCHECK_CRASHED {type(e).__name__}: {str(e)[:200]}"])], []
+        facts = {"chain_records": None}
+    payload = write_health(checks, deadlines, now)
+    problems = [d for c in checks if c["status"] == "FAIL" for d in c["detail"]]
+    warnings = [d for c in checks if c["status"] == "WARN" for d in c["detail"]]
+    if warnings:
+        log("WARNINGS: " + "; ".join(warnings))
     if problems:
         ALERT.write_text(f"{datetime.now().isoformat()}\n" + "\n".join(problems) + "\n")
         log("UNHEALTHY: " + "; ".join(problems))
         return 1
     if ALERT.exists():
         ALERT.unlink()
-    log(f"HEALTHY (chain {n} records, panel max {pmax.date()}, window "
-        f"{integrity.get('window')} complete: min coverage {integrity.get('min_date_coverage')}, "
-        "0 unexplained holes, ST provenance dated; cert passes)")
+    log(f"HEALTHY ({len(payload['checks'])} checks, chain {facts['chain_records']} records)")
     return 0
 
 

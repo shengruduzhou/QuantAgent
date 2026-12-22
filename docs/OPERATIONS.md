@@ -32,16 +32,44 @@
 
 | 时间（JST，工作日） | 脚本 | 作用 | 状态 |
 |---|---|---|---|
-| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish），再补齐前向面板 | 2026-11-24 前每日 ABORT（沪市无证据）；2026-11-25 起全部 3,273 个种子有证据，catchup 应恢复——以 `runtime/logs` 中当日日志为准 |
+| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish），再刷新交易日历、退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板，重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-24 前每日 ABORT（沪市无证据）；2026-11-25 起全部 3,273 个种子有证据，catchup 应恢复——以 `runtime/logs` 中当日日志为准 |
 | 08:00 | `scripts/coverage_guard.sh` | 覆盖守卫 + 前向推理 + 健康检查 | 运行但无数据可推 |
-| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志 | `data_status=FAILED` 自 2026-08-14 |
+| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 截至 2026-12-22 每日 `orders=FAILED`（自 2026-11-25；此前 BLOCKED_UPSTREAM） |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
 | 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | 运行，但数据源限流时复用缓存；health check 偶发崩溃 |
-| 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | 每日 UNHEALTHY（面板滞后 110 天），告警写 `runtime/paper/fresh_blind/ALERT.txt` |
+| 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | 每日 UNHEALTHY；FAIL 写 `ALERT.txt`，全部检查写 `health.json`（见下） |
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
+
+### 健康记录 / Health record（`runtime/paper/fresh_blind/health.json`，`fresh_health/1`）
+
+由 `scripts/fresh_blind_healthcheck.py` 每次运行原子重写；只含运行状态，不含任何候选业绩。
+字段改名或改义必须升 `schema_version`；新增检查不必。
+
+| 字段 | 含义 |
+|---|---|
+| `generated_at` / `stale_after` | 生成时间 / 过了这个时间仍未更新 = 健康检查本身没跑，读者应显示为故障（周末顺延，不识别节假日） |
+| `overall` | `FAIL` / `WARN` / `OK`，取各检查最差者 |
+| `last_without_failures` | 最近一次 `overall` 不是 FAIL 的日期；从未有过为 `null` |
+| `checks[]` | `id`、`title`、`status`、`since`（当前状态起始日）、`consecutive_failures`、`detail[]`（原因字符串）、`evidence{}`（该检查的测量值） |
+| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；目前只有 `trading_calendar_expiry` |
+| `blinding` | 固定声明 |
+
+检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
+`candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`；补救运行过时另有
+`auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
+
+- `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
+  记录，连续多少个运行日不是 OK。其余检查按健康检查运行过的天数计（一天跑多次算一次），首次记录之前的
+  失败不可知，从首次记录起算。WARN 也计入。
+- `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
+  被拒绝的候选当天不写目标权重、成交或加密业绩文件。
+- `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
+- `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN。
+- `WARN` 不写 `ALERT.txt`，不改变退出码。
 
 ## 2. 任务控制 / Job control（JobRunner）
 

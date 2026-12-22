@@ -40,6 +40,21 @@ if ! timeout 5400 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1; then
   echo "ST register refresh FAILED (see $ST_LOG) -- continuing with the last published table"
 fi
 
+# Dated evidence from the exchanges, read by the catch-up, the hole repair, the
+# runner and the healthcheck. None of it uses the TickFlow quota. A failed refresh
+# keeps the previous files; the healthcheck reports it from the manifests.
+refresh_evidence() {
+  timeout 1800 $PY scripts/u0_pit_intervals.py "$@" --allow-network >> "$EVIDENCE_LOG" 2>&1
+  local rc=$?
+  echo "evidence refresh $1 rc=$rc"
+  [ $rc -eq 0 ] || echo "evidence refresh $1 FAILED (see $EVIDENCE_LOG) -- previous files stay in force"
+}
+EVIDENCE_LOG=runtime/paper/fresh_blind/evidence_refresh.log
+echo "=== $(date -Is) ===" >> "$EVIDENCE_LOG"
+refresh_evidence calendar
+refresh_evidence delistings
+refresh_evidence halts --start 2026-04-01 --max-minutes 20
+
 target_and_state() {
   # prints: "<panel_max> <target> <state>"  state in {CURRENT, BEHIND}
   $PY - <<'EOF'
@@ -103,6 +118,12 @@ if [ "$state" != "CURRENT" ]; then
   echo "=== catchup supervisor end-incomplete $(date -Is) ==="
   exit 4
 fi
+
+# Holes inside the window: the catch-up only appends after the panel's last date.
+# Before the rescore, so scores and books see the added bars.
+echo "--- hole repair $(date -Is)"
+timeout 3600 $PY scripts/repair_panel_holes.py --allow-network --apply
+echo "hole repair rc=$?"
 
 echo "--- handing off to auto-repair (rescore -> runner -> healthcheck) $(date -Is)"
 bash scripts/auto_repair_20260715.sh --from-catchup
