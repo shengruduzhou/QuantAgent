@@ -77,6 +77,13 @@
 runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个
 自然日，不追溯改写七日证书。
 
+**重算涨跌停标志（人工决定后才运行；会改变盲测账户可成交的范围）。** 避开 06:00 链；先不带 `--apply` 看报告：
+
+```bash
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding       # 只改舍入
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band  # 连同错误涨跌幅
+```
+
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
 

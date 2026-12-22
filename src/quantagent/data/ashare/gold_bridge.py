@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.data.ashare import contracts
+from quantagent.market_rules.ashare import half_up_cents
 
 #: The adjustment scales the bridge will apply. Exactly one per build.
 ADJUSTMENT_METHODS: tuple[str, ...] = (
@@ -405,15 +406,6 @@ def _sessions_since_listing(
     return exact[inverse], lower[inverse]
 
 
-def _half_up_cents(value: np.ndarray) -> np.ndarray:
-    """Round a CNY price (or a cents product) half-up to whole cents.
-
-    Exchange price limits are rounded 四舍五入 to 0.01; Python's ``round`` is
-    banker's rounding on binary floats and is not the exchange rule.
-    """
-    return np.floor(np.asarray(value, dtype=float) * 100.0 + 0.5 + 1e-6)
-
-
 #: Codes used while combining possible worlds (ST vs not ST).
 _FALSE, _UNKNOWN, _TRUE = 0, 1, 2
 _CODE_TO_MASK = np.array([MASK_FALSE, MASK_UNKNOWN, MASK_TRUE], dtype=object)
@@ -486,8 +478,8 @@ def price_limit_masks(
 
     raw_close = adj_close / fac
     reference = prev_adj_close / fac
-    close_c = _half_up_cents(raw_close)
-    ref_c = _half_up_cents(reference)
+    close_c = half_up_cents(raw_close)
+    ref_c = half_up_cents(reference)
     ex_rights = np.isfinite(prev_fac) & (np.abs(prev_fac / fac - 1.0) > 1e-9)
 
     if master is not None and "board" in master.columns:
@@ -554,8 +546,8 @@ def price_limit_masks(
     tol = np.where(ex_rights, 1.0, 0.0)
 
     def world(ratio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        up_c = _half_up_cents(ref_c * (1.0 + ratio) / 100.0)
-        dn_c = _half_up_cents(ref_c * (1.0 - ratio) / 100.0)
+        up_c = half_up_cents(ref_c * (1.0 + ratio) / 100.0)
+        dn_c = half_up_cents(ref_c * (1.0 - ratio) / 100.0)
         up_diff = close_c - up_c
         dn_diff = dn_c - close_c
         valid = (up_diff <= tol) & (dn_diff <= tol) & np.isfinite(up_c)

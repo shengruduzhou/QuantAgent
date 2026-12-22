@@ -1,0 +1,122 @@
+"""Cycle 33: limit prices are rounded 四舍五入; the stored window changes in one step."""
+
+from __future__ import annotations
+
+import json
+import sys
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import catchup_panel_chunked as cu  # noqa: E402
+import recompute_limit_flags as rl  # noqa: E402
+
+from quantagent.market_rules import ashare as rules  # noqa: E402
+
+DAYS = list(pd.bdate_range("2026-05-11", "2026-07-10"))
+
+
+def test_limit_prices_equal_exact_half_up_arithmetic() -> None:
+    cents = np.arange(20, 60_000, 7)
+    for ratio in ("0.05", "0.10", "0.20", "0.30"):
+        up, down = rules.limit_price_cents(cents / 100.0, float(ratio))
+        for got, factor in ((up, 1 + Decimal(ratio)), (down, 1 - Decimal(ratio))):
+            exact = [int((Decimal(int(c)) * factor).quantize(Decimal(1), ROUND_HALF_UP)) for c in cents]
+            assert np.array_equal(got, exact)
+    limits = rules.price_limits(board=rules.SZ_MAIN, previous_close=2.05, trade_date="2026-07-10")
+    assert (limits.limit_up, limits.limit_down) == (2.26, 1.85)
+
+
+def _row(symbol="000001.SZ", close=1.85, prev_close=2.05):
+    return pd.DataFrame({"symbol": [symbol], "trade_date": [pd.Timestamp("2026-07-10")], "close": [close],
+                         "prev_close": [prev_close], "volume": [1e6], "is_st": [False]})
+
+
+def test_a_limit_down_the_old_rounding_missed() -> None:
+    assert cu.tradability_flags(_row(), cu.HALF_UP)["is_limit_down"].item()
+    assert not cu.tradability_flags(_row(), cu.LEGACY_ROUNDING)["is_limit_down"].item()
+    first = cu.tradability_flags(_row(prev_close=np.nan), cu.HALF_UP)
+    assert not first["is_limit_up"].item() and not first["is_limit_down"].item()
+    with pytest.raises(ValueError, match="unknown limit rule"):
+        cu.tradability_flags(_row(), "x")
+
+
+def _bars(symbol, closes, **changed):
+    return pd.DataFrame({"symbol": symbol, "trade_date": DAYS, "close": closes, "volume": 1e6,
+                         "is_limit_up": 0.0, "is_limit_down": 0.0, "is_suspended": 0.0,
+                         "is_st": False, "is_st_provenance": "dated_pit_st_evidence",
+                         "source": "tickflow_catchup_chunked"}).assign(**changed)
+
+
+@pytest.fixture()
+def window(tmp_path, monkeypatch):
+    """One name per cause, and three rows that must stay as stored."""
+    day = {str(d.date()): i for i, d in enumerate(DAYS)}
+
+    def step(at, before, after):
+        return [before if i < day[at] else after for i in range(len(DAYS))]
+    rounding = _bars("000001.SZ", step("2026-06-10", 2.05, 1.85))                 # limit-down missed
+    band = _bars("000002.SZ", step("2026-07-08", 10.0, 9.5), is_st=True)          # 5% band after 07-06
+    band.loc[band.trade_date == "2026-07-08", "is_limit_down"] = 1.0
+    reference = _bars("000003.SZ", 10.0)                                          # flag from nowhere
+    reference.loc[reference.trade_date == "2026-06-10", "is_limit_up"] = 1.0
+    period = _bars("000004.SZ", step("2026-06-23", 2.76, 0.31))                   # no limit that day
+    hole = _bars("000005.SZ", step("2026-06-11", 10.0, 9.0))
+    hole = hole[hole.trade_date != "2026-06-10"]                                  # reference unknown
+    monkeypatch.setattr(cu, "PANEL", tmp_path / "silver/panel.parquet")
+    monkeypatch.setattr(cu, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(cu, "CALENDAR", tmp_path / "calendar.parquet")
+    monkeypatch.setattr(cu, "SUSPENSION_DIRS", [])
+    monkeypatch.setattr(cu, "DELISTINGS", [])
+    cu.PANEL.parent.mkdir()
+    pd.concat([rounding, band, reference, period, hole]).sort_values(
+        ["trade_date", "symbol"]).to_parquet(cu.PANEL, index=False)
+    pd.DataFrame({"trade_date": DAYS, "is_open": True}).to_parquet(cu.CALENDAR)
+
+    def run(*argv):
+        monkeypatch.setattr(sys, "argv", ["x", "--report-dir", str(tmp_path / "report"), *argv])
+        code = rl.main()
+        return code, pd.read_csv(tmp_path / "report/changes.csv"), json.loads(
+            (tmp_path / "report/summary.json").read_text())
+    return run
+
+
+def test_the_dry_run_reports_every_change_and_writes_nothing_else(window, tmp_path) -> None:
+    before = cu.PANEL.read_bytes()
+    code, changes, summary = window()
+    assert code == 0 and cu.PANEL.read_bytes() == before
+    assert cu.window_limit_rule() == cu.LEGACY_ROUNDING == summary["stored_rule"]
+    got = changes[["symbol", "trade_date", "column", "before", "after", "cause"]].values.tolist()
+    assert sorted(got) == [
+        ["000001.SZ", "2026-06-10", "is_limit_down", 0.0, 1.0, "rounding"],
+        ["000002.SZ", "2026-07-08", "is_limit_down", 1.0, 0.0, "band"],
+        ["000003.SZ", "2026-06-10", "is_limit_up", 1.0, 0.0, "reference"]]
+    kept = pd.read_csv(tmp_path / "report/kept_as_stored.csv")
+    assert kept[["symbol", "kept"]].values.tolist() == [
+        ["000004.SZ", "outside_band"], ["000005.SZ", "after_unexplained_hole"]]
+
+
+def test_applying_changes_the_named_causes_and_the_rule_of_every_writer(window) -> None:
+    before = pd.read_parquet(cu.PANEL)
+    assert not cu.tradability_flags(_row())["is_limit_down"].item()         # new days: old rule
+    code, _, summary = window("--apply", "rounding")
+    after = pd.read_parquet(cu.PANEL)
+    assert code == 0 and summary["applied_causes"] == ["rounding"]
+    moved = after[(after.is_limit_down != before.is_limit_down) | (after.is_limit_up != before.is_limit_up)]
+    assert moved[["symbol", "is_limit_down"]].values.tolist() == [["000001.SZ", 1.0]]
+    assert cu.window_limit_rule() == cu.HALF_UP                             # from here: the new one
+    assert cu.tradability_flags(_row())["is_limit_down"].item()
+
+
+@pytest.mark.parametrize("argv", [["--apply", "band"], ["--apply", "all"],
+                                  ["--apply", "rounding", "--panel", "x.parquet"]])
+def test_an_apply_must_name_its_causes(window, argv) -> None:
+    with pytest.raises(SystemExit) as stop:
+        window(*argv)
+    assert stop.value.code == 2

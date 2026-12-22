@@ -345,7 +345,7 @@ def main() -> int:
     calendar = pd.read_parquet(cu.CALENDAR)
     halts, _ = load_suspension_evidence(cu.SUSPENSION_DIRS)
     plan, report = plan_backfill(panel, master, delistings, calendar, evidence.frame)
-    report.update({"mode": "plan", "panel_sha256": _sha(cu.PANEL),
+    report.update({"mode": "plan", "limit_rule": cu.window_limit_rule(), "panel_sha256": _sha(cu.PANEL),
                    "generated_at": datetime.now(timezone.utc).isoformat()})
     staging = Path(args.staging)
     if args.fetch:

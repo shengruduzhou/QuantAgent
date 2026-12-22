@@ -41,6 +41,8 @@
    开关状态写入哈希账本。整理期起点取公司在巨潮的"进入退市整理期"公告（`_st_announcements/events.parquet`，沪深两市；
    深市 2021 年以来 71 只与交易所简称登记的"XX退"生效日逐只同日），终点取带日期退市名单。没有公告的名字
    （1 元退市、吸收合并等本无整理期）不排除，只在步骤明细 `delisted_without_period_evidence` 点名，仍持有则按 (a) 归零。
+   (d) FRESH 窗涨跌停标志重算：舍入 155 行，另有 575 行按错误涨跌幅写入（DATA.md §5；报告在
+   `runtime/archives/audits/cycle33/data_continuity/limit_rounding/`），是否应用、应用哪几类待决定。
    另：回补改变已打分日期的特征并触发整窗重打分（日内截面分数秩相关最低 0.9976），同属偏离。
 2. **让旧生产 blend 退出决策路径。** `configs/production_blend.json` 已标注
    `historical_unvalidated`；fresh_blind 仍用它打分。候选模型只在 r29 认证数据上重训。

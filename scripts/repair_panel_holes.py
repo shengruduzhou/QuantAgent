@@ -258,7 +258,7 @@ def main() -> int:
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     names = due(holes, asked, now)
     report: dict = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "panel_sha256": panel_sha, "gaps": gap_summary(gaps),
+                    "panel_sha256": panel_sha, "limit_rule": cu.window_limit_rule(), "gaps": gap_summary(gaps),
                     "unexplained_sessions": int(len(holes)),
                     "unexplained_symbols": int(holes["symbol"].nunique()), "due": names,
                     "mode": "plan"}
