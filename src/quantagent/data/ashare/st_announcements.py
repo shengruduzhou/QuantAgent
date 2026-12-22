@@ -157,6 +157,12 @@ class Calendar:
         index = pd.DatetimeIndex(pd.to_datetime(list(dates))).normalize().unique().sort_values()
         return cls(index)
 
+    def require_covers(self, day: pd.Timestamp) -> None:
+        """Refuse a day past the last session: its state cannot be derived."""
+        if not len(self.sessions) or self.sessions[-1] < pd.Timestamp(day).normalize():
+            raise ValueError(f"trading calendar ends before {pd.Timestamp(day).date()}; "
+                             "extend the trading calendar")
+
     def next_session_after(self, day: pd.Timestamp, n: int = 1) -> pd.Timestamp | None:
         pos = self.sessions.searchsorted(pd.Timestamp(day).normalize(), side="right") + n - 1
         return self.sessions[pos] if 0 <= pos < len(self.sessions) else None

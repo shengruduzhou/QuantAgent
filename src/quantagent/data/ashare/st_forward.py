@@ -293,6 +293,9 @@ def run_forward(*, universe: pd.DataFrame, events: pd.DataFrame, observations: p
     restart (contradicting observation and the UNKNOWN span it caused).
     """
     as_of = pd.Timestamp(as_of).normalize()
+    # Past the calendar no session carries a new event, yet the last state would
+    # be published through ``as_of`` as if confirmed.
+    calendar.require_covers(as_of)
     prepared = prepare_events(events)
     first_anchor = pd.Timestamp(universe["anchor_session"].min())
     undated = prepared[prepared["effective_date"].isna()

@@ -691,6 +691,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
     st30 = _st30()
     fwd = _fwd()
     calendar = _calendar()
+    as_of = pd.Timestamp(args.as_of) if args.as_of else _default_as_of()
+    calendar.require_covers(as_of)      # before anything is overwritten
     st30.cmd_publish(argparse.Namespace(cache=str(ST30_CACHE), szse_register=None, as_of=None))
     out = U0 / "pit"
     manifest_path = out / "st_manifest_v2.json"
@@ -698,7 +700,6 @@ def cmd_publish(args: argparse.Namespace) -> int:
     evidence = pd.read_parquet(out / "st_pit_evidence.parquet")
     if evidence["symbol"].str[-3:].isin([".SH", ".BJ"]).any():
         raise SystemExit("ENG_ST30 publish wrote SSE/BSE rows; ENG_ST31 refuses to mix methods")
-    as_of = pd.Timestamp(args.as_of) if args.as_of else _default_as_of()
     section: dict = {"preregistration": PREREG, "as_of": str(as_of.date()),
                      "generated": dt.datetime.now(dt.timezone.utc).isoformat()}
     vpath = CACHE / "validation_result.json"
