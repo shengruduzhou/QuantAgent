@@ -85,7 +85,7 @@ function sessionLoss(risk: PaperRiskState): { value: number | null; reason: stri
   return { value: Math.max(0, 1 - risk.nav / risk.sessionStartEquity), reason: null };
 }
 
-function killSwitchView(risk: PaperRiskState): { label: string; tone: Tone; detail: string } {
+export function killSwitchView(risk: PaperRiskState): { label: string; tone: Tone; detail: string } {
   const kill = risk.killSwitch;
   if (kill.active) {
     return {

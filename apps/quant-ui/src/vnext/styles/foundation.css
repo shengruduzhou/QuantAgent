@@ -474,3 +474,25 @@
 @media (max-width: 760px) {
   .vnext-shell .error-boundary-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
+
+/* ------------------------------------------------------ withdrawn results */
+
+.vnext-shell .withdrawn-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--vnx-space-3);
+  padding: var(--vnx-space-3) var(--vnx-space-4);
+  border: 1px solid color-mix(in srgb, var(--vnx-danger) 50%, var(--vnx-line));
+  border-radius: var(--vnx-radius);
+  background: color-mix(in srgb, var(--vnx-danger) 10%, var(--vnx-surface-1));
+  color: var(--vnx-danger);
+}
+
+.vnext-shell .withdrawn-notice p { flex: 1; margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; color: var(--vnx-text); }
+.vnext-shell .withdrawn-notice strong { margin-right: var(--vnx-space-2); color: var(--vnx-danger); }
+
+/* Figures of a withdrawn result are struck through wherever they are drawn. */
+.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .workbench-metric strong, td.num) {
+  text-decoration: line-through;
+  color: var(--vnx-muted);
+}

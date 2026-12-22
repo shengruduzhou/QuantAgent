@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { WarningCircle, X } from "@phosphor-icons/react";
-import type { JobSummary, SystemOverview } from "../../api/types";
+import type { JobSummary } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { useJobEvents } from "../../hooks/useJobEvents";
+import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { moduleForVNextPath } from "../workspace/modules";
 import { useWorkspaceStore } from "../workspace/useWorkspaceStore";
@@ -17,13 +18,11 @@ import { VNextThemeContext } from "../theme";
 export function InstitutionalShell(): JSX.Element {
   const [commandOpen, setCommandOpen] = useState(false);
   const workspace = useWorkspaceStore();
-  const overview = useApi<SystemOverview>(["system-overview-shell"], "/system/overview", undefined, { refetchInterval: 15_000, staleTime: 10_000 });
+  const operations = useOperationsHealth();
   const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
   const paperAccount = usePaperAccount();
   const realtime = useJobEvents(true);
-  const data = overview.data?.data;
   const jobItems = jobs.data?.data ?? [];
-  const riskEventCount = Object.values(data?.risk.eventCounts ?? {}).reduce((sum, count) => sum + count, 0);
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
 
@@ -55,14 +54,13 @@ export function InstitutionalShell(): JSX.Element {
         expanded={workspace.state.railExpanded}
         activeModuleId={activeModule.id}
         jobs={jobItems}
-        riskEventCount={riskEventCount}
         onToggle={workspace.toggleRail}
         openPath={workspace.openPath}
       />
       <GlobalCommandBar
         activeTab={workspace.activeTab}
-        overview={data}
-        apiState={overview.isLoading ? "loading" : overview.isError ? "error" : "ready"}
+        operations={operations}
+        apiState={jobs.isError ? "error" : jobs.isPending ? "loading" : "ready"}
         paperAccount={paperAccount.data?.data?.riskState ? paperAccount.data.data : undefined}
         paperAccountState={paperAccount.isLoading ? "loading" : paperAccount.isError ? "error" : "ready"}
         jobs={jobItems}
@@ -92,8 +90,8 @@ export function InstitutionalShell(): JSX.Element {
         openLauncher={openCommand}
       />
       <main className={`vnext-workspace ${workspace.state.split ? `split-${workspace.state.split.direction}` : "single"}`}>
-        {overview.isError ? (
-          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>Quant API 未连接；工作站保持真实 unavailable 状态，不使用模拟 Dashboard 数据。</span></div>
+        {jobs.isError ? (
+          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。</span></div>
         ) : null}
         <section className="vnext-workspace-pane primary" aria-label={`${workspace.activeTab.title} 主工作区`}>
           <WorkspaceRoutes location={workspace.activeTab.path} />
@@ -110,7 +108,7 @@ export function InstitutionalShell(): JSX.Element {
         tab={workspace.state.dockTab}
         size={workspace.state.dockSize}
         jobs={jobItems}
-        overview={data}
+        operations={operations}
         realtime={realtime}
         setTab={workspace.setDockTab}
         toggle={workspace.toggleDock}

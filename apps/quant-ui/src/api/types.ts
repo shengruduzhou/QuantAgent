@@ -647,7 +647,23 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
-export interface BacktestSummary {
+/** What a persisted result may be used for; decided by the API, never by a page. */
+export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified";
+
+export interface StandingFields {
+  standing: ResultStanding;
+  standingReasons: string[];
+}
+
+export interface Preregistration {
+  experiment: string;
+  verdict: string;
+  criteriaTotal: number | null;
+  criteriaPassed: number | null;
+  sourcePath: string;
+}
+
+export interface BacktestSummary extends StandingFields {
   id: string;
   name?: string | null;
   strategyVersion?: string | null;
@@ -683,10 +699,12 @@ export interface BacktestSummary {
   status: DataStatus;
   path: string;
   tags: string[];
-  trustClass?: ArtifactTrustClass;
+  trustClass?: string;
   validationStatus?: ArtifactValidationStatus;
   manifestPath?: string | null;
   capabilities?: Record<string, boolean | string | null>;
+  /** The pre-registered experiment that judged this run, when there is one. */
+  preregistration?: Preregistration | null;
   /** Clock stamp the run declared; "unstamped_pre_timing_fix" when absent. */
   timingSemantics?: string;
   timingCanonical?: boolean;
@@ -795,7 +813,7 @@ export interface Factor {
   sourceKind: string;
 }
 
-export interface ModelSummary {
+export interface ModelSummary extends StandingFields {
   id: string;
   modelType?: string | null;
   version?: string | null;

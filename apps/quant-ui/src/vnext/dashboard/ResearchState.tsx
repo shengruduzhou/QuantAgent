@@ -1,0 +1,52 @@
+import { ArrowRight } from "@phosphor-icons/react";
+import { Link } from "react-router-dom";
+import type { BacktestSummary, ModelSummary, Preregistration, ResultStanding, StandingFields } from "../../api/types";
+import { useApi } from "../../hooks/useApi";
+import { STANDING, countByStanding } from "../research/standing";
+
+const ORDER: ResultStanding[] = ["passed", "unverified", "failed", "withdrawn"];
+
+function Counts({ label, path, results, error }: { label: string; path: string; results?: StandingFields[]; error?: string }): JSX.Element {
+  const counts = results ? countByStanding(results) : null;
+  return (
+    <tr>
+      <th scope="row"><Link to={path}>{label}</Link></th>
+      {counts ? ORDER.map((standing) => <td key={standing} className="num" data-zero={counts[standing] === 0}>{counts[standing]}</td>)
+        : <td colSpan={ORDER.length}>{error ? `读取失败：${error}` : "读取中"}</td>}
+    </tr>
+  );
+}
+
+/** Pre-registered experiments behind the listed backtests, one row each. */
+function experiments(backtests: BacktestSummary[]): Preregistration[] {
+  const seen = new Map<string, Preregistration>();
+  for (const { preregistration } of backtests) if (preregistration) seen.set(preregistration.sourcePath, preregistration);
+  return [...seen.values()];
+}
+
+export function ResearchState(): JSX.Element {
+  const backtests = useApi<BacktestSummary[]>(["backtests"], "/backtests");
+  const models = useApi<ModelSummary[]>(["models"], "/models");
+  const runs = backtests.data?.data;
+  const judged = experiments(runs ?? []);
+  const passed = runs?.filter((run) => run.standing === "passed").length;
+  return (
+    <section className="atlas-surface" aria-labelledby="research-state-title">
+      <header className="atlas-surface-header"><h3 id="research-state-title">研究结论</h3></header>
+      <div className="ops-research">
+        <p>{runs === undefined ? "正在读取回测结论。" : passed ? `${passed} 个回测通过了预先登记的检验。` : "没有策略通过预先登记的检验，目前没有可以上线的策略。"}</p>
+        <table className="atlas-grid">
+          <thead><tr><th scope="col">产物</th>{ORDER.map((standing) => <th scope="col" key={standing} className="num">{STANDING[standing].label}</th>)}</tr></thead>
+          <tbody>
+            <Counts label="回测" path="/backtests" results={runs} error={backtests.error?.message} />
+            <Counts label="模型" path="/models" results={models.data?.data} error={models.error?.message} />
+          </tbody>
+        </table>
+        {judged.map((item) => (
+          <p key={item.sourcePath}><strong>{item.experiment}</strong>{item.verdict === "PASS" ? "通过" : item.verdict === "FAIL" ? "未通过" : item.verdict}{item.criteriaTotal ? `，${item.criteriaTotal} 项标准满足 ${item.criteriaPassed} 项` : ""}<code>{item.sourcePath}</code></p>
+        ))}
+        <Link className="ops-link" to="/backtests">查看回测 <ArrowRight size={12} aria-hidden="true" /></Link>
+      </div>
+    </section>
+  );
+}

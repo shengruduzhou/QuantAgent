@@ -1,0 +1,92 @@
+/** `GET /api/operations/health`, produced by services/operations_health.py. */
+
+export type PipelineStatus = "failed" | "unknown" | "degraded" | "healthy";
+export type StageState = "ok" | "partial" | "incomplete" | "blocked" | "failed" | "unknown";
+export type DatasetStatus = "current" | "late" | "stale" | "snapshot" | "unknown";
+export type DeadlineStatus = "ok" | "soon" | "urgent" | "expired" | "unknown";
+
+export interface BlockingSymbol {
+  symbol: string;
+  reason: string | null;
+  sessions: number | null;
+  first: string | null;
+  last: string | null;
+}
+
+export interface HealthFinding {
+  id: string;
+  label: string;
+  state: "warning" | "failed";
+  since: string;
+  days: number;
+  details: Array<{ text: string; raw: string }>;
+}
+
+/** The daily healthcheck's own record, minus what the latest run already states. */
+export interface Healthcheck {
+  status: "ok" | "warning" | "failed" | "unknown";
+  reason: string | null;
+  generatedAt: string | null;
+  lastWithoutFailures: string | null;
+  checks: number;
+  findings: HealthFinding[];
+  sourcePath: string;
+}
+
+export interface PipelineHealth {
+  status: PipelineStatus;
+  reason: string;
+  expectedRunDate: string | null;
+  runbook: string;
+  sourcePath: string | null;
+  latestRun: {
+    runDate: string;
+    recordedAt: string | null;
+    completed: boolean;
+    stages: Array<{ id: string; label: string; state: StageState; raw: string | null }>;
+  } | null;
+  outage: { since: string; runs: number; unreadableRuns: number; lastCompletedRun: string | null } | null;
+  cause: {
+    code: string;
+    stage: string;
+    summary: string;
+    detail: string | null;
+    since: string;
+    runs: number;
+    blocking: BlockingSymbol[];
+  } | null;
+  healthcheck: Healthcheck;
+  nextAction: { text: string; path: string | null } | null;
+}
+
+export interface DatasetHealth {
+  id: string;
+  label: string;
+  feeds: string;
+  cadence: "daily" | "reference" | "snapshot";
+  coveredThrough: string | null;
+  dueThrough: string | null;
+  sessionsBehind: number | null;
+  sourcePath: string | null;
+  status: DatasetStatus;
+  detail: string;
+}
+
+export interface Deadline {
+  id: string;
+  label: string;
+  consequence: string;
+  action: string;
+  sourcePath: string | null;
+  status: DeadlineStatus;
+  date: string | null;
+  daysLeft: number | null;
+  sessionsLeft: number | null;
+}
+
+export interface OperationsHealth {
+  generatedAt: string;
+  pipeline: PipelineHealth;
+  datasets: DatasetHealth[];
+  deadlines: Deadline[];
+}
