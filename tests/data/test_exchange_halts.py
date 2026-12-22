@@ -99,3 +99,31 @@ def test_a_changed_payload_is_an_error_not_no_halts() -> None:
 def test_a_read_before_the_open_only_covers_yesterday() -> None:
     assert eh.register_as_of("2026-12-21T21:00:00+00:00") == pd.Timestamp("2026-12-21")  # 05:00 CST
     assert eh.register_as_of("2026-12-22T07:30:00+00:00") == pd.Timestamp("2026-12-22")
+
+
+def test_an_unreachable_exchange_keeps_its_intervals_and_does_not_hide_the_other(
+        tmp_path, monkeypatch) -> None:
+    """2026-12-22: www.szse.cn refused this host after ~100 requests."""
+    import argparse
+
+    import scripts.u0_pit_intervals as pit
+    from quantagent.data.ashare.session_gaps import load_suspension_evidence
+
+    kept = eh.fold_szse([_sz("000016", "2026-09-04 开市", "", kind="停牌")],
+                        as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
+    kept.to_parquet(tmp_path / "suspension_intervals.parquet")
+    calls = []
+
+    def refused(client, lo, hi):
+        calls.append(lo)
+        raise ConnectionError("refused")
+    monkeypatch.setattr(eh, "FETCH", {
+        "SZSE": refused, "SSE": lambda c, lo, hi: [_ss("600193", "20260630", "20260703")]})
+    code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
+                                            max_minutes=5))
+    assert code == pit.EXIT_SUSPENSION_PARTIAL and len(calls) == 1      # no hammering
+    intervals, covered = load_suspension_evidence([tmp_path])
+    assert set(intervals["symbol"]) == {"000016.SZ", "600193.SH"}
+    # the unread exchange's open halt is not extended past its last read
+    assert intervals.set_index("symbol").loc["000016.SZ", "effective_end"] == pd.Timestamp("2026-12-01")
+    assert pd.Timestamp("2026-07-03") in covered

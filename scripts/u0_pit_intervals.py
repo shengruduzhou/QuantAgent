@@ -454,8 +454,8 @@ def cmd_halts(args: argparse.Namespace) -> int:
                     _atomic_text(json.dumps(cached, ensure_ascii=False), path)
                 except (ConnectionError, TimeoutError, exchange_halts.HaltRegisterError) as exc:
                     errors.append(f"{exchange} {lo[:7]}: {type(exc).__name__}: {str(exc)[:200]}")
-            if cached:
-                payloads.append(cached)
+                    break                 # a blocked host only stays blocked longer if hammered
+            payloads.append(cached)
         if len(payloads) < len(windows):
             continue                      # a hole in an event log cannot be replayed
         # an open halt is only known up to the oldest read of the newest window
@@ -479,8 +479,10 @@ def cmd_halts(args: argparse.Namespace) -> int:
     intervals = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     if len(intervals):
         _atomic_parquet(intervals, target)
-        covered = min(pd.Timestamp(r["as_of"]) for r in report.values()) if report else None
-        if covered is not None and len(report) == len(exchange_halts.FETCH):
+        # An interval never runs past its own exchange's last read, so coverage up
+        # to the newest read cannot turn an unread session into a halt.
+        if report:
+            covered = max(pd.Timestamp(r["as_of"]) for r in report.values())
             _atomic_parquet(pd.DataFrame({"trade_date": pd.date_range(args.start, covered)}),
                             out_dir / "covered_sessions.parquet")
     payload = {"dataset": "suspension_exchange", "exchanges": report, "errors": errors,

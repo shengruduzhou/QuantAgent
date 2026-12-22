@@ -347,7 +347,7 @@ def load_delisting_evidence(paths: Iterable[Any]) -> pd.DataFrame:
     return out.drop_duplicates().reset_index(drop=True)
 
 
-def _classified_gaps(panel, sessions, suspension_intervals, snapshot_dates, delisting_dates,
+def classified_gaps(panel, sessions, suspension_intervals, snapshot_dates, delisting_dates,
                      start) -> pd.DataFrame:
     """Classify every gap since each symbol's first bar, enforce the halt chain,
     then trim to ``start`` (trimming first would hide a broken chain)."""
@@ -376,7 +376,7 @@ def augment_with_suspended_rows(
     or targeting such a name has no bar and must fail closed.
     """
     sessions = list(sessions)
-    classified = _classified_gaps(panel, sessions, suspension_intervals, snapshot_dates,
+    classified = classified_gaps(panel, sessions, suspension_intervals, snapshot_dates,
                                   delisting_dates, start)
     rows = suspended_execution_rows(panel, classified)
     if rows.empty:
@@ -420,7 +420,7 @@ def panel_integrity(
     frame = panel.copy()
     frame["trade_date"] = pd.to_datetime(frame["trade_date"]).dt.normalize()
     start = pd.Timestamp(start).normalize()
-    classified = _classified_gaps(frame, sessions, suspension_intervals, snapshot_dates,
+    classified = classified_gaps(frame, sessions, suspension_intervals, snapshot_dates,
                                   delisting_dates, start)
     window = frame[frame["trade_date"] >= start]
     panel_max = frame["trade_date"].max() if len(frame) else start

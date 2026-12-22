@@ -367,39 +367,64 @@ def step_books_and_fills(today: str) -> dict:
     w = m["trade_date"].map(wser).fillna(0.0).to_numpy()
     m["s3"] = (1 - w) * m["rc"] + w * m["rd"].fillna(m["rc"])
 
-    key = get_key()
-    fern = Fernet(key)
-    out = {"status": "OK", "books": {}, "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
-           "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
+    fern = Fernet(get_key())
     sector = pd.read_parquet(REPO / bp.SECTOR)
+    books: dict[str, dict] = {}
     for cand, col, style in (("S1", "s1", "plain"), ("S2", "c3_ema", "minhold"), ("S3", "s3", "minhold")):
-        score = m[["trade_date", "symbol"]].copy()
-        score["alpha_score"] = m[col].to_numpy()
-        p = score.merge(flags, on=["symbol", "trade_date"], how="left")
-        book = build_book(eligible_rank_lists(p),
-                          "minhold" if style == "minhold" else "plain",
-                          {"n": 10})
-        # Targets stay on their signal sessions: the strict simulator is the
-        # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
-        tw = book.sort_index()
-        last_w = holdings_in_effect(book, trade_dates)
-        holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
-        (ROOT / "order_logs" / f"{today}_{cand}_weights.json").write_text(
-            json.dumps({"date": today, "candidate": cand, "target_weights": holdings}, indent=1))
-        cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
-        r = run_strict_backtest_v8(tw, bt_panel, sector_map=sector, config=cfg)
-        nav = r.nav.copy()
-        perf = {"candidate": cand, "as_of": today,
-                "nav": {str(k): float(v) for k, v in nav.items()}}
-        (ROOT / "encrypted_performance" / f"{today}_{cand}.bin").write_bytes(
-            fern.encrypt(json.dumps(perf).encode()))
-        fo = r.failed_orders if r.failed_orders is not None else pd.DataFrame()
-        (ROOT / "fill_logs" / f"{today}_{cand}_fills.json").write_text(json.dumps(
-            {"date": today, "candidate": cand, "n_failed_orders": int(len(fo)),
-             "n_holdings": len(holdings)}, indent=1))
-        out["books"][cand] = {"n_holdings": len(holdings), "failed_orders": int(len(fo)),
-                              "weights_hash": sha(json.dumps(holdings, sort_keys=True).encode())[:16]}
-    return out
+        def run(cand=cand, col=col, style=style) -> dict:
+            score = m[["trade_date", "symbol"]].copy()
+            score["alpha_score"] = m[col].to_numpy()
+            p = score.merge(flags, on=["symbol", "trade_date"], how="left")
+            book = build_book(eligible_rank_lists(p), style, {"n": 10})
+            # Targets stay on their signal sessions: the strict simulator is the
+            # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
+            tw = book.sort_index()
+            last_w = holdings_in_effect(book, trade_dates)
+            holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
+            cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
+            r = run_strict_backtest_v8(tw, bt_panel, sector_map=sector, config=cfg)
+            # written only now: a refused candidate must leave no order record
+            (ROOT / "order_logs" / f"{today}_{cand}_weights.json").write_text(
+                json.dumps({"date": today, "candidate": cand, "target_weights": holdings}, indent=1))
+            nav = r.nav.copy()
+            perf = {"candidate": cand, "as_of": today,
+                    "nav": {str(k): float(v) for k, v in nav.items()}}
+            (ROOT / "encrypted_performance" / f"{today}_{cand}.bin").write_bytes(
+                fern.encrypt(json.dumps(perf).encode()))
+            fo = r.failed_orders if r.failed_orders is not None else pd.DataFrame()
+            (ROOT / "fill_logs" / f"{today}_{cand}_fills.json").write_text(json.dumps(
+                {"date": today, "candidate": cand, "n_failed_orders": int(len(fo)),
+                 "n_holdings": len(holdings)}, indent=1))
+            return {"n_holdings": len(holdings), "failed_orders": int(len(fo)),
+                    "weights_hash": sha(json.dumps(holdings, sort_keys=True).encode())[:16]}
+        books[cand] = run_isolated(run)
+    return {"status": combined_status(books), "books": books,
+            "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
+            "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
+
+
+def run_isolated(run) -> dict:
+    """One candidate's result, or its own recorded failure.
+
+    A failure never stops the other candidates and never counts as a result: the
+    candidate is FAILED, with the names and sessions the strict simulator refused.
+    """
+    try:
+        return {"status": "OK", **run()}
+    except Exception as exc:  # noqa: BLE001 - recorded per candidate, run stays unhealthy
+        blocking: dict[tuple[str, str], list[str]] = {}
+        for row in getattr(exc, "execution_errors", ()):
+            blocking.setdefault((row["symbol"], row["reason"]), []).append(row["execution_date"])
+        return {"status": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                "blocking": [{"symbol": symbol, "reason": reason, "sessions": len(days),
+                              "first": min(days), "last": max(days)}
+                             for (symbol, reason), days in sorted(blocking.items())]}
+
+
+def combined_status(books: dict[str, dict]) -> str:
+    """OK only if every candidate ran; PARTIAL (a failed job) if some did."""
+    done = [b["status"] == "OK" for b in books.values()]
+    return "OK" if done and all(done) else "PARTIAL" if any(done) else "FAILED"
 
 
 def main() -> int:
@@ -437,6 +462,7 @@ def main() -> int:
         "prediction_status": steps["scoring"]["status"],
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
+        "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},
         # hashed into the ledger: orders produced on INCOMPLETE data stay visible as such
         "freshness_status": steps["freshness"]["status"],
         "panel_integrity_status": (steps["freshness"].get("integrity") or {}).get("status",

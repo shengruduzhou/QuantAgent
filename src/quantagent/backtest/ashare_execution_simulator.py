@@ -39,7 +39,24 @@ class UnsupportedStockShortError(ValueError):
 
 
 class ExecutionTimingViolation(ValueError):
-    """Raised when target/trace timing cannot prove the strict signal-date contract."""
+    """Raised when target/trace timing cannot prove the strict signal-date contract.
+
+    ``execution_errors`` lists the trace rows that blocked a session (reason,
+    symbol, execution_date), so a caller can say which bars are missing.
+    """
+
+    def __init__(self, message: str, execution_errors: tuple[dict, ...] = ()) -> None:
+        super().__init__(message)
+        self.execution_errors = execution_errors
+
+
+def _blocking_rows(trace: pd.DataFrame | None) -> tuple[dict, ...]:
+    if trace is None or trace.empty or "record_type" not in trace.columns:
+        return ()
+    errors = trace[trace["record_type"] == "execution_error"]
+    return tuple({"reason": str(row.reason), "symbol": str(row.symbol or ""),
+                  "execution_date": str(pd.Timestamp(row.execution_date).date())}
+                 for row in errors.itertuples(index=False))
 
 
 def validate_execution_market_panel(
@@ -204,7 +221,8 @@ def simulate_ashare_target_weights(
         if not timing.ok:
             raise ExecutionTimingViolation(
                 "production A-share execution timing could not be proven: "
-                + "; ".join(timing.reasons)
+                + "; ".join(timing.reasons),
+                execution_errors=_blocking_rows(result.execution_trace),
             )
     else:
         metadata["execution_trace_ok"] = True
