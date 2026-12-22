@@ -169,7 +169,7 @@ EOD_SNAPSHOT_BARS = DatasetContract(
     amount_unit=AMOUNT_CNY,
     adjustment=ADJUST_NONE,
     notes="one closed session of the whole market from Tencent quotes; traded names only; "
-          "NOT a panel source until ENG_EOD2 is ACCEPTED",
+          "NOT a panel source until ENG_EOD3 is ACCEPTED",
 )
 
 SECURITY_DAY_EVIDENCE = DatasetContract(

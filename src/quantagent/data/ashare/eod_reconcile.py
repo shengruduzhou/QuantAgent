@@ -1,24 +1,25 @@
-"""ENG_EOD2: does the Tencent EOD snapshot reproduce TickFlow daily bars?
+"""ENG_EOD3: does the Tencent EOD snapshot reproduce TickFlow daily bars?
 
 Thresholds and the acceptance rule are pre-registered in
-``docs/research/preregistrations/ENG_EOD2_preregistration.md`` and must not be
+``docs/research/preregistrations/ENG_EOD3_preregistration.md`` and must not be
 edited here without a new registration.
 
 ``reconcile_session`` only measures: it returns complete name lists and counts.
-``judge`` turns them into a verdict, and is applied again whenever the ledger is
-read, so a stored "passed" is never what admits a session.
+``judge`` turns them into a verdict. The ledger admits nothing by itself: a session
+counts only if measuring it again from the files gives the recorded entry.
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import pandas as pd
 
-from quantagent.data.ashare.eod_snapshot import HALTED, TRADED_THEN_HALTED, name_marks
+from quantagent.data.ashare.eod_snapshot import (
+    HALTED, TRADED_THEN_HALTED, name_marks, previous_close_off_limits)
 from quantagent.data.ashare.symbols import ALL_BOARDS, identify
 
-RULE_ID = "ENG_EOD2"
+RULE_ID = "ENG_EOD3"
 PRICE_TOLERANCE = 0.005
 VOLUME_TOLERANCE_SHARES = 100.0
 AMOUNT_TOLERANCE_CNY = 10_000.0
@@ -72,6 +73,9 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     previous = both.set_index("symbol")["prev_close"].to_frame("prev_close").join(before.rename("before"))
     unanchored = previous.index[previous["before"].isna()]
     moved = previous.index[_differs(previous["prev_close"], previous["before"]) & previous["before"].notna()]
+    printed = evidence[["symbol", "prev_close", "limit_up", "limit_down"]]
+    printed = pd.concat([printed, printed.drop(columns="prev_close").merge(snapshot[["symbol", "prev_close"]])])
+    off, unlimited = previous_close_off_limits(printed)
     confirmed = set(limits.index) - limit_bad       # the same limits imply the same reference price
 
     entry = {
@@ -90,6 +94,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "prev_close_without_earlier_bar": sorted(unanchored),
         "prev_close_moved": sorted(moved),
         "prev_close_unconfirmed": sorted(set(moved) - confirmed),
+        "prev_close_off_limits": sorted(set(printed.loc[off, "symbol"])),
+        "limits_unchecked": sorted(set(printed.loc[unlimited, "symbol"])),
         "limits_compared": int(len(limits)), "limit_mismatch": sorted(limit_bad),
         "risk_mark_mismatch": risk,
     }
@@ -144,7 +150,8 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
         "E4_halts": not entry["halted_with_bar"] and all(
             [s for s in listed if s.endswith("." + suffix)] == list(names) for suffix, names in register.items()),
         # Without TickFlow's list there is nothing to confirm with; such a session is not full.
-        "E5_previous_close": not entry["prev_close_unconfirmed"] or not entry["limits_compared"],
+        "E5_previous_close": not entry["prev_close_off_limits"] and (
+            not entry["prev_close_unconfirmed"] or not entry["limits_compared"]),
         "E6_limits": not entry["limit_mismatch"],
         "E7_risk_marks": not entry["risk_mark_mismatch"],
     }
@@ -184,36 +191,49 @@ def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[st
     return held
 
 
-def passing_sessions(ledger: Sequence[Mapping[str, Any]],
-                     published: Mapping[pd.Timestamp, str]) -> dict[pd.Timestamp, dict[str, Any]]:
-    """Sessions with a full pass of their own, whose published files are the compared ones."""
-    return {session: entry for session, entry in _standing(ledger).items()
-            if entry["passed"] and entry["full"] and entry.get("snapshot_sha256") is not None
-            and published.get(session) == entry["snapshot_sha256"]}
+Measure = Callable[[Mapping[str, Any]], "Mapping[str, Any] | None"]
+
+
+def passing_sessions(ledger: Sequence[Mapping[str, Any]], published: Mapping[pd.Timestamp, str],
+                     measure: Measure, sessions: Iterable[pd.Timestamp]) -> dict[pd.Timestamp, dict[str, Any]]:
+    """Which of ``sessions`` have a full pass of their own that the files still show.
+
+    ``measure`` compares the session of an entry again, from the published snapshot and
+    the TickFlow bars; every field must equal the entry, so a ledger line cannot claim
+    a comparison that was not made.
+    """
+    held, out = _standing(ledger), {}
+    for session in sessions:
+        entry = held.get(session)
+        if (entry is None or not (entry["passed"] and entry["full"]) or entry.get("snapshot_sha256") is None
+                or published.get(session) != entry["snapshot_sha256"]):
+            continue
+        now = measure(entry)
+        if now and all(entry.get(key) == value for key, value in now.items()):
+            out[session] = entry
+    return out
 
 
 def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any],
-               published: Mapping[pd.Timestamp, str]) -> dict[str, Any]:
+               published: Mapping[pd.Timestamp, str], measure: Measure) -> dict[str, Any]:
     """ACCEPTED while the latest 20 calendar sessions are each full, passing and unaltered.
 
-    ``published`` maps a session to the hash of its files on disk. A failed or
-    missing session, a changed file or a changed after-hours convention restarts
-    the count, so a failure after acceptance ends it.
+    ``published`` maps a session to the hash of its files on disk. Counted backwards
+    from the last session and stopped at 20: a failed or missing session, a changed
+    file or a changed after-hours convention ends the streak, so a failure after
+    acceptance ends it too.
     """
     held = _standing(ledger)
     if not held:
         return {"state": "NOT_RUN", "rule": RULE_ID, "streak": 0, "required": REQUIRED_SESSIONS}
-    passing = passing_sessions(ledger, published)
     streak, start, convention = 0, None, None
-    for session in sorted(pd.Timestamp(d) for d in calendar):
-        if session < min(held) or session > max(held):
-            continue
-        entry = passing.get(session)
+    for session in sorted((d for d in map(pd.Timestamp, calendar) if min(held) <= d <= max(held)), reverse=True):
+        entry = passing_sessions(ledger, published, measure, [session]).get(session)
         if entry is None or (convention is not None and entry["convention"] != convention):
-            streak, start, convention = 0, None, None
-            continue
-        convention = entry["convention"]
-        streak, start = streak + 1, start or str(session.date())
+            break
+        convention, streak, start = entry["convention"], streak + 1, str(session.date())
+        if streak == REQUIRED_SESSIONS:
+            break
     state = "ACCEPTED" if streak >= REQUIRED_SESSIONS else "NOT_ACCEPTED"
     return {"state": state, "rule": RULE_ID, "streak": streak, "streak_start": start,
             "required": REQUIRED_SESSIONS, "convention": convention, "last_session": str(max(held).date())}

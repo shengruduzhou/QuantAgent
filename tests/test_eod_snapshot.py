@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -16,11 +17,19 @@ BODY = (REPO / "tests/fixtures/eod_snapshot/tencent_quotes_20261222.gbk.txt").re
 SESSION = pd.Timestamp("2026-12-22")
 AFTER_CLOSE = "2026-12-22T08:40:00+00:00"            # 16:40 CST
 CODES = tuple(eod.split_payload(BODY))
-EXPECTED = {c[2:] + "." + c[:2].upper(): "" for c in CODES}
+#: 301639.SZ answers "not listed" and 920305.BJ "delisted", neither with a date.
+UNDATED = {"301639.SZ": "NOT_LISTED", "920305.BJ": "DELISTED"}
+EXPECTED = {s: "" for s in (c[2:] + "." + c[:2].upper() for c in CODES) if s not in UNDATED}
+DATES = {"000016.SZ": pd.Timestamp("2026-10-23"), "601059.SH": pd.Timestamp("2026-08-10")}
+
+
+def known(delisted=(), **evidence) -> eod.StatusEvidence:
+    return eod.StatusEvidence(delisted={**DATES, **dict(delisted)}, **evidence)
 
 
 def build(body=BODY, retrieved_at=AFTER_CLOSE, session=SESSION, expected=EXPECTED, **kwargs):
-    return eod.build_snapshot([eod.RawPart(body, CODES, retrieved_at)], session, expected=expected, **kwargs)
+    return eod.build_snapshot([eod.RawPart(body, CODES, retrieved_at)], session, expected=expected,
+                              **{"status": known(), **kwargs})
 
 
 def edit(code: str, changes: dict[int, str]) -> bytes:
@@ -109,7 +118,7 @@ def test_quotes_stamped_before_after_hours_trading_ended_are_refused():
 def test_one_name_still_showing_the_previous_session_counts_as_missing():
     with pytest.raises(eod.SnapshotRefused) as caught:
         build(body=edit("sh600519", {30: "20261221161448"}))
-    assert caught.value.report["stale"] == caught.value.report["missing_live"] == ["600519.SH"]
+    assert caught.value.report["stale"] == list(caught.value.report["missing_live"]) == ["600519.SH"]
 
 
 @pytest.mark.parametrize("stamp,message", [
@@ -177,7 +186,7 @@ def test_a_silent_code_is_missing_not_halted():
     body = b"\n".join(l for l in BODY.split(b"\n") if not l.startswith(b"v_sh600519="))
     with pytest.raises(eod.SnapshotRefused) as caught:
         build(body=body)
-    assert caught.value.report["missing_live"] == ["600519.SH"]
+    assert caught.value.report["missing_live"] == {"600519.SH": "NOT_RETURNED"}
     assert any(r.startswith("completeness ") for r in caught.value.reasons)
 
 
@@ -200,7 +209,7 @@ def test_a_moved_column_is_refused():
 def test_an_idle_name_without_a_flag_is_neither_halted_nor_traded():
     with pytest.raises(eod.SnapshotRefused) as caught:
         build(body=edit("sh603360", {40: ""}))
-    assert caught.value.report["unclassified"] == caught.value.report["missing_live"] == ["603360.SH"]
+    assert caught.value.report["missing_live"] == {"603360.SH": "UNCLASSIFIED"}
 
 
 def test_a_halt_after_trading_keeps_the_real_bar_and_is_marked():
@@ -218,9 +227,8 @@ HALTED_SH = frozenset({"600491.SH", "603360.SH", "688311.SH"})
 HALTED_SZ = frozenset({"301073.SZ"})
 
 
-def flag(codes, status: str) -> bytes:
-    """Rows zeroed by the vendor and marked ``S`` or ``D``."""
-    body = BODY
+def flag(codes, status: str, body: bytes = BODY) -> bytes:
+    """Rows zeroed by the vendor and marked ``S``, ``D`` or ``U``."""
     for code in codes:
         last = eod.split_payload(BODY)[code][3]
         lines = body.decode("gbk").split("\n")
@@ -234,70 +242,60 @@ def flag(codes, status: str) -> bytes:
     return body
 
 
-def traded_codes():
-    return [s[-2:].lower() + s[:6] for s in build().bars["symbol"]]
-
-
-def test_live_names_zeroed_and_flagged_delisted_do_not_leave_the_universe():
-    codes = [c for c in traded_codes() if c != "sh601398"][:4]
-    names = sorted(c[2:] + "." + c[:2].upper() for c in codes)
-    known = set(EXPECTED) - {"301639.SZ"}                              # answers "not listed", never lived
-    previous = eod.StatusEvidence(previous_traded=frozenset(build().bars["symbol"]))
-    # Traded yesterday, no dated delisting: missing, however few they are.
+@pytest.mark.parametrize("status,state", [("D", "DELISTED"), ("U", "NOT_LISTED")])
+def test_no_vendor_flag_takes_a_name_out_of_the_universe(status, state):
+    # Neither the live set nor yesterday's trading matters: only a dated delisting does.
     with pytest.raises(eod.SnapshotRefused) as caught:
-        build(body=flag(codes, "D"), reference=known, status=previous)
-    assert caught.value.report["missing_live"] == names
-    # Without yesterday's session only a handful may be excused, and by name.
-    text = reasons(body=flag(codes, "D"), reference=known, min_completeness=0.0)
-    assert "answered as delisted without a dated delisting" in text
-    report = build(body=flag(["sh600519"], "D"), reference=known - {"000016.SZ", "601059.SH"}).report
-    assert report["delisted_without_date"] == ["600519.SH", "920305.BJ"]
+        build(body=flag(["sh600519"], status), reference=set())
+    assert caught.value.report["missing_live"] == {"600519.SH": state}
+    assert caught.value.report["expected_live"] == len(build().evidence)
+
+
+def test_a_name_that_never_traded_is_missing_too():
+    with pytest.raises(eod.SnapshotRefused) as caught:
+        build(expected={**EXPECTED, **UNDATED})
+    assert caught.value.report["missing_live"] == UNDATED
 
 
 def test_a_dated_delisting_excuses_the_name_only_from_its_date_on():
-    code = "sh600519"
-    traded = frozenset(build().bars["symbol"])
-    for day, excused in (("2026-12-22", True), ("2026-12-23", False)):
-        status = eod.StatusEvidence(delisted={"600519.SH": pd.Timestamp(day)}, previous_traded=traded)
-        if excused:
-            assert build(body=flag([code], "D"), reference=traded, status=status).report["missing_live"] == []
-        else:
-            with pytest.raises(eod.SnapshotRefused):
-                build(body=flag([code], "D"), reference=traded, status=status)
-
-
-def test_a_live_name_answered_as_not_listed_is_missing():
-    with pytest.raises(eod.SnapshotRefused) as caught:
-        build(body=flag(["sh600519"], "U"), reference={"600519.SH"})
-    assert caught.value.report["missing_live"] == ["600519.SH"]
-
-
-def test_only_a_few_names_that_never_traded_may_be_excused(monkeypatch):
-    assert build(reference=set()).report["missing_live"] == []
-    monkeypatch.setattr(eod, "MAX_NEVER_LIVE", 3)
-    assert "4 names never seen live answered as not trading" in reasons(reference=set())
+    body = flag(["sh600519"], "D")
+    assert build(body=body, status=known({"600519.SH": SESSION})).report["missing_live"] == {}
+    with pytest.raises(eod.SnapshotRefused):
+        build(body=body, status=known({"600519.SH": SESSION + pd.Timedelta(days=1)}))
 
 
 def test_too_many_new_halts_are_refused_and_known_halts_are_not_counted(monkeypatch):
     monkeypatch.setattr(eod, "MAX_NEW_HALTS", 3)
     assert "4 names newly halted" in reasons()
-    known = eod.StatusEvidence(previous_halted=frozenset({"600491.SH"}))
-    assert build(status=known).report["states"]["HALTED"] == 4
+    assert build(status=known(previous_halted=frozenset({"600491.SH"}))).report["states"]["HALTED"] == 4
     assert eod.MAX_NEW_HALTS == 3
 
 
 def test_halts_must_agree_with_an_exchange_register_that_covers_the_day():
-    agreed = eod.StatusEvidence(register={"SH": HALTED_SH, "SZ": HALTED_SZ})
+    agreed = known(register={"SH": HALTED_SH, "SZ": HALTED_SZ})
     assert build(status=agreed).report["halts_checked_against_register"] == ["SH", "SZ"]
     # one zeroed row is far below every cap, but the register does not know the halt
     text = reasons(body=flag(["sh600519"], "S"), status=agreed)
     assert "halts differ from the SH exchange register: only quotes ['600519.SH']" in text
-    text = reasons(status=eod.StatusEvidence(register={"SZ": HALTED_SZ | {"300750.SZ"}}))
+    text = reasons(status=known(register={"SZ": HALTED_SZ | {"300750.SZ"}}))
     assert "only register ['300750.SZ']" in text
     # the register keeps an open halt after the delisting; the date removes it
-    late = eod.StatusEvidence(register={"SZ": HALTED_SZ | {"000016.SZ"}},
-                              delisted={"000016.SZ": pd.Timestamp("2026-10-23")})
-    assert build(status=late).report["states"]["HALTED"] == 4
+    assert build(status=known(register={"SZ": HALTED_SZ | {"000016.SZ"}})).report["states"]["HALTED"] == 4
+
+
+def test_a_halt_no_register_confirms_is_published_as_suspect():
+    quality = build(status=known(register={"SH": HALTED_SH})).evidence.set_index("symbol")["quality_status"]
+    assert quality[quality.ne("OK")].to_dict() == {"301073.SZ": "SUSPECT"}
+    assert build().report["halted_unconfirmed"] == sorted(HALTED_SH | HALTED_SZ)
+
+
+def test_a_previous_close_off_the_middle_of_its_limits_is_suspect_and_listed():
+    snapshot = build(body=edit("sh600519", {4: "750.47"}))
+    assert snapshot.report["prev_close_off_limits"] == ["600519.SH"]
+    for frame in (snapshot.bars, snapshot.evidence):
+        assert frame.set_index("symbol").loc["600519.SH", "quality_status"] == "SUSPECT"
+    assert build(body=edit("sh600519", {47: "-1", 48: "-1"})).report["limits_unchecked"] == ["600519.SH"]
+    assert build().report["prev_close_off_limits"] == build().report["limits_unchecked"] == []
 
 
 def test_a_code_that_is_not_a_stock_is_a_bad_row_not_a_crash():
@@ -326,8 +324,8 @@ class Vendor:
         codes = url.split("=")[1].split(",")
         self.requests.append(codes)
         behaviour = self.script.pop(0) if self.script else "all"
-        if behaviour == "fail":
-            return FetchOutcome(False, url, "TRANSIENT", error="reset")
+        if str(behaviour).startswith("fail"):
+            return FetchOutcome(False, url, "TRANSIENT", error=str(behaviour)[5:] or "reset")
         silent = behaviour if isinstance(behaviour, set) else set()
         lines = [l for l in BODY.split(b"\n") if l[2:10].decode("ascii", "replace") in set(codes) - silent]
         return FetchOutcome(True, url, "OK", 200, text=b"\n".join(lines).decode("latin-1"), retrieved_at=AFTER_CLOSE)
@@ -354,19 +352,28 @@ def test_one_failed_request_does_not_lose_the_others(monkeypatch):
     vendor = Vendor("all", "fail")
     parts, failures = eod.TencentEodSource(vendor).capture(EXPECTED)
     assert len(failures) == 1 and "TRANSIENT reset" in failures[0]
-    assert {c for p in parts for c in eod.split_payload(p.body)} == set(CODES)      # the retry healed it
+    assert {c for p in parts for c in eod.split_payload(p.body)} == ASKED           # the retry healed it
     parts, failures = eod.TencentEodSource(Vendor(*["fail"] * 99)).capture(EXPECTED)
     assert parts == [] and len(failures) >= 2
 
 
 def test_listing_changes_are_reported():
-    reference = (set(EXPECTED) - {"688845.SH", "301639.SZ", "601059.SH", "920305.BJ"})
+    reference = set(EXPECTED) - {"688845.SH", "601059.SH"}
     report = build(reference=reference).report
     assert report["appeared"] == {"688845.SH": "傲拓科技"}
     assert report["vanished"] == {"000016.SZ": "DELISTED"}
 
 
 # -- the script -------------------------------------------------------------
+ASKED = {s[-2:].lower() + s[:6] for s in EXPECTED}
+
+
+def _delistings(u0: Path, dates: dict) -> None:
+    (u0 / "pit/delisting_fresh").mkdir(exist_ok=True)
+    pd.DataFrame({"symbol": list(dates), "effective_start": list(dates.values())}).to_parquet(
+        u0 / "pit/delisting_fresh/delisting_intervals.parquet")
+
+
 @pytest.fixture
 def script(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("u0_eod_snapshot", REPO / "scripts/u0_eod_snapshot.py")
@@ -382,7 +389,8 @@ def script(tmp_path, monkeypatch):
     pd.DataFrame({"symbol": list(EXPECTED), "name": "x", "instrument_type": "stock",
                   "retrieved_at": "2026-12-21T21:00:50+00:00"}).to_parquet(
         lists / "instruments_20261222T050050.parquet")
-    pd.DataFrame({"symbol": [s for s in EXPECTED if s not in ("688845.SH", "301639.SZ")], "status": "listed",
+    _delistings(u0, DATES)
+    pd.DataFrame({"symbol": [s for s in EXPECTED if s != "688845.SH"], "status": "listed",
                   "security_type": "A_share"}).to_parquet(u0 / "security_master.parquet")
     return module
 
@@ -431,8 +439,6 @@ def _online(script, monkeypatch, vendor, clock="2026-12-22T16:40:00+08:00"):
 
 
 def refusals(script):
-    import json
-
     return [json.loads(p.read_text()) for p in sorted((script._root() / "refused").glob("*.json"))]
 
 
@@ -442,10 +448,15 @@ def captured_codes(script) -> set[str]:
     return {c for part in script.read_raw(folders[0]) for c in eod.split_payload(part.body)}
 
 
-def test_a_live_capture_publishes(script, monkeypatch):
+def test_a_live_capture_publishes(script, monkeypatch, capsys):
     _online(script, monkeypatch, Vendor())
     assert run(script, monkeypatch, "capture", "--allow-network") == 0
-    assert captured_codes(script) == set(CODES)
+    assert captured_codes(script) == ASKED
+    # What nothing confirmed or checked is in the evening's summary, by name.
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["halted_unconfirmed"] == sorted(HALTED_SH | HALTED_SZ)
+    assert summary["total_shares_unchecked"] == sorted(build().bars["symbol"])
+    assert summary["limits_unchecked"] == summary["prev_close_off_limits"] == []
 
 
 def test_a_stale_instrument_list_is_refused_after_the_answers_are_stored(script, monkeypatch):
@@ -454,7 +465,86 @@ def test_a_stale_instrument_list_is_refused_after_the_answers_are_stored(script,
     _online(script, monkeypatch, Vendor())
     assert run(script, monkeypatch, "capture", "--allow-network") == 4
     assert "no instrument list dated 2026-12-21" in refusals(script)[0]["reasons"][0]
-    assert captured_codes(script) == set(CODES)
+    assert captured_codes(script) == ASKED
+
+
+def _rewrite_list(script, change):
+    path = script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261222T050050.parquet"
+    change(pd.read_parquet(path), path)
+
+
+def _next_evening(script, monkeypatch, body=BODY):
+    """Publish 2026-12-22, then answer 2026-12-23 with the same quotes under that date."""
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    return [eod.RawPart(body.replace(b"~20261222", b"~20261223"), CODES, "2026-12-23T08:40:00+00:00")]
+
+
+def test_an_unplaceable_symbol_is_skipped_and_reported(script, monkeypatch, capsys):
+    def add(table, path):
+        pd.concat([table, table.tail(1).assign(symbol="T00018.SH")]).to_parquet(path, index=False)
+
+    _rewrite_list(script, add)
+    _online(script, monkeypatch, Vendor())
+    assert run(script, monkeypatch, "capture", "--allow-network") == 0
+    assert captured_codes(script) == ASKED
+    assert '"unplaceable": ["T00018.SH"]' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", ["bytes", "empty"])
+def test_an_unreadable_list_is_replaced_by_the_previous_universe_and_reported(script, monkeypatch, capsys, damage):
+    parts = _next_evening(script, monkeypatch)
+    _rewrite_list(script, lambda table, path: path.write_bytes(b"PAR1") if damage == "bytes"
+                  else table.iloc[:0].to_parquet(path))
+    raw = script.write_raw(parts, pd.Timestamp("2026-12-23"))
+    capsys.readouterr()
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-23", "--from-raw", raw) == 0
+    out = capsys.readouterr().out
+    assert '"instrument_list_unreadable": "instruments_20261222T050050.parquet' in out
+    assert len(script.load_published(pd.Timestamp("2026-12-23"))[1]) == len(build().evidence)
+
+
+def test_an_unreadable_list_without_a_previous_session_is_refused_after_the_capture(script, monkeypatch):
+    _rewrite_list(script, lambda table, path: path.write_bytes(b"PAR1"))
+    _online(script, monkeypatch, Vendor())
+    assert run(script, monkeypatch, "capture", "--allow-network") == 4
+    assert "no published session to stand in" in refusals(script)[0]["reasons"][0] and captured_codes(script)
+
+
+def test_a_name_missing_on_two_evenings_stays_in_the_universe(script, monkeypatch):
+    monkeypatch.setattr(eod, "MIN_BOARD_COMPLETENESS", 0.5)         # the fixture has only a few names per board
+    build_snapshot = eod.build_snapshot
+    monkeypatch.setattr(script.eod, "build_snapshot", lambda *a, **k: build_snapshot(*a, **k, min_completeness=0.5))
+    gone = {"600519.SH": "DELISTED", "601398.SH": "NOT_LISTED"}
+    body = flag(["sh601398"], "U", flag(["sh600519"], "D"))
+    raw = {day: script.write_raw([eod.RawPart(body.replace(b"~20261222", b"~" + day.replace("-", "").encode()), CODES,
+                                              f"{day}T08:40:00+00:00")], pd.Timestamp(day))
+           for day in ("2026-12-22", "2026-12-23", "2026-12-24")}
+    for day in raw:
+        table = pd.DataFrame({"symbol": [s for s in EXPECTED if s not in gone], "name": "x", "instrument_type": "stock"})
+        table.to_parquet(script.U0 / f"pit/_st_forward/instrument_snapshots/instruments_{day.replace('-', '')}T050050.parquet")
+        assert run(script, monkeypatch, "capture", "--session", day, "--from-raw", raw[day]) == 0
+        report = json.loads((script._root() / "published" / day / "manifest.json").read_text())["validation"]
+        assert report["missing_live"] == gone
+
+
+def test_no_stored_error_text_contains_a_credential(script, monkeypatch, capsys):
+    fake = "tk-madeup-0123456789"
+    monkeypatch.setenv("TICKFLOW_API_KEY", fake)
+    monkeypatch.setattr(eod, "BATCH_SIZE", 10)
+    vendor = Vendor("all", f"fail {fake}")                          # the retry heals the evening
+    _online(script, monkeypatch, vendor)
+    assert run(script, monkeypatch, "capture", "--allow-network") == 0
+
+    def crash(*args, **kwargs):
+        raise ValueError(f"Illegal header value {fake}")
+
+    monkeypatch.setattr(script.eod, "build_snapshot", crash)
+    later = script.write_raw([eod.RawPart(BODY, CODES, AFTER_CLOSE)], pd.Timestamp("2026-12-23"))
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-23", "--from-raw", later) == 4
+    assert "Illegal header value [TICKFLOW_API_KEY]" in refusals(script)[0]["reasons"][0]
+    stored_text = [p.read_text() for p in script._root().rglob("*.json")]
+    assert sum("[TICKFLOW_API_KEY]" in t for t in stored_text) == 3 and not any(fake in t for t in stored_text)
+    assert fake not in capsys.readouterr().out
 
 
 def test_a_lost_batch_keeps_the_rest_of_the_evening(script, monkeypatch):
@@ -518,23 +608,19 @@ def test_a_crash_leaves_a_refusal_record_like_any_other_failure(script, monkeypa
     assert "KeyError" in refusals(script)[0]["reasons"][0]
 
 
-def test_the_dated_registers_reach_the_snapshot(script, monkeypatch):
-    import json
-
-    pit = script.U0 / "pit"
-    (pit / "delisting_fresh").mkdir()
-    pd.DataFrame({"symbol": ["000016.SZ"], "effective_start": ["2026-10-23"]}).to_parquet(
-        pit / "delisting_fresh/delisting_intervals.parquet")
-    folder = pit / "suspension_exchange"
+def _registers(script, halted, szse_read="2026-12-22"):
+    folder = script.U0 / "pit/suspension_exchange"
     folder.mkdir()
-    halted = [("600491.SH", "sse.GW_PL_JYTS_TFPXX"), ("603360.SH", "sse.GW_PL_JYTS_TFPXX"),
-              ("300750.SZ", "szse.report_1798")]
-    pd.DataFrame([{"symbol": s, "effective_start": SESSION, "effective_end": SESSION, "source": src}
-                  for s, src in halted]).to_parquet(folder / "suspension_intervals.parquet")
-    (folder / "suspension_manifest.json").write_text(json.dumps(
-        {"last_read": {"SSE": "2026-12-22", "SZSE": "2026-12-21"}}))       # SZSE not read for the day
+    source = {"SH": "sse.GW_PL_JYTS_TFPXX", "SZ": "szse.report_1798"}
+    pd.DataFrame([{"symbol": s, "effective_start": SESSION, "effective_end": SESSION, "source": source[s[-2:]]}
+                  for s in halted]).to_parquet(folder / "suspension_intervals.parquet")
+    (folder / "suspension_manifest.json").write_text(json.dumps({"last_read": {"SSE": "2026-12-22", "SZSE": szse_read}}))
+
+
+def test_the_dated_registers_reach_the_snapshot(script, monkeypatch):
+    _registers(script, ["600491.SH", "603360.SH", "300750.SZ"], szse_read="2026-12-21")   # not read for the day
     assert script.halt_register(SESSION) == {"SH": frozenset({"600491.SH", "603360.SH"})}
-    assert script.delisting_dates() == {"000016.SZ": pd.Timestamp("2026-10-23")}
+    assert script.delisting_dates() == DATES
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 4
     assert "only quotes ['688311.SH']" in refusals(script)[0]["reasons"][0]
 
@@ -708,7 +794,7 @@ def test_acceptance_needs_twenty_consecutive_full_sessions_and_ends_with_the_fir
     broken = {"price_mismatch": ["600519.SH"]}
 
     def state(ledger, published=disk):
-        return rec.acceptance(ledger, days, published)
+        return rec.acceptance(ledger, days, published, dict)
 
     assert state([])["state"] == "NOT_RUN"
     assert state(_entries(pair, days[:19]))["state"] == "NOT_ACCEPTED"
@@ -724,19 +810,43 @@ def test_acceptance_needs_twenty_consecutive_full_sessions_and_ends_with_the_fir
     sample = _entries(pair, days[:1], not_fetched=list("abcdef"))
     assert state(sample + good)["state"] == "ACCEPTED"                               # a sample may be completed
     other = {**good[0]["convention"], "STAR": "excluding_after_hours"}
-    assert state(good[:19] + _entries(pair, days[19:20], convention=other))["streak"] == 0
+    assert state(good[:19] + _entries(pair, days[19:20], convention=other))["streak"] == 1    # counts from the change
 
 
-def test_acceptance_is_recomputed_not_read_from_the_ledger(pair):
+def test_a_ledger_line_counts_only_if_the_files_give_it_again(pair):
     days = list(pd.bdate_range("2026-12-01", periods=20))
     disk = {d: "h" for d in days}
-    forged = _entries(pair, days, price_mismatch=["600519.SH"], passed=True, full=True, checks={"E1_prices": True})
-    assert rec.acceptance(forged, days, disk)["state"] == "NOT_ACCEPTED"
     good = _entries(pair, days)
-    assert rec.acceptance(good, days, {**disk, days[3]: "rewritten"})["streak"] == 16
-    assert days[3] not in rec.passing_sessions(good, {**disk, days[3]: "rewritten"})
-    assert set(rec.passing_sessions(good[:5], disk)) == set(days[:5])
-    assert rec.passing_sessions([{**good[0], "snapshot_sha256": None}], {}) == {}
+
+    def state(ledger, published=disk, truth=good):
+        found = {e["session"]: e for e in truth}
+        return rec.acceptance(ledger, days, published, lambda entry: found.get(entry["session"]))
+
+    assert state(good)["state"] == "ACCEPTED"
+    judged = _entries(pair, days, price_mismatch=["600519.SH"], passed=True, full=True, checks={"E1_prices": True})
+    assert state(judged)["state"] == "NOT_ACCEPTED"
+    for forged in ({"compared": 1, "snapshot_traded": 1}, {"halted": []}, {"live": 1}):   # still a "full pass"
+        assert state(good[:19] + [{**good[19], **forged}])["streak"] == 0
+    really = good[:19] + [{**good[19], "price_mismatch": ["600519.SH"]}]
+    assert state(good, truth=really)["streak"] == 0                        # an emptied mismatch list
+    assert state(good, truth=good[:19])["streak"] == 0                     # the bars are gone
+    assert state(good, {**disk, days[3]: "rewritten"})["streak"] == 16
+    assert rec.passing_sessions([{**good[0], "snapshot_sha256": None}], {}, dict, days) == {}
+    assert set(rec.passing_sessions(good, disk, dict, days[:5])) == set(days[:5])
+
+
+def test_a_halved_previous_close_fails_and_names_without_limits_are_listed(pair):
+    snapshot, window, extra = pair
+    halved = eod.Snapshot(snapshot.bars.assign(prev_close=snapshot.bars["prev_close"] / 2), snapshot.evidence)
+    result = compare((halved, window, extra))
+    assert result["prev_close_unconfirmed"] == [] and not result["checks"]["E5_previous_close"]
+    assert result["prev_close_off_limits"] == sorted(snapshot.bars["symbol"])
+    evidence = snapshot.evidence.assign(prev_close=snapshot.evidence["prev_close"] + 0.02)
+    assert not compare((eod.Snapshot(snapshot.bars, evidence), window, extra))["passed"]
+    bare = snapshot.evidence.copy()
+    bare.loc[bare["symbol"].eq("600519.SH"), "limit_up"] = float("nan")
+    assert compare((eod.Snapshot(snapshot.bars, bare), window, extra))["limits_unchecked"] == ["600519.SH"]
+    assert compare(pair)["limits_unchecked"] == compare(pair)["prev_close_off_limits"] == []
 
 
 # -- reconcile command ------------------------------------------------------
@@ -760,7 +870,29 @@ def test_a_window_that_ends_before_the_session_is_refused_without_a_verdict(scri
     assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", covering) == 0
     entry = script._ledger()[0]
     assert entry["passed"] and not entry["full"] and entry["snapshot_sha256"] == script.published_hash(SESSION)
-    assert script.passing_sessions() == {}
+    assert script.passing_sessions([SESSION]) == {}
+
+
+def test_a_forged_line_is_not_admitted_against_the_real_files(script, monkeypatch, pair):
+    """The whole path: published files, TickFlow partitions, registers, ledger."""
+    _registers(script, sorted(HALTED_SH | HALTED_SZ))
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    listed = pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T20:00:50+00:00")
+    listed.to_parquet(script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet")
+    staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
+    argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
+    assert run(script, monkeypatch, *argv) == 0
+    path = script._ledger_path()
+    honest = path.read_text()
+    assert set(script.passing_sessions([SESSION])) == {SESSION}
+    path.write_text(json.dumps({**json.loads(honest), "compared": 1, "snapshot_traded": 1}) + "\n")
+    assert script.passing_sessions([SESSION]) == {}
+    wrong = pair[1].copy()
+    wrong.loc[today(wrong, "600519.SH"), "close"] += 0.01
+    path.write_text(honest)                                        # says: no price mismatch
+    wrong[wrong["symbol"].eq("600519.SH")].to_parquet(staging / "sym_600519_SH.parquet")
+    script._staged.cache_clear()
+    assert script.passing_sessions([SESSION]) == {}
 
 
 def test_the_closing_list_is_the_one_taken_after_the_session(script):

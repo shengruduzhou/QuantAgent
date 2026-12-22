@@ -18,8 +18,8 @@ What this module refuses to assume (all measured on the 2026-12-22 payload):
 * **Halts.** ``HALTED`` needs the vendor flag ``S`` *and* zero volume, amount and
   open; ``S`` with trades is ``TRADED_THEN_HALTED`` and keeps its bar.
 * **The flags themselves.** A vendor that zeroes 2,000 rows and marks them ``S`` or
-  ``D`` looks complete, so a flag alone never excuses a name: see
-  :class:`StatusEvidence`.
+  ``D`` looks complete. Only a dated delisting takes a name out of the expected
+  universe, and a halt no exchange register confirms is published as SUSPECT.
 * **Completeness.** A code the vendor did not answer is reported by name; it is
   never read as "halted" or "gone".
 """
@@ -35,6 +35,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.data.ashare import contracts
+from quantagent.data.ashare.env import redact
 from quantagent.data.ashare.http import FetchOutcome, HttpClient
 from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume
 from quantagent.data.ashare.symbols import ALL_BOARDS, BOARD_OTHER, SymbolError, identify
@@ -53,26 +54,20 @@ EARLIEST_CAPTURE_CST = pd.Timedelta(hours=16, minutes=20)
 EARLIEST_QUOTE_CST = pd.Timedelta(hours=15, minutes=30)
 
 #: 28 of ~5,580 names. One lost batch is 7% and the whole BSE 6%, so either fails;
-#: 2026-12-22 measured 100%, so a real gap is visible long before the threshold.
+#: 2026-12-22 measured 99.84%: nine names have neither a quote nor a dated delisting.
 MIN_COMPLETENESS = 0.995
 #: Same idea inside a board, so a small board cannot hide in the total.
 MIN_BOARD_COMPLETENESS = 0.98
 #: Rows whose redundant fields disagree. More than this is a changed layout.
 MAX_BAD_ROW_SHARE = 0.001
 
-#: Listed by the instrument endpoint but never answered by this vendor: codes
-#: retired by a conversion or re-coding (measured 2026-12-22). Any other silent
-#: code counts against completeness.
-NEVER_SERVED = frozenset({"000022.SZ", "000043.SZ", "300114.SZ", "600849.SH", "601313.SH"})
-
 #: Halts that begin on one session. Most in ten years: 44 (2026-04-30, late annual
 #: reports); a normal day has 2.
 MAX_NEW_HALTS = 60
-#: Names live at the last snapshot that the vendor now calls delisted without a dated
-#: delisting. The SSE/SZSE registers carry dates; the BSE has none (one case since July).
-MAX_UNDATED_DELISTED = 3
-#: Names never seen live that answer "delisted" or "not listed" (4 on 2026-12-22).
-MAX_NEVER_LIVE = 20
+#: The two limit prices are the previous close plus and minus the same percentage, each
+#: rounded to the tick, so their midpoint is the previous close (off by at most half a
+#: tick on all 5,583 names of 2026-12-22).
+LIMIT_MIDPOINT_TOLERANCE = 0.01
 
 TRADED = "TRADED"
 TRADED_THEN_HALTED = "TRADED_THEN_HALTED"
@@ -118,8 +113,7 @@ class StatusEvidence:
     #: suffix ("SH"/"SZ") -> names halted this session; only exchanges whose register
     #: was completely read for the session are present
     register: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    previous_traded: frozenset[str] = frozenset()       # last published session
-    previous_halted: frozenset[str] = frozenset()
+    previous_halted: frozenset[str] = frozenset()       # last published session
 
     def delisted_by(self, session: pd.Timestamp) -> set[str]:
         return {s for s, day in self.delisted.items() if pd.Timestamp(day) <= session}
@@ -135,6 +129,14 @@ class Snapshot:
 # ---------------------------------------------------------------------------
 # Capture
 # ---------------------------------------------------------------------------
+def placeable(symbol: str) -> bool:
+    """Can the vendor be asked for this symbol (``T00018.SH`` has no exchange code)?"""
+    try:
+        return bool(identify(symbol))
+    except SymbolError:
+        return False
+
+
 def strict_client() -> HttpClient:
     """No redirect to another host and no unbounded body.
 
@@ -183,7 +185,7 @@ class TencentEodSource:
             outcome, part = self.fetch(codes[start:start + BATCH_SIZE])
             if part is None:
                 failures.append(f"{len(codes[start:start + BATCH_SIZE])} codes from {codes[start]}: "
-                                f"{outcome.retry_class} {outcome.error}")
+                                f"{outcome.retry_class} {redact(outcome.error)}")
             else:
                 parts.append(part)
         return parts, failures
@@ -193,7 +195,7 @@ class TencentEodSource:
         codes = [identify(s).tencent_code for s in symbols]
         outcome, part = self.fetch(codes)
         if part is None:
-            return {"status": outcome.retry_class, "rows": 0, "detail": outcome.error or ""}
+            return {"status": outcome.retry_class, "rows": 0, "detail": redact(outcome.error or "")}
         rows = parse_rows([part])
         bad = rows["layout_error"].ne("")
         if rows.empty:
@@ -343,26 +345,11 @@ def check_halts(states: pd.Series, session: pd.Timestamp, status: StatusEvidence
     return problems
 
 
-def ended_names(answered: Mapping[str, str], expected: Iterable[str], reference: set[str],
-                session: pd.Timestamp, status: StatusEvidence) -> tuple[set[str], list[str], list[str]]:
-    """(expected names excused from being live, problems, excused without a date).
-
-    A "delisted" answer excuses a name with a dated delisting. Without one the name
-    must have been absent from the previous session's trading, and only a few may be.
-    A "not listed" answer never excuses a name that was live before.
-    """
-    expected = set(expected)
-    delisted = {s for s in expected if answered.get(s) == DELISTED}
-    unlisted = {s for s in expected if answered.get(s) == NOT_LISTED}
-    dated = {s for s in status.delisted_by(session) & expected if answered.get(s) not in LIVE_STATES}
-    undated = delisted - dated - status.previous_traded
-    left, never = sorted(undated & reference), sorted((undated | unlisted) - reference - dated)
-    problems = []
-    if len(left) > MAX_UNDATED_DELISTED:
-        problems.append(f"{len(left)} live names answered as delisted without a dated delisting: {left[:10]}")
-    if len(never) > MAX_NEVER_LIVE:
-        problems.append(f"{len(never)} names never seen live answered as not trading: {never[:10]}")
-    return dated | set(left) | set(never), problems, left
+def previous_close_off_limits(rows: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """(previous close is not the midpoint of the limits, no limits to check it with)."""
+    printed = rows["limit_up"].gt(0) & rows["limit_down"].gt(0)
+    middle = (rows["limit_up"] + rows["limit_down"]) / 2
+    return printed & ~((middle - rows["prev_close"]).abs() < LIMIT_MIDPOINT_TOLERANCE + 1e-6), ~printed
 
 
 def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
@@ -416,14 +403,12 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         reasons.append(f"{len(unproven)} rows contradict the volume unit of their board "
                        f"or exceed the total shares {above[:10]}")
 
-    # Expected to be live: on the dated list and not provably delisted or unlisted.
+    # A name leaves the expected universe on a dated delisting only, never on a vendor
+    # flag or on silence: such a name is missing, and named.
     answered = dict(zip(good["symbol"], good["trading_status"]))
     reasons += check_halts(good.set_index("symbol")["trading_status"], session, status)
-    ended, problems, undated = ended_names(answered, expected, reference or set(), session, status)
-    reasons += problems
-    not_returned = sorted(set(expected) - set(rows["symbol"]) - ended)
-    lost = [s for s in not_returned if s not in NEVER_SERVED]
-    universe = sorted((set(expected) - ended - set(not_returned)) | set(lost))
+    ended = {s for s in status.delisted_by(session) if answered.get(s) not in LIVE_STATES}
+    universe = sorted(set(expected) - ended)
     usable = set(scaled.loc[scaled["trading_status"].eq(HALTED), "symbol"]) | set(
         scaled.loc[scaled["trading_status"].isin(TRADING_STATES) & scaled["volume"].notna(), "symbol"])
     boards = pd.Series({s: identify(s).board for s in universe}, dtype=object)
@@ -436,6 +421,10 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         if by_board.get(board, 0.0) < MIN_BOARD_COMPLETENESS:
             reasons.append(f"board {board}: completeness {by_board.get(board, 0.0):.2%}")
 
+    scaled["halt_unconfirmed"] = scaled["trading_status"].eq(HALTED) & ~scaled["symbol"].str[-2:].isin(status.register)
+    traded_or_halted = scaled["trading_status"].isin(LIVE_STATES)
+    off, unlimited = (column & traded_or_halted for column in previous_close_off_limits(scaled))
+    scaled["off_limits"] = off
     now_live = set(good.loc[live & current, "symbol"])
     vanished = sorted(reference - now_live) if reference is not None else []
     names = dict(zip(good["symbol"], good["name"]))
@@ -445,8 +434,7 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         "states": good["trading_status"].value_counts().to_dict(),
         "expected_live": len(universe), "completeness": round(completeness, 6),
         "completeness_by_board": by_board, "min_completeness": min_completeness,
-        "missing_live": [s for s in universe if not have[s]],
-        "not_returned": {s: expected[s] for s in not_returned},
+        "missing_live": {s: answered.get(s, "NOT_RETURNED") for s in universe if not have[s]},
         "layout_errors": rows.loc[bad, ["symbol", "layout_error"]].to_dict("records"),
         "unclassified": good.loc[good["trading_status"].eq(UNCLASSIFIED), "symbol"].tolist(),
         "vwap_outside_range": scaled.loc[scaled["vwap_outside"].astype(bool), "symbol"].tolist(),
@@ -458,7 +446,9 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         "halted": sorted(good.loc[good["trading_status"].eq(HALTED), "symbol"]),
         "traded_then_halted": sorted(good.loc[good["trading_status"].eq(TRADED_THEN_HALTED), "symbol"]),
         "halts_checked_against_register": sorted(status.register),
-        "delisted_without_date": undated,
+        "halted_unconfirmed": sorted(scaled.loc[scaled["halt_unconfirmed"], "symbol"]),
+        "prev_close_off_limits": sorted(scaled.loc[off, "symbol"]),
+        "limits_unchecked": sorted(scaled.loc[unlimited, "symbol"]),
         "appeared": {s: names[s] for s in sorted(now_live - reference)} if reference is not None else None,
         "vanished": {s: answered.get(s, "NOT_RETURNED") for s in vanished} if reference is not None else None,
     }
@@ -500,7 +490,8 @@ def _bars(rows: pd.DataFrame, session: pd.Timestamp) -> pd.DataFrame:
         "after_hours_amount": rows["ah_amount_10k"] * 1e4, "quote_time": rows["quote_time"]})
     frame = _stamp(frame, rows)
     broken = (frame["high"] < frame[["open", "close", "low"]].max(axis=1)) | (
-        frame["low"] > frame[["open", "close"]].min(axis=1)) | frame["close"].le(0) | rows["vwap_outside"].to_numpy(dtype=bool)
+        frame["low"] > frame[["open", "close"]].min(axis=1)) | frame["close"].le(0) | (
+        rows["vwap_outside"] | rows["off_limits"]).to_numpy(dtype=bool)
     frame.loc[broken, "quality_status"] = contracts.QUALITY_SUSPECT
     return frame[list(contracts.EOD_SNAPSHOT_BARS.columns)].reset_index(drop=True)
 
@@ -519,6 +510,9 @@ def _evidence(rows: pd.DataFrame, session: pd.Timestamp) -> pd.DataFrame:
         "float_shares": rows["float_shares"], "total_shares": rows["total_shares"],
         "quote_time": rows["quote_time"]})
     frame = _stamp(frame, rows)
+    # A halt no exchange register confirms is the vendor's word alone.
+    frame.loc[(rows["halt_unconfirmed"] | rows["off_limits"]).to_numpy(dtype=bool),
+              "quality_status"] = contracts.QUALITY_SUSPECT
     # Share counts are proven by the published market values; otherwise withheld.
     for shares, cap in (("float_shares", "float_cap"), ("total_shares", "total_cap")):
         implied = rows[shares] * rows["last"] / 1e8

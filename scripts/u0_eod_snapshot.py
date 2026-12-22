@@ -2,7 +2,7 @@
 """Whole-market end-of-day snapshot: raw payload, bars, dated evidence, manifest.
 
   capture    take tonight's quotes (~15 requests), validate, publish one session;
-  reconcile  compare a published session with TickFlow bars (rule ENG_EOD2) and
+  reconcile  compare a published session with TickFlow bars (rule ENG_EOD3) and
              append the result to the ledger;
   status     published sessions and the acceptance state derived from the ledger.
 
@@ -18,7 +18,7 @@ Layout under ``runtime/data/u0/eod_snapshots/``:
 
 A published session is immutable: rerunning verifies its hashes and makes no
 request. The vendor's answers are stored before anything is judged, because a
-session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD2 is
+session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD3 is
 ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fcntl
+import functools
 import gzip
 import hashlib
 import json
@@ -115,12 +116,13 @@ def expected_universe(session: pd.Timestamp, sessions: pd.DatetimeIndex
                       ) -> tuple[dict[str, str], set[str], pd.DataFrame | None, dict, list[str]]:
     """(expected names, previously live, previous evidence, provenance, problems).
 
-    The newest dated instrument list makes new listings enter; the previous live set
-    makes a silent disappearance visible. A list older than the previous session could
-    miss a listing, so it is a problem. Problems are returned, not raised: the quotes
-    are captured and stored first, then the snapshot is refused.
+    The newest dated instrument list makes new listings enter; the previous universe
+    (live names and names already missing) keeps a name until its dated delisting. A
+    list older than the previous session could miss a listing, so it is a problem. An
+    unreadable one is reported and the previous universe stands in. Problems are
+    returned, not raised: the quotes are captured and stored first.
     """
-    problems = []
+    problems, unreadable = [], None
     previous = sessions[sessions < session][-1]
     dated = [(day, p) for day, p in instrument_lists() if day <= session]
     if not dated or dated[-1][0] < previous:
@@ -128,26 +130,38 @@ def expected_universe(session: pd.Timestamp, sessions: pd.DatetimeIndex
                         f"(newest: {dated[-1][1].name if dated else None})")
     expected: dict[str, str] = {}
     if dated:
-        listed = pd.read_parquet(dated[-1][1])
-        listed = listed[listed["instrument_type"].eq("stock")]
-        expected = dict(zip(listed["symbol"].astype(str), listed["name"].astype(str)))
-    evidence = None
+        try:
+            listed = pd.read_parquet(dated[-1][1])
+            listed = listed[listed["instrument_type"].eq("stock")]
+            expected = dict(zip(listed["symbol"].astype(str), listed["name"].astype(str)))
+            if not expected:
+                raise ValueError("lists no stock")
+        except Exception as exc:  # noqa: BLE001 - the evening is lost if this stops the capture
+            unreadable = f"{dated[-1][1].name}: {type(exc).__name__}: {exc}"[:300]
+    evidence, carried = None, set()
     before = [s for s in published_sessions() if s < session]
     if before and (damaged := verify_published(before[-1])):
         problems.append(f"previous published session {before[-1].date()} fails its hashes: {damaged}")
     elif before:
         evidence = load_published(before[-1])[1]
+        manifest = json.loads((_root() / "published" / f"{before[-1].date()}" / "manifest.json").read_text())
+        carried = set(manifest["validation"]["missing_live"])
     if evidence is not None:
         reference, origin = set(evidence["symbol"]), f"published {before[-1].date()}"
     else:
         master = pd.read_parquet(U0 / "security_master.parquet")
         keep = master["status"].eq("listed") & master["security_type"].eq("A_share")
         reference, origin = set(master.loc[keep, "symbol"].astype(str)), "security_master 2026-07-26"
+        if unreadable:
+            problems.append(f"no published session to stand in for the instrument list {unreadable}")
     provenance = {"instrument_list": dated[-1][1].name if dated else None,
                   "instrument_list_same_day": bool(dated and dated[-1][0] == session),
-                  "instruments": len(expected), "reference": origin}
-    for symbol in reference:
+                  "instrument_list_unreadable": unreadable, "instruments": len(expected), "reference": origin}
+    for symbol in reference | carried:
         expected.setdefault(symbol, "")
+    provenance["unplaceable"] = sorted(s for s in expected if not eod.placeable(s))
+    for symbol in provenance["unplaceable"]:
+        del expected[symbol]
     return expected, reference, evidence, provenance, problems
 
 
@@ -177,12 +191,9 @@ def halt_register(session: pd.Timestamp) -> dict[str, frozenset[str]]:
 
 
 def status_evidence(session: pd.Timestamp, previous: pd.DataFrame | None) -> eod.StatusEvidence:
-    def names(*states: str) -> frozenset[str]:
-        return frozenset() if previous is None else frozenset(
-            previous.loc[previous["trading_status"].isin(states), "symbol"])
-
-    return eod.StatusEvidence(delisting_dates(), halt_register(session), names(*eod.TRADING_STATES),
-                              names(eod.HALTED, eod.TRADED_THEN_HALTED))
+    halted = [] if previous is None else previous.loc[
+        previous["trading_status"].isin([eod.HALTED, eod.TRADED_THEN_HALTED]), "symbol"]
+    return eod.StatusEvidence(delisting_dates(), halt_register(session), frozenset(halted))
 
 
 def write_raw(parts: list[eod.RawPart], session: pd.Timestamp, failures: list[str] = ()) -> Path:
@@ -227,7 +238,7 @@ def publish(snapshot: eod.Snapshot, session: pd.Timestamp, raw: Path, universe: 
            "raw_capture": str(raw.relative_to(U0) if raw.is_relative_to(U0) else raw),
            "raw_manifest_sha256": _sha(raw / "manifest.json"), "files": files,
            "universe": universe, "validation": snapshot.report,
-           "panel_use": "FORBIDDEN until ENG_EOD2 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
+           "panel_use": "FORBIDDEN until ENG_EOD3 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
     os.rename(tmp, folder)          # fails if the session already exists: immutable
     return folder
 
@@ -306,7 +317,13 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
     report = snapshot.report
     print(json.dumps({"published": str(folder), "session": report["session"], "states": report["states"],
                       "completeness": report["completeness"], "missing_live": report["missing_live"],
-                      "halted": report["halted"], "appeared": len(report["appeared"]),
+                      "halted": report["halted"], "halted_unconfirmed": report["halted_unconfirmed"],
+                      "prev_close_off_limits": report["prev_close_off_limits"],
+                      "limits_unchecked": report["limits_unchecked"],
+                      "total_shares_unchecked": report["total_shares_unchecked"],
+                      "unplaceable": universe["unplaceable"],
+                      "instrument_list_unreadable": universe["instrument_list_unreadable"],
+                      "appeared": len(report["appeared"]),
                       "vanished": report["vanished"], "seconds": round((dt.datetime.now(CST) - now).total_seconds(), 1)},
                      ensure_ascii=False))
     return 0
@@ -321,13 +338,17 @@ def _ledger() -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 
+def _hashes() -> dict[pd.Timestamp, str]:
+    return {d: published_hash(d) for d in published_sessions()}
+
+
 def acceptance_state() -> dict:
-    return eod_reconcile.acceptance(_ledger(), open_sessions(), {d: published_hash(d) for d in published_sessions()})
+    return eod_reconcile.acceptance(_ledger(), open_sessions(), _hashes(), measure_again)
 
 
-def passing_sessions() -> dict[pd.Timestamp, dict]:
-    """Sessions that passed ENG_EOD2 themselves and are unchanged since."""
-    return eod_reconcile.passing_sessions(_ledger(), {d: published_hash(d) for d in published_sessions()})
+def passing_sessions(sessions) -> dict[pd.Timestamp, dict]:
+    """Those of ``sessions`` that passed ENG_EOD3 themselves and still do when measured again."""
+    return eod_reconcile.passing_sessions(_ledger(), _hashes(), measure_again, sessions)
 
 
 def staging_window(staging: Path) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -354,25 +375,40 @@ def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -
     return None, None
 
 
-def cmd_reconcile(args: argparse.Namespace) -> int:
-    session = pd.Timestamp(args.session)
-    snapshot, evidence = load_published(session)
-    staging = Path(args.bars).resolve()
+@functools.lru_cache(maxsize=1)                   # neighbouring sessions share a window
+def _staged(staging: Path) -> tuple[pd.DataFrame, frozenset[str]]:
+    """(TickFlow bars, every name the vendor answered for, with rows or explicitly without)."""
+    ledger = pd.read_csv(staging.with_name(f"{staging.name}_ledger.csv"))
+    bars = load_partitions(staging)
+    return bars, frozenset(ledger.loc[ledger["retry_class"].isin(["OK", "EMPTY"]), "symbol"]) | set(bars["symbol"])
+
+
+def measure(session: pd.Timestamp, staging: Path) -> dict:
+    """ENG_EOD3 for one published session, from the files as they are now."""
     start, end = staging_window(staging)
     if not start < session <= end:
         # Names without a bar would look absent from TickFlow, and a failure is permanent.
         raise SystemExit(f"{staging.name} does not cover {session.date()} and the session before it")
-    ledger = pd.read_csv(staging.with_name(f"{staging.name}_ledger.csv"))
-    bars = load_partitions(staging)
-    # Only a request the vendor answered, with rows or explicitly without, is evidence of absence.
-    asked = set(ledger.loc[ledger["retry_class"].isin(["OK", "EMPTY"]), "symbol"]) | set(bars["symbol"])
+    bars, asked = _staged(staging)
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
     result = eod_reconcile.reconcile_session(
-        snapshot, evidence, bars, asked, instruments=instruments,
+        *load_published(session), bars, asked, instruments=instruments,
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
-    result.update({"bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session),
-                   "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
+    return {**result, "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
+
+
+def measure_again(entry: dict) -> dict | None:
+    try:
+        return measure(pd.Timestamp(entry["session"]), Path(entry["bars"]))
+    except (SystemExit, OSError, ValueError, KeyError) as exc:
+        print(f"{entry['session']} cannot be measured again: {exc}", file=sys.stderr)
+        return None
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    result = {**measure(pd.Timestamp(args.session), Path(args.bars).resolve()),
+              "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
     path = _ledger_path()
     path.parent.mkdir(exist_ok=True)
     with open(path, "a") as handle:
