@@ -134,7 +134,7 @@ def require_window_coverage(
 HALF_UP, LEGACY_ROUNDING = "half_up", "legacy_half_even"
 
 
-def window_limit_rule() -> str:
+def window_limit_rule(panel: Path | None = None) -> str:
     """Rounding of the limit prices behind the panel's stored limit flags.
 
     The old code rounded half-to-even instead of 四舍五入. The stored window is
@@ -142,7 +142,7 @@ def window_limit_rule() -> str:
     ``limit_rule.json`` beside the panel; until then every writer keeps the old
     rule, so the window never mixes two.
     """
-    marker = PANEL.parent / "limit_rule.json"
+    marker = (panel or PANEL).parent / "limit_rule.json"
     return json.loads(marker.read_text())["rule"] if marker.exists() else LEGACY_ROUNDING
 
 

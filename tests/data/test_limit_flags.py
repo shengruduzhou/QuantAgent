@@ -120,3 +120,17 @@ def test_an_apply_must_name_its_causes(window, argv) -> None:
     with pytest.raises(SystemExit) as stop:
         window(*argv)
     assert stop.value.code == 2
+
+
+def test_no_live_writer_of_the_panel_has_its_own_limit_rounding() -> None:
+    """After an apply, a private copy of the rule would mix two in one window."""
+    for name in ("update_market_panel_daily", "repair_panel_holes", "backfill_fresh_trailing_symbols"):
+        text = (SCRIPTS / f"{name}.py").read_text()
+        assert "tradability_flags(" in text and "board_price_limit_vector" not in text, name
+
+
+def test_the_daily_appender_follows_the_rule_of_its_panel(tmp_path) -> None:
+    panel = tmp_path / "panel.parquet"
+    assert cu.window_limit_rule(panel) == cu.LEGACY_ROUNDING
+    (tmp_path / "limit_rule.json").write_text(json.dumps({"rule": cu.HALF_UP}))
+    assert cu.window_limit_rule(panel) == cu.HALF_UP
