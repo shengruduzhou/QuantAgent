@@ -203,6 +203,17 @@ def test_unit_and_ohlc_defects_are_quarantined_with_the_gap_reported(lake, monke
     assert manifest["session_gaps"] == {"MISSING_UNEXPLAINED": 2}
 
 
+def test_a_vwap_outside_the_range_without_a_unit_explanation_stays_as_suspect(lake, monkeypatch):
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    hit = bars["symbol"].eq("920792.BJ") & bars["trade_date"].eq("2026-07-28")
+    bars.loc[hit, "amount"] *= 0.8
+    stage(lake, bars)
+    _, folder, manifest = assemble(lake, monkeypatch)
+    assert manifest["quarantined_rows"] == {} and manifest["suspect_rows"] == 1
+    rows = pd.read_parquet(folder / "extension_rows.parquet")
+    assert rows.loc[rows["quality_status"].eq("SUSPECT"), "symbol"].tolist() == ["920792.BJ"]
+
+
 def test_an_unfinished_fetch_never_becomes_a_full_panel(lake, monkeypatch):
     stage(lake, skip=("920792.BJ",))
     with pytest.raises(SystemExit, match="1 of 3 names not fetched"):

@@ -33,7 +33,7 @@ import pandas as pd
 from quantagent.data.ashare import contracts
 from quantagent.data.ashare.http import FetchOutcome, HttpClient
 from quantagent.data.ashare.symbols import ALL_BOARDS, identify
-from quantagent.data.ashare.units import infer_volume_scale
+from quantagent.data.ashare.units import VOLUME_SCALE_CANDIDATES, implied_vwap_in_band, infer_volume_scale
 
 SOURCE = "tencent"
 ENDPOINT = "https://qt.gtimg.cn/q="
@@ -225,10 +225,16 @@ def name_marks(name: str) -> tuple[bool, str | None, bool]:
 
 
 def scale_volumes(rows: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
-    """Shares, proven per (response, board). Unproven rows get NaN, never a guess."""
+    """Shares, proven per (response, board). Unproven rows get NaN, never a guess.
+
+    A single row outside its own [low, high] is unproven when another scale fits
+    it. When none does (seen in TickFlow bars of BSE names, by 5-17%) the
+    board's proven scale still holds and the row is marked ``vwap_outside``.
+    """
     rows = rows.copy()
     rows["volume"] = np.nan
     rows["after_hours_volume"] = np.nan
+    rows["vwap_outside"] = False
     verdicts = []
     traded = rows[rows["trading_status"].eq(TRADED)]
     for (part, board), group in traded.groupby(["part", "board"], sort=True):
@@ -236,8 +242,14 @@ def scale_volumes(rows: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]
         proven = verdict.verified
         verdicts.append({"part": int(part), "board": board, **verdict.as_dict()})
         if proven:
-            good = verdict.row_in_band.eq(1.0)
-            index = group.index[good]
+            outside = verdict.row_in_band.eq(0.0)
+            other = pd.Series(False, index=group.index)
+            for scale in VOLUME_SCALE_CANDIDATES:
+                if scale != verdict.scale:
+                    other |= implied_vwap_in_band(group["raw_volume"] * scale, group["amount"],
+                                                  group["low"], group["high"]).eq(1.0)
+            index = group.index[~(outside & other)]
+            rows.loc[group.index, "vwap_outside"] = outside
             rows.loc[index, "volume"] = rows.loc[index, "raw_volume"] * verdict.scale
             rows.loc[index, "after_hours_volume"] = rows.loc[index, "raw_ah_volume"] * verdict.scale
     return rows, verdicts
@@ -296,7 +308,7 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         reasons.append(f"volume unit not proven for {ambiguous}")
     unproven = scaled[scaled["trading_status"].eq(TRADED) & scaled["volume"].isna()]
     if len(unproven) > MAX_BAD_ROW_SHARE * len(rows):
-        reasons.append(f"{len(unproven)} rows trade outside their own [low, high]")
+        reasons.append(f"{len(unproven)} rows contradict the volume unit of their board")
 
     # Expected to be live: on the dated list and not answered as delisted/not listed.
     answered = dict(zip(good["symbol"], good["trading_status"]))
@@ -329,6 +341,7 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         "not_returned": {s: expected[s] for s in not_returned},
         "layout_errors": rows.loc[bad, ["symbol", "layout_error"]].to_dict("records"),
         "unclassified": good.loc[good["trading_status"].eq(UNCLASSIFIED), "symbol"].tolist(),
+        "vwap_outside_range": scaled.loc[scaled["vwap_outside"].astype(bool), "symbol"].tolist(),
         "stale": stale["symbol"].tolist(), "quote_dates": quote_dates,
         "quote_time_range": [str(good.loc[live & current, "quote_time"].min()),
                              str(good.loc[live & current, "quote_time"].max())],
@@ -362,7 +375,7 @@ def _bars(rows: pd.DataFrame, session: pd.Timestamp) -> pd.DataFrame:
         "after_hours_amount": rows["ah_amount_10k"] * 1e4, "quote_time": rows["quote_time"]})
     frame = _stamp(frame, rows)
     broken = (frame["high"] < frame[["open", "close", "low"]].max(axis=1)) | (
-        frame["low"] > frame[["open", "close"]].min(axis=1)) | frame["close"].le(0)
+        frame["low"] > frame[["open", "close"]].min(axis=1)) | frame["close"].le(0) | rows["vwap_outside"].to_numpy(dtype=bool)
     frame.loc[broken, "quality_status"] = contracts.QUALITY_SUSPECT
     return frame[list(contracts.EOD_SNAPSHOT_BARS.columns)].reset_index(drop=True)
 

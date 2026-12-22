@@ -55,7 +55,7 @@ from quantagent.data.ashare.acquire import (  # noqa: E402
     trading_day_cutoff,
     write_run_manifest,
 )
-from quantagent.data.ashare.contracts import SourceBoundary  # noqa: E402
+from quantagent.data.ashare.contracts import QUALITY_SUSPECT, SourceBoundary  # noqa: E402
 from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
@@ -258,7 +258,16 @@ def continuity(certified: pd.DataFrame, fetched: pd.DataFrame) -> pd.DataFrame:
 
 
 def split_quality(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(usable rows, quarantined rows with a reason). Nothing is repaired."""
+    """(usable rows, quarantined rows with a reason). Nothing is repaired.
+
+    ``unit``: amount / volume leaves [low, high] and a factor of 100 explains it.
+    Outside the range without that explanation (seen on the BSE, by 5-17%) the
+    bar is kept as SUSPECT: its prices are valid and dropping it would fake a gap.
+    """
+    def in_band(scale: float) -> pd.Series:
+        return implied_vwap_in_band(rows["volume"] * scale, rows["amount"], rows["low"], rows["high"])
+
+    outside = in_band(1.0).eq(0.0)
     prices = rows[list(PRICES)]
     reason = pd.Series("", index=rows.index)
     checks = (
@@ -266,11 +275,12 @@ def split_quality(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[pd.Da
         ("null_or_non_positive_price", prices.isna().any(axis=1) | prices.le(0).any(axis=1)),
         ("ohlc", (rows["high"] < prices.max(axis=1)) | (rows["low"] > prices.min(axis=1))),
         ("no_turnover", ~(rows["volume"].gt(0) & rows["amount"].gt(0))),
-        ("unit", implied_vwap_in_band(rows["volume"], rows["amount"], rows["low"], rows["high"]).eq(0.0)),
+        ("unit", outside & (in_band(100.0).eq(1.0) | in_band(0.01).eq(1.0))),
     )
     for label, failed in checks:
         reason = reason.mask(reason.eq("") & failed, label)
     bad = reason.ne("")
+    rows = rows.assign(quality_status=rows["quality_status"].mask(outside, QUALITY_SUSPECT))
     return rows[~bad], rows[bad].assign(quarantine_reason=reason[bad])
 
 
@@ -428,6 +438,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                        "withheld": broken.to_dict("records")},
         "rows_filling_certified_last_session": int(good["trade_date"].eq(CERTIFIED_LAST).sum()),
         "quarantined_rows": quarantined["quarantine_reason"].value_counts().to_dict(),
+        "suspect_rows": int(good["quality_status"].eq(QUALITY_SUSPECT).sum()),
         "session_gaps": gaps["classification"].value_counts().to_dict(),
         "names_per_session": {str(d.date()): int(n) for d, n in per_session.items()},
         "snapshot_bars": args.allow_snapshot_bars,

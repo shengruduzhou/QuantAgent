@@ -139,6 +139,25 @@ def test_star_switching_to_lots_is_followed_not_mis_scaled():
     assert build(body=body).bars.set_index("symbol").loc["688981.SH", "volume"] == 32_908_600
 
 
+def _in_a_large_board(changes: dict[int, str]) -> pd.DataFrame:
+    """600519 edited inside a response where its board's unit stays proven."""
+    rows = eod.parse_rows([eod.RawPart(edit("sh600519", changes), CODES, AFTER_CLOSE)])
+    rows["trading_status"] = eod.classify(rows)
+    peers = rows[rows["symbol"].eq("601398.SH")]
+    rows = pd.concat([rows, *[peers] * 30], ignore_index=True)
+    return eod.scale_volumes(rows)[0].set_index("symbol").loc["600519.SH"]
+
+
+def test_one_row_in_another_unit_loses_its_volume():
+    row = _in_a_large_board({6: "3748800", 36: "3748800", 35: "1530.00/3748800/5685363588"})
+    assert pd.isna(row["volume"])
+
+
+def test_one_row_outside_its_range_without_a_unit_explanation_is_kept_and_marked():
+    row = _in_a_large_board({35: "1530.00/37488/4548290870", 37: "454829", 57: "454829.0870"})
+    assert row["volume"] == 3_748_800 and row["vwap_outside"]
+
+
 def test_a_silent_code_is_missing_not_halted():
     body = b"\n".join(l for l in BODY.split(b"\n") if not l.startswith(b"v_sh600519="))
     with pytest.raises(eod.SnapshotRefused) as caught:
