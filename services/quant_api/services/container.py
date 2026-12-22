@@ -23,7 +23,6 @@ from services.quant_api.services.operations_health import OperationsHealthServic
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
-from services.quant_api.services.vnpy_parity import VnpyParityService
 
 
 def _rebuild_index(indexer: RuntimeIndexer) -> None:
@@ -52,7 +51,6 @@ class ServiceContainer:
     strategies: StrategyService
     jobs: JobManager
     cleanup: RuntimeCleanupService
-    vnpy_parity: VnpyParityService
     governance: GovernanceService
     council: CouncilService
     operations: OperationsHealthService
@@ -106,7 +104,6 @@ class ServiceContainer:
                 connection_environment=connections.environment_for,
             ),
             cleanup=RuntimeCleanupService(resolved),
-            vnpy_parity=VnpyParityService(),
             governance=GovernanceService(resolved),
             council=CouncilService(resolved, fusion),
             operations=OperationsHealthService(resolved),

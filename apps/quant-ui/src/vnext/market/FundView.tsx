@@ -61,7 +61,7 @@ export function FundView(): JSX.Element {
         <>
           {query.data?.issues?.length ? <p className="market-note" role="note">部分数据没有取到：{query.data.issues.map((issue) => issue.message).join("；")}</p> : null}
           <div className="market-columns">
-            <MarketPanel title="净值" note={payload.symbol}>{nav.length ? <EChart option={option} className="market-chart" ariaLabel={`${payload.symbol} 单位净值与复权净值`} /> : <p>没有取到净值。</p>}</MarketPanel>
+            <MarketPanel title="净值" note={[rows("profile")[0]?.fund_name, payload.symbol].filter(Boolean).join(" · ")}>{nav.length ? <EChart option={option} className="market-chart" ariaLabel={`${payload.symbol} 单位净值与复权净值`} /> : <p>没有取到净值。</p>}</MarketPanel>
             <MarketPanel title="区间收益" note="同类平均与名次由数据方给出">{returns ? <DataTable label="区间收益" headers={["区间", "基金", "同类平均", "同类名次"]} numeric={[1, 2, 3]} rows={PERIODS.map(([key, label]) => {
               const own = numberOf(returns[`return_${key}`]);
               const peer = numberOf(returns[`peer_average_${key}`]);

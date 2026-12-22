@@ -247,28 +247,33 @@ class MarketDataService:
         }
 
     def market_intelligence(self) -> dict[str, Any]:
-        """Aggregate current market-observation capabilities used by Fuyao inspirations.
-
-        Each capability is isolated: one unavailable entitlement or empty upstream
-        dataset must not erase the rest of the workstation. Failures are returned
-        as explicit per-panel issues and are never replaced with synthetic rows.
-        """
-        provider = self._provider()
-        specs: dict[str, tuple[str, Mapping[str, Any] | None]] = {
-            "hotDay": ("/api/a-share/special-data/hot-stock-list", {"period": "day"}),
-            "hotHour": ("/api/a-share/special-data/hot-stock-list", {"period": "hour"}),
-            "skyrocketDay": ("/api/a-share/special-data/skyrocket-list", {"period": "day"}),
-            "skyrocketHour": ("/api/a-share/special-data/skyrocket-list", {"period": "hour"}),
-            "dragonAll": ("/api/a-share/special-data/dragon-tiger-list", {"board_type": "all"}),
-            "dragonOrg": ("/api/a-share/special-data/dragon-tiger-list", {"board_type": "org"}),
-            "dragonHotMoney": ("/api/a-share/special-data/dragon-tiger-list", {"board_type": "hot_money"}),
+        """The day's market observations, one vendor capability per panel."""
+        special = "/api/a-share/special-data"
+        return self._panels({
+            "hotDay": (f"{special}/hot-stock-list", {"period": "day"}),
+            "skyrocketDay": (f"{special}/skyrocket-list", {"period": "day"}),
+            "dragonAll": (f"{special}/dragon-tiger-list", {"board_type": "all"}),
             "limitPool": (
-                "/api/a-share/special-data/limit-up-pool",
+                f"{special}/limit-up-pool",
                 {"page": 1, "size": 200, "sort_field": "continue_day_cnt", "sort_dir": "desc"},
             ),
-            "limitLadder": ("/api/a-share/special-data/limit-up-ladder", None),
-            "anomalyList": ("/api/a-share/special-data/anomaly-analysis-list", None),
-        }
+            "limitLadder": (f"{special}/limit-up-ladder", None),
+            "anomalyList": (f"{special}/anomaly-analysis-list", None),
+        })
+
+    def fund_overview(self, symbol: str, *, fund_type: str) -> dict[str, Any]:
+        fund = {"fund_type": fund_type, "thscode": symbol.strip().upper()}
+        return {"symbol": fund["thscode"], **self._panels({
+            "profile": ("/api/fund/profile/detail", fund),
+            "nav": ("/api/fund/performance/nav", {**fund, "range": "fyear", "nav_type": "unit,adj"}),
+            "returns": ("/api/fund/performance/returns", fund),
+            "holdings": ("/api/fund/portfolio/holdings", fund),
+            "holders": ("/api/fund/holders/detail", {**fund, "merge_scope": "all"}),
+        })}
+
+    def _panels(self, specs: Mapping[str, tuple[str, Mapping[str, Any] | None]]) -> dict[str, Any]:
+        """Read each capability on its own: a missing one is an issue, never an empty panel."""
+        provider = self._provider()
         panels: dict[str, Any] = {}
         issues: list[dict[str, str]] = []
         for name, (path, params) in specs.items():
@@ -277,12 +282,7 @@ class MarketDataService:
             except ProviderUnavailable as exc:
                 panels[name] = None
                 issues.append({"panel": name, "endpoint": path, "message": str(exc)})
-        return {
-            "source": "hithink_fuyao",
-            "panels": panels,
-            "issues": issues,
-            "provenance": {name: path for name, (path, _) in specs.items()},
-        }
+        return {"panels": panels, "issues": issues}
 
 
 def _mapping_items(data: Mapping[str, Any]) -> list[dict[str, Any]]:

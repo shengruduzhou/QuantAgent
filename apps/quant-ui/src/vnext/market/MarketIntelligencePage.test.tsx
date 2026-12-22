@@ -61,6 +61,7 @@ describe("MarketIntelligencePage", () => {
 
   it("reads the documented fund fields and leaves an undisclosed period blank", async () => {
     open("/market-intelligence?view=funds", { "/market/funds/overview": { status: "available", data: { symbol: "510300.SH", panels: {
+      profile: { item: [{ fund_name: "沪深300ETF" }] },
       nav: { item: [{ nav_date: 1752595200000, unit_nav: 4.07, adj_nav: 1.9 }] },
       returns: { item: [{ return_year: 19.66, peer_average_year: 12, rank_year: 615, rank_total_year: 4754, return_week: null }] },
       holdings: { item: [{ stock_name: "贵州茅台", thscode: "600519.SH", hold_ratio: 4.67, end_date_ms: 1767110400000 }] },
@@ -70,6 +71,7 @@ describe("MarketIntelligencePage", () => {
     expect(within(returns).getByText("+19.66%")).toBeInTheDocument();
     expect(within(returns).getByText("615 / 4754")).toBeInTheDocument();
     expect(within(within(returns).getByText("近 1 周").closest("tr") as HTMLElement).getAllByText("—")).toHaveLength(3);
+    expect(screen.getByText("沪深300ETF · 510300.SH")).toBeInTheDocument();
     expect(screen.getByText("4.67%")).toBeInTheDocument();
     expect(screen.getByText("2025-12-31")).toBeInTheDocument();
   });
