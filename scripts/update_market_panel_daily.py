@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,8 @@ from quantagent.data.providers.st_pit import (
     load_historical_st_evidence,
     require_symbol_coverage,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from catchup_panel_chunked import tradability_flags, window_limit_rule  # noqa: E402
 
 
