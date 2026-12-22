@@ -119,7 +119,7 @@ def test_registrations_without_an_artifact_are_counted_not_listed(settings: ApiS
     _register(settings, "unrecorded", None)
     adapter = ModelAdapter(settings)
     rows = adapter.list()
-    assert [(row["version"], row["standing"]) for row in rows] == [("kept", "withdrawn")]
+    assert [(row["name"], row["standing"]) for row in rows] == [("kept", "withdrawn")]
     assert adapter.registrations_without_artifact == 3
 
 
@@ -130,12 +130,69 @@ def test_a_rescan_keeps_the_previous_index_until_it_is_complete(settings: ApiSet
     adapter = ModelAdapter(settings)
     wanted = adapter.list()[0]["id"]
     visible: list[bool] = []
-    discover = adapter._discover_deep_ft
+    discover = adapter._registered
 
-    def probe(found, represented) -> None:
+    def probe():
         visible.append(wanted in adapter._models)
-        discover(found, represented)
+        yield from discover()
 
-    monkeypatch.setattr(adapter, "_discover_deep_ft", probe)
+    monkeypatch.setattr(adapter, "_registered", probe)
     adapter.list()
     assert visible == [True]
+
+
+def _policy(settings: ApiSettings, name: str, **records: dict) -> None:
+    directory = settings.runtime_root / "models" / name
+    directory.mkdir(parents=True)
+    (directory / "policy.zip").write_bytes(b"policy")
+    for record, payload in records.items():
+        (directory / f"{record}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_a_model_judged_on_a_quarantined_window_is_withdrawn(settings: ApiSettings) -> None:
+    _policy(settings, "burned", strict_eval_2026={"window": "2026-01-05..2026-05-06", "strict_annualized": 1.9651})
+    _policy(settings, "clean", verdict={"window": "2024-01-02..2024-12-31", "verdict": "DO_NOT_ENABLE"})
+    _policy(settings, "never_judged", training_summary={"status": "passed", "timesteps": 1000})
+    rows = {row["name"]: row for row in ModelAdapter(settings).list()}
+    assert {name: row["standing"] for name, row in rows.items()} == {
+        "burned": "withdrawn", "clean": "failed", "never_judged": "unverified"}
+    assert "2025-09-01..2026-05-18" in rows["burned"]["standingReasons"][0]
+
+
+def test_a_withdrawn_rejection_still_says_it_was_rejected() -> None:
+    result = standing(RUN, quarantine_overlap=["2025-09-01..2026-05-18"], verdict="DO_NOT_ENABLE")
+    assert result["standingReasons"][-1] == "当时的裁决也是未通过"
+
+
+def test_the_environments_own_claim_is_not_a_model_result(settings: ApiSettings) -> None:
+    _policy(settings, "claimed", eval_2026={"annualized": 2.7499, "sharpe": 5.157})
+    adapter = ModelAdapter(settings)
+    assert adapter.detail(adapter.list()[0]["id"])["metrics"] == []
+
+
+def test_a_book_that_never_traded_reports_no_hit_rate(settings: ApiSettings) -> None:
+    directory = settings.runtime_root / "reports/dot"
+    directory.mkdir(parents=True)
+    (directory / "do_t_models.joblib").write_bytes(b"models")
+    (directory / "ev_backtest_report.json").write_text(json.dumps(
+        {"verdict": "DO_NOT_ENABLE", "metrics": {"executed_legs": 0, "hit_rate": 0.0, "turnover": 0.0}}))
+    adapter = ModelAdapter(settings)
+    assert [(item["label"], item["value"]) for item in adapter.detail(adapter.list()[0]["id"])["metrics"]] == [("成交笔数", 0)]
+
+
+def test_a_pickle_without_a_training_record_is_not_a_model(settings: ApiSettings) -> None:
+    directory = settings.runtime_root / "reports/risk"
+    directory.mkdir(parents=True)
+    (directory / "scores_h5.pkl").write_bytes(b"scores")
+    assert ModelAdapter(settings).list() == []
+
+
+def test_search_never_hides_that_a_hit_is_withdrawn(settings: ApiSettings) -> None:
+    from starlette.testclient import TestClient
+
+    from services.quant_api.app import create_app
+
+    _policy(settings, "burned_policy", verdict={"window": "2026-01-05..2026-05-06", "verdict": "PASS"})
+    groups = TestClient(create_app(settings)).get("/api/search", params={"q": "burned_policy"}).json()["data"]["groups"]
+    model = next(group for group in groups if group["type"] == "model")["items"][0]
+    assert (model["label"], model["standing"]) == ("burned_policy", "withdrawn")

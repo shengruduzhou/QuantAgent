@@ -60,9 +60,9 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
             for item in matching(svc.factors.list(), "name", "displayName", "description")
         ]),
         ("model", "模型", [
-            {"id": item["id"], "label": item.get("version") or item["id"], "detail": item.get("modelFamily") or item.get("modelType") or "",
+            {"id": item["id"], "label": item["name"], "detail": item["modelType"],
              "path": f"/models?{urlencode({'model': item['id']})}", "standing": item["standing"]}
-            for item in matching(svc.models.list(), "id", "version", "modelType", "modelFamily", "verdict")
+            for item in matching(svc.models.list(), "id", "name", "modelType")
         ]),
         ("backtest", "回测", [
             {"id": item["id"], "label": item.get("name") or item["id"], "detail": f"{item.get('startDate') or '未知'} 至 {item.get('endDate') or '未知'}",
@@ -616,63 +616,12 @@ def list_models(request: Request) -> dict:
     }] if missing else [])
 
 
-@router.get("/models/compare")
-def compare_models(request: Request, ids: str = Query("")) -> dict:
-    model_ids = [value for value in ids.split(",") if value]
-    if not model_ids:
-        return response({"models": [], "metricKeys": []}, status="empty")
-    try:
-        return response(services(request).models.compare(model_ids))
-    except KeyError as exc:
-        raise HTTPException(404, f"model not found: {exc.args[0]}")
-
-
 @router.get("/models/{model_id}")
 def get_model(request: Request, model_id: str) -> dict:
-    data = services(request).models.get(model_id)
-    if data is None:
-        raise HTTPException(404, "model not found")
-    return response(data)
-
-
-@router.get("/models/{model_id}/observability")
-def model_observability(request: Request, model_id: str) -> dict:
     try:
-        return response(services(request).models.observability(model_id))
+        return response(services(request).models.detail(model_id))
     except KeyError:
         raise HTTPException(404, "model not found")
-
-
-@router.get("/models/{model_id}/training-metrics")
-def model_training_metrics(request: Request, model_id: str) -> dict:
-    try:
-        data = services(request).models.training_metrics(model_id)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "model not found")
-
-
-@router.get("/models/{model_id}/feature-importance")
-def model_feature_importance(request: Request, model_id: str) -> dict:
-    try:
-        data = services(request).models.feature_importance(model_id)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "model not found")
-
-
-@router.get("/models/{model_id}/predictions")
-def model_predictions(request: Request, model_id: str, symbol: str | None = None, limit: int = Query(2_000, le=10_000)) -> dict:
-    try:
-        data = services(request).models.predictions(model_id, symbol=symbol, limit=limit)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "model not found")
-
-
-@router.get("/models/{model_id}/stocks/{symbol}/prediction-history")
-def model_stock_predictions(request: Request, model_id: str, symbol: str, limit: int = Query(2_000, le=10_000)) -> dict:
-    return model_predictions(request, model_id, symbol, limit)
 
 
 @router.get("/risk/rules")

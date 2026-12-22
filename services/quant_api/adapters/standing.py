@@ -11,6 +11,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
+from quantagent.backtest.quarantine import load_windows
 from services.quant_api.adapters.utils import read_json
 
 WITHDRAWN = "withdrawn"
@@ -37,6 +40,21 @@ def uses_legacy_panel(config: Mapping[str, Any]) -> bool:
     return any("data/v7/" in str(config.get(key) or "") for key in _INPUT_KEYS)
 
 
+def quarantine_overlap(start: object, end: object) -> list[str]:
+    """Every quarantined window an evaluation touches, as ``start..end``."""
+    if start is None and end is None:
+        return []
+    try:
+        first = pd.Timestamp(str(start)) if start is not None else None
+        last = pd.Timestamp(str(end)) if end is not None else None
+        return [
+            f"{window.start.date()}..{window.end.date()}" for window in load_windows()[0]
+            if (first is None or first <= window.end) and (last is None or last >= window.start)
+        ]
+    except (ValueError, TypeError):
+        return ["日期无法解析"]
+
+
 def standing(
     directory: Path,
     *,
@@ -60,9 +78,12 @@ def standing(
         reasons.append(f"评估窗口与隔离窗重叠（{'、'.join(quarantine_overlap)}）")
     if uses_legacy_panel(config or {}):
         reasons.append(REASON_LEGACY_PANEL)
+    rejected = verdict in {"FAIL", "DO_NOT_ENABLE"}
     if reasons:
+        if rejected:
+            reasons.append("当时的裁决也是未通过")
         return {"standing": WITHDRAWN, "standingReasons": reasons}
-    if verdict in {"FAIL", "DO_NOT_ENABLE"}:
+    if rejected:
         return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}

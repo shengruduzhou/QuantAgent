@@ -5,10 +5,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from services.quant_api.adapters.securities import SecurityDirectory
-from services.quant_api.adapters.standing import preregistered_verdict, standing
+from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     page_slice,
@@ -20,7 +18,6 @@ from services.quant_api.adapters.utils import (
 from services.quant_api.config import ApiSettings, safe_project_path, stable_id
 from services.quant_api.runtime_indexer import RuntimeIndexer
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
-from quantagent.backtest.quarantine import load_windows
 
 
 def _is_voided(directory: Path) -> bool:
@@ -43,21 +40,10 @@ def _evaluation_caveats(metrics: dict[str, Any], start: object, end: object) -> 
     holdout the evaluation window touches.
     """
     stamp = metrics.get("execution_timing_semantics")
-    overlap: list[str] = []
-    try:
-        windows, _ = load_windows()
-        if start is not None:
-            first = pd.Timestamp(str(start))
-            last = pd.Timestamp(str(end)) if end is not None else None
-            for window in windows:
-                if first <= window.end and (last is None or last >= window.start):
-                    overlap.append(f"{window.start.date()}..{window.end.date()}")
-    except (ValueError, TypeError):
-        overlap.append("unparseable_window")
     return {
         "timingSemantics": stamp or "unstamped_pre_timing_fix",
         "timingCanonical": stamp == EXECUTION_TIMING_SEMANTICS,
-        "quarantineOverlap": overlap,
+        "quarantineOverlap": quarantine_overlap(start, end),
     }
 
 

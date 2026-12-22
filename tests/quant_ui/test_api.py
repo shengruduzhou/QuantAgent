@@ -49,24 +49,10 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
         assert result.json()["status"] in {"ready", "partial", "empty"}
 
     models = request(app, "GET", "/api/models").json()["data"]
-    model_id = models[0]["id"]
-    for url in (
-        f"/api/models/{model_id}/observability",
-        f"/api/models/{model_id}/training-metrics",
-        f"/api/models/{model_id}/feature-importance",
-        f"/api/models/{model_id}/predictions",
-    ):
-        result = request(app, "GET", url)
-        assert result.status_code == 200, (url, result.text)
-
-    compare = request(
-        app,
-        "GET",
-        "/api/models/compare",
-        params={"ids": ",".join(item["id"] for item in models[:2])},
-    )
-    assert compare.status_code == 200
-    assert len(compare.json()["data"]["models"]) == 2
+    detail = request(app, "GET", f"/api/models/{models[0]['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["data"]["files"]
+    assert request(app, "GET", "/api/models/unknown").status_code == 404
 
 
 def test_factor_placeholder_returns_empty_not_error(quant_ui_settings) -> None:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 
-from services.quant_api.adapters.models import _metric_group
 from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.services.container import ServiceContainer
 
@@ -63,29 +62,20 @@ def test_factor_explanation_and_empty_independent_trades(quant_ui_settings) -> N
     assert services.factors.backtest("alpha001")["trades"] == []
 
 
-def test_model_and_do_t_adapters(quant_ui_settings) -> None:
+def test_models_carry_their_training_record(quant_ui_settings) -> None:
     services = ServiceContainer.create(quant_ui_settings)
+    models = {model["modelType"]: services.models.detail(model["id"]) for model in services.models.list()}
+    assert set(models) == {"ft_transformer", "ppo_policy", "do_t_model_bundle"}
 
-    models = services.models.list()
-    assert {model["modelFamily"] for model in models} >= {
-        "deep_alpha",
-        "reinforcement_learning",
-        "intraday_t_plus_one",
-    }
-    model = next(item for item in models if item["modelFamily"] == "deep_alpha")
-    assert services.models.training_metrics(model["id"])[0]["validationLoss"] == 0.2
-    assert services.models.predictions(model["id"], symbol="000001.SZ")
-    model_observability = services.models.observability(model["id"])
-    assert any(item["name"] == "metrics.json" for item in model_observability["evaluations"])
-    assert any(item["key"] == "total_return" for item in model_observability["metrics"])
-    assert any(item["name"] == "ft_transformer.pt" for item in model_observability["artifacts"])
-    assert model_observability["checkpoint"]["sizeBytes"] > 0
+    deep = models["ft_transformer"]
+    assert deep["name"] == "v8/deep/fixture_run/short_5d"
+    assert deep["trainingCurve"][0]["validationLoss"] == 0.2
+    assert next(item for item in deep["metrics"] if item["key"] == "max_drawdown")["value"] == -0.07
+    assert any(item["path"].endswith("ft_transformer.pt") and item["sizeBytes"] > 0 for item in deep["files"])
 
-    rl_model = next(item for item in models if item["modelFamily"] == "reinforcement_learning")
-    rl_observability = services.models.observability(rl_model["id"])
-    assert rl_observability["availability"]["predictions"] is True
-    assert services.models.predictions(rl_model["id"])[0]["symbol"] == "000001.SZ"
 
+def test_do_t_adapter(quant_ui_settings) -> None:
+    services = ServiceContainer.create(quant_ui_settings)
     source = next(item for item in services.do_t.list_sources() if item["name"] == "intraday_dot_factor_combo_fixture")
     analysis = services.do_t.analyze(source["id"], "000001.SZ")
     assert analysis["summary"]["pairCount"] == 1
@@ -168,13 +158,6 @@ def test_runtime_cleanup_requires_confirmation_and_writes_audit(quant_ui_setting
     assert not registry.exists()
     assert not smoke.exists()
     assert (quant_ui_settings.project_root / result["auditPath"]).exists()
-
-
-def test_model_metric_group_does_not_treat_diagnostics_as_ic() -> None:
-    assert _metric_group("diagnostics.total_rows") == "scale"
-    assert _metric_group("diagnostics.feature_count") == "scale"
-    assert _metric_group("metrics.rank_ic_mean") == "quality"
-    assert _metric_group("metrics.max_drawdown") == "risk"
 
 
 def test_runtime_cleanup_does_not_mark_new_qa_captures_as_stale(quant_ui_settings) -> None:
