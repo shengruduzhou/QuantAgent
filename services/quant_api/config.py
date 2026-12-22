@@ -9,6 +9,8 @@ from quantagent.config.paths import quant_paths
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+#: The one certified research dataset in force (docs/DATA.md).
+CERTIFIED_DATASET = Path("data/gold/full_universe_r29")
 
 
 @dataclass(frozen=True)

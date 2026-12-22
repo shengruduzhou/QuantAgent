@@ -113,13 +113,9 @@ def data_coverage(
 
 @router.get("/governance/status")
 def governance_status(request: Request) -> dict:
-    """Read-only operational governance surface (H-031): shadow/S4/U0/lineage.
-
-    Returns existence- and gate-level fields only; never candidate performance.
-    """
     data = services(request).governance.status()
-    ready = data["shadow"]["status"] == "ready" or data["u0"]["status"] == "ready"
-    return response(data, status="ready" if ready else "partial")
+    known = all(section["status"] == "ready" for section in data.values())
+    return response(data, status="ready" if known else "partial")
 
 
 @router.get("/operations/health")

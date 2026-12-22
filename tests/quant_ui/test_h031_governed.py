@@ -403,131 +403,87 @@ def test_stage_and_message_survive_parsing(quant_ui_settings) -> None:
     assert event["progress"] == pytest.approx(0.48)
 
 
-# --- governance surface: unavailable states ----------------------------------
-def test_governance_reports_unavailable_when_manifests_missing(empty_quant_ui_settings) -> None:
-    gov = GovernanceService(empty_quant_ui_settings)
-    status = gov.status()   # must not raise even with an empty runtime
-    assert status["shadow"]["status"] == "unavailable"
-    assert status["u0"]["status"] == "unavailable"
-    assert status["s4"]["status"] == "unavailable"
-    # 15 legacy U0/shadow/S4 commands + the 8 A-share data-foundation commands
-    command_ids = [c["commandId"] for c in status["governedCommands"]]
-    assert len(command_ids) == 23
-    for command_id in ("probe-ashare-capabilities", "build-u0-live-security-master",
-                       "acquire-u0-daily-bars", "build-u0-pit-intervals",
-                       "acquire-u0-intraday-bars", "assemble-u0-raw-panel",
-                       "validate-u0-data", "audit-u0-adjustment-forensics"):
-        assert command_id in command_ids
-    # every acquisition command must declare that it needs explicit network approval
-    by_id = {c["commandId"]: c for c in status["governedCommands"]}
-    for command_id in ("probe-ashare-capabilities", "acquire-u0-daily-bars",
-                       "acquire-u0-intraday-bars", "build-u0-live-security-master"):
-        assert by_id[command_id]["requiresNetwork"] is True
-    # the empty runtime must also report the foundation surface as unavailable
-    assert status["ashareFoundation"]["status"] == "unavailable"
+# --- governance surface -------------------------------------------------------
+def _registry(settings: ApiSettings, **changes) -> None:
+    record = {
+        "generated": "2026-12-22T18:45:01", "valid_shadow_days": 2, "required_days": 7,
+        "valid_dates": ["2026-07-21", "2026-07-22"], "ledger_chain_valid": True, "ledger_records_total": 11,
+        "fidelity_certificate_passes": True, "unblind_or_nonroutine_accesses": [],
+        "days": [{"trade_date": "2026-07-17", "valid_shadow_day": False, "invalid_reason": "a sharpe value"}],
+    }
+    path = settings.runtime_root / "paper/fresh_blind/shadow_day_registry.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({key: value for key, value in {**record, **changes}.items() if value is not None}))
 
 
-# --- governance surface: honest ready extraction -----------------------------
-def _write_governance_fixture(settings: ApiSettings, *, leak: bool = False) -> None:
-    root = settings.runtime_root
-    fb = root / "paper" / "fresh_blind"
-    fb.mkdir(parents=True, exist_ok=True)
-    (fb / "shadow_day_registry.json").write_text(json.dumps({
-        "valid_shadow_days": 2, "required_days": 7,
-        "valid_dates": ["2026-07-21", "2026-07-22"],
-        "ledger_chain_valid": True, "ledger_records_total": 11,
-        "fidelity_certificate_passes": True, "certificate_sha256": "37193bb82a477abc",
-        "unblind_or_nonroutine_accesses": [],
-        "days": [{"trade_date": "2026-07-17", "valid_shadow_day": False,
-                  "invalid_reason": ("leaked sharpe value" if leak else "data_status=FAILED")}],
-    }))
-    (fb / "shadow_accumulating_status.json").write_text(json.dumps(
-        {"next_expected_valid_date": "2026-07-23"}))
-    h030 = root / "reports" / "h030"
-    h030.mkdir(parents=True, exist_ok=True)
-    (h030 / "s4_readiness_certificate.json").write_text(json.dumps({
-        "decision": "S4_BATCH_REPLAY_READY", "exact_reproduction_vs_frozen_trace": True,
-        "deterministic_double_run": True, "archived_inputs_complete": True,
-        "refit_cutoffs_replayed": 26, "semantics_changed": False, "fresh_access": False,
-    }))
-    u0 = root / "data" / "u0"
-    u0.mkdir(parents=True, exist_ok=True)
-    # evidence-driven certificate shape produced by scripts/u0_audit.py
-    (u0 / "full_universe_readiness_certificate.json").write_text(json.dumps({
-        "data_readiness_state": "FULL_UNIVERSE_DATA_NOT_READY_COVERAGE",
-        "training_permitted": False,
-        "gate_pass": {"integration": True, "provider": True, "identity": True,
-                      "coverage": False, "quality": True, "pit": False},
-        "missing_evidence": [],
-        "evidence_sources": {"panel_manifest": "runtime/data/u0/panel/panel_manifest.json"},
-        "panel_sha256": "abc123",
-        "gates": {
-            "coverage": {"by_board": {"SH_Main": {"covered": 232, "total": 1848}},
-                         "by_status": {"delisted": {"covered": 16, "total": 361}},
-                         "boards_with_zero_coverage": ["STAR", "BSE"],
-                         "covered_securities": 2020, "master_securities": 5894,
-                         "coverage_share": 0.3427, "not_yet_acquired": 3874},
-            "identity": {"securities": 5894, "bse_current_920": 330, "bse_legacy_codes": 0,
-                         "delisted_in_master": 361, "symbol_normalisation": "PASS"},
-            "provider": {"serving_providers_by_family": {"daily_bars": ["tickflow"]},
-                         "families_without_provider": [],
-                         "fallback_providers_exercised": True,
-                         "fallback_provider_symbols_served": 128,
-                         "environment_blockers": []},
-            "quality": {"verdicts": {"adjustment_is_raw": "PASS"}, "failures": [],
-                        "not_run": [], "adjustment_method": "none (raw traded prices)",
-                        "volume_unit": "shares", "amount_unit": "CNY", "amount_coverage": 1.0},
-            "pit": {"field_availability": {"st_intervals": "BLOCKED_BY_DATA"},
-                    "blocked_fields": ["st_intervals"],
-                    "suspension_coverage_window": ["20251029", "20260724"]},
-        },
-    }))
-    (u0 / "panel").mkdir(parents=True, exist_ok=True)
-    (u0 / "panel" / "panel_manifest.json").write_text(json.dumps({
-        "serving_provider_counts": {"tickflow": 2020},
-        "quality_checks": {"rows": 2769268, "symbols": 2020, "min_date": "1990-12-19",
-                           "max_date": "2026-07-24", "session_gaps_suspended": 523,
-                           "session_gaps_unexplained": 44542},
-    }))
-    (u0 / "capability").mkdir(parents=True, exist_ok=True)
-    (u0 / "capability" / "provider_capability_matrix.json").write_text(json.dumps({
-        "probes": 71, "supported_probes": 32,
-        "providers_with_any_support": ["tickflow", "tencent", "sina"],
-        "serving_providers_by_family": {"daily_bars": ["tickflow", "tencent"], "l2_depth": []},
-        "families_without_any_provider": ["l2_depth"],
-        "blockers": [{"provider": "baostock", "dataset_family": "transport",
-                      "status": "BLOCKED_BY_ENVIRONMENT", "detail": "TCP 10030"}],
-        "environment": {"egress": "TCP 80/443 only"},
-    }))
+def _certificate(settings: ApiSettings, verdict: str = "PASS", **changes) -> None:
+    root = settings.runtime_root / "data/gold/full_universe_r29"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "quality_certificate.json").write_text(json.dumps({
+        "certificate": "FULL_UNIVERSE_GOLD_READY", "granted": True, "generated": "2026-10-03T18:51:58+00:00",
+        "rows": 10_561_245, "symbols": 5790, "date_range": ["2016-01-04", "2026-07-23"],
+        "quality": {"checks": [{"check": "labels_present", "verdict": "PASS"},
+                               {"check": "masks_present", "verdict": verdict}]}, **changes}))
+    (root / "manifest.json").write_text(json.dumps({"st_coverage_basis": {"uncovered": ["BJ", "SH"]}}))
 
 
-def test_governance_ready_extraction_has_no_performance(quant_ui_settings) -> None:
-    _write_governance_fixture(quant_ui_settings)
-    status = GovernanceService(quant_ui_settings).status()
-    assert status["shadow"]["validDays"] == 2
-    assert status["s4"]["decision"] == "S4_BATCH_REPLAY_READY"
-    assert status["u0"]["dataReadinessState"] == "FULL_UNIVERSE_DATA_NOT_READY_COVERAGE"
-    assert status["u0"]["trainingPermitted"] is False
-    assert status["u0"]["boardsAbsent"] == ["STAR", "BSE"]
-    # the surface reports measured coverage, declared units and the fallback fact
-    assert status["u0"]["coveredSecurities"] == 2020
-    assert status["u0"]["masterSecurities"] == 5894
-    assert status["u0"]["quality"]["volumeUnit"] == "shares"
-    assert status["u0"]["provider"]["fallbackProvidersExercised"] is True
-    assert status["u0"]["blockedPitFields"] == ["st_intervals"]
-    # the capability matrix surfaces a dataset family that no provider serves
-    foundation = status["ashareFoundation"]
-    assert foundation["status"] == "ready"
-    assert "l2_depth" in foundation["capability"]["familiesWithoutAnyProvider"]
-    assert foundation["capability"]["blockers"][0]["status"] == "BLOCKED_BY_ENVIRONMENT"
+def test_governance_is_unknown_without_records(empty_quant_ui_settings) -> None:
+    status = GovernanceService(empty_quant_ui_settings).status()
+    assert {name: section["status"] for name, section in status.items()} == {
+        "blindTest": "unknown", "dataset": "unknown"}
 
 
-def test_governance_guard_blocks_a_performance_leak(quant_ui_settings) -> None:
-    _write_governance_fixture(quant_ui_settings, leak=True)
+def test_governance_reads_the_current_records_not_the_july_smoke_certificate(quant_ui_settings) -> None:
+    smoke = quant_ui_settings.runtime_root / "data/gold/full_universe_smoke/training_slice_certificate.json"
+    smoke.parent.mkdir(parents=True)
+    smoke.write_text(json.dumps({"decision": "JULY", "training_permitted": True}))
+    _registry(quant_ui_settings)
+    service = GovernanceService(quant_ui_settings)
+    assert service.status()["dataset"]["status"] == "unknown"
+    _certificate(quant_ui_settings)
+    status = service.status()
+    assert "JULY" not in json.dumps(status)
+    assert status["blindTest"]["validDays"] == 2
+    assert status["blindTest"]["lastValidDate"] == "2026-07-22"
+    dataset = status["dataset"]
+    assert (dataset["checks"], dataset["failedChecks"]) == (2, [])
+    assert dataset["stUncoveredExchanges"] == ["BJ", "SH"]
+    # GOLD_READY permits training; formal research claims need RESEARCH_READY
+    assert (dataset["trainingPermitted"], dataset["researchClaimsPermitted"]) == (True, False)
+    _certificate(quant_ui_settings, verdict="UNKNOWN", certificate="FULL_UNIVERSE_RESEARCH_READY", granted=False)
+    dataset = service.status()["dataset"]
+    assert dataset["failedChecks"] == ["masks_present"]
+    assert (dataset["trainingPermitted"], dataset["researchClaimsPermitted"]) == (False, False)
+
+
+def test_an_unrecorded_access_audit_is_missing_not_zero(quant_ui_settings) -> None:
+    _registry(quant_ui_settings)
+    service = GovernanceService(quant_ui_settings)
+    assert service.status()["blindTest"]["nonRoutineAccesses"] == 0
+    _registry(quant_ui_settings, unblind_or_nonroutine_accesses=None)
+    assert service.status()["blindTest"]["nonRoutineAccesses"] is None
+
+
+def test_the_first_read_shows_the_current_panel_integrity(quant_ui_settings) -> None:
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 23, 1, tzinfo=timezone.utc)
+    _registry(quant_ui_settings)
+    service = GovernanceService(quant_ui_settings)
+    assert service.status(now)["blindTest"]["firstRead"]["panelIntegrity"] == "unknown"
+    check = {"id": "panel_integrity", "title": "Panel integrity", "status": "FAIL", "since": "2026-12-23",
+             "consecutive_failures": 1, "detail": ["PANEL_VENDOR_EMPTY_NO_EVIDENCE 4"]}
+    (quant_ui_settings.runtime_root / "paper/fresh_blind/health.json").write_text(json.dumps({
+        "schema_version": "fresh_health/1", "generated_at": "2026-12-22T18:30:00+09:00",
+        "stale_after": "2026-12-23T19:00:00+09:00", "overall": "FAIL", "checks": [check], "deadlines": []}))
+    assert service.status(now)["blindTest"]["firstRead"]["panelIntegrity"] == "failed"
+    overdue = datetime(2026, 12, 24, tzinfo=timezone.utc)
+    assert service.status(overdue)["blindTest"]["firstRead"]["panelIntegrity"] == "unknown"
+
+
+def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:
+    _registry(quant_ui_settings)
+    service = GovernanceService(quant_ui_settings)
+    service.status()  # a day's free-text reason is never copied, so it cannot leak
+    _certificate(quant_ui_settings, certificate="S1 Sharpe 1.2")
     with pytest.raises(PerformanceLeakError):
-        GovernanceService(quant_ui_settings).status()
-
-
-def test_unavailable_status_string_does_not_false_trip_leak_guard(empty_quant_ui_settings) -> None:
-    # "unavailable" contains the substring "nav"; the guard must use word bounds.
-    GovernanceService(empty_quant_ui_settings).status()  # must not raise
+        service.status()

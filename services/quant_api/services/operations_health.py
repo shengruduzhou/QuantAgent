@@ -23,7 +23,7 @@ from services.quant_api.adapters.pipeline_runs import (
     PipelineRunReader,
     read_healthcheck,
 )
-from services.quant_api.config import ApiSettings, project_relative
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 CHINA = ZoneInfo("Asia/Shanghai")
 #: docs/OPERATIONS.md section 1: the daily run starts 16:30 JST, the healthcheck
@@ -69,7 +69,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
                 (("data/u0/security_master_manifest.json", "generated"),), "reference"),
     DatasetSpec("research_gold", "认证研究集 r29", "训练与回测",
-                (("data/gold/full_universe_r29/dataset.parquet", "trade_date"),), "snapshot"),
+                ((f"{CERTIFIED_DATASET.as_posix()}/dataset.parquet", "trade_date"),), "snapshot"),
 )
 
 #: (pattern, code, what it means, next action, workstation path or None).
@@ -102,12 +102,22 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"STALE_DAILY_RECORD last=(\S+) age=(\d+)d", "最后一次运行是 {0}，已过 {1} 天"),
     (r"CALENDAR_EXPIRES (\S+) \((-?\d+) days\)", "交易日历到 {0} 为止，还剩 {1} 天"),
     (r"CALENDAR_PROVISIONAL from ([\d-]+)", "{0} 起的交易日还没有交易所公告支持"),
-    (r"EVIDENCE_NEVER_READ (\w+)", "{0} 从未完整读取"),
-    (r"EVIDENCE_STALE (\w+) as of (\S+)", "{0} 只更新到 {1}"),
+    (r"CALENDAR_CONFLICT", "交易日历的两个来源互相矛盾"),
+    (r"CALENDAR_VENDOR_ERROR", "交易日历的行情商来源读取失败"),
+    (r"CALENDAR_UNREADABLE", "交易日历读不出来"),
+    (r"(?:PANEL_FRESHNESS_UNKNOWN|PANEL_INTEGRITY_UNMEASURED) (\w+)", "这项检查没有做成（{0}）"),
+    (r"EVIDENCE_READ_FAILED halts (\w+) refused: the read lacks (\d+) known halts", "{0}停复牌登记的新结果少了 {1} 条已知停牌，没有采用"),
+    (r"EVIDENCE_READ_FAILED halts (\w+) ([\d-]+): (\w+)", "{0}停复牌登记 {1} 读取失败（{2}）"),
+    (r"EVIDENCE_REFUSED delistings", "退市登记的新结果没有采用"),
+    (r"EVIDENCE_NEVER_READ (\w+)", "{0}从未完整读取"),
+    (r"EVIDENCE_STALE (\w+) as of (\S+)", "{0}只更新到 {1}"),
     (r"FIDELITY_CERT_MISSING_OR_FAILING", "打分一致性证书缺失或没有通过"),
+    (r"AUTO_REMEDIATION_TIMEOUT \S+ after (\d+)s", "自动补数超过 {0} 秒没有完成"),
+    (r"HEALTHCHECK_CRASHED (\w+)", "健康检查自己出错了（{0}），其余检查没有做"),
 )
 
-_REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记"}
+_REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记",
+              "SSE": "沪市", "SZSE": "深市"}
 _CHECK_LABELS = {
     "ledger_chain": "账本哈希链",
     "daily_run_recent": "当日是否运行",

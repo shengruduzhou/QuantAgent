@@ -208,6 +208,27 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     assert [row["id"] for row in pipeline["healthcheck"]["findings"]] == ["daily_run", "exchange_evidence"]
 
 
+@pytest.mark.parametrize(("detail", "text"), [
+    ("PANEL_VENDOR_EMPTY_NO_EVIDENCE 4 (MISSING_UNEXPLAINED)", "4 只股票供应商返回空，且没有停牌证据"),
+    ("PANEL_INTERIOR_HOLES_UNEXPLAINED 809 (27 symbols)", "27 只股票共有 809 个无法解释的缺失交易日"),
+    ("EVIDENCE_NEVER_READ halts_SZSE", "深市停复牌登记从未完整读取"),
+    ("EVIDENCE_STALE delistings as of 2026-12-01", "退市登记只更新到 2026-12-01"),
+    ("EVIDENCE_READ_FAILED halts SZSE 2026-04: ConnectionError: SZSE page 1: HTTPConnectionPool(host='x')",
+     "深市停复牌登记 2026-04 读取失败（ConnectionError）"),
+    ("EVIDENCE_READ_FAILED halts SSE refused: the read lacks 3 known halts: 600000.SH@2026-06-01",
+     "沪市停复牌登记的新结果少了 3 条已知停牌，没有采用"),
+    ("PANEL_FRESHNESS_UNKNOWN FileNotFoundError: x", "这项检查没有做成（FileNotFoundError）"),
+    ("SOMETHING_NEW 7", "SOMETHING_NEW 7"),
+])
+def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
+    service: OperationsHealthService, detail: str, text: str,
+) -> None:
+    _record(service, "2026-12-22")
+    _healthcheck(service, _check("exchange_evidence", "WARN", detail))
+    finding = service.view(NOW)["pipeline"]["healthcheck"]["findings"][0]
+    assert finding["details"] == [{"text": text, "raw": detail}]
+
+
 def test_the_reader_accepts_what_the_healthcheck_writes(
     service: OperationsHealthService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
