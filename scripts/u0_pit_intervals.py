@@ -485,9 +485,13 @@ def cmd_halts(args: argparse.Namespace) -> int:
             covered = max(pd.Timestamp(r["as_of"]) for r in report.values())
             _atomic_parquet(pd.DataFrame({"trade_date": pd.date_range(args.start, covered)}),
                             out_dir / "covered_sessions.parquet")
+    manifest = out_dir / "suspension_manifest.json"
+    last_read = json.loads(manifest.read_text()).get("last_read", {}) if manifest.exists() else {}
+    last_read.update({exchange: r["as_of"] for exchange, r in report.items()})
     payload = {"dataset": "suspension_exchange", "exchanges": report, "errors": errors,
+               "last_read": last_read,          # last complete register read per exchange
                "intervals": int(len(intervals)), "generated": _now()}
-    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out_dir / "suspension_manifest.json")
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), manifest)
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     lock.close()
     if not report:
