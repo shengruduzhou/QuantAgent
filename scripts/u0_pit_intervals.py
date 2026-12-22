@@ -3,8 +3,9 @@
 
 Sub-commands (all resumable, all writing provenance with every row):
 
-``calendar``    exchange trading calendar (Sina, 1990-12-19 onward). Required to
-                tell a missing session apart from a halted one.
+``calendar``    exchange trading calendar (Sina, 1990-12-19 onward), extended past
+                the vendor's last year from the SSE closure notice or, until that
+                is out, provisionally from the State Council holiday notice.
 ``factors``     cumulative backward-adjustment factor series per symbol (Sina).
                 A factor step IS an ex-rights event, so this doubles as the
                 machine-readable corporate-action identity.
@@ -14,6 +15,9 @@ Sub-commands (all resumable, all writing provenance with every row):
                 report, folded into ``(symbol, start, end)`` intervals. Each
                 snapshot carries the halt's own start date, so intervals are
                 vendor-dated rather than inferred from bar gaps.
+``halts``       the exchanges' own dated halt registers (SZSE + SSE), complete per
+                security where ``suspension`` only keeps the latest halt.
+``delistings``  SSE + SZSE delisting registers.
 ``st``          risk-warning (ST / *ST) state. The current state comes from the
                 exchange instrument name; dated episodes are folded out of the
                 SZSE short-name register. Exchanges with no dated register are
@@ -43,10 +47,12 @@ import pandas as pd
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from quantagent.data.ashare import calendar_notices, exchange_halts  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.ashare.session_gaps import fold_suspension_snapshots  # noqa: E402
 from quantagent.data.ashare.sources import SinaSource  # noqa: E402
+from quantagent.data.ashare.symbols import SymbolError, identify  # noqa: E402
 
 OUT = REPO / "runtime/data/u0/pit"
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
@@ -64,6 +70,11 @@ def _load_master() -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+#: cmd_calendar exit codes
+EXIT_CALENDAR_CONFLICT = 4            # sources disagree; table untouched
+EXIT_CALENDAR_NOTHING_FETCHED = 5     # neither the vendor nor a notice answered
+
+
 def calendar_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None:
     """A refresh may extend the calendar, never shrink or rewrite its past."""
     old = set(pd.to_datetime(existing["trade_date"]).dt.normalize())
@@ -81,29 +92,112 @@ def calendar_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None
     return None
 
 
-def cmd_calendar(args: argparse.Namespace) -> int:
-    import akshare as ak
+def _notice_years(calendar: pd.DataFrame, today: pd.Timestamp) -> list[int]:
+    """Years a notice could still add or upgrade: everything after the confirmed
+    rows, up to next year (official notices never look further ahead)."""
+    confirmed = calendar.loc[~calendar_notices.is_derived(calendar), "trade_date"].max()
+    return list(range(pd.Timestamp(confirmed).year + 1, today.year + 2))
 
-    raw = ak.tool_trade_date_hist_sina()
-    dates = pd.to_datetime(raw.iloc[:, 0], errors="coerce").dropna()
-    frame = pd.DataFrame({
-        "trade_date": dates.values, "exchange": "SSE_SZSE", "is_open": True,
-        "source": "akshare.tool_trade_date_hist_sina", "source_endpoint": "sina trading calendar",
-        "retrieved_at": _now(), "available_at": dates.dt.strftime("%Y-%m-%d").values,
-        "quality_status": "OK",
-    }).sort_values("trade_date").reset_index(drop=True)
-    OUT.mkdir(parents=True, exist_ok=True)
-    existing_path = OUT / "trading_calendar.parquet"
-    if existing_path.exists():
-        problem = calendar_regression(pd.read_parquet(existing_path), frame)
-        if problem:
-            raise SystemExit(f"refusing to overwrite the trading calendar: {problem}")
-    frame.to_parquet(OUT / "trading_calendar.parquet", index=False)
-    payload = {"rows": int(len(frame)), "first": str(frame["trade_date"].min().date()),
-               "last": str(frame["trade_date"].max().date()),
-               "source": "akshare.tool_trade_date_hist_sina", "generated": _now()}
-    (OUT / "trading_calendar_manifest.json").write_text(json.dumps(payload, indent=2))
-    print(json.dumps(payload, indent=2))
+
+def _official_notices(client, calendar: pd.DataFrame, today: pd.Timestamp,
+                      raw_dir: Path) -> tuple[list, list[str]]:
+    """Best available notice per year (exchange before State Council)."""
+    notices, errors = [], []
+    for year in _notice_years(calendar, today):
+        for fetch in (calendar_notices.fetch_exchange_notice,
+                      calendar_notices.fetch_state_council_notice):
+            try:
+                found = fetch(client, year)
+            except (ConnectionError, calendar_notices.CalendarNoticeError) as exc:
+                errors.append(f"{fetch.__name__}({year}): {type(exc).__name__}: {str(exc)[:200]}")
+                continue
+            if found is None:
+                errors.append(f"{fetch.__name__}({year}): not published yet")
+                continue
+            notice, raw = found
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_text(raw, raw_dir / f"{notice.tier}_{year}_{notice.raw_sha256[:12]}.html")
+            notices.append(notice)
+            break
+    return notices, errors
+
+
+def cmd_calendar(args: argparse.Namespace) -> int:
+    """Refresh the trading calendar: vendor (Sina) rows, then official notices.
+
+    Confirmed rows are never rewritten. A disagreement between sources leaves the
+    table untouched, is recorded in the manifest (``conflict``, read by the FRESH
+    healthcheck) and exits non-zero.
+    """
+    out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "trading_calendar.parquet"
+    source = Path(args.calendar) if getattr(args, "calendar", None) else OUT / "trading_calendar.parquet"
+    existing = pd.read_parquet(source) if source.exists() else None
+    today = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize()
+
+    vendor, vendor_error = None, None
+    try:
+        import akshare as ak
+
+        raw = ak.tool_trade_date_hist_sina()
+        dates = pd.to_datetime(raw.iloc[:, 0], errors="coerce").dropna()
+        if not len(dates):
+            raise ValueError("vendor returned no dates")
+        vendor = pd.DataFrame({
+            "trade_date": dates.values, "exchange": "SSE_SZSE", "is_open": True,
+            "source": "akshare.tool_trade_date_hist_sina", "source_endpoint": "sina trading calendar",
+            "retrieved_at": _now(), "available_at": dates.dt.strftime("%Y-%m-%d").values,
+            "quality_status": "OK",
+        }).sort_values("trade_date").reset_index(drop=True)
+    except Exception as exc:  # noqa: BLE001 - the official notices do not depend on the vendor
+        vendor_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+    if existing is None:
+        if vendor is None:
+            raise SystemExit(f"no calendar on disk and the vendor failed: {vendor_error}")
+        existing, vendor = vendor, None
+
+    conflict, actions, notices, errors = None, [], [], []
+    table = existing
+    try:
+        table, actions = calendar_notices.merge_calendar(existing, vendor, [])
+        notices, errors = _official_notices(HttpClient(timeout=25, max_attempts=3), table, today,
+                                            out_dir / "_calendar_notices")
+        table, more = calendar_notices.merge_calendar(table, None, notices)
+        actions += more
+    except (calendar_notices.CalendarConflict, calendar_notices.CalendarNoticeError) as exc:
+        conflict, table, actions = f"{type(exc).__name__}: {exc}", existing, []
+    regression = calendar_regression(existing, table)
+    if regression and conflict is None:
+        conflict, table, actions = f"regression: {regression}", existing, []
+
+    if actions or not path.exists():
+        if path.exists():
+            backup = path.with_name(f"trading_calendar.pre_{datetime.now():%Y%m%dT%H%M%S}.parquet")
+            _atomic_parquet(pd.read_parquet(path), backup)
+        _atomic_parquet(table, path)
+    payload = {
+        "rows": int(len(table)), "first": str(table["trade_date"].min().date()),
+        "last": str(table["trade_date"].max().date()),
+        "source": " + ".join(sorted(table["source"].astype(str).unique())),
+        "rows_by_quality": {str(k): int(v) for k, v in
+                            table["quality_status"].value_counts().items()},
+        "horizon": calendar_notices.calendar_horizon(table, today),
+        "actions": actions, "conflict": conflict, "vendor_error": vendor_error,
+        "notices": [n.summary() for n in notices], "notice_lookups": errors, "generated": _now(),
+    }
+    if not notices:      # keep the provenance of a year derived on an earlier run
+        previous = out_dir / "trading_calendar_manifest.json"
+        if previous.exists():
+            payload["notices"] = json.loads(previous.read_text()).get("notices", [])
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False),
+                 out_dir / "trading_calendar_manifest.json")
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if conflict:
+        print(f"CALENDAR_CONFLICT: {conflict}; the table was NOT changed", file=sys.stderr)
+        return EXIT_CALENDAR_CONFLICT
+    if vendor_error and not notices:
+        return EXIT_CALENDAR_NOTHING_FETCHED
     return 0
 
 
@@ -233,6 +327,8 @@ def _cmd_suspension_locked(args: argparse.Namespace, out_dir: Path) -> int:
     # --out-dir writes a NEW versioned artifact (staging + intervals + manifest)
     # instead of the live U0 tables; the calendar is still read from OUT.
     end = pd.Timestamp(args.end) if getattr(args, "end", None) else today
+    # a calendar that ends early means "nothing left to fetch", not "refreshed"
+    calendar_notices.require_covers(calendar, min(today, end))
     dates = [d for d in dates if d <= end]
     staging = out_dir / "_suspension"
     staging.mkdir(parents=True, exist_ok=True)
@@ -309,6 +405,216 @@ def _cmd_suspension_locked(args: argparse.Namespace, out_dir: Path) -> int:
         return EXIT_SUSPENSION_NOTHING_FETCHED
     if missing:
         return EXIT_SUSPENSION_PARTIAL
+    return 0
+
+
+# ---------------------------------------------------------------------------
+#: A register window is final once it was read this many days after its end.
+HALT_WINDOW_SETTLE_DAYS = 5
+
+
+def _halt_windows(start: pd.Timestamp, today: pd.Timestamp) -> list[tuple[str, str]]:
+    months = pd.period_range(start.to_period("M"), today.to_period("M"), freq="M")
+    return [(str(m.start_time.date()), str(m.end_time.date())) for m in months]
+
+
+def _settled_halt_month(path: Path, exchange: str, end: str) -> dict | None:
+    """A stored month read after it closed; None if it must be asked for (again)."""
+    if not path.exists():
+        return None
+    cached = json.loads(path.read_text())
+    if pd.Timestamp(cached["retrieved_at"]).tz_localize(None) \
+            < pd.Timestamp(end) + pd.Timedelta(days=HALT_WINDOW_SETTLE_DAYS):
+        return None
+    try:
+        exchange_halts.validate_month(exchange, cached["records"], end=end,
+                                      retrieved_at=cached["retrieved_at"])
+    except exchange_halts.HaltRegisterError:
+        return None
+    return cached
+
+
+def _reject_halt_months(raw_dir: Path, exchange: str, windows: list[tuple[str, str]],
+                        lost_starts: pd.Series) -> None:
+    """Set aside the stored months a known halt is missing from, so they are read again."""
+    starts = pd.to_datetime(lost_starts)
+    # a halt announced on a month's last afternoon starts on the next session
+    first, last = starts.min() - pd.Timedelta(days=10), starts.max()
+    for lo, hi in windows:
+        path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
+        if pd.Timestamp(hi) >= first and pd.Timestamp(lo) <= last and path.exists():
+            os.replace(path, path.with_suffix(".rejected.json"))
+
+
+def cmd_halts(args: argparse.Namespace) -> int:
+    """Exchange halt registers (SZSE + SSE) folded into dated halt intervals.
+
+    One raw file per exchange and month; closed months are read once, the rest
+    again on every run. An exchange that cannot be read, or whose read lacks a
+    halt the current table holds for the same period, keeps its previous intervals, and the run exits non-zero.
+    """
+    out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT / "suspension_exchange"
+    raw_dir = out_dir / "_register"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    lock = open(out_dir / ".suspension.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        print(f"another halt-register refresh holds {out_dir}/.suspension.lock; skipped")
+        return EXIT_SUSPENSION_LOCKED
+    client = HttpClient(timeout=25, max_attempts=4)
+    today = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize()
+    deadline = time.monotonic() + args.max_minutes * 60
+    target = out_dir / "suspension_intervals.parquet"
+    existing = pd.read_parquet(target) if target.exists() else None
+    # a month this read cannot speak for yet (the 1st, before the open) is not asked
+    windows = [(lo, hi) for lo, hi in _halt_windows(pd.Timestamp(args.start), today)
+               if pd.Timestamp(lo) <= exchange_halts.register_as_of(_now())]
+    frames, report, errors = [], {}, []
+    for exchange, fetch in exchange_halts.FETCH.items():
+        payloads = []
+        for lo, hi in windows:
+            path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
+            cached = _settled_halt_month(path, exchange, hi)
+            if cached is None:
+                try:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("time budget reached")
+                    cached = {"exchange": exchange, "start": lo, "end": hi, "retrieved_at": _now(),
+                              "records": fetch(client, lo, hi)}
+                    exchange_halts.validate_month(exchange, cached["records"], end=hi,
+                                                  retrieved_at=cached["retrieved_at"])
+                    _atomic_text(json.dumps(cached, ensure_ascii=False), path)
+                except (ConnectionError, TimeoutError, exchange_halts.HaltRegisterError) as exc:
+                    errors.append(f"{exchange} {lo[:7]}: {type(exc).__name__}: {str(exc)[:200]}")
+                    break                 # a blocked host only stays blocked longer if hammered
+            payloads.append(cached)
+        if len(payloads) < len(windows) or not windows:
+            continue                      # a hole in an event log cannot be replayed
+        # an open halt is only known up to the oldest read of the newest window
+        read_at = payloads[-1]["retrieved_at"]
+        as_of = exchange_halts.register_as_of(read_at)
+        payloads.sort(key=lambda p: p["retrieved_at"])
+        records = [r for p in payloads for r in p["records"]]
+        try:
+            folded = exchange_halts.FOLD[exchange](records, as_of=as_of, retrieved_at=read_at)
+        except exchange_halts.HaltRegisterError as exc:
+            errors.append(f"{exchange} fold: {str(exc)[:200]}")
+            continue
+        if existing is not None:
+            lost = exchange_halts.lost_intervals(exchange, existing, folded,
+                                                 start=windows[0][0], as_of=as_of)
+            if len(lost):
+                named = [f"{r.symbol}@{pd.Timestamp(r.effective_start).date()}"
+                         for r in lost.itertuples()]
+                errors.append(f"{exchange} refused: the read lacks {len(lost)} known halts: "
+                              f"{', '.join(named)}")
+                _reject_halt_months(raw_dir, exchange, windows, lost["effective_start"])
+                continue
+        frames.append(folded)
+        report[exchange] = {"records": len(records), "intervals": int(len(folded)),
+                            "open_halts": int(folded["halt_open"].sum()), "as_of": str(as_of.date()),
+                            "window": [windows[0][0], str(as_of.date())]}
+    if len(report) < len(exchange_halts.FETCH) and existing is not None:
+        frames.append(existing[~existing["source"].isin([exchange_halts.SOURCE[e] for e in report])])
+    intervals = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if len(intervals):
+        _atomic_parquet(intervals, target)
+        # An interval never runs past its own exchange's last read, so coverage up
+        # to the newest read cannot turn an unread session into a halt.
+        if report:
+            covered = max(pd.Timestamp(r["as_of"]) for r in report.values())
+            _atomic_parquet(pd.DataFrame({"trade_date": pd.date_range(args.start, covered)}),
+                            out_dir / "covered_sessions.parquet")
+    manifest = out_dir / "suspension_manifest.json"
+    last_read = json.loads(manifest.read_text()).get("last_read", {}) if manifest.exists() else {}
+    last_read.update({exchange: r["as_of"] for exchange, r in report.items()})
+    payload = {"dataset": "suspension_exchange", "exchanges": report, "errors": errors,
+               "last_read": last_read,          # last complete register read per exchange
+               "intervals": int(len(intervals)), "generated": _now(),
+               # from the rows, so exchange_halts.SEEDED stays visible while such rows remain
+               "quality_status": {} if intervals.empty else {
+                   source: {str(k): int(n) for k, n in status.value_counts().items()}
+                   for source, status in intervals.groupby("source")["quality_status"]}}
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), manifest)
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    lock.close()
+    if not report:
+        return EXIT_SUSPENSION_NOTHING_FETCHED
+    return EXIT_SUSPENSION_PARTIAL if errors else 0
+
+
+# ---------------------------------------------------------------------------
+def delisting_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None:
+    """A refresh may add delistings, never drop or re-date a known one."""
+    old = existing.set_index("symbol")["effective_start"].dropna().astype(str).str[:10]
+    fresh = new.set_index("symbol")["effective_start"].dropna().astype(str).str[:10]
+    old, fresh = old.groupby(level=0).max(), fresh.groupby(level=0).max()
+    gone = sorted(set(old.index) - set(fresh.index))
+    if gone:
+        return f"{len(gone)} known delistings would disappear, e.g. {gone[:3]}"
+    moved = sorted(s for s in old.index if old[s] != fresh[s])
+    if moved:
+        return f"{len(moved)} delisting dates changed, e.g. {moved[0]} {old[moved[0]]} -> {fresh[moved[0]]}"
+    return None
+
+
+def cmd_delistings(args: argparse.Namespace) -> int:
+    """SSE + SZSE delisting registers (security, delisting date).
+
+    The delisting date is the day the security leaves the board, not its last
+    trading day: none of the 361 dated U0 names traded on it.
+    """
+    import akshare as ak
+
+    out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT / "delisting_fresh"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    now, frames = _now(), []
+    for name, call, column in (
+            ("stock_info_sh_delist", lambda: ak.stock_info_sh_delist(symbol="全部"), "暂停上市日期"),
+            ("stock_info_sz_delist", lambda: ak.stock_info_sz_delist(symbol="终止上市公司"),
+             "终止上市日期")):
+        try:
+            raw = call()
+            code = next(c for c in raw.columns if "代码" in c)
+            dates = pd.to_datetime(raw[column], errors="coerce")
+        except Exception as exc:  # noqa: BLE001 - one missing register makes the union unusable
+            print(f"{name} failed: {type(exc).__name__}: {str(exc)[:200]}")
+            return EXIT_SUSPENSION_NOTHING_FETCHED
+        frame = pd.DataFrame({"code": raw[code].astype(str).str.zfill(6), "effective_start": dates})
+        frame["source"] = f"akshare.{name}"
+        frames.append(frame.dropna(subset=["effective_start"]))
+    table = pd.concat(frames, ignore_index=True)
+    symbols = []
+    for value in table["code"]:
+        try:
+            symbols.append(identify(value).symbol)
+        except SymbolError:
+            symbols.append(None)
+    table["symbol"] = symbols
+    table = table.dropna(subset=["symbol"]).drop_duplicates(["symbol", "effective_start"])
+    table["effective_start"] = table["effective_start"].dt.strftime("%Y-%m-%d")
+    table["effective_end"], table["status"] = None, "delisted"
+    table["available_at"], table["retrieved_at"] = table["effective_start"], now
+    table["quality_status"] = "OK"
+    target, problem, accepted_at = out_dir / "delisting_intervals.parquet", None, now
+    if target.exists():
+        current = pd.read_parquet(target)
+        problem = delisting_regression(current, table)
+        if problem:
+            accepted_at = str(current["retrieved_at"].max())
+    if problem is None:
+        _atomic_parquet(table.sort_values(["effective_start", "symbol"]).reset_index(drop=True), target)
+    payload = {"dataset": "delisting_intervals", "rows": int(len(table)),
+               "last": str(table["effective_start"].max()), "refused": problem,
+               "accepted_at": accepted_at,      # read behind the table in force
+               "sources": sorted(table["source"].unique()), "generated": now}
+    _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out_dir / "delisting_manifest.json")
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if problem:
+        print(f"refusing to overwrite the delisting table: {problem}", file=sys.stderr)
+        return EXIT_CALENDAR_CONFLICT
     return 0
 
 
@@ -487,17 +793,18 @@ def cmd_st(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cmd", choices=["calendar", "factors", "dividends", "suspension", "st"])
+    parser.add_argument("cmd", choices=["calendar", "factors", "dividends", "suspension", "halts",
+                                        "delistings", "st"])
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--max-minutes", type=float, default=60.0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--start", default="2010-01-01")
     parser.add_argument("--end", default=None, help="suspension: last snapshot date (default today)")
     parser.add_argument("--calendar", default=None,
-                        help="suspension: trading calendar parquet (default runtime/data/u0/pit)")
+                        help="trading calendar parquet to read (default runtime/data/u0/pit)")
     parser.add_argument("--out-dir", default=None,
-                        help="suspension: write a new versioned artifact here instead of "
-                             "runtime/data/u0/pit (staging, intervals, manifest)")
+                        help="calendar/suspension/halts/delistings: write a new versioned "
+                             "artifact here instead of the live tables")
     args = parser.parse_args()
     if not args.allow_network:
         print("refusing to run: --allow-network was not confirmed")
@@ -505,7 +812,8 @@ def main() -> int:
     load_repo_env()
     OUT.mkdir(parents=True, exist_ok=True)
     return {"calendar": cmd_calendar, "factors": cmd_factors, "dividends": cmd_dividends,
-            "suspension": cmd_suspension, "st": cmd_st}[args.cmd](args)
+            "suspension": cmd_suspension, "halts": cmd_halts,
+            "delistings": cmd_delistings, "st": cmd_st}[args.cmd](args)
 
 
 if __name__ == "__main__":

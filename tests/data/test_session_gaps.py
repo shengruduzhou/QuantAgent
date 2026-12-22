@@ -177,12 +177,13 @@ def test_fresh_books_panel_gets_evidenced_suspension_rows(tmp_path, monkeypatch)
     _halt(HELD, SESSIONS[3], SESSIONS[3]).to_parquet(pit / "suspension_intervals.parquet")
     monkeypatch.setattr(module, "CALENDAR", calendar)
     monkeypatch.setattr(module, "SUSPENSION_DIRS", [pit])
-    monkeypatch.setattr(module, "DELISTINGS", tmp_path / "absent.parquet")
+    monkeypatch.setattr(module, "DELISTINGS", [tmp_path / "absent.parquet"])
 
     out, report = module.with_suspension_rows(_panel(), SESSIONS[0])
     assert len(out) == len(_panel()) + 1
     assert report["by_classification"] == {"SUSPENDED": 1, "MISSING_UNEXPLAINED": 1}
-    assert report["unexplained"] == [f"{HELD}@{SESSIONS[4].date()}"]
+    day = str(SESSIONS[4].date())
+    assert report["unexplained"] == {HELD: {"sessions": 1, "first": day, "last": day}}
 
 
 def test_integrity_is_not_current_when_holes_or_unverified_st_exist() -> None:
@@ -282,3 +283,41 @@ def test_integrity_names_vendor_empty_symbols() -> None:
                              expected_universe=_master(), vendor_empty=["600001.SH"])
     assert report["status"] == "INCOMPLETE"
     assert "VENDOR_EMPTY_NO_EVIDENCE 1 (MISSING_UNEXPLAINED)" in report["problems"]
+
+
+def test_exchange_register_explains_a_halt_eastmoney_overwrote(tmp_path) -> None:
+    """Cycle 33 root cause: Eastmoney keeps only the latest halt per security."""
+    latest = _halt(HELD, SESSIONS[6], SESSIONS[6])             # the later halt won
+    register = _halt(HELD, SESSIONS[3], SESSIONS[4]).assign(evidence="exchange_halt_register")
+    for name, table in (("exchange", register), ("eastmoney", latest)):
+        (tmp_path / name).mkdir()
+        table.to_parquet(tmp_path / name / "suspension_intervals.parquet")
+        pd.DataFrame({"trade_date": SESSIONS}).to_parquet(tmp_path / name / "covered_sessions.parquet")
+    gaps = find_session_gaps(_panel(), SESSIONS)
+
+    def classify(*names):
+        intervals, covered = load_suspension_evidence([tmp_path / n for n in names])
+        return classify_session_gaps(gaps, suspension_intervals=intervals, snapshot_dates=covered)
+    assert set(classify("eastmoney")["classification"]) == {GAP_UNEXPLAINED}
+    both = classify("exchange", "eastmoney")
+    assert set(both["classification"]) == {GAP_SUSPENDED}
+    assert set(both["evidence"]) == {"exchange_halt_register"}
+
+
+def test_a_daily_snapshot_is_one_more_evidence_directory(tmp_path) -> None:
+    day = SESSIONS[3]
+    _halt(HELD, day, day).assign(evidence="eod_quote_snapshot").to_parquet(
+        tmp_path / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": [day]}).to_parquet(tmp_path / "covered_sessions.parquet")
+    intervals, covered = load_suspension_evidence([tmp_path])
+    out = classify_session_gaps(find_session_gaps(_panel(), SESSIONS),
+                                suspension_intervals=intervals, snapshot_dates=covered)
+    assert list(out["classification"]) == [GAP_SUSPENDED, GAP_UNEXPLAINED]
+    assert list(out["evidence"]) == ["eod_quote_snapshot", "outside_halt_snapshot_window"]
+
+
+def test_the_delisting_day_itself_is_not_a_missing_session() -> None:
+    panel = _panel(hole_days=(6, 7))
+    out = classify_session_gaps(find_session_gaps(panel, SESSIONS), suspension_intervals=None,
+                                snapshot_dates=SESSIONS, delisting_dates={HELD: SESSIONS[6]})
+    assert list(out["classification"]) == [GAP_DELISTED, GAP_DELISTED]
