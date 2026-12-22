@@ -2,7 +2,7 @@
 """Whole-market end-of-day snapshot: raw payload, bars, dated evidence, manifest.
 
   capture    take tonight's quotes (~15 requests), validate, publish one session;
-  reconcile  compare a published session with TickFlow bars (rule ENG_EOD1) and
+  reconcile  compare a published session with TickFlow bars (rule ENG_EOD2) and
              append the result to the ledger;
   status     published sessions and the acceptance state derived from the ledger.
 
@@ -12,11 +12,14 @@ Layout under ``runtime/data/u0/eod_snapshots/``:
                                  also kept when the capture is refused)
   published/<session>/           daily_bars.parquet, security_evidence.parquet,
                                  manifest.json; appears atomically or not at all
-  refused/                       one JSON with every reason per refused capture
+  refused/                       one JSON with every reason per run that published
+                                 nothing on a trading day, crashes included
   reconciliation/                append-only ledger
 
 A published session is immutable: rerunning verifies its hashes and makes no
-request. Snapshot bars feed no panel until ENG_EOD1 is ACCEPTED.
+request. The vendor's answers are stored before anything is judged, because a
+session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD2 is
+ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
 allowed; 4 refused; 5 published files damaged; 73 another run holds the lock.
@@ -30,6 +33,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -43,7 +47,7 @@ from quantagent.config.paths import quant_paths  # noqa: E402
 
 U0 = quant_paths().data_root / "u0"
 
-from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod  # noqa: E402
+from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions  # noqa: E402
 
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -70,14 +74,19 @@ def open_sessions() -> pd.DatetimeIndex:
 
 
 def published_sessions() -> list[pd.Timestamp]:
-    return sorted(pd.Timestamp(p.parent.name) for p in (_root() / "published").glob("*/manifest.json"))
+    # `.2026-12-22.tmp-123` is a publication that was killed, not a session.
+    return sorted(pd.Timestamp(p.parent.name) for p in (_root() / "published").glob("*/manifest.json")
+                  if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.parent.name))
 
 
 def verify_published(session: pd.Timestamp) -> list[str]:
     folder = _root() / "published" / f"{session.date()}"
-    manifest = json.loads((folder / "manifest.json").read_text())
-    return [name for name in FILES
-            if not (folder / name).exists() or _sha(folder / name) != manifest["files"][name]["sha256"]]
+    try:
+        recorded = {name: json.loads((folder / "manifest.json").read_text())["files"][name]["sha256"]
+                    for name in FILES}
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["manifest.json"]
+    return [name for name in FILES if not (folder / name).exists() or _sha(folder / name) != recorded[name]]
 
 
 def load_published(session: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -88,39 +97,93 @@ def load_published(session: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
     return tuple(pd.read_parquet(folder / name) for name in FILES)  # type: ignore[return-value]
 
 
-def expected_universe(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[dict[str, str], set[str], dict]:
-    """Names on the newest dated instrument list plus everything live last time.
+def published_hash(session: pd.Timestamp) -> str:
+    """One hash over the published files as they are on disk now."""
+    folder = _root() / "published" / f"{session.date()}"
+    return hashlib.sha256("".join(_sha(folder / name) if (folder / name).exists() else "-"
+                                  for name in FILES).encode()).hexdigest()
 
-    The list is what makes new listings enter; the previous live set is what makes
-    a silent disappearance visible. A list older than the previous session could
-    miss a listing without anyone noticing, so it is refused.
-    """
+
+def instrument_lists() -> list[tuple[pd.Timestamp, Path]]:
     files = sorted((U0 / "pit/_st_forward/instrument_snapshots").glob("instruments_*.parquet"))
-    dated = [(pd.Timestamp(p.stem.split("_")[1][:8]), p) for p in files]
-    dated = [(day, p) for day, p in dated if day <= session]
+    return [(pd.Timestamp(p.stem.split("_")[1][:8]), p) for p in files]
+
+
+def expected_universe(session: pd.Timestamp, sessions: pd.DatetimeIndex
+                      ) -> tuple[dict[str, str], set[str], pd.DataFrame | None, dict, list[str]]:
+    """(expected names, previously live, previous evidence, provenance, problems).
+
+    The newest dated instrument list makes new listings enter; the previous live set
+    makes a silent disappearance visible. A list older than the previous session could
+    miss a listing, so it is a problem. Problems are returned, not raised: the quotes
+    are captured and stored first, then the snapshot is refused.
+    """
+    problems = []
     previous = sessions[sessions < session][-1]
+    dated = [(day, p) for day, p in instrument_lists() if day <= session]
     if not dated or dated[-1][0] < previous:
-        raise eod.SnapshotRefused([f"no instrument list dated {previous.date()} or later "
-                                   f"(newest: {dated[-1][1].name if dated else None})"])
-    day, path = dated[-1]
-    listed = pd.read_parquet(path)
-    listed = listed[listed["instrument_type"].eq("stock")]
-    expected = dict(zip(listed["symbol"].astype(str), listed["name"].astype(str)))
+        problems.append(f"no instrument list dated {previous.date()} or later "
+                        f"(newest: {dated[-1][1].name if dated else None})")
+    expected: dict[str, str] = {}
+    if dated:
+        listed = pd.read_parquet(dated[-1][1])
+        listed = listed[listed["instrument_type"].eq("stock")]
+        expected = dict(zip(listed["symbol"].astype(str), listed["name"].astype(str)))
+    evidence = None
     before = [s for s in published_sessions() if s < session]
-    if before:
+    if before and (damaged := verify_published(before[-1])):
+        problems.append(f"previous published session {before[-1].date()} fails its hashes: {damaged}")
+    elif before:
         evidence = load_published(before[-1])[1]
+    if evidence is not None:
         reference, origin = set(evidence["symbol"]), f"published {before[-1].date()}"
     else:
         master = pd.read_parquet(U0 / "security_master.parquet")
         keep = master["status"].eq("listed") & master["security_type"].eq("A_share")
         reference, origin = set(master.loc[keep, "symbol"].astype(str)), "security_master 2026-07-26"
+    provenance = {"instrument_list": dated[-1][1].name if dated else None,
+                  "instrument_list_same_day": bool(dated and dated[-1][0] == session),
+                  "instruments": len(expected), "reference": origin}
     for symbol in reference:
         expected.setdefault(symbol, "")
-    return expected, reference, {"instrument_list": path.name, "instrument_list_same_day": bool(day == session),
-                                 "instruments": int(len(listed)), "reference": origin}
+    return expected, reference, evidence, provenance, problems
 
 
-def write_raw(parts: list[eod.RawPart], session: pd.Timestamp) -> Path:
+def delisting_dates() -> dict[str, pd.Timestamp]:
+    """Dated delistings: the daily refreshed exchange registers over the July table."""
+    out: dict[str, pd.Timestamp] = {}
+    for path in (U0 / "pit/delisting_intervals.parquet", U0 / "pit/delisting_fresh/delisting_intervals.parquet"):
+        if path.exists():
+            table = pd.read_parquet(path)
+            dates = pd.to_datetime(table["effective_start"], errors="coerce")
+            out.update({str(s): d for s, d in zip(table["symbol"], dates) if pd.notna(d)})
+    return out
+
+
+def halt_register(session: pd.Timestamp) -> dict[str, frozenset[str]]:
+    """Names halted on ``session`` per exchange whose register was completely read for it."""
+    folder = U0 / "pit/suspension_exchange"
+    if not (folder / "suspension_manifest.json").exists():
+        return {}
+    last_read = json.loads((folder / "suspension_manifest.json").read_text()).get("last_read", {})
+    table = pd.read_parquet(folder / "suspension_intervals.parquet")
+    active = table[pd.to_datetime(table["effective_start"]).le(session)
+                   & pd.to_datetime(table["effective_end"]).ge(session)]
+    return {exchange_halts.SUFFIX[exchange]: frozenset(
+                active.loc[active["source"].eq(exchange_halts.SOURCE[exchange]), "symbol"])
+            for exchange, day in last_read.items() if pd.Timestamp(day) >= session}
+
+
+def status_evidence(session: pd.Timestamp, previous: pd.DataFrame | None) -> eod.StatusEvidence:
+    def names(*states: str) -> frozenset[str]:
+        return frozenset() if previous is None else frozenset(
+            previous.loc[previous["trading_status"].isin(states), "symbol"])
+
+    return eod.StatusEvidence(delisting_dates(), halt_register(session), names(*eod.TRADING_STATES),
+                              names(eod.HALTED, eod.TRADED_THEN_HALTED))
+
+
+def write_raw(parts: list[eod.RawPart], session: pd.Timestamp, failures: list[str] = ()) -> Path:
     folder = _root() / "captures" / f"{session.date()}" / f"{dt.datetime.now(CST):%H%M%S}"
     tmp = folder.with_name(f".{folder.name}.tmp-{os.getpid()}")
     tmp.mkdir(parents=True)
@@ -130,7 +193,8 @@ def write_raw(parts: list[eod.RawPart], session: pd.Timestamp) -> Path:
         (tmp / name).write_bytes(gzip.compress(part.body, mtime=0))
         entries.append({"file": name, "sha256": hashlib.sha256(part.body).hexdigest(), "bytes": len(part.body),
                         "requested": list(part.requested), "retrieved_at": part.retrieved_at})
-    _dump({"source": eod.SOURCE, "source_endpoint": eod.ENDPOINT, "encoding": "gbk", "parts": entries},
+    _dump({"source": eod.SOURCE, "source_endpoint": eod.ENDPOINT, "encoding": "gbk",
+           "failed_requests": list(failures), "parts": entries},
           tmp / "manifest.json")
     os.rename(tmp, folder)
     return folder
@@ -141,7 +205,7 @@ def read_raw(folder: Path) -> list[eod.RawPart]:
     for entry in json.loads((folder / "manifest.json").read_text())["parts"]:
         body = gzip.decompress((folder / entry["file"]).read_bytes())
         if hashlib.sha256(body).hexdigest() != entry["sha256"]:
-            raise SystemExit(f"{folder / entry['file']} does not match its recorded hash")
+            raise eod.SnapshotRefused([f"{folder / entry['file']} does not match its recorded hash"])
         parts.append(eod.RawPart(body, tuple(entry.get("requested", ())), entry["retrieved_at"]))
     return parts
 
@@ -161,22 +225,27 @@ def publish(snapshot: eod.Snapshot, session: pd.Timestamp, raw: Path, universe: 
            "raw_capture": str(raw.relative_to(U0) if raw.is_relative_to(U0) else raw),
            "raw_manifest_sha256": _sha(raw / "manifest.json"), "files": files,
            "universe": universe, "validation": snapshot.report,
-           "panel_use": "FORBIDDEN until ENG_EOD1 is ACCEPTED"}, tmp / "manifest.json")
+           "panel_use": "FORBIDDEN until ENG_EOD2 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
     os.rename(tmp, folder)          # fails if the session already exists: immutable
     return folder
 
 
+def _refuse(session: pd.Timestamp, now: dt.datetime, reasons: list[str], raw: Path | None = None,
+            report: dict | None = None) -> int:
+    """Every run that should have published and did not leaves a record."""
+    folder = _root() / "refused"
+    folder.mkdir(parents=True, exist_ok=True)
+    _dump({"session": str(session.date()), "reasons": reasons, "raw_capture": raw, "report": report or {},
+           "at": now.isoformat(timespec="seconds")}, folder / f"{session.date()}_{now:%Y%m%dT%H%M%S}.json")
+    print(f"REFUSED {session.date()}:")
+    for reason in reasons:
+        print(f"  - {reason[:400]}")
+    return 4
+
+
 def cmd_capture(args: argparse.Namespace) -> int:
     now = dt.datetime.now(CST)
-    today = pd.Timestamp(now.date())
-    session = pd.Timestamp(args.session) if args.session else today
-    sessions = open_sessions()
-    if session > sessions[-1]:
-        print(f"REFUSED: {session.date()} is beyond the trading calendar ({sessions[-1].date()}); extend it")
-        return 4
-    if session not in sessions:
-        print(f"{session.date()} is not a trading session; nothing to do")
-        return 0
+    session = pd.Timestamp(args.session) if args.session else pd.Timestamp(now.date())
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     lock = open(root / ".capture.lock", "w")
@@ -185,35 +254,51 @@ def cmd_capture(args: argparse.Namespace) -> int:
     except BlockingIOError:
         print("another capture holds the lock")
         return 73
-    if (root / "published" / f"{session.date()}" / "manifest.json").exists():
+    raw: list[Path] = []
+    try:
+        return _capture(args, session, now, raw)
+    except eod.SnapshotRefused as exc:
+        return _refuse(session, now, exc.reasons, raw[0] if raw else None, exc.report)
+    except Exception as exc:  # noqa: BLE001 - a crash must leave a record like any other refusal
+        return _refuse(session, now, [f"{type(exc).__name__}: {exc}"], raw[0] if raw else None)
+
+
+def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, raw: list[Path]) -> int:
+    """``raw`` receives the stored capture, so that a later failure can name it."""
+    sessions = open_sessions()
+    if session > sessions[-1]:
+        raise eod.SnapshotRefused([f"beyond the trading calendar ({sessions[-1].date()}); extend it"])
+    if session not in sessions:
+        print(f"{session.date()} is not a trading session; nothing to do")
+        return 0
+    for leftover in (_root() / "published").glob(".*.tmp-*"):     # killed runs; the lock is held
+        shutil.rmtree(leftover)
+    if (_root() / "published" / f"{session.date()}").exists():
         damaged = verify_published(session)
         print(f"{session.date()} already published; hashes {'DAMAGED ' + str(damaged) if damaged else 'verified'}")
         return 5 if damaged else 0
-    raw: Path | None = None
-    try:
-        expected, reference, universe = expected_universe(session, sessions)
-        if args.from_raw:
-            raw = Path(args.from_raw).resolve()
-            parts = read_raw(raw)
-        else:
-            if not args.allow_network:
-                print("refusing to capture: --allow-network was not confirmed")
-                return 2
-            clock = eod.check_capture_clock(session, [now.isoformat()])
-            if clock:                       # do not spend requests on a capture that must be refused
-                raise eod.SnapshotRefused(clock)
-            parts = eod.TencentEodSource().capture(expected)
-            raw = write_raw(parts, session)
-        snapshot = eod.build_snapshot(parts, session, expected=expected, reference=reference)
-    except eod.SnapshotRefused as exc:
-        (root / "refused").mkdir(exist_ok=True)
-        _dump({"session": str(session.date()), "reasons": exc.reasons, "raw_capture": raw, "report": exc.report,
-               "at": now.isoformat(timespec="seconds")}, root / "refused" / f"{session.date()}_{now:%Y%m%dT%H%M%S}.json")
-        print(f"REFUSED {session.date()}:")
-        for reason in exc.reasons:
-            print(f"  - {reason[:400]}")
-        return 4
-    folder = publish(snapshot, session, raw, universe)
+    if not args.from_raw:
+        if not args.allow_network:
+            print("refusing to capture: --allow-network was not confirmed")
+            return 2
+        clock = eod.check_capture_clock(session, [now.isoformat()])
+        if clock:                           # do not spend requests on a capture that must be refused
+            raise eod.SnapshotRefused(clock)
+    expected, reference, previous, universe, problems = expected_universe(session, sessions)
+    if args.from_raw:
+        raw.append(Path(args.from_raw).resolve())
+        parts = read_raw(raw[0])
+    else:
+        parts, failures = eod.TencentEodSource().capture(expected)
+        raw.append(write_raw(parts, session, failures))
+        universe["failed_requests"] = failures
+        if not parts:
+            problems = [*problems, *failures]
+    if problems:
+        raise eod.SnapshotRefused(problems)
+    snapshot = eod.build_snapshot(parts, session, expected=expected, reference=reference,
+                                  status=status_evidence(session, previous))
+    folder = publish(snapshot, session, raw[0], universe)
     report = snapshot.report
     print(json.dumps({"published": str(folder), "session": report["session"], "states": report["states"],
                       "completeness": report["completeness"], "missing_live": report["missing_live"],
@@ -223,29 +308,70 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ledger_path() -> Path:
+    return _root() / "reconciliation" / f"{eod_reconcile.RULE_ID}_ledger.jsonl"
+
+
 def _ledger() -> list[dict]:
-    path = _root() / "reconciliation" / "ENG_EOD1_ledger.jsonl"
+    path = _ledger_path()
     return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
 
 
 def acceptance_state() -> dict:
-    return eod_reconcile.acceptance(_ledger(), open_sessions())
+    return eod_reconcile.acceptance(_ledger(), open_sessions(), {d: published_hash(d) for d in published_sessions()})
+
+
+def passing_sessions() -> dict[pd.Timestamp, dict]:
+    """Sessions that passed ENG_EOD2 themselves and are unchanged since."""
+    return eod_reconcile.passing_sessions(_ledger(), {d: published_hash(d) for d in published_sessions()})
+
+
+def staging_window(staging: Path) -> tuple[pd.Timestamp, pd.Timestamp]:
+    match = re.fullmatch(r"tickflow_ext_(\d{8})_(\d{8})", staging.name)
+    if not match:
+        raise SystemExit(f"{staging} is not a u0_extend_panel.py staging directory")
+    return pd.Timestamp(match.group(1)), pd.Timestamp(match.group(2))
+
+
+def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame | None, str | None]:
+    """TickFlow's list taken after the close and before the next session's 09:00.
+
+    Its limit prices belong to the session that closed: the 06:00 JST list of
+    2026-12-22 still carried the limits of 2026-12-21.
+    """
+    following = sessions[sessions > session]
+    if not len(following):
+        return None, None
+    for _, path in instrument_lists():
+        table = pd.read_parquet(path)
+        taken = pd.Timestamp(table["retrieved_at"].iloc[0]).tz_convert("Asia/Shanghai").tz_localize(None)
+        if session + eod.EARLIEST_QUOTE_CST < taken < following[0] + pd.Timedelta(hours=9):
+            return table[table["instrument_type"].eq("stock")], path.name
+    return None, None
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
     session = pd.Timestamp(args.session)
     snapshot, evidence = load_published(session)
     staging = Path(args.bars).resolve()
+    start, end = staging_window(staging)
+    if not start < session <= end:
+        # Names without a bar would look absent from TickFlow, and a failure is permanent.
+        raise SystemExit(f"{staging.name} does not cover {session.date()} and the session before it")
     ledger = pd.read_csv(staging.with_name(f"{staging.name}_ledger.csv"))
     bars = load_partitions(staging)
     # Only a request the vendor answered, with rows or explicitly without, is evidence of absence.
     asked = set(ledger.loc[ledger["retry_class"].isin(["OK", "EMPTY"]), "symbol"]) | set(bars["symbol"])
-    result = eod_reconcile.reconcile_session(snapshot, evidence, bars, asked)
-    result.update({"bars": str(staging), "snapshot_sha256": _sha(_root() / "published" / f"{session.date()}" / FILES[0]),
+    gone = {s for s, day in delisting_dates().items() if day <= session}
+    instruments, list_name = closing_instrument_list(session, open_sessions())
+    result = eod_reconcile.reconcile_session(
+        snapshot, evidence, bars, asked, instruments=instruments,
+        register={suffix: names - gone for suffix, names in halt_register(session).items()})
+    result.update({"bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session),
                    "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
-    folder = _root() / "reconciliation"
-    folder.mkdir(exist_ok=True)
-    with open(folder / "ENG_EOD1_ledger.jsonl", "a") as handle:
+    path = _ledger_path()
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "a") as handle:
         handle.write(json.dumps(result, ensure_ascii=False) + "\n")
     print(json.dumps({**result, "acceptance": acceptance_state()}, indent=2, ensure_ascii=False))
     return 0 if result["passed"] else 4

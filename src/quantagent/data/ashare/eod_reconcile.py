@@ -1,8 +1,12 @@
-"""ENG_EOD1: does the Tencent EOD snapshot reproduce TickFlow daily bars?
+"""ENG_EOD2: does the Tencent EOD snapshot reproduce TickFlow daily bars?
 
 Thresholds and the acceptance rule are pre-registered in
-``docs/research/preregistrations/ENG_EOD1_preregistration.md`` and must not be
+``docs/research/preregistrations/ENG_EOD2_preregistration.md`` and must not be
 edited here without a new registration.
+
+``reconcile_session`` only measures: it returns complete name lists and counts.
+``judge`` turns them into a verdict, and is applied again whenever the ledger is
+read, so a stored "passed" is never what admits a session.
 """
 
 from __future__ import annotations
@@ -11,47 +15,93 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import pandas as pd
 
-from quantagent.data.ashare.symbols import identify
+from quantagent.data.ashare.eod_snapshot import HALTED, TRADED_THEN_HALTED, name_marks
+from quantagent.data.ashare.symbols import ALL_BOARDS, identify
 
-RULE_ID = "ENG_EOD1"
+RULE_ID = "ENG_EOD2"
 PRICE_TOLERANCE = 0.005
-MIN_OHLC_MATCH = 0.999
 VOLUME_TOLERANCE_SHARES = 100.0
 AMOUNT_TOLERANCE_CNY = 10_000.0
 AMOUNT_TOLERANCE_REL = 1e-4
-MIN_QUANTITY_MATCH = 0.995
-MAX_PRESENCE_GAP = 0.001
-FULL_COVERAGE = 0.99
+MAX_QUANTITY_MISMATCHES = 3
+MAX_ABSENT_IN_TICKFLOW = 3
+MAX_NOT_FETCHED = 5
+MIN_LIMITS_COMPARED = 0.99
 REQUIRED_SESSIONS = 20
+REGISTERS = ("SH", "SZ")            # the BSE publishes no halt register
 CONVENTIONS = ("including_after_hours", "excluding_after_hours")
 
 
-def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.DataFrame,
-                      asked: Iterable[str]) -> dict[str, Any]:
-    """Compare one session. ``bars`` is TickFlow; ``asked`` is every name it answered for.
+def _differs(left: pd.Series, right: pd.Series) -> pd.Series:
+    return ~((left - right).abs() < PRICE_TOLERANCE)        # a missing value differs
 
-    ``asked`` separates "TickFlow has no bar for this session" from "we never
-    asked": only the first is a disagreement.
+
+def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.DataFrame,
+                      asked: Iterable[str], *, register: Mapping[str, Iterable[str]] | None = None,
+                      instruments: pd.DataFrame | None = None) -> dict[str, Any]:
+    """Compare one session.
+
+    ``bars`` is TickFlow's window, earlier sessions included (they carry the previous
+    close). ``asked`` is every name it answered for: it separates "no bar for this
+    session" from "never asked". ``register`` maps an exchange suffix to the names its
+    halt register shows for the session, delisted names removed; an exchange that was
+    not read is absent. ``instruments`` is TickFlow's list taken after the close.
     """
     sessions = set(pd.to_datetime(snapshot["trade_date"])) | set(pd.to_datetime(evidence["trade_date"]))
     if len(sessions) != 1:
         raise ValueError(f"one session expected, got {sorted(sessions)}")
     session = sessions.pop()
-    bars = bars[pd.to_datetime(bars["trade_date"]).eq(session) & bars["volume"].gt(0)]
+    dates = pd.to_datetime(bars["trade_date"])
+    before = bars[dates < session].sort_values("trade_date").groupby("symbol")["close"].last()
+    bars = bars[dates.eq(session) & bars["volume"].gt(0)]
     if bars["symbol"].duplicated().any():
         raise ValueError("duplicate TickFlow bars for the session")
     asked = set(asked) | set(bars["symbol"])
     traded = snapshot[snapshot["symbol"].isin(asked)]
-    halted = set(evidence.loc[evidence["trading_status"].eq("HALTED"), "symbol"])
     both = traded.merge(bars, on="symbol", suffixes=("", "_tf"), validate="one_to_one")
-    n = len(both)
 
-    price_ok = pd.concat([(both[c] - both[f"{c}_tf"]).abs() < PRICE_TOLERANCE
-                          for c in ("open", "high", "low", "close")], axis=1).all(axis=1)
-    boards = both["symbol"].map(lambda s: identify(s).board)
-    volume_ok = pd.Series(False, index=both.index)
-    amount_ok = pd.Series(False, index=both.index)
+    price_bad = pd.concat([_differs(both[c], both[f"{c}_tf"])
+                           for c in ("open", "high", "low", "close")], axis=1).any(axis=1)
+    quantity_bad, convention = _quantities(both)
+
+    states = evidence.set_index("symbol")["trading_status"]
+    halted = set(states.index[states.eq(HALTED)])
+    live = set(states.index)
+    limits, risk = _limits_and_names(evidence, instruments)
+    limit_bad = set(limits.index[limits["differs"].astype(bool)])
+    previous = both.set_index("symbol")["prev_close"].to_frame("prev_close").join(before.rename("before"))
+    unanchored = previous.index[previous["before"].isna()]
+    moved = previous.index[_differs(previous["prev_close"], previous["before"]) & previous["before"].notna()]
+    confirmed = set(limits.index) - limit_bad       # the same limits imply the same reference price
+
+    entry = {
+        "rule": RULE_ID, "session": str(session.date()), "live": len(live),
+        "snapshot_traded": int(len(snapshot)), "compared": int(len(both)), "convention": convention,
+        "not_fetched": sorted(live - asked),
+        "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
+        "quantity_mismatch": sorted(both.loc[quantity_bad, "symbol"]),
+        "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),
+        "only_tickflow": sorted(set(bars["symbol"]) - set(snapshot["symbol"]) - halted),
+        "halted": sorted(halted), "halted_compared": len(halted & asked),
+        "halted_with_bar": sorted(halted & set(bars["symbol"])),
+        "traded_then_halted": sorted(states.index[states.eq(TRADED_THEN_HALTED)]),
+        "register": {suffix: sorted(names) for suffix, names in sorted((register or {}).items())},
+        "prev_close_compared": int(previous["before"].notna().sum()),
+        "prev_close_without_earlier_bar": sorted(unanchored),
+        "prev_close_moved": sorted(moved),
+        "prev_close_unconfirmed": sorted(set(moved) - confirmed),
+        "limits_compared": int(len(limits)), "limit_mismatch": sorted(limit_bad),
+        "risk_mark_mismatch": risk,
+    }
+    checks, full = judge(entry)
+    return {**entry, "checks": checks, "full": full, "passed": all(checks.values())}
+
+
+def _quantities(both: pd.DataFrame) -> tuple[pd.Series, dict[str, str]]:
+    """(volume or amount differs, the one after-hours convention of each board)."""
+    bad = pd.Series(True, index=both.index)
     convention: dict[str, str] = {}
+    boards = both["symbol"].map(lambda s: identify(s).board)
     for board, index in both.groupby(boards).groups.items():
         group = both.loc[index]
         results = {}
@@ -59,44 +109,51 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
             drop = 0.0 if name == CONVENTIONS[0] else 1.0
             volume = group["volume"] - drop * group["after_hours_volume"].fillna(0)
             amount = group["amount"] - drop * group["after_hours_amount"].fillna(0)
-            v = (volume - group["volume_tf"]).abs() <= VOLUME_TOLERANCE_SHARES
             limit = (group["amount_tf"].abs() * AMOUNT_TOLERANCE_REL).clip(lower=AMOUNT_TOLERANCE_CNY)
-            results[name] = (v, (amount - group["amount_tf"]).abs() <= limit)
-        convention[board] = max(CONVENTIONS, key=lambda c: results[c][0].sum() + results[c][1].sum())
-        volume_ok.loc[index], amount_ok.loc[index] = results[convention[board]]
+            results[name] = (((volume - group["volume_tf"]).abs() <= VOLUME_TOLERANCE_SHARES)
+                             & ((amount - group["amount_tf"]).abs() <= limit))
+        convention[board] = max(CONVENTIONS, key=lambda c: results[c].sum())
+        bad.loc[index] = ~results[convention[board]]
+    return bad, convention
 
-    halted_with_bar = sorted(halted & set(bars["symbol"]))
-    only_snapshot = sorted(set(traded["symbol"]) - set(bars["symbol"]))
-    only_tickflow = sorted(set(bars["symbol"]) - set(snapshot["symbol"]) - halted)
-    presence_gap = (len(only_snapshot) + len(only_tickflow)) / max(len(traded), 1)
 
-    def rate(flags: pd.Series) -> float | None:
-        return round(float(flags.mean()), 6) if n else None
+def _limits_and_names(evidence: pd.DataFrame, instruments: pd.DataFrame | None) -> tuple[pd.DataFrame, list[dict]]:
+    """(limit comparison per symbol where both vendors print one, risk-mark conflicts)."""
+    if instruments is None:
+        return pd.DataFrame({"differs": pd.Series(dtype=bool)}), []
+    pair = evidence.merge(instruments[["symbol", "name", "vendor_limit_up", "vendor_limit_down"]],
+                          on="symbol", validate="one_to_one").set_index("symbol")
+    printed = pair[["limit_up", "limit_down", "vendor_limit_up", "vendor_limit_down"]].notna().all(axis=1)
+    limits = pair[printed]
+    limits = pd.DataFrame({"differs": _differs(limits["limit_up"], limits["vendor_limit_up"])
+                           | _differs(limits["limit_down"], limits["vendor_limit_down"])})
+    risk = [{"symbol": s, "snapshot": row["security_name"], "tickflow": row["name"]}
+            for s, row in pair.iterrows()
+            if name_marks(str(row["security_name"]))[1] != name_marks(str(row["name"]))[1]]
+    return limits, risk
 
+
+def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
+    """(verdict per criterion, full coverage), from the recorded lists and counts only."""
+    listed, register = entry["halted"], entry["register"]
+    compared = entry["compared"] > 0
     checks = {
-        "R1_ohlc": bool(n) and price_ok.mean() >= MIN_OHLC_MATCH,
-        "R2_volume": bool(n) and volume_ok.mean() >= MIN_QUANTITY_MATCH,
-        "R3_amount": bool(n) and amount_ok.mean() >= MIN_QUANTITY_MATCH,
-        "R4a_halted_without_bar": not halted_with_bar,
-        "R4b_presence": presence_gap <= MAX_PRESENCE_GAP,
+        "E1_prices": compared and not entry["price_mismatch"],
+        "E2_quantities": compared and len(entry["quantity_mismatch"]) <= MAX_QUANTITY_MISMATCHES,
+        "E3_presence": not entry["only_tickflow"] and len(entry["only_snapshot"]) <= MAX_ABSENT_IN_TICKFLOW,
+        "E4_halts": not entry["halted_with_bar"] and all(
+            [s for s in listed if s.endswith("." + suffix)] == list(names) for suffix, names in register.items()),
+        # Without TickFlow's list there is nothing to confirm with; such a session is not full.
+        "E5_previous_close": not entry["prev_close_unconfirmed"] or not entry["limits_compared"],
+        "E6_limits": not entry["limit_mismatch"],
+        "E7_risk_marks": not entry["risk_mark_mismatch"],
     }
-    checks = {k: bool(v) for k, v in checks.items()}
-    coverage = n / max(len(snapshot), 1)
-    return {
-        "rule": RULE_ID, "session": str(session.date()), "compared": n,
-        "snapshot_traded": int(len(snapshot)), "coverage": round(coverage, 6),
-        "full": coverage >= FULL_COVERAGE, "checks": checks, "passed": all(checks.values()),
-        "ohlc_match": rate(price_ok), "volume_match": rate(volume_ok), "amount_match": rate(amount_ok),
-        "mismatches": {"ohlc": int((~price_ok).sum()), "volume": int((~volume_ok).sum()),
-                       "amount": int((~amount_ok).sum())},
-        "convention": convention, "halted_compared": len(halted & asked),
-        "halted_with_bar": halted_with_bar, "only_snapshot": only_snapshot,
-        "only_tickflow": only_tickflow,
-        "examples": {
-            "ohlc": both.loc[~price_ok, "symbol"].head(20).tolist(),
-            "volume": both.loc[~volume_ok, "symbol"].head(20).tolist(),
-            "amount": both.loc[~amount_ok, "symbol"].head(20).tolist()},
-    }
+    full = (compared and len(entry["not_fetched"]) <= MAX_NOT_FETCHED
+            and entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]
+            and set(entry["convention"]) == set(ALL_BOARDS)
+            and set(register) >= set(REGISTERS)
+            and entry["limits_compared"] >= MIN_LIMITS_COMPARED * entry["live"])
+    return checks, bool(full)
 
 
 def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> pd.DataFrame:
@@ -109,36 +166,54 @@ def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> 
     return out
 
 
-def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any]) -> dict[str, Any]:
-    """ACCEPTED only after 20 consecutive calendar sessions, each full and passing.
+def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[str, Any]]:
+    """The entry that counts for each session, re-judged.
 
-    A session that failed once stays failed: a later rerun cannot replace it. A
-    partial pass may be replaced by a full one. A calendar session without an
-    entry breaks the streak, and so does a changed after-hours convention.
+    A session that failed once stays failed; a partial pass may be replaced.
     """
-    latest: dict[pd.Timestamp, Mapping[str, Any]] = {}
+    held: dict[pd.Timestamp, dict[str, Any]] = {}
     for entry in ledger:
         if entry.get("rule") != RULE_ID:
             continue
+        checks, full = judge(entry)
+        entry = {**entry, "passed": all(checks.values()), "full": full}
         session = pd.Timestamp(entry["session"])
-        held = latest.get(session)
-        if held is None or (held["passed"] and (not entry["passed"] or not held["full"])):
-            latest[session] = entry
-    if not latest:
-        return {"state": "NOT_RUN", "streak": 0, "required": REQUIRED_SESSIONS}
+        old = held.get(session)
+        if old is None or (old["passed"] and (not entry["passed"] or not old["full"])):
+            held[session] = entry
+    return held
+
+
+def passing_sessions(ledger: Sequence[Mapping[str, Any]],
+                     published: Mapping[pd.Timestamp, str]) -> dict[pd.Timestamp, dict[str, Any]]:
+    """Sessions with a full pass of their own, whose published files are the compared ones."""
+    return {session: entry for session, entry in _standing(ledger).items()
+            if entry["passed"] and entry["full"] and entry.get("snapshot_sha256") is not None
+            and published.get(session) == entry["snapshot_sha256"]}
+
+
+def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any],
+               published: Mapping[pd.Timestamp, str]) -> dict[str, Any]:
+    """ACCEPTED while the latest 20 calendar sessions are each full, passing and unaltered.
+
+    ``published`` maps a session to the hash of its files on disk. A failed or
+    missing session, a changed file or a changed after-hours convention restarts
+    the count, so a failure after acceptance ends it.
+    """
+    held = _standing(ledger)
+    if not held:
+        return {"state": "NOT_RUN", "rule": RULE_ID, "streak": 0, "required": REQUIRED_SESSIONS}
+    passing = passing_sessions(ledger, published)
     streak, start, convention = 0, None, None
     for session in sorted(pd.Timestamp(d) for d in calendar):
-        if session < min(latest) or session > max(latest):
+        if session < min(held) or session > max(held):
             continue
-        entry = latest.get(session)
-        ok = entry is not None and entry["passed"] and entry["full"]
-        if ok and convention is not None and entry["convention"] != convention:
-            ok = False
-        if not ok:
+        entry = passing.get(session)
+        if entry is None or (convention is not None and entry["convention"] != convention):
             streak, start, convention = 0, None, None
             continue
         convention = entry["convention"]
         streak, start = streak + 1, start or str(session.date())
     state = "ACCEPTED" if streak >= REQUIRED_SESSIONS else "NOT_ACCEPTED"
-    return {"state": state, "streak": streak, "streak_start": start, "required": REQUIRED_SESSIONS,
-            "convention": convention, "last_session": str(max(latest).date())}
+    return {"state": state, "rule": RULE_ID, "streak": streak, "streak_start": start,
+            "required": REQUIRED_SESSIONS, "convention": convention, "last_session": str(max(held).date())}

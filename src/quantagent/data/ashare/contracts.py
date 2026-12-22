@@ -169,7 +169,7 @@ EOD_SNAPSHOT_BARS = DatasetContract(
     amount_unit=AMOUNT_CNY,
     adjustment=ADJUST_NONE,
     notes="one closed session of the whole market from Tencent quotes; traded names only; "
-          "NOT a panel source until ENG_EOD1 is ACCEPTED",
+          "NOT a panel source until ENG_EOD2 is ACCEPTED",
 )
 
 SECURITY_DAY_EVIDENCE = DatasetContract(
@@ -180,7 +180,7 @@ SECURITY_DAY_EVIDENCE = DatasetContract(
                    "float_shares", "total_shares", "quote_time"),
     price_unit=PRICE_CNY,
     notes="dated observation of name, halt state, limit prices and share counts; "
-          "available_at is the retrieval time, never earlier",
+          "available_at is the retrieval time, never earlier: join with eod_snapshot.known_at",
 )
 
 CONTRACTS: Mapping[str, DatasetContract] = {
