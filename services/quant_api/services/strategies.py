@@ -267,6 +267,14 @@ class StrategyService:
     def run(self, run_id: str) -> dict[str, Any] | None:
         return next((item for item in self.runs() if item.get("runId") == run_id), None)
 
+    def judged_runs(self, strategy_id: str | None = None) -> list[dict[str, Any]]:
+        """Every run with its conclusion and what its numbers may be used for."""
+        judged = []
+        for run in self.runs(strategy_id):
+            summary = self.results.summary(run["outputDir"])
+            judged.append({**run, **{key: summary[key] for key in ("conclusion", "standing", "standingReasons")}})
+        return judged
+
     def run_result(self, run_id: str) -> dict[str, Any] | None:
         record = self.run(run_id)
         if record is None:
@@ -275,20 +283,20 @@ class StrategyService:
 
     # Comparable fields, with the direction that counts as better. `None` means
     # there is no universally better direction and the UI must not imply one.
-    COMPARISON_METRICS: tuple[tuple[str, str, str, str | None], ...] = (
-        ("training.rankIcMean", "Rank IC", "训练", "higher"),
-        ("training.icir", "ICIR", "训练", "higher"),
-        ("training.hitRate", "命中率", "训练", "higher"),
-        ("training.evaluatedDays", "评估交易日", "训练", "higher"),
-        ("governance.pbo", "PBO", "过拟合治理", "lower"),
-        ("governance.dsrProbability", "DSR 概率", "过拟合治理", "higher"),
-        ("governance.spaPValue", "SPA p-value", "过拟合治理", "lower"),
-        ("governance.cumulativeTrials", "累计试验", "过拟合治理", "lower"),
-        ("backtest.totalReturn", "区间收益", "成本后回测", "higher"),
-        ("backtest.maxDrawdown", "最大回撤", "成本后回测", "higher"),
-        ("backtest.orderCount", "成交笔数", "成本后回测", None),
-        ("backtest.skippedOrderCount", "被约束跳过", "成本后回测", "lower"),
-        ("acceptance.passedCount", "通过闸门数", "验收", "higher"),
+    COMPARISON_METRICS: tuple[tuple[str, str, str, str | None, str], ...] = (
+        ("acceptance.passedCount", "通过的检查数", "验收", "higher", "count"),
+        ("training.rankIcMean", "Rank IC 均值", "训练", "higher", "number"),
+        ("training.icir", "ICIR", "训练", "higher", "number"),
+        ("training.hitRate", "命中率", "训练", "higher", "percent"),
+        ("training.evaluatedDays", "评估交易日", "训练", None, "count"),
+        ("governance.pbo", "过拟合概率（PBO）", "过拟合检验", "lower", "number"),
+        ("governance.dsrProbability", "DSR", "过拟合检验", "higher", "number"),
+        ("governance.spaPValue", "SPA 检验 p 值", "过拟合检验", "lower", "number"),
+        ("governance.cumulativeTrials", "累计试验", "过拟合检验", None, "count"),
+        ("backtest.totalReturn", "区间收益", "扣成本后回测", "higher", "percent"),
+        ("backtest.maxDrawdown", "最大回撤", "扣成本后回测", "higher", "percent"),
+        ("backtest.orderCount", "成交笔数", "扣成本后回测", None, "count"),
+        ("backtest.skippedOrderCount", "被交易规则拦下", "扣成本后回测", "lower", "count"),
     )
     COMPARISON_LIMIT = 4
 
@@ -298,7 +306,8 @@ class StrategyService:
         Bounded to four: beyond that the table stops being readable and starts
         inviting the selection of a winner from noise. Every cell is copied from
         a run's own artifacts — a run that never produced a field shows a gap,
-        not a zero.
+        not a zero. No cell is marked better when the runs cover different
+        windows or stocks, and a withdrawn run never wins one.
         """
         if not run_ids:
             raise ValueError("compare requires at least one run")
@@ -324,72 +333,53 @@ class StrategyService:
                 node = node.get(part)
             return node
 
+        differences = [
+            label for label, values in (
+                ("评估区间", {json.dumps((item["result"].get("training") or {}).get("dataRange"), sort_keys=True) for item in resolved}),
+                ("训练股票数", {_gate_value(item["result"], "training_symbols") for item in resolved}),
+            ) if len(values) > 1
+        ]
+        usable = [item["result"].get("standing") != "withdrawn" for item in resolved]
+
         metrics = []
-        for path, label, group, direction in self.COMPARISON_METRICS:
+        for path, label, group, direction, unit in self.COMPARISON_METRICS:
             values = [read(item, path) for item in resolved]
             if all(value is None for value in values):
                 continue
-            numeric = [value for value in values if isinstance(value, (int, float))]
+            ranked = [
+                (value, index) for index, value in enumerate(values)
+                if usable[index] and isinstance(value, (int, float))
+            ]
             best_index = None
-            if direction and len(numeric) > 1 and len(set(numeric)) > 1:
-                target = max(numeric) if direction == "higher" else min(numeric)
-                best_index = next(
-                    (index for index, value in enumerate(values) if value == target),
-                    None,
-                )
+            if direction and not differences and len({value for value, _ in ranked}) > 1:
+                best_index = (max if direction == "higher" else min)(ranked, key=lambda item: item[0])[1]
             metrics.append({
                 "key": path,
                 "label": label,
                 "group": group,
                 "direction": direction,
+                "unit": unit,
                 "values": values,
                 "bestIndex": best_index,
             })
 
-        gate_names: list[str] = []
-        for item in resolved:
-            for gate in ((item["result"].get("acceptance") or {}).get("gates") or []):
-                if gate["name"] not in gate_names:
-                    gate_names.append(gate["name"])
-        gates = [
-            {
-                "name": name,
-                "values": [
-                    next(
-                        (
-                            {"passed": gate["passed"], "actual": gate["actual"], "threshold": gate["threshold"]}
-                            for gate in ((item["result"].get("acceptance") or {}).get("gates") or [])
-                            if gate["name"] == name
-                        ),
-                        None,
-                    )
-                    for item in resolved
-                ],
-            }
-            for name in gate_names
-        ]
+        gates: dict[str, dict[str, Any]] = {}
+        for index, item in enumerate(resolved):
+            for gate in (item["result"].get("acceptance") or {}).get("gates") or []:
+                row = gates.setdefault(gate["name"], {"name": gate["name"], "label": gate["label"], "values": [None] * len(resolved)})
+                row["values"][index] = {key: gate[key] for key in ("passed", "required", "measured", "requirement")}
 
         return {
             "runs": [
                 {
-                    "runId": item["runId"],
-                    "strategyId": item["strategyId"],
-                    "strategyName": item["strategyName"],
-                    "strategyVersion": item["strategyVersion"],
-                    "createdAt": item["createdAt"],
-                    "outputDir": item["outputDir"],
-                    "outcome": (item["result"].get("conclusion") or {}).get("outcome"),
-                    "headline": (item["result"].get("conclusion") or {}).get("headline"),
-                    "promotable": bool((item["result"].get("conclusion") or {}).get("promotable")),
+                    **{key: item[key] for key in ("runId", "strategyId", "strategyName", "createdAt")},
+                    **{key: item["result"].get(key) for key in ("conclusion", "standing", "standingReasons")},
                 }
                 for item in resolved
             ],
             "metrics": metrics,
-            "gates": gates,
-            "note": (
-                "同列数字来自各自运行的产物；空缺表示该运行没有产出该字段，"
-                "不代表 0。研究范围、宇宙和评估窗口不同的运行不可直接比较。"
-            ),
+            "gates": list(gates.values()),
+            "differences": differences,
         }
 
     # ------------------------------------------------------------------
@@ -1298,6 +1288,11 @@ class StrategyService:
     def _slug(value: str) -> str:
         slug = re.sub(r"[^a-zA-Z0-9_.-]+", "-", value.strip()).strip("-").lower()
         return (slug or "strategy")[:48]
+
+
+def _gate_value(result: dict[str, Any], name: str) -> Any:
+    gates = (result.get("acceptance") or {}).get("gates") or []
+    return next((gate["actual"] for gate in gates if gate["name"] == name), None)
 
 
 def _input_family(path: str | None) -> str | None:

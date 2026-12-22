@@ -668,9 +668,9 @@ def list_strategy_runs(
     request: Request,
     strategy_id: str | None = Query(None, alias="strategyId"),
 ) -> dict:
-    """Every launched run, with its live job state resolved alongside it."""
+    """Every launched run with its live job, conclusion and standing."""
     svc = services(request)
-    runs = svc.strategies.runs(strategy_id)
+    runs = svc.strategies.judged_runs(strategy_id)
     enriched = [{**run, "job": svc.jobs.get(run.get("jobId"))} for run in runs]
     return response(enriched, status="ready" if enriched else "empty")
 

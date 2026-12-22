@@ -1175,7 +1175,7 @@ def _run_data_acquisition(result: dict[str, Any], thresholds: CouncilThresholds)
         "datasetPresent": dataset.get("present") if dataset else None,
         "datasetPath": dataset.get("path") if dataset else None,
         "datasetSizeBytes": dataset.get("sizeBytes") if dataset else None,
-        "artifactCount": len(result.get("artifacts") or []),
+        "artifactCount": (result.get("artifacts") or {}).get("count", 0),
     }
     if dataset is None or dataset.get("present") is not True:
         return _finding(
@@ -1211,6 +1211,13 @@ def _run_data_quality(result: dict[str, Any], thresholds: CouncilThresholds) -> 
         "noMockOrSynthetic": mock.get("actual") if mock else None,
         "trainingSymbols": symbols.get("actual") if symbols else None,
     }
+    if result.get("standing") == "withdrawn":
+        reasons = list(result.get("standingReasons") or [])
+        return _finding(
+            "data_quality", "blocked", "这次运行已经作废",
+            f"{'；'.join(reasons)}。它的数字都不能引用。",
+            {**evidence, "standingReasons": reasons}, "用认证 r29 数据重新运行",
+        )
     if pit is None or mock is None or symbols is None:
         return _finding(
             "data_quality", "unknown", "缺少 PIT / 合成数据判定",
@@ -1498,18 +1505,13 @@ def _run_challenger(result: dict[str, Any], thresholds: CouncilThresholds) -> di
 
 def _run_compliance(result: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
     conclusion = result.get("conclusion") or {}
-    pipeline = result.get("pipelineReport") or {}
-    live_claims = {
-        key: value
-        for key, value in pipeline.items()
-        if any(token in str(key).upper() for token in ("LIVE", "PRODUCTION"))
-        and value not in (None, False, "", "disabled", "research_only")
-    }
+    pipeline = result.get("pipeline") or {}
+    live_claims = pipeline.get("liveClaims") or {}
     evidence = {
         "outcome": conclusion.get("outcome"),
         "promotable": conclusion.get("promotable"),
         "liveOrProductionClaims": live_claims,
-        "acceptanceStatus": pipeline.get("QUANT_ACCEPTANCE_STATUS"),
+        "acceptanceStatus": pipeline.get("acceptanceStatus"),
     }
     if live_claims:
         return _finding(
@@ -1520,7 +1522,7 @@ def _run_compliance(result: dict[str, Any], thresholds: CouncilThresholds) -> di
     if (
         conclusion.get("outcome") is None
         or not isinstance(conclusion.get("promotable"), bool)
-        or pipeline.get("QUANT_ACCEPTANCE_STATUS") not in {"passed", "failed"}
+        or pipeline.get("acceptanceStatus") not in {"passed", "failed"}
     ):
         return _finding(
             "compliance", "unknown", "合规边界证据不完整",

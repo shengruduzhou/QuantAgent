@@ -13,7 +13,7 @@ import pytest
 
 from services.quant_api.app import create_app
 from services.quant_api.services.job_diagnostics import diagnose, extract_exception
-from services.quant_api.services.run_results import RunResultResolver
+from services.quant_api.services.run_results import RunResultResolver, _plain_reason
 from services.quant_api.services.strategies import StrategyService
 from tests.quant_ui.test_api import request
 from tests.quant_ui.test_strategy_studio import _strategy_payload
@@ -143,8 +143,28 @@ def test_a_launched_run_links_strategy_version_job_and_output(quant_ui_settings)
 
 
 # --- result resolution -------------------------------------------------------
-def _write_run(root, *, acceptance=None, governance=None, verdict=None, pipeline=None):
+PASSED = {
+    "acceptance": {"failures": [], "gates": [
+        {"name": "no_pit_violations", "passed": True, "actual": 0, "threshold": "0"},
+        {"name": "no_mock_or_synthetic", "passed": True, "actual": False, "threshold": "False"},
+        {"name": "training_symbols", "passed": True, "actual": 150, "threshold": ">= 2"},
+        {"name": "benchmark", "passed": True, "actual": None, "threshold": "required=False"},
+    ]},
+    "governance": {"accepted": True, "pbo": 0.05, "dsr_probability": 0.96, "spa_pvalue": 0.0, "rejection_reasons": []},
+    "pipeline": {"QUANT_ACCEPTANCE_STATUS": "passed"},
+}
+
+
+def _write_run(root, *, acceptance=None, governance=None, verdict=None, pipeline=None,
+               trained_at=None, window=("2016-07-29", "2017-03-28")):
     root.mkdir(parents=True, exist_ok=True)
+    if trained_at is not None:
+        span = {"start": window[0], "end": window[1]}
+        (root / "training").mkdir(parents=True, exist_ok=True)
+        (root / "training" / "training_manifest.json").write_text(json.dumps({"created_at": trained_at, "data_range": span}))
+        (root / "training" / "training_config.json").write_text(json.dumps({"horizons": [1, 5, 20]}))
+        (root / "training" / "metrics.json").write_text(json.dumps(
+            {"rank_ic_mean": 0.11, "evaluated_days": 480, "fold_count": 24, "data_range": span}))
     if acceptance is not None:
         (root / "reports").mkdir(parents=True, exist_ok=True)
         (root / "reports" / "acceptance_report.json").write_text(
@@ -170,7 +190,9 @@ def test_a_missing_run_directory_reports_absence_not_an_empty_success(quant_ui_s
     result = resolver.resolve("runtime/reports/never_ran")
 
     assert result["status"] == "absent"
-    assert result["issues"][0]["code"] == "output_dir_missing"
+    assert result["conclusion"]["outcome"] == "no_evidence"
+    assert (result["standing"], result["standingReasons"]) == (
+        "unverified", ["运行目录不存在：还没有写入产物，或者产物已被清理"])
 
 
 def test_a_failed_gate_is_reported_as_a_conclusion_with_its_reasons(quant_ui_settings) -> None:
@@ -195,7 +217,8 @@ def test_a_failed_gate_is_reported_as_a_conclusion_with_its_reasons(quant_ui_set
     assert result["status"] == "complete"
     assert result["conclusion"]["outcome"] == "not_accepted"
     assert result["conclusion"]["promotable"] is False
-    assert any("single_factor_dominance" in reason for reason in result["conclusion"]["reasons"])
+    assert result["conclusion"]["reasons"] == ["最大单一因子占比：实测 71%，要求 不超过 60%"]
+    assert result["standing"] == "failed"
     assert result["acceptance"]["passedCount"] == 1
     assert result["acceptance"]["totalCount"] == 2
 
@@ -258,8 +281,64 @@ def test_a_research_rejection_is_surfaced_with_its_remediation(quant_ui_settings
 
     assert result["status"] == "rejected"
     assert result["conclusion"]["outcome"] == "rejected"
-    assert result["conclusion"]["reasons"] == ["pbo=0.5429 exceeds 0.2500"]
+    assert result["conclusion"]["reasons"] == ["过拟合概率（PBO）为 0.5429，上限 0.2500"]
     assert result["conclusion"]["remediation"]
+
+
+AFTER_CLOCK_FIX = "2026-10-05T00:00:00Z"
+
+
+@pytest.mark.parametrize(("trained_at", "window", "standing"), [
+    (AFTER_CLOCK_FIX, ("2016-07-29", "2017-03-28"), "passed"),
+    ("2026-07-31T21:45:26Z", ("2016-07-29", "2017-03-28"), "withdrawn"),
+    (AFTER_CLOCK_FIX, ("2025-06-01", "2025-10-01"), "withdrawn"),  # reaches into the burned holdout
+    ("not a time", ("2016-07-29", "2017-03-28"), "withdrawn"),
+])
+def test_passing_every_gate_does_not_rescue_an_invalid_run(quant_ui_settings, trained_at, window, standing) -> None:
+    from services.quant_api.services.container import ServiceContainer
+
+    container = ServiceContainer.create(quant_ui_settings)
+    run_id = _register_run(container.strategies, "judged", quant_ui_settings.runtime_root / "reports" / "judged",
+                           trained_at=trained_at, window=window, **PASSED)
+
+    listed = container.strategies.judged_runs()[0]
+    assert (listed["standing"], listed["conclusion"]["outcome"]) == (standing, "accepted")
+    assert container.strategies.run_result(run_id)["result"]["standing"] == standing
+    review = container.council.review_strategy_run(run_id, container.strategies.results, container.strategies)
+    data_quality = next(item for item in review["findings"] if item["roleId"] == "data_quality")
+    assert data_quality["verdict"] == ("pass" if standing == "passed" else "blocked")
+
+
+def test_evaluation_days_are_trading_days_not_days_times_horizons(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "days"
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, **PASSED)
+    training = RunResultResolver(quant_ui_settings).resolve(str(root))["training"]
+    assert (training["evaluatedDays"], training["foldCount"]) == (160, 8)
+    assert "160 个评估交易日" in training["sampleWarning"]
+
+    (root / "training" / "training_config.json").unlink()
+    unknown = RunResultResolver(quant_ui_settings).resolve(str(root))["training"]
+    assert (unknown["evaluatedDays"], unknown["foldCount"], unknown["sampleWarning"]) == (None, None, None)
+
+
+def test_a_gate_nobody_asked_for_is_not_counted_as_passed(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "gates"
+    _write_run(root, **PASSED)
+    acceptance = RunResultResolver(quant_ui_settings).resolve(str(root))["acceptance"]
+    assert (acceptance["passedCount"], acceptance["totalCount"]) == (3, 3)
+    assert [gate["label"] for gate in acceptance["gates"] if not gate["required"]] == ["基准对照"]
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("dsr=0.9411 below 0.9500", "按试验次数校正后的 Sharpe 概率（DSR）为 0.9411，下限 0.9500"),
+    ("none_top_10: selection_pressure=2.400 is below min_selection_pressure=3.000", "持仓 10 只：选股压力只有 2.4，至少要 3"),
+    ("none_top_30: top_k selection covers the eligible universe; increase the universe",
+     "持仓 30 只：覆盖了全部可选股票，等于没有挑选"),
+    ("none_top_30: something new went wrong", "none_top_30: something new went wrong"),
+    ("an unexpected reason", "an unexpected reason"),
+])
+def test_reasons_are_translated_only_when_understood(reason: str, expected: str) -> None:
+    assert _plain_reason(reason) == expected
 
 
 def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None:
@@ -267,7 +346,7 @@ def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None
     (root / "reports").mkdir(parents=True)
     (root / "reports" / "walk_forward_backtest.json").write_text(
         json.dumps({
-            "nav": {"2026-01-05": 1_000_000.0, "2026-01-02": 900_000.0, "2026-01-06": 1_100_000.0},
+            "nav": {"2026-01-05": 1_250_000.0, "2026-01-02": 900_000.0, "2026-01-06": 1_100_000.0},
             "orders": [{}, {}], "skipped_orders": [{}], "failed_orders": [],
         }),
         encoding="utf-8",
@@ -276,8 +355,10 @@ def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None
     backtest = RunResultResolver(quant_ui_settings).resolve(str(root))["backtest"]
 
     assert backtest["navPoints"] == 3
-    assert [point["date"] for point in backtest["nav"]] == ["2026-01-02", "2026-01-05", "2026-01-06"]
+    assert [point["datetime"] for point in backtest["nav"]] == ["2026-01-02", "2026-01-05", "2026-01-06"]
     assert backtest["totalReturn"] == pytest.approx(1_100_000 / 900_000 - 1, abs=1e-6)
+    assert [point["drawdown"] for point in backtest["nav"]] == [0.0, 0.0, pytest.approx(-0.12)]
+    assert backtest["maxDrawdown"] == pytest.approx(-0.12)
     assert backtest["orderCount"] == 2
 
 
@@ -369,6 +450,25 @@ def test_comparison_aligns_runs_and_marks_the_better_value(quant_ui_settings) ->
     gate = next(item for item in comparison["gates"] if item["name"] == "rank_ic_mean")
     assert gate["values"][0]["passed"] is True
     assert gate["values"][1]["passed"] is False
+
+
+@pytest.mark.parametrize(("other", "differences"), [
+    ({"trained_at": "2026-07-31T00:00:00Z"}, []),  # withdrawn
+    ({"trained_at": AFTER_CLOCK_FIX, "window": ("2018-01-02", "2018-12-28")}, ["评估区间"]),
+])
+def test_no_cell_is_marked_better_when_the_runs_do_not_compare(quant_ui_settings, other, differences) -> None:
+    service = StrategyService(quant_ui_settings)
+    root = quant_ui_settings.runtime_root / "reports"
+    ids = [
+        _register_run(service, "sound", root / "sound", trained_at=AFTER_CLOCK_FIX, **PASSED),
+        _register_run(service, "other", root / "other", **{
+            **PASSED, "governance": {**PASSED["governance"], "pbo": 0.01}, **other}),
+    ]
+    comparison = service.compare_runs(ids)
+    pbo = next(item for item in comparison["metrics"] if item["key"] == "governance.pbo")
+    assert pbo["values"] == [0.05, 0.01]
+    assert pbo["bestIndex"] is None
+    assert comparison["differences"] == differences
 
 
 def test_a_run_that_never_produced_a_field_shows_a_gap_not_a_zero(quant_ui_settings) -> None:

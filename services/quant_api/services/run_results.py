@@ -17,8 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 from typing import Any
 
+from services.quant_api.adapters.standing import pipeline_inputs, quarantine_overlap, ran_on_fixed_clock, standing
 from services.quant_api.config import ApiSettings, project_relative, safe_project_path
 
 
@@ -26,9 +28,10 @@ from services.quant_api.config import ApiSettings, project_relative, safe_projec
 PIPELINE_REPORT = "reports/full_pipeline_report.json"
 ACCEPTANCE_REPORT = "reports/acceptance_report.json"
 BACKTEST_REPORT = "reports/walk_forward_backtest.json"
-PAPER_REPORT = "reports/paper_report/paper_report.json"
 GOVERNANCE_REPORT = "portfolio_search/selection_governance.json"
 TRAINING_METRICS = "training/metrics.json"
+TRAINING_MANIFEST = "training/training_manifest.json"
+TRAINING_CONFIG = "training/training_config.json"
 RESEARCH_VERDICT = "research_verdict.json"
 TARGET_WEIGHTS = "portfolio/target_weights.parquet"
 PREDICTIONS = "predictions/predictions.parquet"
@@ -44,6 +47,98 @@ STAGE_EVIDENCE: tuple[tuple[str, str, str], ...] = (
     ("risk", "验收闸门", ACCEPTANCE_REPORT),
     ("evidence", "证据归档", PIPELINE_REPORT),
 )
+
+
+#: Acceptance gates in plain words; an unknown gate keeps its own name.
+GATE_LABELS = {
+    "rank_ic_mean": "Rank IC 均值",
+    "rank_ic_stability": "Rank IC 稳定性",
+    "turnover_adjusted_net_return": "扣成本后的净收益",
+    "excess_return_after_costs": "扣成本后的超额",
+    "max_drawdown": "最大回撤",
+    "sharpe": "Sharpe",
+    "single_factor_dominance": "最大单一因子占比",
+    "adverse_regime": "逆境时段仍然有效",
+    "paper_report": "纸面报告",
+    "benchmark": "基准对照",
+    "selection_pressure": "选股压力（可选股票数 ÷ 持仓数）",
+    "training_symbols": "训练股票数",
+    "prediction_symbols": "预测股票数",
+    "effective_universe_by_date": "每日可选股票数",
+    "no_mock_or_synthetic": "含合成数据",
+    "no_pit_violations": "前视数据行数",
+}
+
+_PERCENT_GATES = {"turnover_adjusted_net_return", "excess_return_after_costs", "max_drawdown", "single_factor_dominance"}
+_COMPARISONS = {">=": "至少", ">": "大于", "<=": "不超过", "<": "小于"}
+
+_STATISTICS = {
+    "pbo": "过拟合概率（PBO）",
+    "dsr": "按试验次数校正后的 Sharpe 概率（DSR）",
+    "spa_pvalue": "SPA 检验 p 值",
+    "losing_fold_rate": "亏损折占比",
+    "losing_outer_fold_rate": "亏损折占比",
+}
+_STATISTIC_REASON = re.compile(r"^(\w+)=(-?[\d.]+) (exceeds|below) (-?[\d.]+)$")
+_CANDIDATE_REASON = re.compile(r"^(\w+)_top_(\d+): (.*)$", re.DOTALL)
+_PRESSURE_REASON = re.compile(r"selection_pressure=([\d.]+) is below min_selection_pressure=([\d.]+)")
+
+_VERDICTS = {"accepted": "PASS", "not_accepted": "FAIL", "rejected": "FAIL"}
+
+
+def _candidate_name(candidate_id: str) -> str:
+    """``none_top_10`` is the ten best names without a fundamental pre-filter."""
+    variant, _, top = candidate_id.rpartition("_top_")
+    if not variant or not top.isdigit():
+        return candidate_id
+    return f"持仓 {top} 只" if variant == "none" else f"持仓 {top} 只，基本面预筛 {variant.removeprefix('fundamental_')}"
+
+
+def _quantity(value: Any, percent: bool) -> str:
+    if value is None:
+        return "没有测量"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (int, float)):
+        return f"{value * 100:.4g}%" if percent else f"{value:.4g}"
+    return str(value)
+
+
+def _requirement(name: str, threshold: Any) -> str:
+    """``abs(drawdown) <= 0.15`` as a person would say it."""
+    text = str(threshold)
+    if text in {"True", "False"}:
+        return "是" if text == "True" else "否"
+    floor = re.search(r"min_rank_ic=(-?[\d.]+)", text)
+    if floor:
+        return f"Rank IC 不低于 {floor[1]}"
+    match = re.search(r"(>=|<=|>|<)\s*(-?[\d.]+)\s*$", text)
+    if not match:
+        return text
+    return f"{_COMPARISONS[match[1]]} {_quantity(float(match[2]), name in _PERCENT_GATES)}"
+
+
+def _plain_reason(reason: str) -> str:
+    """The pipeline's own reason in plain words; anything unknown stays verbatim."""
+    statistic = _STATISTIC_REASON.match(reason)
+    if statistic:
+        name, value, direction, limit = statistic.groups()
+        return f"{_STATISTICS.get(name, name)}为 {value}，{'上限' if direction == 'exceeds' else '下限'} {limit}"
+    candidate = _CANDIDATE_REASON.match(reason)
+    if candidate:
+        _, top, detail = candidate.groups()
+        pressure = _PRESSURE_REASON.search(detail)
+        if pressure:
+            return f"持仓 {top} 只：选股压力只有 {float(pressure[1]):g}，至少要 {float(pressure[2]):g}"
+        if "covers the eligible universe" in detail:
+            return f"持仓 {top} 只：覆盖了全部可选股票，等于没有挑选"
+    return reason
+
+
+def _per_horizon(total: Any, horizons: int) -> int | None:
+    if not isinstance(total, int) or not horizons or total % horizons:
+        return None
+    return total // horizons
 
 
 def _load_json(path: Path) -> Any:
@@ -65,77 +160,93 @@ class RunResultResolver:
     settings: ApiSettings
 
     # ------------------------------------------------------------------
+    def summary(self, output_dir: str) -> dict[str, Any]:
+        """Conclusion and standing only, cheap enough for a polled list."""
+        root = self._root(output_dir)
+        if root is None:
+            return self._absent(output_dir)
+        return self._judge(root)
+
     def resolve(self, output_dir: str) -> dict[str, Any]:
+        root = self._root(output_dir)
+        if root is None:
+            return self._absent(output_dir)
+        artifacts = [path for path in root.rglob("*") if path.is_file()]
+        return {
+            **self._judge(root),
+            "outputDir": project_relative(self.settings, root),
+            "acceptance": self._acceptance(root),
+            "governance": self._governance(root),
+            "training": self._training(root),
+            "backtest": self._backtest(root),
+            "candidates": self._candidates(root),
+            "stages": self._stages(root),
+            "artifacts": {"count": len(artifacts), "sizeBytes": sum(path.stat().st_size for path in artifacts)},
+            "pipeline": self._pipeline(root),
+        }
+
+    def _root(self, output_dir: str) -> Path | None:
         try:
             root = safe_project_path(self.settings, output_dir)
-        except ValueError as exc:
-            return {
-                "status": "unavailable",
-                "outputDir": output_dir,
-                "issues": [{"code": "unsafe_path", "message": str(exc)}],
-            }
-        if not root.exists():
-            return {
-                "status": "absent",
-                "outputDir": output_dir,
-                "issues": [{
-                    "code": "output_dir_missing",
-                    "message": "运行目录不存在：任务可能尚未开始写入产物，或产物已被清理。",
-                }],
-                "stages": [
-                    {"id": stage, "label": label, "present": False, "path": None}
-                    for stage, label, _ in STAGE_EVIDENCE
-                ],
-            }
+        except ValueError:
+            return None
+        return root if root.exists() else None
 
-        verdict = _load_json(root / RESEARCH_VERDICT)
-        pipeline = _load_json(root / PIPELINE_REPORT)
-        acceptance = self._acceptance(root)
-        governance = self._governance(root)
-        training = self._training(root)
-        backtest = self._backtest(root)
-        paper = self._paper(root)
-        candidates = self._candidates(root)
-        stages = self._stages(root)
-        artifacts = self._artifacts(root)
+    def _absent(self, output_dir: str) -> dict[str, Any]:
+        """A cleaned or never-written directory: the run says nothing any more."""
+        return {
+            "status": "absent",
+            "outputDir": output_dir,
+            "conclusion": self._conclusion("absent", None, None, None, None),
+            "standing": "unverified",
+            "standingReasons": ["运行目录不存在：还没有写入产物，或者产物已被清理"],
+            "stages": [
+                {"id": stage, "label": label, "present": False, "path": None}
+                for stage, label, _ in STAGE_EVIDENCE
+            ],
+        }
 
-        produced = pipeline is not None
+    def _judge(self, root: Path) -> dict[str, Any]:
+        verdict, pipeline = _load_json(root / RESEARCH_VERDICT), _load_json(root / PIPELINE_REPORT)
         if verdict:
             status = "rejected"
-        elif produced:
+        elif pipeline is not None:
             status = "complete"
-        elif any(stage["present"] for stage in stages):
-            status = "partial"
         else:
-            status = "empty"
-
-        conclusion = self._conclusion(
-            status=status,
-            verdict=verdict,
-            acceptance=acceptance,
-            governance=governance,
-            pipeline=pipeline,
-        )
+            status = "partial" if any((root / relative).exists() for _, _, relative in STAGE_EVIDENCE) else "empty"
+        conclusion = self._conclusion(status, verdict, self._acceptance(root), self._governance(root), pipeline)
+        training = _load_json(root / TRAINING_MANIFEST) or {}
+        window = training.get("data_range") or {}
         return {
             "status": status,
-            "outputDir": project_relative(self.settings, root),
             "conclusion": conclusion,
-            "verdict": verdict,
-            "acceptance": acceptance,
-            "governance": governance,
-            "training": training,
-            "backtest": backtest,
-            "paper": paper,
-            "candidates": candidates,
-            "stages": stages,
-            "artifacts": artifacts,
-            "pipelineReport": pipeline,
+            **standing(
+                root,
+                # Until something is trained there is no result a clock could spoil.
+                timing_canonical=ran_on_fixed_clock(training.get("created_at")) if training else None,
+                quarantine_overlap=quarantine_overlap(window.get("start"), window.get("end")),
+                config=pipeline_inputs(root),
+                verdict=_VERDICTS.get(conclusion["outcome"]),
+            ),
+        }
+
+    def _pipeline(self, root: Path) -> dict[str, Any] | None:
+        """The acceptance status, and any claim beyond research the run made."""
+        report = _load_json(root / PIPELINE_REPORT)
+        if not isinstance(report, dict):
+            return None
+        return {
+            "acceptanceStatus": report.get("QUANT_ACCEPTANCE_STATUS"),
+            "liveClaims": {
+                key: value for key, value in report.items()
+                if any(token in key.upper() for token in ("LIVE", "PRODUCTION"))
+                and value not in (None, False, "", "disabled", "research_only")
+            },
         }
 
     # ------------------------------------------------------------------
     def _conclusion(
         self,
-        *,
         status: str,
         verdict: dict[str, Any] | None,
         acceptance: dict[str, Any] | None,
@@ -146,25 +257,25 @@ class RunResultResolver:
         if status == "rejected" and verdict:
             return {
                 "outcome": "rejected",
-                "headline": verdict.get("title") or "研究闸门否决了该候选",
-                "reasons": list(verdict.get("reasons") or []),
+                "headline": verdict.get("title") or "没有通过预先声明的检查",
+                "reasons": [_plain_reason(str(reason)) for reason in verdict.get("reasons") or []],
                 "remediation": verdict.get("remediation") or "",
                 "promotable": False,
             }
         if status in {"empty", "absent"}:
             return {
                 "outcome": "no_evidence",
-                "headline": "该运行尚未产出可评估的证据",
+                "headline": "还没有可评估的产物",
                 "reasons": [],
-                "remediation": "任务仍在运行，或在产出任何产物前就中止了。",
+                "remediation": "任务还在运行，或者在写出产物之前就停了。",
                 "promotable": False,
             }
         if status == "partial":
             return {
                 "outcome": "incomplete",
-                "headline": "运行未走完全部阶段，结论不完整",
+                "headline": "没有走完全部阶段，没有结论",
                 "reasons": ["缺少 full_pipeline_report.json"],
-                "remediation": "查看任务失败诊断后决定是重试还是修改研究设计。",
+                "remediation": "先看失败原因，再决定重试还是修改方案。",
                 "promotable": False,
             }
 
@@ -182,12 +293,9 @@ class RunResultResolver:
         if missing_evidence:
             return {
                 "outcome": "incomplete",
-                "headline": "流程走完，但缺少判定所需的证据",
+                "headline": "走完全程，但缺少判定所需的文件",
                 "reasons": [f"缺少 {name}" for name in missing_evidence],
-                "remediation": (
-                    "没有这些产物就无法判断闸门是否通过；缺失不等于通过。"
-                    "检查运行日志确认该阶段是否被跳过或写入失败。"
-                ),
+                "remediation": "缺失不等于通过。查日志，确认这个阶段是被跳过还是写入失败。",
                 "promotable": False,
             }
 
@@ -198,41 +306,38 @@ class RunResultResolver:
         if not gates:
             return {
                 "outcome": "incomplete",
-                "headline": "验收报告存在，但没有任何可核对的闸门",
+                "headline": "验收报告里没有任何检查项",
                 "reasons": ["acceptance_report.json 的 gates 为空"],
-                "remediation": "空闸门不等于通过；重新运行完整验收协议。",
+                "remediation": "没有检查不等于通过，需要重新运行完整验收。",
                 "promotable": False,
             }
         if gate_status not in {"passed", "failed"}:
             return {
                 "outcome": "incomplete",
-                "headline": "流程未声明可验证的验收终态",
+                "headline": "没有记录验收结果",
                 "reasons": [f"QUANT_ACCEPTANCE_STATUS={gate_status!r}"],
-                "remediation": "只有显式 passed/failed 的验收终态可用于判定。",
+                "remediation": "验收结果必须明确写成 passed 或 failed 才能判定。",
                 "promotable": False,
             }
         if failures or gate_status == "failed" or not accepted or any(gate.get("passed") is not True for gate in gates):
             reasons = [
-                f"{gate['name']}: 实测 {gate['actual']}，阈值 {gate['threshold']}"
-                for gate in acceptance.get("gates", [])
-                if gate.get("passed") is False
+                f"{gate['label']}：实测 {gate['measured']}，要求 {gate['requirement']}"
+                for gate in gates
+                if gate["passed"] is False
             ]
-            reasons.extend(str(item) for item in governance.get("rejectionReasons") or [])
+            reasons.extend(governance.get("rejectionReasons") or [])
             return {
                 "outcome": "not_accepted",
-                "headline": "流程完整跑通，但验收闸门未通过",
+                "headline": "走完全程，但没有通过验收",
                 "reasons": reasons or failures,
-                "remediation": (
-                    "这是研究结论而不是故障：产物齐全，可据此调整假设、成本假定或"
-                    "组合约束后重新研究。闸门不允许事后放宽。"
-                ),
+                "remediation": "这是研究结论，不是故障。改假设或约束后重新研究，不能事后放宽标准。",
                 "promotable": False,
             }
         return {
             "outcome": "accepted",
-            "headline": "流程完整跑通且通过全部已声明闸门",
+            "headline": "走完全程，并通过全部预先声明的检查",
             "reasons": [],
-            "remediation": "仍为 research/paper 结论，晋级需要人工复核与独立验证。",
+            "remediation": "仍然只是研究结论，晋级还要人工复核和独立验证。",
             "promotable": True,
         }
 
@@ -244,19 +349,24 @@ class RunResultResolver:
         gates = [
             {
                 "name": gate.get("name"),
+                "label": GATE_LABELS.get(str(gate.get("name")), str(gate.get("name"))),
                 "passed": gate.get("passed") is True,
+                # The producer writes passed=true for a gate it did not ask for.
+                "required": str(gate.get("threshold")) != "required=False",
                 "actual": gate.get("actual"),
                 "threshold": gate.get("threshold"),
-                "reason": gate.get("reason"),
+                "measured": _quantity(gate.get("actual"), gate.get("name") in _PERCENT_GATES),
+                "requirement": _requirement(str(gate.get("name")), gate.get("threshold")),
             }
             for gate in payload.get("gates", [])
             if isinstance(gate, dict)
         ]
+        required = [gate for gate in gates if gate["required"]]
         return {
             "failures": list(payload.get("failures") or []),
             "gates": gates,
-            "passedCount": sum(1 for gate in gates if gate["passed"]),
-            "totalCount": len(gates),
+            "passedCount": sum(1 for gate in required if gate["passed"]),
+            "totalCount": len(required),
             "sourcePath": project_relative(self.settings, root / ACCEPTANCE_REPORT),
         }
 
@@ -273,8 +383,8 @@ class RunResultResolver:
             "losingFoldRate": _finite(payload.get("losing_fold_rate")),
             "observedDays": payload.get("observed_days"),
             "cumulativeTrials": payload.get("cumulative_trials"),
-            "selectedCandidate": payload.get("selected_candidate"),
-            "rejectionReasons": list(payload.get("rejection_reasons") or []),
+            "selectedCandidate": _candidate_name(str(payload["selected_candidate"])) if payload.get("selected_candidate") else None,
+            "rejectionReasons": [_plain_reason(str(reason)) for reason in payload.get("rejection_reasons") or []],
             "sourcePath": project_relative(self.settings, root / GOVERNANCE_REPORT),
         }
 
@@ -282,42 +392,25 @@ class RunResultResolver:
         payload = _load_json(root / TRAINING_METRICS)
         if not isinstance(payload, dict):
             return None
-        executable = payload.get("executable_backtest")
-        executable = executable if isinstance(executable, dict) else {}
         data_range = payload.get("data_range")
         data_range = data_range if isinstance(data_range, dict) else {}
-        evaluated_days = payload.get("evaluated_days")
+        config = _load_json(root / TRAINING_CONFIG)
+        horizons = (config.get("horizons") if isinstance(config, dict) else None) or []
+        # The trainer sums folds and days over horizons: 160 trading days on three
+        # horizons were reported as 480, which also silenced the short-sample warning.
+        days = _per_horizon(payload.get("evaluated_days"), len(horizons))
         return {
-            "backend": payload.get("backend"),
             "rankIcMean": _finite(payload.get("rank_ic_mean")),
             "icir": _finite(payload.get("ICIR")),
             "hitRate": _finite(payload.get("hit_rate")),
-            "foldCount": payload.get("fold_count"),
+            "foldCount": _per_horizon(payload.get("fold_count"), len(horizons)),
+            "horizons": horizons,
             "featureCount": payload.get("feature_count"),
-            "evaluatedDays": evaluated_days,
+            "evaluatedDays": days,
             "dataRange": {"start": data_range.get("start"), "end": data_range.get("end")},
-            "annualisedReturn": _finite(payload.get("annualised_return")),
-            "annualisedSharpe": _finite(payload.get("annualised_sharpe")),
-            "excessReturnAfterCosts": _finite(payload.get("excess_return_after_costs")),
             "adverseRegimePassed": payload.get("adverse_regime_passed"),
-            "executable": {
-                "annualisedReturnPct": _finite(executable.get("annualised_return_pct")),
-                "annualisedVolPct": _finite(executable.get("annualised_vol_pct")),
-                "excessAnnualisedPct": _finite(executable.get("excess_annualised_pct")),
-                "maxDrawdownPct": _finite(executable.get("max_drawdown_pct")),
-                "averageTurnover": _finite(executable.get("average_turnover")),
-                "costBps": _finite(executable.get("executable_cost_bps")),
-                "benchmarkLabel": executable.get("benchmark_label"),
-                "benchmarkAnnualisedPct": _finite(executable.get("benchmark_annualised_pct")),
-                "status": executable.get("executable_backtest_status"),
-            } if executable else None,
-            # Annualising a short window produces impressive-looking ratios.
-            # The window travels with the numbers so nobody reads a 48-day
-            # Sharpe as a durable one.
-            "annualisationWarning": (
-                f"这些年化数字由 {evaluated_days} 个评估日推算，样本越短越不稳定。"
-                if isinstance(evaluated_days, (int, float)) and evaluated_days < 250
-                else None
+            "sampleWarning": (
+                f"只有 {days} 个评估交易日，不到一年，年化数字不稳定。" if days is not None and days < 250 else None
             ),
             "sourcePath": project_relative(self.settings, root / TRAINING_METRICS),
         }
@@ -335,8 +428,8 @@ class RunResultResolver:
             for date, value in nav.items():
                 number = _finite(value)
                 if number is not None:
-                    curve.append({"date": str(date)[:10], "nav": number})
-            curve.sort(key=lambda item: item["date"])
+                    curve.append({"datetime": str(date)[:10], "nav": number})
+            curve.sort(key=lambda item: item["datetime"])
         elif isinstance(nav, list):
             for point in nav:
                 if not isinstance(point, dict):
@@ -344,28 +437,21 @@ class RunResultResolver:
                 value = _finite(point.get("nav") or point.get("value") or point.get("equity"))
                 date = point.get("trade_date") or point.get("date") or point.get("datetime")
                 if value is not None and date is not None:
-                    curve.append({"date": str(date)[:10], "nav": value})
-        total_return = None
-        max_drawdown = None
-        if curve:
-            start, end = curve[0]["nav"], curve[-1]["nav"]
-            if start:
-                total_return = round(end / start - 1.0, 6)
-            peak = curve[0]["nav"]
-            worst = 0.0
-            for point in curve:
-                peak = max(peak, point["nav"])
-                if peak:
-                    worst = min(worst, point["nav"] / peak - 1.0)
-            max_drawdown = round(worst, 6)
+                    curve.append({"datetime": str(date)[:10], "nav": value})
+        # One point shape for every equity curve in the workstation.
+        peak = float("-inf")
+        for point in curve:
+            peak = max(peak, point["nav"])
+            point["drawdown"] = round(point["nav"] / peak - 1.0, 6) if peak > 0 else None
+            point["benchmarkNav"] = None
         orders = payload.get("orders")
         skipped = payload.get("skipped_orders")
         failed = payload.get("failed_orders")
         return {
             "navPoints": len(curve),
             "nav": curve[-2_000:],
-            "totalReturn": total_return,
-            "maxDrawdown": max_drawdown,
+            "totalReturn": round(curve[-1]["nav"] / curve[0]["nav"] - 1.0, 6) if curve and curve[0]["nav"] else None,
+            "maxDrawdown": min((point["drawdown"] for point in curve if point["drawdown"] is not None), default=None),
             "orderCount": len(orders) if isinstance(orders, list) else orders,
             "skippedOrderCount": len(skipped) if isinstance(skipped, list) else skipped,
             "failedOrderCount": len(failed) if isinstance(failed, list) else failed,
@@ -393,35 +479,16 @@ class RunResultResolver:
             summary = summary if isinstance(summary, dict) else {}
             candidates.append({
                 "id": directory.name,
+                "name": _candidate_name(directory.name),
                 "selected": directory.name == selected,
                 "annualisedReturn": _finite(summary.get("annualized_return")),
                 "netReturnAfterCosts": _finite(summary.get("net_return_after_estimated_costs")),
-                "excessReturnAfterCosts": _finite(summary.get("excess_return_after_costs")),
                 "maxDrawdown": _finite(summary.get("max_drawdown")),
                 "sharpe": _finite(summary.get("sharpe")),
-                "informationRatio": _finite(summary.get("information_ratio")),
                 "tradeCount": summary.get("trade_count"),
-                "skippedOrderCount": summary.get("skipped_order_count"),
-                "estimatedCosts": _finite(
-                    (summary.get("total_estimated_fees") or 0)
-                    + (summary.get("total_estimated_slippage") or 0)
-                ) or None,
-                "acceptanceStatus": report.get("quant_acceptance_status") if isinstance(report, dict) else None,
                 "sourcePath": project_relative(self.settings, directory / "paper_report.json"),
             })
         return candidates
-
-    def _paper(self, root: Path) -> dict[str, Any] | None:
-        payload = _load_json(root / PAPER_REPORT)
-        if not isinstance(payload, dict):
-            return None
-        return {
-            "status": payload.get("status"),
-            "acceptanceStatus": payload.get("quant_acceptance_status"),
-            "summary": payload.get("summary") if isinstance(payload.get("summary"), dict) else None,
-            "warnings": list(payload.get("warnings") or []),
-            "sourcePath": project_relative(self.settings, root / PAPER_REPORT),
-        }
 
     def _stages(self, root: Path) -> list[dict[str, Any]]:
         stages: list[dict[str, Any]] = []
@@ -436,26 +503,6 @@ class RunResultResolver:
                 "sizeBytes": path.stat().st_size if present else None,
             })
         return stages
-
-    def _artifacts(self, root: Path, limit: int = 400) -> list[dict[str, Any]]:
-        items: list[dict[str, Any]] = []
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            items.append({
-                "name": path.name,
-                "path": project_relative(self.settings, path),
-                "relative": path.relative_to(root).as_posix(),
-                "sizeBytes": stat.st_size,
-                "extension": path.suffix.lower(),
-            })
-            if len(items) >= limit:
-                break
-        return items
 
 
 __all__ = ["RunResultResolver", "STAGE_EVIDENCE"]
