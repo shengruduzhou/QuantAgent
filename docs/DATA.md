@@ -63,6 +63,10 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - 已知缺陷：16 个 B 股在 r29 dataset/labels/面板中（评估器入口已排除；Round 31 起构建器排除，
   需下次重建生效）；北交所两个成交量单位错误簇（2020-07→2021-11 六只 100×；2022-04-12→14 79 只）；
   r29 labels 无 `label_end_{h}d`（Round 31 起构建器写出，需下次重建）。
+- 认证 U0 面板 `u0/panel/daily_bars_raw.parquet`（≤ 2026-07-24）：688806.SH 2026-07-21→07-24 四行成交量为真实值的 100×，
+  成交额为空；r29 与该认证文件都不改，只在 `panel/extended/` 版本中按 `corrections.csv` 更正（`quality_status=CORRECTED`）。
+  「当日成交量 > 当日有效总股本」在该面板命中 154 行：上述 4 行、北交所 2020-07→2021-11 簇内 71 行、
+  沪市 10 只老股 1991–1993 年 79 行。
 
 ### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD2，2026-12-23）
 
@@ -93,6 +97,11 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **续接产物** `u0/panel/extended/<截止日>/forward_holdout_bars_raw.parquet`：落在 FRESH 隔离窗，刻意不叫 `daily_bars_raw`，
   没有任何筛选脚本读取它。`status = COMPLETE` 仅当每只证券每个开市日都有 K 线、带日期的停牌或退市记录；
   供应商回答为空也算缺口。`available_at` 为 16:30 CST（成交量含至 15:30 的盘后成交）。
+- **成交量上限**（`share_check.py`）：当日成交量 > 当日有效总股本（`pit/share_capital`）的行，在续接与每日快照中都拒绝；
+  没有股本记录的证券列入 `total_shares_unchecked`，不算通过。股本表止于 2025-08-29，其后上市者因此全部未检查。
+- **更正**：`panel/extended/corrections.csv` 逐行列出旧值、新值、理由与证据，只在旧/新成交量恰为 100（整手取整内）且四个价格与
+  TickFlow 完全相同时生效，成交量、成交额与来源列取自 TickFlow；任一条不成立则不更正，状态为 `INCOMPLETE`。
+  认证面板 2026-05-19 之前的超限行只在 manifest 中列名，不阻止 `COMPLETE`。
 - **尚缺**：2026-07-26 之后没有复权因子与公司行为，续接面板因此只能做数据校验，不能用于收益研究。
 
 ## 1. PIT 契约 / Point-in-Time contract

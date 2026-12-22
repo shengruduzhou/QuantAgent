@@ -6,7 +6,8 @@ never modified here. ``fetch`` downloads one window per security into a staging
 directory named after the window; ``assemble`` proves continuity against the
 certified panel on the overlap sessions and writes a NEW versioned directory
 ``panel/extended/<through>/`` with a manifest. Its status is COMPLETE only when every
-open session of every name has a bar, a dated halt or a dated delisting. The file is
+open session of every name has a bar, a dated halt or a dated delisting, and no
+forward row has more volume than the company has shares. The file is
 named ``forward_holdout_bars_raw.parquet`` because its last dates lie in the frozen
 FRESH window: nothing that selects factors or models reads that name.
 
@@ -66,6 +67,7 @@ from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
 from quantagent.data.ashare.sources import TickFlowSource  # noqa: E402
+from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume, load_history  # noqa: E402
 from quantagent.data.ashare.symbols import SymbolError, identify  # noqa: E402
 from quantagent.data.ashare.units import implied_vwap_in_band  # noqa: E402
 
@@ -73,11 +75,14 @@ CERTIFIED_LAST = pd.Timestamp("2026-07-24")
 #: 670 names were fetched before the close of 2026-07-24, so the certified panel
 #: ends one session earlier for them. Each name is extended from ITS last bar.
 FIRST_NEW_SESSION = CERTIFIED_LAST
+FORWARD_START = pd.Timestamp("2026-05-19")   # frozen FRESH window
 OVERLAP_START = pd.Timestamp("2026-07-20")   # five certified sessions re-fetched on purpose
 PANEL_FILE = "forward_holdout_bars_raw.parquet"
 #: Daily volume includes after-hours trades until 15:30, and the final quotes measured
 #: on 2026-12-22 were stamped 16:14-16:15; the certified panel's 15:00 is too early.
 AVAILABLE_AT_CST = "16:30:00"
+CORRECTIONS_FILE = "corrections.csv"          # panel/extended/: decided by hand, applied and proven here
+QUALITY_CORRECTED = "CORRECTED"
 ORDER_SEED = 20261222
 MAX_PER_MINUTE = 8.0
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -288,12 +293,48 @@ def split_quality(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> tuple[pd.Da
         ("ohlc", (rows["high"] < prices.max(axis=1)) | (rows["low"] > prices.min(axis=1))),
         ("no_turnover", ~(rows["volume"].gt(0) & rows["amount"].gt(0))),
         ("unit", outside & (in_band(100.0).eq(1.0) | in_band(0.01).eq(1.0))),
+        ("above_total_shares", rows["shares_check"].eq(ABOVE)),
     )
     for label, failed in checks:
         reason = reason.mask(reason.eq("") & failed, label)
     bad = reason.ne("")
     rows = rows.assign(quality_status=rows["quality_status"].mask(outside, QUALITY_SUSPECT))
     return rows[~bad], rows[bad].assign(quarantine_reason=reason[bad])
+
+
+def split_corrections(corrections: pd.DataFrame, certified: pd.DataFrame,
+                      fetched: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(replacement rows with ``*_new`` columns, corrections not proven).
+
+    A correction repairs one defect only: a certified volume 100 times too high. It is
+    applied when TickFlow's bar has the same four prices, the table's old and new values
+    are the ones in both sources, old / new is 100 within lot rounding, and the missing
+    turnover is filled from the same bar. Anything else leaves the name withheld.
+    """
+    keys = ["symbol", "trade_date"]
+    new = fetched.rename(columns={c: f"{c}_new" for c in fetched.columns if c not in keys})
+    if corrections.empty:
+        return new.iloc[:0], corrections[keys]
+    wide = corrections.pivot(index=keys, columns="field", values=["old_value", "new_value"])
+    wide.columns = [f"{field}_{kind}" for kind, field in wide.columns]
+    known = wide.columns.isin(["volume_old_value", "volume_new_value", "amount_old_value", "amount_new_value"]).all()
+    wide = wide.reindex(columns=["volume_old_value", "volume_new_value", "amount_old_value", "amount_new_value"])
+    pair = wide.reset_index().merge(certified, on=keys, how="left").merge(new, on=keys, how="left")
+    prices = pd.concat([(pair[c] - pair[f"{c}_new"]).abs() < 0.005 for c in PRICES], axis=1).all(axis=1)
+    rounding = (pair["volume_new"] * 1e-3).clip(upper=100.0)          # TickFlow volume is in whole lots
+    proven = (known & prices
+              & pair["volume_old_value"].eq(pair["volume"]) & pair["volume_new_value"].eq(pair["volume_new"])
+              & ((pair["volume"] / 100 - pair["volume_new"]).abs() <= rounding)
+              & pair["amount_old_value"].isna() & pair["amount"].isna()
+              & pair["amount_new_value"].eq(pair["amount_new"]))
+    return pair.loc[proven, new.columns].reset_index(drop=True), pair.loc[~proven, keys].reset_index(drop=True)
+
+
+def load_corrections() -> pd.DataFrame:
+    path = U0 / "panel/extended" / CORRECTIONS_FILE
+    if not path.exists():
+        return pd.DataFrame(columns=["symbol", "trade_date", "field", "old_value", "new_value", "reason", "evidence"])
+    return pd.read_csv(path, parse_dates=["trade_date"], float_precision="round_trip")
 
 
 def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
@@ -344,10 +385,12 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_panel(certified_path: Path, extension: pd.DataFrame, target: Path, batch: int = 400) -> int:
+def write_panel(certified_path: Path, extension: pd.DataFrame, target: Path,
+                corrected: pd.DataFrame | None = None, batch: int = 400) -> int:
     """Certified rows plus the extension, sorted by (symbol, date); returns the row count.
 
-    Written in batches of symbols: the certified panel does not fit in memory twice.
+    ``corrected`` replaces volume, amount and provenance of single certified rows, whose
+    ``quality_status`` then reads ``CORRECTED``. Written in batches of symbols: the certified panel does not fit in memory twice.
     """
     import polars as pl
     import pyarrow.parquet as pq
@@ -357,12 +400,23 @@ def write_panel(certified_path: Path, extension: pd.DataFrame, target: Path, bat
     added = pl.from_pandas(extension).cast(schema)
     symbols = sorted(set(certified.select(pl.col("symbol").unique()).collect(engine="streaming")["symbol"])
                      | set(extension["symbol"]))
-    rows = kept = 0
+    corrected = extension.iloc[:0] if corrected is None else corrected
+    replaced = [c.removesuffix("_new") for c in corrected.columns
+                if c.endswith("_new") and c.removesuffix("_new") not in PRICES]
+    fixes = pl.from_pandas(corrected[["symbol", "trade_date", *(f"{c}_new" for c in replaced)]]).cast(
+        {"trade_date": schema["trade_date"], **{f"{c}_new": schema[c] for c in replaced}}) if len(corrected) else None
+    rows = kept = fixed = 0
     writer = None
     try:
         for start in range(0, len(symbols), batch):
             names = symbols[start:start + batch]
             old = certified.filter(pl.col("symbol").is_in(names)).collect(engine="streaming")
+            if fixes is not None:
+                old = old.join(fixes, on=["symbol", "trade_date"], how="left")
+                hit = pl.col("volume_new").is_not_null()
+                fixed += old.select(hit.sum()).item()
+                old = old.with_columns(pl.when(hit).then(pl.col(f"{c}_new")).otherwise(pl.col(c)).alias(c)
+                                       for c in replaced).select(schema.names())
             part = pl.concat([old, added.filter(pl.col("symbol").is_in(names))]).sort(["symbol", "trade_date"])
             if part.select(pl.struct("symbol", "trade_date").is_duplicated().any()).item():
                 raise SystemExit("extension overlaps the certified panel")
@@ -376,7 +430,24 @@ def write_panel(certified_path: Path, extension: pd.DataFrame, target: Path, bat
     expected = pq.ParquetFile(certified_path).metadata.num_rows
     if kept != expected:
         raise SystemExit(f"{kept} of {expected} certified rows were copied")
+    if fixed != len(corrected):
+        raise SystemExit(f"{fixed} of {len(corrected)} corrections found their row")
     return rows
+
+
+def certified_above_shares(certified_path: Path, history: pd.DataFrame, corrected: pd.DataFrame) -> pd.DataFrame:
+    """Certified rows whose volume exceeds the shares in force, corrected rows excepted."""
+    import polars as pl
+
+    # No count of a name can bound a volume below that name's smallest one.
+    least = history[history["quality_status"].eq("OK") & history["total_shares"].gt(0)].groupby(
+        "symbol")["total_shares"].min().rename("least").reset_index()
+    rows = (pl.scan_parquet(certified_path).select("symbol", "trade_date", "volume")
+            .join(pl.from_pandas(least).lazy(), on="symbol").filter(pl.col("volume") > pl.col("least"))
+            .collect(engine="streaming").to_pandas())
+    rows = rows[check_volume(rows, history).eq(ABOVE)]
+    fixed = pd.MultiIndex.from_frame(corrected[["symbol", "trade_date"]])
+    return rows[~pd.MultiIndex.from_frame(rows[["symbol", "trade_date"]]).isin(fixed)]
 
 
 def gap_anchors(symbols: list[str], ends: pd.Series, instruments: pd.DataFrame,
@@ -441,6 +512,15 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_certified = ends["trade_date"]
     ends = ends[ends.index.isin(fetched)]
     serving = ends["serving_provider"].to_dict()
+    table = load_corrections()
+    corrected, unproven = split_corrections(table, recent, partitions.assign(
+        serving_provider="tickflow", quality_status=QUALITY_CORRECTED,
+        available_at=partitions["trade_date"].dt.strftime("%Y-%m-%d ") + AVAILABLE_AT_CST))
+    fix = recent[["symbol", "trade_date"]].merge(corrected, on=["symbol", "trade_date"], how="left")
+    for column in ("volume", "amount"):
+        recent[column] = fix[f"{column}_new"].fillna(recent[column])
+    at_seam = corrected[corrected["trade_date"].eq(corrected["symbol"].map(ends["trade_date"]))]
+    serving.update(dict.fromkeys(at_seam["symbol"], "tickflow"))
     seam = continuity(recent[recent["symbol"].isin(fetched)],
                       partitions[["symbol", "trade_date", *PRICES, "volume", "amount"]])
     # A name halted through the whole overlap has nothing to compare. Same vendor:
@@ -454,7 +534,12 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_bar = partitions["symbol"].map(ends["trade_date"])
     new = partitions[(last_bar.isna() | (partitions["trade_date"] > last_bar))
                      & ~partitions["symbol"].isin(broken["symbol"])]
-    good, quarantined = split_quality(new, sessions)
+    history = load_history(U0)
+    new = new.assign(shares_check=check_volume(new, history))
+    unchecked = sorted(new.loc[new["shares_check"].eq(UNCHECKED), "symbol"].unique())
+    good, quarantined = (part.drop(columns="shares_check") for part in split_quality(new, sessions))
+    above = certified_above_shares(certified_path, history, corrected)
+    above_forward = above[above["trade_date"].ge(FORWARD_START)]      # older rows are listed, not blocking
     good = good.assign(serving_provider="tickflow",
                        available_at=good["trade_date"].dt.strftime("%Y-%m-%d ") + AVAILABLE_AT_CST)
     snapshot = None
@@ -483,7 +568,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_bars = pd.concat([anchor, good[["symbol", "trade_date"]]]).groupby("symbol")["trade_date"].max()
     if pending:
         status = "PARTIAL_PREVIEW"
-    elif len(unexplained) or no_bar or len(broken):
+    elif len(unexplained) or no_bar or len(broken) or len(unproven) or len(above_forward):
         status = "INCOMPLETE"
     else:
         status = "COMPLETE"
@@ -499,10 +584,12 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     good.to_parquet(tmp / "extension_rows.parquet", index=False)
     quarantined.to_parquet(tmp / "quarantine.parquet", index=False)
     gaps.to_parquet(tmp / "session_gaps.parquet", index=False)
+    table.to_csv(tmp / CORRECTIONS_FILE, index=False)
+    above.to_parquet(tmp / "certified_rows_above_total_shares.parquet", index=False)
     seam.to_parquet(tmp / "continuity.parquet", index=False)
     boundaries(serving, good[good["serving_provider"].eq("tickflow")], snapshot).to_parquet(
         tmp / "source_boundaries.parquet", index=False)
-    panel_rows = None if pending else write_panel(certified_path, good, tmp / PANEL_FILE)
+    panel_rows = None if pending else write_panel(certified_path, good, tmp / PANEL_FILE, corrected)
     manifest = {
         "dataset": "u0_daily_bars_raw_extended", "status": status, "panel_rows": panel_rows,
         "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -518,6 +605,13 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                        "withheld": broken.to_dict("records")},
         "rows_filling_certified_last_session": int(good["trade_date"].eq(CERTIFIED_LAST).sum()),
         "quarantined_rows": quarantined["quarantine_reason"].value_counts().to_dict(),
+        "corrected_rows": [{"symbol": r.symbol, "trade_date": str(r.trade_date.date())} for r in corrected.itertuples()],
+        "corrections_not_proven": [{"symbol": r.symbol, "trade_date": str(r.trade_date.date())}
+                                   for r in unproven.itertuples()],
+        "certified_rows_above_total_shares": {str(s): int(n) for s, n in above.groupby("symbol").size().items()},
+        "of_these_in_the_forward_window": int(len(above_forward)),
+        "total_shares_unchecked": unchecked,
+        "total_shares_known_to": str(history["available_at"].max()),
         "suspect_rows": int(good["quality_status"].eq(QUALITY_SUSPECT).sum()),
         "session_gaps": gaps["classification"].value_counts().to_dict(),
         "unexplained_sessions_by_name": {str(s): int(n) for s, n in unexplained.items()},

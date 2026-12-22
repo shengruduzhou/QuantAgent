@@ -158,6 +158,21 @@ def test_one_row_outside_its_range_without_a_unit_explanation_is_kept_and_marked
     assert row["volume"] == 3_748_800 and row["vwap_outside"]
 
 
+def _shares(total: float) -> pd.DataFrame:
+    history = pd.read_parquet(REPO / "tests/fixtures/eod_snapshot/share_capital.parquet")
+    return history[history["symbol"].eq("600519.SH")].assign(total_shares=total)
+
+
+def test_volume_above_the_total_shares_is_refused():
+    assert "exceed the total shares ['600519.SH']" in reasons(share_history=_shares(3_748_799.0))
+
+
+def test_names_without_a_share_count_are_reported_as_unchecked():
+    report = build(share_history=_shares(3_748_800.0)).report
+    assert report["volume_above_total_shares"] == []
+    assert "600519.SH" not in report["total_shares_unchecked"] and "688981.SH" in report["total_shares_unchecked"]
+
+
 def test_a_silent_code_is_missing_not_halted():
     body = b"\n".join(l for l in BODY.split(b"\n") if not l.startswith(b"v_sh600519="))
     with pytest.raises(eod.SnapshotRefused) as caught:

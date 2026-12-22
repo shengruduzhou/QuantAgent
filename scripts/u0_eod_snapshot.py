@@ -50,6 +50,7 @@ U0 = quant_paths().data_root / "u0"
 from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions  # noqa: E402
 from quantagent.data.ashare.env import redact  # noqa: E402
+from quantagent.data.ashare.share_check import load_history  # noqa: E402
 
 CST = dt.timezone(dt.timedelta(hours=8))
 FILES = ("daily_bars.parquet", "security_evidence.parquet")
@@ -299,7 +300,8 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
     if problems:
         raise eod.SnapshotRefused(problems)
     snapshot = eod.build_snapshot(parts, session, expected=expected, reference=reference,
-                                  status=status_evidence(session, previous))
+                                  status=status_evidence(session, previous),
+                                  share_history=load_history(U0))
     folder = publish(snapshot, session, raw[0], universe)
     report = snapshot.report
     print(json.dumps({"published": str(folder), "session": report["session"], "states": report["states"],

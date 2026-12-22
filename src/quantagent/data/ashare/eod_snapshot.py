@@ -36,6 +36,7 @@ import pandas as pd
 
 from quantagent.data.ashare import contracts
 from quantagent.data.ashare.http import FetchOutcome, HttpClient
+from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume
 from quantagent.data.ashare.symbols import ALL_BOARDS, BOARD_OTHER, SymbolError, identify
 from quantagent.data.ashare.units import VOLUME_SCALE_CANDIDATES, implied_vwap_in_band, infer_volume_scale
 
@@ -367,12 +368,14 @@ def ended_names(answered: Mapping[str, str], expected: Iterable[str], reference:
 def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
                    expected: Mapping[str, str], reference: Iterable[str] | None = None,
                    status: StatusEvidence = StatusEvidence(),
+                   share_history: pd.DataFrame | None = None,
                    min_completeness: float = MIN_COMPLETENESS) -> Snapshot:
     """Validate one capture and split it into bars and dated evidence.
 
     ``expected`` maps every symbol of the dated instrument list to its name;
     ``reference`` is the previously live set, for listing changes; ``status`` is
-    the independent evidence the vendor's own flags are checked against. Raises
+    the independent evidence the vendor's own flags are checked against;
+    ``share_history`` is the dated share table that bounds a day's volume. Raises
     :class:`SnapshotRefused` with every failed check.
     """
     session = pd.Timestamp(session).normalize()
@@ -403,9 +406,15 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
     ambiguous = [v for v in verdicts if v["status"] != "verified"]
     if ambiguous:
         reasons.append(f"volume unit not proven for {ambiguous}")
+    priced = scaled[scaled["volume"].notna()].assign(trade_date=session)
+    verdict = (pd.Series(UNCHECKED, index=priced.index) if share_history is None
+               else check_volume(priced, share_history))
+    above, unchecked = (sorted(priced.loc[verdict.eq(v), "symbol"]) for v in (ABOVE, UNCHECKED))
+    scaled.loc[verdict.index[verdict.eq(ABOVE)], "volume"] = np.nan          # refused row, counted as missing
     unproven = scaled[scaled["trading_status"].isin(TRADING_STATES) & scaled["volume"].isna()]
     if len(unproven) > MAX_BAD_ROW_SHARE * len(rows):
-        reasons.append(f"{len(unproven)} rows contradict the volume unit of their board")
+        reasons.append(f"{len(unproven)} rows contradict the volume unit of their board "
+                       f"or exceed the total shares {above[:10]}")
 
     # Expected to be live: on the dated list and not provably delisted or unlisted.
     answered = dict(zip(good["symbol"], good["trading_status"]))
@@ -445,6 +454,7 @@ def build_snapshot(parts: Sequence[RawPart], session: str | pd.Timestamp, *,
         "quote_time_range": [str(good.loc[live & current, "quote_time"].min()),
                              str(good.loc[live & current, "quote_time"].max())],
         "volume_scales": verdicts,
+        "volume_above_total_shares": above, "total_shares_unchecked": unchecked,
         "halted": sorted(good.loc[good["trading_status"].eq(HALTED), "symbol"]),
         "traded_then_halted": sorted(good.loc[good["trading_status"].eq(TRADED_THEN_HALTED), "symbol"]),
         "halts_checked_against_register": sorted(status.register),

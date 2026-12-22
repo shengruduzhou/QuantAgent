@@ -544,3 +544,149 @@ def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypat
     rows = pd.read_parquet(folder / "extension_rows.parquet").set_index(["symbol", "trade_date"])["volume"].unstack()
     dropped = rows[pd.Timestamp(THROUGH)] - rows[pd.Timestamp("2026-07-30")]
     assert dropped.to_dict() == {"000655.SZ": 0.0, "688244.SH": 100.0, "920792.BJ": 0.0}
+
+
+# -- 688806.SH: the certified panel holds its volume 100 times too high ----------------------
+DAY = "2026-07-21"
+
+
+def _add_688806(module, tables=("shares", "corrections"), change=lambda table: None, bars=None, older=1.0,
+                older_day="2026-07-17"):
+    """The real certified, TickFlow and share-count rows of 688806.SH, in the test lake."""
+    import hashlib
+    import json
+
+    path = module.U0 / "panel/daily_bars_raw.parquet"
+    bad = pd.read_parquet(FIXTURES / "certified_688806.parquet")
+    first = bad.head(1).assign(trade_date=pd.Timestamp(older_day), volume=39_286_150.0 * older)
+    pd.concat([pd.read_parquet(path), first, bad]).to_parquet(path, index=False)
+    (module.U0 / "panel/panel_manifest.json").write_text(
+        json.dumps({"panel_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
+    for name in ("security_master.parquet", "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet"):
+        frame = pd.read_parquet(module.U0 / name)
+        pd.concat([frame, frame.tail(1).assign(symbol="688806.SH")]).to_parquet(module.U0 / name, index=False)
+    good = pd.read_parquet(FIXTURES / "tickflow_688806.parquet")
+    stage(module, pd.concat([pd.read_parquet(FIXTURES / "tickflow_window.parquet"), good if bars is None else bars]))
+    if "shares" in tables:
+        (module.U0 / "pit/share_capital").mkdir()
+        shares = pd.read_parquet(FIXTURES / "share_capital.parquet")
+        shares.to_parquet(module.U0 / "pit/share_capital/share_capital.parquet", index=False)
+    if "corrections" in tables:
+        pair = bad.merge(good, on=["symbol", "trade_date"], suffixes=("_old", "_new"))
+        table = pd.concat([pd.DataFrame({
+            "symbol": pair["symbol"], "trade_date": pair["trade_date"], "field": field,
+            "old_value": pair[f"{field}_old"], "new_value": pair[f"{field}_new"],
+            "reason": "volume x100", "evidence": "TickFlow"}) for field in ("volume", "amount")], ignore_index=True)
+        table = pd.concat([table, change(table)], ignore_index=True)
+        (module.U0 / "panel/extended").mkdir()
+        table.to_csv(module.U0 / "panel/extended/corrections.csv", index=False)
+    return bad
+
+
+def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeypatch):
+    bad = _add_688806(lake)
+    before = (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes()
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert (code, manifest["status"], len(manifest["corrected_rows"])) == (0, "COMPLETE", 4)
+    full = pd.read_parquet(folder / lake.PANEL_FILE).set_index(["symbol", "trade_date"])
+    rows = full.loc["688806.SH"].loc[DAY:"2026-07-24"]
+    assert rows["volume"].tolist() == [39_286_200, 31_474_700, 25_498_800, 18_237_300]
+    assert rows["amount"].notna().all()
+    assert set(rows["quality_status"]) == {"CORRECTED"} and set(rows["serving_provider"]) == {"tickflow"}
+    assert rows["close"].tolist() == bad["close"].tolist()
+    assert (full["quality_status"] == "CORRECTED").sum() == 4
+    assert len(pd.read_csv(folder / "corrections.csv")) == 8
+    assert (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes() == before
+
+
+def test_without_a_correction_the_name_is_withheld_and_the_rows_are_listed(lake, monkeypatch):
+    _add_688806(lake, tables=("shares",))
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert (code, manifest["status"]) == (4, "INCOMPLETE")
+    assert manifest["continuity"]["withheld"] == [{"symbol": "688806.SH", "reason": "volume"}]
+    assert manifest["certified_rows_above_total_shares"] == {"688806.SH": 4}
+    assert manifest["of_these_in_the_forward_window"] == 4
+
+
+@pytest.mark.parametrize("field,column,value", [
+    ("volume", "new_value", 39_286_300.0), ("volume", "old_value", 3_928_620_000.0),
+    ("amount", "new_value", 1.0), ("amount", "field", "close")])
+def test_a_correction_that_does_not_match_its_evidence_is_not_applied(lake, monkeypatch, field, column, value):
+    def change(table):
+        table.loc[table["field"].eq(field) & table["trade_date"].eq(DAY), column] = value
+
+    _add_688806(lake, change=change)
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and {"symbol": "688806.SH", "trade_date": DAY} in manifest["corrections_not_proven"]
+    assert manifest["continuity"]["withheld"] == [{"symbol": "688806.SH", "reason": "volume"}]
+
+
+@pytest.mark.parametrize("column,factor", [("volume", 1.01), ("close", 1.001)])
+def test_only_a_factor_of_100_at_identical_prices_is_corrected(lake, monkeypatch, column, factor):
+    bars = pd.read_parquet(FIXTURES / "tickflow_688806.parquet")
+    hit = bars["trade_date"].eq(DAY)
+    bars.loc[hit, column] *= factor
+
+    def change(table):
+        if column == "volume":
+            table.loc[table["field"].eq("volume") & table["trade_date"].eq(DAY), "new_value"] *= factor
+
+    _add_688806(lake, change=change, bars=bars)
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["corrections_not_proven"] == [{"symbol": "688806.SH", "trade_date": DAY}]
+
+
+def test_corrections_the_table_may_not_make_leave_the_panel_incomplete(lake, monkeypatch):
+    def change(table):                 # a price field, and a row the certified panel does not have
+        one = table.head(1)
+        return pd.concat([one.assign(field="close"), one.assign(trade_date=pd.Timestamp("2026-07-16"))])
+
+    _add_688806(lake, change=change)
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["corrected_rows"] == [] and len(manifest["corrections_not_proven"]) == 5
+
+
+def test_a_stale_correction_alone_leaves_the_panel_incomplete(lake, monkeypatch):
+    _add_688806(lake, change=lambda table: table.head(1).assign(trade_date=pd.Timestamp("2026-07-16")))
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["continuity"]["withheld"] == [] and len(manifest["corrected_rows"]) == 4
+
+
+@pytest.mark.parametrize("day,blocks", [("2026-07-17", 1), ("2026-05-18", 0)])
+def test_only_forward_certified_rows_above_the_total_shares_block(lake, monkeypatch, day, blocks):
+    _add_688806(lake, older=100.0, older_day=day)
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 * blocks and manifest["continuity"]["withheld"] == []
+    assert manifest["certified_rows_above_total_shares"] == {"688806.SH": 1}
+    assert manifest["of_these_in_the_forward_window"] == blocks
+
+
+def test_extension_volume_above_the_total_shares_is_quarantined(lake, monkeypatch):
+    bars = pd.read_parquet(FIXTURES / "tickflow_688806.parquet")
+    hit = bars["trade_date"].eq("2026-07-28")
+    bars.loc[hit, ["volume", "amount"]] *= 100            # both wrong: the price range proves nothing
+    _add_688806(lake, bars=bars)
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["quarantined_rows"] == {"above_total_shares": 1}
+    assert manifest["unexplained_sessions_by_name"] == {"688806.SH": 1}
+
+
+def test_names_without_a_share_count_are_listed_as_unchecked(lake, monkeypatch):
+    stage(lake)
+    _, _, manifest = assemble(lake, monkeypatch)
+    names = pd.read_parquet(FIXTURES / "tickflow_window.parquet")["symbol"].unique()
+    assert manifest["total_shares_unchecked"] == sorted(names)
+
+
+def test_the_share_count_in_force_on_the_day_is_used():
+    from quantagent.data.ashare.share_check import check_volume
+
+    row = {"symbol": "X", "quality_status": "OK"}
+    days = pd.to_datetime(["2020-01-01", "2021-06-01", "2020-06-01"])       # effective
+    known = pd.to_datetime(["2020-01-01", "2021-06-01", "2022-01-01"])      # disclosed; the last one late
+    history = pd.DataFrame([row] * 3).assign(effective_date=days, notice_date=known, available_at=known,
+                                             total_shares=[100.0, 1000.0, 10.0])
+    rows = pd.DataFrame({"symbol": ["X", "X", "X", "X", "Y"], "volume": [101.0, 101.0, 500.0, 1.0, 1.0],
+                         "trade_date": pd.to_datetime(["2021-05-31", "2021-06-01", "2022-06-01", "2019-12-31", "2022-01-01"])})
+    assert check_volume(rows, history).tolist() == [
+        "ABOVE_TOTAL_SHARES", "WITHIN_TOTAL_SHARES", "WITHIN_TOTAL_SHARES", "UNCHECKED", "UNCHECKED"]
