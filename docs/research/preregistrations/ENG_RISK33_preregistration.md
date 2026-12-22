@@ -1,0 +1,194 @@
+# ENG_RISK33 预注册 — A 股风格因子风险模型 / fundamental-style factor risk model
+
+本文件在任何真实数据估计之前单独提交；提交时间即证据。看到结果后不修改阈值、窗口或参数，
+结果无论好坏都写入 RESEARCH.md 与 EXPERIMENT_LEDGER.md。
+
+This study forecasts **risk only**. No return forecast, IC or strategy performance is
+computed, and no setting is chosen from returns.
+
+## 1. Hypothesis
+
+H1: a market + seven-style cross-sectional factor model forecasts the variance of
+diversified, style-tilted and minimum-variance A-share portfolios (a) with calibrated
+level and (b) more accurately than a single-index model and than a Ledoit-Wolf shrinkage
+covariance, strictly out of sample. Prior: a few factors capture most of the covariance
+structure and models differ little for minimum-variance portfolios, more for relative
+risk (Chan, Karceski & Lakonishok 1999). So better relative-risk accuracy is expected and
+a lower realised minimum-variance volatility is **not** claimed, only non-inferiority.
+
+## 2. Data
+
+| input | path (under `/home/shanhefu/QuantAgent/runtime/data`) | sha256 (first 16) |
+|---|---|---|
+| certified r29 execution panel | `gold/full_universe_r29/execution_panel.parquet` | `2dd41e63a883cecf` |
+| dated share capital (new; Eastmoney `RPT_F10_EH_EQUITY`, effective date + notice date, delisted names included) | `u0/pit/share_capital/share_capital.parquet` | `457564722f3f1b5a` |
+| listing dates | `u0/security_master.parquet` | `d0bd61a7b4d2f7be` |
+| 2015 extension panel (same builder, `--start-date 2012-01-01 --end-date 2016-12-30 --phase execution`; **not certified**) | `gold/risk_model_v1/panel_ext_2012_2016/execution_panel.parquet` | `183026a2c512155f` |
+
+- Every read is cut at **2025-08-29** and checked with `quantagent.backtest.quarantine.check_window`.
+  A forecast is scored only if its whole horizon ends on or before that date.
+- The certified panel starts 2016-01-04, so it **cannot** cover 2015. 2015 is scored in a
+  separate, self-contained run on the extension panel, reported as a diagnostic and never gated.
+- Share-capital check made before this commit (data quality only): 171 of 171 sampled total-share
+  counts (40 names × 6 dates) equal the cninfo register; listed-A counts differ by > 1% on 8.
+- Segments: 2016-01-04 → 2017-12-29 burn-in and debugging only (never scored);
+  **2018-01-02 → 2025-08-29 scored**. Extension run: 2012 → 2014 burn-in, 2015-01-05 → 2016-12-30 scored.
+- Trust class of every number: `walk_forward_oos`, configuration fixed a priori, on
+  `research_certified_panel_st_incomplete` data.
+
+## 3. Universe and price treatment
+
+- *Traded* row: `gap_classification == TRADED`. Suspended, unexplained-gap, zero-volume and
+  `DELISTED` write-off rows carry no observation; they are missing, never zero.
+- *Clean return* on `t`: traded on `t` and on the previous session. Adjusted price =
+  raw close × `adjust_factor`. On a resumption day the return spans `k` sessions: it is
+  excluded from betas, volatility descriptors and the factor regression, and enters
+  specific risk as one observation `(cumulative return − exposures · summed factor returns)/√k`.
+- *Limit-locked* close (`limit_up_status` or `limit_down_status` not FALSE): the return is a
+  real mark, so it **stays** in the regression (dropping it would delete the market move of
+  a crash day); the truncated part spills into later sessions as serial correlation, which
+  the Newey-West terms below are there to capture. Locked names are **not** eligible for a
+  test portfolio formed that day (no position can be opened at that price).
+- *Covered* name: A share, ≥ 126 clean returns in the trailing 252 sessions, positive
+  point-in-time share counts, every descriptor finite. The first 20 sessions after listing
+  are ignored in all descriptors (no-limit days and post-IPO limit chains).
+- *Estimation universe*: covered, traded on `t`, Shanghai or Shenzhen. Beijing names are
+  covered but not used in estimation (30% limits, known volume-unit errors). ST names are
+  **not** excluded: ST status is unknown for Shanghai before 2026-07-27, and excluding only
+  Shenzhen ST names would create an exchange bias. Fewer than 500 names ⇒ error.
+- A share record is usable from max(effective date, notice date); bonus/capitalisation
+  issues and splits from the effective date (terms are published before the ex-date).
+
+## 4. Model (configuration C1)
+
+Descriptors follow CNE5 (MSCI 2013) unless marked †. Everything at `t` uses data up to the
+close of `t`; the risk-free rate is ignored (≈ 1 bp/day).
+
+| factor | definition |
+|---|---|
+| MARKET | 1 for every name |
+| SIZE | ln(total shares × raw close) |
+| NLSIZE | cube of standardised SIZE, orthogonalised to SIZE (regression weights) |
+| BETA | slope on the *index* = float-cap-weighted (previous close) clean return of all Shanghai/Shenzhen names more than 20 sessions after listing; 252 sessions, half-life 63 |
+| MOMENTUM | exponentially weighted (half-life 126) sum of log returns, 252 sessions†, lag 21 (CNE5: 504; the panel is too short) |
+| RESVOL | 0.74 DASTD (252, hl 42) + 0.16 CMRA (12×21 sessions) + 0.10 HSIGMA (252, hl 63), each standardised first; orthogonalised to BETA and SIZE† |
+| LIQUIDITY | 0.35 STOM + 0.35 STOQ + 0.30 STOA (log share turnover on listed A shares, 21/63/252), each standardised first; orthogonalised to SIZE† |
+| STREV† | sum of the last 21 daily log returns (one-month return, Jegadeesh 1990) |
+
+Standardisation: clip at median ± 5 × 1.4826 × MAD, subtract the float-cap-weighted mean,
+divide by the equal-weighted standard deviation over the estimation universe, clip to ±3.
+
+- **Factor returns**: daily WLS of clean returns on exposures of the previous session;
+  weights √(float cap), capped at their 95th percentile; returns clipped to ±30% in the
+  regression only. With industries (C2) the constraint is Σ (industry float cap × industry
+  factor return) = 0, solved exactly by restriction; C1 needs no constraint.
+- **Factor covariance** for horizon `h`: EWMA, zero mean. Volatilities half-life 84,
+  correlations half-life 504; Bartlett/Newey-West terms with lag min(h−1, 5) for
+  volatilities and min(h−1, 2) for correlations (Newey & West 1987), so h = 1 has none;
+  scaled by `h`; ≥ 252 factor-return days; negative eigenvalues clipped.
+- **Volatility regime**: multiply volatilities by √EWMA(half-life 42) of the daily
+  cross-sectional mean of (factor return / 1-day forecast volatility)².
+- **Specific risk**: EWMA half-life 84 of specific returns; blended with a structural
+  forecast (WLS of ln σ on exposures) with weight clip((n_eff − 30)/60, 0, 1) on the time
+  series; shrunk to the float-cap-weighted mean of the name's float-cap decile with q = 0.1
+  (Bayesian shrinkage); same regime adjustment (float-cap-weighted, half-life 42); horizon
+  variance ratio with lag min(h−1, 5) pooled within size decile, bounded to [0.5, 2].
+- The half-lives 84 / 504 / 42, the lags 5 / 2 and q = 0.1 are design choices in the style
+  of USE4 (Menchero, Orr & Wang 2011). I could confirm that document exists but could not
+  open its text, so **no numeric value is attributed to it**. They will not be tuned.
+- Not included: eigenfactor adjustment (Menchero, Wang & Orr 2012), value, quality.
+
+**Configuration C2** = C1 + dated Shenwan level-1 industries. Run only if a dated membership
+artifact (start/end dates and availability) lands during this cycle and covers ≥ 95% of the
+estimation universe in every year 2016–2025; names without a dated industry are uncovered.
+The 2026-05-31 `sector_map` snapshot is look-ahead and is refused. Same parameters and gates.
+**N = 2 configurations at most, no other variant.** A coding error found after the first
+scored run is fixed, disclosed and re-run with the same parameters.
+
+## 5. Baselines
+
+- **SI** single index (Sharpe 1963): the same raw BETA, float-cap-weighted index variance and
+  specific variance, with identical half-lives, Newey-West, structural, shrinkage and
+  regime steps. Matched machinery isolates the value of the factor structure.
+- **LW** Ledoit & Wolf (2004) shrinkage to a scaled identity on the trailing 252 daily
+  returns (suspended days 0; days before listing filled with the index return), × h.
+- Reference only, not gated: **HS**, zero-mean EWMA (half-life 84) variance of each
+  portfolio's own pro-forma trailing 252 returns. It gives no covariance matrix.
+
+## 6. Test portfolios (formed on `t` from estimation-universe names not limit-locked)
+
+Buy and hold over (t, t+h]; suspended names stay at the carried price; a delisted name stays
+at its last price. h = 1 every session, h = 5 every 5th, h = 20 every 20th: windows never
+overlap. Random draws use `numpy.default_rng([33, h, date index])`.
+
+| family | content |
+|---|---|
+| RND | 50 portfolios of 50 names and 50 of 300 names, equal weight |
+| STYLE_LO | top and bottom quintile of each of the 7 styles, equal weight (14) |
+| STYLE_LS | top minus bottom quintile of each style (7) |
+| EW / CW | equal weight / float-cap weight of all eligible names |
+| ACT | EW − CW (tracking error) |
+| MV | long-only fully invested minimum variance on the 500 largest float caps, solved separately under each model's own covariance (exact NNLS form) |
+
+## 7. Metrics
+
+- Bias statistic b = standard deviation of z = R/σ̂. For a correct forecast SE(b) ≈
+  √((κ−1)/(4T)), κ = kurtosis of z.
+- QLIKE L = ln σ̂² + R²/σ̂², which ranks forecasts consistently with a noisy variance proxy
+  (Patton 2011); family mean per date, then the mean over dates of the difference to a
+  baseline (Diebold & Mariano 1995).
+- R²: two-fold cross-validated over **names** (split by symbol hash): factor returns are fitted
+  on one half and explain the weighted cross-sectional variance of the other half. Comparator:
+  market + raw beta under the same split.
+- Intervals: 95% stationary bootstrap over dates (Politis & Romano 1994), 2,000 resamples,
+  seed 0, block length from `quant_math.performance` (floor 5 for h = 1), all portfolios
+  resampled jointly.
+- Reported, not gated: variance-forecast R² against each baseline, b with z clipped at ±3,
+  mean |12-month rolling b − 1|, unconstrained minimum variance, limit-locked names
+  included, results by share of locked/suspended names, regression R², coverage by year.
+
+## 8. Acceptance rule (all of G1–G5; certified run, 2018-01-02 → 2025-08-29)
+
+Tolerances are a 10% volatility error widened only where sampling error demands it:
+with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.090.
+
+- **G1 calibration.** Family-mean b of RND, STYLE_LO, STYLE_LS, EW, CW and ACT each within
+  1 ± 0.10 (h = 1), 1 ± 0.12 (h = 5), 1 ± 0.20 (h = 20); and at h = 1 and 5 at least 80% of the
+  individual STYLE_LO and of the STYLE_LS portfolios within 1 ± 0.15.
+- **G2 accuracy.** Mean QLIKE difference (model − baseline), equal weight on those six families:
+  against SI **and** against LW, 95% interval entirely below 0 at h = 1 and h = 5, and point
+  estimate ≤ 0 at h = 20. In addition no single family has an interval entirely above 0
+  against either baseline at h = 1 or 5.
+- **G3 structure.** Cross-validated R² minus market + beta: 95% interval of the mean above 0.
+- **G4 optimised portfolios.** b of the model's MV portfolio within 1 ± 0.20 (h = 1, 5) and
+  1 ± 0.25 (h = 20); realised daily volatility of the model's MV divided by that of the SI and
+  of the LW MV: upper 95% bound ≤ 1.05 for each.
+- **G5 stress.** At h = 1, family-mean b of RND, STYLE_LO, EW, CW and ACT at most
+  1.25 in 2018-01-02 → 2018-12-28, 1.40 in 2020-01-20 → 2020-04-30, 1.50 in
+  2024-01-02 → 2024-02-29 (10% tolerance + 1.96 SE at T ≈ 243 / 66 / 37, κ = 6), and the six-family
+  QLIKE difference not significantly above 0 against either baseline in any window.
+  2015-06-15 → 2016-02-29 is reported from the extension run, not gated.
+
+## 9. Decision
+
+- All gates pass ⇒ `quantagent.risk` factor model becomes the single source for risk
+  forecasts (ARCHITECTURE.md) and its artifact is stamped `ACCEPTED`.
+- Any gate fails ⇒ the artifact is stamped `REJECTED`, loading it requires an explicit
+  opt-in, nothing consumes it, and the failing numbers are reported.
+- C2 replaces C1 only if C2 passes every gate and its six-family QLIKE is significantly below C1's
+  at h = 1 and h = 5.
+- Nothing here changes costs, metrics or any governed number.
+
+## 10. References (existence checked 2026-12-22)
+
+- MSCI (2013), *Barra China Equity Model (CNE5) Descriptor Details* — text read.
+- Menchero, Orr & Wang (2011), *The Barra US Equity Model (USE4): Methodology Notes*, MSCI — listing only.
+- Menchero, Wang & Orr (2012), Improving Risk Forecasts for Optimized Portfolios, *FAJ* 68(3), 40–50.
+- Sharpe (1963), A Simplified Model for Portfolio Analysis, *Management Science* 9(2), 277–293.
+- Ledoit & Wolf (2004), A well-conditioned estimator for large-dimensional covariance matrices, *J. Multivariate Analysis* 88(2), 365–411.
+- Chan, Karceski & Lakonishok (1999), On Portfolio Optimization: Forecasting Covariances and Choosing the Risk Model, *RFS* 12(5), 937–974.
+- Newey & West (1987), *Econometrica* 55(3), 703–708.
+- Patton (2011), Volatility forecast comparison using imperfect volatility proxies, *J. Econometrics* 160(1), 246–256.
+- Diebold & Mariano (1995), Comparing Predictive Accuracy, *JBES* 13(3), 253–263.
+- Politis & Romano (1994), The Stationary Bootstrap, *JASA* 89(428), 1303–1313.
+- Jegadeesh (1990), Evidence of Predictable Behavior of Security Returns, *J. Finance* 45(3), 881–898.
