@@ -35,7 +35,6 @@ import pandas as pd
 import typer
 
 from quantagent.cli._utils import app
-from quantagent.factors.core_policy import CORE_FEATURE_COLUMNS, core_feature_columns
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
 
 
@@ -60,6 +59,8 @@ def _alpha_number(name: str) -> int | None:
     matched = re.fullmatch(r"alpha(\d{1,3})", str(name), flags=re.IGNORECASE)
     return int(matched.group(1)) if matched else None
 
+
+_FEATURE_POLICIES = ("auto", "judgment")
 
 _FEATURE_COMMON_DROP = {
     "symbol", "trade_date", "available_at", "source", "source_type",
@@ -156,8 +157,8 @@ def _candidate_feature_names(
     The numeric / non-null filter is applied later by
     :func:`_select_feature_columns` once the (much smaller) subset is loaded.
     """
-    if feature_policy == "core30":
-        return core_feature_columns(all_columns)
+    if feature_policy not in _FEATURE_POLICIES:
+        raise ValueError(f"unknown feature policy {feature_policy!r}; use one of {', '.join(_FEATURE_POLICIES)}")
     candidate = [c for c in all_columns
                  if c not in _FEATURE_COMMON_DROP and c not in _FEATURE_LABEL_DROP]
     if feature_policy == "judgment":
@@ -214,10 +215,7 @@ def _select_feature_columns(
     Mid ⊇ alpha 60-120 + momentum_20d + ma-style features.
     Long ⊇ alpha 120-181 + macro indicators (idx_*).
     """
-    if feature_policy == "core30":
-        feats = [c for c in CORE_FEATURE_COLUMNS if c in panel.columns][:30]
-    else:
-        feats = _candidate_feature_names(list(panel.columns), horizon_class, feature_policy=feature_policy)
+    feats = _candidate_feature_names(list(panel.columns), horizon_class, feature_policy=feature_policy)
     # Drop columns whose dtype is non-numeric / mostly null
     out = []
     for c in feats:
@@ -598,7 +596,7 @@ def train_v8_deep(
     feature_policy: str = typer.Option(
         "auto",
         "--feature-policy",
-        help="auto | core30. core30 uses the auditable <=30 A-share factor policy.",
+        help="auto | judgment. judgment reads the factor assignment of scripts/factor_full_judgment.py.",
     ),
     attention_dropout: float = typer.Option(0.10, help="FT-Transformer attention dropout"),
     ffn_dropout: float = typer.Option(0.10, help="FT-Transformer FFN dropout"),
@@ -616,6 +614,10 @@ def train_v8_deep(
     ),
 ):
     """Train FT-Transformer on GPU for one horizon class + emit OOS backtest."""
+    if feature_policy not in _FEATURE_POLICIES:
+        raise typer.BadParameter(
+            f"{feature_policy!r} is not one of {', '.join(_FEATURE_POLICIES)}", param_hint="--feature-policy"
+        )
     typer.echo(f"[{_ts()}] train-v8-deep starting horizon={horizon_class}")
     gpu_info = _gpu_probe()
     typer.echo(f"[{_ts()}] gpu probe: {json.dumps(gpu_info)[:200]}")
@@ -663,13 +665,6 @@ def train_v8_deep(
 
     all_names = list(pq.ParquetFile(dataset_path).schema.names)
     candidate_feats = _candidate_feature_names(all_names, horizon_class, feature_policy=feature_policy)
-    if feature_policy == "core30" and len(candidate_feats) < 20:
-        typer.echo(
-            f"[fatal] --feature-policy core30 found only {len(candidate_feats)} core features. "
-            "No in-repo command produces that dataset any more; use auto or judgment.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
     read_cols = [
         "symbol", "trade_date", "available_at", "point_in_time_valid",
         label_col, label_end_col,
@@ -770,9 +765,6 @@ def train_v8_deep(
         feature_policy=feature_policy,
     )
     typer.echo(f"[{_ts()}] horizon={horizon_class} feature_cols={len(feature_cols)}")
-    if feature_policy == "core30" and len(feature_cols) > 30:
-        feature_cols = feature_cols[:30]
-        typer.echo(f"[{_ts()}] capped core30 feature_cols={len(feature_cols)}")
     if len(feature_cols) < 8:
         typer.echo(f"[warn] only {len(feature_cols)} features selected — check dataset coverage")
 

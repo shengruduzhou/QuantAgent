@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Factor diagnostics — the 因子诊断 foundation before orthogonalization + retrain.
 
-For every factor in the augmented library computes (mainstream AI-quant governance):
+For every factor in the given dataset computes (mainstream AI-quant governance):
   * RankIC (5d) + ICIR (mean/std of daily cross-sectional Spearman IC)
   * decay: RankIC at 1d / 5d / 20d horizons
   * stability: lag-5 cross-sectional rank autocorr (high = low turnover)
@@ -21,8 +21,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-AUG = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_aug_v85.parquet"
-CORE = "runtime/data/v7/gold/training_dataset/training_dataset_core30.parquet"
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
 
 _NON_FACTOR = {
@@ -56,6 +54,10 @@ def _regime_labels(panel: pd.DataFrame, dates: list[pd.Timestamp]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--dataset", type=Path, required=True,
+        help="factor dataset with forward_return_1d/5d/20d (the old defaults have no producer any more)",
+    )
     ap.add_argument("--start", default="2022-01-01")
     ap.add_argument("--end", default="2026-05-15")
     ap.add_argument("--sample-every", type=int, default=2, help="use every Nth trade date (speed)")
@@ -65,17 +67,17 @@ def main() -> int:
     ap.add_argument("--out", default="runtime/reports/v8/factor_diagnostics")
     args = ap.parse_args()
 
-    fac = pd.read_parquet(AUG)
+    if not args.dataset.is_file():
+        ap.error(f"--dataset does not exist: {args.dataset}")
+    fac = pd.read_parquet(args.dataset)
     fac["trade_date"] = pd.to_datetime(fac["trade_date"])
     fac = fac[(fac["trade_date"] >= pd.Timestamp(args.start)) & (fac["trade_date"] <= pd.Timestamp(args.end))]
     factors = _factor_cols(fac)  # before adding labels
     fwd = ["forward_return_1d", "forward_return_5d", "forward_return_20d"]
-    if all(c in fac.columns for c in fwd):
-        df = fac  # aug dataset already carries the forward-return labels
-    else:
-        lab = pd.read_parquet(CORE, columns=["symbol", "trade_date", *fwd])
-        lab["trade_date"] = pd.to_datetime(lab["trade_date"])
-        df = fac.merge(lab, on=["symbol", "trade_date"], how="inner")
+    missing = [c for c in fwd if c not in fac.columns]
+    if missing:
+        ap.error(f"--dataset lacks the forward-return labels {missing}: {args.dataset}")
+    df = fac
     print(f"factors={len(factors)} rows={len(df)} dates={df['trade_date'].nunique()}", flush=True)
 
     panel = pd.read_parquet(PANEL, columns=["symbol", "trade_date", "close"])

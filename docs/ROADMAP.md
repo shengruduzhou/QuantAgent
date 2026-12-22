@@ -110,8 +110,7 @@
 
 1. **已完成（Cycle 33）**：删除无入口可达的命令、脚本与模块（方法与取回方式见 `docs/audits/HISTORY.md`）；测试在仓库
    目录树内写文件即失败；隔离折测试 801 s → 5 s；OMS `history_of` 有防退化测试。
-   **仍待决定**：`train-deep-alpha-v7`（runtime 无任何 deep 产物，但 predictor 与 UI 适配器引用它）；
-   `train-v8-deep --feature-policy core30` 的数据集在仓库内没有生产者。
+   **仍待决定**：`train-deep-alpha-v7`（runtime 无任何 deep 产物，但 predictor 与 UI 适配器引用它）。
 2. v7/v8 后缀的 CLI 模块改为领域名并保留别名（JobRunner 命令 ID 不变）。
 3. 因子计算改为直接输出宽表 float32（长表 object 列占用约 33×内存）。
 4. 单一证券主表加载器（现有 4 份，8 个 U0 脚本读的是没有退市日期的那份）；北交所单位错误簇隔离；
