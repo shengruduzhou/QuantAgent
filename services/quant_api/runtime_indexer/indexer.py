@@ -5,14 +5,33 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
+import stat as stat_module
 from threading import RLock, Thread
 import time
 from services.quant_api.config import ApiSettings, project_relative, stable_id
-from services.quant_api.runtime_indexer.contracts import resolve_artifact_contract
+from services.quant_api.runtime_indexer.contracts import ManifestLookup, resolve_artifact_contract
 from services.quant_api.runtime_indexer.parsers import parser_for
 
 
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
+
+#: Runtime subtrees the index never enters.
+EXCLUDED_SUBTREES = frozenset({
+    # Orders, fills and scores of the blind-paper window: browsing them would
+    # reveal candidate results before the window opens.
+    "paper/fresh_blind",
+    # Evidence of past audits, not current results.
+    "archives",
+    # Vendor binary stores with one directory per symbol.
+    "data/raw/qlib/cn_data",
+    "data/raw/qlib/cn_data_1min",
+})
+_EXCLUDED_NAMES = frozenset({"node_modules", "__pycache__", "feature_cache", "outcome_cache"})
+
+#: A directory holding more files than this is one sharded dataset (one file per
+#: symbol or per day) and is listed as a single entry with its file count.
+SHARD_THRESHOLD = 100
 
 
 @dataclass
@@ -31,7 +50,6 @@ class IndexedArtifact:
     rows: int | None = None
     dateStart: str | None = None
     dateEnd: str | None = None
-    tags: list[str] = field(default_factory=list)
     schemaVersion: str | None = None
     trustClass: str = "unclassified"
     validationStatus: str = "unverified"
@@ -49,6 +67,8 @@ class IndexedArtifact:
     upstreamPaths: list[str] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=lambda: ["metadata"])
     issues: list[dict] = field(default_factory=list)
+    #: More than one when the entry stands for a directory of shards.
+    fileCount: int = 1
 
 
 class RuntimeIndexer:
@@ -65,17 +85,17 @@ class RuntimeIndexer:
         self._indexed_at = 0.0
 
     def scan(self, *, force: bool = False) -> list[dict]:
-        background = bool(getattr(self.settings, "index_background_refresh", False))
-        with self._lock:
-            fresh = self._artifacts and time.time() - self._indexed_at < self.settings.index_ttl_seconds
-            if not force and fresh:
-                return list(self._artifacts)
-            if not force and background and self._artifacts:
-                # Stale-while-revalidate: answer now, rebuild once in the background.
-                self._refresh_in_background()
-                return list(self._artifacts)
-            if not force and self._load_cache_if_fresh():
-                return list(self._artifacts)
+        if not force:
+            with self._lock:
+                if not self._artifacts:
+                    self._load_cache()
+                if self._artifacts:
+                    if time.time() - self._indexed_at < self.settings.index_ttl_seconds:
+                        return list(self._artifacts)
+                    if self.settings.index_background_refresh:
+                        # Stale-while-revalidate: answer now, rebuild once behind.
+                        self._refresh_in_background()
+                        return list(self._artifacts)
         return self._rebuild()
 
     def _refresh_in_background(self) -> None:
@@ -115,89 +135,108 @@ class RuntimeIndexer:
                 return list(self._artifacts)
 
     def _walk(self) -> list[dict]:
-        artifacts: list[dict] = []
-        for root, dirs, files in os.walk(self.settings.runtime_root):
-            root_path = Path(root)
+        runtime = self.settings.runtime_root.resolve()
+        internal = {self.settings.cache_root.resolve(), self.settings.jobs_root.resolve()}
+        manifests = ManifestLookup(runtime)
+        artifacts: list[IndexedArtifact] = []
+        for root, dirs, files in os.walk(runtime):
+            directory = Path(root)
             dirs[:] = [
-                name
-                for name in dirs
-                if name not in {"node_modules", "__pycache__"}
-                and not self._is_internal_path(root_path / name)
-                and not self._is_bulk_storage_path(root_path / name)
+                name for name in dirs
+                if name not in _EXCLUDED_NAMES
+                and directory / name not in internal
+                and (directory / name).relative_to(runtime).as_posix() not in EXCLUDED_SUBTREES
             ]
-            for name in files:
-                path = root_path / name
-                if self._is_internal_path(path):
-                    continue
-                try:
-                    stat = path.stat()
-                    relative = project_relative(self.settings, path)
-                    parser_name, _ = parser_for(path)
-                    contract = resolve_artifact_contract(
-                        path,
-                        self.settings,
-                        previewable=True,
-                    )
-                    contract_payload = contract.to_dict()
-                    fallback_kind, tags = _classify(relative, path.name)
-                    declared_kind = _canonical_declared_kind(contract_payload["declaredKind"])
-                    kind = declared_kind or fallback_kind
-                    declared_run_id = contract_payload["runId"]
-                    fallback_run_id = _run_id(relative)
-                    artifact = IndexedArtifact(
-                        id=stable_id("artifact", relative),
-                        kind=kind,
-                        name=path.name,
-                        path=relative,
-                        extension=path.suffix.lower(),
-                        sizeBytes=int(stat.st_size),
-                        modifiedAt=datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
-                        status=(
-                            "error" if contract.validationStatus == "invalid"
-                            else "partial" if contract.freshnessStatus == "stale"
-                            else "ready"
-                        ),
-                        parser=parser_name,
-                        runId=declared_run_id or fallback_run_id,
-                        horizon=contract_payload["horizon"] or _horizon(relative),
-                        rows=contract_payload["rows"],
-                        dateStart=contract_payload["dateStart"],
-                        dateEnd=contract_payload["dateEnd"],
-                        tags=tags,
-                        schemaVersion=contract_payload["schemaVersion"],
-                        trustClass=contract_payload["trustClass"],
-                        validationStatus=contract_payload["validationStatus"],
-                        freshnessStatus=contract_payload["freshnessStatus"],
-                        staleReason=contract_payload["staleReason"],
-                        sourceTime=contract_payload["sourceTime"],
-                        manifestPath=contract_payload["manifestPath"],
-                        contentHash=contract_payload["contentHash"],
-                        declaredKind=contract_payload["declaredKind"],
-                        kindSource="manifest" if declared_kind else "path_heuristic",
-                        runIdSource="manifest" if declared_run_id else "path_heuristic" if fallback_run_id else None,
-                        producer=contract_payload["producer"],
-                        qualityStatus=contract_payload["qualityStatus"],
-                        dataAsOf=contract_payload["dataAsOf"],
-                        upstreamPaths=contract_payload["upstreamPaths"],
-                        capabilities=contract_payload["capabilities"],
-                        issues=contract_payload["contractIssues"],
-                    )
-                    artifacts.append(asdict(artifact))
-                except (OSError, ValueError) as exc:
-                    relative = path.as_posix()
-                    artifacts.append(asdict(IndexedArtifact(
-                        id=stable_id("artifact", relative),
-                        kind="unknown",
-                        name=path.name,
-                        path=relative,
-                        extension=path.suffix.lower(),
-                        sizeBytes=0,
-                        modifiedAt="",
-                        status="error",
-                        issues=[{"code": "index_error", "message": str(exc), "recoverable": True}],
-                    )))
-        artifacts.sort(key=lambda item: item["modifiedAt"], reverse=True)
-        return artifacts
+            logical = (Path("runtime") / directory.relative_to(runtime)).as_posix()
+            if len(files) > SHARD_THRESHOLD:
+                artifacts.append(self._shards(directory, logical, files))
+                continue
+            artifacts.extend(
+                self._file(directory / name, f"{logical}/{name}", manifests) for name in files
+            )
+        artifacts.sort(key=lambda item: item.modifiedAt, reverse=True)
+        return [asdict(item) for item in artifacts]
+
+    @staticmethod
+    def _shards(directory: Path, relative: str, files: list[str]) -> IndexedArtifact:
+        size, modified = 0, 0.0
+        for name in files:
+            try:
+                info = (directory / name).lstat()
+            except OSError:  # a writer replaced the shard mid-walk
+                continue
+            size += info.st_size
+            modified = max(modified, info.st_mtime)
+        return IndexedArtifact(
+            id=stable_id("artifact", relative),
+            kind=_classify(f"{relative}/", directory.name),
+            name=directory.name,
+            path=relative,
+            extension="",
+            sizeBytes=size,
+            modifiedAt=_iso(modified),
+            fileCount=len(files),
+        )
+
+    def _file(self, path: Path, relative: str, manifests: ManifestLookup) -> IndexedArtifact:
+        try:
+            info = path.lstat()
+            if stat_module.S_ISLNK(info.st_mode):
+                # A link may leave the runtime; the shared helper refuses that.
+                relative = project_relative(self.settings, path)
+                info = path.stat()
+            contract = resolve_artifact_contract(path, self.settings, manifests)
+        except (OSError, ValueError) as exc:
+            return IndexedArtifact(
+                id=stable_id("artifact", relative),
+                kind="unknown",
+                name=path.name,
+                path=relative,
+                extension=path.suffix.lower(),
+                sizeBytes=0,
+                modifiedAt="",
+                status="error",
+                issues=[{"code": "index_error", "message": str(exc), "recoverable": True}],
+            )
+        declared_kind = _canonical_declared_kind(contract.declaredKind)
+        fallback_run_id = _run_id(relative)
+        return IndexedArtifact(
+            id=stable_id("artifact", relative),
+            kind=declared_kind or _classify(relative, path.name),
+            name=path.name,
+            path=relative,
+            extension=path.suffix.lower(),
+            sizeBytes=int(info.st_size),
+            modifiedAt=_iso(info.st_mtime),
+            status=(
+                "error" if contract.validationStatus == "invalid"
+                else "partial" if contract.freshnessStatus == "stale"
+                else "ready"
+            ),
+            parser=parser_for(path)[0],
+            runId=contract.runId or fallback_run_id,
+            horizon=contract.horizon or _horizon(relative),
+            rows=contract.rows,
+            dateStart=contract.dateStart,
+            dateEnd=contract.dateEnd,
+            schemaVersion=contract.schemaVersion,
+            trustClass=contract.trustClass,
+            validationStatus=contract.validationStatus,
+            freshnessStatus=contract.freshnessStatus,
+            staleReason=contract.staleReason,
+            sourceTime=contract.sourceTime,
+            manifestPath=contract.manifestPath,
+            contentHash=contract.contentHash,
+            declaredKind=contract.declaredKind,
+            kindSource="manifest" if declared_kind else "path_heuristic",
+            runIdSource="manifest" if contract.runId else "path_heuristic" if fallback_run_id else None,
+            producer=contract.producer,
+            qualityStatus=contract.qualityStatus,
+            dataAsOf=contract.dataAsOf,
+            upstreamPaths=contract.upstreamPaths,
+            capabilities=contract.capabilities,
+            issues=contract.contractIssues,
+        )
 
     def filter(
         self,
@@ -253,7 +292,6 @@ class RuntimeIndexer:
                         str(item.get("path") or ""),
                         str(item.get("runId") or ""),
                         str(item.get("horizon") or ""),
-                        " ".join(str(tag) for tag in item.get("tags", [])),
                     ]).lower()
                 ]
         sort_fields = {"modifiedAt", "sizeBytes", "name", "kind", "runId", "trustClass", "validationStatus"}
@@ -385,21 +423,17 @@ class RuntimeIndexer:
             }] if unresolved else []),
         }
 
-    def _load_cache_if_fresh(self) -> bool:
-        if not self.cache_path.exists():
-            return False
+    def _load_cache(self) -> None:
+        """Restore the last persisted index, whatever its age; scan() judges it."""
         try:
             payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
             if payload.get("schema_version") != CACHE_SCHEMA_VERSION:
-                return False
-            indexed_at = float(payload.get("indexed_at_epoch", 0.0))
-            if time.time() - indexed_at >= self.settings.index_ttl_seconds:
-                return False
-            self._artifacts = list(payload.get("artifacts", []))
+                return
+            indexed_at = float(payload["indexed_at_epoch"])
+            self._artifacts = list(payload["artifacts"])
             self._indexed_at = indexed_at
-            return True
-        except (OSError, ValueError, TypeError):
-            return False
+        except (OSError, ValueError, TypeError, KeyError):
+            return
 
     def _write_cache(self) -> None:
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -412,55 +446,43 @@ class RuntimeIndexer:
         temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         temp.replace(self.cache_path)
 
-    def _is_internal_path(self, path: Path) -> bool:
-        resolved = path.resolve()
-        for internal_root in (self.settings.cache_root.resolve(), self.settings.jobs_root.resolve()):
-            if resolved == internal_root or internal_root in resolved.parents:
-                return True
-        return False
 
-    def _is_bulk_storage_path(self, path: Path) -> bool:
-        relative = path.resolve().relative_to(self.settings.runtime_root.resolve()).as_posix()
-        if path.name in {"feature_cache", "outcome_cache"}:
-            return True
-        return relative in {
-            "data/raw/qlib/cn_data",
-            "data/raw/qlib/cn_data_1min",
-        }
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
 
 
-def _classify(relative: str, name: str) -> tuple[str, list[str]]:
-    lower = relative.lower()
-    tags: list[str] = []
-    if "manifest" in name.lower():
-        return "manifest", tags
-    if "/backtest/" in lower or name in {"nav.csv", "pnl.csv", "realized_trades.csv", "failed_orders.csv"}:
-        return "backtest", tags
-    if name.endswith((".pt", ".pth", ".joblib", ".zip")) or "/models/" in lower:
-        return "model", tags
+_IC_NAME = re.compile(r"(?:^|_)ic(?:ir)?(?:_|\.|$)")
+
+
+def _classify(relative: str, name: str) -> str:
+    """Best guess from the path when no manifest declares the kind."""
+    path, name = relative.lower(), name.lower()
+    suffix = Path(name).suffix
+    if "manifest" in name:
+        return "manifest"
+    if "/backtest/" in path or name in {"nav.csv", "pnl.csv", "realized_trades.csv", "failed_orders.csv"}:
+        return "backtest"
+    if suffix in {".pt", ".pth", ".joblib", ".zip"} or "/models/" in path:
+        return "model"
     if "prediction" in name:
-        return "prediction", tags
+        return "prediction"
     if "target_weight" in name or name.startswith("targets_"):
-        return "target_weights", tags
-    if "factor" in lower or "ic" in name.lower():
-        return "factor", tags
-    if "stock_pool" in lower or "selection" in lower:
-        return "selection", tags
-    if "risk" in lower or "failed_order" in name:
-        return "risk", tags
-    if "do_t" in lower or "dot_" in lower or "intraday_dot" in lower:
-        return "do_t", tags
-    if "/logs/" in lower or path_suffix(name) in {".log", ".jsonl"}:
-        return "log", tags
-    if "/data/" in lower:
-        return "dataset", tags
-    if "/reports/" in lower or path_suffix(name) in {".md", ".html"}:
-        return "report", tags
-    return "unknown", tags
-
-
-def path_suffix(name: str) -> str:
-    return Path(name).suffix.lower()
+        return "target_weights"
+    if path.startswith("runtime/data/"):
+        return "log" if suffix in {".log", ".jsonl"} else "dataset"
+    if "factor" in path or _IC_NAME.search(name):
+        return "factor"
+    if "stock_pool" in path or "selection" in path:
+        return "selection"
+    if "risk" in path or "failed_order" in name:
+        return "risk"
+    if "do_t" in path or "dot_" in path:
+        return "do_t"
+    if "/logs/" in path or suffix in {".log", ".jsonl"}:
+        return "log"
+    if "/reports/" in path or suffix in {".md", ".html"}:
+        return "report"
+    return "unknown"
 
 
 def _canonical_declared_kind(value: str | None) -> str | None:

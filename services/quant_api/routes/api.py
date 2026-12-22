@@ -369,6 +369,13 @@ def runtime_preview(request: Request, artifact_id: str, limit: int = Query(100, 
     artifact = svc.indexer.get(artifact_id)
     if artifact is None:
         raise HTTPException(404, "artifact not found")
+    if artifact["fileCount"] > 1:
+        return response(None, status="unavailable", issues=[{
+            "code": "preview_not_applicable",
+            "message": f"这是由 {artifact['fileCount']:,} 个分片文件组成的目录，没有单文件预览。",
+            "path": artifact["path"],
+            "recoverable": False,
+        }])
     path = safe_project_path(svc.settings, artifact["path"])
     parser_name, parser = parser_for(path)
     try:

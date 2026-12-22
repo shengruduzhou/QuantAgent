@@ -54,6 +54,14 @@ def default_settings() -> ApiSettings:
     ).ensure()
 
 
+#: Sealed until the blind window opens (scripts/fresh_blind_daily.py). No API
+#: code path has a reason to touch these, so the path helper refuses them.
+SEALED_RUNTIME_PATHS = (
+    Path("paper/fresh_blind/encrypted_performance"),
+    Path("paper/fresh_blind/.unblind_key"),
+)
+
+
 def safe_project_path(settings: ApiSettings, value: str | Path) -> Path:
     candidate = Path(value)
     if not candidate.is_absolute():
@@ -69,6 +77,10 @@ def safe_project_path(settings: ApiSettings, value: str | Path) -> Path:
     }
     if not any(resolved == root or root in resolved.parents for root in allowed_roots):
         raise ValueError("path is outside the QuantAgent project and runtime roots")
+    for sealed in SEALED_RUNTIME_PATHS:
+        blocked = settings.runtime_root.resolve() / sealed
+        if resolved == blocked or blocked in resolved.parents:
+            raise ValueError("path is sealed by the blind-paper protocol")
     return resolved
 
 

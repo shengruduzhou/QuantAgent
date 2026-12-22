@@ -72,11 +72,58 @@ class ArtifactContract:
         return asdict(self)
 
 
+class ManifestLookup:
+    """Nearest manifest for each artifact; one walk reads each manifest once.
+
+    A sidecar (``<name>.manifest.json``) wins over a run manifest in the same
+    directory, which wins over one in a parent directory.
+    """
+
+    _NAMES = ("artifact_manifest.json", "run_manifest.json", "manifest.json")
+
+    def __init__(self, runtime_root: Path) -> None:
+        self._root = runtime_root
+        self._inherited: dict[Path, tuple[Path, ...]] = {}
+        self._payloads: dict[Path, dict[str, Any] | str] = {}
+
+    def find(self, path: Path) -> Path | None:
+        for name in (f"{path.name}.manifest.json", f"{path.stem}.manifest.json"):
+            sidecar = path.with_name(name)
+            if sidecar != path and sidecar.is_file():
+                return sidecar
+        return next((item for item in self._for_directory(path.parent) if item != path), None)
+
+    def payload(self, manifest: Path) -> dict[str, Any]:
+        if manifest not in self._payloads:
+            self._payloads[manifest] = self._read(manifest)
+        payload = self._payloads[manifest]
+        if isinstance(payload, str):
+            raise ValueError(payload)
+        return payload
+
+    def _for_directory(self, directory: Path) -> tuple[Path, ...]:
+        if directory not in self._inherited:
+            own = tuple(item for name in self._NAMES if (item := directory / name).is_file())
+            above = self._for_directory(directory.parent) if self._root in directory.parents else ()
+            self._inherited[directory] = own + above
+        return self._inherited[directory]
+
+    @staticmethod
+    def _read(manifest: Path) -> dict[str, Any] | str:
+        """The manifest, or the reason it cannot be used."""
+        try:
+            if manifest.stat().st_size > MAX_MANIFEST_BYTES:
+                return "manifest exceeds the 5 MiB control-plane limit"
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return str(exc)
+        return payload if isinstance(payload, dict) else "manifest root must be a JSON object"
+
+
 def resolve_artifact_contract(
     path: Path,
     settings: ApiSettings,
-    *,
-    previewable: bool,
+    manifests: ManifestLookup,
 ) -> ArtifactContract:
     """Resolve schema, trust and safe capabilities for one persisted artifact.
 
@@ -85,23 +132,17 @@ def resolve_artifact_contract(
     ``production_display`` or ``paper_execution`` capabilities.
     """
 
-    capabilities = [ArtifactCapability.METADATA.value]
-    if previewable:
-        capabilities.append(ArtifactCapability.PREVIEW.value)
+    capabilities = [ArtifactCapability.METADATA.value, ArtifactCapability.PREVIEW.value]
 
-    manifest_path = _find_manifest(path, settings.runtime_root)
+    manifest_path = manifests.find(path)
     if manifest_path is None:
         capabilities.append(ArtifactCapability.RESEARCH_DISPLAY.value)
         return ArtifactContract(capabilities=capabilities)
 
     logical_manifest_path = project_relative(settings, manifest_path)
     try:
-        if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
-            raise ValueError("manifest exceeds the 5 MiB control-plane limit")
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("manifest root must be a JSON object")
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        payload = manifests.payload(manifest_path)
+    except ValueError as exc:
         return ArtifactContract(
             validationStatus=ValidationStatus.INVALID.value,
             manifestPath=logical_manifest_path,
@@ -198,33 +239,6 @@ def resolve_artifact_contract(
         capabilities=list(dict.fromkeys(capabilities)),
         contractIssues=issues,
     )
-
-
-def _find_manifest(path: Path, runtime_root: Path) -> Path | None:
-    candidates = [
-        path.with_name(f"{path.name}.manifest.json"),
-        path.with_name(f"{path.stem}.manifest.json"),
-    ]
-    current = path.parent
-    runtime = runtime_root.resolve()
-    while current == runtime or runtime in current.resolve().parents:
-        candidates.extend([
-            current / "artifact_manifest.json",
-            current / "run_manifest.json",
-            current / "manifest.json",
-        ])
-        if current.resolve() == runtime:
-            break
-        current = current.parent
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if candidate.is_file() and candidate.resolve() != path.resolve():
-            return candidate
-    return None
 
 
 def _trust_class(payload: dict[str, Any]) -> TrustClass:
@@ -392,6 +406,7 @@ __all__ = [
     "ArtifactCapability",
     "ArtifactContract",
     "FreshnessStatus",
+    "ManifestLookup",
     "TrustClass",
     "ValidationStatus",
     "resolve_artifact_contract",
