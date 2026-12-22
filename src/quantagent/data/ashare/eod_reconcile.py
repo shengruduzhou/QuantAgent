@@ -118,8 +118,11 @@ def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any]) -> 
     """
     latest: dict[pd.Timestamp, Mapping[str, Any]] = {}
     for entry in ledger:
+        if entry.get("rule") != RULE_ID:
+            continue
         session = pd.Timestamp(entry["session"])
-        if entry.get("rule") == RULE_ID and latest.get(session, entry)["passed"]:
+        held = latest.get(session)
+        if held is None or (held["passed"] and (not entry["passed"] or not held["full"])):
             latest[session] = entry
     if not latest:
         return {"state": "NOT_RUN", "streak": 0, "required": REQUIRED_SESSIONS}
