@@ -16,31 +16,20 @@ The original v7 commands remain registered and unmodified.
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import json
 from pathlib import Path
-import subprocess
-import sys
 from typing import Any, Optional
 
 import pandas as pd
 import typer
 
 from quantagent.cli._utils import app, default_v7_lake_root, default_reports_root
-from quantagent.cli import v7_backtest, v7_bond, v7_data, v7_policy, v7_sector, v7_train
+from quantagent.cli import v7_bond, v7_policy, v7_sector
 
-from quantagent.data.evidence import (
-    bond_flows_to_evidence,
-    broker_reports_to_evidence,
-    policy_events_to_evidence,
-    state_team_events_to_evidence,
-    to_canonical_evidence_frame,
-    validate_pit_safety,
-)
+from quantagent.data.evidence import to_canonical_evidence_frame, validate_pit_safety
 from quantagent.data.thesis import (
     CapitalFlowThesisBuilder,
     CapitalFlowThesisConfig,
-    ThesisValidationConfig,
     theses_to_frame,
     validate_theses,
 )
@@ -1624,156 +1613,6 @@ def generate_risk_report_v8(
     Path(target).write_text(md, encoding="utf-8")
     typer.echo(f"wrote {target}")
     return target
-
-
-@app.command("generate-forward-research-report-v8")
-def generate_forward_research_report_v8(
-    as_of_date: Optional[str] = typer.Option(None, help="default: today"),
-    cadence: str = typer.Option("weekly", help="weekly | monthly"),
-    priorities_path: Path = typer.Option(Path("runtime/data/v7/raw/policy/llm_policy_priorities.parquet")),
-    hybrid_pool_path: Path = typer.Option(Path("runtime/reports/v8/llm_hybrid_combined/hybrid_stock_pool.parquet")),
-    sector_pool_path: Path = typer.Option(Path("runtime/reports/v8/llm_hybrid_combined/sector_pool.parquet")),
-    bond_path: Path = typer.Option(Path("runtime/data/v7/silver/bond_flows/bond_flows.parquet")),
-    top_picks: int = typer.Option(40, help="candidate stock rows retained in the forward report"),
-    output_dir: Path = typer.Option(Path("runtime/reports/monthly")),
-    no_llm: bool = typer.Option(False, "--no-llm/--with-llm"),
-):
-    """Generate a PIT forward-looking weekly/monthly research report.
-
-    The report declares its prediction window and writes a companion contract
-    JSON so later OOS review can match realised returns to the exact as-of run.
-    """
-    if cadence not in {"weekly", "monthly"}:
-        raise typer.BadParameter("cadence must be weekly or monthly")
-    cmd = [
-        sys.executable,
-        "scripts/monthly_research_report.py",
-        "--as-of",
-        as_of_date or pd.Timestamp.today().strftime("%Y-%m-%d"),
-        "--cadence",
-        cadence,
-        "--priorities",
-        str(priorities_path),
-        "--hybrid-pool",
-        str(hybrid_pool_path),
-        "--sector-pool",
-        str(sector_pool_path),
-        "--bond",
-        str(bond_path),
-        "--top-picks",
-        str(top_picks),
-        "--out-dir",
-        str(output_dir),
-    ]
-    if no_llm:
-        cmd.append("--no-llm")
-    _run_script_command(cmd)
-    return output_dir
-
-
-@app.command("validate-chain-oos-v8")
-def validate_chain_oos_v8(
-    dates: str = typer.Option(
-        "2026-01-30,2026-02-27,2026-03-31,2026-04-30",
-        help="comma-separated month-end as-of dates",
-    ),
-    modes: str = typer.Option("real,nonews,scrambled"),
-    fwd_td: int = typer.Option(10),
-    n_factor: int = typer.Option(12),
-    n_chain: int = typer.Option(8),
-    regen: bool = typer.Option(False, "--regen/--no-regen"),
-):
-    """Run PIT chain-pool OOS validation with real/nonews/scrambled ablations."""
-    cmd = [
-        sys.executable,
-        "scripts/chain_oos_validation.py",
-        "--dates",
-        *_csv_arg(dates),
-        "--modes",
-        *_csv_arg(modes),
-        "--fwd-td",
-        str(fwd_td),
-        "--n-factor",
-        str(n_factor),
-        "--n-chain",
-        str(n_chain),
-    ]
-    if regen:
-        cmd.append("--regen")
-    _run_script_command(cmd)
-    return Path("runtime/reports/v8/chain_oos_validation.json")
-
-
-@app.command("run-mix-weight-experiment-v8")
-def run_mix_weight_experiment_v8(
-    dates: str = typer.Option("2026-01-30,2026-02-27,2026-03-31,2026-04-30"),
-    fwd_td: int = typer.Option(10),
-    n_factor: str = typer.Option("12,16,20,25"),
-    n_chain: str = typer.Option("0,6,8,10,12"),
-    weighting: str = typer.Option("equal,factor_tilt,mix"),
-    suffix: str = typer.Option(""),
-):
-    """Sweep factor/chain union sizes and weighting methods on PIT forward returns."""
-    cmd = [
-        sys.executable,
-        "scripts/mix_weight_experiment.py",
-        "--dates",
-        *_csv_arg(dates),
-        "--fwd-td",
-        str(fwd_td),
-        "--n-factor",
-        *_csv_arg(n_factor),
-        "--n-chain",
-        *_csv_arg(n_chain),
-        "--weighting",
-        *_csv_arg(weighting),
-    ]
-    if suffix:
-        cmd += ["--suffix", suffix]
-    _run_script_command(cmd)
-    return Path("runtime/reports/v8/mix_weight_experiment.json")
-
-
-@app.command("run-factor-regime-backtest-v8")
-def run_factor_regime_backtest_v8(
-    n: int = typer.Option(30, help="factor-core daily top-N"),
-    n_factor: int = typer.Option(12),
-    n_chain: int = typer.Option(8),
-    dates: str = typer.Option("2026-01-30,2026-02-27,2026-03-31,2026-04-30"),
-    skip_bear: bool = typer.Option(False, "--skip-bear/--with-bear"),
-    skip_union: bool = typer.Option(False, "--skip-union/--with-union"),
-):
-    """Run strict factor-core and factor∪LLM-chain overlay backtests by regime."""
-    cmd = [
-        sys.executable,
-        "scripts/factor_regime_backtest.py",
-        "--n",
-        str(n),
-        "--n-factor",
-        str(n_factor),
-        "--n-chain",
-        str(n_chain),
-        "--dates",
-        *_csv_arg(dates),
-    ]
-    if skip_bear:
-        cmd.append("--skip-bear")
-    if skip_union:
-        cmd.append("--skip-union")
-    _run_script_command(cmd)
-    return Path("runtime/reports/v8/factor_regime_backtest.json")
-
-
-def _csv_arg(value: str) -> list[str]:
-    return [part.strip() for part in str(value).split(",") if part.strip()]
-
-
-def _run_script_command(cmd: list[str]) -> None:
-    typer.echo("[run] " + " ".join(cmd))
-    try:
-        subprocess.run(cmd, check=True)
-    except subprocess.CalledProcessError as exc:
-        raise typer.Exit(code=exc.returncode) from exc
 
 
 # ---------------------------------------------------------------------------

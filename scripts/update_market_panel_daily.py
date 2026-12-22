@@ -36,7 +36,7 @@ def require_calendar_covers(calendar_path: Path, end: pd.Timestamp) -> None:
     """Refuse a window past the offline PIT calendar (Cycle 32).
 
     catchup_panel_chunked.window_sessions already refuses; this writer (used by
-    the healthcheck auto-remediation and run_forward_daily.sh) did not, so an
+    the healthcheck auto-remediation) did not, so an
     expired calendar could be bypassed through it."""
     if not calendar_path.exists():
         raise SystemExit(f"refusing append: trading calendar {calendar_path} missing")
