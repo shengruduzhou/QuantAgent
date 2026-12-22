@@ -398,3 +398,11 @@ def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:
     dirs = _evidence_dirs(tmp_path, last_read={"SSE": "2026-07-31"}, seeded=True)
     assert not _halted(dirs, "002898.SZ", "2026-06-26")
     assert _halted(dirs, "000001.SZ", "2026-06-26")           # SZSE itself was never read
+
+
+@pytest.mark.parametrize("dated", [None, pd.Series({"600999.SH": pd.Timestamp("2025-09-04")})])
+def test_no_ending_rows_when_nobody_in_the_window_was_delisted(dated) -> None:
+    from quantagent.data.ashare.session_gaps import delisting_execution_rows
+
+    rows = delisting_execution_rows(_panel(()), SESSIONS, dated)
+    assert rows.empty and {"symbol", "trade_date", "delisting_writeoff"} <= set(rows.columns)

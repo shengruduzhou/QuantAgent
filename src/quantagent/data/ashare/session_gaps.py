@@ -461,7 +461,9 @@ def delisting_execution_rows(panel: pd.DataFrame, sessions: Iterable[Any],
         if symbol in last_bar.index and last_bar[symbol] < when:
             records += [{"symbol": symbol, "trade_date": d, "delisting_writeoff": bool(d > when)}
                         for d in days[days >= when][:days.isin([when]).sum() + 1]]
-    marks = pd.DataFrame(records, columns=["symbol", "trade_date", "delisting_writeoff"])
+    # typed, so that a window without any delisted name gives no rows instead of an error
+    marks = pd.DataFrame(records, columns=["symbol", "trade_date", "delisting_writeoff"]).astype(
+        {"trade_date": "datetime64[ns]", "delisting_writeoff": bool})
     rows = suspended_execution_rows(panel, marks.assign(
         classification=GAP_SUSPENDED, suspension_reason=""))
     rows = rows[list(panel.columns)].astype(panel.dtypes.to_dict())

@@ -23,6 +23,14 @@ OTHERS = [f"6001{i:02d}.SH" for i in range(29)]
 HOLE = pd.Timestamp("2026-06-03")
 
 
+def _notice(symbol: str) -> pd.DataFrame:
+    """A company's own notice that its delisting period starts on 2026-06-01."""
+    return pd.DataFrame({
+        "symbol": [symbol], "event": "DELIST_PERIOD", "announcement_id": "1",
+        "announcement_date": pd.Timestamp("2026-05-30"), "effective_date": pd.Timestamp("2026-06-01"),
+        "effective_basis": "body:x", "title": "t"})
+
+
 @pytest.fixture()
 def fernet(monkeypatch):
     """CI installs only the ``[test]`` extra; these tests are not about encryption."""
@@ -81,9 +89,11 @@ def tree(tmp_path, monkeypatch, fernet):
     pd.DataFrame({"symbol": list(rank), "sector_level_1": "x"}).to_parquet(
         silver / "sector_map/sector_map.parquet")
     pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(tmp_path / "calendar.parquet")
+    _notice("600999.SH").to_parquet(tmp_path / "events.parquet")       # of a name nobody holds
     for name, value in {"REPO": tmp_path, "ROOT": root, "KEY_PATH": root / "test.key",
                         "PANEL": silver / "market_panel/market_panel.parquet",
                         "CALENDAR": tmp_path / "calendar.parquet", "SUSPENSION_DIRS": [],
+                        "DELISTING_PERIOD_EVENTS": tmp_path / "events.parquet",
                         "DELISTINGS": []}.items():
         monkeypatch.setattr(runner, name, value)
     monkeypatch.setattr(exp009, "REPO", tmp_path)
@@ -204,15 +214,11 @@ GONE = pd.Timestamp("2026-06-08")                  # HELD_BY_S1 is delisted
 def _delisting_tree(tree, tmp_path, monkeypatch, *, notice=True):
     """HELD_BY_S1: delisting period from 2026-06-01, last bar 06-05, delisted 06-08."""
     panel, root = tree
-    events = pd.DataFrame({
-        "symbol": [HELD_BY_S1 if notice else "600999.SH"], "event": "DELIST_PERIOD",
-        "announcement_date": pd.Timestamp("2026-05-30"), "announcement_id": "1",
-        "effective_date": pd.Timestamp("2026-06-01"), "effective_basis": "body:x", "title": "t"})
-    events.to_parquet(tmp_path / "events.parquet")
+    if notice:
+        _notice(HELD_BY_S1).to_parquet(tmp_path / "events.parquet")
     pd.DataFrame({"symbol": [HELD_BY_S1], "effective_start": [GONE]}).to_parquet(
         tmp_path / "delistings.parquet")
     monkeypatch.setattr(runner, "DELISTINGS", [tmp_path / "delistings.parquet"])
-    monkeypatch.setattr(runner, "DELISTING_PERIOD_EVENTS", tmp_path / "events.parquet")
     gone = (panel["symbol"] == HELD_BY_S1) & (panel["trade_date"] >= GONE)
     path = root / "daily/sleeve_scores.parquet"
     scores = pd.read_parquet(path)
@@ -220,37 +226,58 @@ def _delisting_tree(tree, tmp_path, monkeypatch, *, notice=True):
     return panel[~gone], root
 
 
-def test_the_delisting_period_switch_is_off_and_changes_nothing(tree, tmp_path, monkeypatch) -> None:
-    assert runner.EXCLUDE_DELISTING_PERIOD is False
-    out, _ = _run(*_delisting_tree(tree, tmp_path, monkeypatch))
-    assert out["books"]["S1"]["status"] == "FAILED"
-    assert out["books"]["S1"]["blocking"][0]["first"] == str(GONE.date())
-    assert out["delisting_period"] == {"excluded": False}
+def _spy_on_inputs(monkeypatch) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
+    """Every (target book, market) handed to the strict simulator, in call order."""
+    from quantagent.backtest import strict_v8
+
+    calls, real = [], strict_v8.run_strict_backtest_v8
+
+    def spy(tw, bt_panel, **kwargs):
+        calls.append((tw, bt_panel))
+        return real(tw, bt_panel, **kwargs)
+    monkeypatch.setattr(strict_v8, "run_strict_backtest_v8", spy)
+    return calls
+
+
+def test_only_s1_skips_the_delisting_period(tree, tmp_path, monkeypatch) -> None:
+    """The owner decided for S1; S2 and S3 get the same book and market as without the rule."""
+    assert runner.EXCLUDE_DELISTING_PERIOD == ("S1",)
+    calls = _spy_on_inputs(monkeypatch)
+    panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    decided, orders = _run(panel, root)
+    assert decided["status"] == "OK" and orders == {"S1", "S2", "S3"}
+    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ())
+    before, _ = _run(panel, root)
+    assert before["books"]["S1"]["status"] == "FAILED" and before["delisting_period"] == {"books": []}
+    assert before["books"]["S1"]["blocking"][0]["first"] == str(GONE.date())
+    assert len(calls) == 6 and not calls[0][0].equals(calls[3][0])
+    for with_rule, without in ((calls[1], calls[4]), (calls[2], calls[5])):
+        pd.testing.assert_frame_equal(with_rule[0], without[0])
+        pd.testing.assert_frame_equal(with_rule[1], without[1])
+        assert "delisting_writeoff" not in with_rule[1]
+
+
+def test_missing_delisting_evidence_stops_only_s1(tree, tmp_path, monkeypatch) -> None:
+    panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    (tmp_path / "events.parquet").unlink()
+    out, orders = _run(panel, root)
+    assert {c: b["status"] for c, b in out["books"].items()} == {"S1": "FAILED", "S2": "OK", "S3": "OK"}
+    assert orders == {"S2", "S3"} and "FileNotFoundError" in out["books"]["S1"]["error"]
 
 
 def _book_with(tree, tmp_path, monkeypatch, **options):
-    """Run with the switch on; S1's target book and corporate-action audit."""
-    from quantagent.backtest import strict_v8
-
-    seen, real = {}, strict_v8.run_strict_backtest_v8
-
-    def spy(tw, bt_panel, **kwargs):
-        result = real(tw, bt_panel, **kwargs)
-        seen.setdefault("book", tw)
-        seen.setdefault("market", bt_panel)
-        return result
-    monkeypatch.setattr(strict_v8, "run_strict_backtest_v8", spy)
-    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", True)
+    """Run under the decided rule; S1's target book and the market it is executed on."""
+    calls = _spy_on_inputs(monkeypatch)
     out, orders = _run(*_delisting_tree(tree, tmp_path, monkeypatch, **options))
     assert out["status"] == "OK" and orders == {"S1", "S2", "S3"}, out
-    return out["delisting_period"], seen
+    return out["delisting_period"], {"book": calls[0][0], "market": calls[0][1]}
 
 
 def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypatch) -> None:
     report, seen = _book_with(tree, tmp_path, monkeypatch)
     weight = seen["book"][HELD_BY_S1]
     assert (weight[:"2026-05-29"] > 0).all() and (weight["2026-06-01":] == 0).all()
-    assert report == {"excluded": True, "names": [HELD_BY_S1],
+    assert report == {"books": ["S1"], "names": [HELD_BY_S1],
                       "delisted_without_period_evidence": []}
 
 

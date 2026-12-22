@@ -65,11 +65,12 @@ SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
                    REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
 BOOKS = ("S1", "S2", "S3")
-# OWNER DECISION PENDING (docs/ROADMAP.md P0). False = the pre-registered rules.
-# True: a name in its delisting period on the signal date is not eligible, and a
-# position still held on the delisting day is written off at zero on the first
-# session after it (r29 convention). Changing it needs a deviation record.
-EXCLUDE_DELISTING_PERIOD = False
+# Owner decision of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3). For the books named here
+# a name in its delisting period on the signal date is not eligible, as at the
+# freeze, and a position still held on the delisting day is written off at zero on
+# the first session after it (r29 convention). Other books keep the current rule.
+# Any change needs its own deviation record.
+EXCLUDE_DELISTING_PERIOD = ("S1",)
 DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
               "S3_L1_D1_regime_w05", "S4_RW1_4state"]
@@ -113,6 +114,11 @@ def _dated_delistings() -> pd.Series | None:
     return table.set_index("symbol")["effective_start"] if len(table) else None
 
 
+def _open_sessions() -> pd.Series:
+    cal = pd.read_parquet(CALENDAR)
+    return pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
+
+
 def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[pd.DataFrame, dict]:
     """Add explicit SUSPENDED rows for evidenced halts; report every other gap.
 
@@ -122,11 +128,9 @@ def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[p
     delisted gaps stay missing so the simulator still refuses them.
     """
     from quantagent.data.ashare.session_gaps import (
-        augment_with_suspended_rows, delisting_execution_rows, gap_summary,
-        load_suspension_evidence)
+        augment_with_suspended_rows, gap_summary, load_suspension_evidence)
 
-    cal = pd.read_parquet(CALENDAR)
-    sessions = pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
+    sessions = _open_sessions()
     intervals, covered = load_suspension_evidence(SUSPENSION_DIRS)
     dated = _dated_delistings()
     out, classified = augment_with_suspended_rows(
@@ -142,10 +146,16 @@ def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[p
         str(symbol): {"sessions": int(len(g)), "first": str(g["trade_date"].min().date()),
                       "last": str(g["trade_date"].max().date())}
         for symbol, g in unexplained.groupby("symbol")}
-    if EXCLUDE_DELISTING_PERIOD:
-        out = pd.concat([out.assign(delisting_writeoff=False),
-                         delisting_execution_rows(bt_panel, sessions, dated)], ignore_index=True)
     return out, report
+
+
+def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
+    """``market`` plus the rows that end a position in a delisted name (``bars``: no halt rows)."""
+    from quantagent.data.ashare.session_gaps import delisting_execution_rows
+
+    market = market.assign(delisting_writeoff=False)
+    rows = delisting_execution_rows(bars, _open_sessions(), _dated_delistings())
+    return pd.concat([market, rows], ignore_index=True) if len(rows) else market
 
 
 FRESH_START = pd.Timestamp("2026-05-19")
@@ -360,8 +370,8 @@ def step_books_and_fills(today: str) -> dict:
     panel = pd.read_parquet(PANEL, columns=pcols,
                             filters=[("trade_date", ">=", fresh_start - pd.Timedelta(days=210))])
     panel["trade_date"] = pd.to_datetime(panel["trade_date"])
-    bt_panel = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
-    bt_panel, gap_report = with_suspension_rows(bt_panel, fresh_start - pd.Timedelta(days=10))
+    bars = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
+    bt_panel, gap_report = with_suspension_rows(bars, fresh_start - pd.Timedelta(days=10))
     (ROOT / "risk_logs" / f"{today}_session_gaps.json").write_text(json.dumps(gap_report, indent=1))
     flags = bt_panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]]
     trade_dates = sorted(bt_panel["trade_date"].unique())
@@ -385,7 +395,7 @@ def step_books_and_fills(today: str) -> dict:
     w = m["trade_date"].map(wser).fillna(0.0).to_numpy()
     m["s3"] = (1 - w) * m["rc"] + w * m["rd"].fillna(m["rc"])
 
-    excluded, delisting_report = delisting_period_rows(m)
+    delisting = {"books": list(EXCLUDE_DELISTING_PERIOD)}
     fern = Fernet(get_key())
     sector = pd.read_parquet(REPO / bp.SECTOR)
     books: dict[str, dict] = {}
@@ -393,7 +403,11 @@ def step_books_and_fills(today: str) -> dict:
         def run(cand=cand, col=col, style=style) -> dict:
             score = m[["trade_date", "symbol"]].copy()
             score["alpha_score"] = m[col].to_numpy()
-            p = score.merge(flags, on=["symbol", "trade_date"], how="left")[~excluded]
+            p, market = score.merge(flags, on=["symbol", "trade_date"], how="left"), bt_panel
+            if cand in EXCLUDE_DELISTING_PERIOD:        # its evidence can fail only this book
+                inside, detail = delisting_period_rows(m)
+                delisting.update(detail)
+                p, market = p[~inside], with_delisting_rows(bt_panel, bars)
             book = build_book(eligible_rank_lists(p), style, {"n": 10})
             # Targets stay on their signal sessions: the strict simulator is the
             # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
@@ -401,7 +415,7 @@ def step_books_and_fills(today: str) -> dict:
             last_w = holdings_in_effect(book, trade_dates)
             holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
             cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
-            r = run_strict_backtest_v8(tw, bt_panel, sector_map=sector, config=cfg)
+            r = run_strict_backtest_v8(tw, market, sector_map=sector, config=cfg)
             nav = r.nav.copy()
             perf = {"candidate": cand, "as_of": today,
                     "nav": {str(k): float(v) for k, v in nav.items()}}
@@ -416,15 +430,13 @@ def step_books_and_fills(today: str) -> dict:
                     "weights_hash": sha(json.dumps(holdings, sort_keys=True).encode())[:16]}
         books[cand] = run_isolated(run)
     return {"status": combined_status(books), "books": books,
-            "delisting_period": delisting_report,
+            "delisting_period": delisting,
             "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
             "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
 
 
 def delisting_period_rows(scored: pd.DataFrame) -> tuple[np.ndarray, dict]:
     """Rows of ``scored`` whose name is in its delisting period on that date."""
-    if not EXCLUDE_DELISTING_PERIOD:
-        return np.zeros(len(scored), dtype=bool), {"excluded": False}
     from quantagent.data.ashare.session_gaps import in_delisting_period, load_delisting_periods
 
     dated = _dated_delistings()
@@ -434,7 +446,7 @@ def delisting_period_rows(scored: pd.DataFrame) -> tuple[np.ndarray, dict]:
     names = set(scored["symbol"])
     gone = [] if dated is None else sorted(
         s for s, day in dated.items() if s in names and first < day <= last)
-    return mask, {"excluded": True, "names": sorted(set(scored.loc[mask, "symbol"])),
+    return mask, {"names": sorted(set(scored.loc[mask, "symbol"])),
                   # eligible until their last bar: no dated notice of a delisting period
                   "delisted_without_period_evidence": sorted(set(gone) - set(periods["symbol"]))}
 
@@ -546,7 +558,7 @@ def main() -> int:
         "fill_status": steps["fills"]["status"],
         "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},
         # hashed into the ledger: orders produced on INCOMPLETE data stay visible as such
-        "delisting_period_excluded": EXCLUDE_DELISTING_PERIOD,
+        "delisting_period_excluded": list(EXCLUDE_DELISTING_PERIOD),
         "freshness_status": steps["freshness"]["status"],
         "panel_integrity_status": (steps["freshness"].get("integrity") or {}).get("status",
                                                                                 "NOT_MEASURED"),
