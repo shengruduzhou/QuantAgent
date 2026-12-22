@@ -469,3 +469,29 @@
 - **§4 补充上市真正接入（修复半成品）**：先前 reconcile 只把 920079/920117 写入 master_supplemental_additions.parquet"留待未来重建"，**无任何消费者**。本续跑加 `load_master()`（backfill fetch+assemble）+ 等价 union（provider_coverage、build_security_master），去重且冻结 master 优先 ⇒ 2 只补充 BSE **真正进入回填 todo（1782→1784）与装配/覆盖矩阵/身份 master（master 5888→5890、BSE 327→329）**，零重复身份。
 - **决定复算（含补充）**：BAR=U0_BAR_NOT_READY_COVERAGE（identity+provider PASS、五板全在列、coverage/quality 待回填）；PIT=FULL_UNIVERSE_DATA_NOT_READY_PIT（blocked=st/suspension/corp-action；delisting/IPO/price-limit 已溯源闭合）。训练门=PIT ⇒ 正式训练禁；条就绪仅解锁 smoke。Track F 3/7 未改；S4 哈希未变→不重跑。
 - **测试**：backend 132 pass + 1 skip（新增 h032c 2：补充上市真进回填 master、union 去重冻结优先）；compileall OK；git diff --check 干净。改动文件：scripts/{u0_full_universe_backfill,u0_provider_coverage,u0_build_security_master}.py、tests/test_h032c_pit_closure.py。
+
+## ENG_RISK33 · 2026-12-22 · A 股风格因子风险模型 C1 — **REJECTED**（风险预测，非收益；分支 cycle33/risk-model）
+
+- **预注册**：`docs/research/preregistrations/ENG_RISK33_preregistration.md`，先于任何估计单独提交（4abc328）；修订 A1（LW 基线同享新股规则，评分前）、
+  A2（跌停日随机组合取 min(300, 可选数)，只影响 2015 扩展段）。
+- **配置**：1 个（C1：市场 + SIZE/NLSIZE/BETA/MOMENTUM/RESVOL/LIQUIDITY/STREV）。C2（+ 带日期行业）未运行：数据未到。没有调参，没有看收益。
+- **窗口 / 分级**：2018-01-02 → 2025-08-29（h=1/5/20 各 1,859 / 371 / 92 个不重叠窗口）；`walk_forward_oos`，`research_certified_panel_st_incomplete`。
+  认证面板始于 2016-01，**不含 2015**；2015 用同一构建器的未认证扩展面板单独诊断，不计入闸门。
+- **产物**：`runtime/data/gold/risk_model_v1/C1_r29`（manifest 标 REJECTED）；`runtime/reports/risk_model/ENG_RISK33/{C1_r29_run1,C1_ext_run1}/validation.json`。
+
+| 闸门 | 裁决 | 关键数字（95% 平稳自助法区间） |
+|---|---|---|
+| G1 校准 | PASS | h=1 偏差：RND 1.011 [0.926, 1.095]、STYLE_LO 1.010、STYLE_LS 0.985、EW 1.013、CW 1.005、ACT 0.925；h=5 为 0.926–1.029；h=20 为 0.970–1.066 |
+| G2 精度 | **FAIL** | QLIKE 差 vs SI：−4.36 [−5.19, −3.68] / −5.16 [−6.35, −4.10] / −5.89；vs LW：−0.144 [−0.285, −0.052] / **−0.133 [−0.326, +0.0003]** / −0.019。唯一失败项是 h=5 对 LW |
+| G3 结构 | PASS | 按股票交叉验证的截面 R² 0.0914 vs 市场+beta 0.0312；差 0.060 [0.054, 0.067] |
+| G4 最小方差 | **FAIL** | 模型自身偏差 0.948 / 1.019 / 1.054（通过）；日实现波动之比 vs SI 1.071 [0.990, 1.151]、vs LW **1.135 [1.079, 1.189]**，上限要求 1.05 |
+| G5 压力期 | **FAIL** | 2018：1.10–1.16（通过，ACT 0.94）；2020-01-20→04-30：RND 1.42、EW 1.43、CW 1.44（上限 1.40）；2024-01/02：RND 1.95、EW 1.97、CW 1.58、ACT 1.83（上限 1.50） |
+
+- **如何读**：对 SI 的巨大 QLIKE 优势几乎全部来自美元中性组合（SI 认为其共同风险接近零）；只看多头组合，差距小得多（h=1 RND −0.072，CW 0.000 [−0.044, 0.046]，即市值加权组合不优于 SI）。
+  压力期模型仍优于或不差于两条基线，但**绝对水平低估**：2024 年初约低估一半。2020 的失败主要来自一天（1-23 收盘后到 2-03 复市，z = −7.3；剔除后 EW 为 1.11，事后描述，不改变裁决）。
+  2015（未认证，诊断）：RND 1.029 [0.831, 1.210]、EW 1.032；STYLE_LS 0.78（高估）。
+- **G4 失败的可能原因（描述性，非闸门）**：流通市值前 500 名中，特质收益的平均相关系数同行业 0.20、跨行业 −0.01（行业用 2026-05-31 快照，仅作归因）。模型把行业共同风险当成可分散风险，最小方差组合因此集中持有。C2 正是针对这一点预注册的。
+- **停牌 / 涨跌停**：停牌日为缺失而非零收益，复牌收益按 1/√k 计入特质风险；封板收益保留在回归中；封板股不进入测试组合。把封板股放回，h=1 偏差几乎不变（EW 1.001 vs 1.013）。
+  封板比例最高三分之一的日子之后，h=1 偏差 1.18，h=5 为 1.03。
+- **参考（未设闸门）**：直接用组合自身历史收益的 EWMA（HS）与模型差距很小（h=1 −0.036 [−0.084, −0.001]；h=20 +0.052 [−0.017, 0.112]），它不能给出协方差矩阵。
+- **资源**：全历史重建 55 秒、峰值 2.4 GiB；验证 285 秒、4.2 GiB；加载 1 秒、单次分解 1.4 毫秒；磁盘 0.56 GB。

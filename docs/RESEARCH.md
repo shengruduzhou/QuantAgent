@@ -16,6 +16,7 @@
 | LLM/多 agent 推理没有可测价值 | 无任何实验显示增益；"+7 LLM 因子"在 H-029 前于前向推理中静默为 NaN；Council v2 是确定性规则 | — |
 | 做T（1 分钟 OHLCV）、打板 | 做T 无可实现 edge；打板逆向选择约 −2%/板 | 历史结论，方向可信 |
 | 基本面 / regime 元模型 | H-020~H-024 按预注册闸门全部拒绝；瓶颈在容量/组合/执行 | 历史结论（旧面板），方向参考 |
+| 风格因子**风险**模型 C1 **未通过**预注册验证（ENG_RISK33，2026-12-22） | 2018-01→2025-08，1,859 日，N=1。通过：校准 G1（偏差统计量全部在界内，h=1 为 0.93–1.01）、截面交叉验证 R² G3（0.091 vs 市场+beta 0.031）。未过：G2（h=5 对 Ledoit-Wolf 的 QLIKE 差 −0.133，95% CI [−0.326, +0.0003]）、G4（最小方差组合实现波动 13.6% vs LW 12.0%，比值 1.135 [1.079, 1.189]）、G5（2020 初偏差 1.42、2024-01/02 偏差 1.95，风险被低估约一半）。产物标记 REJECTED，未接线 | `walk_forward_oos` / `research_certified_panel_st_incomplete`；`runtime/reports/risk_model/ENG_RISK33/C1_r29_run1/validation.json` |
 
 **"生产模型 = FT-Transformer sleeves"不成立**：`configs/production_blend.json` 自身记录
 `likely_overfit`（PBO 0.886，27 次试验）与 `contaminated_holdout`；其训练集建在被证伪的
@@ -50,6 +51,9 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 
 ## 4. 预注册 / Pre-registrations
 
+- [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（风格因子风险模型）：C1 **REJECTED**，见 §1 与台账。
+  C2（加入**带日期**的申万一级行业）参数与闸门已预注册，等待行业历史数据；接口已就绪
+  （`build_risk_model.py --industry`，拒绝无日期映射）。
 - [ENG_RISK30](research/preregistrations/ENG_RISK30_preregistration.md)：回撤阶梯 +
   波动率目标（`--exposure-policy`，默认关闭），真实数据检验尚未运行。
 - R3_E2（治理化非线性设定消融）：分支 `agent/round30-fusion-e2`，**运行前必须修订**——
