@@ -2,306 +2,178 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import type { CouncilFinding, CouncilOverride, CouncilReview, CouncilRoster, FusionRunSummary, JudgedRun } from "../../api/types";
+import { RUN, WITHDRAWN_RUN } from "../../test/run";
 import { DecisionCouncilPage } from "./DecisionCouncilPage";
 
 afterEach(() => {
   cleanup();
-  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const HASH = "a".repeat(64);
 const FINDING_HASH = "b".repeat(64);
-const ROLE_IDS = [
-  "data_acquisition", "data_quality", "microstructure",
-  "factor_integrity", "model_validation", "fusion_search",
-  "portfolio_risk", "execution_realism", "challenger", "compliance", "governance",
-];
-const ROLE_LABELS: Record<string, string> = {
+/** Written out on purpose: the protocol is a contract, not whatever the page happens to list. */
+const LABELS: Record<string, string> = {
   data_acquisition: "数据采购", data_quality: "数据质量", microstructure: "市场微观结构",
   factor_integrity: "因子完整性", model_validation: "模型验证", fusion_search: "搜索统计",
   portfolio_risk: "组合风险", execution_realism: "执行可实现性", challenger: "独立挑战者",
   compliance: "合规与模型风险", governance: "CIO / 决策主席",
 };
-const ROSTER = {
-  protocolVersion: 2,
-  policyFingerprint: HASH,
-  protocolEffectiveAt: "2026-08-27",
-  roles: ROLE_IDS.map((id, index) => ({
-    id,
-    label: ROLE_LABELS[id],
-    domain: id === "data_quality" ? "PIT 完整性" : `${id} domain`,
-    vetoScope: id === "data_quality"
-      ? "输入数据不可信时阻塞整条链"
-      : id === "fusion_search" ? "融合候选晋级" : `${id} veto scope`,
-    veto: true,
-    phase: index < 3 ? "data_admission" : index < 6 ? "research_validation" : index < 8 ? "portfolio_delivery" : "independent_decision",
-    introducedInProtocol: ["data_acquisition", "microstructure", "challenger", "compliance"].includes(id) ? 2 : 1,
-  })),
-  thresholds: { maxPbo: 0.5, minObservations: 60 },
-  protocol: "证据缺失记为 unknown，不记为通过。",
-  migration: "v1 override 仅作历史展示。",
+
+const ROSTER: CouncilRoster = {
+  protocolVersion: 2, policyFingerprint: HASH, protocolEffectiveAt: "2026-08-27", protocol: "", migration: "",
+  roles: Object.entries(LABELS).map(([id, label]) => ({ id, label, domain: `${label}的职责`, vetoScope: `${label}的否决范围`, veto: true, phase: "data_admission", introducedInProtocol: 2 })),
+  thresholds: { maxPbo: 0.25 },
 };
 
-const RUN = {
-  id: "run-1",
-  name: "fixture_search",
-  path: "runtime/reports/fusion/fixture_search",
-  generatedAt: "2026-01-06T00:00:00+00:00",
-  contentHash: "abcdef0123456789",
-  nTrials: 4,
-  pbo: 0.18,
-  benchmarkMode: "index:000300.SH",
-  horizonDays: 5,
-  topK: 30,
-  transactionCostBps: 8,
-  factorNames: ["alpha001"],
-  frontierSize: 1,
-  candidateCount: 4,
-  evaluatedCandidateCount: 4,
-  foldCount: 3,
-};
+const finding = (roleId: string, change: Partial<CouncilFinding> = {}): CouncilFinding => ({
+  roleId, verdict: "pass", headline: `${LABELS[roleId]}没有问题`, detail: "证据完整。", evidence: { checked: true }, nextAction: "", findingHash: FINDING_HASH, ...change,
+});
 
-function review(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const special: Record<string, Record<string, unknown>> = {
-    data_quality: {
-      roleId: "data_quality", verdict: "pass", headline: "输入口径可追溯",
-      detail: "基准 index:000300.SH。", evidence: { benchmarkMode: "index:000300.SH", observations: 120 },
-      nextAction: "无", findingHash: FINDING_HASH,
-    },
-    fusion_search: {
-      roleId: "fusion_search", verdict: "unknown", headline: "试验次数未记录",
-      detail: "没有 nTrials 就无法收缩 Sharpe。", evidence: { nTrials: null, pbo: 0.18 },
-      nextAction: "重新运行搜索", findingHash: FINDING_HASH,
-    },
-    execution_realism: {
-      roleId: "execution_realism", verdict: "blocked", headline: "成本假设不成立",
-      detail: "成本 0 bps 低于最低要求。", evidence: { transactionCostBps: 0 },
-      nextAction: "使用真实成本重跑", findingHash: FINDING_HASH,
-    },
-  };
-  const baseFindings = ROLE_IDS.map((roleId) => special[roleId] ?? ({
-    roleId, verdict: "pass", headline: `${ROLE_LABELS[roleId]}通过`, detail: "证据完整。",
-    evidence: { present: true }, nextAction: "无", findingHash: FINDING_HASH,
-  }));
-  const supplied = Array.isArray(overrides.findings) ? overrides.findings as Array<Record<string, unknown>> : null;
-  const findings = supplied
-    ? baseFindings.map((item) => supplied.find((candidate) => candidate.roleId === item.roleId) ?? item)
-    : baseFindings;
+function review(changes: Record<string, Partial<CouncilFinding>> = {}, overrides: CouncilOverride[] = []): CouncilReview {
   return {
-    protocolVersion: 2,
-    policyFingerprint: HASH,
-    protocolEffectiveAt: "2026-08-27",
-    subject: {
-      type: "fusion_run", id: "run-1", path: RUN.path,
-      contentHash: HASH, candidateId: "ic_weighted", candidateLabel: "IC 加权",
-    },
-    roles: ROSTER.roles,
-    thresholds: ROSTER.thresholds,
+    protocolVersion: 2, policyFingerprint: HASH, protocolEffectiveAt: "2026-08-27", roles: ROSTER.roles, thresholds: ROSTER.thresholds, overrides,
+    subject: { type: "strategy_run", id: RUN.runId, path: RUN.outputDir, contentHash: HASH, candidateId: null, candidateLabel: null },
+    findings: Object.keys(LABELS).map((id) => finding(id, changes[id])),
     decision: {
-      state: "BLOCKED",
-      summary: "1 个角色否决：execution_realism",
-      blockedRoles: ["execution_realism"],
-      unknownRoles: ["fusion_search"],
-      warnedRoles: [],
-      overriddenRoles: [],
-      researchMayContinue: true, eligibleForHumanGate: false, liveEligible: false,
+      state: "BLOCKED", summary: "1 个角色否决：因子完整性", blockedRoles: ["factor_integrity"], unknownRoles: ["fusion_search"], warnedRoles: [],
+      overriddenRoles: [], researchMayContinue: true, eligibleForHumanGate: false, liveEligible: false,
     },
-    overrides: [],
-    ...overrides,
-    findings,
   };
 }
 
-function stubApi(payload = review()): ReturnType<typeof vi.fn> {
+const BLOCKED = { factor_integrity: { verdict: "blocked" as const, headline: "结论主要来自一个因子", evidence: { singleFactorDominance: 0.72 }, nextAction: "扩大因子集合" } };
+const UNKNOWN = { fusion_search: { verdict: "unknown" as const, headline: "过拟合检验不完整", evidence: { pbo: null } } };
+const SEARCH: FusionRunSummary = {
+  id: "search_1", name: "融合搜索一", path: "x", generatedAt: "2026-12-01T00:00:00+00:00", contentHash: HASH, nTrials: 4, pbo: 0.18, benchmarkMode: null, horizonDays: 5,
+  topK: 30, transactionCostBps: 8, factorNames: ["alpha001"], frontierSize: 1, candidateCount: 4, evaluatedCandidateCount: 4, foldCount: 3,
+};
+
+interface Scenario { runs?: JudgedRun[]; searches?: FusionRunSummary[]; reviewed?: CouncilReview; roster?: CouncilRoster; path?: string }
+
+function open({ runs = [RUN], searches = [], reviewed = review({ ...BLOCKED, ...UNKNOWN }), roster = ROSTER, path = "/council" }: Scenario = {}): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const body = (data: unknown, status = "ready"): Response => new Response(
-      JSON.stringify({ status, data, issues: [] }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    );
-    if (url.includes("/council/roster")) return body(ROSTER);
-    if (url.includes("/council/review")) return body(payload);
-    if (url.includes("/council/overrides")) return body({ recordedAt: "2026-01-06T01:00:00+00:00" });
-    if (url.includes("/fusion/runs")) return body([RUN]);
-    return body({});
+    const data = url.includes("/council/roster") ? roster : url.includes("/council/review") ? reviewed : url.includes("/council/overrides") ? {} : url.includes("/fusion/runs") ? searches : runs;
+    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[path]}><DecisionCouncilPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
   return fetchMock;
 }
 
-function renderPage(): void {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DecisionCouncilPage />
-      </QueryClientProvider>
-    </MemoryRouter>,
-  );
+const role = async (label: string): Promise<HTMLElement> => (await screen.findByText(label)).closest("li")!;
+const urls = (fetchMock: ReturnType<typeof vi.fn>): string[] => fetchMock.mock.calls.map(([url]) => String(url));
+const posts = (fetchMock: ReturnType<typeof vi.fn>): unknown[][] => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST");
+
+async function openOverride(label: string): Promise<HTMLElement> {
+  const row = await role(label);
+  fireEvent.click(within(row).getByRole("button", { name: `${label}的依据` }));
+  fireEvent.click(within(row).getByText("人工改判"));
+  return row;
 }
 
-test("renders one verdict per role with its veto scope", async () => {
-  stubApi();
-  renderPage();
-  expect(await screen.findByText("多 Agent 决策议事会")).toBeInTheDocument();
-  expect(await screen.findByText("数据质量")).toBeInTheDocument();
-  expect(screen.getByText("输入数据不可信时阻塞整条链")).toBeInTheDocument();
-  expect(screen.getByText("融合候选晋级")).toBeInTheDocument();
+function fill(row: HTMLElement, reason: string): void {
+  fireEvent.change(within(row).getByLabelText("决策人"), { target: { value: "研究员甲" } });
+  fireEvent.change(within(row).getByLabelText(/理由/), { target: { value: reason } });
+}
+
+test("strategy runs and fusion searches are both reviewed, each through its own route", async () => {
+  const fetchMock = open({ searches: [SEARCH] });
+  expect(await role("数据质量")).toHaveTextContent("通过");
+  expect(urls(fetchMock).some((url) => url.endsWith(`/council/review/run/${RUN.runId}`))).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "融合搜索一" }));
+  await waitFor(() => expect(urls(fetchMock).some((url) => url.endsWith("/council/review/fusion/search_1"))).toBe(true));
 });
 
-test("an unknown verdict is shown as insufficient evidence, never as a pass", async () => {
-  stubApi();
-  renderPage();
-  await screen.findByText("试验次数未记录");
-  const card = screen.getByText("试验次数未记录").closest("article");
-  expect(within(card as HTMLElement).getByText("证据不足")).toBeInTheDocument();
-  expect(within(card as HTMLElement).queryByText("通过")).toBeNull();
+test("a withdrawn run is reviewed only when asked for, under its notice", async () => {
+  open({ runs: [WITHDRAWN_RUN] });
+  expect(await screen.findByText("现有 1 次运行全部作废，不能晋级。")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
+  expect(await screen.findByRole("note")).toHaveTextContent("作废，数字不能引用。");
 });
 
-test("each verdict exposes the evidence it was computed from", async () => {
-  stubApi();
-  renderPage();
-  await screen.findByText("输入口径可追溯");
-  const card = screen.getByText("输入口径可追溯").closest("article");
-  expect(within(card as HTMLElement).getByText("benchmarkMode")).toBeInTheDocument();
-  expect(within(card as HTMLElement).getByText("index:000300.SH")).toBeInTheDocument();
+test("missing evidence is never shown as a pass", async () => {
+  open();
+  const row = await role("搜索统计");
+  expect(within(row).getByText("证据不足")).toBeInTheDocument();
+  expect(within(row).queryByText("通过")).toBeNull();
+  expect(screen.getByRole("complementary")).toHaveTextContent("1 个角色否决：因子完整性。可以继续研究，不能晋级。");
 });
 
-test("an override keeps the original verdict visible next to it", async () => {
-  stubApi(review({
-    findings: [{
-      roleId: "execution_realism", verdict: "blocked", headline: "成本假设不成立",
-      detail: "成本 0 bps 低于最低要求。",
-      evidence: { transactionCostBps: 0 },
-      nextAction: "使用真实成本重跑",
-      findingHash: FINDING_HASH,
-      override: {
-        verdict: "warn",
-        reason: "成本将在下游 A 股回测中重新施加。",
-        author: "研究员甲",
-        recordedAt: "2026-01-06T01:00:00+00:00",
-        replacedVerdict: "blocked",
-        findingHash: FINDING_HASH,
-      },
-    }],
-    decision: {
-      state: "PROMOTABLE_WITH_WARNINGS", summary: "1 个角色提出保留意见",
-      blockedRoles: [], unknownRoles: [], warnedRoles: ["execution_realism"],
-      overriddenRoles: ["execution_realism"],
-    },
-    overrides: [{
-      subjectType: "fusion_run", subjectId: "run-1", roleId: "execution_realism",
-      subjectContentHash: HASH, candidateId: "ic_weighted", findingHash: FINDING_HASH,
-      originalVerdict: "blocked", protocolVersion: 2, policyFingerprint: HASH,
-      verdict: "warn", reason: "成本将在下游 A 股回测中重新施加。",
-      author: "研究员甲", recordedAt: "2026-01-06T01:00:00+00:00", effective: true, scopeStatus: "effective",
-    }],
-  }));
-  renderPage();
-  await screen.findByText("成本假设不成立");
-  expect(screen.getByText("否决 → 保留意见")).toBeInTheDocument();
-  expect(screen.getAllByText(/研究员甲/).length).toBeGreaterThan(0);
+test("each verdict exposes the evidence it read and its next step", async () => {
+  open();
+  const row = await role("因子完整性");
+  expect(row).toHaveTextContent("下一步：扩大因子集合");
+  fireEvent.click(within(row).getByRole("button", { name: "因子完整性的依据" }));
+  expect(within(row).getByText("singleFactorDominance")).toBeInTheDocument();
+  expect(within(row).getByText("0.72")).toBeInTheDocument();
 });
 
-test("an override cannot be submitted without an author and a substantive reason", async () => {
-  stubApi();
-  renderPage();
-  await screen.findByText("成本假设不成立");
-  const card = screen.getByText("成本假设不成立").closest("article") as HTMLElement;
-  fireEvent.click(within(card).getByRole("button", { name: /人工推翻/ }));
-  const submit = within(card).getByRole("button", { name: "记录推翻" });
+test("an override shows both verdicts, who decided, and stays on record", async () => {
+  const by = { verdict: "warn" as const, reason: "下游回测会重新检查集中度。", author: "研究员甲", recordedAt: "2026-12-06T01:00:00+00:00", findingHash: FINDING_HASH };
+  open({
+    reviewed: review(
+      { factor_integrity: { ...BLOCKED.factor_integrity, override: { ...by, replacedVerdict: "blocked" } } },
+      [{ ...by, subjectType: "strategy_run", subjectId: RUN.runId, subjectContentHash: HASH, candidateId: null, roleId: "factor_integrity", originalVerdict: "blocked", protocolVersion: 2, policyFingerprint: HASH, effective: false }],
+    ),
+  });
+  expect(await screen.findByText("人工改判：否决 → 保留意见")).toBeInTheDocument();
+  const log = screen.getByRole("region", { name: "改判记录" });
+  expect(log).toHaveTextContent("改判为保留意见（已失效）");
+  expect(log).toHaveTextContent("研究员甲，2026-12-06 09:00：下游回测会重新检查集中度。");
+});
+
+test("an override needs an author and a real reason, and posts its exact scope", async () => {
+  const fetchMock = open();
+  const row = await openOverride("因子完整性");
+  const submit = within(row).getByRole("button", { name: "记录改判" });
   expect(submit).toBeDisabled();
-  fireEvent.change(within(card).getByLabelText("决策人"), { target: { value: "研究员甲" } });
-  fireEvent.change(within(card).getByLabelText(/理由/), { target: { value: "太短" } });
+  fill(row, "太短");
   expect(submit).toBeDisabled();
-  fireEvent.change(within(card).getByLabelText(/理由/), {
-    target: { value: "成本将在下游 A 股回测中重新施加，此处只做因子排序。" },
-  });
-  await waitFor(() => expect(submit).not.toBeDisabled());
-});
-
-test("submitting an override posts the subject, role, reason and author", async () => {
-  const fetchMock = stubApi();
-  renderPage();
-  await screen.findByText("成本假设不成立");
-  const card = screen.getByText("成本假设不成立").closest("article") as HTMLElement;
-  fireEvent.click(within(card).getByRole("button", { name: /人工推翻/ }));
-  fireEvent.change(within(card).getByLabelText("决策人"), { target: { value: "研究员甲" } });
-  fireEvent.change(within(card).getByLabelText(/理由/), {
-    target: { value: "成本将在下游 A 股回测中重新施加，此处只做因子排序。" },
-  });
-  fireEvent.click(within(card).getByRole("button", { name: "记录推翻" }));
-  await waitFor(() => {
-    const call = fetchMock.mock.calls.find(
-      ([url, init]) => String(url).includes("/council/overrides") && (init as RequestInit)?.method === "POST",
-    );
-    expect(call).toBeDefined();
-    const body = JSON.parse(String((call?.[1] as RequestInit).body));
-    expect(body.roleId).toBe("execution_realism");
-    expect(body.subjectType).toBe("fusion_run");
-    expect(body.subjectContentHash).toBe(HASH);
-    expect(body.candidateId).toBe("ic_weighted");
-    expect(body.findingHash).toBe(FINDING_HASH);
-    expect(body.originalVerdict).toBe("blocked");
-    expect(body.protocolVersion).toBe(2);
-    expect(body.policyFingerprint).toBe(HASH);
-    expect(body.author).toBe("研究员甲");
-    expect(body.reason.length).toBeGreaterThanOrEqual(8);
+  fill(row, "下游回测会重新检查集中度。");
+  fireEvent.click(submit);
+  await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
+  expect(JSON.parse(String((posts(fetchMock)[0][1] as RequestInit).body))).toEqual({
+    subjectType: "strategy_run", subjectId: RUN.runId, subjectContentHash: HASH, candidateId: null, roleId: "factor_integrity", findingHash: FINDING_HASH,
+    originalVerdict: "blocked", verdict: "warn", reason: "下游回测会重新检查集中度。", author: "研究员甲", protocolVersion: 2, policyFingerprint: HASH,
   });
 });
 
-test("shows an actionable empty state when there is nothing to review", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/council/roster")) {
-      return new Response(JSON.stringify({ status: "ready", data: ROSTER, issues: [] }), { status: 200 });
-    }
-    return new Response(JSON.stringify({ status: "empty", data: [], issues: [] }), { status: 200 });
-  }));
-  renderPage();
-  expect(await screen.findByText("没有可审查的研究产物")).toBeInTheDocument();
+test("missing evidence can only be turned into a veto", async () => {
+  const fetchMock = open();
+  const row = await openOverride("搜索统计");
+  expect(within(row).getByLabelText("改判为")).toHaveValue("blocked");
+  expect(within(row).getByRole("option", { name: "通过" })).toBeDisabled();
+  fill(row, "缺少试验记录，等补齐后再审查。");
+  // A synthetic event gets past the disabled option; the form must still refuse.
+  fireEvent.change(within(row).getByLabelText("改判为"), { target: { value: "warn" } });
+  fireEvent.click(within(row).getByRole("button", { name: "记录改判" }));
+  expect(await within(row).findByRole("alert")).toHaveTextContent("证据不足只能改判为否决");
+  expect(posts(fetchMock)).toHaveLength(0);
+  fireEvent.change(within(row).getByLabelText("改判为"), { target: { value: "blocked" } });
+  fireEvent.click(within(row).getByRole("button", { name: "记录改判" }));
+  await waitFor(() => expect(posts(fetchMock)).toHaveLength(1));
 });
 
-test("shows protocol drift instead of silently pretending missing roles exist", async () => {
-  const drifted = { ...ROSTER, roles: ROSTER.roles.slice(0, 10) };
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const payload = url.includes("/council/roster")
-      ? drifted
-      : url.includes("/council/review")
-        ? review()
-        : url.includes("/fusion/runs") ? [RUN] : {};
-    return new Response(JSON.stringify({ status: "ready", data: payload, issues: [] }), {
-      status: 200, headers: { "Content-Type": "application/json" },
-    });
-  }));
-  renderPage();
-  expect(await screen.findByText(/必须按固定顺序返回完整 11 岗/)).toBeInTheDocument();
-  expect(screen.getByText("Council 协议不可用")).toBeInTheDocument();
+test.each([
+  ["a role is missing", { roster: { ...ROSTER, roles: ROSTER.roles.slice(0, 10) } }, "角色名单缺失、重复或顺序不对"],
+  ["a verdict is missing", { reviewed: { ...review(), findings: review().findings.slice(1) } }, "没有收到全部 11 个角色的裁决"],
+  ["the bars moved", { reviewed: { ...review(), policyFingerprint: "c".repeat(64) } }, "晋级标准在审查期间变了"],
+  ["the protocol is older", { reviewed: { ...review(), protocolVersion: 1 } }, "不是按第 2 版协议做的"],
+])("a review is unusable when %s", async (_, scenario, message) => {
+  open(scenario);
+  expect(await screen.findByText("这份裁决不能使用")).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(message))).toBeInTheDocument();
+  expect(screen.queryByText("组合风险")).toBeNull();
 });
 
-
-test("unknown evidence only permits blocking overrides and rejects a stale draft", async () => {
-  const fetchMock = stubApi();
-  renderPage();
-  await screen.findByText("成本假设不成立");
-  const blocked = screen.getByText("成本假设不成立").closest("article") as HTMLElement;
-  fireEvent.click(within(blocked).getByRole("button", { name: /人工推翻/ }));
-  fireEvent.change(within(blocked).getByLabelText("改判为"), { target: { value: "pass" } });
-  const card = screen.getByText("试验次数未记录").closest("article") as HTMLElement;
-  fireEvent.click(within(card).getByRole("button", { name: /人工推翻/ }));
-  expect(within(card).getByLabelText("改判为")).toHaveValue("blocked");
-  expect(within(card).getByRole("option", { name: "通过" })).toBeDisabled();
-  expect(within(card).getByRole("option", { name: "保留意见" })).toBeDisabled();
-  fireEvent.change(within(card).getByLabelText("决策人"), { target: { value: "研究员甲" } });
-  fireEvent.change(within(card).getByLabelText(/理由/), { target: { value: "缺少试验记录，等待补齐后重新审议。" } });
-  // Synthetic DOM event bypasses the disabled option to exercise submit defence.
-  fireEvent.change(within(card).getByLabelText("改判为"), { target: { value: "warn" } });
-  fireEvent.click(within(card).getByRole("button", { name: "记录推翻" }));
-  expect(await screen.findByText(/证据不足不能改判为通过或保留意见/)).toBeInTheDocument();
-  const posted = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit)?.method === "POST");
-  expect(posted()).toHaveLength(0);
-  fireEvent.change(within(card).getByLabelText("改判为"), { target: { value: "blocked" } });
-  fireEvent.click(within(card).getByRole("button", { name: "记录推翻" }));
-  await waitFor(() => expect(posted()).toHaveLength(1));
+test("with nothing to review it says what comes first", async () => {
+  open({ runs: [] });
+  expect(await screen.findByText("还没有可以审查的结果")).toBeInTheDocument();
 });

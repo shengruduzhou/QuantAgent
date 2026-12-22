@@ -1161,11 +1161,11 @@ def _judged(gate: dict[str, Any] | None) -> bool:
 
 
 def _run_void(role_id: str, reasons: list[str]) -> dict[str, Any]:
-    """A role that judges numbers has nothing to judge once they are void."""
-    return _finding(
-        role_id, "unknown", "依据已经作废", "这次运行已经作废，它的数字不能用来下结论。",
-        {"standingReasons": reasons}, RERUN,
-    )
+    """A role that judges numbers has nothing to judge once they are void.
+
+    The data role states the reason and the next step, once.
+    """
+    return _finding(role_id, "unknown", "依据已经作废，没有可以审查的数字", "", {"standingReasons": reasons}, "")
 
 
 def _run_data_acquisition(result: dict[str, Any], thresholds: CouncilThresholds) -> dict[str, Any]:
