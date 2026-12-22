@@ -148,11 +148,16 @@ def _regime_excess(nav: pd.Series, bench_daily: pd.Series) -> dict:
 def _target_weights(
     preds: pd.DataFrame,
     score_col: str,
-    top_k: int,
+    top_k: int | None,
     *,
     eligible_only: bool,
 ) -> pd.DataFrame:
-    """Build signal-date target weights; never shift execution dates here."""
+    """Build signal-date target weights; never shift execution dates here.
+
+    ``top_k=None`` holds every (eligible) name at ``1 / n`` of that date: the
+    tradable-universe equal-weight book (governance R0) under the same
+    simulator. An integer keeps the canonical top-k at ``1 / top_k`` each.
+    """
     d = preds.copy()
     if eligible_only:
         bad = (
@@ -162,9 +167,12 @@ def _target_weights(
         )
         d = d[~bad]
     d = d.sort_values(["trade_date", score_col], ascending=[True, False])
-    d["rank"] = d.groupby("trade_date").cumcount()
-    d = d[d["rank"] < top_k]
-    d["w"] = 1.0 / float(top_k)
+    if top_k is None:
+        d["w"] = 1.0 / d.groupby("trade_date")["symbol"].transform("count").astype(float)
+    else:
+        d["rank"] = d.groupby("trade_date").cumcount()
+        d = d[d["rank"] < top_k]
+        d["w"] = 1.0 / float(top_k)
     return d.pivot_table(
         index="trade_date", columns="symbol", values="w", fill_value=0.0
     ).sort_index()
@@ -272,7 +280,7 @@ def _exposure_summary(res) -> dict:
 def _save_ui_backtest(base_dir: str, variant: str, res, m, bench, bench_ann: float,
                       start: str, end: str | None, top_k: int,
                       trust_class: str | None = None,
-                      exposure_policy=None) -> str:
+                      exposure_policy=None, initial_cash: float = 1_000_000.0) -> str:
     """Emit a UI-discoverable backtest artifact (metrics.json + nav.csv)."""
     d = Path(base_dir) / "backtest"
     d.mkdir(parents=True, exist_ok=True)
@@ -322,21 +330,29 @@ def _save_ui_backtest(base_dir: str, variant: str, res, m, bench, bench_ann: flo
     (d / "metrics.json").write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
     (d / "run_config.json").write_text(json.dumps({
         "strategy_version": "v89_closed_loop", "feature_policy": "judgment",
-        "initial_cash": 1_000_000.0, "horizon": variant, "top_k": top_k,
+        "initial_cash": float(initial_cash), "horizon": variant, "top_k": top_k,
         "execution_timing_semantics": EXECUTION_TIMING_SEMANTICS,
         "target_index_semantics": "signal_date_not_pre_shifted",
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return str(d)
 
 
-def evaluate(preds_path: str, *, top_k: int, start: str, end: str | None,
+def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
              slippage_bps: float, variants: list[str], score_column: str = "alpha_score",
              save_backtest_dir: str | None = None,
              save_variant: str = "C_flags_eligible_delay1",
              allow_quarantined: str | None = None,
              panel_path: str | None = None,
              allow_unverified_panel: str | None = None,
-             exposure_policy: str | None = None) -> dict:
+             exposure_policy: str | None = None,
+             initial_cash: float = 1_000_000.0,
+             keep_results: dict | None = None) -> dict:
+    """``top_k=None`` = every eligible name equally weighted (R0 book).
+
+    ``initial_cash`` defaults to the canonical 1M CNY; ``keep_results``, when a
+    dict is passed, receives each variant's ``StrictBacktestArtifactSet`` so a
+    caller can read the NAV / trades without re-running the simulator.
+    """
     # Opt-in gross-exposure policy (round 30). Resolved before any data is read
     # so a bad spec fails fast; None keeps the canonical result bit-identical.
     policy = None
@@ -463,6 +479,8 @@ def evaluate(preds_path: str, *, top_k: int, start: str, end: str | None,
         "bench_ann": round(bench_ann, 4),
         "predictions": preds_path,
         "top_k": top_k,
+        "weighting": "top_k_equal" if top_k is not None else "all_eligible_equal",
+        "initial_cash": float(initial_cash),
         "start": start,
         "end": end,
         "slippage_bps": slippage_bps,
@@ -496,7 +514,7 @@ def evaluate(preds_path: str, *, top_k: int, start: str, end: str | None,
             use_panel = use_panel[use_panel["symbol"].isin(set(tw.columns))]
         res = run_strict_backtest_v8(
             tw, use_panel, sector_map=sector,
-            config=AShareExecutionSimulationConfig(initial_cash=1_000_000.0, slippage_bps=slippage_bps),
+            config=AShareExecutionSimulationConfig(initial_cash=float(initial_cash), slippage_bps=slippage_bps),
             **({"exposure_policy": policy} if policy is not None else {}),
         )
         m = res.metrics
@@ -540,11 +558,14 @@ def evaluate(preds_path: str, *, top_k: int, start: str, end: str | None,
         if policy is not None:
             rec["exposure"] = _exposure_summary(res)
         out["variants"][name] = rec
+        if keep_results is not None:
+            keep_results[name] = res
         if save_backtest_dir and name == save_variant:
-            saved = _save_ui_backtest(save_backtest_dir, name, res, m, bench, bench_ann, start, end, top_k,
+            saved = _save_ui_backtest(save_backtest_dir, name, res, m, bench, bench_ann, start, end,
+                                      top_k if top_k is not None else int(tw.shape[1]),
                                       trust_class=(FORENSICS_TRUST_CLASS if q_record is not None
                                                    else panel_meta.get("trust_class")),
-                                      exposure_policy=policy)
+                                      exposure_policy=policy, initial_cash=initial_cash)
             out["ui_backtest_dir"] = saved
         print(f"{name:28} ann {m.annualized_return:+8.2%} | excess {m.annualized_return - bench_ann:+8.2%} | "
               f"sharpe {m.sharpe:5.2f} | maxDD {m.max_drawdown:6.2%}")
@@ -555,7 +576,9 @@ def evaluate(preds_path: str, *, top_k: int, start: str, end: str | None,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--predictions", required=True)
-    ap.add_argument("--top-k", type=int, default=50)
+    ap.add_argument("--top-k", type=int, default=50,
+                    help="Names held per signal date at 1/top_k each; 0 = every eligible name at 1/n (R0 book).")
+    ap.add_argument("--initial-cash", type=float, default=1_000_000.0)
     ap.add_argument("--start", default="2024-08-28")
     ap.add_argument("--end", default=None)
     ap.add_argument("--slippage-bps", type=float, default=8.0)
@@ -590,7 +613,8 @@ def main() -> int:
     ap.add_argument("--output", default=None)
     args = ap.parse_args()
     try:
-        out = evaluate(args.predictions, top_k=args.top_k, start=args.start, end=args.end,
+        out = evaluate(args.predictions, top_k=(args.top_k if args.top_k > 0 else None),
+                       start=args.start, end=args.end, initial_cash=args.initial_cash,
                        score_column=args.score_column,
                        slippage_bps=args.slippage_bps,
                        save_backtest_dir=args.save_backtest_dir,
