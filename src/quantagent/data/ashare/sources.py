@@ -40,6 +40,7 @@ from typing import Any, Iterable, Sequence
 import pandas as pd
 
 from quantagent.data.ashare import contracts
+from quantagent.data.ashare.env import redact
 from quantagent.data.ashare.http import (
     RETRY_EMPTY,
     RETRY_ENTITLEMENT,
@@ -560,13 +561,14 @@ class TickFlowSource:
     name = "tickflow"
     FULL_COUNT = 10000          # documented max; larger than any A-share daily history
 
-    def __init__(self, client: Any | None = None) -> None:
+    def __init__(self, client: Any | None = None, max_retries: int | None = None) -> None:
         self._client = client
+        self._max_retries = max_retries
 
     @property
     def client(self) -> Any:
         if self._client is None:
-            self._client = build_tickflow_client()
+            self._client = build_tickflow_client(self._max_retries)
         return self._client
 
     def daily_bars(self, symbol: str, start: pd.Timestamp | None = None,
@@ -575,6 +577,7 @@ class TickFlowSource:
         endpoint = "tickflow.klines.get(period=1d,adjust=none)"
         cols = list(contracts.DAILY_BARS.columns)
         now = utc_now()
+        client = self.client        # a missing key is not an answer about the symbol
         kwargs: dict[str, Any] = {"period": "1d", "count": self.FULL_COUNT,
                                   "adjust": "none", "as_dataframe": True}
         if start is not None:
@@ -582,11 +585,11 @@ class TickFlowSource:
         if end is not None:
             kwargs["end_time"] = int((pd.Timestamp(end) + pd.Timedelta(days=1)).timestamp() * 1000) - 1
         try:
-            raw = self.client.klines.get(ident.symbol, **kwargs)
+            raw = client.klines.get(ident.symbol, **kwargs)
         except Exception as exc:  # noqa: BLE001 - vendor SDK raises many error types
             return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint,
                                 _tickflow_retry_class(exc), now, 0,
-                                error=f"{type(exc).__name__}: {str(exc)[:160]}")
+                                error=redact(f"{type(exc).__name__}: {exc}")[:200])
         if raw is None or not len(raw):
             return SourceResult(pd.DataFrame(columns=cols), self.name, endpoint, RETRY_EMPTY,
                                 now, 0, error="vendor returned no bars")
@@ -616,48 +619,44 @@ class TickFlowSource:
         except AttributeError as exc:
             return {"method": method_path, "status": "NOT_IN_SDK", "error": str(exc)[:160]}
         except Exception as exc:  # noqa: BLE001
-            status = "UNAUTHORIZED" if _is_entitlement_error(exc) else "ERROR"
+            status = "UNAUTHORIZED" if _tickflow_retry_class(exc) == RETRY_ENTITLEMENT else "ERROR"
             return {"method": method_path, "status": status,
-                    "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+                    "error": redact(f"{type(exc).__name__}: {exc}")[:220]}
         size = len(result) if hasattr(result, "__len__") else 1
         return {"method": method_path, "status": "SUPPORTED" if size else "EMPTY", "rows": size}
 
 
 def _tickflow_retry_class(exc: BaseException) -> str:
-    """Retry class of a TickFlow SDK exception.
+    """Retry class of a TickFlow SDK exception, from its HTTP status only.
 
-    A throttled or dropped request says nothing about the symbol. Recording it
-    as PERMANENT made a resumable acquisition skip that symbol forever.
+    Error texts quote the symbol, so "429" in the text is not a status (300429.SZ).
+    Only a 4xx about the request itself is permanent; a dropped connection or an
+    unknown error says nothing about the symbol and stays retryable.
     """
-    if _is_entitlement_error(exc):
+    status = getattr(exc, "status_code", None)
+    if status in (401, 403):
         return RETRY_ENTITLEMENT
-    name, text = type(exc).__name__, str(exc)
-    if name == "RateLimitError" or "429" in text or "请求频率" in text:
+    if status == 429:
         return RETRY_RATE_LIMITED
-    if (name in {"ConnectionError", "TimeoutError", "InternalServerError"}
-            or isinstance(exc, (ConnectionError, TimeoutError))):
-        return RETRY_TRANSIENT
-    return RETRY_PERMANENT
+    if status is not None and 400 <= status < 500 and status != 408:
+        return RETRY_PERMANENT
+    return RETRY_TRANSIENT
 
 
-def _is_entitlement_error(exc: BaseException) -> bool:
-    text = f"{type(exc).__name__}:{exc}".lower()
-    return any(k in text for k in ("permission", "unauthor", "forbidden", "403", "not entitled",
-                                   "无权限", "未订阅", "权限"))
-
-
-def build_tickflow_client() -> Any:
+def build_tickflow_client(max_retries: int | None = None) -> Any:
     """Construct a TickFlow SDK client from the environment.
 
     Reads ``TICKFLOW_API_KEY`` / ``TICKFLOW_API_ENDPOINT``. Fails loudly with an
     actionable message rather than degrading to another provider silently.
+    ``max_retries`` replaces the SDK default of 3 retries per call, which a paced
+    caller cannot see or count against the quota.
     """
     import os
 
     from quantagent.data.ashare.env import load_repo_env
 
     load_repo_env()
-    key = os.environ.get("TICKFLOW_API_KEY")
+    key = (os.environ.get("TICKFLOW_API_KEY") or "").strip()
     if not key:
         raise RuntimeError(
             "TICKFLOW_API_KEY is not set. Export it or place it in the repository .env; "
@@ -665,7 +664,8 @@ def build_tickflow_client() -> Any:
         )
     import tickflow  # imported lazily so the module works without the SDK installed
 
-    return tickflow.TickFlow(api_key=key, base_url=os.environ.get("TICKFLOW_API_ENDPOINT"))
+    options = {} if max_retries is None else {"max_retries": max_retries}
+    return tickflow.TickFlow(api_key=key, base_url=os.environ.get("TICKFLOW_API_ENDPOINT"), **options)
 
 
 def _f(value: Any) -> float:

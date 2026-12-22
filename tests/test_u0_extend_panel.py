@@ -9,8 +9,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from quantagent.data.ashare.acquire import BarAcquisition, ProviderSpec, completed_symbols
-from quantagent.data.ashare.http import RETRY_OK, RETRY_PERMANENT, RETRY_RATE_LIMITED, RETRY_TRANSIENT
+from quantagent.data.ashare.acquire import BarAcquisition, ProviderSpec, completed_symbols, terminal_failures
+from quantagent.data.ashare.http import (
+    RETRY_ENTITLEMENT, RETRY_OK, RETRY_PERMANENT, RETRY_RATE_LIMITED, RETRY_TRANSIENT)
 from quantagent.data.ashare.sources import SourceResult, TickFlowSource
 
 REPO = Path(__file__).resolve().parents[1]
@@ -42,8 +43,12 @@ class _Client:
         self.klines = _Klines(answers)
 
 
-class RateLimitError(Exception):
-    pass
+class ApiError(Exception):
+    """Shape of the SDK's APIError: the HTTP status is an attribute."""
+
+    def __init__(self, status_code, message=""):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _bars(*days):
@@ -52,15 +57,68 @@ def _bars(*days):
                          "volume": 5.0, "amount": 5000.0})
 
 
-def test_throttled_and_dropped_requests_stay_retryable():
-    source = TickFlowSource(_Client(RateLimitError("请求频率超限 (10/min)"), ConnectionError("reset"),
-                                    ValueError("unknown symbol")))
-    classes = [source.daily_bars("600519.SH").retry_class for _ in range(3)]
-    assert classes == [RETRY_RATE_LIMITED, RETRY_TRANSIENT, RETRY_PERMANENT]
+@pytest.mark.parametrize("error,expected", [
+    (ApiError(429, "请求频率超限 (10/min)"), RETRY_RATE_LIMITED),
+    (ApiError(401, "invalid key"), RETRY_ENTITLEMENT),
+    (ApiError(403, "no permission"), RETRY_ENTITLEMENT),
+    (ApiError(502, "bad gateway"), RETRY_TRANSIENT),
+    (ConnectionError("reset"), RETRY_TRANSIENT),
+    (type("ReadError", (Exception,), {})("peer closed"), RETRY_TRANSIENT),
+    (type("RemoteProtocolError", (Exception,), {})("300403.SZ"), RETRY_TRANSIENT),
+    (ApiError(404, "SYMBOL_NOT_FOUND 300429.SZ"), RETRY_PERMANENT),      # neither 429 nor 403
+    (ApiError(400, "bad symbol 300403.SZ 无权限"), RETRY_PERMANENT)])
+def test_vendor_errors_are_classified_by_status_not_by_text(error, expected):
+    assert TickFlowSource(_Client(error)).daily_bars("300429.SZ").retry_class == expected
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_credentials_stop_the_run_and_mark_no_name(tmp_path, status):
+    source = TickFlowSource(_Client(*[ApiError(status, "expired")] * 3))
+    names = ["600519.SH", "000001.SZ", "300429.SZ"]
+    spec = [ProviderSpec("tickflow", source.daily_bars)]
+    report = BarAcquisition(tmp_path / "s", tmp_path / "l.csv", spec, log=lambda _: None).run(names)
+    assert (report.attempted, report.stopped_reason) == (1, "credentials_refused")
+    assert terminal_failures(tmp_path / "l.csv") == set()
+
+
+def test_a_crashing_adapter_does_not_retire_the_name(tmp_path):
+    def crash(symbol):
+        raise KeyError("close")
+
+    BarAcquisition(tmp_path / "s", tmp_path / "l.csv", [ProviderSpec("x", crash)],
+                   log=lambda _: None).run(["600519.SH"])
+    assert terminal_failures(tmp_path / "l.csv") == set()
+
+
+def test_a_rejected_key_never_reaches_the_error_or_the_ledger(tmp_path, monkeypatch):
+    fake = "tk-madeup-0123456789"
+    monkeypatch.setenv("TICKFLOW_API_KEY", fake + "\r")
+    error = ValueError("Illegal header value " + "x" * 130 + f"{(fake + chr(13)).encode()!r}")
+    source = TickFlowSource(_Client(error))
+    assert "tk-madeup" not in source.daily_bars("600519.SH").error
+
+    def crash(symbol):
+        raise error
+
+    BarAcquisition(tmp_path / "s", tmp_path / "l.csv", [ProviderSpec("x", crash)],
+                   log=lambda _: None).run(["600519.SH"])
+    ledger = (tmp_path / "l.csv").read_text()
+    assert "Illegal header" in ledger and "tk-madeup" not in ledger
+
+
+def test_the_sdk_client_gets_a_clean_key_and_no_hidden_retries(monkeypatch):
+    import types
+
+    seen = {}
+    monkeypatch.setitem(sys.modules, "tickflow", types.SimpleNamespace(TickFlow=lambda **kw: seen.update(kw)))
+    monkeypatch.setattr("quantagent.data.ashare.env.load_repo_env", lambda *a, **k: [])
+    monkeypatch.setenv("TICKFLOW_API_KEY", "tk-madeup-0123456789\r")
+    TickFlowSource(max_retries=0).client
+    assert seen["api_key"] == "tk-madeup-0123456789" and seen["max_retries"] == 0
 
 
 def test_fetch_window_backs_off_and_cuts_the_extra_session(ext):
-    source = TickFlowSource(_Client(RateLimitError("429"),
+    source = TickFlowSource(_Client(ApiError(429),
                                     _bars("2026-07-17", "2026-07-20", "2026-12-22", "2026-12-23")))
     slept = []
     result = ext.fetch_window(source, "600519.SH", pd.Timestamp("2026-12-22"), sleep=slept.append)
@@ -96,6 +154,112 @@ def test_budget_ends_before_the_next_weekday_catch_up(ext):
     assert ext.minutes_until_reserved(now) == pytest.approx(300)
     friday_evening = dt.datetime(2026, 12, 25, 22, 0, tzinfo=JST)
     assert ext.minutes_until_reserved(friday_evening) == pytest.approx((48 + 7.75) * 60)
+
+
+class _Clock(dt.datetime):
+    """A fixed wall clock for ``cmd_fetch``."""
+
+    fixed = dt.datetime(2026, 12, 23, 0, 45, tzinfo=JST)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fixed.astimezone(tz)
+
+
+@pytest.fixture
+def fetching(ext, tmp_path, monkeypatch):
+    """``fetch`` with a fake vendor; returns (run, requested symbols, sleeps, run options)."""
+    monkeypatch.setattr(ext, "U0", tmp_path / "u0")
+    monkeypatch.setattr(ext, "_universe", lambda through: (["600519.SH", "000001.SZ"], {}))
+    monkeypatch.setattr(ext, "trading_day_cutoff", lambda: pd.Timestamp("2026-12-22"))
+    monkeypatch.setattr(_Clock, "fixed", dt.datetime(2026, 12, 23, 0, 45, tzinfo=JST))
+    monkeypatch.setattr(ext.dt, "datetime", _Clock)
+    asked, options = [], {}
+
+    class Source:
+        client = object()
+
+        def __init__(self, **kwargs):
+            options.update(kwargs)
+
+        def daily_bars(self, symbol, start, end):
+            asked.append(symbol)
+            frame = _bars("2026-07-20").assign(trade_date=pd.Timestamp("2026-07-20"))
+            return SourceResult(frame, "tickflow", "x", RETRY_OK, "now", len(frame))
+
+    monkeypatch.setattr(ext, "TickFlowSource", Source)
+    monkeypatch.setattr(ext, "quota_owner_running", lambda: None)
+    real_run = BarAcquisition.run
+
+    def run_unpaced(self, symbols, max_minutes):
+        options["max_minutes"] = max_minutes
+        for spec in self.providers:
+            options["interval"], spec.min_interval_s = spec.min_interval_s, 0.0
+        return real_run(self, symbols, max_minutes=max_minutes)
+
+    monkeypatch.setattr(BarAcquisition, "run", run_unpaced)
+
+    def run(*argv):
+        monkeypatch.setattr(sys, "argv", ["u0_extend_panel.py", "fetch", "--through", "2026-12-22", *argv])
+        return ext.main()
+
+    return run, asked, options
+
+
+def test_fetch_needs_network_confirmation(fetching):
+    run, asked, _ = fetching
+    assert run() == 2 and asked == []
+
+
+def test_fetch_never_starts_inside_the_reserved_window(fetching, monkeypatch):
+    run, asked, _ = fetching
+    monkeypatch.setattr(_Clock, "fixed", dt.datetime(2026, 12, 23, 6, 0, tzinfo=JST))
+    with pytest.raises(SystemExit, match="reserved"):
+        run("--allow-network")
+    assert asked == []
+
+
+def test_fetch_is_paced_without_sdk_retries_and_ends_before_the_catch_up(fetching):
+    run, asked, options = fetching
+    assert run("--allow-network", "--max-minutes", "9999") == 0
+    assert sorted(asked) == ["000001.SZ", "600519.SH"]
+    assert options == {"max_retries": 0, "max_minutes": pytest.approx(300), "interval": 7.5}
+    with pytest.raises(SystemExit, match="per-minute"):
+        run("--allow-network", "--per-minute", "9")
+
+
+def test_two_windows_share_one_quota_lock(fetching, ext):
+    import fcntl
+
+    run, asked, _ = fetching
+    (ext.U0 / "bars").mkdir(parents=True)
+    with open(ext.U0 / "bars/tickflow_quota.lock", "w") as other:   # a worker of any window
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert run("--allow-network") == 73
+    assert asked == []
+
+
+def test_the_worker_yields_to_the_catch_up_before_every_request(tmp_path, monkeypatch):
+    waits, owners = [], ["catchup_panel_chunked.py", None]
+    monkeypatch.setattr("quantagent.data.ashare.acquire.time.sleep", waits.append)
+
+    def fetch(symbol):
+        assert waits == [60], "requested while the catch-up was running"
+        frame = _bars("2026-07-20").assign(trade_date=pd.Timestamp("2026-07-20"))
+        return SourceResult(frame, "tickflow", "x", RETRY_OK, "now", 1)
+
+    worker = BarAcquisition(tmp_path / "s", tmp_path / "l.csv", [ProviderSpec("tickflow", fetch)],
+                            yield_check=lambda: owners.pop(0), log=lambda _: None)
+    assert worker.run(["600519.SH"]).written == 1
+
+
+def test_a_running_catch_up_is_recognised_in_the_process_table(ext, tmp_path):
+    for pid, argv in (("101", b"bash\0-lc"), ("102", b"/venv/bin/python3\0scripts/catchup_panel_chunked.py\0--x")):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "cmdline").write_bytes(argv)
+    assert ext.quota_owner_running(tmp_path) == "catchup_panel_chunked.py"
+    (tmp_path / "102/cmdline").write_bytes(b"vim\0notes.txt")
+    assert ext.quota_owner_running(tmp_path) is None
 
 
 def test_interrupted_partition_write_is_not_a_completed_symbol(tmp_path, monkeypatch):

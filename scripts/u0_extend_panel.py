@@ -195,11 +195,12 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     budget = min(args.max_minutes, minutes_until_reserved(now))
     staging = staging_dir(through)
     staging.mkdir(parents=True, exist_ok=True)
-    lock = open(staging.parent / f"{staging.name}.lock", "w")
+    # One lock for every window: the request quota belongs to the account.
+    lock = open(staging.parent / "tickflow_quota.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print("another extension worker holds the lock")
+        print("another TickFlow extension worker holds the quota lock")
         return 73
     if args.env_file:
         load_repo_env(Path(args.env_file))
@@ -207,7 +208,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     order = shuffled(symbols)
     if args.limit:
         order = order[:args.limit]
-    source = TickFlowSource()
+    source = TickFlowSource(max_retries=0)      # the SDK's own retries escape the pacing
+    source.client                               # a missing key stops here, not once per name
     worker = BarAcquisition(
         staging, staging.parent / f"{staging.name}_ledger.csv",
         [ProviderSpec("tickflow", lambda s: fetch_window(source, s, through),
