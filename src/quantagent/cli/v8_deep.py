@@ -122,9 +122,9 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
 
     Unlike the ``auto`` policy (which buckets by alpha NUMBER and silently
     ignores gtja*/synth_*/llm_* columns), this reads
-    ``horizon_factor_assignment.json`` produced by
-    ``scripts/factor_full_judgment.py`` and routes every accepted factor to
-    the horizon where its |ICIR| is actually strongest.
+    ``horizon_factor_assignment.json`` and routes every accepted factor to the
+    horizon where its |ICIR| is actually strongest. Nothing in the repository
+    writes that file any more; ``QUANTAGENT_HORIZON_ASSIGNMENT`` selects one.
     """
     path = Path(_JUDGMENT_ASSIGNMENT_PATH)
     if not path.exists():
@@ -166,7 +166,7 @@ def _candidate_feature_names(
         if judged is None:
             raise RuntimeError(
                 "--feature-policy judgment needs the factor judgment assignment at "
-                f"{_JUDGMENT_ASSIGNMENT_PATH} (run scripts/factor_full_judgment.py first)"
+                f"{_JUDGMENT_ASSIGNMENT_PATH}; set QUANTAGENT_HORIZON_ASSIGNMENT to an existing file"
             )
         judged_set = set(judged)
         base = {
@@ -596,7 +596,7 @@ def train_v8_deep(
     feature_policy: str = typer.Option(
         "auto",
         "--feature-policy",
-        help="auto | judgment. judgment reads the factor assignment of scripts/factor_full_judgment.py.",
+        help="auto | judgment. judgment reads the assignment file named by QUANTAGENT_HORIZON_ASSIGNMENT.",
     ),
     attention_dropout: float = typer.Option(0.10, help="FT-Transformer attention dropout"),
     ffn_dropout: float = typer.Option(0.10, help="FT-Transformer FFN dropout"),
