@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import time
 import zlib
@@ -37,8 +38,6 @@ def open_store(path: str | Path) -> sqlite3.Connection:
 
 
 def _html_text(content: bytes) -> str:
-    import re
-
     head = content[:2048].decode("ascii", "ignore").lower()
     charset = "gb18030" if "gb" in head else "utf-8"
     html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", content.decode(charset, "replace"))
@@ -71,7 +70,7 @@ def _extract_job(content: bytes, report_type: str):
     started = time.process_time()
     try:
         text, pages, parsed = extract(content, report_type)
-        return zlib.compress(text.encode(), 6), pages, json.dumps(parsed, ensure_ascii=False), \
+        return zlib.compress(text.encode("utf-8", "replace"), 6), pages, json.dumps(parsed, ensure_ascii=False), \
             round(time.process_time() - started, 3), None
     except Exception as exc:  # noqa: BLE001 - stored with the row
         return None, None, None, round(time.process_time() - started, 3), \
@@ -85,7 +84,7 @@ def _download(url: str) -> bytes:
     for attempt in range(4):
         _PACER.wait("static.cninfo.com.cn")
         try:
-            response = requests.get("http://static.cninfo.com.cn/" + url.lstrip("/"), timeout=90,
+            response = requests.get("http://static.cninfo.com.cn/" + url.strip().lstrip("/"), timeout=90,
                                     headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler"})
             response.raise_for_status()
             return response.content

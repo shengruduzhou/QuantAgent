@@ -160,9 +160,13 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     total = doc["revenue_is_total"].fillna(False).astype(bool)
     for field in CORE:
         printed = doc[field].where(~total) if field == "revenue" else doc[field]
-        # a confirmed vendor value is the same number at full precision
-        first_values[field] = first_values[field].fillna(printed)
-    first_values["total_revenue"] = first_values["total_revenue"].fillna(doc["revenue"].where(total))
+        # The printed figure always wins, so a first-reported value never depends on
+        # anything published later. A figure the parser missed is taken from the
+        # vendor only when the other headline values prove the vendor row original.
+        counts[f"core_filled_from_confirmed_vendor_{field}"] = int(
+            (printed.isna() & ~total.where(field == "revenue", False) & first_values[field].notna()).sum())
+        first_values[field] = printed.fillna(first_values[field])
+    first_values["total_revenue"] = doc["revenue"].where(total).fillna(first_values["total_revenue"])
     for fact in SHARE_FACTS:
         first_values[fact] = wide[fact]
     piece(has_doc, first_values, base["ann_date"], "verified_first_reported", ~confirmed)
