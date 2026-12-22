@@ -10,8 +10,8 @@ step may use the panel:
     the session falls inside a dated halt interval of an evidence source whose
     reads cover that session. Sources, in the order given to
     :func:`load_suspension_evidence`: the exchanges' own halt registers
-    (:mod:`quantagent.data.ashare.exchange_halts`, complete per security), then
-    Eastmoney's report (``akshare.stock_tfp_em``), which only returns each
+    (:mod:`quantagent.data.ashare.exchange_halts`, complete per security and
+    decisive for the period they were read for), then Eastmoney's report (``akshare.stock_tfp_em``), which only returns each
     symbol's *latest* halt as of retrieval, so its recall of earlier halts is
     incomplete.
 ``DELISTED``
@@ -33,6 +33,7 @@ except that unexplained gaps are *not* materialised here.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Mapping
 
 import numpy as np
@@ -306,16 +307,24 @@ def load_suspension_evidence(directories: Iterable[Any]) -> tuple[pd.DataFrame, 
     A dated daily quote snapshot fits as one more directory: a one-day interval
     per halted name and session. Missing directories contribute nothing -- they
     never widen coverage.
+
+    Where an exchange register was read, it decides alone: other sources count
+    only outside the period it covers (Eastmoney reports 002898.SZ halted on
+    2026-06-26, a day it traded).
     """
     from pathlib import Path
 
+    directories = [Path(d) for d in directories]
+    register = [c for c in map(_register_coverage, directories) if c is not None]
     frames: list[pd.DataFrame] = []
     covered: set[pd.Timestamp] = set()
-    for raw in directories:
-        directory = Path(raw)
+    for directory in directories:
         intervals = directory / "suspension_intervals.parquet"
         if intervals.exists():
-            frames.append(pd.read_parquet(intervals))
+            frame = pd.read_parquet(intervals)
+            for coverage in register:
+                frame = _outside_register(frame, coverage)
+            frames.append(frame)
         sessions = directory / "covered_sessions.parquet"
         if sessions.exists():
             covered.update(pd.to_datetime(pd.read_parquet(sessions)["trade_date"]).dt.normalize())
@@ -332,6 +341,53 @@ def load_suspension_evidence(directories: Iterable[Any]) -> tuple[pd.DataFrame, 
     if len(combined):
         combined = combined.drop_duplicates(["symbol", "effective_start", "effective_end"])
     return combined, sorted(covered)
+
+
+def _register_coverage(directory: Any) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]] | None:
+    """What an exchange-register directory was read for: ``{"SH" or symbol: (first, last)}``.
+
+    A whole exchange after a complete read; a single security if its rows come
+    from a query of that security.
+    """
+    from quantagent.data.ashare import exchange_halts as eh
+
+    manifest, sessions = directory / "suspension_manifest.json", directory / "covered_sessions.parquet"
+    if not manifest.exists() or not sessions.exists():
+        return None
+    last_read = json.loads(manifest.read_text()).get("last_read")
+    if last_read is None:
+        return None                                       # not an exchange register
+    first = pd.to_datetime(pd.read_parquet(sessions)["trade_date"]).min().normalize()
+    rows = pd.read_parquet(directory / "suspension_intervals.parquet",
+                           columns=["symbol", "retrieved_at", "quality_status"])
+    seeded = rows[rows["quality_status"] == eh.SEEDED].groupby("symbol")["retrieved_at"].min()
+    out = {str(symbol): (first, eh.register_as_of(at)) for symbol, at in seeded.items()}
+    return out | {eh.SUFFIX[e]: (first, pd.Timestamp(day)) for e, day in last_read.items()}
+
+
+def _outside_register(intervals: pd.DataFrame, coverage: Mapping[str, tuple]) -> pd.DataFrame:
+    """The parts of other sources' intervals that lie outside the register's coverage."""
+    from quantagent.data.ashare.exchange_halts import EVIDENCE
+
+    if "evidence" in intervals.columns:
+        other = intervals["evidence"].ne(EVIDENCE).to_numpy()
+    else:
+        other = np.ones(len(intervals), dtype=bool)
+    symbols = intervals["symbol"].astype(str)
+    spans = [coverage.get(s, coverage.get(s[-2:])) if o else None for s, o in zip(symbols, other)]
+    covered = np.array([span is not None for span in spans], dtype=bool)
+    if not covered.any():
+        return intervals
+    own = intervals[covered].copy()
+    for column in ("effective_start", "effective_end"):
+        own[column] = pd.to_datetime(own[column]).dt.normalize()
+    first = pd.Series([s[0] for s in spans if s is not None], index=own.index)
+    last = pd.Series([s[1] for s in spans if s is not None], index=own.index)
+    day = pd.Timedelta(days=1)
+    before = own.assign(effective_end=own["effective_end"].clip(upper=first - day))
+    after = own.assign(effective_start=own["effective_start"].clip(lower=last + day))
+    parts = [p[p["effective_start"] <= p["effective_end"]] for p in (before, after)]
+    return pd.concat([intervals[~covered], *parts], ignore_index=True)
 
 
 def load_delisting_evidence(paths: Iterable[Any]) -> pd.DataFrame:

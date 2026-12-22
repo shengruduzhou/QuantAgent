@@ -494,7 +494,8 @@ def cmd_halts(args: argparse.Namespace) -> int:
         lock.close()
         print(f"another halt-register refresh holds {out_dir}/.suspension.lock; skipped")
         return EXIT_SUSPENSION_LOCKED
-    client = HttpClient(timeout=25, max_attempts=4)
+    client = HttpClient(timeout=25, max_attempts=4, follow_redirects=False,
+                        max_bytes=exchange_halts.MAX_PAGE_BYTES)
     today = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize()
     deadline = time.monotonic() + args.max_minutes * 60
     target = out_dir / "suspension_intervals.parquet"

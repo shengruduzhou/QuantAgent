@@ -329,3 +329,51 @@ def test_an_acknowledgement_must_be_exact(argv, monkeypatch) -> None:
     with pytest.raises(SystemExit) as stop:
         pit.main()
     assert stop.value.code == 2
+
+
+@pytest.fixture()
+def server():
+    """A loopback server: /big, /away (a redirect), /ok."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            self.send_response(302 if path == "/away" else 200)
+            if path == "/away":
+                self.send_header("Location", "/ok")
+            self.end_headers()
+            self.wfile.write(b"[" + b"1," * (5000 if path == "/big" else 0) + b"1]")
+
+        def log_message(self, *args):
+            pass
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_the_register_client_stays_on_its_host_and_caps_the_size(server) -> None:
+    from quantagent.data.ashare.http import RETRY_PERMANENT, HttpClient
+
+    client = HttpClient(max_attempts=1, follow_redirects=False, max_bytes=1000)
+    assert client.get_json(server + "/ok").payload == [1]
+    away = client.get_json(server + "/away")
+    assert (away.ok, away.status_code, away.retry_class) == (False, 302, RETRY_PERMANENT)
+    big = client.get_json(server + "/big")
+    assert not big.ok and big.retry_class == RETRY_PERMANENT and "1000 bytes" in big.error
+    assert HttpClient(max_attempts=1).get_json(server + "/away").payload == [1]   # default unchanged
+
+
+def test_halt_registers_are_read_over_https_with_the_strict_client(tmp_path, monkeypatch) -> None:
+    seen = []
+
+    def refused(client, lo, hi):
+        seen.append(client)
+        raise ConnectionError("refused")
+    _halts(tmp_path, monkeypatch, refused)
+    assert not seen[0].follow_redirects and seen[0].max_bytes == eh.MAX_PAGE_BYTES
+    assert eh.SZSE_URL.startswith("https://www.szse.cn/")
+    assert eh.SSE_URL.startswith("https://query.sse.com.cn/")

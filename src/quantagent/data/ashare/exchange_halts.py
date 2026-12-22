@@ -25,8 +25,9 @@ import pandas as pd
 
 from quantagent.data.ashare.symbols import BOARD_OTHER, SymbolError, identify
 
-SZSE_URL = "http://www.szse.cn/api/report/ShowReport/data"
-SZSE_REFERER = "http://www.szse.cn/disclosure/memo/index.html"
+# HTTPS: the ST register refresh reads the same host over it every day at 06:00
+SZSE_URL = "https://www.szse.cn/api/report/ShowReport/data"
+SZSE_REFERER = "https://www.szse.cn/disclosure/memo/index.html"
 SSE_URL = "https://query.sse.com.cn/commonSoaQuery.do"
 SSE_REFERER = "https://www.sse.com.cn/disclosure/dealinstruc/suspension/stock/"
 EVIDENCE = "exchange_halt_register"
@@ -35,6 +36,7 @@ ENDPOINT = {"SZSE": SZSE_URL, "SSE": SSE_URL}
 SUFFIX = {"SZSE": "SZ", "SSE": "SH"}
 SSE_PAGE_SIZE = 100
 MAX_PAGES = 400
+MAX_PAGE_BYTES = 8 << 20               # a page is some tens of kB
 SESSION_OPEN = pd.Timedelta(hours=9, minutes=30)
 
 INTERVAL_COLUMNS = ["symbol", "effective_start", "effective_end", "suspension_reason", "evidence",

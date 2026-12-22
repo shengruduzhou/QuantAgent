@@ -321,3 +321,56 @@ def test_the_delisting_day_itself_is_not_a_missing_session() -> None:
     out = classify_session_gaps(find_session_gaps(panel, SESSIONS), suspension_intervals=None,
                                 snapshot_dates=SESSIONS, delisting_dates={HELD: SESSIONS[6]})
     assert list(out["classification"]) == [GAP_DELISTED, GAP_DELISTED]
+
+
+def _evidence_dirs(tmp_path, *, last_read, seeded=()):
+    """An exchange register read 04-01..07-31 and Eastmoney's report behind it."""
+    import json
+
+    from quantagent.data.ashare import exchange_halts as eh
+
+    register, eastmoney = tmp_path / "register", tmp_path / "eastmoney"
+    (eastmoney / "_suspension").mkdir(parents=True)
+    register.mkdir()
+
+    def rows(evidence, items, quality="OK"):
+        return pd.DataFrame([{
+            "symbol": s, "effective_start": pd.Timestamp(a), "effective_end": pd.Timestamp(b),
+            "suspension_reason": "", "evidence": evidence, "quality_status": quality,
+            "retrieved_at": "2026-07-31T10:00:00+00:00"} for s, a, b in items])
+    rows(eh.EVIDENCE, [("002898.SZ", "2026-05-06", "2026-06-25")],
+         eh.SEEDED if seeded else "OK").to_parquet(register / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.date_range("2026-04-01", "2026-07-31")}).to_parquet(
+        register / "covered_sessions.parquet")
+    (register / "suspension_manifest.json").write_text(json.dumps({"last_read": last_read}))
+    rows("eastmoney_suspension_snapshot", [
+        ("002898.SZ", "2026-05-06", "2026-06-26"), ("000001.SZ", "2026-06-26", "2026-06-26"),
+        ("000002.SZ", "2026-03-30", "2026-08-04"), ("920001.BJ", "2026-06-26", "2026-06-26"),
+    ]).to_parquet(eastmoney / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.date_range("2026-03-01", "2026-08-31")}).to_parquet(
+        eastmoney / "covered_sessions.parquet")
+    return [register, eastmoney]
+
+
+def _halted(directories, symbol, day):
+    intervals, covered = load_suspension_evidence(directories)
+    gap = pd.DataFrame({"symbol": [symbol], "trade_date": [pd.Timestamp(day)]})
+    return classify_session_gaps(gap, suspension_intervals=intervals,
+                                 snapshot_dates=covered)["classification"][0] == GAP_SUSPENDED
+
+
+def test_the_exchange_register_overrides_eastmoney_where_it_was_read(tmp_path) -> None:
+    dirs = _evidence_dirs(tmp_path, last_read={"SZSE": "2026-07-31"})
+    assert _halted(dirs, "002898.SZ", "2026-06-25")
+    assert not _halted(dirs, "002898.SZ", "2026-06-26")       # it traded that day
+    assert not _halted(dirs, "000001.SZ", "2026-06-26")
+    # outside the period or the exchange that was read, Eastmoney still counts
+    assert not _halted(dirs, "000002.SZ", "2026-06-26")
+    assert _halted(dirs, "000002.SZ", "2026-03-31") and _halted(dirs, "000002.SZ", "2026-08-03")
+    assert _halted(dirs, "920001.BJ", "2026-06-26")
+
+
+def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:
+    dirs = _evidence_dirs(tmp_path, last_read={"SSE": "2026-07-31"}, seeded=True)
+    assert not _halted(dirs, "002898.SZ", "2026-06-26")
+    assert _halted(dirs, "000001.SZ", "2026-06-26")           # SZSE itself was never read
