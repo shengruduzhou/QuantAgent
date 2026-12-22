@@ -1,6 +1,6 @@
 # ENG_EOD1 — 腾讯收盘快照对账规则 / Reconciliation rule for the Tencent EOD snapshot
 
-- 写定时间 / Frozen: 2026-12-23 00:45 JST，在任何快照与 TickFlow K 线的数值比较**之前**提交。
+- 写定时间 / Frozen: 2026-12-23 00:36 JST，在任何快照与 TickFlow K 线的数值比较**之前**提交。
 - 对象：`scripts/u0_eod_snapshot.py` 产出的 `daily_bars` 与 TickFlow `klines.get(1d, adjust=none)` 同一交易日的行。
 - 只比较数据值；不计算任何收益、因子或排名（2026-05-19 起为 FRESH 隔离窗）。
 
