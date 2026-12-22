@@ -26,6 +26,7 @@ What this module refuses to assume (all measured on the 2026-12-22 payload):
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
@@ -41,6 +42,8 @@ from quantagent.data.ashare.units import VOLUME_SCALE_CANDIDATES, implied_vwap_i
 SOURCE = "tencent"
 ENDPOINT = "https://qt.gtimg.cn/q="
 BATCH_SIZE = 400
+#: 400 quotes are about 240 KB.
+MAX_RESPONSE_BYTES = 4 << 20
 
 #: SSE/SZSE after-hours fixed-price trading ends 15:30 and the vendor stamped its
 #: final quotes 16:14-16:15 on 2026-12-22; capture is refused before this time.
@@ -131,13 +134,24 @@ class Snapshot:
 # ---------------------------------------------------------------------------
 # Capture
 # ---------------------------------------------------------------------------
+def strict_client() -> HttpClient:
+    """No redirect to another host and no unbounded body.
+
+    Both options arrive in ``HttpClient`` with cycle33/data-continuity; until that is
+    merged they are not enforced. Afterwards pass them directly.
+    """
+    limits = {"follow_redirects": False, "max_bytes": MAX_RESPONSE_BYTES}
+    known = inspect.signature(HttpClient).parameters
+    return HttpClient(timeout=20, max_attempts=4, **{k: v for k, v in limits.items() if k in known})
+
+
 class TencentEodSource:
     """Raw batch quotes. Parsing is separate so a payload can be re-read offline."""
 
     name = SOURCE
 
     def __init__(self, client: HttpClient | None = None) -> None:
-        self.client = client or HttpClient(timeout=20, max_attempts=4)
+        self.client = client or strict_client()
 
     def fetch(self, vendor_codes: Sequence[str]) -> tuple[FetchOutcome, RawPart | None]:
         # latin-1 maps bytes 1:1, so the original GBK body is recovered exactly.

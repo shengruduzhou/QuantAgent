@@ -312,6 +312,15 @@ class Vendor:
         return FetchOutcome(True, url, "OK", 200, text=b"\n".join(lines).decode("latin-1"), retrieved_at=AFTER_CLOSE)
 
 
+def test_the_vendor_client_refuses_redirects_and_unbounded_bodies(monkeypatch):
+    class Client:
+        def __init__(self, timeout, max_attempts, *, follow_redirects=True, max_bytes=None):
+            self.limits = follow_redirects, max_bytes
+
+    monkeypatch.setattr(eod, "HttpClient", Client)
+    assert eod.TencentEodSource().client.limits == (False, eod.MAX_RESPONSE_BYTES)
+
+
 def test_a_silent_code_is_asked_for_once_more():
     vendor = Vendor({"sh600519"})
     parts, failures = eod.TencentEodSource(vendor).capture(EXPECTED)

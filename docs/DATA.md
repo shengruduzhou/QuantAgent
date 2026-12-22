@@ -64,25 +64,36 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   需下次重建生效）；北交所两个成交量单位错误簇（2020-07→2021-11 六只 100×；2022-04-12→14 79 只）；
   r29 labels 无 `label_end_{h}d`（Round 31 起构建器写出，需下次重建）。
 
-### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD1，2026-12-23）
+### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD2，2026-12-23）
 
 - **快照**：`scripts/u0_eod_snapshot.py capture`，腾讯 `qt.gtimg.cn` 每请求 400 只，全市场约 16 个请求、9 秒。
   产物 `u0/eod_snapshots/published/<交易日>/{daily_bars,security_evidence}.parquet + manifest.json`，发布后不可变，
-  重跑只校验哈希；原始响应存 `captures/<交易日>/<时刻>/`，被拒的采集也保留。
-- **拒绝发布**（`refused/*.json` 列出全部原因）：非当日或 16:20 CST 之前采集；行情时间戳不在当日 15:30 之后；
-  完整率 < 99.5% 或任一板块 < 98%（一个丢失的批次 = 7%，整个北交所 = 6%）；任一（响应, 板块）的成交量单位无法由
-  `amount/volume ∈ [low, high]` 证明；重复字段互相矛盾（版式变化）；标的清单早于上一交易日。
+  重跑只校验哈希。原始响应**先**存 `captures/<交易日>/<时刻>/` 再判断；一个批次失败不影响其余批次，沉默的代码再问一次。
+- **拒绝发布**（`refused/*.json` 列出全部原因，程序崩溃也留记录）：非当日或 16:20 CST 之前采集；行情时间戳不在当日 15:30
+  之后；完整率 < 99.5% 或任一板块 < 98%（一个丢失的批次 = 7%，整个北交所 = 6%）；任一（响应, 板块）的成交量单位无法由
+  `amount/volume ∈ [low, high]` 证明；重复字段互相矛盾（版式变化）；标的清单早于上一交易日；上一发布日文件损坏。
 - **标的清单**来自 06:00 ST 刷新存下的带日期 TickFlow 快照 ∪ 上一次发布的在市集合，不来自 2026-07-26 主表：
   用主表会漏掉其后上市的 59 只（2026-12-22 首次采集正是如此，按现规则为 93.3%，被拒）。
-- **状态**：`HALTED` = 供应商标志 `S` 且量、额、开盘价全为 0；`D` = 已退市，不是停牌；`U` = 未上市；互相矛盾记
-  `UNCLASSIFIED` 并计入缺失。证据表另有当日简称/ST 前缀、涨跌停价、流通/总股本（与公布市值不符则留空），
-  `available_at` = 采集时刻，不回填历史。
-- **对账**：规则先于任何比较写定（`docs/research/preregistrations/ENG_EOD1_preregistration.md`）：连续 20 个交易日
-  全量通过才 `ACCEPTED`；状态由台账推导（`u0_eod_snapshot.py status`）。在此之前快照**不得**成为面板来源；
-  `u0_extend_panel.py assemble --allow-snapshot-bars` 默认关闭，未达标即拒绝，使用时逐只写 `SourceBoundary`。
-- **U0 续接**：`scripts/u0_extend_panel.py fetch|assemble`，TickFlow 每只一个请求、≤ 8 次/分钟、工作日 05:45–13:10 JST
-  让出配额、可续跑；输出新版本 `u0/panel/extended/<截止日>/`，认证面板不改动。每只证券从**自己的**最后一根认证 bar 续接
-  （认证面板有 670 只止于 2026-07-23），重叠交易日不一致则整只扣下并列名。
+- **供应商标志不能单独作数**（把 2,000 行清零并标 `S`/`D` 曾得到 100% 完整率）：
+  - `D` 退市：须有带日期的退市记录（`delisting_fresh`）；无日期者须上一交易日未成交且 ≤ 3 只，否则按缺失计。
+  - `S` 且无成交 = `HALTED`：相对上一发布日新增 ≤ 60 只（十年单日最多 44 只）；交易所登记已完整读到当日的，
+    名单必须与登记（扣除已退市者）完全相同。17:40 JST 采集时登记通常只读到前一日，此项由次日对账的 E4 补上。
+  - `S` 但有成交 = `TRADED_THEN_HALTED`：保留真实 K 线并标记。`U` = 未上市，曾在市者视为缺失。
+  - 互相矛盾记 `UNCLASSIFIED` 并计入缺失。
+- **证据表**另有当日简称/ST 前缀、涨跌停价、流通/总股本（与公布市值不符则留空）。`available_at` = 采集时刻：
+  2026-12-22 有 6 只的股本在 18:03 与 23:40 之间改变。读取者用 `eod_snapshot.known_at(frame, 决策时刻)`，不按 `trade_date` 连接。
+- **对账**：`docs/research/preregistrations/ENG_EOD2_preregistration.md`（取代 ENG_EOD1）：连续 20 个交易日全量通过才
+  `ACCEPTED`，其后任一日不通过或缺日立即终止。状态每次由台账保存的名单重新计算（`u0_eod_snapshot.py status`）。
+  即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，
+  并逐只写 `SourceBoundary`。20 日全过只说明日失败率 < 13.9%，且一致只证明忠实复制，不证明两家共同的上游正确。
+- **健康记录**：`eod_snapshot` 检查列出最近五个交易日中缺失的快照与拒绝原因（WARN；错过的收盘无法补采）。
+- **U0 续接**：`scripts/u0_extend_panel.py fetch|assemble`，TickFlow 每只一个请求、所有窗口合计 ≤ 8 次/分钟（全局锁）、
+  工作日 05:45–13:10 JST 让出配额、可续跑；401/403 停止整次运行，不把证券标为失败。每只证券从**自己的**最后一根认证 bar
+  续接（认证面板有 670 只止于 2026-07-23），重叠交易日不一致则整只扣下并列名。认证面板不改动。
+- **续接产物** `u0/panel/extended/<截止日>/forward_holdout_bars_raw.parquet`：落在 FRESH 隔离窗，刻意不叫 `daily_bars_raw`，
+  没有任何筛选脚本读取它。`status = COMPLETE` 仅当每只证券每个开市日都有 K 线、带日期的停牌或退市记录；
+  供应商回答为空也算缺口。`available_at` 为 16:30 CST（成交量含至 15:30 的盘后成交）。
+- **尚缺**：2026-07-26 之后没有复权因子与公司行为，续接面板因此只能做数据校验，不能用于收益研究。
 
 ## 1. PIT 契约 / Point-in-Time contract
 
