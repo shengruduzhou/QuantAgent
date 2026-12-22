@@ -52,8 +52,9 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 ## 4. 预注册 / Pre-registrations
 
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（风格因子风险模型）：C1 **REJECTED**，见 §1 与台账。
-  C2（加入**带日期**的申万一级行业）参数与闸门已预注册，等待行业历史数据；接口已就绪
-  （`build_risk_model.py --industry`，拒绝无日期映射）。
+  C2（加入带日期的申万一级行业）：行业数据已就绪（DATA.md），**未评分**，等待 C1 独立审计。
+  C3（C2 + 更快的波动状态，修订 A4）：仅当 C2 过 G1/G3/G4 而 G5 失败、且 2007–2011 未见样本检验 E0 通过才运行；
+  2018–2025 对它已是搜索样本。配置总数上限 3。
 - [ENG_RISK30](research/preregistrations/ENG_RISK30_preregistration.md)：回撤阶梯 +
   波动率目标（`--exposure-policy`，默认关闭），真实数据检验尚未运行。
 - R3_E2（治理化非线性设定消融）：分支 `agent/round30-fusion-e2`，**运行前必须修订**——

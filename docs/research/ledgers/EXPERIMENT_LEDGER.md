@@ -475,6 +475,7 @@
 - **预注册**：`docs/research/preregistrations/ENG_RISK33_preregistration.md`，先于任何估计单独提交（4abc328）；修订 A1（LW 基线同享新股规则，评分前）、
   A2（跌停日随机组合取 min(300, 可选数)，只影响 2015 扩展段）。
 - **配置**：1 个（C1：市场 + SIZE/NLSIZE/BETA/MOMENTUM/RESVOL/LIQUIDITY/STREV）。C2（+ 带日期行业）未运行：数据未到。没有调参，没有看收益。
+  2026-12-22 后续：行业历史已就绪，C2 **仍未评分**（等 C1 审计）；修订 A3–A5（db63e00）登记行业口径、有条件的 C3 与对 HS 的非闸门比较。认证窗内配置上限 N = 3，另有 E0 一次比较。
 - **窗口 / 分级**：2018-01-02 → 2025-08-29（h=1/5/20 各 1,859 / 371 / 92 个不重叠窗口）；`walk_forward_oos`，`research_certified_panel_st_incomplete`。
   认证面板始于 2016-01，**不含 2015**；2015 用同一构建器的未认证扩展面板单独诊断，不计入闸门。
 - **产物**：`runtime/data/gold/risk_model_v1/C1_r29`（manifest 标 REJECTED）；`runtime/reports/risk_model/ENG_RISK33/{C1_r29_run1,C1_ext_run1}/validation.json`。
