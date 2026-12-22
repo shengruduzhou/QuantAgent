@@ -35,6 +35,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 import backfill_fresh_trailing_symbols as bf  # noqa: E402
 import catchup_panel_chunked as cu  # noqa: E402
+from quantagent.data.ashare.calendar_notices import last_published_session  # noqa: E402
 from quantagent.data.ashare.session_gaps import (  # noqa: E402
     GAP_UNEXPLAINED,
     classified_gaps,
@@ -237,6 +238,9 @@ def main() -> int:
 
     evidence = cu._load_required_st_evidence(args.historical_st_path)
     calendar = pd.read_parquet(cu.CALENDAR)
+    # an ended calendar would undercount the bars to request and record bars the
+    # vendor has as absent
+    last_published_session(calendar)
     panel = pd.read_parquet(cu.PANEL)
     panel["trade_date"] = pd.to_datetime(panel["trade_date"])
     panel_sha = bf._sha(cu.PANEL)

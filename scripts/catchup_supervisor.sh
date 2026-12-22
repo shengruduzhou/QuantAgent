@@ -32,14 +32,6 @@ fi
 
 echo "=== catchup supervisor start $(date -Is) (max_iters=$MAX_ITERS timeout=${ITER_TIMEOUT}s) ==="
 
-# Dated ST evidence (ENG_ST30). catchup_panel_chunked.py reads the published
-# table by default; a failed refresh keeps the previous one, whose as-of date
-# then makes the catch-up refuse sessions it does not cover.
-ST_LOG=runtime/data/u0/pit/_st_announcements/refresh.log
-if ! timeout 5400 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1; then
-  echo "ST register refresh FAILED (see $ST_LOG) -- continuing with the last published table"
-fi
-
 # Dated evidence from the exchanges, read by the catch-up, the hole repair, the
 # runner and the healthcheck. None of it uses the TickFlow quota. A failed refresh
 # keeps the previous files; the healthcheck reports it from the manifests.
@@ -51,41 +43,35 @@ refresh_evidence() {
 }
 EVIDENCE_LOG=runtime/paper/fresh_blind/evidence_refresh.log
 echo "=== $(date -Is) ===" >> "$EVIDENCE_LOG"
-refresh_evidence calendar
+refresh_evidence calendar          # first: the ST register below reads it
+
+# Dated ST evidence (ENG_ST30). catchup_panel_chunked.py reads the published
+# table by default; a failed refresh keeps the previous one, whose as-of date
+# then makes the catch-up refuse sessions it does not cover.
+ST_LOG=runtime/data/u0/pit/_st_announcements/refresh.log
+if ! timeout 5400 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1; then
+  echo "ST register refresh FAILED (see $ST_LOG) -- continuing with the last published table"
+fi
+
 refresh_evidence delistings
 refresh_evidence halts --start 2026-04-01 --max-minutes 20
 
-target_and_state() {
-  # prints: "<panel_max> <target> <state>"  state in {CURRENT, BEHIND}
-  $PY - <<'EOF'
-import pandas as pd
-from datetime import datetime, timedelta, timezone
-panel = pd.read_parquet("runtime/data/v7/silver/market_panel/market_panel.parquet",
-                        columns=["trade_date"])
-pmax = pd.to_datetime(panel["trade_date"]).max().normalize()
-# China close 15:00 CST; a close counts as published from 16:00 CST (1h margin:
-# 15:30 sat exactly on the 16:30 JST runner boundary — INC-P1 follow-up)
-cst = datetime.now(timezone.utc) + timedelta(hours=8)
-try:
-    import akshare as ak
-    cal = pd.to_datetime(ak.tool_trade_date_hist_sina()["trade_date"]).sort_values()
-    days = cal[cal <= pd.Timestamp(cst.date())]
-    target = days.iloc[-1].normalize()
-    if target.date() == cst.date() and (cst.hour * 60 + cst.minute) < 16 * 60:
-        target = days.iloc[-2].normalize()   # today's close not out yet
-except Exception:                            # calendar unavailable -> weekday fallback
-    d = pd.Timestamp(cst.date())
-    if (cst.hour * 60 + cst.minute) < 16 * 60:
-        d -= pd.Timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= pd.Timedelta(days=1)
-    target = d
-print(f"{pmax.date()} {target.date()} {'CURRENT' if pmax >= target else 'BEHIND'}")
-EOF
+# The target is the newest published session of the local calendar refreshed above
+# (one rule, in quantagent.data.ashare.calendar_notices). A calendar that ends
+# before today stops the chain: guessing weekdays would fetch for hours for a
+# holiday, and the vendor calendar has no rows for a new year until it begins.
+read_target() {
+  local line
+  if ! line=$($PY scripts/catchup_panel_chunked.py --print-target); then
+    echo "TARGET_UNKNOWN -- no newest session to catch up to (calendar expired or unreadable, message above)"
+    echo "=== catchup supervisor ABORT $(date -Is) ==="
+    exit 6
+  fi
+  read -r pmax target state <<< "$line"
 }
 
 for i in $(seq 1 "$MAX_ITERS"); do
-  read -r pmax target state <<< "$(target_and_state)"
+  read_target
   echo "--- iter $i $(date -Is): panel_max=$pmax target=$target state=$state"
   if [ "$state" = "CURRENT" ]; then
     echo "panel is current -> catch-up converged"
@@ -109,7 +95,7 @@ for i in $(seq 1 "$MAX_ITERS"); do
   # rc=124 (timeout) is EXPECTED and benign: staging persists, next iter resumes
 done
 
-read -r pmax target state <<< "$(target_and_state)"
+read_target
 echo "--- post-loop $(date -Is): panel_max=$pmax target=$target state=$state"
 if [ "$state" != "CURRENT" ]; then
   echo "NOT_CONVERGED after $MAX_ITERS iters (panel_max=$pmax target=$target)"

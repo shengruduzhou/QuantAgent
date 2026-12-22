@@ -32,7 +32,7 @@
 
 | 时间（JST，工作日） | 脚本 | 作用 | 状态 |
 |---|---|---|---|
-| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish），再刷新交易日历、退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板，重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-24 前每日 ABORT（沪市无证据）；2026-11-25 起全部 3,273 个种子有证据，catchup 应恢复——以 `runtime/logs` 中当日日志为准 |
+| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新交易日历，再刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish），再刷新退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板（目标日取自本地日历，日历不覆盖当天则退出码 6 停止，不猜工作日），重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-24 前每日 ABORT（沪市无证据）；2026-11-25 起全部 3,273 个种子有证据，catchup 应恢复——以 `runtime/logs` 中当日日志为准 |
 | 08:00 | `scripts/coverage_guard.sh` | 覆盖守卫 + 前向推理 + 健康检查 | 运行但无数据可推 |
 | 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 截至 2026-12-22 每日 `orders=FAILED`（自 2026-11-25；此前 BLOCKED_UPSTREAM） |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
@@ -67,6 +67,7 @@
   失败不可知，从首次记录起算。WARN 也计入。
 - `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
+- `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。
 - `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
 - `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN。
 - `WARN` 不写 `ALERT.txt`，不改变退出码。

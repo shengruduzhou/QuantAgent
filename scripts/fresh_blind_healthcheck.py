@@ -6,7 +6,7 @@ Runs after the daily blind run (cron 17:30 weekdays). Checks, in order:
   1. ledger hash chain VALID;
   2. a daily_run record exists for the last expected trading day;
   3. that record has failed_job_count == 0 and all step statuses OK;
-  4. panel freshness (lag <= 4 calendar days) AND completeness of the FRESH
+  4. panel freshness (at most one published session missing) AND completeness of the FRESH
      window: per-date coverage, unexplained interior holes, names that stopped
      printing without a dated delisting, ST rows without dated provenance
      (fresh_blind_daily.integrity_report) -- "current" is not "complete";
@@ -139,6 +139,24 @@ def candidate_checks(records: list[dict]) -> list[dict]:
     return out
 
 
+def freshness_check(pmax: pd.Timestamp, lag: int, now=None) -> dict:
+    """Published sessions the panel lacks. The chain runs once a day before the
+    close, so one is normal in the evening; two mean a run did not deliver."""
+    title, fail, behind = "Panel is current", [], None
+    try:
+        from quantagent.data.ashare.calendar_notices import last_published_session, require_covers
+        calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
+        target = last_published_session(calendar, now)
+        sessions = require_covers(calendar, target)
+        behind = int(((sessions > pmax) & (sessions <= target)).sum())
+        if behind > 1:
+            fail.append(f"PANEL_STALE max={pmax.date()} {behind} sessions behind {target.date()}")
+    except Exception as e:  # noqa: BLE001 - an unknown target is not "current"
+        fail.append(f"PANEL_FRESHNESS_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
+    return check("panel_freshness", title, fail, panel_max=str(pmax.date()), lag_days=lag,
+                 sessions_behind=behind)
+
+
 def calendar_check(today: date) -> tuple[dict, dict | None]:
     title = "Trading calendar horizon"
     try:
@@ -212,9 +230,7 @@ def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     checks += candidate_checks(records)
     pmax = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
     lag = (pd.Timestamp(today) - pmax).days
-    checks.append(check("panel_freshness", "Panel is current",
-                        [f"PANEL_STALE max={pmax.date()} lag={lag}d"] if lag > 4 else [],
-                        panel_max=str(pmax.date()), lag_days=lag))
+    checks.append(freshness_check(pmax, lag))
     integrity_problems, integrity = panel_integrity_problems()
     checks.append(check("panel_integrity", "FRESH window is complete", integrity_problems,
                         window=integrity.get("window"),

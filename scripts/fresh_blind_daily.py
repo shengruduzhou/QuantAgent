@@ -222,10 +222,8 @@ def step_update_data(dry: bool) -> dict:
         return {"status": "SKIPPED_DRY_RUN"}
     try:
         panel_max = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
-        cst = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)
-        last_avail = cst.normalize() if cst.hour * 60 + cst.minute >= 16 * 60 \
-            else cst.normalize() - pd.Timedelta(days=1)
-        if panel_max >= last_avail:
+        from quantagent.data.ashare.calendar_notices import published_through
+        if panel_max >= published_through():
             # max date only: completeness is judged by step_freshness/integrity
             return {"status": "OK", "note": "panel max date current (no fetch needed); "
                                             "completeness reported by freshness.integrity"}
