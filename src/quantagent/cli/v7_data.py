@@ -725,11 +725,13 @@ def stream_build_training_dataset_v7(
         if writer is not None:
             writer.close()
 
+    # A failed batch leaves its symbols out of the file, which is not a pass.
+    status = "failed" if rows_total == 0 else "partial" if skipped_batches else "passed"
     typer.echo(json_dump({
-        "status": "passed" if rows_total > 0 else "failed",
+        "status": status,
         "total_rows": rows_total,
         "skipped_batches": skipped_batches,
         "output": str(output_path),
     }))
-    if rows_total == 0:
+    if status != "passed":
         raise typer.Exit(code=1)

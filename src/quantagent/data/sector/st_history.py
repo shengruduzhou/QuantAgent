@@ -88,10 +88,14 @@ def _coerce_st_source(frame: pd.DataFrame, *, config: StFlagConfig) -> pd.DataFr
     if "coverage_status" not in data.columns:
         data["coverage_status"] = "pit_historical"
     data["symbol"] = data["symbol"].astype(str).str.strip()
+    # A row whose flag is blank says nothing; it must not count as "known, not ST".
+    blank = data["is_st"].isna()
     data["is_st"] = data["is_st"].fillna(False).astype(bool)
-    data["st_known"] = data["st_known"].fillna(True).astype(bool)
+    data["st_known"] = data["st_known"].fillna(True).astype(bool) & ~blank
+    data.loc[blank, "coverage_status"] = "missing"
     if "block_weight" not in data.columns:
         data["block_weight"] = data["is_st"].map(lambda v: float(config.st_block_weight) if bool(v) else 0.0)
+        data.loc[blank, "block_weight"] = float(config.unknown_st_block_weight)
     data["block_weight"] = pd.to_numeric(data["block_weight"], errors="coerce").fillna(0.0)
     data["st_source"] = data["st_source"].astype(str)
     data["source_version"] = data["source_version"].astype(str)
@@ -239,7 +243,7 @@ class StFlagBuilder:
             output_paths=[output],
             symbols=self.config.symbols,
             required_columns=ST_FLAG_REQUIRED_COLUMNS,
-            pit_violation_count=int(result.validation.get("pit_violation_count", 0)),
+            pit_violation_count=result.validation.get("pit_violation_count"),
             extra={"coverage_report": result.coverage, "validation_report": result.validation},
         )
         manifest.write(root / "manifests" / "st_flags.json")

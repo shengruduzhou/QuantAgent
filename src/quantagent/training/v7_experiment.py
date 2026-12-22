@@ -1248,7 +1248,7 @@ def _fold_metrics(
     excess_annualised = (
         annualised_return - benchmark_metrics["benchmark_annualised_return"]
         if benchmark_metrics["benchmark_status"] == "ok"
-        else 0.0
+        else None
     )
     return {
         "fold": fold,
@@ -1274,14 +1274,14 @@ def _fold_benchmark_metrics(
 ) -> dict[str, object]:
     benchmark = _load_benchmark_series(config)
     if benchmark is None or benchmark.empty or frame.empty:
-        return {"benchmark_status": "missing", "benchmark_annualised_return": 0.0}
+        return {"benchmark_status": "missing", "benchmark_annualised_return": None}
     H = max(int(horizon), 1)
     b = benchmark.set_index("trade_date").sort_index()
     b["bench_h_return"] = b["close"].shift(-H) / b["close"] - 1.0
     dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna().drop_duplicates().sort_values()
     aligned = dates.map(b["bench_h_return"]).dropna()
     if aligned.empty:
-        return {"benchmark_status": "missing_aligned_dates", "benchmark_annualised_return": 0.0}
+        return {"benchmark_status": "missing_aligned_dates", "benchmark_annualised_return": None}
     daily = aligned.astype(float) / float(H)
     avg_daily = float(daily.mean())
     annualised = float((1.0 + avg_daily) ** 252 - 1.0) if avg_daily > -1 else float("nan")
@@ -1350,7 +1350,7 @@ def _apply_executable_backtest_metrics(metrics: dict[str, object], exec_summary:
         excess = exec_summary["excess_annualised_pct"]
         # No benchmark (or a gappy one) means excess is unmeasured, not raw return.
         metrics["excess_return_after_costs"] = None if excess is None else float(excess) / 100.0
-        metrics["excess_return_status"] = exec_summary.get("benchmark_status", "ok")
+        metrics["excess_return_status"] = exec_summary.get("benchmark_status", "not_reported")
     if "max_drawdown_target_passed" in exec_summary:
         metrics["max_drawdown_target_passed"] = bool(exec_summary["max_drawdown_target_passed"])
 

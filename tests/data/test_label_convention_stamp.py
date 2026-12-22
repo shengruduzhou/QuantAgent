@@ -18,7 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from quantagent.cli import app
-from quantagent.data import label_contract as lc
+from quantagent.data import dataset_builder, label_contract as lc
 from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_v7_training_dataset_artifact
 from quantagent.data.v7_label_builder import build_forward_return_labels
 
@@ -407,7 +407,9 @@ def test_build_labels_refuses_a_build_whose_manifest_pins_the_labels(tmp_path: P
     assert lc.file_sha256(labels) == sha
 
 
-def test_stream_build_equals_the_single_pass_build_and_checks_the_clock_first(tmp_path: Path) -> None:
+def test_stream_build_equals_the_single_pass_build_and_checks_the_clock_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The batched builder is the one that fits a full universe in memory."""
     labels = _build_labels(tmp_path, "delay1")
     market = pd.read_parquet(tmp_path / "market.parquet")
@@ -439,6 +441,21 @@ def test_stream_build_equals_the_single_pass_build_and_checks_the_clock_first(tm
     got = pd.read_parquet(streamed).sort_values(keys).reset_index(drop=True)
     assert set(got["symbol"]) == {"600519.SH", "000858.SZ", "300750.SZ"}
     pd.testing.assert_frame_equal(got, whole.sort_values(keys).reset_index(drop=True), check_like=True)
+
+    # A batch that fails leaves its symbols out, so the build has not passed.
+    def second_batch_fails(config):
+        if ".batch_001" in config.output_path:
+            raise ValueError("broken batch")
+        return build_v7_training_dataset_artifact(config)
+
+    monkeypatch.setattr(dataset_builder, "build_v7_training_dataset_artifact", second_batch_fails)
+    short = CliRunner().invoke(
+        app,
+        ["stream-build-training-dataset-v7", *common, "--labels", str(labels),
+         "--output", str(tmp_path / "short.parquet"), "--batch-symbols", "2"],
+    )
+    assert short.exit_code == 1 and '"status": "partial"' in short.output
+    monkeypatch.undo()
 
     unstamped = tmp_path / "unstamped.parquet"
     build_forward_return_labels(_market_panel(), horizons=(1, 5)).frame.to_parquet(unstamped, index=False)

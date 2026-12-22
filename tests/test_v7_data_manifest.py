@@ -95,3 +95,13 @@ def test_manifest_status_warning_when_warnings_present():
         warnings=("late_arriving_rows",),
     )
     assert manifest.warnings == ("late_arriving_rows",)
+
+
+def test_a_dataset_nobody_audited_is_not_recorded_as_clean(tmp_path):
+    frame = _toy_frame()
+    manifest = build_manifest_for_frame(
+        dataset_name="toy", vendor="unit_test", frame=frame, output_paths=[tmp_path / "toy.csv"]
+    )
+    assert manifest.pit_violation_count is None
+    assert manifest.quality_status == "warning"
+    assert "pit_audit_not_auditable" in manifest.warnings
