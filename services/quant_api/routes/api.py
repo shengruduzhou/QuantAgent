@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
@@ -9,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
 from services.quant_api.config import safe_project_path
 from services.quant_api.runtime_indexer.parsers import parser_for
@@ -81,18 +81,6 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
     if backtest_entities:
         groups.append(SearchGroup(type="backtest", label="Backtests", items=backtest_entities))
 
-    run_entities = [
-        SearchEntity(
-            id=item["id"], kind="run", label=item["id"],
-            detail=f"selection · {item.get('asOfDate') or 'unknown date'} · {item.get('finalCount') or 0} names",
-            path=f"/selection?{urlencode({'run': item['id']})}", status=item.get("status", "ready"), source="SelectionAdapter",
-        )
-        for item in svc.selections.list()
-        if matches(item.get("id"), item.get("asOfDate"), item.get("path"))
-    ][:limit]
-    if run_entities:
-        groups.append(SearchGroup(type="run", label="Runs", items=run_entities))
-
     artifacts = [
         SearchEntity(
             id=item["id"], kind="artifact", label=item["name"],
@@ -105,31 +93,16 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
     if artifacts:
         groups.append(SearchGroup(type="artifact", label="Artifacts", items=artifacts))
 
-    stock_entities: list[SearchEntity] = []
-    seen_symbols: set[str] = set()
-    for backtest in backtests[:3]:
-        if len(stock_entities) >= limit:
-            break
-        try:
-            trades = svc.backtests.trades(backtest["id"], page=1, page_size=1_000)["items"]
-        except (KeyError, OSError, ValueError):
-            continue
-        for trade in trades:
-            symbol = str(trade.get("symbol") or "")
-            name = str(trade.get("name") or "")
-            if symbol in seen_symbols or not matches(symbol, name):
-                continue
-            seen_symbols.add(symbol)
-            stock_entities.append(SearchEntity(
-                id=symbol, kind="stock", label=f"{symbol} {name}".strip(),
-                detail=f"persisted trade · {backtest.get('name') or backtest['id']}",
-                path=f"/stock-replay?{urlencode({'symbol': symbol, 'backtestId': backtest['id']})}",
-                status="ready", source="BacktestAdapter",
-            ))
-            if len(stock_entities) >= limit:
-                break
-    if stock_entities:
-        groups.insert(0, SearchGroup(type="stock", label="Stocks", items=stock_entities))
+    stocks = [
+        SearchEntity(
+            id=item["symbol"], kind="stock", label=f"{item['name']} {item['symbol']}",
+            detail="A 股" if item["status"] == "listed" else "已退市",
+            path=f"/stock-replay?{urlencode({'symbol': item['symbol']})}", status="ready", source="security_master",
+        )
+        for item in svc.securities.search(q, limit)
+    ]
+    if stocks:
+        groups.insert(0, SearchGroup(type="stock", label="Stocks", items=stocks))
 
     data = GlobalSearchResult(query=q, groups=groups).model_dump(by_alias=True)
     return response(data, status="ready" if groups else "empty")
@@ -183,62 +156,6 @@ def governance_status(request: Request) -> dict:
 @router.get("/operations/health")
 def operations_health(request: Request) -> dict:
     return response(services(request).operations.view())
-
-
-@router.get("/system/overview")
-def system_overview(request: Request) -> dict:
-    svc = services(request)
-    listed = svc.backtests.list()
-    # A headline must come from a run on the canonical next-session clock that
-    # reads no quarantined holdout; pre-fix or holdout runs are shown only when
-    # nothing else exists, and then carry their caveats to the UI.
-    backtests = sorted(
-        listed,
-        key=lambda item: not (item.get("timingCanonical") and not item.get("quarantineOverlap")),
-    )
-    models = svc.models.list()
-    selections = svc.selections.list()
-    latest_backtest = next(
-        (
-            item for item in backtests
-            if item.get("capabilities", {}).get("equity")
-            and item.get("capabilities", {}).get("trades")
-        ),
-        next(
-            (
-                item for item in backtests
-                if item.get("capabilities", {}).get("equity")
-                or item.get("capabilities", {}).get("trades")
-            ),
-            backtests[0] if backtests else None,
-        ),
-    )
-    latest_model = models[0] if models else None
-    latest_selection = selections[0] if selections else None
-    trades = (
-        svc.backtests.trades(latest_backtest["id"], page=1, page_size=1_000)["items"]
-        if latest_backtest else []
-    )
-    buy_count = sum(item["action"] == "BUY" and item.get("success") for item in trades)
-    sell_count = sum(item["action"] == "SELL" and item.get("success") for item in trades)
-    do_t_sources = svc.do_t.list_sources()
-    risk = svc.risk.overview(latest_backtest["id"] if latest_backtest else None)
-    data = {
-        "modelStatus": "ready" if latest_model else "unavailable",
-        "latestModel": latest_model,
-        "latestBacktest": latest_backtest,
-        "latestSelection": latest_selection,
-        "stockPoolCount": latest_selection.get("finalCount") if latest_selection else None,
-        "candidateCount": latest_selection.get("candidateCount") if latest_selection else None,
-        "signalCount": len(trades),
-        "buySignalCount": buy_count,
-        "sellSignalCount": sell_count,
-        "doTSignalCount": (do_t_sources[0].get("metrics", {}).get("n_legs") if do_t_sources else None),
-        "riskStatus": "warning" if risk.get("eventCounts") else "normal",
-        "risk": risk,
-        "runtime": svc.indexer.stats(),
-    }
-    return response(data, status="ready" if latest_backtest or latest_model else "partial")
 
 
 @router.get("/system/resources")
@@ -439,28 +356,12 @@ def list_backtests(request: Request) -> dict:
     return response(items, status="ready" if items else "empty")
 
 
-@router.get("/backtests/{backtest_id}")
-def get_backtest(request: Request, backtest_id: str) -> dict:
-    item = services(request).backtests.get(backtest_id)
-    if item is None:
-        raise HTTPException(404, "backtest not found")
-    return response(item)
-
-
 @router.get("/backtests/{backtest_id}/equity")
 def backtest_equity(request: Request, backtest_id: str) -> dict:
-    return _backtest_call(request, backtest_id, "equity")
-
-
-@router.get("/backtests/{backtest_id}/drawdown")
-def backtest_drawdown(request: Request, backtest_id: str) -> dict:
-    payload = _backtest_call(request, backtest_id, "equity")
-    if payload["status"] == "error":
-        return payload
-    return response([
-        {"datetime": item["datetime"], "drawdown": item["drawdown"]}
-        for item in payload["data"]
-    ], status=payload["status"])
+    try:
+        return response(services(request).backtests.equity(backtest_id))
+    except KeyError:
+        raise HTTPException(404, "backtest not found")
 
 
 @router.get("/backtests/{backtest_id}/trades")
@@ -480,78 +381,6 @@ def backtest_trades(
         )
     except KeyError:
         raise HTTPException(404, "backtest not found")
-
-
-@router.get("/backtests/{backtest_id}/positions")
-def backtest_positions(request: Request, backtest_id: str, symbol: str | None = None) -> dict:
-    try:
-        data = services(request).backtests.positions(backtest_id, symbol=symbol)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-
-
-@router.get("/backtests/{backtest_id}/risk")
-def backtest_risk(request: Request, backtest_id: str, page: int = 1, page_size: int = Query(100, alias="pageSize", le=1_000)) -> dict:
-    try:
-        data = services(request).backtests.risk_events(backtest_id, page=page, page_size=page_size)
-        return response(data, status="ready" if data["items"] else "empty")
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-
-
-@router.get("/backtests/{backtest_id}/stocks/{symbol}")
-def stock_replay(request: Request, backtest_id: str, symbol: str) -> dict:
-    try:
-        data = services(request).backtests.stock_replay(backtest_id, symbol)
-        return response(data, status="ready" if data["availability"]["bars"] else "partial")
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-
-
-@router.get("/backtests/{backtest_id}/stocks/{symbol}/kline")
-def stock_kline(
-    request: Request,
-    backtest_id: str,
-    symbol: str,
-    start: str | None = None,
-    end: str | None = None,
-    limit: int = Query(2_000, le=10_000),
-) -> dict:
-    if services(request).backtests.get(backtest_id) is None:
-        raise HTTPException(404, "backtest not found")
-    data = services(request).backtests.kline(symbol, start=start, end=end, limit=limit)
-    return response(data, status="ready" if data["bars"] else "empty")
-
-
-@router.get("/backtests/{backtest_id}/stocks/{symbol}/signals")
-def stock_signals(request: Request, backtest_id: str, symbol: str) -> dict:
-    try:
-        data = services(request).backtests.signals(backtest_id, symbol)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-
-
-@router.get("/backtests/{backtest_id}/stocks/{symbol}/trades")
-def stock_trades(request: Request, backtest_id: str, symbol: str, page: int = 1, page_size: int = Query(100, alias="pageSize", le=1_000)) -> dict:
-    return backtest_trades(request, backtest_id, symbol, page, page_size)
-
-
-@router.get("/backtests/{backtest_id}/stocks/{symbol}/t-analysis")
-def stock_t_analysis(request: Request, backtest_id: str, symbol: str, source_id: str | None = Query(None, alias="sourceId")) -> dict:
-    if services(request).backtests.get(backtest_id) is None:
-        raise HTTPException(404, "backtest not found")
-    data = services(request).do_t.analyze(source_id=source_id, symbol=symbol)
-    return response(
-        data,
-        status="ready" if data["pairs"] else "empty",
-        issues=[] if data["pairs"] else [{
-            "code": "no_linked_do_t_pairs",
-            "message": "该股票在当前可用 Do-T artifact 中没有可映射交易对。",
-            "recoverable": True,
-        }],
-    )
 
 
 @router.get("/fusion/runs")
@@ -809,60 +638,6 @@ def factor_quantiles(request: Request, factor_name: str) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
-@router.get("/selection/runs")
-def selection_runs(request: Request) -> dict:
-    data = services(request).selections.list()
-    return response(data, status="ready" if data else "empty")
-
-
-@router.get("/selection/runs/{run_id}")
-def selection_run(request: Request, run_id: str) -> dict:
-    data = services(request).selections.get(run_id)
-    if data is None:
-        raise HTTPException(404, "selection run not found")
-    return response(data)
-
-
-@router.get("/selection/runs/{run_id}/funnel")
-def selection_funnel(request: Request, run_id: str) -> dict:
-    try:
-        return response(services(request).selections.funnel(run_id))
-    except KeyError:
-        raise HTTPException(404, "selection run not found")
-
-
-@router.get("/selection/runs/{run_id}/ranking")
-def selection_ranking(request: Request, run_id: str, limit: int = Query(500, le=1_000)) -> dict:
-    try:
-        data = services(request).selections.ranking(run_id, limit)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "selection run not found")
-
-
-@router.get("/selection/runs/{run_id}/stocks/{symbol}/decision-chain")
-def selection_decision_chain(request: Request, run_id: str, symbol: str) -> dict:
-    try:
-        data = services(request).selections.decision_chain(run_id, symbol)
-    except KeyError:
-        raise HTTPException(404, "selection run not found")
-    if data is None:
-        return response(
-            {"gates": [], "finalDecision": None, "issues": [{
-                "code": "selection_stock_not_found",
-                "message": "该股票不在此 persisted selection run 中。",
-                "recoverable": True,
-            }]},
-            status="empty",
-            issues=[{
-                "code": "selection_stock_not_found",
-                "message": "该股票不在此 persisted selection run 中。",
-                "recoverable": True,
-            }],
-        )
-    return response(data, status="partial" if data.get("issues") else "ready")
-
-
 @router.get("/models")
 def list_models(request: Request) -> dict:
     adapter = services(request).models
@@ -935,35 +710,9 @@ def model_stock_predictions(request: Request, model_id: str, symbol: str, limit:
     return model_predictions(request, model_id, symbol, limit)
 
 
-@router.get("/risk/overview")
-def risk_overview(request: Request, backtest_id: str | None = Query(None, alias="backtestId")) -> dict:
-    try:
-        return response(services(request).risk.overview(backtest_id))
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-
-
-@router.get("/risk/events")
-def risk_events(request: Request, backtest_id: str | None = Query(None, alias="backtestId"), page: int = 1, page_size: int = Query(100, alias="pageSize", le=1_000)) -> dict:
-    try:
-        data = services(request).risk.events(backtest_id, page, page_size)
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-    return response(data, status="ready" if data["items"] else "empty")
-
-
-@router.get("/risk/stocks")
-def risk_stocks(request: Request, backtest_id: str | None = Query(None, alias="backtestId")) -> dict:
-    try:
-        data = services(request).risk.stocks(backtest_id)
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
-    return response(data, status="ready" if data else "empty")
-
-
 @router.get("/risk/rules")
-def risk_rules(request: Request) -> dict:
-    return response(services(request).risk.rules())
+def risk_rules() -> dict:
+    return response(venue_rules())
 
 
 @router.get("/connections")
@@ -1132,17 +881,6 @@ def launch_strategy(request: Request, body: StrategyDraft) -> dict:
         name=manifest["name"],
     )
     return response({"job": job, "strategy": manifest, "run": run})
-
-
-@router.get("/risk/backtests/{backtest_id}")
-def risk_backtest(request: Request, backtest_id: str) -> dict:
-    if services(request).backtests.get(backtest_id) is None:
-        raise HTTPException(404, "backtest not found")
-    return response({
-        "overview": services(request).risk.overview(backtest_id),
-        "events": services(request).risk.events(backtest_id, 1, 200),
-        "stocks": services(request).risk.stocks(backtest_id),
-    })
 
 
 @router.get("/do-t/sources")
@@ -1320,14 +1058,6 @@ def job_stream(request: Request, job_id: str):
     if services(request).jobs.get(job_id) is None:
         raise HTTPException(404, "job not found")
     return StreamingResponse(services(request).jobs.stream(job_id), media_type="text/event-stream")
-
-
-def _backtest_call(request: Request, backtest_id: str, method: str) -> dict:
-    try:
-        data = getattr(services(request).backtests, method)(backtest_id)
-        return response(data, status="ready" if data else "empty")
-    except KeyError:
-        raise HTTPException(404, "backtest not found")
 
 
 def _create_job(request: Request, job_type: str, body: JobRequest) -> dict:

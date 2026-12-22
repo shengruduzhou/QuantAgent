@@ -11,6 +11,7 @@ from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.models import ModelAdapter
 from services.quant_api.adapters.standing import standing
 from services.quant_api.config import ApiSettings
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.runtime_indexer import RuntimeIndexer
 
 RUN = Path("runtime/reports/run/backtest")
@@ -57,7 +58,7 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
     (judged.parents[1] / "verdict.json").write_text(json.dumps(
         {"experiment": "E1", "verdict": "FAIL", "criteria": {"a": {"pass": False}, "b": {"pass": True}}}))
     _backtest(settings, "old")
-    rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings)).list()}
+    rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
     assert rows["e1"]["standing"] == "failed"
     assert rows["e1"]["trustClass"] == "research_certified_panel_st_incomplete"
     assert rows["e1"]["preregistration"] == {

@@ -14,7 +14,7 @@ from services.quant_api.runtime_indexer.contracts import ManifestLookup, resolve
 from services.quant_api.runtime_indexer.parsers import parser_for
 
 
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
@@ -472,8 +472,6 @@ def _classify(relative: str, name: str) -> str:
         return "log" if suffix in {".log", ".jsonl"} else "dataset"
     if "factor" in path or _IC_NAME.search(name):
         return "factor"
-    if "stock_pool" in path or "selection" in path:
-        return "selection"
     if "risk" in path or "failed_order" in name:
         return "risk"
     if "do_t" in path or "dot_" in path:
@@ -490,7 +488,7 @@ def _canonical_declared_kind(value: str | None) -> str | None:
         return None
     normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
     direct = {
-        "backtest", "model", "prediction", "target_weights", "factor", "selection",
+        "backtest", "model", "prediction", "target_weights", "factor",
         "risk", "do_t", "log", "dataset", "report", "manifest",
     }
     if normalized in direct:
@@ -500,7 +498,6 @@ def _canonical_declared_kind(value: str | None) -> str | None:
         "model": "model",
         "prediction": "prediction",
         "factor": "factor",
-        "selection": "selection",
         "risk": "risk",
         "dataset": "dataset",
         "report": "report",

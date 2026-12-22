@@ -8,8 +8,7 @@ from services.quant_api.adapters.do_t import DoTAdapter
 from services.quant_api.adapters.factors import FactorAdapter
 from services.quant_api.adapters.fusion import FusionAdapter
 from services.quant_api.adapters.models import ModelAdapter
-from services.quant_api.adapters.risk import RiskAdapter
-from services.quant_api.adapters.selection import SelectionAdapter
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings, default_settings
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer import RuntimeIndexer
@@ -41,9 +40,8 @@ class ServiceContainer:
     factors: FactorAdapter
     fusion: FusionAdapter
     models: ModelAdapter
-    selections: SelectionAdapter
     do_t: DoTAdapter
-    risk: RiskAdapter
+    securities: SecurityDirectory
     events: EventBroker
     connections: ConnectionManager
     data_manager: DataManagerService
@@ -60,7 +58,8 @@ class ServiceContainer:
     def create(cls, settings: ApiSettings | None = None) -> "ServiceContainer":
         resolved = (settings or default_settings()).ensure()
         indexer = RuntimeIndexer(resolved)
-        backtests = BacktestAdapter(resolved, indexer)
+        securities = SecurityDirectory(resolved)
+        backtests = BacktestAdapter(resolved, indexer, securities)
         events = EventBroker()
         connections = ConnectionManager()
         factors = FactorAdapter(resolved)
@@ -89,9 +88,8 @@ class ServiceContainer:
             factors=factors,
             fusion=fusion,
             models=ModelAdapter(resolved),
-            selections=SelectionAdapter(resolved),
             do_t=DoTAdapter(resolved),
-            risk=RiskAdapter(backtests),
+            securities=securities,
             events=events,
             connections=connections,
             data_manager=DataManagerService(resolved, connections),

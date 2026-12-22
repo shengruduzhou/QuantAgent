@@ -151,8 +151,13 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         "is_limit_up": [False, False],
         "is_limit_down": [False, False],
     }).write_parquet(market / "market_panel.parquet")
-    code_map = runtime / "data" / "v7" / "silver"
-    pl.DataFrame({"code": ["000001"], "name": ["平安银行"]}).write_parquet(code_map / "code_name_map.parquet")
+    master = runtime / "data" / "u0"
+    master.mkdir(parents=True)
+    pl.DataFrame({
+        "symbol": ["000001.SZ", "000003.SZ", "600519.SH"],
+        "name": ["平安银行", "PT金田Ａ", "贵州 茅台"],
+        "status": ["listed", "delisted", "listed"],
+    }).write_parquet(master / "security_master.parquet")
 
     model = runtime / "reports" / "v8" / "deep" / "fixture_run" / "short_5d" / "ft"
     model.mkdir(parents=True)
@@ -208,36 +213,6 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         }),
         encoding="utf-8",
     )
-
-    selection = runtime / "reports" / "v8" / "llm_hybrid_fixture"
-    selection.mkdir(parents=True)
-    (selection / "summary.json").write_text(
-        json.dumps({
-            "as_of_date": "2026-01-05",
-            "candidate_rows": 2,
-            "final_stock_rows": 1,
-            "used_fallback": False,
-            "position_hint": {"no_orders_generated": True},
-        }),
-        encoding="utf-8",
-    )
-    pl.DataFrame({
-        "trade_date": [datetime(2026, 1, 5)],
-        "symbol": ["000001.SZ"],
-        "prediction": [0.7],
-        "model_rank": [1],
-        "factor_prior_score": [0.8],
-        "old_dealer_risk_score": [0.2],
-        "do_t_suitability_score": [0.6],
-        "llm_stock_score": [0.75],
-        "llm_confidence": [0.8],
-        "hybrid_score": [0.77],
-        "hybrid_rank": [1],
-        "action_bucket": ["research_buy"],
-        "sector_level_1": ["银行"],
-        "core_policy_score": [0.5],
-        "no_orders_generated": [True],
-    }).write_parquet(selection / "hybrid_stock_pool.parquet")
 
     do_t = runtime / "reports" / "intraday_dot_factor_combo_fixture"
     do_t.mkdir(parents=True)

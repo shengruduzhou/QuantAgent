@@ -21,7 +21,6 @@ def test_runtime_indexer_classifies_and_excludes_internal_cache(quant_ui_setting
     assert artifacts
     assert any(item["kind"] == "backtest" and item["name"] == "metrics.json" for item in artifacts)
     assert any(item["kind"] == "model" and item["name"] == "ft_transformer.pt" for item in artifacts)
-    assert any(item["kind"] == "selection" and item["name"] == "hybrid_stock_pool.parquet" for item in artifacts)
     assert all("runtime/cache/quant_ui" not in item["path"] for item in artifacts)
     assert all("/feature_cache/" not in item["path"] for item in artifacts)
     assert all(item["path"].startswith("runtime/") for item in artifacts)

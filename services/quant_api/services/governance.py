@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from services.quant_api.config import ApiSettings
@@ -52,10 +51,6 @@ class GovernanceService:
             for c in iter(lambda: f.read(1 << 20), b""):
                 h.update(c)
         return h.hexdigest()[:16]
-
-    def _repo_json(self, rel: str) -> dict | None:
-        """branch_lineage etc. live under runtime/reports; read relative to runtime."""
-        return self._read_json(rel)
 
     # -- sections -------------------------------------------------------------
     def _shadow(self) -> dict[str, Any]:

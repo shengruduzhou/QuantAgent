@@ -29,26 +29,15 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
     backtest_id = backtests["data"][0]["id"]
 
     urls = [
-        "/api/system/overview",
         "/api/system/runtime-index?pageSize=5",
         "/api/system/runtime-cleanup",
-        f"/api/backtests/{backtest_id}",
         f"/api/backtests/{backtest_id}/equity",
         f"/api/backtests/{backtest_id}/trades",
-        f"/api/backtests/{backtest_id}/stocks/000001.SZ",
-        f"/api/backtests/{backtest_id}/stocks/000001.SZ/kline",
-        f"/api/backtests/{backtest_id}/stocks/000001.SZ/signals",
-        f"/api/backtests/{backtest_id}/stocks/000001.SZ/trades",
-        f"/api/backtests/{backtest_id}/stocks/000001.SZ/t-analysis",
         "/api/factors",
         "/api/factors/alpha001/explanation",
         "/api/factors/alpha001/backtest",
         "/api/factors/alpha001/stocks/000001.SZ/trades",
-        "/api/selection/runs",
         "/api/models",
-        "/api/risk/overview",
-        "/api/risk/events",
-        "/api/risk/stocks",
         "/api/risk/rules",
         "/api/do-t/sources",
         "/api/jobs",
@@ -86,17 +75,6 @@ def test_factor_placeholder_returns_empty_not_error(quant_ui_settings) -> None:
     assert result.status_code == 200
     assert result.json()["status"] == "empty"
     assert result.json()["issues"][0]["code"] == "independent_factor_trades_missing"
-
-
-def test_missing_selection_stock_returns_empty_not_404(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    run_id = request(app, "GET", "/api/selection/runs").json()["data"][0]["id"]
-
-    result = request(app, "GET", f"/api/selection/runs/{run_id}/stocks/999999.SZ/decision-chain")
-
-    assert result.status_code == 200
-    assert result.json()["status"] == "empty"
-    assert result.json()["issues"][0]["code"] == "selection_stock_not_found"
 
 
 def test_job_api_rejects_arbitrary_command_and_path_escape(quant_ui_settings) -> None:
@@ -261,8 +239,8 @@ def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> N
     stock_groups = stock_result.json()["data"]["groups"]
     stock = next(group for group in stock_groups if group["type"] == "stock")["items"][0]
     assert stock["id"] == "000001.SZ"
-    assert stock["path"].startswith("/stock-replay?symbol=000001.SZ")
-    assert stock["source"] == "BacktestAdapter"
+    assert stock["label"] == "平安银行 000001.SZ"
+    assert stock["path"] == "/stock-replay?symbol=000001.SZ"
 
     model_result = request(app, "GET", "/api/search", params={"q": "fixture"})
     model_groups = model_result.json()["data"]["groups"]
@@ -271,7 +249,7 @@ def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> N
 
 def test_empty_runtime_api(empty_quant_ui_settings) -> None:
     app = create_app(empty_quant_ui_settings)
-    for url in ("/api/backtests", "/api/models", "/api/selection/runs", "/api/do-t/sources"):
+    for url in ("/api/backtests", "/api/models", "/api/do-t/sources"):
         result = request(app, "GET", url)
         assert result.status_code == 200
         assert result.json()["status"] == "empty"
@@ -322,7 +300,6 @@ def test_runtime_index_and_backtest_expose_verified_trust_contract(quant_ui_sett
     backtest = request(app, "GET", "/api/backtests").json()["data"][0]
     assert backtest["trustClass"] == "production_ready"
     assert backtest["validationStatus"] == "verified"
-    assert backtest["capabilities"]["productionDisplay"] is True
 
 
 def test_api_reads_runtime_outside_repository(

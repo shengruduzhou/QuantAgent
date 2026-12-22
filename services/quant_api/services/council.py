@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 Verdict = Literal["pass", "warn", "blocked", "unknown"]
 
@@ -526,12 +526,6 @@ class CouncilService:
 # --------------------------------------------------------------------------- #
 # Role checks. Each reads only what it declares in `evidence`.                 #
 # --------------------------------------------------------------------------- #
-
-CheckFn = Callable[
-    [dict[str, Any], dict[str, Any] | None, list[dict[str, Any]], CouncilThresholds],
-    dict[str, Any],
-]
-
 
 def _metric(candidate: dict[str, Any] | None, key: str) -> float | None:
     if not candidate:

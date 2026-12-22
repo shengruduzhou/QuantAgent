@@ -38,7 +38,7 @@ property of this module rather than of the market.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -46,12 +46,12 @@ import os
 from pathlib import Path
 import socket
 from threading import RLock
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Mapping
 
 from quantagent.domain.idempotency import IdempotencyStore
 from quantagent.domain.ledger import CanonicalLedger
 from quantagent.domain.lineage import Lineage, content_id
-from quantagent.domain.orders import OrderStatus, Signal
+from quantagent.domain.orders import Signal
 from quantagent.execution.broker_base import (
     Order as WireOrder,
     OrderSide,

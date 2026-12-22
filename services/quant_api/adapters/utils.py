@@ -4,7 +4,7 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import polars as pl
 
@@ -90,46 +90,6 @@ def clean_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [clean_value(item) for item in value]
     return value
-
-
-def iter_json_array(path: Path, *, start: int = 0, limit: int = 100) -> Iterator[dict[str, Any]]:
-    decoder = json.JSONDecoder()
-    buffer = ""
-    index = 0
-    yielded = 0
-    started = False
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        while True:
-            chunk = handle.read(64 * 1024)
-            if not chunk:
-                break
-            buffer += chunk
-            while True:
-                stripped = buffer.lstrip()
-                if not stripped:
-                    buffer = ""
-                    break
-                if not started:
-                    if not stripped.startswith("["):
-                        return
-                    stripped = stripped[1:].lstrip()
-                    started = True
-                if stripped.startswith("]"):
-                    return
-                if stripped.startswith(","):
-                    stripped = stripped[1:].lstrip()
-                try:
-                    item, consumed = decoder.raw_decode(stripped)
-                except json.JSONDecodeError:
-                    buffer = stripped
-                    break
-                buffer = stripped[consumed:]
-                if index >= start and yielded < limit and isinstance(item, dict):
-                    yield clean_value(item)
-                    yielded += 1
-                index += 1
-                if yielded >= limit:
-                    return
 
 
 def require_relative_path(settings: ApiSettings, path: Path) -> str:

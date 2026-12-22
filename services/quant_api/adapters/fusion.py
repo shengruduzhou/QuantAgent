@@ -15,7 +15,6 @@ from services.quant_api.adapters.utils import read_csv_rows, read_json
 from services.quant_api.config import (
     ApiSettings,
     project_relative,
-    safe_project_path,
     stable_id,
 )
 
@@ -172,9 +171,5 @@ class FusionAdapter:
             "candidates": selected,
             "factorNames": detail["summary"].get("factorNames") or [],
         }
-
-    def resolve_path(self, run_id: str) -> Path:
-        return safe_project_path(self.settings, project_relative(self.settings, self._directory(run_id)))
-
 
 __all__ = ["FusionAdapter", "MANIFEST_ARTIFACT", "SEARCH_ROOTS"]
