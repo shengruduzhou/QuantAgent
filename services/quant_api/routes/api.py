@@ -180,6 +180,11 @@ def governance_status(request: Request) -> dict:
     return response(data, status="ready" if ready else "partial")
 
 
+@router.get("/operations/health")
+def operations_health(request: Request) -> dict:
+    return response(services(request).operations.view())
+
+
 @router.get("/system/overview")
 def system_overview(request: Request) -> dict:
     svc = services(request)
