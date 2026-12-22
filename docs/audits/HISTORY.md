@@ -13,6 +13,13 @@
 CLI 命令 + 4 个 v8 命令。图看不到 `globals()` 注册，所以 `alpha101` 与 `cicc_high_freq` 的因子函数靠注册表逐项比对
 （195 个因子前后一致）。被否决的做法：先隐藏 + 弃用警告（仓库所有者已授权直接删除，且可从 git 取回）。
 
+**更正（审计后）**：删除命令那次提交写的"runtime/ 没有这些命令的产物"是错的，它只看了目录。按 manifest 与文件名重查后，
+`stream-build-training-dataset-v7` 写过全宇宙数据集（`manifests/training_dataset.json`，2026-05-21，2,808,837 行），
+且是唯一能在本机内存内构建全宇宙的命令，已连同新测试恢复。其余有历史产物的已删除命令与脚本（bond / broker / policy /
+state-team 证据、选股池月报、v8.9 融合、因子批次、`target-weights-liveness`、`full_universe_smoke`）最后产物在
+2026-05 至 2026-07-28；没有在用代码按文件名读取，只有 `code_name_map.parquet` 与 `training_slice_certificate.json` 例外，
+由工作站分支处理这两处读取。
+
 ## Cycle 32（2026-11-25）— 多 agent 组织落地；FRESH 补数修复；"数据当前"≠"管道恢复"
 
 组织：`.claude/agents/`（7 岗，两名只读审计员有否决权；只读靠行为约束，Bash 仍在）、

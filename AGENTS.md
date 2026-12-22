@@ -21,6 +21,8 @@ QuantAgent 是面向 A 股散户现实约束的 PIT quant research system（部�
 - QMT submit 前必须通过 risk gate、kill switch、execution constraint simulation、reconciliation。
 - Production mode must not use synthetic fallback；mock data 只允许在 tests 和 smoke examples。
 - 不允许新增任何 guaranteed profitability 或收益保证表述。
+- 联网从不隐式发生（network access is never implicit）：默认离线，必须由 `--allow-network` 或等价开关显式打开。
+- 任何需要拟合的预处理（标准化、截尾、填补、中性化、降维）只能在训练段上拟合；报告超额收益必须写明 benchmark 名称。
 - **评测窗口纪律（2026-07 起）**：`configs/quarantined_windows.json` 定义禁评窗（被烧 holdout 2025-09-01→2026-05-18；冻结新鲜窗 2026-05-19+，正式首读 ≥120 交易日）。可信评测唯一入口 = `scripts/baseline_protocol.py` variant C（守卫 fail-closed）；任何数字引用须带 trust class；信任分级与改进验收规则见 `docs/GOVERNANCE.md`。
 
 ## Code Style / 代码规范
@@ -168,6 +170,7 @@ v1 的理由见 [docs/GOVERNANCE.md](docs/GOVERNANCE.md) §5。证据缺失记 `
 - 每次 attempt 在 `Popen` 前持久化声明产物的 metadata fingerprint；退出码为 0
   仍要求每个 required output 相对该基线产生非空 regular-file 新证据。旧产物未变
   记 `output_evidence_stale`，旧版记录缺基线记 `output_freshness_unknown`，均 fail closed。
+- 任务默认是 research 或 dry-run；浏览器只经 API 取数，从不直接读取 runtime 文件。
 - JobRecord 持久化 `parameters`，否则任何已完成的任务都无法复现、重试或解释。
 
 ## Strategy Workbench / 策略实验室
