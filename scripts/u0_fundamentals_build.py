@@ -24,14 +24,18 @@ import json
 import re
 import zlib
 from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, time
 from pathlib import Path
+from time import sleep
 
 import numpy as np
 import pandas as pd
 
 from quantagent.data.ashare import (disclosures, filing_store, fundamental_events, pit_fundamentals,
                                     slow_characteristics)
+from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
 from quantagent.data.ashare.filing_values import FIELDS, matches
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.ashare.guidance_values import guidance_period, parse_guidance
 from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
@@ -193,8 +197,7 @@ def cmd_audit_sample(args) -> None:
 def cmd_audit_fetch(args) -> None:
     sample = pd.read_parquet(args.root / "vintage_audit" / "sample.parquet")
     jobs = list(zip(sample["announcementId"], sample["document_url"], sample["report_type"]))
-    print(filing_store.fetch_filings(jobs, args.root / "vintage_audit" / "filings.sqlite",
-                                     threads=args.threads, workers=args.workers))
+    guarded_fetch(args, jobs, args.root / "vintage_audit" / "filings.sqlite")
 
 
 def vendor_core(out: Path) -> pd.DataFrame:
@@ -258,16 +261,65 @@ def cmd_audit_compare(args) -> None:
     print(result.groupby(["field", "status"]).size().unstack(fill_value=0))
 
 
-def cmd_fetch_filings(args) -> None:
+def filing_jobs(args) -> tuple[pd.DataFrame, pd.Series]:
+    """(reports in download order, mask of those the registered build needs).
+
+    Needed: Shanghai and Shenzhen periods up to ``--needed-until``. They come first;
+    within each part delisted names, then annual reports, then the rest, newest first.
+    """
     first = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
     first = first[first["report_period"] >= args.since]
     gone = load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"]
-    # delisted names first, then annual reports, then the rest, newest first
-    first = first.assign(_order=np.where(first["symbol"].isin(gone), 0, np.where(first["report_type"].eq("annual"), 1, 2)))
-    first = first.sort_values(["_order", "ann_date"], ascending=[True, False])
-    jobs = list(zip(first["announcementId"], first["document_url"], first["report_type"]))
-    print(filing_store.fetch_filings(jobs, args.root / "_raw" / "filings.sqlite",
-                                     threads=args.threads, workers=args.workers))
+    needed = first["symbol"].str.endswith((".SH", ".SZ")) & (first["report_period"] <= args.needed_until)
+    first = first.assign(_later=~needed, _order=np.where(
+        first["symbol"].isin(gone), 0, np.where(first["report_type"].eq("annual"), 1, 2)))
+    first = first.sort_values(["_later", "_order", "ann_date"], ascending=[True, True, False])
+    return first.drop(columns=["_later", "_order"]), needed.loc[first.index]
+
+
+def guarded_fetch(args, jobs: list, store: Path) -> None:
+    """Download in sessions that keep clear of the morning supervisor; stop on a refusal."""
+    marker = args.root / "_raw" / "HOST_REFUSED.json"
+
+    def paused() -> str | None:
+        return paused_reason(datetime.now(JST), stop_at=args.stop_at)
+
+    def log(message: str) -> None:
+        print(f"{datetime.now(JST).isoformat(timespec='seconds')} {message}", flush=True)
+
+    if args.threads > 8 or args.per_second > 4:
+        raise SystemExit("cninfo downloads are limited to 8 threads and 4 per second")
+    if known := refusal(marker):
+        raise SystemExit(f"the host refused us at {known['at']} ({known['reason']}); {marker} must be "
+                         "removed by hand after that has been looked at")
+    while True:
+        said = None
+        while reason := paused():
+            if reason != said:
+                log(f"PAUSED {reason}")
+            said = reason
+            sleep(60)
+        counts = filing_store.check_store(store)
+        done = filing_store.stored_ids(filing_store.open_store(store))
+        todo = [j for j in jobs if str(j[0]) not in done]
+        log(f"SESSION store check {counts}; skipping {len(jobs) - len(todo)} stored, {len(todo)} to do")
+        if not todo:
+            return
+        try:
+            stats = filing_store.fetch_filings(todo, store, threads=args.threads, workers=args.workers, paused=paused)
+        except HostRefused as exc:
+            record_refusal(marker, str(exc))
+            log(f"HOST_REFUSED {exc}; stopped, will not retry")
+            raise SystemExit(5) from exc
+        log(f"SESSION END {stats}")
+        if not stats["stopped"]:
+            return
+
+
+def cmd_fetch_filings(args) -> None:
+    first, _ = filing_jobs(args)
+    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])),
+                  args.root / "_raw" / "filings.sqlite")
 
 
 def wilson(p: float, n: float, z: float = 1.959964) -> tuple[float, float]:
@@ -461,8 +513,7 @@ def cmd_fetch_notices(args) -> None:
     chosen = pd.concat([mine, check])
     print(f"delisted notices={len(mine)} survivor check={len(check)}")
     jobs = [(a, u, "annual") for a, u in zip(chosen["announcementId"], chosen["adjunctUrl"])]
-    print(filing_store.fetch_filings(jobs, args.root / "_raw" / "notices.sqlite",
-                                     threads=args.threads, workers=args.workers))
+    guarded_fetch(args, jobs, args.root / "_raw" / "notices.sqlite")
 
 
 def read_events(root: Path, kind: str) -> list[dict]:
@@ -695,10 +746,17 @@ def main() -> int:
     parser.add_argument("--version", default=VERSION)
     parser.add_argument("--threads", type=int, default=6)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--per-second", type=float, default=4.0, help="document downloads per second")
+    parser.add_argument("--stop-at", type=time.fromisoformat, default=time(5, 45),
+                        help="fetch: JST weekday time from which nothing is downloaded until the\n"
+                             "morning supervisor has logged that day's end line")
+    parser.add_argument("--needed-until", default="2025-06-30",
+                        help="fetch-filings, build: last SH/SZ report period the registered test needs")
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", default="2017-06-30,2019-04-26,2021-10-29,2024-05-10")
     args = parser.parse_args()
+    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     COMMANDS[args.command](args)
     return 0
 

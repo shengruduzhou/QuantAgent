@@ -6,7 +6,10 @@ in 2021 and is absent from every Eastmoney table.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import sqlite3
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +18,8 @@ import pytest
 
 from quantagent.data.ashare import (
     disclosures,
+    fetch_window,
+    filing_store,
     fundamental_events,
     pit_fundamentals,
     slow_characteristics,
@@ -349,3 +354,81 @@ def test_rating_window_counts_enter_and_leave():
     signal = slow_characteristics.rating_signal(ratings).set_index("available_at")
     assert signal["analyst_reports_90d"].tolist() == [1, 2, 1, 0]
     assert signal["net_rating_changes_90d"].tolist() == [1, 0, -1, 0]
+
+
+# --- downloads keep clear of the morning job and stop when the host refuses -------------------
+
+def _supervisor(tmp_path, log=""):
+    lock = tmp_path / ".catchup_supervisor.lock"
+    lock.touch()
+    (tmp_path / "catchup_supervisor.log").write_text(log)
+    table = tmp_path / "locks"
+    table.write_text("")
+    return lock, table
+
+
+@pytest.mark.parametrize("now,log,allowed", [
+    ("2026-12-23T05:44:59", "", True),
+    ("2026-12-23T05:45:00", "", False),
+    ("2026-12-23T12:00:00", "=== catchup supervisor end 2026-12-22T13:05:07+09:00 ===\n", False),   # yesterday's
+    ("2026-12-23T14:00:00", "=== catchup supervisor end-incomplete 2026-12-23T13:05:07+09:00 ===\n", False),
+    ("2026-12-23T13:06:00", "=== catchup supervisor end 2026-12-23T13:05:07+09:00 ===\n", True),
+    ("2026-12-26T09:00:00", "", True),                                                             # Saturday
+])
+def test_download_window_is_closed_around_the_morning_job(tmp_path, now, log, allowed):
+    _, table = _supervisor(tmp_path, log)
+    reason = fetch_window.paused_reason(pd.Timestamp(now, tz="Asia/Tokyo").to_pydatetime(),
+                                        folder=tmp_path, locks=table)
+    assert (reason is None) is allowed
+
+
+def test_a_held_supervisor_lock_closes_the_window_and_is_never_taken(tmp_path):
+    lock, table = _supervisor(tmp_path)
+    night = pd.Timestamp("2026-12-23T02:00:00", tz="Asia/Tokyo").to_pydatetime()
+    with lock.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert fetch_window.paused_reason(night, folder=tmp_path) == "supervisor lock is held"
+    assert fetch_window.paused_reason(night, folder=tmp_path) is None
+    assert "fcntl" not in Path(fetch_window.__file__).read_text()
+    (tmp_path / ".catchup_supervisor.lock").unlink()
+    assert "cannot read" in fetch_window.paused_reason(night, folder=tmp_path, locks=table)
+
+
+def _fake_host(monkeypatch, answers):
+    calls = []
+
+    def download(url):
+        calls.append(url)
+        answer = answers(len(calls))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(filing_store, "_download", download)
+    return calls
+
+
+JOBS = [(str(i), f"u{i}", "annual") for i in range(40)]
+PAGE = b"<html><body>text</body></html>"
+
+
+@pytest.mark.parametrize("error,limit", [(filing_store.HostRefused("HTTP 403"), 4), (OSError("reset"), 5 + 3)])
+def test_download_stops_when_the_host_refuses(tmp_path, monkeypatch, error, limit):
+    calls = _fake_host(monkeypatch, lambda n: error)
+    with pytest.raises(filing_store.HostRefused):
+        filing_store.fetch_filings(JOBS, tmp_path / "s.sqlite", threads=2, workers=1)
+    assert len(calls) <= limit
+
+
+def test_restart_skips_whole_documents_and_a_pause_stops_requests(tmp_path, monkeypatch):
+    calls = _fake_host(monkeypatch, lambda n: PAGE)
+    store = tmp_path / "s.sqlite"
+    first = filing_store.fetch_filings(JOBS, store, threads=2, workers=1,
+                                       paused=lambda: "stop" if len(calls) >= 10 else None)
+    assert first["stopped"] == "stop" and 10 <= len(calls) <= 12 and first["stored"] == len(calls)
+    assert filing_store.check_store(store) == {"stored": len(calls), "with_error": 0}
+    filing_store.fetch_filings(JOBS, store, threads=2, workers=1)
+    assert sorted(calls) == sorted(url for _, url, _ in JOBS)          # each document asked for once
+    with sqlite3.connect(store) as db:
+        db.execute("UPDATE filings SET text_z = substr(text_z, 1, 6) WHERE announcement_id = '3'")
+    with pytest.raises(zlib.error):
+        filing_store.check_store(store)

@@ -20,6 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from quantagent.data.ashare.fetch_window import JST, paused_reason
 from quantagent.data.ashare.fundamental_sources import (
     CNINFO_CATEGORIES,
     CninfoDisclosureSource,
@@ -185,6 +186,8 @@ def main() -> int:
         cmd.add_argument("--end", default=dt.date.today().isoformat())
         cmd.add_argument("--master", default=DEFAULT_MASTER)
     args = parser.parse_args()
+    if args.command == "crawl-announcements" and (reason := paused_reason(dt.datetime.now(JST))):
+        raise SystemExit(f"not now: {reason}")        # cninfo belongs to the morning job
     return 1 if args.func(args) else 0
 
 
