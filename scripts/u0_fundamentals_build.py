@@ -587,6 +587,8 @@ def cmd_events(args) -> None:
               "revised_periods": int(len(span)),
               "vendor_date_is_last_notice": round(float(span["ann_date"].eq(span["max"]).mean()), 4),
               "vendor_date_is_first_notice": round(float(span["ann_date"].eq(span["min"]).mean()), 4)}
+    vendor, counts["vendor_rows_moved_to_last_notice"] = fundamental_events.date_at_last_notice(
+        vendor, span.set_index(["symbol", "report_period"])["max"], sessions)
     mine = read[read["symbol"].isin(gone)].copy()
     counts["delisted_notices_read"] = int(len(mine))
     counts["excluded_delisted_notice_without_period"] = int(mine["report_period"].isna().sum())

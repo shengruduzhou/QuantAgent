@@ -66,3 +66,19 @@ def rating_events(rows: Iterable[dict], by_code: dict[str, str], sessions) -> pd
     out["available_at"] = next_session(out["ann_date"], sessions)
     out["quality_status"] = np.where(received.isna(), "NO_RECEIVED_DATE", "OK")
     return out
+
+
+def date_at_last_notice(vendor: pd.DataFrame, last_notice: pd.Series, sessions) -> tuple[pd.DataFrame, int]:
+    """Date each vendor guidance row no earlier than the last notice of its period.
+
+    The vendor keeps one row per period. Where a period had several notices, that row
+    may show the revised amounts under the first notice's date; the later date cannot
+    make them visible too early. ``last_notice`` is keyed by (symbol, report_period).
+    """
+    vendor = vendor.reset_index(drop=True)
+    last = pd.Series(last_notice.reindex(pd.MultiIndex.from_frame(
+        vendor[["symbol", "report_period"]])).to_numpy(), index=vendor.index)
+    behind = last > vendor["ann_date"]
+    vendor["ann_date"] = vendor["ann_date"].mask(behind, last)
+    vendor["available_at"] = next_session(vendor["ann_date"], sessions)
+    return vendor, int(behind.sum())

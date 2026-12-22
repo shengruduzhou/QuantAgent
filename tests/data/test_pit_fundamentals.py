@@ -356,6 +356,19 @@ def test_rating_window_counts_enter_and_leave():
     assert signal["net_rating_changes_90d"].tolist() == [1, 0, -1, 0]
 
 
+def test_vendor_guidance_is_dated_at_the_last_notice_of_its_period():
+    period = pd.Timestamp("2017-12-31")
+    vendor = pd.DataFrame({"symbol": ["A", "B", "C"], "report_period": period,
+                           "ann_date": pd.to_datetime(["2018-01-10", "2018-03-01", "2018-01-10"]),
+                           "available_at": pd.NaT, "profit_lower": [1.0, 2.0, 3.0]})
+    last = pd.Series(pd.to_datetime(["2018-02-27", "2018-02-01"]),
+                     index=pd.MultiIndex.from_tuples([("A", period), ("B", period)]))
+    dated, moved = fundamental_events.date_at_last_notice(vendor, last, SESSIONS)
+    assert moved == 1
+    assert dated["ann_date"].dt.strftime("%m-%d").tolist() == ["02-27", "03-01", "01-10"]   # never earlier
+    assert (dated["available_at"] > dated["ann_date"]).all()
+
+
 # --- downloads keep clear of the morning job and stop when the host refuses -------------------
 
 def _supervisor(tmp_path, log=""):
