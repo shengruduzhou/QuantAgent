@@ -111,7 +111,8 @@ scored run is fixed, disclosed and re-run with the same parameters.
   specific variance, with identical half-lives, Newey-West, structural, shrinkage and
   regime steps. Matched machinery isolates the value of the factor structure.
 - **LW** Ledoit & Wolf (2004) shrinkage to a scaled identity on the trailing 252 daily
-  returns (suspended days 0; days before listing filled with the index return), × h.
+  returns (suspended days 0; sessions before the 21st after listing filled with the index
+  return, see amendment A1), × h.
 - Reference only, not gated: **HS**, zero-mean EWMA (half-life 84) variance of each
   portfolio's own pro-forma trailing 252 returns. It gives no covariance matrix.
 
@@ -192,3 +193,12 @@ with T ≈ 1,859 / 371 / 92 and κ ≈ 6 / 5 / 4, SE(b) ≈ 0.026 / 0.052 / 0.09
 - Diebold & Mariano (1995), Comparing Predictive Accuracy, *JBES* 13(3), 253–263.
 - Politis & Romano (1994), The Stationary Bootstrap, *JASA* 89(428), 1303–1313.
 - Jegadeesh (1990), Evidence of Predictable Behavior of Security Returns, *J. Finance* 45(3), 881–898.
+
+## 11. Amendments
+
+- **A1 (2026-12-22, before any model or baseline had been run on a scored date).** The LW fill
+  originally covered only the days before listing, which would have left post-IPO limit chains
+  in the baseline's window while the model ignores a name's first 20 sessions. The baseline now
+  gets the same IPO rule. This can only help the baseline. Up to this point the model code had
+  been run once on the burn-in segment (ending 2017-12-29) to check that it executes; no
+  portfolio was formed and no forecast was scored.
