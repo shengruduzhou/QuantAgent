@@ -84,12 +84,6 @@ def test_evidence_store_round_trip(tmp_path):
     assert quality["pit_violation_count"] == 0
 
 
-
-
-
-
-
-
 def test_evidence_quality_report_counts_duplicates_missing_columns_and_pit():
     frame = pd.DataFrame(
         [

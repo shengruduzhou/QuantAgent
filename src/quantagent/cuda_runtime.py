@@ -8,7 +8,6 @@ falling back to CPU when a caller required CUDA.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 from typing import Any
@@ -103,23 +102,4 @@ def format_cuda_diagnostic(probe: dict[str, object]) -> str:
     return "CUDA diagnostic: " + "; ".join(details)
 
 
-def write_cuda_diagnostic(path: str | os.PathLike[str], torch_module: Any | None = None) -> Path:
-    """Write a JSON CUDA diagnostic file and return its path."""
-
-    import json
-
-    output = Path(path)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(cuda_runtime_probe(torch_module), ensure_ascii=False, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
-    return output
-
-
-__all__ = [
-    "configure_cuda_environment",
-    "cuda_runtime_probe",
-    "format_cuda_diagnostic",
-    "write_cuda_diagnostic",
-]
+__all__ = ["configure_cuda_environment", "cuda_runtime_probe", "format_cuda_diagnostic"]

@@ -24,10 +24,6 @@ import pytest
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
 def test_qlib_symbol_helpers_align_with_akshare_suffix_style():
     from quantagent.data.v7_auto_range import from_qlib_instrument, standard_a_symbol, to_qlib_instrument
 

@@ -83,43 +83,6 @@ def build_hold_band_weights(
     )
 
 
-def build_regime_hold_band_weights(
-    predictions: pd.DataFrame,
-    *,
-    config_map: dict[str, HoldBandConfig],
-    regime_by_date: pd.Series,
-    default_regime: str = "sideways",
-    trade_dates: list[pd.Timestamp] | None = None,
-    eligibility_columns: tuple[str, ...] = ("is_st", "is_suspended", "is_limit_up"),
-) -> pd.DataFrame:
-    """Hold-band weights with regime-conditional band parameters.
-
-    ``regime_by_date`` maps trade_date -> regime label and must itself be PIT
-    safe.  If regime configs use different ``delay_days`` values, the returned
-    frame is labelled ``mixed`` and is intentionally rejected by the strict
-    simulator.
-    """
-    if default_regime not in config_map:
-        raise ValueError(f"config_map missing default regime '{default_regime}'")
-    regimes = regime_by_date.copy()
-    regimes.index = pd.to_datetime(regimes.index)
-    score_column = config_map[default_regime].score_column
-
-    def cfg_for(date: pd.Timestamp) -> HoldBandConfig:
-        return config_map.get(
-            str(regimes.get(date, default_regime)),
-            config_map[default_regime],
-        )
-
-    return _build_weights(
-        predictions,
-        cfg_for,
-        score_column,
-        trade_dates,
-        eligibility_columns,
-    )
-
-
 def _build_weights(
     predictions: pd.DataFrame,
     cfg_for_date,
@@ -196,23 +159,10 @@ def _build_weights(
     return weights
 
 
-def turnover_stats(weights: pd.DataFrame) -> dict[str, float]:
-    """One-sided daily turnover of a target-weight matrix."""
-    if weights.empty or len(weights) < 2:
-        return {"mean_daily_turnover": 0.0, "max_daily_turnover": 0.0}
-    delta = weights.diff().abs().sum(axis=1).iloc[1:] / 2.0
-    return {
-        "mean_daily_turnover": float(delta.mean()),
-        "max_daily_turnover": float(delta.max()),
-    }
-
-
 __all__ = [
     "SIGNAL_DATE_SEMANTICS",
     "EXECUTION_DATE_SEMANTICS",
     "MIXED_DATE_SEMANTICS",
     "HoldBandConfig",
     "build_hold_band_weights",
-    "build_regime_hold_band_weights",
-    "turnover_stats",
 ]

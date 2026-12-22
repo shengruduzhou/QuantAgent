@@ -121,30 +121,6 @@ def resolve_akshare_market_fetch_range(
     return V7ResolvedDateRange(start_date=fallback_start, end_date=resolved_end, source="five_year_fallback", notes=tuple(notes))
 
 
-def list_qlib_feature_symbols(
-    provider_uri: str | Path,
-    *,
-    include_indices: bool = False,
-    max_symbols: int = 0,
-) -> tuple[str, ...]:
-    features_root = Path(provider_uri).expanduser() / "features"
-    if not features_root.exists():
-        return ()
-    symbols: list[str] = []
-    for path in sorted(features_root.iterdir(), key=lambda p: p.name.lower()):
-        if not path.is_dir():
-            continue
-        name = path.name.lower()
-        if not include_indices and (name.startswith("sh000") or name.startswith("sz399")):
-            continue
-        if not name.startswith(("sh", "sz", "bj")):
-            continue
-        symbols.append(from_qlib_instrument(name))
-        if max_symbols and len(symbols) >= max_symbols:
-            break
-    return tuple(symbols)
-
-
 def _read_market_manifest_range(lake_root: str | Path | None) -> V7ResolvedDateRange | None:
     if lake_root is None:
         return None

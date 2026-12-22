@@ -471,29 +471,6 @@ def suspension_mask(frame: pd.DataFrame, symbol_column: str = "symbol") -> pd.Se
     return (frame["volume"].fillna(0) == 0) & (frame["close"] == prev_close)
 
 
-def tradable_universe(
-    frame: pd.DataFrame,
-    nav: float | None = None,
-    min_amount_20d_rmb: float = 5e7,
-    exclude_st: bool = True,
-    exclude_suspended: bool = True,
-    exclude_listed_days_lt: int = 250,
-    symbol_column: str = "symbol",
-) -> pd.Series:
-    """Per-row boolean mask. True when the row is eligible to be bought today."""
-    mask = pd.Series(True, index=frame.index)
-    if "amount_mean_20d" in frame.columns:
-        mask &= frame["amount_mean_20d"].fillna(0.0) >= min_amount_20d_rmb
-    if exclude_st and "is_st" in frame.columns:
-        mask &= ~frame["is_st"].fillna(False)
-    if exclude_suspended:
-        mask &= ~suspension_mask(frame, symbol_column)
-    if exclude_listed_days_lt and "listed_days" in frame.columns:
-        mask &= frame["listed_days"].fillna(0) >= exclude_listed_days_lt
-    mask &= ~limit_up_mask(frame, symbol_column)
-    return mask
-
-
 @dataclass
 class TPlusOnePosition:
     """Track shares bought today (frozen) vs available for sale."""
