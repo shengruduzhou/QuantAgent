@@ -67,5 +67,5 @@ $PY -c "import quantagent; print(quantagent.__file__)"   # must print the worktr
 
 - Raw audit material: `runtime/archives/audits/cycle<N>/` (gitignored).
 - Conclusions: `docs/ROADMAP.md`, `docs/RESEARCH.md`, `docs/DATA.md`, `docs/audits/HISTORY.md`,
-  `docs/research/ledgers/`, `docs/research/preregistrations/`, ADRs.
+  `docs/research/ledgers/`, `docs/research/preregistrations/`.
 - Every quoted number: {window, trial count N, trust class, artifact path}.

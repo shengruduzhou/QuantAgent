@@ -85,7 +85,7 @@
    （`$QUANTAGENT_HOME/state/trial_ledger.jsonl`，append-only、哈希链、跨进程锁、校验失败即拒绝计数）；
    三条命令在计算**之前**于同一把锁内读取前序 N 并预留本次试验（崩溃的运行照样计数，并发运行不会互相漏计），
    逐试验结果入账（含对照、失败与拒绝），DSR 用 `历史基线 + 已入账 + 本次`；`prior_family_trials` 为必填参数。
-   **仍未完成（open）**：GP 符号回归 / LLM 公式脚本 / 非 RD 的 `synthesize_factors`（`--legacy-ga`）各族尚未入账；
+   **仍未完成（open）**：非 RD 的 `synthesize_factors`（`--legacy-ga` 符号 GA）尚未入账（LLM 公式脚本已在 Cycle 33 删除）；
    Stage-4 `ExperimentLedger`（无 CLI 调用方）与 `TrialLedger` 待统一为一个台账；台账被截断/整体删除后仍能校验通过
    （计数可下降）——需要外部高水位标记；RD-Agent `begin_run(planned_trials=0)` 在并发时不预留，存在竞态。
 5. **退役 v7 银层面板。** 约 89 处引用改为经 `quant_paths` 的单一常量指向 U0/r29，随后归档。
@@ -108,18 +108,15 @@
 
 ## P2 — 工程 / Engineering
 
-0. **测试卫生（Cycle 32）**：全量测试会按 cwd 创建 `runtime/paper/fresh_blind/SHADOW_TEST_PROTOCOL.md`（与真文件逐字节相同）
-   和 `runtime/reports/v8/llm_hybrid_stock_pool/`；在主检出跑即写真 `runtime/`。定位写入者并改到 tmp。
-   另：`test_folds_never_reach_a_quarantined_label_window` 单测 60 分钟待剖析；OMS `history_of` 索引（4e51a78）
-   缺防退化测试（计数全量扫描或大账本计时）。
-
-1. **62 个无引用的 CLI 命令**及只由它们到达的 51 个模块（themes/*、fundamental/*、models/v7_*、
-   services/v7_pipeline_service、backtest/engine.py，约 13K 行）：先隐藏 + 弃用警告，确认无人手工使用后删除。
+1. **已完成（Cycle 33）**：删除无入口可达的命令、脚本与模块（方法与取回方式见 `docs/audits/HISTORY.md`）；测试在仓库
+   目录树内写文件即失败；隔离折测试 801 s → 5 s；OMS `history_of` 有防退化测试。
+   **仍待决定**：`train-deep-alpha-v7`（runtime 无任何 deep 产物，但 predictor 与 UI 适配器引用它）；
+   `train-v8-deep --feature-policy core30` 的数据集在仓库内没有生产者。
 2. v7/v8 后缀的 CLI 模块改为领域名并保留别名（JobRunner 命令 ID 不变）。
 3. 因子计算改为直接输出宽表 float32（长表 object 列占用约 33×内存）。
 4. 单一证券主表加载器（现有 4 份，8 个 U0 脚本读的是没有退市日期的那份）；北交所单位错误簇隔离；
    行业图改为 PIT。
-5. UI：选择运行（selection runs）没有生产者，相关页面要么接上要么删除；模型 → 回测 → 纸面的跳转；
+5. UI：选择运行（selection runs）没有生产者（最后一个命令已在 Cycle 33 删除），相关页面与 `adapters/selection.py` 要么接上要么删除；模型 → 回测 → 纸面的跳转；
    约 7.9K 行遗留全局 CSS 逐类清理；market_playbooks v1/v2/v3 合并。
 6. cron：删除从未运行的做T 资金流行与空转的回填行（用户 crontab）；决定 stage10 去留。
 7. `runtime/` 约 40 GB 可再生/过期数据的清理清单（需用户批准，见归档目录）。

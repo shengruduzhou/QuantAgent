@@ -3,7 +3,15 @@
 每轮审计一段：发现了什么、修了什么、留下什么。逐岗原始报告不再保存在工作树中；
 **任何已删除的文件都可用 `git show 2c4e296:<原路径>` 取回**（2c4e296 = Round 31 之前的
 `main`，本地另有标签 `round31-pre-consolidation`）。Round 31 的完整审计证据（六岗报告、
-复现测试、基准日志）保存在 `runtime/archives/audits/round31/`。
+复现测试、基准日志）保存在 `runtime/archives/audits/round31/`。Cycle 33 删除的文件用 `git show cd3c247:<原路径>` 取回。
+本文件、`docs/research/ledgers/` 与 `docs/governance/evidence/` 是历史记录，其中的路径指向当时的 commit，可能已不存在。
+
+## Cycle 33（2026-12-22 起）— 删除不可达代码与重复文档
+
+从 JobRunner 白名单、FastAPI 路由、crontab、CI 与规范脚本出发重建符号级引用图（含 lazy import、字符串模块路径、
+`python -m`、subprocess argv），tests / docs 不算引用；分层删除，每层后跑测试。Round 31 的"62 个无引用命令"复核为 61 个
+CLI 命令 + 4 个 v8 命令。图看不到 `globals()` 注册，所以 `alpha101` 与 `cicc_high_freq` 的因子函数靠注册表逐项比对
+（195 个因子前后一致）。被否决的做法：先隐藏 + 弃用警告（仓库所有者已授权直接删除，且可从 git 取回）。
 
 ## Cycle 32（2026-11-25）— 多 agent 组织落地；FRESH 补数修复；"数据当前"≠"管道恢复"
 
@@ -172,7 +180,7 @@ RL 预注册 DO NOT ENABLE；E1 非线性 +0.0126 IC（t 3.51，毛）。
 四引擎复合回放（canonical / paper / streaming / legacy）0 个无法解释的经济差异；修复重复
 execution_id 记两次、手续费费用化、wall-clock 回退改写 T+1 结算日、fsync 失败断链、
 corporate action 只改 portfolio 不写 canonical（DEF-020）、无行情持仓按零计价（DEF-021）、
-基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。证据 JSON 保存在 `docs/architecture/`。
+基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。证据 JSON 保存在 `docs/architecture/`（需求台账由 `scripts/phase2_ledger.py --json` 输出，不入库）。
 
 ## 更早（2026-05 → 07）
 

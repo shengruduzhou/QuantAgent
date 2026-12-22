@@ -87,7 +87,25 @@
 
 ## 5. 委员会与人工门 / Council and human gate
 
-Decision Council v2（11 岗、四阶段）由 `services.quant_api.services.council` 单一 registry
-固定，是**确定性规则**，不调用 LLM。证据缺失记 `unknown`，永远不记 `pass`；人工推翻需
-author + 理由，写入 append-only `council_overrides.jsonl`。细节见
-[ADR-004](architecture/adr-004-council-v2-company-protocol.md)。
+Decision Council v2 由 `services.quant_api.services.council` 单一 registry 固定（角色顺序、阶段、veto scope、
+阈值与 `policyFingerprint`），是**确定性规则**，不调用 LLM。11 岗、四阶段：
+
+1. Data admission：`data_acquisition / data_quality / microstructure`；
+2. Research validation：`factor_integrity / model_validation / fusion_search`；
+3. Portfolio delivery：`portfolio_risk / execution_realism`；
+4. Independent decision：`challenger / compliance / governance`。
+
+- 晋级阈值：PBO ≤ 0.25、DSR ≥ 0.95、SPA p ≤ 0.05。这是平台自定口径，不是行业标准。
+- 每个角色只在 `vetoScope` 内否决；governance 必须汇总前十岗，任一前置 `blocked` 或 `unknown` 时不得给出 `pass`。
+- 每条裁决附带 `evidence`（实际读取的字段）。**证据缺失记 `unknown`，永远不记 `pass`**：不阻塞研究，但
+  `eligibleForHumanGate=false`；`liveEligible` 在本层永远为 false。
+- 对照组或单因子胜出是有效的负面研究结论，不是可晋级策略，必须阻止 promotion。
+- 人工可推翻任一角色，须带 author + 至少 8 字理由，写入 `runtime/jobs/**/council_overrides.jsonl` append-only
+  日志；原裁决与推翻记录并列保存，代码中没有删除路径。`unknown → pass` 不被接受：理由文本不能制造缺失证据。
+- 每条 override 冻结 `protocolVersion / policyFingerprint / candidateId / subjectContentHash / findingHash /
+  originalVerdict`，任一变化即 stale，只作历史展示。
+
+**为什么 v2 取代七岗的 v1（2026-08-27）**：v1 固定七个角色，Strategy preflight 又另有一套八角色 ID，两套契约
+互相漂移；v1 的 override 只按 run + role 生效，候选、产物或阈值变化后，历史人工改判会被错误套用到新裁决。
+v1 记录仍可读，但不参与 v2 effective decision。用 LLM 生成裁决的方案被否决，因为自然语言判断不可复核；
+LLM 若接入，只能作为提出可检验假设的额外挑战者，不得持有否决权。

@@ -2,22 +2,14 @@
 
 ## 项目目的 / Project Purpose
 
-QuantAgent 是面向 A 股散户现实约束的 PIT quant research system（历史代号 V7/V8 仍出现在部分模块与命令名中，属兼容命名）。仓库不是 toy LLM trading demo，不提供 financial advice，不承诺收益。研究输出必须经过测试、回测、风控、paper trading 和 live-readiness reporting，才允许讨论任何 live execution path。
+QuantAgent 是面向 A 股散户现实约束的 PIT quant research system（部分命令名带 V7/V8 后缀，只是兼容命名）。仓库不是 toy LLM trading demo，不提供 financial advice，不承诺收益。研究输出必须经过测试、回测、风控、paper trading 和 live-readiness reporting，才允许讨论任何 live execution path。
 
-当前状态：**RESEARCH / NOT LIVE READY**；系统实际架构见 `docs/ARCHITECTURE.md`，研究结论见
-`docs/RESEARCH.md`，优先级见 `docs/ROADMAP.md`。覆盖范围：
+当前状态：**RESEARCH / NOT LIVE READY**。实际架构与每个概念的权威实现见 `docs/ARCHITECTURE.md`，研究结论见
+`docs/RESEARCH.md`，优先级见 `docs/ROADMAP.md`。
 
-- Point-in-Time financial provider (TuShare / AkShare) + local Parquet/CSV cache。
-- Evidence layer (`data/ingestion` 的 `DailyEvidenceJob` / `PolicyIngestor` / `EvidenceStore`，`data/evidence.canonical.EvidenceRecord`)；每条 `EvidenceRecord` 必须带 source、published_at、available_at、raw_hash 和 confidence。
-- Qlib CN market panel、technical features、label generation、training slices、backtest base。
-- Dynamic theme discovery、industry chain graph、stock pool hard gate。
-- Fundamental due diligence、Financial Fraud Risk、News Credibility、Intrinsic Valuation。
-- Multi-horizon Alpha: 1 / 5 / 20 / 60 / 120 / 126 days。**不存在已验证的生产模型**：`configs/production_blend.json`（v8.9 FT-Transformer sleeves）被标注为
-`historical_unvalidated`——训练于被证伪的 v7 银层面板与前视 ST 宇宙，且 PBO 0.886（likely_overfit）；
+**不存在已验证的生产模型**：`configs/production_blend.json`（v8.9 FT-Transformer sleeves）标注为
+`historical_unvalidated`，训练于被证伪的 v7 银层面板与前视 ST 宇宙，且 PBO 0.886（likely_overfit）；
 在认证 r29 数据上重训并通过 `docs/GOVERNANCE.md` 全部闸门之前不得用于决策。
-- Purged walk-forward CV、model artifacts、metrics、acceptance gates。
-- A-share execution simulation：T+1、limit-up/down、suspension、ST、lot size、volume cap、slippage、cost、partial fills、failed order audit。
-- QMT execution-preparation（`execution/qmt_gateway.py`，安全契约占位，无生产构造点）、Risk Gate、Kill Switch、Reconciliation。
 
 ## A 股安全约束 / A-share Safety Constraints
 
@@ -38,58 +30,40 @@ QuantAgent 是面向 A 股散户现实约束的 PIT quant research system（历�
 - 新增财务字段必须同时定义 `report_period`、`ann_date`、`available_at`，否则不能进入 PIT cache。
 - Optional dependencies must degrade gracefully；real-data commands must report actionable install/setup errors。
 - 优先做 wrappers、adapters、integration seams，不删除仍被引用的 SOTA components。
-- 删除 unused code 或 obsolete `.md` 前，必须证明未被 imports、CLI、JobRunner 白名单、crontab、tests、README、AGENTS 或 docs 引用（Round 31 的可达性方法见 `docs/audits/HISTORY.md`）。
+- 删除 unused code 或 obsolete `.md` 前，必须证明未被 imports（含 lazy import 与 `globals()` 注册）、CLI、JobRunner 白名单、crontab、CI、tests、README、AGENTS 或 docs 引用；只被 tests / docs 引用的生产代码不算在用。
 - **文档只有一套**：README、AGENTS、CLAUDE 与 `docs/{ARCHITECTURE,DATA,GOVERNANCE,OPERATIONS,RESEARCH,ROADMAP,UI}.md`、
-  `docs/audits/HISTORY.md`、`docs/research/ledgers/`、`docs/research/preregistrations/`、ADR。新结论写进对应文档，
+  `docs/audits/HISTORY.md`、`docs/research/ledgers/`、`docs/research/preregistrations/`、`docs/governance/evidence/`、`docs/quant_foundations_external_sources.md`。新结论写进对应文档，
   不再新建每轮审计目录或根目录报告；审计原始材料放 `runtime/archives/audits/<round>/`。
 - 所有 silver / gold artifact 必须伴随一份 `<lake_root>/manifests/<dataset>.json`（`quantagent.data.manifest.DataManifest`）。
-- 大数据/模型/报告默认写入仓库下 `runtime/`（Windows 为 `E:\Project\QuantAgent\runtime\`），通过 `QUANTAGENT_HOME` 环境变量覆盖；测试会把它指向临时目录，测试不得写真实 runtime。`quantagent.config.paths.quant_paths` 是单一来源。
-
-## Institutional Workstation VNext / 一体式工作站
-
-- Web product 只维护 `apps/quant-ui/src/vnext` shell 与其注册页面；禁止恢复 legacy shell、第二套路由或第二套 backend/schema。
-- 决策总览与训练实验室是所有 domain page 的结构基线：`WorkbenchHeader`、最多 6 项的 `WorkbenchMetricStrip`、可审计主画布、右侧 evidence/operation inspector、底部全局 Operations Dock。
-- Night / dawn / day 必须共享同一 semantic token；图表统一经过 `EChart` theme adapter，禁止页面写死只在深色模式可读的轴线、tooltip 或 dataZoom 配色。
-- Empty state 必须解释缺少的 artifact、保持的安全状态和下一步操作；不得留下大面积无说明空白，也不得用 mock/fabricated metric 填空。
-- 回测主上下文只能单选；多实验进入独立 Compare，最多 4 项。模型/因子比较最多 4 项，避免视觉拥挤和指标来源混合。
-- 因子发现沿用现有 `synthesize-factors-v7` 与统一 JobRunner：证据 → 受限 DSL → schema → PIT/leakage → compute → IC/decay/correlation/regime → portfolio impact → human review → registry gate。LLM 与 network 均需显式、分离确认。
-- K 线和时序图遵循人类操作契约：滚轮只缩放、左键拖拽只平移、slider 可直接调整窗口，键盘提供 pan/zoom/latest/all；React rerender 后保留手动窗口。
-- Help 永远留在 QuantAgent 内；vn.py / VeighNa 仅作为 version-pinned design and capability audit source，不把产品帮助入口跳到外部网站。
-- 大型 TickFlow/runtime 文件保持服务器侧：网页只提交受限 Runtime 路径；coverage/duplicate scan、quarantine transfer、DataRecorder 与 cleanup 都必须内存有界、可取消、可审计。
+- 大数据/模型/报告默认写入仓库下 `runtime/`，通过 `QUANTAGENT_HOME` / `QUANTAGENT_DATA_ROOT` 环境变量覆盖；测试把它指向临时目录，测试在仓库目录树内写任何文件都会失败（`tests/repo_write_guard.py`）。`quantagent.config.paths.quant_paths` 是单一来源。
 
 ## Real-Data Commands / 真实数据命令
 
-```powershell
+`quantagent --help` 列出全部命令。最终收益数字只出自 `scripts/baseline_protocol.py`，下面的命令只产出候选。
+
+```bash
 quantagent storage-info-v7 --ensure
-quantagent setup-qlib-v7 --region cn                      # 仅打印官方下载命令
-quantagent setup-qlib-v7 --region cn --run --allow-community-fallback   # 若 pyqlib 已装则直接下载
-quantagent download-qlib-v7 --target-dir E:\Project\QuantAgent\runtime\data\raw\qlib\cn_data --region cn
-quantagent check-qlib-v7 --provider-uri E:\Project\QuantAgent\runtime\data\raw\qlib\cn_data --symbols 600519.SH
-quantagent build-market-panel-v7 --provider-uri E:\Project\QuantAgent\runtime\data\raw\qlib\cn_data --symbols 600519.SH --start-date 2020-01-01 --end-date 2026-05-15
+quantagent setup-qlib-v7 --region cn                # 只打印官方下载命令；加 --run 才下载
+quantagent check-qlib-v7 --provider-uri <qlib> --symbols 600519.SH --raw-amount-field <field> --volume-scale-to-shares <n>
+quantagent build-market-panel-v7 --provider-uri <qlib> --symbols ... --start-date ... --end-date ... --raw-amount-field <field> --volume-scale-to-shares <n>
 quantagent build-akshare-v7 --symbols 600519.SH,000858.SZ --start-date 2020-01-01 --end-date 2026-05-15 --allow-network
-quantagent build-valuation-v7 --as-of-dates 2026-05-15 --symbols 600519.SH,000001.SZ --allow-network   # historical infrastructure probe only; research universes must be governed PIT inputs
-quantagent build-labels-v7 --market-panel E:\Project\QuantAgent\runtime\data\v7\silver\market_panel\market_panel.parquet
+quantagent build-valuation-v7 --as-of-dates 2026-05-15 --symbols 600519.SH --allow-network   # infrastructure probe only; research universes must be governed PIT inputs
+quantagent build-labels-v7 --market-panel ... --label-convention delay1 --market-calendar ...
 quantagent build-training-dataset-v7 --market-panel ... --labels ... --fundamentals-root ...
-quantagent train-alpha-v7 --dataset ...
-quantagent train-alpha-v7 --dataset ... --model lightgbm           # real LightGBM, fail-loud if missing
-quantagent train-alpha-v7 --dataset ... --model xgboost --allow-model-downgrade   # ridge fallback only with the flag
+quantagent train-alpha-v7 --dataset ... --model lightgbm            # fail-loud if missing; ridge fallback only with --allow-model-downgrade
 quantagent train-deep-alpha-v7 --dataset ... --horizons 1,5,20,60,120,126
 quantagent predict-alpha-v7 --model-dir ... --feature-dataset ...
 quantagent build-target-weights-v7 --predictions ... --market-panel ... --sector-map ...
-quantagent run-real-training-v7 --market-panel ... --labels ... --fundamentals-root ...
 quantagent run-full-real-training-v7 --market-panel ... --labels ... --sector-map ...   # dataset → train → predict → target_weights → backtest
+quantagent run-strict-a-share-backtest-v8 --target-weights-path ... --market-panel-path ...
 quantagent evaluate-alpha-v7 --metrics ... --paper-report ...
-quantagent walk-forward-backtest-v7 --target-weights ... --market-panel ...
-quantagent walk-forward-backtest-v7 --predictions ... --market-panel ... --sector-map ...   # optimiser runs first
-quantagent paper-trade-v7 --target-weights ... --market-panel ...
 quantagent v7-live-readiness-report --metrics ... --paper-report ...
 ```
 
-Qlib CN official command:
-
-```powershell
-python scripts/get_data.py qlib_data --target_dir ~/.qlib/qlib_data/cn_data --region cn
-```
+Qlib bundle 没有统一的成交额字段与成交量比例：`--raw-amount-field`（未复权成交额，CNY）与
+`--volume-scale-to-shares` 必须来自对该 bundle 的核验，不得猜测。换算为
+`raw OHLC = Qlib OHLC / factor`、`volume(股) = Qlib volume × factor × volume_scale_to_shares`；
+参数通过校验不代表数据达到 production-ready。
 
 ## Acceptance Gates / 验收门槛
 
@@ -129,19 +103,10 @@ Model 不能标记 production-ready，除非：
   SZSE 有简称变更登记）算 BLOCKED，不算通过。
 - 详见 `docs/DATA.md`。
 
-## Core Modules / 核心模块
-
-- `quantagent.config.paths` — 统一 `E:\Project\QuantAgent\runtime\` 存储布局，环境变量 `QUANTAGENT_HOME` / `QUANTAGENT_DATA_ROOT` 覆盖。
-- `quantagent.training.splitters` — expanding / rolling / purged / chronological 走式 walk-forward 切分。
-- `quantagent.factors.expr` — Alpha101-style 符号化因子 DSL，`Rank(TsMean(Returns(Close, 1), 5))`，零 lookahead 测试覆盖。
-- `quantagent.models.ft_transformer` — FT-Transformer 表格架构（PyTorch 可选）。
-- `quantagent.training.ft_transformer_trainer` — FT-Transformer trainer（AMP / checkpoint resume / 时序 validation 切分）。
-- `quantagent.cli.v7_storage` — `storage-info-v7` / `setup-qlib-v7`。
-
 ## Testing Commands / 测试命令
 
 ```bash
-AI_quant_venv/bin/python3 -m pytest tests/ -q          # 全量约 8 分钟
+AI_quant_venv/bin/python3 -m pytest tests/ -q          # 全量
 AI_quant_venv/bin/python3 -m compileall -q src services scripts
 (cd apps/quant-ui && npx tsc --noEmit && npx vitest run)
 git diff --check
@@ -152,21 +117,13 @@ git diff --check
 - Qlib：行情、technical factors、label generation、training slices、backtest base。
 - TuShare / AkShare：财务报表、财务指标、估值字段、公告披露日期。
 - TradingView public pages：sentiment / attention context，不作为基本面或行情真值。
-- Policy、announcement、news 原文必须保留 `source / published_at / available_at / raw_hash / confidence` 并进入 `EvidenceStore`。
+- Policy、announcement、news 原文必须保留 `source / published_at / available_at / raw_hash / confidence`，以 `EvidenceRecord` 进入 `EvidenceStore`。
 
-## ATLAS 设计系统 / Design System
+## Web 工作站 / Workstation
 
-- `apps/quant-ui/src/vnext/styles/tokens.css` 是**唯一** semantic 颜色/字号/间距/动效
-  来源，三主题（night / dawn / day）定义同一套 token 名。页面禁止写死 hex；
-  缺少的颜色先补进 tokens，再在页面使用。
-- 颜色语义分三族，互不重叠：`ui.*`（交互与系统态：azure / violet / cyan / amber）、
-  `status.*`（治理裁决：emerald / amber / crimson）、`market.*`（A 股涨跌：**红涨绿跌**）。
-  market 色只用于价格与收益数字单元格；status 色必须带文字标签。
-- `foundation.css` 提供七个基础原语：`atlas-surface`（可带 `data-rail` 信号轨）、
-  `atlas-eyebrow`、`atlas-figure`、`atlas-chip`、`atlas-grid`、`atlas-meter`、
-  `atlas-empty`。新页面优先组合这些原语，不要新造一套。
-- 图表颜色统一取 `useVNextChartPalette()` 的 `series` / `primary` / `agent` 等，
-  与 `--viz-*` token 一一对应；禁止页面内写死只在深色下可读的配色。
+`docs/UI.md` 是工作站（外壳、设计 token、图表交互、空状态、缺失字段）规则的唯一正文，对 `apps/quant-ui/**`
+与 `services/quant_api/**` 的改动**有约束力**，改动前必读。最重要的三条：只维护 VNext 外壳；不用 mock 或
+推测值填补缺失；做 T 一律标注 T+1，不得写成 T+0。
 
 ## 因子融合工场 / Alpha Foundry（ATLAS L2）
 
@@ -183,25 +140,9 @@ git diff --check
 
 ## 决策议事会 / Decision Council（ATLAS L5）
 
-- 当前唯一协议为 **Council v2（11 岗、四阶段）**：
-  `data_acquisition / data_quality / microstructure` →
-  `factor_integrity / model_validation / fusion_search` →
-  `portfolio_risk / execution_realism` →
-  `challenger / compliance / governance`。角色顺序、阶段、阈值与
-  `policyFingerprint` 由 `services.quant_api.services.council` 单一 registry 固定；
-  Strategy preflight 必须复用同一 registry，不得维护第二套角色 ID。
-- v1 七岗历史裁决继续可读，但不参与 v2 effective decision；迁移理由与阈值变化见
-  [ADR-004](docs/architecture/adr-004-council-v2-company-protocol.md)。
-- 每个角色只在 `vetoScope` 内否决；CIO / governance 必须汇总前十岗，任一前置
-  `blocked` 或 `unknown` 时不得显示 `pass`。
-- 每条裁决必须附带 `evidence`（它实际读取的字段）；**证据缺失记 `unknown`，
-  永远不记 `pass`**；`unknown` 不阻塞继续研究，但阻止进入 Human Gate。
-- 人工可推翻任一角色，但推翻必须带 author + 至少 8 字理由，写入
-  `runtime/jobs/**/council_overrides.jsonl` append-only 日志；
-  原裁决与推翻记录并列保存，代码中没有删除路径。v2 override 必须冻结
-  `protocolVersion / policyFingerprint / candidateId / subjectContentHash /
-  findingHash / originalVerdict`；候选、产物、finding 或 policy 任一变化即 stale。
-  缺失证据的 `unknown` 不得仅凭人工理由改判为 clearance。
+唯一协议为 **Council v2（11 岗、四阶段）**，由 `services.quant_api.services.council` 单一 registry 固定；
+Strategy preflight 必须复用同一 registry，不得维护第二套角色 ID。角色、阈值、override 冻结字段以及 v2 取代
+v1 的理由见 [docs/GOVERNANCE.md](docs/GOVERNANCE.md) §5。证据缺失记 `unknown`，永远不记 `pass`。
 
 ## 任务控制 / Job control
 
@@ -238,7 +179,7 @@ git diff --check
 - 用户输入的收益/回撤目标只是研究偏好，UI 不得把它渲染成真实或承诺收益。
 - Web API credential 只允许进程内存或服务器环境变量，禁止 URL/argv/log/Runtime/
   localStorage；只向命令声明的 provider 注入。
-- 不提供 arbitrary Bash；新执行能力必须登记 allowlisted command、路径边界、
+- 不提供 arbitrary Bash；新执行能力必须登记 allowlisted command（`services/quant_api/services/jobs.py`）、路径边界、
   控制开关、credential provider 和测试。
 - **策略是有版本历史的实体，不是一堆文件**：同一 `id` 的多次保存是版本，
   `GET /api/strategies` 每个策略只返回一行（附 `versionCount` / `runCount`）。
