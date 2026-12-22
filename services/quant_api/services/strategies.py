@@ -228,7 +228,7 @@ class StrategyService:
         it wrote could not be connected to each other.
         """
         record = {
-            "runId": f"run_{uuid4().hex[:12]}",
+            "runId": Path(output_dir).name,
             "strategyId": strategy_id,
             "strategyVersion": version,
             "strategyName": name,
@@ -249,7 +249,7 @@ class StrategyService:
             if strategy_id
             else sorted(self.root.glob(f"*/{self.RUNS_FILENAME}"))
         )
-        runs: list[dict[str, Any]] = []
+        runs: dict[str, dict[str, Any]] = {}
         for path in paths:
             if not path.exists():
                 continue
@@ -258,11 +258,17 @@ class StrategyService:
                 if not line:
                     continue
                 try:
-                    runs.append(json.loads(line))
-                except ValueError:
+                    record = json.loads(line)
+                    # A run is its output directory. Records written before
+                    # 2026-12 also carry a random id that nothing else knows.
+                    run_id = Path(record["outputDir"]).name
+                except (ValueError, KeyError, TypeError):
                     continue
-        runs.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
-        return runs
+                # A retry writes into the same directory, so the earlier record
+                # would otherwise be listed with the later attempt's results.
+                attempts = runs[run_id]["attempts"] + 1 if run_id in runs else 1
+                runs[run_id] = {**record, "runId": run_id, "attempts": attempts}
+        return sorted(runs.values(), key=lambda item: item.get("createdAt") or "", reverse=True)
 
     def run(self, run_id: str) -> dict[str, Any] | None:
         return next((item for item in self.runs() if item.get("runId") == run_id), None)
@@ -367,7 +373,7 @@ class StrategyService:
         for index, item in enumerate(resolved):
             for gate in (item["result"].get("acceptance") or {}).get("gates") or []:
                 row = gates.setdefault(gate["name"], {"name": gate["name"], "label": gate["label"], "values": [None] * len(resolved)})
-                row["values"][index] = {key: gate[key] for key in ("passed", "required", "measured", "requirement")}
+                row["values"][index] = {key: gate[key] for key in ("outcome", "measured", "requirement")}
 
         return {
             "runs": [

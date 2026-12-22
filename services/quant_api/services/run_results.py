@@ -67,10 +67,15 @@ GATE_LABELS = {
     "effective_universe_by_date": "每日可选股票数",
     "no_mock_or_synthetic": "含合成数据",
     "no_pit_violations": "前视数据行数",
+    "survivorship": "幸存者偏差检查",
+    "label_alignment": "标签晚于特征",
 }
 
 _PERCENT_GATES = {"turnover_adjusted_net_return", "excess_return_after_costs", "max_drawdown", "single_factor_dominance"}
 _COMPARISONS = {">=": "至少", ">": "大于", "<=": "不超过", "<": "小于"}
+_PRESENCE_GATES = {"paper_report", "benchmark"}
+_REQUIREMENTS = {"0": "等于 0", "True": "为是", "False": "为否", "pass": "通过"}
+_OUTCOMES = {"pass": "通过", "fail": "不通过"}
 
 _STATISTICS = {
     "pbo": "过拟合概率（PBO）",
@@ -101,21 +106,48 @@ def _quantity(value: Any, percent: bool) -> str:
         return "是" if value else "否"
     if isinstance(value, (int, float)):
         return f"{value * 100:.4g}%" if percent else f"{value:.4g}"
-    return str(value)
+    return _OUTCOMES.get(str(value), str(value))
 
 
 def _requirement(name: str, threshold: Any) -> str:
     """``abs(drawdown) <= 0.15`` as a person would say it."""
     text = str(threshold)
-    if text in {"True", "False"}:
-        return "是" if text == "True" else "否"
+    if name in _PRESENCE_GATES:
+        return "有"
+    if text in _REQUIREMENTS:
+        return _REQUIREMENTS[text]
     floor = re.search(r"min_rank_ic=(-?[\d.]+)", text)
     if floor:
-        return f"Rank IC 不低于 {floor[1]}"
+        return f"逆境时段 Rank IC 不低于 {floor[1]}"
     match = re.search(r"(>=|<=|>|<)\s*(-?[\d.]+)\s*$", text)
     if not match:
         return text
     return f"{_COMPARISONS[match[1]]} {_quantity(float(match[2]), name in _PERCENT_GATES)}"
+
+
+def _read_gate(gate: dict[str, Any]) -> dict[str, Any]:
+    """One acceptance check with its outcome: passed, failed, unmeasured or not_required.
+
+    The producer writes ``passed: true`` for a check nobody asked for. Reports
+    before 2026-08 mark that only in the threshold, and a missing measurement
+    only by an empty ``actual``; later ones have ``required`` and ``status``.
+    """
+    name, actual, threshold = str(gate.get("name")), gate.get("actual"), gate.get("threshold")
+    presence = name in _PRESENCE_GATES
+    if gate.get("required") is False or str(threshold).startswith(("required=False", "not required")):
+        outcome = "not_required"
+    elif gate.get("status") == "unknown" or (actual is None and not presence):
+        outcome = "unmeasured"
+    else:
+        outcome = "passed" if gate.get("passed") is True else "failed"
+    return {
+        "name": name,
+        "label": GATE_LABELS.get(name, name),
+        "outcome": outcome,
+        "actual": actual,
+        "measured": ("有" if actual else "没有") if presence else _quantity(actual, name in _PERCENT_GATES),
+        "requirement": "没有要求" if outcome == "not_required" else _requirement(name, threshold),
+    }
 
 
 def _plain_reason(reason: str) -> str:
@@ -319,11 +351,11 @@ class RunResultResolver:
                 "remediation": "验收结果必须明确写成 passed 或 failed 才能判定。",
                 "promotable": False,
             }
-        if failures or gate_status == "failed" or not accepted or any(gate.get("passed") is not True for gate in gates):
+        missed = [gate for gate in gates if gate["outcome"] in {"failed", "unmeasured"}]
+        if failures or gate_status == "failed" or not accepted or missed:
             reasons = [
-                f"{gate['label']}：实测 {gate['measured']}，要求 {gate['requirement']}"
-                for gate in gates
-                if gate["passed"] is False
+                f"{gate['label']}：{'' if gate['outcome'] == 'unmeasured' else '实测 '}{gate['measured']}，要求{gate['requirement']}"
+                for gate in missed
             ]
             reasons.extend(governance.get("rejectionReasons") or [])
             return {
@@ -346,26 +378,12 @@ class RunResultResolver:
         payload = _load_json(root / ACCEPTANCE_REPORT)
         if not isinstance(payload, dict):
             return None
-        gates = [
-            {
-                "name": gate.get("name"),
-                "label": GATE_LABELS.get(str(gate.get("name")), str(gate.get("name"))),
-                "passed": gate.get("passed") is True,
-                # The producer writes passed=true for a gate it did not ask for.
-                "required": str(gate.get("threshold")) != "required=False",
-                "actual": gate.get("actual"),
-                "threshold": gate.get("threshold"),
-                "measured": _quantity(gate.get("actual"), gate.get("name") in _PERCENT_GATES),
-                "requirement": _requirement(str(gate.get("name")), gate.get("threshold")),
-            }
-            for gate in payload.get("gates", [])
-            if isinstance(gate, dict)
-        ]
-        required = [gate for gate in gates if gate["required"]]
+        gates = [_read_gate(gate) for gate in payload.get("gates", []) if isinstance(gate, dict)]
+        required = [gate for gate in gates if gate["outcome"] != "not_required"]
         return {
             "failures": list(payload.get("failures") or []),
             "gates": gates,
-            "passedCount": sum(1 for gate in required if gate["passed"]),
+            "passedCount": sum(1 for gate in required if gate["outcome"] == "passed"),
             "totalCount": len(required),
             "sourcePath": project_relative(self.settings, root / ACCEPTANCE_REPORT),
         }

@@ -8,6 +8,7 @@ and there was no way to remove anything.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -136,10 +137,21 @@ def test_a_launched_run_links_strategy_version_job_and_output(quant_ui_settings)
         job_id="job_abc", output_dir="runtime/reports/alpha-seven/run_1", name="Alpha Seven",
     )
 
-    stored = service.run(run["runId"])
+    # One id everywhere: the job, the model and the files all name the directory.
+    stored = service.run("run_1")
+    assert run["runId"] == "run_1"
     assert stored["jobId"] == "job_abc"
     assert stored["strategyVersion"] == "20260101T000000Z"
     assert stored["outputDir"] == "runtime/reports/alpha-seven/run_1"
+
+
+def test_a_retry_is_another_attempt_at_the_same_run(quant_ui_settings) -> None:
+    service = StrategyService(quant_ui_settings)
+    for job in ("job_first", "job_second"):
+        service.register_run(strategy_id="again", version="v1", job_id=job, output_dir="runtime/reports/again/runs/run_9", name="Again")
+    runs = service.runs("again")
+    # Two rows would show the first, failed job with the second one's results.
+    assert [(run["runId"], run["jobId"], run["attempts"]) for run in runs] == [("run_9", "job_second", 2)]
 
 
 # --- result resolution -------------------------------------------------------
@@ -150,7 +162,7 @@ PASSED = {
         {"name": "training_symbols", "passed": True, "actual": 150, "threshold": ">= 2"},
         {"name": "benchmark", "passed": True, "actual": None, "threshold": "required=False"},
     ]},
-    "governance": {"accepted": True, "pbo": 0.05, "dsr_probability": 0.96, "spa_pvalue": 0.0, "rejection_reasons": []},
+    "governance": {"accepted": True, "pbo": 0.05, "dsr_probability": 0.96, "spa_pvalue": 0.0, "cumulative_trials": 3, "rejection_reasons": []},
     "pipeline": {"QUANT_ACCEPTANCE_STATUS": "passed"},
 }
 
@@ -217,7 +229,7 @@ def test_a_failed_gate_is_reported_as_a_conclusion_with_its_reasons(quant_ui_set
     assert result["status"] == "complete"
     assert result["conclusion"]["outcome"] == "not_accepted"
     assert result["conclusion"]["promotable"] is False
-    assert result["conclusion"]["reasons"] == ["最大单一因子占比：实测 71%，要求 不超过 60%"]
+    assert result["conclusion"]["reasons"] == ["最大单一因子占比：实测 71%，要求不超过 60%"]
     assert result["standing"] == "failed"
     assert result["acceptance"]["passedCount"] == 1
     assert result["acceptance"]["totalCount"] == 2
@@ -305,8 +317,10 @@ def test_passing_every_gate_does_not_rescue_an_invalid_run(quant_ui_settings, tr
     assert (listed["standing"], listed["conclusion"]["outcome"]) == (standing, "accepted")
     assert container.strategies.run_result(run_id)["result"]["standing"] == standing
     review = container.council.review_strategy_run(run_id, container.strategies.results, container.strategies)
-    data_quality = next(item for item in review["findings"] if item["roleId"] == "data_quality")
-    assert data_quality["verdict"] == ("pass" if standing == "passed" else "blocked")
+    verdicts = {item["roleId"]: item["verdict"] for item in review["findings"]}
+    assert verdicts["data_quality"] == ("pass" if standing == "passed" else "blocked")
+    # The statistics were good, but nobody may vouch for a number that is void.
+    assert verdicts["fusion_search"] == ("pass" if standing == "passed" else "unknown")
 
 
 def test_evaluation_days_are_trading_days_not_days_times_horizons(quant_ui_settings) -> None:
@@ -326,7 +340,38 @@ def test_a_gate_nobody_asked_for_is_not_counted_as_passed(quant_ui_settings) -> 
     _write_run(root, **PASSED)
     acceptance = RunResultResolver(quant_ui_settings).resolve(str(root))["acceptance"]
     assert (acceptance["passedCount"], acceptance["totalCount"]) == (3, 3)
-    assert [gate["label"] for gate in acceptance["gates"] if not gate["required"]] == ["基准对照"]
+    assert [gate["label"] for gate in acceptance["gates"] if gate["outcome"] == "not_required"] == ["基准对照"]
+
+
+def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_settings) -> None:
+    """A contract with the producer: no waived check reads as passed, no raw name or threshold leaks out."""
+    from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
+
+    root = quant_ui_settings.runtime_root / "reports" / "contract"
+
+    def gates(metrics: dict, **config) -> dict[str, dict]:
+        report = evaluate_model_acceptance_gates(metrics, V7ModelAcceptanceGateConfig(**config)).to_dict()
+        _write_run(root, **{**PASSED, "acceptance": report, "pipeline": {"QUANT_ACCEPTANCE_STATUS": "failed"}})
+        read = RunResultResolver(quant_ui_settings).resolve(str(root))["acceptance"]["gates"]
+        assert len(read) == len(report["gates"])
+        for gate in read:
+            assert re.search("[\u4e00-\u9fff]|Sharpe", gate["label"]), gate
+            assert re.match("[\u4e00-\u9fff]", gate["requirement"]), gate
+        return {gate["name"]: gate for gate in read}
+
+    nothing = gates({}, min_sharpe=1.0)
+    assert {gate["outcome"] for name, gate in nothing.items() if name not in {"paper_report", "benchmark"}} == {"unmeasured"}
+    assert (nothing["benchmark"]["outcome"], nothing["benchmark"]["measured"]) == ("failed", "没有")
+
+    waived = gates({"pit_violation_count": 7}, require_benchmark=False, require_paper_report=False, no_pit_violations=False,
+                   no_mock_or_synthetic=False, require_survivorship_check=False, require_label_alignment_check=False)
+    assert {name for name, gate in waived.items() if gate["outcome"] == "not_required"} == {
+        "benchmark", "paper_report", "no_pit_violations", "no_mock_or_synthetic", "survivorship", "label_alignment"}
+
+    measured = gates({"max_drawdown": -0.2, "pit_violation_count": 0, "survivorship_status": "fail"})
+    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "-20%")
+    assert (measured["no_pit_violations"]["outcome"], measured["no_pit_violations"]["requirement"]) == ("passed", "等于 0")
+    assert (measured["survivorship"]["outcome"], measured["survivorship"]["measured"]) == ("failed", "不通过")
 
 
 @pytest.mark.parametrize(("reason", "expected"), [
@@ -448,8 +493,8 @@ def test_comparison_aligns_runs_and_marks_the_better_value(quant_ui_settings) ->
     dsr = next(item for item in comparison["metrics"] if item["key"] == "governance.dsrProbability")
     assert dsr["bestIndex"] == 1
     gate = next(item for item in comparison["gates"] if item["name"] == "rank_ic_mean")
-    assert gate["values"][0]["passed"] is True
-    assert gate["values"][1]["passed"] is False
+    assert gate["values"][0]["outcome"] == "passed"
+    assert gate["values"][1]["outcome"] == "failed"
 
 
 @pytest.mark.parametrize(("other", "differences"), [
