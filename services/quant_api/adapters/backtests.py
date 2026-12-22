@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import polars as pl
 
+from services.quant_api.adapters.standing import preregistered_verdict, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     iter_json_array,
@@ -28,6 +29,12 @@ from quantagent.backtest.quarantine import load_windows
 def _is_voided(directory: Path) -> bool:
     """Directories an audit voided (``_VOID_*``) are evidence, not results."""
     return any(part.startswith("_VOID") for part in directory.parts)
+
+
+def _trust_class(artifact: dict[str, Any], metrics: dict[str, Any]) -> str:
+    """The manifest's class, else the one the evaluator stamped into its metrics."""
+    declared = artifact.get("trustClass") or "unclassified"
+    return str(metrics.get("trust_class") or declared) if declared == "unclassified" else declared
 
 
 def _evaluation_caveats(metrics: dict[str, Any], start: object, end: object) -> dict[str, Any]:
@@ -180,14 +187,18 @@ class BacktestAdapter:
                 "status": "ready",
                 "path": relative,
                 "tags": [item for item in (horizon, "strict-v8" if "risk_events.json" in {p.name for p in directory.iterdir()} else None) if item],
-                "trustClass": artifact.get("trustClass", "unclassified"),
+                "trustClass": _trust_class(artifact, metrics),
                 "validationStatus": artifact.get("validationStatus", "unverified"),
                 "manifestPath": artifact.get("manifestPath"),
                 "capabilities": capabilities,
-                **_evaluation_caveats(
-                    metrics,
-                    self._metric(metrics, "start_date"),
-                    self._metric(metrics, "end_date"),
+                **self._standing(
+                    directory,
+                    _evaluation_caveats(
+                        metrics,
+                        self._metric(metrics, "start_date"),
+                        self._metric(metrics, "end_date"),
+                    ),
+                    run_config,
                 ),
             })
         summaries.extend(self._discover_summary_backtests(seen_directories, runs))
@@ -654,13 +665,29 @@ class BacktestAdapter:
                 "status": "ready",
                 "path": relative,
                 "tags": ["summary-backed", "paper" if "paper" in relative else "research"],
-                "trustClass": artifact.get("trustClass", "unclassified"),
+                "trustClass": _trust_class(artifact, metrics or {}),
                 "validationStatus": artifact.get("validationStatus", "unverified"),
                 "manifestPath": artifact.get("manifestPath"),
                 "capabilities": capabilities,
-                **_evaluation_caveats(metrics or {}, start_date, end_date),
+                **self._standing(directory, _evaluation_caveats(metrics or {}, start_date, end_date), config),
             })
         return summaries
+
+    def _standing(self, directory: Path, caveats: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+        verdict = preregistered_verdict(directory)
+        if verdict is not None:
+            verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
+        return {
+            **caveats,
+            **standing(
+                directory,
+                timing_canonical=caveats["timingCanonical"],
+                quarantine_overlap=caveats["quarantineOverlap"],
+                config=config,
+                verdict=verdict["verdict"] if verdict else None,
+            ),
+            "preregistration": verdict,
+        }
 
     @staticmethod
     def _trust_capabilities(artifact: dict[str, Any]) -> dict[str, bool]:

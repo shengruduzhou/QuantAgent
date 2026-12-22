@@ -858,8 +858,15 @@ def selection_decision_chain(request: Request, run_id: str, symbol: str) -> dict
 
 @router.get("/models")
 def list_models(request: Request) -> dict:
-    data = services(request).models.list()
-    return response(data, status="ready" if data else "empty")
+    adapter = services(request).models
+    data = adapter.list()
+    missing = adapter.registrations_without_artifact
+    return response(data, status="ready" if data else "empty", issues=[{
+        "code": "model_registrations_without_artifact",
+        "message": f"{missing} 条登记指向已删除或项目外的目录，没有可查看的模型，未列出。",
+        "path": "runtime/models/**/registry",
+        "recoverable": True,
+    }] if missing else [])
 
 
 @router.get("/models/compare")

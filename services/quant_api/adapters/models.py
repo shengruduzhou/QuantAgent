@@ -3,10 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+from threading import Lock
 from typing import Any, Iterable
 
 import polars as pl
 
+from services.quant_api.adapters.standing import standing
 from services.quant_api.adapters.utils import read_csv_rows, read_json, require_relative_path
 from services.quant_api.config import ApiSettings, project_relative, safe_project_path, stable_id
 
@@ -36,18 +38,25 @@ class ModelAdapter:
     def __init__(self, settings: ApiSettings) -> None:
         self.settings = settings
         self._models: dict[str, dict[str, Any]] = {}
+        self._discovery = Lock()
+        #: Registry records whose artifact directory is gone or outside the
+        #: project (test runs used to register here). Counted, never listed.
+        self.registrations_without_artifact = 0
 
     def list(self) -> list[dict[str, Any]]:
-        self._models = {}
-        represented: set[Path] = set()
+        # Built privately and published once: a concurrent lookup must never see
+        # a half-filled index and answer 404 for a model that exists.
+        with self._discovery:
+            found: dict[str, dict[str, Any]] = {}
+            represented: set[Path] = set()
+            self._discover_deep_ft(found, represented)
+            without_artifact = self._discover_registries(found, represented)
+            self._discover_rl_policies(found, represented)
+            self._discover_do_t_models(found, represented)
+            self._discover_generic_binaries(found, represented)
+            self._models, self.registrations_without_artifact = found, without_artifact
 
-        self._discover_deep_ft(represented)
-        self._discover_registries(represented)
-        self._discover_rl_policies(represented)
-        self._discover_do_t_models(represented)
-        self._discover_generic_binaries(represented)
-
-        models = [dict(record["summary"]) for record in self._models.values()]
+        models = [dict(record["summary"]) for record in found.values()]
         models.sort(key=lambda item: item.pop("sortTime", 0.0), reverse=True)
         return models
 
@@ -246,7 +255,7 @@ class ModelAdapter:
             "rank": _int(row.get("rank")),
         } for row in frame.to_dicts()]
 
-    def _discover_deep_ft(self, represented: set[Path]) -> None:
+    def _discover_deep_ft(self, found: dict[str, dict[str, Any]], represented: set[Path]) -> None:
         pattern = "reports/**/ft/ft_transformer_metrics.json"
         for metrics_path in self.settings.runtime_root.glob(pattern):
             directory = metrics_path.parent
@@ -280,11 +289,13 @@ class ModelAdapter:
                     "evaluation": True,
                 },
                 sort_time=metrics_path.stat().st_mtime,
+                config=run_config,
                 train_start=run_config.get("train_start"),
                 train_end=run_config.get("train_end"),
                 test_end=run_config.get("test_end"),
             )
             self._store(
+                found,
                 row,
                 "ft",
                 directory,
@@ -298,7 +309,9 @@ class ModelAdapter:
                 binary_paths=[checkpoint],
             )
 
-    def _discover_registries(self, represented: set[Path]) -> None:
+    def _discover_registries(self, found: dict[str, dict[str, Any]], represented: set[Path]) -> int:
+        """Add registered models; return how many registrations have no artifact."""
+        without_artifact = 0
         for registry_path in self.settings.runtime_root.glob("models/**/registry/*.json"):
             if registry_path.name == "latest.json":
                 continue
@@ -307,28 +320,10 @@ class ModelAdapter:
                 continue
             metadata = payload.get("metadata") or {}
             metrics = payload.get("metrics") or {}
-            issues = []
-            output_dir = metadata.get("output_dir")
-            directory = registry_path.parent
-            if output_dir:
-                try:
-                    resolved = safe_project_path(self.settings, output_dir)
-                    if resolved.exists():
-                        directory = resolved
-                    else:
-                        issues.append({
-                            "code": "model_output_missing",
-                            "message": "registered output directory does not exist",
-                            "path": str(output_dir),
-                            "recoverable": True,
-                        })
-                except ValueError:
-                    issues.append({
-                        "code": "model_output_outside_project",
-                        "message": "registered output directory is outside the project",
-                        "path": None,
-                        "recoverable": True,
-                    })
+            directory = self._registered_directory(metadata.get("output_dir"))
+            if directory is None:
+                without_artifact += 1
+                continue
             represented.add(registry_path.resolve())
             row = self._summary(
                 source_path=registry_path,
@@ -342,7 +337,7 @@ class ModelAdapter:
                 device="cuda" if metrics.get("cuda_available") else metadata.get("device"),
                 gpu_name=metadata.get("gpu_name"),
                 production_ready=metadata.get("production_ready"),
-                status="partial" if issues else "ready",
+                status="ready",
                 verdict=_verdict({**metrics, **metadata}),
                 source_kind="registry",
                 capabilities={
@@ -352,15 +347,25 @@ class ModelAdapter:
                     "evaluation": bool(metrics),
                 },
                 sort_time=registry_path.stat().st_mtime,
-                issues=issues,
+                config=read_json(directory / "training_config.json", {}) or {},
                 feature_version=payload.get("feature_version"),
                 train_start=metadata.get("train_start"),
                 train_end=metadata.get("train_end"),
                 test_end=metadata.get("test_end"),
             )
-            self._store(row, "registry", directory, [registry_path], payload=payload)
+            self._store(found, row, "registry", directory, [registry_path], payload=payload)
+        return without_artifact
 
-    def _discover_rl_policies(self, represented: set[Path]) -> None:
+    def _registered_directory(self, output_dir: object) -> Path | None:
+        if not output_dir:
+            return None
+        try:
+            directory = safe_project_path(self.settings, str(output_dir))
+        except ValueError:
+            return None
+        return directory if directory.is_dir() else None
+
+    def _discover_rl_policies(self, found: dict[str, dict[str, Any]], represented: set[Path]) -> None:
         candidates = list(self.settings.runtime_root.glob("models/**/policy.zip"))
         candidates.extend(self.settings.runtime_root.glob("reports/v8/**/policy.zip"))
         for policy_path in sorted({path.resolve() for path in candidates}):
@@ -407,6 +412,7 @@ class ModelAdapter:
                 }],
             )
             self._store(
+                found,
                 row,
                 "rl",
                 version_root,
@@ -415,7 +421,7 @@ class ModelAdapter:
                 extra={"env": env},
             )
 
-    def _discover_do_t_models(self, represented: set[Path]) -> None:
+    def _discover_do_t_models(self, found: dict[str, dict[str, Any]], represented: set[Path]) -> None:
         for model_path in self.settings.runtime_root.glob("reports/**/do_t_models.joblib"):
             resolved = model_path.resolve()
             if resolved in represented:
@@ -454,6 +460,7 @@ class ModelAdapter:
                 }],
             )
             self._store(
+                found,
                 row,
                 "do_t",
                 directory,
@@ -461,7 +468,7 @@ class ModelAdapter:
                 binary_paths=[model_path],
             )
 
-    def _discover_generic_binaries(self, represented: set[Path]) -> None:
+    def _discover_generic_binaries(self, found: dict[str, dict[str, Any]], represented: set[Path]) -> None:
         roots = [self.settings.runtime_root / "models", self.settings.runtime_root / "reports"]
         runtime_tmp = (self.settings.runtime_root / "tmp").resolve()
         for root in roots:
@@ -504,7 +511,7 @@ class ModelAdapter:
                         "recoverable": True,
                     }],
                 )
-                self._store(row, "generic", directory, metadata_paths, binary_paths=[path])
+                self._store(found, row, "generic", directory, metadata_paths, binary_paths=[path])
 
     def _summary(
         self,
@@ -526,6 +533,7 @@ class ModelAdapter:
         capabilities: dict[str, bool],
         sort_time: float,
         issues: list[dict[str, Any]] | None = None,
+        config: dict[str, Any] | None = None,
         feature_version: str | None = None,
         train_start: str | None = None,
         train_end: str | None = None,
@@ -553,12 +561,14 @@ class ModelAdapter:
             "issues": issues or [],
             "sourceKind": source_kind,
             "verdict": verdict,
+            **standing(source_path, config=config, verdict=verdict),
             "capabilities": capabilities,
             "sortTime": sort_time,
         }
 
+    @staticmethod
     def _store(
-        self,
+        found: dict[str, dict[str, Any]],
         summary: dict[str, Any],
         kind: str,
         directory: Path,
@@ -568,7 +578,7 @@ class ModelAdapter:
         payload: dict[str, Any] | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        self._models[summary["id"]] = {
+        found[summary["id"]] = {
             "kind": kind,
             "directory": directory,
             "summary": summary,
