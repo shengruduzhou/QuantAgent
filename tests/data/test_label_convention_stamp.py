@@ -405,3 +405,47 @@ def test_build_labels_refuses_a_build_whose_manifest_pins_the_labels(tmp_path: P
     )
     assert isinstance(result.exception, lc.CertifiedArtifactError)
     assert lc.file_sha256(labels) == sha
+
+
+def test_stream_build_equals_the_single_pass_build_and_checks_the_clock_first(tmp_path: Path) -> None:
+    """The batched builder is the one that fits a full universe in memory."""
+    labels = _build_labels(tmp_path, "delay1")
+    market = pd.read_parquet(tmp_path / "market.parquet")
+    # Batches must agree on the feature set, and a constant column is not a feature.
+    market["volume"] += np.arange(len(market))
+    market.to_parquet(tmp_path / "market.parquet", index=False)
+    factors = market[["trade_date", "symbol"]].assign(
+        alpha001=market["close"].rank(), alpha002=market["volume"].rank()
+    )
+    factors.to_parquet(tmp_path / "factors.parquet", index=False)
+    common = [
+        "--market-panel", str(tmp_path / "market.parquet"),
+        "--cached-factors-path", str(tmp_path / "factors.parquet"), "--horizons", "1,5",
+    ]
+    streamed = tmp_path / "streamed.parquet"
+    result = CliRunner().invoke(
+        app,
+        ["stream-build-training-dataset-v7", *common, "--labels", str(labels),
+         "--output", str(streamed), "--batch-symbols", "2"],
+    )
+    assert result.exit_code == 0, result.output
+    assert '"skipped_batches": 0' in result.output
+
+    whole = build_v7_training_dataset_artifact(
+        _config(tmp_path, labels, output_path=str(tmp_path / "whole.parquet"),
+                factor_library="alpha181", cached_factors_path=str(tmp_path / "factors.parquet"))
+    ).dataset
+    keys = ["symbol", "trade_date"]
+    got = pd.read_parquet(streamed).sort_values(keys).reset_index(drop=True)
+    assert set(got["symbol"]) == {"600519.SH", "000858.SZ", "300750.SZ"}
+    pd.testing.assert_frame_equal(got, whole.sort_values(keys).reset_index(drop=True), check_like=True)
+
+    unstamped = tmp_path / "unstamped.parquet"
+    build_forward_return_labels(_market_panel(), horizons=(1, 5)).frame.to_parquet(unstamped, index=False)
+    refused = CliRunner().invoke(
+        app,
+        ["stream-build-training-dataset-v7", *common, "--labels", str(unstamped),
+         "--output", str(tmp_path / "refused.parquet")],
+    )
+    assert isinstance(refused.exception, lc.LabelConventionError)
+    assert not (tmp_path / "refused.parquet").exists()
