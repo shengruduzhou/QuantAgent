@@ -26,7 +26,8 @@ _CACHE_NAMES = (".coverage",)
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 violations: list[str] = []
-_allowed: list[str] = []
+_allowed: set[str] = set()
+_allowed_prefixes: list[str] = []
 _active = False
 
 
@@ -36,7 +37,7 @@ def _inside(path: object) -> str | None:
     if not isinstance(path, (str, os.PathLike)):
         return None
     full = os.path.abspath(os.fspath(path))
-    if not full.startswith(_ROOT) or any(full.startswith(root) for root in _allowed):
+    if not full.startswith(_ROOT) or full in _allowed or full.startswith(tuple(_allowed_prefixes)):
         return None
     relative = full[len(_ROOT):]
     parts = relative.split(os.sep)
@@ -103,9 +104,25 @@ def differences(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, 
     return changed + [f"removed from disk: {p}" for p in sorted(before) if p not in after]
 
 
-def start(allowed: list[str]) -> dict[str, tuple[int, int]]:
+def allow_pytest_output(config) -> None:
+    """Accept what pytest itself was told to write, each by its own path."""
+    paths = [config.option.basetemp]
+    if config.pluginmanager.hasplugin("cacheprovider"):
+        cache = config.rootpath / config.getini("cache_dir")
+        paths.append(cache)
+        # A new cache is built in a sibling directory and then renamed.
+        _allowed_prefixes.append(str(cache.parent / "pytest-cache-files-"))
+    if junit := getattr(config.option, "xmlpath", None):
+        report = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(junit))))
+        report.parent.mkdir(parents=True, exist_ok=True)
+        paths.append(report)
+    for path in filter(None, paths):
+        _allowed.add(os.path.abspath(path))
+        _allowed_prefixes.append(os.path.abspath(path) + os.sep)
+
+
+def start() -> dict[str, tuple[int, int]]:
     global _active
-    _allowed[:] = [os.path.abspath(p) + os.sep for p in allowed]
     before = listing()
     if not _active:
         sys.addaudithook(_hook)

@@ -81,8 +81,8 @@ _isolate_runtime_home()
 
 
 def pytest_sessionstart(session) -> None:
-    allowed = [str(session.config.option.basetemp)] if session.config.option.basetemp else []
-    session.config._repo_listing = repo_write_guard.start(allowed)
+    repo_write_guard.allow_pytest_output(session.config)
+    session.config._repo_listing = repo_write_guard.start()
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:

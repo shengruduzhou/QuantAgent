@@ -28,28 +28,29 @@ jobs:
       - name: Install package and test dependencies
         run: python -m pip install -e ".[test]" -c requirements/ci-constraints.txt
       - name: Record installed versions
-        run: python -m pip freeze --all > pip-freeze.txt
+        run: python -m pip freeze --all > "$RUNNER_TEMP/pip-freeze.txt"
       - name: Compile
         run: python -m compileall -q src services scripts
       - name: Declared-dependency audit
         run: python -m pytest tests/test_declared_dependencies.py -q
+      # Step output goes to $RUNNER_TEMP: the suite fails on any new file in the checkout.
       - name: Verify collection in the installed environment
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest tests/ -q --collect-only 2>&1 | tee pytest-collect.log
+          python -m pytest tests/ -q --collect-only 2>&1 | tee "$RUNNER_TEMP/pytest-collect.log"
       - name: Test
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest tests/ -q --junitxml=pytest-results.xml 2>&1 | tee pytest.log
+          python -m pytest tests/ -q --junitxml="$RUNNER_TEMP/pytest-results.xml" 2>&1 | tee "$RUNNER_TEMP/pytest.log"
       - name: Annotate failing tests
         # Job logs and artifacts need authentication; check-run annotations are
         # readable through the public API, so failures stay diagnosable without a token.
         if: failure()
         shell: bash
         run: |
-          grep -E '^(FAILED|ERROR) ' pytest.log | head -20 | while IFS= read -r line; do
+          grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest.log" | head -20 | while IFS= read -r line; do
             echo "::error title=pytest::${line:0:900}"
           done || true
       - name: Upload pytest diagnostics
@@ -58,10 +59,10 @@ jobs:
         with:
           name: pytest-diagnostics
           path: |
-            pip-freeze.txt
-            pytest-collect.log
-            pytest-results.xml
-            pytest.log
+            ${{ runner.temp }}/pip-freeze.txt
+            ${{ runner.temp }}/pytest-collect.log
+            ${{ runner.temp }}/pytest-results.xml
+            ${{ runner.temp }}/pytest.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -126,13 +127,13 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo "QMT live probe: NOT_RUN_PLATFORM (hosted runner is Linux; QMT/MiniQMT requires Windows + broker entitlement)" | tee qmt-platform-verdict.txt
+          echo "QMT live probe: NOT_RUN_PLATFORM (hosted runner is Linux; QMT/MiniQMT requires Windows + broker entitlement)" | tee "$RUNNER_TEMP/qmt-platform-verdict.txt"
       - name: Upload QMT platform verdict
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: qmt-platform-verdict
-          path: qmt-platform-verdict.txt
+          path: ${{ runner.temp }}/qmt-platform-verdict.txt
           if-no-files-found: error
           retention-days: 14
 
