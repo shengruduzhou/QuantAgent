@@ -147,7 +147,7 @@ def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_pa
         {"fetch_time": "2026-12-22T11:08:34Z", "extra": {"raw_sha256": digests}}))
     pd.DataFrame({"symbol": ["000001.SZ"]}).to_parquet(tmp_path / "master.parquet")
 
-    def rebuild(out):
+    def rebuild(out, raw=raw):
         monkeypatch.setattr(sys, "argv", ["u0_industry_sw.py", "--raw", str(raw), "--end", "2025-08-29", "--master",
                                           str(tmp_path / "master.parquet"), "--out", str(tmp_path / out)])
         return script.main()
@@ -156,6 +156,9 @@ def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_pa
     table = pd.read_parquet(tmp_path / "again" / "industry_sw.parquet")
     assert set(table["retrieved_at"]) == {"2026-12-22T11:08:34Z"} and len(table) == 2
     assert not list((tmp_path / "again").glob("*.partial"))
+    assert rebuild("third", tmp_path / "again" / "_raw") == 0          # a rebuild of a rebuild
+    third = pd.read_parquet(tmp_path / "third" / "industry_sw.parquet")
+    assert set(third["retrieved_at"]) == {"2026-12-22T11:08:34Z"}
     with pytest.raises(SystemExit):                      # a published vintage is never overwritten
         rebuild("again")
     (raw / FILES["SW2021"]).write_bytes(b"altered")

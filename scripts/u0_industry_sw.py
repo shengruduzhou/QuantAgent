@@ -47,7 +47,8 @@ def main() -> int:
     end = pd.Timestamp(args.end)
     if args.raw is not None:
         stored = json.loads((args.raw.parent / "manifest.json").read_text())
-        raw = {name: ((args.raw / file).read_bytes(), stored["fetch_time"]) for name, file in FILES.items()}
+        fetched = stored["extra"].get("retrieved_at", stored["fetch_time"])   # a rebuild keeps the original
+        raw = {name: ((args.raw / file).read_bytes(), fetched) for name, file in FILES.items()}
         altered = [FILES[n] for n, (content, _) in raw.items()
                    if hashlib.sha256(content).hexdigest() != stored["extra"]["raw_sha256"][FILES[n]]]
         if altered:
