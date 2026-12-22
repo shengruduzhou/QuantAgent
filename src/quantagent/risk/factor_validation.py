@@ -24,6 +24,7 @@ from quantagent.risk.factor_inputs import RiskInputs
 SEED = 33
 FAMILIES = ("RND", "STYLE_LO", "STYLE_LS", "EW", "CW", "ACT")
 MODELS = ("MODEL", "SI", "LW", "HS")
+PEER = "C1"
 MV_POOL = 500
 N_RANDOM, RANDOM_SIZES = 50, (50, 300)
 
@@ -106,6 +107,13 @@ def build_portfolios(styles: np.ndarray, float_cap: np.ndarray, rng: np.random.G
     return np.array(rows), labels
 
 
+def portfolio_hash(symbols: pd.Index, weights: np.ndarray) -> str:
+    """Identity of one date's test portfolios: which names, with which weights."""
+    digest = hashlib.sha256("|".join(symbols).encode())
+    digest.update(np.ascontiguousarray(weights, dtype=np.float64).tobytes())
+    return digest.hexdigest()
+
+
 @dataclass
 class HorizonScores:
     """Realised returns and forecasts per date for one horizon."""
@@ -115,7 +123,7 @@ class HorizonScores:
     labels: list[tuple[str, str]]
     realised: np.ndarray                  # (D, P)
     variance: dict[str, np.ndarray]       # model -> (D, P)
-    mv_realised: dict[str, np.ndarray]    # "LO:MODEL" ... -> (D,)
+    mv_realised: dict[str, np.ndarray]    # "LO:MODEL" ... -> (D,); "LO:MODEL|HS" = HS forecast of it
     mv_variance: dict[str, np.ndarray]
     extra: dict[str, np.ndarray] = field(default_factory=dict)
 
@@ -125,16 +133,22 @@ class HorizonScores:
 
 def score_horizon(inputs: RiskInputs, builder: ExposureBuilder, model: ModelRun, single: ModelRun,
                   horizon: int, start: str, *, include_locked: bool = False,
-                  optimise: bool = True, progress: bool = False) -> HorizonScores:
-    """Form, forecast and realise every test portfolio on non-overlapping windows."""
+                  optimise: bool = True, progress: bool = False, phase: int = 0,
+                  peer: ModelRun | None = None) -> HorizonScores:
+    """Form, forecast and realise every test portfolio on non-overlapping windows.
+
+    ``peer`` (configuration C1) forecasts exactly the portfolios formed from ``model``'s names,
+    so the two can be compared pairwise. ``phase`` shifts the first window by that many sessions.
+    """
     h = HORIZONS.index(horizon)
     first = int(inputs.dates.searchsorted(pd.Timestamp(start)))
-    rows = np.arange(first, len(inputs.dates) - horizon, horizon)
+    rows = np.arange(first + phase, len(inputs.dates) - horizon, horizon)
     realised, dates = [], []
-    variance: dict[str, list] = {m: [] for m in MODELS}
+    variance: dict[str, list] = {m: [] for m in (*MODELS, *([PEER] if peer is not None else []))}
     mv_r: dict[str, list] = {}
     mv_v: dict[str, list] = {}
-    extra: dict[str, list] = {"eligible": [], "locked_share": [], "halted_share": [], "lw_shrinkage": []}
+    extra: dict[str, list] = {"eligible": [], "locked_share": [], "halted_share": [], "lw_shrinkage": [],
+                              "portfolio_sha256": []}
     labels: list[tuple[str, str]] = []
     unseasoned = inputs.age < IPO_SKIP
     for count, t in enumerate(rows):
@@ -162,7 +176,15 @@ def score_horizon(inputs: RiskInputs, builder: ExposureBuilder, model: ModelRun,
         variance["MODEL"].append(np.einsum("pk,kl,pl->p", wx, cov, wx) + w ** 2 @ s2)
         variance["SI"].append((w @ beta) ** 2 * index_var + w ** 2 @ e2)
         variance["LW"].append(horizon * lw.variance(w))
-        variance["HS"].append(horizon * halflife_weights(WINDOW, 84.0) @ (history @ w.T) ** 2)
+        own_history = horizon * halflife_weights(WINDOW, 84.0)
+        variance["HS"].append(own_history @ (history @ w.T) ** 2)
+        if peer is not None:
+            px, ps = peer.design(t)[names], peer.specific_vol[t, h, names].astype(np.float64)
+            if not (np.isfinite(px).all() and np.isfinite(ps).all()):
+                raise ValueError(f"{inputs.dates[t].date()}: the peer model does not cover every name")
+            pw = w @ px
+            variance[PEER].append(np.einsum("pk,kl,pl->p", pw, peer.factor_cov[t, h], pw) + w ** 2 @ ps ** 2)
+        extra["portfolio_sha256"].append(portfolio_hash(inputs.symbols[names], w))
         if optimise:
             pool = np.argsort(-cap, kind="stable")[:MV_POOL]
             matrices = {
@@ -175,6 +197,10 @@ def score_horizon(inputs: RiskInputs, builder: ExposureBuilder, model: ModelRun,
                     m = minimum_variance(v, long_only=long_only)
                     mv_r.setdefault(f"{kind}:{owner}", []).append(float(m @ future[pool]))
                     mv_v.setdefault(f"{kind}:{owner}", []).append(float(m @ v @ m))
+                    if owner == "MODEL":
+                        mv_r.setdefault(f"{kind}:MODEL|HS", []).append(float(m @ future[pool]))
+                        mv_v.setdefault(f"{kind}:MODEL|HS", []).append(
+                            float(own_history @ (history[:, pool] @ m) ** 2))
         dates.append(inputs.dates[t])
         extra["eligible"].append(len(names))
         extra["locked_share"].append(float((universe & inputs.locked[t]).sum() / universe.sum()))
@@ -227,6 +253,12 @@ class DateBootstrap:
         return [float(q) for q in np.quantile(draws, [0.025, 0.975])]
 
 
+def upper_bounds(series: dict[str, np.ndarray], min_block: int, seed: int) -> dict[str, float]:
+    """Upper 95% bound of each mean under one bootstrap seed."""
+    boot = DateBootstrap(seed=seed)
+    return {key: boot.interval(d, np.mean, min_block)[1] for key, d in series.items()}
+
+
 def cross_validated_r2(inputs: RiskInputs, model: ModelRun, single: ModelRun, start: str,
                        ) -> pd.DataFrame:
     """Daily weighted R2 on names whose returns were not used to fit that day's factor returns.
@@ -258,5 +290,6 @@ def cross_validated_r2(inputs: RiskInputs, model: ModelRun, single: ModelRun, st
     return pd.DataFrame.from_dict(out, orient="index")
 
 
-__all__ = ["DateBootstrap", "FAMILIES", "HorizonScores", "LedoitWolf", "MODELS", "bias",
-           "build_portfolios", "cross_validated_r2", "minimum_variance", "qlike", "score_horizon"]
+__all__ = ["DateBootstrap", "FAMILIES", "HorizonScores", "LedoitWolf", "MODELS", "PEER", "bias",
+           "build_portfolios", "cross_validated_r2", "minimum_variance", "portfolio_hash", "qlike",
+           "score_horizon", "upper_bounds"]

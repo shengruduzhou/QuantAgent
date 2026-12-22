@@ -277,6 +277,92 @@ def test_dated_industries_enter_the_model_and_are_recovered(market):
             > 1.2 * FactorRiskModel.from_run(plain).decompose(bet, inputs.dates[-1]).total_variance)
 
 
+def _reclassified(switch: int):
+    """Three old industries become four new ones at row ``switch``; names 0-9 change on the eve."""
+    names = ("SW2014:a", "SW2014:b", "SW2014:c", "SW2021:p", "SW2021:q", "SW2021:r", "SW2021:s")
+    i = np.arange(N_NAMES)
+    codes = np.empty((N_DAYS, N_NAMES), dtype=np.int16)
+    codes[:switch], codes[switch:] = i % 3, 3 + i % 4
+    detail = np.empty_like(codes, dtype=np.int32)
+    detail[:switch] = np.array([110101, 220101, 330101])[i % 3] + 100 * (i % 4)
+    detail[switch:] = np.array([440101, 550101, 660101, 770101])[i % 4]
+    moved = codes[:switch - 1, :10]
+    codes[:switch - 1, :10], detail[:switch - 1, :10] = (moved + 1) % 3, 110101 + 100 * 3
+    return codes, names, detail
+
+
+def test_a_reclassification_runs_as_two_chains_and_never_mixes_systems(market):
+    inputs, builder, daily, *_ = market
+    switch = 600
+    codes, names, detail = _reclassified(switch)
+    run = est.estimate(inputs, builder, daily, industry=codes, industry_names=names, industry_detail=detail)
+    old, new = np.arange(8, 11), np.arange(11, 15)
+    for t in (switch - 1, switch):                      # a forecast on both sides of the change
+        assert np.isfinite(run.factor_cov[t]).all()
+        used = np.flatnonzero(np.diag(run.factor_cov[t, 0]) > 0)[8:]
+        np.testing.assert_array_equal(used, old if t < switch else new)
+        design = run.design(t)
+        held = design[np.isfinite(design).all(axis=1)][:, 8:]
+        np.testing.assert_array_equal(held.sum(axis=1), 1.0)
+        assert not held[:, (new if t < switch else old) - 8].any()
+        assert np.isfinite(run.specific_vol[t, 0, run.estimation[t]]).all()
+    # The new system reaches no forecast made before it came into force.
+    before = est.estimate(inputs.truncate(inputs.dates[switch - 1]), ExposureBuilder(inputs), daily[:switch],
+                          industry=codes[:switch], industry_names=names[:3], industry_detail=detail[:switch])
+    np.testing.assert_allclose(run.factor_cov[:switch, :, :11, :11], before.factor_cov, rtol=1e-9)
+    np.testing.assert_allclose(run.specific_vol[:switch], before.specific_vol, rtol=1e-5)
+    mixed = codes.copy()
+    mixed[switch, 3] = 0
+    with pytest.raises(RiskModelInputError, match="mixes classification systems"):
+        est.estimate(inputs, builder, daily, industry=mixed, industry_names=names, industry_detail=detail)
+
+
+def test_backcast_uses_own_industry_then_the_most_frequent_successor():
+    names = ("O:x", "O:y", "N:p", "N:q")
+    #            name: 0       1       2       3       4: old code unique  5: gone at the switch
+    detail = np.array([[110101, 110101, 110101, 220101, 220203, 110101],
+                       [110101, 110101, 110101, 220101, 110101, 110101],
+                       [330101, 330101, 440101, 440101, 440101, -1],
+                       [440101, 440101, 440101, 440101, 440101, 440101]], dtype=np.int32)
+    codes = np.array([[0, 0, 0, 1, 1, 0], [0, 0, 0, 1, 0, 0], [2, 2, 3, 3, 3, -1], [3, 3, 3, 3, 3, 3]],
+                     dtype=np.int16)
+    out = est.backcast(codes, names, detail, 2)
+    np.testing.assert_array_equal(out[1], [2, 2, 3, 3, 3, 2])       # own; name 5: tie 2-2, lowest code
+    np.testing.assert_array_equal(out[0], [2, 2, 3, 3, 3, 2])       # name 4: old code 2202xx -> prefix 22
+    np.testing.assert_array_equal(out[2:], codes[2:])               # row 3 is never consulted
+    assert est.system_epochs(codes, names) == [("O", 0, 2), ("N", 2, 4)]
+
+
+def test_an_industry_born_or_retired_inside_one_system_does_not_abort(market):
+    inputs, builder, daily, *_ = market
+    codes = np.broadcast_to(np.arange(N_NAMES) % 3, inputs.price.shape).astype(np.int16).copy()
+    codes[450:, :60] = 3                                            # born
+    codes[500:][codes[500:] == 2] = 0                               # retired
+    run = est.estimate(inputs, builder, daily, industry=codes, industry_names=("a", "b", "c", "d"))
+    assert np.isnan(run.factor_return[440, -1]) and np.isfinite(run.factor_return[460, -1])
+    assert np.isnan(run.factor_return[-1, -2])
+    assert np.isnan(run.specific_vol[600, 0, :60]).all()            # 150 returns: no forecast yet
+    others = np.flatnonzero(run.estimation[600] & (codes[600] < 3))
+    assert np.isfinite(run.specific_vol[600, 0, others]).all()
+    api = FactorRiskModel.from_run(run)
+    assert api.decompose(pd.Series(0.01, index=inputs.symbols[others[:100]]), inputs.dates[600]).volatility > 0
+    with pytest.raises(RiskModelError, match="no risk forecast"):
+        api.decompose(pd.Series({inputs.symbols[1]: 1.0}), inputs.dates[600])
+
+
+def test_a_late_reclassification_carries_the_old_industry_until_it_is_public():
+    dates = pd.bdate_range("2020-01-01", periods=10)
+    rows = pd.DataFrame({
+        "symbol": ["A.SZ", "A.SZ", "B.SZ", "B.SZ", "C.SZ", "C.SZ"], "industry": ["x", "y"] * 3,
+        "start_date": [dates[0], dates[4], dates[0], dates[4], dates[0], dates[6]],
+        "end_date": [dates[3], pd.NaT, dates[4], pd.NaT, dates[3], pd.NaT],   # B: end equals next start
+        "available_at": [dates[0], dates[7], dates[0], dates[4], dates[0], dates[6]]})
+    codes, _ = industry_codes(rows, dates, pd.Index(["A.SZ", "B.SZ", "C.SZ"]))
+    np.testing.assert_array_equal(codes[:, 0], [0] * 7 + [1] * 3)
+    np.testing.assert_array_equal(codes[:, 1], [0] * 4 + [1] * 6)
+    np.testing.assert_array_equal(codes[:, 2], [0] * 4 + [-1] * 2 + [1] * 4)  # a declared gap stays a gap
+
+
 def test_industry_membership_must_be_dated():
     dates = pd.bdate_range("2020-01-01", periods=10)
     symbols = pd.Index(["A.SZ", "B.SZ", "C.SZ"])

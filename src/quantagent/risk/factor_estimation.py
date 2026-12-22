@@ -71,19 +71,31 @@ class RegimeMultiplier:
 
 
 class FactorCovarianceState:
-    """EWMA autocovariances at two half-lives, combined into a covariance per horizon."""
+    """EWMA autocovariances at two half-lives, combined into a covariance per horizon.
+
+    A factor without a return on some session (an industry with no member) is missing there, not
+    zero, and has no forecast before ``MIN_FACTOR_DAYS`` returns: its row and column are zero and
+    ``ready`` is False.
+    """
 
     def __init__(self, n_factors: int) -> None:
         self._vol = np.zeros((VOL_LAGS + 1, n_factors))
         self._corr = np.zeros((CORR_LAGS + 1, n_factors, n_factors))
-        self._vol_n, self._corr_n = np.zeros(VOL_LAGS + 1), np.zeros(CORR_LAGS + 1)
+        self._vol_n, self._corr_n = np.zeros_like(self._vol), np.zeros_like(self._corr)
         self._recent: deque[np.ndarray] = deque(maxlen=VOL_LAGS + 1)
-        self.days = 0
+        self.days = np.zeros(n_factors, dtype=int)
         self.regime = RegimeMultiplier()
 
+    @property
+    def ready(self) -> np.ndarray:
+        return self.days >= MIN_FACTOR_DAYS
+
     def update(self, f: np.ndarray) -> None:
-        if self.days >= MIN_FACTOR_DAYS:
-            self.regime.update(float(np.mean(f * f / (self._vol[0] / self._vol_n[0]))))
+        seen = np.isfinite(f)
+        scored = seen & self.ready
+        if scored.any():
+            variance = self._vol[0][scored] / self._vol_n[0][scored]
+            self.regime.update(float(np.mean(f[scored] * f[scored] / variance)))
         self._recent.appendleft(f)
         for total, count, halflife in ((self._vol, self._vol_n, VOL_HALFLIFE),
                                        (self._corr, self._corr_n, CORR_HALFLIFE)):
@@ -91,25 +103,31 @@ class FactorCovarianceState:
             count *= 0.5 ** (1.0 / halflife)
             for lag in range(min(len(count), len(self._recent))):
                 past = self._recent[lag]
-                total[lag] += f * past if total.ndim == 2 else np.outer(f, past)
-                count[lag] += 1.0
-        self.days += 1
+                product = f * past if total.ndim == 2 else np.outer(f, past)
+                known = np.isfinite(product)
+                total[lag] += np.where(known, product, 0.0)
+                count[lag] += known
+        self.days += seen
 
     def forecast(self, horizon: int) -> np.ndarray:
         """Covariance of the ``horizon``-day factor return, regime adjusted, PSD."""
-        gamma = self._vol / self._vol_n[:, None]
+        ready = np.flatnonzero(self.ready)
+        pairs = np.ix_(ready, ready)
+        gamma = self._vol[:, ready] / self._vol_n[:, ready]
         weights = bartlett(horizon, VOL_LAGS)
         variance = gamma[0] + 2.0 * weights @ gamma[1:len(weights) + 1]
         variance = np.maximum(variance, 0.1 * gamma[0]) * horizon * self.regime.variance_scale
-        cross = self._corr / self._corr_n[:, None, None]
-        combined = cross[0].copy()
+        combined = self._corr[0][pairs] / self._corr_n[0][pairs]
         for lag, w in enumerate(bartlett(horizon, CORR_LAGS), start=1):
-            combined += w * (cross[lag] + cross[lag].T)
+            cross = self._corr[lag][pairs] / self._corr_n[lag][pairs]
+            combined += w * (cross + cross.T)
         values, vectors = np.linalg.eigh(combined)
         combined = (vectors * np.maximum(values, 1e-8 * values.max())) @ vectors.T
         scale = np.sqrt(variance / np.diag(combined))
-        out = combined * np.outer(scale, scale)
-        return 0.5 * (out + out.T)
+        block = combined * np.outer(scale, scale)
+        out = np.zeros((len(self.days), len(self.days)))
+        out[pairs] = 0.5 * (block + block.T)
+        return out
 
 
 class SpecificRiskState:
@@ -188,10 +206,10 @@ class ModelRun:
     symbols: pd.Index
     factors: tuple[str, ...]
     exposures: np.ndarray                 # (T, N, K_plain) float32, NaN = uncovered
-    industry: np.ndarray | None           # (T, N) int16 code, -1 = none
+    industry: np.ndarray | None           # (T, N) int16 code of the system in force, -1 = none
     estimation: np.ndarray                # (T, N) bool
-    factor_return: np.ndarray             # (T, K)
-    factor_cov: np.ndarray                # (T, H, K, K), covariance of the h-day return
+    factor_return: np.ndarray             # (T, K), NaN for an industry without members
+    factor_cov: np.ndarray                # (T, H, K, K), h-day return; 0 for a factor not in use
     specific_vol: np.ndarray              # (T, H, N) float32, volatility of the h-day return
     diagnostics: dict[str, np.ndarray] = field(default_factory=dict)
 
@@ -234,16 +252,124 @@ def _universe_size(inputs: RiskInputs, t: int) -> int:
 
 def estimate(inputs: RiskInputs, builder: ExposureBuilder, daily: list[DailyExposures | None], *,
              name: str = "style", industry: np.ndarray | None = None,
-             industry_names: tuple[str, ...] = ()) -> ModelRun:
+             industry_names: tuple[str, ...] = (),
+             industry_detail: np.ndarray | None = None) -> ModelRun:
     """Run the model. ``name='single_index'`` gives the matched single-index baseline.
 
     ``industry`` is an optional ``(T, N)`` array of codes into ``industry_names`` that must be
-    *dated* membership known at each close; names coded ``-1`` become uncovered.
+    *dated* membership known at each close; names coded ``-1`` become uncovered. Names such as
+    ``"SW2014:x"`` carry a classification system. Each system gets its own estimation chain, which
+    re-expresses earlier sessions through ``industry_detail`` (:func:`backcast`) and supplies the
+    forecasts only while its system is in force (amendments A3 and A6).
     """
+    if industry is None:
+        return _estimate_chain(inputs, builder, daily, name, None, ())
+    if name == "single_index":
+        raise ValueError("the single-index baseline has no industries")
+    epochs = system_epochs(industry, industry_names)
+    if len(epochs) > 2:
+        raise RiskModelInputError("only one change of classification system is supported")
+    history, parts = industry, []
+    for i, (system, first, stop) in enumerate(epochs):
+        if i:
+            if industry_detail is None:
+                raise RiskModelInputError("a change of classification system needs industry_detail")
+            history = backcast(industry, industry_names, industry_detail, first)
+        members = [k for k, label in enumerate(industry_names) if _system(label) == system]
+        local = np.full(len(industry_names) + 1, -1, dtype=np.int16)
+        local[members] = np.arange(len(members))
+        labels = tuple(industry_names[k] for k in members)
+        run = _estimate_chain(inputs, builder, daily[:stop], name, local[history[:stop]], labels)
+        parts.append((run, first if i else 0, stop, members))
+    if len(parts) == 1 and len(parts[0][3]) == len(industry_names):
+        return parts[0][0]
+    return _splice(parts, industry, tuple(industry_names))
+
+
+def _system(label: str) -> str:
+    return label.split(":", 1)[0] if ":" in label else ""
+
+
+def system_epochs(industry: np.ndarray, names: tuple[str, ...]) -> list[tuple[str, int, int]]:
+    """``(system, first row, stop row)`` in time order; two systems on one date are an error."""
+    labels = sorted({_system(x) for x in names})
+    lookup = np.append(np.array([labels.index(_system(x)) for x in names], dtype=np.int16), -1)
+    epochs: list[tuple[str, int, int]] = []
+    for t, row in enumerate(industry):
+        found = np.unique(lookup[row])
+        found = found[found >= 0]
+        if len(found) > 1:
+            raise RiskModelInputError(f"row {t} mixes classification systems {[labels[i] for i in found]}")
+        if len(found) and (not epochs or labels[found[0]] != epochs[-1][0]):
+            epochs.append((labels[found[0]], t, len(industry)))
+    if not epochs or len({e[0] for e in epochs}) < len(epochs):
+        raise RiskModelInputError("no industry at all, or a classification system came back")
+    stops = [e[1] for e in epochs[1:]] + [len(industry)]
+    return [(system, first, stop) for (system, first, _), stop in zip(epochs, stops)]
+
+
+def backcast(industry: np.ndarray, names: tuple[str, ...], detail: np.ndarray, first: int) -> np.ndarray:
+    """Membership before row ``first`` in the system that comes into force at ``first``.
+
+    Uses nothing later than ``first``. A name whose old industry equals the one it had on the eve
+    of the switch takes the industry it gets at the switch; otherwise it takes the most frequent
+    new industry among names that held its old code on the eve, then its 4-digit, then its
+    2-digit prefix (ties: lowest code).
+    """
+    eve, new, new_detail = industry[first - 1], industry[first], detail[first]
+    both = (eve >= 0) & (new >= 0)
+    if not both.any():
+        raise RiskModelInputError("no name is classified on both sides of the system change")
+    order = {int(k): int(new_detail[new == k].min()) for k in np.unique(new[both])}
+    out = industry.copy()
+    known, old_codes = industry[:first] >= 0, np.unique(detail[:first][industry[:first] >= 0])
+    target = np.full(len(old_codes), -1, dtype=np.int16)
+    for i, code in enumerate(old_codes):
+        for digits in (1, 100, 10_000):
+            peers = new[both & (detail[first - 1] // digits == code // digits)]
+            if len(peers):
+                values, counts = np.unique(peers, return_counts=True)
+                tied = values[counts == counts.max()]
+                target[i] = min(tied, key=lambda k: order[int(k)])
+                break
+    past = np.full((first, industry.shape[1]), -1, dtype=np.int16)
+    past[known] = target[np.searchsorted(old_codes, detail[:first][known])]
+    own = known & both & (industry[:first] == eve)
+    out[:first] = np.where(own, new, past)
+    return out
+
+
+def _splice(parts: list, industry: np.ndarray, names: tuple[str, ...]) -> ModelRun:
+    """One run whose rows come from the chain in force; factors of other systems are unused."""
+    lead = parts[-1][0]
+    n_plain = lead.exposures.shape[2]
+    n_dates, k = len(lead.dates), n_plain + len(names)
+    exposures, estimation = np.full_like(lead.exposures, np.nan), np.zeros_like(lead.estimation)
+    returns = np.full((n_dates, k), np.nan)
+    cov = np.full((n_dates, len(HORIZONS), k, k), np.nan)
+    specific = np.full_like(lead.specific_vol, np.nan)
+    diag = {key: np.full(n_dates, np.nan) for key in lead.diagnostics}
+    for run, first, stop, members in parts:
+        rows = slice(first, stop)
+        exposures[rows], estimation[rows] = run.exposures[rows], run.estimation[rows]
+        specific[rows] = run.specific_vol[rows]
+        column = np.r_[np.arange(n_plain), n_plain + np.array(members)]
+        returns[np.arange(first, stop)[:, None], column] = run.factor_return[rows]
+        ready = first + np.flatnonzero(np.isfinite(run.factor_cov[rows, 0, 0, 0]))
+        cov[ready] = 0.0
+        for t in ready:
+            cov[t][np.ix_(range(len(HORIZONS)), column, column)] = run.factor_cov[t]
+        for key in diag:
+            diag[key][rows] = run.diagnostics[key][rows]
+    return ModelRun(lead.name, lead.dates, lead.symbols, (*lead.factors[:n_plain], *names), exposures,
+                    industry.astype(np.int16), estimation, returns, cov, specific, diag)
+
+
+def _estimate_chain(inputs: RiskInputs, builder: ExposureBuilder, daily: list[DailyExposures | None],
+                    name: str, industry: np.ndarray | None, industry_names: tuple[str, ...]) -> ModelRun:
+    """One causal pass over ``daily`` with one set of factors; rows after it stay empty."""
     n_dates, n_names = inputs.price.shape
     single = name == "single_index"
-    if single and industry is not None:
-        raise ValueError("the single-index baseline has no industries")
     plain = ("INDEX",) if single else (MARKET, *STYLES)
     factors = (*plain, *industry_names)
     k = len(factors)
@@ -260,25 +386,28 @@ def estimate(inputs: RiskInputs, builder: ExposureBuilder, daily: list[DailyExpo
     pending = np.zeros(n_names)                     # factor-explained return during a halt
     previous: tuple | None = None
 
-    for t in range(n_dates):
-        day = daily[t]
+    for t, day in enumerate(daily):
         if previous is not None:
             x, universe, cap, sigma = previous
             use = universe & clean[t]
             r = inputs.ret[t].astype(np.float64)
+            restriction, active = None, np.arange(k)
             if single:
                 f = np.array([builder.index_return[t]])
             else:
-                restriction = None
                 if industry is not None:
                     held = np.array([cap[use & (x[:, len(plain) + j] == 1.0)].sum()
                                      for j in range(len(industry_names))])
-                    restriction = industry_restriction(len(plain), held)
-                f = factor_returns(np.clip(r[use], -RETURN_CLIP, RETURN_CLIP), x[use],
-                                   regression_weights(cap[use]), restriction)
-            if not np.isfinite(f).all():
+                    active = np.r_[np.arange(len(plain)), len(plain) + np.flatnonzero(held > 0)]
+                    restriction = industry_restriction(len(plain), held[held > 0])
+                f = np.full(k, np.nan)          # stays missing for an industry nobody is in
+                f[active] = factor_returns(np.clip(r[use], -RETURN_CLIP, RETURN_CLIP), x[use][:, active],
+                                           regression_weights(cap[use]), restriction)
+            if not np.isfinite(f[active]).all():
                 raise RiskModelInputError(f"{inputs.dates[t].date()}: non-finite factor return")
-            explained = latest @ f
+            absent = ~np.isfinite(f)
+            explained = latest @ np.where(absent, 0.0, f)
+            explained[np.nan_to_num(latest) @ absent > 0] = np.nan    # its industry had no return
             gap = inputs.gap[t]
             with np.errstate(invalid="ignore"):
                 u = np.where(inputs.traded[t] & (gap >= 1),
@@ -308,13 +437,16 @@ def estimate(inputs: RiskInputs, builder: ExposureBuilder, daily: list[DailyExpo
         estimation[t] = universe
         diag["n_estimation"][t] = universe.sum()
         sigma = None
-        if factor_state.days >= MIN_FACTOR_DAYS:
+        ready = factor_state.ready
+        if ready[:len(plain)].all():
             design = np.column_stack([np.where(covered, 1.0, np.nan), x]) if single else x
             sigma, decile = specific_state.daily_volatility(design, covered, universe, cap)
+            # A name in an industry without a forecast yet has no risk forecast either.
+            forecastable = np.where(np.nan_to_num(x) @ (~ready) > 0, np.nan, 1.0)
             for h, horizon in enumerate(HORIZONS):
                 cov[t, h] = factor_state.forecast(horizon)
                 ratio = specific_state.horizon_ratio(horizon, universe, decile)
-                specific[t, h] = sigma * np.sqrt(
+                specific[t, h] = forecastable * sigma * np.sqrt(
                     horizon * ratio * specific_state.regime.variance_scale)
             diag["factor_regime"][t] = np.sqrt(factor_state.regime.variance_scale)
             diag["specific_regime"][t] = np.sqrt(specific_state.regime.variance_scale)
@@ -325,5 +457,5 @@ def estimate(inputs: RiskInputs, builder: ExposureBuilder, daily: list[DailyExpo
 
 
 __all__ = ["HORIZONS", "MARKET", "FactorCovarianceState", "ModelRun", "RegimeMultiplier",
-           "SpecificRiskState", "all_exposures", "bartlett", "estimate", "expand",
-           "factor_returns", "industry_restriction"]
+           "SpecificRiskState", "all_exposures", "backcast", "bartlett", "estimate", "expand",
+           "factor_returns", "industry_restriction", "system_epochs"]

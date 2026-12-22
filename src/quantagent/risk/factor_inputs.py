@@ -163,7 +163,8 @@ def industry_codes(membership: pd.DataFrame, dates: pd.DatetimeIndex, symbols: p
 
     ``membership`` needs ``symbol, industry, start_date, end_date`` (NaT = still open, else
     inclusive) and ``available_at``. A row applies from the later of start and availability, so
-    a snapshot taken at one date says nothing about earlier dates.
+    a snapshot taken at one date says nothing about earlier dates. The old row stays in force until
+    an adjoining successor is usable: ending it earlier would announce a change nobody knew of.
     """
     required = ["symbol", "industry", "start_date", "end_date", "available_at"]
     missing = [c for c in required if c not in membership.columns]
@@ -176,19 +177,43 @@ def industry_codes(membership: pd.DataFrame, dates: pd.DatetimeIndex, symbols: p
         raise RiskModelInputError("industry membership has rows without symbol, industry or dates")
     names = tuple(sorted(table["industry"].astype(str).unique()))
     out = np.full((len(dates), len(symbols)), -1, dtype=np.int16)
-    column = symbols.get_indexer(table["symbol"].astype(str))
-    first = dates.searchsorted(table[["start_date", "available_at"]].max(axis=1).to_numpy())
-    last = np.where(table["end_date"].isna(), len(dates),
-                    dates.searchsorted(table["end_date"].to_numpy(), side="right"))
-    code = pd.Index(names).get_indexer(table["industry"].astype(str))
-    for j, lo, hi, c in zip(column, first, last, code):
-        if j < 0 or hi <= lo:
-            continue
-        held = out[lo:hi, j]
-        if ((held >= 0) & (held != c)).any():
+    table["code"] = pd.Index(names).get_indexer(table["industry"].astype(str))
+    table["column"] = symbols.get_indexer(table["symbol"].astype(str))
+    table["start"] = dates.searchsorted(table["start_date"].to_numpy())
+    table["usable"] = dates.searchsorted(table[["start_date", "available_at"]].max(axis=1).to_numpy())
+    table["stop"] = np.where(table["end_date"].isna(), len(dates),
+                             dates.searchsorted(table["end_date"].to_numpy(), side="right"))
+    for j, rows in table[table["column"] >= 0].groupby("column", sort=False):
+        rows = rows.sort_values("start_date", kind="stable")
+        ends, starts = rows["end_date"], rows["start_date"].shift(-1)
+        if (starts.notna() & (ends.isna() | (ends > starts) | (rows["start_date"] == starts))).any():
             raise RiskModelInputError(f"{symbols[j]} has overlapping industry intervals")
-        out[lo:hi, j] = c
+        superseded = len(dates)                     # first session a later row is usable
+        following = len(dates) + 1
+        for row in rows.iloc[::-1].itertuples(index=False):
+            adjoining = following <= row.stop
+            out[row.usable:superseded if adjoining else min(row.stop, superseded), j] = row.code
+            superseded, following = min(superseded, row.usable), row.start
     return out, names
 
 
-__all__ = ["RiskInputs", "RiskModelInputError", "assemble", "industry_codes", "load_inputs", "refuse_quarantined"]
+def read_industries(path: str | Path, dates: pd.DatetimeIndex, symbols: pd.Index) -> dict:
+    """Keyword arguments of :func:`factor_estimation.estimate` for a dated industry table.
+
+    ``industry_detail`` holds each name's vendor code on each date; it links the old and the new
+    system at a reclassification.
+    """
+    table = pd.read_parquet(path)
+    missing = [c for c in ("system", "industry_code") if c not in table.columns]
+    if missing:
+        raise RiskModelInputError(f"{path} lacks {missing}")
+    codes, names = industry_codes(table, dates, symbols)
+    if not (table["industry"].astype(str).str.split(":").str[0] == table["system"].astype(str)).all():
+        raise RiskModelInputError("industry names must carry their classification system")
+    fine, labels = industry_codes(table.assign(industry=table["industry_code"].astype(str)), dates, symbols)
+    detail = np.append(np.array([int(x) for x in labels], dtype=np.int32), -1)[fine]
+    return {"industry": codes, "industry_names": names, "industry_detail": detail}
+
+
+__all__ = ["RiskInputs", "RiskModelInputError", "assemble", "industry_codes", "load_inputs",
+           "read_industries", "refuse_quarantined"]

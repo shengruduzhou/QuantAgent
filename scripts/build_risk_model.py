@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO / "src"))
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.risk.factor_estimation import all_exposures, estimate  # noqa: E402
 from quantagent.risk.factor_inputs import (  # noqa: E402
-    RiskModelInputError, industry_codes, load_inputs, refuse_quarantined)
+    RiskModelInputError, load_inputs, read_industries, refuse_quarantined)
 from quantagent.risk.factor_risk_model import save_run  # noqa: E402
 
 PANEL = "gold/full_universe_r29/execution_panel.parquet"
@@ -34,13 +34,13 @@ MIN_INDUSTRY_COVERAGE = 0.95
 
 def load_industries(path: Path, inputs, daily) -> dict:
     """Dated membership for configuration C2; refuses it below the registered coverage."""
-    codes, names = industry_codes(pd.read_parquet(path), inputs.dates, inputs.symbols)
-    share = pd.Series([np.nan if d is None else (codes[t][d.estimation] >= 0).mean()
+    extra = read_industries(path, inputs.dates, inputs.symbols)
+    share = pd.Series([np.nan if d is None else (extra["industry"][t][d.estimation] >= 0).mean()
                        for t, d in enumerate(daily)], index=inputs.dates).dropna()
     yearly = share.groupby(share.index.year).mean()
     if (yearly < MIN_INDUSTRY_COVERAGE).any():
         raise RiskModelInputError(f"industry coverage below {MIN_INDUSTRY_COVERAGE}: {yearly.to_dict()}")
-    return {"industry": codes, "industry_names": names}
+    return extra
 
 
 def main() -> int:
