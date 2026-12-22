@@ -40,6 +40,13 @@ KEYS = ["symbol", "report_period", "ann_date", "available_at"]
 VENDOR_META = {"vendor_publish_date", "vendor_entry_time", "vendor_document", "consolidation",
                "currency", "audit_opinion", "source", "source_endpoint", "retrieved_at"}
 
+#: Never withheld. Paid-in capital is the registered share capital at the period end:
+#: a corporate fact that accounting restatements do not change. Withholding it would
+#: blank market value exactly for companies that restate LATER, which is itself
+#: look-ahead. ``par_ratio`` = (net profit / basic EPS) / paid-in capital, one vintage
+#: throughout, tests that the par value is 1 yuan so that capital counts shares.
+SHARE_FACTS = ("paid_in_capital", "par_ratio")
+
 #: Vendor and document agree when they differ by no more than this (relative).
 #: Documents print to the yuan or to 万元/百万元; the per-value rounding step is
 #: applied on top by the caller through ``core_step``.
@@ -90,6 +97,11 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     base = base[base["available_at"].notna()].set_index(["symbol", "report_period"]).sort_index()
 
     frames = {k: f.set_index(["symbol", "report_period"]) for k, f in vendor.items()}
+    income = frames["income"].reindex(frames["balance"].index)
+    capital = frames["balance"]["paid_in_capital"].where(lambda c: c > 0)
+    usable = income["basic_eps"].abs() >= 0.05      # below that the two-decimal EPS is mostly rounding
+    frames["balance"] = frames["balance"].assign(
+        par_ratio=(income["net_profit_parent"] / income["basic_eps"]).where(usable) / capital)
     all_vendor = set().union(*(f.index for f in frames.values()))
     counts["excluded_vendor_period_without_announcement"] = len(all_vendor - set(base.index))
     aligned = {k: f.reindex(base.index) for k, f in frames.items()}
@@ -107,6 +119,17 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
                    & events["event_kind"].isin(["corrected_version", "report_correction",
                                                 "accounting_error_correction"])]
     last_event = later.groupby(["symbol", "report_period"])["ann_date"].max().reindex(base.index)
+    # An accounting-error correction whose title names no period (Kangmei's 2019-04-30
+    # notice is one) casts doubt on every report of the preceding three years.
+    company = events[events["report_period"].isna()
+                     & events["event_kind"].eq("accounting_error_correction")][["symbol", "ann_date"]]
+    if len(company):
+        near = base.reset_index()[["symbol", "report_period", "ann_date"]].merge(
+            company.rename(columns={"ann_date": "event_date"}), on="symbol")
+        near = near[(near["event_date"] > near["ann_date"])
+                    & (near["event_date"] <= near["ann_date"] + pd.Timedelta(days=3 * 366))]
+        last_company = near.groupby(["symbol", "report_period"])["event_date"].max().reindex(base.index)
+        last_event = pd.concat([last_event, last_company], axis=1).max(axis=1)
     flagged = (last_event > base["ann_date"]).fillna(False)
 
     # A vendor row equals the first report only if every comparable headline value
@@ -134,17 +157,20 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
         pieces.append(part.reset_index())
 
     first_values = wide.where(confirmed, np.nan)
-    for field in CORE:
-        first_values[field] = doc[field].where(has_doc, np.nan)
     total = doc["revenue_is_total"].fillna(False).astype(bool)
-    first_values["total_revenue"] = first_values["total_revenue"].where(~total, doc["revenue"])
-    first_values["revenue"] = first_values["revenue"].where(~total, wide["revenue"].where(confirmed))
+    for field in CORE:
+        printed = doc[field].where(~total) if field == "revenue" else doc[field]
+        # a confirmed vendor value is the same number at full precision
+        first_values[field] = first_values[field].fillna(printed)
+    first_values["total_revenue"] = first_values["total_revenue"].fillna(doc["revenue"].where(total))
+    for fact in SHARE_FACTS:
+        first_values[fact] = wide[fact]
     piece(has_doc, first_values, base["ann_date"], "verified_first_reported", ~confirmed)
 
     open_now = unresolved & ~has_doc
     if accepted:
         early = wide.copy()
-        early[[c for c in early if c not in accepted]] = np.nan
+        early[[c for c in early if c not in accepted and c not in SHARE_FACTS]] = np.nan
         piece(open_now, early, base["ann_date"], "unverified", True)
     late = vendor_date > base["ann_date"]
     piece(restated & late, wide, vendor_date, "restated", False)

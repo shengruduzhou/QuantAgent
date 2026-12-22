@@ -1,0 +1,269 @@
+"""PIT fundamentals contract, on fixtures cut from real cninfo and Sina payloads.
+
+Kangmei (600518) reported FY2017 profit of 4.10bn on 2018-04-26 and restated it to
+2.15bn on 2019-04-30; the vendor keeps only 2.15bn. Kangde Xin (002450) was delisted
+in 2021 and is absent from every Eastmoney table.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from quantagent.data.ashare import disclosures, pit_fundamentals, slow_characteristics
+from quantagent.data.ashare.filing_values import FIELDS, matches, parse_main_table
+from quantagent.data.ashare.fundamental_sources import (
+    REPORT_FIELDS,
+    CninfoDisclosureSource,
+    EastmoneyReportSource,
+    SinaStatementSource,
+)
+from quantagent.data.ashare.http import RETRY_EMPTY, FetchOutcome
+from quantagent.data.ashare.vendor_statements import parse_payload
+
+FIXTURES = Path(__file__).parent / "fixtures" / "pit_fundamentals"
+SESSIONS = pd.bdate_range("2009-01-01", "2021-12-31")
+MASTER = pd.DataFrame({"symbol": ["600518.SH", "002450.SZ"], "code": ["600518", "002450"],
+                       "listing_date": pd.to_datetime(["2001-03-19", "2010-07-16"]),
+                       "delisting_date": pd.to_datetime([None, "2021-05-31"])})
+FY2017 = pd.Timestamp("2017-12-31")
+
+
+def _load(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def _build(*names: str, with_documents: bool = True, accepted=(), sessions=SESSIONS):
+    raw, vendor, documents = [], {}, {}
+    for name in names:
+        body = _load(name)
+        for category, records in body["announcements"].items():
+            raw.append(disclosures.normalise_announcements(records, category))
+        for statement, payload in body["sina"].items():
+            vendor.setdefault(statement, []).append(parse_payload(payload))
+        documents.update(body.get("documents", {}))
+    raw = pd.concat(raw, ignore_index=True)
+    raw["symbol"] = disclosures.map_symbols(raw, MASTER)
+    filings = disclosures.report_filings(raw)
+    reports = disclosures.first_publications(filings, sessions)
+    events = disclosures.restatement_events(raw, filings, sessions)
+    rows = []
+    for r in reports.itertuples():
+        text = documents.get(str(r.announcementId)) if with_documents else None
+        cells = parse_main_table(text, r.report_type) if text else {}
+        row = {"symbol": r.symbol, "report_period": r.report_period,
+               "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
+        for field in FIELDS:
+            cell = cells.get(field)
+            row[field] = cell["blind"] if cell else np.nan
+            row[f"{field}_step"] = cell["unit"] * 10.0 ** -cell["decimals"][0] if cell else np.nan
+        rows.append(row)
+    table, counts = pit_fundamentals.build_pit_statements(
+        reports, {k: pd.concat(v, ignore_index=True) for k, v in vendor.items()},
+        pd.DataFrame(rows), events, sessions, accepted)
+    return table, counts, reports, events
+
+
+def _profit(table, when, period=FY2017, symbol="600518.SH"):
+    known = pit_fundamentals.as_known_at(table, when)
+    row = known[(known["symbol"] == symbol) & (known["report_period"] == period)]
+    return None if row.empty else row["income_net_profit_parent"].iloc[0]
+
+
+def test_restated_profit_is_never_visible_on_the_original_notice_date():
+    table, *_ = _build("kangmei_600518.json")
+    assert _profit(table, "2018-04-26") is None                     # published that day: next session
+    assert _profit(table, "2018-04-27") == pytest.approx(4_100_926_148.57)
+    assert _profit(table, "2019-04-30") == pytest.approx(4_100_926_148.57)
+    assert _profit(table, "2019-05-01") == pytest.approx(2_149_836_281.41)
+
+
+@pytest.mark.parametrize("accepted", [(), ("net_profit_parent", "revenue", "total_assets")])
+def test_without_the_original_document_the_restated_value_waits_for_its_restatement(accepted):
+    """The naive join (vendor value on the first notice date) must be impossible."""
+    table, *_ = _build("kangmei_600518.json", with_documents=False, accepted=accepted)
+    assert _profit(table, "2019-04-30") is None
+    assert _profit(table, "2019-05-01") == pytest.approx(2_149_836_281.41)
+    row = table[table["report_period"].eq(FY2017)].iloc[0]
+    assert row["value_vintage"] == "restated"
+
+
+def test_vendor_detail_is_withheld_when_a_headline_value_was_restated():
+    table, *_ = _build("kangmei_600518.json")
+    first = table[table["report_period"].eq(FY2017) & table["value_vintage"].eq("verified_first_reported")]
+    assert first["detail_withheld"].all()
+    assert first["income_operating_cost"].isna().all()       # the vendor's cost is the 2019 figure
+    restated = table[table["report_period"].eq(FY2017) & table["value_vintage"].eq("restated")]
+    assert restated["income_operating_cost"].notna().all()
+
+
+def test_delisted_company_is_present_and_dated():
+    table, counts, reports, _ = _build("kangmei_600518.json", "kangdexin_002450.json", with_documents=False)
+    delisted = table[table["symbol"].eq("002450.SZ")]
+    periods = set(delisted["report_period"].dt.strftime("%Y-%m-%d"))
+    assert {"2010-09-30", "2010-12-31", "2011-03-31", "2011-06-30", "2011-09-30", "2011-12-31"} <= periods
+    # pre-listing prospectus periods have no periodic report and are excluded, and counted
+    assert "2009-12-31" not in periods
+    assert counts["excluded_vendor_period_without_announcement"] >= 1
+
+
+def test_first_publication_survives_cancellation_and_a_corrected_version():
+    _, _, reports, events = _build("kangdexin_002450.json", with_documents=False)
+    half = reports[reports["report_period"].eq("2011-06-30")].iloc[0]
+    assert not half["first_doc_is_revised"]                  # titled 已取消, still the original
+    assert half["first_revised_version_date"] > half["ann_date"]
+    assert half["available_at"] > half["ann_date"]
+    assert ((events["report_period"] == half["report_period"])
+            & (events["event_kind"] == "corrected_version")).any()
+
+
+def test_correction_without_a_period_is_kept_as_a_company_event():
+    *_, events = _build("kangmei_600518.json")
+    notice = events[events["title"].eq("关于前期会计差错更正的公告")]
+    assert len(notice) == 1 and notice["report_period"].isna().all()
+    assert notice["ann_date"].iloc[0] == pd.Timestamp("2019-04-30")
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda t: t.assign(available_at=t["ann_date"]), "after ann_date"),
+    (lambda t: t.assign(ann_date=t["first_ann_date"], value_vintage="restated"), "original announcement"),
+    (lambda t: t.assign(value_vintage="ok"), "unknown value_vintage"),
+    (lambda t: pd.concat([t, t.head(1)]), "duplicate"),
+])
+def test_contract_rejects_lookahead_tables(mutate, message):
+    table, *_ = _build("kangmei_600518.json")
+    with pytest.raises(pit_fundamentals.PITContractError, match=message):
+        pit_fundamentals.validate_pit_statements(mutate(table))
+
+
+def test_printed_values_are_read_from_original_documents():
+    body = _load("kangmei_600518.json")
+    annual = parse_main_table(body["documents"]["1204793691"], "annual")
+    assert annual["net_profit_parent"]["blind"] == pytest.approx(4_100_926_148.57)
+    assert annual["total_assets"]["blind"] == pytest.approx(68_722_020_630.61)
+    assert set(annual) == set(FIELDS)
+
+
+Q3_TABLES = {
+    # quarter then year-to-date (SZSE 2014 template, 000xxx 2014-10-28)
+    "quarter_first": ("一、主要会计数据和财务指标 \n 本报告期末 上年度末 本报告期末比上年度末增减\n总资产（元） 1,760,330,345.51 "
+                      "1,783,337,111.84 -1.29%\n归属于上市公司股东的净资产\n（元） \n1,647,536,343.46 1,629,353,128.49 1.12%\n "
+                      "本报告期 \n本报告期比上年同期\n增减 \n年初至报告期末 \n年初至报告期末比上\n年同期增减 \n营业收入（元） "
+                      "170,949,854.00 -8.52% 507,107,565.64 -8.59%\n归属于上市公司股东的净利润\n（元） \n23,173,865.68 1.2% 71,405,184.42 3.1%\n",
+                      507_107_565.64),
+    # year-to-date only (SSE 2017 template)
+    "ytd_only": ("2.1 主要财务数据 \n单位：元 币种：人民币 \n 本报告期末 上年度末 本报告期末比上年度末增减(%) \n总资产 1,258,015,924.51 "
+                 "901,385,053.00 39.56\n归属于上市公司股东的净资产 1,084,366,546.37 701,352,027.89 54.61\n 年初至报告期末 \n(1-9月) "
+                 "上年初至上年报告期末 \n(1-9月) 比上年同期增减(%) \n营业收入 854,584,593.00 656,493,215.35 30.17\n", 854_584_593.0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(Q3_TABLES))
+def test_q3_flow_rows_pick_year_to_date(name):
+    text, expected = Q3_TABLES[name]
+    assert parse_main_table(text, "q3")["revenue"]["blind"] == pytest.approx(expected)
+
+
+def test_ambiguous_q3_layout_gives_no_blind_value():
+    text = ("(一)主要会计数据和财务指标 \n 本报告期 上年同期 \n本报告期比上年同期增减 \n年初至报告期末 \n上年同期 \n年初至报告期末比上年同期增减 \n"
+            " 调整前 调整后 调整后 调整前 调整后 调整后 \n营业收入（元） \n1,619,957\n,122.63 \n1,287,782\n,807.58 1,287,782,807.58 25.79% "
+            "3,883,655,333.22 3,522,090,922.75 3,522,090,922.75 10.27%\n总资产（元） 11,472,671,426.68 10,372,599,212.97\n")
+    cell = parse_main_table(text, "q3")["revenue"]
+    assert cell["values"][0] == pytest.approx(1_619_957_122.63)       # digits split across lines rejoined
+    assert cell["blind"] is None
+
+
+def test_matches_uses_the_printed_precision():
+    assert matches(1_234_567.0, 1_230_000.0, 1e4, 0)
+    assert not matches(1_244_567.0, 1_230_000.0, 1e4, 0)
+
+
+@pytest.mark.parametrize("title, expected", [
+    ("二○○八年年度报告摘要", [(2008, "annual")]),
+    ("2OO7年第三季度报告", [(2007, "q3")]),
+    ("2006年年度报告及2007年第一季度报告补充更正公告", [(2006, "annual"), (2007, "q1")]),
+    ("第三季度报告更正公告", [(None, "q3")]),
+    ("关于前期会计差错更正及追溯调整的公告", []),
+])
+def test_title_periods(title, expected):
+    assert disclosures.title_periods(title) == expected
+
+
+# -- adapters: offline payload shapes ----------------------------------------
+
+class _Client:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, []
+
+    def post_json(self, url, data, headers=None):
+        self.calls.append(data)
+        return FetchOutcome(True, url, "OK", 200, payload=self.answer(data))
+
+    def get_json(self, url, params=None, headers=None):
+        self.calls.append(params)
+        return FetchOutcome(True, url, "OK", 200, payload=self.answer(params))
+
+
+def test_cninfo_window_above_the_server_cap_is_reported_short():
+    """Past page 100 the server repeats page 100; the caller must split the window."""
+    client = _Client(lambda d: {"totalAnnouncement": 3874, "announcements": [
+        {"announcementId": f"{min(int(d['pageNum']), 100)}-{i}"} for i in range(30)]})
+    rows, total = CninfoDisclosureSource(client).query_window(start="2018-04-16", end="2018-04-30")
+    assert total == 3874 and len(rows) < total and len(client.calls) == 1
+
+
+def test_sina_empty_answer_is_not_a_success_with_rows():
+    client = _Client(lambda d: {"result": {"status": {"code": 0}, "data": None}})
+    assert SinaStatementSource(client).fetch("835305.BJ", "income").retry_class == RETRY_EMPTY
+
+
+def test_analyst_source_never_returns_eps_forecasts():
+    """predict*Eps are re-based to the current year by the vendor."""
+    client = _Client(lambda d: {"hits": 1, "TotalPage": 1, "data": [
+        {"infoCode": "A", "stockCode": "600519", "publishDate": "2019-04-01", "predictThisYearEps": "9.9"}]})
+    rows, _ = EastmoneyReportSource(client).window("2019-04-01", "2019-04-30")
+    assert set(rows[0]) == set(REPORT_FIELDS) and not any("predict" in k for k in rows[0])
+
+
+# -- characteristics -----------------------------------------------------------
+
+def _panel_inputs(table, end="2019-12-31"):
+    days = pd.bdate_range("2017-06-01", end)
+    keys = pd.DataFrame({"symbol": "600518.SH", "trade_date": days, "close": 20.0})
+    actions = pd.DataFrame({"symbol": ["600518.SH"], "ex_date": pd.to_datetime(["2018-07-02"]),
+                            "stock_dividend_ratio": [0.5]})
+    return dict(keys=keys, table=table, listing=MASTER.set_index("symbol")["listing_date"], actions=actions)
+
+
+@pytest.mark.parametrize("cutoff", ["2018-06-29", "2018-12-28", "2019-04-30", "2019-05-02"])
+def test_truncating_later_data_changes_no_historical_value(cutoff):
+    table, *_ = _build("kangmei_600518.json")
+    cutoff = pd.Timestamp(cutoff)
+    full = slow_characteristics.daily_panel(**_panel_inputs(table))
+    past = slow_characteristics.daily_panel(**_panel_inputs(table[table["available_at"] <= cutoff], cutoff))
+    expected = full[full["trade_date"] <= cutoff].reset_index(drop=True)
+    pd.testing.assert_frame_equal(past, expected, check_dtype=False)
+    assert past["roe_ttm"].notna().any()
+
+
+def test_restatement_moves_characteristics_only_from_its_own_date():
+    table, *_ = _build("kangmei_600518.json")
+    panel = slow_characteristics.daily_panel(**_panel_inputs(table)).set_index("trade_date")
+    ttm = panel["net_profit_ttm"]
+    assert ttm["2018-04-27"] != ttm["2018-04-26"]
+    assert ttm.loc["2018-10-29":"2019-04-30"].nunique() == 1
+    assert ttm["2019-05-01"] < ttm["2019-04-30"]
+    # a 5-for-10 bonus issue scales the share count from its ex-date
+    value = panel["market_value"]
+    assert value["2018-07-02"] / value["2018-06-29"] == pytest.approx(1.5)
+
+
+def test_rating_window_counts_enter_and_leave():
+    ratings = pd.DataFrame({"symbol": "A", "available_at": pd.to_datetime(["2020-01-02", "2020-01-10"]),
+                            "rating_direction": [1, -1]})
+    signal = slow_characteristics.rating_signal(ratings).set_index("available_at")
+    assert signal["analyst_reports_90d"].tolist() == [1, 2, 1, 0]
+    assert signal["net_rating_changes_90d"].tolist() == [1, 0, -1, 0]
