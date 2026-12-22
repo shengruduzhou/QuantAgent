@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from services.quant_api.config import ApiSettings
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings
 
 
 @pytest.fixture
@@ -37,6 +37,20 @@ def empty_quant_ui_settings(tmp_path: Path) -> ApiSettings:
         jobs_root=runtime / "jobs" / "quant_ui",
         index_ttl_seconds=300,
     ).ensure()
+
+
+@pytest.fixture
+def certified_panel(quant_ui_settings: ApiSettings) -> Path:
+    """The files a certified build leaves behind, small enough to describe but not to train on."""
+    root = quant_ui_settings.runtime_root / CERTIFIED_DATASET
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("dataset.parquet", "labels.parquet", "adjusted_market_panel.parquet"):
+        (root / name).write_bytes(b"PAR1")
+    (root / "manifest.json").write_text(json.dumps({
+        "feature_columns": ["ret_5d", "brand_new"], "horizons": [1, 5, 20], "generated": "2026-10-03T18:51:59+00:00",
+        "date_range": ["2016-01-04", "2026-07-23"], "rows": 100, "symbols": 3,
+    }), encoding="utf-8")
+    return root
 
 
 def _write_runtime_fixture(settings: ApiSettings) -> None:
@@ -236,14 +250,6 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         "entry_fill_status": ["filled"],
         "exit_fill_status": ["filled"],
     }).write_parquet(do_t / "factor_combo_scored.parquet")
-
-    factor_report = runtime / "reports" / "v8" / "factor_full_judgment"
-    factor_report.mkdir(parents=True)
-    (factor_report / "factor_judgment_table.csv").write_text(
-        "factor,family,source,ic_5d,icir_5d,ic_20d,icir_20d,ic_60d,icir_60d,best_horizon,ic_2022,ic_2023,ic_2024,ic_2025,ic_2026,ic_bull,ic_sideways,ic_bear,capacity_ratio,verdict,years_passed,regimes_passed\n"
-        "alpha001,alpha101_worldquant,alpha101,0.02,0.4,0.03,0.5,0.04,0.6,60d,0.01,0.02,0.03,0.04,0.05,0.03,0.02,0.01,0.8,all_weather,4,3\n",
-        encoding="utf-8",
-    )
 
     ignored_cache = runtime / "reports" / "intraday_dot_factor_combo_fixture" / "feature_cache"
     ignored_cache.mkdir()

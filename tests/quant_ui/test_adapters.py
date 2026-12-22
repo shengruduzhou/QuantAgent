@@ -51,17 +51,6 @@ def test_securities_are_found_by_code_or_name_with_delisted_names_last(quant_ui_
     assert services.securities.name("999999.SZ") is None
 
 
-def test_factor_explanation_and_empty_independent_trades(quant_ui_settings) -> None:
-    services = ServiceContainer.create(quant_ui_settings)
-    factor = services.factors.get("alpha001")
-    assert factor is not None
-    assert factor["sourceKind"] in {"registry", "alpha181"}
-    assert factor["formula"]
-    assert services.factors.explanation("alpha001")["factor"]["name"] == "alpha001"
-    assert services.factors.backtest("alpha001")["ic"] == 0.02
-    assert services.factors.backtest("alpha001")["trades"] == []
-
-
 def test_models_carry_their_training_record(quant_ui_settings) -> None:
     services = ServiceContainer.create(quant_ui_settings)
     models = {model["modelType"]: services.models.detail(model["id"]) for model in services.models.list()}

@@ -54,9 +54,8 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
             for item in svc.securities.search(q, limit)
         ]),
         ("factor", "因子", [
-            {"id": item["name"], "label": item.get("displayName") or item["name"], "detail": item.get("category") or "",
-             "path": f"/factors?{urlencode({'factor': item['name']})}"}
-            for item in matching(svc.factors.list(), "name", "displayName", "description")
+            {"id": item["name"], "label": item["name"], "detail": item["family"], "path": f"/factors?{urlencode({'factor': item['name']})}"}
+            for item in matching(svc.factors.list(), "name", "alias", "family", "description")
         ]),
         ("model", "模型", [
             {"id": item["id"], "label": item["name"], "detail": item["modelType"],
@@ -492,44 +491,22 @@ def create_council_override(request: Request, body: CouncilOverrideRequest) -> d
 
 
 @router.get("/factors")
-def list_factors(request: Request, query: str | None = None) -> dict:
-    data = services(request).factors.list(query)
-    return response(data, status="ready" if data else "empty")
+def list_factors(request: Request) -> dict:
+    return response(services(request).factors.overview())
 
 
-@router.get("/factors/correlation")
-def factor_correlation(
-    request: Request,
-    names: str = Query("", max_length=500),
-) -> dict:
-    data = services(request).factors.correlation(
-        [item.strip() for item in names.split(",") if item.strip()]
-    )
-    return response(data, status="ready" if data.get("matrix") else "empty")
-
-
-@router.get("/factors/{factor_name}")
-def get_factor(request: Request, factor_name: str) -> dict:
-    data = services(request).factors.get(factor_name)
-    if data is None:
-        raise HTTPException(404, "factor not found")
-    return response(data)
-
-
-@router.get("/factors/{factor_name}/explanation")
-def factor_explanation(request: Request, factor_name: str) -> dict:
-    data = services(request).factors.explanation(factor_name)
-    if data is None:
-        raise HTTPException(404, "factor not found")
-    return response(data)
+@router.get("/factors/discoveries")
+def factor_discoveries(request: Request) -> dict:
+    svc = services(request)
+    return response(svc.factors.discoveries(svc.jobs.list()))
 
 
 @router.get("/factors/{factor_name}/reviews")
 def factor_reviews(request: Request, factor_name: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
+    try:
+        return response(services(request).factors.reviews(factor_name))
+    except KeyError:
         raise HTTPException(404, "factor not found")
-    data = services(request).factors.reviews(factor_name)
-    return response(data, status="ready" if data else "empty")
 
 
 @router.post("/factors/{factor_name}/reviews")
@@ -538,56 +515,8 @@ def create_factor_review(request: Request, factor_name: str, body: FactorReviewR
         return response(services(request).factors.record_review(factor_name, body.action, body.note))
     except KeyError:
         raise HTTPException(404, "factor not found")
-
-
-@router.get("/factors/{factor_name}/backtest")
-def factor_backtest(request: Request, factor_name: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
-        raise HTTPException(404, "factor not found")
-    data = services(request).factors.backtest(factor_name)
-    return response(data, status="ready" if data["availability"]["summaryMetrics"] else "partial")
-
-
-@router.get("/factors/{factor_name}/stocks/{symbol}/signals")
-def factor_stock_signals(request: Request, factor_name: str, symbol: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
-        raise HTTPException(404, "factor not found")
-    return response([], status="empty", issues=[{
-        "code": "independent_factor_signals_missing",
-        "message": "未发现该因子的独立 signal artifact。",
-        "recoverable": True,
-    }])
-
-
-@router.get("/factors/{factor_name}/stocks/{symbol}/trades")
-def factor_stock_trades(request: Request, factor_name: str, symbol: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
-        raise HTTPException(404, "factor not found")
-    return response([], status="empty", issues=[{
-        "code": "independent_factor_trades_missing",
-        "message": "未发现该因子的独立 trade artifact；未使用 multi-factor trades 冒充。",
-        "recoverable": True,
-    }])
-
-
-@router.get("/factors/{factor_name}/ic")
-def factor_ic(request: Request, factor_name: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
-        raise HTTPException(404, "factor not found")
-    data = services(request).factors.ic(factor_name)
-    measured = any(data.get(key) is not None for key in ("ic", "rankIc", "icir", "rankIcir")) or bool(
-        data.get("icSeries") or data.get("rankIcSeries")
-    )
-    # A payload whose every statistic is null is "empty", not "ready".
-    return response(data, status="ready" if measured else "empty")
-
-
-@router.get("/factors/{factor_name}/quantile-returns")
-def factor_quantiles(request: Request, factor_name: str) -> dict:
-    if services(request).factors.get(factor_name) is None:
-        raise HTTPException(404, "factor not found")
-    data = services(request).factors.quantile_returns(factor_name)
-    return response(data, status="ready" if data else "empty")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
 
 @router.get("/models")
@@ -822,11 +751,6 @@ def create_factor_discovery_job(request: Request, body: JobRequest) -> dict:
     return _create_job(request, "factor-discovery", body)
 
 
-@router.post("/jobs/factor-evaluation")
-def create_factor_evaluation_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "factor-evaluation", body)
-
-
 @router.post("/jobs/infer")
 def create_infer_job(request: Request, body: JobRequest) -> dict:
     return _create_job(request, "infer", body)
@@ -849,7 +773,7 @@ def create_t_plus_one_research_job(request: Request, body: JobRequest) -> dict:
 
 @router.post("/jobs/{job_type}/validate")
 def validate_job(request: Request, job_type: str, body: JobRequest) -> dict:
-    if job_type not in {"data", "backtest", "train", "infer", "factor-discovery", "factor-evaluation", "fusion-search", "t-plus-one-research", "governance", "strategy-pipeline"}:
+    if job_type not in {"data", "backtest", "train", "infer", "factor-discovery", "fusion-search", "t-plus-one-research", "governance", "strategy-pipeline"}:
         raise HTTPException(404, "job type not found")
     try:
         return response(services(request).jobs.validate(job_type, body.command_id, body.parameters))

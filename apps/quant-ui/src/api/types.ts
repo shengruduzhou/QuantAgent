@@ -628,27 +628,80 @@ export interface KlineBar {
   amount?: number | null;
 }
 
+export type FactorState = "measured" | "not_computable" | "unmeasured";
+
 export interface Factor {
   name: string;
-  displayName?: string | null;
-  category?: string | null;
-  description?: string | null;
-  codeLocation?: string | null;
-  formula?: string | null;
-  direction: string;
-  horizonDays?: number | null;
-  parameters: Record<string, unknown>;
-  dataSource: string[];
-  requiredColumns: string[];
-  frequency?: string | null;
-  lookback?: number | null;
-  pitSafe?: boolean | null;
-  usedInTraining?: boolean | null;
-  usedInSelection?: boolean | null;
-  usedInTiming?: boolean | null;
-  usedInRisk?: boolean | null;
-  lifecycle?: string | null;
-  sourceKind: string;
+  /** A second name the training pipeline uses for the same formula. */
+  alias: string | null;
+  family: string;
+  description: string | null;
+  codeLocation: string | null;
+  state: FactorState;
+  /** Why it could not be computed. */
+  note: string | null;
+  rankIc: number | null;
+  icir: number | null;
+  dates: number;
+  evaluation: string | null;
+}
+
+export interface FactorEvaluation {
+  id: string;
+  sourcePath: string;
+  evaluatedAt: string;
+  horizonDays: number | null;
+  dataset: string;
+}
+
+/** What a discovery run reads. Always the certified panel. */
+export interface DiscoveryInputs {
+  marketPanelPath: string;
+  labelsPath: string;
+  horizons: number[];
+  start: string;
+  quarantinedFrom: string;
+  rows: number | null;
+  symbols: number | null;
+  /** Null when the trial ledger does not verify. */
+  priorTrials: number | null;
+}
+
+export interface FactorLibrary {
+  factors: Factor[];
+  evaluations: FactorEvaluation[];
+  /** Evaluations on disk that cannot be quoted, and why. */
+  unused: { path: string; reason: string }[];
+  caveats: string[];
+  discovery: DiscoveryInputs | null;
+}
+
+export interface DiscoveryCandidate {
+  name: string;
+  formula: string | null;
+  description: string | null;
+  accepted: boolean;
+  trainRankIc: number | null;
+  validationRankIc: number | null;
+  reason: string;
+}
+
+export interface FactorDiscovery extends StandingFields {
+  id: string;
+  path: string;
+  finishedAt: string | null;
+  horizonDays: number | null;
+  /** Rounds the language model answered; null when it was not asked. */
+  modelRounds: number | null;
+  cumulativeTrials: number | null;
+  candidates: DiscoveryCandidate[];
+}
+
+export interface FactorReview {
+  id: string;
+  action: "approve" | "revise" | "reject" | "deprecate";
+  note: string;
+  createdAt: string;
 }
 
 export interface ModelSummary extends StandingFields {

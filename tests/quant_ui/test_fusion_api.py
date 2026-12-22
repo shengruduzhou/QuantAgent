@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from services.quant_api.app import create_app
-from services.quant_api.config import CERTIFIED_DATASET
 from services.quant_api.services.container import ServiceContainer
 from services.quant_api.services.jobs import COMMANDS
 
@@ -183,19 +182,7 @@ def test_curves_are_sent_only_for_the_candidates_asked_for(quant_ui_settings) ->
 # --------------------------------------------------------------------------- #
 
 
-def _write_certified_panel(settings) -> None:
-    root = settings.runtime_root / CERTIFIED_DATASET
-    root.mkdir(parents=True, exist_ok=True)
-    for name in ("dataset.parquet", "labels.parquet"):
-        (root / name).write_bytes(b"PAR1")
-    (root / "manifest.json").write_text(json.dumps({
-        "feature_columns": ["ret_5d", "brand_new"], "horizons": [1, 5, 20],
-        "date_range": ["2016-01-04", "2026-07-23"], "rows": 100, "symbols": 3,
-    }), encoding="utf-8")
-
-
-def test_options_come_from_the_certified_panel(quant_ui_settings) -> None:
-    _write_certified_panel(quant_ui_settings)
+def test_options_come_from_the_certified_panel(quant_ui_settings, certified_panel) -> None:
     data = request(create_app(quant_ui_settings), "GET", "/api/fusion/options").json()["data"]
     assert data["factors"] == [{"name": "ret_5d", "label": "5 日涨跌幅"}, {"name": "brand_new", "label": "brand_new"}]
     assert (data["horizons"], data["quarantinedFrom"]) == ([1, 5, 20], "2025-09-01")
@@ -204,8 +191,7 @@ def test_options_come_from_the_certified_panel(quant_ui_settings) -> None:
     assert data["priorTrials"] >= 146
 
 
-def test_a_damaged_trial_ledger_gives_no_count(quant_ui_settings) -> None:
-    _write_certified_panel(quant_ui_settings)
+def test_a_damaged_trial_ledger_gives_no_count(quant_ui_settings, certified_panel) -> None:
     ledger = quant_ui_settings.runtime_root / "state" / "trial_ledger.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text('{"broken": true}\n', encoding="utf-8")

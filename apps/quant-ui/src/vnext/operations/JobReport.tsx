@@ -1,8 +1,10 @@
 import type { JobSummary } from "../../api/types";
-import { isActive, jobProgress, jobStatus } from "../../domain/jobs";
+import { isActive, jobProgress, jobStatus, recentFailures } from "../../domain/jobs";
+import { useJobStream } from "../../hooks/useJobStream";
 import { formatBytes, formatDuration, formatNumber } from "../../utils/format";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
+import { JobControls } from "./JobControls";
 
 /** A stage may be silent for a while; ten minutes is worth a look, not a verdict. */
 const QUIET_SECONDS = 600;
@@ -47,5 +49,18 @@ export function JobFailure({ job }: { job: JobSummary }): JSX.Element | null {
         {failure.logTail.length ? <details><summary>日志最后 {failure.logTail.length} 行</summary><pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre></details> : null}
       </div>
     </section>
+  );
+}
+
+/** The last job a page launched, for as long as there is something to watch or repair. */
+export function LastJob({ job }: { job: JobSummary | undefined }): JSX.Element | null {
+  const stream = useJobStream(job && isActive(job) ? job.id : null);
+  const current = stream.job ?? job;
+  if (!current || !(isActive(current) || recentFailures([current]).length)) return null;
+  return (
+    <>
+      {isActive(current) ? <JobProgress job={current} lines={stream.lines} streamError={stream.error} /> : <JobFailure job={current} />}
+      <div className="atlas-row"><JobControls job={current} /></div>
+    </>
   );
 }

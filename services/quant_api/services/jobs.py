@@ -429,43 +429,29 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "dual_boolean_options": {"require_gpu", "label_norm"},
     },
     "synthesize-factors-v7": {
+        # Two options stay off this list on purpose. ``memory_path`` reads like
+        # an input but the loop appends to it, so a caller could write lines
+        # into any runtime file, the hash-chained trial ledger included.
+        # ``rd_agent=false`` selects the old genetic search, which records no
+        # trials at all.
         "type": "factor-discovery",
         "required": {"market_panel_path", "output_dir"},
         "allowed": {
-            "market_panel_path", "labels_path", "output_dir", "rd_agent",
-            "label_column", "rounds", "factors_per_round", "population",
-            "generations", "top_k", "max_depth", "validation_fraction",
+            "market_panel_path", "labels_path", "output_dir",
+            "label_column", "rounds", "factors_per_round", "top_k", "validation_fraction",
             "min_validation_rank_ic", "fitness_sample_dates",
-            "fitness_sample_symbols", "seed", "warm_start_fraction",
+            "fitness_sample_symbols", "seed",
             "icir_weight", "reference_columns", "max_reference_correlation",
             "max_sota_correlation", "use_llm", "allow_network", "llm_model",
             "llm_start_round", "llm_candidates_per_round",
-            "rag_escalation_round", "llm_timeout_seconds", "memory_path",
+            "rag_escalation_round", "llm_timeout_seconds",
             "train_end", "exclude_st", "min_validation_icir", "min_validation_tstat",
         },
-        "path_inputs": {"market_panel_path", "labels_path", "memory_path"},
+        "path_inputs": {"market_panel_path", "labels_path"},
         "path_outputs": {"output_dir"},
         "control": {"allow_network"},
         "conditional_controls": {"allow_network": "use_llm"},
         "credential_providers": {"openai"},
-    },
-    "evaluate-factor-library-v7": {
-        "type": "factor-evaluation",
-        "entrypoint": "scripts/evaluate_factor_library_v7.py",
-        "required": {"market_panel_path", "labels_path", "output_dir"},
-        "allowed": {
-            "market_panel_path", "labels_path", "output_dir", "factor_library",
-            "horizon_days", "calibration_days", "holdout_days",
-            "min_finite_ratio", "min_abs_rank_ic", "min_abs_rank_icir",
-            "min_abs_monotonicity", "max_pairwise_correlation",
-        },
-        "path_inputs": {"market_panel_path", "labels_path"},
-        "path_outputs": {"output_dir"},
-        "choices": {
-            "factor_library": {
-                "all_reviewed", "basic", "alpha101", "alpha181", "cicc_ashare80",
-            },
-        },
     },
     "research-intraday-t-trading": {
         # A-share has no true T+0. This command's only honest framing is the
@@ -1133,11 +1119,6 @@ class JobManager:
             warnings.append("Factor discovery writes research candidates only; registration and training remain separate human-gated steps")
             if parameters.get("use_llm"):
                 warnings.append("LLM network execution is armed for this research job")
-        if command_id == "evaluate-factor-library-v7":
-            warnings.extend([
-                "Every materialised factor is evaluated from PIT-labelled data; the registry is not mutated",
-                "Selection is frozen on an early calibration window; later dates remain an untouched holdout",
-            ])
         if command_id == "run-full-real-training-v7":
             warnings.extend([
                 "End-to-end strategy pipeline remains research/paper only; no live order route is enabled",

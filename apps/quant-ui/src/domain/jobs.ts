@@ -5,7 +5,6 @@ const COMMANDS: Record<string, string> = {
   "run-full-real-training-v7": "策略全流程",
   "search-factor-fusion": "因子融合搜索",
   "synthesize-factors-v7": "因子发现",
-  "evaluate-factor-library-v7": "因子库评估",
   "audit-nonlinear-factors": "非线性因子审计",
   "fetch-tickflow-daily": "补日行情",
   "fetch-tickflow-minute": "补分钟行情",
@@ -51,3 +50,7 @@ export function recentFailures(jobs: JobSummary[], now = Date.now()): JobSummary
 }
 
 export const jobProgress = (job: JobSummary): string => (job.progress == null ? "" : `${Math.round(job.progress * 100)}%`);
+
+/** China time to the second, so every run gets a directory of its own. */
+export const chinaStamp = (now: Date): string =>
+  new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");

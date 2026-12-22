@@ -128,14 +128,6 @@ test("provider keys are unknown, not missing, when the API is down", async () =>
   expect(screen.queryByText("未连接")).not.toBeInTheDocument();
 });
 
-test("renders explicit empty state without fabricated data", async () => {
-  installFetchMock();
-  renderApp("/factors");
-
-  expect((await screen.findAllByText("暂无可用数据")).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/只展示已持久化的真实 QuantAgent artifact/).length).toBeGreaterThan(0);
-});
-
 test("the command palette opens an exact stock code, with its exchange", async () => {
   installFetchMock();
   renderApp("/");

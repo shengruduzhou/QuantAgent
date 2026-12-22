@@ -30,22 +30,6 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
 
   return (
     <div className="atlas-split">
-      <aside className="atlas-stack">
-        <section className="atlas-surface" aria-label="启动">
-          <header className="atlas-surface-header"><h3>启动</h3></header>
-          <div className="atlas-surface-body">
-            <dl className="atlas-facts">
-              <Fact label="方案">{plan.total} 个<small>{plan.parts}</small></Fact>
-              <Fact label="累计试验">{priorTrials === null ? "读不到" : `${priorTrials} 次，加上这次 ${priorTrials + plan.total} 次`}<small>次数越多，DSR 越难通过。启动后就计入，停止也不退回。</small></Fact>
-              <Fact label="数据">{options.start} 至 {options.quarantinedFrom} 之前<small>{count(options.symbols)} 只股票。{options.quarantinedFrom} 起是隔离窗，搜索会自动剔除。</small></Fact>
-              <Fact label="能证明什么">只能用来探索<small>六项研究检查里有四项测不了：没有指数收益，SPA 检验也就做不了；面板没有可见时间；没有封存的留出段。</small></Fact>
-            </dl>
-            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? "正在启动" : "启动搜索"}</button></div>
-            {obstacle ? <p className="job-note">{obstacle}</p> : <p className="atlas-note">要读取 {count(options.rows)} 行，可能要半小时以上。</p>}
-            {launch.error ? <TruthNotice tone="warning">{launch.error.message}</TruthNotice> : null}
-          </div>
-        </section>
-      </aside>
       <section className="atlas-surface" aria-label="搜索设置">
         <header className="atlas-surface-header">
           <h3>参与融合的因子</h3>
@@ -79,6 +63,22 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
           </label>
         </div>
       </section>
+      <aside className="atlas-stack">
+        <section className="atlas-surface" aria-label="启动">
+          <header className="atlas-surface-header"><h3>启动</h3></header>
+          <div className="atlas-surface-body">
+            <dl className="atlas-facts">
+              <Fact label="方案">{plan.total} 个<small>{plan.parts}</small></Fact>
+              <Fact label="累计试验">{priorTrials === null ? "读不到" : `${priorTrials} 次，加上这次 ${priorTrials + plan.total} 次`}<small>次数越多，DSR 越难通过。启动后就计入，停止也不退回。</small></Fact>
+              <Fact label="数据">{options.start} 至 {options.quarantinedFrom} 之前<small>{count(options.symbols)} 只股票。{options.quarantinedFrom} 起是隔离窗，搜索会自动剔除。</small></Fact>
+              <Fact label="能证明什么">只能用来探索<small>六项研究检查里有四项测不了：没有指数收益，SPA 检验也就做不了；面板没有可见时间；没有封存的留出段。</small></Fact>
+            </dl>
+            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? "正在启动" : "启动搜索"}</button></div>
+            {obstacle ? <p className="job-note">{obstacle}</p> : <p className="atlas-note">要读取 {count(options.rows)} 行，可能要半小时以上。</p>}
+            {launch.error ? <TruthNotice tone="warning">{launch.error.message}</TruthNotice> : null}
+          </div>
+        </section>
+      </aside>
     </div>
   );
 }

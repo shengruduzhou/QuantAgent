@@ -38,8 +38,8 @@ export const vnextModuleGroups: Array<{ id: VNextModuleGroup; label: string }> =
 export const vnextModules: VNextModule[] = [
   { id: "dashboard", path: "/", label: "今日总览", caption: "流水线与数据状态", group: "research", icon: ChartLineUp, keywords: "dashboard overview health pipeline 总览 健康 流水线 数据 截止" },
   { id: "market-intelligence", path: "/market-intelligence", label: "市场情报", caption: "热度 行业 财务 基金", group: "research", icon: Fire, keywords: "market fuyao hot stock dragon tiger industry concept financial fund etf reits 行情 热榜 龙虎榜 行业 概念 财务 基金" },
-  { id: "factor", path: "/factors", label: "因子实验室", caption: "因子评估与审核", group: "research", icon: Atom, keywords: "factor alpha ic 因子" },
-  { id: "fusion", path: "/fusion", label: "因子融合", caption: "组合方案搜索", group: "research", icon: Sparkle, keywords: "fusion blend pareto frontier robustness pbo dsr spa 融合 前沿 稳健" },
+  { id: "factor", path: "/factors", label: "因子实验室", caption: "单因子读数 因子发现", group: "research", icon: Atom, keywords: "factor alpha ic 因子" },
+  { id: "fusion", path: "/fusion", label: "因子融合", caption: "多因子加权搜索", group: "research", icon: Sparkle, keywords: "fusion blend pareto frontier robustness pbo dsr spa 融合 前沿 稳健" },
   { id: "strategy-studio", path: "/strategy", label: "策略实验室", caption: "编写与提交", group: "research", icon: Strategy, keywords: "strategy authoring factor model portfolio backtest risk 策略 编写 回测 风控" },
   { id: "runs", path: "/runs", label: "研究运行", caption: "结论与诊断", group: "research", icon: Gauge, keywords: "run job conclusion gate diagnosis retry 运行 结论 诊断 重试 闸门" },
   { id: "model", path: "/models", label: "模型", caption: "结论 训练 评估", group: "research", icon: Brain, keywords: "model registry training experiment 模型 训练 评估" },

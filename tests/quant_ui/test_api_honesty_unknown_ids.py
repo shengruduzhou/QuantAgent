@@ -48,20 +48,6 @@ def test_an_unknown_backtest_is_404_not_another_run(tmp_path: Path) -> None:
         assert _get(app, f"/api/backtests/backtest_DOES_NOT_EXIST/{view}").status_code == 404
 
 
-def test_factor_ic_with_no_measurement_is_not_ready(tmp_path: Path) -> None:
-    app = create_app(_settings(tmp_path))
-    listing = _get(app, "/api/factors").json()["data"]
-    items = listing if isinstance(listing, list) else listing.get("items", [])
-    if not items:
-        return
-    name = items[0].get("name") or items[0].get("factorName")
-    body = _get(app, f"/api/factors/{name}/ic").json()
-    data = body["data"]
-    statistics = [data.get(k) for k in ("ic", "rankIc", "icir", "rankIcir")]
-    if all(v is None for v in statistics) and not data.get("icSeries"):
-        assert body["status"] != "ready"
-
-
 def test_panel_and_labels_from_different_builds_are_a_blocking_mismatch() -> None:
     """Round-29 R6: defaults paired the v7 silver panel with gold labels and passed."""
     from services.quant_api.services.strategies import _input_family

@@ -1,11 +1,9 @@
-import { recentFailures, isActive } from "../../domain/jobs";
+import { isActive } from "../../domain/jobs";
 import type { FusionOptions, FusionSearch, FusionSearchDetail, JobSummary } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { useJobStream } from "../../hooks/useJobStream";
 import { chinaTime, formatPercent } from "../../utils/format";
-import { JobControls } from "../operations/JobControls";
-import { JobFailure, JobProgress } from "../operations/JobReport";
+import { LastJob } from "../operations/JobReport";
 import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
@@ -19,18 +17,6 @@ const COLUMNS: ResultColumn<FusionSearch>[] = [
   { header: "年化超额", numeric: true, cell: ({ preferred }) => formatPercent(preferred?.excessReturn) },
   { header: "结果", cell: ({ headline }) => headline },
 ];
-
-/** The last search that was launched, for as long as it has not left a result behind. */
-function LastJob({ job }: { job: JobSummary }): JSX.Element {
-  const stream = useJobStream(isActive(job) ? job.id : null);
-  const current = stream.job ?? job;
-  return (
-    <>
-      {isActive(current) ? <JobProgress job={current} lines={stream.lines} streamError={stream.error} /> : <JobFailure job={current} />}
-      <div className="atlas-row"><JobControls job={current} /></div>
-    </>
-  );
-}
 
 function Detail({ search }: { search: FusionSearch }): JSX.Element {
   const query = useApi<FusionSearchDetail>(["fusion-run", search.id], `/fusion/runs/${encodeURIComponent(search.id)}`);
@@ -58,7 +44,7 @@ export function FusionPage(): JSX.Element {
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
       {missing ? <TruthNotice tone="warning">链接指定的搜索 {missing} 不存在。{subject ? `下面是 ${subject.id}。` : ""}</TruthNotice> : null}
-      {job && (running || recentFailures([job]).length) ? <LastJob key={job.id} job={job} /> : null}
+      <LastJob key={job?.id} job={job} />
       {searches.error ? <StateView state="error" title="读不到搜索记录" detail={searches.error.message} />
         : !searches.data ? <StateView state="loading" detail="正在读取搜索记录。" />
           : subject ? (

@@ -31,6 +31,7 @@ def read_certified_panel(settings: ApiSettings) -> dict[str, Any] | None:
     """Columns, horizons and dates of the certified panel, or None when it is not built."""
     root = settings.runtime_root / CERTIFIED_DATASET
     panel, labels, source = root / "dataset.parquet", root / "labels.parquet", root / "manifest.json"
+    market = root / "adjusted_market_panel.parquet"
     manifest = read_json(source, None)
     if not panel.is_file() or not labels.is_file() or not isinstance(manifest, dict):
         return None
@@ -39,6 +40,7 @@ def read_certified_panel(settings: ApiSettings) -> dict[str, Any] | None:
         return None
     return {
         "panelPath": project_relative(settings, panel),
+        "marketPanelPath": project_relative(settings, market) if market.is_file() else None,
         "labelsPath": project_relative(settings, labels),
         "sourcePath": project_relative(settings, source),
         "factors": [{"name": name, "label": FACTOR_LABELS.get(name, name)} for name in factors],

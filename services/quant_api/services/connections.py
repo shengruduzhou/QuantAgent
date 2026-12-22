@@ -31,7 +31,7 @@ CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ),
     ConnectionSpec(
         "openai", "OpenAI", ("OPENAI_API_KEY",),
-        "让语言模型提出候选因子，默认关闭，不参与下单。",
+        "让语言模型提出候选因子，不参与下单。还要在启动前设 QUANTAGENT_LLM_PROVIDER=openai，否则不会用到。",
     ),
 )
 

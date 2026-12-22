@@ -34,9 +34,8 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
         f"/api/backtests/{backtest_id}/equity",
         f"/api/backtests/{backtest_id}/trades",
         "/api/factors",
-        "/api/factors/alpha001/explanation",
-        "/api/factors/alpha001/backtest",
-        "/api/factors/alpha001/stocks/000001.SZ/trades",
+        "/api/factors/alpha001/reviews",
+        "/api/factors/discoveries",
         "/api/models",
         "/api/risk/rules",
         "/api/do-t/sources",
@@ -53,14 +52,6 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
     assert detail.status_code == 200
     assert detail.json()["data"]["files"]
     assert request(app, "GET", "/api/models/unknown").status_code == 404
-
-
-def test_factor_placeholder_returns_empty_not_error(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    result = request(app, "GET", "/api/factors/alpha001/stocks/000001.SZ/trades")
-    assert result.status_code == 200
-    assert result.json()["status"] == "empty"
-    assert result.json()["issues"][0]["code"] == "independent_factor_trades_missing"
 
 
 def test_job_api_rejects_arbitrary_command_and_path_escape(quant_ui_settings) -> None:
@@ -156,65 +147,6 @@ def test_job_validation_is_read_only_and_checks_real_inputs(quant_ui_settings) -
         },
     )
     assert invalid.status_code == 422
-
-
-def test_factor_discovery_job_requires_network_only_when_llm_is_enabled(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    base = {
-        "market_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-        "output_dir": "runtime/reports/v7/factor_synthesis_ui",
-        "rd_agent": True,
-        "rounds": 2,
-        "factors_per_round": 2,
-        "use_llm": False,
-        "allow_network": False,
-    }
-
-    safe = request(
-        app,
-        "POST",
-        "/api/jobs/factor-discovery/validate",
-        json={"commandId": "synthesize-factors-v7", "parameters": base},
-    )
-    assert safe.status_code == 200
-    assert safe.json()["data"]["type"] == "factor-discovery"
-    assert "research candidates only" in safe.json()["data"]["warnings"][0]
-
-    blocked = request(
-        app,
-        "POST",
-        "/api/jobs/factor-discovery/validate",
-        json={"commandId": "synthesize-factors-v7", "parameters": {**base, "use_llm": True}},
-    )
-    assert blocked.status_code == 422
-    assert "allow_network must be explicitly confirmed" in blocked.json()["detail"]
-
-    armed = request(
-        app,
-        "POST",
-        "/api/jobs/factor-discovery/validate",
-        json={"commandId": "synthesize-factors-v7", "parameters": {**base, "use_llm": True, "allow_network": True}},
-    )
-    assert armed.status_code == 200
-    assert any("LLM network execution" in warning for warning in armed.json()["data"]["warnings"])
-
-
-def test_factor_review_is_append_only_and_never_mutates_registry(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    before = request(app, "GET", "/api/factors/alpha001").json()["data"]
-    result = request(
-        app,
-        "POST",
-        "/api/factors/alpha001/reviews",
-        json={"action": "approve", "note": "PIT and IC evidence reviewed for research."},
-    )
-
-    assert result.status_code == 200
-    assert result.json()["data"]["scope"] == "research_review"
-    assert result.json()["data"]["registryMutation"] is False
-    reviews = request(app, "GET", "/api/factors/alpha001/reviews").json()["data"]
-    assert reviews[0]["action"] == "approve"
-    assert request(app, "GET", "/api/factors/alpha001").json()["data"] == before
 
 
 def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> None:
@@ -320,28 +252,5 @@ def test_api_reads_runtime_outside_repository(
     assert artifact["validationStatus"] == "verified"
 
 
-def test_factor_evaluation_and_resource_endpoints_are_governed(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    labels = quant_ui_settings.runtime_root / "data" / "v7" / "gold" / "labels"
-    labels.mkdir(parents=True, exist_ok=True)
-    (labels / "labels.parquet").write_bytes(b"fixture")
-    payload = {
-        "commandId": "evaluate-factor-library-v7",
-        "parameters": {
-            "market_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-            "labels_path": "runtime/data/v7/gold/labels/labels.parquet",
-            "output_dir": "runtime/reports/factor_evaluation/test",
-            "factor_library": "all_reviewed",
-            "calibration_days": 252,
-            "holdout_days": 60,
-        },
-    }
-
-    validated = request(app, "POST", "/api/jobs/factor-evaluation/validate", json=payload)
-    resources = request(app, "GET", "/api/system/resources")
-
-    assert validated.status_code == 200
-    assert validated.json()["data"]["valid"] is True
-    assert validated.json()["data"]["commandId"] == "evaluate-factor-library-v7"
-    assert resources.status_code == 200
-    assert "gpus" in resources.json()["data"]
+def test_resource_endpoint_reports_the_machine(quant_ui_settings) -> None:
+    assert "gpus" in request(create_app(quant_ui_settings), "GET", "/api/system/resources").json()["data"]

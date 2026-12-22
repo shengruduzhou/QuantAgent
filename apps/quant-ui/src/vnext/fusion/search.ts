@@ -1,4 +1,5 @@
 import type { FusionOptions } from "../../api/types";
+import { chinaStamp } from "../../domain/jobs";
 
 /** What the operator decides. Paths, controls and the trial count are not among them. */
 export interface SearchDraft {
@@ -32,10 +33,6 @@ export function trialPlan(draft: SearchDraft): { total: number; parts: string } 
   };
 }
 
-/** China time to the second, so every search gets a directory of its own. */
-const stamp = (now: Date): string =>
-  new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
-
 export function searchRequest(draft: SearchDraft, options: FusionOptions, now = new Date()): Record<string, unknown> {
   return {
     commandId: "search-factor-fusion",
@@ -52,7 +49,7 @@ export function searchRequest(draft: SearchDraft, options: FusionOptions, now = 
       top_k: draft.topK,
       n_folds: draft.folds,
       transaction_cost_bps: draft.costBps,
-      output_dir: `runtime/reports/fusion/search_${stamp(now)}`,
+      output_dir: `runtime/reports/fusion/search_${chinaStamp(now)}`,
     },
   };
 }
