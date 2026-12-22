@@ -154,10 +154,16 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
         if money:
             unit_match = _UNIT_LINE.search(window[: row.start()])
             scale = _UNITS[unit_match.group(1) if unit_match else "元"]
+            blind = money[0][0] * scale
+            if report_type == "q3":
+                # 7-9月 | 上年7-9月 | 1-9月 | 上年1-9月
+                head = re.sub(r"\s+", "", window[: row.start()]).replace("－", "-").replace("—", "-")
+                ordered = re.search(r"7-9月.*7-9月.*1-9月.*1-9月", head)
+                blind = money[2][0] * scale if ordered and len(money) == 4 else None
             return {"values": [v * scale for v, _ in money], "decimals": [d for _, d in money],
                     "unit": scale, "unit_stated": bool(unit_match), "label": row.group(0)[:6],
                     "snippet": row.group(0)[:160],
-                    "blind": None if report_type == "q3" else money[0][0] * scale}
+                    "blind": blind}
         start = re.compile(r"合并利润表").search(clean, start.end())
     return None
 
@@ -182,7 +188,7 @@ def _blind_choice(field: str, report_type: str, values: list[float], header: str
     has_quarter = bool(re.search(r"本报告期(?!末)(?!比)|7-9月|报告期\(7|报告期比上年同期增减\(?%?\)?年初至", heading))
     if not has_quarter:
         return values[0]
-    if re.search(r"调整[前后]|上年同期\s*(?!增减)", re.sub(r"上年同期增减|比上年同期[^ \n]*", "", heading)):
+    if re.search(r"调整[前后]|上年同期\s*(?!增减)", re.sub(r"[比较]上年同期(?:期末)?(?:增减|变动|增长)?", "", heading)):
         return None                    # prior-period columns interleaved: order not provable
     if field == "operating_cash_flow":
         return values[0] if len(values) == 1 else values[-1] if len(values) == 2 else None
