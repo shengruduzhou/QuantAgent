@@ -255,6 +255,8 @@ effective_end`（含）`, suspension_reason, evidence` + 出处列）和 `covere
 只加缺的那几天，来源标 `tickflow_hole_repair`，并重算空洞后第一根 bar 的涨跌停标志。
 脚本只载入窗口部分（峰值 1.6 GiB，原 11.8 GiB），更早的行按 row group 原样复制；写完回读比对，除声明的新增行和
 改动的单元格外有任何差异，或期间面板被别人写过，都拒绝替换（`quantagent.data.ashare.panel_version`）。
+供应商没有的仍为 MISSING_UNEXPLAINED，7 天后再问。ST 状态既无带日期证据、又无可承载值的
+行不加入（600037、601958、603156、603366、605116 的 05-19→07-24 与 600636 的退市整理期）。
 
 **FRESH 窗的涨跌停标志（待决定，未应用）。** 涨跌停价按四舍五入到分，规范实现是
 `quantagent.market_rules.ashare.limit_price_cents`；旧写入代码用了 Python 的 half-to-even。
@@ -264,8 +266,6 @@ effective_end`（含）`, suspension_reason, evidence` + 出处列）和 `covere
 收盘价在涨跌幅之外的行（整理期首日无涨跌幅、除权日）和未解释空洞后的第一行保持原值并列出。
 应用前所有写入者（含 `update_market_panel_daily.py`）沿用旧舍入，窗口内口径一致，`limit_rule` 写在各自报告里；`--apply` 写面板的同时写
 `limit_rule.json`，此后所有写入者一起改用四舍五入。
-供应商没有的仍为 MISSING_UNEXPLAINED，7 天后再问。ST 状态既无带日期证据、又无可承载值的
-行不加入（600037、601958、603156、603366、605116 的 05-19→07-24 与 600636 的退市整理期）。
 
 v7 silver 面板同样只保留成交日。FRESH 账簿用 `quantagent.data.ashare.session_gaps`
 把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市**当日**及之后：361 个退市日无一成交）/
