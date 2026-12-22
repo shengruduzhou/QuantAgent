@@ -309,20 +309,25 @@ def split_corrections(corrections: pd.DataFrame, certified: pd.DataFrame,
     A correction repairs one defect only: a certified volume 100 times too high. It is
     applied when TickFlow's bar has the same four prices, the table's old and new values
     are the ones in both sources, old / new is 100 within lot rounding, and the missing
-    turnover is filled from the same bar. Anything else leaves the name withheld.
+    turnover is filled from the same bar, whose amount / volume lies inside its price
+    range: that proves which of the two volumes is right. Every row needs a reason and
+    evidence. Anything else leaves the name withheld.
     """
     keys = ["symbol", "trade_date"]
     new = fetched.rename(columns={c: f"{c}_new" for c in fetched.columns if c not in keys})
     if corrections.empty:
         return new.iloc[:0], corrections[keys]
+    stated = corrections[["reason", "evidence"]].fillna("").astype(str).apply(lambda c: c.str.strip().ne(""))
+    stated = stated.all(axis=1).groupby([corrections[k] for k in keys]).all().rename("stated")
     wide = corrections.pivot(index=keys, columns="field", values=["old_value", "new_value"])
     wide.columns = [f"{field}_{kind}" for kind, field in wide.columns]
     known = wide.columns.isin(["volume_old_value", "volume_new_value", "amount_old_value", "amount_new_value"]).all()
     wide = wide.reindex(columns=["volume_old_value", "volume_new_value", "amount_old_value", "amount_new_value"])
-    pair = wide.reset_index().merge(certified, on=keys, how="left").merge(new, on=keys, how="left")
+    pair = wide.join(stated).reset_index().merge(certified, on=keys, how="left").merge(new, on=keys, how="left")
     prices = pd.concat([(pair[c] - pair[f"{c}_new"]).abs() < 0.005 for c in PRICES], axis=1).all(axis=1)
     rounding = (pair["volume_new"] * 1e-3).clip(upper=100.0)          # TickFlow volume is in whole lots
-    proven = (known & prices
+    proven = (known & prices & pair["stated"]
+              & implied_vwap_in_band(pair["volume_new"], pair["amount_new"], pair["low_new"], pair["high_new"]).eq(1.0)
               & pair["volume_old_value"].eq(pair["volume"]) & pair["volume_new_value"].eq(pair["volume_new"])
               & ((pair["volume"] / 100 - pair["volume_new"]).abs() <= rounding)
               & pair["amount_old_value"].isna() & pair["amount"].isna()
@@ -341,21 +346,21 @@ def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
                   sessions: pd.DatetimeIndex) -> pd.DataFrame:
     """Published EOD snapshots after ``through``.
 
-    Refused unless ENG_EOD2 is ACCEPTED now and every one of these sessions has its
+    Refused unless ENG_EOD3 is ACCEPTED now and every one of these sessions has its
     own full pass: acceptance bounds the failure rate per day only below 14%.
     """
     import u0_eod_snapshot as eod_script
 
     state = eod_script.acceptance_state()
     if state["state"] != "ACCEPTED":
-        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD2 is {state}")
+        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD3 is {state}")
     wanted = sessions[(sessions > through) & (sessions <= snapshot_through)]
     if not len(wanted):
         raise SystemExit("--snapshot-through adds no session")
-    passed = eod_script.passing_sessions()
+    passed = eod_script.passing_sessions(wanted)
     unproven = [str(d.date()) for d in wanted if d not in passed]
     if unproven:
-        raise SystemExit(f"no full ENG_EOD2 pass for {unproven}")
+        raise SystemExit(f"no full ENG_EOD3 pass for {unproven}")
     return pd.concat([align_to_tickflow(eod_script.load_published(d)[0], passed[d]["convention"])
                       for d in wanted], ignore_index=True)
 
@@ -372,7 +377,7 @@ def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
     if snapshot is not None:
         for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
             seams.append(SourceBoundary(symbol, str(first.date()), "tickflow", "tencent_eod_snapshot",
-                                        "explicit --allow-snapshot-bars; ENG_EOD2 full pass"))
+                                        "explicit --allow-snapshot-bars; ENG_EOD3 full pass"))
     return pd.DataFrame([{k: v for k, v in asdict(s).items() if k != "metrics"} for s in seams],
                         columns=["symbol", "boundary_date", "provider_before", "provider_after", "reason"])
 
@@ -398,7 +403,7 @@ def write_panel(certified_path: Path, extension: pd.DataFrame, target: Path,
     certified = pl.scan_parquet(certified_path)
     schema = certified.collect_schema()
     added = pl.from_pandas(extension).cast(schema)
-    symbols = sorted(set(certified.select(pl.col("symbol").unique()).collect(engine="streaming")["symbol"])
+    symbols = sorted(set(certified.select(pl.col("symbol").drop_nulls().unique()).collect(engine="streaming")["symbol"])
                      | set(extension["symbol"]))
     corrected = extension.iloc[:0] if corrected is None else corrected
     replaced = [c.removesuffix("_new") for c in corrected.columns
@@ -519,8 +524,6 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     fix = recent[["symbol", "trade_date"]].merge(corrected, on=["symbol", "trade_date"], how="left")
     for column in ("volume", "amount"):
         recent[column] = fix[f"{column}_new"].fillna(recent[column])
-    at_seam = corrected[corrected["trade_date"].eq(corrected["symbol"].map(ends["trade_date"]))]
-    serving.update(dict.fromkeys(at_seam["symbol"], "tickflow"))
     seam = continuity(recent[recent["symbol"].isin(fetched)],
                       partitions[["symbol", "trade_date", *PRICES, "volume", "amount"]])
     # A name halted through the whole overlap has nothing to compare. Same vendor:
@@ -568,7 +571,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_bars = pd.concat([anchor, good[["symbol", "trade_date"]]]).groupby("symbol")["trade_date"].max()
     if pending:
         status = "PARTIAL_PREVIEW"
-    elif len(unexplained) or no_bar or len(broken) or len(unproven) or len(above_forward):
+    elif (len(unexplained) or no_bar or len(broken) or len(unproven) or len(above_forward)
+          or new["shares_check"].eq(UNCHECKED).all()):           # no share table: the bound was never tested
         status = "INCOMPLETE"
     else:
         status = "COMPLETE"
@@ -661,7 +665,7 @@ def main() -> int:
     assemble.add_argument("--through", required=True)
     assemble.add_argument("--allow-partial", action="store_true", help="delta-only preview; never a full panel")
     assemble.add_argument("--allow-snapshot-bars", action="store_true",
-                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD2 ACCEPTED)")
+                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD3 ACCEPTED)")
     assemble.add_argument("--snapshot-through", default=None)
     assemble.set_defaults(func=cmd_assemble)
     args = parser.parse_args()

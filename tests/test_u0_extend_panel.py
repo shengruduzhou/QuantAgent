@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import shutil
 import sys
 from pathlib import Path
 
@@ -219,6 +220,13 @@ def test_fetch_never_starts_inside_the_reserved_window(fetching, monkeypatch):
     assert asked == []
 
 
+def test_fetch_refuses_a_session_that_has_not_closed(fetching):
+    run, asked, _ = fetching
+    with pytest.raises(SystemExit, match="2026-12-23 has not closed yet"):
+        run("--allow-network", "--through", "2026-12-23")
+    assert asked == []
+
+
 def test_fetch_is_paced_without_sdk_retries_and_ends_before_the_catch_up(fetching):
     run, asked, options = fetching
     assert run("--allow-network", "--max-minutes", "9999") == 0
@@ -261,6 +269,21 @@ def test_the_worker_yields_to_the_catch_up_before_every_request(tmp_path, monkey
     assert worker.run(["600519.SH"]).written == 1
 
 
+@pytest.mark.parametrize("owners", [["catch-up", None], ["catch-up"] * 9])
+def test_no_request_after_the_budget_ran_out_while_yielding(tmp_path, monkeypatch, owners):
+    clock = [0.0]
+    monkeypatch.setattr("quantagent.data.ashare.acquire.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("quantagent.data.ashare.acquire.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def fetch(symbol):
+        raise AssertionError("requested after the budget ran out")
+
+    worker = BarAcquisition(tmp_path / "s", tmp_path / "l.csv", [ProviderSpec("tickflow", fetch)],
+                            yield_check=lambda: owners.pop(0), log=lambda _: None)
+    report = worker.run(["600519.SH"], max_minutes=0.5)
+    assert (report.attempted, report.stopped_reason, clock[0]) == (0, "time_budget_0.5min", 60.0)
+
+
 def test_a_running_catch_up_is_recognised_in_the_process_table(ext, tmp_path):
     for pid, argv in (("101", b"bash\0-lc"), ("102", b"/venv/bin/python3\0scripts/catchup_panel_chunked.py\0--x")):
         (tmp_path / pid).mkdir()
@@ -300,8 +323,9 @@ def lake(ext, tmp_path, monkeypatch):
 
     u0 = tmp_path / "u0"
     monkeypatch.setattr(ext, "U0", u0)
-    for folder in ("panel", "pit/_st_forward/instrument_snapshots"):
+    for folder in ("panel", "pit/_st_forward/instrument_snapshots", "pit/share_capital"):
         (u0 / folder).mkdir(parents=True)
+    shutil.copy(FIXTURES / "share_capital.parquet", u0 / "pit/share_capital")
     certified = pd.read_parquet(FIXTURES / "u0_certified_tail.parquet")
     certified.to_parquet(u0 / "panel/daily_bars_raw.parquet", index=False)
     digest = hashlib.sha256((u0 / "panel/daily_bars_raw.parquet").read_bytes()).hexdigest()
@@ -508,8 +532,8 @@ def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30
                                                        after_hours_amount=1000.0)
     convention = {"SZ_Main": "including_after_hours", "STAR": "excluding_after_hours", "BSE": "including_after_hours"}
     monkeypatch.setattr(eod_script, "acceptance_state", lambda: {"state": state})
-    monkeypatch.setattr(eod_script, "passing_sessions", lambda: {
-        pd.Timestamp(d): {"convention": convention} for d in passed})
+    monkeypatch.setattr(eod_script, "passing_sessions", lambda sessions: {
+        pd.Timestamp(d): {"convention": convention} for d in passed if pd.Timestamp(d) in sessions})
     monkeypatch.setattr(eod_script, "published_sessions", lambda: [pd.Timestamp(d) for d in days])
     monkeypatch.setattr(eod_script, "load_published", lambda session: (bars.assign(trade_date=session), None))
 
@@ -517,7 +541,7 @@ def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30
 def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "NOT_ACCEPTED")
-    with pytest.raises(SystemExit, match="ENG_EOD2"):
+    with pytest.raises(SystemExit, match="ENG_EOD3"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
     with pytest.raises(SystemExit, match="go together"):
         assemble(lake, monkeypatch, "--snapshot-through", "2026-07-30")
@@ -529,7 +553,7 @@ def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, mo
 def test_acceptance_does_not_admit_a_session_without_its_own_pass(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "ACCEPTED", passed=("2026-07-30",), days=("2026-07-30", "2026-07-31"))
-    with pytest.raises(SystemExit, match=r"no full ENG_EOD2 pass for \['2026-07-31'\]"):
+    with pytest.raises(SystemExit, match=r"no full ENG_EOD3 pass for \['2026-07-31'\]"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-31")
 
 
@@ -550,15 +574,16 @@ def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypat
 DAY = "2026-07-21"
 
 
-def _add_688806(module, tables=("shares", "corrections"), change=lambda table: None, bars=None, older=1.0,
-                older_day="2026-07-17"):
+def _add_688806(module, corrections=True, change=lambda table: None, bars=None, older=1.0,
+                older_day="2026-07-17", certified=lambda bad: bad):
     """The real certified, TickFlow and share-count rows of 688806.SH, in the test lake."""
     import hashlib
     import json
 
     path = module.U0 / "panel/daily_bars_raw.parquet"
     bad = pd.read_parquet(FIXTURES / "certified_688806.parquet")
-    first = bad.head(1).assign(trade_date=pd.Timestamp(older_day), volume=39_286_150.0 * older)
+    first, bad = bad.head(1), certified(bad)
+    first = first.assign(trade_date=pd.Timestamp(older_day), volume=39_286_150.0 * older)
     pd.concat([pd.read_parquet(path), first, bad]).to_parquet(path, index=False)
     (module.U0 / "panel/panel_manifest.json").write_text(
         json.dumps({"panel_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
@@ -567,11 +592,7 @@ def _add_688806(module, tables=("shares", "corrections"), change=lambda table: N
         pd.concat([frame, frame.tail(1).assign(symbol="688806.SH")]).to_parquet(module.U0 / name, index=False)
     good = pd.read_parquet(FIXTURES / "tickflow_688806.parquet")
     stage(module, pd.concat([pd.read_parquet(FIXTURES / "tickflow_window.parquet"), good if bars is None else bars]))
-    if "shares" in tables:
-        (module.U0 / "pit/share_capital").mkdir()
-        shares = pd.read_parquet(FIXTURES / "share_capital.parquet")
-        shares.to_parquet(module.U0 / "pit/share_capital/share_capital.parquet", index=False)
-    if "corrections" in tables:
+    if corrections:
         pair = bad.merge(good, on=["symbol", "trade_date"], suffixes=("_old", "_new"))
         table = pd.concat([pd.DataFrame({
             "symbol": pair["symbol"], "trade_date": pair["trade_date"], "field": field,
@@ -588,6 +609,9 @@ def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeyp
     before = (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes()
     code, folder, manifest = assemble(lake, monkeypatch)
     assert (code, manifest["status"], len(manifest["corrected_rows"])) == (0, "COMPLETE", 4)
+    seams = pd.read_parquet(folder / "source_boundaries.parquet").set_index("symbol")
+    assert seams.loc["688806.SH", ["boundary_date", "provider_before", "provider_after"]].tolist() == [
+        "2026-07-27", "tencent", "tickflow"]                       # the correction does not hide the change
     full = pd.read_parquet(folder / lake.PANEL_FILE).set_index(["symbol", "trade_date"])
     rows = full.loc["688806.SH"].loc[DAY:"2026-07-24"]
     assert rows["volume"].tolist() == [39_286_200, 31_474_700, 25_498_800, 18_237_300]
@@ -600,7 +624,7 @@ def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeyp
 
 
 def test_without_a_correction_the_name_is_withheld_and_the_rows_are_listed(lake, monkeypatch):
-    _add_688806(lake, tables=("shares",))
+    _add_688806(lake, corrections=False)
     code, folder, manifest = assemble(lake, monkeypatch)
     assert (code, manifest["status"]) == (4, "INCOMPLETE")
     assert manifest["continuity"]["withheld"] == [{"symbol": "688806.SH", "reason": "volume"}]
@@ -671,11 +695,55 @@ def test_extension_volume_above_the_total_shares_is_quarantined(lake, monkeypatc
     assert manifest["unexplained_sessions_by_name"] == {"688806.SH": 1}
 
 
-def test_names_without_a_share_count_are_listed_as_unchecked(lake, monkeypatch):
+def test_a_missing_share_table_never_gives_a_complete_panel(lake, monkeypatch):
     stage(lake)
-    _, _, manifest = assemble(lake, monkeypatch)
+    (lake.U0 / "pit/share_capital/share_capital.parquet").unlink()
+    code, _, manifest = assemble(lake, monkeypatch)
     names = pd.read_parquet(FIXTURES / "tickflow_window.parquet")["symbol"].unique()
     assert manifest["total_shares_unchecked"] == sorted(names)
+    assert (code, manifest["status"]) == (4, "INCOMPLETE")
+
+
+def test_a_correct_volume_is_not_replaced_by_one_100_times_too_low(lake, monkeypatch):
+    """Both sides moved down by 100: the ratio still fits, the turnover does not."""
+    bars = pd.read_parquet(FIXTURES / "tickflow_688806.parquet")
+    hit = bars["trade_date"].eq(DAY)
+    bars.loc[hit, "volume"] /= 100
+
+    def change(table):
+        table.loc[table["field"].eq("volume") & table["trade_date"].eq(DAY), "new_value"] /= 100
+
+    _add_688806(lake, change=change, bars=bars, certified=lambda bad: bad.assign(
+        volume=bad["volume"].where(bad["trade_date"].ne(DAY), bad["volume"] / 100)))
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["corrections_not_proven"] == [{"symbol": "688806.SH", "trade_date": DAY}]
+
+
+@pytest.mark.parametrize("column", ["reason", "evidence"])
+def test_a_correction_without_reason_or_evidence_is_refused(lake, monkeypatch, column):
+    def change(table):
+        table.loc[table["field"].eq("amount") & table["trade_date"].eq(DAY), column] = " "
+
+    _add_688806(lake, change=change)
+    code, _, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["corrections_not_proven"] == [{"symbol": "688806.SH", "trade_date": DAY}]
+
+
+def test_a_name_from_another_vendor_without_an_overlap_is_not_spliced(lake, monkeypatch):
+    late = pd.read_parquet(FIXTURES / "tickflow_688806.parquet").query("trade_date > '2026-07-24'")
+    _add_688806(lake, corrections=False, bars=late, certified=lambda bad: bad.iloc[:0])    # last bar 07-17, Tencent
+    code, folder, manifest = assemble(lake, monkeypatch)
+    assert code == 4 and manifest["continuity"]["withheld"] == [
+        {"symbol": "688806.SH", "reason": "no overlap with another provider"}]
+    assert "688806.SH" not in set(pd.read_parquet(folder / "extension_rows.parquet")["symbol"])
+
+
+def test_certified_rows_that_were_not_copied_stop_the_panel(lake, tmp_path):
+    path = lake.U0 / "panel/daily_bars_raw.parquet"
+    certified = pd.read_parquet(path)
+    pd.concat([certified, certified.tail(1).assign(symbol=None)]).to_parquet(path, index=False)
+    with pytest.raises(SystemExit, match=f"{len(certified)} of {len(certified) + 1} certified rows were copied"):
+        lake.write_panel(path, certified.iloc[:0], tmp_path / "p.parquet")
 
 
 def test_the_share_count_in_force_on_the_day_is_used():
