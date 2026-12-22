@@ -37,6 +37,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -418,6 +419,34 @@ def _halt_windows(start: pd.Timestamp, today: pd.Timestamp) -> list[tuple[str, s
     return [(str(m.start_time.date()), str(m.end_time.date())) for m in months]
 
 
+def _acknowledge(args: argparse.Namespace, changes: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Split refused changes into those that stand and those the operator accepted.
+
+    ``--accept-change SYMBOL@YYYY-MM-DD --reason TEXT`` accepts the change of that
+    one row; every other change is still refused.
+    """
+    wanted = set(getattr(args, "accept_change", None) or [])
+    stamp = {"reason": getattr(args, "reason", None), "accepted_at": _now()}
+    keyed = [(f"{c['symbol']}@{c['start']}", c) for c in changes]
+    return ([c for key, c in keyed if key not in wanted],
+            [{**c, **stamp} for key, c in keyed if key in wanted])
+
+
+def _unmatched(args: argparse.Namespace, accepted: list[dict]) -> list[str]:
+    """Acknowledgements that accepted nothing (a typo, or no longer needed)."""
+    used = {f"{c['symbol']}@{c['start']}" for c in accepted}
+    return [f"--accept-change {key}: no accepted change for it"
+            for key in getattr(args, "accept_change", None) or [] if key not in used]
+
+
+def _describe_change(change: dict) -> str:
+    return f"{change['symbol']}@{change['start']} {change['problem']}"
+
+
+def _previous_acknowledgements(manifest: Path) -> list[dict]:
+    return json.loads(manifest.read_text()).get("acknowledged", []) if manifest.exists() else []
+
+
 def _settled_halt_month(path: Path, exchange: str, end: str) -> dict | None:
     """A stored month read after it closed; None if it must be asked for (again)."""
     if not path.exists():
@@ -435,11 +464,12 @@ def _settled_halt_month(path: Path, exchange: str, end: str) -> dict | None:
 
 
 def _reject_halt_months(raw_dir: Path, exchange: str, windows: list[tuple[str, str]],
-                        lost_starts: pd.Series) -> None:
-    """Set aside the stored months a known halt is missing from, so they are read again."""
-    starts = pd.to_datetime(lost_starts)
-    # a halt announced on a month's last afternoon starts on the next session
-    first, last = starts.min() - pd.Timedelta(days=10), starts.max()
+                        refused: list[dict]) -> None:
+    """Set aside the stored months that contradict a known halt, so they are read again."""
+    # a halt or resumption may be announced some days before it takes effect
+    margin = pd.Timedelta(days=10)
+    first = min(pd.Timestamp(c["old"]["effective_start"]) for c in refused) - margin
+    last = max(pd.Timestamp(c["old"]["effective_end"]) for c in refused) + margin
     for lo, hi in windows:
         path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
         if pd.Timestamp(hi) >= first and pd.Timestamp(lo) <= last and path.exists():
@@ -450,8 +480,9 @@ def cmd_halts(args: argparse.Namespace) -> int:
     """Exchange halt registers (SZSE + SSE) folded into dated halt intervals.
 
     One raw file per exchange and month; closed months are read once, the rest
-    again on every run. An exchange that cannot be read, or whose read lacks a
-    halt the current table holds for the same period, keeps its previous intervals, and the run exits non-zero.
+    again on every run. An exchange that cannot be read, or whose read contradicts
+    a halt the current table holds for the same period, keeps its previous
+    intervals, and the run exits non-zero.
     """
     out_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT / "suspension_exchange"
     raw_dir = out_dir / "_register"
@@ -471,7 +502,7 @@ def cmd_halts(args: argparse.Namespace) -> int:
     # a month this read cannot speak for yet (the 1st, before the open) is not asked
     windows = [(lo, hi) for lo, hi in _halt_windows(pd.Timestamp(args.start), today)
                if pd.Timestamp(lo) <= exchange_halts.register_as_of(_now())]
-    frames, report, errors = [], {}, []
+    frames, report, errors, accepted = [], {}, [], []
     for exchange, fetch in exchange_halts.FETCH.items():
         payloads = []
         for lo, hi in windows:
@@ -503,15 +534,14 @@ def cmd_halts(args: argparse.Namespace) -> int:
             errors.append(f"{exchange} fold: {str(exc)[:200]}")
             continue
         if existing is not None:
-            lost = exchange_halts.lost_intervals(exchange, existing, folded,
-                                                 start=windows[0][0], as_of=as_of)
-            if len(lost):
-                named = [f"{r.symbol}@{pd.Timestamp(r.effective_start).date()}"
-                         for r in lost.itertuples()]
-                errors.append(f"{exchange} refused: the read lacks {len(lost)} known halts: "
-                              f"{', '.join(named)}")
-                _reject_halt_months(raw_dir, exchange, windows, lost["effective_start"])
+            refused, granted = _acknowledge(args, exchange_halts.refused_changes(
+                exchange, existing, folded, start=windows[0][0], as_of=as_of))
+            if refused:
+                errors.append(f"{exchange} refused: the read contradicts {len(refused)} known halts: "
+                              + "; ".join(map(_describe_change, refused)))
+                _reject_halt_months(raw_dir, exchange, windows, refused)
                 continue
+            accepted += granted
         frames.append(folded)
         report[exchange] = {"records": len(records), "intervals": int(len(folded)),
                             "open_halts": int(folded["halt_open"].sum()), "as_of": str(as_of.date()),
@@ -530,8 +560,10 @@ def cmd_halts(args: argparse.Namespace) -> int:
     manifest = out_dir / "suspension_manifest.json"
     last_read = json.loads(manifest.read_text()).get("last_read", {}) if manifest.exists() else {}
     last_read.update({exchange: r["as_of"] for exchange, r in report.items()})
+    errors += _unmatched(args, accepted)
     payload = {"dataset": "suspension_exchange", "exchanges": report, "errors": errors,
                "last_read": last_read,          # last complete register read per exchange
+               "acknowledged": _previous_acknowledgements(manifest) + accepted,
                "intervals": int(len(intervals)), "generated": _now(),
                # from the rows, so exchange_halts.SEEDED stays visible while such rows remain
                "quality_status": {} if intervals.empty else {
@@ -546,18 +578,16 @@ def cmd_halts(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-def delisting_regression(existing: pd.DataFrame, new: pd.DataFrame) -> str | None:
-    """A refresh may add delistings, never drop or re-date a known one."""
+def delisting_changes(existing: pd.DataFrame, new: pd.DataFrame) -> list[dict]:
+    """Known delistings a refresh would drop or re-date; it may only add."""
     old = existing.set_index("symbol")["effective_start"].dropna().astype(str).str[:10]
     fresh = new.set_index("symbol")["effective_start"].dropna().astype(str).str[:10]
     old, fresh = old.groupby(level=0).max(), fresh.groupby(level=0).max()
-    gone = sorted(set(old.index) - set(fresh.index))
-    if gone:
-        return f"{len(gone)} known delistings would disappear, e.g. {gone[:3]}"
-    moved = sorted(s for s in old.index if old[s] != fresh[s])
-    if moved:
-        return f"{len(moved)} delisting dates changed, e.g. {moved[0]} {old[moved[0]]} -> {fresh[moved[0]]}"
-    return None
+    return [{"symbol": symbol, "start": day,
+             "problem": f"re-dated to {fresh[symbol]}" if symbol in fresh.index else "missing",
+             "old": {"effective_start": day},
+             "new": {"effective_start": fresh[symbol]} if symbol in fresh.index else None}
+            for symbol, day in old.items() if fresh.get(symbol) != day]
 
 
 def cmd_delistings(args: argparse.Namespace) -> int:
@@ -599,21 +629,28 @@ def cmd_delistings(args: argparse.Namespace) -> int:
     table["available_at"], table["retrieved_at"] = table["effective_start"], now
     table["quality_status"] = "OK"
     target, problem, accepted_at = out_dir / "delisting_intervals.parquet", None, now
+    accepted: list[dict] = []
     if target.exists():
         current = pd.read_parquet(target)
-        problem = delisting_regression(current, table)
-        if problem:
+        refused, accepted = _acknowledge(args, delisting_changes(current, table))
+        if refused:
+            accepted, problem = [], (f"{len(refused)} known delistings contradicted: "
+                                     + "; ".join(map(_describe_change, refused)))
             accepted_at = str(current["retrieved_at"].max())
     if problem is None:
         _atomic_parquet(table.sort_values(["effective_start", "symbol"]).reset_index(drop=True), target)
     payload = {"dataset": "delisting_intervals", "rows": int(len(table)),
                "last": str(table["effective_start"].max()), "refused": problem,
                "accepted_at": accepted_at,      # read behind the table in force
-               "sources": sorted(table["source"].unique()), "generated": now}
+               "sources": sorted(table["source"].unique()), "generated": now,
+               "acknowledged": _previous_acknowledgements(out_dir / "delisting_manifest.json") + accepted}
     _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out_dir / "delisting_manifest.json")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
+    for message in _unmatched(args, accepted):
+        print(message, file=sys.stderr)
+        problem = problem or message
     if problem:
-        print(f"refusing to overwrite the delisting table: {problem}", file=sys.stderr)
+        print(f"delisting refresh incomplete: {problem}", file=sys.stderr)
         return EXIT_CALENDAR_CONFLICT
     return 0
 
@@ -798,6 +835,10 @@ def main() -> int:
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--max-minutes", type=float, default=60.0)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--accept-change", action="append", default=[], metavar="SYMBOL@YYYY-MM-DD",
+                        help="halts/delistings: accept the refused change of exactly this row "
+                             "(operator decision, needs --reason, recorded in the manifest)")
+    parser.add_argument("--reason", default=None, help="why --accept-change is right")
     parser.add_argument("--start", default="2010-01-01")
     parser.add_argument("--end", default=None, help="suspension: last snapshot date (default today)")
     parser.add_argument("--calendar", default=None,
@@ -806,6 +847,12 @@ def main() -> int:
                         help="calendar/suspension/halts/delistings: write a new versioned "
                              "artifact here instead of the live tables")
     args = parser.parse_args()
+    if args.accept_change:
+        if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():
+            parser.error("--accept-change needs --reason and the halts or delistings command")
+        if bad := [c for c in args.accept_change
+                   if not re.fullmatch(r"\d{6}\.(SH|SZ|BJ)@\d{4}-\d\d-\d\d", c)]:
+            parser.error(f"--accept-change wants SYMBOL@YYYY-MM-DD, got {bad}")
     if not args.allow_network:
         print("refusing to run: --allow-network was not confirmed")
         return 2

@@ -215,20 +215,43 @@ def validate_month(exchange: str, records: list[dict[str, Any]], *, end: str,
     FOLD[exchange](records, as_of=end, retrieved_at=retrieved_at)
 
 
-def lost_intervals(exchange: str, existing: pd.DataFrame, new: pd.DataFrame, *, start: Any,
-                   as_of: Any) -> pd.DataFrame:
-    """Known halts that a read of ``[start, as_of]`` should contain but does not.
+def refused_changes(exchange: str, existing: pd.DataFrame, new: pd.DataFrame, *, start: Any,
+                    as_of: Any) -> list[dict[str, Any]]:
+    """Known halts that a read of ``[start, as_of]`` contradicts, with old and new row.
 
-    SZSE's event log shows a halt that began in the period, SSE's interval list
-    every halt overlapping it.
+    A read may add halts, extend a running one and record its end. It may not
+    lose a halt, nor lengthen or reopen one that had ended when it was last read:
+    a reply without the resumption record does exactly that. SZSE's event log
+    shows a halt that began in the period, SSE's list every halt overlapping it.
     """
     old = existing[existing["source"] == SOURCE[exchange]]
     column = "effective_start" if exchange == "SZSE" else "effective_end"
     old = old[(pd.to_datetime(old[column]) >= pd.Timestamp(start))
               & (pd.to_datetime(old["effective_start"]) <= pd.Timestamp(as_of))]
-    have = set(zip(new["symbol"], pd.to_datetime(new["effective_start"])))
-    keep = [key not in have for key in zip(old["symbol"], pd.to_datetime(old["effective_start"]))]
-    return old[keep]
+    rows = {(r.symbol, pd.Timestamp(r.effective_start)): r for r in new.itertuples()}
+    known = set(zip(existing["symbol"], pd.to_datetime(existing["effective_start"])))
+    out = []
+    for was in old.itertuples():
+        now = rows.get((was.symbol, pd.Timestamp(was.effective_start)))
+        ended = not was.halt_open and pd.Timestamp(was.effective_end) < register_as_of(was.retrieved_at)
+        if now is None:
+            problem = "missing"
+        elif ended and (now.halt_open or pd.Timestamp(now.effective_end) > pd.Timestamp(was.effective_end)):
+            problem = "ended halt reopened" if now.halt_open else "ended halt lengthened"
+        else:
+            continue
+        out.append({"symbol": was.symbol, "start": str(pd.Timestamp(was.effective_start).date()),
+                    "problem": problem, "old": _brief(was),
+                    "new": [_brief(row) for key, row in rows.items() if row is now
+                            or (now is None and key[0] == was.symbol and key not in known)]})
+    return out
+
+
+def _brief(row: Any) -> dict[str, Any]:
+    return {
+        "effective_start": str(pd.Timestamp(row.effective_start).date()),
+        "effective_end": str(pd.Timestamp(row.effective_end).date()),
+        "halt_open": bool(row.halt_open), "suspension_reason": row.suspension_reason}
 
 
 def _frame(rows: list[tuple], exchange: str, retrieved_at: str) -> pd.DataFrame:

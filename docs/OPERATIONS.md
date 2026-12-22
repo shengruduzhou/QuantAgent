@@ -71,6 +71,18 @@
 - `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
 - `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
   天数从生效表的那次读取算起，不从被拒绝的读取算起。
+- `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
+
+**接受一次被拒绝的登记变更（人工判断，不自动）。** `halts` / `delistings` 拒绝丢失、改期已知行，以及重开或延长
+已结束的停牌。确属更正（取消停牌、更正起始日、退市改期）时，先核对交易所公告，再逐行确认：
+
+```bash
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py halts --start 2026-04-01 --allow-network \
+  --accept-change 002808.SZ@2026-05-06 --reason "公告编号与依据"
+```
+
+日期取被拒绝行的**旧**起始日（错误信息里已给出）。只放行写明的行，其他矛盾照旧拒绝；旧行、新行、理由、时间写入
+manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零退出。
 - `WARN` 不写 `ALERT.txt`，不改变退出码。
 
 ## 2. 任务控制 / Job control（JobRunner）

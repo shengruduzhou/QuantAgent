@@ -165,9 +165,13 @@ def calendar_check(today: date) -> tuple[dict, dict | None]:
         horizon = calendar_horizon(table, today)
     except Exception as e:  # noqa: BLE001 - no readable calendar stops every writer
         return check("trading_calendar", title, [f"CALENDAR_UNREADABLE {type(e).__name__}: {str(e)[:120]}"]), None
-    path = PIT / "trading_calendar_manifest.json"
-    manifest = json.loads(path.read_text()) if path.exists() else {}
     left, fail, warn = horizon["days_remaining"], [], []
+    try:
+        manifest = json.loads((PIT / "trading_calendar_manifest.json").read_text())
+    except (OSError, ValueError):
+        manifest = {}
+    if not manifest:         # then a conflict or a failed refresh would go unseen
+        warn.append("CALENDAR_MANIFEST_MISSING: the last calendar refresh is unknown")
     if left < CALENDAR_WARN_DAYS:
         (fail if left < CALENDAR_FAIL_DAYS else warn).append(
             f"CALENDAR_EXPIRES {horizon['last_session']} ({left} days)")
