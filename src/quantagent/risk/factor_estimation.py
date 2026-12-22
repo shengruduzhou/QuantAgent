@@ -113,7 +113,8 @@ class FactorCovarianceState:
         """Covariance of the ``horizon``-day factor return, regime adjusted, PSD."""
         ready = np.flatnonzero(self.ready)
         pairs = np.ix_(ready, ready)
-        gamma = self._vol[:, ready] / self._vol_n[:, ready]
+        # np.take keeps row-major order, so BLAS sums exactly as without the selection.
+        gamma = np.take(self._vol, ready, axis=1) / np.take(self._vol_n, ready, axis=1)
         weights = bartlett(horizon, VOL_LAGS)
         variance = gamma[0] + 2.0 * weights @ gamma[1:len(weights) + 1]
         variance = np.maximum(variance, 0.1 * gamma[0]) * horizon * self.regime.variance_scale
