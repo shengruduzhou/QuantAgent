@@ -13,7 +13,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quantagent.data.ashare import disclosures, pit_fundamentals, slow_characteristics
+from quantagent.data.ashare import (
+    disclosures,
+    fundamental_events,
+    pit_fundamentals,
+    slow_characteristics,
+)
 from quantagent.data.ashare.filing_values import FIELDS, matches, parse_main_table
 from quantagent.data.ashare.fundamental_sources import (
     REPORT_FIELDS,
@@ -21,6 +26,7 @@ from quantagent.data.ashare.fundamental_sources import (
     EastmoneyReportSource,
     SinaStatementSource,
 )
+from quantagent.data.ashare.guidance_values import parse_guidance
 from quantagent.data.ashare.http import RETRY_EMPTY, FetchOutcome
 from quantagent.data.ashare.vendor_statements import parse_payload
 
@@ -259,6 +265,47 @@ def test_restatement_moves_characteristics_only_from_its_own_date():
     # a 5-for-10 bonus issue scales the share count from its ex-date
     value = panel["market_value"]
     assert value["2018-07-02"] / value["2018-06-29"] == pytest.approx(1.5)
+
+
+def test_percentage_guidance_uses_the_profit_known_at_the_time():
+    """FY2018 guidance is measured against FY2017 profit as published by then."""
+    table, *_ = _build("kangmei_600518.json")
+    guidance = pd.DataFrame({"symbol": "600518.SH", "report_period": [pd.Timestamp("2018-12-31")] * 2,
+                             "available_at": pd.to_datetime(["2018-07-02", "2019-06-03"]),
+                             "profit_lower": np.nan, "profit_upper": np.nan,
+                             "growth_lower": 0.1, "growth_upper": 0.3})
+    change = slow_characteristics.guidance_signal(guidance, table)["guided_profit_change"].tolist()
+    assert change[0] == pytest.approx(0.2 * 4_100_926_148.57)      # first-reported FY2017
+    assert change[1] == pytest.approx(0.2 * 2_149_836_281.41)      # after the restatement
+
+
+def test_vendor_zero_amounts_are_missing_not_break_even():
+    row = {"SECURITY_CODE": "601117", "REPORT_DATE": "2010-12-31 00:00:00", "NOTICE_DATE": "2011-01-19 00:00:00",
+           "PREDICT_FINANCE_CODE": "004", "PREDICT_AMT_LOWER": 0, "PREDICT_AMT_UPPER": 0, "ADD_AMP_LOWER": 55,
+           "ADD_AMP_UPPER": 65, "_retrieved_at": "t"}
+    out = fundamental_events.eastmoney_guidance([row], {"601117": "601117.SH"}, SESSIONS).iloc[0]
+    assert np.isnan(out["profit_lower"]) and out["growth_lower"] == pytest.approx(0.55)
+    assert out["available_at"] == pd.Timestamp("2011-01-20")
+
+
+def test_a_report_the_vendor_received_late_is_dated_at_receipt():
+    row = {"infoCode": "AP202206081570793919", "stockCode": "600754", "publishDate": "2022-04-30 00:00:00.000",
+           "orgSName": "x", "emRatingName": "买入", "lastEmRatingName": "买入", "ratingChange": 3, "_retrieved_at": "t"}
+    out = fundamental_events.rating_events([row], {"600754": "600754.SH"}, pd.bdate_range("2022-01-01", "2022-12-31"))
+    assert out["available_at"].iloc[0] == pd.Timestamp("2022-06-09")
+
+
+@pytest.mark.parametrize("text, prior, revision, expected", [
+    ("归属于上市公司股东的净利润 盈利：500 万元~900 万元 亏损：-73.16 万元 基本每股收益", -731_600.0, False, (5e6, 9e6)),
+    ("归属于上市公司股东的净利润 比上年同期下降：190%～220% \n盈利：221 万元 \n亏损：-200 万元～-265 万元", 2_211_862.0, False,
+     (-2.65e6, -2.0e6)),                                          # columns in reverse order
+    ("预计公司 2010 年度归属于上市公司股东的净利润较上年同期增长 55%--65%。", 979e6, False, (1.51745e9, 1.61535e9)),
+    ("净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, None),   # no 修正后 mark: not read
+    ("项目 修正前 修正后 上年同期 净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, (1.1e8, 1.2e8)),
+])
+def test_guidance_ranges(text, prior, revision, expected):
+    got = parse_guidance(text, prior=prior, revision=revision)
+    assert (got is None) if expected is None else (got["profit_lower"], got["profit_upper"]) == pytest.approx(expected)
 
 
 def test_rating_window_counts_enter_and_leave():

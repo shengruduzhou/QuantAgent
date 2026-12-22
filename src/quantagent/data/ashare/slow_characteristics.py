@@ -154,11 +154,19 @@ def _factor_at(factors: pd.DataFrame, symbols: pd.Series, dates: pd.Series) -> n
     return out
 
 
-def guidance_signal(guidance: pd.DataFrame) -> pd.DataFrame:
-    """Guided year-to-date profit change (midpoint minus prior-year same period)."""
-    data = guidance[guidance["prior_year_profit"].notna()].copy()
-    data["mid"] = data[["profit_lower", "profit_upper"]].mean(axis=1, skipna=False)
-    data["guided_profit_change"] = data["mid"] - data["prior_year_profit"]
+def guidance_signal(guidance: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
+    """Guided year-to-date profit change against last year's profit as then known.
+
+    The vendor's own prior-year figure is not used: it is a later vintage than the
+    notice. Guidance given only as a percentage is applied to the same known profit.
+    """
+    data = guidance.reset_index(drop=True)
+    profits = table[["symbol", "report_period", "available_at", COLUMNS["net_profit_parent"]]].rename(
+        columns={COLUMNS["net_profit_parent"]: "profit"}).dropna(subset=["profit"])
+    prior = _as_of(profits, data, data["report_period"] - pd.DateOffset(years=1))["profit"]
+    amount = data[["profit_lower", "profit_upper"]].mean(axis=1, skipna=False)
+    growth = data[["growth_lower", "growth_upper"]].mean(axis=1, skipna=False)
+    data["guided_profit_change"] = (amount - prior).fillna((growth * prior).where(prior > 0))
     data = data[data["guided_profit_change"].notna()].sort_values(["symbol", "available_at", "report_period"])
     return data.drop_duplicates(["symbol", "available_at"], keep="last")[
         ["symbol", "available_at", "report_period", "guided_profit_change"]
@@ -210,7 +218,7 @@ def daily_panel(keys: pd.DataFrame, table: pd.DataFrame, *, listing: pd.Series, 
         panel[name] = _ratio(panel[level], panel["market_value"])
 
     if guidance is not None:
-        signal = guidance_signal(guidance)
+        signal = guidance_signal(guidance, table)
         panel = join(panel, signal).drop(columns="available_at")
         # guidance is news only until the report it anticipates is out
         live = panel["guidance_period"] > panel["report_period"]

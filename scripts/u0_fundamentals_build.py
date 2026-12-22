@@ -5,7 +5,14 @@
   audit-sample     draw the ENG_FV33 sample (run once, before audit-fetch)
   audit-fetch      download the sampled original documents
   audit-compare    vendor value vs the figure printed in the original document
+  audit-report     apply the pre-registered rules to comparison + hand adjudication
   fetch-filings    download every first document and extract first-reported values
+  original         first-reported headline values from the stored documents
+  pit              the PIT statement table
+  fetch-notices    guidance and flash notices of names the vendor tables miss
+  events           guidance, flash results and analyst ratings
+  features         slow-characteristic panel on the certified universe, coverage
+  truncation       rebuild from data cut at several dates and compare with the panel
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
@@ -14,15 +21,19 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare import disclosures, filing_store
+from quantagent.data.ashare import (disclosures, filing_store, fundamental_events, pit_fundamentals,
+                                    slow_characteristics)
 from quantagent.data.ashare.filing_values import FIELDS, matches
-from quantagent.data.ashare.vendor_statements import parse_payload
+from quantagent.data.ashare.guidance_values import guidance_period, parse_guidance
+from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
@@ -207,10 +218,10 @@ def compare_filing(parsed: dict, vendor: dict) -> list[dict]:
         column = "total_revenue" if field == "revenue" and cell and "总" in cell["label"] else field
         value = vendor.get(column)
         row = {"field": field, "vendor_value": value, "blind": None, "match_index": None,
-               "printed": None, "snippet": None, "unit": None}
+               "printed": None, "snippet": None, "unit": None, "print_step": None}
         if cell:
             row.update(blind=cell["blind"], printed=json.dumps(cell["values"]), snippet=cell["snippet"],
-                       unit=cell["unit"])
+                       unit=cell["unit"], print_step=cell["unit"] * 10.0 ** -cell["decimals"][0])
         if value is None or pd.isna(value):
             row["status"] = "VENDOR_MISSING"
         elif not cell:
@@ -255,9 +266,417 @@ def cmd_fetch_filings(args) -> None:
                                      threads=args.threads, workers=args.workers))
 
 
+def wilson(p: float, n: float, z: float = 1.959964) -> tuple[float, float]:
+    centre, half = p + z * z / (2 * n), z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (centre - half) / (1 + z * z / n), (centre + half) / (1 + z * z / n)
+
+
+def stratified_share(flag: pd.Series, stratum: pd.Series, size: pd.Series) -> dict:
+    """Population share with N_h/N weights, smoothed within-stratum variance, n_eff Wilson CI."""
+    g = pd.DataFrame({"x": flag.astype(float), "h": stratum, "N": size}).groupby("h").agg(
+        x=("x", "sum"), n=("x", "size"), N=("N", "first"))
+    w = g["N"] / g["N"].sum()
+    p = float((w * g["x"] / g["n"]).sum())
+    smooth = (g["x"] + 0.5) / (g["n"] + 1)
+    var = float((w ** 2 * smooth * (1 - smooth) / g["n"] * (1 - g["n"] / g["N"]).clip(lower=0)).sum())
+    centre = p if 0 < p < 1 else float((w * smooth).sum())
+    low, high = wilson(p, centre * (1 - centre) / var) if var > 0 else (p, p)
+    return {"n": int(len(flag)), "events": int(flag.sum()), "share": round(p, 5),
+            "ci95": [round(max(low, 0), 5), round(min(high, 1), 5)]}
+
+
+def cmd_audit_report(args) -> None:
+    """Rules A, B and C of ENG_FV33, from the comparison table and the hand readings."""
+    folder, out = args.root / "vintage_audit", args.root / args.version
+    sample = pd.read_parquet(folder / "sample.parquet")
+    rows = pd.read_parquet(folder / f"comparison_{args.tag}.parquet")
+    hand = pd.DataFrame(json.loads((folder / "adjudication.json").read_text()))
+    hand["announcementId"] = hand["announcementId"].astype(str)
+    rows["announcementId"] = rows["announcementId"].astype(str)
+    rows = rows.merge(hand[["announcementId", "field", "verdict", "first_reported", "evidence"]],
+                      on=["announcementId", "field"], how="left", validate="one_to_one")
+    open_items = rows["status"].eq("TO_ADJUDICATE") & rows["verdict"].isna()
+    if open_items.any():
+        raise SystemExit(f"{int(open_items.sum())} comparisons not adjudicated")
+    rows["final"] = rows["verdict"].where(rows["status"].eq("TO_ADJUDICATE"), rows["status"])
+    differs = rows["final"].eq("DIFF")
+    rows["rel_error"] = np.where(differs, (rows["vendor_value"] - rows["first_reported"]).abs()
+                                 / rows["first_reported"].abs(), 0.0)
+    flip = differs & (np.sign(rows["vendor_value"]) != np.sign(rows["first_reported"]))
+    unreadable = rows["final"].eq("UNREADABLE")
+    rows["material"] = (rows["rel_error"] > 0.01) | flip | unreadable
+    rows["severe"] = (rows["rel_error"] > 0.10) | flip
+    events = pd.read_parquet(out / "restatement_events.parquet")
+    events = events[events["event_kind"].isin(["corrected_version", "report_correction",
+                                               "accounting_error_correction"])]
+    last = events.groupby(["symbol", "report_period"])["ann_date"].max().rename("last_event").reset_index()
+    sample = sample.merge(last, on=["symbol", "report_period"], how="left")
+    sample["known_restatement"] = sample["last_event"] > sample["ann_date"]
+    sample["stratum"] = sample["block"] + "|" + sample["report_type"] + "|" + sample["delisted"].astype(str)
+    sample["announcementId"] = sample["announcementId"].astype(str)
+    rows = rows.merge(sample[["announcementId", "block", "delisted", "stratum", "stratum_size",
+                              "known_restatement"]], on="announcementId", validate="many_to_one")
+    share = lambda d, c: stratified_share(d[c], d["stratum"], d["stratum_size"])  # noqa: E731
+    report: dict = {"rule_A": {}, "rule_B": {}, "sample_size": int(len(sample)),
+                    "known_restatement_in_sample": int(sample["known_restatement"].sum())}
+    for field in FIELDS:
+        data = rows[rows["field"].eq(field) & rows["final"].ne("VENDOR_MISSING")]
+        clean = data[~data["known_restatement"]]
+        by_type = {k: share(g, "material")["share"] for k, g in clean.groupby("report_type")}
+        whole, gone = share(clean, "material"), share(clean[clean["delisted"]], "material")
+        nonzero = data.loc[data["final"].eq("DIFF"), "rel_error"]
+        report["rule_A"][field] = {
+            "decision": "ACCEPT" if whole["ci95"][1] <= 0.05 and gone["ci95"][1] <= 0.10
+            and max(by_type.values()) <= 0.075 else "REJECT",
+            "unflagged_material": whole, "unflagged_material_delisted": gone,
+            "unflagged_material_by_type": by_type,
+            "all_any_difference": share(data.assign(d=data["final"].ne("SAME")), "d"),
+            "all_material": share(data, "material"), "all_severe": share(data, "severe"),
+            "all_material_by_block": {k: share(g, "material")["share"] for k, g in data.groupby("block")},
+            "all_material_surviving_vs_delisted": {str(k): share(g, "material")["share"]
+                                                   for k, g in data.groupby("delisted")},
+            "rel_error_quantiles_of_differences": nonzero.quantile([.5, .75, .9, 1.0]).round(4).to_dict(),
+            "vendor_missing": int((rows["field"].eq(field) & rows["final"].eq("VENDOR_MISSING")).sum()),
+            "unreadable": int(data["final"].eq("UNREADABLE").sum())}
+    # rule B: the layout-only choice against the settled first-reported value
+    truth = rows["first_reported"].where(rows["verdict"].notna(), rows["vendor_value"])
+    known = truth.notna() & rows["final"].isin(["SAME", "DIFF"])
+    blind = rows["blind"].notna()
+    right = (rows["blind"] - truth).abs() <= np.maximum(1.0, rows["print_step"].fillna(0) * 0.51)
+    report["rule_B"] = {
+        "blind_present": round(float(blind[known].mean()), 5), "blind_correct": round(float(right[known & blind].mean()), 5),
+        "n": int(known.sum()), "wrong": rows.loc[known & blind & ~right, ["announcementId", "field"]].to_dict("records"),
+        "present_by_field": blind[known].groupby(rows.loc[known, "field"]).mean().round(4).to_dict()}
+    report["rule_B"]["decision"] = "PASS" if report["rule_B"]["blind_present"] >= 0.95 \
+        and report["rule_B"]["blind_correct"] >= 0.995 else "FAIL"
+    report["rule_C"] = date_check(args)
+    flows = [report["rule_A"][f]["decision"] for f in ("revenue", "net_profit_parent", "operating_cash_flow")]
+    stocks = [report["rule_A"][f]["decision"] for f in ("total_assets", "equity_parent")]
+    report["accepted_fields"] = [f for f in FIELDS if report["rule_A"][f]["decision"] == "ACCEPT"]
+    report["unsampled_flow_fields"] = "REJECT" if "REJECT" in flows else "ACCEPT"
+    report["unsampled_balance_fields"] = "REJECT" if "REJECT" in stocks else "ACCEPT"
+    rows.to_parquet(folder / f"adjudicated_{args.tag}.parquet", index=False)
+    path = folder / f"report_{args.tag}.json"
+    if path.exists():
+        raise SystemExit(f"refusing to overwrite {path}")
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
+    print(path.read_text())
+
+
+def date_check(args) -> dict:
+    """Rule C: first cninfo date against Eastmoney's first notice date (listed names)."""
+    rows = []
+    for path in sorted((args.root / "_raw" / "summary").glob("*.json.gz")):
+        rows += [(r["SECURITY_CODE"], r["REPORTDATE"], r["NOTICE_DATE"]) for r in read_gz(path)["rows"]]
+    theirs = pd.DataFrame(rows, columns=["code", "report_period", "notice_date"])
+    theirs["report_period"], theirs["notice_date"] = (pd.to_datetime(theirs[c]) for c in ("report_period", "notice_date"))
+    theirs["symbol"] = theirs["code"].map(load_master().set_index("code")["symbol"])
+    theirs = theirs.dropna().drop_duplicates(["symbol", "report_period"])
+    first = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
+    both = first.merge(theirs, on=["symbol", "report_period"])
+    gap = (both["ann_date"] - both["notice_date"]).dt.days
+    by_year = (gap.abs() <= 1).groupby(both["report_period"].dt.year).mean().round(4).to_dict()
+    share = float((gap.abs() <= 1).mean())
+    return {"compared": int(len(both)), "vendor_only": int(len(theirs) - len(both)),
+            "within_1_day": round(share, 5), "ours_later": round(float((gap > 1).mean()), 5),
+            "ours_earlier": round(float((gap < -1).mean()), 5), "within_1_day_by_year": by_year,
+            "decision": "PASS" if share >= 0.98 else "FAIL"}
+
+
+def cmd_original(args) -> None:
+    out = args.root / args.version
+    first = pd.read_parquet(out / "periodic_reports.parquet")
+    rows = []
+    for aid, sha, parsed, error, when in filing_store.open_store(args.root / "_raw" / "filings.sqlite").execute(
+            "SELECT announcement_id, sha256, parsed, error, retrieved_at FROM filings"):
+        cells = json.loads(parsed or "{}")
+        row = {"announcementId": aid, "document_sha256": sha, "retrieved_at": when, "extract_error": error,
+               "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
+        for field in FIELDS:
+            cell = cells.get(field)
+            row[field] = cell["blind"] if cell else None
+            row[f"{field}_step"] = cell["unit"] * 10.0 ** -cell["decimals"][0] if cell else None
+        rows.append(row)
+    values = pd.DataFrame(rows).astype({f: float for f in FIELDS})
+    first["announcementId"] = first["announcementId"].astype(str)
+    frame = first[["symbol", "report_period", "report_type", "ann_date", "available_at", "announcementId",
+                   "document_url", "first_doc_is_revised"]].merge(values, on="announcementId")
+    got = frame[list(FIELDS)].notna()
+    frame["source"], frame["source_endpoint"] = "cninfo", "static finalpage document"
+    frame["quality_status"] = np.where(got.all(axis=1), "OK", np.where(got.any(axis=1), "PARTIAL", "NO_VALUE"))
+    save(frame.sort_values(["symbol", "report_period"]), out / "first_reported_values.parquet", vendor="cninfo",
+         pit_violations=int((frame["available_at"] <= frame["ann_date"]).sum()),
+         extra={"reports_in_index": int(len(first)), "documents_read": int(len(frame)),
+                "field_present_share": got.mean().round(5).to_dict(),
+                "quality": frame["quality_status"].value_counts().to_dict()})
+
+
+def pit_inputs(args) -> dict:
+    out = args.root / args.version
+    decision = json.loads((args.root / "vintage_audit" / f"report_{args.tag}.json").read_text())
+    if decision["rule_B"]["decision"] != "PASS":
+        raise SystemExit("ENG_FV33 rule B failed: extracted values may not be labelled first reported")
+    accepted = set(decision["accepted_fields"])
+    inherit = {"income": "unsampled_flow_fields", "cashflow": "unsampled_flow_fields",
+               "balance": "unsampled_balance_fields"}
+    for statement, columns in SINA_FIELDS.items():
+        if decision[inherit[statement]] == "ACCEPT":
+            accepted |= set(columns.values()) - set(FIELDS)
+    return {"reports": pd.read_parquet(out / "periodic_reports.parquet"),
+            "vendor": {s: pd.read_parquet(out / f"vendor_{s}_latest_vintage.parquet")
+                       for s in ("income", "balance", "cashflow")},
+            "original": pd.read_parquet(out / "first_reported_values.parquet"),
+            "events": pd.read_parquet(out / "restatement_events.parquet"),
+            "sessions": load_sessions(), "accepted_fields": sorted(accepted)}
+
+
+def cmd_pit(args) -> None:
+    table, counts = pit_fundamentals.build_pit_statements(**pit_inputs(args))
+    master = load_master().set_index("symbol")
+    year = table["report_period"].dt.year
+    gone = table["symbol"].map(master["delisting_date"].notna())
+    first = table[table["ann_date"].eq(table["first_ann_date"])]
+    coverage = {name: first[mask].groupby(year[mask.index][mask])["symbol"].nunique().to_dict()
+                for name, mask in (("listed", ~gone.loc[first.index]), ("delisted", gone.loc[first.index]))}
+    table["source"], table["source_endpoint"] = "cninfo+sina", "first documents + getFinanceReport2022"
+    table["retrieved_at"], table["quality_status"] = args.version, table["value_vintage"].str.upper()
+    print(json.dumps(counts, indent=1))
+    save(table, args.root / args.version / "pit_statements.parquet", vendor="cninfo+sina",
+         pit_violations=int((table["available_at"] <= table["ann_date"]).sum()),
+         warnings=("detail_withheld_marks_periods_later_restated_never_use_it_or_its_missingness_as_a_signal",),
+         extra={"counts": counts, "symbols_with_first_report_by_year": coverage})
+
+
+def cmd_fetch_notices(args) -> None:
+    """Every guidance and flash notice of delisted names, plus a survivor sample for error rates."""
+    ann = pd.read_parquet(args.root / args.version / "announcements.parquet")
+    gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
+    ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
+              & (ann["ann_date"] >= "2010-01-01")]
+    mine = ann[ann["symbol"].isin(gone)]
+    check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=AUDIT_SEED)
+    chosen = pd.concat([mine, check])
+    print(f"delisted notices={len(mine)} survivor check={len(check)}")
+    jobs = [(a, u, "annual") for a, u in zip(chosen["announcementId"], chosen["adjunctUrl"])]
+    print(filing_store.fetch_filings(jobs, args.root / "_raw" / "notices.sqlite",
+                                     threads=args.threads, workers=args.workers))
+
+
+def read_events(root: Path, kind: str) -> list[dict]:
+    rows = []
+    for path in sorted((root / "_raw" / kind).glob("*.json.gz")):
+        body = read_gz(path)
+        rows += [{**r, "_retrieved_at": body["retrieved_at"]} for r in body["rows"]]
+    return rows
+
+
+def notice_events(args, table: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(guidance, flash) read from cninfo notices held in the notice store."""
+    ann = pd.read_parquet(args.root / args.version / "announcements.parquet")
+    ann = ann.set_index(ann["announcementId"].astype(str))
+    profit = table.rename(columns={"income_net_profit_parent": "profit"})[
+        ["symbol", "report_period", "available_at", "profit"]].dropna()
+    keyed = {k: g for k, g in profit.groupby("symbol")}
+    guidance, flash = [], []
+    store = filing_store.open_store(args.root / "_raw" / "notices.sqlite")
+    for aid, parsed, text_z, when in store.execute(
+            "SELECT announcement_id, parsed, text_z, retrieved_at FROM filings WHERE error IS NULL"):
+        info, text = ann.loc[aid], zlib.decompress(text_z).decode()
+        is_flash = "快报" in info["title"]
+        period = guidance_period(info["title"], text)
+        row = {"symbol": info["symbol"], "report_period": pd.Timestamp(period) if period else pd.NaT,
+               "ann_date": info["ann_date"], "is_revision": bool(re.search("修正|更正|补充", info["title"])),
+               "provenance": "original_notice", "source_id": aid, "source": "cninfo",
+               "source_endpoint": "static finalpage document", "retrieved_at": when}
+        if is_flash:
+            cells = json.loads(parsed or "{}")
+            flash.append({**row, **{f: cells[f]["blind"] for f in FIELDS if f in cells}})
+            continue
+        prior = None
+        if period and info["symbol"] in keyed:
+            g = keyed[info["symbol"]]
+            g = g[g["report_period"].eq(pd.Timestamp(period) - pd.DateOffset(years=1))
+                  & (g["available_at"] <= info["ann_date"])]
+            prior = float(g["profit"].iloc[-1]) if len(g) else None
+        guidance.append({**row, **(parse_guidance(text, prior=prior, revision=row["is_revision"]) or {})})
+    return pd.DataFrame(guidance), pd.DataFrame(flash)
+
+
+def cmd_events(args) -> None:
+    out, master, sessions = args.root / args.version, load_master(), load_sessions()
+    by_code = dict(zip(master["code"].astype(str), master["symbol"]))
+    gone = set(master.loc[master["delisting_date"].notna(), "symbol"])
+    table = pd.read_parquet(out / "pit_statements.parquet", columns=[
+        "symbol", "report_period", "available_at", "income_net_profit_parent"])
+    vendor = fundamental_events.eastmoney_guidance(read_events(args.root, "guidance"), by_code, sessions)
+    vendor = vendor[vendor["symbol"].notna()].drop_duplicates(["symbol", "report_period"])
+    read, flash_read = notice_events(args, table)
+    for frame in (read, flash_read):
+        frame["available_at"] = fundamental_events.next_session(frame["ann_date"], sessions)
+
+    # error rate of the reader on survivors, against the vendor row of the same date
+    check = read[~read["symbol"].isin(gone)].merge(vendor, on=["symbol", "report_period", "ann_date"],
+                                                   suffixes=("", "_v"))
+    check = check[check["profit_lower_v"].notna()]
+    close = lambda a, b: (a - b).abs() <= np.maximum(6e3, 0.006 * b.abs())  # noqa: E731
+    good = close(check["profit_lower"], check["profit_lower_v"]) & close(check["profit_upper"], check["profit_upper_v"])
+    # does the single vendor date belong to the first notice or to its revision?
+    ann = pd.read_parquet(out / "announcements.parquet")
+    ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ~ann["title"].str.contains("快报")]
+    ann = ann.assign(report_period=pd.to_datetime([guidance_period(t) for t in ann["title"]]))
+    span = ann.dropna(subset=["report_period"]).groupby(["symbol", "report_period"])["ann_date"].agg(["min", "max", "nunique"])
+    span = span[span["nunique"] > 1].reset_index().merge(vendor, on=["symbol", "report_period"])
+    counts = {"vendor_rows": int(len(vendor)), "vendor_delisted_symbols": int(vendor["symbol"].isin(gone).sum()),
+              "delisted_names_with_guidance_notices": int(ann.loc[ann["symbol"].isin(gone), "symbol"].nunique()),
+              "reader_check_n": int(len(check)), "reader_read": round(float(check["profit_lower"].notna().mean()), 4),
+              "reader_correct_of_read": round(float(good[check["profit_lower"].notna()].mean()), 4),
+              "revised_periods": int(len(span)),
+              "vendor_date_is_last_notice": round(float(span["ann_date"].eq(span["max"]).mean()), 4),
+              "vendor_date_is_first_notice": round(float(span["ann_date"].eq(span["min"]).mean()), 4)}
+    mine = read[read["symbol"].isin(gone)].copy()
+    counts["delisted_notices_read"] = int(len(mine))
+    counts["excluded_delisted_notice_without_period"] = int(mine["report_period"].isna().sum())
+    mine["quality_status"] = np.where(mine["profit_lower"].notna(), "OK", "TEXT_ONLY")
+    vendor = vendor[~vendor["symbol"].isin(set(mine["symbol"]))]
+    columns = fundamental_events.GUIDANCE_COLUMNS
+    guidance = pd.concat([vendor[columns], mine.reindex(columns=columns)], ignore_index=True)
+    guidance = guidance[guidance["report_period"].notna() & guidance["available_at"].notna()]
+    guidance["is_revision"] = guidance["is_revision"].astype("boolean")
+    counts["delisted_symbols_in_table"] = int(guidance.loc[guidance["symbol"].isin(gone), "symbol"].nunique())
+    print(json.dumps(counts, indent=1))
+    violations = lambda f: int((f["available_at"] <= f["ann_date"]).sum())  # noqa: E731
+    save(guidance.sort_values(["symbol", "available_at"]), out / "guidance_events.parquet", vendor="eastmoney+cninfo",
+         pit_violations=violations(guidance), extra=counts,
+         warnings=("vendor_rows_keep_only_the_last_notice_of_a_period",
+                   "guidance_inside_quarterly_reports_is_absent_for_delisted_names"))
+
+    raw = pd.DataFrame(read_events(args.root, "flash"))
+    flash = pd.DataFrame({
+        "symbol": raw["SECURITY_CODE"].map(by_code), "report_period": pd.to_datetime(raw["REPORT_DATE"]),
+        "ann_date": pd.to_datetime(raw[["NOTICE_DATE", "UPDATE_DATE"]].max(axis=1)),
+        "revenue": raw["TOTAL_OPERATE_INCOME"], "net_profit_parent": raw["PARENT_NETPROFIT"],
+        "provenance": "vendor_latest_row", "source_id": raw["SECURITY_CODE"], "source": "eastmoney",
+        "source_endpoint": "RPT_FCI_PERFORMANCEE", "retrieved_at": raw["_retrieved_at"], "quality_status": "OK"})
+    flash["available_at"] = fundamental_events.next_session(flash["ann_date"], sessions)
+    late = flash_read[flash_read["symbol"].isin(gone)].copy()
+    late["quality_status"] = np.where(late["net_profit_parent"].notna(), "OK", "TEXT_ONLY")
+    flash = pd.concat([flash[~flash["symbol"].isin(set(late["symbol"]))], late.drop(columns="is_revision")], ignore_index=True)
+    flash = flash[flash["symbol"].notna() & flash["report_period"].notna() & flash["available_at"].notna()]
+    flash_gone = flash["symbol"].isin(gone)
+    save(flash.sort_values(["symbol", "available_at"]), out / "flash_events.parquet", vendor="eastmoney+cninfo",
+         pit_violations=violations(flash),
+         extra={"delisted_symbols": int(flash.loc[flash_gone, "symbol"].nunique()), "delisted_rows": int(flash_gone.sum())})
+
+    ratings = fundamental_events.rating_events(read_events(args.root, "research"), by_code, sessions)
+    unmapped = int(ratings["symbol"].isna().sum())
+    ratings = ratings[ratings["symbol"].notna() & ratings["available_at"].notna()]
+    save(ratings.sort_values(["symbol", "available_at"]), out / "rating_events.parquet", vendor="eastmoney",
+         pit_violations=violations(ratings), extra={
+             "unmapped_reports": unmapped, "delisted_symbols": int(ratings.loc[ratings["symbol"].isin(gone), "symbol"].nunique()),
+             "reports_by_year": ratings["publish_date"].dt.year.value_counts().sort_index().to_dict(),
+             "received_more_than_1_day_late": int(((ratings["ann_date"] - ratings["publish_date"]).dt.days > 1).sum())})
+
+
+GOLD = Path("/home/shanhefu/QuantAgent/runtime/data/gold/full_universe_r29")
+
+
+def feature_inputs(args, until: str | None = None) -> dict:
+    out, master = args.root / args.version, load_master()
+    window = [("trade_date", "<=", pd.Timestamp(until))] if until else None
+    keys = pd.read_parquet(GOLD / "eligibility.parquet", columns=["symbol", "trade_date"], filters=window)
+    close = pd.read_parquet(GOLD / "execution_panel.parquet", columns=["symbol", "trade_date", "close"], filters=window)
+    keys["trade_date"], close["trade_date"] = pd.to_datetime(keys["trade_date"]), pd.to_datetime(close["trade_date"])
+    keys = keys.merge(close, on=["symbol", "trade_date"], how="left", validate="one_to_one")
+    actions = pd.read_parquet(DATA / "pit" / "corporate_actions.parquet", columns=["symbol", "ex_date", "stock_dividend_ratio"])
+    actions["ex_date"] = pd.to_datetime(actions["ex_date"])
+    return {"keys": keys, "table": pd.read_parquet(out / "pit_statements.parquet"),
+            "listing": pd.to_datetime(master.set_index("symbol")["listing_date"]), "actions": actions,
+            "guidance": pd.read_parquet(out / "guidance_events.parquet"),
+            "ratings": pd.read_parquet(out / "rating_events.parquet")}
+
+
+def cmd_features(args) -> None:
+    out, master = args.root / args.version, load_master().set_index("symbol")
+    inputs = feature_inputs(args)
+    panel = slow_characteristics.daily_panel(**inputs)
+    # the vendor's report index starts in 2017-01; a 90-day count is complete from April
+    early = panel["trade_date"] < "2017-04-03"
+    panel.loc[early, ["analyst_reports_90d", "net_rating_changes_90d"]] = np.nan
+    panel.loc[~early, ["analyst_reports_90d", "net_rating_changes_90d"]] = \
+        panel.loc[~early, ["analyst_reports_90d", "net_rating_changes_90d"]].fillna(0)
+    values = [c for c in panel if c not in ("symbol", "trade_date", "report_period", "fundamentals_available_at")]
+    lookahead = int((panel["fundamentals_available_at"] > panel["trade_date"]).sum())
+    if lookahead or len(panel) != len(inputs["keys"]):
+        raise SystemExit(f"lookahead rows={lookahead}, rows={len(panel)} of {len(inputs['keys'])}")
+    label = pd.DataFrame({"year": panel["trade_date"].dt.year, "board": panel["symbol"].map(master["board"]),
+                          "delisted": panel["symbol"].map(master["delisting_date"].notna())})
+    present = panel[values].notna()
+    coverage = pd.concat([label, present], axis=1).groupby(["year", "board", "delisted"])[values].mean()
+    coverage = coverage.assign(rows=label.groupby(["year", "board", "delisted"]).size()).reset_index()
+    coverage.to_parquet(out / "slow_characteristics_coverage.parquet", index=False)
+    total = pd.concat([label, present], axis=1)
+    summary = {str(k): total[total["delisted"].eq(k)].groupby("year")[
+        ["roe_ttm", "earnings_yield_ttm", "gross_profitability_ttm", "guidance_surprise_to_assets"]].mean().round(4).to_dict()
+        for k in (False, True)}
+    save(panel, out / "slow_characteristics.parquet", vendor="derived", pit_violations=lookahead,
+         warnings=("detail_characteristics_missingness_depends_on_later_restatements",
+                   "no_predictive_statistic_was_computed_first_look_must_be_preregistered"),
+         extra={"core": list(slow_characteristics.CORE_CHARACTERISTICS), "detail": list(slow_characteristics.DETAIL_CHARACTERISTICS),
+                "coverage_by_year_delisted": summary})
+    print(json.dumps(summary, indent=1))
+
+
+def cmd_truncation(args) -> None:
+    """Rebuild everything as if collected on each cut-off date and compare history."""
+    full = pd.read_parquet(args.root / args.version / "slow_characteristics.parquet")
+    source, features, report = pit_inputs(args), feature_inputs(args), {}
+    keyed = {k: f.set_index(["symbol", "report_period"]) for k, f in source["vendor"].items()}
+    source["vendor"]["balance"] = keyed["balance"].assign(
+        par_ratio=pit_fundamentals.par_ratio(keyed["income"], keyed["balance"])).reset_index()
+
+    def as_of(frame: pd.DataFrame, cut: pd.Timestamp) -> pd.DataFrame:
+        # a latest-vintage row published after the cut did not exist in this form; only
+        # registered capital, which restatements do not touch, is kept
+        frame = frame.copy()
+        keep = {"symbol", "report_period", "vendor_publish_date", *pit_fundamentals.SHARE_FACTS,
+                *pit_fundamentals.VENDOR_META}
+        frame.loc[frame["vendor_publish_date"] > cut, [c for c in frame if c not in keep]] = np.nan
+        return frame
+
+    detail = [*slow_characteristics.DETAIL_CHARACTERISTICS]
+    for cut in (pd.Timestamp(c) for c in args.cuts.split(",")):
+        known = {**source, "reports": source["reports"][source["reports"]["ann_date"] <= cut],
+                 "original": source["original"][source["original"]["ann_date"] <= cut],
+                 "events": source["events"][source["events"]["ann_date"] <= cut],
+                 "vendor": {k: as_of(f, cut) for k, f in source["vendor"].items()}}
+        table, _ = pit_fundamentals.build_pit_statements(**known)
+        table = table[table["available_at"] <= cut]
+        past = slow_characteristics.daily_panel(**{
+            **features, "table": table, "keys": features["keys"][features["keys"]["trade_date"].between(cut - pd.Timedelta(days=400), cut)],
+            "guidance": features["guidance"][features["guidance"]["available_at"] <= cut],
+            "ratings": features["ratings"][features["ratings"]["available_at"] <= cut]})
+        now = full[full["trade_date"].between(cut - pd.Timedelta(days=400), cut)].reset_index(drop=True)
+        if not (past["symbol"].equals(now["symbol"]) and past["trade_date"].equals(now["trade_date"])):
+            raise SystemExit("key mismatch")
+        result = {}
+        for column in [*slow_characteristics.CORE_CHARACTERISTICS, *slow_characteristics.YIELDS,
+                       "guidance_surprise_to_assets", *detail]:
+            a, b = past[column], now[column]
+            both = a.notna() & b.notna()
+            result[column] = {"rows": int(len(a)), "both": int(both.sum()),
+                              "value_changed": int(((a - b).abs()[both] > 1e-9 * b.abs()[both].clip(lower=1e-6)).sum()),
+                              "only_in_full": int((a.isna() & b.notna()).sum()), "only_in_truncated": int((a.notna() & b.isna()).sum())}
+        report[str(cut.date())] = result
+        print(cut.date(), json.dumps(result), flush=True)
+    path = args.root / args.version / f"truncation_report_{args.tag}.json"
+    path.write_text(json.dumps(report, indent=1))
+
+
 COMMANDS = {"index": cmd_index, "vendor": cmd_vendor, "audit-sample": cmd_audit_sample,
             "audit-fetch": cmd_audit_fetch, "audit-compare": cmd_audit_compare,
-            "fetch-filings": cmd_fetch_filings}
+            "audit-report": cmd_audit_report, "fetch-filings": cmd_fetch_filings,
+            "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
+            "events": cmd_events, "features": cmd_features, "truncation": cmd_truncation}
 
 
 def main() -> int:
@@ -269,6 +688,7 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
+    parser.add_argument("--cuts", default="2017-06-30,2019-04-26,2021-10-29,2024-05-10")
     args = parser.parse_args()
     COMMANDS[args.command](args)
     return 0

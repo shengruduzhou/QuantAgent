@@ -24,6 +24,29 @@ _JOIN = re.compile(r"^(?:元|万元|亿元|%)?(?:左右)?(?:~|-|至|到|—)+(?:
 _REVISED = re.compile(r"(?:修正|更正|调整)后的?(?:预计)?(?:的)?(?:本期)?(?:业绩|预计|情况|归属|净利润|经营|公司|财务)")
 
 
+_PERIOD_LINE = re.compile(r"(?:预告|报告|预计)的?(?:期间|时间)[:]?(.{8,60})")
+_LAST_DAY = {3: 31, 6: 30, 9: 30, 12: 31}
+_MONTHS = re.compile(r"(20\d{2})年(?:度)?\(?(?:0?1月?(?:份)?(?:1日)?[-~至到](?:20\d{2}年)?)(0?3|0?6|0?9|12)月")
+_WORDS = ((6, re.compile(r"半年|中期|上半年")), (3, re.compile(r"[一1]季")), (9, re.compile(r"[三3]季")),
+          (12, re.compile(r"年度|全年|年业绩|年年")))
+
+
+def guidance_period(title: str, text: str = "") -> str | None:
+    """Report period (ISO date) a guidance or flash notice is about."""
+    clean = _normalise(text)
+    line = _PERIOD_LINE.search(clean)
+    for candidate in (_normalise(title), line[1] if line else "", clean[:600]):
+        if hit := _MONTHS.search(candidate):
+            month = int(hit[2])
+            return f"{hit[1]}-{month:02d}-{_LAST_DAY[month]}"
+        if year := re.search(r"(20\d{2})年?", candidate):
+            rest = candidate[year.end() - 1: year.end() + 14]
+            for month, pattern in _WORDS:
+                if pattern.search(rest):
+                    return f"{year[1]}-{month:02d}-{_LAST_DAY[month]}"
+    return None
+
+
 def _normalise(text: str) -> str:
     text = re.sub(r"(?<=\d)[ \t\n]+(?=-?\d)", "|", text)      # neighbouring table cells
     text = re.sub(r"\s+", "", text)

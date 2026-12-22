@@ -77,6 +77,14 @@ def core_agreement(vendor: pd.DataFrame, original: pd.DataFrame) -> pd.DataFrame
     return out
 
 
+def par_ratio(income: pd.DataFrame, balance: pd.DataFrame) -> pd.Series:
+    """(Net profit / basic EPS) / paid-in capital per period; both frames keyed alike."""
+    income = income.reindex(balance.index)
+    usable = income["basic_eps"].abs() >= 0.05      # below that the two-decimal EPS is mostly rounding
+    capital = balance["paid_in_capital"].where(lambda c: c > 0)
+    return (income["net_profit_parent"] / income["basic_eps"]).where(usable) / capital
+
+
 def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFrame],
                          original: pd.DataFrame, events: pd.DataFrame, sessions: Iterable,
                          accepted_fields: Iterable[str] = ()) -> tuple[pd.DataFrame, dict]:
@@ -97,11 +105,8 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     base = base[base["available_at"].notna()].set_index(["symbol", "report_period"]).sort_index()
 
     frames = {k: f.set_index(["symbol", "report_period"]) for k, f in vendor.items()}
-    income = frames["income"].reindex(frames["balance"].index)
-    capital = frames["balance"]["paid_in_capital"].where(lambda c: c > 0)
-    usable = income["basic_eps"].abs() >= 0.05      # below that the two-decimal EPS is mostly rounding
-    frames["balance"] = frames["balance"].assign(
-        par_ratio=(income["net_profit_parent"] / income["basic_eps"]).where(usable) / capital)
+    if "par_ratio" not in frames["balance"]:
+        frames["balance"] = frames["balance"].assign(par_ratio=par_ratio(frames["income"], frames["balance"]))
     all_vendor = set().union(*(f.index for f in frames.values()))
     counts["excluded_vendor_period_without_announcement"] = len(all_vendor - set(base.index))
     aligned = {k: f.reindex(base.index) for k, f in frames.items()}
@@ -164,7 +169,7 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
         # anything published later. A figure the parser missed is taken from the
         # vendor only when the other headline values prove the vendor row original.
         counts[f"core_filled_from_confirmed_vendor_{field}"] = int(
-            (printed.isna() & ~total.where(field == "revenue", False) & first_values[field].notna()).sum())
+            (printed.isna() & doc[field].isna() & first_values[field].notna()).sum())
         first_values[field] = printed.fillna(first_values[field])
     first_values["total_revenue"] = doc["revenue"].where(total).fillna(first_values["total_revenue"])
     for fact in SHARE_FACTS:
