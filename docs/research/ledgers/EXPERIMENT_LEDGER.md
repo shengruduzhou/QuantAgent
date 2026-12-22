@@ -473,7 +473,7 @@
 ## E1_ECON_C32 · 2026-11-25→27 · E1 类 ridge top-50 周频成本后经济检验（ROADMAP P1-1）— **FAIL（三项全不过）**
 
 - 预注册 `docs/research/preregistrations/E1_ECON_C32_preregistration.md`（`f96a840`，先于任何预测/回测单独提交；
-  偏差 D1/D2 `5aca94e`，先于任何 R0/裁决数字）。代码 `f74b320`（runner + 评估器 opt-in `top_k=None`/`initial_cash`
+  偏差 D1/D2 `5aca94e`，先于裁决数字，但晚于策略结果与 R0 探针，见预注册 §11 更正）。代码 `f74b320`（runner + 评估器 opt-in `top_k=None`/`initial_cash`
   + DSR `sr_variance`）、`f4ff0b0`（`OrderBook.history_of` 索引，O(E²)→O(1)）、`410bcaa`/`5aca94e`（裁决 N）。
 - 设定：158 个 R29 E1 量价特征（sha256 `af6aea28…c45`）截面 rank、ridge α=1e-3×n、目标=截面 rank 的 delay-1
   `forward_return_5d`；2016-01-04 起每第 5 个交易日为网格；测试年 2019–2025 年度扩窗，训练截止 = 首信号前 20 个交易日，

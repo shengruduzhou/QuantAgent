@@ -66,7 +66,7 @@ SLIPPAGE_BPS = 8.0
 STRATEGY_CASH = 1_000_000.0
 R0_CASH = 1_000_000_000.0
 #: Binding family N = max(prereg N 135, trial-ledger N at verdict time 147).
-#: Deviation D2 (committed before any R0/verdict number existed): the prereg's
+#: Deviation D2 (committed before the verdict, after the strategy result and R0 probe): the prereg's
 #: baseline 134 was shown to be an undercount (Cycle-32 ledger baseline 146 + 1).
 FAMILY_N = 147
 #: The prereg's original N, reported for transparency only (not binding).
