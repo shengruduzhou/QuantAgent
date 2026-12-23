@@ -104,11 +104,12 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
 
 ## 2. 任务控制 / Job control（JobRunner）
 
-- 状态机：`queued → starting → running ⇄ paused → succeeded|failed|cancelled|rejected`。
-  `rejected`（退出码 3）是研究闸门否决的**结论**，不是故障。
+- 状态机：`queued → starting → running ⇄ paused → succeeded|failed|cancelled|rejected|blocked`。
+  `rejected`（退出码 3）是研究闸门否决的**结论**，不是故障；`blocked`（退出码 4）是按当时的
+  设置没法执行、什么都没有检验，既不是结论也不是故障。
 - 每个任务经 `scripts/job_supervisor.py`：真实退出码写 `<job>.status.json`，stdout 直写日志
-  文件（不走管道），`start_new_session=True`；API 重启后据状态文件或存活进程重新接管，
-  两者皆无则如实记录 `exitStatusObserved=false`。
+  文件（不走管道），`start_new_session=True`；API 重启后据状态文件或存活进程重新接管。
+  没有人看到退出码时，只采用任务自己打印的结论；连这个也没有，就如实记录 `exitStatusObserved=false`。
 - `pause`/`resume` = 整棵进程树 SIGSTOP/SIGCONT，不释放显存。失败原因由
   `services/quant_api/services/job_diagnostics.py` 从日志归类，归不了类记 `unclassified`。
 - `retry` 只对 `failed`/`cancelled`，以原参数重放；退出码 0 仍要求声明产物相对基线有新证据。
