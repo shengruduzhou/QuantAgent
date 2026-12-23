@@ -1,4 +1,4 @@
-# 路线图 / Roadmap（Cycle 33，2026-12-23）
+# 路线图 / Roadmap（Cycle 33，2026-12-24）
 
 只列未完成的事和仍然有效的限制。做完的工作见 [HISTORY](audits/HISTORY.md)，数字出处见 [RESEARCH](RESEARCH.md)、
 [DATA](DATA.md) 与实验台账。条目编号被代码和文档引用，完成后保留。
@@ -9,7 +9,7 @@
 - 认证 r29 全宇宙数据（原始价、分红送转、三态涨跌停/停牌、退市、隔离窗干净）+ 规范评估器
   （variant C：T+1、法定印花税日程、整手、参与率、滑点、红利税、PSR/DSR/自助法 CI）。
 - 带日期的退市、停复牌、ST（沪/北 2026-07-27 起）、申万一级行业、股本历史，均记录可用时点与出处。
-- 统计工具中 DSR / PSR / SPA 校准良好；规范评估器、模型对比、融合搜索、RD-Agent、因子评判与诊断排除隔离窗（缺口见 P0-5）。
+- 统计工具中 DSR / PSR / SPA 校准良好；登记过的训练、排名与选择入口都先排除隔离窗（剩余限制见 P0-5）。
 - 纸面账户：事件溯源、规范账本、风控接线（日亏停买、回撤只减仓锁可审计解除）、分红送转入账。
 - 安全边界：`LIVE_DISABLED` 终态，订单只经 `OrderManager`。
 
@@ -50,9 +50,10 @@
    **该检查没有“已披露的缺口”这条路**：完整性只认 COMPLETE，而 P0-4 预计仍剩 6 只 / 259 个缺口与 70,217 行快照 ST。补不到证据时，
    须由所有者在看到任何业绩之前登记例外，否则永远不能首读。**它也不核对**清单中的合成分数、数据集、特征表与配置哈希、打分用的模型文件，
    以及 19e05f4 之后的候选定义变化；整理期规则（D-F3）就是一处，首读登记必须写明。
-5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH）：代码已修，两轮审计的意见已改，待复审。** 已登记的训练、排名和选择入口
+5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH）：已修，统计与代码两方审计通过（2026-12-24）。** 已登记的训练、排名和选择入口
    先剔除标签触及隔离窗的行，再分折、筛因子、拟合；有值却无法证明结束日的标签使运行停止（结束日文件见 `docs/DATA.md`）；产物记录 `excluded_windows`；干净数据撑不起所要的折数时以“已阻止”（退出码 4）停止，不再静默少折。
    共用实现在 `backtest/quarantine.py`（`exclude_blinded_rows`、`clip_to_clean_dates`、`last_clean_date`），没有放行开关。
+   策略页启动前的检查按同一规则算出运行会保留的日子，默认 7 折。
    - 已覆盖：`run-full-real-training-v7`、`train-alpha-v7`、`train-deep-alpha-v7`、`train-v8-deep`、`synthesize-factors-v7 --legacy-ga`、
      两个 `run_factor_research_cycle*`、`evaluate_factor_library_v7.py`、三个日内/资金流脚本；审计未列出的 RL 奖励消融和 FT 折续跑也已修。
    - 守护测试：`tests/test_blinded_data_never_trains.py`（改写隔离窗价格与标签，结果逐位不变）、
@@ -63,6 +64,8 @@
      `stage6_*`（末折最晚到 2026-05-07，`stage6_policy_search_v89ens`）、`stage7_longshort_spread`、`stage7_riskcontrolled_beta`、
      `stage8_sector_rotation`、`stage13`、`models/{v88_rl_overlay,v88_rl_pit*}`、`state/factor_loop_memory_v89.jsonl`。
      没有当前 `excluded_windows` 记录的指标文件、因子定义和因子记忆，程序拒绝重判或沿用；旧记忆里的表达式只算“已试过”。
+   - 没有结束日的标签只在行情按交易日数可能触及隔离窗时才被拒绝（20 日标签约为 2025-07-10 以后）；更早的标签若所属股票停牌数月，
+     仍可能读到窗内价格，只有结束日能看出来。
    - 仍不检查：预先算好的宽因子表（`--cached-factors-path`）里由旧搜索合成的列、`predict-alpha-v7` 使用的旧模型。
      `run_walk_forward_deep_training`（没有命令调用）用它要报告的那一折做早停，启用前须另切验证段。
    - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
