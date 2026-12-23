@@ -34,12 +34,18 @@ describe("landing page", () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
     expect(region).toHaveTextContent("失败目标下单、模拟成交未完成");
-    expect(region).toHaveTextContent("自 2026-08-10 起连续 97 次运行没有完成，最后一次完成是 2026-08-07");
+    expect(region).toHaveTextContent("自 2026-08-10 起连续 97 次运行没有全部完成，最后一次全部完成是 2026-08-07");
     expect(region).toHaveTextContent("自 2026-11-26，19 次运行");
     expect(within(region).getByText("600000.SH")).toBeInTheDocument();
     expect(within(region).getByText("补齐这些股票的 K 线。")).toBeInTheDocument();
     expect(within(region).getByRole("link", { name: /打开数据与产物/ })).toHaveAttribute("href", "/runtime?view=data");
     expect(region).toHaveTextContent("runtime/paper/fresh_blind/daily/2026-12-22_health.json");
+  });
+
+  test("an error nobody has classified yet is shown as it was written", async () => {
+    const cause = { code: "unclassified", stage: "data", summary: "原因没有归类，请看下面的原始错误。", detail: "KeyError: 'close'", since: "2026-12-22", runs: 1, blocking: [] };
+    serve({ "/operations/health": operationsHealth({ cause }) });
+    expect(within(await pipelineRegion()).getByText("KeyError: 'close'")).toBeInTheDocument();
   });
 
   test("other healthcheck findings are listed with their age, and a missing record is not silence", async () => {

@@ -45,13 +45,15 @@ def _calendar(service: OperationsHealthService, *, last: date) -> None:
     pl.DataFrame({"trade_date": days, "is_open": [True] * len(days)}).write_parquet(path)
 
 
-def _record(service: OperationsHealthService, day: str, *, weights: dict | None = None, **status: object) -> Path:
+def _record(service: OperationsHealthService, day: str, *, weights: dict | None = None,
+            data: dict | None = None, **status: object) -> Path:
     fields = {"data_status": "OK", "prediction_status": "OK", "order_generation_status": "OK",
               "fill_status": "OK", "panel_integrity_status": "OK", **status}
     path = service.runs.records_dir / f"{day}_health.json"
     path.write_text(json.dumps({
         "run_date": day, **fields,
-        "steps": {"freshness": {"integrity": INTEGRITY_OK}, "weights": weights or {"status": "OK"}},
+        "steps": {"data": data or {"status": "OK"}, "freshness": {"integrity": INTEGRITY_OK},
+                  "weights": weights or {"status": "OK"}},
     }), encoding="utf-8")
     stamp = datetime.fromisoformat(f"{day}T15:31").replace(tzinfo=CHINA).timestamp()
     os.utime(path, (stamp, stamp))
@@ -274,6 +276,22 @@ def test_an_unreadable_run_does_not_end_an_outage(service: OperationsHealthServi
     assert pipeline["cause"]["detail"] == "boom"
 
 
+def test_orders_from_a_run_with_a_failed_stage_do_not_end_an_outage(service: OperationsHealthService) -> None:
+    """2026-12-23: every book filled on stale bars, and the counter of 97 runs vanished."""
+    _record(service, "2026-12-18")
+    _failed(service, "2026-12-21", "boom")
+    _record(service, "2026-12-22", data_status="FAILED", data={"status": "FAILED", "tail": (
+        '{"seed": 3639}\nhistorical ST evidence does not cover the catch-up window: historical ST evidence '
+        "does not fully cover requested market rows; sample=['600000.SH@2026-12-22']")})
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["reason"]) == ("failed", "行情数据未完成")
+    assert pipeline["latestRun"]["completed"] is False
+    assert pipeline["outage"] == {"since": "2026-12-21", "runs": 2, "unreadableRuns": 0,
+                                  "lastCompletedRun": "2026-12-18"}
+    assert (pipeline["cause"]["code"], pipeline["cause"]["stage"]) == ("st_evidence_behind", "data")
+    assert "scripts/catchup_supervisor.sh" in pipeline["nextAction"]["text"]
+
+
 def test_per_candidate_failures_are_merged_without_candidate_results(service: OperationsHealthService) -> None:
     row = {"symbol": "000001.SZ", "reason": "missing_execution_bar", "sessions": 3,
            "first": "2026-12-01", "last": "2026-12-03"}
@@ -324,8 +342,22 @@ def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(servic
     assert halts() == ("2026-12-17", "suspension_fresh")
 
 
+def test_st_evidence_is_only_as_current_as_the_exchange_that_ends_first(service: OperationsHealthService) -> None:
+    def publish(**last: date) -> dict:
+        rows = [(f"000001.{exchange}", day) for exchange, end in last.items() for day in (date(2026, 9, 1), end)]
+        pl.DataFrame(rows, schema=["symbol", "end_date"], orient="row").write_parquet(
+            service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet")
+        return next(item for item in service.view(NOW)["datasets"] if item["id"] == "st_evidence")
+
+    row = publish(SZ=date(2026, 12, 22), SH=date(2026, 12, 18), BJ=date(2026, 12, 21))
+    assert (row["coveredThrough"], row["status"], row["sessionsBehind"]) == ("2026-12-18", "late", 1)
+    # Their daily monitor withholds Shanghai and Beijing together; Shenzhen's date says nothing about them.
+    row = publish(SZ=date(2026, 12, 22))
+    assert (row["coveredThrough"], row["status"], row["detail"]) == (None, "unknown", "沪市、北交所没有带日期的证据")
+
+
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
-    broken = service.settings.runtime_root / "data/u0/pit/st_manifest_v2.json"
+    broken = service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet"
     broken.write_text("{}", encoding="utf-8")
     rows = service.view(NOW)["datasets"]
     assert {row["status"] for row in rows} == {"unknown"}

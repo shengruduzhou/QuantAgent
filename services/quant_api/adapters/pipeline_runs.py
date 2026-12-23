@@ -60,8 +60,9 @@ class PipelineRun:
 
     @property
     def completed(self) -> bool:
-        """Orders and simulated fills were both produced for every candidate."""
-        return self.states.get("orders") == "ok" and self.states.get("fills") == "ok"
+        """Orders and simulated fills for every candidate, and no stage that failed on the way."""
+        return (self.states.get("orders") == "ok" and self.states.get("fills") == "ok"
+                and not {"failed", "blocked"} & set(self.states.values()))
 
 
 def stage_state(value: object) -> str:

@@ -13,6 +13,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import polars as pl
 import pyarrow.parquet as pq
 
 from services.quant_api.adapters.pipeline_runs import (
@@ -53,6 +54,8 @@ class DatasetSpec:
     cadence: str
     #: Who refreshes it, in China time (docs/OPERATIONS.md section 1).
     updated_by: str
+    #: The rows name symbols of three exchanges; the one that ends first counts.
+    per_exchange: bool = False
 
 
 DATASETS: tuple[DatasetSpec, ...] = (
@@ -63,8 +66,8 @@ DATASETS: tuple[DatasetSpec, ...] = (
                 (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
                 "每个工作日 15:30 自动运行 scripts/fresh_blind_daily.py"),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
-                (("data/u0/pit/st_manifest_v2.json", "as_of"),), "daily",
-                "每个工作日 05:00 自动运行 scripts/u0_st_register_refresh.sh"),
+                (("data/u0/pit/st_pit_evidence.parquet", "end_date"),), "daily",
+                "每个工作日 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
@@ -88,6 +91,10 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
     (r"historical ST PIT evidence is required", "st_evidence_missing",
      "缺少带日期的 ST 证据，行情更新按设计拒绝写入。",
      "先运行 ST 证据刷新，再补行情。", "/runtime?view=data"),
+    (r"historical ST evidence does not (?:fully )?cover", "st_evidence_behind",
+     "ST 证据没有覆盖要补的交易日，行情更新按设计拒绝写入。",
+     "运行 scripts/catchup_supervisor.sh：它先刷新 ST 证据，再补行情、打分和下单。"
+     "ST 证据要读深交所网站，网站拒绝本机时先等待，不要反复重试。", "/runtime?view=data"),
     (r"TIMEOUT|top-up exceeded", "data_backlog",
      "行情补数超过每日时间窗，数据没有补到最新。",
      "单独运行补数任务直到面板追上最新交易日。", "/runtime?view=data"),
@@ -229,8 +236,11 @@ class OperationsHealthService:
             if not path.exists():
                 continue
             try:
-                found = _covered_through(path, date_field)
-            except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+                found = _oldest_exchange(path, date_field) if spec.per_exchange else _covered_through(path, date_field)
+            except _NotCovered as exc:
+                error = str(exc)
+                continue
+            except (OSError, ValueError, KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
                 error = f"无法读取日期：{type(exc).__name__}"
                 continue
             if covered is None or found > covered:
@@ -464,6 +474,19 @@ def _covered_through(path: Path, date_field: str) -> date:
     if latest is None:
         raise ValueError("parquet has no rows")
     return latest
+
+
+class _NotCovered(Exception):
+    """A dataset is readable but says nothing about a whole exchange."""
+
+
+def _oldest_exchange(path: Path, date_field: str) -> date:
+    last = dict(pl.read_parquet(path, columns=["symbol", date_field])
+                .group_by(pl.col("symbol").str.slice(-2)).agg(pl.col(date_field).max()).iter_rows())
+    absent = [name for code, name in (("SH", "沪市"), ("SZ", "深市"), ("BJ", "北交所")) if last.get(code) is None]
+    if absent:
+        raise _NotCovered("、".join(absent) + "没有带日期的证据")
+    return _as_date(min(last.values()))
 
 
 def _as_date(value: Any) -> date:

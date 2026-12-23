@@ -17,9 +17,9 @@ function StateIcon({ tone }: { tone: Tone }): JSX.Element {
 function outageLine(pipeline: PipelineHealth): string {
   const { outage, latestRun } = pipeline;
   if (!outage) return latestRun ? `最近一次运行 ${latestRun.runDate} 已完成。` : "没有任何运行记录。";
-  const last = outage.lastCompletedRun ? `最后一次完成是 ${outage.lastCompletedRun}。` : "没有任何一次完成的记录。";
+  const last = outage.lastCompletedRun ? `最后一次全部完成是 ${outage.lastCompletedRun}。` : "没有任何一次全部完成的记录。";
   const unread = outage.unreadableRuns ? `其中 ${outage.unreadableRuns} 份记录无法读取。` : "";
-  return `自 ${outage.since} 起连续 ${outage.runs} 次运行没有完成，${last}${unread}`;
+  return `自 ${outage.since} 起连续 ${outage.runs} 次运行没有全部完成，${last}${unread}`;
 }
 
 function HealthcheckFindings({ check }: { check: Healthcheck }): JSX.Element {
@@ -85,6 +85,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
             <div>
               <h3>当前原因<small>自 {pipeline.cause.since}，{pipeline.cause.runs} 次运行</small></h3>
               <p>{pipeline.cause.summary}</p>
+              {pipeline.cause.code === "unclassified" ? <p><code>{pipeline.cause.detail}</code></p> : null}
               {pipeline.cause.blocking.length ? (
                 <ul className="ops-blocking" aria-label="阻塞下单的股票">
                   {pipeline.cause.blocking.map((item) => <li key={item.symbol}><code>{item.symbol}</code><span>{item.reason ?? "没有记录原因"}{item.first ? `，${item.first}${item.last && item.last !== item.first ? ` 至 ${item.last}` : ""}` : ""}</span></li>)}
