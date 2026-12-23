@@ -147,7 +147,7 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 | 单特征多空价差，三项平均 | Hou EW 14.5 pp/年；Li 9.7 pp/年 | §2 的表 |
 | 折成本组合相对基准的暴露（1.26σ ÷ 十分位差 3.51σ 或五分位差 2.80σ） | 0.36；0.45 | 正态、线性、多空两端对称：**假设** |
 | 多头端贡献低于一半 | 1 或 0.7 | **假设**；方向依据为 Hou Table D1 |
-| 三项合成（两两相关 0.4–0.5） | 1.22–1.29 | 算术；相关为**假设**（实测 ROE–盈利变化 0.33） |
+| 三项合成（两两相关 0.4–0.5） | 1.22–1.29 | 算术；相关为**假设**（实测 ROE–盈利变化 0.33；E/P–ROE 应更高） |
 | 行业与市值平衡 | 0.75 | **假设** |
 | 利润含非经常性损益 | 0.9 | **假设** |
 | 发表后衰减 | 0.74 或 0.42 | McLean & Pontiff（美国） |
@@ -224,12 +224,29 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 次要重算共 13 次：重述值、推迟一日、深市、剔除亏损、大市值、单一市值组、三个 leave-one-out、15 bps、两次去除时段、2014-04 → 2015-12（未认证）。
 每次入台账一条，全部公布，不得挑选。2021-01 起的子样本、简单收益差与 beta 调整只重新汇总主检验的 NAV，不是重算。
 
-## 10. Runner 必须调用的现有函数
+## 10. Runner 必须调用的现有函数，以及算力
 
 - 评估与成本：`scripts/baseline_protocol.evaluate`（`top_k=None`, `initial_cash`, `keep_results`）→ `backtest.strict_v8.run_strict_backtest_v8` → `execution.cost_model.AShareCostModel`；隔离窗：`backtest.quarantine.{load_windows, check_window, clamp_panel_window}`。
-- 特征、行业与股本：`data.ashare.slow_characteristics`、`pit_fundamentals.validate_pit_statements`、`data.ashare.industry_sw.industry_codes`、`share_capital.shares_asof`。
-- 统计：`quant_math.performance.{_stationary_bootstrap_indices, deflated_sharpe_ratio, max_drawdown}`；台账：`research.trial_ledger.TrialLedger.begin_run`（计算前预留）与 `family_count`。
-- **中性化**：仓库没有行业×市值单元选择或中性化函数；现成的 `models.interactions._residualise_by_date` 是私有的交互残差化，不适用。单元与缓冲规则由 runner 新写，并以 `fund_power.py` 的 `cells_of` / `pick` 作逐值对照。
+- 特征、行业与股本：`data.ashare.slow_characteristics`（现按滚动 12 个月计算，须改为 §2 的单季定义）、`pit_fundamentals.validate_pit_statements`、`data.ashare.industry_sw.industry_codes`、`share_capital.shares_asof`。
+- 统计：`quant_math.performance.{_stationary_bootstrap_indices, deflated_sharpe_ratio, max_drawdown}`；台账：`research.trial_ledger.TrialLedger.begin_run`（G0 通过后、拆封前预留）与 `family_count`。
+- **中性化**：仓库没有行业×市值单元选择或中性化函数；现成的 `models.interactions._residualise_by_date` 是私有的交互残差化，不适用。单元与缓冲规则由 runner 新写，对照见 §8 第 6 项。
+
+**算力**（随机安慰剂书，1 核，2026-12-23 实测；全程 = 116 个信号，2016-01 → 2025-08）
+
+| 书 | 委托数 | 现有代码 | 两处等价替换后 | 峰值内存 |
+|---|---|---|---|---|
+| 基准，12 个信号 | 26,902 | 80 秒 | 56 秒 | 2.1 GB |
+| 基准，24 个信号 | 51,037 | 275 秒 | 213 秒（含性能分析开销） | 2.6 GB |
+| 策略，全程 | 65,616 | 536 秒 | 261 秒 | 11.0 GB |
+| 基准，全程 | 295,027 | **约 1.7–2.5 小时（推算）** | 683 秒 | 14.9 GB |
+
+- 时间几乎全花在随委托数平方增长的一处：`domain.ledger.mirror_open` 每下一单调用两次 `len(book.events())`，每次都复制整个事件历史。E1 基准的 32.6 小时（约 130 万委托）与之量级相符。推算由 12、24 个信号的基准书与全程策略书的平方项得出；全程基准书用现有代码跑到第 850 个交易日时停下，进度与推算一致。
+- **整个计划**：主检验两本书，加 11 次需要重新模拟的次要重算（两次"去除时段"只重新汇总），共 24 本。20 个核用不满，因为内存（共 62 GB）只容得下同时三本基准书。
+  现有代码约 **9–12 小时**（其中主检验与 G0 约 2.5 小时）；替换后约 **1–1.5 小时**。
+- 超过 6 小时，故建议先在独立的工程改动里替换，并以 NAV 逐位相同为验收。已在内存中替换、未改仓库代码，12 与 24 个信号的基准书、全程策略书 NAV 的 sha256 与现有代码一致：
+  ① 事件计数改读列表长度；② `OrderManager._is_proven_full_liquidation` 按代码查字典，不再遍历全部持仓。
+  其余可省处（未验证）：`_realized_round_trip_pnl` 用同样的输入算了两遍；`to_dict` 转出整行而只用少数几列；内存峰值出现在模拟之后的汇总。
+- 不替换也可以运行，结果相同，只是更慢。脚本：`rev1/time_books.py`、`rev1/fast_probe.py`，结果 `rev1/timing/*.json`。
 
 ## 11. 仍然缺少
 
