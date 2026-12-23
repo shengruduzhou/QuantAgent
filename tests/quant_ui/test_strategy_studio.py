@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import inspect
+import re
 from typing import get_args
 
 import pandas as pd
@@ -328,6 +329,13 @@ def test_a_run_that_would_be_judged_inside_a_sealed_window_cannot_start(quant_ui
     launched = request(create_app(quant_ui_settings), "POST", "/api/strategies/launch", json=_strategy_payload())
     assert launched.status_code == 422
     assert "评估会落在封存期" in launched.json()["detail"]["errors"]
+
+
+def test_the_check_describes_the_pipeline_as_it_is() -> None:
+    """The refusal above rests on this. Once the pipeline leaves sealed days out itself,
+    ``_check_evaluation`` has to judge the days it keeps, or the page refuses valid runs."""
+    source = inspect.getsource(run_full_real_training_v7)
+    assert not re.search("quarantine|blinded|clean_dates", source)
 
 
 def test_a_run_judged_before_the_sealed_windows_can_start(quant_ui_settings) -> None:

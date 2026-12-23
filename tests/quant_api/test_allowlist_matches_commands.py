@@ -13,10 +13,13 @@ from pathlib import Path
 import re
 import subprocess
 
+import pandas as pd
 import pytest
 import typer
 
 from quantagent.cli import app
+from quantagent.data.providers.base import ProviderRequest
+from quantagent.data.providers.tickflow_provider import TickflowProvider
 from services.quant_api.services.jobs import COMMANDS, command_line
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,3 +91,15 @@ def test_a_consent_the_script_does_not_know_is_still_required() -> None:
     consent = {command_id for command_id, spec in COMMANDS.items() if spec.get("consent_only")}
     assert consent == {"fetch-tickflow-daily", "record-tickflow-quotes"}
     assert all(COMMANDS[command_id]["consent_only"] <= COMMANDS[command_id]["control"] for command_id in consent)
+
+
+def test_the_page_says_how_downloaded_tickflow_prices_are_adjusted(monkeypatch) -> None:
+    """The vendor adjusts prices forward to the day of the download unless asked not to."""
+    asked: list[str | None] = []
+    monkeypatch.setattr(TickflowProvider, "_fetch_daily", lambda self, request, *, adjust=None, **_: (
+        asked.append(adjust), pd.DataFrame())[1])
+    TickflowProvider()._call_tickflow_daily(ProviderRequest("2026-12-01", "2026-12-02", ("600519.SH",)))
+    page = (ROOT / "apps/quant-ui/src/vnext/data/operations.ts").read_text(encoding="utf-8")
+    sentence = next(line for line in page.splitlines() if '"fetch-tickflow-daily"' in line)
+    said = "none" if "价格和成交量都没有复权" in sentence else "forward" if "价格已按下载当天前复权" in sentence else None
+    assert [said] == [adjust or "forward" for adjust in asked]
