@@ -8,6 +8,7 @@ from services.quant_api.adapters.backtests import (
     BacktestAdapter,
     _cost_and_benchmark,
 )
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.runtime_indexer import RuntimeIndexer
 
 
@@ -55,7 +56,7 @@ def test_unlabelled_benchmark_column_is_flagged():
 
 
 def test_adapter_rows_expose_cost_basis_and_benchmark(quant_ui_settings):
-    items = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings)).list()
+    items = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings), SecurityDirectory(quant_ui_settings)).list()
     assert items
     for item in items:
         assert "totalCostBasis" in item and "benchmark" in item and "slippageCost" in item

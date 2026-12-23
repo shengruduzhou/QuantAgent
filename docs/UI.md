@@ -1,245 +1,118 @@
 # 工作站 / Workstation（UI 规则与代码地图）
 
 本文是工作站规则的**唯一正文**，对 `apps/quant-ui/**` 与 `services/quant_api/**` 的改动有约束力。运行与部署见
-[OPERATIONS.md](OPERATIONS.md)，任务控制与策略实验室规则见 [AGENTS.md](../AGENTS.md)。
+[OPERATIONS.md](OPERATIONS.md) §4，任务控制与策略实验室规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 1. 规则 / Rules
 
-### 外壳与信息架构
+### 页面
 
-- 只维护 `apps/quant-ui/src/vnext` shell 与其注册页面。禁止恢复 legacy shell、`?ui=legacy`、第二套路由、第二套
-  backend/schema 或单体工作站样式表；`src/pages` 下的 domain page 只在 VNext shell 内使用。回滚走 Git 历史。
-- 一个 Global Command Bar、一个分组 Module Rail、携带上下文的 Workspace Tabs、可折叠 Operations Dock；
-  不在第二个菜单里重复这些动作。
-- 决策总览与训练实验室是所有 domain page 的结构基线：`WorkbenchHeader`、最多 6 项的 `WorkbenchMetricStrip`、
-  可审计主画布、右侧 evidence/operation inspector、底部全局 Operations Dock。
-- Dashboard 回答系统 / 数据 / 模型 / 组合 / 风险 / 下一步；配置与执行放在专门的 workstation。
-- Dashboard 有一个主导叙事，风险与健康是明确的次级层；避免等权 KPI 墙、过小的终端字体、过度边框和低对比元数据。
-- 风险雷达图不得作为主要风险决策视图；优先规则、限额、阈值条、违规与可执行队列。
-- 回测主上下文只能单选；多实验进入独立 Compare，最多 4 项。模型 / 因子比较也最多 4 项。
-- Help 永远留在 QuantAgent 内；vn.py / VeighNa 仅作为 version-pinned design and capability audit source。
+- 每一页先回答三个问题：现在什么是真的，什么坏了，下一步做什么。结论写在数字前面，一页一个主要叙事；
+  不做等权 KPI 墙，不用雷达图表达风险。
+- 首页以每日流水线开头：哪一步失败、从哪天起、连续几次、原因、下一步；其次是数据新鲜度和硬性截止日。
+  健康记录缺失、过期、读不出来或日期在将来时显示「状态未知」，永远不显示正常。
+  任何一步失败的运行都不算完成；覆盖三个交易所的数据按最旧的一所显示日期。
+- 页面结构：`WorkbenchHeader`，最多 6 项指标，主画布，右侧说明栏（`atlas-split`，工作区宽 1040px 起），底部全局任务栏。页面按所在工作区的宽度排版（`@container pane`），不按窗口：导航栏展开和分屏都会改变它。
+- 只有一个外壳（`vnext/shell`）：命令栏、分组模块栏、带上下文的标签页、任务栏；同一个动作不放两处。
+  禁止恢复旧外壳、第二套路由、第二套后端或 schema，回滚走 Git 历史。
+- 当前对象写在 URL 里，链接、后退和刷新都回到同一个对象。
+- 没有生产者的页面删除，不装饰。下线的路径登记在 `RETIRED_PATHS`（`vnext/workspace/modules.ts`），
+  旧链接和已保存的标签页会转到接替的页面。
+- 对比最多 4 项。区间、股票池或数据不同时写明，并且不标谁更好。
 
 ### 数据诚实
 
-- 每个显示的数字都能追溯到产物；页面只用真实 API / runtime 数据，不得用 mock / fabricated metric 填空，不给交易建议。
-- Empty state 必须解释缺少的 artifact、保持的安全状态和下一步操作，不得留下大面积无说明空白。
-- 所有日内 overlay 文案写 `T+1 合规做 T` 或 `T+1 Analysis`，永远不写 `T+0`；做 T 的负结论（无可实现 edge）保持可见。
-- 因子发现沿用 `synthesize-factors-v7` 与统一 JobRunner：证据 → 受限 DSL → schema → PIT/leakage → compute →
-  IC/decay/correlation/regime → portfolio impact → human review → registry gate。LLM 与 network 均需显式、分离确认。
-- 大型 TickFlow/runtime 文件保持服务器侧：网页只提交受限 Runtime 路径；coverage/duplicate scan、quarantine
-  transfer、DataRecorder 与 cleanup 都必须内存有界、可取消、可审计。
+- 每个数字都能追溯到产物（`sourcePath`）。不用 mock 或推测值填空，不给交易建议，不承诺收益。
+- 缺失就写缺失，并说明原因和下一步。不写 0，不写通过；没有测量不等于通过。
+- 结果能不能引用由 `services/quant_api/adapters/standing.py` 一处判定，依据 [GOVERNANCE.md](GOVERNANCE.md) §2。
+  作废的结果默认不列出；打开时带「作废」标签、原因和删除线，曲线用灰色。
+- 评估窗口碰到隔离窗（`configs/quarantined_windows.json`）的结果一律作废。索引不进入
+  `runtime/paper/fresh_blind/`，API 拒绝密文与密钥的路径；流水线记录只返回运行状态，不返回候选表现。
+- 日内 overlay 写 `T+1 合规做 T`，永远不写 `T+0`；做 T 的负结论（没有可实现的收益）留在策略实验室的开关旁边。
+- 因子发现只走 `synthesize-factors-v7`。联网和语言模型各自单独确认，默认都不勾选。
+- 网页能启动的任务只有页面上有按钮的那些（`COMMANDS`，`services/quant_api/services/jobs.py`）。
+  读哪里、写哪里、能不能覆盖或删除各由一处判定：`config.input_path`、`output_homes`、`JobManager._obstacle`。
+- `blocked` 写「没有跑成」：什么都没有检验，既不是否决也不是故障。`rejected` 才是结论。
+- 大文件留在服务器：网页只提交 runtime 内的路径。扫描、导入导出和清理必须内存有界、可审计。
 
 ### 设计系统
 
-- `apps/quant-ui/src/vnext/styles/tokens.css` 是**唯一** semantic 颜色 / 字号 / 间距 / 动效来源，三主题
-  （night / dawn / day）定义同一套 token 名。页面禁止写死 hex；缺少的颜色先补进 tokens 再使用。
-- 颜色语义分三族，互不重叠：`ui.*`（交互与系统态：azure / violet / cyan / amber）、`status.*`（治理裁决：
-  emerald / amber / crimson，必须带文字标签）、`market.*`（A 股**红涨绿跌**，只用于价格与收益数字单元格）。
-- `foundation.css` 的七个原语 `atlas-surface`（可带 `data-rail` 信号轨）、`atlas-eyebrow`、`atlas-figure`、
-  `atlas-chip`、`atlas-grid`、`atlas-meter`、`atlas-empty` 优先组合使用，不要新造一套。
-- 图表统一经过 `EChart` theme adapter，颜色取 `useVNextChartPalette()`（与 `--viz-*` token 一一对应）；禁止写死只在
-  深色模式可读的轴线、tooltip 或 dataZoom 配色。
-- K 线和时序图：滚轮只缩放、左键拖拽只平移、slider 可直接调整窗口，键盘提供 pan/zoom/latest/all；React rerender
-  后保留手动窗口。
+- `vnext/styles/tokens.css` 是颜色、字号、间距、动效的**唯一**来源，三个主题（night / dawn / day）定义同一套名字。
+  页面禁止写死 hex；缺少的颜色先补进 tokens。最小字号 `--vnx-text-micro`（11px），正文 13px。
+- 颜色分三族，不混用：交互（azure / violet / cyan / amber）；裁决（emerald / amber / crimson，必须带文字）；
+  行情（**红涨绿跌**，只用于价格与收益单元格 `td[data-market]`）。
+- 先用 `foundation.css` 已有的原语：`atlas-surface`（`data-rail` 信号轨）、`atlas-split`、`atlas-grid`、
+  `atlas-facts`、`atlas-figure`、`atlas-chip`、`atlas-action`、`atlas-field`、`atlas-disclosure`，不另造一套。
+- 图表一律经过 `EChart` 适配器，颜色取自 `useVNextChartPalette()`；悬浮提示用 `components/tooltip.ts` 拼成文本，
+  不返回 HTML 字符串。一张图一条纵轴；两个以上的系列要有图例；
+  裁决色不当系列色。
+- K 线和时序图：滚轮只缩放，左键拖拽只平移，滑块直接调整窗口；键盘可平移、缩放、回到最新、看全部；
+  重新渲染后保留手动窗口。
+- 所有操作都能用键盘完成。页面标题是一级标题，面板是二级，不跳级。文字对比度至少 4.5:1。
+- 文案用短句说清结论。命令名、字段名和缩写只在需要核对时出现，并附解释。
 
 ### 验证
 
-前端改动后运行 `npx tsc --noEmit && npx vitest run && npx vite build`（API 托管构建出的 `dist/`）。持久的设计决定写进本节。
+前端改动后运行 `npx tsc --noEmit && npx vitest run && npx vite build`（API 托管构建出的 `dist/`），再到真实浏览器里
+看桌面与手机宽度、浅色与深色主题。`QUANT_UI_LIVE_API=http://127.0.0.1:8000 npx vitest run src/vnext/live.test.tsx`
+用真实 API 打开每一页。持久的设计决定写进本节。
 
 ## 2. 代码地图 / Code map
 
+前端路径相对 `apps/quant-ui/src`，后端相对 `services/quant_api`。
+
 | 部分 | 位置 |
 |---|---|
-| 外壳、标签页、命令面板 | `apps/quant-ui/src/vnext/shell`、`vnext/workspace` |
-| 路由注册 | `apps/quant-ui/src/vnext/shell/WorkspaceRoutes.tsx` |
-| 页面 | `apps/quant-ui/src/vnext/*`、`apps/quant-ui/src/pages`；API 客户端 `src/api` |
-| API 路由 / 服务 | `services/quant_api/routes`、`services/quant_api/services` |
-| 产物索引与适配 | `services/quant_api/runtime_indexer`、`services/quant_api/adapters` |
-| 任务白名单 | `services/quant_api/services/jobs.py` `COMMANDS` |
+| 模块清单与路由 | `vnext/workspace/modules.ts`、`vnext/shell/WorkspaceRoutes.tsx` |
+| 页面 | `vnext/<领域>`；回测、因子、密钥、帮助四页在 `pages` |
+| 共享部件 | `vnext/workbench`（页头、指标、表单、表格）、`vnext/research`（结论、作废标记、检查表）、`vnext/operations`（任务进度与控制） |
+| 图表 | `components/EChart.tsx`、`components/EquityChart.tsx`、`vnext/market/MarketCandlestickChart.tsx` |
+| 样式 | `vnext/styles`，加载顺序见 `main.tsx` |
+| API 客户端与类型 | `api`；任务状态与名称 `domain/jobs.ts` |
+| 路由 / 服务 / 产物适配 | `routes`、`services`、`adapters` |
+| 产物索引与预览 | `runtime_indexer` |
+| 任务白名单 | `services/jobs.py` `COMMANDS` |
 
-路径一律经 `quant_paths()` 解析。实时进度用 SSE。
+## 3. 页面与来源 / Pages and sources
 
-## 3. 对象语义映射 / Object mapping
+| 页面 | 接口（省略 `/api`） | 来源 |
+|---|---|---|
+| 今日总览 `/` | `/operations/health`、`/paper/account`、`/backtests`、`/models`、`/jobs` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历 |
+| 市场情报 `/market-intelligence` | `/market/*` | 同花顺 Fuyao 实时接口，不落盘；没有密钥就没有内容 |
+| 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 公式来自代码；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
+| 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
+| 策略实验室 `/strategy` | `/strategies*` | `runtime/strategies/<id>`，每次保存一个版本 |
+| 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |
+| 模型 `/models` | `/models*` | 留有训练记录的模型目录与登记 |
+| 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json` |
+| 个股图表 `/stock-replay` | `/market/stocks/*` | Fuyao；名称取 U0 证券主表（含退市） |
+| 纸面账户 `/paper` | `/paper/account`、`/paper/execution-evidence`、`/risk/rules` | 纸面账本与当前生效的限额 |
+| 决策议事会 `/council` | `/council/*` | 被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
+| 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
+| 上线条件 `/governance` | `/governance/status`、`/governance/production-readiness` | 盲测登记与证书、认证面板证书、`configs/live_model_trust.json` |
+| 数据源密钥 `/settings` | `/connections` | 进程内存或环境变量，不落盘、不回显 |
 
-| UI concept | Existing code / artifact | Confirmed data | Adapter action |
-|---|---|---|---|
-| 股票池 | `reports/v8/**/hybrid_stock_pool.parquet`（历史产物，仓库内已无生产者） | symbol、sector、scores、action bucket、rank | direct + normalize |
-| K 线 | market panel | OHLCV + amount + tradability flags | filter by symbol/date and downsample |
-| 因子定义 | FactorRegistry、Alpha101/181/CICC/GTJA source | meta or source-derived formula/description | AST/source catalog |
-| 模型训练 | FT metrics/config/schema、registry | training history、features、horizons、GPU/config | direct |
-| 模型推理 | predictions parquet、ensemble composite | alpha/composite/horizon scores | direct |
-| 买卖信号 | order audit `side` + status | buy/sell, quantity, price, status | map to BUY/SELL |
-| 做 T 信号 | Do-T decision/EV/overlay artifacts | actions/pairs/entry/exit/qty/edge | map to T_BUY/T_SELL |
-| 仓位 | position history、holdings_daily、target weights | shares or weights depending artifact | direct; derive only when inputs exist |
-| 买卖数量 | order audit / realized trades / Do-T overlay | quantity/filled_quantity | direct |
-| 风控 | risk events、RiskGate、KillSwitch、position state | event type/reason/violations | direct + categorize |
-| 止盈止损 | position state / Do-T `state` | hard/soft/trailing/profit/stop states | direct when logged; no inference from price alone |
-| 撮合 | VirtualBroker / FillSimulator | status、fill qty、avg price、message | direct |
-| 交易成本 | AShareCostModel / strict realized trades | commission/stamp/transfer/impact or aggregate cost | direct/derive with provenance |
-| 收益曲线 | nav.csv / pnl.csv | nav、daily_return | direct |
-| 回撤 | NAV | not always stored as a column | derive from running max |
+帮助 `/help` 不调用接口。`/api/paper/orders*` 与 `/api/paper/policy` 没有页面，是提交纸面委托的唯一入口。
 
-## 4. Runtime 产物 / Runtime taxonomy
+## 4. 容易读错的产物 / Artifacts that mislead
 
-### 4.1 Backtests
+- 同名 `trades.csv` 不一定是成交。严格回测写的是委托记录（`status`、`filled_quantity`、`last_message`），
+  研究脚本写的可能是事件表。先看列，再映射。
+- 回测目录同时有 `metrics.json` 和 `summary.json` 时以前者为准；后者只由旧研究脚本写出。
+- `runtime/models/**/latest.json` 可能来自测试，不能当成最新模型。没有产物的登记不列为模型。
+- 训练配置里的 `universe_market_panel_path` 默认写着旧 v7 路径，只有 `universe_filter_enabled` 时才真的读它。
+- 因子评估只记录标签来自哪份数据，没有记录因子值用哪份数据算出。
+- 盲测证书写的是签发那天的结论；登记更新之后，以登记为准。
+- 读取密文或密钥不会自动留下记录，所以「登记了 0 次」不能证明没人看过。
+- 部分旧 JSON 存着绝对路径：项目内的换成相对路径，项目外的从不读取。
+- Checkpoint 只读旁边的 metadata，从不反序列化。
 
-Strong signature：
+## 5. 缺失字段与 API 约定 / Missing fields and API contract
 
-```text
-<dir>/backtest/metrics.json
-<dir>/backtest/nav.csv
-<dir>/backtest/pnl.csv
-<dir>/backtest/trades.csv
-<dir>/backtest/realized_trades.csv
-<dir>/backtest/failed_orders.csv
-<dir>/backtest/risk_events.json
-<dir>/backtest/selected_stocks.csv
-```
-
-strict V8 trade fields：
-
-```text
-trade_date, client_order_id, status, filled_quantity, avg_price,
-last_message, symbol, side, quantity, reference_price
-```
-
-realized trade fields：
-
-```text
-symbol, buy_date, sell_date, quantity, buy_price, sell_price,
-gross_pnl, cost, net_pnl
-```
-
-同名 `trades.csv` 不代表一定是成交回报。例如：
-
-- strict V8 order blotter：可映射 `Trade`。
-- board-chase touch table：研究事件，不含 side/quantity，不映射 `Trade`。
-- Do-T discovery daily table：研究汇总，不含逐腿成交，不映射 `Trade`。
-
-Adapter 必须先做 schema capability detection，禁止按文件名直接假设成交语义。
-
-### 4.2 Models
-
-Strong signature：
-
-```text
-ft_transformer.pt
-ft_transformer_config.json
-ft_transformer_feature_schema.json
-ft_transformer_metrics.json
-run_config.json
-predictions.parquet
-```
-
-`ft_transformer_metrics.json` 已包含 `training_history[{epoch, loss, val_loss, finite_steps, nonfinite_steps}]`。
-
-统一 Model Adapter 还识别：
-
-```text
-runtime/models/**/registry/*.json
-runtime/models/**/policy.zip
-runtime/reports/v8/**/policy.zip
-runtime/reports/**/do_t_models.joblib
-runtime/{models,reports}/**/*.{pt,pth,joblib,pkl,pickle,zip}
-```
-
-Specialized mapping：
-
-- Deep FT：training history、config/schema、predictions、backtest metrics、checkpoint metadata。
-- Registered Alpha：registry metadata、quality flags、可用 prediction path。
-- RL Policy：training summary、strict verdict/evaluation、`weights_test.parquet`。
-- T+1 model bundle：`do_t_models.joblib` + EV backtest report。
-- Generic binary：至少进入 catalog 并展示 metadata-only issue，不再完全不可见。
-
-Checkpoint 只作为 artifact metadata 暴露；API 从不 deserialize 或返回 binary content。
-
-Indexer 不得无条件把 `latest.json` 视为最新 production model；必须检查 artifact 是否在 runtime 内、metadata、样本数和 production-ready/quality flags。
-
-### 4.3 Factors
-
-```text
-runtime/data/v7/silver/factors/
-runtime/reports/v7/factor_synthesis*/
-runtime/reports/v8/factor_*/
-runtime/reports/intraday_dot_factor_combo*/
-```
-
-当前 synthesized leaderboard 可以是 empty/null schema；UI 必须显示“本次搜索无 surviving factor”，不能伪造结果。
-
-### 4.4 Selection
-
-`hybrid_stock_pool.parquet` 字段（历史产物，生产命令已删除）：
-
-```text
-prediction, model_rank,
-core_policy_score, core_sentiment_score, fundamental_quality_score,
-cicc_* scores, sector_resonance_score, dip_buy_flow_score,
-old_dealer_risk_score, trend_strength_score,
-do_t_suitability_score, llm_stock_score, llm_confidence,
-hybrid_score, action_bucket, hybrid_rank,
-research_weight_hint, no_orders_generated
-```
-
-### 4.5 Do-T
-
-两类 artifact 不应混淆：
-
-1. `do_t_overlay` round-trip artifacts：明确 `buy_time/sell_time/buy_price/sell_price/quantity/net_pnl`。
-2. factor-combo research artifacts：`entry_px/exit_px/requested_qty/filled_qty/fill status/reason/pred_*`。
-
-旧 `paper/replay_2026/dot_overlay_trades.csv` 只有 daily `gross_ret/net_ret/state`，没有真实 minute price/quantity。UI 在该数据源上不得显示伪造的成交价和数量。
-
-## 5. 缺失字段 / Missing-field policy
-
-### 5.1 可以直接读取
-
-- OHLCV、amount、tradability flags。
-- strict backtest side/status/filled quantity/avg price。
-- realized buy/sell price and net PnL。
-- Do-T overlay entry/exit/quantity/net PnL。
-- model score、training history、feature list。
-- factor IC/quantile/decay，前提是对应 artifact 存在。
-
-### 5.2 可以推导，但必须记录 provenance
-
-- `amount = price * filled_quantity`。
-- fee/tax/slippage：仅在 artifact 有 component 或明确 config 时推导；否则只给 aggregate cost。
-- position after：从按时间排序的 filled trades 累积，必须遵守 T+1 ledger semantics。
-- cash after：需要 initial cash + complete fill/cost history；缺一项则不推导。
-- drawdown：从 NAV running max 推导。
-- cumulative PnL：从 realized trades 累加。
-- action subtype ADD/REDUCE：需与交易前 position 比较。
-- stock name：通过 code-name map 标准化 code 后 join。
-
-### 5.3 不可凭空推导
-
-- 缺少 reason 时，不从盈亏猜测 signal reason。
-- 缺少 factor contribution 时，不用 model feature importance 冒充单笔交易贡献。
-- 缺少 minute pair 时，不根据日 K 线猜 Do-T 点。
-- 缺少 stop event 时，不把亏损卖出自动标成 STOP_LOSS。
-- 缺少 cash ledger 时，不显示伪精确 cashAfter。
-- 缺少 independent factor trade artifact 时，不声明存在单因子买卖点。
-
-## 6. 防御性处理 / Defensive handling
-
-- Parser 返回 `status: ready | partial | empty | error` 与 `issues[]`。
-- 所有 optional 字段返回 `null`，前端统一显示“暂无数据”。
-- 文件读取失败不导致整个 runtime index 失败。
-- Index cache key 至少包含 path、mtime、size。
-- 大文件 metadata scan 与 row data read 分离。
-- API path 参数不得逃逸项目根目录。
-- 输出 path 一律 repository-relative。
-- Production/live flags 不由 UI 自动开启。
-- Large Parquet 只做 projection / filter / limit，禁止全表加载；`risk_events.json` 流式或分页读取；wide target
-  weights 在 API 侧转成长表。
-- `silver/gold` artifact 优先读对应 manifest，并保留 `available_at`、`point_in_time_valid` 与 PIT / quality 状态。
-
-## 7. 已知不确定 / Known uncertainties
-
-- 不同 V7/V8/V8.9 backtest bundle 字段并不完全一致。
-- 多数 strict backtest trade audit 不包含逐笔 signal reason、factor contribution、cashAfter。
-- 历史 Do-T artifacts 有的只有 daily return，没有 minute fills。
-- 单因子 IC/quantile artifacts 分散，且并非每个 factor 都有独立 trade simulation。
-- SHAP artifact 未发现统一格式；只在文件实际存在时展示。
-- 部分 runtime JSON 保存了旧绝对路径；API 必须转换为项目相对路径或标记 external/stale，不直接暴露。
-- `latest.json` 可能指向 test artifact，不能作为唯一 freshness source。
+- 信封 `{status, data, issues[], provenance?}`。没有的字段返回 `null`；读不出的文件写进 `issues` 或标成未知，
+  不让整个列表失败。
+- 可以推导，但要说明来源：回撤由 NAV 的历史最高点算出；证券名称按标准代码从 U0 证券主表取得。
+- 不可推导：没有 reason 不从盈亏猜信号原因；没有因子贡献不拿模型的特征重要性顶替；没有分钟成交不从日 K 线猜
+  做 T 的点；没有止损事件不把亏损卖出标成止损；没有现金账本不显示现金余额。
+- 路径参数不得逃出项目根目录。大 Parquet 只做投影、过滤、限行，不整表加载。
+- 实盘开关不由网页打开，`LIVE_DISABLED` 是终态。

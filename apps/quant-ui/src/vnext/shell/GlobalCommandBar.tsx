@@ -2,29 +2,32 @@ import {
   ArrowsInLineHorizontal,
   CaretDown,
   CircleNotch,
-  Database,
-  Gear,
   HardDrives,
   LockKey,
   MagnifyingGlass,
+  Question,
   ShieldCheck,
   ShieldWarning,
   SidebarSimple,
-  UserCircle,
   WarningCircle,
   WifiHigh,
   WifiSlash,
 } from "@phosphor-icons/react";
 import type { PaperAccount } from "../../api/paperAccount";
-import type { JobSummary, SystemOverview } from "../../api/types";
+import type { JobSummary } from "../../api/types";
 import type { JobEventStreamState } from "../../hooks/useJobEvents";
-import type { WorkspaceTab } from "../workspace/types";
-import type { WorkspaceTheme } from "../workspace/types";
+import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
+import { PIPELINE } from "../operations/labels";
+import { killSwitchView } from "../paper/accountState";
+import type { WorkspaceTab, WorkspaceTheme } from "../workspace/types";
+import { SEARCH_PROMPT } from "./EntityCommandPalette";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+
+const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
 interface GlobalCommandBarProps {
   activeTab: WorkspaceTab;
-  overview?: SystemOverview;
+  operations: OperationsHealthView;
   apiState: "loading" | "ready" | "error";
   /** `/api/paper/account`; undefined while loading or when it failed. */
   paperAccount?: PaperAccount;
@@ -36,6 +39,7 @@ interface GlobalCommandBarProps {
   theme: WorkspaceTheme;
   onToggleRail: () => void;
   onOpenCommand: () => void;
+  onOpenTasks: () => void;
   onToggleDensity: () => void;
   onSetTheme: (theme: WorkspaceTheme) => void;
   openPath: (path: string) => void;
@@ -43,7 +47,7 @@ interface GlobalCommandBarProps {
 
 export function GlobalCommandBar({
   activeTab,
-  overview,
+  operations,
   apiState,
   paperAccount,
   paperAccountState,
@@ -54,13 +58,13 @@ export function GlobalCommandBar({
   theme,
   onToggleRail,
   onOpenCommand,
+  onOpenTasks,
   onToggleDensity,
   onSetTheme,
   openPath,
 }: GlobalCommandBarProps): JSX.Element {
   const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status)).length;
-  const riskEvents = Object.values(overview?.risk.eventCounts ?? {}).reduce((sum, count) => sum + count, 0);
-  const contexts = Object.entries(activeTab.context).filter((entry): entry is [string, string] => Boolean(entry[1]));
+  const marketData = operations.health?.datasets.find((item) => item.id === "market_panel")?.coveredThrough;
 
   return (
     <header className="vnext-commandbar">
@@ -75,48 +79,56 @@ export function GlobalCommandBar({
         </button>
       </div>
 
-      <button type="button" className="vnext-global-search" onClick={onOpenCommand} aria-label="打开全局实体与命令搜索">
-        <MagnifyingGlass size={17} />
-        <span>搜索股票、因子、模型、Experiment、Run、Artifact 或命令</span>
-        <kbd>⌘K</kbd>
+      <button type="button" className="vnext-global-search" onClick={onOpenCommand}>
+        <MagnifyingGlass size={17} aria-hidden="true" />
+        <span>{SEARCH_PROMPT}</span>
+        <kbd>{PALETTE_KEY}</kbd>
       </button>
 
-      <div className="vnext-context-strip" aria-label="当前工作区上下文">
-        {contexts.length ? contexts.slice(0, 3).map(([key, value]) => (
-          <span key={key}><small>{key}</small><strong>{value}</strong></span>
-        )) : <span><small>context</small><strong>GLOBAL</strong></span>}
-        <span><small>as-of</small><strong>{overview?.runtime.indexedAt?.slice(0, 10) ?? "UNAVAILABLE"}</strong></span>
-      </div>
+      <div className="vnext-market-date" title="日行情面板覆盖到的最后交易日"><small>行情截至</small><strong>{marketData ?? "未知"}</strong></div>
 
       <div className="vnext-system-strip" aria-label="系统与安全状态">
-        <span className={`vnext-status-chip state-${apiState}`} title="Quant API">
-          {apiState === "loading" ? <CircleNotch size={14} className="spin" /> : apiState === "ready" ? <Database size={14} /> : <WarningCircle size={14} />}
-          API {apiState.toUpperCase()}
-        </span>
-        <span className={`vnext-status-chip vnext-collapsible-chip state-${realtime.status === "live" ? "ready" : "warning"}`} title={`WebSocket ${realtime.status}`}>
-          {realtime.status === "live" ? <WifiHigh size={14} /> : <WifiSlash size={14} />}
-          WS {realtime.status.toUpperCase()}
-        </span>
-        <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={() => openPath("/settings?view=jobs")} title="打开任务中心">
-          <HardDrives size={14} /> {activeJobs} JOBS
-        </button>
-        <button type="button" className={`vnext-status-button ${riskEvents ? "warning" : "safe"}`} onClick={() => openPath("/risk")} title={`回测风险事件（非纸面账户）：${overview?.risk.backtestName ?? overview?.risk.backtestId ?? "unknown backtest"}`}>
-          {riskEvents ? <WarningCircle size={14} /> : <ShieldCheck size={14} />}
-          {/* No overview yet means risk is unmeasured, not clear. */}
-          {/* Persisted events of one research backtest (e.g. skipped orders), not
-              the paper account's risk - labelled so it is never read as a live alarm. */}
-          BT EVENTS {!overview || overview.risk.eventCounts === null ? "UNKNOWN" : riskEvents ? (overview.risk.eventCountsExact === false ? `≥${riskEvents}` : riskEvents) : "NONE"}
-        </button>
+        <PipelineChip view={operations} onOpen={() => openPath("/")} />
+        <ConnectionChip apiState={apiState} realtime={realtime} />
+        {activeJobs ? (
+          <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={onOpenTasks}>
+            <HardDrives size={14} /> {activeJobs} 个任务运行中
+          </button>
+        ) : null}
         <LiveChip account={paperAccount} state={paperAccountState} />
-        <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/t-plus-one")} />
+        <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
         <ThemeSwitcher theme={theme} onChange={onSetTheme} />
-        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={`Density: ${density}`}>
+        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={density === "compact" ? "当前为紧凑密度" : "当前为舒适密度"}>
           <ArrowsInLineHorizontal size={17} />
         </button>
-        <button type="button" className="vnext-icon-button" onClick={() => openPath("/settings")} aria-label="打开系统设置"><Gear size={17} /></button>
-        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label="打开用户与帮助"><UserCircle size={18} /></button>
+        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label="打开帮助中心" title="帮助中心"><Question size={18} /></button>
       </div>
     </header>
+  );
+}
+
+const CHIP_STATE = { success: "ready", warning: "warning", danger: "error", neutral: "loading" } as const;
+
+/** The daily pipeline's state follows the operator onto every page. */
+function PipelineChip({ view, onOpen }: { view: OperationsHealthView; onOpen: () => void }): JSX.Element {
+  const { label, tone } = PIPELINE[view.status];
+  const outage = view.health?.pipeline.outage;
+  return (
+    <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={view.error ?? view.health?.pipeline.reason}>
+      {tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />}
+      流水线{label}{outage ? ` · 连续 ${outage.runs} 次` : ""}
+    </button>
+  );
+}
+
+function ConnectionChip({ apiState, realtime }: { apiState: "loading" | "ready" | "error"; realtime: JobEventStreamState }): JSX.Element {
+  const live = realtime.status === "live";
+  const state = apiState === "ready" ? (live ? "ready" : "warning") : apiState;
+  const label = apiState === "error" ? "API 未连接" : apiState === "loading" ? "连接中" : live ? "已连接" : "实时事件断开";
+  return (
+    <span className={`vnext-status-chip vnext-collapsible-chip state-${state}`} title={`API ${apiState}；任务事件流 ${realtime.status}`}>
+      {state === "ready" ? <WifiHigh size={14} /> : <WifiSlash size={14} />} {label}
+    </span>
   );
 }
 
@@ -128,41 +140,18 @@ export function GlobalCommandBar({
 function LiveChip({ account, state }: { account?: PaperAccount; state: "loading" | "ready" | "error" }): JSX.Element {
   const live = account?.mode?.live_trading_available;
   if (state !== "ready" || live === undefined) {
-    return <span className="vnext-status-chip state-warning vnext-safety-chip" title="Paper policy unavailable: live-trading state unknown">{state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />} LIVE UNKNOWN</span>;
+    return <span className="vnext-status-chip state-warning vnext-safety-chip" title="读不到交易策略，实盘状态未知">{state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />} 实盘状态未知</span>;
   }
   return live
-    ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}><WarningCircle size={14} /> LIVE AVAILABLE</span>
-    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? "Live trading is disabled by policy"}><LockKey size={14} /> LIVE DISABLED</span>;
+    ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}><WarningCircle size={14} /> 实盘可用</span>
+    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? "策略禁止实盘"}><LockKey size={14} /> 实盘已禁用</span>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {
-  const risk = account?.riskState;
-  let label: string;
-  let tone: "ready" | "warning" | "error";
-  let title: string;
-  // Only an explicit boolean is a measurement: a payload without
-  // killSwitch.active (or riskEngineAttached) is unknown, never "armed".
-  if (state !== "ready" || !risk || typeof risk.killSwitch?.active !== "boolean"
-      || typeof risk.riskEngineAttached !== "boolean") {
-    label = "KILL UNKNOWN";
-    tone = "warning";
-    title = "Paper account unavailable: kill-switch state unknown";
-  } else if (risk.killSwitch.active) {
-    label = `KILL ACTIVE · ${risk.killSwitch.scope ?? "?"}`;
-    tone = "error";
-    title = `${risk.killSwitch.reason ?? "no reason recorded"}${risk.killSwitch.reduceOnly ? " (reduce-only)" : ""}`;
-  } else if (!risk.riskEngineAttached) {
-    label = "KILL UNARMED";
-    tone = "error";
-    title = risk.reasons.riskEngine ?? "no risk engine attached";
-  } else {
-    label = "KILL ARMED";
-    tone = "ready";
-    title = "Risk engine attached; kill switch not tripped";
-  }
+  const { label, tone, detail } = killSwitchView(state === "ready" ? account?.riskState : undefined);
   return (
-    <button type="button" className={`vnext-status-chip vnext-status-button state-${tone} vnext-safety-chip`} onClick={onOpen} title={title}>
-      {tone === "ready" ? <ShieldCheck size={14} /> : tone === "error" ? <ShieldWarning size={14} /> : <WarningCircle size={14} />} {label}
+    <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={detail}>
+      {tone === "success" ? <ShieldCheck size={14} /> : tone === "danger" ? <ShieldWarning size={14} /> : <WarningCircle size={14} />} {label}
     </button>
   );
 }

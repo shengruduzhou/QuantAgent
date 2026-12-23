@@ -1,16 +1,20 @@
-"""Pause / resume control plane and the T+1 research command contract."""
+"""Pause / resume control plane."""
 
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import subprocess
 import time
 
 import httpx
 import pytest
 
 from services.quant_api.app import create_app
+from services.quant_api.services import jobs as jobs_module
 from services.quant_api.services.container import ServiceContainer
-from services.quant_api.services.jobs import COMMANDS, JobManager
+from services.quant_api.services.jobs import COMMANDS, JobManager, JobRecord
+from services.quant_api.services.process_supervisor import process_is_alive, process_start_ticks
 
 
 def request(app, method: str, url: str, **kwargs):
@@ -37,8 +41,7 @@ def _wait_for(manager: JobManager, job_id: str, status: str, timeout: float = 12
 
 @pytest.fixture
 def long_running_job(quant_ui_settings, monkeypatch):
-    """A governed command rewired to a slow no-op so pause/resume is observable."""
-    spec = dict(COMMANDS["audit-u0-adjustment-forensics"])
+    """A slow no-op command, so pause/resume is observable."""
     script = quant_ui_settings.project_root / "scripts" / "slow_fixture.py"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(
@@ -48,19 +51,18 @@ def long_running_job(quant_ui_settings, monkeypatch):
         "    time.sleep(0.05)\n",
         encoding="utf-8",
     )
-    spec["entrypoint"] = "scripts/slow_fixture.py"
-    spec["fixed_outputs"] = ()
-    monkeypatch.setitem(COMMANDS, "audit-u0-adjustment-forensics", spec)
+    monkeypatch.setitem(COMMANDS, "slow-fixture", {
+        "type": "data", "entrypoint": "scripts/slow_fixture.py",
+        "allowed": set(), "path_inputs": set(), "path_outputs": set(),
+    })
     container = ServiceContainer.create(quant_ui_settings)
-    job = container.jobs.submit("data", "audit-u0-adjustment-forensics", {})
+    job = container.jobs.submit("data", "slow-fixture", {})
     _wait_for(container.jobs, job["id"], "running")
     yield container, job["id"]
-    # Teardown must never leave a SIGSTOP'd child behind: a stopped process
-    # ignores SIGTERM, and the log reader would block on its stdout forever.
-    try:
-        container.jobs.purge(job["id"], delete_outputs=False)
-    except (KeyError, ValueError):
-        pass
+    # Never leave a suspended child behind: it ignores SIGTERM until it is continued.
+    if not container.jobs.get(job["id"])["terminal"]:
+        container.jobs.cancel(job["id"])
+        _wait_for(container.jobs, job["id"], "cancelled")
 
 
 # --------------------------------------------------------------------------- #
@@ -125,15 +127,103 @@ def test_cancelling_a_paused_job_actually_terminates_it(long_running_job) -> Non
     assert record["status"] == "cancelled"
 
 
-def test_purging_a_paused_job_does_not_block(long_running_job) -> None:
-    container, job_id = long_running_job
-    container.jobs.pause(job_id)
-    started = time.monotonic()
-    result = container.jobs.purge(job_id, delete_outputs=False)
-    assert result["status"] == "purged"
-    # purge() waits on the process; if the continue is missing it burns the
-    # full 5s timeout and then has to SIGKILL.
-    assert time.monotonic() - started < 4.0
+# --------------------------------------------------------------------------- #
+# A number is not a process: it is given to another one, above all after a     #
+# reboot. The victim could be the nightly data job.                           #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def stranger():
+    """A process that has nothing to do with any job."""
+    process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    yield process
+    process.kill()
+    process.wait()
+
+
+def _reaches(pid: int, state: str) -> bool:
+    """Whether a process gets into this state, T for suspended and S for waiting."""
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == state:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _record(status: str, process: subprocess.Popen, *, ticks_off: int) -> JobRecord:
+    ticks = process_start_ticks(process.pid) + ticks_off
+    return JobRecord(
+        id="job_old", type="data", status=status, commandId="record-tickflow-quotes", createdAt="2026-01-01T00:00:00+00:00",
+        pid=process.pid, processStartTicks=ticks, workerPid=process.pid, workerStartTicks=ticks,
+    )
+
+
+def test_deleting_an_old_job_signals_nobody(quant_ui_settings, stranger) -> None:
+    manager = JobManager(quant_ui_settings)
+    # Even with the right start time: the job is over, so there is nothing to stop.
+    for ticks_off in (1, 0):
+        manager._jobs["job_old"] = _record("failed", stranger, ticks_off=ticks_off)
+        manager.purge("job_old")
+    time.sleep(0.2)
+    assert stranger.poll() is None
+
+
+@pytest.mark.parametrize(("action", "status"), [("cancel", "running"), ("cancel", "paused"), ("pause", "running"), ("resume", "paused")])
+def test_a_signal_reaches_only_the_jobs_own_process(quant_ui_settings, stranger, action, status) -> None:
+    manager = JobManager(quant_ui_settings)
+    manager._jobs["job_old"] = _record(status, stranger, ticks_off=1)
+
+    with pytest.raises(ValueError, match="已经结束"):
+        getattr(manager, action)("job_old")
+
+    time.sleep(0.2)
+    assert stranger.poll() is None and _reaches(stranger.pid, "S")
+    # Whatever the job left behind decides how it ended, not the late click.
+    assert manager.get("job_old")["status"] == status
+    assert "job_old" not in manager._cancel_requested
+
+
+def test_a_process_that_only_waits_to_be_collected_has_ended() -> None:
+    process = subprocess.Popen(["true"])
+    ticks = process_start_ticks(process.pid)
+    assert _reaches(process.pid, "Z")
+    assert process_is_alive(process.pid, ticks) is False
+    process.wait()
+
+
+def test_pausing_works_through_the_half_that_is_left(quant_ui_settings, stranger) -> None:
+    """The supervisor can die while the training it started goes on."""
+    manager = JobManager(quant_ui_settings)
+    record = _record("running", stranger, ticks_off=0)
+    record.pid, record.processStartTicks = stranger.pid, 1
+    manager._jobs["job_old"] = record
+
+    assert manager.pause("job_old")["status"] == "paused"
+    assert _reaches(stranger.pid, "T")
+    assert manager.resume("job_old")["status"] == "running"
+    assert _reaches(stranger.pid, "S")
+
+
+def test_a_job_cancelled_while_it_is_being_prepared_never_starts(quant_ui_settings, monkeypatch) -> None:
+    manager = JobManager(quant_ui_settings)
+    started = []
+    monkeypatch.setattr(jobs_module.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+    manager._jobs["job_new"] = JobRecord(
+        id="job_new", type="data", status="queued", commandId="record-tickflow-quotes", createdAt="2026-01-01T00:00:00+00:00")
+    prepare = jobs_module.command_line
+
+    def cancelled_meanwhile(*args):
+        manager.cancel("job_new")
+        return prepare(*args)
+
+    monkeypatch.setattr(jobs_module, "command_line", cancelled_meanwhile)
+    spec = COMMANDS["record-tickflow-quotes"]
+    manager._run("job_new", "record-tickflow-quotes", {"symbols": "000001.SZ"}, spec, quant_ui_settings.jobs_root / "job_new.log")
+
+    assert started == []
+    assert manager.get("job_new")["status"] == "cancelled"
 
 
 def test_pause_and_resume_are_reachable_over_http(quant_ui_settings) -> None:
@@ -146,56 +236,3 @@ def test_pausing_an_unknown_job_raises_key_error(quant_ui_settings) -> None:
     container = ServiceContainer.create(quant_ui_settings)
     with pytest.raises(KeyError):
         container.jobs.pause("job_missing")
-
-
-# --------------------------------------------------------------------------- #
-# T+1 intraday research command                                               #
-# --------------------------------------------------------------------------- #
-
-
-def test_t_plus_one_research_requires_the_sellable_inventory_input() -> None:
-    """Without holdings, the backtest would invent T+0 capability A-share lacks."""
-    spec = COMMANDS["research-intraday-t-trading"]
-    assert "holdings_csv" in spec["required"]
-    assert "holdings_csv" in spec["path_inputs"]
-    assert spec["type"] == "t-plus-one-research"
-
-
-def test_t_plus_one_research_declares_a_cost_model() -> None:
-    allowed = COMMANDS["research-intraday-t-trading"]["allowed"]
-    for name in ("slippage_bps", "spread_bps", "commission_rate", "maker_only"):
-        assert name in allowed, f"{name} must be configurable; a single cost point is not evidence"
-
-
-def test_t_plus_one_research_rejects_a_missing_holdings_file(quant_ui_settings) -> None:
-    container = ServiceContainer.create(quant_ui_settings)
-    with pytest.raises(ValueError, match="holdings_csv"):
-        container.jobs.validate(
-            "t-plus-one-research",
-            "research-intraday-t-trading",
-            {
-                "minute_dir": "runtime/data/v7/silver/market_panel",
-                "market_panel": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "output_dir": "runtime/reports/t_plus_one/run",
-            },
-        )
-
-
-def test_t_plus_one_research_backend_choice_is_constrained(quant_ui_settings) -> None:
-    container = ServiceContainer.create(quant_ui_settings)
-    holdings = quant_ui_settings.runtime_root / "paper" / "holdings.csv"
-    holdings.parent.mkdir(parents=True, exist_ok=True)
-    holdings.write_text("trade_date,symbol,quantity\n2026-01-05,000001.SZ,1000\n", encoding="utf-8")
-    parameters = {
-        "minute_dir": "runtime/data/v7/silver/market_panel",
-        "holdings_csv": "runtime/paper/holdings.csv",
-        "market_panel": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-        "output_dir": "runtime/reports/t_plus_one/run",
-        "backend": "definitely_not_a_backend",
-    }
-    with pytest.raises(ValueError):
-        container.jobs.validate("t-plus-one-research", "research-intraday-t-trading", parameters)
-    parameters["backend"] = "lightgbm"
-    assert container.jobs.validate(
-        "t-plus-one-research", "research-intraday-t-trading", parameters
-    )["valid"] is True

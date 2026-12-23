@@ -14,6 +14,11 @@ exit status, and the status the job layer files.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import time
+
+import pytest
 
 from quantagent.research.verdict import (
     CONFIGURATION_BLOCKED_EXIT_CODE,
@@ -21,10 +26,12 @@ from quantagent.research.verdict import (
     RETURN_DIFFERENCING_DAYS,
     block_infeasible_oos_budget,
     reject_insufficient_oos,
+    rejection_event,
     required_oos_days,
 )
 from quantagent.training.splitters import WalkForwardSplitConfig, plan_walk_forward
-from services.quant_api.services.jobs import TERMINAL_STATUSES, TERMINAL_VERDICTS
+from services.quant_api.services.jobs import TERMINAL_STATUSES, TERMINAL_VERDICTS, JobManager, JobRecord
+from services.quant_api.services.process_supervisor import process_start_ticks
 
 
 def _blocked(**overrides):
@@ -106,6 +113,55 @@ def test_a_blocked_verdict_is_persisted_where_the_run_writes_its_evidence(tmp_pa
 def test_the_job_layer_can_file_a_blocked_run_as_terminal():
     assert "blocked" in TERMINAL_STATUSES
     assert TERMINAL_VERDICTS == {"rejected", "blocked"}
+
+
+def _after_a_restart(settings, *, log: str = "", exit_code: int | None = None, worker: subprocess.Popen | None = None):
+    """The record of a run whose supervisor was gone when the API came back."""
+    manager = JobManager(settings)
+    manager._jobs["job_x"] = JobRecord(
+        id="job_x", type="training", status="running", commandId="run-full-real-training-v7", createdAt="2026-12-23T01:00:00+00:00",
+        workerPid=worker and worker.pid, workerStartTicks=worker and process_start_ticks(worker.pid),
+    )
+    manager._persist()
+    if worker is None:
+        (settings.jobs_root / "job_x.log").write_text(log, encoding="utf-8")
+    if exit_code is not None:
+        status = {"state": "exited", "exitCode": exit_code}
+        (settings.jobs_root / "job_x.status.json").write_text(json.dumps(status), encoding="utf-8")
+    manager, deadline = JobManager(settings), time.monotonic() + 12
+    while not manager.get("job_x")["terminal"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return manager.get("job_x")
+
+
+@pytest.mark.parametrize("left", ["exit code", "nothing", "a running worker"])
+@pytest.mark.parametrize("conclusion", ["blocked", "rejected"])
+def test_what_a_run_concluded_survives_a_restart_of_the_api(quant_ui_settings, conclusion, left) -> None:
+    said = _blocked() if conclusion == "blocked" else reject_insufficient_oos(
+        observed_days=80, min_selection_days=80, min_holdout_days=20)
+    line = rejection_event(said, None)
+    code = {"blocked": CONFIGURATION_BLOCKED_EXIT_CODE, "rejected": RESEARCH_REJECTED_EXIT_CODE}[conclusion]
+    if left == "a running worker":
+        quant_ui_settings.jobs_root.mkdir(parents=True, exist_ok=True)
+        with (quant_ui_settings.jobs_root / "job_x.log").open("w", encoding="utf-8") as log:
+            worker = subprocess.Popen(
+                [sys.executable, "-c", "import sys, time; time.sleep(1); print(sys.argv[1], flush=True); sys.exit(int(sys.argv[2]))",
+                 line, str(code)], stdout=log)
+        job = _after_a_restart(quant_ui_settings, worker=worker)
+        worker.wait(timeout=10)
+    else:
+        job = _after_a_restart(quant_ui_settings, log=f"training\n{line}\n", exit_code=code if left == "exit code" else None)
+
+    assert (job["status"], job["message"], job["failure"]) == (conclusion, said.title, None)
+    assert job["verdict"]["reasons"] == list(said.reasons) and job["verdict"]["remediation"] == said.remediation
+
+
+def test_a_line_that_only_uses_the_words_is_no_conclusion(quant_ui_settings) -> None:
+    line = json.dumps({"progress": 0.9, "message": "gates", "verdict": "accepted", "counts": {"rejected": 2}})
+
+    job = _after_a_restart(quant_ui_settings, log=f"{line}\n")
+
+    assert (job["status"], job["verdict"], job["failure"]["code"]) == ("failed", None, "lost_after_restart")
 
 
 def test_the_budget_reserves_the_day_nav_differencing_consumes():

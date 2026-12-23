@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { KlineBar } from "../../api/types";
-import { buildMarketAnalytics, describeTrend, latestMovingAverage, maxDrawdown, sessionReturn } from "./marketAnalytics";
+import { buildMarketAnalytics, maxDrawdown, sessionReturn } from "./marketAnalytics";
 
 function bars(closes: number[]): KlineBar[] {
   return closes.map((close, index) => ({
@@ -22,20 +22,14 @@ describe("market analytics", () => {
     expect(sessionReturn(values.slice(-20), 20)).toBeNull();
   });
 
-  test("computes moving averages and drawdown without future rows", () => {
-    const values = bars([10, 12, 11, 9, 8]);
-    expect(latestMovingAverage(values, 3)).toBeCloseTo((11 + 9 + 8) / 3, 8);
-    expect(maxDrawdown(values, 5)).toBeCloseTo(8 / 12 - 1, 8);
+  test("measures drawdown from the window's own peak", () => {
+    expect(maxDrawdown(bars([10, 12, 11, 9, 8]), 5)).toBeCloseTo(8 / 12 - 1, 8);
   });
 
-  test("builds the Financial-API-inspired research snapshot", () => {
-    const values = bars(Array.from({ length: 140 }, (_, index) => 100 + index * 0.5));
-    const analytics = buildMarketAnalytics(values);
-    expect(analytics.return20).not.toBeNull();
-    expect(analytics.return60).not.toBeNull();
-    expect(analytics.return120).not.toBeNull();
-    expect(analytics.ma120).not.toBeNull();
-    expect(analytics.averageAmount20).not.toBeNull();
-    expect(describeTrend(analytics)).toMatch(/多头/);
+  test("a window the history does not cover is unmeasured, not zero", () => {
+    const analytics = buildMarketAnalytics(bars(Array.from({ length: 70 }, (_, index) => 100 + index)));
+    expect(analytics.return60).toBeCloseTo(169 / 109 - 1, 8);
+    expect(analytics.return120).toBeNull();
+    expect(analytics.averageAmount20).toBeCloseTo(100_000_000 + 59.5, 6);
   });
 });

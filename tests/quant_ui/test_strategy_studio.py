@@ -2,40 +2,80 @@ from __future__ import annotations
 
 import json
 import inspect
+import re
+from typing import get_args
 
 import pandas as pd
+import pytest
 
+from quantagent.cli.v7_train import DATASET_BUILD_BYTES_PER_ROW, DATASET_BUILD_MEMORY_HEADROOM, run_full_real_training_v7
+from quantagent.data.label_contract import BUILDER_CONVENTIONS, write_labels_parquet
+from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR
 from services.quant_api.app import create_app
+from services.quant_api.config import CERTIFIED_DATASET
+from services.quant_api.schemas.strategy import StrategyDraft
+from services.quant_api.services import strategies
 from services.quant_api.services.connections import ConnectionManager
 from services.quant_api.services.jobs import COMMANDS, JobManager, JobRecord
 from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
 from tests.quant_ui.test_api import request
-from quantagent.cli.v7_train import run_full_real_training_v7
+
+
+LABELS = "runtime/data/gold/full_universe_r29/labels.parquet"
 
 
 def _write_labels(
     path,
     horizons: tuple[int, ...] = (1, 5, 20),
     trading_days: int = 400,
+    end: str = "2024-07-12",
+    symbols: int = 200,
+    measured_ends: bool = True,
+    stamped: bool = True,
+    cut_by_signal_date: bool = False,
 ) -> None:
-    """A labels panel long enough to actually seat the fixture's fold budget.
+    """A labels file long and wide enough to seat the fixture's folds and books.
 
-    Pre-flight blocks a run whose panel cannot produce the OOS days its
-    selection protocol requires, so a one-date fixture is not a valid stand-in
-    for a panel a strategy could really be launched against.
+    Built from prices up to ``end``, so its newest rows have no return yet. With
+    ``cut_by_signal_date`` it is a longer file with the rows after ``end`` dropped.
     """
-    symbols = ["000001.SZ", "000002.SZ"]
-    dates = pd.bdate_range("2023-01-02", periods=trading_days)
-    frame = pd.DataFrame({
-        "symbol": [symbol for _ in dates for symbol in symbols],
-        "trade_date": [date for date in dates for _ in symbols],
-        **{
-            f"forward_return_{horizon}d": [0.01, -0.01] * len(dates)
-            for horizon in horizons
-        },
-    })
-    path.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(path, index=False)
+    names = [f"{600000 + index}.SH" for index in range(symbols - 1)] + ["000001.SZ"]
+    dates = pd.bdate_range(end=end, periods=trading_days)
+    index = pd.MultiIndex.from_product([names, dates], names=["symbol", "trade_date"])
+    frame = index.to_frame(index=False)
+    for horizon in horizons:
+        frame[f"forward_return_{horizon}d"] = 0.01
+        if not cut_by_signal_date:
+            # Bought at the next close, sold `horizon` closes later.
+            frame.loc[frame["trade_date"] > dates[-2 - horizon], f"forward_return_{horizon}d"] = float("nan")
+        if measured_ends:
+            frame[f"label_end_{horizon}d"] = frame["trade_date"] + pd.Timedelta(days=horizon + 1)
+    if stamped:
+        write_labels_parquet(frame, path, convention=BUILDER_CONVENTIONS["delay1"])
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path, index=False)
+
+
+def _certified_inputs(settings, **labels) -> None:
+    calendar = settings.runtime_root / TRADING_CALENDAR
+    calendar.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"trade_date": pd.bdate_range("2020-01-01", "2027-12-31")}).to_parquet(calendar, index=False)
+    build = settings.runtime_root / CERTIFIED_DATASET
+    _write_labels(build / "labels.parquet", **labels)
+    pd.DataFrame({"symbol": ["000001.SZ"], "trade_date": [pd.Timestamp("2024-07-12")]}).to_parquet(
+        build / "adjusted_market_panel.parquet", index=False
+    )
+
+
+def _validate(settings, **overrides) -> dict:
+    checked = request(create_app(settings), "POST", "/api/strategies/validate", json={**_strategy_payload(), **overrides})
+    assert checked.status_code == 200, checked.text
+    return checked.json()["data"]
+
+
+def _issue(data: dict, code: str) -> dict:
+    return next(item for item in data["issues"] if item["code"] == code)
 
 
 def _strategy_payload() -> dict:
@@ -43,9 +83,8 @@ def _strategy_payload() -> dict:
         "name": "Reviewed A-share multi-factor",
         "hypothesis": "Reviewed factors retain cross-sectional excess return after A-share costs.",
         "invalidationCriteria": "Reject when OOS gates fail or drawdown exceeds the declared limit.",
-        "marketPanelPath": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-        "labelsPath": "runtime/data/v7/gold/labels/labels.parquet",
-        "outputDir": "runtime/reports/strategy_studio/fixture",
+        "marketPanelPath": "runtime/data/gold/full_universe_r29/adjusted_market_panel.parquet",
+        "labelsPath": LABELS,
         "factorLibrary": "all_reviewed",
         "model": "ft_transformer",
         "researchPreset": "stable_alpha",
@@ -83,19 +122,14 @@ def _strategy_payload() -> dict:
             "annualReturn": 0.30,
             "drawdownControl": 0.25,
         },
-        "riskLimits": {"maxDrawdown": 0.15, "maxTurnover": 0.50, "minSharpe": 1.0},
+        "riskLimits": {"maxDrawdown": 0.15, "minSharpe": 1.0},
         "humanApproved": True,
     }
 
 
 def test_strategy_contract_validates_saves_and_builds_allowlisted_launch(quant_ui_settings) -> None:
-    labels = quant_ui_settings.runtime_root / "data" / "v7" / "gold" / "labels"
-    _write_labels(labels / "labels.parquet")
+    _certified_inputs(quant_ui_settings)
     app = create_app(quant_ui_settings)
-
-    defaults = request(app, "GET", "/api/strategies/defaults")
-    assert defaults.status_code == 200
-    assert defaults.json()["data"]["selected"]["marketPanelPath"].endswith("market_panel.parquet")
 
     validation = request(app, "POST", "/api/strategies/validate", json=_strategy_payload())
 
@@ -139,11 +173,12 @@ def test_strategy_contract_validates_saves_and_builds_allowlisted_launch(quant_u
     assert spec["type"] == "strategy-pipeline"
     assert spec["option_aliases"]["market_panel_path"] == "market-panel"
     assert "mark_production_ready" not in spec["allowed"]
+    # An output path that used to be listed as an input.
+    assert "training_dataset_path" not in spec["allowed"]
 
 
 def test_strategy_launch_is_atomic_and_direct_job_route_is_not_exposed(quant_ui_settings, monkeypatch) -> None:
-    labels = quant_ui_settings.runtime_root / "data" / "v7" / "gold" / "labels"
-    _write_labels(labels / "labels.parquet")
+    _certified_inputs(quant_ui_settings)
     app = create_app(quant_ui_settings)
     observed: dict = {}
 
@@ -173,7 +208,14 @@ def test_strategy_launch_is_atomic_and_direct_job_route_is_not_exposed(quant_ui_
     assert launched.json()["data"]["job"]["id"] == "job_strategy"
     assert launched.json()["data"]["strategy"]["trustClass"] == "research_only"
     assert observed["validated"][0] == "strategy-pipeline"
-    assert observed["submitted"][2]["acceptance_min_sharpe"] == 1.0
+    parameters = observed["submitted"][2]
+    assert parameters["acceptance_min_sharpe"] == 1.0
+    run = launched.json()["data"]["run"]
+    assert parameters["output_dir"] == run["outputDir"]
+    assert run["outputDir"].endswith(f"/{run['strategyId']}/runs/{run['runId']}")
+    # The pipeline writes its training dataset to this path when it is given;
+    # the page used to fill in the certified dataset itself.
+    assert "training_dataset_path" not in parameters
 
     direct = request(
         app,
@@ -184,45 +226,18 @@ def test_strategy_launch_is_atomic_and_direct_job_route_is_not_exposed(quant_ui_
     assert direct.status_code in {404, 405}
 
 
-def test_strategy_horizon_contract_fails_before_launch_and_checks_label_schema(
-    quant_ui_settings,
-) -> None:
-    labels = quant_ui_settings.runtime_root / "data" / "v7" / "gold" / "labels" / "labels.parquet"
-    _write_labels(labels, horizons=(1, 5, 20))
+def test_a_horizon_the_labels_do_not_have_is_refused_with_the_ones_they_do(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings)
     app = create_app(quant_ui_settings)
-
-    invalid_primary = request(
-        app,
-        "POST",
-        "/api/strategies/validate",
-        json={**_strategy_payload(), "primaryHorizon": 10},
-    )
+    invalid_primary = request(app, "POST", "/api/strategies/validate", json={**_strategy_payload(), "primaryHorizon": 10})
     assert invalid_primary.status_code == 422
     assert "primaryHorizon must be included in horizons" in invalid_primary.text
 
-    missing_label = request(
-        app,
-        "POST",
-        "/api/strategies/validate",
-        json={
-            **_strategy_payload(),
-            "horizons": "1,5,10,20",
-            "primaryHorizon": 10,
-        },
-    )
-    assert missing_label.status_code == 200
-    result = missing_label.json()["data"]
-    assert result["valid"] is False
-    assert any("forward_return_10d" in error for error in result["errors"])
-    issue = next(
-        item
-        for item in result["issues"]
-        if item["code"] == "missing_horizon_columns"
-    )
-    assert issue["severity"] == "blocking"
-    assert issue["evidence"]["availableHorizons"] == [1, 5, 20]
-    assert issue["evidence"]["missingHorizons"] == [10]
-    council = {member["id"]: member for member in result["decisionCouncil"]}
+    data = _validate(quant_ui_settings, horizons="1,5,10,20", primaryHorizon=10)
+
+    assert data["valid"] is False
+    assert _issue(data, "missing_horizons")["evidence"] == {"missing": [10], "available": [1, 5, 20]}
+    council = {member["id"]: member for member in data["decisionCouncil"]}
     assert council["data_quality"]["status"] == "blocked"
     assert council["model_validation"]["status"] == "blocked"
     assert council["portfolio_risk"]["status"] == "ready"
@@ -282,123 +297,188 @@ def test_strategy_cli_signature_contains_every_allowlisted_search_parameter() ->
     assert expected <= set(parameters)
 
 
-def test_strategy_defaults_expose_selectable_inputs_and_prefer_label_coverage(
-    quant_ui_settings,
-) -> None:
-    gold = quant_ui_settings.runtime_root / "data" / "gold"
-    narrow = gold / "full_universe" / "labels.parquet"
-    wide = gold / "full_universe_r29" / "labels.parquet"
-    _write_labels(narrow, horizons=(1, 5))
-    _write_labels(wide, horizons=(1, 5, 20, 60, 120))
-    # Panel and labels must come from one build, so the certified build needs
-    # its own panel for its labels to be selectable.
-    _write_labels(gold / "full_universe_r29" / "adjusted_market_panel.parquet", horizons=(1,))
-    # A labels file written into runtime/ by tooling (Round 31 D-03: a 14-row
-    # test fixture) is not a candidate at all.
-    _write_labels(quant_ui_settings.runtime_root / "data" / "v7" / "labels.parquet",
-                  horizons=(1, 5, 20, 60, 120, 126))
+def test_only_the_certified_build_is_offered_as_input(quant_ui_settings) -> None:
+    """Newest-mtime once picked the refuted v7 panel (Round 31 D-03); nothing else on disk is a candidate."""
     app = create_app(quant_ui_settings)
+    empty = request(app, "GET", "/api/strategies/defaults").json()
+    assert empty["status"] == "empty" and empty["data"] is None
 
-    response = request(app, "GET", "/api/strategies/defaults")
+    _write_labels(quant_ui_settings.runtime_root / "data/gold/full_universe/labels.parquet", horizons=(1, 5, 20, 60, 120))
+    _certified_inputs(quant_ui_settings)
+    data = request(app, "GET", "/api/strategies/defaults").json()["data"]
 
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["selected"]["labelsPath"] == "runtime/data/gold/full_universe_r29/labels.parquet"
-    label_options = data["options"]["labelsPath"]
-    assert {item["path"] for item in label_options} == {
-        "runtime/data/gold/full_universe_r29/labels.parquet",
-        "runtime/data/gold/full_universe/labels.parquet",
+    assert data["labelsPath"] == LABELS
+    assert data["horizons"] == [1, 5, 20]
+    assert data["end"] == "2024-07-12"
+    assert data["symbols"] == 200
+    assert data["symbolsFile"] is None
+
+
+def test_a_run_that_would_be_judged_inside_a_sealed_window_cannot_start(quant_ui_settings) -> None:
+    """The pipeline judges the last days that carry labels and has no guard of its own."""
+    _certified_inputs(quant_ui_settings, end="2026-07-23")
+
+    data = _validate(quant_ui_settings)
+
+    issue = _issue(data, "evaluation_quarantined")
+    assert data["launch"]["armed"] is False
+    assert issue["evidence"]["sealed"] == ["2025-09-01..2026-05-18", "2026-05-19..2027-12-31"]
+    # 120 days ending on the last day that has a 20-day label, which is realised on the last price.
+    assert data["evaluation"] == {"start": "2026-01-08", "end": "2026-06-24", "days": 120, "readsUntil": "2026-07-23"}
+    assert "2025-09-01 之前" in issue["detail"]
+    launched = request(create_app(quant_ui_settings), "POST", "/api/strategies/launch", json=_strategy_payload())
+    assert launched.status_code == 422
+    assert "评估会落在封存期" in launched.json()["detail"]["errors"]
+
+
+def test_the_check_describes_the_pipeline_as_it_is() -> None:
+    """The refusal above rests on this. Once the pipeline leaves sealed days out itself,
+    ``_check_evaluation`` has to judge the days it keeps, or the page refuses valid runs."""
+    source = inspect.getsource(run_full_real_training_v7)
+    assert not re.search("quarantine|blinded|clean_dates", source)
+
+
+def test_a_run_judged_before_the_sealed_windows_can_start(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, end="2025-08-29")
+
+    data = _validate(quant_ui_settings)
+
+    assert data["valid"] is True, data["issues"]
+    assert data["evaluation"]["readsUntil"] == "2025-08-29"
+
+
+def test_a_file_cut_at_a_clean_date_still_reads_sealed_prices(quant_ui_settings) -> None:
+    """Every judged day is before the window; the last labels are realised inside it."""
+    _certified_inputs(quant_ui_settings, end="2025-08-29", cut_by_signal_date=True)
+
+    data = _validate(quant_ui_settings)
+
+    assert data["evaluation"]["end"] == "2025-08-29"
+    assert data["evaluation"]["readsUntil"] == "2025-09-29"
+    assert "2025-09-29 的价格" in _issue(data, "evaluation_quarantined")["detail"]
+
+
+def test_without_a_calendar_no_run_is_called_clean(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, end="2025-08-29")
+    (quant_ui_settings.runtime_root / TRADING_CALENDAR).unlink()
+
+    data = _validate(quant_ui_settings)
+
+    assert data["evaluation"]["readsUntil"] is None
+    assert "无法确认" in _issue(data, "evaluation_quarantined")["detail"]
+
+
+def test_what_stops_a_run_is_listed_before_what_qualifies_it(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, end="2026-07-23")
+
+    severities = [issue["severity"] for issue in _validate(quant_ui_settings, universeScope="pilot", universeSymbols="600000.SH")["issues"]]
+
+    assert severities == sorted(severities) and set(severities) == {"blocking", "warning"}
+
+
+def test_a_strategy_needs_a_name_to_be_kept(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings)
+
+    assert "名称" in _issue(_validate(quant_ui_settings, name=" "), "statement_missing")["detail"]
+    saved = request(create_app(quant_ui_settings), "POST", "/api/strategies", json={**_strategy_payload(), "name": " "})
+    assert saved.status_code == 422 and "名字" in saved.json()["detail"]
+
+
+@pytest.mark.parametrize(("labels", "draft", "code"), [
+    ({"measured_ends": False}, {"model": "ft_transformer", "requireGpu": True}, "label_end_missing"),
+    ({"stamped": False}, {}, "labels_unstamped"),
+    ({"trading_days": 200}, {}, "panel_too_short"),
+    ({"symbols": 25}, {}, "selection_pressure"),
+    ({}, {"universeScope": "pilot", "universeSymbols": "999999.SH"}, "pilot_empty"),
+    ({}, {"valuationPath": "runtime/missing.parquet"}, "input_missing"),
+    ({}, {"marketPanelPath": "runtime/data/v7/silver/market_panel/market_panel.parquet"}, "legacy_input"),
+    ({}, {"marketPanelPath": "runtime/data/v7/silver/market_panel/market_panel.parquet"}, "input_lineage_mismatch"),
+    ({}, {"labelsPath": "../outside.parquet"}, "input_unsafe"),
+    ({}, {"valuationPath": "configs/production_blend.json"}, "input_unsafe"),
+    ({}, {"valuationPath": "runtime/paper/fresh_blind/daily/composite_forward.parquet"}, "input_unsafe"),
+    ({}, {"universeScope": "pilot", "universeSymbols": "600000.SH,all"}, "pilot_unreadable"),
+    ({}, {"hypothesis": "有效"}, "statement_missing"),
+    ({}, {"universeScope": "pilot"}, "pilot_empty"),
+    ({}, {"topKCandidates": [20], "stockSelectionModes": ["none"], "fundamentalSelectionMode": "off"}, "too_few_candidates"),
+])
+def test_what_the_pipeline_would_refuse_later_is_refused_now(quant_ui_settings, labels, draft, code) -> None:
+    _certified_inputs(quant_ui_settings, **labels)
+
+    data = _validate(quant_ui_settings, **draft)
+
+    assert _issue(data, code)["severity"] == "blocking"
+    assert data["valid"] is False
+
+
+def test_ridge_does_not_need_measured_label_ends(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, measured_ends=False)
+
+    assert _validate(quant_ui_settings, model="ridge", requireGpu=False)["valid"] is True
+
+
+def test_a_pilot_is_judged_on_the_stocks_that_exist(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings)
+    listed = ",".join(f"{600000 + index}.SH" for index in range(100))
+
+    data = _validate(quant_ui_settings, universeScope="pilot", universeSymbols=f"{listed},999999.SH")
+
+    assert "100 只股票" in _issue(data, "pilot_scope")["detail"]
+    assert "另有 1 只不在标签里" in _issue(data, "pilot_scope")["detail"]
+    crowded = _issue(data, "selection_pressure")
+    assert crowded["severity"] == "warning" and "50 只" in crowded["detail"]
+
+
+def test_a_build_too_large_for_this_machine_is_refused(quant_ui_settings, monkeypatch) -> None:
+    import psutil
+
+    _certified_inputs(quant_ui_settings)
+    needed = 200 * 400 * DATASET_BUILD_BYTES_PER_ROW
+    memory = type("Memory", (), {"total": needed / DATASET_BUILD_MEMORY_HEADROOM / 4})
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
+
+    issue = _issue(_validate(quant_ui_settings), "insufficient_memory")
+
+    assert "不超过 50 只" in issue["detail"]
+
+
+def test_the_preflight_assumes_the_defaults_the_pipeline_has() -> None:
+    parameters = inspect.signature(run_full_real_training_v7).parameters
+    defaults = {name: parameters[name].default.default for name in (
+        "valid_size_days", "min_train_days", "embargo_days", "min_selection_pressure",
+    )}
+    assert defaults == {
+        "valid_size_days": strategies.OOS_DAYS_PER_FOLD,
+        "min_train_days": strategies._MIN_TRAIN_DAYS,
+        "embargo_days": strategies._EMBARGO_DAYS,
+        "min_selection_pressure": strategies._MIN_SELECTION_PRESSURE,
     }
-    assert next(
-        item
-        for item in label_options
-        if item["path"] == "runtime/data/gold/full_universe_r29/labels.parquet"
-    )["availableHorizons"] == [1, 5, 20, 60, 120]
-    assert len(data["options"]["fundamentalsRoot"]) == 2
 
 
-def test_strategy_defaults_prefer_certified_inputs_over_newer_files(quant_ui_settings) -> None:
-    """Newest-mtime used to pick the REFUTED v7 silver panel (Round 31 D-03)."""
-    import os
-    import time
-
-    root = quant_ui_settings.runtime_root / "data"
-    certified = root / "gold" / "full_universe_r29" / "labels.parquet"
-    legacy = root / "gold" / "full_universe" / "labels.parquet"
-    _write_labels(certified, horizons=(1, 5))
-    _write_labels(legacy, horizons=(1, 5))
-    _write_labels(root / "gold" / "full_universe_r29" / "adjusted_market_panel.parquet", horizons=(1,))
-    _write_labels(root / "gold" / "full_universe" / "adjusted_market_panel.parquet", horizons=(1,))
-    later = time.time() + 3600
-    os.utime(legacy, (later, later))
-    data = request(create_app(quant_ui_settings), "GET", "/api/strategies/defaults").json()["data"]
-    assert data["selected"]["labelsPath"] == "runtime/data/gold/full_universe_r29/labels.parquet"
-
-
-def test_label_rebuild_and_horizon_blend_are_allowlisted_without_free_shell() -> None:
-    labels = COMMANDS["build-labels-v7"]
-    assert labels["type"] == "data"
-    assert labels["required"] == {"market_panel_path", "output_path", "horizons", "label_convention"}
-    assert labels["choices"]["label_convention"] == {"delay1", "delay0"}
-    assert labels["option_aliases"] == {
-        "market_panel_path": "market-panel",
-        "market_calendar_path": "market-calendar",
-        "output_path": "output",
-    }
-    assert "market_calendar_path" in labels["path_inputs"]
-    strategy = COMMANDS["run-full-real-training-v7"]
-    assert "horizon_blend_method" in strategy["allowed"]
-    assert strategy["choices"]["horizon_blend_method"] == {
-        "adaptive_oos",
-        "balanced",
-        "short_tactical",
-        "long_fundamental",
-        "primary_only",
-    }
+def test_the_form_offers_exactly_the_choices_the_command_accepts() -> None:
+    choices = COMMANDS["run-full-real-training-v7"]["choices"]
+    assert {name: set(get_args(StrategyDraft.model_fields[name].annotation)) for name in choices} == choices
 
 
 def test_excess_return_objective_requires_a_benchmark(quant_ui_settings) -> None:
-    labels = (
-        quant_ui_settings.runtime_root
-        / "data"
-        / "v7"
-        / "gold"
-        / "labels"
-        / "labels.parquet"
-    )
-    _write_labels(labels)
+    _certified_inputs(quant_ui_settings)
+
+    assert _issue(_validate(quant_ui_settings, benchmarkSymbol=""), "benchmark_missing")["severity"] == "blocking"
+
+
+def test_a_launch_needs_a_human_and_real_inputs(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
+    refused = request(app, "POST", "/api/strategies/launch", json=_strategy_payload())
+    assert refused.status_code == 422
+    assert "标签不存在" in refused.json()["detail"]["errors"]
 
-    response = request(
-        app,
-        "POST",
-        "/api/strategies/validate",
-        json={**_strategy_payload(), "benchmarkSymbol": ""},
-    )
-
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["valid"] is False
-    issue = next(
-        item for item in data["issues"] if item["code"] == "benchmark_missing"
-    )
-    assert issue["severity"] == "blocking"
-    assert issue["action"]["kind"] == "clear_excess_objective"
-
-
-def test_strategy_launch_fails_closed_without_human_gate_or_real_inputs(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    payload = {**_strategy_payload(), "humanApproved": False, "labelsPath": "runtime/missing.parquet"}
-
-    validation = request(app, "POST", "/api/strategies/validate", json=payload)
-
-    assert validation.status_code == 200
-    data = validation.json()["data"]
-    assert data["valid"] is False
-    assert data["launch"]["armed"] is False
-    assert any("does not exist" in error for error in data["errors"])
-    blocked = request(app, "POST", "/api/strategies/launch", json=payload)
-    assert blocked.status_code == 422
+    _certified_inputs(quant_ui_settings)
+    unapproved = {**_strategy_payload(), "humanApproved": False}
+    checked = request(app, "POST", "/api/strategies/validate", json=unapproved).json()["data"]
+    assert checked["valid"] is True and checked["launch"]["armed"] is False
+    assert next(role for role in checked["decisionCouncil"] if role["id"] == "governance")["status"] == "waiting"
+    refused = request(app, "POST", "/api/strategies/launch", json=unapproved)
+    assert refused.status_code == 422
+    assert refused.json()["detail"]["errors"] == ["还没有人工批准"]
 
 
 def test_connection_vault_never_returns_or_persists_secret(quant_ui_settings) -> None:
@@ -416,7 +496,6 @@ def test_connection_vault_never_returns_or_persists_secret(quant_ui_settings) ->
     body = connected.text
     assert secret not in body
     assert connected.json()["data"]["source"] == "session"
-    assert connected.json()["data"]["persistence"] == "process_memory"
     assert app.state.services.connections.environment_for({"tickflow"})["TICKFLOW_API_KEY"] == secret
     state_path = quant_ui_settings.jobs_root / "jobs.json"
     assert not state_path.exists() or secret not in state_path.read_text(encoding="utf-8")
@@ -494,9 +573,7 @@ def test_strategy_pipeline_uses_cli_aliases_and_omits_false_single_flag(
     )
 
     assert observed["supervised"][1].endswith("scripts/job_supervisor.py")
-    assert "--market-panel" in observed["command"]
-    assert "--labels" in observed["command"]
-    assert "--max-weight" in observed["command"]
+    assert {f"--market-panel={market}", f"--labels={labels}", "--max-weight=0.08"} <= set(observed["command"])
     assert "--no-require-gpu" not in observed["command"]
     assert "OPENAI_API_KEY" not in observed["env"]
 
@@ -535,49 +612,24 @@ def test_launch_is_blocked_when_the_benchmark_is_absent_from_the_panel(quant_ui_
     A full-universe stock panel holds no index symbol, so the previously
     suggested "use CSI 300" remedy produced a guaranteed late failure.
     """
-    app = create_app(quant_ui_settings)
+    _certified_inputs(quant_ui_settings)
 
-    response = request(
-        app,
-        "POST",
-        "/api/strategies/validate",
-        json={**_strategy_payload(), "benchmarkSymbol": "000300.SH"},
-    )
+    issue = _issue(_validate(quant_ui_settings, benchmarkSymbol="000300.SH"), "benchmark_absent")
 
-    data = response.json()["data"]
-    issue = next(
-        item for item in data["issues"] if item["code"] == "benchmark_absent_from_panel"
-    )
-    assert data["valid"] is False
     assert issue["severity"] == "blocking"
-    assert issue["evidence"]["benchmarkSymbol"] == "000300.SH"
+    assert "000300.SH" in issue["detail"]
 
 
-def test_launch_is_blocked_when_folds_cannot_produce_the_required_oos_days(
-    quant_ui_settings,
-) -> None:
+def test_launch_is_blocked_when_folds_cannot_produce_the_required_oos_days(quant_ui_settings) -> None:
     """4 folds x 20 days = 80 OOS days cannot satisfy an 80+20 protocol.
 
     This was the shipped default: every run reached the portfolio stage and
     aborted there, having already paid for the whole walk-forward training.
     """
-    app = create_app(quant_ui_settings)
+    _certified_inputs(quant_ui_settings)
 
-    response = request(
-        app,
-        "POST",
-        "/api/strategies/validate",
-        json={**_strategy_payload(), "nSplits": 4},
-    )
+    issue = _issue(_validate(quant_ui_settings, nSplits=4), "insufficient_oos_days")
 
-    data = response.json()["data"]
-    issue = next(
-        item for item in data["issues"]
-        if item["code"] == "insufficient_projected_oos_days"
-    )
-    assert data["valid"] is False
     assert issue["severity"] == "blocking"
-    assert issue["evidence"]["projectedOosDays"] == 80
     # 80 selection + 20 holdout + 1 day consumed by NAV differencing.
-    assert issue["evidence"]["requiredOosDays"] == 101
-    assert issue["evidence"]["minimumSplits"] == 6
+    assert issue["evidence"] == {"projectedDays": 80, "requiredDays": 101, "minimumSplits": 6}
