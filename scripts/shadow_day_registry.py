@@ -74,6 +74,18 @@ def verify_chain() -> tuple[bool, int]:
     return True, n
 
 
+def ledger_records() -> list[tuple[int, dict]]:
+    """Readable ledger lines with their position. A torn line is left out here;
+    ``verify_chain`` reports the chain as broken for it, which invalidates every day."""
+    out = []
+    for idx, line in enumerate(LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []):
+        try:
+            out.append((idx, json.loads(line)))
+        except ValueError:
+            continue
+    return out
+
+
 def panel_coverage() -> dict:
     p = pd.read_parquet(PANEL, columns=["trade_date"])
     p["trade_date"] = pd.to_datetime(p["trade_date"])
@@ -86,8 +98,7 @@ def unblind_accesses() -> list:
     """Any ledger record that is not a routine daily run, or any recorded decrypt
     of the encrypted-performance artifacts, counts as an early-unblind access."""
     out = []
-    for line in (LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []):
-        r = json.loads(line)
+    for _, r in ledger_records():
         if r.get("kind") not in ("daily_run",):
             out.append({"kind": r.get("kind"), "ts": r.get("ts")})
     if DECRYPT_ACCESS_LOG.exists():
@@ -115,8 +126,7 @@ def build() -> dict:
     nonroutine = unblind_accesses()
 
     by_date: dict[str, list] = {}
-    for idx, line in enumerate(LEDGER.read_text().strip().splitlines()):
-        r = json.loads(line)
+    for idx, r in ledger_records():
         if r.get("kind") != "daily_run":
             continue
         d = r.get("run_date")

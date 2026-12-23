@@ -138,6 +138,15 @@ def built_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     return registry_module.build()
 
 
+def test_a_torn_ledger_line_invalidates_the_days_and_is_no_crash(built_registry: dict) -> None:
+    assert built_registry["valid_dates"] == ["2026-07-21"]
+    with registry_module.LEDGER.open("a") as ledger:
+        ledger.write('{"record_ha')
+    torn = registry_module.build()
+    assert not torn["ledger_chain_valid"] and torn["valid_dates"] == []
+    assert "ledger_chain_invalid" in torn["days"][0]["invalid_reason"]
+
+
 def test_partial_staged_is_not_a_failure():
     """A bounded top-up that ran out of budget must not invalidate a T-1 day."""
     assert "PARTIAL_STAGED" in OK_DATA and "OK" in OK_DATA
