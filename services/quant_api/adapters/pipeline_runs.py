@@ -32,12 +32,18 @@ _STAGE_FIELDS = {
     "orders": "order_generation_status",
     "fills": "fill_status",
 }
+#: The runner's words; a test reads them from its source, so a new one is noticed.
 _STATES = {
     "OK": "ok",
+    "COMPLETE": "ok",
     "PARTIAL": "partial",
     "PARTIAL_STAGED": "partial",
+    "SKIPPED_LOCKED": "partial",  # the morning chain is still fetching
     "INCOMPLETE": "incomplete",
     "BLOCKED_UPSTREAM": "blocked",
+    "PENDING_P6_V89_FORWARD_PORT": "blocked",  # no scoring certificate that passes
+    "NO_SLEEVE_SCORES": "blocked",
+    "NO_FRESH_SCORES": "blocked",
 }
 _FILE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_health\.json$")
 
@@ -157,7 +163,7 @@ def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
     raw = {stage: _text(record.get(name)) for stage, name in _STAGE_FIELDS.items()}
     states = {stage: stage_state(value) for stage, value in raw.items()}
     steps = record.get("steps") if isinstance(record.get("steps"), dict) else {}
-    error_stage, error = _first_error(steps, states)
+    error_stage, error = _first_error(steps, states, raw)
     return PipelineRun(
         run_date=run_date,
         path=path,
@@ -181,8 +187,10 @@ def _unreadable(path: Path, run_date: date, recorded_at: datetime, reason: str) 
     )
 
 
-def _first_error(steps: dict[str, Any], states: dict[str, str]) -> tuple[str | None, str | None]:
-    """The first stage that stopped the run, with the text it left behind."""
+def _first_error(
+    steps: dict[str, Any], states: dict[str, str], raw: dict[str, str | None],
+) -> tuple[str | None, str | None]:
+    """The first stage that stopped the run, with the text it left behind, or else its status word."""
     for stage, step_name in (("data", "data"), ("scoring", "scoring"), ("orders", "weights"), ("fills", "fills")):
         if states[stage] in {"ok", "unknown"}:
             continue
@@ -193,7 +201,7 @@ def _first_error(steps: dict[str, Any], states: dict[str, str]) -> tuple[str | N
             text = next((found for book in candidates if (found := _text(_mapping(book).get("error")))), None)
         if text is None:
             text = _last_line(_text(step.get("tail")) or _text(step.get("note")))
-        return stage, text
+        return stage, text or raw[stage]
     return None, None
 
 

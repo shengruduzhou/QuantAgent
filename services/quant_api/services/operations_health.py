@@ -95,6 +95,9 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
      "ST 证据没有覆盖要补的交易日，行情更新按设计拒绝写入。",
      "运行 scripts/catchup_supervisor.sh：它先刷新 ST 证据，再补行情、打分和下单。"
      "ST 证据要读深交所网站，网站拒绝本机时先等待，不要反复重试。", "/runtime?view=data"),
+    (r"owns the staging dir", "data_backlog",
+     "早上的补数任务到下午还没有结束，当天的行情没有补齐。",
+     "等它结束：它最后会自动重新打分和下单。如果它已经不在运行，重新运行 scripts/catchup_supervisor.sh。", None),
     (r"TIMEOUT|top-up exceeded", "data_backlog",
      "行情补数超过每日时间窗，数据没有补到最新。",
      "单独运行补数任务直到面板追上最新交易日。", "/runtime?view=data"),
@@ -406,7 +409,7 @@ def _cause(runs: list[PipelineRun]) -> dict[str, Any] | None:
         "unclassified", "原因没有归类，请看下面的原始错误。", "查看当日日志并定位原因。", None)
     return {
         "code": code, "stage": latest.error_stage, "summary": summary,
-        "detail": latest.error or "记录里没有错误文字",
+        "detail": latest.error,
         "since": first.run_date.isoformat(), "runs": count,
         "blocking": list(latest.blocking), "action": action, "path": path,
     }

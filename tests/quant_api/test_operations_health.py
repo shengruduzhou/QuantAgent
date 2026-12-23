@@ -5,24 +5,31 @@ a text file, so each test below is a way the view could have stayed green.
 """
 from __future__ import annotations
 
+import ast
 from datetime import date, datetime, timedelta
 import importlib
+import inspect
 import json
 import os
 import re
 from pathlib import Path
+import textwrap
 from zoneinfo import ZoneInfo
 
 import polars as pl
 import pytest
 
+from quantagent.data.ashare.session_gaps import panel_integrity
+from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
 from services.quant_api.services.operations_health import OperationsHealthService
+from tests.data.test_fresh_health_record import _record_of_a_good_run
 
+ROOT = Path(__file__).resolve().parents[2]
 CHINA = ZoneInfo("Asia/Shanghai")
 #: Tuesday evening, after the healthcheck has judged that day's run.
 NOW = datetime(2026, 12, 22, 20, 0, tzinfo=CHINA)
-INTEGRITY_OK = {"status": "OK", "problems": [], "window": ["2026-05-19", "2026-12-21"]}
+INTEGRITY_OK = {"status": "COMPLETE", "problems": [], "window": ["2026-05-19", "2026-12-21"]}
 
 
 @pytest.fixture
@@ -48,7 +55,7 @@ def _calendar(service: OperationsHealthService, *, last: date) -> None:
 def _record(service: OperationsHealthService, day: str, *, weights: dict | None = None,
             data: dict | None = None, **status: object) -> Path:
     fields = {"data_status": "OK", "prediction_status": "OK", "order_generation_status": "OK",
-              "fill_status": "OK", "panel_integrity_status": "OK", **status}
+              "fill_status": "OK", "panel_integrity_status": "COMPLETE", **status}
     path = service.runs.records_dir / f"{day}_health.json"
     path.write_text(json.dumps({
         "run_date": day, **fields,
@@ -236,11 +243,8 @@ def test_the_reader_accepts_what_the_healthcheck_writes(
     service: OperationsHealthService, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Contract with scripts/fresh_blind_healthcheck.py, through its own writer."""
-    root = Path(__file__).resolve().parents[2]
-    monkeypatch.syspath_prepend(str(root / "scripts"))
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     producer = importlib.import_module("fresh_blind_healthcheck")
-    if not hasattr(producer, "write_health"):
-        pytest.skip("this checkout's healthcheck does not write health.json yet")
     monkeypatch.setattr(producer, "HEALTH", service.health_record)
     _record(service, "2026-12-22")
     evening = NOW.replace(hour=17, minute=30).astimezone().replace(tzinfo=None)
@@ -252,6 +256,67 @@ def test_the_reader_accepts_what_the_healthcheck_writes(
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == "failed"
     assert pipeline["healthcheck"]["findings"][0]["details"][0]["text"] == "账本哈希链在第 12 条记录处断开"
+
+
+def _status_words(*functions) -> set[str]:
+    """Every status these functions can write, read from their own source."""
+    words: set[str] = set()
+    for function in functions:
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
+            if isinstance(node, ast.Dict):
+                values = [value for key, value in zip(node.keys, node.values) if getattr(key, "value", None) == "status"]
+            elif isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Subscript) and getattr(target.slice, "value", None) == "status"
+                    for target in node.targets):
+                values = [node.value]
+            elif isinstance(node, ast.Return) and function.__name__ == "combined_status":
+                values = [node.value]
+            else:
+                continue
+            words |= {leaf.value for value in values for leaf in ast.walk(value)
+                      if isinstance(leaf, ast.Constant) and isinstance(leaf.value, str) and leaf.value.isupper()}
+    return words
+
+
+def test_the_reader_knows_every_status_the_runner_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A word it does not know shows as unknown, for good: 'COMPLETE' did, so no run could look healthy."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    runner = importlib.import_module("fresh_blind_daily")
+    words = _status_words(runner.step_update_data, runner.step_score, runner.step_books_and_fills,
+                          runner.combined_status, runner.main, panel_integrity)
+    assert {"OK", "COMPLETE", "INCOMPLETE", "BLOCKED_UPSTREAM", "PARTIAL"} <= words
+    unknown = {word for word in words if stage_state(word) == "unknown"}
+    assert unknown == {"SKIPPED_DRY_RUN"}, "teach services/quant_api/adapters/pipeline_runs.py the new words"
+    assert stage_state("NOT_MEASURED") == "unknown"
+
+
+def test_a_good_run_written_by_the_runner_itself_is_healthy(
+    service: OperationsHealthService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    monkeypatch.chdir(tmp_path)
+    _record_of_a_good_run(tmp_path, monkeypatch)
+    written, = (tmp_path / "good_run/daily").glob("*_health.json")
+    path = _record(service, "2026-12-22")
+    path.write_text(json.dumps({**json.loads(written.read_text()), "run_date": "2026-12-22"}), encoding="utf-8")
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["outage"], pipeline["cause"]) == ("healthy", None, None), pipeline["reason"]
+    assert [stage["raw"] for stage in pipeline["latestRun"]["stages"]] == ["OK", "COMPLETE", "OK", "OK", "OK"]
+
+
+@pytest.mark.parametrize(("fields", "status", "code", "detail"), [
+    # The morning chain still holds the staging directory at 16:30.
+    ({"data_status": "SKIPPED_LOCKED"}, "degraded", "data_backlog", "catch-up supervisor owns the staging dir"),
+    # No error text at all: the producer's own word is the only lead.
+    ({"order_generation_status": "NO_FRESH_SCORES", "fill_status": "NO_FRESH_SCORES"}, "failed", "unclassified",
+     "NO_FRESH_SCORES"),
+])
+def test_a_run_that_stopped_without_an_error_says_why(
+    service: OperationsHealthService, fields: dict, status: str, code: str, detail: str,
+) -> None:
+    _record(service, "2026-12-22", data={"note": "catch-up supervisor owns the staging dir", "tail": ""}, **fields)
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["cause"]["code"], pipeline["cause"]["detail"]) == (status, code, detail)
 
 
 def test_outage_and_cause_are_counted_separately(service: OperationsHealthService) -> None:
@@ -392,7 +457,6 @@ def test_a_deadline_only_the_healthcheck_knows_is_shown(service: OperationsHealt
 
 
 def test_each_dataset_names_a_script_that_exists(service) -> None:
-    root = Path(__file__).resolve().parents[2]
     for item in service.view(NOW)["datasets"]:
         named = re.findall(r"scripts/\w+\.(?:py|sh)", item["updatedBy"])
-        assert named and all((root / name).is_file() for name in named), item
+        assert named and all((ROOT / name).is_file() for name in named), item
