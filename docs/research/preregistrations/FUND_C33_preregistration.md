@@ -116,8 +116,8 @@ E1_ECON_C32 需要真实超额 12–15 pp 才有 80% 功效，所以没有结论
 **结论**：可检测超额 2.9 pp 落在合理区间 1.6–3.5 pp 之内、偏上端；若真实值在下端，PASS 的机会不到四成。
 仍值得运行：0 与 ≥ 3 pp 这两种情形都有约 80% 的机会被正确判定，而 E1 做不到。**建议：在 §8 与 G0 通过的前提下运行一次。**
 
-复现：`runtime/archives/audits/cycle33/fund_power/`（seeds 20261223…20261622；特征与书的定义均在脚本内；股本与行业 reader 取自 `cycle33/risk-model` @ `12f6ca8`）
-`PYTHONPATH=/home/shanhefu/QuantAgent-wt/risk-model/src python fund_power.py prep && python fund_power.py run --seeds 400 --shares 0,0.25,0.5,0.75,1`；
+复现：`runtime/archives/audits/cycle33/fund_power/`（seeds 20261223…20261622；特征与书的定义均在脚本内；计算时股本与行业 reader 为 `12f6ca8`，现已在 main；此后只改了下载与解析，`industry_codes`、`shares_asof` 未变）
+`PYTHONPATH=/home/shanhefu/QuantAgent/src python fund_power.py prep && python fund_power.py run --seeds 400 --shares 0,0.25,0.5,0.75,1`；
 2014–15 年加 `--panel ext --first 2014-04-30`。sha256 前 16 位：`fund_power.py` 85b175c2bb018db4，`power_r29_2016-01-29.csv` 773e8e2320666e85，
 `power_ext_2014-04-30.csv` 6257a5b898ca9482；`interval_check.py`、`offset_check.py`、`evaluator_check.py`、`describe_universe.py`、`calibrate_persistence.py` 同目录。
 
@@ -174,7 +174,7 @@ E1_ECON_C32 需要真实超额 12–15 pp 才有 80% 功效，所以没有结论
 ## 11. 仍然缺少
 
 1. PIT 基本面表与特征面板（`runtime/data/u0/fundamentals/v1_20261223/`，构建中）及 ENG_FV33 裁决；其 sha256 须在运行前以修订写入。
-2. `cycle33/pit-fundamentals`、`cycle33/risk-model` 尚未并入 main；Runner 与测试也未写：单元与缓冲、G0 盲态阶段、三种裁决、两本书 NAV 日期一致性。
+2. `cycle33/pit-fundamentals` 尚未并入 main；Runner 与测试也未写：单元与缓冲、G0 盲态阶段、三种裁决、两本书 NAV 日期一致性。
 3. `HISTORICAL_BASELINES` 中的 `slow_fundamentals` = 57（附 §7 出处）；独立统计审计（写作者不得自批）。
 
 已知输入 sha256：r29 执行面板 `2dd41e63…0e71`，2012–2016 面板 `183026a2…5175`，行业 `8073d05d…b3c9`，股本 `45756472…f0a3`，
