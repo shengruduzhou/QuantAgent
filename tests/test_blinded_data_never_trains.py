@@ -385,3 +385,63 @@ def test_the_symbolic_search_command_exits_blocked_on_blinded_data(tmp_path, mon
         monkeypatch, "synthesize-factors-v7", "--legacy-ga", "--market-panel", inputs / "market.parquet",
         "--labels", inputs / "labels.parquet", "--output-dir", tmp_path / "ga", "--population", 6, "--generations", 1,
     ) == 4
+
+
+# --- the factor research cycles -----------------------------------------------
+
+
+def _cycle_args(folder, spoil, governed, *, start="2025-01-02", window_end="2026-04-30"):
+    folder.mkdir(exist_ok=True)
+    panel = prices(spoil=spoil, start=start, symbols=12).query("symbol != @SUSPENDED")
+    panel.to_csv(folder / f"market_{spoil}.csv", index=False)
+    pd.DataFrame({"trade_date": sorted(panel["trade_date"].unique())}).to_csv(folder / "calendar.csv", index=False)
+    if governed:
+        from scripts.run_factor_research_cycle_governed import build_parser
+    else:
+        from scripts.run_factor_research_cycle import build_parser
+    out = folder / f"out_{spoil}"
+    argv = [
+        "--market-panel", str(folder / f"market_{spoil}.csv"), "--market-calendar", str(folder / "calendar.csv"),
+        "--start-date", start, "--end-date", window_end, "--factors", "rsi_14,momentum_20d", "--horizons", "1,5",
+        "--output-dir", str(out),
+    ]
+    if governed:
+        members = pd.DataFrame({
+            "symbol": sorted(panel["symbol"].unique()), "effective_from": "2024-01-02", "effective_to": None,
+            "universe_id": "members", "source": "test", "source_version": "v1",
+            "available_at": "2024-01-01T18:00:00+08:00", "membership_reason": "member",
+        })
+        members.to_csv(folder / "members.csv", index=False)
+        argv += ["--universe-mode", "point_in_time_membership", "--universe-membership", str(folder / "members.csv")]
+    return build_parser().parse_args(argv), argv, out
+
+
+@pytest.mark.parametrize("governed", [False, True])
+def test_factor_research_cycle_does_not_depend_on_blinded_data(tmp_path, governed):
+    if governed:
+        from scripts.run_factor_research_cycle_governed import run_governed_cycle as run
+    else:
+        from scripts.run_factor_research_cycle import run_cycle as run
+    manifests, outputs = [], []
+    for spoil in (0, 1):
+        args, _, out = _cycle_args(tmp_path, spoil, governed)
+        manifests.append(run(args))
+        outputs.append([(out / name).read_text() for name in (
+            "factor_validity.json", "factor_lifecycle_diagnostics.json", "factor_values.csv", "market_panel.csv")])
+    assert outputs[0] == outputs[1]
+    assert manifests[0]["market_calendar"]["last_session"] == "2025-08-29"
+    assert manifests[0]["excluded_windows"] == excluded_windows_record()
+    assert pd.read_csv(out / "factor_values.csv")["trade_date"].max() == "2025-08-29"
+
+
+@pytest.mark.parametrize("governed", [False, True])
+@pytest.mark.parametrize("start", ["2025-10-01", "2025-08-27"])
+def test_factor_research_cycle_without_clean_data_exits_blocked(tmp_path, monkeypatch, governed, start):
+    from scripts import run_factor_research_cycle, run_factor_research_cycle_governed
+    from quantagent.research.verdict import run_script
+
+    _, argv, out = _cycle_args(tmp_path, 0, governed, start=start)
+    script = run_factor_research_cycle_governed if governed else run_factor_research_cycle
+    monkeypatch.setattr("sys.argv", ["script", *argv])
+    assert run_script(script.main) == 4
+    assert _read(out / "research_verdict.json")["verdict"] == "blocked"

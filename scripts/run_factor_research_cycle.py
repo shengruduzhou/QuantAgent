@@ -26,6 +26,11 @@ import numpy as np
 import pandas as pd
 
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
+from quantagent.backtest.quarantine import (
+    clip_to_clean_dates,
+    excluded_windows_record,
+    last_clean_date,
+)
 from quantagent.data.providers.base import ProviderRequest
 from quantagent.data.providers.baostock_provider import BaoStockConfig, BaoStockProvider
 from quantagent.factors import default_registry
@@ -40,6 +45,11 @@ from quantagent.factors.governance_metrics import (
     evaluate_factor_candidate,
 )
 from quantagent.factors.lifecycle import build_factor_lifecycle_report
+from quantagent.research.verdict import (
+    ResearchRejection,
+    block_insufficient_clean_dates,
+    report_rejection,
+)
 
 
 RESEARCH_CYCLE_SCHEMA = "factor_research_cycle_v3_direction_provenance"
@@ -287,7 +297,31 @@ def _frame_digest(frame: pd.DataFrame) -> str:
     return sha256(payload).hexdigest()
 
 
+def _blocked(args: argparse.Namespace, shortfall: str) -> ResearchRejection:
+    return block_insufficient_clean_dates(
+        stage="factor_research_cycle",
+        shortfall=shortfall,
+        windows=excluded_windows_record(),
+        output_dir=args.output_dir,
+    )
+
+
+def clean_research_window(args: argparse.Namespace) -> argparse.Namespace:
+    """``args`` with an end date before the first blinded period.
+
+    Nothing later is requested from a provider, validated or labelled.
+    """
+    start, end = pd.Timestamp(args.start_date), pd.Timestamp(args.end_date)
+    cutoff = last_clean_date(start)
+    if cutoff is None or end <= cutoff:
+        return args
+    if cutoff < start:
+        raise _blocked(args, f"the requested window {start.date()}..{end.date()} starts in a blinded period")
+    return argparse.Namespace(**{**vars(args), "end_date": cutoff.date().isoformat()})
+
+
 def run_cycle(args: argparse.Namespace) -> dict[str, object]:
+    args = clean_research_window(args)
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
 
@@ -324,7 +358,15 @@ def run_cycle(args: argparse.Namespace) -> dict[str, object]:
             "infer the global execution clock from selected-symbol rows"
         )
 
-    market = _normalise_market(market)
+    # Prices and sessions stop before the first blinded period, so a label that
+    # would end inside it has no exit and stays NaN, and no factor sees it.
+    supplied = pd.to_datetime(market["trade_date"], errors="coerce") if "trade_date" in market else None
+    market = clip_to_clean_dates(_normalise_market(market))
+    if market.empty:
+        raise _blocked(args, f"the market panel covers {supplied.min():%Y-%m-%d}..{supplied.max():%Y-%m-%d} only")
+    cutoff = last_clean_date(market["trade_date"].min())
+    if cutoff is not None:
+        market_sessions = market_sessions[market_sessions <= cutoff]
     horizons = tuple(sorted({int(value) for value in _parse_csv(args.horizons)}))
     if args.target_horizon not in horizons:
         horizons = tuple(sorted({*horizons, int(args.target_horizon)}))
@@ -334,6 +376,13 @@ def run_cycle(args: argparse.Namespace) -> dict[str, object]:
         market_sessions=market_sessions,
     )
     working = labeled.frame
+    target_col = f"forward_executable_return_{int(args.target_horizon)}d"
+    if not working[target_col].notna().any():
+        raise _blocked(
+            args,
+            f"clean prices cover {market['trade_date'].min():%Y-%m-%d}..{market['trade_date'].max():%Y-%m-%d}, "
+            f"too short for a single {int(args.target_horizon)}-day label",
+        )
 
     requested = _parse_csv(args.factors)
     names, skipped = _select_registered_factors(
@@ -350,7 +399,6 @@ def run_cycle(args: argparse.Namespace) -> dict[str, object]:
         target_book_cny=float(args.target_book_cny),
         max_adv_participation=float(args.max_adv_participation),
     )
-    target_col = f"forward_executable_return_{int(args.target_horizon)}d"
     decay_cols = {h: f"forward_executable_return_{h}d" for h in horizons}
     reports: list[dict[str, object]] = []
     lifecycle: list[dict[str, object]] = []
@@ -418,6 +466,7 @@ def run_cycle(args: argparse.Namespace) -> dict[str, object]:
     manifest = {
         "schema_version": RESEARCH_CYCLE_SCHEMA,
         "research_only": True,
+        "excluded_windows": excluded_windows_record(),
         "economic_live_eligible": False,
         "automatic_factor_activation": False,
         "execution_timing_semantics": EXECUTION_TIMING_SEMANTICS,
@@ -503,6 +552,8 @@ def main() -> int:
     args = parser.parse_args()
     try:
         manifest = run_cycle(args)
+    except ResearchRejection as rejection:
+        return report_rejection(rejection)
     except Exception as exc:
         print(
             f"factor research cycle failed: {type(exc).__name__}: {exc}",
