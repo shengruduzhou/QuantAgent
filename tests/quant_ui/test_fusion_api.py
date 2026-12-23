@@ -7,11 +7,15 @@ import inspect
 import json
 
 import httpx
+import numpy as np
+import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
+from quantagent.cli import app as cli
 from services.quant_api.app import create_app
 from services.quant_api.services.container import ServiceContainer
-from services.quant_api.services.jobs import COMMANDS
+from services.quant_api.services.jobs import COMMANDS, command_line
 
 
 def request(app, method: str, url: str, **kwargs):
@@ -240,38 +244,53 @@ def test_the_page_request_is_accepted_and_a_trial_count_is_not(quant_ui_settings
         container.jobs.validate("fusion-search", "search-factor-fusion", {**parameters, "n_trials": 3})
 
 
-def test_the_real_command_round_trips_through_the_adapter_and_the_council(quant_ui_settings, monkeypatch) -> None:
+def _panel(start: str, *, signal: float = 0.02) -> pd.DataFrame:
+    rng = np.random.default_rng(3)
+    dates, symbols = pd.bdate_range(start, periods=420), [f"{600000 + index}.SH" for index in range(25)]
+    index = pd.MultiIndex.from_product([dates, symbols], names=["trade_date", "symbol"])
+    known = rng.normal(size=len(index))
+    return pd.DataFrame({
+        "alpha_a": known, "alpha_b": rng.normal(size=len(index)),
+        "forward_return_5d": signal * known + 0.01 * rng.normal(size=len(index)),
+    }, index=index).reset_index()
+
+
+def _search(settings, panel: pd.DataFrame, name: str):
+    """Run the command itself, with the arguments a job would give it."""
+    source = settings.runtime_root / f"{name}.parquet"
+    panel.to_parquet(source, index=False)
+    parameters = {
+        "factor_panel_path": source, "forward_returns_path": source,
+        "output_dir": settings.runtime_root / "reports/fusion" / name, **PAGE_PARAMETERS,
+    }
+    command = command_line(settings.project_root, "search-factor-fusion", COMMANDS["search-factor-fusion"], parameters)
+    return CliRunner(env={"QUANTAGENT_HOME": str(settings.runtime_root)}).invoke(cli, command[3:])
+
+
+def test_a_search_learns_nothing_from_a_sealed_window(quant_ui_settings) -> None:
+    """The same history twice. In the second, a factor knows every return from September 2025 on."""
+    noise = _panel("2024-06-03", signal=0)
+    oracle, sealed = noise.copy(), noise["trade_date"] >= "2025-09-01"
+    oracle.loc[sealed, "alpha_a"] = oracle.loc[sealed, "forward_return_5d"]
+    for name, panel in (("noise", noise), ("oracle", oracle)):
+        result = _search(quant_ui_settings, panel, name)
+        assert result.exit_code == 0, result.output
+
+    curves = [(quant_ui_settings.runtime_root / f"reports/fusion/{name}/fusion_nav.csv").read_text() for name in ("noise", "oracle")]
+    assert curves[0] == curves[1]
+    # The last day whose label, bought a day later and held for five, still ends in August.
+    assert _detail(quant_ui_settings, "oracle")["evaluation"]["end"] == "2025-08-21"
+    refused = _search(quant_ui_settings, oracle[sealed], "sealed")
+    assert refused.exit_code and "quarantined" in str(refused.exception)
+
+
+def test_the_real_command_round_trips_through_the_adapter_and_the_council(quant_ui_settings) -> None:
     """The fixture above is hand-written; this reads what the command itself writes.
 
     It also pins what a search launched here can reach: no index series, no
     visibility column and no holdout statement leave three checks unmeasured.
     """
-    import numpy as np
-    import pandas as pd
-    from typer.testing import CliRunner
-
-    from quantagent.cli import app as cli
-
-    runtime = quant_ui_settings.runtime_root
-    monkeypatch.setenv("QUANTAGENT_HOME", str(runtime))
-    rng = np.random.default_rng(3)
-    dates, symbols = pd.bdate_range("2023-01-02", periods=420), [f"{600000 + index}.SH" for index in range(25)]
-    index = pd.MultiIndex.from_product([dates, symbols], names=["trade_date", "symbol"])
-    signal = rng.normal(size=len(index))
-    panel = pd.DataFrame({
-        "alpha_a": signal, "alpha_b": rng.normal(size=len(index)),
-        "forward_return_5d": 0.02 * signal + 0.01 * rng.normal(size=len(index)),
-    }, index=index).reset_index()
-    source = runtime / "panel.parquet"
-    panel.to_parquet(source, index=False)
-    options = [
-        part for name, value in PAGE_PARAMETERS.items() if name != "include_genetic"
-        for part in (f"--{name.replace('_', '-')}", str(value))
-    ]
-    result = CliRunner().invoke(cli, [
-        "search-factor-fusion", "--factor-panel-path", str(source), "--forward-returns-path", str(source),
-        "--output-dir", str(runtime / "reports/fusion/round_trip"), "--no-include-genetic", *options,
-    ])
+    result = _search(quant_ui_settings, _panel("2023-01-02"), "round_trip")
     assert result.exit_code == 0, result.output
 
     detail = _detail(quant_ui_settings, "round_trip")
