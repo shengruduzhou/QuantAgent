@@ -20,12 +20,19 @@ FLOW_FIELDS = ("revenue", "net_profit_parent", "operating_cash_flow")
 
 _UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "百万": 1e6, "亿元": 1e8}
 _UNIT_LINE = re.compile(r"(?:单位|币种|货币单位|金额单位)[:：]?[^\n]{0,24}?(百万元|百万|千元|万元|亿元|元)")
+#: units written outside a 单位 line: "(人民币百万元)", "以人民币千元列示", "(千元)"
+_LOOSE_UNIT = re.compile(r"(?:人民币|\()\s*(百万元|百万|千元|万元|亿元)")
+#: no listed company reported total assets outside this range (CNY); a reading that
+#: does has the wrong unit or the wrong row
+_ASSET_RANGE = (1e7, 1e14)
+_TWO_DECIMAL_CAP = {"revenue": 5e12, "net_profit_parent": 1e11, "operating_cash_flow": 1e11,
+                    "total_assets": 5e12, "equity_parent": 5e12}
 _OWNER = r"(?:归属于?|属于|归属)(?:于)?(?:本?(?:上市)?公司|母公司|本行|本集团|本银行|发行人|挂牌公司)?(?:普通股|的)?(?:股东|所有者|权益持有人|股东及其他权益持有者)的?"
 _LABELS = {
     "revenue": re.compile(r"(?<![其他业])营业(总)?收入"),
     "net_profit_parent": re.compile(_OWNER + r"净(?:利润|亏损|收益)"),
     "operating_cash_flow": re.compile(r"(?<!每股)(?<!每股的)经营活动(?:所)?(?:产生|使用|\(使用\)/产生|产生/\(使用\)|产生\(使用\))?的?现金(?:流量)?(?:净流量|净额|流量净额|净流入)?(?:净额)?"),
-    "total_assets": re.compile(r"(?:资产总额|总资产|资产总计)"),
+    "total_assets": re.compile(r"(?:资产总额|总资产|资产总计)(?!回报|收益|周转|报酬|贡献|净利|\s*[+/])"),
     "equity_parent": re.compile(_OWNER + r"(?:净资产|所有者权益|股东权益|权益)|所有者权益\(或股东权益\)|(?<!归属于母公司)(?:所有者权益合计|股东权益合计|股东权益|所有者权益|净资产)(?![收回])"),
 }
 _SECTION = re.compile(r"主要(?:会计|财务)(?:数据|指标)|会计数据(?:和|及)财务指标|主要财务会计数据")
@@ -40,6 +47,8 @@ def normalise_text(text: str) -> str:
     text = re.sub(r"(?m)^[^\n\d]{0,40}(?:19|20)\d{2} ?年(?:年度|半年度|第?[一三] ?季度)(?:季度)?报告(?:全文|正文|摘要)?[ \t]*$", "", text)
     text = re.sub(r"(?m)^[ \t]*(?:第? ?\d{1,3} ?页? ?(?:/|共) ?\d{1,3} ?页?|\d{1,3}|\f)[ \t]*$", "", text)
     text = text.replace("\f", "\n")
+    text = re.sub(r"[\u02c9\u00af](?=\s*\d)", "-", text)       # a macron printed as the minus sign
+    text = re.sub(r"(?<=\d)[ \t]+(?=\))", "", text)
     text = re.sub(r"(?<=[\u4e00-\u9fff()/])\s*(?=[\u4e00-\u9fff(/])", "", text)
     # digits split inside a thousands group ("18,936,396,1 55.42", "1,619,957\n,122.63")
     text = re.sub(r"(?<=\d)\s+(?=,\d{3})", "", text)
@@ -95,11 +104,21 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                 # characters that are not a filler such as 不适用 / 个百分点)
                 body = rest[own.end():] if own else rest
                 body = re.sub(r"\(注\s*\d*\)", " ", body)
+                body = re.sub(r"^\s*\(\d{1,2}\)(?=[\s|(]*\d)", " ", body)       # footnote mark: 净额(2) 95,026
                 body = re.sub(r"\((?:元|万元|百万元|千元|人民币元|人民币)\)", " ", body)
                 body = re.sub(r"不适用|增加|减少|下降|上升|个?百分点|增长|扭亏为盈|注\d*|□|√|-{2,}", " ~ ", body)
                 stop = re.search(r"[\u4e00-\u9fff]{2,}", body)
                 row = body[: stop.start()] if stop else body
                 tokens = _amounts(row)
+                unit_known = True
+                if scale == 1 and not own and tokens and tokens[0][2] == 0:
+                    # whole numbers: yuan only if no larger unit is named around the table
+                    loose = [m.group(1) for m in _LOOSE_UNIT.finditer(window[: label.start()])]
+                    if loose and not unit_name:
+                        scale = _UNITS[loose[-1]]
+                        unit_known = len({_UNITS[u] for u in loose}) == 1
+                    elif loose:
+                        unit_known = False
                 if scale > 1 and tokens:       # 千元/百万元 rows: percentages differ in decimals
                     money = [(v, d) for v, _, d in tokens if d == tokens[0][2]]
                 else:
@@ -107,16 +126,20 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                 if not money or not _is_table_row(body[: len(row) + 4], report_type, len(money), window[: label.start()]):
                     continue
                 # an unrecognised leading number means the column order is not known
-                first_known = (scale > 1 or tokens[0][1]) and _signs_and_order_provable(
+                first_known = unit_known and (scale > 1 or tokens[0][1]) and _signs_and_order_provable(
                     row, field, report_type, [v for v, _ in money], window[: label.start()])
                 header = window[: label.start()]
+                blind = _blind_choice(field, report_type, [v * scale for v, _ in money], header) \
+                    if first_known else None
+                stated = bool(own or unit_name or scale > 1)
+                if blind is not None and not _believable_print(row, blind / scale, scale, money[0][1], stated):
+                    blind = None
                 found[field] = {
                     "values": [v * scale for v, _ in money],
                     "decimals": [d for _, d in money],
-                    "unit": scale, "unit_stated": bool(own or unit_name),
+                    "unit": scale, "unit_stated": stated,
                     "label": label.group(0), "snippet": (label.group(0) + rest)[:160],
-                    "blind": _blind_choice(field, report_type, [v * scale for v, _ in money], header)
-                    if first_known else None,
+                    "blind": blind,
                 }
                 break
             if field not in found and field in _SPLIT_TAIL:
@@ -135,6 +158,15 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
         revenue = _income_statement_revenue(clean, report_type)
         if revenue and (revenue["blind"] is not None or "revenue" not in found):
             found["revenue"] = revenue
+    for field, cell in found.items():
+        size = abs(cell["blind"] or 0)
+        # yuan with two decimals under a 千元/万元 heading reads thousands of times too large
+        cap = _TWO_DECIMAL_CAP[field] if cell["unit"] in (1e3, 1e4) and cell["decimals"][0] == 2 else _ASSET_RANGE[1]
+        if size > cap or (field == "total_assets" and cell["blind"] is not None and size < _ASSET_RANGE[0]):
+            for other in (found.values() if field == "total_assets" else (cell,)):
+                other["blind"] = None            # wrong assets: the whole table has the wrong unit
+    if "亏损" in found.get("net_profit_parent", {}).get("label", ""):
+        found["net_profit_parent"]["blind"] = None      # 净亏损 1,236,592: the sign is in the label
     return found
 
 
@@ -184,10 +216,25 @@ def _is_table_row(row: str, report_type: str, amounts: int, header: str) -> bool
     return not (report_type == "annual" and amounts == 4 and "第四季度" in re.sub(r"\s+", "", header)[-400:])
 
 
+_BROKEN_NUMBER = re.compile(r"\d,\d{4,}|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)")
+
+
+def _believable_print(row: str, printed: float, scale: float, decimals: int, unit_stated: bool) -> bool:
+    """False when the digits as printed contradict the unit, or the number was cut in extraction."""
+    if _BROKEN_NUMBER.search(row):
+        return False                   # "1,131573.46", "4,582,459.040.19", "102,865,826,"
+    size = abs(printed)
+    if decimals == 0 and not unit_stated and size:
+        return False                   # whole numbers without any unit: yuan or thousands
+    if 1e3 <= scale < 1e8 and size:    # a percentage, a footnote mark or a year instead of an amount
+        return not (size < 1000 and decimals == 2 or decimals == 0 and (size < 100 or 1990 <= size <= 2035))
+    return True
+
+
 def _signs_and_order_provable(row: str, field: str, report_type: str, values: list[float], header: str) -> bool:
     """False when a detached minus or the row's own growth rate contradicts the assumed reading."""
-    if re.match(r"\s*[-－−–]\s+\d", row):
-        return False                   # "- 239,330,646": a minus sign, or an empty cell before the figure
+    if re.search(r"(?<![\d%])[-－−–]\s+\d", row):
+        return False                   # "- 239,330,646": a minus sign, or an empty cell before a figure
     if report_type != "q3" or field not in FLOW_FIELDS or len(values) != 2 or not values[1]:
         return True
     if _blind_choice(field, report_type, values, header) != values[1]:

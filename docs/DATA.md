@@ -109,6 +109,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 | `restated` | 供应商值与首报不同或有更正公告；只自重述日可用 |
 
 - **两者都没有时为空，绝不用供应商流量顶替**（收入、净利润、现金流），任何日期都不例外。
+- 商誉不进特征（`goodwill_to_assets` BLOCKED）：约四分之三的值来自展示日之后才发布的供应商副本，缺失又与日后重述相关。
 - 成本、费用、资本开支、EPS 不进表 ⇒ `gross_profitability_ttm`、`gross_margin_ttm`、`capex_to_assets_ttm` 为 BLOCKED（全空）。
 - 审计判定（`docs/research/preregistrations/ENG_FV33_preregistration.md`）：供应商流量 REJECT，总资产/归母净资产 ACCEPT，
   文件读数可标首报；2010 年以前公告日无独立佐证。

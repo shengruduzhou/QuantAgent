@@ -20,14 +20,13 @@ import pandas as pd
 MAX_REPORT_AGE_DAYS = 300
 
 FLOWS = ("revenue", "net_profit_parent", "operating_cash_flow", "operating_cost", "capex")
-STOCKS = ("total_assets", "equity_parent", "goodwill")
+STOCKS = ("total_assets", "equity_parent")
 
 COLUMNS = {
     "revenue": "income_revenue", "total_revenue": "income_total_revenue", "net_profit_parent": "income_net_profit_parent",
     "operating_cost": "income_operating_cost",
     "operating_cash_flow": "cashflow_operating_cash_flow", "capex": "cashflow_capex",
-    "total_assets": "balance_total_assets", "equity_parent": "balance_equity_parent",
-    "goodwill": "balance_goodwill"}
+    "total_assets": "balance_total_assets", "equity_parent": "balance_equity_parent"}
 
 #: characteristics that need market value; computed on the daily panel
 YIELDS = {"earnings_yield_ttm": "net_profit_ttm", "sales_yield_ttm": "revenue_ttm",
@@ -35,9 +34,10 @@ YIELDS = {"earnings_yield_ttm": "net_profit_ttm", "sales_yield_ttm": "revenue_tt
 #: built from the five headline values only (first-reported where verified)
 CORE_CHARACTERISTICS = ("roe_ttm", "roa_ttm", "accruals_ttm", "asset_growth_1y", "revenue_growth_ttm_1y",
                         "profit_change_1y_to_assets", "ytd_profit_change_to_assets", "equity_to_assets")
-#: need items the filings were not read for. Goodwill is an accepted vendor item and is
-#: withheld for periods later restated; cost and capex are rejected vendor flows, so the
-#: other three are BLOCKED (all missing) until their vintage has been audited
+#: need items the filings were not read for: BLOCKED (all missing) until their vintage has
+#: been audited. Cost and capex are rejected vendor flows. Goodwill inherits the acceptance
+#: of total assets, but three quarters of its values rested on a vendor copy published
+#: after the date shown, and its absence marked periods restated later
 DETAIL_CHARACTERISTICS = ("gross_profitability_ttm", "gross_margin_ttm", "capex_to_assets_ttm",
                           "goodwill_to_assets")
 
@@ -112,7 +112,7 @@ def characteristic_events(table: pd.DataFrame) -> pd.DataFrame:
     out["gross_profitability_ttm"] = _ratio(gross, average_assets)
     out["gross_margin_ttm"] = _ratio(gross, revenue)
     out["capex_to_assets_ttm"] = _ratio(ttm("capex"), average_assets)
-    out["goodwill_to_assets"] = _ratio(now["goodwill"], now["total_assets"])
+    out["goodwill_to_assets"] = np.nan
     out["latest_report_verified"] = now["is_verified"]
     return out
 

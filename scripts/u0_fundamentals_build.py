@@ -48,7 +48,7 @@ from quantagent.data.manifest import build_manifest_for_frame, hash_file
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
-VERSION = "v2_20261223"
+VERSION = "v3_20261224"
 
 
 def read_gz(path: Path):
