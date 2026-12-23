@@ -187,6 +187,7 @@ def runtime_index(
             **page_slice(items, page, page_size),
             "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
             "indexedAt": indexer.indexed_at,
+            "refreshing": indexer.refreshing,
         },
         status="ready" if items else "empty",
     )

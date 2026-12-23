@@ -241,6 +241,11 @@ class RuntimeIndexer:
                 self.cache_path.unlink()
 
     @property
+    def refreshing(self) -> bool:
+        """Whether a newer list is being built behind the one that is served."""
+        return self._refreshing
+
+    @property
     def indexed_at(self) -> str | None:
         with self._lock:
             return _iso(self._indexed_at) if self._indexed_at else None

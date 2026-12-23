@@ -19,7 +19,7 @@ const file = (name: string, change: Partial<RuntimeFile> = {}): RuntimeFile => (
   validationStatus: "unverified", manifestPath: null, producer: null, upstreamPaths: [], issues: [], fileCount: 1, ...change,
 });
 const index = (items: RuntimeFile[], change: Partial<FileIndex> = {}): FileIndex => ({
-  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", ...change,
+  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", refreshing: false, ...change,
 });
 const COVERAGE: DataCoverage = {
   path: "runtime/panel.parquet", rows: 15_643_372, unreadableRows: 0, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-21", lastDayRows: 3_635, typicalDayRows: 3_637,
@@ -141,6 +141,18 @@ describe("files", () => {
     expect(await detail("选中的文件")).toHaveTextContent("没有清单，不知道由哪个程序生成");
   });
 
+  test("a link to a file that was just written waits for the list to catch up", async () => {
+    let answers = 0;
+    const written = file("bars.parquet", { path: "runtime/data/imported/1/bars.parquet" });
+    open("/runtime?query=runtime%2Fdata%2Fimported%2F1%2Fbars.parquet", {
+      "/system/runtime-index": () => ((answers += 1) === 1 ? index([], { indexedAt: null, refreshing: true, kinds: {} }) : index([written])),
+      "/system/runtime-index/": TABLE,
+    });
+    expect(await screen.findByText("还没有匹配的文件，列表正在更新，约几秒。")).toBeInTheDocument();
+    expect(await screen.findByRole("complementary", { name: "选中的文件" }, { timeout: 3_000 })).toHaveTextContent("runtime/data/imported/1/bars.parquet");
+    expect(screen.getByText(/列表更新于/)).toBeInTheDocument();
+  });
+
   test("a new search or kind starts at the first page and keeps the list while it loads", async () => {
     const fetchMock = open("/runtime?view=files", routes);
     fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
@@ -166,12 +178,13 @@ describe("fetching", () => {
     await waitFor(() => expect(sent).toMatchObject({ commandId: "fetch-tickflow-daily", parameters: { symbols: "600519.SH", output: expect.stringMatching(/^runtime\/data\/imported\/\d{8}-\d{6}-tickflow\/bars\.parquet$/) } }));
   });
 
-  test("consent is asked again for another operation", async () => {
+  test("each source says how its prices are adjusted, and consent is asked again", async () => {
     open("/runtime?view=fetch", {});
     fireEvent.click(await screen.findByRole("checkbox", { name: /允许联网/ }));
+    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格已按下载当天前复权，成交量没有复权，单位是手");
     fireEvent.change(screen.getByRole("combobox", { name: "做什么" }), { target: { value: "akshare" } });
     expect(screen.getByRole("checkbox", { name: /允许联网/ })).not.toBeChecked();
-    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("成交量单位是股");
+    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格和成交量都没有复权，成交量单位是股");
   });
 
   test("an import offers the files waiting on the server", async () => {

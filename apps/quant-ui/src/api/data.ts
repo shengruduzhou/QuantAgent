@@ -29,6 +29,8 @@ export interface FileIndex {
   /** Matches of each kind across the whole search, not only this page. */
   kinds: Record<string, number>;
   indexedAt: string | null;
+  /** A newer list is being built; the one shown may miss the latest files. */
+  refreshing: boolean;
 }
 
 export interface TablePreview {

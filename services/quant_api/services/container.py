@@ -67,11 +67,8 @@ class ServiceContainer:
 
         def invalidate_runtime() -> None:
             indexer.invalidate()
-            # Rebuilding the index takes tens of seconds on a large runtime.
-            # Leaving that to the next request means every finished job is
-            # followed by one operator waiting on a frozen page, so pay the cost
-            # here instead — on a background thread, right after the job that
-            # caused it.
+            # A rebuild takes seconds on a large runtime: pay for it here, not in
+            # the first request after the job.
             Thread(
                 target=_rebuild_index,
                 args=(indexer,),

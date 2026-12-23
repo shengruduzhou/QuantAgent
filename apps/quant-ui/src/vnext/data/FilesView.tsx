@@ -107,10 +107,12 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   const [page, setPage] = useState(1);
   const [picked, setPicked] = useState("");
   const needle = useDeferredValue(text.trim());
-  const index = useApi<FileIndex>(["runtime-files"], "/system/runtime-index", { query: needle, kind, page, pageSize: PAGE_SIZE }, { keepPrevious: true });
+  const index = useApi<FileIndex>(["runtime-files"], "/system/runtime-index", { query: needle, kind, page, pageSize: PAGE_SIZE }, {
+    keepPrevious: true, refetchInterval: (last) => (last?.data.refreshing ? 1_000 : false),
+  });
   if (index.error) return <StateView state="error" title="读不到文件列表" detail={index.error.message} />;
   if (!index.data) return <StateView state="loading" detail="正在读取文件列表。服务刚启动时要扫描一遍，约几秒。" />;
-  const { items, total, kinds, indexedAt, hasNext } = index.data.data;
+  const { items, total, kinds, indexedAt, refreshing, hasNext } = index.data.data;
   const subject = items.find(({ id }) => id === picked) ?? items.find(({ path }) => path === needle) ?? items[0];
   const everything = Object.values(kinds).reduce((sum, value) => sum + value, 0);
   const search = (change: () => void): void => {
@@ -119,14 +121,14 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   };
   const list = (
     <section className="atlas-surface" aria-label="文件列表">
-      <header className="atlas-surface-header"><h3>{needle ? "找到" : "共"} {formatNumber(total, 0)} 个</h3><small>列表更新于 {chinaTime(indexedAt) ?? "未知"}</small></header>
+      <header className="atlas-surface-header"><h3>{needle ? "找到" : "共"} {formatNumber(total, 0)} 个</h3><small>{refreshing ? "正在更新列表" : `列表更新于 ${chinaTime(indexedAt) ?? "未知"}`}</small></header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
           <Field label="查找">{(control) => <input {...control} type="search" value={text} placeholder="文件名或目录" onChange={(event) => search(() => setText(event.target.value))} />}</Field>
           <SelectField label="类型" value={kind} options={[["", `全部 ${formatNumber(everything, 0)}`], ...Object.entries(kinds).map(([id, count]) => [id, `${kindLabel(id)} ${formatNumber(count, 0)}`] as const)]} onChange={(next) => search(() => setKind(next))} />
         </div>
       </div>
-      {items.length ? <FileTable files={items} selected={subject.id} onSelect={setPicked} /> : <div className="atlas-surface-body"><p className="atlas-note">没有匹配的文件。归档、缓存、锁文件和盲测结果不在列表里。</p></div>}
+      {items.length ? <FileTable files={items} selected={subject.id} onSelect={setPicked} /> : <div className="atlas-surface-body"><p className="atlas-note">{refreshing ? "还没有匹配的文件，列表正在更新，约几秒。" : "没有匹配的文件。归档、缓存、锁文件和盲测结果不在列表里。"}</p></div>}
       {total > PAGE_SIZE ? (
         <div className="atlas-surface-body">
           <div className="atlas-row">

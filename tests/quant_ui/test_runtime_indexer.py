@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 from hashlib import sha256
+import threading
+import time
 
 import pytest
 
@@ -127,6 +129,28 @@ def test_working_files_of_running_processes_are_not_listed(empty_quant_ui_settin
         _write(empty_quant_ui_settings.runtime_root, f"data/{name}")
 
     assert [item["name"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == ["filings.sqlite"]
+
+
+def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_settings, monkeypatch) -> None:
+    settings = replace(empty_quant_ui_settings, index_background_refresh=True)
+    _write(settings.runtime_root, "reports/old.json")
+    app = create_app(settings)
+    indexer = app.state.services.indexer
+    walk, walk_may_end = indexer._walk, threading.Event()
+    before = request(app, "GET", "/api/system/runtime-index").json()["data"]
+
+    monkeypatch.setattr(indexer, "_walk", lambda: walk_may_end.wait(5) and walk())
+    _write(settings.runtime_root, "reports/new.json")
+    indexer.invalidate()
+    during = request(app, "GET", "/api/system/runtime-index").json()["data"]
+    walk_may_end.set()
+    deadline = time.monotonic() + 5
+    while indexer.refreshing and time.monotonic() < deadline:
+        time.sleep(0.01)
+    after = request(app, "GET", "/api/system/runtime-index").json()["data"]
+
+    assert [(page["refreshing"], page["total"]) for page in (before, during, after)] == [(False, 1), (True, 1), (False, 2)]
+    assert during["indexedAt"] is None and after["indexedAt"]
 
 
 def _write(root, relative: str, text: str = "{}"):
