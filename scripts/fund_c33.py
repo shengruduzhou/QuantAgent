@@ -281,14 +281,14 @@ class Runner:
         main = rules.build_books(m, items)
         save("main", main, m)
         save("restated", rules.build_books(m, self.items(m, restated=True)), m)
-        # one session later, except the extension: it would execute inside the quarantine
-        save("one_day_later", main, m, m.executions[:-1].append(m.signals[-1:]))
+        save("one_day_later", main, m, m.executions.where(m.signals != rules.NOT_MOVED_BY_THE_LATE_RUN, m.signals))
         save("shenzhen", rules.build_books(m, items, within=np.broadcast_to(m.symbols.str.endswith(".SZ"), m.cap.shape)), m)
         save("no_loss_makers", rules.build_books(m, items, within=~self.loss_makers()), m)
-        save("upper_half", rules.build_books(m, items, upper_half=True), m)
+        save("upper_half", rules.build_books(m, items, value_from=rules.UPPER_HALF_FROM), m)
         save("one_size_group", rules.build_books(m, items, groups=1), m)
-        for left_out in rules.ITEMS:             # at least two items: both of the remaining ones
-            save(f"without_{left_out}", rules.build_books(m, {k: v for k, v in items.items() if k != left_out}), m)
+        for left_out in rules.ITEMS:
+            rest = {k: v for k, v in items.items() if k != left_out}
+            save(f"without_{left_out}", rules.build_books(m, rest, min_items=rules.LEAVE_ONE_OUT_MIN_ITEMS), m)
         if gap := self.early_gap():
             cancelled["early_2014_2015"] = gap
         else:

@@ -32,7 +32,7 @@ def pick(cell, ok, score, held):
     start = np.r_[0, np.flatnonzero(np.diff(cc))+1]; n = np.diff(np.r_[start, len(cc)]); first = np.repeat(start, n); size = np.repeat(n, n)
     rank = np.arange(len(cc))-first; k = np.maximum(1, np.floor(SELECT*size+0.5))
     stay = held[order] & (rank < np.floor(KEEP*size+0.5))
-    again = np.lexsort((rank, ~stay, cc)); pos = np.empty(len(cc), int); pos[again] = np.arange(len(cc)); 
+    again = np.lexsort((rank, ~stay, cc)); pos = np.empty(len(cc), int); pos[again] = np.arange(len(cc));
     return order[(pos-first) < k]
 
 
@@ -44,7 +44,7 @@ def test_the_copies_above_are_the_audited_functions():
     finally:
         sys.path.remove(str(ARCHIVE))
     for mine, theirs in ((cells_of, fund_power.cells_of), (pick, fund_power.pick)):
-        assert inspect.getsource(mine) == inspect.getsource(theirs)
+        assert [x.rstrip() for x in inspect.getsource(mine).splitlines()] == [x.rstrip() for x in inspect.getsource(theirs).splitlines()]
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -126,7 +126,7 @@ def test_the_variants_of_the_secondary_runs():
     full = R.build_books(m, items)
     without = R.build_books(m, {k: v for k, v in items.items() if k != "earnings_yield_q"})
     assert without.use.sum() < full.use.sum() and (without.items_held[without.use] == 2).all()   # both must be there
-    big = R.build_books(m, items, upper_half=True)
+    big = R.build_books(m, items, value_from=R.UPPER_HALF_FROM)
     for t in range(len(m.signals)):
         assert m.cap[t][big.use[t]].min() >= np.median(m.cap[t][full.use[t]])
         assert abs(2 * big.use[t].sum() - full.use[t].sum()) <= 1

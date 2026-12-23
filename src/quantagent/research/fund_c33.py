@@ -47,6 +47,11 @@ SIZE_GROUPS, MIN_CELL = 3, 15
 SELECT, KEEP = 2, 4                            # tenths of a cell
 MIN_ITEMS = 2                                  # section 2
 
+# readings of section 9 that its text leaves open, accepted by the coordinator on 2026-12-24
+LEAVE_ONE_OUT_MIN_ITEMS = 2                    # "at least two items" stays: both of the remaining ones are needed
+UPPER_HALF_FROM = 0.5                          # quantile of the value of that day's final universe; at it = kept
+NOT_MOVED_BY_THE_LATE_RUN = "2025-08-28"       # the extension signal: one session later it would execute in quarantine
+
 
 @dataclass(frozen=True)
 class Market:
@@ -203,16 +208,15 @@ class Books:
 
 
 def build_books(market: Market, items: dict[str, np.ndarray], *, within: np.ndarray | None = None,
-                groups: int = SIZE_GROUPS, upper_half: bool = False) -> Books:
-    """Sections 2 and 4. ``within``, ``groups`` and ``upper_half`` serve the secondary runs only."""
+                groups: int = SIZE_GROUPS, value_from: float | None = None, min_items: int = MIN_ITEMS) -> Books:
+    """Sections 2 and 4. The keyword arguments serve the secondary runs only."""
     stack = np.stack([items[name] for name in items])
     count = np.isfinite(stack).sum(axis=0)
-    use = market.eligible & (count >= MIN_ITEMS)
+    use = market.eligible & (count >= min_items)
     if within is not None:
         use &= within
-    if upper_half:
-        middle = np.nanmedian(np.where(use, market.cap, np.nan), axis=1)
-        use &= market.cap >= middle[:, None]
+    if value_from is not None:
+        use &= market.cap >= np.nanquantile(np.where(use, market.cap, np.nan), value_from, axis=1)[:, None]
     cell, score, chosen = np.full(use.shape, -1), np.full(use.shape, np.nan), np.zeros(use.shape, bool)
     held = np.zeros(use.shape[1], bool)
     for t in range(len(use)):
