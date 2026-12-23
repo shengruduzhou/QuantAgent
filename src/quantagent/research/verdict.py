@@ -120,9 +120,18 @@ def rejection_event(rejection: ResearchRejection, verdict_path: Path | None) -> 
 RETURN_DIFFERENCING_DAYS = 1
 
 
-def required_oos_days(min_selection_days: int, min_holdout_days: int) -> int:
-    """OOS trading days a nested selection + frozen holdout protocol needs."""
-    return int(min_selection_days) + int(min_holdout_days) + RETURN_DIFFERENCING_DAYS
+def required_oos_days(min_selection_days: int, min_holdout_days: int, purge_days: int = 0) -> int:
+    """OOS trading days a nested selection + frozen holdout protocol needs.
+
+    ``purge_days`` is the gap between the two segments: the longest label
+    horizon that enters the traded signal.
+    """
+    return int(min_selection_days) + int(min_holdout_days) + RETURN_DIFFERENCING_DAYS + int(purge_days)
+
+
+def _protocol(min_selection_days: int, min_holdout_days: int, purge_days: int) -> str:
+    purge = f" + purge {purge_days}" if purge_days else ""
+    return f"(selection {min_selection_days}{purge} + holdout {min_holdout_days})"
 
 
 def reject_insufficient_oos(
@@ -130,16 +139,17 @@ def reject_insufficient_oos(
     observed_days: int,
     min_selection_days: int,
     min_holdout_days: int,
+    purge_days: int = 0,
     output_dir: Path | str | None = None,
     evidence_paths: Iterable[str] = (),
 ) -> ResearchRejection:
-    required = required_oos_days(min_selection_days, min_holdout_days)
+    required = required_oos_days(min_selection_days, min_holdout_days, purge_days)
     return ResearchRejection(
         code="insufficient_oos_dates",
         title="样本外交易日不足，无法执行嵌套选择与冻结 holdout",
         reasons=(
             f"observed OOS trading days = {observed_days}, required = {required} "
-            f"(selection {min_selection_days} + holdout {min_holdout_days})",
+            + _protocol(min_selection_days, min_holdout_days, purge_days),
         ),
         stage="portfolio_selection",
         remediation=(
@@ -151,6 +161,7 @@ def reject_insufficient_oos(
             "requiredOosDays": int(required),
             "minSelectionDays": int(min_selection_days),
             "minHoldoutDays": int(min_holdout_days),
+            "purgeDays": int(purge_days),
         },
         evidence_paths=tuple(evidence_paths),
         output_dir=Path(output_dir) if output_dir is not None else None,
@@ -167,6 +178,7 @@ def block_infeasible_oos_budget(
     min_holdout_days: int,
     trading_days_available: int,
     trading_days_required: int,
+    purge_days: int = 0,
     usable_dates: str | None = None,
     output_dir: Path | str | None = None,
 ) -> ResearchRejection:
@@ -178,7 +190,7 @@ def block_infeasible_oos_budget(
     report it as a research rejection — which read as "the hypothesis failed"
     when in fact no hypothesis had been tested.
     """
-    required = required_oos_days(min_selection_days, min_holdout_days)
+    required = required_oos_days(min_selection_days, min_holdout_days, purge_days)
     needed_splits = -(-required // max(1, valid_size_days))  # ceil
     panel_is_the_constraint = achievable_splits < requested_splits
     if panel_is_the_constraint:
@@ -195,7 +207,7 @@ def block_infeasible_oos_budget(
     reasons = [
         shortfall,
         f"the selection + holdout protocol requires {required} OOS days "
-        f"(selection {min_selection_days} + holdout {min_holdout_days})",
+        + _protocol(min_selection_days, min_holdout_days, purge_days),
     ]
     if usable_dates:
         reasons.append(f"usable dates outside the blinded periods: {usable_dates}")
@@ -228,6 +240,7 @@ def block_infeasible_oos_budget(
             "minimumSplits": int(needed_splits),
             "minSelectionDays": int(min_selection_days),
             "minHoldoutDays": int(min_holdout_days),
+            "purgeDays": int(purge_days),
             "tradingDaysAvailable": int(trading_days_available),
             "tradingDaysRequired": int(trading_days_required),
         },

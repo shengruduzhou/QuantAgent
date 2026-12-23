@@ -122,6 +122,22 @@ def test_the_budget_reserves_the_day_nav_differencing_consumes():
     assert required_oos_days(5, 5) == 11
 
 
+def test_the_longest_blended_horizon_is_part_of_the_budget():
+    """The labels of the last selection days must not end inside the holdout."""
+    from quantagent.portfolio.multi_horizon_blender import blended_horizons
+
+    def purge(horizons, method):
+        return max(blended_horizons(horizons, method=method, primary_horizon=5))
+
+    assert required_oos_days(80, 20, purge((1, 5, 20), "adaptive_oos")) == 121
+    assert required_oos_days(80, 20, purge((1, 5, 20, 60, 120, 126), "balanced")) == 227
+    assert required_oos_days(80, 20, purge((1, 5, 20), "primary_only")) == 106
+    assert purge((1, 5, 20, 252), "balanced") == 20  # the preset gives 252 no weight
+    blocked = _blocked(requested_splits=5, achievable_splits=5, achievable_oos_days=100, purge_days=20)
+    assert blocked.metrics["minimumSplits"] == 7
+    assert "purge 20" in blocked.summary()
+
+
 def test_the_preflight_plan_agrees_with_the_verdict_it_raises():
     """The blocked message quotes the same fold count the splitter would use."""
     cfg = WalkForwardSplitConfig(

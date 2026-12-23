@@ -742,6 +742,7 @@ def _assert_oos_budget_is_feasible(
     min_selection_days: int,
     min_holdout_days: int,
     output_dir: Path,
+    blend_method: str = "primary_only",
 ) -> dict[str, object]:
     """Abort before training when the fold budget cannot meet the protocol.
 
@@ -753,7 +754,8 @@ def _assert_oos_budget_is_feasible(
     """
     import pandas as pd
 
-    from quantagent.research.verdict import block_infeasible_oos_budget, required_oos_days
+    from quantagent.portfolio.multi_horizon_blender import blended_horizons
+    from quantagent.research.verdict import block_infeasible_oos_budget
     from quantagent.training.splitters import plan_walk_forward
     from quantagent.training.v7_experiment import (
         _auto_feature_columns,
@@ -778,13 +780,18 @@ def _assert_oos_budget_is_feasible(
 
     split_cfg = walk_forward_split_config(usable, training_config)
     plan = plan_walk_forward(usable_days, split_cfg)
-    required = required_oos_days(min_selection_days, min_holdout_days)
+    labelled = [h for h in training_config.horizons if f"forward_return_{h}d" in training_dataset.columns]
+    purge_days = max(blended_horizons(labelled, method=blend_method, primary_horizon=primary_horizon))
+    required = required_oos_days(min_selection_days, min_holdout_days, purge_days)
+    # Fewer folds than asked for is another experiment, even if it has enough days.
+    feasible = plan.oos_days >= required and plan.achievable_splits >= plan.requested_splits
 
     budget = {
-        "status": "pass" if plan.oos_days >= required else "blocked",
+        "status": "pass" if feasible else "blocked",
         "primaryHorizon": int(primary_horizon),
         "usableTradingDays": usable_days,
         "requiredOosDays": required,
+        "purgeDays": purge_days,
         **plan.as_dict(),
     }
     typer.echo(json_dump({
@@ -796,7 +803,7 @@ def _assert_oos_budget_is_feasible(
         ),
         "budget": budget,
     }))
-    if plan.oos_days < required:
+    if not feasible:
         raise block_infeasible_oos_budget(
             achievable_oos_days=plan.oos_days,
             requested_splits=plan.requested_splits,
@@ -811,8 +818,9 @@ def _assert_oos_budget_is_feasible(
                 else "none"
             ),
             trading_days_required=plan.days_needed_for(
-                -(-required // max(1, plan.valid_size_days))
+                max(plan.requested_splits, -(-required // max(1, plan.valid_size_days)))
             ),
+            purge_days=purge_days,
             output_dir=output_dir,
         )
     return budget
@@ -1321,6 +1329,7 @@ def run_full_real_training_v7(
         ft_device=ft_device,
         require_gpu=require_gpu,
     )
+    blend_method = resolved_horizon_blend_method if multi_horizon_blend else "primary_only"
     _assert_oos_budget_is_feasible(
         training_dataset,
         training_config,
@@ -1328,28 +1337,41 @@ def run_full_real_training_v7(
         min_selection_days=selection_min_oos_days,
         min_holdout_days=selection_min_holdout_days,
         output_dir=output_dir,
+        blend_method=blend_method,
     )
 
     training_result = run_v7_training_experiment(training_dataset, training_config)
     typer.echo(json_dump({"progress": 0.48, "stage": "training", "message": "walk-forward training completed"}))
 
     raw_predictions = read_frame(Path(training_result.artifact_paths["predictions"]))
-    if (
-        multi_horizon_blend
-        and resolved_horizon_blend_method != "primary_only"
-        and "horizon" in raw_predictions.columns
-        and raw_predictions["horizon"].nunique() > 1
-    ):
-        from quantagent.portfolio.multi_horizon_blender import (
-            blend_multi_horizon_predictions,
-            resolve_horizon_blend_config,
-        )
+    from quantagent.portfolio.multi_horizon_blender import (
+        blend_multi_horizon_predictions,
+        blended_horizons,
+        resolve_horizon_blend_config,
+    )
 
+    # One split of the OOS dates, fixed before anything is learned from them:
+    # the blend weights and the portfolio search both stop before its holdout.
+    used_horizons = blended_horizons(
+        raw_predictions["horizon"].unique(), method=blend_method, primary_horizon=primary_horizon
+    )
+    try:
+        split_plan = _plan_portfolio_split(
+            raw_predictions[raw_predictions["horizon"].isin(used_horizons)].dropna(subset=["prediction"]),
+            minimum_selection_dates=selection_min_oos_days,
+            minimum_holdout_dates=selection_min_holdout_days,
+        )
+    except ResearchRejection as rejection:
+        # The helper cannot know where this run files its evidence.
+        rejection.output_dir = output_dir
+        raise
+    if blend_method != "primary_only" and raw_predictions["horizon"].nunique() > 1:
         blend_config, blend_policy = resolve_horizon_blend_config(
             raw_predictions,
             method=resolved_horizon_blend_method,
             primary_horizon=primary_horizon,
             holdout_days=selection_min_holdout_days,
+            holdout_start=pd.Timestamp(split_plan["holdoutStart"]),
         )
         blend_result = blend_multi_horizon_predictions(
             raw_predictions,
@@ -1449,18 +1471,9 @@ def run_full_real_training_v7(
             position_state_path=candidate_state_path,
         )
 
-    try:
-        portfolio_selection_predictions, portfolio_holdout_predictions, portfolio_split = (
-            _split_portfolio_selection_holdout(
-                predictions_frame,
-                minimum_selection_dates=selection_min_oos_days,
-                minimum_holdout_dates=selection_min_holdout_days,
-            )
-        )
-    except ResearchRejection as rejection:
-        # The helper cannot know where this run files its evidence.
-        rejection.output_dir = output_dir
-        raise
+    portfolio_selection_predictions, portfolio_holdout_predictions, portfolio_split = (
+        _split_portfolio_selection_holdout(predictions_frame, plan=split_plan)
+    )
     candidates: list[dict[str, object]] = []
     candidate_errors: list[dict[str, object]] = []
     for stock_mode in selection_modes:
@@ -1879,11 +1892,23 @@ def _portfolio_split_purge_days(predictions: "pd.DataFrame") -> int:
 def _split_portfolio_selection_holdout(
     predictions: "pd.DataFrame",
     *,
+    plan: dict[str, object] | None = None,
+) -> tuple["pd.DataFrame", "pd.DataFrame", dict[str, object]]:
+    """Selection and holdout rows of ``predictions``, by ``plan`` or by a plan made from its own dates."""
+    plan = plan or _plan_portfolio_split(predictions)
+    dates = pd.to_datetime(predictions["trade_date"], errors="coerce")
+    selection = predictions.loc[dates <= pd.Timestamp(plan["selectionEnd"])].copy()
+    holdout = predictions.loc[dates >= pd.Timestamp(plan["holdoutStart"])].copy()
+    return selection, holdout, plan
+
+
+def _plan_portfolio_split(
+    predictions: "pd.DataFrame",
+    *,
     holdout_fraction: float = 0.30,
     minimum_selection_dates: int = 5,
     minimum_holdout_dates: int = 5,
-    purge_days: int | None = None,
-) -> tuple["pd.DataFrame", "pd.DataFrame", dict[str, object]]:
+) -> dict[str, object]:
     if "trade_date" not in predictions.columns:
         raise ValueError("portfolio selection split requires trade_date")
     dates = (
@@ -1893,17 +1918,16 @@ def _split_portfolio_selection_holdout(
         .sort_values()
         .tolist()
     )
-    gap = (
-        _portfolio_split_purge_days(predictions) if purge_days is None else max(0, int(purge_days))
-    )
-    if len(dates) < required_oos_days(minimum_selection_dates, minimum_holdout_dates) + gap:
+    gap = _portfolio_split_purge_days(predictions)
+    if len(dates) < required_oos_days(minimum_selection_dates, minimum_holdout_dates, gap):
         # A protocol that cannot be executed is a research-condition failure,
         # not a crash: the walk-forward simply did not produce enough OOS days
         # for a nested selection plus a frozen holdout.
         raise reject_insufficient_oos(
             observed_days=len(dates),
             min_selection_days=minimum_selection_dates,
-            min_holdout_days=minimum_holdout_dates + gap,
+            min_holdout_days=minimum_holdout_dates,
+            purge_days=gap,
         )
     holdout_count = max(
         minimum_holdout_dates,
@@ -1920,10 +1944,7 @@ def _split_portfolio_selection_holdout(
     split_at = holdout_start_index - gap
     selection_end = pd.Timestamp(dates[split_at - 1])
     holdout_start = pd.Timestamp(dates[holdout_start_index])
-    normalized = pd.to_datetime(predictions["trade_date"], errors="coerce")
-    selection = predictions.loc[normalized <= selection_end].copy()
-    holdout = predictions.loc[normalized >= holdout_start].copy()
-    return selection, holdout, {
+    return {
         "policy": (
             "nested chronological OOS: select on early segment, purge the label "
             "horizon at the seam, report acceptance on frozen later segment"

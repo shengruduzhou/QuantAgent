@@ -278,13 +278,13 @@ def _write_inputs(tmp_path, spoil, *, horizons=(1, 5), **panel):
     return root
 
 
-def _full_run(tmp_path, monkeypatch, spoil, **panel):
+def _full_run(tmp_path, monkeypatch, spoil, *, n_splits=4, **panel):
     inputs = _write_inputs(tmp_path, spoil, symbols=20, **panel)
     out = tmp_path / f"full_{spoil}"
     code = _cli(
         monkeypatch, "run-full-real-training-v7",
         "--market-panel", inputs / "market.parquet", "--labels", inputs / "labels.parquet",
-        "--output-dir", out, "--horizons", "1,5", "--primary-horizon", 5, "--n-splits", 4,
+        "--output-dir", out, "--horizons", "1,5", "--primary-horizon", 5, "--n-splits", n_splits,
         "--valid-size-days", 20, "--min-train-days", 60, "--factor-library", "basic",
         "--factor-screening-mode", "off",
         "--selection-min-oos-days", 40, "--selection-min-holdout-days", 20,
@@ -307,6 +307,11 @@ def test_full_training_picks_the_same_top_k_whatever_blinded_data_says(tmp_path,
         reports.append(frontier.replace(f"full_{spoil}", "full"))
         assert report["portfolio_frontier"]["split"]["holdoutEnd"] < "2025-09-01"
     assert reports[0] == reports[1]
+    # The blend weights and the portfolio search stop before the same holdout,
+    # with the longest blended horizon left out between them.
+    split = report["portfolio_frontier"]["split"]
+    blend = report["target_weights"]["diagnostics"]["multi_horizon_blend"]
+    assert (split["purgeDays"], split["holdoutStart"]) == (5, blend["holdoutStart"])
     for name in ("predictions/predictions.parquet", "portfolio/target_weights.parquet"):
         frames = [pd.read_parquet(out / name) for _, out in runs]
         pd.testing.assert_frame_equal(*frames, check_exact=True)
@@ -319,6 +324,17 @@ def test_full_training_without_enough_clean_data_exits_blocked(tmp_path, monkeyp
     verdict = _read(out / "research_verdict.json")
     assert verdict["verdict"] == "blocked"
     assert "blinded periods" in json.dumps(verdict)
+
+
+def test_full_training_with_fewer_folds_than_requested_is_blocked_before_training(tmp_path, monkeypatch):
+    """The six folds the data can carry would satisfy the 66 days, but eight were asked for."""
+    code, out = _full_run(tmp_path, monkeypatch, 0, start="2024-10-01", n_splits=8)
+    assert code == 4
+    verdict = _read(out / "research_verdict.json")
+    assert verdict["code"] == "infeasible_oos_budget"
+    assert verdict["metrics"]["requestedSplits"] == 8 > verdict["metrics"]["achievableSplits"]
+    assert verdict["metrics"]["achievableOosDays"] >= verdict["metrics"]["requiredOosDays"] == 66
+    assert not (out / "training").exists()
 
 
 def test_alpha_and_deep_commands_exit_blocked_on_blinded_data(tmp_path, monkeypatch):
