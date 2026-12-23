@@ -13,8 +13,8 @@ import pandas as pd
 import pytest
 
 from quantagent.data.ashare.industry_sw import (
-    FILES, SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes,
-    parse_history, parse_level1)
+    FILES, MAX_FILE_BYTES, SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability,
+    build_intervals, industry_codes, parse_history, parse_level1)
 
 LEVEL1 = {"SW2014": {"220101": "化工", "210101": "采掘", "270101": "电子"},
           "SW2021": {"220101": "基础化工", "750101": "石油石化", "270101": "电子"}}
@@ -129,11 +129,31 @@ def test_script_refuses_the_quarantine_window(tmp_path):
     assert done.returncode == 2 and not (tmp_path / "x").exists()
 
 
-def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_path, monkeypatch, capsys):
+def _script():
     path = Path(__file__).resolve().parents[2] / "scripts" / "u0_industry_sw.py"
     spec = importlib.util.spec_from_file_location("u0_industry_sw", path)
-    script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_workbooks_come_from_the_vendors_host_and_have_a_size_limit(tmp_path, monkeypatch):
+    script, seen = _script(), []
+
+    def refused(client, name):
+        seen.append(client)
+        raise IndustrySourceError("refused")
+    monkeypatch.setattr(script, "download", refused)
+    monkeypatch.setattr(sys, "argv", ["u0_industry_sw.py", "--allow-network", "--end", "2025-08-29", "--master",
+                                      str(tmp_path / "master.parquet"), "--out", str(tmp_path / "x")])
+    with pytest.raises(IndustrySourceError):
+        script.main()
+    assert not seen[0].follow_redirects and seen[0].max_bytes == MAX_FILE_BYTES
+    assert not (tmp_path / "x").exists()
+
+
+def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_path, monkeypatch, capsys):
+    script = _script()
     # The workbook parsers need the optional Excel reader; what is tested here is around them.
     monkeypatch.setattr(script, "parse_level1", lambda content: LEVEL1[content.decode()])
     monkeypatch.setattr(script, "parse_history", lambda _: pd.DataFrame({

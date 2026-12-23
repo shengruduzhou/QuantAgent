@@ -27,6 +27,7 @@ from quantagent.data.ashare.http import HttpClient
 BASE_URL = "https://www.swsresearch.com/swindex/pdf/SwClass2021/"
 FILES = {"history": "StockClassifyUse_stock.xls", "SW2014": "SwClassCode_2014.xls",
          "SW2021": "SwClassCode_2021.xls"}
+MAX_FILE_BYTES = 16 << 20              # the largest workbook has 1.2 MB
 ASSUMED_LAG = pd.Timedelta(days=31)
 RECLASSIFIED_2021, SWITCH_2021 = pd.Timestamp("2021-07-30"), pd.Timestamp("2021-07-31")
 SWITCH_2014 = pd.Timestamp("2014-02-21") + ASSUMED_LAG

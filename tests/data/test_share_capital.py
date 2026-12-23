@@ -1,6 +1,7 @@
 """Dated share counts: a record counts only once it was public."""
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 
 from quantagent.data.ashare.http import FetchOutcome
 from quantagent.data.ashare.share_capital import (
-    COLUMNS, ShareCapitalError, fetch_window, normalise, shares_asof)
+    COLUMNS, MAX_PAGE_BYTES, ShareCapitalError, fetch_window, normalise, shares_asof)
 
 
 def test_share_records_are_used_only_once_public():
@@ -50,6 +51,24 @@ def test_script_never_overwrites_a_published_vintage(tmp_path):
                            "--out", str(published)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 2 and "exists" in done.stderr
     assert (published / "share_capital.parquet").read_bytes() == b"old vintage"
+
+
+def test_records_come_from_the_vendors_host_and_have_a_size_limit(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[2] / "scripts" / "u0_share_capital.py"
+    spec = importlib.util.spec_from_file_location("u0_share_capital", path)
+    script, seen = importlib.util.module_from_spec(spec), []
+    spec.loader.exec_module(script)
+
+    def refused(client, start, stop):
+        seen.append(client)
+        raise ShareCapitalError("refused")
+    monkeypatch.setattr(script, "fetch_window", refused)
+    monkeypatch.setattr(sys, "argv", ["u0_share_capital.py", "--allow-network", "--end", "2025-08-29",
+                                      "--out", str(tmp_path / "x")])
+    with pytest.raises(ShareCapitalError):
+        script.main()
+    assert not seen[0].follow_redirects and seen[0].max_bytes == MAX_PAGE_BYTES
+    assert not (tmp_path / "x").exists()
 
 
 class _Vendor:

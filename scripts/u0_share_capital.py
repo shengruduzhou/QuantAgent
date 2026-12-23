@@ -21,7 +21,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
-from quantagent.data.ashare.share_capital import fetch_window  # noqa: E402
+from quantagent.data.ashare.share_capital import MAX_PAGE_BYTES, fetch_window  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 
 FIRST_DATE = "1984-01-01"
@@ -44,7 +44,8 @@ def main() -> int:
     years = range(2000, end.year + 1)
     windows = [(FIRST_DATE, "1999-12-31")] + [
         (f"{y}-01-01", min(pd.Timestamp(f"{y}-12-31"), end).strftime("%Y-%m-%d")) for y in years]
-    client, parts = HttpClient(timeout=30, max_attempts=4), []
+    client = HttpClient(timeout=30, max_attempts=4, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+    parts = []
     for start, stop in windows:
         part = fetch_window(client, start, stop)
         parts.append(part)

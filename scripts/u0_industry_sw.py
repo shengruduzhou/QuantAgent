@@ -23,7 +23,8 @@ sys.path.insert(0, str(REPO / "src"))
 from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
 from quantagent.data.ashare.http import RETRY_OK, HttpClient  # noqa: E402
 from quantagent.data.ashare.industry_sw import (  # noqa: E402
-    ASSUMED_LAG, BASE_URL, COLUMNS, FILES, build_intervals, download, parse_history, parse_level1)
+    ASSUMED_LAG, BASE_URL, COLUMNS, FILES, MAX_FILE_BYTES, build_intervals, download, parse_history,
+    parse_level1)
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 
 VENDOR_ROWS = 12_944        # of the 2026-12 vintage; the vendor's change list only grows
@@ -57,7 +58,7 @@ def main() -> int:
             parser.error(f"stored workbooks differ from their manifest: {altered}")
     else:
         # Some of the vendor's servers present an incomplete TLS chain; retry, never skip verification.
-        client = HttpClient(timeout=60, max_attempts=8)
+        client = HttpClient(timeout=60, max_attempts=8, follow_redirects=False, max_bytes=MAX_FILE_BYTES)
         raw = {name: download(client, name) for name in FILES}
 
     history = parse_history(raw["history"][0])

@@ -26,6 +26,7 @@ ENDPOINT = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 REPORT = "RPT_F10_EH_EQUITY"
 A_SHARE_TYPE = "058001001"
 PAGE_SIZE = 500
+MAX_PAGE_BYTES = 8 << 20               # 500 short records
 _FIELDS = {
     "SECUCODE": "symbol", "END_DATE": "effective_date", "NOTICE_DATE": "notice_date",
     "TOTAL_SHARES": "total_shares", "LISTED_A_SHARES": "listed_a_shares",
