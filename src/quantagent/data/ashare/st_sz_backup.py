@@ -212,7 +212,7 @@ def list_marks(lists: pd.DataFrame, session, calendar: Calendar) -> pd.Series:
 
 def confirmed_by_list(state: pd.Series, marks: pd.Series) -> pd.Series:
     """Is a security's computed state the one its name shows? UNKNOWN and unnamed: no."""
-    return state.isin([STATE_TRUE, "FALSE"]) & state.eq(marks.map(_BOOL_STATE).reindex(state.index))
+    return state.eq(marks.map(_BOOL_STATE).reindex(state.index))
 
 
 def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str], lists: pd.DataFrame,

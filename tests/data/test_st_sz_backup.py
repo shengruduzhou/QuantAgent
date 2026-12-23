@@ -120,7 +120,9 @@ def test_one_contradiction_with_the_last_read_or_a_listed_change_missing_refuses
     for late in ("TRUE", "UNKNOWN"):
         found = rule.agreement_problems(_rows("TRUE", late, "FALSE"), truth, "2026-12-21")
         assert "change of 000001.SZ on 2026-12-22" in found[0]
-    assert rule.agreement_problems(_rows(), truth, "2026-12-21")      # nothing compared is not agreement
+    for nothing in (_rows(), _rows("TRUE", symbol="600001.SH")):      # nothing compared is not agreement
+        assert rule.agreement_problems(nothing, _truth(True), "2026-12-21") == [
+            "there is nothing to compare with the last complete read"]
 
 
 def _lists(*taken_and_name, symbol="000001.SZ"):
@@ -447,6 +449,11 @@ def test_the_eleventh_session_and_a_register_that_lost_a_change_refuse(market):
     market.read_register("20261221", "2026-12-20T21:00:30+00:00",
                          extra=[("000002", "2026-12-18", "万科", "万科A")])
     _refused(market, "lacks 1 changes")
+    # the read before may lack the same change: every earlier read counts
+    market.read_register("20261220", "2026-12-19T21:00:30+00:00",
+                         extra=[("000002", "2026-12-17", "万科", "万科B")])
+    market.read_register("20261221", "2026-12-20T21:00:30+00:00")
+    _refused(market, "lacks 1 changes")
 
 
 def test_forward_rows_that_contradict_the_last_read_refuse(market):
@@ -552,6 +559,30 @@ def test_a_publish_that_is_stopped_leaves_the_last_reads_table(market, at, how):
     assert market.files() == market.last_read
 
 
+def test_a_change_the_last_read_lists_for_a_later_session_is_taken_over(market):
+    """The table in force already has a span that begins inside the interruption."""
+    market.read_register("20261222", READ, extra=[("000002", "2026-12-22", "万科", "ST万科")])
+    market.st31.cmd_publish(argparse.Namespace(as_of="2026-12-21"))
+    market.last_read = market.files()
+    market.notice("000002.SZ", "2026-12-21", "关于公司股票被实施其他风险警示的公告")
+    lists = market.pit / "_st_forward/instrument_snapshots"
+    for path in lists.iterdir():                           # the list of 12-23 05:05 shows the new name
+        frame = pd.read_parquet(path)
+        frame.loc[frame["symbol"].eq("000002.SZ"), "name"] = "ST万科"
+        frame.to_parquet(path)
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={"000002.SZ": "ST万科"})
+    assert market.publish() == 0
+    assert [market.st("000002.SZ", d) for d in ("2026-12-21", "2026-12-22", "2026-12-23")] == [False, True, True]
+
+
+def test_a_second_row_for_one_security_and_session_refuses(market):
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22")
+    assert market.publish() == 0
+    book = market.journal()
+    book.assign(quality_status=rule.CONFIRMED).to_parquet(market.cmd.JOURNAL)  # judged before its time
+    _refused(market, "two rows for one security and session")
+
+
 def test_a_publish_that_breaks_half_way_leaves_the_old_table(market, monkeypatch):
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
     real = rule.splice
@@ -592,6 +623,7 @@ def test_a_shanghai_row_of_the_last_table_that_is_no_longer_computed_refuses(mar
 def test_the_register_confirms_and_the_next_interruption_counts_anew(market):
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
     assert market.publish() == 0
+    assert market.cmd.cmd_reconcile(None) == 0 and market.status()["state"] == "IN_USE"   # no new read yet
     market.read_register("20261225", "2026-12-24T21:00:30+00:00")
     market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24")
     assert market.reconcile() == 0
