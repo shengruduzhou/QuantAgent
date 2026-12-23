@@ -2,7 +2,7 @@
 """Whole-market end-of-day snapshot: raw payload, bars, dated evidence, manifest.
 
   capture    take tonight's quotes (~15 requests), validate, publish one session;
-  reconcile  compare a published session with TickFlow bars (rule ENG_EOD3) and
+  reconcile  compare a published session with TickFlow bars (rule ENG_EOD4) and
              append the result to the ledger;
   status     published sessions and the acceptance state derived from the ledger.
 
@@ -18,7 +18,7 @@ Layout under ``runtime/data/u0/eod_snapshots/``:
 
 A published session is immutable: rerunning verifies its hashes and makes no
 request. The vendor's answers are stored before anything is judged, because a
-session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD3 is
+session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD4 is
 ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
@@ -247,7 +247,7 @@ def publish(snapshot: eod.Snapshot, session: pd.Timestamp, raw: Path, universe: 
            "raw_capture": str(raw.relative_to(U0) if raw.is_relative_to(U0) else raw),
            "raw_manifest_sha256": _sha(raw / "manifest.json"), "files": files,
            "universe": universe, "validation": snapshot.report,
-           "panel_use": "FORBIDDEN until ENG_EOD3 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
+           "panel_use": "FORBIDDEN until ENG_EOD4 is ACCEPTED and this session passed it"}, tmp / "manifest.json")
     os.rename(tmp, folder)          # fails if the session already exists: immutable
     return folder
 
@@ -372,7 +372,7 @@ def acceptance_state() -> dict:
 
 
 def passing_sessions(sessions) -> dict[pd.Timestamp, dict]:
-    """Those of ``sessions`` that passed ENG_EOD3 themselves and still do when measured again."""
+    """Those of ``sessions`` that passed ENG_EOD4 themselves and still do when measured again."""
     entries, damaged = _ledger()
     return {} if damaged else eod_reconcile.passing_sessions(entries, _hashes(), measure_again, sessions)
 
@@ -416,7 +416,7 @@ def _staged(staging: Path) -> tuple[pd.DataFrame, frozenset[str]]:
 
 
 def measure(session: pd.Timestamp, staging: Path) -> dict:
-    """ENG_EOD3 for one published session, from the files as they are now."""
+    """ENG_EOD4 for one published session, from the files as they are now."""
     start, end = staging_window(staging)
     if not start < session <= end:
         # Names without a bar would look absent from TickFlow, and a failure is permanent.
@@ -424,8 +424,10 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     bars, asked = _staged(staging)
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
+    manifest = json.loads((_root() / "published" / f"{session.date()}" / "manifest.json").read_text())
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
+        missing=manifest["validation"]["missing_live"],
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
     return {**result, "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
 
@@ -439,8 +441,14 @@ def measure_again(entry: dict) -> dict | None:
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
-    result = {**measure(pd.Timestamp(args.session), Path(args.bars).resolve()),
+    session = pd.Timestamp(args.session)
+    result = {**measure(session, Path(args.bars).resolve()),
               "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    sessions = open_sessions()
+    due = sessions[sessions > session][:1] + pd.Timedelta(hours=9)
+    if result["instrument_list"] is None and (due > dt.datetime.now(CST).replace(tzinfo=None)).any():
+        raise SystemExit("the instrument list taken after the close is not here yet: it dates the day's "
+                         "new listings, and a failure is permanent")
     path = _ledger_path()
     path.parent.mkdir(exist_ok=True)
     cut = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")

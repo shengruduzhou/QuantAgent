@@ -523,7 +523,8 @@ def test_the_streamed_panel_equals_a_plain_concatenation(lake, tmp_path, batch):
         lake.write_panel(lake.U0 / "panel/daily_bars_raw.parquet", certified.tail(1), tmp_path / "q.parquet")
 
 
-def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30",)):
+def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30",),
+                   entry={"first_day_only_in_tickflow": []}):
     """Published snapshots carrying the real 07-29 values; ``passed`` have a full pass of their own."""
     import u0_eod_snapshot as eod_script
 
@@ -533,7 +534,7 @@ def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30
     convention = {"SZ_Main": "including_after_hours", "STAR": "excluding_after_hours", "BSE": "including_after_hours"}
     monkeypatch.setattr(eod_script, "acceptance_state", lambda: {"state": state})
     monkeypatch.setattr(eod_script, "passing_sessions", lambda sessions: {
-        pd.Timestamp(d): {"convention": convention} for d in passed if pd.Timestamp(d) in sessions})
+        pd.Timestamp(d): {"convention": convention, **entry} for d in passed if pd.Timestamp(d) in sessions})
     monkeypatch.setattr(eod_script, "published_sessions", lambda: [pd.Timestamp(d) for d in days])
     monkeypatch.setattr(eod_script, "load_published", lambda session: (bars.assign(trade_date=session), None))
 
@@ -541,7 +542,7 @@ def _snapshot_days(monkeypatch, state, passed=("2026-07-30",), days=("2026-07-30
 def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "NOT_ACCEPTED")
-    with pytest.raises(SystemExit, match="ENG_EOD3"):
+    with pytest.raises(SystemExit, match="ENG_EOD4"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
     with pytest.raises(SystemExit, match="go together"):
         assemble(lake, monkeypatch, "--snapshot-through", "2026-07-30")
@@ -553,7 +554,7 @@ def test_snapshot_bars_are_off_by_default_and_refused_before_acceptance(lake, mo
 def test_acceptance_does_not_admit_a_session_without_its_own_pass(lake, monkeypatch):
     stage(lake)
     _snapshot_days(monkeypatch, "ACCEPTED", passed=("2026-07-30",), days=("2026-07-30", "2026-07-31"))
-    with pytest.raises(SystemExit, match=r"no full ENG_EOD3 pass for \['2026-07-31'\]"):
+    with pytest.raises(SystemExit, match=r"no full ENG_EOD4 pass for \['2026-07-31'\]"):
         assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-31")
 
 
@@ -568,6 +569,27 @@ def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypat
     rows = pd.read_parquet(folder / "extension_rows.parquet").set_index(["symbol", "trade_date"])["volume"].unstack()
     dropped = rows[pd.Timestamp(THROUGH)] - rows[pd.Timestamp("2026-07-30")]
     assert dropped.to_dict() == {"000655.SZ": 0.0, "688244.SH": 100.0, "920792.BJ": 0.0}
+
+
+def test_a_first_day_the_snapshot_missed_comes_from_tickflow(lake, monkeypatch):
+    stage(lake)
+    path = lake.U0 / "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet"
+    listed = pd.read_parquet(path)
+    pd.concat([listed, listed.tail(1).assign(symbol="688825.SH", listing_date=pd.Timestamp("2026-07-30"))]).to_parquet(path)
+    ledger = lake.staging_dir(pd.Timestamp(THROUGH)).with_name(f"{lake.staging_dir(pd.Timestamp(THROUGH)).name}_ledger.csv")
+    ledger.write_text(ledger.read_text() + "688825.SH,EMPTY\n")                       # not listed by 07-29
+    later = lake.U0 / "bars/tickflow_ext_20260720_20260730"
+    later.mkdir()
+    bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
+    bar = bars[bars["symbol"].eq("688244.SH") & bars["trade_date"].eq(THROUGH)].assign(symbol="688825.SH")
+    pd.concat([bar.assign(trade_date=pd.Timestamp(d)) for d in ("2026-07-30", "2026-07-31")]).to_parquet(
+        later / "sym_688825_SH.parquet")
+    _snapshot_days(monkeypatch, "ACCEPTED", entry={
+        "first_day_only_in_tickflow": ["688825.SH"], "bars": str(later)})
+    _, folder, manifest = assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
+    rows = pd.read_parquet(folder / "extension_rows.parquet").set_index("symbol").loc[["688825.SH"]]
+    assert rows["serving_provider"].tolist() == ["tickflow"] and rows["trade_date"].tolist() == [pd.Timestamp("2026-07-30")]
+    assert manifest["names_without_any_bar"] == [] and "688825.SH" not in manifest["unexplained_sessions_by_name"]
 
 
 # -- 688806.SH: the certified panel holds its volume 100 times too high ----------------------

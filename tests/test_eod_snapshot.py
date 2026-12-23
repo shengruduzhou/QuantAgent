@@ -704,7 +704,7 @@ def test_non_sessions_do_nothing_and_network_needs_confirmation(script, monkeypa
     assert not (script._root() / "published").exists()
 
 
-# -- ENG_EOD2 ---------------------------------------------------------------
+# -- ENG_EOD4 ---------------------------------------------------------------
 @pytest.fixture
 def pair():
     """(snapshot, TickFlow window, keyword evidence) that agree completely."""
@@ -715,6 +715,7 @@ def pair():
     halted = snapshot.evidence.loc[snapshot.evidence["trading_status"].eq("HALTED"), "symbol"]
     evidence = snapshot.evidence
     instruments = pd.DataFrame({"symbol": evidence["symbol"], "name": evidence["security_name"],
+                                "listing_date": pd.Timestamp("2010-01-04"),
                                 "vendor_limit_up": evidence["limit_up"], "vendor_limit_down": evidence["limit_down"]})
     register = {x: sorted(s for s in halted if s.endswith(x)) for x in ("SH", "SZ")}
     return snapshot, pd.concat([earlier, bars], ignore_index=True), {"register": register, "instruments": instruments}
@@ -791,6 +792,32 @@ def test_presence_is_compared_both_ways(pair):
     result = compare(pair, bars[~today(bars, "600519.SH")])
     assert result["only_snapshot"] == ["600519.SH"] and result["passed"]
     assert compare(pair, bars[bars["trade_date"].lt(SESSION)])["passed"] is False
+
+
+def _listed(pair, symbol="688900.SH", listing="2026-12-22"):
+    """``symbol`` trades in TickFlow only; the closing list dates its listing. Zero-volume
+    rows precede it, as they do for the BSE's new names."""
+    window, extra = pair[1], pair[2]
+    bar = window[today(window, "600519.SH")].assign(symbol=symbol)
+    idle = bar.assign(trade_date=pd.Timestamp("2026-12-21"), volume=0.0, amount=0.0)
+    row = extra["instruments"].head(1).assign(symbol=symbol, listing_date=pd.Timestamp(listing))
+    return pd.concat([window, idle, bar], ignore_index=True), pd.concat([extra["instruments"], row], ignore_index=True)
+
+
+def test_a_first_trading_day_only_tickflow_has_is_named_and_not_a_failure(pair):
+    bars, instruments = _listed(pair)
+    result = compare(pair, bars, instruments=instruments)
+    assert result["first_day_only_in_tickflow"] == ["688900.SH"] and result["only_tickflow"] == []
+    assert result["passed"] and result["full"]
+    traded_before = bars.assign(volume=bars["volume"].clip(lower=1.0))
+    late = _listed(pair, listing="2026-12-21")[1]
+    for case in ({"bars": traded_before, "instruments": instruments},       # it traded before its "first" day
+                 {"bars": bars, "instruments": late},                       # listed the day before: a lost name
+                 {"bars": bars, "instruments": pair[2]["instruments"]},     # no list dates it
+                 {"bars": bars, "instruments": instruments, "missing": ["688900.SH"]}):  # asked for in vain
+        result = compare(pair, **case)
+        assert result["only_tickflow"] == ["688900.SH"] and not result["checks"]["E3_presence"]
+        assert result["first_day_only_in_tickflow"] == []
 
 
 def test_the_registered_thresholds():
@@ -997,6 +1024,29 @@ def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, 
     assert script.passing_sessions([SESSION]) == {}
     assert run(script, monkeypatch, *argv) == 5                                     # the new result is kept whole
     assert path.read_bytes().startswith(whole + half + b"\n") and len(script._ledger()[0]) == 2
+
+
+def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, monkeypatch, pair):
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    staging = _staging(script, "tickflow_ext_20260720_20261222", _listed(pair)[0])
+    argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
+    _online(script, monkeypatch, None, clock="2026-12-23T08:59:00+08:00")
+    with pytest.raises(SystemExit, match="is not here yet"):
+        run(script, monkeypatch, *argv)
+    assert not script._ledger_path().exists()
+    _online(script, monkeypatch, None, clock="2026-12-23T09:01:00+08:00")          # it never came: not full
+    assert run(script, monkeypatch, *argv) == 4 and not script._ledger()[0][0]["full"]
+
+
+def test_a_name_the_capture_asked_for_in_vain_is_not_a_first_day(script, monkeypatch, pair):
+    bars, instruments = _listed(pair)
+    argv, _ = _reconciled(script, monkeypatch, (pair[0], bars, {**pair[2], "instruments": instruments}))
+    assert script._ledger()[0][0]["first_day_only_in_tickflow"] == ["688900.SH"]
+    path = script._root() / "published/2026-12-22/manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["validation"]["missing_live"] = {"688900.SH": "NOT_RETURNED"}
+    path.write_text(json.dumps(manifest))
+    assert run(script, monkeypatch, *argv) == 4 and script._ledger()[0][1]["only_tickflow"] == ["688900.SH"]
 
 
 def test_status_shows_when_reconciling_has_stopped(script, monkeypatch, capsys, pair):

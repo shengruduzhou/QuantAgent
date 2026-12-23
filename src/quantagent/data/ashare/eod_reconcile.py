@@ -1,7 +1,7 @@
-"""ENG_EOD3: does the Tencent EOD snapshot reproduce TickFlow daily bars?
+"""ENG_EOD4: does the Tencent EOD snapshot reproduce TickFlow daily bars?
 
 Thresholds and the acceptance rule are pre-registered in
-``docs/research/preregistrations/ENG_EOD3_preregistration.md`` and must not be
+``docs/research/preregistrations/ENG_EOD4_preregistration.md`` and must not be
 edited here without a new registration.
 
 ``reconcile_session`` only measures: it returns complete name lists and counts.
@@ -19,7 +19,7 @@ from quantagent.data.ashare.eod_snapshot import (
     HALTED, TRADED_THEN_HALTED, name_marks, previous_close_off_limits)
 from quantagent.data.ashare.symbols import ALL_BOARDS, identify
 
-RULE_ID = "ENG_EOD3"
+RULE_ID = "ENG_EOD4"
 PRICE_TOLERANCE = 0.005
 VOLUME_TOLERANCE_SHARES = 100.0
 AMOUNT_TOLERANCE_CNY = 10_000.0
@@ -38,13 +38,15 @@ def _differs(left: pd.Series, right: pd.Series) -> pd.Series:
 
 
 def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.DataFrame,
-                      asked: Iterable[str], *, register: Mapping[str, Iterable[str]] | None = None,
+                      asked: Iterable[str], *, missing: Iterable[str] = (),
+                      register: Mapping[str, Iterable[str]] | None = None,
                       instruments: pd.DataFrame | None = None) -> dict[str, Any]:
     """Compare one session.
 
     ``bars`` is TickFlow's window, earlier sessions included (they carry the previous
     close). ``asked`` is every name it answered for: it separates "no bar for this
-    session" from "never asked". ``register`` maps an exchange suffix to the names its
+    session" from "never asked". ``missing`` is what the capture asked for in vain.
+    ``register`` maps an exchange suffix to the names its
     halt register shows for the session, delisted names removed; an exchange that was
     not read is absent. ``instruments`` is TickFlow's list taken after the close.
     """
@@ -53,7 +55,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         raise ValueError(f"one session expected, got {sorted(sessions)}")
     session = sessions.pop()
     dates = pd.to_datetime(bars["trade_date"])
-    before = bars[dates < session].sort_values("trade_date").groupby("symbol")["close"].last()
+    # The BSE's new names have rows without a trade for weeks before they are listed.
+    before = bars[(dates < session) & bars["volume"].gt(0)].sort_values("trade_date").groupby("symbol")["close"].last()
     bars = bars[dates.eq(session) & bars["volume"].gt(0)]
     if bars["symbol"].duplicated().any():
         raise ValueError("duplicate TickFlow bars for the session")
@@ -68,6 +71,10 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     states = evidence.set_index("symbol")["trading_status"]
     halted = set(states.index[states.eq(HALTED)])
     live = set(states.index)
+    listed_today: set[str] = set() if instruments is None else set(instruments.loc[
+        pd.to_datetime(instruments["listing_date"]).eq(session), "symbol"]) - set(before.index)
+    only_tickflow = set(bars["symbol"]) - set(snapshot["symbol"]) - halted
+    unknown_that_evening = only_tickflow & listed_today - live - set(missing)
     limits, risk = _limits_and_names(evidence, instruments)
     limit_bad = set(limits.index[limits["differs"].astype(bool)])
     previous = both.set_index("symbol")["prev_close"].to_frame("prev_close").join(before.rename("before"))
@@ -85,7 +92,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
         "quantity_mismatch": sorted(both.loc[quantity_bad, "symbol"]),
         "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),
-        "only_tickflow": sorted(set(bars["symbol"]) - set(snapshot["symbol"]) - halted),
+        "only_tickflow": sorted(only_tickflow - unknown_that_evening),
+        "first_day_only_in_tickflow": sorted(unknown_that_evening),
         "halted": sorted(halted), "halted_compared": len(halted & asked),
         "halted_with_bar": sorted(halted & set(bars["symbol"])),
         "traded_then_halted": sorted(states.index[states.eq(TRADED_THEN_HALTED)]),

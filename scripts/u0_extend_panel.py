@@ -59,6 +59,7 @@ from quantagent.data.ashare.acquire import (  # noqa: E402
     ProviderSpec,
     completed_symbols,
     load_partitions,
+    partition_path,
     trading_day_cutoff,
     write_run_manifest,
 )
@@ -343,26 +344,28 @@ def load_corrections() -> pd.DataFrame:
 
 
 def snapshot_rows(through: pd.Timestamp, snapshot_through: pd.Timestamp,
-                  sessions: pd.DatetimeIndex) -> pd.DataFrame:
-    """Published EOD snapshots after ``through``.
+                  sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
+    """(published EOD snapshots after ``through``, TickFlow's first-day bars they could not have).
 
-    Refused unless ENG_EOD3 is ACCEPTED now and every one of these sessions has its
+    Refused unless ENG_EOD4 is ACCEPTED now and every one of these sessions has its
     own full pass: acceptance bounds the failure rate per day only below 14%.
     """
     import u0_eod_snapshot as eod_script
 
     state = eod_script.acceptance_state()
     if state["state"] != "ACCEPTED":
-        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD3 is {state}")
+        raise SystemExit(f"--allow-snapshot-bars refused: ENG_EOD4 is {state}")
     wanted = sessions[(sessions > through) & (sessions <= snapshot_through)]
     if not len(wanted):
         raise SystemExit("--snapshot-through adds no session")
     passed = eod_script.passing_sessions(wanted)
     unproven = [str(d.date()) for d in wanted if d not in passed]
     if unproven:
-        raise SystemExit(f"no full ENG_EOD3 pass for {unproven}")
-    return pd.concat([align_to_tickflow(eod_script.load_published(d)[0], passed[d]["convention"])
-                      for d in wanted], ignore_index=True)
+        raise SystemExit(f"no full ENG_EOD4 pass for {unproven}")
+    listed = [pd.read_parquet(partition_path(Path(passed[d]["bars"]), s))[lambda bars: bars["trade_date"].eq(d)]
+              for d in wanted for s in passed[d]["first_day_only_in_tickflow"]]
+    return (pd.concat([align_to_tickflow(eod_script.load_published(d)[0], passed[d]["convention"])
+                       for d in wanted], ignore_index=True), listed)
 
 
 def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
@@ -377,7 +380,7 @@ def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
     if snapshot is not None:
         for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
             seams.append(SourceBoundary(symbol, str(first.date()), "tickflow", "tencent_eod_snapshot",
-                                        "explicit --allow-snapshot-bars; ENG_EOD3 full pass"))
+                                        "explicit --allow-snapshot-bars; ENG_EOD4 full pass"))
     return pd.DataFrame([{k: v for k, v in asdict(s).items() if k != "metrics"} for s in seams],
                         columns=["symbol", "boundary_date", "provider_before", "provider_after", "reason"])
 
@@ -541,6 +544,11 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_bar = partitions["symbol"].map(ends["trade_date"])
     new = partitions[(last_bar.isna() | (partitions["trade_date"] > last_bar))
                      & ~partitions["symbol"].isin(broken["symbol"])]
+    snapshot, end = None, through
+    if args.allow_snapshot_bars:
+        end = pd.Timestamp(args.snapshot_through)
+        snapshot, first_days = snapshot_rows(through, end, sessions)
+        new = pd.concat([new, *first_days], ignore_index=True)
     history = load_history(U0)
     new = new.assign(shares_check=check_volume(new, history))
     # Every name that traded by the end of the share table needs a count from it.
@@ -553,11 +561,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     above_forward = above[above["trade_date"].ge(FORWARD_START)]      # older rows are listed, not blocking
     good = good.assign(serving_provider="tickflow",
                        available_at=good["trade_date"].dt.strftime("%Y-%m-%d ") + AVAILABLE_AT_CST)
-    snapshot = None
-    end = through
-    if args.allow_snapshot_bars:
-        end = pd.Timestamp(args.snapshot_through)
-        snapshot = snapshot_rows(through, end, sessions)
+    if snapshot is not None:
         snapshot = snapshot[~snapshot["symbol"].isin(broken["symbol"])].assign(serving_provider="tencent_eod_snapshot")
         good = pd.concat([good, snapshot[good.columns]], ignore_index=True)
 
@@ -675,7 +679,7 @@ def main() -> int:
     assemble.add_argument("--through", required=True)
     assemble.add_argument("--allow-partial", action="store_true", help="delta-only preview; never a full panel")
     assemble.add_argument("--allow-snapshot-bars", action="store_true",
-                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD3 ACCEPTED)")
+                          help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD4 ACCEPTED)")
     assemble.add_argument("--snapshot-through", default=None)
     assemble.set_defaults(func=cmd_assemble)
     args = parser.parse_args()
