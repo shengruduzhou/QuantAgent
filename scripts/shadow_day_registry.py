@@ -62,9 +62,9 @@ def verify_chain() -> tuple[bool, int]:
     for line in LEDGER.read_text().strip().splitlines():
         try:
             rec = json.loads(line)
-        except ValueError:                    # torn by a kill or a full disk
+            claimed = rec.pop("record_hash")
+        except (ValueError, KeyError, AttributeError):    # torn by a kill or a full disk
             return False, n
-        claimed = rec.pop("record_hash")
         if rec.get("prev_hash") != prev:
             return False, n
         payload = json.dumps(rec, sort_keys=True, ensure_ascii=False)
@@ -75,14 +75,16 @@ def verify_chain() -> tuple[bool, int]:
 
 
 def ledger_records() -> list[tuple[int, dict]]:
-    """Readable ledger lines with their position. A torn line is left out here;
-    ``verify_chain`` reports the chain as broken for it, which invalidates every day."""
+    """Ledger lines with their position. A torn line has the kind ``unreadable_ledger_line``:
+    it may have been the record of an early unblinding, and ``verify_chain`` reports the
+    chain as broken for it, which invalidates every day."""
     out = []
     for idx, line in enumerate(LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []):
         try:
-            out.append((idx, json.loads(line)))
+            record = json.loads(line)
         except ValueError:
-            continue
+            record = None
+        out.append((idx, record if isinstance(record, dict) else {"kind": "unreadable_ledger_line"}))
     return out
 
 
@@ -254,6 +256,8 @@ def write_certificate(reg: dict) -> None:
         decision = "FROZEN_BLIND_PAPER_NOT_READY_LEDGER"
     elif not reg["fidelity_certificate_passes"]:
         decision = "FROZEN_BLIND_PAPER_NOT_READY_DATA"
+    elif len(valid) < REQUIRED_DAYS:
+        decision = "FROZEN_BLIND_PAPER_NOT_READY_DAYS"
     cert = {
         "generated": datetime.now().isoformat(), "experiment": "H-030 Track F1",
         "dates": valid,
@@ -277,9 +281,11 @@ def write_certificate(reg: dict) -> None:
     }
     (ROOT / "shadow_test_certificate.json").write_text(json.dumps(cert, indent=2))
     md = [f"# shadow_test_report — {decision}\n",
-          f"\nSeven valid operational days: {', '.join(valid)}\n",
-          f"\nLedger chain VALID across {reg['ledger_records_total']} records; ",
-          f"fidelity certificate {reg['certificate_sha256'][:16]} passes.\n",
+          f"\n{len(valid)} of {REQUIRED_DAYS} valid operational days: {', '.join(valid) or 'none'}\n",
+          f"\nLedger chain {'VALID' if reg['ledger_chain_valid'] else 'BROKEN'} "
+          f"across {reg['ledger_records_total']} records; ",
+          f"fidelity certificate {(reg['certificate_sha256'] or 'missing')[:16]} "
+          f"{'passes' if reg['fidelity_certificate_passes'] else 'does NOT pass'}.\n",
           "\n## Per-day evidence\n\n| date | authoritative | data | orders/fills/enc | failed |\n|---|---|---|---|---|\n"]
     for d in valid:
         r = days[d]
@@ -345,6 +351,8 @@ def main() -> int:
     else:
         write_accumulating_status(reg)
         status = "SHADOW_TEST_ACCUMULATING"
+        if (ROOT / "shadow_test_certificate.json").exists():
+            write_certificate(reg)      # an earlier one must not outlive the days it rests on
     if not args.quiet:
         print(json.dumps({"status": status, "valid_shadow_days": reg["valid_shadow_days"],
                           "valid_dates": reg["valid_dates"],
