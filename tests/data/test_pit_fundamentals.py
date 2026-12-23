@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import sqlite3
 import zlib
 from pathlib import Path
@@ -438,31 +439,77 @@ def _supervisor(tmp_path, log=""):
     return lock, table
 
 
-@pytest.mark.parametrize("now,log,allowed", [
-    ("2026-12-23T05:44:59", "", True),
-    ("2026-12-23T05:45:00", "", False),
-    ("2026-12-23T12:00:00", "=== catchup supervisor end 2026-12-22T13:05:07+09:00 ===\n", False),   # yesterday's
-    ("2026-12-23T14:00:00", "=== catchup supervisor end-incomplete 2026-12-23T13:05:07+09:00 ===\n", False),
-    ("2026-12-23T13:06:00", "=== catchup supervisor end 2026-12-23T13:05:07+09:00 ===\n", True),
-    ("2026-12-26T09:00:00", "", True),                                                             # Saturday
+def _run(start, *lines):
+    return f"=== catchup supervisor start {start}+09:00 (max_iters=8 timeout=10800s) ===\n" + "".join(
+        f"{line}\n" for line in lines)
+
+
+CALENDAR = "evidence refresh calendar rc=0"
+RETRY = "ST register refresh FAILED 2026-12-23T06:30:30+09:00 (see refresh.log) -- asking again in 1800s"
+ITER = "--- iter 1 2026-12-23T06:01:11+09:00: panel_max=2026-12-21 target=2026-12-22 state=BEHIND"
+END = "=== catchup supervisor end 2026-12-23T13:05:07+09:00 ==="
+INCOMPLETE = "=== catchup supervisor end-incomplete 2026-12-23T13:05:07+09:00 ==="
+ABORT = "=== catchup supervisor ABORT 2026-12-23T06:01:13+09:00 ==="
+YESTERDAY = _run("2026-12-22T06:00:01", CALENDAR, ITER.replace("12-23T", "12-22T"), END.replace("12-23T", "12-22T"))
+MORNING = "2026-12-23T06:00:01"
+
+
+@pytest.mark.parametrize("now,held,log,allowed", [
+    # nobody holds the lock
+    ("2026-12-23T05:44:59", False, "", True),
+    ("2026-12-23T05:45:00", False, YESTERDAY, False),
+    ("2026-12-23T12:00:00", False, YESTERDAY, False),
+    ("2026-12-23T13:06:00", False, YESTERDAY + _run(MORNING, CALENDAR, ITER, END), True),
+    ("2026-12-23T14:00:00", False, YESTERDAY + _run(MORNING, CALENDAR, ITER, INCOMPLETE), False),
+    # 2026-12-23 as it happened: the first iteration was logged, then the chain aborted
+    ("2026-12-23T13:45:00", False, YESTERDAY + _run(MORNING, CALENDAR, ITER, ABORT), False),
+    ("2026-12-23T08:00:00", False, YESTERDAY + _run(MORNING, CALENDAR, ABORT), False),
+    ("2026-12-26T09:00:00", False, "", True),                                           # Saturday
+    # a run is going on
+    ("2026-12-23T06:00:02", True, YESTERDAY, False),                                    # start not logged yet
+    ("2026-12-23T06:40:00", True, YESTERDAY + _run(MORNING, CALENDAR, RETRY), False),   # register retries
+    ("2026-12-23T07:00:00", True, YESTERDAY + _run(MORNING, CALENDAR, ITER), True),
+    ("2026-12-23T17:05:00", True, _run(MORNING, ITER, ABORT) + _run("2026-12-23T17:01:00", CALENDAR), False),
+    ("2026-12-23T17:20:00", True, _run(MORNING, ITER, ABORT) + _run("2026-12-23T17:01:00", ITER), True),
+    ("2026-12-23T17:00:59", True, _run(MORNING, ITER, ABORT), False),                   # restarted, not logged
+    ("2026-12-24T02:00:00", True, _run("2026-12-23T17:01:00", ITER), True),             # past midnight
+    ("2026-12-24T05:45:00", True, _run("2026-12-23T17:01:00", ITER), False),            # next morning's stop
+    ("2026-12-24T05:50:00", False, _run("2026-12-24T00:30:00", ITER, END.replace("23T13", "24T04")),
+     False),                                                                            # 06:00 is still to come
 ])
-def test_download_window_is_closed_around_the_morning_job(tmp_path, now, log, allowed):
-    _, table = _supervisor(tmp_path, log)
+def test_download_window_is_closed_while_the_chain_needs_cninfo(tmp_path, now, held, log, allowed):
+    lock, table = _supervisor(tmp_path, log)
+    if held:
+        info = lock.stat()
+        table.write_text(f"1: FLOCK  ADVISORY  WRITE 77 {os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:"
+                         f"{info.st_ino} 0 EOF\n")
     reason = fetch_window.paused_reason(pd.Timestamp(now, tz="Asia/Tokyo").to_pydatetime(),
                                         folder=tmp_path, locks=table)
-    assert (reason is None) is allowed
+    assert (reason is None) is allowed, reason
 
 
-def test_a_held_supervisor_lock_closes_the_window_and_is_never_taken(tmp_path):
-    lock, table = _supervisor(tmp_path)
-    night = pd.Timestamp("2026-12-23T02:00:00", tz="Asia/Tokyo").to_pydatetime()
+def test_a_held_supervisor_lock_is_seen_and_never_taken(tmp_path):
+    lock, table = _supervisor(tmp_path, _run(MORNING, CALENDAR))
+    night = pd.Timestamp("2026-12-24T02:00:00", tz="Asia/Tokyo").to_pydatetime()
     with lock.open() as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert fetch_window.paused_reason(night, folder=tmp_path) == "supervisor lock is held"
+        assert "still needs cninfo" in fetch_window.paused_reason(night, folder=tmp_path)
     assert fetch_window.paused_reason(night, folder=tmp_path) is None
     assert "fcntl" not in Path(fetch_window.__file__).read_text()
-    (tmp_path / ".catchup_supervisor.lock").unlink()
-    assert "cannot read" in fetch_window.paused_reason(night, folder=tmp_path, locks=table)
+
+
+def test_unreadable_supervisor_state_closes_the_window(tmp_path):
+    lock, table = _supervisor(tmp_path, "=== catchup supervisor start garbage ===\n" + ITER + "\n")
+    noon = pd.Timestamp("2026-12-23T12:00:00", tz="Asia/Tokyo").to_pydatetime()
+    ask = lambda locks=table: fetch_window.paused_reason(noon, folder=tmp_path, locks=locks)  # noqa: E731
+    assert "cannot read" in ask()
+    (tmp_path / "catchup_supervisor.log").write_text("nothing here\n")
+    assert "no supervisor run" in ask()
+    (tmp_path / "catchup_supervisor.log").unlink()
+    assert "cannot read" in ask()
+    assert "cannot read" in ask(tmp_path / "absent")
+    lock.unlink()
+    assert "cannot read" in ask()
 
 
 def _fake_host(monkeypatch, answers):

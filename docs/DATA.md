@@ -118,7 +118,9 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   面板层另报差异数，来源是日后更正使某次重述被推迟显示（显示较旧的已公布值，不是前视）。
 
 **下载纪律**：巨潮每晨供 06:00 JST 纸面作业取风险警示证据。`fetch-*` 限 8 线程、4 份/秒；工作日 05:45 自停，
-直到 `catchup_supervisor.log` 出现当日 `=== catchup supervisor end` 才恢复；只读 `/proc/locks`，不去占锁。
+直到当日晨链（05:45 之后启动的最新一段日志）用完巨潮才恢复：出现 `--- iter `（之后只读 TickFlow、东财和本地文件）或 `end`。
+该段以 `ABORT`/`end-incomplete` 结束表示可能有人重启，继续暂停；晨链持锁但尚未到 `--- iter `（含 ST 登记重试）时任何时刻都暂停；
+只读 `/proc/locks`，不去占锁。
 首个 403/429 或连续 5 次失败即停并写 `_raw/HOST_REFUSED.json`，须人工查看后删除才能再下载。
 
 ```bash
