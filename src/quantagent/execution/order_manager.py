@@ -574,8 +574,16 @@ class OrderManager:
         combined round-lot-plus-residual liquidation (for example 250 shares on
         a 100-share-increment board).  Partial odd-lot splitting remains blocked.
         """
+        # A broker that can look one symbol up is asked for that position only;
+        # otherwise every position is read, as a venue query returns them. Either
+        # way the answer is the broker's state and must name this symbol.
+        lookup = getattr(self.broker, "query_position", None)
         try:
-            positions = self.broker.query_positions()
+            if callable(lookup):
+                found = lookup(symbol)
+                positions = [] if found is None else [found]
+            else:
+                positions = self.broker.query_positions()
         except Exception:
             return False
         for position in positions:

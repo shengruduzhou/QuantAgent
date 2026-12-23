@@ -105,6 +105,14 @@ class VirtualBroker(BrokerBase):
     def query_positions(self) -> list[Position]:
         return list(self.ledger.snapshot())
 
+    def query_position(self, symbol: str) -> Position | None:
+        """The entry ``query_positions`` lists for ``symbol``, without the walk.
+
+        The ledger keeps an entry for every symbol ever held, so a walk per sell
+        order grew with the length of the run.
+        """
+        return self.ledger.positions.get(str(symbol))
+
     def query_account_value(self) -> float:
         position_value = sum((p.available_shares + p.frozen_shares) * p.avg_cost for p in self.ledger.snapshot())
         return float(self.ledger.cash + position_value)

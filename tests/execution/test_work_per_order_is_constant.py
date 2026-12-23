@@ -2,7 +2,8 @@
 
 ``mirror_open`` / ``mirror_event`` copied the whole event history twice per call
 to learn whether an event had been recorded, so a 65,616-order book spent half
-of its time copying tuples. These tests count the elements visited in every
+of its time copying tuples; the full-liquidation proof walked every symbol ever
+held to look at one. These tests count the elements visited in every
 container that grows with a run (history, orders, records, positions, fills,
 claims); a clock would make them flaky.
 """
@@ -14,6 +15,9 @@ import pytest
 from quantagent.domain.ledger import CanonicalLedger, LineageCollision, mirror_event, mirror_open
 from quantagent.domain.lineage import Lineage
 from quantagent.domain.orders import Fill, OrderBook, OrderEventType, OrderIntent, Side, Signal
+from quantagent.execution.broker_base import BrokerBase, Order, OrderSide, OrderStatus, OrderType, Position
+from quantagent.execution.order_manager import OrderManager
+from quantagent.execution.virtual_broker import VirtualBroker
 
 RUN = Lineage(strategy_version_id="sv_work", run_id="run_work")
 SESSION = "2024-03-04"
@@ -104,3 +108,82 @@ def test_the_count_still_refuses_a_second_opening():
         mirror_open(book, ledger, _intent(7), trade_date=SESSION)
     assert ledger.head_hash == head
     assert len(ledger) == len(book.events()) == 150
+
+
+class _ListOnlyBroker(BrokerBase):
+    """A venue that can only list its positions (the QMT and paper shape)."""
+
+    def __init__(self, inner: VirtualBroker) -> None:
+        self.inner = inner
+
+    def submit(self, order): return self.inner.submit(order)
+    def cancel(self, client_order_id): return self.inner.cancel(client_order_id)
+    def query_order(self, client_order_id): return self.inner.query_order(client_order_id)
+    def query_positions(self): return self.inner.query_positions()
+    def query_account_value(self): return self.inner.query_account_value()
+    def on_trade(self, callback): self.inner.on_trade(callback)
+
+
+def _sell(symbol: str, quantity: int, number: int) -> Order:
+    return Order(client_order_id=f"c{number}", symbol=symbol, side=OrderSide.SELL, quantity=quantity,
+                 order_type=OrderType.LIMIT, price=10.0, signal_id=f"s{number}",
+                 timestamp="2024-03-04T10:00:00+08:00")
+
+
+def _held(tmp_path, names: int) -> VirtualBroker:
+    broker = VirtualBroker(audit_log_dir=tmp_path)
+    broker.ledger.positions = {
+        f"{600000 + n}.SH": Position(f"{600000 + n}.SH", 250, 0, 10.0) for n in range(names)
+    }
+    broker.set_market_state([{"symbol": s, "volume": 1e9, "trade_date": SESSION} for s in broker.ledger.positions])
+    return broker
+
+
+def test_simulated_order_work_does_not_grow_with_the_run(tmp_path):
+    """Whole submit path (claims, risk, ledger, venue), full liquidations of a 400-name account."""
+    broker, visits = _held(tmp_path, 400), Visits()
+    manager = OrderManager(broker=broker, lineage=RUN)
+    for owner, name in ((manager.book, "_events"), (manager.book, "_orders"), (manager.canonical, "_records"),
+                        (manager.claims, "_claims"), (manager, "_wire"), (manager, "_client_order_ids"),
+                        (manager, "counts_today"), (broker, "orders"), (broker, "market_state"),
+                        (broker.ledger, "positions"), (broker.ledger, "fills")):
+        setattr(owner, name, visits.watch(getattr(owner, name)))
+
+    per_order = []
+    for number, symbol in enumerate(tuple(broker.ledger.positions)):
+        before = visits.count
+        state = manager.submit_orders([_sell(symbol, 250, number)])[0]
+        per_order.append(visits.count - before)
+        assert state.status is OrderStatus.FILLED
+
+    # The first order of a session seeds the per-symbol counters from the book.
+    assert max(per_order[1:]) == min(per_order[1:]) == 0, f"visits per order grew: {per_order[:4]} ... {per_order[-3:]}"
+
+
+@pytest.mark.parametrize("wrap", [lambda broker: broker, _ListOnlyBroker], ids=["lookup", "list_only"])
+@pytest.mark.parametrize("available, frozen, quantity, proven", [
+    (250, 0, 250, True), (37, 0, 37, True),
+    (250, 0, 150, False),      # partial odd lot
+    (250, 100, 250, False),    # T+1 shares remain
+    (0, 0, 0, False), (0, 250, 250, False),
+])
+def test_full_liquidation_proof_is_the_same_for_both_broker_shapes(tmp_path, wrap, available, frozen, quantity, proven):
+    broker = _held(tmp_path, 5)
+    broker.ledger.positions["600003.SH"] = Position("600003.SH", available, frozen, 10.0)
+    manager = OrderManager(broker=wrap(broker), lineage=RUN)
+    assert manager._is_proven_full_liquidation("600003.SH", quantity) is proven
+    assert manager._is_proven_full_liquidation("000001.SZ", 250) is False, "never held"
+
+
+def test_full_liquidation_proof_fails_closed(tmp_path, monkeypatch):
+    broker = _held(tmp_path, 2)
+    manager = OrderManager(broker=broker, lineage=RUN)
+    # An entry filed under another symbol proves nothing about this one.
+    broker.ledger.positions["600001.SH"] = Position("600000.SH", 250, 0, 10.0)
+    assert manager._is_proven_full_liquidation("600001.SH", 250) is False
+
+    def broken(symbol):
+        raise ConnectionError("venue away")
+
+    monkeypatch.setattr(broker, "query_position", broken)
+    assert manager._is_proven_full_liquidation("600000.SH", 250) is False
