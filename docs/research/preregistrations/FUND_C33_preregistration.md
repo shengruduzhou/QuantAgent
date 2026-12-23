@@ -9,40 +9,45 @@ E1_ECON_C32 需要真实超额 12–15 pp 才有 80% 功效，所以没有结论
 
 **H1（单侧，方向先定）**：由 E/P、ROE、盈利变化三项等权组成的 composite，在月频、long-only、行业×市值平衡、约 480 只的组合里，
 相对**同一可选宇宙、同一行业×市值平衡、同一成本模型**的基准，净主动收益 > 0。只有一个假设、一个配置、一个主终点（§5）。其余全部是次要结果，不能改变裁决。
+它是**在已被看过的样本上的预注册估计**，不是独立检验（§7）。
 
 ## 2. Composite：固定、等权、不拟合
 
-| 特征（`slow_characteristics.py` 列名） | 符号 | 用到的财报字段 |
-|---|---|---|
-| `earnings_yield_ttm`：TTM 归母净利 / 总市值；亏损为负值，照常排序 | + | net_profit_parent |
-| `roe_ttm`：TTM 归母净利 / 平均归母净资产 | + | net_profit_parent, equity_parent |
-| `profit_change_1y_to_assets`：TTM 净利同比变化 / 一年前总资产 | + | net_profit_parent, total_assets |
+`NP_q` = 单季归母净利 = 年初至报告期末累计数 − 同一会计年度上一季的累计数（一季报取其本身）。`q` = 信号日可见的最新报告期；`q−1`、`q−4`、`q−5` 按季倒数。
 
-总市值改用带日期的 `share_capital`（`shares_asof(total_shares)` × 当日原始收盘价），不用实收资本推算。
-打分：每个信号日在 §4 的单元内把每项换成 `(rank−0.5)/n−0.5`，取均值；三项至少有两项才有分，否则不进**两本书**。
+| 特征 | 符号 | 需要的读数 |
+|---|---|---|
+| `earnings_yield_q` = NP_q / 信号日总市值；亏损为负值，照常排序 | + | 净利：q、q−1 |
+| `roe_q` = NP_q / 上一季末归母净资产（须 > 0） | + | 净利同上；净资产：q−1 |
+| `roa_change_4q` = NP_q / 总资产(q−1) − NP_{q−4} / 总资产(q−5) | + | 净利：q、q−1、q−4、q−5；总资产：q−1、q−5 |
+
+- 每个数都取**首次公告的值**，且其 `available_at` ≤ 信号日；日后重述的值主检验不用。缺一个读数即该项缺失，不得用 TTM、供应商流量或更早的报告代替。
+  最新报告期距信号日超过 300 天 ⇒ 三项缺失。
+- 总市值 = `shares_asof(total_shares)` × 当日原始收盘价，不用实收资本推算。
+- 打分：每个信号日在 §4 的单元内把每项换成 `(rank−0.5)/n−0.5`（同值取平均秩），取均值；三项至少有两项才有分，否则不进**两本书**。
+  只有两项的名字预计占 4–5%，入选率 20.7%，三项俱全者 19.9%；不缩放，两本书中的占比一并公布。
 
 **依据（2026-12-23 逐篇打开原文核对；均为 gross、long-short、每月）**
 
 | 论文 | 样本 | E/P | ROE | ΔROA |
 |---|---|---|---|---|
-| [Hou, Qiao, Zhang, Finding Anomalies in China](https://eng.pbcsf.tsinghua.edu.cn/dfiles/wp6.pdf)（工作论文），Table 5；十分位；剔除最小 30% | 2000–2020 | EW 1.35%（t 5.0），VW 1.23% | EW 1.18%（4.5），VW 1.26% | EW 1.09%（7.8），VW 0.97% |
-| [Liu, Stambaugh, Yuan, JFE 2019](https://faculty.wharton.upenn.edu/wp-content/uploads/2018/03/Size-and-Value-in-China.pdf)，Table 5B；市值中性十分位，VW；剔除最小 30% | 2000–2016 | 1.78%（4.2） | 1.45%（3.9） | 未测 |
+| [Hou, Qiao, Zhang, Finding Anomalies in China](https://eng.pbcsf.tsinghua.edu.cn/dfiles/wp6.pdf)（工作论文），Table 5；十分位；剔除最小 30%；单季、扣非、持有 1 个月 | 2000–2020 | EW 1.35%（t 5.0），VW 1.23% | EW 1.18%（4.5），VW 1.26% | EW 1.09%（7.8），VW 0.97% |
+| [Liu, Stambaugh, Yuan, JFE 2019](https://faculty.wharton.upenn.edu/wp-content/uploads/2018/03/Size-and-Value-in-China.pdf)，Table 5B；市值中性十分位，VW；剔除最小 30%；最近一期年化净利，扣非 | 2000–2016 | 1.78%（4.2） | 1.45%（3.9） | 未测 |
 | [Li, Liu, Liu, Wei, Management Science 2024](https://ira.lib.polyu.edu.hk/bitstream/10397/115240/1/Li_Replicating_Digesting_Anomalies.pdf)；五分位，VW，主板断点 | 2000-07–2019-06 | 0.84% | 0.49%（**不显著**） | 约 1.10% |
 
-- 反面证据：Li 等 469 个变量中 83% 不显著，2007 年后 E/P 不再显著；Hou 等中三者的 CH4 alpha 只剩 0.08–0.65%（VW）。
-- 不选 accruals、asset growth：Liu 等发现二者在中国不显著（Li 等只在 2007 年后发现 asset growth 显著）。不选毛利类：其明细字段在"后来被重述"的报告期会被扣留，**缺失本身就是前视**。
+- **与 Hou 等的定义（附录 B.2.1.1、B.2.1.4、B.2.2.9）仍有的差别**：① 我们没有扣非净利的首报读数，非经常性损益**包含在内**；
+  ② 净资产为归母口径，未减优先股与永续债；③ 单季值由两份首报相减，若季间发生同一控制下合并，两份的合并范围不同；④ 三项合成、单元内排序、带缓冲的前 20%，而非单特征十分位。
+- **反面证据**：Li 等 469 个变量中 83% 不显著，2007 年后 E/P 不再显著。Hou 等中三者的 CH4 alpha 只剩 0.08–0.65%（VW）；
+  **只看多头端**（Table D1，VW）73 个盈利类与 44 个价值类策略**没有一个**显著，连原始收益也不显著（EW 为 5 个与 1 个）；按多重检验门槛，38 个显著策略的 CH4 alpha 无一保留。
+- 不选 accruals、asset growth：Liu 等发现二者在中国不显著（Li 等只在 2007 年后发现 asset growth 显著）。不选毛利类：没有首报读数（ENG_FV33 A3）。
 - 衰减：[McLean & Pontiff, JF 2016](https://doi.org/10.1111/jofi.12365)，97 个美国变量样本外 −26%、发表后 −58%。
 
-**ENG_FV33 逐字段的后果**（该规则尚未出结果；在看到它之前固定）
+**ENG_FV33 的裁决**（`16b9d90`，2026-12-23 02:26；本文件的逐字段后果先于它提交，`cdeb4c1`，02:06）
 
-| 字段 | ACCEPT | REJECT |
+| 字段 | 裁决 | 本检验的取值 |
 |---|---|---|
-| net_profit_parent | 未核对值从首次公告后可用 | 只用 `verified_first_reported`，以及按重述日入表的 `restated`；其余缺失 ⇒ 三项都受影响，若 §8 覆盖门不过则**不运行** |
-| equity_parent | 同上 | 同样处理；只影响 ROE，允许由另两项打分 |
-| total_assets | 同上 | 同样处理；分母是一年前的总资产，约一年的滞后多数时候已过；只影响盈利变化项 |
-| revenue、operating_cash_flow | 主检验不用 | 主检验不用；用到它们的次要结果取消 |
-
-任何情况下都不得用滞后一年的净利冒充当期值（现有 `MAX_REPORT_AGE_DAYS=300` 会把它置为缺失），也不得临时换特征。
+| net_profit_parent | **REJECT** | 只用原始文件读出的首报值；读不到即缺失，任何日期都不用供应商值顶替（修订 A3）。三项都依赖它 |
+| equity_parent、total_assets | ACCEPT | 首报读数优先；读不到时可用供应商值，标 `unverified` |
 
 ## 3. 样本
 
