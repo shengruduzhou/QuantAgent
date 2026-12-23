@@ -950,9 +950,29 @@ def test_a_window_that_ends_before_the_session_is_refused_without_a_verdict(scri
     assert not script._ledger_path().exists()
     covering = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
     assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", covering) == 0
-    entry = script._ledger()[0]
+    entry = script._ledger()[0][0]
     assert entry["passed"] and not entry["full"] and entry["snapshot_sha256"] == script.published_hash(SESSION)
     assert script.passing_sessions([SESSION]) == {}
+
+
+@pytest.mark.parametrize("cut", [40, None])
+def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, capsys, pair, cut):
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
+    argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
+    assert run(script, monkeypatch, *argv) == 0
+    path = script._ledger_path()
+    whole = path.read_bytes()
+    half = whole[:cut] if cut else whole[:-3] + "茅".encode()[:2]                    # cut inside a character
+    path.write_bytes(whole + half)
+    capsys.readouterr()
+    assert run(script, monkeypatch, "status") == 5
+    state = json.loads(capsys.readouterr().out)["acceptance"]
+    assert state["state"] == "LEDGER_DAMAGED" and [d["line"] for d in state["damaged_lines"]] == [2]
+    assert path.read_bytes() == whole + half
+    assert script.passing_sessions([SESSION]) == {}
+    assert run(script, monkeypatch, *argv) == 5                                     # the new result is kept whole
+    assert path.read_bytes().startswith(whole + half + b"\n") and len(script._ledger()[0]) == 2
 
 
 def test_a_forged_line_is_not_admitted_against_the_real_files(script, monkeypatch, pair):

@@ -22,7 +22,7 @@ session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD3 is
 ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
-allowed; 4 refused; 5 published files damaged; 73 another run holds the lock.
+allowed; 4 refused; 5 published files or the ledger damaged; 73 another run holds the lock.
 """
 from __future__ import annotations
 
@@ -336,9 +336,19 @@ def _ledger_path() -> Path:
     return _root() / "reconciliation" / f"{eod_reconcile.RULE_ID}_ledger.jsonl"
 
 
-def _ledger() -> list[dict]:
-    path = _ledger_path()
-    return [json.loads(line) for line in path.read_text().splitlines() if line] if path.exists() else []
+def _ledger() -> tuple[list[dict], list[dict]]:
+    """(entries, lines that are not an entry). A half-written line may hold a failure, which
+    is permanent, so while there is one no session is admitted; it is never repaired here."""
+    entries, damaged = [], []
+    lines = _ledger_path().read_bytes().split(b"\n") if _ledger_path().exists() else []
+    for number, line in enumerate(lines, start=1):
+        if not line:
+            continue
+        try:
+            entries.append(dict(json.loads(line)))
+        except (ValueError, TypeError) as exc:
+            damaged.append({"line": number, "error": str(exc), "starts": line[:120].decode("utf-8", "replace")})
+    return entries, damaged
 
 
 def _hashes() -> dict[pd.Timestamp, str]:
@@ -346,12 +356,17 @@ def _hashes() -> dict[pd.Timestamp, str]:
 
 
 def acceptance_state() -> dict:
-    return eod_reconcile.acceptance(_ledger(), open_sessions(), _hashes(), measure_again)
+    entries, damaged = _ledger()
+    if damaged:
+        return {"state": "LEDGER_DAMAGED", "rule": eod_reconcile.RULE_ID, "ledger": str(_ledger_path()),
+                "damaged_lines": damaged}
+    return eod_reconcile.acceptance(entries, open_sessions(), _hashes(), measure_again)
 
 
 def passing_sessions(sessions) -> dict[pd.Timestamp, dict]:
     """Those of ``sessions`` that passed ENG_EOD3 themselves and still do when measured again."""
-    return eod_reconcile.passing_sessions(_ledger(), _hashes(), measure_again, sessions)
+    entries, damaged = _ledger()
+    return {} if damaged else eod_reconcile.passing_sessions(entries, _hashes(), measure_again, sessions)
 
 
 def staging_window(staging: Path) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -420,20 +435,23 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
               "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
     path = _ledger_path()
     path.parent.mkdir(exist_ok=True)
-    with open(path, "a") as handle:
-        handle.write(json.dumps(result, ensure_ascii=False) + "\n")
-    print(json.dumps({**result, "acceptance": acceptance_state()}, indent=2, ensure_ascii=False))
-    return 0 if result["passed"] else 4
+    cut = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    with open(path, "a") as handle:                # a half-written line must not swallow this one
+        handle.write("\n" * bool(cut) + json.dumps(result, ensure_ascii=False) + "\n")
+    state = acceptance_state()
+    print(json.dumps({**result, "acceptance": state}, indent=2, ensure_ascii=False))
+    return 5 if state["state"] == "LEDGER_DAMAGED" else 0 if result["passed"] else 4
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     sessions = open_sessions()
     done = published_sessions()
+    state = acceptance_state()
     due = [str(d.date()) for d in sessions if done and done[0] <= d <= done[-1] and d not in done]
     print(json.dumps({"published": [str(d.date()) for d in done], "missing_between": due,
                       "damaged": {str(d.date()): bad for d in done if (bad := verify_published(d))},
-                      "acceptance": acceptance_state()}, indent=2, ensure_ascii=False))
-    return 0
+                      "acceptance": state}, indent=2, ensure_ascii=False))
+    return 5 if state["state"] == "LEDGER_DAMAGED" else 0
 
 
 def main() -> int:
