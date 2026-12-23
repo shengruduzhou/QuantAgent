@@ -27,6 +27,7 @@ from services.quant_api.config import (
     PROJECT_ROOT,
     ApiSettings,
     input_path,
+    overlaps,
     project_relative,
     safe_project_path,
 )
@@ -149,22 +150,22 @@ def _missing_output_evidence(settings: ApiSettings, outputs: list[str]) -> list[
     return missing
 
 
-def _required_output_evidence(
-    settings: ApiSettings,
-    spec: dict[str, Any],
-    parameters: dict[str, Any],
-) -> list[str]:
-    """Resolve the artifacts whose existence proves a zero-exit run completed.
-
-    The outputs the request names, or the command's fixed ones when it takes none.
-    """
-    explicit = []
+def _own_outputs(settings: ApiSettings, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The places a request names, each after the files its command puts beside it."""
+    own: list[str] = []
     for key, value in parameters.items():
         if key in spec["path_outputs"] and value not in (None, ""):
-            _, evidence_key, _ = _declared_output_path(settings, value)
-            explicit.append(evidence_key)
-    expected = explicit or list(spec.get("fixed_outputs", ()))
-    return list(dict.fromkeys(expected))
+            _, path, _ = _declared_output_path(settings, value)
+            own += [*(path + ending for ending in spec.get("beside_output", ())), path]
+    return list(dict.fromkeys(own))
+
+
+def _required_output_evidence(settings: ApiSettings, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The files whose existence proves that a zero-exit run completed.
+
+    The job's own, or the shared place of a command that takes no output.
+    """
+    return _own_outputs(settings, spec, parameters) or list(spec.get("fixed_outputs", ()))
 
 
 def _has_content(path: Path) -> bool:
@@ -319,7 +320,6 @@ class JobRecord:
     outputPaths: list[str] = field(default_factory=list)
     error: str | None = None
     logPath: str | None = None
-    ownedOutputPaths: list[str] = field(default_factory=list)
     # --- reproducibility -----------------------------------------------------
     # Without the parameters a finished job cannot be re-run, compared, or even
     # explained; "what did this run actually do" required reading the log's
@@ -331,6 +331,9 @@ class JobRecord:
     # Metadata-only snapshot captured before launch. It survives API restarts
     # and prevents a retry from claiming artifacts left by an earlier attempt.
     outputEvidenceBaseline: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # What the job had written when it ended, or None when nobody saw it end. Only
+    # while its outputs still look like this may a retry or a deletion touch them.
+    outputsAtEnd: dict[str, dict[str, Any]] | None = None
     # --- observability -------------------------------------------------------
     stage: str | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
@@ -347,6 +350,17 @@ class JobRecord:
     workerStartTicks: int | None = None
     statusPath: str | None = None
     adopted: bool = False
+
+
+def _chain(job: JobRecord) -> str:
+    """The first attempt, which all retries of a job share."""
+    return job.retryOf or job.id
+
+
+def _placed(job: JobRecord) -> list[str]:
+    """The outputs that are the job's alone. A folder that all jobs of a command fill is not."""
+    shared = COMMANDS.get(job.commandId, {}).get("fixed_outputs", ())
+    return [path for path in job.outputPaths if path not in shared]
 
 
 def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
@@ -398,6 +412,8 @@ def command_line(project_root: Path, command_id: str, spec: dict[str, Any], para
 
 #: What each page may start, with the parameters it sends and no others.
 #: ``flags``: options without a value; everything else takes one.
+#: ``output_homes``: the runtime folders its results may go into, as something new.
+#: ``beside_output``: endings of files the command adds next to its output.
 #: ``control``: the request must confirm it. ``consent_only``: confirmed here but
 #: not passed on, because the script always goes online and has no such option.
 COMMANDS: dict[str, dict[str, Any]] = {
@@ -435,6 +451,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
             "minute_panel_path", "symbols_file",
         },
         "path_outputs": {"output_dir"},
+        "output_homes": ("reports/strategy_studio",),
         "option_aliases": {
             "market_panel_path": "market-panel",
             "labels_path": "labels",
@@ -479,6 +496,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "flags": {"use_llm", "allow_network"},
         "path_inputs": {"market_panel_path", "labels_path"},
         "path_outputs": {"output_dir"},
+        "output_homes": ("reports/factor_discovery",),
         "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
         "control": {"allow_network"},
         "conditional_controls": {"allow_network": "use_llm"},
@@ -495,6 +513,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "flags": {"include_genetic"},
         "path_inputs": {"factor_panel_path", "forward_returns_path"},
         "path_outputs": {"output_dir"},
+        "output_homes": ("reports/fusion",),
         # `n_trials` is intentionally absent: it is derived from the enumerated
         # search space so an operator cannot deflate their own Sharpe ratio.
         "dual_boolean_options": {"include_genetic"},
@@ -507,6 +526,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "flags": {"allow_network"},
         "path_inputs": set(),
         "path_outputs": {"output"},
+        "output_homes": ("data/imported",),
         "control": {"allow_network"},
         "consent_only": {"allow_network"},
         "credential_providers": {"tickflow"},
@@ -520,6 +540,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "flags": {"allow_network"},
         "path_inputs": set(),
         "path_outputs": {"output_root", "output"},
+        "output_homes": ("data/imported",),
         "control": {"allow_network"},
     },
     "record-tickflow-quotes": {
@@ -543,6 +564,8 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "flags": set(),
         "path_inputs": {"source"},
         "path_outputs": {"output"},
+        "output_homes": ("data/imported", "exports"),
+        "beside_output": (".manifest.json",),
         "control": set(),
         "choices": {"operation": {"import", "export"}},
     },
@@ -566,7 +589,6 @@ class JobManager:
         self._jobs: dict[str, JobRecord] = {}
         self._processes: dict[str, subprocess.Popen] = {}
         self._cancel_requested: set[str] = set()
-        self._purged: set[str] = set()
         self._load()
 
     def submit(
@@ -576,18 +598,12 @@ class JobManager:
         parameters: dict[str, Any],
         *,
         labels: dict[str, str] | None = None,
-        retry_of: str | None = None,
-        attempt: int = 1,
+        previous: JobRecord | None = None,
     ) -> dict[str, Any]:
         spec, normalized = self._validate(job_type, command_id, parameters)
         job_id = f"job_{uuid4().hex[:16]}"
         log_path = self.settings.jobs_root / f"{job_id}.log"
-        declared_outputs = [
-            Path(str(normalized[key]))
-            for key in spec["path_outputs"]
-            if normalized.get(key) not in (None, "")
-        ]
-        evidence_outputs = _required_output_evidence(self.settings, spec, normalized)
+        outputs = _required_output_evidence(self.settings, spec, normalized)
         record = JobRecord(
             id=job_id,
             type=job_type,
@@ -596,28 +612,18 @@ class JobManager:
             createdAt=_now(),
             message="queued",
             logPath=project_relative(self.settings, log_path),
-            outputPaths=[
-                project_relative(self.settings, path) for path in declared_outputs
-            ],
-            ownedOutputPaths=[
-                project_relative(self.settings, path)
-                for path in declared_outputs
-                if not _has_content(path)
-            ],
+            outputPaths=outputs,
             parameters=dict(normalized),
             labels=dict(labels or {}),
-            retryOf=retry_of,
-            attempt=attempt,
-            outputEvidenceBaseline=_output_evidence_snapshot(
-                self.settings,
-                evidence_outputs,
-            ),
+            retryOf=_chain(previous) if previous else None,
+            attempt=previous.attempt + 1 if previous else 1,
+            outputEvidenceBaseline=_output_evidence_snapshot(self.settings, outputs),
             statusPath=project_relative(self.settings, self.settings.jobs_root / f"{job_id}.status.json"),
         )
         with self._lock:
             # Checked and registered in one step: a double click must not start
             # two jobs that write to the same place.
-            self._refuse_overwrite(spec, normalized, retry_of)
+            self._refuse_overwrite(spec, normalized, previous)
             self._jobs[job_id] = record
             self._persist()
         self._emit(record)
@@ -654,20 +660,7 @@ class JobManager:
                     f"job {job_id} predates parameter capture and cannot be replayed; "
                     "resubmit it from the page that created it"
                 )
-            source = record
-            root = source.retryOf or source.id
-            attempt = source.attempt + 1
-            parameters = dict(source.parameters)
-            labels = dict(source.labels)
-            job_type, command_id = source.type, source.commandId
-        return self.submit(
-            job_type,
-            command_id,
-            parameters,
-            labels=labels,
-            retry_of=root,
-            attempt=attempt,
-        )
+        return self.submit(record.type, record.commandId, dict(record.parameters), labels=record.labels, previous=record)
 
     def validate(self, job_type: str, command_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
         spec, normalized = self._validate(job_type, command_id, parameters)
@@ -732,25 +725,37 @@ class JobManager:
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
 
-    def _refuse_overwrite(self, spec: dict[str, Any], parameters: dict[str, Any], retry_of: str | None) -> None:
-        """A job writes to a new place; only a retry returns to its own.
+    def _refuse_overwrite(self, spec: dict[str, Any], parameters: dict[str, Any], previous: JobRecord | None) -> None:
+        """The commands replace whatever is at their output without asking, so the place has to be free."""
+        for path in _own_outputs(self.settings, spec, parameters):
+            obstacle = self._obstacle(path, previous)
+            if obstacle:
+                raise ValueError(obstacle)
 
-        The commands replace whatever is at their output without asking, the
-        panel that the daily paper pipeline reads included.
+    def _obstacle(self, path: str, owner: JobRecord | None) -> str | None:
+        """Why ``path`` may not be written, replaced or deleted, or None.
+
+        The one rule for a new job, a retry and a deletion. A place belongs to the
+        last job sent there, for as long as it holds exactly what that job left.
         """
         with self._lock:
             jobs = list(self._jobs.values())
-        writing = {path: job.id for job in jobs if job.status not in TERMINAL_STATUSES for path in job.outputPaths}
-        own = {path for job in jobs if retry_of and retry_of in (job.id, job.retryOf) for path in job.ownedOutputPaths}
-        for key in sorted(spec["path_outputs"]):
-            if parameters.get(key) in (None, ""):
+        for job in jobs:
+            if owner and (job is owner or (_chain(job) == _chain(owner) and job.attempt < owner.attempt)):
                 continue
-            path = Path(str(parameters[key]))
-            relative = project_relative(self.settings, path)
-            if relative in writing:
-                raise ValueError(f"任务 {writing[relative]} 正在写 {relative}，等它结束再试。")
-            if relative not in own and _has_content(path):
-                raise ValueError(f"{relative} 已经有内容，任务不会覆盖它。请换一个新的输出位置。")
+            taken = next((other for other in job.outputPaths if overlaps(Path(path), Path(other))), None)
+            if taken and job.status not in TERMINAL_STATUSES:
+                return f"任务 {job.id} 正在写 {taken}，等它结束再试。"
+            if taken:
+                return f"{taken} 是任务 {job.id} 的结果，这里不会动它。"
+        location, _, _ = _declared_output_path(self.settings, path)
+        if not _has_content(location):
+            return None
+        if owner is None:
+            return f"{path} 已经有内容，任务不会覆盖它。请换一个新的输出位置。"
+        if (owner.outputsAtEnd or {}).get(path) != _output_evidence_snapshot(self.settings, [path])[path]:
+            return f"{path} 和任务结束时留下的不一样，或者当时没有记录，所以这里不会动它。确实不要了，请到服务器上删除。"
+        return None
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -840,59 +845,52 @@ class JobManager:
         return public
 
     def purge(self, job_id: str, *, delete_outputs: bool = False) -> dict[str, Any]:
-        """Stop a job and remove its operational trace and owned outputs."""
-
+        """Take a finished job off the list, with its log and, when asked, what it wrote."""
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 raise KeyError(job_id)
-            process = self._processes.pop(job_id, None)
-            was_paused = record.status == "paused"
-            target = record.workerPid or record.pid
-            owned_outputs = list(record.ownedOutputPaths)
-            self._cancel_requested.add(job_id)
-            self._purged.add(job_id)
-            self._jobs.pop(job_id, None)
+            self._require_ended(record)
+            removed = self.delete_outputs([job_id]) if delete_outputs else []
+            del self._jobs[job_id]
             self._persist()
-        if target is not None:
-            # Same trap as cancel: a suspended process ignores SIGTERM until it
-            # is continued, and purge would then block waiting for it.
-            terminate_tree(target, was_paused=was_paused)
-        if process is not None:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-        log_path = self.settings.jobs_root / f"{job_id}.log"
-        log_path.unlink(missing_ok=True)
-        (self.settings.jobs_root / f"{job_id}.status.json").unlink(missing_ok=True)
-        removed_outputs: list[str] = []
-        output_errors: list[str] = []
-        if delete_outputs:
-            for value in owned_outputs:
+        for ending in ("log", "status.json"):
+            (self.settings.jobs_root / f"{job_id}.{ending}").unlink(missing_ok=True)
+        return {"id": job_id, "status": "purged", "removedOutputs": removed}
+
+    def delete_outputs(self, job_ids: list[str]) -> list[str]:
+        """Delete what these finished jobs wrote: all of it, or nothing and the reason.
+
+        The lock is held throughout, so no retry can start in a place being cleared.
+        """
+        with self._lock:
+            paths: list[str] = []
+            for job_id in job_ids:
+                record = self._jobs.get(job_id)
+                if record is None:
+                    raise ValueError(f"任务 {job_id} 的记录已经不在，没法确认它写出的文件有没有变过，所以不会删除。")
+                self._require_ended(record)
+                for path in _placed(record):
+                    obstacle = self._obstacle(path, record)
+                    if obstacle:
+                        raise ValueError(obstacle)
+                    paths.append(path)
+            removed = []
+            for path in paths:
+                location, _, _ = _declared_output_path(self.settings, path)
+                if not location.exists():
+                    continue
                 try:
-                    path = safe_project_path(self.settings, value)
-                    runtime = self.settings.runtime_root.resolve()
-                    resolved = path.resolve()
-                    if resolved == runtime or runtime not in resolved.parents:
-                        raise ValueError("owned output is outside the bounded Runtime subtree")
-                    if path.is_dir():
-                        shutil.rmtree(path)
-                    else:
-                        path.unlink(missing_ok=True)
-                    removed_outputs.append(value)
-                except (OSError, ValueError) as exc:
-                    output_errors.append(f"{value}: {exc}")
-        return {
-            "id": job_id,
-            "status": "purged",
-            "traceRemoved": True,
-            "outputsRemoved": bool(delete_outputs and not output_errors),
-            "removedOutputs": removed_outputs,
-            "outputErrors": output_errors,
-            "sharedOutputsPreserved": True,
-        }
+                    shutil.rmtree(location) if location.is_dir() else location.unlink()
+                except OSError as exc:
+                    raise ValueError(f"{path} 没有全部删掉：{exc}") from exc
+                removed.append(path)
+            return removed
+
+    @staticmethod
+    def _require_ended(record: JobRecord) -> None:
+        if record.status not in TERMINAL_STATUSES:
+            raise ValueError("任务还没有结束，请先停止它。")
 
     def logs(self, job_id: str, limit: int = 500) -> list[str]:
         with self._lock:
@@ -994,7 +992,7 @@ class JobManager:
                 handle.write(f"$ {' '.join(command)}\n")
                 handle.flush()
                 with self._lock:
-                    if job_id in self._purged or job_id not in self._jobs:
+                    if job_id not in self._jobs:
                         return
                     process = subprocess.Popen(
                         supervised,
@@ -1010,10 +1008,6 @@ class JobManager:
                     self._processes[job_id] = process
                     cancel_requested = job_id in self._cancel_requested
         except OSError as exc:
-            with self._lock:
-                purged = job_id in self._purged
-            if purged:
-                return
             self._update(
                 job_id, status="failed", finishedAt=_now(), message="failed to start",
                 error=str(exc),
@@ -1076,7 +1070,7 @@ class JobManager:
         worker_pid: int | None = None
         while True:
             with self._lock:
-                if job_id in self._purged or job_id not in self._jobs:
+                if job_id not in self._jobs:
                     return
             if worker_pid is None:
                 worker_pid = self._read_worker_pid(status_path)
@@ -1103,9 +1097,6 @@ class JobManager:
         with self._lock:
             self._processes.pop(job_id, None)
             cancelled = job_id in self._cancel_requested
-            purged = job_id in self._purged
-        if purged:
-            return
         exit_code, observed = self._resolve_exit_code(process, status_path)
         self._finalize(
             job_id,
@@ -1229,10 +1220,12 @@ class JobManager:
         log_path: Path,
         spec: dict[str, Any],
         parameters: dict[str, Any],
+        end_seen: bool = True,
     ) -> None:
-        outputs = _required_output_evidence(self.settings, spec, parameters)
         with self._lock:
             record = self._jobs.get(job_id)
+            if record and end_seen:
+                record.outputsAtEnd = _output_evidence_snapshot(self.settings, _placed(record))
             stages = list(record.stages) if record else []
             verdict = dict(record.verdict) if record and record.verdict else None
             output_baseline = dict(record.outputEvidenceBaseline) if record else {}
@@ -1244,7 +1237,7 @@ class JobManager:
         if cancelled:
             self._update(
                 job_id, status="cancelled", finishedAt=_now(), stages=stages,
-                message="cancelled by operator", outputPaths=outputs,
+                message="cancelled by operator",
                 exitCode=exit_code, exitStatusObserved=exit_observed,
             )
             return
@@ -1281,7 +1274,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             baseline_keys: list[str] = []
@@ -1322,7 +1314,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             stale_outputs = (
@@ -1360,7 +1351,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             if self.on_success is not None:
@@ -1370,7 +1360,7 @@ class JobManager:
                     pass
             self._update(
                 job_id, status="succeeded", finishedAt=_now(), progress=1.0, stages=stages,
-                message="completed; runtime catalog invalidated", outputPaths=outputs,
+                message="completed; runtime catalog invalidated",
                 exitCode=0, exitStatusObserved=exit_observed, failure=None,
             )
             return
@@ -1381,7 +1371,7 @@ class JobManager:
             self._update(
                 job_id, status="blocked", finishedAt=_now(), progress=1.0, stages=stages,
                 message=(verdict or {}).get("title") or "配置无法执行该研究协议",
-                outputPaths=outputs, exitCode=exit_code, exitStatusObserved=exit_observed,
+                exitCode=exit_code, exitStatusObserved=exit_observed,
                 verdict=verdict or {
                     "verdict": "blocked",
                     "title": "配置无法执行该研究协议",
@@ -1402,7 +1392,7 @@ class JobManager:
             self._update(
                 job_id, status="rejected", finishedAt=_now(), progress=1.0, stages=stages,
                 message=(verdict or {}).get("title") or "研究闸门否决了该候选",
-                outputPaths=outputs, exitCode=exit_code, exitStatusObserved=exit_observed,
+                exitCode=exit_code, exitStatusObserved=exit_observed,
                 verdict=verdict or {
                     "verdict": "rejected",
                     "title": "研究闸门否决了该候选",
@@ -1438,7 +1428,6 @@ class JobManager:
             failure=failure.to_dict(),
             exitCode=exit_code,
             exitStatusObserved=exit_observed,
-            outputPaths=outputs,
         )
 
     def _process_environment(self, spec: dict[str, Any]) -> dict[str, str]:
@@ -1471,8 +1460,9 @@ class JobManager:
                     if has_symlink:
                         raise ValueError(f"output path cannot be a symlink: {key}")
                     runtime = Path(os.path.abspath(self.settings.runtime_root))
-                    if path != runtime and runtime not in path.parents:
-                        raise ValueError(f"output path must be inside runtime: {key}")
+                    if not any(runtime / home in path.parents for home in spec["output_homes"]):
+                        homes = " 或 ".join(f"runtime/{home}" for home in spec["output_homes"])
+                        raise ValueError(f"这个任务的结果只能放在 {homes} 里的新位置。")
                 else:
                     path = input_path(self.settings, value)
                     if not path.exists():
@@ -1494,7 +1484,7 @@ class JobManager:
     def _update(self, job_id: str, **changes: Any) -> None:
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None or job_id in self._purged:
+            if record is None:
                 return
             for key, value in changes.items():
                 setattr(record, key, value)
@@ -1569,6 +1559,7 @@ class JobManager:
                     "log_path": log_path,
                     "spec": spec,
                     "parameters": record.parameters,
+                    "end_seen": False,
                 },
                 daemon=True,
             ).start()
@@ -1671,17 +1662,22 @@ class JobManager:
             temp.unlink(missing_ok=True)
             raise
 
-    @staticmethod
-    def _public(record: JobRecord) -> dict[str, Any]:
+    def _public(self, record: JobRecord) -> dict[str, Any]:
         data = asdict(record)
-        data.pop("logPath", None)
-        data.pop("ownedOutputPaths", None)
-        data.pop("outputEvidenceBaseline", None)
-        data.pop("processStartTicks", None)
-        data.pop("statusPath", None)
+        for private in ("logPath", "outputEvidenceBaseline", "outputsAtEnd", "processStartTicks", "statusPath"):
+            data.pop(private)
         data["terminal"] = record.status in TERMINAL_STATUSES
         data["elapsedSeconds"] = _elapsed_seconds(record)
-        data["canRetry"] = bool(record.status in RETRYABLE_STATUSES and record.parameters)
+        # A first answer for the buttons. Asking for either compares the files.
+        with self._lock:
+            latest = not any(_chain(job) == _chain(record) and job.attempt > record.attempt for job in self._jobs.values())
+        seen = record.outputsAtEnd is not None
+        data["canRetry"] = bool(
+            latest and record.status in RETRYABLE_STATUSES and record.parameters and record.commandId in COMMANDS
+            and (seen or not any(_has_content(_declared_output_path(self.settings, path)[0]) for path in _placed(record)))
+        )
+        data["canDeleteOutputs"] = latest and seen and any(
+            state["kind"] in ("file", "directory") for state in record.outputsAtEnd.values())
         return data
 
 

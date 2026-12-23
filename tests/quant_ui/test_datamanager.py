@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import httpx
 import polars as pl
@@ -183,11 +184,59 @@ def test_quarantine_import_streams_deduplicates_and_writes_manifest(quant_ui_set
     assert len(manifest["sha256"]) == 64
 
 
-def transfer(settings, *arguments: str) -> None:
+def transfer(settings, *arguments: str, returns: int = 0) -> str:
     script = Path(__file__).resolve().parents[2] / "scripts" / "data_manager_transfer.py"
     completed = subprocess.run([sys.executable, str(script), *arguments], check=False, capture_output=True, text=True,
                                env={**os.environ, "QUANTAGENT_HOME": str(settings.runtime_root)})
-    assert completed.returncode == 0, completed.stderr
+    assert completed.returncode == returns, completed.stderr
+    return completed.stderr
+
+
+@pytest.mark.parametrize("there", ["bars.parquet", "bars.parquet.manifest.json"])
+def test_a_transfer_replaces_neither_a_file_nor_its_manifest(quant_ui_settings, there) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+    folder.mkdir(parents=True)
+    (folder / there).write_text("kept", encoding="utf-8")
+
+    error = transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / 'bars.parquet'}", returns=1)
+
+    assert there in error
+    assert [(path.name, path.read_text(encoding="utf-8")) for path in folder.iterdir()] == [(there, "kept")]
+
+
+def test_a_transfer_that_fails_leaves_nothing_behind(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+
+    transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / 'bars.parquet'}",
+             "--symbols=000001.SZ", returns=1)
+
+    assert list(folder.iterdir()) == []
+
+
+def test_an_export_started_from_the_page_can_be_deleted_with_its_files(quant_ui_settings, monkeypatch) -> None:
+    """The whole way: the real script, its two files, the record of its end, and the deletion."""
+    monkeypatch.setenv("QUANTAGENT_HOME", str(quant_ui_settings.runtime_root))
+    (quant_ui_settings.project_root / "scripts").symlink_to(Path(__file__).resolve().parents[2] / "scripts")
+    (quant_ui_settings.runtime_root / "source.csv").write_text("symbol,trade_date\n000001.SZ,2026-01-05\n", encoding="utf-8")
+    manager = JobManager(quant_ui_settings)
+
+    job = manager.submit("data", "data-manager-transfer", {
+        "operation": "export", "source": "runtime/source.csv", "output": "runtime/exports/today/source.parquet", "symbols": "000001.SZ",
+    })["id"]
+    deadline = time.monotonic() + 60
+    while not manager.get(job)["terminal"] and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+    done = manager.get(job)
+    assert (done["status"], done["canDeleteOutputs"]) == ("succeeded", True), manager.logs(job)
+    files = [quant_ui_settings.project_root / path for path in done["outputPaths"]]
+    assert [file.name for file in files if file.is_file()] == ["source.parquet.manifest.json", "source.parquet"]
+    manager.purge(job, delete_outputs=True)
+    assert not any(file.exists() for file in files)
 
 
 def test_import_keeps_the_leading_zeros_of_a_stock_code(quant_ui_settings) -> None:
@@ -295,8 +344,8 @@ def test_data_job_requires_allowlisted_command_and_explicit_universe(quant_ui_se
             "parameters": {
                 "start_date": "2026-01-01",
                 "end_date": "2026-01-31",
-                "output_root": "runtime/data/web",
-                "output": "runtime/data/web/market.parquet",
+                "output_root": "runtime/data/imported/web",
+                "output": "runtime/data/imported/web/market.parquet",
                 "allow_network": True,
             },
         },
@@ -308,7 +357,7 @@ def test_data_job_requires_allowlisted_command_and_explicit_universe(quant_ui_se
 def test_akshare_download_must_name_its_own_root(quant_ui_settings) -> None:
     """Without one the command replaces the live panel's manifest."""
     parameters = {"symbols": "000001.SZ", "start_date": "2026-01-01", "end_date": "2026-01-31",
-                  "output": "runtime/data/web/bars.parquet", "allow_network": True}
+                  "output": "runtime/data/imported/web/bars.parquet", "allow_network": True}
 
     with pytest.raises(ValueError, match="output_root"):
         JobManager(quant_ui_settings).validate("data", "build-akshare-market-panel-v7", parameters)

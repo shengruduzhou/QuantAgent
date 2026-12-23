@@ -7,7 +7,7 @@ import { commandName, isActive, jobProgress, jobStatus, recentFailures } from ".
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
-import { JobControls } from "../operations/JobControls";
+import { JobControls, refreshJobs } from "../operations/JobControls";
 import { PIPELINE } from "../operations/labels";
 import type { WorkspaceDockTab } from "../workspace/types";
 
@@ -45,11 +45,11 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
-  const remove = async (): Promise<void> => {
+  const remove = async (outputs: boolean): Promise<void> => {
     setError("");
     try {
-      await apiDelete(`/jobs/${job.id}?deleteOutputs=true`);
-      await queryClient.invalidateQueries({ queryKey: ["global-activity-jobs"] });
+      await apiDelete(`/jobs/${job.id}?deleteOutputs=${outputs}`);
+      await refreshJobs(queryClient);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "没有删除");
     }
@@ -68,15 +68,16 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       </button>
       {confirming ? (
         <div className="dock-job-actions" role="group" aria-label="确认删除">
-          <span>{active ? "停止任务，并删除" : "删除"}它的记录、日志和产物，不能恢复。</span>
-          <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove()}>确认删除</button>
+          <span>删除后不能恢复。{job.canDeleteOutputs ? <>结果文件在 <code>{job.outputPaths.at(-1)}</code>。</> : "它写出的文件留在服务器上。"}</span>
+          <button type="button" className="atlas-action" data-variant={job.canDeleteOutputs ? undefined : "danger"} onClick={() => void remove(false)}>只删记录</button>
+          {job.canDeleteOutputs ? <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove(true)}>连文件一起删</button> : null}
           <button type="button" className="atlas-action" onClick={() => setConfirming(false)}>保留</button>
         </div>
       ) : (
         <div className="dock-job-actions">
           <JobControls job={job} />
           {results ? <button type="button" className="atlas-action" onClick={() => openPath(results)}>查看结果</button> : null}
-          <button type="button" className="atlas-action" onClick={() => setConfirming(true)}>删除</button>
+          {active ? null : <button type="button" className="atlas-action" onClick={() => setConfirming(true)}>删除</button>}
         </div>
       )}
       {error ? <p className="job-note" role="alert">{error}</p> : null}

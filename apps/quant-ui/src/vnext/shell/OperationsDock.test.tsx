@@ -44,27 +44,34 @@ test("a finished job says how long it took, not the worker's internal note", () 
   expect(screen.getByRole("listitem")).not.toHaveTextContent("catalog");
 });
 
-test("deleting a job and its outputs needs a second, explicit click", async () => {
-  const calls = renderDock([job({ status: "failed", canRetry: true })]);
+test.each([["只删记录", false], ["连文件一起删", true]])("deleting asks first, and %s sends deleteOutputs=%s", async (choice, outputs) => {
+  const calls = renderDock([job({ status: "failed", canDeleteOutputs: true })]);
   fireEvent.click(screen.getByRole("button", { name: "删除" }));
-  expect(calls).not.toHaveBeenCalled();
   const confirm = screen.getByRole("group", { name: "确认删除" });
-  expect(confirm).toHaveTextContent("记录、日志和产物，不能恢复");
+  expect(confirm).toHaveTextContent("不能恢复。结果文件在 runtime/reports/strategy_studio/a/runs/run_60fc97979229");
   fireEvent.click(within(confirm).getByRole("button", { name: "保留" }));
   expect(screen.queryByRole("group", { name: "确认删除" })).not.toBeInTheDocument();
   expect(calls).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole("button", { name: "删除" }));
-  fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
+  fireEvent.click(screen.getByRole("button", { name: choice }));
   await waitFor(() => expect(calls).toHaveBeenCalledOnce());
   const [url, init] = calls.mock.calls[0];
-  expect(String(url)).toContain("/jobs/job_1?deleteOutputs=true");
+  expect(String(url)).toMatch(new RegExp(`/jobs/job_1\\?deleteOutputs=${outputs}$`));
   expect(init?.method).toBe("DELETE");
 });
 
-test("a paused job says it still holds memory, and that deleting it stops it", () => {
+test("files that cannot be proven to be the job's are not offered for deletion", () => {
+  renderDock([job({ status: "failed" })]);
+  fireEvent.click(screen.getByRole("button", { name: "删除" }));
+  const confirm = screen.getByRole("group", { name: "确认删除" });
+  expect(confirm).toHaveTextContent("它写出的文件留在服务器上");
+  expect(within(confirm).getAllByRole("button").map((button) => button.textContent)).toEqual(["只删记录", "保留"]);
+});
+
+test("a job that has not ended is stopped, not deleted", () => {
   renderDock([job({ status: "paused" })]);
   expect(screen.getByRole("listitem")).toHaveTextContent("进程仍占用内存和显存");
-  fireEvent.click(screen.getByRole("button", { name: "删除" }));
-  expect(screen.getByRole("group", { name: "确认删除" })).toHaveTextContent("停止任务，并删除它的记录、日志和产物");
+  expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
 });

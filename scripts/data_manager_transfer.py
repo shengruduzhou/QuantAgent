@@ -92,6 +92,10 @@ def main() -> int:
         raise SystemExit("output must remain inside Runtime")
     if args.operation == "import" and not _inside(source, runtime / "import_quarantine"):
         raise SystemExit("imports must originate in Runtime/import_quarantine")
+    manifest_path = output.with_name(f"{output.name}.manifest.json")
+    for path in (output, manifest_path):
+        if path.exists():
+            raise SystemExit(f"{path.name} already exists; choose a new output")
     output.parent.mkdir(parents=True, exist_ok=True)
     partial = output.with_name(f".{output.stem}.partial{output.suffix}")
     partial.unlink(missing_ok=True)
@@ -146,7 +150,6 @@ def main() -> int:
             writer = None
         if rows_written == 0 or not partial.exists():
             raise ValueError("no valid rows matched the transfer contract")
-        partial.replace(output)
         manifest = {
             "schema_version": "quantagent.data-transfer.v1",
             "operation": args.operation,
@@ -156,11 +159,12 @@ def main() -> int:
             "rows_read": rows_read,
             "rows_written": rows_written,
             "duplicates_removed": duplicates,
-            "sha256": _sha256(output),
+            "sha256": _sha256(partial),
             "filters": {"symbols": sorted(wanted_symbols), "start_date": args.start_date, "end_date": args.end_date},
         }
-        manifest_path = output.with_suffix(f"{output.suffix}.manifest.json")
+        # Before the data, so that no file ever stands there without one.
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        partial.replace(output)
         print(json.dumps({"progress": 1.0, "output": str(output), "manifest": str(manifest_path), **manifest}, ensure_ascii=False), flush=True)
     finally:
         if writer is not None:
@@ -171,6 +175,7 @@ def main() -> int:
             Path(seen_path).unlink(missing_ok=True)
         if partial.exists():
             partial.unlink()
+            manifest_path.unlink(missing_ok=True)
     return 0
 
 

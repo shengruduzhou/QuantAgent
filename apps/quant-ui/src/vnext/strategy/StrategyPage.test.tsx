@@ -61,7 +61,7 @@ function open({ check = READY, saved = [], runs = [], path = "/strategy", refuse
       : url.includes("/strategies/defaults") ? DEFAULTS
         : url.includes("/strategies/launch") ? { strategy: keep(), run: { runId: "run_new" } }
           : url.includes("/strategies/runs") ? runs
-            : method === "DELETE" ? (stored.splice(0), { archivedTo: "runtime/archives/strategies/alpha-one_1", errors: ["runs/run_1: denied"] })
+            : method === "DELETE" ? (stored.splice(0), { archivedTo: "runtime/archives/strategies/alpha-one_1" })
               : method === "POST" ? keep() : stored;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
   }));
@@ -232,8 +232,17 @@ test("archiving asks first, and deletes run files only when told to", async () =
   expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   fireEvent.click(screen.getByRole("checkbox", { name: /同时删除 1 次运行写出的文件/ }));
   fireEvent.click(screen.getByRole("button", { name: "归档并删除文件" }));
-  expect(await screen.findByText(/已归档到 runtime\/archives\/strategies\/alpha-one_1。文件没有删掉：runs\/run_1: denied/)).toBeInTheDocument();
+  expect(await screen.findByText("已归档到 runtime/archives/strategies/alpha-one_1。")).toBeInTheDocument();
   expect(calls.find((call) => call.method === "DELETE")?.url).toMatch(/\/strategies\/alpha-one\?deleteOutputs=true$/);
+});
+
+test("files the server will not delete keep the strategy where it is, with the reason", async () => {
+  open({ saved: [SAVED], path: "/strategy?strategy=alpha-one", refuse: { path: "/strategies/alpha-one?deleteOutputs", status: 409, detail: "runs/run_1 和任务结束时留下的不一样" } });
+  fireEvent.click(await screen.findByRole("button", { name: "归档" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /同时删除 1 次运行写出的文件/ }));
+  fireEvent.click(screen.getByRole("button", { name: "归档并删除文件" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("runs/run_1 和任务结束时留下的不一样");
+  expect(screen.queryByText(/已归档到/)).toBeNull();
 });
 
 test("a link to a strategy that is gone says so", async () => {

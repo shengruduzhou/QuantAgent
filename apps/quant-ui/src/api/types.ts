@@ -109,6 +109,8 @@ export interface JobSummary {
   terminal?: boolean;
   elapsedSeconds?: number | null;
   canRetry?: boolean;
+  /** Its files still look the way the job left them. */
+  canDeleteOutputs?: boolean;
 }
 
 export interface ConnectionStatus {

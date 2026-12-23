@@ -566,21 +566,19 @@ def delete_strategy(
     version: str | None = None,
     delete_outputs: bool = Query(False, alias="deleteOutputs"),
 ) -> dict:
-    """Archive a strategy or one of its versions; outputs only on request."""
+    """Archive a strategy or one of its versions; what its runs wrote only on request."""
     svc = services(request)
-    if version is None and any(
-        (svc.jobs.get(run["jobId"]) or {}).get("terminal") is False for run in svc.strategies.runs(strategy_id)
-    ):
+    if svc.strategies.get(strategy_id, version) is None:
+        raise HTTPException(404, "strategy not found")
+    runs = svc.strategies.runs(strategy_id)
+    if any((svc.jobs.get(run["jobId"]) or {}).get("terminal") is False for run in runs):
         raise HTTPException(409, "这个策略还有运行没有结束，请先停止它。")
     try:
-        data = svc.strategies.delete(
-            strategy_id, version=version, delete_outputs=delete_outputs
-        )
-    except KeyError:
-        raise HTTPException(404, "strategy not found")
+        jobs = [run["jobId"] for run in runs if version in (None, run.get("strategyVersion"))]
+        removed = svc.jobs.delete_outputs(jobs) if delete_outputs else []
+        return response({**svc.strategies.delete(strategy_id, version=version), "outputsRemoved": removed})
     except (OSError, ValueError) as exc:
-        raise HTTPException(422, str(exc))
-    return response(data, status="partial" if data["errors"] else "ready")
+        raise HTTPException(409, str(exc))
 
 
 @router.post("/strategies/validate")

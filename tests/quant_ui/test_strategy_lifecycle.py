@@ -17,6 +17,7 @@ from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evalua
 from quantagent.research.selection_governance import FrozenSelectionGateReport
 from services.quant_api.app import create_app
 from services.quant_api.services.job_diagnostics import diagnose, extract_exception
+from services.quant_api.services.jobs import COMMANDS, JobRecord
 from services.quant_api.services.run_results import RunResultResolver, _plain_reason
 from services.quant_api.services.strategies import StrategyService
 from tests.quant_ui.test_api import request
@@ -120,24 +121,90 @@ def test_deleting_an_unknown_strategy_is_a_404_not_a_silent_success(quant_ui_set
     assert request(app, "DELETE", "/api/strategies/does-not-exist").status_code == 404
 
 
-def test_run_outputs_are_only_removed_on_an_explicit_request(quant_ui_settings) -> None:
-    service = StrategyService(quant_ui_settings)
-    output = quant_ui_settings.runtime_root / "reports" / "lifecycle_fixture"
-    output.mkdir(parents=True)
-    (output / "evidence.json").write_text("{}", encoding="utf-8")
-    (quant_ui_settings.runtime_root / "strategies" / "alpha-six").mkdir(parents=True)
-    (quant_ui_settings.runtime_root / "strategies" / "alpha-six" / "v1.json").write_text(
-        json.dumps({"id": "alpha-six", "version": "v1", "createdAt": "2026-01-01T00:00:00+00:00",
-                    "trustClass": "research_only", "draft": {"name": "Alpha Six"}}),
-        encoding="utf-8",
-    )
-    service.register_run(
-        strategy_id="alpha-six", version="v1", job_id="job_x",
-        output_dir="runtime/reports/lifecycle_fixture", name="Alpha Six",
-    )
+def test_only_a_version_the_strategy_has_can_be_moved(quant_ui_settings) -> None:
+    """``?version=../../data/gold/…`` moved a dataset's certificate into the archive."""
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-five", name="Alpha Five")
+    certificate = quant_ui_settings.runtime_root / "data/gold/full_universe/quality_certificate.json"
+    certificate.parent.mkdir(parents=True, exist_ok=True)
+    certificate.write_text("{}", encoding="utf-8")
 
-    service.delete("alpha-six", delete_outputs=False)
-    assert output.exists(), "a plain delete must not destroy research outputs"
+    for version in ("../../data/gold/full_universe/quality_certificate", str(certificate.with_suffix("")), "20200101T000000Z"):
+        assert request(app, "DELETE", "/api/strategies/alpha-five", params={"version": version}).status_code == 404
+
+    assert certificate.exists()
+    assert not (quant_ui_settings.runtime_root / "archives").exists()
+
+
+def test_an_id_only_selects_a_strategy(quant_ui_settings) -> None:
+    """``.`` is the folder of all strategies, and ``..`` the whole runtime."""
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-five", name="Alpha Five")
+    runs = quant_ui_settings.runtime_root / "runs.jsonl"
+    runs.write_text(json.dumps({"outputDir": "runtime/x/run_1"}) + "\n", encoding="utf-8")
+    service = app.state.services.strategies
+
+    for strategy_id in (".", "..", "../strategies/alpha-five", "alpha-five/."):
+        with pytest.raises(KeyError):
+            service.delete(strategy_id)
+        assert service.get(strategy_id) is None and service.runs(strategy_id) == []
+
+    assert request(app, "GET", "/api/strategies").json()["data"][0]["id"] == "alpha-five"
+
+
+def test_the_last_version_takes_the_whole_strategy_into_the_archive(quant_ui_settings) -> None:
+    """An unreadable older version used to be deleted for good."""
+    app = create_app(quant_ui_settings)
+    only = _save(app, id="alpha-six", name="Alpha Six")
+    directory = quant_ui_settings.runtime_root / "strategies" / "alpha-six"
+    (directory / "20200101T000000Z.json").write_text("{half", encoding="utf-8")
+
+    removed = request(app, "DELETE", f"/api/strategies/alpha-six?version={only['version']}").json()["data"]
+
+    assert not directory.exists()
+    archive = quant_ui_settings.project_root / removed["archivedTo"]
+    assert sorted(path.name for path in archive.iterdir()) == ["20200101T000000Z.json", f"{only['version']}.json"]
+
+
+def _finished_run(app, strategy_id: str, name: str, *, seen: bool = True):
+    """A run whose job failed after writing one file, and the file."""
+    svc = app.state.services
+    output = f"runtime/reports/strategy_studio/{strategy_id}/runs/run_{name}"
+    file = svc.settings.project_root / output / "evidence.json"
+    file.parent.mkdir(parents=True)
+    file.write_text("{}", encoding="utf-8")
+    job = JobRecord(
+        id=f"job_{name}", type="strategy-pipeline", status="running" if seen else "failed", commandId="run-full-real-training-v7",
+        createdAt="2026-01-01T00:00:00+00:00", parameters={"output_dir": str(file.parent)}, outputPaths=[output],
+    )
+    svc.jobs._jobs[job.id] = job
+    if seen:
+        svc.jobs._finalize(
+            job.id, exit_code=1, exit_observed=True, cancelled=False, log_path=svc.settings.jobs_root / f"{job.id}.log",
+            spec=COMMANDS[job.commandId], parameters=job.parameters,
+        )
+    svc.strategies.register_run(strategy_id=strategy_id, version="v1", job_id=job.id, output_dir=output, name=strategy_id)
+    return file
+
+
+def test_run_files_are_deleted_only_when_asked_and_only_together(quant_ui_settings) -> None:
+    app = create_app(quant_ui_settings)
+    for strategy_id in ("keeps", "takes", "unsure"):
+        _save(app, id=strategy_id, name=strategy_id)
+    kept = _finished_run(app, "keeps", "a1")
+    taken = [_finished_run(app, "takes", "b1"), _finished_run(app, "takes", "b2")]
+    unsure = [_finished_run(app, "unsure", "c1"), _finished_run(app, "unsure", "c2", seen=False)]
+
+    assert request(app, "DELETE", "/api/strategies/keeps").status_code == 200
+    assert kept.exists()
+
+    removed = request(app, "DELETE", "/api/strategies/takes?deleteOutputs=true").json()["data"]
+    assert len(removed["outputsRemoved"]) == 2 and not any(file.exists() for file in taken)
+
+    refused = request(app, "DELETE", "/api/strategies/unsure?deleteOutputs=true")
+    assert refused.status_code == 409 and "run_c2" in refused.json()["detail"]
+    assert all(file.exists() for file in unsure)
+    assert app.state.services.strategies.get("unsure") is not None
 
 
 def test_a_strategy_with_an_unfinished_run_cannot_be_archived(quant_ui_settings, monkeypatch) -> None:
@@ -152,12 +219,6 @@ def test_a_strategy_with_an_unfinished_run_cannot_be_archived(quant_ui_settings,
     assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 409
     job["terminal"] = True
     assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 200
-
-
-def test_output_deletion_refuses_paths_outside_the_runtime_subtree(quant_ui_settings) -> None:
-    service = StrategyService(quant_ui_settings)
-    assert service._remove_output("/etc/passwd") is not None
-    assert service._remove_output("runtime") is not None
 
 
 # --- runs --------------------------------------------------------------------

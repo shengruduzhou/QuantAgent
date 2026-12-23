@@ -19,7 +19,7 @@ from quantagent.data.label_contract import CONVENTION_TEXT, STAMPED_BASES, read_
 from quantagent.research.verdict import required_oos_days as _required_oos_days
 from services.quant_api.adapters.standing import quarantine_overlap
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, input_path, project_relative, safe_project_path
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, input_path, project_relative
 from services.quant_api.schemas.strategy import StrategyDraft
 from services.quant_api.services.council import (
     COUNCIL_POLICY_FINGERPRINT,
@@ -243,26 +243,25 @@ class StrategyService:
         }
 
     def _strategy_dir(self, strategy_id: str) -> Path | None:
-        slug = self._slug(strategy_id)
-        if slug != strategy_id.strip().lower():
-            return None
-        directory = self.root / slug
-        return directory if directory.is_dir() else None
+        """The folder of a strategy that exists. An id selects one; it never becomes a path."""
+        return next((path for path in self.root.iterdir() if path.name == strategy_id and path.is_dir()), None)
 
-    def _versions(self, directory: Path) -> list[dict[str, Any]]:
-        versions: list[dict[str, Any]] = []
+    @staticmethod
+    def _manifests(directory: Path) -> list[tuple[Path, dict[str, Any]]]:
+        """Every readable version of a strategy, with the file that holds it."""
+        manifests = []
         for path in directory.glob("*.json"):
-            if path.name == self.RUNS_FILENAME:
-                continue
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if "draft" not in payload or "id" not in payload:
-                continue
-            versions.append(self._public(payload, path))
-        versions.sort(key=lambda item: item["version"], reverse=True)
-        return versions
+            if "draft" in payload and "id" in payload:
+                manifests.append((path, payload))
+        return manifests
+
+    def _versions(self, directory: Path) -> list[dict[str, Any]]:
+        versions = [self._public(payload, path) for path, payload in self._manifests(directory)]
+        return sorted(versions, key=lambda item: item["version"], reverse=True)
 
     # ------------------------------------------------------------------
     # runs
@@ -300,11 +299,8 @@ class StrategyService:
         return record
 
     def runs(self, strategy_id: str | None = None) -> list[dict[str, Any]]:
-        paths = (
-            [self.root / strategy_id / self.RUNS_FILENAME]
-            if strategy_id
-            else sorted(self.root.glob(f"*/{self.RUNS_FILENAME}"))
-        )
+        directories = sorted(self.root.iterdir()) if strategy_id is None else [self._strategy_dir(strategy_id)]
+        paths = [directory / self.RUNS_FILENAME for directory in directories if directory]
         runs: dict[str, dict[str, Any]] = {}
         for path in paths:
             if not path.exists():
@@ -448,88 +444,35 @@ class StrategyService:
     # deletion
     # ------------------------------------------------------------------
 
-    def delete(
-        self,
-        strategy_id: str,
-        *,
-        version: str | None = None,
-        delete_outputs: bool = False,
-    ) -> dict[str, Any]:
-        """Archive a strategy (or one version) and optionally its run outputs.
+    def delete(self, strategy_id: str, *, version: str | None = None) -> dict[str, Any]:
+        """Move a strategy, or one of its versions, into ``runtime/archives``.
 
-        Deleting moves the manifest into ``runtime/archives`` rather than
-        unlinking it: a research record that can be silently destroyed is not an
-        auditable one. Run outputs are only removed on an explicit request, and
-        only from inside the runtime subtree.
+        A research record that can disappear without a trace is not an auditable one.
         """
         directory = self._strategy_dir(strategy_id)
         if directory is None:
             raise KeyError(strategy_id)
+        manifests = self._manifests(directory)
+        wanted = [path for path, payload in manifests if version in (None, payload["version"])]
+        if version and not wanted:
+            raise KeyError(f"{strategy_id}@{version}")
+        # With its last version the strategy itself goes, and everything recorded with it.
+        whole = len(wanted) == len(manifests)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        destination = self.archive_root / f"{strategy_id}_{stamp}"
+        destination = self.archive_root / f"{directory.name}_{stamp}"
         destination.mkdir(parents=True, exist_ok=True)
-
-        moved: list[str] = []
-        removed_outputs: list[str] = []
-        errors: list[str] = []
-
-        if version:
-            source = directory / f"{version}.json"
-            if not source.exists():
-                raise KeyError(f"{strategy_id}@{version}")
-            shutil.move(str(source), str(destination / source.name))
-            moved.append(project_relative(self.settings, destination / source.name))
-            remaining = self._versions(directory)
-            if not remaining:
-                # The last version is gone; retire the identity too.
-                self._archive_runs(directory, destination, moved)
-                shutil.rmtree(directory, ignore_errors=True)
-        else:
-            if delete_outputs:
-                for run in self.runs(strategy_id):
-                    error = self._remove_output(run.get("outputDir"))
-                    if error:
-                        errors.append(error)
-                    elif run.get("outputDir"):
-                        removed_outputs.append(str(run["outputDir"]))
-            for item in sorted(directory.iterdir()):
-                shutil.move(str(item), str(destination / item.name))
-                moved.append(project_relative(self.settings, destination / item.name))
+        moved = []
+        for item in sorted(directory.iterdir()) if whole else wanted:
+            shutil.move(str(item), str(destination / item.name))
+            moved.append(project_relative(self.settings, destination / item.name))
+        if whole:
             directory.rmdir()
-
         return {
             "id": strategy_id,
             "version": version,
             "archivedTo": project_relative(self.settings, destination),
             "archivedFiles": moved,
-            "outputsRemoved": removed_outputs,
-            "errors": errors,
         }
-
-    def _archive_runs(self, directory: Path, destination: Path, moved: list[str]) -> None:
-        runs_path = directory / self.RUNS_FILENAME
-        if runs_path.exists():
-            shutil.move(str(runs_path), str(destination / runs_path.name))
-            moved.append(project_relative(self.settings, destination / runs_path.name))
-
-    def _remove_output(self, output_dir: str | None) -> str | None:
-        if not output_dir:
-            return None
-        try:
-            path = safe_project_path(self.settings, output_dir)
-        except ValueError as exc:
-            return f"{output_dir}: {exc}"
-        runtime = self.settings.runtime_root.resolve()
-        resolved = path.resolve()
-        if resolved == runtime or runtime not in resolved.parents:
-            return f"{output_dir}: refused, outside the bounded runtime subtree"
-        if not path.exists():
-            return None
-        try:
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
-        except OSError as exc:
-            return f"{output_dir}: {exc}"
-        return None
 
     def defaults(self) -> dict[str, Any] | None:
         """The certified inputs a new strategy starts from, or None when not built.

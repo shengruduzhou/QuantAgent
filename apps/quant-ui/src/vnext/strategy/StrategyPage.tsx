@@ -24,8 +24,8 @@ function Archive({ strategy, onArchived }: { strategy: StrategyManifestSummary; 
   const [error, setError] = useState("");
   const archive = async (): Promise<void> => {
     try {
-      const { data } = await apiDelete<{ archivedTo: string; errors: string[] }>(`/strategies/${strategy.id}?deleteOutputs=${outputs}`);
-      onArchived([`已归档到 ${data.archivedTo}。`, ...data.errors.map((item) => `文件没有删掉：${item}`)].join(""));
+      const { data } = await apiDelete<{ archivedTo: string }>(`/strategies/${strategy.id}?deleteOutputs=${outputs}`);
+      onArchived(`已归档到 ${data.archivedTo}。`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "归档没有完成");
     }

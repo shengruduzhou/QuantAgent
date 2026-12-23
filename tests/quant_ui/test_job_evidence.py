@@ -33,7 +33,7 @@ def test_no_command_takes_a_free_form_shell_field() -> None:
 @pytest.mark.parametrize("command", [key for key, spec in COMMANDS.items() if "allow_network" in spec.get("required", ())])
 def test_a_job_that_goes_online_needs_an_explicit_yes(quant_ui_settings, command) -> None:
     parameters = {"symbols": "000001.SZ", "start_date": "2026-01-01", "end_date": "2026-01-31",
-                  "output_root": "runtime/data/web", "output": "runtime/data/web/bars.parquet"}
+                  "output_root": "runtime/data/imported/web", "output": "runtime/data/imported/web/bars.parquet"}
     parameters = {key: value for key, value in parameters.items() if key in COMMANDS[command]["allowed"]}
     manager = JobManager(quant_ui_settings)
     with pytest.raises(ValueError, match="allow_network must be explicitly confirmed"):
@@ -286,10 +286,11 @@ def test_the_requested_output_is_the_proof_of_completion(quant_ui_settings) -> N
         id="job_custom_output",
         type="data",
         status="running",
-        commandId="data-manager-transfer",
+        commandId="fetch-tickflow-daily",
         createdAt=_now(),
         statusPath=None,
         parameters={"output": str(custom_output)},
+        outputPaths=["runtime/custom/mt5_probe"],
         outputEvidenceBaseline=_output_evidence_snapshot(
             quant_ui_settings, [str(custom_output)]
         ),
@@ -312,6 +313,8 @@ def test_the_requested_output_is_the_proof_of_completion(quant_ui_settings) -> N
     record = reloaded._jobs["job_custom_output"]
     assert record.status == "succeeded"
     assert record.exitStatusObserved is True
+    # It ended while no API was watching, so what is there now may be somebody else's.
+    assert reloaded.get("job_custom_output")["canDeleteOutputs"] is False
 
 
 def test_restart_rejects_unchanged_retry_artifacts_as_stale(quant_ui_settings) -> None:
@@ -323,7 +326,7 @@ def test_restart_rejects_unchanged_retry_artifacts_as_stale(quant_ui_settings) -
     jm = JobManager(quant_ui_settings)
     jm._jobs["job_stale"] = JobRecord(
         id="job_stale", type="data", status="running",
-        commandId="data-manager-transfer", createdAt=_now(), statusPath=None,
+        commandId="fetch-tickflow-daily", createdAt=_now(), statusPath=None,
         parameters={"output": str(output)}, retryOf="job_previous", attempt=2,
         outputEvidenceBaseline=baseline,
     )
@@ -348,7 +351,7 @@ def test_legacy_zero_exit_without_freshness_baseline_fails_closed(quant_ui_setti
     jm = JobManager(quant_ui_settings)
     jm._jobs["job_legacy"] = JobRecord(
         id="job_legacy", type="data", status="running",
-        commandId="data-manager-transfer", createdAt=_now(), statusPath=None,
+        commandId="fetch-tickflow-daily", createdAt=_now(), statusPath=None,
         parameters={"output": str(output)},
     )
     status_path = quant_ui_settings.jobs_root / "job_legacy.status.json"

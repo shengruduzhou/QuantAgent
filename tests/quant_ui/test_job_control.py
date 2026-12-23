@@ -55,12 +55,10 @@ def long_running_job(quant_ui_settings, monkeypatch):
     job = container.jobs.submit("data", "slow-fixture", {})
     _wait_for(container.jobs, job["id"], "running")
     yield container, job["id"]
-    # Teardown must never leave a SIGSTOP'd child behind: a stopped process
-    # ignores SIGTERM, and the log reader would block on its stdout forever.
-    try:
-        container.jobs.purge(job["id"], delete_outputs=False)
-    except (KeyError, ValueError):
-        pass
+    # Never leave a suspended child behind: it ignores SIGTERM until it is continued.
+    if not container.jobs.get(job["id"])["terminal"]:
+        container.jobs.cancel(job["id"])
+        _wait_for(container.jobs, job["id"], "cancelled")
 
 
 # --------------------------------------------------------------------------- #
@@ -123,17 +121,6 @@ def test_cancelling_a_paused_job_actually_terminates_it(long_running_job) -> Non
     container.jobs.cancel(job_id)
     record = _wait_for(container.jobs, job_id, "cancelled", timeout=10.0)
     assert record["status"] == "cancelled"
-
-
-def test_purging_a_paused_job_does_not_block(long_running_job) -> None:
-    container, job_id = long_running_job
-    container.jobs.pause(job_id)
-    started = time.monotonic()
-    result = container.jobs.purge(job_id, delete_outputs=False)
-    assert result["status"] == "purged"
-    # purge() waits on the process; if the continue is missing it burns the
-    # full 5s timeout and then has to SIGKILL.
-    assert time.monotonic() - started < 4.0
 
 
 def test_pause_and_resume_are_reachable_over_http(quant_ui_settings) -> None:
