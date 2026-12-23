@@ -666,7 +666,8 @@ def test_a_snapshot_boundary_names_the_provider_that_came_before(ext):
 def test_a_boundary_follows_the_last_row_of_the_old_provider(lake, monkeypatch):
     """07-23 is right in the certified panel; only the days around it are corrected."""
     good = pd.read_parquet(FIXTURES / "tickflow_688806.parquet").set_index("trade_date")["volume"]
-    _add_688806(lake, change=lambda table: table.drop(table.index[table["trade_date"].eq("2026-07-23")], inplace=True),
+    _add_688806(lake, older=None,
+                change=lambda table: table.drop(table.index[table["trade_date"].eq("2026-07-23")], inplace=True),
                 certified=lambda bad: bad.assign(volume=bad["volume"].where(
                     bad["trade_date"].ne("2026-07-23"), good[pd.Timestamp("2026-07-23")])))
     code, folder, _ = assemble(lake, monkeypatch)
