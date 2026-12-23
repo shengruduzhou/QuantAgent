@@ -96,6 +96,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `limits_unchecked`。两家涨跌停价一致本身**不能**证明昨收正确（ENG_EOD2 的缺口）。
 - **对账**：`docs/research/preregistrations/ENG_EOD3_preregistration.md`（取代 ENG_EOD2）：连续 20 个交易日全量通过才
   `ACCEPTED`，其后任一日不通过或缺日立即终止。状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同（`u0_eod_snapshot.py status`）。
+  其后补取的证券会改变重新对账的结果，因此同一日后来的全量通过取代先前的通过；不通过永久有效。
   即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，
   并逐只写 `SourceBoundary`。20 日全过只说明日失败率 < 13.9%，且一致只证明忠实复制，不证明两家共同的上游正确。
 - **健康记录**：`eod_snapshot` 检查列出最近五个交易日中缺失的快照与拒绝原因（WARN；错过的收盘无法补采）。

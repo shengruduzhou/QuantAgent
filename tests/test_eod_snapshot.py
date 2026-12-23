@@ -883,6 +883,26 @@ def test_a_ledger_line_counts_only_if_the_files_give_it_again(pair):
     assert set(rec.passing_sessions(good, disk, dict, days[:5])) == set(days[:5])
 
 
+def test_a_later_full_pass_replaces_an_earlier_one_but_never_a_failure(pair):
+    days = list(pd.bdate_range("2026-12-01", periods=20))
+    disk = {d: "h" for d in days}
+    good = _entries(pair, days)
+    now = {**good[3], "not_fetched": []}
+    old = {**now, "not_fetched": ["600000.SH"], "live": now["live"] + 1}             # fetched later
+
+    def state(ledger):
+        truth = {e["session"]: e for e in good}
+        return rec.acceptance(ledger, days, disk, lambda entry: truth[entry["session"]])
+
+    before = good[:3] + [old] + good[4:]
+    assert state(before)["streak"] == 16
+    assert state([*before, now])["state"] == "ACCEPTED"
+    partial = {**now, "not_fetched": list("abcdef")}
+    assert state([*before, now, partial])["state"] == "ACCEPTED"                     # a sample replaces nothing
+    failed = {**now, "price_mismatch": ["600519.SH"]}
+    assert state([*before, failed, now])["streak"] == 16
+
+
 def test_a_halved_previous_close_fails_and_names_without_limits_are_listed(pair):
     snapshot, window, extra = pair
     halved = eod.Snapshot(snapshot.bars.assign(prev_close=snapshot.bars["prev_close"] / 2), snapshot.evidence)

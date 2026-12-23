@@ -176,7 +176,8 @@ def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> 
 def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[str, Any]]:
     """The entry that counts for each session, re-judged.
 
-    A session that failed once stays failed; a partial pass may be replaced.
+    A session that failed once stays failed. A pass gives way to a later full pass:
+    names fetched since then change what the files give, and only a new entry equals it.
     """
     held: dict[pd.Timestamp, dict[str, Any]] = {}
     for entry in ledger:
@@ -186,7 +187,7 @@ def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[st
         entry = {**entry, "passed": all(checks.values()), "full": full}
         session = pd.Timestamp(entry["session"])
         old = held.get(session)
-        if old is None or (old["passed"] and (not entry["passed"] or not old["full"])):
+        if old is None or (old["passed"] and (not entry["passed"] or entry["full"] or not old["full"])):
             held[session] = entry
     return held
 
