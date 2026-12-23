@@ -64,6 +64,16 @@ describe("MarketCandlestickChart", () => {
     expect(time).toMatchObject({ start: 50, end: 299 });
   });
 
+  test("the tooltip is text: nothing in it is read as HTML", () => {
+    render(<MarketCandlestickChart bars={[{ ...createBars(1)[0], datetime: "<b>x</b>" }]} symbol="000001.SZ" />);
+    const { formatter } = latestOption.tooltip as { formatter: (points: unknown) => HTMLElement };
+    const tooltip = formatter([{ dataIndex: 0 }]);
+    expect(tooltip.firstElementChild).toHaveTextContent("<b>x</b>");
+    expect(tooltip.querySelector("b")).toBeNull();
+    expect(tooltip.textContent).toContain("开 9.95　高 10.10低 9.90　收 10.00");
+    expect(formatter([])).toBe("");
+  });
+
   test("keyboard: human-scale pan, zoom, latest and all", () => {
     render(<MarketCandlestickChart bars={createBars(300)} symbol="000001.SZ" />);
     const press = (key: string, modifiers = {}): boolean => fireEvent.keyDown(screen.getByRole("application", { name: /000001.SZ K 线/ }), { key, ...modifiers });

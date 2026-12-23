@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import os
+import re
 from threading import RLock
 from typing import Mapping
 
@@ -31,12 +32,18 @@ CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ),
 )
 
-#: Kept out of every job that did not ask for them. No web job uses TuShare,
-#: but its token may still be in the server's environment.
-CREDENTIAL_VARIABLES = frozenset({
-    "TUSHARE_TOKEN",
-    *(variable for spec in CONNECTIONS for variable in spec.variables),
-})
+#: Names that say they hold a secret. ``…_KEY_ENV`` holds the name of a variable instead.
+_SECRET = re.compile(r"(?:^|_)(?:(?:API)?KEY|TOKEN|SECRET|PASS(?:WORD|WD)?|CREDENTIALS?)(?:$|_(?!ENV$))", re.IGNORECASE)
+
+
+def holds_secret(name: str) -> bool:
+    """Whether a job must not inherit this variable. It only gets what its command declares."""
+    return bool(_SECRET.search(name))
+
+
+def _other_model_keys() -> set[str]:
+    """Where the language model client looks when it is set up for a vendor without a form here."""
+    return {"GOOGLE_API_KEY", "google_API_KEY", "GEMINI_API_KEY", os.getenv("QUANTAGENT_LLM_API_KEY_ENV") or "OPENAI_API_KEY"}
 
 
 class ConnectionManager:
@@ -110,7 +117,10 @@ class ConnectionManager:
             for spec in CONNECTIONS
             if spec.id in provider_ids
             for variable in spec.variables
-        } - self._suppressed_variables()
+        }
+        if "openai" in provider_ids:
+            allowed |= _other_model_keys()
+        allowed -= self._suppressed_variables()
         with self._lock:
             session = {name: value for name, value in self._session_values.items() if name in allowed}
         resolved = {

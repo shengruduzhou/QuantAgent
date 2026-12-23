@@ -33,7 +33,7 @@ from services.quant_api.config import (
 )
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer.previews import tail_lines
-from services.quant_api.services.connections import CREDENTIAL_VARIABLES
+from services.quant_api.services.connections import holds_secret
 from services.quant_api.services.job_diagnostics import JobFailure, diagnose
 from services.quant_api.services.process_supervisor import (
     process_is_alive,
@@ -910,36 +910,32 @@ class JobManager:
             return []
         return tail_lines(path, max(1, limit))
 
-    def stream(self, job_id: str) -> Iterator[str]:
-        position = 0
-        pending = ""
+    def stream(self, job_id: str, position: int = 0) -> Iterator[str]:
+        """Server-sent events until the job ends: its log from ``position`` on, and its status.
+
+        The id of a line is the position after it. A browser that lost the connection
+        sends back the last one, and gets what it missed instead of the whole log.
+        """
         path = self.settings.jobs_root / f"{job_id}.log"
         while True:
             record = self.get(job_id)
             if record is None:
                 yield f"event: error\ndata: {json.dumps({'message': 'job not found'})}\n\n"
                 return
+            terminal = record["terminal"]
             if path.exists():
-                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                with path.open("rb") as handle:
                     handle.seek(position)
                     chunk = handle.read()
-                    position = handle.tell()
-                text = pending + chunk
-                lines = text.splitlines(keepends=True)
-                pending = ""
-                if lines and not lines[-1].endswith(("\n", "\r")):
-                    pending = lines.pop()
-                for line in lines:
-                    yield f"event: log\ndata: {json.dumps({'line': line.rstrip()}, ensure_ascii=False)}\n\n"
-            terminal = record["status"] in TERMINAL_STATUSES
-            if terminal and pending:
-                yield f"event: log\ndata: {json.dumps({'line': pending}, ensure_ascii=False)}\n\n"
-                pending = ""
+                for line in chunk.splitlines(keepends=True):
+                    if not terminal and not line.endswith((b"\n", b"\r")):
+                        break  # still being written
+                    position += len(line)
+                    text = json.dumps({"line": line.decode("utf-8", errors="replace").rstrip()}, ensure_ascii=False)
+                    yield f"id: {position}\nevent: log\ndata: {text}\n\n"
             yield f"event: status\ndata: {json.dumps(record, ensure_ascii=False)}\n\n"
             if terminal:
                 return
-            import time
-
             time.sleep(1.0)
 
     def _run(
@@ -1428,11 +1424,7 @@ class JobManager:
         )
 
     def _process_environment(self, spec: dict[str, Any]) -> dict[str, str]:
-        environment = {
-            name: value
-            for name, value in os.environ.items()
-            if name not in CREDENTIAL_VARIABLES
-        }
+        environment = {name: value for name, value in os.environ.items() if not holds_secret(name)}
         providers = set(spec.get("credential_providers", set()))
         if providers and self.connection_environment is not None:
             environment.update(self.connection_environment(providers))
@@ -1755,7 +1747,7 @@ def _parse_event_line(line: str) -> dict[str, Any] | None:
         return None
 
     event: dict[str, Any] = {"progress": None, "stage": None, "message": None}
-    if payload.get("verdict") in TERMINAL_VERDICTS:
+    if str(payload.get("verdict")) in TERMINAL_VERDICTS:
         event["verdict"] = payload["verdict"]
         event["payload"] = payload
     value = payload.get("progress")
@@ -1779,17 +1771,3 @@ def _parse_event_line(line: str) -> dict[str, Any] | None:
     if event["progress"] is None and event["stage"] is None and event["message"] is None:
         return None
     return event
-
-
-    value = payload.get("progress")
-    if isinstance(value, (int, float)):
-        return min(0.99, max(0.0, float(value)))
-    for current_key, total_key in (
-        ("batch", "total_batches"),
-        ("iteration", "total_iterations"),
-        ("rows_written", "total_rows"),
-    ):
-        current, total = payload.get(current_key), payload.get(total_key)
-        if isinstance(current, (int, float)) and isinstance(total, (int, float)) and total > 0:
-            return min(0.99, max(0.0, float(current) / float(total)))
-    return None

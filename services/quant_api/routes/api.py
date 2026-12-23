@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections import Counter
 import csv
+import re
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import polars as pl
 
@@ -738,10 +739,11 @@ def job_logs(request: Request, job_id: str, limit: int = Query(500, le=10_000)) 
 
 
 @router.get("/jobs/{job_id}/stream")
-def job_stream(request: Request, job_id: str):
+def job_stream(request: Request, job_id: str, last_event_id: str = Header("")):
     if services(request).jobs.get(job_id) is None:
         raise HTTPException(404, "job not found")
-    return StreamingResponse(services(request).jobs.stream(job_id), media_type="text/event-stream")
+    position = int(last_event_id) if re.fullmatch(r"[0-9]{1,18}", last_event_id) else 0
+    return StreamingResponse(services(request).jobs.stream(job_id, position), media_type="text/event-stream")
 
 
 def _create_job(request: Request, job_type: str, body: JobRequest) -> dict:

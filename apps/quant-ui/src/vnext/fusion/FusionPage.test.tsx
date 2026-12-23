@@ -103,6 +103,15 @@ test("the conclusion says what was not measured, and every trial is counted", as
   expect(screen.getByRole("region", { name: "读数时注意" })).toHaveTextContent("不是指数");
 });
 
+test("a factor's name from a file is shown as text in the chart, not read as HTML", async () => {
+  open();
+  await screen.findByRole("img", { name: /年化超额与最大回撤/ });
+  const { formatter } = charts.options.get("frontier")!.tooltip as { formatter: (point: unknown) => HTMLElement };
+  const tooltip = formatter({ name: "单因子：<img src=x onerror=alert(1)>", value: [0.1, 0.2] });
+  expect(tooltip.querySelector("img")).toBeNull();
+  expect(tooltip.textContent).toBe("单因子：<img src=x onerror=alert(1)>年化超额 20.00%最大回撤 10.00%");
+});
+
 test("the short list keeps the frontier and the two controls that matter; the rest are one click away", async () => {
   open();
   await screen.findByRole("table", { name: "方案" });

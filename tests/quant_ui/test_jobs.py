@@ -1,8 +1,19 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
+from services.quant_api.app import create_app
+from services.quant_api.services import jobs as jobs_module
 from services.quant_api.services.jobs import COMMANDS, JobManager, JobRecord
+from tests.quant_ui.test_api import request
+
+
+def _app(settings, manager: JobManager):
+    app = create_app(settings)
+    app.state.services.jobs = manager
+    return app
 
 
 def test_job_stream_reads_log_incrementally_and_finishes(quant_ui_settings) -> None:
@@ -18,13 +29,33 @@ def test_job_stream_reads_log_incrementally_and_finishes(quant_ui_settings) -> N
         finishedAt="2026-01-01T00:00:02+00:00",
     )
     log_path = quant_ui_settings.jobs_root / f"{job_id}.log"
-    log_path.write_text("epoch 1\ncompleted", encoding="utf-8")
+    log_path.write_text("第 1 轮\ncompleted", encoding="utf-8")
 
-    events = list(manager.stream(job_id))
+    first, second, status = manager.stream(job_id)
 
-    assert any('"line": "epoch 1"' in event for event in events)
-    assert any('"line": "completed"' in event for event in events)
-    assert events[-1].startswith("event: status")
+    assert '"line": "第 1 轮"' in first
+    assert '"line": "completed"' in second
+    assert status.startswith("event: status")
+    # A browser that lost the connection sends back the last id it saw.
+    (seen,) = re.findall(r"^id: (\d+)$", first, re.MULTILINE)
+    for header, expected in ((seen, [second, status]), (None, [first, second, status]), ("-1", [first, second, status])):
+        headers = {"Last-Event-ID": header} if header else {}
+        answer = request(_app(quant_ui_settings, manager), "GET", f"/api/jobs/{job_id}/stream", headers=headers)
+        assert answer.text == "".join(expected)
+
+
+def test_a_line_is_streamed_once_it_is_complete(quant_ui_settings, monkeypatch) -> None:
+    manager = JobManager(quant_ui_settings)
+    manager._jobs["job_live"] = JobRecord(
+        id="job_live", type="data", status="running", commandId="record-tickflow-quotes", createdAt="2026-01-01T00:00:00+00:00")
+    log = quant_ui_settings.jobs_root / "job_live.log"
+    whole = "下载完成\n".encode()
+    log.write_bytes(b"start\n" + whole[:4])  # the second character is cut in half
+    monkeypatch.setattr(jobs_module.time, "sleep", lambda _seconds: log.write_bytes(b"start\n" + whole))
+
+    events = manager.stream("job_live")
+
+    assert ['"line": "start"' in next(events), next(events).startswith("event: status"), '"line": "下载完成"' in next(events)] == [True] * 3
 
 
 LIVE_PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"

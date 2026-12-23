@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import type { FusionCandidate, FusionCurves, FusionSearchDetail } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { StateView } from "../../components/StateView";
+import { tooltipLines } from "../../components/tooltip";
 import { useApi } from "../../hooks/useApi";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
@@ -75,7 +76,7 @@ function Frontier({ candidates, selected, withdrawn, onSelect }: {
         trigger: "item", textStyle: { fontSize: 12 },
         formatter: (point) => {
           const { name, value } = point as unknown as { name: string; value: [number, number] };
-          return `${name}<br/>年化超额 ${formatPercent(value[1])}<br/>最大回撤 ${formatPercent(value[0])}`;
+          return tooltipLines(name, [`年化超额 ${formatPercent(value[1])}`, `最大回撤 ${formatPercent(value[0])}`]);
         },
       },
       xAxis: { ...axis, name: "最大回撤", nameGap: 28 },

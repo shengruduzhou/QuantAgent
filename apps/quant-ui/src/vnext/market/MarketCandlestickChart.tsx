@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import type { KlineBar } from "../../api/types";
 import { EChart } from "../../components/EChart";
+import { tooltipLines } from "../../components/tooltip";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
 
@@ -47,14 +48,13 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
           if (!bar) return "";
           const previous = dataIndex > 0 ? bars[dataIndex - 1].close : null;
           const change = previous && previous !== 0 ? bar.close / previous - 1 : null;
-          return [
-            `<strong>${bar.datetime.slice(0, 10)}</strong>`,
+          return tooltipLines(bar.datetime.slice(0, 10), [
             `开 ${formatNumber(bar.open)}　高 ${formatNumber(bar.high)}`,
             `低 ${formatNumber(bar.low)}　收 ${formatNumber(bar.close)}`,
             `涨跌 ${change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`}`,
             `成交量 ${typeof bar.volume === "number" ? bar.volume.toLocaleString("zh-CN") : "—"}`,
             `成交额 ${typeof bar.amount === "number" ? bar.amount.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 2 }) : "—"}`,
-          ].join("<br/>");
+          ]);
         },
       },
       axisPointer: { link: [{ xAxisIndex: "all" }] },

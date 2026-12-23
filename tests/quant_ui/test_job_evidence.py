@@ -176,16 +176,27 @@ def test_symbols_are_stock_codes(quant_ui_settings, command) -> None:
 
 
 def test_a_job_receives_only_the_credentials_its_command_declares(quant_ui_settings, monkeypatch) -> None:
-    secrets = {"TICKFLOW_API_KEY", "HITHINK_FINANCE_API_KEY", "OPENAI_API_KEY", "TUSHARE_TOKEN"}
+    secrets = {
+        "TICKFLOW_API_KEY", "HITHINK_FINANCE_API_KEY", "OPENAI_API_KEY", "TUSHARE_TOKEN", "ALPACA_API_KEY", "ALPACA_API_SECRET",
+        "GEMINI_API_KEY", "DEEPSEEK_APIKEY", "MAIL_PASSWORD", "AWS_ACCESS_KEY_ID", "google_API_KEY",
+    }
     for name in secrets:
         monkeypatch.setenv(name, "fixture-value")
-    manager = JobManager(quant_ui_settings, connection_environment=ConnectionManager().environment_for)
-    received = {command: secrets & set(manager._process_environment(spec)) for command, spec in COMMANDS.items()}
-    assert {command: names for command, names in received.items() if names} == {
+    monkeypatch.setenv("QUANTAGENT_LLM_API_KEY_ENV", "DEEPSEEK_APIKEY")
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    connections = ConnectionManager()
+    manager = JobManager(quant_ui_settings, connection_environment=connections.environment_for)
+    environments = {command: manager._process_environment(spec) for command, spec in COMMANDS.items()}
+    assert {command: names for command, environment in environments.items() if (names := secrets & set(environment))} == {
         "fetch-tickflow-daily": {"TICKFLOW_API_KEY"},
         "record-tickflow-quotes": {"TICKFLOW_API_KEY"},
-        "synthesize-factors-v7": {"OPENAI_API_KEY"},
+        # The language model may be another vendor's; its client looks up these names.
+        "synthesize-factors-v7": {"OPENAI_API_KEY", "GEMINI_API_KEY", "google_API_KEY", "DEEPSEEK_APIKEY"},
     }
+    for environment in environments.values():  # these only sound like secrets
+        assert {"QUANTAGENT_LLM_API_KEY_ENV", "TOKENIZERS_PARALLELISM", "PATH"} <= set(environment)
+    connections.disconnect("openai")
+    assert "OPENAI_API_KEY" not in manager._process_environment(COMMANDS["synthesize-factors-v7"])
 
 
 def test_declared_output_symlink_is_rejected_before_queueing(quant_ui_settings) -> None:
@@ -425,6 +436,8 @@ def test_progress_parses_paginated_counter() -> None:
         json.dumps({"rows_written": 3, "total_rows": 6})
     )["progress"] == pytest.approx(0.5)
     assert _parse_event_line("no progress here") is None
+    # A line may use the word for something else; an error here would end the supervision of the job.
+    assert _parse_event_line('{"progress": 0.5, "verdict": {"S1": "rejected"}}')["progress"] == pytest.approx(0.5)
 
 
 def test_stage_and_message_survive_parsing(quant_ui_settings) -> None:
