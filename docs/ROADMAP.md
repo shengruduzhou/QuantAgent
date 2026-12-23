@@ -41,14 +41,19 @@
    应用后预计剩 6 只 / 259 个（5 只沪市 05-19→07-24，600636.SH 的退市整理期），它们的 bar 可得但没有带日期 ST 证据。
    **沪市 2026-05-19→07-24 的 70,217 行 ST 来自当期快照**：可选池剔除、模拟器的 ST 买入拦截与 ±5%/±10% 涨跌停判定都用它；
    出处标签只拦 v7 训练构建器，**不保护 FRESH**。可能剔除日后才变 ST 的名字，使收益偏高。
-5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH，早已存在）。** 下列入口会在隔离窗或 FRESH 窗上训练、排名或选择，
-   修复前其产物不得用于任何选择：
-   - `run-full-real-training-v7`（工作站任务）：折的终点是数据末日，随后按折结果选 Top-K；数据到 2026-12 时 4 折全在 FRESH 窗。
-   - `train-alpha-v7`、`train-deep-alpha-v7`；`--test-end` 调后时的 `train-v8-deep`；`synthesize-factors-v7 --legacy-ga`。
-   - `scripts/run_factor_research_cycle.py` 与 `_governed`（终点默认当天）、`scripts/evaluate_factor_library_v7.py`（仅当面板起点偏晚）、
-     `scripts/intraday_dot_ev_backtest.py`（工作站任务，默认 2025-09-01→2026-06-12）、`scripts/eval_fundflow_daily_factor.py`、
-     `scripts/intraday_dot_ev_fundflow_monitor.py`（满 25 天后在 FRESH 窗训练；目前 1 天）。
-   修法：统一用 `backtest.quarantine.clean_label_mask`，并用“改写隔离窗价格、结果逐位不变”的测试守住。
+5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH）：代码已修，待独立审计。** 训练、排名和选择入口现在都先剔除标签触及
+   隔离窗的行，再分折、筛因子、拟合；产物记录 `excluded_windows`；干净数据撑不起所要的折数时以“已阻止”（退出码 4）停止，不再静默少折。
+   共用实现在 `backtest/quarantine.py`（`exclude_blinded_rows`、`clip_to_clean_dates`、`last_clean_date`），没有放行开关。
+   - 已覆盖：`run-full-real-training-v7`、`train-alpha-v7`、`train-deep-alpha-v7`、`train-v8-deep`、`synthesize-factors-v7 --legacy-ga`、
+     两个 `run_factor_research_cycle*`、`evaluate_factor_library_v7.py`、三个日内/资金流脚本；审计未列出的 RL 奖励消融和 FT 折续跑也已修。
+   - 守护测试：`tests/test_blinded_data_never_trains.py`（改写隔离窗价格与标签，结果逐位不变）、
+     `tests/test_every_training_entry_point_excludes_blinded_data.py`（新入口不登记就失败）。
+   - **旧产物仍不得用于选择**：`runtime/reports/v89_closed_loop/`（`test_end` 到 2026-05-15）、`runtime/reports/intraday_dot_*`
+     （数据到 2026-06-12）、`runtime/stage6_*`（末折到 2025-10-20～2026-04-17）。`evaluate-alpha-v7` 仍会重判这类旧指标文件，不检查日期。
+   - 未修：工作台打法 13–15（`services/quant_api/services/market_playbooks*.py`）在最近行情上显示 rank-IC 与参数敏感性，落在 FRESH 窗；
+     是否下架或截断要与工作台改写一起决定。
+   - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
+     全在 FRESH 窗，现在每次都拒绝运行；`intraday_dot_ev_backtest.py` 的默认持仓从 2026-01-05 开始，默认日期同样拒绝。
 
 ## P1 — 研究有效性 / Research validity
 
