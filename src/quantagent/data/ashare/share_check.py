@@ -7,6 +7,7 @@ without a share count is ``UNCHECKED``, never passed.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,12 @@ def check_volume(rows: pd.DataFrame, history: pd.DataFrame) -> pd.Series:
     total = total_shares_on(rows, history)
     return pd.Series(np.select([total.isna(), rows["volume"].gt(total)], [UNCHECKED, ABOVE], WITHIN),
                      index=rows.index)
+
+
+def history_end(u0: Path) -> pd.Timestamp:
+    """Last day the share table claims to cover; NaT (covers nothing) without its manifest."""
+    path = Path(u0) / "pit/share_capital/manifest.json"
+    return pd.Timestamp(json.loads(path.read_text())["end_date"]) if path.exists() else pd.NaT
 
 
 def load_history(u0: Path) -> pd.DataFrame:

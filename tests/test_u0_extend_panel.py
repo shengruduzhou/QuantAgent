@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -319,13 +320,14 @@ THROUGH = "2026-07-29"
 @pytest.fixture
 def lake(ext, tmp_path, monkeypatch):
     import hashlib
-    import json
 
     u0 = tmp_path / "u0"
     monkeypatch.setattr(ext, "U0", u0)
     for folder in ("panel", "pit/_st_forward/instrument_snapshots", "pit/share_capital"):
         (u0 / folder).mkdir(parents=True)
     shutil.copy(FIXTURES / "share_capital.parquet", u0 / "pit/share_capital")
+    # the certified fixture starts in July 2026, so a table "ending" then covers its names
+    (u0 / "pit/share_capital/manifest.json").write_text(json.dumps({"end_date": "2026-07-23"}))
     certified = pd.read_parquet(FIXTURES / "u0_certified_tail.parquet")
     certified.to_parquet(u0 / "panel/daily_bars_raw.parquet", index=False)
     digest = hashlib.sha256((u0 / "panel/daily_bars_raw.parquet").read_bytes()).hexdigest()
@@ -352,8 +354,6 @@ def stage(module, bars=None, skip=(), empty=()):
 
 
 def assemble(module, monkeypatch, *extra):
-    import json
-
     monkeypatch.setattr(sys, "argv", ["u0_extend_panel.py", "assemble", "--through", THROUGH, *extra])
     code = module.main()
     folder = next((module.U0 / "panel/extended").glob("[0-9]*"))
@@ -578,7 +578,6 @@ def _add_688806(module, corrections=True, change=lambda table: None, bars=None, 
                 older_day="2026-07-17", certified=lambda bad: bad):
     """The real certified, TickFlow and share-count rows of 688806.SH, in the test lake."""
     import hashlib
-    import json
 
     path = module.U0 / "panel/daily_bars_raw.parquet"
     bad = pd.read_parquet(FIXTURES / "certified_688806.parquet")
@@ -702,6 +701,20 @@ def test_a_missing_share_table_never_gives_a_complete_panel(lake, monkeypatch):
     names = pd.read_parquet(FIXTURES / "tickflow_window.parquet")["symbol"].unique()
     assert manifest["total_shares_unchecked"] == sorted(names)
     assert (code, manifest["status"]) == (4, "INCOMPLETE")
+
+
+@pytest.mark.parametrize("end,complete", [("2026-07-23", False), ("2025-08-29", True)])
+def test_a_share_table_must_cover_every_name_that_traded_before_its_end(lake, monkeypatch, end, complete):
+    stage(lake)
+    folder = lake.U0 / "pit/share_capital"
+    table = pd.read_parquet(folder / "share_capital.parquet")
+    table[table["symbol"].eq("000655.SZ")].to_parquet(folder / "share_capital.parquet", index=False)
+    (folder / "manifest.json").write_text(json.dumps({"end_date": end}))
+    code, _, manifest = assemble(lake, monkeypatch)
+    others = ["688244.SH", "920792.BJ"]
+    assert manifest["total_shares_unchecked"] == others                 # named either way
+    assert manifest["total_shares_uncovered"] == ([] if complete else others)
+    assert (code, manifest["status"]) == ((0, "COMPLETE") if complete else (4, "INCOMPLETE"))
 
 
 def test_a_correct_volume_is_not_replaced_by_one_100_times_too_low(lake, monkeypatch):

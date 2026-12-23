@@ -67,7 +67,7 @@ from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
 from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
 from quantagent.data.ashare.sources import TickFlowSource  # noqa: E402
-from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume, load_history  # noqa: E402
+from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume, history_end, load_history  # noqa: E402
 from quantagent.data.ashare.symbols import SymbolError, identify  # noqa: E402
 from quantagent.data.ashare.units import implied_vwap_in_band  # noqa: E402
 
@@ -512,9 +512,10 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     certified = pl.scan_parquet(certified_path)
     recent = (certified.filter(pl.col("trade_date") >= OVERLAP_START.to_pydatetime())
               .select("symbol", "trade_date", *PRICES, "volume", "amount").collect().to_pandas())
-    ends = certified.group_by("symbol").agg(pl.col("serving_provider").first(), pl.col("trade_date").max())
+    ends = certified.group_by("symbol").agg(
+        pl.col("serving_provider").first(), pl.col("trade_date").max(), first=pl.col("trade_date").min())
     ends = ends.collect(engine="streaming").to_pandas().set_index("symbol")
-    last_certified = ends["trade_date"]
+    last_certified, first_certified = ends["trade_date"], ends["first"]
     ends = ends[ends.index.isin(fetched)]
     serving = ends["serving_provider"].to_dict()
     table = load_corrections()
@@ -539,7 +540,11 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                      & ~partitions["symbol"].isin(broken["symbol"])]
     history = load_history(U0)
     new = new.assign(shares_check=check_volume(new, history))
-    unchecked = sorted(new.loc[new["shares_check"].eq(UNCHECKED), "symbol"].unique())
+    # Every name that traded by the end of the share table needs a count from it.
+    unchecked = new[new["shares_check"].eq(UNCHECKED)].groupby("symbol")["trade_date"].min()
+    first_bar = first_certified.reindex(unchecked.index).fillna(unchecked)
+    shares_known_to = history_end(U0)
+    uncovered = sorted(unchecked.index[~(first_bar > shares_known_to)])
     good, quarantined = (part.drop(columns="shares_check") for part in split_quality(new, sessions))
     above = certified_above_shares(certified_path, history, corrected)
     above_forward = above[above["trade_date"].ge(FORWARD_START)]      # older rows are listed, not blocking
@@ -572,7 +577,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     if pending:
         status = "PARTIAL_PREVIEW"
     elif (len(unexplained) or no_bar or len(broken) or len(unproven) or len(above_forward)
-          or new["shares_check"].eq(UNCHECKED).all()):           # no share table: the bound was never tested
+          or uncovered):
         status = "INCOMPLETE"
     else:
         status = "COMPLETE"
@@ -614,8 +619,9 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                                    for r in unproven.itertuples()],
         "certified_rows_above_total_shares": {str(s): int(n) for s, n in above.groupby("symbol").size().items()},
         "of_these_in_the_forward_window": int(len(above_forward)),
-        "total_shares_unchecked": unchecked,
-        "total_shares_known_to": str(history["available_at"].max()),
+        "total_shares_known_to": str(shares_known_to),
+        "total_shares_uncovered": uncovered,                       # should be in the table: blocks COMPLETE
+        "total_shares_unchecked": sorted(unchecked.index),         # these and names listed since the table ends
         "suspect_rows": int(good["quality_status"].eq(QUALITY_SUSPECT).sum()),
         "session_gaps": gaps["classification"].value_counts().to_dict(),
         "unexplained_sessions_by_name": {str(s): int(n) for s, n in unexplained.items()},
