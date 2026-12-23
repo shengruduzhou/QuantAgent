@@ -55,7 +55,7 @@ E1_ECON_C32 需要真实超额 12–15 pp 才有 80% 功效，所以没有结论
   评估器只估值到最后一次成交日，所以另传一个 2025-08-28 的信号，**只为让估值延续到 8 月底**；它在 2025-08-29 的成交及当日收益两本书都不计。
   所有读取先过 `check_window` / `clamp_panel_window`；基本面只读 `available_at ≤ 2025-08-29`。2025-09-01 之后一行也不读。
 - **2012–2015**：2014-03-24 之前没有可命名的带日期申万行业，本设计**做不了**。2014-04-30 → 2015-12 可加 20 个月，功效几乎不变；代价是面板**未认证**（7% 的行为 `MISSING_UNEXPLAINED`，r29 为 1.4%），
-  且 2015 年月末停牌占比平均 15%、最高 19%。⇒ 只作次要结果；它需要 2012 年报起的读数，而现行下载从 2013 年报开始，G0 之前若未补齐则取消并照实记录。
+  且 2015 年月末停牌占比平均 15%、最高 19%。⇒ 只作次要结果；它需要 2012 年报起的读数，而现行下载从 2013 年报开始，`begin_run` 之前若未补齐则取消并照实记录。
 - **信任分级**：`research_certified_panel_st_incomplete`，并注明"样本已被看过"（§7）；**不是** `clean_oos`。
 
 ## 4. 组合（两本书共用同一规则）
@@ -91,11 +91,12 @@ E1_ECON_C32 需要真实超额 12–15 pp 才有 80% 功效，所以没有结论
 新月份**不得**取自 QUARANTINE 或 FRESH；目前 2025-09-01 之后的月份全在其中，本条不授权读取，须先由业主批准修改 `configs/quarantined_windows.json`。
 
 **盲态功效门 G0**：两本书的收益**会被算出，但不显示**（评估器自己会打印年化收益）。
+顺序固定为：§8 数据门全过 → `begin_run`（`planned_trials=1`）→ 子进程 → G0 → 拆封 → 裁决 → 次要结果。先预留，子进程算完后崩溃也留有记录。
 
 1. `evaluate` 在子进程中运行，stdout、stderr、返回值与模拟器日志全部写入封存目录，控制台只见退出码；两本书的 NAV 落盘并记 sha256。
 2. 主进程核对两本 NAV 日期一致，用上面同一组 bootstrap 抽样（同一 seed）算年化均值的标准误，**只打印并落盘这一个数**。
-3. 标准误 > 1.5 pp ⇒ 立即停止，记 `NOT RUN: UNDERPOWERED`，封存文件不打开，阈值不放宽。停止照样入台账；停止后的任何重新设计都是新的预注册，N 再加 1。
-4. 通过后依次为：台账预留（`begin_run`）→ 拆封 → 裁决 → 次要结果。
+3. 标准误 > 1.5 pp ⇒ 立即停止，记 `NOT RUN: UNDERPOWERED`，封存文件不打开，阈值不放宽；停止后的任何重新设计都是新的预注册，N 再加 1。
+4. G0 结果、停止、裁决以及每次数据门尝试，都作为结果条目入台账（`trials=0`），不改变 N。
 
 标准误 ≤ 1.2 pp 时，P(PASS | 真值 3.0) 与 P(FAIL | 真值 0) 都 ≥ 80%；在 1.2 与 1.5 之间照常运行，但报告必须写出按实测标准误算的实际功效。在 1.5 pp 处两者都只有 **64%**，可检测超额 3.7 pp。
 G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率：
@@ -168,7 +169,8 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 
 复现：`runtime/archives/audits/cycle33/fund_power/rev1/`（沿用上级目录的 `fund_power.py` `85b175c2bb018db4` 与 `wide_r29.npz`，规则未改），
 `PYTHONPATH=src:runtime/archives/audits/cycle33/fund_power python <脚本>`；sha256 前 16 位：
-`statement_scores.py` 96c8630a34de0888；`statement_scores.json` 2921410172b36fb8；`placebo_quarterly.py` ff7b19619ee56aad；`power_quarterly.csv` 4e8b344ca70b6087；`rule_rates.py` 80f2866e18f43d2a；`rule_rates.log` f398aa42350f0658；`extra_checks.py` 02187f9e16ce684f；`gone.py` e648413d59c72560。
+`statement_scores.py` 96c8630a34de0888；`statement_scores.json` 2921410172b36fb8；`placebo_quarterly.py` ff7b19619ee56aad；`power_quarterly.csv` 4e8b344ca70b6087；`rule_rates.py` 80f2866e18f43d2a；`rule_rates.log` f398aa42350f0658；`extra_checks.py` 02187f9e16ce684f；`gone.py` e648413d59c72560；`placebo_gate4.py` 0bafea83ebd8c0e8；`quarterly_model.json` 3ff87c8dee5c1a9c。
+逐季自相关模型 `quarterly_model.json` 就此固定，不再重新拟合；`placebo_gate4.py` 遇到文件缺失或哈希不符即拒绝运行。
 命令：`statement_scores.py`；`placebo_quarterly.py 400 4`（seeds 20261223…20261622）；`rule_rates.py 3.56 0.25`。脚本把输出写在自己所在目录，重跑前先复制到别处。旧口径的表与核对脚本仍在上级目录。
 
 ## 7. 已经看过什么，以及 N
@@ -193,15 +195,17 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 
 ## 8. 运行前的数据门（任一不过即不运行，记 BLOCKED）
 
-不过的门可以修好数据或代码后重跑，但**只能在 G0 之前**，门槛不改，每次尝试（含失败）都入台账。
+不过的门可以修好数据或代码后重跑，但**只能在 `begin_run` 之前**，门槛不改，每次尝试（含失败）都入台账（`trials=0`）。
 
 1. **时点**：PIT 表与特征面板已发布，截断重建检查 0 差异，`available_at ≤ 信号日` 0 违例。
 2. **覆盖**（分母为 §4 除"有分数"外的可选名字）：每个信号日有分者 ≥ 85%；每个市值三分位（全体可选名字按当日总市值三等分，不分行业）≥ 70%；每个申万一级行业全样本合计 ≥ 70%。
    "后来退市者" = 证券主表中退市日 ≤ 2025-08-29 的名字（220 只、7,338 个可选名字月）：全样本合计 ≥ 70%，名字月 ≥ 200 的年份逐年 ≥ 70%。三项各自的逐年覆盖率公布。
-3. **缺失是否携带未来信息**："被更正" = 巨潮事件表 `restatement_events` 中 `corrected_version`、`report_correction`、`accounting_error_correction` 的公告日落在 (信号日, 信号日 + 24 个月]；
-   不得用文件值与供应商值的差异来定义。分母为 2016-01-29 → 2023-08-31 各信号日的可选名字月。被更正者与其余名字的缺分率相差 ≤ 5 pp。
-4. **安慰剂**：在最终宇宙上重跑 `placebo_quarterly.py`（0% 占比，200 seeds）。净均值记为 `b` 并在此固定；`|b − (−0.25)| ≤ 0.25 pp`；减去 `b` 后每侧拒绝率在 2–10% 之间。
-5. **数值**：每个用到的读数与供应商值相差 5 倍以上或符号相反的，逐条对照原始文件；未解决的 ≤ 0.05% 行。另从成品表新抽 ≥ 400 个读数（seed 20261223）人工核对，正确率 ≥ 99.5%。
+3. **缺失是否携带未来信息**："被更正" = 巨潮事件表 `restatement_events` 中 `corrected_version`、`report_correction`、`accounting_error_correction` 的公告日落在 (信号日, 信号日 + 24 个月]，且不晚于 2025-08-29；
+   不得用文件值与供应商值的差异来定义。分母为 2016-01-29 → 2023-08-31 各信号日的可选名字月。被更正者与其余名字的缺分率相差 ≤ 5 pp；三类事件各自的差也公布，其中 `accounting_error_correction` 单独也须 ≤ 5 pp。
+4. **安慰剂**：在最终宇宙上运行 `placebo_gate4.py`（0% 占比，200 seeds）。净均值记为 `b` 并在此固定；`−0.75 ≤ b ≤ +0.25 pp`；减去 `b` 后每侧拒绝率在 2–10% 之间。
+5. **数值**：每个用到的读数与供应商值相差 5 倍以上或符号相反的，逐条对照原始文件；未解决的 ≤ 0.05% 行。
+   没有供应商值的读数（2013 年报 → 2025 中报的 180,907 份沪深报告中，归母净利缺 2,019 份、59 家，多为银行与非银；归母净资产缺 3,403 份、98 家）改与同一公司同类报告前后最近的读数比较，
+   相差 5 倍以上、符号相反或前后都没有的，同样对照原文；并从全部这类读数中随机抽 ≥ 100 个人工核对，限额相同。另从成品表新抽 ≥ 400 个读数（seed 20261223）人工核对，正确率 ≥ 99.5%。
    （登记前解析器的逐字段准确率为 99.62%；一个分数约需 8 个读数，单位错误会落在组合正好选取的极端处。）
 6. **Runner**：用同一批安慰剂分数，单元与入选名单与 `fund_power.py` 的 `cells_of` / `pick` 逐只一致；两本书 NAV 日期完全一致；G0 之前控制台没有任何收益数字（含子进程崩溃的情形），由测试证明。
 
@@ -228,7 +232,7 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 
 - 评估与成本：`scripts/baseline_protocol.evaluate`（`top_k=None`, `initial_cash`, `keep_results`）→ `backtest.strict_v8.run_strict_backtest_v8` → `execution.cost_model.AShareCostModel`；隔离窗：`backtest.quarantine.{load_windows, check_window, clamp_panel_window}`。
 - 特征、行业与股本：`data.ashare.slow_characteristics`（现按滚动 12 个月计算，须改为 §2 的单季定义）、`pit_fundamentals.validate_pit_statements`、`data.ashare.industry_sw.industry_codes`、`share_capital.shares_asof`。
-- 统计：`quant_math.performance.{_stationary_bootstrap_indices, deflated_sharpe_ratio, max_drawdown}`；台账：`research.trial_ledger.TrialLedger.begin_run`（G0 通过后、拆封前预留）与 `family_count`。
+- 统计：`quant_math.performance.{_stationary_bootstrap_indices, deflated_sharpe_ratio, max_drawdown}`；台账：`research.trial_ledger.TrialLedger.begin_run`（数据门通过后、子进程启动前预留）、`record_trial`（结果条目，`trials=0`）与 `family_count`。
 - **中性化**：仓库没有行业×市值单元选择或中性化函数；现成的 `models.interactions._residualise_by_date` 是私有的交互残差化，不适用。单元与缓冲规则由 runner 新写，对照见 §8 第 6 项。
 
 **算力**（随机安慰剂书，1 核，2026-12-23 实测；全程 = 116 个信号，2016-01 → 2025-08）
@@ -268,4 +272,4 @@ v2 的 `periodic_reports` `15b05d97fd19fa2b`，`restatement_events` `7bdb8871990
 - §5：PASS 改为 `L − max(0, b) > 0`；δ 写明是业主的政策选择并留确认处；G0 阈值不变，补上 64%/64%、条件误判率、子进程封存与执行顺序；CANNOT TELL 之后的再判改为合并样本加收紧的门槛，且不授权读取 FRESH。
 - §6：按单季口径重算功效，合理效应由 1.6–3.5 pp 改为 0.8–3.1 pp；更正"−0.3 pp 是随机方向的真实漂移"。
 - §7：补 Stage 7 与 2026-08-07 审计，N 由 58 改为 78；写明 59/115 与 0/115。
-- §8：新增数值门与 runner 门，更正门 3、门 4 的定义。§9：新增三项固定的描述性结果。§10：算力。
+- §8：新增数值门与 runner 门，更正门 3、门 4 的定义。复核后（仍未看到任何收益）：台账预留提前到子进程之前；门 3 分事件类型公布并截止于 2025-08-29；门 4 改为 −0.75 至 +0.25 pp 并固定逐季模型；门 5 覆盖没有供应商值的读数。§9：新增三项固定的描述性结果。§10：算力。
