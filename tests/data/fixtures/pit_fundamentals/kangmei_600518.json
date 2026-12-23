@@ -1,0 +1,2426 @@
+{
+ "note": "cut from live cninfo and Sina payloads, 2026-12-23",
+ "announcements": {
+  "annual": [
+   {
+    "announcementId": "1207936073",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年年度报告",
+    "announcementTime": 1592409600000,
+    "adjunctUrl": "finalpage/2020-06-18/1207936073.PDF",
+    "adjunctSize": 6136,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207936072",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年年度报告摘要",
+    "announcementTime": 1592409600000,
+    "adjunctUrl": "finalpage/2020-06-18/1207936072.PDF",
+    "adjunctSize": 602,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206168293",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年年度报告摘要",
+    "announcementTime": 1556553600000,
+    "adjunctUrl": "finalpage/2019-04-30/1206168293.PDF",
+    "adjunctSize": 503,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206168292",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年年度报告",
+    "announcementTime": 1556553600000,
+    "adjunctUrl": "finalpage/2019-04-30/1206168292.PDF",
+    "adjunctSize": 4154,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1204793691",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年年度报告摘要",
+    "announcementTime": 1524672000000,
+    "adjunctUrl": "finalpage/2018-04-26/1204793691.PDF",
+    "adjunctSize": 512,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1204793690",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年年度报告",
+    "announcementTime": 1524672000000,
+    "adjunctUrl": "finalpage/2018-04-26/1204793690.PDF",
+    "adjunctSize": 3797,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203334576",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2016年年度报告",
+    "announcementTime": 1492617600000,
+    "adjunctUrl": "finalpage/2017-04-20/1203334576.PDF",
+    "adjunctSize": 3348,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203334575",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2016年年度报告摘要",
+    "announcementTime": 1492617600000,
+    "adjunctUrl": "finalpage/2017-04-20/1203334575.PDF",
+    "adjunctSize": 481,
+    "adjunctType": "PDF"
+   }
+  ],
+  "semiannual": [
+   {
+    "announcementId": "1208282844",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2020年半年度报告",
+    "announcementTime": 1598544000000,
+    "adjunctUrl": "finalpage/2020-08-28/1208282844.PDF",
+    "adjunctSize": 3218,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1208282843",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2020年半年度报告摘要",
+    "announcementTime": 1598544000000,
+    "adjunctUrl": "finalpage/2020-08-28/1208282843.PDF",
+    "adjunctSize": 456,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206660760",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年半年度报告",
+    "announcementTime": 1567008000000,
+    "adjunctUrl": "finalpage/2019-08-29/1206660760.PDF",
+    "adjunctSize": 3411,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206660759",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年半年度报告摘要",
+    "announcementTime": 1567008000000,
+    "adjunctUrl": "finalpage/2019-08-29/1206660759.PDF",
+    "adjunctSize": 495,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1205349494",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年半年度报告",
+    "announcementTime": 1535472000000,
+    "adjunctUrl": "finalpage/2018-08-29/1205349494.PDF",
+    "adjunctSize": 2921,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1205349484",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年半年度报告摘要",
+    "announcementTime": 1535472000000,
+    "adjunctUrl": "finalpage/2018-08-29/1205349484.PDF",
+    "adjunctSize": 425,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203890809",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年半年度报告",
+    "announcementTime": 1503936000000,
+    "adjunctUrl": "finalpage/2017-08-29/1203890809.PDF",
+    "adjunctSize": 2750,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203890794",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年半年度报告摘要",
+    "announcementTime": 1503936000000,
+    "adjunctUrl": "finalpage/2017-08-29/1203890794.PDF",
+    "adjunctSize": 442,
+    "adjunctType": "PDF"
+   }
+  ],
+  "q1": [
+   {
+    "announcementId": "1207936070",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2020年第一季度报告（修订版）",
+    "announcementTime": 1592409600000,
+    "adjunctUrl": "finalpage/2020-06-18/1207936070.PDF",
+    "adjunctSize": 503,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207692957",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2020年第一季度报告",
+    "announcementTime": 1588176000000,
+    "adjunctUrl": "finalpage/2020-04-30/1207692957.PDF",
+    "adjunctSize": 503,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207692956",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2020年第一季度报告正文",
+    "announcementTime": 1588176000000,
+    "adjunctUrl": "finalpage/2020-04-30/1207692956.PDF",
+    "adjunctSize": 266,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206168279",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2019年第一季度报告",
+    "announcementTime": 1556553600000,
+    "adjunctUrl": "finalpage/2019-04-30/1206168279.PDF",
+    "adjunctSize": 508,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1204829467",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年第一季度报告",
+    "announcementTime": 1524844800000,
+    "adjunctUrl": "finalpage/2018-04-28/1204829467.PDF",
+    "adjunctSize": 488,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203419527",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年第一季度报告",
+    "announcementTime": 1493308800000,
+    "adjunctUrl": "finalpage/2017-04-28/1203419527.PDF",
+    "adjunctSize": 518,
+    "adjunctType": "PDF"
+   }
+  ],
+  "q3": [
+   {
+    "announcementId": "1208651788",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "康美药业2020年第三季度报告",
+    "announcementTime": 1603987200000,
+    "adjunctUrl": "finalpage/2020-10-30/1208651788.PDF",
+    "adjunctSize": 524,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1208651787",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "康美药业2020年第三季度报告正文",
+    "announcementTime": 1603987200000,
+    "adjunctUrl": "finalpage/2020-10-30/1208651787.PDF",
+    "adjunctSize": 346,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207039478",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年第三季度报告",
+    "announcementTime": 1572364800000,
+    "adjunctUrl": "finalpage/2019-10-30/1207039478.PDF",
+    "adjunctSize": 642,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1205546609",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2018年第三季度报告",
+    "announcementTime": 1540569600000,
+    "adjunctUrl": "finalpage/2018-10-27/1205546609.PDF",
+    "adjunctSize": 548,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1204089177",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "2017年第三季度报告",
+    "announcementTime": 1509120000000,
+    "adjunctUrl": "finalpage/2017-10-28/1204089177.PDF",
+    "adjunctSize": 548,
+    "adjunctType": "PDF"
+   }
+  ],
+  "correction": [
+   {
+    "announcementId": "1208638669",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "康美药业2019年年度报告（补充稿）",
+    "announcementTime": 1603900800000,
+    "adjunctUrl": "finalpage/2020-10-29/1208638669.PDF",
+    "adjunctSize": 6150,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1208638668",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "康美药业关于《2019年年度报告》的补充公告",
+    "announcementTime": 1603900800000,
+    "adjunctUrl": "finalpage/2020-10-29/1208638668.PDF",
+    "adjunctSize": 131,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207944868",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "关于董事会会议的更正公告",
+    "announcementTime": 1592582400000,
+    "adjunctUrl": "finalpage/2020-06-20/1207944868.PDF",
+    "adjunctSize": 68,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207936069",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "关于2020年第一季度报告更正的公告",
+    "announcementTime": 1592409600000,
+    "adjunctUrl": "finalpage/2020-06-18/1207936069.PDF",
+    "adjunctSize": 147,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1207894521",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "2019年度业绩预告更正公告",
+    "announcementTime": 1591200000000,
+    "adjunctUrl": "finalpage/2020-06-04/1207894521.PDF",
+    "adjunctSize": 189,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206379830",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "ST康美",
+    "announcementTitle": "关于2018年年度股东大会更正补充公告",
+    "announcementTime": 1561132800000,
+    "adjunctUrl": "finalpage/2019-06-22/1206379830.PDF",
+    "adjunctSize": 255,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206273290",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于2018年年度报告及2019年第一季度报告的补充公告",
+    "announcementTime": 1557936000000,
+    "adjunctUrl": "finalpage/2019-05-16/1206273290.PDF",
+    "adjunctSize": 85,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1206168278",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于前期会计差错更正的公告",
+    "announcementTime": 1556553600000,
+    "adjunctUrl": "finalpage/2019-04-30/1206168278.PDF",
+    "adjunctSize": 181,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1204232911",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于收购云南润益生物科技有限公司100%股权的补充公告",
+    "announcementTime": 1513353600000,
+    "adjunctUrl": "finalpage/2017-12-16/1204232911.PDF",
+    "adjunctSize": 204,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203681634",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于获得广东省食品药品监督管理局同意开展中药配方颗粒省内研究生产试点的批复的补充公告",
+    "announcementTime": 1499184000000,
+    "adjunctUrl": "finalpage/2017-07-05/1203681634.PDF",
+    "adjunctSize": 82,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203560061",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于收购重庆瑞泰医药有限公司100%股权的补充公告",
+    "announcementTime": 1495555200000,
+    "adjunctUrl": "finalpage/2017-05-24/1203560061.PDF",
+    "adjunctSize": 109,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203387352",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于2016年度日常关联交易执行情况及2017年度日常关联交易预计的补充公告",
+    "announcementTime": 1493136000000,
+    "adjunctUrl": "finalpage/2017-04-26/1203387352.PDF",
+    "adjunctSize": 212,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "1203079988",
+    "secCode": "600518",
+    "orgId": "gssh0600518",
+    "secName": "康美药业",
+    "announcementTitle": "关于共同设立产业基金的补充公告",
+    "announcementTime": 1487001600000,
+    "adjunctUrl": "finalpage/2017-02-14/1203079988.PDF",
+    "adjunctSize": 150,
+    "adjunctType": "PDF"
+   }
+  ]
+ },
+ "sina": {
+  "income": {
+   "symbol": "600518.SH",
+   "statement": "income",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:52+00:00",
+   "report_list": {
+    "20161231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20180426",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "21642324070.280000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "21642324070.280000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "17751789319.560000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "15171530487.440000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "204219360.620000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "557972533.440000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "1035990882.140000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "721852991.400000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "3957494329.350000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "3987576196.080000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "650817070.600000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "3336759125.480000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "3340403640.260000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.667000"
+      ]
+     ]
+    },
+    "20170331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180428",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "7154664663.120000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "7154664663.120000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "5736393457.100000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "5038479360.650000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "53449292.890000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "138540794.260000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "284332205.630000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "221411275.960000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "1433302423.650000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "1444891956.470000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "379324180.820000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "1065567775.650000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "1067762644.110000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.217000"
+      ]
+     ]
+    },
+    "20170630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180829",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "13262364685.610000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "13262364685.610000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "10749188772.490000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "9321809278.430000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "102471157.850000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "311116118.440000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "583668235.630000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "408753216.860000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "2564358804.750000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "2571725025.760000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "425867711.280000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "2145857314.480000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "2151544947.650000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.437000"
+      ]
+     ]
+    },
+    "20170930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20181027",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "19514526256.150000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "19514526256.150000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "15830436473.510000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "13577589810.290000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "150201466.080000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "90736610.530000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "482501529.890000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "825966684.510000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "672106353.450000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "3757544394.080000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "3769200338.000000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "625711121.830000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "3143489216.170000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "3150976426.420000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.637000"
+      ]
+     ]
+    },
+    "20171231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20190430",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "17578618640.060000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "17578618640.060000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "14874786365.470000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "10788017425.470000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "237906209.420000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "141412362.270000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "1237745488.260000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "1192316761.170000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "1197504838.830000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "2885596576.850000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "2877469758.540000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "733913388.520000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "2143556370.020000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "2149836281.410000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.388000"
+      ]
+     ]
+    },
+    "20180331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20190430",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "4892611644.160000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "4892611644.160000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "4589432909.920000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "3532302763.020000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "68397768.040000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "28887578.280000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "249066505.070000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "294961787.060000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "368954392.480000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "327371109.420000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "332153042.180000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "79469998.780000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "252683043.400000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "258565636.120000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.052000"
+      ]
+     ]
+    },
+    "20180630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20190829",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "9607583761.590000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "9607583761.590000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "8974220688.700000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "6869801163.780000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "125239935.570000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "63288949.900000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "495555435.750000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "604253462.490000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "816081741.210000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "581627173.800000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "591353996.230000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "115151590.460000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "476202405.770000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "488554747.130000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.099000"
+      ]
+     ]
+    },
+    "20180930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20191030",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "14494577475.810000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "14494577475.810000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "13636096249.010000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "10295822793.830000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "158623966.360000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "101959345.810000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "793871198.240000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "968738844.740000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "1317080100.030000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "789172184.310000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "808656344.540000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "136202719.600000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "672453624.940000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "689158719.060000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.140000"
+      ]
+     ]
+    },
+    "20181231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "保留意见的审计",
+     "publish_date": "20200618",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "17065079139.450000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "17065079139.450000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "16251950197.400000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "11619347151.870000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "194273251.580000"
+      ],
+      [
+       "DEVEEXPE",
+       "研发费用",
+       "142259557.480000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "1188221628.350000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "1220409693.140000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "1887438914.980000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "686920707.070000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "672481952.080000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "302440788.660000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "370041163.420000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "374492320.970000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.030300"
+      ]
+     ]
+    }
+   }
+  },
+  "balance": {
+   "symbol": "600518.SH",
+   "statement": "balance",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:54+00:00",
+   "report_list": {
+    "20161231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20180426",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "27325140365.210000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "3095183749.300000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "12619374963.240000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "44461544324.710000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "5919649265.520000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1814943007.660000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "456185916.360000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "54823896576.810000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "8252339832.620000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "20024441417.910000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "4888604959.650000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "25440769542.670000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4947223675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "29115570378.990000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "267556655.150000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "29383127034.140000"
+      ]
+     ]
+    },
+    "20170331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "其他",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20170428",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "29819641455.950000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "3545775757.290000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "12667674326.750000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "47609490762.370000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "5943447026.650000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1808389203.420000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "471130273.420000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "58425800555.810000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "8227428441.980000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "22765915002.310000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "4889109987.090000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "28184304421.040000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4947223675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "30145726107.760000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "95770027.010000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "30241496134.770000"
+      ]
+     ]
+    },
+    "20170630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20170829",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "28647754597.190000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "3888464853.430000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "14280546491.230000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "48670430825.290000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "5912151861.200000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1865345272.010000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "471130273.420000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "59537250896.270000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "9072425000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "26509424151.800000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "2389615014.530000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "29436835563.110000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4946743675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "30009425320.900000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "90990012.260000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "30100415333.160000"
+      ]
+     ]
+    },
+    "20170930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20171028",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "32766783002.950000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "4250293338.150000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "15207526556.000000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "54279724417.230000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "5845944737.330000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1928210412.850000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "474051224.560000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "65336704533.180000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "9065546000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "25247400885.700000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "8330653375.300000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "34189129482.490000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4946743675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "31053015774.100000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "94559276.590000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "31147575050.690000"
+      ]
+     ]
+    },
+    "20171231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20190430",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "4207124387.230000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "4992084545.740000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "35246538380.330000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "52388821675.880000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "6106217529.320000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1963554997.750000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "552727733.310000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "65292951329.520000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "11370246000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "25798119677.260000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "8306694177.520000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "36777592562.230000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4974253675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "28413344515.000000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "102014252.290000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "28515358767.290000"
+      ]
+     ]
+    },
+    "20180331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180428",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "36640020550.780000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "5017388731.950000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "15574292254.410000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "59804750147.970000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "6098064928.410000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "1966884669.870000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "552727733.310000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "72194873452.200000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "11847040000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "25604855109.820000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "10293444234.900000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "38593679114.730000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4974253675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "33501060239.470000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "100134098.000000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "33601194337.470000"
+      ]
+     ]
+    },
+    "20180630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180829",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "39885401608.210000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "5632794174.510000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "17013605616.420000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "65416153870.320000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "6122037325.360000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "2067059561.420000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "554328490.920000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "78738051902.700000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "12452040000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "29296196777.610000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "13273143572.620000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "45304267202.800000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4973861675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "33335658040.290000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "98126659.610000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "33433784699.900000"
+      ]
+     ]
+    },
+    "20180930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20181027",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "37788462819.510000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "6105589564.170000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "18449862833.390000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "65488429916.100000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "6374771914.780000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "2053302270.970000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "563920520.290000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "81812599058.860000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "12451730000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "29404925033.600000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "14774271510.610000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "47095329606.900000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4973861675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "34620051016.240000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "97218435.720000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "34717269451.960000"
+      ]
+     ]
+    },
+    "20181231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "保留意见的审计",
+     "publish_date": "20200618",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "1835188172.560000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "6072081919.490000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "33847578275.230000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "54881320118.970000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "8542167151.170000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "2136303406.830000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "260969903.700000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "73144484535.450000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "11580570400.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "28461249305.680000"
+      ],
+      [
+       "LONGBORR",
+       "长期借款",
+       "690000000.000000"
+      ],
+      [
+       "BDSPAYA",
+       "应付债券",
+       "16773414382.150000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "47028405922.950000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "4973861675.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "25985494460.990000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "130584151.510000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "26116078612.500000"
+      ]
+     ]
+    }
+   }
+  },
+  "cashflow": {
+   "symbol": "600518.SH",
+   "statement": "cashflow",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:54+00:00",
+   "report_list": {
+    "20161231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20180426",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "23928897876.130000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "1603189351.320000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "1567436978.520000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-1986307964.810000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "11833575947.970000"
+      ]
+     ]
+    },
+    "20170331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180428",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "7420758553.180000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "1349526864.400000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "109450424.330000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-572259642.090000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "1721038446.030000"
+      ]
+     ]
+    },
+    "20170630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20180829",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "14245175529.640000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "1064897650.330000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "247929807.090000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-526141587.600000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "758699355.450000"
+      ]
+     ]
+    },
+    "20170930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20181027",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "20877135779.630000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "1525752587.450000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "489180398.660000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-710027214.040000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "4560605331.820000"
+      ]
+     ]
+    },
+    "20171231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20190430",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "18466271669.250000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "-4840052606.460000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "2147743727.850000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-1882334004.240000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "6145314976.020000"
+      ]
+     ]
+    },
+    "20180331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20190430",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "4367959925.420000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "-1619432371.050000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "637767515.910000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-658507272.180000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "1933713296.900000"
+      ]
+     ]
+    },
+    "20180630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20190829",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "10401707958.750000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "-4497605548.530000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "2625687083.310000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-2665408336.490000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "6684263139.070000"
+      ]
+     ]
+    },
+    "20180930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20191030",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "15310670198.250000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "-4638255546.900000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "4297591832.020000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-4352329952.130000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "6998498918.070000"
+      ]
+     ]
+    },
+    "20181231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "保留意见的审计",
+     "publish_date": "20200618",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "21037024386.500000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "305616727.440000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "4593296419.680000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-4650568668.250000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "1989598460.140000"
+      ]
+     ]
+    }
+   }
+  }
+ },
+ "documents": {
+  "1206168293": "文化走出国门，造福世界人民。 \n3 公司主要会计数据和财务指标 \n3.1 近 3 年的主要会计数据和财务指标 \n单位：元  币种：人民币 \n \n2018年 2017年 本年比上年 \n增减(%) \n2016年 \n调整后 调整前 调整后 调整前 \n总资产 74,627,937,566.57 65,292,951,329.52 68,722,020,630.61 14.30 53,251,762,620.05 54,823,896,576.81 \n营业收入 19,356,233,375.88 17,578,618,640.06 26,476,970,977.57 10.11 14,693,965,364.67 21,642,324,070.28 \n归属于上市公司股\n东的净利润 \n1,135,188,498.44 2,149,836,281.41 4,100,926,148.57 -47.20 1,841,878,214.66 3,340,403,640.26 \n归属于上市公司股\n东的扣除非经常性\n损益的净利润 \n1,020,992,905.66 2,076,753,624.28 4,027,843,491.44 -50.84 1,815,181,109.64 3,313,706,535.24 \n归属于上市公司股\n东的净资产 \n28,194,949,523.88 28,413,344,515.00 32,032,959,807.76 -0.77 27,714,601,608.54 29,115,570,378.99 \n经营活动产生的现 -3,191,529,576.31 -4,840,052,606.46 1,842,794,237.84 34.06 -2,304,733,439.35 1,603,189,351.32 \n\f金流量净额 \n基本每股收益 （元／\n股） \n0.184 0.388 0.784 -52.58 0.346 0.667 \n稀释每股收益 （元／\n股） \n0.183 0.388 0.783 -52.84 0.346 0.666 \n加权平均净资产收\n益率（%） \n3.44 7.68 14.02 减少\n4.24个\n百分点 \n8.07 14.88 \n \n3.2 报告期分季度的主要会计数据 \n单位：元  币种：人民币 \n \n第一季度 \n（1-3 月份） \n第二季度 \n（4-6 月份） \n第三季度 \n（7-9 月份） \n第四季度 \n（10-12 月份） \n营业收入 4,892,611,644.16 4,714,972,117.43 4,886,993,714.22 4,861,655,900.07 \n归属于上市公司股东的净利润 258,565,636.12 229,989,111.01 200,603,971.93 446,029,779.38 \n归属于上市公司股东的扣除非\n经常性损益后的净利润 \n252,405,739.50 213,526,224.91 181,805,576.29 373,255,364.96 \n经营活动产生的现金流量净额 -1,619,432,371.05 -2,878,173,177.48 -140,649,998.37 1,446,725,970.59 \n \n季度数据与已披露定期报告数据差异说明 \n□适用  √不适用  \n4 股本及股东情况 \n4.1 普通股股东和表决权恢复的优先股股东数量及前 10 名股东持股情况表 \n \n单位: 股 \n截止报告期末普通股股东总数（户） 220,554 \n年度报告披露日前上一月末的普通股股东总数（户）   \n截止报告期末表决权",
+  "1204793691": "面进行实质性探索和建设。 \n \n3 公司主要会计数据和财务指标 \n3.1 近 3 年的主要会计数据和财务指标 \n单位：元  币种：人民币 \n 2017年 2016年 本年比上年 增减(%) 2015年 \n总资产 68,722,020,630.61 54,823,896,576.81 25.35 38,105,229,314.85 \n营业收入 26,476,970,977.57 21,642,324,070.28 22.34 18,066,827,952.30 \n归属于上市公司股东的净利润 4,100,926,148.57 3,340,403,640.26 22.77 2,756,734,598.26 \n归属于上市公司股东的扣除非\n经常性损益的净利润 4,027,843,491.44 3,313,706,535.24 21.55 2,738,091,380.60 \n归属于上市公司股东的净资产 32,032,959,807.76 29,115,570,378.99 10.02 18,765,126,902.43 \n经营活动产生的现金流量净额 1,842,794,237.84 1,603,189,351.32 14.95 508,863,225.38 \n基本每股收益（元／股） 0.784 0.667 17.54 0.623 \n稀释每股收益（元／股） 0.783 0.666 17.57 0.623 \n加权平均净资产收益率（%） 14.02 14.88 减少0.86个百分点 18.54 \n \n3.2 报告期分季度的主要会计数据 \n单位：元  币种：人民币 \n \n第一季度 \n（1-3 月份） \n第二季度 \n（4-6 月份） \n第三季度 \n（7-9 月份） \n第四季度 \n（10-12 月份） \n营业收入 7,154,664,663.12 6,107,700,022.49 6,252,161,570.54 6,962,444,721.42 \n归属于上市公司股东的净利润 1,067,762,644.11 1,083,782,303.54 999,431,478.77 949,949,722.15 \n归属于上市公司股东的扣除非经\n常性损益后的净利润 \n1,058,914,965.58 1,086,958,878.62 996,559,253.89 885,410,393.35 \n经营活动产生的现金流量净额 1,349,526,864.40 -284,629,214.07 460,854,937.12 317,041,650.39 \n季度数据与已披露定期报告数据差异说明 \n□适用  √不适用  \n4 股本及股东情况 \n4.1 普通股股东和表决权恢复的优先股股东数量及前 10 名股东持股情况表 \n \n单位: 股 \n截止报告期末普通股股东总数（户） 117,205 \n年度报告披露日前上一月末的普通股股东总数（户） 101,610 \n\f10 \n \n截止报告期末表决权恢复的优先股股东总数（户） 8 \n年度报告披露日前上一月末表决权恢复的优先股股东总数（户） 8 \n前 10 名股东持股情况 \n股东名称 \n（全称） \n报告期内增减 期末持股数量 \n比例\n(%) \n持有有限售条\n件的股份数量 \n质押或冻结情况 \n股东\n性质 股份 \n状态 \n数量 \n康美实业投资控股有限\n公司 \n93,208,347 1,640,380,978 32.98 209,424,083 质押 1,438,894,083 其他 \n五矿国际信托有限公司\n－五矿信托－优质精选\n上市公司投资单一资金\n信托 \n2,369,820 231,901,482 4",
+  "1203334575": "了巨大影响力和社会效应。 \n \n3 公司主要会计数据和财务指标 \n3.1 近 3 年的主要会计数据和财务指标 \n单位：元  币种：人民币 \n 2016年 2015年 本年比上年 增减(%) 2014年 \n总资产 54,823,896,576.81 38,105,229,314.85 43.87 27,879,317,009.31 \n\f9 \n \n营业收入 21,642,324,070.28 18,066,827,952.30 19.79 15,949,188,769.36 \n归属于上市公司股东\n的净利润 \n3,340,403,640.26 2,756,734,598.26 21.17 2,285,879,121.49 \n归属于上市公司股东\n的扣除非经常性损益\n的净利润 \n3,313,706,535.24 2,738,091,380.60 21.02 2,263,323,931.22 \n归属于上市公司股东\n的净资产 \n29,115,570,378.99 18,765,126,902.43 55.16 16,715,965,238.20 \n经营活动产生的现金\n流量净额 \n1,603,189,351.32 508,863,225.38 215.05 1,132,203,880.61 \n基本每股收益（元／\n股） \n0.667 0.623 7.06 0.520 \n稀释每股收益（元／\n股） \n0.666 0.623 6.90 0.520 \n加权平均净资产收益\n率（%） \n14.88 18.54 减少3.66个百\n分点 \n17.74 \n \n3.2 报告期分季度的主要会计数据 \n单位：元  币种：人民币 \n \n第一季度 \n（1-3 月份） \n第二季度 \n（4-6 月份） \n第三季度 \n（7-9 月份） \n第四季度 \n（10-12 月份） \n营业收入 5,885,720,304.90 5,317,778,337.51 5,252,561,575.00 5,186,263,852.87 \n归属于上市公司股东的净利润 989,039,069.54 776,991,705.41 825,707,492.63 748,665,372.68 \n归属于上市公司股东的扣除非\n经常性损益后的净利润 \n982,741,969.21 775,179,590.98 819,649,331.61 736,135,643.44 \n经营活动产生的现金流量净额 468,865,025.85 -365,277,546.42 557,915,534.60 941,686,337.29 \n \n4 股本及股东情况 \n4.1 普通股股东和表决权恢复的优先股股东数量及前 10 名股东持股情况表 \n \n                                                                  单位: 股 \n截止报告期末普通股股东总数（户） 149,503 \n年度报告披露日前上一月末的普通股股东总数（户） 133,830 \n截止报告期末表决权恢复的优先股股东总数（户） 8 \n年度报告披露日前上一月末表决权恢复的优先股股东总数（户） 8 \n前 10 名股东持股情况 \n股东名称 \n（全称） \n报告期内增\n减 期末持股数量 比例(%) 持有有限售条件的股份数量 \n质押或冻结情况 \n股东 \n性质 \n股\n份 \n状\n态 \n数量 \n康美实业有限\n公司 \n209,424,083 1,547,172,631 31.27 209,424,083 质\n押 \n1,442,214,083 其他 \n\f10 \n \n五矿国际信托\n有限公司－五",
+  "1205349484": "mei.com.cn \n \n2.2 公司主要财务数据 \n单位：元  币种：人民币 \n 本报告期末 上年度末 本报告期末比上年度末增减(%) \n总资产 78,738,051,902.70 68,722,020,630.61 14.57 \n归 属 于 上 市 公 司 股\n东的净资产 \n33,335,658,040.29 32,032,959,807.76 4.07 \n 本报告期 \n（1-6月） 上年同期 本报告期比上年同期增减(%) \n经 营 活 动 产 生 的 现\n金流量净额 \n451,877,526.22 1,064,897,650.33 -57.57 \n\f3 \n \n营业收入 16,959,343,796.52 13,262,364,685.61 27.88 \n归 属 于 上 市 公 司 股\n东的净利润 \n2,604,581,643.03 2,151,544,947.65 21.06 \n归 属 于 上 市 公 司 股\n东 的 扣 除 非 经 常 性\n损益的净利润 \n2,581,958,860.31 2,145,873,844.20 20.32 \n加 权 平 均 净 资 产 收\n益率（%） \n8.58 7.90 增加0.68个百分点 \n基本每股收益（元／\n股） \n0.528 0.437 20.82 \n稀释每股收益（元／\n股） \n0.524 0.435 20.46 \n \n2.3 前十名股东持股情况表 \n \n                                                                  单位: 股 \n截止报告期末股东总数（户） 94,362 \n截止报告期末表决权恢复的优先股股东总数（户） 8 \n前 10 名股东持股情况 \n股东名称 股东性质 持股比例(%) 持股 数量 持有有限售条件的股份数量 质押或冻结的股份数量 \n康美实业投资控股有限公\n司 \n其他 32.98 1,640,380,978   质押 1,507,714,083 \n中国证券金融股份有限公\n司 \n其他 4.79 238,026,356   未知 0 \n五矿国际信托有限公司－\n五矿信托－优质精选上市\n公司投资单一资金信托 \n其他 4.66 231,901,482   未知 0 \n华安未来资产－民生银行\n－深圳市前海重明万方股\n权投资有限公司 \n其他 3.29 163,612,565   未知 0 \n常州燕泽永惠投资中心\n（有限合伙） \n其他 3.28 163,014,699   未知 0 \n天津市鲲鹏融创企业管理\n咨询有限公司 \n其他 1.97 98,167,539   未知 0 \n许冬瑾 境内\n自然\n人 \n1.97 97,803,700   质押 94,714,700 \n普宁市金信典当行有限公\n司 \n其他 1.87 93,114,716   质押 93,114,700 \n普宁市国际信息咨询服务\n有限公司 \n其他 1.87 93,114,700   质押 93,114,700 \n\f4 \n \n陈树雄 境内\n自然\n人 \n1.76 87,496,741   未知 0 \n上述股东关联关系或一致行动的说\n明 \n上述股东中许冬瑾和许燕君存在关联关系， 康美实业投\n资控股有限公司的控股股东为马兴田， 与许冬瑾和许燕君存\n在关联关系。 普宁市金信典当行有限公司的控股股东为马兴\n田， 与康美实业投资控股有限公司、 许冬瑾和许燕君存在关\n联关系。 普宁市国际信息咨询服务有限公司的控股股东为许\n冬瑾， 与康美实业投资控股有限公司、 普宁市金信典当行有\n限公司、许燕君存在关联关系。除此之外，本公司未知",
+  "1203890794": "mei.com.cn \n \n2.2 公司主要财务数据 \n单位：元  币种：人民币 \n\f2 \n \n 本报告期末 上年度末 本报告期末比上年度末增减(%) \n总资产 59,537,250,896.27 54,823,896,576.81 8.60 \n归 属 于 上 市 公 司 股\n东的净资产 \n30,009,425,320.90 29,115,570,378.99 3.07 \n 本报告期 \n（1-6月） 上年同期 本报告期比上年同期增减(%) \n经 营 活 动 产 生 的 现\n金流量净额 \n1,064,897,650.33 103,587,479.43 928.02 \n营业收入 13,262,364,685.61 11,203,498,642.41 18.38 \n归 属 于 上 市 公 司 股\n东的净利润 \n2,151,544,947.65 1,766,030,774.95 21.83 \n归 属 于 上 市 公 司 股\n东 的 扣 除 非 经 常 性\n损益的净利润 \n2,145,873,844.20 1,757,921,560.19 22.07 \n加 权 平 均 净 资 产 收\n益率（%） \n7.90 9.06 减少1.16个百分点 \n基本每股收益（元／\n股） \n0.437 0.401 8.98 \n稀释每股收益（元／\n股） \n0.435 0.401 8.48 \n \n \n2.3 前十名股东持股情况表 \n \n                                                                  单位: 股 \n截止报告期末股东总数（户） 114,562 \n截止报告期末表决权恢复的优先股股东总数（户） 8 \n前 10 名股东持股情况 \n股东名称 股东性质 持股比例(%) 持股 数量 持有有限售条件的股份数量 质押或冻结的股份数量 \n康美实业投资控股有限\n公司 \n其他 33.16 1,640,380,978 209,424,083 质\n押 \n1,405,214,083 \n五矿国际信托有限公司\n－五矿信托－优质精选\n上市公司投资单一资金\n信托 \n其他 4.64 229,531,662 0 未\n知 \n0 \n中国证券金融股份有限\n公司 \n其他 4.17 206,379,025 0 未\n知 \n0 \n华安未来资产－民生银\n行－深圳市前海重明万\n方股权投资有限公司 \n其他 3.31 163,612,565 163,612,565 未\n知 \n0 \n常州燕泽永惠投资中心\n（有限合伙） \n其他 3.30 163,014,699 0 未\n知 \n0 \n天津市鲲鹏融创企业管 其他 1.98 98,167,539 98,167,539 未 0 \n\f3 \n \n理咨询有限公司 知 \n许冬瑾 境内\n自然\n人 \n1.98 97,803,700 0 质\n押 \n94,714,700 \n普宁市金信典当行有限\n公司 \n其他 1.88 93,114,716 0 质\n押 \n93,114,700 \n普宁市国际信息咨询服\n务有限公司 \n其他 1.88 93,114,700 0 质\n押 \n93,114,700 \n中央汇金资产管理有限\n责任公司 \n其他 1.58 78,380,000 0 未\n知 \n0 \n上述股东关联关系或一致行动的\n说明 \n上述股东中许冬瑾和许燕君存在关联关系， 康美实业投资\n控股有限公司的控股股东为马兴田， 与许冬瑾和许燕君存在关\n联关系。 普宁市金信典当行有限公司的控股股东为马兴田， 与\n康美实业投资控股有限公司、许冬瑾和许燕君存在关联关系。\n普宁市国际信息咨询服务有限公司的控股股东为许",
+  "1204829467": "审计。 \n二、 公司基本情况 \n2.1 主要财务数据 \n单位：元  币种：人民币 \n 本报告期末 上年度末 \n本报告期末比上年度\n末增减(%) \n总资产 72,194,873,452.20 68,722,020,630.61 5.05 \n归属于上市公司股东的净资产 33,501,060,239.47 32,032,959,807.76 4.58 \n 年初至报告期末 上年初至上年报告期末 比上年同期增减(%) \n经营活动产生的现金流量净额 982,047,981.69 1,349,526,864.40 -27.23 \n 年初至报告期末 上年初至上年报告期末 比上年同期增减（%） \n营业收入 9,135,184,162.23 7,154,664,663.12 27.68 \n归属于上市公司股东的净利润 1,423,085,287.87 1,067,762,644.11 33.28 \n归属于上市公司股东的扣除非\n经常性损益的净利润 1,416,925,391.25 1,058,914,965.58 33.81 \n加权平均净资产收益率（%） 4.78 4.00 增加 0.78 个百分点 \n基本每股收益（元/股） 0.288 0.217 32.72 \n稀释每股收益（元/股） 0.286 0.216 32.41 \n \n非经常性损益项目和金额 \n√适用 □不适用  \n单位：元  币种：人民币 \n项目 本期金额 说明 \n非流动资产处置损益 -50,448.25 处置非流动资产 \n越权审批，或无正式批准文件，或偶发性的税收返还、减免   \n计入当期损益的政府补助，但与公司正常经营业务密切相关，符合\n国家政策规定、按照一定标准定额或定量持续享受的政府补助除外 \n5,000,000.00  政府补助 \n计入当期损益的对非金融企业收取的资金占用费   \n企业取得子公司、联营企业及合营企业的投资成本小于取得投资时\n应享有被投资单位可辨认净资产公允价值产生的收益 \n  \n非货币性资产交换损益   \n委托他人投资或管理资产的损益   \n因不可抗力因素，如遭受自然灾害而计提的各项资产减值准备   \n债务重组损益   \n企业重组费用，如安置职工的支出、整合费用等   \n\f2018 年第一季度报告 \n4 / 19 \n \n交易价格显失公允的交易产生的超过公允价值部分的损益   \n同一控制下企业合并产生的子公司期初至合并日的当期净损益   \n与公司正常经营业务无关的或有事项产生的损益   \n除同公司正常经营业务相关的有效套期保值业务外，持有交易性金\n融资产、交易性金融负债产生的公允价值变动损益，以及处置交易\n性金融资产、交易性金融负债和可供出售金融资产取得的投资收益 \n  \n单独进行减值测试的应收款项减值准备转回   \n对外委托贷款取得的损益    \n采用公允价值模式进行后续计量的投资性房地产公允价值变动产生\n的损益 \n  \n根据税收、会计等法律、法规的要求对当期损益进行一次性调整对\n当期损益的影响 \n  \n受托经营取得的托管费收入   \n除上述各项之外的其他营业外收入和支出 3,333,967.66 其他营业外收入和支出 \n其他符合非经常性损益定义的损益项目   \n少数股东权益影响额（税后） -111,920.59 少数股东权益影响额 \n所得税影响额 -2,011,701.66 所得税影响额 \n合计 6,159,897.16  \n \n2.2 截止报告期末的股东总数、前十名股东、前十名流通股东（或无限售条件股东）持股情况表 \n单位：股 \n股东总数（户） 101,610 \n前十名股东持股情况 \n股东名称（全称） \n期末持股 \n数",
+  "1203419527": "。 \n \n二、 公司基本情况 \n2.1 主要财务数据 \n单位：元  币种：人民币 \n 本报告期末 上年度末 \n本报告期末比上年\n度末增减(%) \n总资产 58,425,800,555.81 54,823,896,576.81 6.57 \n归属于上市公司股东的净资产 30,145,726,107.76 29,115,570,378.99 3.54 \n 年初至报告期末 上年初至上年报告期末 比上年同期增减(%) \n经营活动产生的现金流量净额 1,349,526,864.40 468,865,025.85 187.83 \n 年初至报告期末 上年初至上年报告期末 比上年同期增减（%） \n营业收入 7,154,664,663.12 5,885,720,304.90 21.56 \n归属于上市公司股东的净利润 1,067,762,644.11 989,039,069.54 7.96 \n归属于上市公司股东的扣除非经\n常性损益的净利润 1,058,914,965.58 982,741,969.21 7.75 \n加权平均净资产收益率（%） 4.00 5.14 减少 1.14 个百分点 \n基本每股收益（元/股） 0.217 0.225 -3.56 \n稀释每股收益（元/股） 0.216 0.225 -4.00 \n \n \n \n非经常性损益项目和金额 \n√适用 □不适用  \n单位：元  币种：人民币 \n项目 本期金额 说明 \n非流动资产处置损益 -599,069.35 处置非流动资产 \n越权审批， 或无正式批准文件， 或偶发性的税收返还、\n减免     \n计入当期损益的政府补助，但与公司正常经营业务密\n切相关，符合国家政策规定、按照一定标准定额或定\n量持续享受的政府补助除外 \n12,751,901.25 政府补助 \n\f2017 年第一季度报告 \n4 / 19 \n \n计入当期损益的对非金融企业收取的资金占用费     \n企业取得子公司、联营企业及合营企业的投资成本小\n于取得投资时应享有被投资单位可辨认净资产公允价\n值产生的收益 \n    \n非货币性资产交换损益     \n委托他人投资或管理资产的损益     \n因不可抗力因素，如遭受自然灾害而计提的各项资产\n减值准备     \n债务重组损益     \n企业重组费用，如安置职工的支出、整合费用等     \n交易价格显失公允的交易产生的超过公允价值部分的\n损益     \n同一控制下企业合并产生的子公司期初至合并日的当\n期净损益     \n与公司正常经营业务无关的或有事项产生的损益     \n除同公司正常经营业务相关的有效套期保值业务外，\n持有交易性金融资产、交易性金融负债产生的公允价\n值变动损益，以及处置交易性金融资产、交易性金融\n负债和可供出售金融资产取得的投资收益 \n    \n单独进行减值测试的应收款项减值准备转回     \n对外委托贷款取得的损益      \n采用公允价值模式进行后续计量的投资性房地产公允\n价值变动产生的损益     \n根据税收、会计等法律、法规的要求对当期损益进行\n一次性调整对当期损益的影响     \n受托经营取得的托管费收入     \n除上述各项之外的其他营业外收入和支出 -563,299.08 其他营业外收入和支出 \n其他符合非经常性损益定义的损益项目         \n少数股东权益影响额（税后） -714,950.00 少数股东权益影响额 \n所得税影响额 -2,026,904.29 所得税影响额 \n合计 8,847,678.53       \n \n \n2.2 截止报告期末的股东总数、前十名股东、前十名流通股东（或无限售条件股东）持股情况表 ",
+  "1205546609": "审计。 \n二、 公司基本情况 \n2.1 主要财务数据 \n单位：元  币种：人民币 \n \n本报告期末 \n上年度末 本报告期末比上年度\n末增减(%) 调整后 调整前 \n总资产 81,812,599,058.86 68,722,020,630.61 68,722,020,630.61 19.05 \n归属于上市公司股东的净资产 34,620,051,016.24 32,032,959,807.76 32,032,959,807.76 8.08 \n \n年初至报告期末 \n（1-9 月） \n上年初至上年报告期末 \n（1-9 月） 比上年同期增减(%) \n调整后 调整前 \n经营活动产生的现金流量净额 1,293,219,643.16 1,525,752,587.45 1,525,752,587.45 -15.24 \n \n年初至报告期末 \n（1-9 月） \n上年初至上年报告期末 \n（1-9 月） 比上年同期增减（%） \n调整后 调整前 \n营业收入 25,428,430,598.31 19,514,526,256.15 19,514,526,256.15 30.31 \n归属于上市公司股东的净利润 3,847,295,826.30 3,150,976,426.42 3,150,976,426.42 22.10 \n归属于上市公司股东的扣除非\n经常性损益的净利润 3,805,874,647.94 3,142,433,098.09 3,142,433,098.09 21.11 \n加权平均净资产收益率（%） 12.58 11.50 11.50 增加 1.08 个百分点 \n基本每股收益（元/股） 0.780 0.637 0.637 22.45 \n稀释每股收益（元/股） 0.774 0.637 0.637 21.51 \n \n \n \n \n非经常性损益项目和金额 \n\f2018 年第三季度报告 \n4 / 21 \n \n√适用 □不适用  \n单位：元  币种：人民币 \n项目 本期金额 （7－9 月） 年初至报告期末金额（1-9 月） 说明 \n非流动资产处置损益 233,289.83 28,691.34 处置非流动资产 \n越权审批，或无正式批准文件，或偶发性\n的税收返还、减免    \n计入当期损益的政府补助，但与公司正常\n经营业务密切相关，符合国家政策规定、\n按照一定标准定额或定量持续享受的政府\n补助除外 \n14,154,781.29 36,617,411.96 政府补助 \n计入当期损益的对非金融企业收取的资金\n占用费    \n企业取得子公司、联营企业及合营企业的\n投资成本小于取得投资时应享有被投资单\n位可辨认净资产公允价值产生的收益 \n   \n非货币性资产交换损益    \n委托他人投资或管理资产的损益    \n因不可抗力因素，如遭受自然灾害而计提\n的各项资产减值准备    \n债务重组损益    \n企业重组费用，如安置职工的支出、整合\n费用等    \n交易价格显失公允的交易产生的超过公允\n价值部分的损益    \n同一控制下企业合并产生的子公司期初至\n合并日的当期净损益    \n与公司正常经营业务无关的或有事项产生\n的损益    \n除同公司正常经营业务相关的有效套期保\n值业务外，持有交易性金融资产、交易性\n金融负债产生的公允价值变动损益，以及\n处置交易性金融资产、交易性金融负债和\n可供出售金融资产取得的投资收益 \n   \n单独进行减值测试的应收款项减值准备转\n回    \n对外委托贷款取得的损益     \n采用公允价值模式进行后续计量的投资性\n房地产公允价值变动产生的损益    \n根据税收、会计等法律、法规的要求对当\n期损益进行一次性",
+  "1204089177": "。 \n \n二、 公司基本情况 \n2.1 主要财务数据 \n单位：元  币种：人民币 \n 本报告期末 上年度末 本报告期末比上年度末增减(%) \n总资产 65,336,704,533.18 54,823,896,576.81 19.18 \n归属于上市公司股东的净资产 31,053,015,774.10 29,115,570,378.99 6.65 \n 年初至报告期末 （1-9 月） 上年初至上年报告期末 （1-9 月） 比上年同期增减(%) \n经营活动产生的现金流量净额 1,525,752,587.45 661,503,014.03 130.65 \n 年初至报告期末 （1-9 月） 上年初至上年报告期末 （1-9 月） 比上年同期增减 （%） \n营业收入 19,514,526,256.15 16,456,060,217.41 18.59 \n归属于上市公司股东的净利润 3,150,976,426.42 2,591,738,267.58 21.58 \n归属于上市公司股东的扣除非\n经常性损益的净利润 3,142,433,098.09 2,577,570,891.80 21.91 \n加权平均净资产收益率（%） 11.50 11.55 减少 0.05 个百分点 \n基本每股收益（元/股） 0.637 0.565 12.74 \n稀释每股收益（元/股） 0.637 0.565 12.74 \n \n\f2017 年第三季度报告 \n4 / 21 \n \n \n非经常性损益项目和金额 \n√适用 □不适用  \n单位：元  币种：人民币 \n项目 本期金额 （7－9 月） 年初至报告期末金额（1-9 月） 说明 \n非流动资产处置损益 -709,964.40 -1,345,671.85 处置非流动资产 \n越权审批，或无正式批准文件，或偶发性\n的税收返还、减免    \n计入当期损益的政府补助， 但与公司正常\n经营业务密切相关，符合国家政策规定、\n按照一定标准定额或定量持续享受的政\n府补助除外 \n2,559,602.09 12,043,926.16 政府补助 \n计入当期损益的对非金融企业收取的资\n金占用费    \n企业取得子公司、 联营企业及合营企业的\n投资成本小于取得投资时应享有被投资\n单位可辨认净资产公允价值产生的收益 \n  \n \n非货币性资产交换损益    \n委托他人投资或管理资产的损益    \n因不可抗力因素， 如遭受自然灾害而计提\n的各项资产减值准备    \n债务重组损益    \n企业重组费用，如安置职工的支出、整合\n费用等    \n交易价格显失公允的交易产生的超过公\n允价值部分的损益    \n同一控制下企业合并产生的子公司期初\n至合并日的当期净损益    \n与公司正常经营业务无关的或有事项产\n生的损益    \n除同公司正常经营业务相关的有效套期\n保值业务外，持有交易性金融资产、交易\n性金融负债产生的公允价值变动损益， 以\n及处置交易性金融资产、 交易性金融负债\n和可供出售金融资产取得的投资收益 \n  \n \n单独进行减值测试的应收款项减值准备\n转回    \n对外委托贷款取得的损益     \n采用公允价值模式进行后续计量的投资\n性房地产公允价值变动产生的损益    \n根据税收、会计等法律、法规的要求对当\n期损益进行一次性调整对当期损益的影    \n\f2017 年第三季度报告 \n5 / 21 \n \n响 \n受托经营取得的托管费收入    \n除上述各项之外的其他营业外收入和支\n出 1,724,657.34 -387,982.24 其他营业外收入和支出 \n其他符合非经常性损益定义的损益项目    \n少数股东权益影响额（税后） -1"
+ }
+}
