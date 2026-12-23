@@ -445,3 +445,196 @@ def test_factor_research_cycle_without_clean_data_exits_blocked(tmp_path, monkey
     monkeypatch.setattr("sys.argv", ["script", *argv])
     assert run_script(script.main) == 4
     assert _read(out / "research_verdict.json")["verdict"] == "blocked"
+
+
+# --- intraday do-T and fund-flow scripts --------------------------------------
+
+_INTRADAY_DAYS = pd.bdate_range("2025-08-11", "2025-09-12")
+
+
+def _minute_inputs(folder, spoil, days=_INTRADAY_DAYS, symbols=("600001.SH", "600002.SH", "600003.SH")):
+    """Minute bars, a held book, daily closes and minute fund flow for ``days``."""
+    folder.mkdir()
+    (folder / "minute").mkdir()
+    daily, keys, flow = [], [], []
+    for index, symbol in enumerate(symbols):
+        rng, bars, price = np.random.default_rng(index), [], 10.0 + index
+        for day in days:
+            noise = np.random.default_rng([spoil, index, day.dayofyear]) if day >= BLINDED_FROM else rng
+            path = price * (1 + np.cumsum(noise.normal(0, 0.002, 60)))
+            times = day + pd.Timedelta(hours=9, minutes=31) + pd.to_timedelta(np.arange(60), unit="min")
+            bars.append(pd.DataFrame({
+                "symbol": symbol, "trade_time": times, "open": path, "high": path * 1.002, "low": path * 0.998,
+                "close": path, "volume": 1e6, "amount": path * 1e6,
+            }))
+            flow.append(pd.DataFrame({
+                "symbol": symbol, "trade_time": times, "trade_date": day,
+                "main_net": noise.normal(0, 1e5, 60).cumsum(), "super_net": noise.normal(0, 1e5, 60).cumsum(),
+                "large_net": noise.normal(0, 1e5, 60).cumsum(),
+            }))
+            daily.append((symbol, day, path[-1]))
+            keys.append((day, symbol, 0.1))
+        pd.concat(bars).to_parquet(folder / "minute" / f"{symbol}.parquet")
+    pd.DataFrame(daily, columns=["symbol", "trade_date", "close"]).to_parquet(folder / "panel.parquet")
+    pd.DataFrame(keys, columns=["trade_date", "symbol", "weight"]).to_csv(folder / "book.csv", index=False)
+    pd.concat(flow).to_parquet(folder / "flow.parquet")
+    return folder
+
+
+def _run_main(monkeypatch, script, *argv) -> int:
+    from lightgbm import LGBMClassifier, LGBMRegressor
+    from quantagent.research.verdict import run_script
+
+    # Eleven boosted models of 200 trees each say no more here than of five.
+    small = {"n_estimators": 5, "n_jobs": 1, "random_state": 0, "verbose": -1}
+    monkeypatch.setattr(
+        "quantagent.training.do_t_models._estimator_factory",
+        lambda *_: lambda kind: LGBMClassifier(**small) if kind == "classifier" else LGBMRegressor(**small),
+    )
+    monkeypatch.setattr("sys.argv", ["script", *map(str, argv)])
+    return run_script(script.main)
+
+
+def _ev_run(monkeypatch, folder, out, *extra):
+    from scripts import intraday_dot_ev_backtest
+
+    return _run_main(
+        monkeypatch, intraday_dot_ev_backtest, "--minute-dir", folder / "minute", "--holdings-csv", folder / "book.csv",
+        "--market-panel", folder / "panel.parquet", "--output-dir", out, "--horizon-minutes", 20, *extra,
+    )
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_intraday_ev_backtest_does_not_depend_on_blinded_data(tmp_path, monkeypatch, cached):
+    from quantagent.research.intraday_dot_ev_backtest import EVBacktestConfig, build_feature_label_table
+    from quantagent.training.do_t_models import load_models, predict_model_signals
+
+    window = ["--start", "2025-08-11", "--end", "2025-09-12", "--train-end", "2025-08-20", "--validation-end", "2025-08-25"]
+    reports, signals = [], []
+    for spoil in (0, 1):
+        folder = _minute_inputs(tmp_path / f"in_{spoil}", spoil)
+        bars = pd.concat([pd.read_parquet(p) for p in sorted((folder / "minute").glob("*.parquet"))], ignore_index=True)
+        bars["trade_date"] = bars["trade_time"].dt.normalize()
+        table = build_feature_label_table(bars, EVBacktestConfig(horizon_minutes=20))
+        extra = []
+        if cached:  # a cache written before the rule holds blinded rows
+            table.merge(bars.drop(columns=["amount", "close"]), on=["symbol", "trade_date", "trade_time"],
+                        suffixes=("", "_bar")).to_parquet(folder / "table.parquet")
+            extra = ["--cache-table", folder / "table.parquet"]
+        out = tmp_path / f"out_{spoil}"
+        assert _ev_run(monkeypatch, folder, out, *window, *extra) == 0
+        reports.append(_read(out / "ev_backtest_report.json"))
+        signals.append(predict_model_signals(
+            load_models(out / "do_t_models.joblib"), table[table["trade_date"] < BLINDED_FROM]))
+    assert reports[0] == reports[1]
+    assert signals[0] == signals[1]
+    assert reports[0]["diagnostics"]["test_symbol_days"] == 3 * 4  # 08-26..08-29
+    assert reports[0]["diagnostics"]["excluded_windows"] == excluded_windows_record()
+
+
+def test_intraday_ev_backtest_with_its_default_dates_is_blocked(tmp_path, monkeypatch):
+    folder = _minute_inputs(tmp_path / "in", 0)
+    assert _ev_run(monkeypatch, folder, tmp_path / "out") == 4
+    assert _read(tmp_path / "out" / "research_verdict.json")["verdict"] == "blocked"
+    assert not (tmp_path / "out" / "do_t_models.joblib").exists()
+
+
+def _daily_flow(folder, spoil, start):
+    folder.mkdir()
+    panel = prices(spoil=spoil, start=start, end="2025-10-31", symbols=40)
+    panel = panel.assign(is_st=False, is_suspended=False, is_limit_up=False, is_limit_down=False)
+    panel.to_parquet(folder / "panel.parquet")
+    flow = panel[["symbol", "trade_date"]].rename(columns={"trade_date": "date"})
+    signal = panel.groupby("symbol")["close"].pct_change().fillna(0.0) * panel["amount"]
+    flow.assign(main_net=signal, super_net=signal / 2, large_net=signal / 3).to_parquet(folder / "flow.parquet")
+    return ["--fundflow", folder / "flow.parquet", "--panel", folder / "panel.parquet"]
+
+
+def test_daily_fund_flow_factors_are_not_judged_on_blinded_data(tmp_path, monkeypatch, capsys):
+    from scripts import eval_fundflow_daily_factor as script
+
+    printed = []
+    for spoil in (0, 1):
+        assert _run_main(monkeypatch, script, *_daily_flow(tmp_path / str(spoil), spoil, "2025-06-02")) == 0
+        printed.append(json.loads(capsys.readouterr().out))
+    assert printed[0] == printed[1]
+    assert printed[0]["coverage"]["date_range"][1] == "2025-08-29"
+    assert printed[0]["excluded_windows"] == excluded_windows_record()
+    for start in ("2025-09-08", "2025-08-29"):
+        assert _run_main(monkeypatch, script, *_daily_flow(tmp_path / start, 0, start)) == 4
+
+
+def _monitor(tmp_path, monkeypatch, name, spoil, days):
+    from scripts import intraday_dot_ev_fundflow_monitor as monitor
+
+    folder = _minute_inputs(tmp_path / name, spoil, days)
+    (folder / "flow").mkdir()
+    (folder / "flow.parquet").rename(folder / "flow" / "flow.parquet")
+    monkeypatch.setattr(monitor, "FF_DIR", folder / "flow")
+    monkeypatch.setattr(monitor, "MINUTE_DIR", str(folder / "minute"))
+    monkeypatch.setattr(monitor, "PANEL", str(folder / "panel.parquet"))
+    monkeypatch.setattr(monitor, "OUT", folder / "out")
+    return _run_main(monkeypatch, monitor), folder / "out"
+
+
+def test_the_fund_flow_monitor_never_trains_on_blinded_days(tmp_path, monkeypatch):
+    # Fifteen clean days and ten blinded ones: enough to start training before.
+    code, out = _monitor(tmp_path, monkeypatch, "in", 0, pd.bdate_range("2025-08-11", periods=25))
+    assert code == 4
+    assert not list(out.glob("verdict_*.json"))
+    assert _read(out / "status.json")["ready"] is False
+    assert _read(out / "status.json")["excluded_windows"] == excluded_windows_record()
+
+
+def test_the_fund_flow_monitor_does_not_depend_on_blinded_data(tmp_path, monkeypatch):
+    days = pd.bdate_range("2025-07-28", "2025-09-12")  # 25 clean days, then blinded ones
+    runs = [_monitor(tmp_path, monkeypatch, f"in_{spoil}", spoil, days) for spoil in (0, 1)]
+    assert [code for code, _ in runs] == [0, 0]
+    first, second = (_read(out / "verdict_25d.json") for _, out in runs)
+    assert first == second
+    assert "WITH_fundflow" in first
+
+
+# --- the reward ablation that compares RL arms --------------------------------
+
+
+def _ablation(tmp_path, spoil, start, *, train_sessions=60, results="runs.jsonl"):
+    from quantagent.research.verdict import run_script
+    from quantagent.rl.reward_ablation_experiment import main
+
+    panel = prices(spoil=spoil, start="2025-01-02", symbols=12).query("symbol != @SUSPENDED")
+    panel = panel.assign(is_limit_up=False, is_limit_down=False, is_suspended=False)
+    folder = tmp_path / f"rl_{spoil}"
+    folder.mkdir(exist_ok=True)
+    panel.to_parquet(folder / "panel.parquet")
+    scores = panel[["trade_date", "symbol"]].assign(alpha_score=panel.groupby("symbol")["close"].pct_change(5).fillna(0.0))
+    scores.to_parquet(folder / "scores.parquet")
+    argv = ["--panel", folder / "panel.parquet", "--predictions", folder / "scores.parquet", "--start", start,
+            "--end", "2026-03-31", "--train-sessions", train_sessions, "--top-k", 3, "--exit-rank", 5,
+            "--min-hold-sessions", 5, "--arms", "zero,random", "--results", folder / results,
+            "--book-report", folder / "book.json"]
+    return run_script(lambda: main([str(a) for a in argv])), folder
+
+
+def test_reward_arms_are_not_compared_on_blinded_data(tmp_path):
+    pytest.importorskip("gymnasium")
+    rows = []
+    for spoil in (0, 1):
+        code, folder = _ablation(tmp_path, spoil, "2025-03-03")
+        assert code == 0
+        lines = [json.loads(line) for line in (folder / "runs.jsonl").read_text().splitlines()]
+        rows.append([{k: v for k, v in line.items() if k != "wall_seconds"} for line in lines])
+    assert rows[0] == rows[1]
+    assert {row["eval_reward_end_limit"] for row in rows[0]} == {"2025-08-31"}
+    assert _read(folder / "book.json")["excluded_windows"] == excluded_windows_record()
+    # Runs stored before the date was recorded are not mixed in.
+    old = [{k: v for k, v in row.items() if k != "eval_reward_end_limit"} for row in rows[0]]
+    (folder / "old.jsonl").write_text("\n".join(json.dumps(row) for row in old))
+    with pytest.raises(ValueError, match="new results path"):
+        _ablation(tmp_path, 1, "2025-03-03", results="old.jsonl")
+
+
+@pytest.mark.parametrize("start", ["2025-10-01", "2025-07-01"])
+def test_reward_ablation_without_clean_evaluation_sessions_is_blocked(tmp_path, start):
+    pytest.importorskip("gymnasium")
+    assert _ablation(tmp_path, 0, start)[0] == 4

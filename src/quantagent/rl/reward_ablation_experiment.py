@@ -28,6 +28,11 @@ front, because the environment fails closed on them by design. That exclusion
 uses whole-window knowledge, so it is a mild look-ahead in the *universe
 definition*; it is applied identically to the passive book and to every arm, and
 the count is printed so it cannot be silently large.
+
+Comparing reward arms is a selection, so prices, predictions and both reward
+clocks stop on the last clean day before the first blinded period
+(``configs/quarantined_windows.json``); a window that leaves no evaluation
+sessions is blocked (exit 4).
 """
 
 from __future__ import annotations
@@ -39,6 +44,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import (
+    clip_to_clean_dates,
+    excluded_windows_record,
+    last_clean_date,
+)
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates, run_script
 from quantagent.rl.books import hold_band_book_from_predictions
 from quantagent.rl.pit_portfolio_env import PITPortfolioEnv, PITPortfolioEnvConfig
 from quantagent.rl.reward_ablation import (
@@ -51,6 +62,12 @@ from quantagent.rl.reward_ablation import (
 )
 
 _EXECUTION_FLAGS = ("is_limit_up", "is_limit_down", "is_suspended")
+
+
+def _blocked(shortfall: str) -> ResearchRejection:
+    return block_insufficient_clean_dates(
+        stage="reward_ablation", shortfall=shortfall, windows=excluded_windows_record()
+    )
 
 
 def load_inputs(
@@ -71,6 +88,7 @@ def load_inputs(
         raise ValueError(f"market panel {panel_path} missing columns: {missing}")
     panel = panel[["trade_date", "symbol", "close", *_EXECUTION_FLAGS]].copy()
     panel["trade_date"] = pd.to_datetime(panel["trade_date"]).dt.normalize()
+    panel = clip_to_clean_dates(panel)
     panel["symbol"] = panel["symbol"].astype(str)
     for flag in _EXECUTION_FLAGS:
         values = pd.to_numeric(panel[flag], errors="coerce")
@@ -100,6 +118,9 @@ def load_inputs(
     ]
     if predictions.empty:
         raise ValueError(f"no predictions inside [{start}, {end}]")
+    predictions = clip_to_clean_dates(predictions)
+    if predictions.empty:
+        raise _blocked(f"every prediction inside [{start}, {end}] lies in a blinded period")
 
     gaps = None
     if session_gaps_path is not None:
@@ -291,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
             "rebalance_every": args.rebalance_every,
         },
         "dropped_symbols": dropped,
+        "excluded_windows": excluded_windows_record(),
     }
     print(json.dumps({k: v for k, v in report.items() if k != "dropped_symbols"},
                      indent=2, sort_keys=True), flush=True)
@@ -301,6 +323,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     dates = list(book.index)
+    cutoff = last_clean_date(args.start)
+    limits = [pd.Timestamp(args.eval_reward_end_limit or args.end)]
+    if cutoff is not None and pd.Timestamp(args.end) > cutoff:
+        if args.train_sessions >= len(dates):
+            raise _blocked(
+                f"{len(dates)} book sessions end by {cutoff.date()}; --train-sessions {args.train_sessions} "
+                "leaves none to evaluate"
+            )
+    if cutoff is not None:
+        limits.append(cutoff)
     if not 0 < args.train_sessions < len(dates):
         raise ValueError(
             f"--train-sessions must be inside (0, {len(dates)}), got {args.train_sessions}"
@@ -341,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         seeds=seeds,
         base_env=PITPortfolioEnvConfig(),
         train_reward_end_limit=train_limit,
-        eval_reward_end_limit=args.eval_reward_end_limit or args.end,
+        eval_reward_end_limit=str(min(limits).date()),
     )
     runs = run_ablation(
         train_book=train_book,
@@ -380,4 +412,4 @@ def passive_book_probe(
 
 
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))

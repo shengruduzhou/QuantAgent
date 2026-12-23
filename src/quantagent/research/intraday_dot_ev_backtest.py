@@ -21,13 +21,18 @@ clears the dynamic cost / probability / risk gates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import (
+    clip_to_clean_dates,
+    excluded_windows_record,
+    last_clean_date,
+)
 from quantagent.execution.broker_base import OrderSide
 from quantagent.execution.intraday_features import (
     CAUSAL_INTRADAY_FEATURE_COLUMNS,
@@ -48,6 +53,7 @@ from quantagent.training.do_t_roundtrip_labels import (
     build_round_trip_labels,
 )
 from quantagent.research.intraday_dot_walkforward import evaluate_walk_forward_results
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates
 
 
 @dataclass(frozen=True)
@@ -419,6 +425,32 @@ def _front_pair_id(pairs) -> str:
 # --------------------------------------------------------------------------- #
 # 4. Orchestration: train on train+val dates, simulate the test dates
 # --------------------------------------------------------------------------- #
+def _blocked(shortfall: str, output_dir: str | Path | None) -> ResearchRejection:
+    return block_insufficient_clean_dates(
+        stage="intraday_dot_ev_backtest",
+        shortfall=shortfall,
+        windows=excluded_windows_record(),
+        output_dir=output_dir,
+    )
+
+
+def clean_ev_config(cfg: EVBacktestConfig, *, output_dir: str | Path | None = None) -> EVBacktestConfig:
+    """``cfg`` ending on the last clean day; blocked when no test date is clean.
+
+    Call it before any minute bar is read.
+    """
+    cutoff = last_clean_date(cfg.start)
+    if cutoff is None or pd.Timestamp(cfg.end) <= cutoff:
+        return cfg
+    if pd.Timestamp(cfg.validation_end) >= cutoff:
+        raise _blocked(
+            f"training starts {cfg.start}, the test dates follow {cfg.validation_end}, and the last clean "
+            f"day after the start is {cutoff.date() if cutoff >= pd.Timestamp(cfg.start) else 'none'}",
+            output_dir,
+        )
+    return replace(cfg, end=cutoff.date().isoformat())
+
+
 def run_ev_closed_loop(
     *,
     minute_dir: str | Path,
@@ -427,7 +459,9 @@ def run_ev_closed_loop(
     cfg: EVBacktestConfig,
     regimes: dict[tuple, str] | None = None,
     feature_label_table: pd.DataFrame | None = None,
+    output_dir: str | Path | None = None,
 ) -> EVBacktestResult:
+    cfg = clean_ev_config(cfg, output_dir=output_dir)
     start, end = pd.Timestamp(cfg.start), pd.Timestamp(cfg.end)
     train_end, val_end = pd.Timestamp(cfg.train_end), pd.Timestamp(cfg.validation_end)
     rng = np.random.default_rng(cfg.random_seed)
@@ -449,6 +483,9 @@ def run_ev_closed_loop(
         table = feature_label_table
 
     table["trade_date"] = pd.to_datetime(table["trade_date"], errors="coerce").dt.normalize()
+    # A cached table can hold later dates than ``cfg``. Labels end on their own day.
+    supplied = table["trade_date"]
+    table = clip_to_clean_dates(table)
     feat_cols = feature_columns_present(table)
     train_mask = table["trade_date"] <= val_end  # train on train+validation, test is unseen
     test_mask = table["trade_date"] > val_end
@@ -463,7 +500,14 @@ def run_ev_closed_loop(
         "feature_count": len(feat_cols),
         "round_trip_cost_bps": _round_trip_cost_bps(cfg),
         "dynamic_min_edge_floor_bps": cfg.edge_cost_multiple * _round_trip_cost_bps(cfg),
+        "excluded_windows": excluded_windows_record(),
     }
+    if (train_df.empty or test_df.empty) and len(table) < len(supplied):
+        raise _blocked(
+            f"the table covers {supplied.min().date()}..{supplied.max().date()}; its clean dates leave "
+            f"{len(train_df)} training rows and {len(test_df)} test rows",
+            output_dir,
+        )
     if train_df.empty or test_df.empty:
         return EVBacktestResult("DO_NOT_ENABLE", "empty train or test split", diagnostics=diagnostics)
 
