@@ -1,4 +1,9 @@
-"""A new training or selection entry point cannot appear without the exclusion.
+"""A new training or selection entry point cannot appear unnoticed.
+
+This is a register, not a proof. The check is per file: a file that calls one of
+``EXCLUSIONS`` anywhere passes, even if another function in it reads blinded
+rows, and a fit under a name the scan does not know is not seen. What a run does
+with blinded data is tested in tests/test_blinded_data_never_trains.py.
 
 Three lists have to match the code: the CLI commands, the files that fit a model
 or measure a rank-IC, and the scripts that read forward returns or performance.
@@ -55,7 +60,10 @@ OTHER_COMMANDS = {
 
 # --- files that fit or score --------------------------------------------------
 
-_FITS = re.compile(r"\.(fit|learn|backward|corrwith)\(|\b_?\w*rank_ic\w*\(|\w*spearman\w*\(|\btrain_do_t_models\(|\binformation_coefficient\(")
+_FITS = re.compile(
+    r"\.(fit|learn|backward|corrwith)\(|\b_?\w*rank_ic\w*\(|\w*spearman\w*\(|\btrain_do_t_models\(|\binformation_coefficient\("
+    r"|\b(corrcoef|polyfit|pearsonr|lstsq)\("
+)
 _READS_RETURNS = re.compile(r"forward_ret|fwd_ret|forward_exec|\blabel_|\b(sharpe|cagr|calmar|ic|icir|rankic)\b", re.I)
 
 LIBRARY = "a function of its input; the callers in this list keep blinded rows out"
@@ -63,6 +71,8 @@ HARD_CAP = "stops at 2025-08-31 by a constant in the script"
 WORKBENCH = "shows figures for recent market days and stores no choice; open point in docs/ROADMAP.md P0-5"
 
 NO_GUARD_NEEDED = {
+    "src/quantagent/backtest/beta_decomposition.py": "splits a finished paper record into beta and alpha, chooses nothing",
+    "src/quantagent/fundamental/economic_analyzer.py": "fits revenue on assets of one report date, reads no price",
     "src/quantagent/data/v7_quality_gates.py": LIBRARY,
     "src/quantagent/factors/evaluation.py": LIBRARY,
     "src/quantagent/factors/executable_labels.py": LIBRARY,
@@ -155,6 +165,11 @@ def test_a_hard_cap_is_still_in_the_script(name):
 
 def test_the_scan_sees_a_new_script(tmp_path):
     new = "frame.groupby('trade_date').apply(lambda g: g.score.rank().corr(g.forward_return_5d.rank()))"
-    assert _READS_RETURNS.search(new) and _FITS.search("model.fit(x, y)") and _FITS.search("_rank_ic(a, b)")
+    assert _READS_RETURNS.search(new)
+    for call in (
+        "model.fit(x, y)", "_rank_ic(a, b)", "np.corrcoef(a, b)", "np.polyfit(x, y, 1)", "pearsonr(a, b)",
+        "stats.spearmanr(a, b)", "np.linalg.lstsq(x, y, rcond=None)",
+    ):
+        assert _FITS.search(call), call
     (tmp_path / "new.py").write_text("exclude_blinded_rows(frame, stage='x')\n# clip_to_clean_dates\n")
     assert _calls(tmp_path / "new.py") & EXCLUSIONS == {"exclude_blinded_rows"}
