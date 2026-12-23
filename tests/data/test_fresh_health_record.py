@@ -220,17 +220,45 @@ def _run_main(health, monkeypatch, integrity=()):
     return code, json.loads(health.HEALTH.read_text())
 
 
-def test_a_torn_ledger_line_is_reported_and_not_a_crash(health, monkeypatch) -> None:
-    import fresh_blind_status
-    import shadow_day_registry
+@pytest.mark.parametrize("damage", [
+    b'{"record_ha', b"null", b'{"kind": "daily_run"}', '{"error": "\u6df1'.encode()[:-1]])
+def test_a_damaged_ledger_line_is_reported_and_not_a_crash(health, monkeypatch, damage) -> None:
+    import fresh_blind_status as status
 
-    monkeypatch.setattr(fresh_blind_status, "LEDGER", health.LEDGER)
-    health.LEDGER.write_text(json.dumps(_record("2026-12-22", candidates={"S1": "OK"})) + '\n{"record_ha')
+    good = json.dumps(_record("2026-12-22", candidates={"S1": "OK"})).encode()
+    health.LEDGER.write_bytes(good + b"\n" + damage)
     assert [r["run_date"] for r in health.daily_records()] == ["2026-12-22"]
-    health.LEDGER.write_text('{"record_ha')
-    assert fresh_blind_status.verify_chain() == (False, 0)
-    monkeypatch.setattr(shadow_day_registry, "LEDGER", health.LEDGER)
-    assert shadow_day_registry.verify_chain() == (False, 0)
+    health.LEDGER.write_bytes(damage)
+    assert status.verify_chain(health.LEDGER) == (False, 0)
+    health.LEDGER.write_text("")
+    assert status.verify_chain(health.LEDGER) == (True, 0) and status.read_ledger(health.LEDGER) == []
+
+
+def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch, capsys) -> None:
+    """2026-11-11 passed while the panel still had holes; the script then said the date was reached."""
+    import hashlib
+
+    import fresh_blind_status as status
+
+    monkeypatch.setattr(status, "LEDGER", tmp_path / "ledger.jsonl")
+    monkeypatch.setattr(status, "ELIG", tmp_path / "eligibility.json")
+
+    def run(integrity):
+        record = {"kind": "daily_run", "run_date": "2026-12-22", "prev_hash": "GENESIS",
+                  "panel_integrity_status": integrity}
+        payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
+        record["record_hash"] = hashlib.sha256(("GENESIS" + payload).encode()).hexdigest()
+        status.LEDGER.write_text(json.dumps(record) + "\n")
+    run("OK")
+    assert status.first_read_refusals("2026-12-23") == ["first eligible date is unknown"]
+    status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": "2026-11-11"}))
+    assert status.first_read_refusals("2026-12-23") == []
+    assert status.first_read_refusals("2026-11-10") == ["first eligible date is 2026-11-11"]
+    run("INCOMPLETE")
+    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
+    assert status.main() == 2 and "panel integrity of the last run is INCOMPLETE" in capsys.readouterr().out
+    status.LEDGER.write_text(status.LEDGER.read_text() + "{")
+    assert "the ledger chain is broken" in status.first_read_refusals("2026-12-23")
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
@@ -274,6 +302,56 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
     ("2026-12-22 2026-12-22 current", 6, "TARGET_UNKNOWN"),
     ("", 6, "TARGET_UNKNOWN")])
 def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, logged) -> None:
+    done, log, calls = _supervise(tmp_path, printed)
+    assert done.returncode == code and logged in log, log
+    # an unknown target starts neither the catch-up nor the hole repair
+    assert "scripts/catchup_panel_chunked.py" not in calls
+    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+
+
+@pytest.mark.parametrize(("failures", "code", "deadline", "asked", "gave_up"), [
+    (0, 75, "700", 1, False), (2, 75, "700", 3, False),
+    (99, 75, "599", 1, True),        # too little time left for another attempt
+    (99, 1, "700", 1, True)])        # asking again does not repair a register that cannot be published
+def test_the_supervisor_asks_again_when_the_exchange_refuses(
+        tmp_path, failures, code, deadline, asked, gave_up) -> None:
+    """2026-12-23: one refused connection at 06:00 cost the whole day's prices."""
+    refresh = f'echo x >> refreshes\n[ "$(wc -l < refreshes)" -gt {failures} ] || exit {code}\n'
+    done, log, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
+                                  ST_RETRY_WAIT="0", ST_DEADLINE=deadline)
+    assert done.returncode == 0 and len((tmp_path / "refreshes").read_text().split()) == asked
+    assert log.count("asking again") == asked - 1
+    assert ("continuing with the last published table" in log) == gave_up
+    # the other exchange reads come after the answer, never between two attempts
+    assert [c.split()[1] for c in calls if "u0_pit_intervals" in c] == ["calendar", "delistings", "halts"]
+
+
+def test_an_attempt_ends_at_the_deadline_and_the_wait_does_not_hold_the_lock(tmp_path) -> None:
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="1")
+    assert done.returncode == 0 and "FAILED rc=124" in log
+    assert 'sleep "$ST_RETRY_WAIT" 9>&-' in (SCRIPTS / "catchup_supervisor.sh").read_text()
+
+
+@pytest.mark.parametrize(("failing", "code", "published"), [
+    ("nothing", 0, True), ("keyword-crawl", 75, False), ("refresh-szse", 75, False),
+    ("build", 3, False), ("snapshot", 0, True), ("u0_st_forward.py publish", 3, True)])
+def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, failing, code, published) -> None:
+    import os
+    import subprocess
+
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/bash\necho "$*" >> calls\ncase "$*" in *"{failing}"*) exit 3 ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "PY": str(python)})
+    assert done.returncode == code
+    assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
+
+
+def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     """Runs the real script on a temp tree whose python and helper scripts are stubs."""
     import os
     import subprocess
@@ -285,18 +363,14 @@ def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, lo
         (tmp_path / name).mkdir(parents=True)
     script = tmp_path / "scripts/catchup_supervisor.sh"
     script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
-    for name in ("u0_st_register_refresh.sh", "auto_repair_20260715.sh"):
-        (tmp_path / "scripts" / name).write_text("exit 0\n")
+    (tmp_path / "scripts/u0_st_register_refresh.sh").write_text(refresh)
+    (tmp_path / "scripts/auto_repair_20260715.sh").write_text("exit 0\n")
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
                       'case "$*" in *--print-target*) cat printed ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,
-                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1"})
+                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1", **env})
     log = (tmp_path / "runtime/paper/fresh_blind/catchup_supervisor.log").read_text()
-    assert done.returncode == code and logged in log, log
-    # an unknown target starts neither the catch-up nor the hole repair
-    calls = (tmp_path / "calls").read_text().splitlines()
-    assert "scripts/catchup_panel_chunked.py" not in calls
-    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+    return done, log, (tmp_path / "calls").read_text().splitlines()

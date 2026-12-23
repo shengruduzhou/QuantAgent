@@ -29,6 +29,9 @@ import pandas as pd
 from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from fresh_blind_status import read_ledger, verify_chain  # noqa: E402
+
 ROOT = REPO / "runtime/paper/fresh_blind"
 LEDGER = ROOT / "append_only_ledger.jsonl"
 DAILY = ROOT / "daily"
@@ -55,25 +58,6 @@ def sha_file(p: Path) -> str:
     return h.hexdigest()
 
 
-def verify_chain() -> tuple[bool, int]:
-    prev, n = "GENESIS", 0
-    if not LEDGER.exists():
-        return True, 0
-    for line in LEDGER.read_text().strip().splitlines():
-        try:
-            rec = json.loads(line)
-        except ValueError:                    # torn by a kill or a full disk
-            return False, n
-        claimed = rec.pop("record_hash")
-        if rec.get("prev_hash") != prev:
-            return False, n
-        payload = json.dumps(rec, sort_keys=True, ensure_ascii=False)
-        if hashlib.sha256((prev + payload).encode()).hexdigest() != claimed:
-            return False, n
-        prev, n = claimed, n + 1
-    return True, n
-
-
 def panel_coverage() -> dict:
     p = pd.read_parquet(PANEL, columns=["trade_date"])
     p["trade_date"] = pd.to_datetime(p["trade_date"])
@@ -84,10 +68,10 @@ def panel_coverage() -> dict:
 
 def unblind_accesses() -> list:
     """Any ledger record that is not a routine daily run, or any recorded decrypt
-    of the encrypted-performance artifacts, counts as an early-unblind access."""
+    of the encrypted-performance artifacts, counts as an early-unblind access. A line
+    that cannot be read counts too: it may have been the record of one."""
     out = []
-    for line in (LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []):
-        r = json.loads(line)
+    for r in read_ledger(LEDGER):
         if r.get("kind") not in ("daily_run",):
             out.append({"kind": r.get("kind"), "ts": r.get("ts")})
     if DECRYPT_ACCESS_LOG.exists():
@@ -104,7 +88,7 @@ def unblind_accesses() -> list:
 
 
 def build() -> dict:
-    chain_ok, n_records = verify_chain()
+    chain_ok, n_records = verify_chain(LEDGER)
     cert_ok, cert_hash = False, None
     if CERT.exists():
         cert_hash = sha_file(CERT)
@@ -115,8 +99,7 @@ def build() -> dict:
     nonroutine = unblind_accesses()
 
     by_date: dict[str, list] = {}
-    for idx, line in enumerate(LEDGER.read_text().strip().splitlines()):
-        r = json.loads(line)
+    for idx, r in enumerate(read_ledger(LEDGER)):
         if r.get("kind") != "daily_run":
             continue
         d = r.get("run_date")
@@ -244,6 +227,8 @@ def write_certificate(reg: dict) -> None:
         decision = "FROZEN_BLIND_PAPER_NOT_READY_LEDGER"
     elif not reg["fidelity_certificate_passes"]:
         decision = "FROZEN_BLIND_PAPER_NOT_READY_DATA"
+    elif len(valid) < REQUIRED_DAYS:
+        decision = "FROZEN_BLIND_PAPER_NOT_READY_DAYS"
     cert = {
         "generated": datetime.now().isoformat(), "experiment": "H-030 Track F1",
         "dates": valid,
@@ -255,9 +240,11 @@ def write_certificate(reg: dict) -> None:
                                   "encrypted": days[d]["encrypted_files_present"]} for d in valid},
         "ledger_chain_valid": reg["ledger_chain_valid"],
         "ledger_records_total": reg["ledger_records_total"],
-        "unblind_access_audit": reg["unblind_or_nonroutine_accesses"] or "none",
+        "unblind_access_audit": reg["unblind_or_nonroutine_accesses"]
+        or "none recorded; no tool records a read of the key or the encrypted files",
         "known_limitations": [
-            "procedural blinding: key is local; discipline enforced by tooling + hash chain",
+            "procedural blinding: the key, the target weights and the prices are local, so "
+            "performance could be recomputed; the encryption prevents accidental reading only",
             "S4 decisions not produced by the daily runner (see s4_readiness_certificate.json)",
             "T-1 cadence: decisions use the prior published close (vendor 10 req/min limit)",
             "fixed 3,872-symbol cohort excludes STAR/BSE and post-2020 listings (Track U0)",
@@ -267,9 +254,11 @@ def write_certificate(reg: dict) -> None:
     }
     (ROOT / "shadow_test_certificate.json").write_text(json.dumps(cert, indent=2))
     md = [f"# shadow_test_report — {decision}\n",
-          f"\nSeven valid operational days: {', '.join(valid)}\n",
-          f"\nLedger chain VALID across {reg['ledger_records_total']} records; ",
-          f"fidelity certificate {reg['certificate_sha256'][:16]} passes.\n",
+          f"\n{len(valid)} of {REQUIRED_DAYS} valid operational days: {', '.join(valid) or 'none'}\n",
+          f"\nLedger chain {'VALID' if reg['ledger_chain_valid'] else 'BROKEN'} "
+          f"across {reg['ledger_records_total']} records; ",
+          f"fidelity certificate {(reg['certificate_sha256'] or 'missing')[:16]} "
+          f"{'passes' if reg['fidelity_certificate_passes'] else 'does NOT pass'}.\n",
           "\n## Per-day evidence\n\n| date | authoritative | data | orders/fills/enc | failed |\n|---|---|---|---|---|\n"]
     for d in valid:
         r = days[d]
@@ -335,6 +324,8 @@ def main() -> int:
     else:
         write_accumulating_status(reg)
         status = "SHADOW_TEST_ACCUMULATING"
+        if (ROOT / "shadow_test_certificate.json").exists():
+            write_certificate(reg)      # an earlier one must not outlive the days it rests on
     if not args.quiet:
         print(json.dumps({"status": status, "valid_shadow_days": reg["valid_shadow_days"],
                           "valid_dates": reg["valid_dates"],
