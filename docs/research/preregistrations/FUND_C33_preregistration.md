@@ -172,7 +172,7 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 
 复现：`runtime/archives/audits/cycle33/fund_power/rev1/`（沿用上级目录的 `fund_power.py` `85b175c2bb018db4` 与 `wide_r29.npz`，规则未改），
 `PYTHONPATH=src:runtime/archives/audits/cycle33/fund_power python <脚本>`；sha256 前 16 位：
-`statement_scores.py` 96c8630a34de0888；`statement_scores.json` 2921410172b36fb8；`placebo_quarterly.py` ff7b19619ee56aad；`power_quarterly.csv` 4e8b344ca70b6087；`rule_rates.py` 80f2866e18f43d2a；`rule_rates.log` f398aa42350f0658；`extra_checks.py` 02187f9e16ce684f；`gone.py` e648413d59c72560；`placebo_gate4.py` 73d6a8141599ae35；`quarterly_model.json` 3ff87c8dee5c1a9c。
+`statement_scores.py` 96c8630a34de0888；`statement_scores.json` 2921410172b36fb8；`placebo_quarterly.py` ff7b19619ee56aad；`power_quarterly.csv` 4e8b344ca70b6087；`rule_rates.py` 80f2866e18f43d2a；`rule_rates.log` f398aa42350f0658；`extra_checks.py` 02187f9e16ce684f；`gone.py` e648413d59c72560；`placebo_gate4.py` 898460d2295861f0；`quarterly_model.json` 3ff87c8dee5c1a9c。
 逐季自相关模型 `quarterly_model.json` 就此固定，不再重新拟合；`placebo_gate4.py` 遇到文件缺失或哈希不符即拒绝运行。
 它用旧宇宙与 seeds 20261223…20261422 时逐月重现上表 0% 行的前 200 本书（b = −0.2591，最大差 0）。
 命令：`statement_scores.py`；`placebo_quarterly.py 400 4`（seeds 20261223…20261622）；`rule_rates.py 3.56 0.25`。脚本把输出写在自己所在目录，重跑前先复制到别处。旧口径的表与核对脚本仍在上级目录。
@@ -208,7 +208,9 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
    不得用文件值与供应商值的差异来定义。分母为 2016-01-29 → 2023-08-31 各信号日的可选名字月。被更正者与其余名字的缺分率相差 ≤ 5 pp；三类事件各自的差也公布，其中 `accounting_error_correction` 单独也须 ≤ 5 pp。
 4. **安慰剂**：runner 写出最终名单（116 个信号日各自可选**且有分数**的名字），交给 `placebo_gate4.py`（0% 占比，200 个自己的 seeds 20270101…20270300）。
    两本书与单元都由该名单构造；名单缺失、等于 §6 用过的旧宇宙、日期不全、含没有价格、行业或市值的名字时拒绝运行。
+   `not_in_power_study` 必须为 0：最终名单只能是旧可选宇宙的子集，否则不运行。
    净均值记为 `b`，与名单的 sha256 写在同一份结果里并就此固定；`−0.75 ≤ b ≤ +0.25 pp`；减去 `b` 后，§5 的区间（每本书 2,000 次抽样）每侧拒绝率在 2–10% 之间。
+   本门能发现较大的、使名字"在下跌前才进入名单"的缺失（测试：此类情形缺 20% 时 b = +1.40，FAIL），但缺 5% 时 b = +0.20 仍通过；它不反映随机缺失，也看不到对两本书影响相同的缺失，后者由第 3 项检查。
 5. **数值**：每个用到的读数与供应商值相差 5 倍以上或符号相反的，逐条对照原始文件；未解决的 ≤ 0.05% 行。
    没有供应商值的读数（2013 年报 → 2025 中报的 180,507 份沪深 A 股报告中，归母净利缺 2,019 份、59 家，多为银行与非银；归母净资产缺 3,403 份、98 家；总资产缺 163 份、6 家）改与同一公司同类报告前后最近的读数比较，
    相差 5 倍以上、符号相反或前后都没有的，同样对照原文；并从全部这类读数中随机抽 ≥ 100 个人工核对，限额相同。另从成品表新抽 ≥ 400 个读数（seed 20261223）人工核对，正确率 ≥ 99.5%。
@@ -263,7 +265,7 @@ G0 会偏向放行标准误碰巧偏小的样本，从而抬高误判 PASS 率�
 1. 首报净利读数仍在下载；特征面板未建。表在 `runtime/data/u0/fundamentals/v2_20261223/`（取代 `v1_20261223`）；净利表与特征面板的 sha256 须在运行前以修订写入。
 2. `cycle33/pit-fundamentals` 尚未并入 main；单季特征、Runner 与测试未写：单元与缓冲、G0 的子进程与封存、三种裁决、§8 第 5、6 项。
 3. `HISTORICAL_BASELINES` 中的 `slow_fundamentals` = 77（附 §7 出处）。
-4. 审计者对门 4、重跑条件与 G0 措辞（2026-12-24 改正）的复核；其余条件已于 2026-12-23 关闭。
+4. 审计已完成：九项条件全部关闭（2026-12-24）。Runner、首报净利表与特征面板建成后各需自己的复核，然后才登记。
 
 已知输入 sha256：r29 执行面板 `2dd41e63…0e71`，2012–2016 面板 `183026a2…5175`，行业 `8073d05d…b3c9`，股本 `45756472…f0a3`，证券主表 `d0bd61a7…53f12`，隔离窗配置 `79c1f33c…e69c`；
 v2 的 `periodic_reports` `15b05d97fd19fa2b`，`restatement_events` `7bdb88719905655f`，`vendor_income` `fa98c5c3d742cee1`，`vendor_balance` `18ca702c2f2b0912`。
