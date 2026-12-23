@@ -220,6 +220,43 @@ def evidence_check(today: date) -> dict:
     return check("exchange_evidence", "Exchange halt and delisting registers", fail, warn, as_of=ages)
 
 
+def st_register_check(now=None) -> dict:
+    """Is the Shenzhen ST register being read, or is its backup (ENG_ST33) in use?"""
+    title, fail, warn, facts = "Shenzhen ST register", [], [], {}
+    try:
+        from quantagent.data.ashare import st_sz_backup as rule
+        from quantagent.data.ashare.calendar_notices import sessions_behind
+
+        def record(path: Path) -> dict:
+            return json.loads(path.read_text()) if path.exists() else {}
+        manifest = json.loads((PIT / "st_manifest_v2.json").read_text())
+        status = record(PIT / "_st_sz_backup/status.json")
+        book = PIT / "_st_sz_backup/journal.parquet"
+        journal = pd.read_parquet(book) if book.exists() else pd.DataFrame()
+        pending, wrong = rule.with_status(journal, rule.UNCOMPARED), rule.wrong_rows(journal)
+        read = manifest["szse_register_as_of"]
+        facts = {"last_read": read, "limit": rule.MAX_SESSIONS,
+                 "backup_sessions": sorted(str(d.date()) for d in pending["trade_date"].unique())
+                 if len(pending) else [], "wrong_rows": len(wrong)}
+        if sessions_behind(pd.read_parquet(PIT / "trading_calendar.parquet"), read, now):
+            warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
+        if len(pending) and "sz_backup" in manifest:
+            warn.append(f"ST_BACKUP_IN_USE {len(facts['backup_sessions'])} of {rule.MAX_SESSIONS} sessions")
+        elif len(pending):
+            fail.append(f"ST_BACKUP_NOT_COMPARED {len(pending)} rows with the register read of {read}")
+        if status.get("state") in ("REFUSED", "READ_INCOMPLETE") and \
+                pd.Timestamp(status["at"]) > pd.Timestamp(manifest["generated"]):
+            fail += [f"ST_BACKUP_{status['state']} {r}" for r in status["reasons"][:3]]
+        held = rule.uncorrected(PANEL, wrong)
+        fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
+                 for r in held.head(5).itertuples()]
+        if len(wrong) and not len(held) and record(REPO / "configs/st_sz_backup.json").get("enabled"):
+            warn.append(f"ST_BACKUP_ENDED {rule.REGISTRATION}: a new registration is needed")
+    except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
+        fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
+    return check("st_register", title, fail, warn, **facts)
+
+
 def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     ok, n = verify_chain()
     checks = [check("ledger_chain", "Ledger hash chain",
@@ -251,7 +288,7 @@ def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     checks.append(check("fidelity_certificate", "Scoring fidelity certificate",
                         [] if cert_ok else ["FIDELITY_CERT_MISSING_OR_FAILING"]))
     calendar, deadline = calendar_check(today)
-    checks += [calendar, evidence_check(today)]
+    checks += [calendar, evidence_check(today), st_register_check()]
     facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok}
     return checks, [deadline] if deadline else [], facts
 

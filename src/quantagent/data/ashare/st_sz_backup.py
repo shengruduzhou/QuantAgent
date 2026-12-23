@@ -187,3 +187,28 @@ def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame
     same = out.loc[due, "is_st"].astype(bool).eq(truth_due)
     out.loc[due, "quality_status"] = same.map({True: CONFIRMED, False: CONTRADICTED})
     return out.drop(columns="truth")
+
+
+# ---------------------------------------------------------------------------
+# Journal: one row per published backup row, kept with the register's verdict
+# ---------------------------------------------------------------------------
+
+def with_status(journal: pd.DataFrame, status: str) -> pd.DataFrame:
+    return journal[journal["quality_status"].eq(status)] if len(journal) else journal
+
+
+def wrong_rows(journal: pd.DataFrame) -> pd.DataFrame:
+    """Contradicted rows of this registration; any of them has ended the backup."""
+    wrong = with_status(journal, CONTRADICTED)
+    return wrong[wrong["registration"].eq(REGISTRATION)] if len(wrong) else wrong
+
+
+def uncorrected(panel_path, wrong: pd.DataFrame) -> pd.DataFrame:
+    """The wrong backup rows that the panel still holds with the wrong state."""
+    if not len(wrong):
+        return wrong
+    panel = pd.read_parquet(panel_path, columns=[*KEYS, "is_st"],
+                            filters=[("trade_date", ">=", wrong["trade_date"].min())])
+    panel["trade_date"] = pd.to_datetime(panel["trade_date"])
+    held = wrong.merge(panel.rename(columns={"is_st": "panel_is_st"}), on=KEYS, how="inner")
+    return held[held["panel_is_st"].astype(bool).ne(held["register_is_st"].astype(bool))]

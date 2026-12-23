@@ -84,16 +84,6 @@ def journal() -> pd.DataFrame:
     return pd.read_parquet(JOURNAL) if JOURNAL.exists() else pd.DataFrame()
 
 
-def _with_status(book: pd.DataFrame, status: str) -> pd.DataFrame:
-    return book[book["quality_status"].eq(status)] if len(book) else book
-
-
-def wrong_rows(book: pd.DataFrame) -> pd.DataFrame:
-    """Contradicted rows of this registration; any of them has ended the backup."""
-    wrong = _with_status(book, rule.CONTRADICTED)
-    return wrong[wrong["registration"].eq(rule.REGISTRATION)] if len(wrong) else wrong
-
-
 def last_read() -> dict:
     """The newest register read, and how many changes of the one before it lacks."""
     reads = sorted(st31.ST30_CACHE.glob("szse_register_*.parquet"))
@@ -165,8 +155,8 @@ def cmd_publish(args) -> int:
         return EXIT_REFUSED
 
     book = journal()
-    if len(wrong_rows(book)):
-        return refuse([f"{rule.REGISTRATION} ended: {len(wrong_rows(book))} published rows were wrong"])
+    if len(rule.wrong_rows(book)):
+        return refuse([f"{rule.REGISTRATION} ended: {len(rule.wrong_rows(book))} published rows were wrong"])
     if not len(sessions):
         return refuse(["the last complete read already covers every session up to the as-of date"])
     lists = st31._snapshot_files()
@@ -183,7 +173,7 @@ def cmd_publish(args) -> int:
     covered = rule.covered_securities(st31._master(), settled)
     rows = rows[rows["symbol"].isin(covered)]
     truth = _truth(read["register"], covered, calendar, rule.FIRST_SESSION, as_of)
-    pending = _with_status(book, rule.UNCOMPARED)
+    pending = rule.with_status(book, rule.UNCOMPARED)
     gone = rule.withdrawn(pending, rows) if len(pending) else pending
     reasons = rule.agreement_problems(rows, truth, settled)
     reasons += [f"{r.symbol} {r.trade_date.date()} was published as {'ST' if r.is_st else 'not ST'}, "
@@ -239,10 +229,10 @@ def cmd_publish(args) -> int:
 
 def cmd_reconcile(_args) -> int:
     book = journal()
-    pending = _with_status(book, rule.UNCOMPARED)
+    pending = rule.with_status(book, rule.UNCOMPARED)
     if not len(pending):
         if STATUS.exists():
-            _write_status("NOT_IN_USE", wrong_rows=int(len(wrong_rows(book))))
+            _write_status("NOT_IN_USE", wrong_rows=int(len(rule.wrong_rows(book))))
         return 0
     calendar, read = st31._calendar(), last_read()
     facts = {"register_read": read["path"], "register_read_at": read["read_at"].isoformat()}
@@ -258,9 +248,9 @@ def cmd_reconcile(_args) -> int:
                    pending["trade_date"].min(), pending["trade_date"].max())
     judged = rule.compare(book, truth, settled)
     _replace(JOURNAL, lambda p: judged.to_parquet(p, index=False))
-    wrong = wrong_rows(judged)
+    wrong = rule.wrong_rows(judged)
     _write_status("ENDED" if len(wrong) else "NOT_IN_USE", **facts,
-                  compared_rows=int(len(pending) - len(_with_status(judged, rule.UNCOMPARED))),
+                  compared_rows=int(len(pending) - len(rule.with_status(judged, rule.UNCOMPARED))),
                   compared_sessions=sorted(str(d.date()) for d in pending["trade_date"].unique()),
                   wrong_rows=int(len(wrong)), wrong=_listing(wrong))
     return 0
@@ -271,24 +261,13 @@ def _listing(wrong: pd.DataFrame) -> list[dict]:
              "register_is_st": bool(r.register_is_st)} for r in wrong.itertuples()]
 
 
-def uncorrected(panel_path: Path, wrong: pd.DataFrame) -> pd.DataFrame:
-    """The wrong backup rows that the panel still holds with the wrong state."""
-    if not len(wrong):
-        return wrong
-    panel = pd.read_parquet(panel_path, columns=[*rule.KEYS, "is_st"],
-                            filters=[("trade_date", ">=", wrong["trade_date"].min())])
-    panel["trade_date"] = pd.to_datetime(panel["trade_date"])
-    held = wrong.merge(panel.rename(columns={"is_st": "panel_is_st"}), on=rule.KEYS, how="inner")
-    return held[held["panel_is_st"].astype(bool).ne(held["register_is_st"].astype(bool))]
-
-
 def cmd_correct_panel(args) -> int:
     """Report the wrong rows; with --output write a corrected NEW version, never the live panel."""
     import catchup_panel_chunked as cu
     from quantagent.data.ashare.panel_version import read_from, sha256_file, write_version
 
-    wrong = wrong_rows(journal())
-    held = uncorrected(cu.PANEL, wrong)
+    wrong = rule.wrong_rows(journal())
+    held = rule.uncorrected(cu.PANEL, wrong)
     summary = {"wrong_rows": _listing(wrong), "still_wrong_in_panel": _listing(held)}
     if args.output and len(held):
         target = Path(args.output).resolve()

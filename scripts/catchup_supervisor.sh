@@ -58,6 +58,12 @@ while :; do
   echo "ST register refresh: a source did not answer $(date -Is) (see $ST_LOG) -- asking again in ${ST_RETRY_WAIT}s"
   sleep "$ST_RETRY_WAIT" 9>&-       # or the sleep would keep the lock of a run that was killed
 done
+# ENG_ST33 (off unless configs/st_sz_backup.json turns it on): when the Shenzhen register
+# stayed silent, one last attempt may use the forward register for up to ten sessions.
+if [ $rc -eq 75 ] && $PY scripts/u0_st_sz_backup.py enabled; then
+  ST_SZ_BACKUP=1 timeout 1500 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
+  echo "ST register refresh, backup allowed: rc=$? (see $ST_LOG)"
+fi
 
 refresh_evidence delistings
 refresh_evidence halts --start 2026-04-01 --max-minutes 20
