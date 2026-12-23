@@ -53,14 +53,14 @@ def _calendar(service: OperationsHealthService, *, last: date) -> None:
 
 
 def _record(service: OperationsHealthService, day: str, *, weights: dict | None = None,
-            data: dict | None = None, **status: object) -> Path:
+            data: dict | None = None, scoring: dict | None = None, **status: object) -> Path:
     fields = {"data_status": "OK", "prediction_status": "OK", "order_generation_status": "OK",
               "fill_status": "OK", "panel_integrity_status": "COMPLETE", **status}
     path = service.runs.records_dir / f"{day}_health.json"
     path.write_text(json.dumps({
         "run_date": day, **fields,
         "steps": {"data": data or {"status": "OK"}, "freshness": {"integrity": INTEGRITY_OK},
-                  "weights": weights or {"status": "OK"}},
+                  "scoring": scoring or {"status": "OK"}, "weights": weights or {"status": "OK"}},
     }), encoding="utf-8")
     stamp = datetime.fromisoformat(f"{day}T15:31").replace(tzinfo=CHINA).timestamp()
     os.utime(path, (stamp, stamp))
@@ -228,6 +228,13 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("EVIDENCE_READ_FAILED halts SSE refused: the read lacks 3 known halts: 600000.SH@2026-06-01",
      "沪市停复牌登记的新结果少了 3 条已知停牌，没有采用"),
     ("PANEL_FRESHNESS_UNKNOWN FileNotFoundError: x", "这项检查没有做成（FileNotFoundError）"),
+    ("CALENDAR_MANIFEST_MISSING: the last calendar refresh is unknown", "交易日历没有更新记录，不知道上次什么时候刷新"),
+    ("NO_DAILY_RECORDS", "账本里没有任何一次运行"),
+    ("LAST_RUN_HAD_FAILURES (2026-12-23: data=FAILED pred=OK orders=OK)", "2026-12-23 的运行有失败的步骤"),
+    ("PANEL_NO_SESSIONS_IN_WINDOW", "盲测窗口里没有交易日"),
+    ("PANEL_EXPECTED_UNIVERSE_UNAVAILABLE", "证券主表读不到，不知道应该有哪些股票"),
+    ("PANEL_EMPTY_EXPECTED_UNIVERSE_ON_SOME_SESSIONS", "按证券主表，有的交易日没有任何应有股票"),
+    ("PANEL_ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
     ("SOMETHING_NEW 7", "SOMETHING_NEW 7"),
 ])
 def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
@@ -304,17 +311,28 @@ def test_a_good_run_written_by_the_runner_itself_is_healthy(
     assert [stage["raw"] for stage in pipeline["latestRun"]["stages"]] == ["OK", "COMPLETE", "OK", "OK", "OK"]
 
 
+NOT_ORDERED = {"order_generation_status": "BLOCKED_UPSTREAM", "fill_status": "BLOCKED_UPSTREAM"}
+
+
 @pytest.mark.parametrize(("fields", "status", "code", "detail"), [
     # The morning chain still holds the staging directory at 16:30.
-    ({"data_status": "SKIPPED_LOCKED"}, "degraded", "data_backlog", "catch-up supervisor owns the staging dir"),
-    # No error text at all: the producer's own word is the only lead.
-    ({"order_generation_status": "NO_FRESH_SCORES", "fill_status": "NO_FRESH_SCORES"}, "failed", "unclassified",
-     "NO_FRESH_SCORES"),
+    ({"data_status": "SKIPPED_LOCKED", "data": {"note": "catch-up supervisor owns the staging dir", "tail": ""}},
+     "degraded", "data_backlog", "catch-up supervisor owns the staging dir"),
+    ({"data_status": "FAILED", "data": {"tail": "refusing catch-up: 1212 of 3647 names have no dated ST evidence"}},
+     "failed", "st_evidence_behind", "refusing catch-up: 1212 of 3647 names have no dated ST evidence"),
+    ({"prediction_status": "FAILED", "scoring": {"note": "scoring exceeded 7200s"}, **NOT_ORDERED},
+     "failed", "no_scores", "scoring exceeded 7200s"),
+    # No text at all: the runner's own word is the only lead.
+    ({"order_generation_status": "NO_FRESH_SCORES", "fill_status": "NO_FRESH_SCORES"},
+     "failed", "no_scores", "NO_FRESH_SCORES"),
+    ({"prediction_status": "FIDELITY_CERT_FAILED", **NOT_ORDERED},
+     "failed", "scoring_certificate", "FIDELITY_CERT_FAILED"),
+    ({"prediction_status": "FAILED", **NOT_ORDERED}, "failed", "unclassified", "FAILED"),
 ])
-def test_a_run_that_stopped_without_an_error_says_why(
+def test_the_cause_says_what_stopped_the_run(
     service: OperationsHealthService, fields: dict, status: str, code: str, detail: str,
 ) -> None:
-    _record(service, "2026-12-22", data={"note": "catch-up supervisor owns the staging dir", "tail": ""}, **fields)
+    _record(service, "2026-12-22", **fields)
     pipeline = service.view(NOW)["pipeline"]
     assert (pipeline["status"], pipeline["cause"]["code"], pipeline["cause"]["detail"]) == (status, code, detail)
 
