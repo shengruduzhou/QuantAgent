@@ -47,11 +47,20 @@ refresh_evidence calendar          # first: the ST register below reads it
 
 # Dated ST evidence (ENG_ST30). catchup_panel_chunked.py reads the published
 # table by default; a failed refresh keeps the previous one, whose as-of date
-# then makes the catch-up refuse sessions it does not cover.
+# then makes the catch-up refuse sessions it does not cover. The register needs
+# www.szse.cn, which at times refuses this machine (2026-12-23): ask again every
+# half hour for up to three hours, which still ends before the 16:30 run.
 ST_LOG=runtime/data/u0/pit/_st_announcements/refresh.log
-if ! timeout 5400 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1; then
-  echo "ST register refresh FAILED (see $ST_LOG) -- continuing with the last published table"
-fi
+ST_RETRY_WAIT=${ST_RETRY_WAIT:-1800}
+ST_RETRY_UNTIL=${ST_RETRY_UNTIL:-10800}   # seconds after the start of this script
+until timeout 5400 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1; do
+  if [ $((SECONDS + ST_RETRY_WAIT)) -gt "$ST_RETRY_UNTIL" ]; then
+    echo "ST register refresh FAILED (see $ST_LOG) -- continuing with the last published table"
+    break
+  fi
+  echo "ST register refresh FAILED $(date -Is) (see $ST_LOG) -- asking again in ${ST_RETRY_WAIT}s"
+  sleep "$ST_RETRY_WAIT"
+done
 
 refresh_evidence delistings
 refresh_evidence halts --start 2026-04-01 --max-minutes 20

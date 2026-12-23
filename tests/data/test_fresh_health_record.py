@@ -274,6 +274,28 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
     ("2026-12-22 2026-12-22 current", 6, "TARGET_UNKNOWN"),
     ("", 6, "TARGET_UNKNOWN")])
 def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, logged) -> None:
+    done, log, calls = _supervise(tmp_path, printed)
+    assert done.returncode == code and logged in log, log
+    # an unknown target starts neither the catch-up nor the hole repair
+    assert "scripts/catchup_panel_chunked.py" not in calls
+    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+
+
+@pytest.mark.parametrize(("failures", "until", "asked", "gave_up"), [
+    (0, "60", 1, False), (2, "60", 3, False), (99, "-1", 1, True)])
+def test_the_supervisor_asks_again_when_the_exchange_refuses(tmp_path, failures, until, asked, gave_up) -> None:
+    """2026-12-23: one refused connection at 06:00 cost the whole day's prices."""
+    refresh = f'echo x >> refreshes\n[ "$(wc -l < refreshes)" -gt {failures} ]\n'
+    done, log, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
+                                  ST_RETRY_WAIT="0", ST_RETRY_UNTIL=until)
+    assert done.returncode == 0 and len((tmp_path / "refreshes").read_text().split()) == asked
+    assert log.count("asking again") == asked - 1
+    assert ("continuing with the last published table" in log) == gave_up
+    # the other exchange reads come after the answer, never between two attempts
+    assert [c.split()[1] for c in calls if "u0_pit_intervals" in c] == ["calendar", "delistings", "halts"]
+
+
+def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     """Runs the real script on a temp tree whose python and helper scripts are stubs."""
     import os
     import subprocess
@@ -285,18 +307,14 @@ def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, lo
         (tmp_path / name).mkdir(parents=True)
     script = tmp_path / "scripts/catchup_supervisor.sh"
     script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
-    for name in ("u0_st_register_refresh.sh", "auto_repair_20260715.sh"):
-        (tmp_path / "scripts" / name).write_text("exit 0\n")
+    (tmp_path / "scripts/u0_st_register_refresh.sh").write_text(refresh)
+    (tmp_path / "scripts/auto_repair_20260715.sh").write_text("exit 0\n")
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
                       'case "$*" in *--print-target*) cat printed ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,
-                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1"})
+                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1", **env})
     log = (tmp_path / "runtime/paper/fresh_blind/catchup_supervisor.log").read_text()
-    assert done.returncode == code and logged in log, log
-    # an unknown target starts neither the catch-up nor the hole repair
-    calls = (tmp_path / "calls").read_text().splitlines()
-    assert "scripts/catchup_panel_chunked.py" not in calls
-    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+    return done, log, (tmp_path / "calls").read_text().splitlines()
