@@ -220,17 +220,45 @@ def _run_main(health, monkeypatch, integrity=()):
     return code, json.loads(health.HEALTH.read_text())
 
 
-def test_a_torn_ledger_line_is_reported_and_not_a_crash(health, monkeypatch) -> None:
-    import fresh_blind_status
-    import shadow_day_registry
+@pytest.mark.parametrize("damage", [
+    b'{"record_ha', b"null", b'{"kind": "daily_run"}', '{"error": "\u6df1'.encode()[:-1]])
+def test_a_damaged_ledger_line_is_reported_and_not_a_crash(health, monkeypatch, damage) -> None:
+    import fresh_blind_status as status
 
-    monkeypatch.setattr(fresh_blind_status, "LEDGER", health.LEDGER)
-    health.LEDGER.write_text(json.dumps(_record("2026-12-22", candidates={"S1": "OK"})) + '\n{"record_ha')
+    good = json.dumps(_record("2026-12-22", candidates={"S1": "OK"})).encode()
+    health.LEDGER.write_bytes(good + b"\n" + damage)
     assert [r["run_date"] for r in health.daily_records()] == ["2026-12-22"]
-    health.LEDGER.write_text('{"record_ha')
-    assert fresh_blind_status.verify_chain() == (False, 0)
-    monkeypatch.setattr(shadow_day_registry, "LEDGER", health.LEDGER)
-    assert shadow_day_registry.verify_chain() == (False, 0)
+    health.LEDGER.write_bytes(damage)
+    assert status.verify_chain(health.LEDGER) == (False, 0)
+    health.LEDGER.write_text("")
+    assert status.verify_chain(health.LEDGER) == (True, 0) and status.read_ledger(health.LEDGER) == []
+
+
+def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch, capsys) -> None:
+    """2026-11-11 passed while the panel still had holes; the script then said the date was reached."""
+    import hashlib
+
+    import fresh_blind_status as status
+
+    monkeypatch.setattr(status, "LEDGER", tmp_path / "ledger.jsonl")
+    monkeypatch.setattr(status, "ELIG", tmp_path / "eligibility.json")
+
+    def run(integrity):
+        record = {"kind": "daily_run", "run_date": "2026-12-22", "prev_hash": "GENESIS",
+                  "panel_integrity_status": integrity}
+        payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
+        record["record_hash"] = hashlib.sha256(("GENESIS" + payload).encode()).hexdigest()
+        status.LEDGER.write_text(json.dumps(record) + "\n")
+    run("OK")
+    assert status.first_read_refusals("2026-12-23") == ["first eligible date is unknown"]
+    status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": "2026-11-11"}))
+    assert status.first_read_refusals("2026-12-23") == []
+    assert status.first_read_refusals("2026-11-10") == ["first eligible date is 2026-11-11"]
+    run("INCOMPLETE")
+    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
+    assert status.main() == 2 and "panel integrity of the last run is INCOMPLETE" in capsys.readouterr().out
+    status.LEDGER.write_text(status.LEDGER.read_text() + "{")
+    assert "the ledger chain is broken" in status.first_read_refusals("2026-12-23")
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:

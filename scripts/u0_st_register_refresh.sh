@@ -12,8 +12,8 @@
 # snapshot or name fetch is tolerated (the register runs on what it has); a
 # failed crawl or publish aborts and leaves the previous table in place, whose
 # as-of date then stops short of new sessions, so the catch-up fails closed.
-# Exit 75: a source did not answer; asking again later can help. Any other
-# failure (register not publishable, damaged cache) will not go away by itself.
+# Exit 75: one of the four steps that ask a site failed; asking again later can
+# help. A failed build or publish will not go away by itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-AI_quant_venv/bin/python3}

@@ -64,7 +64,7 @@ while :; do
     break
   fi
   echo "ST register refresh: a source did not answer $(date -Is) (see $ST_LOG) -- asking again in ${ST_RETRY_WAIT}s"
-  sleep "$ST_RETRY_WAIT" 9>&-       # without the lock, or a killed run would keep blocking a new one
+  sleep "$ST_RETRY_WAIT" 9>&-       # or the sleep would keep the lock of a run that was killed
 done
 
 refresh_evidence delistings

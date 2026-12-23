@@ -26,7 +26,6 @@ healthcheck.log. NO candidate performance is read or printed here.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import subprocess
@@ -53,7 +52,7 @@ CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
 
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "src"))
-from fresh_blind_status import verify_chain  # noqa: E402
+from fresh_blind_status import read_ledger, verify_chain  # noqa: E402
 
 
 def run_remediation(cmd: list[str], timeout_s: int, problems: list[str]) -> int | None:
@@ -92,13 +91,8 @@ def daily_records() -> list[dict]:
 
     A line that cannot be read is skipped here; ``verify_chain`` reports it.
     """
-    if not LEDGER.exists():
-        return []
-    lines = []
-    for line in LEDGER.read_text().strip().splitlines():
-        with contextlib.suppress(ValueError):
-            lines.append(json.loads(line))
-    last = {r["run_date"]: r for r in lines if r.get("kind") == "daily_run"}
+    last = {r["run_date"]: r for r in read_ledger(LEDGER)
+            if r.get("kind") == "daily_run" and r.get("run_date")}
     return [last[day] for day in sorted(last)]
 
 

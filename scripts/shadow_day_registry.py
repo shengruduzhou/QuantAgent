@@ -29,6 +29,9 @@ import pandas as pd
 from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from fresh_blind_status import read_ledger, verify_chain  # noqa: E402
+
 ROOT = REPO / "runtime/paper/fresh_blind"
 LEDGER = ROOT / "append_only_ledger.jsonl"
 DAILY = ROOT / "daily"
@@ -55,39 +58,6 @@ def sha_file(p: Path) -> str:
     return h.hexdigest()
 
 
-def verify_chain() -> tuple[bool, int]:
-    prev, n = "GENESIS", 0
-    if not LEDGER.exists():
-        return True, 0
-    for line in LEDGER.read_text().strip().splitlines():
-        try:
-            rec = json.loads(line)
-            claimed = rec.pop("record_hash")
-        except (ValueError, KeyError, AttributeError):    # torn by a kill or a full disk
-            return False, n
-        if rec.get("prev_hash") != prev:
-            return False, n
-        payload = json.dumps(rec, sort_keys=True, ensure_ascii=False)
-        if hashlib.sha256((prev + payload).encode()).hexdigest() != claimed:
-            return False, n
-        prev, n = claimed, n + 1
-    return True, n
-
-
-def ledger_records() -> list[tuple[int, dict]]:
-    """Ledger lines with their position. A torn line has the kind ``unreadable_ledger_line``:
-    it may have been the record of an early unblinding, and ``verify_chain`` reports the
-    chain as broken for it, which invalidates every day."""
-    out = []
-    for idx, line in enumerate(LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            record = None
-        out.append((idx, record if isinstance(record, dict) else {"kind": "unreadable_ledger_line"}))
-    return out
-
-
 def panel_coverage() -> dict:
     p = pd.read_parquet(PANEL, columns=["trade_date"])
     p["trade_date"] = pd.to_datetime(p["trade_date"])
@@ -98,9 +68,10 @@ def panel_coverage() -> dict:
 
 def unblind_accesses() -> list:
     """Any ledger record that is not a routine daily run, or any recorded decrypt
-    of the encrypted-performance artifacts, counts as an early-unblind access."""
+    of the encrypted-performance artifacts, counts as an early-unblind access. A line
+    that cannot be read counts too: it may have been the record of one."""
     out = []
-    for _, r in ledger_records():
+    for r in read_ledger(LEDGER):
         if r.get("kind") not in ("daily_run",):
             out.append({"kind": r.get("kind"), "ts": r.get("ts")})
     if DECRYPT_ACCESS_LOG.exists():
@@ -117,7 +88,7 @@ def unblind_accesses() -> list:
 
 
 def build() -> dict:
-    chain_ok, n_records = verify_chain()
+    chain_ok, n_records = verify_chain(LEDGER)
     cert_ok, cert_hash = False, None
     if CERT.exists():
         cert_hash = sha_file(CERT)
@@ -128,7 +99,7 @@ def build() -> dict:
     nonroutine = unblind_accesses()
 
     by_date: dict[str, list] = {}
-    for idx, r in ledger_records():
+    for idx, r in enumerate(read_ledger(LEDGER)):
         if r.get("kind") != "daily_run":
             continue
         d = r.get("run_date")
@@ -269,9 +240,11 @@ def write_certificate(reg: dict) -> None:
                                   "encrypted": days[d]["encrypted_files_present"]} for d in valid},
         "ledger_chain_valid": reg["ledger_chain_valid"],
         "ledger_records_total": reg["ledger_records_total"],
-        "unblind_access_audit": reg["unblind_or_nonroutine_accesses"] or "none",
+        "unblind_access_audit": reg["unblind_or_nonroutine_accesses"]
+        or "none recorded; no tool records a read of the key or the encrypted files",
         "known_limitations": [
-            "procedural blinding: key is local; discipline enforced by tooling + hash chain",
+            "procedural blinding: the key, the target weights and the prices are local, so "
+            "performance could be recomputed; the encryption prevents accidental reading only",
             "S4 decisions not produced by the daily runner (see s4_readiness_certificate.json)",
             "T-1 cadence: decisions use the prior published close (vendor 10 req/min limit)",
             "fixed 3,872-symbol cohort excludes STAR/BSE and post-2020 listings (Track U0)",
