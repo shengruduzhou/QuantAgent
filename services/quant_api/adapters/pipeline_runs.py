@@ -11,7 +11,7 @@ counts and weight hashes are present in them and are deliberately not returned.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -46,6 +46,8 @@ _STATES = {
     "NO_FRESH_SCORES": "blocked",
 }
 _FILE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_health\.json$")
+#: A record may be written while the page is being answered.
+_CLOCK_SLACK = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -85,22 +87,36 @@ class PipelineRunReader:
         self.records_dir = records_dir
         self._cache: dict[Path, tuple[tuple[int, int], PipelineRun]] = {}
 
-    def runs(self) -> list[PipelineRun]:
-        """Every recorded run, oldest first. Raises OSError if the directory is unreadable."""
+    def runs(self, now: datetime) -> list[PipelineRun]:
+        """Every run up to today, ``now`` in China time, oldest first. Raises OSError if the directory is unreadable.
+
+        A file named after a day that does not exist or has not come yet is no run.
+        """
         found: list[PipelineRun] = []
         for path in self.records_dir.iterdir():
-            match = _FILE_NAME.match(path.name)
-            if match is None:
+            run_date = _run_date(path.name)
+            if run_date is None or run_date > now.date():
                 continue
             stat = path.stat()
             signature = (stat.st_mtime_ns, stat.st_size)
             cached = self._cache.get(path)
             if cached is None or cached[0] != signature:
                 recorded_at = datetime.fromtimestamp(stat.st_mtime, timezone.utc)
-                cached = (signature, _parse(path, date.fromisoformat(match.group(1)), recorded_at))
+                cached = (signature, _parse(path, run_date, recorded_at))
                 self._cache[path] = cached
-            found.append(cached[1])
+            run = cached[1]
+            if run.recorded_at > now + _CLOCK_SLACK:
+                run = _unreadable(path, run_date, run.recorded_at, "文件时间在将来")
+            found.append(run)
         return sorted(found, key=lambda run: run.run_date)
+
+
+def _run_date(name: str) -> date | None:
+    match = _FILE_NAME.match(name)
+    try:
+        return date.fromisoformat(match.group(1)) if match else None
+    except ValueError:
+        return None
 
 
 HEALTH_SCHEMA = "fresh_health/1"
@@ -122,7 +138,7 @@ class Healthcheck:
 
 
 def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
-    """A missing, unreadable, unrecognised or overdue record is unknown, never ok."""
+    """A missing, unreadable, unrecognised, overdue or future-dated record is unknown, never ok."""
     try:
         record = _mapping(json.loads(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
@@ -133,12 +149,13 @@ def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
         return Healthcheck("unknown", f"不认识健康检查记录的版本（{record.get('schema_version')}）")
     try:
         generated_at = datetime.fromisoformat(record["generated_at"])
-        overdue = now > datetime.fromisoformat(record["stale_after"])
+        reason = ("健康检查记录的时间在将来" if generated_at > now + _CLOCK_SLACK
+                  else "健康检查没有按时更新" if now > datetime.fromisoformat(record["stale_after"]) else None)
         checks = tuple({
             "id": str(row["id"]), "title": str(row["title"]), "state": _CHECK_STATES[row["status"]],
             "since": row["since"], "days": row["consecutive_failures"], "detail": [str(text) for text in row["detail"]],
         } for row in record["checks"])
-        deadlines = tuple({key: row[key] for key in ("id", "date", "days_remaining", "action")}
+        deadlines = tuple({"id": row["id"], "date": date.fromisoformat(row["date"]), "action": row["action"]}
                           for row in record["deadlines"])
         states = {_CHECK_STATES[record["overall"]], *(row["state"] for row in checks)}
     except (KeyError, TypeError, ValueError) as exc:
@@ -146,10 +163,8 @@ def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
     if not checks:
         return Healthcheck("unknown", "健康检查记录里没有任何检查")
     status = next(state for state in ("failed", "warning", "ok") if state in states)
-    return Healthcheck(
-        "unknown" if overdue else status,
-        "健康检查没有按时更新" if overdue else None,
-        generated_at, record.get("last_without_failures"), checks, deadlines)
+    return Healthcheck("unknown" if reason else status, reason, generated_at,
+                       record.get("last_without_failures"), checks, deadlines)
 
 
 def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:

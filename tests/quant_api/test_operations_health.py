@@ -64,6 +64,10 @@ def _record(service: OperationsHealthService, day: str, *, weights: dict | None 
         "steps": {"data": data or {"status": "OK"}, "freshness": {"integrity": INTEGRITY_OK},
                   "scoring": scoring or {"status": "OK"}, "weights": weights or {"status": "OK"}},
     }), encoding="utf-8")
+    return _written_at(path, day)
+
+
+def _written_at(path: Path, day: str) -> Path:
     stamp = datetime.fromisoformat(f"{day}T15:31").replace(tzinfo=CHINA).timestamp()
     os.utime(path, (stamp, stamp))
     return path
@@ -105,12 +109,20 @@ def _no_records(service: OperationsHealthService) -> None:
 
 
 def _truncated(service: OperationsHealthService) -> None:
-    _record(service, "2026-12-22").write_text('{"run_date": "2026-12-22", "data_sta', encoding="utf-8")
+    path = _record(service, "2026-12-22")
+    path.write_text('{"run_date": "2026-12-22", "data_sta', encoding="utf-8")
+    _written_at(path, "2026-12-22")
+
+
+def _written_in_the_future(service: OperationsHealthService) -> None:
+    _written_at(_record(service, "2026-12-22"), "2026-12-23")
 
 
 def _wrong_date(service: OperationsHealthService) -> None:
     source = _record(service, "2026-12-21")
-    (service.runs.records_dir / "2026-12-22_health.json").write_text(source.read_text(), encoding="utf-8")
+    path = service.runs.records_dir / "2026-12-22_health.json"
+    path.write_text(source.read_text(), encoding="utf-8")
+    _written_at(path, "2026-12-22")
 
 
 def _no_run_today(service: OperationsHealthService) -> None:
@@ -144,10 +156,15 @@ def _truncated_healthcheck(service: OperationsHealthService) -> None:
 
 @pytest.mark.parametrize("arrange", [
     _missing_directory, _no_records, _truncated, _wrong_date, _no_run_today,
-    _integrity_not_measured, _new_vocabulary, _no_healthcheck, _truncated_healthcheck,
+    _integrity_not_measured, _new_vocabulary, _no_healthcheck, _truncated_healthcheck, _written_in_the_future,
     pytest.param(_complete_run_but(stale_after="2026-12-22T19:30:00+08:00"), id="overdue"),
     pytest.param(_complete_run_but(stale_after="2026-12-23T19:00:00"), id="no_timezone"),
     pytest.param(_complete_run_but(stale_after=None), id="no_expiry"),
+    pytest.param(_complete_run_but(generated_at="2027-10-18T18:30:00+09:00", stale_after="2027-10-19T19:00:00+09:00"),
+                 id="from_the_future"),
+    pytest.param(_complete_run_but(generated_at="2026-12-22T18:30:00"), id="generated_without_timezone"),
+    pytest.param(_complete_run_but(deadlines=[{"id": "x", "date": "soon", "days_remaining": 1, "action": "y"}]),
+                 id="deadline_without_a_date"),
     pytest.param(_complete_run_but(schema_version="fresh_health/2"), id="other_schema"),
     pytest.param(_complete_run_but(overall="GREEN"), id="new_status"),
     pytest.param(_complete_run_but(checks=[]), id="no_checks"),
@@ -160,8 +177,19 @@ def test_missing_or_unreadable_evidence_is_unknown(service: OperationsHealthServ
     assert pipeline["nextAction"]["text"]
 
 
+@pytest.mark.parametrize("name", ["2027-01-04", "2026-12-23", "2026-13-99"])
+def test_a_record_of_a_day_that_has_not_been_hides_nothing(service: OperationsHealthService, name: str) -> None:
+    _failed(service, "2026-12-22", "boom")
+    good = _record(service, "2026-12-21")
+    (service.runs.records_dir / f"{name}_health.json").write_text(good.read_text().replace("2026-12-21", name))
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["latestRun"]["runDate"]) == ("failed", "2026-12-22")
+    assert (pipeline["outage"]["since"], pipeline["cause"]["detail"]) == ("2026-12-22", "boom")
+
+
 def test_a_run_not_yet_due_is_not_reported_missing(service: OperationsHealthService) -> None:
     _record(service, "2026-12-21")
+    _healthcheck(service, generated_at="2026-12-21T18:30:00+09:00", stale_after="2026-12-22T19:00:00+09:00")
     assert service.view(NOW.replace(hour=9))["pipeline"]["status"] == "healthy"
 
 
@@ -327,6 +355,7 @@ def test_a_good_run_written_by_the_runner_itself_is_healthy(
     written, = (tmp_path / "good_run/daily").glob("*_health.json")
     path = _record(service, "2026-12-22")
     path.write_text(json.dumps({**json.loads(written.read_text()), "run_date": "2026-12-22"}), encoding="utf-8")
+    _written_at(path, "2026-12-22")
     pipeline = service.view(NOW)["pipeline"]
     assert (pipeline["status"], pipeline["outage"], pipeline["cause"]) == ("healthy", None, None), pipeline["reason"]
     assert [stage["raw"] for stage in pipeline["latestRun"]["stages"]] == ["OK", "COMPLETE", "OK", "OK", "OK"]
@@ -438,9 +467,29 @@ def test_a_daily_dataset_is_judged_by_the_pipelines_own_rule(
     assert (behind > MAX_SESSIONS_BEHIND) == (status == "late")
 
 
+def _dataset(service: OperationsHealthService, name: str) -> dict:
+    return next(item for item in service.view(NOW)["datasets"] if item["id"] == name)
+
+
+def test_a_dataset_dated_after_today_covers_nothing(service: OperationsHealthService) -> None:
+    pit = service.settings.runtime_root / "data/u0/pit"
+    (pit / "suspension_exchange").mkdir()
+    (pit / "suspension_exchange/suspension_manifest.json").write_text(
+        json.dumps({"last_read": {"SSE": "2026-12-22", "SZSE": "2027-01-05"}}), encoding="utf-8")
+    pl.DataFrame({"symbol": ["000001.SZ", "600000.SH", "920001.BJ"],
+                  "end_date": [date(2026, 12, 22), date(2026, 12, 22), date(2027, 2, 1)]}).write_parquet(
+        pit / "st_pit_evidence.parquet")
+    _panel(service, date(2027, 2, 1))
+    for name, day in (("market_panel", "2027-02-01"), ("halt_evidence", "2027-01-05"), ("st_evidence", "2027-02-01")):
+        row = _dataset(service, name)
+        assert (row["status"], row["coveredThrough"], row["detail"]) == ("unknown", None, f"日期在将来（{day}）")
+    (pit / "suspension_exchange/suspension_manifest.json").write_text('{"last_read": {}}', encoding="utf-8")
+    assert _dataset(service, "halt_evidence")["status"] == "unknown"
+
+
 def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(service: OperationsHealthService) -> None:
     def halts() -> tuple[str, str]:
-        row = next(item for item in service.view(NOW)["datasets"] if item["id"] == "halt_evidence")
+        row = _dataset(service, "halt_evidence")
         return row["coveredThrough"], row["sourcePath"].split("/")[-2]
 
     pit = service.settings.runtime_root / "data/u0/pit"
@@ -458,7 +507,7 @@ def test_st_evidence_is_only_as_current_as_the_exchange_that_ends_first(service:
         rows = [(f"000001.{exchange}", day) for exchange, end in last.items() for day in (date(2026, 9, 1), end)]
         pl.DataFrame(rows, schema=["symbol", "end_date"], orient="row").write_parquet(
             service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet")
-        return next(item for item in service.view(NOW)["datasets"] if item["id"] == "st_evidence")
+        return _dataset(service, "st_evidence")
 
     row = publish(SZ=date(2026, 12, 22), SH=date(2026, 12, 18), BJ=date(2026, 12, 21))
     assert (row["coveredThrough"], row["status"], row["sessionsBehind"]) == ("2026-12-18", "late", 2)

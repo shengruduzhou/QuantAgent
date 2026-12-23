@@ -192,7 +192,7 @@ class OperationsHealthService:
     def _pipeline(self, moment: datetime, sessions: list[date], check: Healthcheck) -> dict[str, Any]:
         records_dir = self._relative(self.runs.records_dir)
         try:
-            runs = self.runs.runs()
+            runs = self.runs.runs(moment)
         except OSError as exc:
             runs, reason = [], f"运行记录目录不可读：{type(exc).__name__}"
         else:
@@ -255,12 +255,16 @@ class OperationsHealthService:
             if not path.exists():
                 continue
             try:
-                found = _oldest_exchange(path, date_field) if spec.per_exchange else _covered_through(path, date_field)
+                ends = sorted(_ends_by_exchange(path, date_field) if spec.per_exchange else _ends(path, date_field))
+                found, newest = ends[0], ends[-1]  # a set is only as current as its oldest exchange
             except _NotCovered as exc:
                 error = str(exc)
                 continue
             except (OSError, ValueError, KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
                 error = f"无法读取日期：{type(exc).__name__}"
+                continue
+            if newest > moment.date():
+                error = f"日期在将来（{newest.isoformat()}）"
                 continue
             if covered is None or found > covered:
                 covered, source = found, path
@@ -311,7 +315,7 @@ class OperationsHealthService:
         for item in check.deadlines:
             if item["id"] == "trading_calendar_expiry":
                 continue
-            due = _as_date(item["date"])
+            due = item["date"]
             left = sum(today < day <= due for day in sessions)
             rows.append({
                 "id": item["id"], "label": item["id"], "consequence": "由健康检查登记。", "action": item["action"],
@@ -473,13 +477,13 @@ def _sessions_behind(covered: date, moment: datetime, sessions: list[date]) -> i
     return sum(covered < day <= through for day in sessions)
 
 
-def _covered_through(path: Path, date_field: str) -> date:
+def _ends(path: Path, date_field: str) -> list[date]:
+    """The last day a file covers, or one for every exchange it names."""
     if path.suffix == ".json":
         value: Any = json.loads(path.read_text(encoding="utf-8"))
         for key in date_field.split("."):
             value = value[int(key)] if isinstance(value, list) else value[key]
-        # One date per exchange: the set is only as current as the oldest register.
-        return min(_as_date(day) for day in value.values()) if isinstance(value, dict) else _as_date(value)
+        return [_as_date(day) for day in (value.values() if isinstance(value, dict) else [value])]
     metadata = pq.ParquetFile(path).metadata
     column = metadata.schema.names.index(date_field)
     latest: date | None = None
@@ -491,20 +495,20 @@ def _covered_through(path: Path, date_field: str) -> date:
         latest = value if latest is None or value > latest else latest
     if latest is None:
         raise ValueError("parquet has no rows")
-    return latest
+    return [latest]
 
 
 class _NotCovered(Exception):
     """A dataset is readable but says nothing about a whole exchange."""
 
 
-def _oldest_exchange(path: Path, date_field: str) -> date:
+def _ends_by_exchange(path: Path, date_field: str) -> list[date]:
     last = dict(pl.read_parquet(path, columns=["symbol", date_field])
                 .group_by(pl.col("symbol").str.slice(-2)).agg(pl.col(date_field).max()).iter_rows())
     absent = [name for code, name in (("SH", "沪市"), ("SZ", "深市"), ("BJ", "北交所")) if last.get(code) is None]
     if absent:
         raise _NotCovered("、".join(absent) + "没有带日期的证据")
-    return _as_date(min(last.values()))
+    return [_as_date(day) for day in last.values()]
 
 
 def _as_date(value: Any) -> date:
