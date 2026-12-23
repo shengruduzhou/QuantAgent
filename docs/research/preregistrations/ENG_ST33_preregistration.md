@@ -1,0 +1,139 @@
+# ENG_ST33 — time-limited backup for the Shenzhen ST register: PRE-REGISTRATION
+
+Status: PRE-REGISTERED 2026-12-24 (JST), committed before any backup row is computed
+or compared. Switched off. Turning it on needs both audits and the owner's decision
+(EXPERIMENT_LEDGER D-F6). Rules, windows and thresholds do not change after a result is seen.
+
+## 1. Why
+
+Shenzhen's dated ST evidence is the short-name register of www.szse.cn. Shanghai and
+Beijing use the forward register of ENG_ST31, published only while its daily comparison
+with the Shenzhen register holds. One site that does not answer therefore stops new
+prices for every market: www.szse.cn has refused this machine since the night of
+2026-12-22, and the last read is from 2026-12-22 05:00 China time.
+
+ENG_ST31 already computes the same forward register for Shenzhen every day. This study
+asks whether those rows may stand in for the register for a few sessions.
+
+## 2. What was known before this commit
+
+* ENG_ST31's results: 235,036 validated Shenzhen rows without an error, 19 of 19
+  changes on the day; and the published manifest of 2026-12-22: 290,298 rows from
+  2026-07-27 to 2026-12-21, 0 wrong, 0 UNKNOWN. **That comparison uses everything known
+  at the end.** So the replay of §5 is new only in what it withholds: each row is
+  computed from what was available the morning after its session.
+* Name lists exist from 2026-11-24 23:14, one each weekday morning at 05:00 until
+  2026-12-22, then one at 16:06 on 2026-12-23. No list was taken on the morning of
+  2026-12-23. I knew this when I wrote condition 2 of §3.
+* File sizes of the 22 stored register reads (some grew between 2026-11-27 and
+  2026-12-22). No content of a read, and no backup row, was looked at.
+
+## 3. Rule
+
+**Last complete read** = the newest stored register read, provided it still contains
+every name change of the read before it. It settles sessions up to its own day if taken
+at or after 09:25 China time, otherwise up to the session before. Later sessions are
+the **interruption**, counted 1, 2, ….
+
+While the register cannot be read, the row of a Shenzhen security for a session of the
+interruption may come from the ENG_ST31 forward register (its code unchanged), if **all**
+of these hold. Otherwise nothing is published and the table of the last complete read
+stays in force, so the catch-up refuses new sessions as it does today.
+
+1. **Limit.** Session number ≤ **N = 10**, and the session is not after **2027-03-31**.
+2. **Name list.** A full name list was taken on the day of the run, after the pre-open
+   (09:25) of the last session to be published. A security missing from it gets no row.
+3. **Announcements.** Every cninfo query (category and three keywords, three
+   exchanges) for the months from the last settled session to the day of the run is
+   marked complete and was read that day, or after its month had closed. The text of
+   every risk-warning notice published since then was fetched without an error.
+4. **Agreement at the start.** On all sessions from 2026-07-27 to the last settled one,
+   no Shenzhen row of the forward register contradicts the last complete read, and every
+   change that read already lists for a later session appears in the backup rows.
+5. **No second thoughts.** Today's computation reproduces every backup row published
+   earlier in this interruption. Rows published once are kept as published.
+6. **Not ended** (see below).
+
+UNKNOWN rows of ENG_ST31 stay without evidence. The backup adds no security that the
+register did not cover. Company name lists are used as in ENG_ST31, where a failed
+fetch is tolerated; condition 2 observes every security anyway.
+
+**Provenance.** Backup rows carry their own `source` and the `evidence_id`
+`sz_backup_ENG_ST33`; each is also kept in a journal with the time of publication, the
+name list and the register read it relies on. The manifest and the health record say
+that the backup is in use, and for how many sessions.
+
+**Shanghai and Beijing.** ENG_ST31 §7 compares with "that day's register", which does
+not exist during an interruption. Their rows may be published for the same sessions
+under the same six conditions; the comparison up to the last complete read stands in for
+the daily one. After session N all three exchanges stop. This departs from ENG_ST31 §7
+only while the backup is in use. On the day the register answers, §7 applies unchanged.
+
+**When the register answers again.** The evidence table is built from the register
+alone, as always. Every journal row is compared with it.
+* No difference: the journal is closed. A later interruption counts from its own read.
+* Any difference: it is listed (security, session, both states), the backup has
+  **ended**, and it stays unusable until a new registration replaces this one. Panel
+  rows already written with the wrong state are corrected by one listed command, and the
+  health record is FAIL until they are.
+
+## 4. Why N = 10
+
+* **Need.** Two trading weeks: one to notice and decide, one to arrange another source.
+  A shorter limit would stop the chain again before anybody could act.
+* **Harm.** No comparison is possible meanwhile, so a wrong row stays for up to N
+  sessions. Since 2026-07-06 a wrong ST state no longer changes a price limit; it changes
+  which stocks a book may pick or buy. Ten sessions are about 7% of the window so far.
+* **Evidence.** If S replayed sessions show no wrong change, the rate of wrong changes
+  is below 3/S per session (95%). An interruption of n sessions then expects at most
+  3n/S of them. I accept 0.5, so n ≤ S/6. With the roughly 100 sessions since 2026-07-27
+  this allows about 17, which leaves room above 10.
+* **Season.** Most warnings start with annual reports in late April. The replay covers
+  July to December only, so the registration ends on 2027-03-31. Extending it needs a
+  dated amendment with a new replay.
+
+The measurement can lower N to ⌊S/6⌋; it cannot raise it.
+
+## 5. Measurement on stored data
+
+* **Replays.** For every session d from 2026-07-27 on, the register is taken as read
+  completely for d and unreadable afterwards. The backup rows for the next N sessions
+  are compared with the last stored read (2026-12-22, settled to 2026-12-21).
+* **What was known.** The row of session s uses announcements and dated names published
+  up to s, and name lists taken before 09:25 of the next session. Notices dated on the
+  next session's day were mostly visible at 05:00 too; adding them is a reported variant.
+* **Two parts.** From s = 2026-11-24 on a name list exists after every session: this is
+  the rule as it would run. Before that there is none, so condition 2 fails and the
+  rule would not have run. Those sessions test the announcements alone and are reported
+  separately.
+
+Rows of different d for the same s are the same computation. Counts are therefore given
+for distinct rows and distinct sessions, as well as for replays.
+
+**Acceptance (all must hold, over both parts):**
+
+| id | condition |
+|----|-----------|
+| B1 | no backup row contradicts the register |
+| B2 | at most 0.5% of the register's rows have no backup row |
+| B3 | every register change in a replayed session appears on that session, or the row is UNKNOWN |
+| B4 | condition 5 of §3 holds in every replay: no row is withdrawn by a later run |
+
+If one fails, the backup is not offered to the owner and this file records why.
+
+**Also reported, without a threshold:** changes per part and how many were caught on
+the day; the longest interruption without an error; S/6 for both parts and for the
+name-list part alone; the wrong rows if the last known state were simply carried on (what
+the method has to beat); the result with all Shenzhen notices removed, to see whether the
+name list alone turns a missed notice into UNKNOWN rather than a wrong row; for each
+change, the first name list and the first stored register read that show it; whether a
+stored read ever lost a change of the read before.
+
+## 6. Limits stated now
+
+* If a notice is missing and the vendor's list is late by a session or more, the row is
+  wrong and nothing shows it until the register answers.
+* Notices that cninfo adds later with an earlier date cannot be seen in the replay: the
+  crawl keeps only the last version of a month.
+* One UNKNOWN row of a security the catch-up needs still stops the whole market, by the
+  existing coverage check. This study does not relax that check.
