@@ -92,5 +92,5 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
     };
   }, [palette, points, withdrawn]);
 
-  return <EChart option={option} className="chart" style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}；滚轮缩放，拖动平移`} />;
+  return <EChart option={option} style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}；滚轮缩放，拖动平移`} />;
 }

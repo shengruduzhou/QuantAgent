@@ -130,9 +130,9 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
           itemStyle: { color: palette.positive, color0: palette.negative, borderColor: palette.positive, borderColor0: palette.negative },
         },
         // Slot 2 is green, which in this chart means "down", so the averages skip it.
-        { name: "MA20", type: "line", data: ma20, smooth: false, showSymbol: false, lineStyle: { width: 1.2, color: palette.series[0] }, connectNulls: false },
-        { name: "MA60", type: "line", data: ma60, smooth: false, showSymbol: false, lineStyle: { width: 1.2, color: palette.series[2] }, connectNulls: false },
-        { name: "MA120", type: "line", data: ma120, smooth: false, showSymbol: false, lineStyle: { width: 1.4, color: palette.series[3] }, connectNulls: false },
+        { name: "MA20", type: "line", data: ma20, showSymbol: false, color: palette.series[0], lineStyle: { width: 1.2 } },
+        { name: "MA60", type: "line", data: ma60, showSymbol: false, color: palette.series[2], lineStyle: { width: 1.2 } },
+        { name: "MA120", type: "line", data: ma120, showSymbol: false, color: palette.series[3], lineStyle: { width: 1.4 } },
         {
           name: "成交量",
           type: "bar",

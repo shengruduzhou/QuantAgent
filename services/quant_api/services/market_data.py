@@ -15,6 +15,10 @@ from services.quant_api.services.connections import ConnectionManager
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
+class SourceNotConnected(ProviderUnavailable):
+    """This process holds no key for the source; only a person can supply one."""
+
+
 class MarketDataService:
     """Read-only market workstation data backed by the official Fuyao contract.
 
@@ -27,9 +31,7 @@ class MarketDataService:
 
     def _provider(self) -> FuyaoProvider:
         if not self.connections.has_variable("HITHINK_FINANCE_API_KEY"):
-            raise ProviderUnavailable(
-                "同花顺 Fuyao 未连接；请在服务端 .env 配置 HITHINK_FINANCE_API_KEY。"
-            )
+            raise SourceNotConnected("行情来自同花顺 Fuyao，还没有填写它的密钥。")
         return FuyaoProvider(allow_network=True)
 
     def search(self, query: str, *, limit: int = 12) -> list[dict[str, Any]]:

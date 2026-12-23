@@ -40,7 +40,7 @@ PATHS = ["/api/market/intelligence", "/api/market/funds/overview?symbol=510300.S
 def test_without_a_connection_the_reason_is_returned(client: TestClient, path: str) -> None:
     body = client.get(path).json()
     assert (body["status"], body["data"]) == ("unavailable", None)
-    assert "HITHINK_FINANCE_API_KEY" in body["issues"][0]["message"]
+    assert body["issues"][0]["code"] == "source_not_connected"
 
 
 @pytest.mark.parametrize(("path", "missing"), zip(PATHS, ["dragon-tiger-list", "holdings"]))

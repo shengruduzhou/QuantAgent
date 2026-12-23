@@ -5,6 +5,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query, Request
 
 from quantagent.data.providers.base import ProviderUnavailable
+from services.quant_api.services.market_data import SourceNotConnected
 
 
 router = APIRouter(prefix="/api/market", tags=["market"])
@@ -25,7 +26,7 @@ def _unavailable(exc: ProviderUnavailable, *, empty: Any) -> dict[str, Any]:
         status="unavailable",
         issues=[
             {
-                "code": "market_provider_unavailable",
+                "code": "source_not_connected" if isinstance(exc, SourceNotConnected) else "market_provider_unavailable",
                 "message": str(exc),
                 "recoverable": True,
             }

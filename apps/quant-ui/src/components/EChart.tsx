@@ -1,33 +1,12 @@
 import { useEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import type { EChartsOption } from "echarts";
-import { BarChart, CandlestickChart, GraphChart, LineChart, RadarChart, ScatterChart } from "echarts/charts";
-import {
-  DataZoomComponent,
-  GridComponent,
-  LegendComponent,
-  MarkPointComponent,
-  RadarComponent,
-  TooltipComponent,
-} from "echarts/components";
+import { BarChart, CandlestickChart, LineChart, ScatterChart } from "echarts/charts";
+import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useVNextChartPalette, type VNextChartPalette } from "../vnext/theme";
 
-use([
-  BarChart,
-  CandlestickChart,
-  GraphChart,
-  LineChart,
-  RadarChart,
-  ScatterChart,
-  DataZoomComponent,
-  GridComponent,
-  LegendComponent,
-  MarkPointComponent,
-  RadarComponent,
-  TooltipComponent,
-  CanvasRenderer,
-]);
+use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
 interface EChartProps {
   option: EChartsOption;
@@ -36,7 +15,6 @@ interface EChartProps {
   interactive?: boolean;
   onClick?: (params: unknown) => void;
   onDataZoom?: (params: unknown, chart: EChartsType) => void;
-  onReady?: (chart: EChartsType) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   style?: CSSProperties;
 }
@@ -48,24 +26,17 @@ export function EChart({
   interactive = false,
   onClick,
   onDataZoom,
-  onReady,
   onKeyDown,
   style,
 }: EChartProps): JSX.Element {
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsType | null>(null);
-  const onReadyRef = useRef(onReady);
-
-  useEffect(() => {
-    onReadyRef.current = onReady;
-  }, [onReady]);
 
   useEffect(() => {
     if (!containerRef.current) return undefined;
     const chart = init(containerRef.current, undefined, { renderer: "canvas" });
     chartRef.current = chart;
-    onReadyRef.current?.(chart);
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(containerRef.current);
     return () => {
@@ -119,43 +90,37 @@ export function EChart({
   );
 }
 
+type Options = Record<string, unknown>;
+
+const part = (value: unknown, key: string): Options => {
+  const child = (value as Options | undefined)?.[key];
+  return child && typeof child === "object" ? child as Options : {};
+};
+
+/** Every chart wears the active theme; a page only chooses its series colours. */
 function applyWorkstationTheme(option: EChartsOption, palette: VNextChartPalette): EChartsOption {
-  const source = option as Record<string, unknown>;
+  const line = (value: unknown, key: string, color: string): Options => ({ ...part(value, key), lineStyle: { ...part(part(value, key), "lineStyle"), color } });
+  const area = (color: string): Options => ({ lineStyle: { color }, areaStyle: { color } });
   const themeAxis = (axis: unknown): unknown => {
     if (Array.isArray(axis)) return axis.map(themeAxis);
-    if (!axis || typeof axis !== "object") return axis;
-    const value = axis as Record<string, unknown>;
-    const axisLabel = (value.axisLabel && typeof value.axisLabel === "object" ? value.axisLabel : {}) as Record<string, unknown>;
-    const nameTextStyle = (value.nameTextStyle && typeof value.nameTextStyle === "object" ? value.nameTextStyle : {}) as Record<string, unknown>;
-    const axisLine = (value.axisLine && typeof value.axisLine === "object" ? value.axisLine : {}) as Record<string, unknown>;
-    const axisLineStyle = (axisLine.lineStyle && typeof axisLine.lineStyle === "object" ? axisLine.lineStyle : {}) as Record<string, unknown>;
-    const splitLine = (value.splitLine && typeof value.splitLine === "object" ? value.splitLine : {}) as Record<string, unknown>;
-    const splitLineStyle = (splitLine.lineStyle && typeof splitLine.lineStyle === "object" ? splitLine.lineStyle : {}) as Record<string, unknown>;
-    return {
-      ...value,
-      axisLabel: { ...axisLabel, color: palette.text },
-      nameTextStyle: { ...nameTextStyle, color: palette.muted },
-      axisLine: { ...axisLine, lineStyle: { ...axisLineStyle, color: palette.axis } },
-      splitLine: { ...splitLine, lineStyle: { ...splitLineStyle, color: palette.grid } },
+    return axis && {
+      ...axis,
+      axisLabel: { ...part(axis, "axisLabel"), color: palette.text },
+      nameTextStyle: { ...part(axis, "nameTextStyle"), color: palette.muted },
+      axisLine: line(axis, "axisLine", palette.axis),
+      splitLine: line(axis, "splitLine", palette.grid),
     };
   };
-  const tooltip = (source.tooltip && typeof source.tooltip === "object" ? source.tooltip : {}) as Record<string, unknown>;
-  const tooltipText = (tooltip.textStyle && typeof tooltip.textStyle === "object" ? tooltip.textStyle : {}) as Record<string, unknown>;
-  const legend = (source.legend && typeof source.legend === "object" && !Array.isArray(source.legend) ? source.legend : {}) as Record<string, unknown>;
-  const legendText = (legend.textStyle && typeof legend.textStyle === "object" ? legend.textStyle : {}) as Record<string, unknown>;
-  const dataZoom = Array.isArray(source.dataZoom) ? source.dataZoom.map((entry) => {
-    if (!entry || typeof entry !== "object") return entry;
-    const value = entry as Record<string, unknown>;
-    const textStyle = (value.textStyle && typeof value.textStyle === "object" ? value.textStyle : {}) as Record<string, unknown>;
-    return { ...value, borderColor: palette.axis, backgroundColor: palette.slider, dataBackground: { lineStyle: { color: palette.sliderData }, areaStyle: { color: palette.sliderData } }, selectedDataBackground: { lineStyle: { color: palette.sliderSelected }, areaStyle: { color: palette.sliderSelected } }, textStyle: { ...textStyle, color: palette.text } };
-  }) : source.dataZoom;
   return {
-    ...source,
+    ...option,
     backgroundColor: "transparent",
-    tooltip: { ...tooltip, backgroundColor: palette.tooltip, borderColor: palette.tooltipBorder, textStyle: { ...tooltipText, color: palette.tooltipText } },
-    legend: { ...legend, textStyle: { ...legendText, color: palette.text } },
-    xAxis: themeAxis(source.xAxis),
-    yAxis: themeAxis(source.yAxis),
-    dataZoom,
+    tooltip: { ...part(option, "tooltip"), backgroundColor: palette.tooltip, borderColor: palette.tooltipBorder, textStyle: { ...part(part(option, "tooltip"), "textStyle"), color: palette.tooltipText } },
+    legend: { ...part(option, "legend"), textStyle: { ...part(part(option, "legend"), "textStyle"), color: palette.text } },
+    xAxis: themeAxis(option.xAxis),
+    yAxis: themeAxis(option.yAxis),
+    dataZoom: Array.isArray(option.dataZoom) ? option.dataZoom.map((zoom) => ({
+      ...zoom, borderColor: palette.axis, backgroundColor: palette.slider, textStyle: { color: palette.text },
+      dataBackground: area(palette.sliderData), selectedDataBackground: area(palette.sliderSelected),
+    })) : option.dataZoom,
   } as EChartsOption;
 }

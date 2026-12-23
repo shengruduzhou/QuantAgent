@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CloudSlash } from "@phosphor-icons/react";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import type { ApiResponse } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { formatCompact } from "../../utils/format";
@@ -31,9 +32,14 @@ export function countOf(items: unknown[] | undefined | null): string {
 
 /** The API's own explanation instead of zeros when the source has no data. */
 export function SourceState({ query, empty }: { query: UseQueryResult<ApiResponse<unknown>, Error>; empty: string }): JSX.Element {
+  const navigate = useNavigate();
   if (query.isPending) return <StateView state="loading" detail="正在读取同花顺数据。" />;
-  const reason = query.error?.message ?? query.data?.issues?.map((issue) => issue.message).join("；");
-  return <ActionableState icon={CloudSlash} tone="warning" title="没有取到数据" detail={reason || empty} primary={{ label: "重新读取", onClick: () => void query.refetch() }} />;
+  const issues = query.data?.issues ?? [];
+  const reason = query.error?.message ?? issues.map((issue) => issue.message).join("；");
+  const next = issues.some(({ code }) => code === "source_not_connected")
+    ? { label: "填写密钥", onClick: () => navigate("/settings") }
+    : { label: "重新读取", onClick: () => void query.refetch() };
+  return <ActionableState icon={CloudSlash} tone="warning" title="没有取到数据" detail={reason || empty} primary={next} />;
 }
 
 export function MarketPanel({ title, note, children }: { title: string; note?: string; children: ReactNode }): JSX.Element {

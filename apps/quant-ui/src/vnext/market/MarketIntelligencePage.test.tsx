@@ -6,7 +6,7 @@ import { MarketIntelligencePage } from "./MarketIntelligencePage";
 
 vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
 
-const REASON = "同花顺 Fuyao 未连接；请在服务端 .env 配置 HITHINK_FINANCE_API_KEY。";
+const REASON = "同花顺返回 code=3002，当日数据还没有准备好。";
 const unavailable = { status: "unavailable", data: null, issues: [{ code: "market_provider_unavailable", message: REASON, recoverable: true }] };
 
 function open(path: string, answers: Record<string, unknown>): void {

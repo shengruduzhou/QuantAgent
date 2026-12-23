@@ -62,7 +62,7 @@ function TrainingCurve({ points, withdrawn }: { points: TrainingPoint[]; withdra
       ],
     };
   }, [points, palette, withdrawn]);
-  return <EChart option={option} className="chart" ariaLabel="训练损失与验证损失随轮次变化" style={{ height: 260 }} />;
+  return <EChart option={option} ariaLabel="训练损失与验证损失随轮次变化" style={{ height: 260 }} />;
 }
 
 function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestSummary | undefined }): JSX.Element {

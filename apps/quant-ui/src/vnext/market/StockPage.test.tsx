@@ -1,23 +1,24 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { StockPage } from "./StockPage";
 
 vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
 
-const REASON = "同花顺 Fuyao 未连接；请在服务端 .env 配置 HITHINK_FINANCE_API_KEY。";
+const REASON = "行情来自同花顺 Fuyao，还没有填写它的密钥。";
 const bars = Array.from({ length: 30 }, (_, index) => ({ datetime: `2026-11-${String(index + 1).padStart(2, "0")}`, symbol: "600519.SH", open: 10, high: 11, low: 9, close: 10 + index, volume: 1, amount: 1 }));
-const overview = { symbol: "600519.SH", name: "贵州茅台", asOf: null, adjustment: "forward", snapshot: { lastPrice: 1439.5, changePercent: -1.25, open: 1450 }, valuation: { peTtm: null, pbMrq: 8.1 }, bars };
+const overview = { symbol: "600519.SH", name: "贵州茅台", asOf: "2026-12-23T06:59:57.000Z", adjustment: "forward", snapshot: { lastPrice: 1439.5, changePercent: -1.25, open: 1450 }, valuation: { peTtm: null, pbMrq: 8.1 }, bars };
 
 function Location(): JSX.Element {
-  return <output data-testid="location">{useLocation().search}</output>;
+  const { pathname, search } = useLocation();
+  return <><output data-testid="location">{search}</output><output data-testid="page">{pathname}</output><Link to="/stock-replay?symbol=300750.SZ">另一只</Link></>;
 }
 
 function open(search: string, answers: Record<string, unknown>): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const match = Object.keys(answers).find((key) => String(input).includes(key));
-    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : { status: "unavailable", data: null, issues: [{ code: "x", message: REASON, recoverable: true }] }), { status: 200 });
+    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -51,6 +52,10 @@ test("a full code opens directly; a name lists the matches", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "贵州茅台 600519.SH" }));
   expect(screen.getByTestId("location")).toHaveTextContent("?symbol=600519.SH");
   expect(screen.queryByRole("group", { name: "匹配的股票" })).toBeNull();
+  expect(input).toHaveValue("600519.SH");
+
+  fireEvent.click(screen.getByRole("link", { name: "另一只" }));
+  expect(input).toHaveValue("300750.SZ");
 });
 
 test("windows the history does not cover, and valuations the vendor omits, are missing", async () => {
@@ -62,10 +67,14 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   expect(within(strip).getByText("近 60 日").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
   expect(screen.getByText("日线，前复权")).toBeInTheDocument();
+  expect(screen.getByText("截至 2026-12-23 14:59")).toBeInTheDocument();
 });
 
-test("without a vendor key the page gives the reason and no numbers", async () => {
+test("without a vendor key the page gives the reason, no numbers and the way to the key", async () => {
   open("?symbol=600519.SH", {});
   expect(await screen.findByText(REASON)).toBeInTheDocument();
   expect(screen.queryByLabelText("决策指标")).toBeNull();
+  expect(screen.getByLabelText("证券代码或名称")).toHaveValue("600519.SH");
+  fireEvent.click(screen.getByRole("button", { name: "填写密钥" }));
+  expect(screen.getByTestId("page")).toHaveTextContent("/settings");
 });

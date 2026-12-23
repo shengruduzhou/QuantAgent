@@ -84,7 +84,7 @@ function Frontier({ candidates, selected, withdrawn, onSelect }: {
   }, [candidates, palette, selected, withdrawn]);
   return (
     <EChart
-      option={option} className="chart" style={{ height: 300 }} ariaLabel={`${candidates.length} 个方案的年化超额与最大回撤；数值见下表`}
+      option={option} style={{ height: 300 }} ariaLabel={`${candidates.length} 个方案的年化超额与最大回撤；数值见下表`}
       onClick={(point) => { const id = (point as { data?: { id?: string } }).data?.id; if (id) onSelect(id); }}
     />
   );
@@ -151,7 +151,7 @@ function Curves({ searchId, lines }: { searchId: string; lines: Line[] }): JSX.E
   if (query.error) return <StateView state="error" title="读不到净值" detail={query.error.message} />;
   if (!curves) return <StateView state="loading" detail="正在读取净值。" />;
   if (!option) return <StateView state="empty" title="没有净值" detail="这次搜索没有写出净值文件。" />;
-  return <EChart option={option} className="chart" style={{ height: 300 }} ariaLabel={`样本外净值：${lines.map(({ name }) => name).join("、")}；滚轮缩放，拖动平移`} />;
+  return <EChart option={option} style={{ height: 300 }} ariaLabel={`样本外净值：${lines.map(({ name }) => name).join("、")}；滚轮缩放，拖动平移`} />;
 }
 
 function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; search: FusionSearchDetail }): JSX.Element {
