@@ -31,7 +31,7 @@ from quantagent.training.model_registry import ModelRegistry
 from quantagent.training.splitters import (
     WalkForwardFold,
     WalkForwardSplitConfig,
-    plan_walk_forward,
+    require_all_folds,
     split_walk_forward,
 )
 from quantagent.cuda_runtime import configure_cuda_environment
@@ -563,7 +563,7 @@ def walk_forward_split_config(
 
 
 def _block_unsupported_folds(
-    frame: pd.DataFrame, config: V7TrainingConfig, shortfall: str, **metrics: object
+    frame: pd.DataFrame, config: V7TrainingConfig, shortfall: str
 ) -> ResearchRejection:
     dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna()
     span = f"{dates.min().date()}..{dates.max().date()}" if len(dates) else "no date"
@@ -571,7 +571,7 @@ def _block_unsupported_folds(
         stage="walk_forward_training",
         shortfall=f"{shortfall}; clean labelled data covers {span} ({dates.nunique()} trading days)",
         windows=excluded_windows_record(),
-        metrics={"requestedSplits": int(config.n_splits), **metrics},
+        metrics={"requestedSplits": int(config.n_splits)},
         output_dir=config.output_dir,
     )
 
@@ -594,28 +594,13 @@ def _make_walk_forward_folds(
     anchor_end: pd.Timestamp | None = None,
 ):
     cfg = walk_forward_split_config(frame, config, anchor_end=anchor_end)
-    folds = split_walk_forward(frame, config=cfg)
-    if len(folds) < cfg.n_splits:
-        # Fewer or shorter folds than requested would answer another question.
-        dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna()
-        if anchor_end is not None:
-            dates = dates[dates <= anchor_end]
-        plan = plan_walk_forward(int(dates.nunique()), cfg)
-        needed = plan.days_needed_for(cfg.n_splits)
-        raise _block_unsupported_folds(
-            frame,
-            config,
-            f"{cfg.n_splits} folds need {needed} trading days "
-            f"(min_train_days={cfg.min_train_days} + embargo={cfg.embargo_days} "
-            f"+ purge={cfg.purge_days} + {cfg.n_splits} x valid_size_days={cfg.valid_size_days}), "
-            f"but only {plan.total_days} are usable, enough for {plan.achievable_splits} folds: "
-            f"{max(0, needed - plan.total_days)} trading days before "
-            f"{dates.min().date() if len(dates) else 'the first blinded period'} are missing",
-            achievableSplits=plan.achievable_splits,
-            tradingDaysAvailable=plan.total_days,
-            tradingDaysRequired=needed,
-        )
-    return folds
+    return require_all_folds(
+        split_walk_forward(frame, config=cfg),
+        frame,
+        cfg,
+        stage="walk_forward_training",
+        output_dir=config.output_dir,
+    )
 
 
 def _split_ft_checkpoint_validation(

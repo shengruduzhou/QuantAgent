@@ -149,3 +149,62 @@ def test_ft_transformer_does_not_depend_on_blinded_data_or_resume_an_unrecorded_
     metrics = fold / "fold_005d_strategy_metrics.json"
     metrics.write_text(json.dumps({k: v for k, v in _read(metrics).items() if k != "excluded_windows"}))
     assert _load_completed_ft_fold(fold, (1, 5)) == ([], [])
+
+
+# --- deep alpha (train-deep-alpha-v7, run_walk_forward_deep_training) ---------
+
+
+def _deep_config(tmp_path, spoil, **extra):
+    from quantagent.training.v7_deep_trainer import V7DeepAlphaTrainerConfig
+
+    return V7DeepAlphaTrainerConfig(
+        horizons=(1, 5), hidden_sizes=(4,), max_epochs=2, use_torch=False, seed=5,
+        output_dir=str(tmp_path / f"deep_{spoil}"), **extra,
+    )
+
+
+@pytest.mark.parametrize("separate_validation", [False, True])
+def test_deep_training_does_not_depend_on_blinded_data(tmp_path, separate_validation):
+    from quantagent.training.v7_deep_trainer import run_v7_deep_alpha_training
+
+    states = []
+    for spoil in (0, 1):
+        data = labelled(spoil=spoil).assign(late_feature=0.0)
+        validation = data[data["trade_date"] >= "2025-05-01"] if separate_validation else None
+        train = data[data["trade_date"] < "2025-05-01"] if separate_validation else data
+        trainer, saved = run_v7_deep_alpha_training(train, _deep_config(tmp_path, spoil), validation)
+        states.append(trainer.state.to_dict())
+        manifest = _read(saved.parent / "deep_alpha_experiment_manifest.json")
+        assert manifest["excluded_windows"] == excluded_windows_record()
+    assert states[0] == states[1]
+
+
+def test_deep_training_on_blinded_data_only_is_blocked(tmp_path):
+    from quantagent.training.v7_deep_trainer import V7DeepAlphaTrainer
+
+    with pytest.raises(ResearchRejection) as caught:
+        V7DeepAlphaTrainer(_deep_config(tmp_path, 0)).fit(labelled(spoil=0, start="2025-09-01"))
+    assert caught.value.verdict == "blocked"
+
+
+def test_walk_forward_deep_training_does_not_depend_on_blinded_data(tmp_path):
+    from quantagent.training.splitters import WalkForwardSplitConfig
+    from quantagent.training.v7_deep_trainer import run_walk_forward_deep_training
+
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"feature_columns": ["momentum_5d", "volume_ratio"], "schema_hash": "h"}))
+    split = WalkForwardSplitConfig(n_splits=2, valid_size_days=20, min_train_days=60, purge_days=6)
+
+    def run(spoil, **panel):
+        return run_walk_forward_deep_training(
+            labelled(spoil=spoil, **panel), feature_schema_path=str(schema),
+            base_config=_deep_config(tmp_path, spoil), split_config=split, output_dir=tmp_path / f"wf_{spoil}",
+        )
+
+    first, second = run(0), run(1)
+    pd.testing.assert_frame_equal(first.oos_predictions, second.oos_predictions, check_exact=True)
+    assert first.fold_metadata["valid_end"].max() < BLINDED_FROM
+    assert first.run_manifest["excluded_windows"] == excluded_windows_record()
+    with pytest.raises(ResearchRejection) as caught:
+        run(0, start="2025-06-02")
+    assert caught.value.verdict == "blocked"

@@ -143,6 +143,52 @@ def plan_walk_forward(total_days: int, config: WalkForwardSplitConfig | None = N
     )
 
 
+def require_all_folds(
+    folds: list[WalkForwardFold],
+    frame: pd.DataFrame,
+    config: WalkForwardSplitConfig,
+    *,
+    stage: str,
+    date_column: str = "trade_date",
+    output_dir: object = None,
+) -> list[WalkForwardFold]:
+    """``folds``, or a *blocked* verdict when some of the requested ones are missing.
+
+    Fewer folds than requested would answer another question, and the only data
+    that could supply the rest may lie in a blinded period.
+    """
+    requested = 1 if config.mode == "chronological" else int(config.n_splits)
+    if len(folds) >= requested:
+        return folds
+    from quantagent.backtest.quarantine import excluded_windows_record
+    from quantagent.research.verdict import block_insufficient_clean_dates
+
+    dates = pd.to_datetime(frame[date_column], errors="coerce").dropna()
+    if config.anchor == "end" and config.anchor_end is not None:
+        dates = dates[dates <= config.anchor_end]
+    plan = plan_walk_forward(int(dates.nunique()), config)
+    needed = plan.days_needed_for(requested)
+    span = f"{dates.min().date()}..{dates.max().date()}" if len(dates) else "no date"
+    raise block_insufficient_clean_dates(
+        stage=stage,
+        shortfall=(
+            f"{requested} folds need {needed} trading days (min_train_days={config.min_train_days} "
+            f"+ embargo={config.embargo_days} + purge={config.purge_days} "
+            f"+ {requested} x valid_size_days={config.valid_size_days}); the usable labelled data "
+            f"covers {span}, {plan.total_days} trading days, enough for {plan.achievable_splits} folds. "
+            f"Missing: {max(0, needed - plan.total_days)} trading days before {span[:10]}"
+        ),
+        windows=excluded_windows_record(),
+        metrics={
+            "requestedSplits": requested,
+            "achievableSplits": plan.achievable_splits,
+            "tradingDaysAvailable": plan.total_days,
+            "tradingDaysRequired": needed,
+        },
+        output_dir=output_dir,
+    )
+
+
 def split_walk_forward(
     frame: pd.DataFrame,
     date_column: str = "trade_date",
