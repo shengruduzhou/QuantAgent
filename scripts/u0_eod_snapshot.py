@@ -393,17 +393,21 @@ def staging_window(staging: Path) -> tuple[pd.Timestamp, pd.Timestamp]:
     return pd.Timestamp(match.group(1)), pd.Timestamp(match.group(2))
 
 
-def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame | None, str | None]:
-    """TickFlow's list taken after the close and before the next session's 09:00.
+def closing_list_window(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """05:00 to 09:00 CST on the next session's day.
 
-    Its limit prices belong to the session that closed: the 06:00 JST list of
-    2026-12-22 still carried the limits of 2026-12-21.
+    New listings of a day appear at 05:00 the next session, never on the evening
+    itself; the limit prices still belong to the session that closed.
     """
-    following = sessions[sessions > session]
-    if not len(following):
-        return None, None
+    following = sessions[sessions > session][0]
+    return following + pd.Timedelta(hours=5), following + pd.Timedelta(hours=9)
+
+
+def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame | None, str | None]:
+    """TickFlow's first readable list in ``closing_list_window``; one taken later changes no verdict."""
+    opens, closes = closing_list_window(session, sessions)
     for day, path in instrument_lists():
-        if not session <= day <= following[0]:
+        if day != opens.normalize():
             continue
         try:
             table = pd.read_parquet(path)
@@ -411,7 +415,7 @@ def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -
         except (OSError, ValueError, KeyError, IndexError) as exc:      # another list may serve; without one: not full
             print(f"instrument list {path.name} cannot be read: {exc}", file=sys.stderr)
             continue
-        if session + eod.EARLIEST_QUOTE_CST < taken < following[0] + pd.Timedelta(hours=9):
+        if opens <= taken < closes:
             return table[table["instrument_type"].eq("stock")], path.name
     return None, None
 
@@ -450,14 +454,13 @@ def measure_again(entry: dict) -> dict | None:
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
-    session = pd.Timestamp(args.session)
+    session, sessions = pd.Timestamp(args.session), open_sessions()
+    opens, closes = closing_list_window(session, sessions)
+    if closing_instrument_list(session, sessions)[1] is None and dt.datetime.now(CST).replace(tzinfo=None) < closes:
+        raise SystemExit(f"the instrument list of {opens} is not here yet: it dates the day's new listings, "
+                         "and a failure is permanent")
     result = {**measure(session, Path(args.bars).resolve()),
               "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
-    sessions = open_sessions()
-    due = sessions[sessions > session][:1] + pd.Timedelta(hours=9)
-    if result["instrument_list"] is None and (due > dt.datetime.now(CST).replace(tzinfo=None)).any():
-        raise SystemExit("the instrument list taken after the close is not here yet: it dates the day's "
-                         "new listings, and a failure is permanent")
     path = _ledger_path()
     path.parent.mkdir(exist_ok=True)
     cut = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")

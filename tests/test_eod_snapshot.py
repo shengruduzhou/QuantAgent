@@ -1050,7 +1050,7 @@ def test_an_unreadable_list_stops_no_other_measurement(script, capsys):
     lists = script.U0 / "pit/_st_forward/instrument_snapshots"
     sessions = script.open_sessions()
     good = pd.DataFrame({"symbol": ["600519.SH"], "name": "x", "instrument_type": "stock",
-                         "retrieved_at": "2026-12-22T20:30:00+00:00"})
+                         "retrieved_at": "2026-12-22T21:30:00+00:00"})
     (lists / "instruments_20261215T050050.parquet").write_bytes(b"PAR1")            # old: never opened
     good.to_parquet(lists / "instruments_20261223T053000.parquet")
     assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T053000.parquet"
@@ -1077,7 +1077,7 @@ def _reconciled(script, monkeypatch, pair):
     """2026-12-22 published and reconciled in full; returns (command, staging directory)."""
     _registers(script, sorted(HALTED_SH | HALTED_SZ))
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
-    listed = pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T20:00:50+00:00")
+    listed = pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T21:00:50+00:00")
     listed.to_parquet(script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet")
     staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
     argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
@@ -1117,6 +1117,25 @@ def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsy
     assert run(script, monkeypatch, "status") == 5
     assert script.acceptance_state()["damaged_lines"][0]["line"] == 2
     assert script.passing_sessions([SESSION]) == {}
+
+
+def test_an_evening_list_does_not_date_the_days_listings(script, monkeypatch, pair):
+    """New names appear at 05:00 of the next session: an evening list without one made its first day a failure."""
+    bars, instruments = _listed(pair)
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    argv = ("reconcile", "--session", "2026-12-22", "--bars", _staging(script, "tickflow_ext_20260720_20261222", bars))
+    lists = script.U0 / "pit/_st_forward/instrument_snapshots"
+    pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T09:00:00+00:00").to_parquet(
+        lists / "instruments_20261222T170000.parquet")
+    _online(script, monkeypatch, None, clock="2026-12-23T04:00:00+08:00")
+    with pytest.raises(SystemExit, match="is not here yet"):
+        run(script, monkeypatch, *argv)
+    morning = instruments.assign(instrument_type="stock", retrieved_at="2026-12-22T21:00:50+00:00")
+    morning.to_parquet(lists / "instruments_20261223T050050.parquet")
+    assert run(script, monkeypatch, *argv) == 0
+    entry = script._ledger()[0][0]
+    assert entry["instrument_list"] == "instruments_20261223T050050.parquet"
+    assert entry["first_day_only_in_tickflow"] == ["688900.SH"] and entry["only_tickflow"] == []
 
 
 def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, monkeypatch, pair):
@@ -1182,8 +1201,8 @@ def test_the_closing_list_is_the_one_taken_after_the_session(script):
     lists = script.U0 / "pit/_st_forward/instrument_snapshots"
     base = pd.DataFrame({"symbol": ["600519.SH"], "name": "x", "instrument_type": "stock"})
     sessions = script.open_sessions()
-    # 05:00 JST on the session's own morning still carries the previous day's limits.
+    # 05:00 CST on the session's own morning still carries the previous day's limits.
     base.assign(retrieved_at="2026-12-21T21:00:50+00:00").to_parquet(lists / "instruments_20261222T050050.parquet")
     assert script.closing_instrument_list(SESSION, sessions) == (None, None)
-    base.assign(retrieved_at="2026-12-22T20:00:50+00:00").to_parquet(lists / "instruments_20261223T050050.parquet")
+    base.assign(retrieved_at="2026-12-22T21:00:50+00:00").to_parquet(lists / "instruments_20261223T050050.parquet")
     assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T050050.parquet"
