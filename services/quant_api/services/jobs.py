@@ -363,6 +363,17 @@ def _placed(job: JobRecord) -> list[str]:
     return [path for path in job.outputPaths if path not in shared]
 
 
+def _live_process(job: JobRecord) -> tuple[int, int | None]:
+    """The half of an unfinished job that still runs: the command, else its supervisor.
+
+    Both are in one session, so a signal reaches the other half as well.
+    """
+    for pid, start_ticks in ((job.workerPid, job.workerStartTicks), (job.pid, job.processStartTicks)):
+        if pid and process_is_alive(pid, start_ticks):
+            return pid, start_ticks
+    raise ValueError("任务的进程已经结束，结果马上会显示出来。")
+
+
 def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
     """The stocks a request names, read the way the commands read them.
 
@@ -587,7 +598,6 @@ class JobManager:
         self.state_path = settings.jobs_root / "jobs.json"
         self._lock = RLock()
         self._jobs: dict[str, JobRecord] = {}
-        self._processes: dict[str, subprocess.Popen] = {}
         self._cancel_requested: set[str] = set()
         self._load()
 
@@ -769,7 +779,6 @@ class JobManager:
             record = self._jobs.get(job_id)
             return self._public(record) if record else None
 
-
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             record = self._jobs.get(job_id)
@@ -777,9 +786,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status in TERMINAL_STATUSES:
                 raise ValueError(f"job {job_id} already finished with status {record.status}")
-            self._cancel_requested.add(job_id)
+            target = _live_process(record) if record.pid else None
             was_paused = record.status == "paused"
-            target = record.workerPid or record.pid
+            self._cancel_requested.add(job_id)
             if target is None:
                 record.status = "cancelled"
                 record.message = "cancelled before process start"
@@ -791,7 +800,10 @@ class JobManager:
             public = self._public(record)
         self._emit(record)
         if target is not None:
-            terminate_tree(target, was_paused=was_paused)
+            try:
+                terminate_tree(*target, was_paused=was_paused)
+            except ProcessLookupError:
+                pass  # it ended by itself in the meantime
         return public
 
     def pause(self, job_id: str) -> dict[str, Any]:
@@ -808,11 +820,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status != "running":
                 raise ValueError(f"job {job_id} is {record.status}, only a running job can be paused")
-            target = record.workerPid or record.pid
-            if target is None:
-                raise ValueError(f"job {job_id} has no live process to pause")
+            target = _live_process(record)
             try:
-                signal_tree(target, signal.SIGSTOP)
+                signal_tree(*target, signal.SIGSTOP)
             except OSError as exc:
                 raise ValueError(f"could not pause job {job_id}: {exc}") from exc
             record.status = "paused"
@@ -830,11 +840,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status != "paused":
                 raise ValueError(f"job {job_id} is {record.status}, only a paused job can be resumed")
-            target = record.workerPid or record.pid
-            if target is None:
-                raise ValueError(f"job {job_id} has no live process to resume")
+            target = _live_process(record)
             try:
-                signal_tree(target, signal.SIGCONT)
+                signal_tree(*target, signal.SIGCONT)
             except OSError as exc:
                 raise ValueError(f"could not resume job {job_id}: {exc}") from exc
             record.status = "running"
@@ -992,7 +1000,9 @@ class JobManager:
                 handle.write(f"$ {' '.join(command)}\n")
                 handle.flush()
                 with self._lock:
-                    if job_id not in self._jobs:
+                    # In one step with a cancellation: either it came first and
+                    # nothing starts, or it will find this process to stop.
+                    if job_id not in self._jobs or job_id in self._cancel_requested:
                         return
                     process = subprocess.Popen(
                         supervised,
@@ -1005,8 +1015,9 @@ class JobManager:
                         # does not take a multi-hour training down with it.
                         start_new_session=True,
                     )
-                    self._processes[job_id] = process
-                    cancel_requested = job_id in self._cancel_requested
+                    record.pid = process.pid
+                    record.processStartTicks = process_start_ticks(process.pid)
+                    record.status = "running"
         except OSError as exc:
             self._update(
                 job_id, status="failed", finishedAt=_now(), message="failed to start",
@@ -1024,17 +1035,7 @@ class JobManager:
             )
             return
 
-        self._update(
-            job_id,
-            status="running",
-            message="running",
-            pid=process.pid,
-            processStartTicks=process_start_ticks(process.pid),
-            statusPath=project_relative(self.settings, status_path),
-            lastOutputAt=_now(),
-        )
-        if cancel_requested:
-            terminate_tree(process.pid, was_paused=False)
+        self._update(job_id, message="running", lastOutputAt=_now())
         self._supervise(
             job_id,
             process=process,
@@ -1069,9 +1070,6 @@ class JobManager:
         next_sample = 0.0
         worker_pid: int | None = None
         while True:
-            with self._lock:
-                if job_id not in self._jobs:
-                    return
             if worker_pid is None:
                 worker_pid = self._read_worker_pid(status_path)
                 if worker_pid is not None:
@@ -1095,7 +1093,6 @@ class JobManager:
         # A final drain: the last lines are usually the ones that explain the end.
         position = self._drain_log(job_id, log_path, position)
         with self._lock:
-            self._processes.pop(job_id, None)
             cancelled = job_id in self._cancel_requested
         exit_code, observed = self._resolve_exit_code(process, status_path)
         self._finalize(
@@ -1411,7 +1408,7 @@ class JobManager:
                     "进程在本 API 进程之外结束，没有留下退出码。"
                     "下方日志尾部是它最后写出的内容。"
                 ),
-                remediation="根据日志判断是否已完成；需要时用相同参数重试。",
+                remediation="根据日志判断是否已完成；要重跑，请回到原来的页面重新开始。",
                 retryable=True,
                 log_tail=lines[-40:],
                 exit_code=None,
@@ -1634,7 +1631,7 @@ class JobManager:
                 "API 重启时该任务仍在运行，重启后进程已消失且没有留下退出码，"
                 "因此无法断定它是完成还是中断。"
             ),
-            remediation="查看日志尾部与输出目录判断进度；需要时用相同参数重试。",
+            remediation="查看日志尾部与输出目录判断进度；要重跑，请回到原来的页面重新开始。",
             retryable=True,
             log_tail=lines[-40:],
             exit_code=None,
