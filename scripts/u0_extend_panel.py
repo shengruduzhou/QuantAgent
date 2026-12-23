@@ -548,11 +548,13 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     last_bar = partitions["symbol"].map(ends["trade_date"])
     new = partitions[(last_bar.isna() | (partitions["trade_date"] > last_bar))
                      & ~partitions["symbol"].isin(broken["symbol"])]
-    snapshot, end = None, through
+    snapshot, end, later = None, through, set()
     if args.allow_snapshot_bars:
         end = pd.Timestamp(args.snapshot_through)
         snapshot, first_days = snapshot_rows(through, end, sessions)
         new = pd.concat([new, *first_days], ignore_index=True)
+        # Listed after `through`: not in `symbols`, but expected from their listing date all the same.
+        later = {*snapshot["symbol"], *(s for bars in first_days for s in bars["symbol"])} - set(symbols)
     history = load_history(U0)
     new = new.assign(shares_check=check_volume(new, history))
     # Every name that traded by the end of the share table needs a count from it.
@@ -575,7 +577,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     delistings = _delistings()
     if good["trade_date"].max() != window[-1]:
         raise SystemExit(f"no bar at all on the last session {window[-1].date()}")
-    asked = sorted(set(symbols) - set(pending))
+    asked = sorted(set(symbols) - set(pending) | later)
     anchor = gap_anchors(asked, last_certified, pd.read_parquet(newest_instrument_snapshot()), sessions)
     gaps = classify_session_gaps(
         find_session_gaps(pd.concat([anchor, good[["symbol", "trade_date"]]], ignore_index=True),

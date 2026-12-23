@@ -571,25 +571,34 @@ def test_accepted_snapshot_bars_leave_a_source_boundary_per_name(lake, monkeypat
     assert dropped.to_dict() == {"000655.SZ": 0.0, "688244.SH": 100.0, "920792.BJ": 0.0}
 
 
-def test_a_first_day_the_snapshot_missed_comes_from_tickflow(lake, monkeypatch):
+def _listed_on_0730(lake, monkeypatch, **changes):
+    """688825.SH, listed after ``--through``: its first day is in TickFlow's later window only."""
     stage(lake)
     path = lake.U0 / "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet"
     listed = pd.read_parquet(path)
     pd.concat([listed, listed.tail(1).assign(symbol="688825.SH", listing_date=pd.Timestamp("2026-07-30"))]).to_parquet(path)
-    ledger = lake.staging_dir(pd.Timestamp(THROUGH)).with_name(f"{lake.staging_dir(pd.Timestamp(THROUGH)).name}_ledger.csv")
-    ledger.write_text(ledger.read_text() + "688825.SH,EMPTY\n")                       # not listed by 07-29
     later = lake.U0 / "bars/tickflow_ext_20260720_20260730"
     later.mkdir()
     bars = pd.read_parquet(FIXTURES / "tickflow_window.parquet")
-    bar = bars[bars["symbol"].eq("688244.SH") & bars["trade_date"].eq(THROUGH)].assign(symbol="688825.SH")
+    bar = bars[bars["symbol"].eq("688244.SH") & bars["trade_date"].eq(THROUGH)].assign(symbol="688825.SH", **changes)
     pd.concat([bar.assign(trade_date=pd.Timestamp(d)) for d in ("2026-07-30", "2026-07-31")]).to_parquet(
         later / "sym_688825_SH.parquet")
-    _snapshot_days(monkeypatch, "ACCEPTED", entry={
-        "first_day_only_in_tickflow": ["688825.SH"], "bars": str(later)})
-    _, folder, manifest = assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
+    _snapshot_days(monkeypatch, "ACCEPTED", entry={"first_day_only_in_tickflow": ["688825.SH"], "bars": str(later)})
+    return assemble(lake, monkeypatch, "--allow-snapshot-bars", "--snapshot-through", "2026-07-30")
+
+
+def test_a_first_day_the_snapshot_missed_comes_from_tickflow(lake, monkeypatch):
+    _, folder, manifest = _listed_on_0730(lake, monkeypatch)
     rows = pd.read_parquet(folder / "extension_rows.parquet").set_index("symbol").loc[["688825.SH"]]
     assert rows["serving_provider"].tolist() == ["tickflow"] and rows["trade_date"].tolist() == [pd.Timestamp("2026-07-30")]
     assert manifest["names_without_any_bar"] == [] and "688825.SH" not in manifest["unexplained_sessions_by_name"]
+
+
+def test_a_quarantined_first_day_is_a_gap(lake, monkeypatch):
+    code, folder, manifest = _listed_on_0730(lake, monkeypatch, high=0.01)
+    assert "688825.SH" in set(pd.read_parquet(folder / "quarantine.parquet")["symbol"])
+    assert manifest["unexplained_sessions_by_name"] == {"688825.SH": 1}
+    assert (code, manifest["status"]) == (4, "INCOMPLETE")
 
 
 # -- 688806.SH: the certified panel holds its volume 100 times too high ----------------------
