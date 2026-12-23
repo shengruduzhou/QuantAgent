@@ -70,6 +70,18 @@ test("a link to a removed page opens the page that took over", async () => {
   expect(await screen.findByRole("heading", { name: "模型" })).toBeInTheDocument();
 });
 
+test("an unknown address says so in its own tab and leaves the landing page alone", async () => {
+  installFetchMock();
+  const home = { id: "home", moduleId: "dashboard", path: "/", title: "今日总览", pinned: true, createdAt: 1 };
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, tabs: [home], activeTabId: "home" }));
+  renderApp("/no-such-page");
+
+  expect(await screen.findByRole("heading", { level: 1, name: "没有这个页面" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "关闭 没有这个页面" })).toBeInTheDocument();
+  fireEvent.click(screen.getByTitle("/"));
+  expect(await screen.findByRole("heading", { level: 1, name: "今日总览" })).toBeInTheDocument();
+});
+
 test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");

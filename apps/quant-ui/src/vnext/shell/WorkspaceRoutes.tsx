@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StateView } from "../../components/StateView";
+import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 
 const VNextDashboard = lazy(() => import("../dashboard/VNextDashboard").then((module) => ({ default: module.VNextDashboard })));
 const StrategyStudio = lazy(() => import("../strategy/StrategyPage").then((module) => ({ default: module.StrategyPage })));
@@ -39,7 +40,7 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/governance" element={<Governance />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/help" element={<Help />} />
-        <Route path="*" element={<StateView state="unavailable" title="没有这个页面" detail="从左侧选一个页面，或者用上方的搜索。" />} />
+        <Route path="*" element={<div className="page institutional-workbench"><WorkbenchHeader eyebrow="QuantAgent" title="没有这个页面" description="从左侧选一个页面，或者用上方的搜索。" /></div>} />
       </Routes>
     </Suspense>
     </ErrorBoundary>

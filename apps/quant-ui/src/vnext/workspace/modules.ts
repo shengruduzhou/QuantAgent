@@ -53,6 +53,9 @@ export const vnextModules: VNextModule[] = [
   { id: "help", path: "/help", label: "帮助中心", caption: "使用说明", group: "control", icon: Question, keywords: "help keyboard guide 帮助" },
 ];
 
+/** For an address no page answers to: its tab says so instead of posing as the landing page. */
+const UNKNOWN_PAGE: VNextModule = { id: "unknown", path: "", label: "没有这个页面", caption: "", group: "control", icon: Question, keywords: "" };
+
 /** Removed pages and the page that took over; saved tabs and old links use it. */
 const RETIRED_PATHS: Record<string, string> = {
   "/fuyao-research": "/market-intelligence",
@@ -72,5 +75,5 @@ export function currentPath(path: string): string {
 
 export function moduleForVNextPath(path: string): VNextModule {
   const { pathname } = new URL(path, window.location.origin);
-  return vnextModules.find((module) => module.path === pathname) ?? vnextModules[0];
+  return vnextModules.find((module) => module.path === pathname) ?? UNKNOWN_PAGE;
 }
