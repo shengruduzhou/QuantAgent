@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 import importlib
 import json
 import os
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -356,3 +357,10 @@ def test_a_deadline_only_the_healthcheck_knows_is_shown(service: OperationsHealt
     rows = service.view(NOW)["deadlines"]
     assert [(row["id"], row["status"], row["sessionsLeft"]) for row in rows] == [
         ("trading_calendar", "urgent", 7), ("vendor_contract", "urgent", 2)]
+
+
+def test_each_dataset_names_a_script_that_exists(service) -> None:
+    root = Path(__file__).resolve().parents[2]
+    for item in service.view(NOW)["datasets"]:
+        named = re.findall(r"scripts/\w+\.(?:py|sh)", item["updatedBy"])
+        assert named and all((root / name).is_file() for name in named), item

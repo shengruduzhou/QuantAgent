@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections import Counter
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+import polars as pl
 
 from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
@@ -68,18 +70,12 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
             for item in matching(svc.backtests.list(), "id", "name", "horizon")
         ]),
         ("artifact", "产物", [
-            {"id": item["id"], "label": item["name"], "detail": item["path"], "path": f"/runtime?{urlencode({'view': 'catalog', 'query': item['path']})}"}
+            {"id": item["id"], "label": item["name"], "detail": item["path"], "path": f"/runtime?{urlencode({'query': item['path']})}"}
             for item in svc.indexer.filter(query=q)[:limit]
         ]),
     ]
     found = [{"type": kind, "label": label, "items": items} for kind, label, items in groups if items]
     return response({"query": q, "groups": found}, status="ready" if found else "empty")
-
-
-@router.get("/data/providers")
-def data_providers(request: Request) -> dict:
-    data = services(request).data_manager.overview()
-    return response(data, status="ready")
 
 
 @router.get("/data/quarantine")
@@ -94,18 +90,10 @@ def data_coverage(
     path: str,
     date_column: str = Query("trade_date", alias="dateColumn"),
     symbol_column: str = Query("symbol", alias="symbolColumn"),
-    deep: bool = False,
 ) -> dict:
     try:
-        data = services(request).data_manager.inspect_dataset(
-            path,
-            date_column=date_column,
-            symbol_column=symbol_column,
-            deep=deep,
-        )
-        status = "partial" if data["duplicateKeys"] or data["missingBusinessDayCount"] else "ready"
-        return response(data, status=status)
-    except (OSError, ValueError) as exc:
+        return response(services(request).data_manager.coverage(path, date_column=date_column, symbol_column=symbol_column))
+    except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
         raise HTTPException(422, str(exc))
 
 
@@ -183,64 +171,24 @@ def runtime_index(
     request: Request,
     kind: str | None = None,
     query: str | None = None,
-    extension: str | None = None,
     run_id: str | None = Query(None, alias="runId"),
     horizon: str | None = None,
     modified_after: str | None = Query(None, alias="modifiedAfter"),
-    modified_before: str | None = Query(None, alias="modifiedBefore"),
-    strategy: str | None = None,
-    model: str | None = None,
-    symbol: str | None = None,
-    trust_class: str | None = Query(None, alias="trustClass"),
-    validation_status: str | None = Query(None, alias="validationStatus"),
-    freshness_status: str | None = Query(None, alias="freshnessStatus"),
-    capability: str | None = None,
-    sort_by: str = Query("modifiedAt", alias="sortBy"),
-    sort_direction: str = Query("desc", alias="sortDirection"),
     page: int = 1,
     page_size: int = Query(100, alias="pageSize", le=1_000),
-    refresh: bool = False,
 ) -> dict:
-    svc = services(request)
-    if refresh:
-        svc.indexer.scan(force=True)
-    items = svc.indexer.filter(
-        kind=kind,
-        query=query,
-        extension=extension,
-        run_id=run_id,
-        horizon=horizon,
-        modified_after=modified_after,
-        modified_before=modified_before,
-        strategy=strategy,
-        model=model,
-        symbol=symbol,
-        trust_class=trust_class,
-        validation_status=validation_status,
-        freshness_status=freshness_status,
-        capability=capability,
-        sort_by=sort_by,
-        sort_direction=sort_direction,
+    """Files the runtime index knows, with how many of each kind match."""
+    indexer = services(request).indexer
+    matching = indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after)
+    items = [item for item in matching if not kind or item["kind"] == kind]
+    return response(
+        {
+            **page_slice(items, page, page_size),
+            "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
+            "indexedAt": indexer.indexed_at,
+        },
+        status="ready" if items else "empty",
     )
-    return response(page_slice(items, page, page_size), status="ready" if items else "empty")
-
-
-@router.get("/system/runtime-catalog")
-def runtime_catalog(request: Request, refresh: bool = False) -> dict:
-    svc = services(request)
-    if refresh:
-        svc.indexer.scan(force=True)
-    data = svc.indexer.catalog()
-    return response(data, status="ready" if data["summary"]["artifactCount"] else "empty")
-
-
-@router.get("/system/runtime-index/{artifact_id}/lineage")
-def runtime_lineage(request: Request, artifact_id: str) -> dict:
-    data = services(request).indexer.lineage(artifact_id)
-    if data is None:
-        raise HTTPException(404, "artifact not found")
-    status = "ready" if data["status"] == "complete" else "partial"
-    return response(data, status=status, issues=data["issues"])
 
 
 @router.get("/system/runtime-index/{artifact_id}/preview")
@@ -271,30 +219,6 @@ def runtime_preview(request: Request, artifact_id: str, limit: int = Query(100, 
             status="error",
             issues=[{"code": "preview_error", "message": str(exc), "path": artifact["path"], "recoverable": True}],
         )
-
-
-@router.get("/system/logs")
-def system_logs(
-    request: Request,
-    artifact_id: str | None = Query(None, alias="artifactId"),
-    query: str | None = None,
-    limit: int = Query(200, le=1_000),
-) -> dict:
-    svc = services(request)
-    if artifact_id:
-        artifact = svc.indexer.get(artifact_id)
-        if artifact is None or artifact["kind"] != "log":
-            raise HTTPException(404, "log artifact not found")
-        path = safe_project_path(svc.settings, artifact["path"])
-        _, parser = parser_for(path)
-        parsed = parser(path, limit)
-        return response(
-            parsed.get("data"),
-            status=parsed.get("status", "ready"),
-            provenance={"sourcePath": artifact["path"], "parser": "log"},
-        )
-    logs = svc.indexer.filter(kind="log", query=query)
-    return response(logs[:limit], status="ready" if logs else "empty")
 
 
 @router.get("/system/runtime-cleanup")

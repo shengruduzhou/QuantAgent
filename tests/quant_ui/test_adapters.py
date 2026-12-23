@@ -113,42 +113,6 @@ def test_risk_rules_are_the_limits_the_paper_venue_enforces() -> None:
     assert "下一个交易日恢复" in rules["max_daily_loss"]["description"]
 
 
-def test_runtime_cleanup_requires_confirmation_and_writes_audit(quant_ui_settings) -> None:
-    runtime = quant_ui_settings.runtime_root
-    registry = runtime / "models" / "v7_alpha" / "registry"
-    registry.mkdir(parents=True)
-    external_test_output = quant_ui_settings.project_root.parent / "pytest-model-output"
-    (registry / "test_model.json").write_text(
-        json.dumps({
-            "model_version": "test_model",
-            "metadata": {"output_dir": str(external_test_output)},
-        }),
-        encoding="utf-8",
-    )
-    smoke = runtime / "reports" / "fixture_smoke"
-    smoke.mkdir(parents=True)
-    (smoke / "result.json").write_text("{}", encoding="utf-8")
-
-    services = ServiceContainer.create(quant_ui_settings)
-    analysis = services.cleanup.analyze()
-    safe = [item for item in analysis["candidates"] if item["safeDefault"]]
-    assert {item["category"] for item in safe} >= {"invalid_test_registry", "smoke_reports"}
-
-    try:
-        services.cleanup.execute([safe[0]["id"]], "WRONG")
-    except ValueError as exc:
-        assert "confirmation" in str(exc)
-    else:
-        raise AssertionError("cleanup accepted an invalid confirmation")
-
-    result = services.cleanup.execute([item["id"] for item in safe], "DELETE")
-    assert result["errors"] == []
-    assert result["freedBytes"] > 0
-    assert not registry.exists()
-    assert not smoke.exists()
-    assert (quant_ui_settings.project_root / result["auditPath"]).exists()
-
-
 def test_runtime_cleanup_does_not_mark_new_qa_captures_as_stale(quant_ui_settings) -> None:
     cleanup_dir = quant_ui_settings.runtime_root / "reports" / "quant_ui" / "cleanup"
     cleanup_dir.mkdir(parents=True)

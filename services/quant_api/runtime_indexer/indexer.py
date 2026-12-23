@@ -243,65 +243,20 @@ class RuntimeIndexer:
         *,
         kind: str | None = None,
         query: str | None = None,
-        extension: str | None = None,
         run_id: str | None = None,
         horizon: str | None = None,
         modified_after: str | None = None,
-        modified_before: str | None = None,
-        strategy: str | None = None,
-        model: str | None = None,
-        symbol: str | None = None,
-        trust_class: str | None = None,
-        validation_status: str | None = None,
-        freshness_status: str | None = None,
-        capability: str | None = None,
-        sort_by: str = "modifiedAt",
-        sort_direction: str = "desc",
     ) -> list[dict]:
-        items = self.scan()
-        if kind:
-            items = [item for item in items if item["kind"] == kind]
-        if extension:
-            normalized = extension if extension.startswith(".") else f".{extension}"
-            items = [item for item in items if item["extension"] == normalized]
-        if query:
-            needle = query.lower()
-            items = [item for item in items if needle in item["path"].lower()]
-        if run_id:
-            items = [item for item in items if str(item.get("runId") or "") == run_id]
-        if horizon:
-            items = [item for item in items if str(item.get("horizon") or "") == horizon]
-        if trust_class:
-            items = [item for item in items if str(item.get("trustClass") or "") == trust_class]
-        if validation_status:
-            items = [item for item in items if str(item.get("validationStatus") or "") == validation_status]
-        if freshness_status:
-            items = [item for item in items if str(item.get("freshnessStatus") or "") == freshness_status]
-        if capability:
-            items = [item for item in items if capability in item.get("capabilities", [])]
-        if modified_after:
-            items = [item for item in items if item.get("modifiedAt", "") >= modified_after]
-        if modified_before:
-            items = [item for item in items if item.get("modifiedAt", "") <= modified_before]
-        for value in (strategy, model, symbol):
-            if value:
-                needle = value.lower()
-                items = [
-                    item for item in items
-                    if needle in " ".join([
-                        str(item.get("path") or ""),
-                        str(item.get("runId") or ""),
-                        str(item.get("horizon") or ""),
-                    ]).lower()
-                ]
-        sort_fields = {"modifiedAt", "sizeBytes", "name", "kind", "runId", "trustClass", "validationStatus"}
-        resolved_sort = sort_by if sort_by in sort_fields else "modifiedAt"
-        reverse = sort_direction.lower() != "asc"
-        return sorted(
-            items,
-            key=lambda item: (item.get(resolved_sort) is not None, item.get(resolved_sort) or ""),
-            reverse=reverse,
-        )
+        """Matching entries, newest first."""
+        needle = (query or "").lower()
+        return [
+            item for item in self.scan()
+            if (not kind or item["kind"] == kind)
+            and needle in item["path"].lower()
+            and (not run_id or item["runId"] == run_id)
+            and (not horizon or item["horizon"] == horizon)
+            and (not modified_after or item["modifiedAt"] >= modified_after)
+        ]
 
     def get(self, artifact_id: str) -> dict | None:
         return next((item for item in self.scan() if item["id"] == artifact_id), None)
@@ -319,109 +274,10 @@ class RuntimeIndexer:
             if self.cache_path.exists():
                 self.cache_path.unlink()
 
-    def stats(self) -> dict:
-        items = self.scan()
-        by_kind: dict[str, int] = {}
-        by_trust: dict[str, int] = {}
-        by_validation: dict[str, int] = {}
-        by_freshness: dict[str, int] = {}
-        by_capability: dict[str, int] = {}
-        by_status: dict[str, int] = {}
-        total_size = 0
-        for item in items:
-            by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
-            trust_class = str(item.get("trustClass") or "unclassified")
-            validation_status = str(item.get("validationStatus") or "unverified")
-            by_trust[trust_class] = by_trust.get(trust_class, 0) + 1
-            by_validation[validation_status] = by_validation.get(validation_status, 0) + 1
-            freshness_status = str(item.get("freshnessStatus") or "unknown")
-            by_freshness[freshness_status] = by_freshness.get(freshness_status, 0) + 1
-            status = str(item.get("status") or "unavailable")
-            by_status[status] = by_status.get(status, 0) + 1
-            for capability in item.get("capabilities", []):
-                by_capability[capability] = by_capability.get(capability, 0) + 1
-            total_size += int(item["sizeBytes"])
-        return {
-            "artifactCount": len(items),
-            "totalSizeBytes": total_size,
-            "byKind": by_kind,
-            "byTrust": by_trust,
-            "byValidation": by_validation,
-            "byFreshness": by_freshness,
-            "byCapability": by_capability,
-            "byStatus": by_status,
-            "runCount": len(self.runs(items=items)),
-            "manifestCoverage": (
-                sum(bool(item.get("manifestPath")) for item in items) / len(items)
-                if items else 0.0
-            ),
-            "indexedAt": datetime.fromtimestamp(self._indexed_at, tz=timezone.utc).isoformat(),
-        }
-
-    def runs(self, *, items: list[dict] | None = None) -> list[dict]:
-        grouped: dict[str, list[dict]] = {}
-        for item in items if items is not None else self.scan():
-            run_id = item.get("runId")
-            if run_id:
-                grouped.setdefault(str(run_id), []).append(item)
-
-        runs: list[dict] = []
-        for run_id, artifacts in grouped.items():
-            runs.append({
-                "id": run_id,
-                "artifactCount": len(artifacts),
-                "totalSizeBytes": sum(int(item.get("sizeBytes") or 0) for item in artifacts),
-                "kinds": sorted({str(item.get("kind") or "unknown") for item in artifacts}),
-                "trustClasses": sorted({str(item.get("trustClass") or "unclassified") for item in artifacts}),
-                "validationStatuses": sorted({str(item.get("validationStatus") or "unverified") for item in artifacts}),
-                "capabilities": sorted({cap for item in artifacts for cap in item.get("capabilities", [])}),
-                "issueCount": sum(len(item.get("issues", [])) for item in artifacts),
-                "latestModifiedAt": max(str(item.get("modifiedAt") or "") for item in artifacts),
-                "dateStart": min((str(item["dateStart"]) for item in artifacts if item.get("dateStart")), default=None),
-                "dateEnd": max((str(item["dateEnd"]) for item in artifacts if item.get("dateEnd")), default=None),
-            })
-        return sorted(runs, key=lambda item: item["latestModifiedAt"], reverse=True)
-
-    def catalog(self) -> dict:
-        items = self.scan()
-        return {
-            "summary": self.stats(),
-            "runs": self.runs(items=items),
-            "roots": [project_relative(self.settings, self.settings.runtime_root)],
-        }
-
-    def lineage(self, artifact_id: str) -> dict | None:
-        items = self.scan()
-        artifact = next((item for item in items if item["id"] == artifact_id), None)
-        if artifact is None:
-            return None
-
-        by_path = {str(item["path"]): item for item in items}
-        upstream = []
-        for reference in artifact.get("upstreamPaths", []):
-            match = by_path.get(reference)
-            if match is None:
-                candidates = [item for path, item in by_path.items() if path.endswith(f"/{reference}")]
-                match = candidates[0] if len(candidates) == 1 else None
-            upstream.append({"reference": reference, "artifact": match})
-
-        downstream = [
-            item for item in items
-            if artifact["path"] in item.get("upstreamPaths", [])
-            or any(artifact["path"].endswith(f"/{reference}") for reference in item.get("upstreamPaths", []))
-        ]
-        unresolved = [edge["reference"] for edge in upstream if edge["artifact"] is None]
-        return {
-            "artifact": artifact,
-            "upstream": upstream,
-            "downstream": downstream,
-            "status": "complete" if upstream and not unresolved else "partial" if upstream else "undeclared",
-            "issues": ([{
-                "code": "lineage_reference_unresolved",
-                "message": f"{len(unresolved)} declared upstream reference(s) are not indexed",
-                "recoverable": True,
-            }] if unresolved else []),
-        }
+    @property
+    def indexed_at(self) -> str | None:
+        with self._lock:
+            return _iso(self._indexed_at) if self._indexed_at else None
 
     def _load_cache(self) -> None:
         """Restore the last persisted index, whatever its age; scan() judges it."""

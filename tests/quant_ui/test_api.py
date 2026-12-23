@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import httpx
+import polars as pl
 
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -173,16 +174,36 @@ def test_empty_runtime_api(empty_quant_ui_settings) -> None:
         assert result.json()["status"] == "empty"
 
 
-def test_log_endpoint_returns_lines_without_nested_parser_envelope(quant_ui_settings) -> None:
+def test_the_file_index_counts_kinds_across_the_search_not_the_page(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
-    index = request(app, "GET", "/api/system/runtime-index?kind=log").json()
-    artifact_id = index["data"]["items"][0]["id"]
+    index = request(app, "GET", "/api/system/runtime-index", params={"query": "fixture_run", "pageSize": 1}).json()["data"]
+    models = request(app, "GET", "/api/system/runtime-index", params={"query": "fixture_run", "kind": "model"}).json()["data"]
 
-    result = request(app, "GET", f"/api/system/logs?artifactId={artifact_id}").json()
+    assert len(index["items"]) == 1 and index["hasNext"]
+    assert sum(index["kinds"].values()) == index["total"] > 1
+    assert models["total"] == index["kinds"]["model"]
+    assert models["kinds"] == index["kinds"]
+    assert index["indexedAt"]
 
-    assert result["status"] == "ready"
-    assert result["data"] == ["first line", "last line"]
-    assert result["provenance"]["parser"] == "log"
+
+def test_cleanup_over_http_needs_the_typed_word(quant_ui_settings) -> None:
+    result = request(create_app(quant_ui_settings), "POST", "/api/system/runtime-cleanup",
+                     json={"candidateIds": ["cleanup_x"], "confirmation": "yes"})
+
+    assert result.status_code == 422
+    assert "DELETE" in result.json()["detail"]
+
+
+def test_a_preview_survives_missing_numbers(quant_ui_settings) -> None:
+    path = quant_ui_settings.runtime_root / "reports" / "gaps.parquet"
+    pl.DataFrame({"symbol": ["a", "b"], "value": [float("nan"), float("inf")]}).write_parquet(path)
+    app = create_app(quant_ui_settings)
+    artifact = request(app, "GET", "/api/system/runtime-index", params={"query": "gaps.parquet"}).json()["data"]["items"][0]
+
+    preview = request(app, "GET", f"/api/system/runtime-index/{artifact['id']}/preview")
+
+    assert preview.status_code == 200, preview.text
+    assert [row["symbol"] for row in preview.json()["data"]["data"]] == ["a", "b"]
 
 
 def test_runtime_index_and_backtest_expose_verified_trust_contract(quant_ui_settings) -> None:
@@ -192,7 +213,7 @@ def test_runtime_index_and_backtest_expose_verified_trust_contract(quant_ui_sett
         app,
         "GET",
         "/api/system/runtime-index",
-        params={"query": "metrics.json", "refresh": True},
+        params={"query": "metrics.json"},
     ).json()
     artifact = next(item for item in index["data"]["items"] if item["name"] == "metrics.json")
 
@@ -201,19 +222,6 @@ def test_runtime_index_and_backtest_expose_verified_trust_contract(quant_ui_sett
     assert artifact["schemaVersion"] == "quantagent.backtest.metrics.1"
     assert artifact["sourceTime"] == "2026-01-06T00:00:00+00:00"
     assert "production_display" in artifact["capabilities"]
-
-    catalog = request(app, "GET", "/api/system/runtime-catalog").json()
-    assert catalog["status"] == "ready"
-    assert catalog["data"]["summary"]["runCount"] >= 1
-    assert catalog["data"]["summary"]["byTrust"]["production_ready"] >= 1
-
-    lineage = request(
-        app,
-        "GET",
-        f"/api/system/runtime-index/{artifact['id']}/lineage",
-    ).json()
-    assert lineage["status"] == "ready"
-    assert lineage["data"]["upstream"][0]["artifact"]["name"] == "nav.csv"
 
     backtest = request(app, "GET", "/api/backtests").json()["data"][0]
     assert backtest["trustClass"] == "production_ready"
@@ -242,7 +250,7 @@ def test_api_reads_runtime_outside_repository(
         app,
         "GET",
         "/api/system/runtime-index",
-        params={"query": "metrics.json", "refresh": True},
+        params={"query": "metrics.json"},
     ).json()
 
     assert backtests["status"] == "ready"

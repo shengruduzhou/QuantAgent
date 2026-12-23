@@ -522,7 +522,9 @@ COMMANDS: dict[str, dict[str, Any]] = {
     },
     "build-akshare-market-panel-v7": {
         "type": "data",
-        "required": {"start_date", "end_date", "output", "allow_network"},
+        # Without ``output_root`` the command replaces the manifest of the live
+        # panel in runtime/data/v7/manifests, whatever ``output`` says.
+        "required": {"start_date", "end_date", "output_root", "output", "allow_network"},
         "required_any": (("symbols", "symbols_file"),),
         "allowed": {
             "symbols", "symbols_file", "start_date", "end_date", "output_root", "output",

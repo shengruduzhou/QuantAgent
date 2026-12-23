@@ -44,27 +44,23 @@ def test_runtime_indexer_classifies_and_excludes_internal_cache(quant_ui_setting
     second = indexer.scan()
     assert [item["id"] for item in second] == [item["id"] for item in artifacts]
 
-    filtered = indexer.filter(run_id="fixture_run", horizon="short_5d")
-    assert filtered
-    assert all(item["runId"] == "fixture_run" for item in filtered)
-    assert all(item["horizon"] == "short_5d" for item in filtered)
 
-    catalog = indexer.catalog()
-    assert catalog["summary"]["runCount"] >= 1
-    assert catalog["summary"]["byCapability"]["production_display"] >= 1
-    assert catalog["summary"]["manifestCoverage"] > 0
-    assert catalog["runs"][0]["artifactCount"] >= 1
+def test_every_index_filter_narrows_the_list(quant_ui_settings) -> None:
+    indexer = RuntimeIndexer(quant_ui_settings)
+    everything = indexer.scan(force=True)
+    by_run = indexer.filter(run_id="fixture_run", horizon="short_5d")
 
-    lineage = indexer.lineage(metrics["id"])
-    assert lineage is not None
-    assert lineage["status"] == "complete"
-    assert lineage["upstream"][0]["artifact"]["name"] == "nav.csv"
+    assert by_run and all((item["runId"], item["horizon"]) == ("fixture_run", "short_5d") for item in by_run)
+    assert 0 < len(indexer.filter(kind="model")) < len(everything)
+    assert [item["name"] for item in indexer.filter(query="FT_TRANSFORMER.PT")] == ["ft_transformer.pt"]
+    newest = everything[0]["modifiedAt"]
+    assert all(item["modifiedAt"] == newest for item in indexer.filter(modified_after=newest))
+    assert indexer.filter(modified_after="2999-01-01") == []
 
 
 def test_empty_runtime_indexer(empty_quant_ui_settings) -> None:
     indexer = RuntimeIndexer(empty_quant_ui_settings)
     assert indexer.scan(force=True) == []
-    assert indexer.stats()["artifactCount"] == 0
 
 
 def test_log_parser_reads_tail_without_returning_entire_file(tmp_path) -> None:

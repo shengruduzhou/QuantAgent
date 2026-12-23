@@ -52,24 +52,33 @@ class DatasetSpec:
     #: daily = the scheduled run needs it; reference = refreshed by hand, so only
     #: its age is judged; snapshot = certified as of a fixed date, never moves.
     cadence: str
+    #: Who refreshes it, in China time (docs/OPERATIONS.md section 1).
+    updated_by: str
 
 
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
-                (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily"),
+                (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily",
+                "每个工作日 05:00 自动运行 scripts/catchup_supervisor.sh"),
     DatasetSpec("forward_scores", "前向打分", "下单",
-                (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily"),
+                (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
+                "每个工作日 15:30 自动运行 scripts/fresh_blind_daily.py"),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
-                (("data/u0/pit/st_manifest_v2.json", "as_of"),), "daily"),
+                (("data/u0/pit/st_manifest_v2.json", "as_of"),), "daily",
+                "每个工作日 05:00 自动运行 scripts/u0_st_register_refresh.sh"),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
-                 ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily"),
+                 ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
+                "每个工作日 05:00 自动运行 scripts/u0_pit_intervals.py halts"),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
-                (("data/u0/pit/corporate_actions_manifest.json", "generated"),), "reference"),
+                (("data/u0/pit/corporate_actions_manifest.json", "generated"),), "reference",
+                "没有定时任务，手工运行 scripts/u0_pit_intervals.py dividends --allow-network"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
-                (("data/u0/security_master_manifest.json", "generated"),), "reference"),
+                (("data/u0/security_master_manifest.json", "generated"),), "reference",
+                "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network"),
     DatasetSpec("research_gold", "认证研究集 r29", "训练与回测",
-                ((f"{CERTIFIED_DATASET.as_posix()}/dataset.parquet", "trade_date"),), "snapshot"),
+                ((f"{CERTIFIED_DATASET.as_posix()}/dataset.parquet", "trade_date"),), "snapshot",
+                "不更新。重建会写到新目录：scripts/build_u0_full_universe_gold.py"),
 )
 
 #: (pattern, code, what it means, next action, workstation path or None).
@@ -231,6 +240,7 @@ class OperationsHealthService:
         behind = None if covered is None or due is None else sum(covered < day <= due for day in sessions)
         row = {
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
+            "updatedBy": spec.updated_by,
             "coveredThrough": covered.isoformat() if covered else None,
             "dueThrough": due.isoformat() if due and spec.cadence == "daily" else None,
             "sessionsBehind": behind,
