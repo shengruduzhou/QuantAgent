@@ -76,13 +76,18 @@
 - `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
 
 - `st_register`：深市 ST 登记落后于已公布交易日 WARN；后备在用 WARN（写明第几日 / 上限 10）；后备被拒绝、
-  登记恢复后未核对、面板里仍有核对出的错行 FAIL；已停用而开关仍开 WARN。
+  已有登记读取而未核对、已发布的行不再生效、台账与生效行数不符（含台账丢失）、面板里仍有核对出的错行 FAIL；
+  已停用而开关仍开 WARN。
 
 **深市 ST 登记的限时后备（ENG_ST33，默认关闭）。** 规则见 DATA.md “ST / 风险警示证据”一节。
 - 开关：`configs/st_sz_backup.json`，`enabled` 为 true 且 `decision` 写明决定（谁、何时）才生效；经提交并入 main。
-- 运行：06:00 链照常每半小时问一次登记；全部失败后再做最后一次刷新，此时才允许用后备。
-  结果写 `runtime/data/u0/pit/_st_sz_backup/status.json`，拒绝时逐条列出原因，证据表保持原样。
-- 登记恢复后自动逐行核对。有不同：证据表已按登记更正；面板用
+- 运行：06:00 链照常每半小时问一次登记；全部失败后再做最后一次刷新，此时才允许用后备。开启后留出 25 分钟给它，
+  仍在 `ST_DEADLINE` 前结束。
+- 每次刷新先运行 `u0_st_sz_backup.py begin`：撤下前一天的后备行，恢复最后一次完整读取的表；并记下已存的公告编号，
+  供当天核对有无减少（关闭时也记，不影响其他步骤）。所以拒绝、中断或关闭之后，生效的总是最后一次完整读取的表。
+- 结果写 `runtime/data/u0/pit/_st_sz_backup/status.json`，拒绝时逐条列出原因。
+  同目录的 `journal.parquet`、`last_read/`、`notices_seen.json` 不得手工删除：缺台账或公告记录即拒绝。
+- 登记恢复后自动逐行核对（`status.json` 为 `NOT_COMPARED` 时表示有行没有可比状态，先查明再继续）。有不同：证据表已按登记更正；面板用
   `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
 
 **面板过期的口径。** 只数交易日（`calendar_notices.sessions_behind`）：缺 1 个已发布交易日正常，缺 2 个起

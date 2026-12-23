@@ -159,6 +159,40 @@ Clarifies what the code does; no replayed row depends on it.
    and the "missing from the list" rule are checked on Shenzhen rows only; Shanghai and
    Beijing rows are what ENG_ST31 computes.
 
+## Amendment A3 — 2026-12-24, after both audits and before any use
+
+Every point makes the rule stricter. **Point 2 of A2 is withdrawn**: it had loosened §3 for
+Shanghai and Beijing after the result was seen. Where A3 and §3 differ, A3 holds.
+
+1. **Name lists decide with (condition 2, all exchanges).** A new row needs the name lists to
+   show its state, both for its own session and for the last session of the run. The lists of a
+   session are all those taken from its 09:25 to the next session's 09:25; if there are none,
+   the first list after it. A security that one of them lacks, names blank or shows otherwise
+   gets no row, and neither does an UNKNOWN last state. Before, a list that said "ST" did not
+   stop a row "not ST": the forward register accepts a list that fits the next session.
+2. **Shanghai and Beijing.** Condition 5 and point 1 hold for all three exchanges, and every
+   row goes into the journal. Two further checks: the spans that the table of the last
+   complete read holds for them are computed again today, and ENG_ST31's status at that read
+   was PUBLISHED and its §7 checks hold today up to the last settled session.
+3. **What is in force.** The rows are added to a kept copy of the table of the last complete
+   read. Each refresh first puts that table back, so backup rows are in force only on a day
+   on which every condition was found to hold. After a refusal, a kill or a failed crawl the
+   table of the last complete read is in force.
+4. **Announcements (condition 3)** are checked for every month from July 2026 on. Refused is:
+   a stored answer without a count (the crawl calls an empty answer complete); a month in
+   which every query says there are none; a month that lacks a notice an earlier run had
+   stored, even if the count is the same; and a day on which no record of the earlier
+   notices was made.
+5. **Comparison.** Shenzhen rows are compared with the register. Shanghai and Beijing have no
+   register: their rows are compared with what ENG_ST31 publishes on the day the Shenzhen
+   register answers. That is the same method with later information. It finds late notices
+   and contradicting names, not an error the method keeps making. A row for which it gives no
+   state, or that it withholds, stays uncompared. While a settled row is uncompared, the
+   backup publishes nothing and the health record is FAIL. A difference on any exchange ends
+   the backup.
+6. **Time.** The last attempt ends by the same deadline as the ordinary ones (1,500 s are
+   reserved for it).
+
 ## Result — 2026-12-24 (code commit 07d7617)
 
 Register read of 2026-12-22, settled to 2026-12-21; 2,894 Shenzhen securities.
@@ -197,3 +231,28 @@ Files: `runtime/archives/audits/cycle33/sz_fallback/replay_{rule,variants}/repla
 * 11 of the 20 interruptions that lie wholly within the name-list period contain no change.
   The last change is from 2026-12-04.
 * Nothing about the annual-report season, nor about notices that cninfo dates back.
+
+## Repeated with the code of A3 — 2026-12-24 (code commit d0c2238)
+
+`runtime/archives/audits/cycle33/sz_fallback/replay_a3_{rule,variants}/replay.json`, by
+`scripts/u0_st_sz_backup_replay.py` on the same register read. In all four variants every number
+(per session, per interruption, per change) **equals the first run**: 100 sessions, 289,400
+Shenzhen rows, 0 wrong, 3 without a state, 25 of 25 changes on the day; B1–B4 hold.
+
+**All three exchanges** on the 20 sessions with a name list
+(`…/sz_fallback/all_exchanges.{py,json}`): 111,760 rows published, 26 withheld, 0 because a list
+contradicted the state. Withheld were securities the list lacked: 920305.BJ on all 20 sessions,
+688121.SH on three, three Shenzhen ones on 2026-12-03. None is in the FRESH panel, so none would
+have stopped the catch-up. No later run withdrew a row or changed the older table. For Shanghai
+and Beijing this shows a steady method, not a correct one: nothing independent judges them.
+
+**What A3 costs in the present interruption.** No list was taken on the morning of 2026-12-23, so
+the rows of 2026-12-22 are judged by the list of 2026-12-23 16:06. 603360.SH became ST on
+2026-12-23 by a notice of 12-22; that list shows "ST", its row of 12-22 says "not ST", so it is
+withheld. It is in the FRESH panel, and one missing security stops the catch-up. Switching the
+backup on now would therefore bring no prices until the register answers. In a dry run on a copy
+of the data (12-22 and 12-23) it was the only such row; the row itself looks right. The rule stays:
+the same pattern with a late notice is the error found in the audit.
+
+**What the empty-month rule costs.** In 6 of the 23 months from February 2025 to December 2026 no
+notice was dated on the 1st. In the first days of such a month the backup refuses.
