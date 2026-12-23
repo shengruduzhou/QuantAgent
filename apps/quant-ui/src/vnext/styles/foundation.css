@@ -532,9 +532,10 @@
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
 
 @media (max-width: 760px) {
-  .vnext-shell .atlas-grid :is(td, th):first-child { min-width: 7em; }
-  .vnext-shell .atlas-grid tbody th:first-child:has(button) { min-width: 9em; }
-  .vnext-shell .atlas-grid tbody th:first-child:has(code) { min-width: 17em; }
+  .vnext-shell .atlas-grid :is(td, th) { padding-inline: var(--vnx-space-2); }
+  .vnext-shell .atlas-scroll-x :is(td, th):first-child { min-width: 7em; }
+  .vnext-shell .atlas-scroll-x tbody th:first-child:has(button) { min-width: 9em; }
+  .vnext-shell .atlas-scroll-x tbody th:first-child:has(code) { min-width: 17em; }
   .vnext-shell .factor-table :is(td, th):nth-child(2):not([colspan]) { display: none; }
   .vnext-shell .result-table :is(td, th):first-child { min-width: 0; }
   .vnext-shell .result-table tbody th { min-width: 11em; }
