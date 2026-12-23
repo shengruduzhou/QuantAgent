@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import csv
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
@@ -12,7 +13,7 @@ import polars as pl
 from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
 from services.quant_api.config import safe_project_path
-from services.quant_api.runtime_indexer.parsers import parser_for
+from services.quant_api.runtime_indexer.previews import preview_file
 from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, JobRequest
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
@@ -193,32 +194,24 @@ def runtime_index(
 
 @router.get("/system/runtime-index/{artifact_id}/preview")
 def runtime_preview(request: Request, artifact_id: str, limit: int = Query(100, le=1_000)) -> dict:
+    """The first rows of a table, or the first page of a text (the last page of a log)."""
     svc = services(request)
     artifact = svc.indexer.get(artifact_id)
     if artifact is None:
-        raise HTTPException(404, "artifact not found")
+        raise HTTPException(404, "索引里没有这个文件，它可能已经删除。")
+
+    def without_preview(status: str, code: str, message: str) -> dict:
+        return response(None, status=status, issues=[{"code": code, "message": message, "path": artifact["path"]}])
+
     if artifact["fileCount"] > 1:
-        return response(None, status="unavailable", issues=[{
-            "code": "preview_not_applicable",
-            "message": f"这是由 {artifact['fileCount']:,} 个分片文件组成的目录，没有单文件预览。",
-            "path": artifact["path"],
-            "recoverable": False,
-        }])
-    path = safe_project_path(svc.settings, artifact["path"])
-    parser_name, parser = parser_for(path)
+        return without_preview("unavailable", "preview_not_applicable", f"这个目录由 {artifact['fileCount']:,} 个分片文件组成，没有单文件预览。")
     try:
-        preview = parser(path, limit)
-        return response(
-            preview,
-            status=preview.get("status", "ready"),
-            provenance={"sourcePath": artifact["path"], "parser": parser_name},
-        )
-    except Exception as exc:
-        return response(
-            None,
-            status="error",
-            issues=[{"code": "preview_error", "message": str(exc), "path": artifact["path"], "recoverable": True}],
-        )
+        preview = preview_file(safe_project_path(svc.settings, artifact["path"]), limit)
+    except (OSError, ValueError, csv.Error, pl.exceptions.PolarsError) as exc:
+        return without_preview("error", "preview_error", f"读不出来：{exc}")
+    if preview is None:
+        return without_preview("unavailable", "preview_not_applicable", "这种格式没有预览。")
+    return response(preview, status="ready", provenance={"sourcePath": artifact["path"]})
 
 
 @router.get("/system/runtime-cleanup")

@@ -10,11 +10,10 @@ import stat as stat_module
 from threading import RLock, Thread
 import time
 from services.quant_api.config import ApiSettings, project_relative, stable_id
-from services.quant_api.runtime_indexer.contracts import ManifestLookup, resolve_artifact_contract
-from services.quant_api.runtime_indexer.parsers import parser_for
+from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
 
 
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 6
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
@@ -40,32 +39,18 @@ class IndexedArtifact:
     kind: str
     name: str
     path: str
-    extension: str
     sizeBytes: int
     modifiedAt: str
-    status: str = "ready"
-    parser: str | None = None
     runId: str | None = None
     horizon: str | None = None
     rows: int | None = None
     dateStart: str | None = None
     dateEnd: str | None = None
-    schemaVersion: str | None = None
-    trustClass: str = "unclassified"
+    trustClass: str = UNCLASSIFIED
     validationStatus: str = "unverified"
-    freshnessStatus: str = "unknown"
-    staleReason: str | None = None
-    sourceTime: str | None = None
     manifestPath: str | None = None
-    contentHash: str | None = None
-    declaredKind: str | None = None
-    kindSource: str = "path_heuristic"
-    runIdSource: str | None = None
     producer: str | None = None
-    qualityStatus: str | None = None
-    dataAsOf: str | None = None
     upstreamPaths: list[str] = field(default_factory=list)
-    capabilities: list[str] = field(default_factory=lambda: ["metadata"])
     issues: list[dict] = field(default_factory=list)
     #: More than one when the entry stands for a directory of shards.
     fileCount: int = 1
@@ -172,7 +157,6 @@ class RuntimeIndexer:
             kind=_classify(f"{relative}/", directory.name),
             name=directory.name,
             path=relative,
-            extension="",
             sizeBytes=size,
             modifiedAt=_iso(modified),
             fileCount=len(files),
@@ -192,50 +176,29 @@ class RuntimeIndexer:
                 kind="unknown",
                 name=path.name,
                 path=relative,
-                extension=path.suffix.lower(),
                 sizeBytes=0,
                 modifiedAt="",
-                status="error",
-                issues=[{"code": "index_error", "message": str(exc), "recoverable": True}],
+                validationStatus="invalid",
+                issues=[{"code": "index_error", "message": f"读不到这个文件：{exc}", "recoverable": True}],
             )
-        declared_kind = _canonical_declared_kind(contract.declaredKind)
-        fallback_run_id = _run_id(relative)
         return IndexedArtifact(
             id=stable_id("artifact", relative),
-            kind=declared_kind or _classify(relative, path.name),
+            kind=_canonical_declared_kind(contract.kind) or _classify(relative, path.name),
             name=path.name,
             path=relative,
-            extension=path.suffix.lower(),
             sizeBytes=int(info.st_size),
             modifiedAt=_iso(info.st_mtime),
-            status=(
-                "error" if contract.validationStatus == "invalid"
-                else "partial" if contract.freshnessStatus == "stale"
-                else "ready"
-            ),
-            parser=parser_for(path)[0],
-            runId=contract.runId or fallback_run_id,
+            runId=contract.runId or _run_id(relative),
             horizon=contract.horizon or _horizon(relative),
             rows=contract.rows,
             dateStart=contract.dateStart,
             dateEnd=contract.dateEnd,
-            schemaVersion=contract.schemaVersion,
             trustClass=contract.trustClass,
             validationStatus=contract.validationStatus,
-            freshnessStatus=contract.freshnessStatus,
-            staleReason=contract.staleReason,
-            sourceTime=contract.sourceTime,
             manifestPath=contract.manifestPath,
-            contentHash=contract.contentHash,
-            declaredKind=contract.declaredKind,
-            kindSource="manifest" if declared_kind else "path_heuristic",
-            runIdSource="manifest" if contract.runId else "path_heuristic" if fallback_run_id else None,
             producer=contract.producer,
-            qualityStatus=contract.qualityStatus,
-            dataAsOf=contract.dataAsOf,
             upstreamPaths=contract.upstreamPaths,
-            capabilities=contract.capabilities,
-            issues=contract.contractIssues,
+            issues=contract.issues,
         )
 
     def filter(

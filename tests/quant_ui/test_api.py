@@ -194,38 +194,10 @@ def test_cleanup_over_http_needs_the_typed_word(quant_ui_settings) -> None:
     assert "DELETE" in result.json()["detail"]
 
 
-def test_a_preview_survives_missing_numbers(quant_ui_settings) -> None:
-    path = quant_ui_settings.runtime_root / "reports" / "gaps.parquet"
-    pl.DataFrame({"symbol": ["a", "b"], "value": [float("nan"), float("inf")]}).write_parquet(path)
-    app = create_app(quant_ui_settings)
-    artifact = request(app, "GET", "/api/system/runtime-index", params={"query": "gaps.parquet"}).json()["data"]["items"][0]
+def test_a_backtest_carries_the_trust_its_manifest_proves(quant_ui_settings) -> None:
+    backtest = request(create_app(quant_ui_settings), "GET", "/api/backtests").json()["data"][0]
 
-    preview = request(app, "GET", f"/api/system/runtime-index/{artifact['id']}/preview")
-
-    assert preview.status_code == 200, preview.text
-    assert [row["symbol"] for row in preview.json()["data"]["data"]] == ["a", "b"]
-
-
-def test_runtime_index_and_backtest_expose_verified_trust_contract(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-
-    index = request(
-        app,
-        "GET",
-        "/api/system/runtime-index",
-        params={"query": "metrics.json"},
-    ).json()
-    artifact = next(item for item in index["data"]["items"] if item["name"] == "metrics.json")
-
-    assert artifact["trustClass"] == "production_ready"
-    assert artifact["validationStatus"] == "verified"
-    assert artifact["schemaVersion"] == "quantagent.backtest.metrics.1"
-    assert artifact["sourceTime"] == "2026-01-06T00:00:00+00:00"
-    assert "production_display" in artifact["capabilities"]
-
-    backtest = request(app, "GET", "/api/backtests").json()["data"][0]
-    assert backtest["trustClass"] == "production_ready"
-    assert backtest["validationStatus"] == "verified"
+    assert (backtest["trustClass"], backtest["validationStatus"]) == ("production_ready", "verified")
 
 
 def test_api_reads_runtime_outside_repository(

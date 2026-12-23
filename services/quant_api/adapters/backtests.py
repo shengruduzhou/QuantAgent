@@ -126,7 +126,7 @@ class BacktestAdapter:
         runs: dict[str, Path] = {}
         described = [
             *(item for item in self.indexer.filter(kind="backtest") if item["name"] == "metrics.json"),
-            *(item for item in self.indexer.scan() if item["name"] == "summary.json" and item.get("status") != "error"),
+            *(item for item in self.indexer.scan() if item["name"] == "summary.json" and item["validationStatus"] != "invalid"),
         ]
         for artifact in described:
             path = safe_project_path(self.settings, artifact["path"])

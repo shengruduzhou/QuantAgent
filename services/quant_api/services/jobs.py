@@ -29,6 +29,7 @@ from services.quant_api.config import (
     safe_project_path,
 )
 from services.quant_api.events import EventBroker
+from services.quant_api.runtime_indexer.previews import tail_lines
 from services.quant_api.services.connections import CREDENTIAL_VARIABLES
 from services.quant_api.services.job_diagnostics import JobFailure, diagnose
 from services.quant_api.services.process_supervisor import (
@@ -1369,9 +1370,7 @@ class JobManager:
         path = safe_project_path(self.settings, record.logPath)
         if not path.exists():
             return []
-        from services.quant_api.runtime_indexer.parsers import parse_log
-
-        return list(parse_log(path, limit).get("data") or [])
+        return tail_lines(path, max(1, limit))
 
     def stream(self, job_id: str) -> Iterator[str]:
         position = 0
