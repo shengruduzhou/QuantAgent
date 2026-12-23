@@ -112,6 +112,18 @@ def test_a_security_missing_from_the_list_gets_no_row_unless_already_published()
     assert list(out["state"]) == ["FALSE", "UNKNOWN"]
 
 
+def test_the_register_judges_only_the_sessions_its_read_settles():
+    days = CAL.sessions[CAL.sessions >= "2026-12-21"][:3]
+    book = pd.DataFrame({"symbol": "000001.SZ", "trade_date": days, "is_st": [False, True, False],
+                         "quality_status": rule.UNCOMPARED, "registration": rule.REGISTRATION,
+                         "register_is_st": pd.Series([pd.NA] * 3, dtype="boolean")})
+    out = rule.compare(book, _truth(False, False, True), "2026-12-22")
+    assert list(out["quality_status"]) == [rule.CONFIRMED, rule.CONTRADICTED, rule.UNCOMPARED]
+    assert list(rule.wrong_rows(out)["trade_date"]) == [days[1]]
+    with pytest.raises(ValueError, match="no state"):
+        rule.compare(book, _truth(False), "2026-12-22")
+
+
 def test_lost_register_changes_are_counted():
     book = pd.DataFrame({"code": ["1", "2"], "change_date": [_day("2026-12-01")] * 2,
                          "name_before": ["a", "b"], "name_after": ["STa", "STb"]})

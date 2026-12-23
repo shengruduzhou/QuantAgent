@@ -148,3 +148,52 @@ stored read ever lost a change of the read before.
 3. **Which companies' names the replay may use.** Company name lists are stored for every
    company that became relevant by December. For the row of session s only those of the
    companies ENG_ST31 would have selected with the information of s are used.
+
+## Amendment A2 — 2026-12-24, after the result below was seen
+
+Clarifies what the code does; no replayed row depends on it.
+
+1. **Complete read.** A read must contain the changes of **every** earlier stored read, not
+   only of the one before. Otherwise two equally incomplete reads in a row would pass.
+2. **Shanghai and Beijing.** Conditions 1–4 and 6 are checked once for the run. Condition 5
+   and the "missing from the list" rule are checked on Shenzhen rows only; Shanghai and
+   Beijing rows are what ENG_ST31 computes.
+
+## Result — 2026-12-24 (code commit 07d7617)
+
+Register read of 2026-12-22, settled to 2026-12-21; 2,894 Shenzhen securities.
+Files: `runtime/archives/audits/cycle33/sz_fallback/replay_{rule,variants}/replay.json`.
+
+| | sessions | rows | wrong | no row | changes | on the day |
+|---|---|---|---|---|---|---|
+| all | 100 | 289,400 | 0 | 3 | 25 | 25 |
+| with a name list (the rule as it would run) | 20 | 57,880 | 0 | 3 | 9 | 9 |
+| without (announcements alone; the rule would refuse) | 80 | 231,520 | 0 | 0 | 16 | 16 |
+
+* **B1–B4 hold.** 99 interruptions were replayed, 90 of them ten sessions long. None shows a
+  wrong row, a contradiction at its start or a withdrawn row.
+* **N stays 10.** S/6 is 16 for all sessions. For the 20 sessions with a name list alone it
+  is **3**. The longest stretch without an error is the whole replay: 100 sessions, 20 with a list.
+* **Notices dated on the next session's day** added: every count is the same.
+* **What the method has to beat.** Carrying the last known state on gives a wrong row in 80 of
+  the 99 interruptions: median 10, at most 60 rows in ten sessions.
+* **Missed notices.** With every Shenzhen notice from 2026-11-24 on removed, the six later
+  changes all became UNKNOWN and no first-published row was wrong. If company names are kept
+  while notices are missing, later runs withdraw rows and contradict the past, which
+  conditions 4 and 5 refuse.
+* **Three rows without a state** (2026-12-03): the vendor's list of 2026-12-04 lacked 163
+  Shenzhen securities, almost all delisted. The three listed ones are not in the FRESH
+  panel, so the catch-up would have run.
+* **Timing of the sources.** Each of the six later changes appears first in the name list, and
+  first in the register read, of the morning **after** its session. A register read at 05:00
+  never contained that day's change, which supports §3's reading of "settled". No stored
+  read (21) lost a change.
+
+**What this does not show.**
+* 25 changes without a miss leave a 95% lower bound of 0.89 for the share caught; the nine
+  with a name list leave 0.72.
+* The comparison over the same period was already known to be free of errors (§2). The replay
+  adds the timing, not new securities or new notices.
+* 11 of the 20 interruptions that lie wholly within the name-list period contain no change.
+  The last change is from 2026-12-04.
+* Nothing about the annual-report season, nor about notices that cninfo dates back.

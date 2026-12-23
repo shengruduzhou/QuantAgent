@@ -59,7 +59,7 @@
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
-`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`；补救运行过时另有
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`st_register`；补救运行过时另有
 `auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
 
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
@@ -72,6 +72,16 @@
 - `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
   天数从生效表的那次读取算起，不从被拒绝的读取算起。
 - `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
+
+- `st_register`：深市 ST 登记落后于已公布交易日 WARN；后备在用 WARN（写明第几日 / 上限 10）；后备被拒绝、
+  登记恢复后未核对、面板里仍有核对出的错行 FAIL；已停用而开关仍开 WARN。
+
+**深市 ST 登记的限时后备（ENG_ST33，默认关闭）。** 规则见 DATA.md “ST / 风险警示证据”一节。
+- 开关：`configs/st_sz_backup.json`，`enabled` 为 true 且 `decision` 写明决定（谁、何时）才生效；经提交并入 main。
+- 运行：06:00 链照常每半小时问一次登记；全部失败后再做最后一次刷新，此时才允许用后备。
+  结果写 `runtime/data/u0/pit/_st_sz_backup/status.json`，拒绝时逐条列出原因，证据表保持原样。
+- 登记恢复后自动逐行核对。有不同：证据表已按登记更正；面板用
+  `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
 
 **面板过期的口径。** 只数交易日（`calendar_notices.sessions_behind`）：缺 1 个已发布交易日正常，缺 2 个起
 runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个
