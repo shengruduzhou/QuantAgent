@@ -80,8 +80,8 @@
    - `fusion.factor_ic_series` 常数因子截面：n=7 时得 5.6e-17（计入均值），n=8 时得 NaN。
    - `information_coefficient` 的 HAC t 按输入行顺序而非日期排序计算自协方差（非重叠 t 已按日期排序）。
    - 成本：`backtest/engine.py`/`CostModelConfig` 印花税固定 5 bps（2023-08-28 前少收 5 bps）；佣金 2.5/3.0 bps 并存；
-     冲击三处默认一致（10·√p bps），未见 100× 差异。`search-factor-fusion` 默认每单位换手 8 bps、模型比较 12 bps，
-     都低于 `cost_model` 的实际水平（往返约 27–32 bps）。做T 3 份涨跌停拷贝与 `market_rules` 不等价（无日期、920xxx）。
+     冲击三处默认一致（10·√p bps），未见 100× 差异。`search-factor-fusion` 默认对单边换手（Σ|Δw|/2）收 8 bps，
+     而一次往返的显式费用（11–16 bps）加每边 5–8 bps 滑点约 21–32 bps，净收益因此偏高；模型比较默认 12 bps。做T 3 份涨跌停拷贝与 `market_rules` 不等价（无日期、920xxx）。
 4. **持久化多重检验台账。** 规则与基线见 RESEARCH §3。未完成：非 RD 的 `synthesize_factors`（`--legacy-ga`）尚未入账；
    Stage-4 `ExperimentLedger`（无 CLI 调用方）与 `TrialLedger` 待统一；台账被截断或删除后仍能校验通过（计数可下降），需要外部高水位标记；
    RD-Agent `begin_run(planned_trials=0)` 并发时不预留，存在竞态。
