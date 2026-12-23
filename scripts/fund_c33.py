@@ -49,7 +49,7 @@ from quantagent.research.trial_ledger import (  # noqa: E402
 
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
 DATA, POWER = RUNTIME / "data", RUNTIME / "archives/audits/cycle33/fund_power"
-FUND = DATA / "u0/fundamentals/v2_20261223"
+FUND = DATA / "u0/fundamentals" / rules.TABLES
 DOC = REPO / "docs/research/preregistrations/FUND_C33_preregistration.md"
 SEAL_TESTS = REPO / "tests/research/test_fund_c33_runner.py"
 

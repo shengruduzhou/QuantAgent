@@ -46,7 +46,7 @@ from quantagent.research import fund_c33
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
-VERSION = "v5_20261224"
+VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
 
 

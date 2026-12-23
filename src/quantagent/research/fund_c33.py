@@ -20,6 +20,7 @@ from quantagent.data.ashare.industry_sw import industry_codes
 from quantagent.data.ashare.share_capital import shares_asof
 from quantagent.data.ashare.slow_characteristics import ITEMS
 
+TABLES = "v5_20261224"                         # version of the fundamentals tables, for their builder and for the runner
 LAST_DAY = pd.Timestamp("2025-08-29")          # nothing later is read, sections 3 and 8
 A_SHARE = r"(60|68)\d{4}\.SH|(00|30)\d{4}\.SZ"
 
