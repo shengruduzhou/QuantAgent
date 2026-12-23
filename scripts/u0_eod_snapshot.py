@@ -362,9 +362,10 @@ def _ledger() -> tuple[list[dict], list[dict]]:
             entry = json.loads(line)
             if entry["rule"] != eod_reconcile.RULE_ID:
                 raise ValueError(f"an entry of {entry['rule']}")
-            if "refused" not in entry:
+            if "refused" not in entry:                          # a refusal quotes the date as it was typed
                 eod_reconcile.judge(entry)                      # needs every field a verdict rests on
-            entries.append({**entry, "session": str(pd.Timestamp(entry["session"]).date())})
+                entry["session"] = str(pd.Timestamp(entry["session"]).date())
+            entries.append(entry)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             damaged.append({"line": number, "error": f"{type(exc).__name__}: {exc}", "starts": line[:120].decode("utf-8", "replace")})
     return entries, damaged
@@ -425,11 +426,18 @@ def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -
 
 
 @functools.lru_cache(maxsize=1)                   # neighbouring sessions share a window
-def _staged(staging: Path) -> tuple[pd.DataFrame, frozenset[str]]:
-    """(TickFlow bars, every name the vendor answered for, with rows or explicitly without)."""
+def _staged(staging: Path) -> tuple[pd.DataFrame, pd.Series]:
+    """(TickFlow bars, when each name was answered for in CST; NaT when that is not recorded).
+
+    The time stands in the bars themselves, for an answer without rows in the ledger.
+    """
     ledger = pd.read_csv(staging.with_name(f"{staging.name}_ledger.csv"))
+    ledger = ledger[ledger["retry_class"].isin(["OK", "EMPTY"])].drop_duplicates("symbol", keep="last")
     bars = load_partitions(staging)
-    return bars, frozenset(ledger.loc[ledger["retry_class"].isin(["OK", "EMPTY"]), "symbol"]) | set(bars["symbol"])
+    asked = {**dict(zip(ledger["symbol"], ledger["recorded_at"])),
+             **bars.assign(retrieved_at=bars["retrieved_at"].fillna("")).groupby("symbol")["retrieved_at"].min()}
+    times = pd.to_datetime(pd.Series(asked, dtype=object), utc=True, errors="coerce", format="ISO8601")
+    return bars, times.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
 
 
 def measure(session: pd.Timestamp, staging: Path) -> dict:
@@ -438,7 +446,10 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     if not start < session <= end:
         # Names without a bar would look absent from TickFlow, and a failure is permanent.
         raise SystemExit(f"{staging.name} does not cover {session.date()} and the session before it")
-    bars, asked = _staged(staging)
+    bars, answered = _staged(staging)
+    # The vendor may not have had the session's bar yet: such a name counts as not fetched.
+    asked = set(answered.index[answered >= closing_list_window(session, open_sessions())[0]])
+    bars = bars[bars["symbol"].isin(asked)]
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
     manifest = json.loads((_root() / "published" / f"{session.date()}" / "manifest.json").read_text())
@@ -446,7 +457,7 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
         *load_published(session), bars, asked, instruments=instruments,
         missing=manifest["validation"]["missing_live"],
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
-    return {**result, "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
+    return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
 
 
 def measure_again(entry: dict) -> dict | None:
@@ -466,21 +477,25 @@ def _append(record: dict) -> None:
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
-    """Every run leaves a ledger line: a result, or the reason why nothing was judged."""
-    session, bars = pd.Timestamp(args.session), Path(args.bars).resolve()
+    """Every run that ends leaves a ledger line: a result, or the reason why nothing was judged."""
+    bars = Path(args.bars).resolve()
     at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     try:
-        sessions = open_sessions()
+        session, sessions = pd.Timestamp(dt.date.fromisoformat(args.session)), open_sessions()
         opens, closes = closing_list_window(session, sessions)
         if closing_instrument_list(session, sessions)[1] is None and dt.datetime.now(CST).replace(tzinfo=None) < closes:
             raise SystemExit(f"the instrument list of {opens} is not here yet: it dates the day's new listings, "
                              "and a failure is permanent")
+        run = bars.with_name(f"{bars.name}_run_manifest.json")
+        remaining = json.loads(run.read_text())["remaining"] if run.exists() else "an unknown number of"
+        if remaining != 0:
+            raise SystemExit(f"{bars.name} is not fetched completely: {remaining} names remain")
         result = {**measure(session, bars), "at": at}
     except (SystemExit, Exception) as exc:  # noqa: BLE001 - recorded, whatever it was
         reason = redact(str(exc) if isinstance(exc, SystemExit) else f"{type(exc).__name__}: {exc}")
-        _append({"rule": eod_reconcile.RULE_ID, "session": str(session.date()), "refused": reason,
+        _append({"rule": eod_reconcile.RULE_ID, "session": args.session, "refused": reason,
                  "bars": str(bars), "at": at})
-        print(f"NOT JUDGED {session.date()}: {reason}")
+        print(f"NOT JUDGED {args.session}: {reason}")
         return 4
     _append(result)
     state = acceptance_state()
@@ -516,7 +531,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     capture = sub.add_parser("capture")
     capture.add_argument("--allow-network", action="store_true")
-    capture.add_argument("--session", default=None, help="default: today in Shanghai")
+    capture.add_argument("--session", type=dt.date.fromisoformat, default=None, help="default: today in Shanghai")
     capture.add_argument("--from-raw", default=None, help="validate a stored capture instead of calling the vendor")
     capture.set_defaults(func=cmd_capture)
     reconcile = sub.add_parser("reconcile")

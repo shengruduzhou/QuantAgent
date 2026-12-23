@@ -66,7 +66,7 @@ from quantagent.data.ashare.acquire import (  # noqa: E402
 from quantagent.data.ashare.contracts import QUALITY_SUSPECT, SourceBoundary  # noqa: E402
 from quantagent.data.ashare.eod_reconcile import align_to_tickflow  # noqa: E402
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
-from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_RATE_LIMITED  # noqa: E402
+from quantagent.data.ashare.http import RETRY_EMPTY, RETRY_PERMANENT, RETRY_RATE_LIMITED  # noqa: E402
 from quantagent.data.ashare.sources import TickFlowSource  # noqa: E402
 from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume, history_end, load_history  # noqa: E402
 from quantagent.data.ashare.symbols import SymbolError, identify  # noqa: E402
@@ -91,7 +91,7 @@ JST = dt.timezone(dt.timedelta(hours=9))
 RESERVED_JST = (dt.time(5, 45), dt.time(13, 10))
 #: Other TickFlow users; the worker yields while one of them runs.
 QUOTA_OWNERS = ("catchup_panel_chunked.py", "catchup_supervisor.sh", "fresh_blind_daily.py",
-                "update_market_panel_daily.py")
+                "partial_bar_guard.py")
 
 
 def in_reserved_window(now: dt.datetime) -> bool:
@@ -236,9 +236,13 @@ def cmd_fetch(args: argparse.Namespace) -> int:
           f"budget {budget:.0f} min · {stats}", flush=True)
     report = worker.run(order, max_minutes=budget)
     done = completed_symbols(staging)
+    ledger = staging.parent / f"{staging.name}_ledger.csv"
+    last = pd.read_csv(ledger).groupby("symbol")["retry_class"].last() if ledger.exists() else pd.Series(dtype=str)
+    # Without rows, or refused for good: answered, so nothing remains to be asked.
+    settled = done | set(last.index[last.isin([RETRY_EMPTY, RETRY_PERMANENT])])
     payload = {"command": "u0_extend_panel fetch", "window": [str(OVERLAP_START.date()), str(through.date())],
                "universe": len(symbols), **stats, "partitions_on_disk": len(done & set(symbols)),
-               "remaining": len(set(symbols) - done), "order_seed": ORDER_SEED,
+               "remaining": len(set(symbols) - settled), "order_seed": ORDER_SEED,
                "per_minute": args.per_minute, **report.as_dict()}
     write_run_manifest(staging.parent / f"{staging.name}_run_manifest.json", payload)
     print(json.dumps(payload, indent=2, ensure_ascii=False))

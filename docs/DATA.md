@@ -122,14 +122,16 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `limits_unchecked`，对账时改与 TickFlow 上一根有成交的收盘价比较，不等为不通过，无可比者当日不算全量。
   两家涨跌停价一致本身**不能**证明昨收正确。
 - **对账**：`docs/research/preregistrations/ENG_EOD4_preregistration.md`：连续 20 个交易日全量通过才
-  `ACCEPTED`，其后任一日不通过或缺日立即终止。状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同（`u0_eod_snapshot.py status`）。
+  `ACCEPTED`，其后任一日不通过或不全量即终止（不全量的一日日后以全量通过则恢复）。状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同（`u0_eod_snapshot.py status`）。
   其后补取的证券会改变重新对账的结果，因此同一日后来的全量通过取代先前的通过；不通过永久有效。
   即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，
   并逐只写 `SourceBoundary`。20 日全过只说明日失败率 < 13.9%，且一致只证明忠实复制，不证明两家共同的上游正确。
   `status` 另给出最近一次对账的交易日；落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。
   **上市首日**：TickFlow 清单要到下一交易日 05:00 CST 才列出新股，当晚的采集无从得知，当晚取得的清单也不算收盘清单。
   收盘清单（次日 05:00–09:00 CST）注明当日上市、TickFlow 此前无成交、采集也没有问过的证券列入 `first_day_only_in_tickflow`，不算不通过；面板的首日 K 线取自 TickFlow。其余只有 TickFlow 有的一律不通过。
-  上市日为该日而未取 K 线的证券使当日不算全量。`reconcile` 每次运行都在台账留一行，拒绝对账也留理由（`status` 的 `not_judged`）。
+  上市日为该日而未取 K 线的证券使当日不算全量。`reconcile` 正常结束即在台账留一行，拒绝对账也留理由（`status` 的 `not_judged`）。
+  **何时取数**：某日的 K 线须在下一交易日 05:00 CST 之后取得（工作日实为 13:10 JST 起），更早取得的证券对该日等同未取，且续跑不会重取；
+  当晚就开始的窗口因此只能用于更早的交易日。取数未完成（运行清单 `remaining` 不为 0）时拒绝对账。
   **起算日**：2026-12-22 永远不可能是全量日（12-23 05:00–09:00 CST 之间没有取得标的清单）。2026-12-23 只是最早可能的起点：
   还需要 12-24 05:00–09:00 CST 取得的清单，以及深交所停牌登记读到 12-23 当日；该登记现有九个月未读，每次运行读三个月，
   读到之前任何一日都不是全量，读到之后可重新对账补上。

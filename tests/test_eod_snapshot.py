@@ -839,6 +839,12 @@ def test_presence_is_compared_both_ways(pair):
     assert compare(pair, bars[bars["trade_date"].lt(SESSION)])["passed"] is False
 
 
+def test_comparing_nothing_is_missing_data_not_a_failure(pair):
+    result = compare(pair, asked={"603360.SH"}, bars=pair[1][pair[1]["symbol"].eq("603360.SH")])     # a halted name
+    assert result["compared"] == 0 and result["passed"]
+    assert "nothing compared" in result["not_full"] and not result["full"]
+
+
 def _listed(pair, symbol="688900.SH", listing="2026-12-22"):
     """``symbol`` trades in TickFlow only; the closing list dates its listing. Zero-volume
     rows precede it, as they do for the BSE's new names."""
@@ -1072,14 +1078,20 @@ def test_a_halved_previous_close_fails(pair):
     assert compare(pair)["limits_unchecked"] == compare(pair)["prev_close_off_limits"] == []
 
 
+NEXT_DAY = "2026-12-23T06:00:00+00:00"
+
+
 # -- reconcile command ------------------------------------------------------
-def _staging(script, name, bars):
+def _staging(script, name, bars, remaining=0):
+    """A window fetched at 14:00 CST on 12-23, the day after the session."""
     staging = script.U0 / "bars" / name
     staging.mkdir(parents=True)
-    for symbol, frame in bars.groupby("symbol"):
+    for symbol, frame in bars.assign(retrieved_at=NEXT_DAY).groupby("symbol"):
         frame.to_parquet(staging / f"sym_{symbol.replace('.', '_')}.parquet")
-    pd.DataFrame({"symbol": list(EXPECTED), "retry_class": "OK"}).to_csv(
+    pd.DataFrame({"symbol": list(EXPECTED), "retry_class": "OK", "recorded_at": NEXT_DAY}).to_csv(
         staging.with_name(f"{name}_ledger.csv"), index=False)
+    if remaining is not None:
+        staging.with_name(f"{name}_run_manifest.json").write_text(json.dumps({"remaining": remaining}))
     return staging
 
 
@@ -1157,6 +1169,74 @@ def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsy
     assert run(script, monkeypatch, "status") == 5
     assert script.acceptance_state()["damaged_lines"][0]["line"] == 2
     assert script.passing_sessions([SESSION]) == {}
+
+
+def _rows_of(staging, symbol, **changes):
+    path = staging / f"sym_{symbol.replace('.', '_')}.parquet"
+    frame = pd.read_parquet(path)
+    if changes.pop("without_session", False):
+        frame = frame[frame["trade_date"].lt(SESSION)]
+    frame.assign(**changes).to_parquet(path)
+
+
+@pytest.mark.parametrize("remaining", [1, None])
+def test_a_window_still_being_fetched_is_not_judged(script, monkeypatch, pair, remaining):
+    """Only a halted name was there: nothing compared, and the later complete window could not repair it."""
+    argv, staging = _reconciled(script, monkeypatch, pair)
+    script._ledger_path().unlink()
+    run_manifest = staging.with_name(f"{staging.name}_run_manifest.json")
+    run_manifest.write_text(json.dumps({"remaining": remaining})) if remaining else run_manifest.unlink()
+    assert run(script, monkeypatch, *argv) == 4
+    assert "is not fetched completely" in script._ledger()[0][0]["refused"]
+    run_manifest.write_text(json.dumps({"remaining": 0}))
+    assert run(script, monkeypatch, *argv) == 0 and set(script.passing_sessions([SESSION])) == {SESSION}
+
+
+@pytest.mark.parametrize("when", ["2026-12-22T20:59:59+00:00", None])                   # 04:59:59 CST; not recorded
+def test_bars_fetched_before_the_next_morning_count_as_not_fetched(script, monkeypatch, pair, when):
+    """TickFlow did not have the day's bar yet: four such names failed E3 for good."""
+    argv, staging = _reconciled(script, monkeypatch, pair)
+    script._ledger_path().unlink()
+    early = sorted(pair[0].bars["symbol"])[:6]
+    whole = {symbol: (staging / f"sym_{symbol.replace('.', '_')}.parquet").read_bytes() for symbol in early}
+    for symbol in early:
+        _rows_of(staging, symbol, retrieved_at=when, without_session=True)
+    (staging / f"sym_{early[0].replace('.', '_')}.parquet").write_bytes(whole[early[0]])
+    _rows_of(staging, early[0], retrieved_at=when, close=1.0)                           # a bar still in progress
+    script._staged.cache_clear()
+    assert run(script, monkeypatch, *argv) == 0
+    entry = script._ledger()[0][0]
+    assert entry["fetched_too_early"] == entry["not_fetched"] == early and entry["only_snapshot"] == []
+    assert "names not fetched" in entry["not_full"]
+    for symbol, content in whole.items():                                               # fetched again later
+        (staging / f"sym_{symbol.replace('.', '_')}.parquet").write_bytes(content)
+    script._staged.cache_clear()
+    assert run(script, monkeypatch, *argv) == 0 and set(script.passing_sessions([SESSION])) == {SESSION}
+
+
+def test_an_empty_answer_counts_from_the_time_in_the_ledger(script, pair):
+    name = "tickflow_ext_20260720_20261222"
+    staging = _staging(script, name, pair[1][pair[1]["symbol"].ne("600519.SH")])
+    path = staging.with_name(f"{name}_ledger.csv")
+    ledger = pd.read_csv(path)
+    ledger.loc[ledger["symbol"].eq("600519.SH"), ["retry_class", "recorded_at"]] = ["EMPTY", "2026-12-22T09:00:00+00:00"]
+    ledger.to_csv(path, index=False)
+    answered = script._staged(staging)[1]
+    assert answered["600519.SH"] == pd.Timestamp("2026-12-22 17:00")
+    assert answered.drop("600519.SH").eq(pd.Timestamp("2026-12-23 14:00")).all()
+
+
+@pytest.mark.parametrize("typed", ["2026-12-22 10:00", "yesterday"])
+def test_a_session_that_is_not_a_plain_date_is_refused_with_a_ledger_line(script, monkeypatch, capsys, pair, typed):
+    argv, staging = _reconciled(script, monkeypatch, pair)
+    assert run(script, monkeypatch, "reconcile", "--session", typed, "--bars", staging) == 4
+    entries, damaged = script._ledger()
+    assert damaged == [] and entries[1]["session"] == typed and "Invalid isoformat" in entries[1]["refused"]
+    assert set(script.passing_sessions([SESSION])) == {SESSION}
+    capsys.readouterr()
+    assert run(script, monkeypatch, "status") == 0
+    with pytest.raises(SystemExit):                                                     # was: "not a trading session"
+        run(script, monkeypatch, "capture", "--session", typed)
 
 
 def test_a_session_the_calendar_ends_with_is_not_judged(script, monkeypatch, pair):
@@ -1248,7 +1328,7 @@ def test_a_forged_line_is_not_admitted_against_the_real_files(script, monkeypatc
     wrong = pair[1].copy()
     wrong.loc[today(wrong, "600519.SH"), "close"] += 0.01
     path.write_text(honest)                                        # says: no price mismatch
-    wrong[wrong["symbol"].eq("600519.SH")].to_parquet(staging / "sym_600519_SH.parquet")
+    wrong[wrong["symbol"].eq("600519.SH")].assign(retrieved_at=NEXT_DAY).to_parquet(staging / "sym_600519_SH.parquet")
     script._staged.cache_clear()
     assert script.passing_sessions([SESSION]) == {}
 

@@ -162,10 +162,9 @@ def _limits_and_names(evidence: pd.DataFrame, instruments: pd.DataFrame | None) 
 def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
     """(verdict per criterion, why the session is not full), from the recorded lists and counts only."""
     listed, register = entry["halted"], entry["register"]
-    compared = entry["compared"] > 0
     checks = {
-        "E1_prices": compared and not entry["price_mismatch"],
-        "E2_quantities": compared and len(entry["quantity_mismatch"]) <= MAX_QUANTITY_MISMATCHES,
+        "E1_prices": not entry["price_mismatch"],
+        "E2_quantities": len(entry["quantity_mismatch"]) <= MAX_QUANTITY_MISMATCHES,
         # Only the closing list tells a new listing from a lost name; without it the session is not full.
         "E3_presence": not (entry["only_tickflow"] and entry["closing_list"]) and len(entry["only_snapshot"]) <= MAX_ABSENT_IN_TICKFLOW,
         "E4_halts": not entry["halted_with_bar"] and all(
@@ -177,7 +176,7 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
         "E7_risk_marks": not entry["risk_mark_mismatch"],
     }
     needed = {
-        "nothing compared": compared,
+        "nothing compared": entry["compared"] > 0,
         "no closing list": entry["closing_list"],
         "names not fetched": len(entry["not_fetched"]) <= MAX_NOT_FETCHED and (
             entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]),

@@ -237,6 +237,21 @@ def test_fetch_is_paced_without_sdk_retries_and_ends_before_the_catch_up(fetchin
         run("--allow-network", "--per-minute", "9")
 
 
+@pytest.mark.parametrize("answer,remaining", [("EMPTY", 0), ("PERMANENT", 0), ("TRANSIENT", 1)])
+def test_a_fetch_is_complete_when_every_name_was_answered(fetching, ext, monkeypatch, answer, remaining):
+    run, _, _ = fetching
+    good = ext.TickFlowSource.daily_bars
+
+    def daily_bars(self, symbol, start, end):
+        return good(self, symbol, start, end) if symbol == "600519.SH" else SourceResult(
+            pd.DataFrame(), "tickflow", "x", answer, "now", 0)
+
+    monkeypatch.setattr(ext.TickFlowSource, "daily_bars", daily_bars)
+    assert run("--allow-network") == (75 if remaining else 0)
+    manifest = next((ext.U0 / "bars").glob("*_run_manifest.json"))
+    assert json.loads(manifest.read_text())["remaining"] == remaining
+
+
 def test_fetch_waits_while_another_quota_owner_runs(fetching, ext, monkeypatch):
     run, asked, _ = fetching
     owners, waits = ["fresh_blind_daily.py", None, None], []
@@ -290,6 +305,8 @@ def test_a_running_catch_up_is_recognised_in_the_process_table(ext, tmp_path):
         (tmp_path / pid).mkdir()
         (tmp_path / pid / "cmdline").write_bytes(argv)
     assert ext.quota_owner_running(tmp_path) == "catchup_panel_chunked.py"
+    (tmp_path / "102/cmdline").write_bytes(b"python3\0scripts/partial_bar_guard.py")
+    assert ext.quota_owner_running(tmp_path) == "partial_bar_guard.py"
     (tmp_path / "102/cmdline").write_bytes(b"vim\0notes.txt")
     assert ext.quota_owner_running(tmp_path) is None
 
