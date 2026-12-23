@@ -300,6 +300,7 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
         if clock:                           # do not spend requests on a capture that must be refused
             raise eod.SnapshotRefused(clock)
     expected, reference, previous, universe, problems = expected_universe(session, sessions)
+    failures: list[str] = []
     if args.from_raw:
         raw.append(Path(args.from_raw).resolve())
         parts = read_raw(raw[0])
@@ -307,13 +308,14 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
         parts, failures = eod.TencentEodSource().capture(expected)
         raw.append(write_raw(parts, session, failures))
         universe["failed_requests"] = failures
-        if not parts:
-            problems = [*problems, *failures]
     if problems:
-        raise eod.SnapshotRefused(problems)
-    snapshot = eod.build_snapshot(parts, session, expected=expected, reference=reference,
-                                  status=status_evidence(session, previous),
-                                  share_history=load_history(U0))
+        raise eod.SnapshotRefused([*problems, *failures])
+    try:
+        snapshot = eod.build_snapshot(parts, session, expected=expected, reference=reference,
+                                      status=status_evidence(session, previous),
+                                      share_history=load_history(U0))
+    except eod.SnapshotRefused as exc:
+        raise eod.SnapshotRefused([*exc.reasons, *failures], exc.report) from exc
     folder = publish(snapshot, session, raw[0], universe)
     report = snapshot.report
     print(json.dumps({"published": str(folder), "session": report["session"], "states": report["states"],

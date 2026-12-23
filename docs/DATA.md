@@ -73,6 +73,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **快照**：`scripts/u0_eod_snapshot.py capture`，腾讯 `qt.gtimg.cn` 每请求 400 只，全市场约 16 个请求、9 秒。
   产物 `u0/eod_snapshots/published/<交易日>/{daily_bars,security_evidence}.parquet + manifest.json`，发布后不可变，
   重跑只校验哈希。原始响应**先**存 `captures/<交易日>/<时刻>/` 再判断；一个批次失败不影响其余批次，沉默的代码再问一次。
+  600 秒后不再发起请求（cron 在 900 秒强制结束）：先存已得到的应答，再按完整率判定，拒绝记录写明未问的代码数。
 - **拒绝发布**（`refused/*.json` 列出全部原因，程序崩溃也留记录）：非当日或 16:20 CST 之前采集；行情时间戳不在当日 15:30
   之后；完整率 < 99.5% 或任一板块 < 98%（一个丢失的批次 = 7%，整个北交所 = 6%）；任一（响应, 板块）的成交量单位无法由
   `amount/volume ∈ [low, high]` 证明；重复字段互相矛盾（版式变化）；标的清单早于上一交易日；上一发布日文件损坏。

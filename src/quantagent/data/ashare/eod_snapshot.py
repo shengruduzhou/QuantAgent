@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -44,6 +45,10 @@ from quantagent.data.ashare.units import VOLUME_SCALE_CANDIDATES, implied_vwap_i
 SOURCE = "tencent"
 ENDPOINT = "https://qt.gtimg.cn/q="
 BATCH_SIZE = 400
+#: No request starts later than this, so that the answers are stored before the cron
+#: line kills the run at 900 s. The last request may add about 100 s (four 20 s
+#: timeouts and their back-off); a whole normal evening takes 9 s.
+MAX_CAPTURE_SECONDS = 600.0
 #: 400 quotes are about 240 KB.
 MAX_RESPONSE_BYTES = 4 << 20
 
@@ -168,20 +173,26 @@ class TencentEodSource:
         """(answers, failed requests). Every code left unanswered is asked once more.
 
         A failed request does not stop the others: what the vendor did answer is
-        evidence of a session that cannot be asked for again tomorrow.
+        evidence of a session that cannot be asked for again tomorrow. For the same
+        reason requesting ends after ``MAX_CAPTURE_SECONDS``.
         """
+        deadline = time.monotonic() + MAX_CAPTURE_SECONDS
         codes = sorted({identify(s).tencent_code for s in symbols})
-        parts, failures = self._batches(codes)
+        parts, failures = self._batches(codes, deadline)
         answered = {code for part in parts for code in split_payload(part.body)}
         missing = [c for c in codes if c not in answered]
         if missing:
-            more, again = self._batches(missing)
+            more, again = self._batches(missing, deadline)
             parts, failures = parts + more, failures + again
         return parts, failures
 
-    def _batches(self, codes: Sequence[str]) -> tuple[list[RawPart], list[str]]:
+    def _batches(self, codes: Sequence[str], deadline: float) -> tuple[list[RawPart], list[str]]:
         parts, failures = [], []
         for start in range(0, len(codes), BATCH_SIZE):
+            if time.monotonic() > deadline:
+                failures.append(f"{len(codes) - start} codes from {codes[start]} not asked: "
+                                f"no request starts after {MAX_CAPTURE_SECONDS:.0f} s")
+                break
             outcome, part = self.fetch(codes[start:start + BATCH_SIZE])
             if part is None:
                 failures.append(f"{len(codes[start:start + BATCH_SIZE])} codes from {codes[start]}: "

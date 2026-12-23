@@ -561,6 +561,40 @@ def test_no_stored_error_text_contains_a_credential(script, monkeypatch, capsys)
     assert fake not in capsys.readouterr().out
 
 
+def _slow(monkeypatch, vendor, seconds):
+    """Every failing request of ``vendor`` takes ``seconds`` on a fake clock."""
+    clock, answer = [0.0], vendor.get
+
+    def get(url, **kwargs):
+        outcome = answer(url, **kwargs)
+        clock[0] += 1.0 if outcome.ok else seconds
+        return outcome
+
+    vendor.get = get
+    monkeypatch.setattr(eod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(eod, "BATCH_SIZE", 1)
+    return clock
+
+
+@pytest.mark.parametrize("good,seconds", [(5, 53.0), (7, 97.0)])        # throttled (501); timing out
+def test_a_stalled_vendor_ends_in_time_to_store_the_answers(script, monkeypatch, good, seconds):
+    vendor = Vendor(*["all"] * good, *["fail"] * 99)
+    clock = _slow(monkeypatch, vendor, seconds)
+    _online(script, monkeypatch, vendor)
+    assert run(script, monkeypatch, "capture", "--allow-network") == 4
+    assert 600 < clock[0] < 700                                 # the cron line kills the run at 900 s
+    assert len(captured_codes(script)) == good
+    record = refusals(script)[0]
+    assert record["raw_capture"] and any("no request starts after 600 s" in r for r in record["reasons"])
+
+
+def test_a_vendor_that_never_answers_leaves_a_record(script, monkeypatch):
+    _online(script, monkeypatch, Vendor(*["fail"] * 9))
+    assert run(script, monkeypatch, "capture", "--allow-network") == 4
+    assert refusals(script)[0]["reasons"][0] == "no quote rows in the payload"
+    assert any("TRANSIENT reset" in r for r in refusals(script)[0]["reasons"])
+
+
 def test_a_lost_batch_keeps_the_rest_of_the_evening(script, monkeypatch):
     monkeypatch.setattr(eod, "BATCH_SIZE", 10)
     _online(script, monkeypatch, Vendor("all", "fail", "all", *["fail"] * 9))
