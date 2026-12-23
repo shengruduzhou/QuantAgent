@@ -527,6 +527,20 @@ def test_a_name_missing_on_two_evenings_stays_in_the_universe(script, monkeypatc
         assert report["missing_live"] == gone
 
 
+def test_a_name_an_older_manifest_only_calls_vanished_is_carried(script, monkeypatch):
+    """2026-12-22 as published: 920305.BJ in ``vanished``, ``missing_live`` empty."""
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    path = script._root() / "published/2026-12-22/manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["validation"].update(missing_live=[], vanished={"000016.SZ": "DELISTED", "920305.BJ": "DELISTED"})
+    path.write_text(json.dumps(manifest))
+    expected, *_ = script.expected_universe(pd.Timestamp("2026-12-23"), script.open_sessions())
+    assert "920305.BJ" in expected
+    with pytest.raises(eod.SnapshotRefused) as caught:
+        build(expected=expected)
+    assert caught.value.report["missing_live"] == {"920305.BJ": "DELISTED"}         # 000016.SZ has a date
+
+
 def test_no_stored_error_text_contains_a_credential(script, monkeypatch, capsys):
     fake = "tk-madeup-0123456789"
     monkeypatch.setenv("TICKFLOW_API_KEY", fake)

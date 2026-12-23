@@ -145,7 +145,8 @@ def expected_universe(session: pd.Timestamp, sessions: pd.DatetimeIndex
     elif before:
         evidence = load_published(before[-1])[1]
         manifest = json.loads((_root() / "published" / f"{before[-1].date()}" / "manifest.json").read_text())
-        carried = set(manifest["validation"]["missing_live"])
+        # `vanished` too: in the 2026-12-22 manifest `missing_live` leaves undated names out.
+        carried = {*manifest["validation"]["missing_live"], *(manifest["validation"]["vanished"] or ())}
     if evidence is not None:
         reference, origin = set(evidence["symbol"]), f"published {before[-1].date()}"
     else:
