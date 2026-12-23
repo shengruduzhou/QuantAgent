@@ -205,7 +205,8 @@ def status_evidence(session: pd.Timestamp, previous: pd.DataFrame | None) -> eod
     return eod.StatusEvidence(delisting_dates(), halt_register(session), frozenset(halted))
 
 
-def write_raw(parts: list[eod.RawPart], session: pd.Timestamp, failures: list[str] = ()) -> Path:
+def write_raw(parts: list[eod.RawPart], session: pd.Timestamp, failed: list[str] = (),
+              healed: list[str] = ()) -> Path:
     folder = _root() / "captures" / f"{session.date()}" / f"{dt.datetime.now(CST):%H%M%S}"
     tmp = folder.with_name(f".{folder.name}.tmp-{os.getpid()}")
     tmp.mkdir(parents=True)
@@ -216,20 +217,21 @@ def write_raw(parts: list[eod.RawPart], session: pd.Timestamp, failures: list[st
         entries.append({"file": name, "sha256": hashlib.sha256(part.body).hexdigest(), "bytes": len(part.body),
                         "requested": list(part.requested), "retrieved_at": part.retrieved_at})
     _dump({"source": eod.SOURCE, "source_endpoint": eod.ENDPOINT, "encoding": "gbk",
-           "failed_requests": list(failures), "parts": entries},
+           "failed_requests": list(failed), "healed_requests": list(healed), "parts": entries},
           tmp / "manifest.json")
     os.rename(tmp, folder)
     return folder
 
 
-def read_raw(folder: Path) -> list[eod.RawPart]:
-    parts = []
-    for entry in json.loads((folder / "manifest.json").read_text())["parts"]:
+def read_raw(folder: Path) -> tuple[list[eod.RawPart], list[str], list[str]]:
+    """(answers, failed requests, healed ones). Captures without a healed list count those as failed."""
+    parts, manifest = [], json.loads((folder / "manifest.json").read_text())
+    for entry in manifest["parts"]:
         body = gzip.decompress((folder / entry["file"]).read_bytes())
         if hashlib.sha256(body).hexdigest() != entry["sha256"]:
             raise eod.SnapshotRefused([f"{folder / entry['file']} does not match its recorded hash"])
         parts.append(eod.RawPart(body, tuple(entry.get("requested", ())), entry["retrieved_at"]))
-    return parts
+    return parts, manifest.get("failed_requests", []), manifest.get("healed_requests", [])
 
 
 def publish(snapshot: eod.Snapshot, session: pd.Timestamp, raw: Path, universe: dict) -> Path:
@@ -308,14 +310,13 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
         if clock:                           # do not spend requests on a capture that must be refused
             raise eod.SnapshotRefused(clock)
     expected, reference, previous, universe, problems = expected_universe(session, sessions)
-    failures: list[str] = []
     if args.from_raw:
         raw.append(Path(args.from_raw).resolve())
-        parts = read_raw(raw[0])
     else:
-        parts, failures = eod.TencentEodSource().capture(expected)
-        raw.append(write_raw(parts, session, failures))
-        universe["failed_requests"] = failures
+        parts, *requests = eod.TencentEodSource().capture(expected)
+        raw.append(write_raw(parts, session, *requests))
+    parts, failures, healed = read_raw(raw[0])
+    universe.update(failed_requests=failures, healed_requests=healed)
     if problems:
         raise eod.SnapshotRefused([*problems, *failures])
     try:
@@ -324,6 +325,8 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
                                       share_history=load_history(U0))
     except eod.SnapshotRefused as exc:
         raise eod.SnapshotRefused([*exc.reasons, *failures], exc.report) from exc
+    if failures:            # nothing is published, so a later run of the evening can still succeed
+        raise eod.SnapshotRefused(failures, snapshot.report)
     folder = publish(snapshot, session, raw[0], universe)
     report = snapshot.report
     print(json.dumps({"published": str(folder), "session": report["session"], "states": report["states"],

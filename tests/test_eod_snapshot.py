@@ -17,6 +17,7 @@ BODY = (REPO / "tests/fixtures/eod_snapshot/tencent_quotes_20261222.gbk.txt").re
 SESSION = pd.Timestamp("2026-12-22")
 AFTER_CLOSE = "2026-12-22T08:40:00+00:00"            # 16:40 CST
 CODES = tuple(eod.split_payload(BODY))
+SOURCE = eod.TencentEodSource
 #: 301639.SZ answers "not listed" and 920305.BJ "delisted", neither with a date.
 UNDATED = {"301639.SZ": "NOT_LISTED", "920305.BJ": "DELISTED"}
 EXPECTED = {s: "" for s in (c[2:] + "." + c[:2].upper() for c in CODES) if s not in UNDATED}
@@ -342,19 +343,19 @@ def test_the_vendor_client_refuses_redirects_and_unbounded_bodies(monkeypatch):
 
 def test_a_silent_code_is_asked_for_once_more():
     vendor = Vendor({"sh600519"})
-    parts, failures = eod.TencentEodSource(vendor).capture(EXPECTED)
-    assert vendor.requests[1:] == [["sh600519"]] and failures == []
+    parts, *failures = eod.TencentEodSource(vendor).capture(EXPECTED)
+    assert vendor.requests[1:] == [["sh600519"]] and failures == [[], []]
     assert "sh600519" in eod.split_payload(parts[1].body)
 
 
 def test_one_failed_request_does_not_lose_the_others(monkeypatch):
     monkeypatch.setattr(eod, "BATCH_SIZE", 10)
     vendor = Vendor("all", "fail")
-    parts, failures = eod.TencentEodSource(vendor).capture(EXPECTED)
-    assert len(failures) == 1 and "TRANSIENT reset" in failures[0]
+    parts, failures, healed = eod.TencentEodSource(vendor).capture(EXPECTED)
+    assert failures == [] and len(healed) == 1 and "TRANSIENT reset" in healed[0]
     assert {c for p in parts for c in eod.split_payload(p.body)} == ASKED           # the retry healed it
-    parts, failures = eod.TencentEodSource(Vendor(*["fail"] * 99)).capture(EXPECTED)
-    assert parts == [] and len(failures) >= 2
+    parts, failures, healed = eod.TencentEodSource(Vendor(*["fail"] * 99)).capture(EXPECTED)
+    assert parts == [] and len(failures) >= 2 and healed == []
 
 
 def test_listing_changes_are_reported():
@@ -433,9 +434,8 @@ def _online(script, monkeypatch, vendor, clock="2026-12-22T16:40:00+08:00"):
         def now(cls, tz=None):
             return dt.datetime.fromisoformat(clock).astimezone(tz)
 
-    source = eod.TencentEodSource
     monkeypatch.setattr(script.dt, "datetime", Clock)
-    monkeypatch.setattr(script.eod, "TencentEodSource", lambda: source(vendor))
+    monkeypatch.setattr(script.eod, "TencentEodSource", lambda: SOURCE(vendor))
 
 
 def refusals(script):
@@ -445,7 +445,7 @@ def refusals(script):
 def captured_codes(script) -> set[str]:
     folders = [p for p in (script._root() / "captures/2026-12-22").iterdir() if not p.name.startswith(".")]
     assert len(folders) == 1
-    return {c for part in script.read_raw(folders[0]) for c in eod.split_payload(part.body)}
+    return {c for part in script.read_raw(folders[0])[0] for c in eod.split_payload(part.body)}
 
 
 def test_a_live_capture_publishes(script, monkeypatch, capsys):
@@ -599,6 +599,26 @@ def test_a_stalled_vendor_ends_in_time_to_store_the_answers(script, monkeypatch,
     assert len(captured_codes(script)) == good
     record = refusals(script)[0]
     assert record["raw_capture"] and any("no request starts after 600 s" in r for r in record["reasons"])
+
+
+def test_a_failed_request_refuses_even_a_complete_enough_session_and_the_next_run_can_succeed(
+        script, monkeypatch):
+    """Names left out by the time limit gave 99.59% and an immutable session with holes."""
+    complete = eod.build_snapshot
+    monkeypatch.setattr(script.eod, "build_snapshot", lambda *a, **k: complete(*a, **k, min_completeness=0.5))
+    monkeypatch.setattr(eod, "MIN_BOARD_COMPLETENESS", 0.5)
+    vendor = Vendor({"sh600519"}, "fail")                           # silent, and the second question fails
+    _online(script, monkeypatch, vendor)
+    assert run(script, monkeypatch, "capture", "--allow-network") == 4
+    assert script.published_sessions() == []
+    record = refusals(script)[0]
+    assert record["reasons"] == ["1 codes from sh600519: TRANSIENT reset"]
+    assert record["report"]["missing_live"] == {"600519.SH": "NOT_RETURNED"}
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", record["raw_capture"]) == 4
+    assert script.published_sessions() == []                        # the stored failure is carried over
+    _online(script, monkeypatch, Vendor(), clock="2026-12-22T17:40:00+08:00")
+    assert run(script, monkeypatch, "capture", "--allow-network") == 0
+    assert script.load_published(SESSION)[0]["symbol"].eq("600519.SH").any()
 
 
 def test_a_vendor_that_never_answers_leaves_a_record(script, monkeypatch):

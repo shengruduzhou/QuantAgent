@@ -162,8 +162,11 @@ class TencentEodSource:
         return outcome, RawPart((outcome.text or "").encode("latin-1"), tuple(vendor_codes),
                                 outcome.retrieved_at)
 
-    def capture(self, symbols: Iterable[str]) -> tuple[list[RawPart], list[str]]:
-        """(answers, failed requests). Every code left unanswered is asked once more.
+    def capture(self, symbols: Iterable[str]) -> tuple[list[RawPart], list[str], list[str]]:
+        """(answers, failed requests, healed ones). Every code left unanswered is asked once more.
+
+        A request is healed when every code it left was asked again and that request
+        was answered; otherwise the session may lack names nobody was asked about.
 
         A failed request does not stop the others: what the vendor did answer is
         evidence of a session that cannot be asked for again tomorrow. For the same
@@ -171,13 +174,11 @@ class TencentEodSource:
         """
         deadline = time.monotonic() + MAX_CAPTURE_SECONDS
         codes = sorted({identify(s).tencent_code for s in symbols})
-        parts, failures = self._batches(codes, deadline)
+        parts, failed = self._batches(codes, deadline)
         answered = {code for part in parts for code in split_payload(part.body)}
         missing = [c for c in codes if c not in answered]
-        if missing:
-            more, again = self._batches(missing, deadline)
-            parts, failures = parts + more, failures + again
-        return parts, failures
+        more, again = self._batches(missing, deadline)
+        return (parts + more, failed + again, []) if again else (parts + more, [], failed)
 
     def _batches(self, codes: Sequence[str], deadline: float) -> tuple[list[RawPart], list[str]]:
         parts, failures = [], []
