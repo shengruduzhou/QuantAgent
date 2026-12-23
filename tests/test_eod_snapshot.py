@@ -1119,6 +1119,16 @@ def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsy
     assert script.passing_sessions([SESSION]) == {}
 
 
+def test_a_session_the_calendar_ends_with_is_not_judged(script, monkeypatch, pair):
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    path = script.U0 / "pit/trading_calendar.parquet"
+    pd.read_parquet(path)[lambda days: days["trade_date"].le(SESSION)].to_parquet(path)
+    staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
+    with pytest.raises(SystemExit, match="calendar ends at 2026-12-22"):
+        run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", staging)
+    assert script._ledger()[0] == []
+
+
 def test_an_evening_list_does_not_date_the_days_listings(script, monkeypatch, pair):
     """New names appear at 05:00 of the next session: an evening list without one made its first day a failure."""
     bars, instruments = _listed(pair)

@@ -399,8 +399,10 @@ def closing_list_window(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tu
     New listings of a day appear at 05:00 the next session, never on the evening
     itself; the limit prices still belong to the session that closed.
     """
-    following = sessions[sessions > session][0]
-    return following + pd.Timedelta(hours=5), following + pd.Timedelta(hours=9)
+    following = sessions[sessions > session]
+    if not len(following):
+        raise SystemExit(f"the trading calendar ends at {sessions[-1].date()}; extend it")
+    return following[0] + pd.Timedelta(hours=5), following[0] + pd.Timedelta(hours=9)
 
 
 def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame | None, str | None]:
