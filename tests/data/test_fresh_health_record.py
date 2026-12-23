@@ -222,12 +222,15 @@ def _run_main(health, monkeypatch, integrity=()):
 
 def test_a_torn_ledger_line_is_reported_and_not_a_crash(health, monkeypatch) -> None:
     import fresh_blind_status
+    import shadow_day_registry
 
     monkeypatch.setattr(fresh_blind_status, "LEDGER", health.LEDGER)
     health.LEDGER.write_text(json.dumps(_record("2026-12-22", candidates={"S1": "OK"})) + '\n{"record_ha')
     assert [r["run_date"] for r in health.daily_records()] == ["2026-12-22"]
     health.LEDGER.write_text('{"record_ha')
     assert fresh_blind_status.verify_chain() == (False, 0)
+    monkeypatch.setattr(shadow_day_registry, "LEDGER", health.LEDGER)
+    assert shadow_day_registry.verify_chain() == (False, 0)
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:

@@ -215,9 +215,10 @@ def test_a_later_failure_retires_the_earlier_success(tree, daily_main, later) ->
     assert any(d.name.startswith(f"{today}_S1_") for d in (root / "superseded").iterdir())
 
 
-def test_a_damaged_ledger_stops_the_run_before_it_publishes(tree, daily_main) -> None:
+@pytest.mark.parametrize("tail", ['{"record_ha', '{"record_hash": "y"}'])     # torn; newline lost
+def test_a_damaged_ledger_stops_the_run_before_it_publishes(tree, daily_main, tail) -> None:
     _, root = tree
-    (root / "ledger.jsonl").write_text('{"record_hash": "x"}\n{"record_ha')         # torn line
+    (root / "ledger.jsonl").write_text('{"record_hash": "x"}\n' + tail)
     with pytest.raises(ValueError):
         daily_main("OK")
     assert not list((root / "order_logs").iterdir())

@@ -398,6 +398,8 @@ def test_a_delisting_period_runs_from_its_notice_to_the_dated_delisting(tmp_path
     assert len(undated) == 2 and (undated["effective_start"] == undated["available_at"]).all()
     with pytest.raises(SessionGapError, match="no delisting-period notice"):
         write(event="ST_ON")
+    with pytest.raises(SessionGapError, match="undated"):
+        write(announcement_date=pd.NaT)
 
 
 def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:

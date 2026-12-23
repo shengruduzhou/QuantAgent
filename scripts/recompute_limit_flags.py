@@ -21,7 +21,8 @@ reference) or if an unexplained hole precedes it.
 Applying changes what the blinded books may trade. It also writes
 ``limit_rule.json`` beside the panel, from which every writer of the window takes
 its rounding rule. The file says "pending" while the panel is replaced: after an
-interruption every writer refuses until the same command has been run again.
+interruption every writer refuses until the apply has been run again, with a new
+report folder: the first one holds the only record of the flags it replaced.
 """
 from __future__ import annotations
 
@@ -124,6 +125,10 @@ def main() -> int:
     causes = args.apply.split(",") if args.apply else []
     if set(causes) - set(CAUSES) or (causes and (args.panel or "rounding" not in causes)):
         ap.error(f"--apply takes causes of {CAUSES} including rounding, and only the live panel")
+    out = Path(args.report_dir)
+    if causes and (out / "changes.csv").exists():
+        ap.error(f"{out} holds the report of an earlier run, the only record of the flags it replaced; "
+                 "give an --apply its own folder")
     if args.repo_root:
         bf.rebind_repo(Path(args.repo_root))
     cu.DELISTINGS = [*cu.DELISTINGS, *map(Path, args.delisting_table)]
@@ -140,7 +145,6 @@ def main() -> int:
     panel = read_from(path, start)
     gaps = rh.find_holes(panel, pd.read_parquet(cu.CALENDAR), map(Path, args.extra_halt_dir))
     changes, kept, checked = differences(panel, gaps[gaps["classification"] == GAP_UNEXPLAINED])
-    out = Path(args.report_dir)
     out.mkdir(parents=True, exist_ok=True)
     try:
         stored_rule = cu.window_limit_rule()

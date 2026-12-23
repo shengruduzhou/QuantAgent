@@ -421,6 +421,8 @@ def load_delisting_periods(events_path: Any, delisting_dates: pd.Series | None) 
     if events.empty:
         raise SessionGapError(f"no delisting-period notice in {events_path}: who is eligible is unknown")
     notice = pd.to_datetime(events["announcement_date"]).dt.normalize()
+    if notice.isna().any():
+        raise SessionGapError(f"undated delisting-period notices: {sorted(events.loc[notice.isna(), 'symbol'])}")
     first_day = pd.to_datetime(events["effective_date"]).dt.normalize()
     out = pd.DataFrame({
         "symbol": events["symbol"].astype(str),

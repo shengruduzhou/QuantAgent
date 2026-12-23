@@ -60,7 +60,10 @@ def verify_chain() -> tuple[bool, int]:
     if not LEDGER.exists():
         return True, 0
     for line in LEDGER.read_text().strip().splitlines():
-        rec = json.loads(line)
+        try:
+            rec = json.loads(line)
+        except ValueError:                    # torn by a kill or a full disk
+            return False, n
         claimed = rec.pop("record_hash")
         if rec.get("prev_hash") != prev:
             return False, n

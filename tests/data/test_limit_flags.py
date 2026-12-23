@@ -94,10 +94,13 @@ def window(tmp_path, monkeypatch):
     pd.DataFrame({"trade_date": DAYS, "is_open": True}).to_parquet(cu.CALENDAR)
 
     def run(*argv):
-        monkeypatch.setattr(sys, "argv", ["x", "--report-dir", str(tmp_path / "report"), *argv])
+        nonlocal runs
+        runs += 1
+        out = tmp_path / f"report{runs}"
+        monkeypatch.setattr(sys, "argv", ["x", "--report-dir", str(out), *argv])
         code = rl.main()
-        return code, pd.read_csv(tmp_path / "report/changes.csv"), json.loads(
-            (tmp_path / "report/summary.json").read_text())
+        return code, pd.read_csv(out / "changes.csv"), json.loads((out / "summary.json").read_text())
+    runs = 0
     return run
 
 
@@ -111,7 +114,7 @@ def test_the_dry_run_reports_every_change_and_writes_nothing_else(window, tmp_pa
         ["000001.SZ", "2026-06-10", "is_limit_down", 0.0, 1.0, "rounding"],
         ["000002.SZ", "2026-07-08", "is_limit_down", 1.0, 0.0, "band"],
         ["000003.SZ", "2026-06-10", "is_limit_up", 1.0, 0.0, "reference"]]
-    kept = pd.read_csv(tmp_path / "report/kept_as_stored.csv")
+    kept = pd.read_csv(tmp_path / "report1/kept_as_stored.csv")
     assert kept[["symbol", "kept"]].values.tolist() == [
         ["000004.SZ", "outside_band"], ["000005.SZ", "after_unexplained_hole"]]
 
@@ -128,7 +131,8 @@ def test_applying_changes_the_named_causes_and_the_rule_of_every_writer(window) 
     assert cu.tradability_flags(_row())["is_limit_down"].item()
 
 
-def test_an_interrupted_apply_stops_every_writer_until_it_is_run_again(window, monkeypatch) -> None:
+def test_an_interrupted_apply_stops_every_writer_until_it_is_run_again(
+        window, tmp_path, monkeypatch) -> None:
     import recompute_limit_flags as rl
 
     real = rl._write_marker
@@ -143,6 +147,12 @@ def test_an_interrupted_apply_stops_every_writer_until_it_is_run_again(window, m
     with pytest.raises(cu.LimitRulePending, match="run it again"):
         cu.tradability_flags(_row())
     monkeypatch.setattr(rl, "_write_marker", real)
+    # the first report is the only record of the replaced flags: it is never overwritten
+    record = (tmp_path / "report1/changes.csv").read_text()
+    assert "rounding" in record
+    with pytest.raises(SystemExit):
+        window("--apply", "rounding", "--report-dir", str(tmp_path / "report1"))
+    assert (tmp_path / "report1/changes.csv").read_text() == record
     code, changes, summary = window("--apply", "rounding")
     assert code == 0 and summary["stored_rule"] == "pending" and "rounding" not in set(changes["cause"])
     assert cu.window_limit_rule() == cu.HALF_UP

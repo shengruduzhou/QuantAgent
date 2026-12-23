@@ -153,7 +153,8 @@ def window_limit_rule(panel: Path | None = None) -> str:
         return LEGACY_ROUNDING
     record = json.loads(marker.read_text())
     if record.get("pending"):
-        raise LimitRulePending(f"{marker}: recompute_limit_flags.py --apply was interrupted; run it again")
+        raise LimitRulePending(f"{marker}: recompute_limit_flags.py --apply was interrupted; run it again "
+                               "with a new --report-dir")
     return record["rule"]
 
 

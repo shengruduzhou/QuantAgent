@@ -95,8 +95,12 @@ def get_key() -> bytes:
 
 def ledger_head() -> str:
     """Hash of the newest ledger record; a torn last line raises."""
-    lines = LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []
-    return json.loads(lines[-1])["record_hash"] if lines else "GENESIS"
+    text = LEDGER.read_text() if LEDGER.exists() else ""
+    if not text.strip():
+        return "GENESIS"
+    if not text.endswith("\n"):
+        raise ValueError(f"{LEDGER} does not end in a newline; the next record would join the last one")
+    return json.loads(text.splitlines()[-1])["record_hash"]
 
 
 def ledger_append(record: dict) -> str:
