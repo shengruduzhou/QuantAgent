@@ -67,11 +67,11 @@ export interface DatasetHealth {
   /** Which script refreshes it, and when. */
   updatedBy: string;
   coveredThrough: string | null;
-  dueThrough: string | null;
   sessionsBehind: number | null;
   sourcePath: string | null;
   status: DatasetStatus;
-  detail: string;
+  /** Null when there is nothing to add to the status. */
+  detail: string | null;
 }
 
 export interface Deadline {

@@ -16,9 +16,11 @@ from pathlib import Path
 import textwrap
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import polars as pl
 import pytest
 
+from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, sessions_behind
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
@@ -396,18 +398,25 @@ def _panel(service: OperationsHealthService, through: date) -> None:
 
 
 @pytest.mark.parametrize(("hour", "through", "status", "behind"), [
-    (20, date(2026, 12, 21), "current", 0),
-    (20, date(2026, 12, 17), "late", 2),
-    # Before the daily run starts, yesterday's bars are not overdue yet.
-    (9, date(2026, 12, 18), "current", 0),
+    (20, date(2026, 12, 22), "current", 0),
+    (20, date(2026, 12, 21), "current", 1),
+    (20, date(2026, 12, 18), "late", 2),
+    # Before today's close is out, yesterday's is the last one that can be missing.
+    (9, date(2026, 12, 18), "current", 1),
+    (9, date(2026, 12, 17), "late", 2),
 ])
-def test_a_daily_dataset_is_judged_by_what_the_last_run_needed(
+def test_a_daily_dataset_is_judged_by_the_pipelines_own_rule(
     service: OperationsHealthService, hour: int, through: date, status: str, behind: int,
 ) -> None:
+    """The healthcheck counted 2 sessions behind where this view counted 1."""
     _panel(service, through)
-    row = next(item for item in service.view(NOW.replace(hour=hour))["datasets"] if item["id"] == "market_panel")
-    assert (row["status"], row["sessionsBehind"]) == (status, behind)
-    assert row["coveredThrough"] == through.isoformat()
+    moment = NOW.replace(hour=hour)
+    row = next(item for item in service.view(moment)["datasets"] if item["id"] == "market_panel")
+    assert (row["coveredThrough"], row["status"], row["sessionsBehind"]) == (through.isoformat(), status, behind)
+    assert (row["detail"] is None) == (behind == 0)
+    calendar = pd.read_parquet(service.settings.runtime_root / "data/u0/pit/trading_calendar.parquet")
+    assert sessions_behind(calendar, through, moment) == behind
+    assert (behind > MAX_SESSIONS_BEHIND) == (status == "late")
 
 
 def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(service: OperationsHealthService) -> None:
@@ -433,7 +442,7 @@ def test_st_evidence_is_only_as_current_as_the_exchange_that_ends_first(service:
         return next(item for item in service.view(NOW)["datasets"] if item["id"] == "st_evidence")
 
     row = publish(SZ=date(2026, 12, 22), SH=date(2026, 12, 18), BJ=date(2026, 12, 21))
-    assert (row["coveredThrough"], row["status"], row["sessionsBehind"]) == ("2026-12-18", "late", 1)
+    assert (row["coveredThrough"], row["status"], row["sessionsBehind"]) == ("2026-12-18", "late", 2)
     # Their daily monitor withholds Shanghai and Beijing together; Shenzhen's date says nothing about them.
     row = publish(SZ=date(2026, 12, 22))
     assert (row["coveredThrough"], row["status"], row["detail"]) == (None, "unknown", "沪市、北交所没有带日期的证据")

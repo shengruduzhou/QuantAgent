@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import polars as pl
 import pyarrow.parquet as pq
 
+from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, published_through
 from services.quant_api.adapters.pipeline_runs import (
     STAGES,
     Healthcheck,
@@ -27,9 +28,7 @@ from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR, read_
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 CHINA = ZoneInfo("Asia/Shanghai")
-#: docs/OPERATIONS.md section 1: the daily run starts 16:30 JST, the healthcheck
-#: that judges it runs at 18:30 JST.
-RUN_START = time(15, 30)
+#: docs/OPERATIONS.md section 1: the healthcheck that judges the daily run is at 18:30 JST.
 RUN_JUDGED = time(17, 30)
 RUNBOOK = "docs/OPERATIONS.md"
 
@@ -261,13 +260,11 @@ class OperationsHealthService:
                 continue
             if covered is None or found > covered:
                 covered, source = found, path
-        due = _due_data_date(moment, sessions)
-        behind = None if covered is None or due is None else sum(covered < day <= due for day in sessions)
+        behind = None if covered is None else _sessions_behind(covered, moment, sessions)
         row = {
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
             "updatedBy": spec.updated_by,
             "coveredThrough": covered.isoformat() if covered else None,
-            "dueThrough": due.isoformat() if due and spec.cadence == "daily" else None,
             "sessionsBehind": behind,
             "sourcePath": self._relative(source),
         }
@@ -278,10 +275,12 @@ class OperationsHealthService:
         if behind is None:
             return {**row, "status": "unknown", "detail": "交易日历不覆盖今天，无法判断应到日期"}
         if spec.cadence == "reference":
-            return {**row, "status": "stale" if behind > _REFERENCE_MAX_SESSIONS else "current",
-                    "detail": f"已有 {behind} 个交易日没有刷新" if behind else "已刷新"}
-        return {**row, "status": "late" if behind else "current",
-                "detail": f"落后 {behind} 个交易日" if behind else "覆盖到最近一次运行所需的日期"}
+            if behind > _REFERENCE_MAX_SESSIONS:
+                return {**row, "status": "stale", "detail": f"已有 {behind} 个交易日没有刷新"}
+            return {**row, "status": "current", "detail": f"{behind} 个交易日前刷新" if behind else None}
+        if behind > MAX_SESSIONS_BEHIND:
+            return {**row, "status": "late", "detail": f"落后 {behind} 个交易日"}
+        return {**row, "status": "current", "detail": f"还差最近 {behind} 个交易日，属于正常节奏" if behind else None}
 
     # -- calendar and deadlines -------------------------------------------
 
@@ -462,13 +461,12 @@ def _deadline_status(due: date, today: date, sessions_left: int) -> str:
     return "urgent" if sessions_left <= _URGENT_SESSIONS else "soon" if sessions_left <= _SOON_SESSIONS else "ok"
 
 
-def _due_data_date(moment: datetime, sessions: list[date]) -> date | None:
-    """The session whose data the most recent scheduled run needed (T-1 cadence)."""
-    today = moment.date()
-    if not sessions or sessions[-1] < today:
+def _sessions_behind(covered: date, moment: datetime, sessions: list[date]) -> int | None:
+    """Published sessions after ``covered``; None when the calendar ends before today."""
+    if not sessions or sessions[-1] < moment.date():
         return None
-    started = [day for day in sessions if day < today or (day == today and moment.time() >= RUN_START)]
-    return started[-2] if len(started) > 1 else None
+    through = published_through(moment).date()
+    return sum(covered < day <= through for day in sessions)
 
 
 def _covered_through(path: Path, date_field: str) -> date:
