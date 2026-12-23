@@ -41,7 +41,7 @@ class ManifestLookup:
     directory, which wins over one in a parent directory.
     """
 
-    _NAMES = ("artifact_manifest.json", "run_manifest.json", "manifest.json")
+    _NAMES = ("run_manifest.json", "manifest.json")
 
     def __init__(self, runtime_root: Path) -> None:
         self._root = runtime_root
