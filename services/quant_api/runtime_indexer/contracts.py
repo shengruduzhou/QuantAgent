@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from services.quant_api.config import ApiSettings, project_relative
@@ -201,10 +202,11 @@ def _producer(payload: dict[str, Any]) -> str | None:
     direct = _string_value(payload, "producer", "generated_by", "generatedBy", "command_id", "commandId")
     if direct:
         return direct
+    script = re.search(r"scripts/\S+\.(?:py|sh)", str(payload.get("rebuild_command") or ""))
+    if script:
+        return script.group(0)
     job = payload.get("job")
-    if isinstance(job, dict):
-        return _string_value(job, "command_id", "commandId", "type", "name")
-    return None
+    return _string_value(job, "command_id", "commandId", "type", "name") if isinstance(job, dict) else None
 
 
 def _date_range(payload: dict[str, Any]) -> tuple[str | None, str | None]:

@@ -11,7 +11,6 @@ const TRUST: Record<string, string> = {
 
 const VALIDATION: Record<string, string> = {
   verified: "已核验",
-  declared: "只有声明",
   unverified: "未核验",
   invalid: "无效",
 };

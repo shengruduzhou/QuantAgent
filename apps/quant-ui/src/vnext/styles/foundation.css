@@ -60,6 +60,8 @@
   letter-spacing: -.01em;
 }
 
+.vnext-shell .atlas-surface-header small { color: var(--vnx-muted); font-size: var(--vnx-text-small); }
+
 .vnext-shell .atlas-surface-body {
   display: grid;
   align-content: start;
@@ -205,13 +207,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.vnext-shell .atlas-grid td.when { white-space: nowrap; }
+.vnext-shell .atlas-grid :is(td.num, td.when) { white-space: nowrap; }
+.vnext-shell .atlas-grid td small { white-space: normal; }
 
 .vnext-shell .atlas-grid tbody tr:hover > * {
   background: color-mix(in srgb, var(--vnx-primary) 6%, transparent);
 }
 
-.vnext-shell .atlas-grid tbody tr[aria-selected="true"] > * {
+.vnext-shell .atlas-grid tbody tr:is([aria-selected="true"], [data-selected="true"]) > * {
   background: var(--vnx-surface-selected);
   color: var(--vnx-text-bright);
 }
@@ -573,6 +576,7 @@
 .vnext-shell .result-table { max-height: 340px; overflow-y: auto; }
 .vnext-shell .atlas-grid tbody tr[aria-selected] { cursor: pointer; }
 .vnext-shell .atlas-grid tbody th:has(button) { padding-block: 0; }
+.vnext-shell .atlas-grid tbody th:has(button + code) { padding-bottom: var(--vnx-space-2); }
 .vnext-shell .atlas-grid tbody th button {
   display: flex;
   align-items: center;
@@ -589,6 +593,7 @@
 .vnext-shell .atlas-grid tbody th > button { width: 100%; }
 .vnext-shell .atlas-grid tbody th > .atlas-row { gap: 0 var(--vnx-space-2); padding-block: var(--vnx-space-1); }
 .vnext-shell .atlas-grid tbody tr[aria-selected="true"] th button { color: var(--vnx-text-bright); }
+.vnext-shell .atlas-grid tbody th a { color: var(--vnx-primary); }
 .vnext-shell .result-table td { white-space: nowrap; }
 .vnext-shell :is(.orders-table, .factor-table) { max-height: 420px; overflow-y: auto; }
 .vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }
@@ -618,6 +623,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.vnext-shell .log-view.file-text { max-height: 60vh; }
+.vnext-shell .file-rows td { max-width: 26em; overflow: hidden; font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); text-overflow: ellipsis; white-space: nowrap; }
 .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
 

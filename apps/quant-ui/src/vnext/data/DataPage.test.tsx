@@ -1,0 +1,224 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { CleanupAnalysis, DataCoverage, FileIndex, RuntimeFile } from "../../api/data";
+import type { JobSummary } from "../../api/types";
+import { operationsHealth } from "../../test/operationsHealth";
+import { JOB } from "../../test/run";
+import { DataPage } from "./DataPage";
+import { keyColumns } from "./Coverage";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const file = (name: string, change: Partial<RuntimeFile> = {}): RuntimeFile => ({
+  id: name, kind: "dataset", name, path: `runtime/data/x/${name}`, sizeBytes: 2_048, modifiedAt: "2026-12-22T21:00:00+00:00", rows: null, dateStart: null, dateEnd: null,
+  validationStatus: "unverified", manifestPath: null, producer: null, upstreamPaths: [], issues: [], fileCount: 1, ...change,
+});
+const index = (items: RuntimeFile[], change: Partial<FileIndex> = {}): FileIndex => ({
+  items, total: items.length, page: 1, pageSize: 100, hasNext: false, kinds: { dataset: items.length }, indexedAt: "2026-12-23T01:00:00+00:00", ...change,
+});
+const COVERAGE: DataCoverage = {
+  path: "runtime/panel.parquet", rows: 15_643_372, unreadableRows: 0, symbolCount: 3_872, dateStart: "1999-11-10", dateEnd: "2026-12-21", lastDayRows: 3_635, typicalDayRows: 3_637,
+  duplicateKeys: 0, missingSessions: { count: 119, latest: ["2016-03-10", "2016-03-09"] }, closedDays: { count: 0, latest: [] }, calendarIssue: null,
+};
+const CLEANUP: CleanupAnalysis = {
+  runtimeSizeBytes: 103_000_000_000, diskFreeBytes: 160, diskTotalBytes: 1_000, usage: [{ path: "runtime/data/v7", sizeBytes: 66_000_000_000 }],
+  candidates: [
+    { id: "a", label: "测试程序登记的模型", reason: "目录已经不在了。", fileCount: 631, sizeBytes: 875_725, directory: "runtime/models/v7_alpha/registry" },
+    { id: "b", label: "旧的训练数据集", reason: "没有代码再读它。", fileCount: 2, sizeBytes: 8_906_960_682, directory: "runtime/data/v7/gold/training_dataset" },
+  ],
+};
+const TABLE = { columns: [{ name: "symbol", dtype: "String" }, { name: "trade_date", dtype: "Datetime" }, { name: "close", dtype: "Float64" }], rows: [{ symbol: "000001.SZ", trade_date: "2026-12-21T00:00:00", close: null }] };
+
+type Answer = unknown | ((url: URL, body: unknown) => unknown);
+
+function open(path: string, routes: Record<string, Answer>): ReturnType<typeof vi.fn> {
+  const known: Record<string, Answer> = { "/jobs": [], "/connections": [], "/operations/health": operationsHealth(), ...routes };
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const route = Object.keys(known).sort((left, right) => right.length - left.length).find((key) => url.pathname.includes(key));
+    const answer = route ? known[route] : null;
+    const data = typeof answer === "function" ? (answer as (url: URL, body: unknown) => unknown)(url, init?.body ? JSON.parse(String(init.body)) : undefined) : answer;
+    return data instanceof Response ? data : new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("EventSource", class { addEventListener(): void {} close(): void {} });
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[path]}><DataPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return fetchMock;
+}
+
+const calls = (fetchMock: ReturnType<typeof vi.fn>, path: string): string[] => fetchMock.mock.calls.map(([input]) => String(input)).filter((url) => url.includes(path));
+const detail = (name: string): Promise<HTMLElement> => screen.findByRole("complementary", { name });
+
+describe("datasets", () => {
+  test("the most overdue dataset comes first, with who refreshes it", async () => {
+    open("/runtime", {});
+    const inspector = await detail("选中的数据集");
+    expect(inspector).toHaveTextContent("证券主表过期");
+    expect(inspector).toHaveTextContent("刷新于2026-07-26已有 100 个交易日没有刷新");
+    expect(inspector).toHaveTextContent("没有定时任务，手工运行 scripts/u0_security_master.py --allow-network");
+    // Coverage reads tables; this dataset is dated by a JSON record.
+    expect(within(inspector).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  test("a coverage check runs only when asked and names each gap", async () => {
+    const fetchMock = open("/runtime?view=data&dataset=market_panel", { "/data/coverage": COVERAGE });
+    const inspector = await detail("选中的数据集");
+    expect(inspector).toHaveTextContent("日行情面板");
+    expect(calls(fetchMock, "/data/coverage")).toHaveLength(0);
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+
+    await waitFor(() => expect(inspector).toHaveTextContent("缺的交易日119 天最近的是 2016-03-10、2016-03-09"));
+    expect(calls(fetchMock, "/data/coverage")[0]).toContain("path=runtime%2Fpanel.parquet&dateColumn=trade_date&symbolColumn=symbol");
+    expect(inspector).toHaveTextContent("重复没有");
+    expect(inspector).toHaveTextContent("最后一天3,635 行");
+    expect(inspector).not.toHaveTextContent("休市日");
+  });
+
+  test("a thin last day, closed days and an unknown calendar are not passed over", async () => {
+    open("/runtime?dataset=market_panel", { "/data/coverage": {
+      ...COVERAGE, lastDayRows: 4_691, typicalDayRows: 5_320, duplicateKeys: 7, unreadableRows: 2, missingSessions: null, closedDays: { count: 1, latest: ["2026-01-03"] }, calendarIssue: "交易日历不可读",
+    } });
+    const inspector = await detail("选中的数据集");
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+
+    await waitFor(() => expect(inspector).toHaveTextContent("最后一天比平时少 12%"));
+    expect(inspector).toHaveTextContent("重复7 行");
+    expect(inspector).toHaveTextContent("缺的交易日不知道交易日历不可读");
+    expect(inspector).toHaveTextContent("休市日1 天有数据");
+    expect(inspector).toHaveTextContent("读不出的行2 行");
+  });
+
+  test("a refused check says why and can be tried again", async () => {
+    let refused = true;
+    open("/runtime?dataset=market_panel", { "/data/coverage": () => (refused ? new Response(JSON.stringify({ detail: "文件有 50,000,000 行，超过一次检查的上限。" }), { status: 422 }) : COVERAGE) });
+    const inspector = await detail("选中的数据集");
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    expect(await within(inspector).findByText(/超过一次检查的上限/)).toBeInTheDocument();
+
+    refused = false;
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    await waitFor(() => expect(inspector).toHaveTextContent("重复没有"));
+  });
+});
+
+describe("files", () => {
+  const FILES = index([file("metrics.json", { kind: "backtest" }), file("panel.parquet", { issues: [{ code: "content_hash_mismatch", message: "内容和清单里的校验码不一致" }], rows: 12, producer: "scripts/build.py", manifestPath: "runtime/data/x/manifest.json" })], { total: 230, hasNext: true, kinds: { dataset: 200, backtest: 30 } });
+  const routes = { "/system/runtime-index": FILES, "/system/runtime-index/": TABLE };
+
+  test("a link opens the file it names, not the first match", async () => {
+    const fetchMock = open("/runtime?view=catalog&query=runtime%2Fdata%2Fx%2Fpanel.parquet", routes);
+    const inspector = await detail("选中的文件");
+    expect(inspector).toHaveTextContent("panel.parquet");
+    expect(inspector).toHaveTextContent("内容和清单里的校验码不一致");
+    expect(inspector).toHaveTextContent("行数12清单里的数字");
+    expect(inspector).toHaveTextContent("来源scripts/build.py");
+    expect(screen.getByRole("searchbox", { name: "查找" })).toHaveValue("runtime/data/x/panel.parquet");
+    expect(calls(fetchMock, "/system/runtime-index?")[0]).toContain("query=runtime%2Fdata%2Fx%2Fpanel.parquet");
+  });
+
+  test("the content shows missing values as missing and offers the check only for a table with dates and codes", async () => {
+    open("/runtime?query=runtime%2Fdata%2Fx%2Fpanel.parquet", routes);
+    const content = await screen.findByRole("group", { name: "文件内容" });
+    expect(within(content).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["000001.SZ", "2026-12-21", "空"]);
+    expect(within(await detail("选中的文件")).getByRole("button", { name: "检查覆盖和重复" })).toBeInTheDocument();
+    expect(keyColumns(["code", "date", "x"])).toEqual({ dateColumn: "date", symbolColumn: "code" });
+    expect(keyColumns(["date", "nav"])).toBeNull();
+  });
+
+  test("a file without a preview says why, and one without a manifest admits it", async () => {
+    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt", { kind: "model" })]), "/system/runtime-index/": () => new Response(JSON.stringify({ status: "unavailable", data: null, issues: [{ code: "x", message: "这种格式没有预览。" }] })) });
+    expect(await screen.findByText("这种格式没有预览。")).toBeInTheDocument();
+    expect(await detail("选中的文件")).toHaveTextContent("没有清单，不知道由哪个程序生成");
+  });
+
+  test("a new search or kind starts at the first page and keeps the list while it loads", async () => {
+    const fetchMock = open("/runtime?view=files", routes);
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(calls(fetchMock, "/system/runtime-index?").at(-1)).toContain("page=2"));
+    expect(screen.getByRole("table", { name: "文件" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "类型" }), { target: { value: "backtest" } });
+    await waitFor(() => expect(calls(fetchMock, "/system/runtime-index?").at(-1)).toContain("kind=backtest&page=1"));
+    expect(screen.getByRole("option", { name: "回测 30" })).toBeInTheDocument();
+  });
+});
+
+describe("fetching", () => {
+  test("a download needs codes and consent, and goes to a directory of its own", async () => {
+    let sent: unknown;
+    open("/runtime?view=fetch", { "/jobs/data": (_: URL, body: unknown) => { sent = body; return { ...JOB, type: "data" }; } });
+    const start = await screen.findByRole("button", { name: "下载日行情" });
+    expect(start).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "股票" }), { target: { value: "600519.SH" } });
+    expect(screen.getByText("要联网。请先勾选允许联网。")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /允许联网/ }));
+    fireEvent.click(start);
+    await waitFor(() => expect(sent).toMatchObject({ commandId: "fetch-tickflow-daily", parameters: { symbols: "600519.SH", output: expect.stringMatching(/^runtime\/data\/imported\/\d{8}-\d{6}-tickflow\/bars\.parquet$/) } }));
+  });
+
+  test("consent is asked again for another operation", async () => {
+    open("/runtime?view=fetch", {});
+    fireEvent.click(await screen.findByRole("checkbox", { name: /允许联网/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "做什么" }), { target: { value: "akshare" } });
+    expect(screen.getByRole("checkbox", { name: /允许联网/ })).not.toBeChecked();
+    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("成交量单位是股");
+  });
+
+  test("an import offers the files waiting on the server", async () => {
+    open("/runtime?view=fetch", { "/data/quarantine": [{ path: "runtime/import_quarantine/bars.csv", sizeBytes: 1_024, modifiedAt: "2026-12-22T00:00:00+00:00" }] });
+    fireEvent.change(await screen.findByRole("combobox", { name: "做什么" }), { target: { value: "import" } });
+    fireEvent.change(await screen.findByRole("option", { name: "bars.csv（1 KB）" }).then(() => screen.getByRole("combobox", { name: "文件" })), { target: { value: "runtime/import_quarantine/bars.csv" } });
+    expect(screen.getByRole("button", { name: "导入服务器上的文件" })).toBeEnabled();
+    expect(screen.queryByRole("checkbox", { name: /允许联网/ })).not.toBeInTheDocument();
+  });
+
+  test("finished jobs link to what they wrote, failed ones do not", async () => {
+    const jobs: JobSummary[] = [
+      { ...JOB, id: "ok", type: "data", commandId: "fetch-tickflow-daily", outputPaths: ["runtime/data/imported/1-tickflow/bars.parquet"] },
+      { ...JOB, id: "bad", type: "data", commandId: "data-manager-transfer", status: "failed", outputPaths: ["runtime/data/imported/2-import/bars.parquet"] },
+      { ...JOB, id: "other", commandId: "run-full-real-training-v7" },
+    ];
+    open("/runtime?view=fetch", { "/jobs": jobs });
+    const history = await screen.findByRole("region", { name: "取数记录" });
+    expect(within(history).getAllByRole("rowheader").map((cell) => cell.textContent)).toEqual(["下载日行情（TickFlow）", "导入或导出数据"]);
+    expect(within(history).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/runtime?query=runtime%2Fdata%2Fimported%2F1-tickflow%2Fbars.parquet"]);
+  });
+});
+
+describe("cleanup", () => {
+  test("nothing is preselected, and deleting needs the typed word", async () => {
+    let sent: unknown;
+    open("/runtime?view=cleanup", { "/system/runtime-cleanup": (_: URL, body: unknown) => (body ? ((sent = body), { deletedFiles: 631, freedBytes: 875_725, errors: [], auditPath: "runtime/reports/quant_ui/cleanup/c.json" }) : CLEANUP) });
+    expect(await detail("磁盘")).toHaveTextContent("已用 84%");
+    expect(screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^删除/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /测试程序登记的模型/ }));
+    const remove = screen.getByRole("button", { name: "删除 631 个文件" });
+    fireEvent.change(screen.getByRole("textbox", { name: "输入 DELETE 确认" }), { target: { value: "delete" } });
+    expect(remove).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "输入 DELETE 确认" }), { target: { value: "DELETE" } });
+    fireEvent.click(remove);
+
+    expect(await screen.findByText(/已删除 631 个文件/)).toHaveTextContent("记录在 runtime/reports/quant_ui/cleanup/c.json");
+    expect(sent).toEqual({ candidateIds: ["a"], confirmation: "DELETE" });
+  });
+
+  test("files that could not be deleted are named", async () => {
+    open("/runtime?view=cleanup", { "/system/runtime-cleanup": (_: URL, body: unknown) => (body ? { deletedFiles: 1, freedBytes: 0, errors: [{ path: "runtime/x.json", message: "Permission denied" }], auditPath: "runtime/c.json" } : CLEANUP) });
+    fireEvent.click(await screen.findByRole("checkbox", { name: /旧的训练数据集/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "输入 DELETE 确认" }), { target: { value: "DELETE" } });
+    fireEvent.click(screen.getByRole("button", { name: "删除 2 个文件" }));
+    expect(await screen.findByText(/1 个没有删掉：runtime\/x.json，Permission denied。/)).toBeInTheDocument();
+  });
+});

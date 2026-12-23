@@ -61,7 +61,7 @@ def test_a_directory_manifest_does_not_lend_its_row_count_to_every_file(quant_ui
     for name in ("dataset.parquet", "certificate.json"):
         (root / name).write_text("{}", encoding="utf-8")
     (root / "manifest.json").write_text(json.dumps({
-        "producer": "build", "row_count": 10_561_245, "start_date": "2016-01-04", "end_date": "2026-07-23",
+        "rebuild_command": "python scripts/build_gold.py --output /srv/x", "row_count": 10_561_245, "start_date": "2016-01-04", "end_date": "2026-07-23",
         "output": "dataset.parquet", "sha256": sha256(b"{}").hexdigest(),
     }), encoding="utf-8")
 
@@ -71,7 +71,7 @@ def test_a_directory_manifest_does_not_lend_its_row_count_to_every_file(quant_ui
     assert rows["dataset.parquet"]["validationStatus"] == "verified"
     assert (rows["certificate.json"]["rows"], rows["certificate.json"]["dateEnd"]) == (None, None)
     assert rows["certificate.json"]["validationStatus"] == "unverified"
-    assert rows["certificate.json"]["producer"] == "build"  # the run that wrote the directory
+    assert rows["certificate.json"]["producer"] == "scripts/build_gold.py"  # it wrote the whole directory
 
 
 def test_a_contaminated_file_stays_marked_whatever_its_hash_says(quant_ui_settings) -> None:
@@ -120,6 +120,13 @@ def test_hash_mismatch_fails_closed(quant_ui_settings) -> None:
 
     assert (row["trustClass"], row["validationStatus"]) == ("unclassified", "invalid")
     assert [issue["code"] for issue in row["issues"]] == ["content_hash_mismatch", "production_trust_unverified"]
+
+
+def test_working_files_of_running_processes_are_not_listed(empty_quant_ui_settings) -> None:
+    for name in ("filings.sqlite", "filings.sqlite-shm", "filings.sqlite-wal", "writer.lock"):
+        _write(empty_quant_ui_settings.runtime_root, f"data/{name}")
+
+    assert [item["name"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == ["filings.sqlite"]
 
 
 def _write(root, relative: str, text: str = "{}"):

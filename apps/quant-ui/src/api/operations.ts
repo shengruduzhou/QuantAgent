@@ -64,6 +64,8 @@ export interface DatasetHealth {
   label: string;
   feeds: string;
   cadence: "daily" | "reference" | "snapshot";
+  /** Which script refreshes it, and when. */
+  updatedBy: string;
   coveredThrough: string | null;
   dueThrough: string | null;
   sessionsBehind: number | null;

@@ -47,7 +47,7 @@ export const vnextModules: VNextModule[] = [
   { id: "chart", path: "/stock-replay", label: "个股图表", caption: "K 线 区间收益 估值", group: "trading", icon: ChartLine, keywords: "market chart kline stock k线 行情 个股 估值" },
   { id: "paper", path: "/paper", label: "纸面账户", caption: "净值 限额 熔断", group: "trading", icon: Wallet, keywords: "paper account risk limit kill switch exposure position execution t+1 纸面 账户 风控 限额 熔断 持仓 执行" },
   { id: "council", path: "/council", label: "决策议事会", caption: "复核与否决", group: "control", icon: Gavel, keywords: "council agent veto override audit evidence 议事会 否决 推翻 审计" },
-  { id: "runtime", path: "/runtime", label: "数据与产物", caption: "数据 产物 血缘 清理", group: "control", icon: Database, keywords: "runtime artifact catalog cleanup data dataset provider coverage quarantine lineage pipeline 数据 产物 血缘 清理" },
+  { id: "runtime", path: "/runtime", label: "数据与产物", caption: "数据集 文件 取数 清理", group: "control", icon: Database, keywords: "runtime artifact file dataset coverage download import export cleanup disk 数据 产物 文件 覆盖 取数 下载 导入 导出 清理 磁盘" },
   { id: "governance", path: "/governance", label: "上线条件", caption: "闸门 盲测 认证数据", group: "control", icon: ShieldStar, keywords: "governance live readiness blind test certificate gate 上线 实盘 条件 治理 盲测 揭盲 证书 闸门" },
   { id: "settings", path: "/settings", label: "数据源密钥", caption: "连接状态", group: "control", icon: Gear, keywords: "settings system connection api key credential 设置 连接 密钥" },
   { id: "help", path: "/help", label: "帮助中心", caption: "使用说明", group: "control", icon: Question, keywords: "help keyboard guide 帮助" },

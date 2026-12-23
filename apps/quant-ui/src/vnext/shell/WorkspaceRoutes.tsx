@@ -14,7 +14,7 @@ const Backtests = lazy(() => import("../../pages/BacktestLabPage").then((module)
 const PaperAccount = lazy(() => import("../paper/PaperAccountPage").then((module) => ({ default: module.PaperAccountPage })));
 const Factors = lazy(() => import("../../pages/FactorCenterPage").then((module) => ({ default: module.FactorCenterPage })));
 const Models = lazy(() => import("../research/ModelsPage").then((module) => ({ default: module.ModelsPage })));
-const Runtime = lazy(() => import("../../pages/RuntimeExplorerPage").then((module) => ({ default: module.RuntimeExplorerPage })));
+const Runtime = lazy(() => import("../data/DataPage").then((module) => ({ default: module.DataPage })));
 const Governance = lazy(() => import("../governance/GovernancePage").then((module) => ({ default: module.GovernancePage })));
 const Settings = lazy(() => import("../../pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
 const Help = lazy(() => import("../../pages/HelpCenterPage").then((module) => ({ default: module.HelpCenterPage })));

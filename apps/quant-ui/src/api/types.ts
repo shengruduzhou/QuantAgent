@@ -1,7 +1,4 @@
 export type DataStatus = "ready" | "partial" | "empty" | "error" | "stale" | "unavailable";
-export type ArtifactTrustClass = "production_ready" | "paper_only" | "research_only" | "contaminated" | "unclassified";
-export type ArtifactValidationStatus = "verified" | "declared" | "unverified" | "invalid";
-export type ArtifactFreshnessStatus = "current" | "stale" | "unknown";
 
 export interface DataIssue {
   code: string;
@@ -28,140 +25,6 @@ export interface Page<T> {
   page: number;
   pageSize: number;
   hasNext: boolean;
-}
-
-export interface RuntimeArtifact {
-  id: string;
-  kind: string;
-  name: string;
-  path: string;
-  extension: string;
-  sizeBytes: number;
-  modifiedAt: string;
-  status: DataStatus;
-  parser?: string | null;
-  runId?: string | null;
-  horizon?: string | null;
-  rows?: number | null;
-  dateStart?: string | null;
-  dateEnd?: string | null;
-  /** Files this entry stands for: a directory of shards is one artifact. */
-  fileCount?: number;
-  schemaVersion?: string | null;
-  trustClass: ArtifactTrustClass;
-  validationStatus: ArtifactValidationStatus;
-  freshnessStatus: ArtifactFreshnessStatus;
-  staleReason?: string | null;
-  sourceTime?: string | null;
-  manifestPath?: string | null;
-  contentHash?: string | null;
-  declaredKind?: string | null;
-  kindSource?: "manifest" | "path_heuristic";
-  runIdSource?: "manifest" | "path_heuristic" | null;
-  producer?: string | null;
-  qualityStatus?: string | null;
-  dataAsOf?: string | null;
-  upstreamPaths: string[];
-  capabilities: string[];
-  issues: DataIssue[];
-}
-
-export interface RuntimeRunSummary {
-  id: string;
-  artifactCount: number;
-  totalSizeBytes: number;
-  kinds: string[];
-  trustClasses: ArtifactTrustClass[];
-  validationStatuses: ArtifactValidationStatus[];
-  capabilities: string[];
-  issueCount: number;
-  latestModifiedAt: string;
-  dateStart?: string | null;
-  dateEnd?: string | null;
-}
-
-export interface RuntimeCatalogSummary {
-  artifactCount: number;
-  totalSizeBytes: number;
-  byKind: Record<string, number>;
-  byTrust: Record<string, number>;
-  byValidation: Record<string, number>;
-  byFreshness: Record<string, number>;
-  byCapability: Record<string, number>;
-  byStatus: Record<string, number>;
-  runCount: number;
-  manifestCoverage: number;
-  indexedAt: string;
-}
-
-export interface RuntimeCatalog {
-  summary: RuntimeCatalogSummary;
-  runs: RuntimeRunSummary[];
-  roots: string[];
-}
-
-export interface RuntimeLineage {
-  artifact: RuntimeArtifact;
-  upstream: Array<{ reference: string; artifact?: RuntimeArtifact | null }>;
-  downstream: RuntimeArtifact[];
-  status: "complete" | "partial" | "undeclared";
-  issues: DataIssue[];
-}
-
-
-export interface DataProvider {
-  id: string;
-  label: string;
-  module: string | null;
-  commandId: string | null;
-  assetClasses: string[];
-  intervals: string[];
-  operations: string[];
-  requires: string[];
-  note: string;
-  installed: boolean;
-  configured: boolean;
-  status: "ready" | "partial" | "needs_configuration" | "unavailable";
-  missingRequirements: string[];
-  optionalRequirements?: string[];
-  missingOptionalRequirements?: string[];
-}
-
-export interface DataManagerOverview {
-  providers: DataProvider[];
-  constraints: string[];
-  jobEndpoint: string;
-  coverageEndpoint: string;
-  quarantineEndpoint: string;
-  supportsCancellation: boolean;
-  runtimeRoot: string;
-  serverPaths: { quarantine: string; imports: string; exports: string };
-}
-
-export interface QuarantineFile {
-  path: string;
-  name: string;
-  format: string;
-  sizeBytes: number;
-  modifiedAt: string;
-}
-
-export interface DataCoverage {
-  path: string;
-  format: string;
-  sizeBytes: number;
-  columns: string[];
-  rows: number;
-  scannedKeyRows: number;
-  symbolCount: number;
-  dateCount: number;
-  dateStart: string | null;
-  dateEnd: string | null;
-  duplicateKeys: number;
-  duplicateMode: "exact" | "within_batch";
-  missingBusinessDayCandidates: string[];
-  missingBusinessDayCount: number;
-  warnings: string[];
 }
 
 export interface JobStage {
@@ -575,7 +438,7 @@ export interface BacktestSummary extends StandingFields {
   benchmark: { mode: string; source: string; annualizedReturn: number | null; caveat: string | null } | null;
   path: string;
   trustClass: string;
-  validationStatus: ArtifactValidationStatus;
+  validationStatus: "verified" | "unverified" | "invalid";
   manifestPath: string | null;
   capabilities: { equity: boolean; trades: boolean };
   timingSemantics: string;
@@ -740,40 +603,6 @@ export interface ModelDetail extends ModelSummary {
   metrics: ModelMetric[];
   trainingCurve: TrainingPoint[];
   files: Array<{ path: string; sizeBytes: number; modifiedAt: string }>;
-}
-
-export interface CleanupCandidate {
-  id: string;
-  category: string;
-  label: string;
-  reason: string;
-  paths: string[];
-  sizeBytes: number;
-  itemCount: number;
-  modifiedAt?: string | null;
-  safeDefault: boolean;
-  requiresExplicit: boolean;
-}
-
-export interface RuntimeCleanupAnalysis {
-  runtimeSizeBytes: number;
-  candidateSizeBytes: number;
-  safeDefaultSizeBytes: number;
-  candidates: CleanupCandidate[];
-  protected: string[];
-}
-
-export interface CleanupResult {
-  generatedAt: string;
-  deleted: Array<{
-    id: string;
-    label: string;
-    items: Array<{ path: string; sizeBytes: number }>;
-    sizeBytes: number;
-  }>;
-  errors: Array<{ path: string; message: string }>;
-  freedBytes: number;
-  auditPath: string;
 }
 
 export interface SystemResources {

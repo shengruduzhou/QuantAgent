@@ -10,7 +10,7 @@ const TASKS: Array<[string, string, string]> = [
   ["发起一次研究", "/strategy", "填写参数、通过预检后提交。训练和回测在后台运行。"],
   ["一次研究的结果", "/runs", "运行进度、失败原因、闸门判定和产物都在这里。"],
   ["纸面账户为什么不交易", "/paper", "页首列出拦住委托的原因和解除方法。"],
-  ["清理磁盘", "/runtime?view=cleanup", "只能删除后端列出的候选，正式数据、清单和模型注册表删不掉。"],
+  ["清理磁盘", "/runtime?view=cleanup", "看哪些目录最占空间，删除程序确认没用的文件。"],
 ];
 
 const SHORTCUTS: Array<[string, string]> = [

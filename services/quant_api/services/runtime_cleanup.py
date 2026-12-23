@@ -103,14 +103,20 @@ class RuntimeCleanupService:
 
     def _sizes(self) -> Counter[str]:
         """Bytes per top directory; ``data`` is split once more because it holds most of them."""
-        root = self.settings.runtime_root
+        root, data = self.settings.runtime_root, self.settings.runtime_root / "data"
         sizes: Counter[str] = Counter()
-        for directory, _, files in os.walk(root):
-            parts = Path(directory).relative_to(root).parts
-            name = "/".join(("runtime", *(parts[:2] if parts[:1] == ("data",) else parts[:1])))
-            for file in files:
-                try:
-                    sizes[name] += os.lstat(os.path.join(directory, file)).st_size
-                except OSError:  # a job replaced it during the walk
-                    continue
+        for level, label in ((root, "runtime"), (data, "runtime/data")):
+            for entry in os.scandir(level) if level.is_dir() else ():
+                if Path(entry.path) != data:  # counted by the second round
+                    sizes[f"{label}/{entry.name}" if entry.is_dir(follow_symlinks=False) else label] += _size(entry)
         return sizes
+
+
+def _size(entry: os.DirEntry[str]) -> int:
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return entry.stat(follow_symlinks=False).st_size
+        with os.scandir(entry.path) as inside:
+            return sum(map(_size, inside))
+    except OSError:  # a job replaced it during the walk
+        return 0

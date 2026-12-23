@@ -13,7 +13,7 @@ from services.quant_api.config import ApiSettings, project_relative, stable_id
 from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
 
 
-CACHE_SCHEMA_VERSION = 6
+CACHE_SCHEMA_VERSION = 7
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
@@ -27,6 +27,8 @@ EXCLUDED_SUBTREES = frozenset({
     "data/raw/qlib/cn_data_1min",
 })
 _EXCLUDED_NAMES = frozenset({"node_modules", "__pycache__", "feature_cache", "outcome_cache"})
+#: Left by running processes: locks and SQLite's working files hold no result.
+_EXCLUDED_ENDINGS = (".lock", "-shm", "-wal")
 
 #: A directory holding more files than this is one sharded dataset (one file per
 #: symbol or per day) and is listed as a single entry with its file count.
@@ -132,6 +134,7 @@ class RuntimeIndexer:
                 and directory / name not in internal
                 and (directory / name).relative_to(runtime).as_posix() not in EXCLUDED_SUBTREES
             ]
+            files = [name for name in files if not name.endswith(_EXCLUDED_ENDINGS)]
             logical = (Path("runtime") / directory.relative_to(runtime)).as_posix()
             if len(files) > SHARD_THRESHOLD:
                 artifacts.append(self._shards(directory, logical, files))
