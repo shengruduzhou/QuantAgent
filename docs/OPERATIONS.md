@@ -252,8 +252,9 @@ curl "http://127.0.0.1:8000/api/system/runtime-index?modifiedAfter=2026-06-01T00
 
 #### Research job example
 
-Job API 不接受 shell command，只接受 allowlisted command ID。所有 input/output path 必须位于项目内部，
-output 还必须位于 `runtime/`，而且不能已经有内容。例：从认证面板导出一只股票：
+Job API 不接受 shell command，只接受 allowlisted command ID。输入只能是 `runtime/` 里的文件，
+`paper/fresh_blind/`、`archives/` 和以点开头的名字除外。输出只能是该命令自己目录里的新位置
+（`COMMANDS` 的 `output_homes`，例如融合搜索只进 `runtime/reports/fusion/`）。例：从认证面板导出一只股票：
 
 ```bash
 curl -X POST "http://127.0.0.1:8000/api/jobs/data" \
@@ -296,7 +297,10 @@ DELETE /api/connections/{provider_id}
 - API 默认 read-only。
 - Job API 只接受 allowlisted QuantAgent research commands。
 - 策略闭环只能由 `/api/strategies/launch` 原子校验、保存版本并提交；不暴露可绕过 Human Gate 的直接策略 Job 路由。
-- Job output 必须位于项目 `runtime/`；输出位置已有内容时拒绝启动，任务不覆盖不是自己写的文件。
+- 任务只覆盖或删除自己留下的文件：输出位置已有内容时拒绝启动；重试和「连文件一起删」要求文件与任务结束时
+  记录的指纹一致。没有这份记录的旧任务（以及 API 停机期间结束的任务）只能删记录，文件要到服务器上删。
+- 股票清单文件（`symbols_file`）只放 `600519.SH` 这样的代码；有一项不是代码就拒绝启动，也不回显文件内容。
+- 任务进程不继承名字里带 KEY、TOKEN、SECRET、PASSWORD 等的环境变量，只收到命令声明的那几个。
 - 不提供 live-trading/QMT enable command。
 - Model checkpoint 只返回 metadata，不返回 binary content。
 - API path 输出统一转换为项目相对路径。
