@@ -165,6 +165,10 @@ def _required_output_evidence(
     return list(dict.fromkeys(expected))
 
 
+def _has_content(path: Path) -> bool:
+    return any(path.iterdir()) if path.is_dir() else path.exists()
+
+
 def _output_evidence_snapshot(
     settings: ApiSettings,
     outputs: list[str],
@@ -1047,7 +1051,7 @@ class JobManager:
             ownedOutputPaths=[
                 project_relative(self.settings, path)
                 for path in declared_outputs
-                if not path.exists()
+                if not _has_content(path)
             ],
             parameters=dict(normalized),
             labels=dict(labels or {}),
@@ -1060,6 +1064,9 @@ class JobManager:
             statusPath=project_relative(self.settings, self.settings.jobs_root / f"{job_id}.status.json"),
         )
         with self._lock:
+            # Checked and registered in one step: a double click must not start
+            # two jobs that write to the same place.
+            self._refuse_overwrite(spec, normalized, retry_of)
             self._jobs[job_id] = record
             self._persist()
         self._emit(record)
@@ -1112,7 +1119,8 @@ class JobManager:
         )
 
     def validate(self, job_type: str, command_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
-        spec, _ = self._validate(job_type, command_id, parameters)
+        spec, normalized = self._validate(job_type, command_id, parameters)
+        self._refuse_overwrite(spec, normalized, None)
         outputs = _required_output_evidence(self.settings, spec, parameters)
         warnings = ["GPU availability is checked by the training process"] if parameters.get("require_gpu") else []
         if command_id == "synthesize-factors-v7":
@@ -1187,6 +1195,27 @@ class JobManager:
             parameters = {**parameters, "raw_amount_field": raw_amount_field, "volume_scale_to_shares": volume_scale_to_shares}
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
+
+    def _refuse_overwrite(self, spec: dict[str, Any], parameters: dict[str, Any], retry_of: str | None) -> None:
+        """A job writes to a new place; only a retry returns to its own.
+
+        The commands replace whatever is at their output without asking. The
+        Qlib export, pointed at ``runtime/data/v7``, would have replaced the
+        panel the daily paper pipeline reads with the two stocks in the form.
+        """
+        with self._lock:
+            jobs = list(self._jobs.values())
+        writing = {path: job.id for job in jobs if job.status not in TERMINAL_STATUSES for path in job.outputPaths}
+        own = {path for job in jobs if retry_of and retry_of in (job.id, job.retryOf) for path in job.ownedOutputPaths}
+        for key in sorted(spec["path_outputs"]):
+            if parameters.get(key) in (None, ""):
+                continue
+            path = Path(str(parameters[key]))
+            relative = project_relative(self.settings, path)
+            if relative in writing:
+                raise ValueError(f"任务 {writing[relative]} 正在写 {relative}，等它结束再试。")
+            if relative not in own and _has_content(path):
+                raise ValueError(f"{relative} 已经有内容，任务不会覆盖它。请换一个新的输出位置。")
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
