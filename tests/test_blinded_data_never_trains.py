@@ -355,3 +355,33 @@ def test_v8_deep_without_enough_clean_data_is_blocked(tmp_path, monkeypatch):
     code, out = _v8_run(tmp_path, monkeypatch, 0, start="2025-05-01")
     assert code == 4
     assert "not enough sessions" in json.dumps(_read(out / "research_verdict.json"))
+
+
+# --- synthesize-factors-v7 --legacy-ga ----------------------------------------
+
+
+@pytest.mark.parametrize("labels_in_panel", [False, True])
+def test_the_symbolic_search_does_not_depend_on_blinded_data(tmp_path, labels_in_panel):
+    from quantagent.factors.factor_synthesis import SymbolicGAConfig, save_result, synthesize_factors
+
+    results = []
+    for spoil in (0, 1):
+        panel = prices(spoil=spoil)
+        data = labelled(spoil=spoil, horizons=(5,))[["trade_date", "symbol", "forward_return_5d", "label_end_5d"]]
+        if labels_in_panel:
+            panel, data = panel.merge(data, on=["trade_date", "symbol"]), None
+        config = SymbolicGAConfig(population=12, generations=2, top_k=4, max_depth=3, fitness_sample_dates=250)
+        results.append(synthesize_factors(panel, labels=data, config=config))
+    assert len(results[0].leaderboard)
+    pd.testing.assert_frame_equal(results[0].leaderboard, results[1].leaderboard, check_exact=True)
+    pd.testing.assert_frame_equal(results[0].history, results[1].history, check_exact=True)
+    manifest = _read(tmp_path / "ga" / "synthesis_manifest.json") if save_result(results[0], tmp_path / "ga") else {}
+    assert manifest["excluded_windows"] == excluded_windows_record()
+
+
+def test_the_symbolic_search_command_exits_blocked_on_blinded_data(tmp_path, monkeypatch):
+    inputs = _write_inputs(tmp_path, 0, horizons=(5,), start="2025-10-01")
+    assert _cli(
+        monkeypatch, "synthesize-factors-v7", "--legacy-ga", "--market-panel", inputs / "market.parquet",
+        "--labels", inputs / "labels.parquet", "--output-dir", tmp_path / "ga", "--population", 6, "--generations", 1,
+    ) == 4

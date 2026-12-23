@@ -432,6 +432,7 @@ def synthesize_factors_v7(
                 "definitions": paths["definitions"],
                 "leaderboard": paths["leaderboard"],
                 "history": paths["history"],
+                "manifest": paths["manifest"],
                 "rd_agent_trace": paths.get("rd_agent_trace"),
                 "rd_agent_task_feedback": paths.get("rd_agent_task_feedback"),
                 "selected": int(len(result.definitions)),

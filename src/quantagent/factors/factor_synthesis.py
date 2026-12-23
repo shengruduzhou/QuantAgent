@@ -942,26 +942,35 @@ def _label_horizon_sessions(label_column: str) -> int:
     return int(match.group(1)) if match else 1
 
 
-def _drop_quarantined_label_rows(frame: pd.DataFrame, label_column: str) -> pd.DataFrame:
+def _drop_quarantined_label_rows(
+    frame: pd.DataFrame, label_column: str, label_ends: pd.Series | None = None
+) -> pd.DataFrame:
     """Keep only rows whose (delay-1) label window avoids every quarantined window."""
-    from quantagent.backtest.quarantine import clean_label_mask
+    from quantagent.backtest.quarantine import clean_label_mask, excluded_windows_record
+    from quantagent.research.verdict import block_insufficient_clean_dates
 
     clean = clean_label_mask(
         frame["trade_date"],
         horizon_sessions=_label_horizon_sessions(label_column),
         symbols=frame["symbol"],
+        label_ends=label_ends,
     )
     dropped = int((~clean).sum())
     if dropped:
         logger.warning(
-            "[rd-agent-factor] dropped %d rows whose label window touches a quarantined window",
+            "[factor-synthesis] dropped %d rows whose label window touches a quarantined window",
             dropped,
         )
     out = frame.loc[clean.to_numpy()].reset_index(drop=True)
     if out.empty:
-        raise ValueError(
-            "every panel row's label window touches a quarantined window "
-            "(configs/quarantined_windows.json); factor acceptance cannot be scored"
+        dates = pd.to_datetime(frame["trade_date"], errors="coerce")
+        raise block_insufficient_clean_dates(
+            stage="factor_synthesis",
+            shortfall=(
+                f"the panel covers {dates.min():%Y-%m-%d}..{dates.max():%Y-%m-%d} and every label "
+                "window touches a quarantined window; factor acceptance cannot be scored"
+            ),
+            windows=excluded_windows_record(),
         )
     return out
 
@@ -1784,9 +1793,14 @@ def synthesize_factors(
     rng = random.Random(cfg.seed)
     panel = panel.copy()
     panel["trade_date"] = pd.to_datetime(panel["trade_date"], errors="coerce")
+    # A search over fitness is a selection: no row whose label window touches a
+    # quarantined window may enter it. Applied to the full frame, before the date
+    # and symbol samples are drawn and while each stock's later rows are there.
+    end_column = f"label_end_{_label_horizon_sessions(cfg.label_column)}d"
     if labels is not None and not labels.empty:
         labels = labels.copy()
         labels["trade_date"] = pd.to_datetime(labels["trade_date"], errors="coerce")
+        labels = _drop_quarantined_label_rows(labels, cfg.label_column, labels.get(end_column))
         # Keep only the join keys, the label and any requested reference
         # factor columns. Carrying the full labels frame into the merge
         # used to suffix overlapping OHLCV columns (close -> close_x/_y),
@@ -1811,7 +1825,7 @@ def synthesize_factors(
             panel = panel[panel["symbol"].astype(str).isin(sampled_symbols)]
         merged = panel.merge(labels, on=["symbol", "trade_date"], how="inner")
     else:
-        merged = panel
+        merged = _drop_quarantined_label_rows(panel, cfg.label_column, panel.get(end_column))
     if cfg.label_column not in merged.columns:
         raise KeyError(
             f"synthesize_factors needs label column '{cfg.label_column}' in panel or labels"
@@ -2022,10 +2036,18 @@ def save_result(result: SynthesisResult, output_dir: str | Path) -> dict[str, st
     except Exception:
         hist_path = hist_path.with_suffix(".csv")
         result.history.to_csv(hist_path, index=False)
+    from quantagent.backtest.quarantine import excluded_windows_record
+
+    # Both searches in this module drop these windows before they score anything.
+    manifest_path = out / "synthesis_manifest.json"
+    manifest_path.write_text(
+        json.dumps({"excluded_windows": excluded_windows_record()}, indent=2), encoding="utf-8"
+    )
     paths = {
         "definitions": str(defs_path),
         "leaderboard": str(lb_path),
         "history": str(hist_path),
+        "manifest": str(manifest_path),
     }
     if isinstance(result, RDAgentSynthesisResult):
         trace_path = out / "rd_agent_trace.json"
