@@ -19,7 +19,7 @@ from quantagent.factors.experiment import (
     factor_columns_from_report,
 )
 from quantagent.data.io import read_frame
-from quantagent.research.verdict import run_script
+from quantagent.research.verdict import run_script, verdicts_in
 
 
 def parse_args() -> argparse.Namespace:
@@ -70,11 +70,12 @@ def main() -> None:
         horizons=(args.horizon_days,),
         output_dir=output,
     )
-    calibration, split = chronological_calibration_slice(
-        frame,
-        calibration_days=args.calibration_days,
-        holdout_days=args.holdout_days,
-    )
+    with verdicts_in(output):
+        calibration, split = chronological_calibration_slice(
+            frame,
+            calibration_days=args.calibration_days,
+            holdout_days=args.holdout_days,
+        )
     factor_report = result.summary.get("factor_report")
     columns = factor_columns_from_report(
         factor_report if isinstance(factor_report, dict) else None

@@ -49,7 +49,7 @@ from quantagent.backtest.quarantine import (
     excluded_windows_record,
     last_clean_date,
 )
-from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates, run_script
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates, run_script, verdicts_in
 from quantagent.rl.books import hold_band_book_from_predictions
 from quantagent.rl.pit_portfolio_env import PITPortfolioEnv, PITPortfolioEnvConfig
 from quantagent.rl.reward_ablation import (
@@ -277,7 +277,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--results", required=True, help="JSONL sink; resumable")
     parser.add_argument("--book-report", default=None)
     args = parser.parse_args(argv)
+    with verdicts_in(Path(args.results).parent):
+        return _run(args)
 
+
+def _run(args: argparse.Namespace) -> int:
     predictions, panel, gaps, dropped = load_inputs(
         panel_path=args.panel,
         predictions_path=args.predictions,

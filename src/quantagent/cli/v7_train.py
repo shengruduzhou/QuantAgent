@@ -22,12 +22,15 @@ from quantagent.cli._utils import (
     read_frame,
     write_frame,
 )
+from quantagent.backtest.quarantine import excluded_windows_record, records_every_window
 from quantagent.data.label_contract import attach_label_ends
 from quantagent.research.verdict import (
     RETURN_DIFFERENCING_DAYS,
     ResearchRejection,
+    block_unrecorded_selection,
     reject_insufficient_oos,
     required_oos_days,
+    verdicts_in,
 )
 
 
@@ -107,6 +110,12 @@ def evaluate_alpha_v7(
     )
 
     metrics = json.loads(Path(metrics_path).read_text(encoding="utf-8"))
+    resolved_output = (
+        Path(output_path) if output_path is not None else default_artifact_root() / "evaluation_report.json"
+    )
+    if not records_every_window(metrics.get("excluded_windows")):
+        with verdicts_in(resolved_output.parent):
+            raise block_unrecorded_selection(path=metrics_path, windows=excluded_windows_record())
     if acceptance_path and acceptance_path.exists():
         prior = json.loads(Path(acceptance_path).read_text(encoding="utf-8"))
         metrics.setdefault("prior_acceptance_passed", bool(prior.get("passed", False)))
@@ -114,9 +123,6 @@ def evaluate_alpha_v7(
     report = evaluate_model_acceptance_gates(metrics, config, paper_report_path=paper_report)
     payload = report.to_dict()
     payload["metrics_path"] = str(metrics_path)
-    resolved_output = (
-        Path(output_path) if output_path is not None else default_artifact_root() / "evaluation_report.json"
-    )
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(json_dump(payload), encoding="utf-8")
     payload["output_path"] = str(resolved_output)
@@ -385,7 +391,8 @@ def synthesize_factors_v7(
             planned_trials=0,
         )
         try:
-            result = synthesize_factors_rd_agent(panel, labels=labels, config=config)
+            with verdicts_in(resolved_output):
+                result = synthesize_factors_rd_agent(panel, labels=labels, config=config)
         except BaseException as exc:
             try:
                 trial_ledger.record_trial(
@@ -418,7 +425,8 @@ def synthesize_factors_v7(
             max_reference_correlation=max_reference_correlation,
             exclude_st=exclude_st,
         )
-        result = synthesize_factors(panel, labels=labels, config=config)
+        with verdicts_in(resolved_output):
+            result = synthesize_factors(panel, labels=labels, config=config)
     paths = save_result(result, resolved_output)
     if trial_ledger_summary is not None:
         ledger_path = Path(resolved_output) / "trial_ledger.json"
@@ -1055,7 +1063,6 @@ def run_full_real_training_v7(
     from quantagent.backtest.quarantine import (
         clip_to_clean_dates,
         exclude_blinded_rows,
-        excluded_windows_record,
     )
     from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_clean_v7_training_dataset
     from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
@@ -1243,11 +1250,12 @@ def run_full_real_training_v7(
             factor_columns_from_report,
         )
 
-        calibration, calibration_evidence = chronological_calibration_slice(
-            training_dataset,
-            calibration_days=factor_calibration_days,
-            holdout_days=factor_holdout_days,
-        )
+        with verdicts_in(output_dir):
+            calibration, calibration_evidence = chronological_calibration_slice(
+                training_dataset,
+                calibration_days=factor_calibration_days,
+                holdout_days=factor_holdout_days,
+            )
         factor_columns = factor_columns_from_report(
             dataset_result.summary.get("factor_report")
             if isinstance(dataset_result.summary.get("factor_report"), dict)
@@ -1343,7 +1351,8 @@ def run_full_real_training_v7(
         blend_method=blend_method,
     )
 
-    training_result = run_v7_training_experiment(training_dataset, training_config)
+    with verdicts_in(output_dir):
+        training_result = run_v7_training_experiment(training_dataset, training_config)
     typer.echo(json_dump({"progress": 0.48, "stage": "training", "message": "walk-forward training completed"}))
 
     raw_predictions = read_frame(Path(training_result.artifact_paths["predictions"]))
@@ -1358,16 +1367,12 @@ def run_full_real_training_v7(
     used_horizons = blended_horizons(
         raw_predictions["horizon"].unique(), method=blend_method, primary_horizon=primary_horizon
     )
-    try:
+    with verdicts_in(output_dir):
         split_plan = _plan_portfolio_split(
             raw_predictions[raw_predictions["horizon"].isin(used_horizons)].dropna(subset=["prediction"]),
             minimum_selection_dates=selection_min_oos_days,
             minimum_holdout_dates=selection_min_holdout_days,
         )
-    except ResearchRejection as rejection:
-        # The helper cannot know where this run files its evidence.
-        rejection.output_dir = output_dir
-        raise
     if blend_method != "primary_only" and raw_predictions["horizon"].nunique() > 1:
         blend_config, blend_policy = resolve_horizon_blend_config(
             raw_predictions,
