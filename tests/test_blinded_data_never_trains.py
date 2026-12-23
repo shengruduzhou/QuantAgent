@@ -208,3 +208,110 @@ def test_walk_forward_deep_training_does_not_depend_on_blinded_data(tmp_path):
     with pytest.raises(ResearchRejection) as caught:
         run(0, start="2025-06-02")
     assert caught.value.verdict == "blocked"
+
+
+# --- the command line ---------------------------------------------------------
+
+
+def _cli(monkeypatch, *args) -> int:
+    from quantagent.cli.__main__ import main
+
+    monkeypatch.setattr("sys.argv", ["quantagent", *map(str, args)])
+    return main()
+
+
+def _write_inputs(tmp_path, spoil, *, horizons=(1, 5), **panel):
+    from quantagent.data import label_contract
+
+    root = tmp_path / f"in_{spoil}"
+    root.mkdir()
+    data = labelled(spoil=spoil, horizons=horizons, **panel)
+    # The execution simulator refuses a name without a bar on a session.
+    data = data[data["symbol"] != SUSPENDED]
+    market = data[["trade_date", "symbol", "open", "high", "low", "close", "volume", "amount", "available_at"]]
+    market = market.assign(is_st=False, is_suspended=False, is_limit_up=False, is_limit_down=False)
+    market.to_parquet(root / "market.parquet")
+    labels = data[["trade_date", "symbol", *[c for h in horizons for c in (f"forward_return_{h}d", f"label_end_{h}d")]]]
+    label_contract.write_labels_file(labels, root / "labels.parquet", convention=label_contract.GOLD_DELAY1)
+    return root
+
+
+def _full_run(tmp_path, monkeypatch, spoil, **panel):
+    inputs = _write_inputs(tmp_path, spoil, symbols=20, **panel)
+    out = tmp_path / f"full_{spoil}"
+    code = _cli(
+        monkeypatch, "run-full-real-training-v7",
+        "--market-panel", inputs / "market.parquet", "--labels", inputs / "labels.parquet",
+        "--output-dir", out, "--horizons", "1,5", "--primary-horizon", 5, "--n-splits", 4,
+        "--valid-size-days", 20, "--min-train-days", 60, "--factor-library", "basic",
+        "--factor-screening-mode", "off",
+        "--selection-min-oos-days", 40, "--selection-min-holdout-days", 20,
+        "--top-k-candidates", "5,8,12", "--stock-selection-modes", "none",
+        "--min-selection-pressure", 1.0, "--allow-top-k-covers-universe", "--max-weight", 0.1, "--max-pbo", 1.0,
+        "--min-dsr-probability", 0.0, "--max-spa-pvalue", 1.0,
+        "--no-enable-macro", "--no-enable-flow", "--no-enable-index",
+    )
+    return code, out
+
+
+def test_full_training_picks_the_same_top_k_whatever_blinded_data_says(tmp_path, monkeypatch):
+    runs = [_full_run(tmp_path, monkeypatch, spoil, start="2023-01-02", end="2026-03-31") for spoil in (0, 1)]
+    assert [code for code, _ in runs] == [0, 0]
+    reports = []
+    for spoil, (_, out) in enumerate(runs):
+        report = _read(out / "reports" / "full_pipeline_report.json")
+        assert report["excluded_windows"] == excluded_windows_record()
+        frontier = json.dumps(report["portfolio_frontier"], sort_keys=True)
+        reports.append(frontier.replace(f"full_{spoil}", "full"))
+        assert report["portfolio_frontier"]["split"]["holdoutEnd"] < "2025-09-01"
+    assert reports[0] == reports[1]
+    for name in ("predictions/predictions.parquet", "portfolio/target_weights.parquet"):
+        frames = [pd.read_parquet(out / name) for _, out in runs]
+        pd.testing.assert_frame_equal(*frames, check_exact=True)
+
+
+@pytest.mark.parametrize("start", ["2025-10-01", "2025-05-01"])
+def test_full_training_without_enough_clean_data_exits_blocked(tmp_path, monkeypatch, start):
+    code, out = _full_run(tmp_path, monkeypatch, 0, start=start)
+    assert code == 4
+    verdict = _read(out / "research_verdict.json")
+    assert verdict["verdict"] == "blocked"
+    assert "blinded periods" in json.dumps(verdict)
+
+
+def test_alpha_and_deep_commands_exit_blocked_on_blinded_data(tmp_path, monkeypatch):
+    dataset = tmp_path / "dataset.parquet"
+    labelled(spoil=0, start="2025-09-01").to_parquet(dataset)
+    common = ("--dataset", dataset, "--output-dir", tmp_path / "out")
+    assert _cli(monkeypatch, "train-alpha-v7", *common) == 4
+    assert _cli(monkeypatch, "train-deep-alpha-v7", *common, "--horizons", "1,5", "--no-use-torch") == 4
+
+
+# --- the factor library screen (scripts/evaluate_factor_library_v7.py) --------
+
+
+def _factor_library(tmp_path, monkeypatch, spoil, **panel):
+    from quantagent.research.verdict import run_script
+    from scripts import evaluate_factor_library_v7
+
+    inputs = _write_inputs(tmp_path, spoil, horizons=(5,), **panel)
+    out = tmp_path / f"library_{spoil}"
+    monkeypatch.setattr("sys.argv", [
+        "x", "--market-panel-path", str(inputs / "market.parquet"), "--labels-path", str(inputs / "labels.parquet"),
+        "--output-dir", str(out), "--factor-library", "alpha101", "--calibration-days", "100", "--holdout-days", "20",
+    ])
+    return run_script(evaluate_factor_library_v7.main), out
+
+
+def test_factor_library_screen_does_not_depend_on_blinded_data(tmp_path, monkeypatch):
+    # A panel that starts late: its first 100 sessions used to run into September.
+    runs = [_factor_library(tmp_path, monkeypatch, spoil, start="2025-04-15") for spoil in (0, 1)]
+    assert [code for code, _ in runs] == [0, 0]
+    frames = [pd.read_csv(out / "factor_summary.csv") for _, out in runs]
+    pd.testing.assert_frame_equal(*frames, check_exact=True)
+    assert _read(runs[0][1] / "factor_selection.json")["excluded_windows"] == excluded_windows_record()
+
+
+def test_factor_library_screen_without_enough_clean_days_is_blocked(tmp_path, monkeypatch):
+    code, _ = _factor_library(tmp_path, monkeypatch, 0, start="2025-08-01")
+    assert code == 4

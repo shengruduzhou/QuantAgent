@@ -10,7 +10,7 @@ the alpha trainer and the live-readiness gates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +19,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import excluded_windows_record, last_clean_date
 from quantagent.data import label_contract
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
@@ -26,6 +27,7 @@ from quantagent.data.providers.financial_cache import FinancialCacheConfig, Fina
 from quantagent.data.v7_dataset_builder import build_market_features
 from quantagent.data.v7_label_builder import V7_LABEL_HORIZONS
 from quantagent.data.v7_quality_gates import V7DataQualityGateConfig, evaluate_data_quality_gates
+from quantagent.research.verdict import block_insufficient_clean_dates
 
 
 REQUIRED_ENTITY_COLUMNS: tuple[str, ...] = ("symbol", "trade_date", "available_at")
@@ -94,6 +96,34 @@ class V7TrainingDatasetResult:
     summary: dict[str, object]
 
 
+class TrainingDatasetTooSmall(ValueError):
+    """The requested window holds too few rows, symbols or dates to train on."""
+
+
+def build_clean_v7_training_dataset(
+    config: V7TrainingDatasetConfig, *, stage: str, output_dir: str | Path | None = None
+) -> V7TrainingDatasetResult:
+    """The dataset artifact, built from data dated before the first blinded period.
+
+    Factor columns are kept or refused by how much of the panel they cover, so
+    the panel is cut before the build. The labels of the last rows can still
+    read a later price: pass the frame through ``exclude_blinded_rows`` too.
+    """
+    windows = excluded_windows_record()
+    cutoff = last_clean_date(None)
+    if cutoff is not None and (config.end_date is None or pd.Timestamp(config.end_date) > cutoff):
+        config = replace(config, end_date=str(cutoff.date()))
+    try:
+        return build_v7_training_dataset_artifact(config)
+    except TrainingDatasetTooSmall as exc:
+        raise block_insufficient_clean_dates(
+            stage=stage,
+            shortfall=f"dates up to {config.end_date} are not enough: {exc}",
+            windows=windows,
+            output_dir=output_dir,
+        ) from exc
+
+
 def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7TrainingDatasetResult:
     if config.allow_synthetic_fallback:
         raise ValueError(
@@ -124,6 +154,11 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
 
     market = _restrict_window(market, config.start_date, config.end_date, config.symbols)
     labels = _restrict_window(labels, config.start_date, config.end_date, config.symbols)
+    if market.empty or labels.empty:
+        raise TrainingDatasetTooSmall(
+            f"no market/label rows between {config.start_date or 'the first date'} and "
+            f"{config.end_date or 'the last date'}"
+        )
     # Force board-aware limit flags for the gold training dataset: the legacy
     # silver panel still carries flat-10% is_limit_up/down, so re-derive them
     # board-aware (main 10 / ChiNext·STAR 20 / BSE 30 / ST 5) here.
@@ -280,7 +315,7 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
     )
     quality_report = quality.to_dict()
     if config.enforce_quality_gates and not quality.passed:
-        raise ValueError(f"V7 training dataset quality gates failed: {quality.failures}")
+        raise TrainingDatasetTooSmall(f"V7 training dataset quality gates failed: {quality.failures}")
 
     output_path = _write_table(dataset, Path(config.output_path))
     schema_path = output_path.with_suffix(".feature_schema.json")

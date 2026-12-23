@@ -166,6 +166,7 @@ def block_infeasible_oos_budget(
     min_holdout_days: int,
     trading_days_available: int,
     trading_days_required: int,
+    usable_dates: str | None = None,
     output_dir: Path | str | None = None,
 ) -> ResearchRejection:
     """Refuse a run whose fold budget can never satisfy its own protocol.
@@ -195,6 +196,8 @@ def block_infeasible_oos_budget(
         f"the selection + holdout protocol requires {required} OOS days "
         f"(selection {min_selection_days} + holdout {min_holdout_days})",
     ]
+    if usable_dates:
+        reasons.append(f"usable dates outside the blinded periods: {usable_dates}")
     return ResearchRejection(
         code="infeasible_oos_budget",
         title="配置无法产生协议所需的样本外交易日，运行已在训练前中止",

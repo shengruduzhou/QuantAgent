@@ -175,8 +175,8 @@ def require_all_folds(
             f"{requested} folds need {needed} trading days (min_train_days={config.min_train_days} "
             f"+ embargo={config.embargo_days} + purge={config.purge_days} "
             f"+ {requested} x valid_size_days={config.valid_size_days}); the usable labelled data "
-            f"covers {span}, {plan.total_days} trading days, enough for {plan.achievable_splits} folds. "
-            f"Missing: {max(0, needed - plan.total_days)} trading days before {span[:10]}"
+            f"covers {span}, {plan.total_days} trading days, enough for {plan.achievable_splits} folds; "
+            f"{max(0, needed - plan.total_days)} trading days before {span[:10]} are missing"
         ),
         windows=excluded_windows_record(),
         metrics={

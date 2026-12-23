@@ -22,7 +22,7 @@ def prices(*, spoil: int, start: str = "2024-01-02", end: str = "2026-07-31", sy
     blinded = dates >= BLINDED_FROM
     frames = []
     for i in range(symbols):
-        returns = rng.normal(0.0004, 0.02, len(dates))
+        returns = rng.normal(0.0003 * (i - symbols / 4), 0.02, len(dates))  # a trend a model can find
         volume = rng.uniform(1e6, 5e6, len(dates))
         noise = rng.normal(size=len(dates))
         returns[blinded] = other.normal(0.02 * (-1) ** spoil, 0.05, int(blinded.sum()))

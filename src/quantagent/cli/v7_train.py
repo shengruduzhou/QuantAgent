@@ -803,6 +803,11 @@ def _assert_oos_budget_is_feasible(
             min_selection_days=min_selection_days,
             min_holdout_days=min_holdout_days,
             trading_days_available=usable_days,
+            usable_dates=(
+                f"{usable['trade_date'].min():%Y-%m-%d}..{usable['trade_date'].max():%Y-%m-%d}"
+                if usable_days
+                else "none"
+            ),
             trading_days_required=plan.days_needed_for(
                 -(-required // max(1, plan.valid_size_days))
             ),
@@ -1034,7 +1039,12 @@ def run_full_real_training_v7(
     """
     from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig, simulate_ashare_target_weights
     from quantagent.backtest.paper_report import PaperReportConfig, write_paper_report
-    from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_v7_training_dataset_artifact
+    from quantagent.backtest.quarantine import (
+        clip_to_clean_dates,
+        exclude_blinded_rows,
+        excluded_windows_record,
+    )
+    from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_clean_v7_training_dataset
     from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
     from quantagent.portfolio.v7_target_weights import (
         V7TargetWeightsConfig,
@@ -1170,7 +1180,7 @@ def run_full_real_training_v7(
             output_dir=output_dir,
         )
 
-    dataset_result = build_v7_training_dataset_artifact(
+    dataset_result = build_clean_v7_training_dataset(
         V7TrainingDatasetConfig(
             market_panel_path=str(market_panel_path),
             labels_path=str(labels_path),
@@ -1195,11 +1205,19 @@ def run_full_real_training_v7(
             # `is True`: a direct Python call that omits the option receives a
             # truthy typer OptionInfo; that must stay fail-closed.
             allow_legacy_unstamped_labels=allow_legacy_unstamped_labels is True,
-        )
+        ),
+        stage="dataset",
+        output_dir=output_dir,
     )
     typer.echo(json_dump({"progress": 0.18, "stage": "dataset", "message": "PIT dataset persisted"}))
 
-    training_dataset = read_frame(dataset_result.output_path)
+    # Before factor screening, the fold budget, training and the Top-K search.
+    training_dataset = exclude_blinded_rows(
+        read_frame(dataset_result.output_path),
+        stage="dataset",
+        horizons=horizons_tuple,
+        output_dir=output_dir,
+    ).reset_index(drop=True)
     factor_evaluation: dict[str, object] = {
         "status": "skipped",
         "mode": screening_mode,
@@ -1234,6 +1252,7 @@ def run_full_real_training_v7(
                 min_abs_monotonicity=factor_min_abs_monotonicity,
                 max_pairwise_correlation=factor_max_pairwise_correlation,
             ),
+            excluded_windows=excluded_windows_record(),
         )
         factor_evaluation = {
             **screening.to_dict(),
@@ -1371,7 +1390,7 @@ def run_full_real_training_v7(
     if timing_gate:
         from quantagent.agents.technical_timing_agent import compute_technical_timing
 
-        timing_plan_frame = compute_technical_timing(read_frame(market_panel_path))
+        timing_plan_frame = compute_technical_timing(clip_to_clean_dates(read_frame(market_panel_path)))
 
     position_state_path = (
         output_dir / "portfolio" / "position_state.parquet"
@@ -1379,7 +1398,7 @@ def run_full_real_training_v7(
         else None
     )
 
-    market_panel_frame = read_frame(market_panel_path)
+    market_panel_frame = clip_to_clean_dates(read_frame(market_panel_path))
     if benchmark_symbol and benchmark_symbol not in set(
         market_panel_frame["symbol"].astype(str)
     ):
@@ -1706,7 +1725,7 @@ def run_full_real_training_v7(
         if "trade_date" in weights_frame.columns:
             weights_frame = weights_frame.set_index("trade_date")
         market_frame = _restrict_market_for_paper(
-            read_frame(market_panel_path),
+            market_panel_frame,
             weights_frame,
             benchmark_symbol=benchmark_symbol,
         )
@@ -1797,6 +1816,7 @@ def run_full_real_training_v7(
         typer.echo(json_dump({"progress": 0.94, "stage": "risk", "message": "A-share simulation and acceptance gates completed"}))
 
     pipeline_report = {
+        "excluded_windows": excluded_windows_record(),
         "training_dataset": dataset_result.summary,
         "factor_evaluation": factor_evaluation,
         "training": training_result,

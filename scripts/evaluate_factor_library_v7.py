@@ -7,9 +7,10 @@ import argparse
 import json
 from pathlib import Path
 
+from quantagent.backtest.quarantine import exclude_blinded_rows, excluded_windows_record
 from quantagent.data.dataset_builder import (
     V7TrainingDatasetConfig,
-    build_v7_training_dataset_artifact,
+    build_clean_v7_training_dataset,
 )
 from quantagent.factors.experiment import (
     FactorScreeningConfig,
@@ -18,6 +19,7 @@ from quantagent.factors.experiment import (
     factor_columns_from_report,
 )
 from quantagent.data.io import read_frame
+from quantagent.research.verdict import run_script
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,7 +49,7 @@ def main() -> None:
     args = parse_args()
     output = Path(args.output_dir)
     dataset_path = output / "factor_dataset.parquet"
-    result = build_v7_training_dataset_artifact(
+    result = build_clean_v7_training_dataset(
         V7TrainingDatasetConfig(
             market_panel_path=args.market_panel_path,
             labels_path=args.labels_path,
@@ -58,9 +60,16 @@ def main() -> None:
             min_symbols=1,
             min_dates=1,
             allow_legacy_unstamped_labels=args.allow_legacy_unstamped_labels,
-        )
+        ),
+        stage="factor_library_evaluation",
+        output_dir=output,
     )
-    frame = read_frame(result.output_path)
+    frame = exclude_blinded_rows(
+        read_frame(result.output_path),
+        stage="factor_library_evaluation",
+        horizons=(args.horizon_days,),
+        output_dir=output,
+    )
     calibration, split = chronological_calibration_slice(
         frame,
         calibration_days=args.calibration_days,
@@ -82,9 +91,10 @@ def main() -> None:
             min_abs_monotonicity=args.min_abs_monotonicity,
             max_pairwise_correlation=args.max_pairwise_correlation,
         ),
+        excluded_windows=excluded_windows_record(),
     )
     print(json.dumps({**evaluation.to_dict(), "calibration": split}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(run_script(main))
