@@ -4,7 +4,7 @@
 `docs/u0_data_layer_final_state.md`、`docs/V7_PIT_data_contract.md`、
 `docs/V7_training_dataset_schema.md`。
 
-## 0. 现状一览 / Status (2026-11-24)
+## 0. 现状一览 / Status (2026-12-23)
 
 ### 数据血缘 / Lineage
 
@@ -29,8 +29,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 |---|---|---|
 | U0 原始面板 | 2026-07-24 | 冻结；无定时生产者（22:00 的 `u0_full_universe_backfill.py` 是已被取代的缺失符号补抓器，不是日更，且未带 `--allow-network` 而空转） |
 | r29 认证 gold + 执行面板 | 2026-07-24 | 冻结；研究可用窗口 ≤ 2025-08-29（隔离窗见 GOVERNANCE.md） |
-| v7 银层面板 | 2026-08-05 | REFUTED 且停更 |
-| fresh_blind 前向面板 | 2026-08-05 | **ST 证据已齐**（2026-11-25）：3,273 个种子（沪 1,210 + 深 2,063）在 2026-08-06→ 全部有带日期 ST 证据；下一次 06:00 catchup 起恢复补齐（以其日志为准） |
+| v7 银层面板（含 fresh_blind 前向窗） | 2026-12-21 | 2026-05-19 之前 REFUTED；之后由 06:00 链按日追加，每行带日期 ST 证据，沪市 05-19→07-24 除外（ROADMAP P0-4）；完整性 INCOMPLETE |
 | 行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证符号；当期快照 = 前视，只可用于归因 |
 | 股本历史 `pit/share_capital/` | 2025-08-29 | 东财 F10 股本结构（生效日 + 公告日，含退市公司），168,450 行；可用时点 = max(生效日, 公告日)，送转/拆分取生效日。总股本抽样 171/171 与巨潮一致。`scripts/u0_share_capital.py`，按需运行，无定时任务；修订不留旧版本。含约 2,200 个未上市公司的占位代码（`A` 开头）与换码前的旧代码 ⇒ 只能按主表代码取用（`shares_asof`） |
 | 申万一级行业 `pit/industry_sw/` | 2025-08-29 | 申万研究所自有变更表（计入日期 + 更新日期，含退市公司）；11,596 个区间、5,697 只。规则见下节；`scripts/u0_industry_sw.py`，按需运行 |
