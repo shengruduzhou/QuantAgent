@@ -112,6 +112,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **成交量上限**（`share_check.py`）：当日成交量 > 当日有效总股本（`pit/share_capital`）的行，在续接与每日快照中都拒绝；
   没有股本记录的证券列入 `total_shares_unchecked`，不算通过。股本表止于 2025-08-29，其后上市者因此全部未检查。
   股本表截止日之前已有 K 线而表中没有的证券（`total_shares_uncovered`，含股本表或其 manifest 缺失）使续接面板为 `INCOMPLETE`。
+  2026-12-22 未检查 21 只：20 只上市于截止日之后；689009.SH（存托凭证，2020 年上市）是股本表缺失，补入前阻止 `COMPLETE`。
 - **更正**：`panel/extended/corrections.csv` 逐行列出旧值、新值、理由与证据，只在旧/新成交量恰为 100（整手取整内）、四个价格与
   TickFlow 完全相同、TickFlow 行的成交额/成交量落在 [low, high] 内、且写明理由与证据时生效，成交量、成交额与来源列取自 TickFlow；任一条不成立则不更正，状态为 `INCOMPLETE`。
   认证面板 2026-05-19 之前的超限行只在 manifest 中列名，不阻止 `COMPLETE`。

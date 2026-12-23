@@ -901,7 +901,8 @@ def test_a_later_full_pass_replaces_an_earlier_one_but_never_a_failure(pair):
     disk = {d: "h" for d in days}
     good = _entries(pair, days)
     now = {**good[3], "not_fetched": []}
-    old = {**now, "not_fetched": ["600000.SH"], "live": now["live"] + 1}             # fetched later
+    old = {**now, "not_fetched": ["600000.SH"]}                                      # fetched later
+    assert rec.judge(old)[1]
 
     def state(ledger):
         truth = {e["session"]: e for e in good}
@@ -968,12 +969,22 @@ def test_a_window_that_ends_before_the_session_is_refused_without_a_verdict(scri
     assert script.passing_sessions([SESSION]) == {}
 
 
-@pytest.mark.parametrize("cut", [40, None])
-def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, capsys, pair, cut):
+def _reconciled(script, monkeypatch, pair):
+    """2026-12-22 published and reconciled in full; returns (command, staging directory)."""
+    _registers(script, sorted(HALTED_SH | HALTED_SZ))
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    listed = pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T20:00:50+00:00")
+    listed.to_parquet(script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet")
     staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
     argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
     assert run(script, monkeypatch, *argv) == 0
+    return argv, staging
+
+
+@pytest.mark.parametrize("cut", [40, None])
+def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, capsys, pair, cut):
+    argv, _ = _reconciled(script, monkeypatch, pair)
+    assert set(script.passing_sessions([SESSION])) == {SESSION}
     path = script._ledger_path()
     whole = path.read_bytes()
     half = whole[:cut] if cut else whole[:-3] + "茅".encode()[:2]                    # cut inside a character
@@ -1010,13 +1021,7 @@ def test_status_shows_when_reconciling_has_stopped(script, monkeypatch, capsys, 
 
 def test_a_forged_line_is_not_admitted_against_the_real_files(script, monkeypatch, pair):
     """The whole path: published files, TickFlow partitions, registers, ledger."""
-    _registers(script, sorted(HALTED_SH | HALTED_SZ))
-    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
-    listed = pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T20:00:50+00:00")
-    listed.to_parquet(script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet")
-    staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
-    argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
-    assert run(script, monkeypatch, *argv) == 0
+    argv, staging = _reconciled(script, monkeypatch, pair)
     path = script._ledger_path()
     honest = path.read_text()
     assert set(script.passing_sessions([SESSION])) == {SESSION}
