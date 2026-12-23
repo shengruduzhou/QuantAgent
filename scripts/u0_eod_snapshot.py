@@ -368,7 +368,9 @@ def _ledger() -> tuple[list[dict], list[dict]]:
             entry = json.loads(line)
             if entry["rule"] != eod_reconcile.RULE_ID:
                 raise ValueError(f"an entry of {entry['rule']}")
-            if "refused" not in entry:                          # a refusal quotes the date as it was typed
+            if "refused" in entry:                              # quotes the date as it was typed
+                entry["session"], entry["at"]
+            else:
                 eod_reconcile.judge(entry)                      # needs every field a verdict rests on
                 entry["session"] = str(pd.Timestamp(entry["session"]).date())
             entries.append(entry)

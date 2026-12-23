@@ -1155,7 +1155,9 @@ def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, 
     assert path.read_bytes().startswith(whole + half + b"\n") and len(script._ledger()[0]) == 2
 
 
-@pytest.mark.parametrize("line", ["[]", "{}", "null", '"x"', '{"rule": "ENG_OTHER"}', "another rule", "no price list", "no session"])
+@pytest.mark.parametrize("line", ["[]", "{}", "null", '"x"', '{"rule": "ENG_OTHER"}', "another rule", "no price list", "no session",
+                                  '{"rule": "ENG_EOD4", "refused": "x", "at": "y"}',
+                                  '{"rule": "ENG_EOD4", "refused": "x", "session": "2026-12-22"}'])
 def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsys, pair, line):
     _reconciled(script, monkeypatch, pair)
     path = script._ledger_path()
