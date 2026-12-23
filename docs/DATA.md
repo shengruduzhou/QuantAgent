@@ -87,7 +87,8 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   - `S` 且无成交 = `HALTED`：相对上一发布日新增 ≤ 60 只（十年单日最多 44 只）；交易所登记已完整读到当日的，
     名单必须与登记（扣除已退市者）完全相同。17:40 JST 采集时登记通常只读到前一日，此项由次日对账的 E4 补上。
     登记未读到当日（北交所始终如此）的停牌行以 `quality_status=SUSPECT` 发布，并列入摘要 `halted_unconfirmed`。
-    2026-12-22 已发布的证据表早于此规则：301073.SZ、301611.SZ 仍标 `OK`，深交所登记当时未读到该日。
+    2026-12-22 已发布的证据表早于此规则：301073.SZ、301611.SZ 在文件中仍标 `OK`（深交所登记当时未读到该日），
+    `u0_eod_snapshot.load_published` 读取时改标 `SUSPECT` 并在 `quality_reason` 写明理由；勿绕过它直接读文件。
   - `S` 但有成交 = `TRADED_THEN_HALTED`：保留真实 K 线并标记。
   - 互相矛盾记 `UNCLASSIFIED` 并计入缺失。
 - **证据表**另有当日简称/ST 前缀、涨跌停价、流通/总股本（与公布市值不符则留空）。`available_at` = 采集时刻：

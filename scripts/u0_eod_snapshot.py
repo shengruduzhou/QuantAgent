@@ -50,11 +50,16 @@ U0 = quant_paths().data_root / "u0"
 
 from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
 from quantagent.data.ashare.acquire import load_partitions  # noqa: E402
+from quantagent.data.ashare.contracts import QUALITY_SUSPECT  # noqa: E402
 from quantagent.data.ashare.env import redact  # noqa: E402
 from quantagent.data.ashare.share_check import load_history  # noqa: E402
 
 CST = dt.timezone(dt.timedelta(hours=8))
 FILES = ("daily_bars.parquet", "security_evidence.parquet")
+#: Published files are immutable; what is known against their rows since is added when they
+#: are read: session -> symbol -> reason.
+SUSPECT_SINCE = {"2026-12-22": dict.fromkeys(
+    ("301073.SZ", "301611.SZ"), "halt not confirmed: the SZSE register was not read for the session")}
 
 
 def _root() -> Path:
@@ -97,7 +102,10 @@ def load_published(session: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
     if damaged:
         raise SystemExit(f"published {session.date()} fails its hashes: {damaged}")
     folder = _root() / "published" / f"{session.date()}"
-    return tuple(pd.read_parquet(folder / name) for name in FILES)  # type: ignore[return-value]
+    bars, evidence = (pd.read_parquet(folder / name) for name in FILES)
+    reason = evidence["symbol"].map(SUSPECT_SINCE.get(str(session.date()), {}))
+    evidence["quality_status"] = evidence["quality_status"].mask(reason.notna(), QUALITY_SUSPECT)
+    return bars, evidence.assign(quality_reason=reason.fillna("").astype(str))
 
 
 def published_hash(session: pd.Timestamp) -> str:

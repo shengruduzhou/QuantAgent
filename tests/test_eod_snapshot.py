@@ -527,6 +527,19 @@ def test_a_name_missing_on_two_evenings_stays_in_the_universe(script, monkeypatc
         assert report["missing_live"] == gone
 
 
+def test_rows_found_suspect_after_publication_are_marked_when_read(script, monkeypatch):
+    _registers(script, sorted(HALTED_SH | HALTED_SZ))                               # so both are published as OK
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    on_disk = pd.read_parquet(script._root() / "published/2026-12-22/security_evidence.parquet")
+    assert set(on_disk["quality_status"]) == {"OK"}
+    read = script.load_published(SESSION)[1].set_index("symbol")
+    suspect = read[read["quality_status"].eq("SUSPECT")]
+    assert suspect["quality_reason"].to_dict() == {
+        "301073.SZ": "halt not confirmed: the SZSE register was not read for the session"}
+    assert set(read.drop(index="301073.SZ")["quality_reason"]) == {""}
+    assert script.verify_published(SESSION) == []
+
+
 def test_a_name_an_older_manifest_only_calls_vanished_is_carried(script, monkeypatch):
     """2026-12-22 as published: 920305.BJ in ``vanished``, ``missing_live`` empty."""
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
