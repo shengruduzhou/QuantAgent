@@ -2,8 +2,9 @@
 """Backup rows while the Shenzhen ST register at www.szse.cn does not answer (ENG_ST33).
 
   enabled        exit 0 if configs/st_sz_backup.json turns the backup on, else 1
-  begin          before a refresh asks any site: put the table of the last complete read
-                 back in force if backup rows are in it
+  begin          before a refresh asks cninfo or the register: put the table of the last
+                 complete read back in force if backup rows are in it, and keep a list of
+                 the notices stored so far
   publish        the register was not read today: check every condition of the registration
                  and add the rows of the interruption, all exchanges, to the table of the
                  last complete read; or leave that table in force (exit 3)
@@ -50,6 +51,7 @@ MANIFEST = PIT / "st_manifest_v2.json"
 HOME = PIT / "_st_sz_backup"
 JOURNAL = HOME / "journal.parquet"
 STATUS = HOME / "status.json"
+NOTICES_SEEN = HOME / "notices_seen.json"          # per query and month: every notice id ever stored
 LAST_READ = HOME / "last_read"                      # table and manifest of the last complete read
 EXIT_REFUSED = 3
 
@@ -108,7 +110,7 @@ def _truth(register: pd.DataFrame, symbols, calendar, lo, hi) -> pd.DataFrame:
 
 
 def _crawl_markers(since, now) -> dict[str, dict | None]:
-    """One record per query, exchange and month from ``since`` to today."""
+    """One record per query, exchange and month from ``since`` to today, with what its pages say."""
     markers: dict[str, dict | None] = {}
     for month, _ in st30._months(str(pd.Timestamp(since).date()), str(rule.china_time(now).date())):
         for plate, _start in st30.PLATES:
@@ -117,8 +119,14 @@ def _crawl_markers(since, now) -> dict[str, dict | None]:
             for folder, name in names:
                 tag = f"{folder}/{name}_{month:%Y%m}"
                 try:
-                    markers[tag] = json.loads((st31.ST30_CACHE / f"{tag}.done.json").read_text())
-                except (OSError, ValueError):
+                    record = json.loads((st31.ST30_CACHE / f"{tag}.done.json").read_text())
+                    pages = [json.loads((st31.ST30_CACHE / f"{tag}_p{n}.json").read_text())
+                             for n in range(1, record["pages"] + 1)]
+                    markers[tag] = record | {
+                        "totals": [page.get("totalAnnouncement") for page in pages],
+                        "ids": sorted({str(n["announcementId"]) for page in pages
+                                       for n in page.get("announcements") or []})}
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     markers[tag] = None
     return markers
 
@@ -151,8 +159,27 @@ def _put_back() -> None:
         _replace(path, lambda tmp, copy=copy: shutil.copyfile(copy, tmp))
 
 
+def _remember_notices() -> None:
+    """Add the notices now stored to those of earlier runs: the crawl replaces its answers."""
+    seen = json.loads(NOTICES_SEEN.read_text())["notices"] if NOTICES_SEEN.exists() else {}
+    for tag, record in _crawl_markers(rule.FIRST_SESSION, _now()).items():
+        if record is not None:
+            seen[tag] = sorted(set(seen.get(tag, [])) | set(record["ids"]))
+    _replace(NOTICES_SEEN, lambda p: p.write_text(json.dumps(
+        {"at": _now().isoformat(timespec="seconds"), "notices": seen})))
+
+
+def _notices_seen(now) -> dict[str, list[str]] | None:
+    if not NOTICES_SEEN.exists():
+        return None
+    record = json.loads(NOTICES_SEEN.read_text())
+    today = rule.china_time(record["at"]).normalize() == rule.china_time(now).normalize()
+    return record["notices"] if today else None
+
+
 def cmd_begin(_args) -> int:
     _put_back()
+    _remember_notices()
     return 0
 
 
@@ -222,7 +249,8 @@ def _publish(facts: dict) -> None:
     taken_at = lists.loc[lists["taken"].eq(lists["taken"].max()), "retrieved_at"].max() if len(lists) else None
     reasons += rule.limit_problems(sessions)
     reasons += rule.name_list_problems(taken_at, now, sessions[-1])
-    reasons += rule.crawl_problems(_crawl_markers(settled, now), now)
+    # every month from the window's first: a change may rest on a notice of an earlier month
+    reasons += rule.crawl_problems(_crawl_markers(rule.FIRST_SESSION, now), now, _notices_seen(now))
     reasons += _notice_text_problems(settled)
     if reasons:
         raise Refused(*reasons)

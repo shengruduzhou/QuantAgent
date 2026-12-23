@@ -81,11 +81,25 @@ def name_list_problems(taken_at, now, last_session) -> list[str]:
     return []
 
 
-def crawl_problems(markers: dict[str, dict | None], now) -> list[str]:
-    """``markers``: one record of ``u0_st_announcements._crawl_windows`` per query and month."""
+def crawl_problems(markers: dict[str, dict | None], now, seen: dict[str, list[str]] | None) -> list[str]:
+    """Was every announcement query answered in full?
+
+    ``markers``: per query and month the record of ``u0_st_announcements._crawl_windows``, plus
+    ``totals`` (the count each stored page states) and ``ids`` (its notices). The record alone
+    calls an answer without any content complete. ``seen``: the ids earlier runs stored.
+    """
     today, out = china_time(now).normalize(), []
+    if seen is None:
+        out.append("announcements: no record from today of the notices earlier runs saw")
+    months: dict[str, list] = {}
     for tag, record in sorted(markers.items()):
         try:
+            months.setdefault(tag[-6:], []).extend(record["totals"])
+            if not record["totals"] or any(type(total) is not int for total in record["totals"]):
+                out.append(f"announcements {tag}: an answer does not say how many notices there are")
+            lost = sorted(set((seen or {}).get(tag, [])) - set(record["ids"]))
+            if lost:
+                out.append(f"announcements {tag}: {len(lost)} notices of an earlier run are gone, e.g. {lost[0]}")
             read = china_time(record["retrieved_at"]).normalize()
             until = pd.Timestamp(record["window"][1])
             month_end = pd.Timestamp(record["window"][0]) + pd.offsets.MonthEnd(0)
@@ -95,6 +109,8 @@ def crawl_problems(markers: dict[str, dict | None], now) -> list[str]:
                 out.append(f"announcements {tag}: read on {read.date()} up to {until.date()}")
         except (TypeError, KeyError, ValueError):
             out.append(f"announcements {tag}: no readable record")
+    out += [f"announcements {month}: every query says there are none"
+            for month, totals in months.items() if not any(totals)]
     return out
 
 

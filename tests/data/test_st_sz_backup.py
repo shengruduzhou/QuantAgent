@@ -70,8 +70,9 @@ def test_a_list_taken_before_the_session_opened_does_not_describe_it():
     assert "before session 2026-12-23 opened" in found[0]
 
 
-def _marker(month="12", until="2026-12-24", read="2026-12-23T21:05:00+00:00", complete=True):
-    return {"window": [f"2026-{month}-01", until], "retrieved_at": read, "complete": complete}
+def _marker(month="12", until="2026-12-24", read="2026-12-23T21:05:00+00:00", complete=True, totals=(2,)):
+    return {"window": [f"2026-{month}-01", until], "retrieved_at": read, "complete": complete,
+            "totals": list(totals), "ids": ["1", "2"]}
 
 
 @pytest.mark.parametrize(("marker", "good"), [
@@ -82,9 +83,25 @@ def _marker(month="12", until="2026-12-24", read="2026-12-23T21:05:00+00:00", co
     (_marker(complete=False), False),
     (_marker(read="2026-12-22T21:05:00+00:00"), False),                  # yesterday's
     (_marker(until="2026-12-23"), False),                                # not asked up to today
-    ({}, False), (None, False)])
+    ({}, False), (None, False),
+    (_marker(totals=(None,)), False),                    # the answer was an empty object
+    (_marker(totals=(31, None)), False), (_marker(totals=()), False),
+    (_marker(totals=(0,)), False)])                      # the month's only query says there are none
 def test_every_announcement_query_must_be_complete_and_todays(marker, good):
-    assert (rule.crawl_problems({"q": marker}, "2026-12-23T22:00:00+00:00") == []) == good
+    assert (rule.crawl_problems({"q_202612": marker}, "2026-12-23T22:00:00+00:00", {}) == []) == good
+
+
+def test_a_month_may_not_lose_a_notice_and_not_every_query_may_say_none():
+    def problems(seen, **markers):
+        return rule.crawl_problems(markers, "2026-12-23T22:00:00+00:00", seen)
+    full, none = _marker(), _marker(totals=(0,)) | {"ids": []}
+    november = _marker("11", "2026-11-30", "2026-11-30T21:00:00+00:00", totals=(0,)) | {"ids": []}
+    assert problems({}, a_202612=full, b_202612=none) == []                # one empty query is ordinary
+    assert problems({}, a_202612=full, a_202611=november) == [
+        "announcements 202611: every query says there are none"]
+    assert problems({"a_202612": ["1"], "z_202611": ["9"]}, a_202612=full) == []
+    assert "1 notices of an earlier run are gone, e.g. 3" in problems({"a_202612": ["1", "3"]}, a_202612=full)[0]
+    assert "no record from today" in problems(None, a_202612=full)[0]
 
 
 def _rows(*states, symbol="000001.SZ", start="2026-12-21"):
@@ -186,7 +203,8 @@ class Market:
                                (self.st31, {"U0": u0, "CACHE": self.pit / "_st_forward",
                                             "ST30_CACHE": self.cache}),
                                (self.cmd, {"PIT": self.pit, "HOME": home, "JOURNAL": home / "journal.parquet",
-                                           "STATUS": home / "status.json", "CONFIG": root / "switch.json",
+                                           "STATUS": home / "status.json", "LAST_READ": home / "last_read",
+                                           "NOTICES_SEEN": home / "notices_seen.json", "CONFIG": root / "switch.json",
                                            "EVIDENCE": self.pit / "st_pit_evidence.parquet",
                                            "MANIFEST": self.pit / "st_manifest_v2.json"})):
             for name, value in values.items():
@@ -247,12 +265,7 @@ class Market:
                       "listing_date": _day("2010-01-04"), "retrieved_at": now}).to_parquet(
             self.st31._snapshot_files.__globals__["CACHE"] / "instrument_snapshots"
             / f"instruments_{china:%Y%m%dT%H%M%S}.parquet")
-        until = f"{china:%Y-%m-%d}"
-        self.crawled = {"window": ["2026-12-01", until], "complete": True, "retrieved_at": now}
-        for plate in ("sh", "sz", "bj"):
-            for tag in (f"query/{plate}", *(f"query_kw/{plate}_kw{i}" for i in range(3))):
-                (self.cache / f"{tag}_202612.done.json").write_text(json.dumps(self.crawled))
-        self._write_notices()
+        self.crawl()
 
     def notice(self, symbol: str, day: str, title: str, text="正文", name=None) -> None:
         self.notices.append({"announcementId": str(len(self.notices) + 1), "secCode": symbol[:6],
@@ -261,15 +274,33 @@ class Market:
                              "adjunctUrl": "x"})
         (self.cache / f"pdf_text/{len(self.notices)}.json").write_text(json.dumps(
             {"announcementId": str(len(self.notices)), **({"text": text} if text else {"error": "timeout"})}))
-        self._write_notices()
+        self.crawl()
 
-    def _write_notices(self) -> None:
-        old = {"announcementId": "0", "secCode": "000001", "secName": "平安", "orgId": "x",
-               "announcementTitle": "关于日常事项的公告", "announcementTime": 1782400000000, "adjunctUrl": "x"}
-        rows = [old, *self.notices]
-        for plate, first in (("sz", "0"), ("sh", "6"), ("bj", "9")):
-            (self.cache / f"query/{plate}_202612_p1.json").write_text(json.dumps(
-                {"announcements": [n for n in rows if n["secCode"].startswith(first)]}))
+    def crawl(self) -> None:
+        """Every query of every month up to now, read today or on the first day after the month."""
+        today = rule.china_time(self.now).normalize()
+        for month in pd.date_range("2026-07-01", today, freq="MS"):
+            end = month + pd.offsets.MonthEnd(0)
+            daily = {"announcementId": f"0{month:%m}", "secCode": "000001", "secName": "平安", "orgId": "x",
+                     "announcementTitle": "关于日常事项的公告", "adjunctUrl": "x",
+                     "announcementTime": int(pd.Timestamp(month, tz="Asia/Shanghai").timestamp() * 1000)}
+            rows = [daily, *(n for n in self.notices if pd.Timestamp(n["announcementTime"], unit="ms",
+                                                                     tz="Asia/Shanghai").month == month.month)]
+            read = self.now if end >= today else (end + pd.Timedelta(days=1, hours=5)).tz_localize("Asia/Shanghai")
+            for plate, first in (("sz", "0"), ("sh", "6"), ("bj", "9")):
+                own = [n for n in rows if n["secCode"].startswith(first)]
+                for tag in (f"query/{plate}", *(f"query_kw/{plate}_kw{i}" for i in range(3))):
+                    held = own if tag.startswith("query/") else []
+                    self.answer(f"{tag}_{month:%Y%m}", {"announcements": held, "totalAnnouncement": len(held)},
+                                {"window": [str(month.date()), str(min(end, today).date())],
+                                 "retrieved_at": read.isoformat()})
+
+    def answer(self, tag: str, page: dict, record: dict) -> None:
+        """What ``_crawl_windows`` stores for one answer: an empty object counts as complete."""
+        held, total = len(page.get("announcements") or []), int(page.get("totalAnnouncement") or 0)
+        (self.cache / f"{tag}_p1.json").write_text(json.dumps(page))
+        (self.cache / f"{tag}.done.json").write_text(json.dumps(
+            {**record, "total": total, "pages": 1, "complete": held >= total}))
 
     def publish(self) -> int:
         return self.cmd.cmd_publish(argparse.Namespace())
@@ -364,16 +395,45 @@ def test_the_switch_needs_this_registration_and_a_named_decision(market, change)
 def test_every_condition_refuses_on_its_own(market):
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
     marker = market.cache / "query_kw/bj_kw2_202612.done.json"
-    for content in (json.dumps({**market.crawled, "complete": False}), "{torn"):
+    record = json.loads(marker.read_text())
+    for content in (json.dumps({**record, "complete": False}), "{torn"):
         marker.write_text(content)
         _refused(market, "query_kw/bj_kw2_202612")
-    marker.write_text(json.dumps(market.crawled))
+    market.crawl()
     market.notice("600001.SH", "2026-12-23", "关于公司股票被实施其他风险警示的公告", text="")
     _refused(market, "text of notice 1")
     market.notices.clear()
-    market._write_notices()
+    market.crawl()
     market.now = pd.Timestamp("2026-12-24T21:05:00+00:00")                   # the list is a day old
     _refused(market, "name list")
+
+
+@pytest.mark.parametrize("month", ["2026-11", "2026-12"])
+def test_an_empty_answer_of_cninfo_is_not_an_answer(market, month):
+    """The crawl calls ``{}`` complete and lets it replace the notice it had stored."""
+    market.notice("000002.SZ", f"{month}-20", "关于公司股票被实施其他风险警示的公告")
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    tag, stamp = "query/sz_" + month.replace("-", ""), {"retrieved_at": market.now.isoformat()}
+    record = json.loads((market.cache / f"{tag}.done.json").read_text()) | stamp
+    market.answer(tag, {}, record)
+    _refused(market, f"{tag}: an answer does not say how many")
+    market.answer(tag, {"totalAnnouncement": 0}, record)
+    _refused(market, f"{tag[-6:]}: every query says there are none")
+    # part of the month came back: the notice of the warning is what is missing
+    daily = {"announcementId": "0" + month[-2:], "secCode": "000001", "secName": "平安", "orgId": "x",
+             "announcementTitle": "x", "announcementTime": 1796000000000, "adjunctUrl": "x"}
+    market.answer(tag, {"totalAnnouncement": 1, "announcements": [daily]}, record)
+    market.cmd.cmd_begin(None)                                               # a second attempt still knows it
+    _refused(market, f"{tag}: 1 notices of an earlier run are gone, e.g. 1")
+
+
+def test_the_notices_of_earlier_runs_must_be_on_record_today(market):
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    seen = json.loads(market.cmd.NOTICES_SEEN.read_text())
+    market.cmd.NOTICES_SEEN.write_text(json.dumps(seen | {"at": "2026-12-22T21:05:00+00:00"}))
+    _refused(market, "no record from today of the notices")
+    market.cmd.NOTICES_SEEN.unlink()
+    _refused(market, "no record from today of the notices")
 
 
 def test_the_eleventh_session_and_a_register_that_lost_a_change_refuse(market):
