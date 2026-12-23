@@ -149,7 +149,7 @@ class V7DeepAlphaTrainer:
         return exclude_blinded_rows(
             dataset,
             stage="deep_alpha_training",
-            horizons=self.config.horizons,
+            horizons=[h for h in self.config.horizons if f"forward_return_{h}d" in dataset.columns],
             output_dir=self.config.output_dir,
         )
 

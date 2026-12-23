@@ -256,6 +256,33 @@ def block_insufficient_clean_dates(
     )
 
 
+def block_labels_without_end_dates(
+    *,
+    stage: str,
+    labels_by_horizon: Mapping[int, int],
+    windows: list[list[str]],
+    output_dir: Path | str | None = None,
+) -> ResearchRejection:
+    """Refuse labels that cannot be shown to end outside the blinded periods."""
+    counts = ", ".join(f"{h}d: {n}" for h, n in sorted(labels_by_horizon.items()))
+    return ResearchRejection(
+        code="labels_without_end_dates",
+        title="标签没有结束日期，无法证明其不读取盲测期价格，运行已中止",
+        reasons=(
+            f"labels carry no end date (label_end_*d); labels affected by horizon: {counts}",
+            "dropping them would delete the last returns of stocks that turned ST or were delisted",
+        ),
+        stage=stage,
+        verdict="blocked",
+        remediation=(
+            "使用带 label_end_*d 列的标签（build-labels-v7 会写入），"
+            "或为已认证的 gold 标签签发 label_end_dates.parquet。"
+        ),
+        metrics={"blindedPeriods": windows, "labelsWithoutEndDate": {str(h): n for h, n in labels_by_horizon.items()}},
+        output_dir=Path(output_dir) if output_dir is not None else None,
+    )
+
+
 def run_script(main: Any) -> int:
     """Exit status of a script's ``main``, with the CLI's verdict codes."""
     try:
@@ -288,6 +315,7 @@ __all__ = [
     "VERDICT_FILENAME",
     "block_infeasible_oos_budget",
     "block_insufficient_clean_dates",
+    "block_labels_without_end_dates",
     "reject_insufficient_oos",
     "rejection_event",
     "report_rejection",

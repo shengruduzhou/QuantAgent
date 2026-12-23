@@ -151,6 +151,7 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
     labels = load_table(config.labels_path, allow_fallback=False)
     if labels is None or labels.empty:
         raise ValueError(f"labels frame is empty: {config.labels_path}")
+    labels = label_contract.attach_label_ends(labels, config.labels_path)
 
     market = _restrict_window(market, config.start_date, config.end_date, config.symbols)
     labels = _restrict_window(labels, config.start_date, config.end_date, config.symbols)

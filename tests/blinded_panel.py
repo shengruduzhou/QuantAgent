@@ -68,3 +68,27 @@ def labelled(
             out[f"label_end_{h}d"] = by_symbol["trade_date"].shift(-(1 + h))
     out["available_at"] = out["trade_date"]
     return out.sort_values(["trade_date", "symbol"]).reset_index(drop=True)
+
+
+FALLEN = "600099.SH"
+ST_FROM = pd.Timestamp("2025-06-17")
+
+
+def with_fallen(frame: pd.DataFrame, *, horizons: tuple[int, ...]) -> pd.DataFrame:
+    """``frame`` plus a stock that turns ST on 2025-06-17, falls 10% a day and is delisted on 06-30.
+
+    As in the certified gold files, its rows stop when it turns ST while the
+    labels before that date keep the returns it really had.
+    """
+    model = frame[frame["symbol"] == "600002.SH"].sort_values("trade_date")
+    rows = model[model["trade_date"] <= "2025-06-30"].copy()
+    after = (rows["trade_date"] >= ST_FROM).to_numpy()
+    close = rows["close"].to_numpy(copy=True)
+    close[after] = close[~after][-1] * 0.9 ** np.arange(1, after.sum() + 1)
+    rows["symbol"], rows["close"] = FALLEN, close
+    for h in horizons:
+        rows[f"forward_return_{h}d"] = rows["close"].shift(-(1 + h)) / rows["close"].shift(-1) - 1.0
+        if f"label_end_{h}d" in frame.columns:
+            rows[f"label_end_{h}d"] = rows["trade_date"].shift(-(1 + h))
+    out = pd.concat([frame, rows[~after]], ignore_index=True)
+    return out.sort_values(["trade_date", "symbol"]).reset_index(drop=True)

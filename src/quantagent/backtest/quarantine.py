@@ -19,8 +19,9 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
+import numpy as np
 import pandas as pd
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -173,19 +174,23 @@ def clean_label_mask(
     Pass ``label_ends`` when the frame carries the measured exit date of each
     label. It then decides, together with the calendar exit (the later of the
     two); rows without a measured exit fall back to the rule above.
+
+    This is the calendar arithmetic alone and says nothing about a label whose
+    end is unknown. Training and selection go through ``exclude_blinded_rows``.
     """
     if windows is None:
         windows, _ = load_windows()
-    dates = pd.to_datetime(trade_dates, errors="coerce")
+    # Positional from here on: the caller's index may hold repeated values.
+    dates = _parsed_dates(pd.Series(trade_dates)).reset_index(drop=True)
     exits = _label_exits(
         dates,
         offset=int(entry_delay_sessions) + int(horizon_sessions),
         sessions=sessions,
-        symbols=symbols,
-        label_ends=label_ends,
+        symbols=None if symbols is None else pd.Series(symbols).reset_index(drop=True),
+        label_ends=None if label_ends is None else pd.Series(label_ends).reset_index(drop=True),
     )
-    clean = exits.notna() & dates.notna()
-    return clean & ~_touches_window(dates, exits, windows)
+    clean = exits.notna() & dates.notna() & ~_touches_window(dates, exits, windows)
+    return pd.Series(clean.to_numpy(), index=pd.Series(trade_dates).index)
 
 
 def _touches_window(
@@ -242,6 +247,17 @@ def _label_exits(
 # ``forward_return_5d``, ``forward_excess_return_5d``, ``forward_rank_5d`` ...:
 # every column holding a future value, with its horizon in sessions.
 _LABEL_COLUMN = re.compile(r"^forward_.*?(\d+)d$")
+# Excess and rank labels compare a stock with every other stock of its date.
+_CROSS_SECTIONAL_LABEL = re.compile(r"^forward_(?:excess|rank)")
+
+
+def _parsed_dates(values: pd.Series) -> pd.Series:
+    """Calendar days; a number is refused, since pandas reads 20260731 as 1970."""
+    if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+        raise ValueError(
+            f"date column {values.name!r} is numeric; convert it with format='%Y%m%d' first"
+        )
+    return pd.to_datetime(values, errors="coerce").dt.normalize()
 
 
 def last_clean_date(
@@ -268,12 +284,45 @@ def clip_to_clean_dates(
     Everything after the first window is cut, not only the window itself, so
     that ``shift``/``rolling`` over the result cannot bridge a window.
     """
-    dates = pd.to_datetime(frame[date_column], errors="coerce")
+    dates = _parsed_dates(frame[date_column])
     cutoff = last_clean_date(dates.min(), windows)
     if cutoff is None:
         return frame
-    keep = dates.dt.normalize() <= cutoff
-    return frame if bool(keep.all()) else frame.loc[keep].copy()
+    keep = (dates <= cutoff).to_numpy()
+    return frame if bool(keep.all()) else frame.take(np.flatnonzero(keep))
+
+
+def _label_exit_bounds(
+    dates: pd.Series, horizon: int, label_ends: pd.Series | None
+) -> tuple[pd.Series, pd.Series]:
+    """(earliest possible, proven) last date each label of ``horizon`` reads.
+
+    An ``h``-session label cannot end sooner than ``h`` weekdays after its date.
+    The proven end is the measured ``label_end`` date, never later rows of the
+    frame: a stock that turned ST or was delisted has none, and a frame that was
+    already cut has lost them.
+    """
+    known = dates.notna().to_numpy()
+    days = dates.to_numpy().astype("datetime64[D]")
+    offset = np.full(len(dates), np.datetime64("NaT"), dtype="datetime64[D]")
+    offset[known] = np.busday_offset(days[known], int(horizon), roll="forward")
+    earliest = pd.Series(offset.astype("datetime64[ns]"), index=dates.index)
+    if label_ends is None:
+        return earliest, pd.Series(pd.NaT, index=dates.index, dtype="datetime64[ns]")
+    measured = pd.Series(
+        pd.to_datetime(pd.Series(label_ends).to_numpy(), errors="coerce"), index=dates.index
+    ).dt.normalize()
+    return earliest, measured.where(~(earliest > measured), earliest)
+
+
+def _may_reach_a_window(dates: pd.Series, horizon: int, windows: list[QuarantineWindow]) -> bool:
+    """False when every label of ``horizon`` ends before a window even in a holiday season.
+
+    1.5 calendar days per session plus 15 is more than the longest span between
+    any two sessions since 1990 for every horizon up to 250.
+    """
+    last = dates.max() + pd.Timedelta(days=int(1.5 * (horizon + 1)) + 15)
+    return bool(dates.notna().any()) and check_window(dates.min(), last, windows) is not None
 
 
 def exclude_blinded_rows(
@@ -281,6 +330,7 @@ def exclude_blinded_rows(
     *,
     stage: str,
     horizons: Iterable[int] | None = None,
+    labels: Mapping[str, int] | None = None,
     date_column: str = "trade_date",
     symbol_column: str = "symbol",
     windows: list[QuarantineWindow] | None = None,
@@ -288,53 +338,89 @@ def exclude_blinded_rows(
 ) -> pd.DataFrame:
     """The part of a feature/label frame that training and selection may see.
 
-    Every ``forward_*_{h}d`` value whose window touches a quarantined window is
-    blanked, and rows dated inside a window, or left without a single clean
-    label among ``horizons`` (default: all horizons present), are dropped. Call
-    it before folds, statistics, feature screening or a fit. The decision reads
-    dates only, never a price or a label. Raises a *blocked*
-    ``ResearchRejection`` when nothing clean remains.
+    Every label whose window touches a quarantined window is blanked, and rows
+    dated inside a window, or left without a single clean label among
+    ``horizons`` (default: all horizons present), are dropped. Call it before
+    folds, statistics, feature screening or a fit. Which rows go is decided from
+    dates alone, and calling it again changes nothing.
+
+    Labels are the ``forward_*_{h}d`` columns; ``labels`` names any other as
+    ``{column: sessions}``. A label counts as clean only when ``label_end_{h}d``
+    shows where it ends (``label_contract.attach_label_ends`` supplies the dates
+    for the certified gold files). Without them a frame is returned unchanged if
+    it lies wholly before the first window, longest horizon included; otherwise
+    the run is refused, because blanking such labels would delete the last
+    returns of the stocks that turned ST or were delisted.
+
+    An excess or rank label is blanked for the whole date as soon as one member
+    of that date ends inside a window. Members that are not in ``frame`` cannot
+    be seen.
+
+    Raises a *blocked* ``ResearchRejection`` when nothing clean remains.
     """
     windows = load_windows()[0] if windows is None else windows
-    dates = pd.to_datetime(frame[date_column], errors="coerce").dt.normalize()
-    inside = _touches_window(dates, dates, windows)
-    labels: dict[int, list[str]] = {}
+    dates = _parsed_dates(frame[date_column]).reset_index(drop=True)
+    columns: dict[int, list[str]] = {}
     for column in frame.columns:
         match = _LABEL_COLUMN.match(str(column))
         if match:
-            labels.setdefault(int(match.group(1)), []).append(column)
-    wanted = set(labels) if horizons is None else {int(h) for h in horizons} & set(labels)
-    unclean: dict[int, pd.Series] = {}
-    any_touch = pd.Series(False, index=frame.index)
-    all_unclean = pd.Series(bool(wanted), index=frame.index)
-    for horizon in labels:
-        end_column = f"label_end_{horizon}d"
-        exits = _label_exits(
-            dates,
-            offset=1 + horizon,
-            sessions=None,
-            symbols=frame[symbol_column] if symbol_column in frame.columns else None,
-            label_ends=frame[end_column] if end_column in frame.columns else None,
+            columns.setdefault(int(match.group(1)), []).append(column)
+    for column, horizon in (labels or {}).items():
+        if column not in columns.setdefault(int(horizon), []):
+            columns[int(horizon)].append(column)
+    wanted = set(columns) if horizons is None else {int(h) for h in horizons}
+    if wanted - set(columns):
+        raise ValueError(
+            f"{stage}: no label column holds the requested horizon(s) {sorted(wanted - set(columns))}; "
+            f"label columns present: {sorted(c for group in columns.values() for c in group)}"
         )
-        # The calendar exit is the earliest possible one, so it proves a touch
-        # even for a stock whose own exit row is missing.
-        earliest = _label_exits(dates, offset=1 + horizon, sessions=None, symbols=None, label_ends=None)
-        touches = _touches_window(dates, exits.fillna(earliest), windows)
-        unclean[horizon] = touches | exits.isna()
+    if symbol_column in frame.columns and bool(frame.duplicated([symbol_column, date_column]).any()):
+        raise ValueError(f"{stage}: the frame has more than one row for a ({symbol_column}, {date_column})")
+
+    inside = _touches_window(dates, dates, windows)
+    any_touch = pd.Series(False, index=dates.index)
+    all_unclean = pd.Series(bool(wanted), index=dates.index)
+    blank: list[tuple[list[str], np.ndarray]] = []
+    without_end: dict[int, int] = {}
+    for horizon, names in columns.items():
+        end_column = f"label_end_{horizon}d"
+        ends = frame[end_column] if end_column in frame.columns else None
+        earliest, exits = _label_exit_bounds(dates, horizon, ends)
+        touches = inside | _touches_window(dates, exits.fillna(earliest), windows)
+        held = pd.Series(frame[names].notna().any(axis=1).to_numpy(), index=dates.index)
+        unproven = held & exits.isna() & ~touches
+        if bool(unproven.any()) and _may_reach_a_window(dates, horizon, windows):
+            without_end[horizon] = int(unproven.sum())
         if horizon in wanted:
             any_touch |= touches
-            all_unclean &= unclean[horizon]
-    keep = ~(inside | (all_unclean & any_touch))
-    out = frame if bool(keep.all()) else frame.loc[keep].copy()
-    for horizon, columns in labels.items():
-        blank = unclean[horizon][keep]
-        columns = [c for c in columns if bool((blank & out[c].notna()).any())]
-        if columns:
+            all_unclean &= touches | exits.isna()
+        if not bool(touches.any()):
+            continue
+        whole_date = [c for c in names if _CROSS_SECTIONAL_LABEL.match(str(c))]
+        own = [c for c in names if c not in whole_date]
+        if own:
+            blank.append((own, touches.to_numpy()))
+        if whole_date:
+            blank.append((whole_date, dates.isin(dates[touches & held].unique()).to_numpy() | touches.to_numpy()))
+    if without_end:
+        from quantagent.research.verdict import block_labels_without_end_dates
+
+        raise block_labels_without_end_dates(
+            stage=stage, labels_by_horizon=without_end, windows=excluded_windows_record(windows),
+            output_dir=output_dir,
+        )
+    keep = ~(inside | (all_unclean & any_touch)).to_numpy()
+    out = frame if bool(keep.all()) else frame.take(np.flatnonzero(keep))
+    for names, rows in blank:
+        rows = rows[keep]
+        names = [c for c in names if bool(out[c].notna().to_numpy()[rows].any())]
+        if names:
             out = out.copy() if out is frame else out
-            out.loc[blank, columns] = float("nan")
+            for name in names:
+                out[name] = out[name].mask(rows)
     if out is frame:
         return frame
-    usable = out if not wanted else out[[c for h in wanted for c in labels[h]]].dropna(how="all")
+    usable = out if not wanted else out[[c for h in wanted for c in columns[h]]].dropna(how="all")
     if usable.empty:
         from quantagent.research.verdict import block_insufficient_clean_dates
 
@@ -347,6 +433,39 @@ def exclude_blinded_rows(
             windows=excluded_windows_record(windows),
             output_dir=output_dir,
         )
+    return out
+
+
+def exclude_blinded_label(
+    frame: pd.DataFrame,
+    label_column: str,
+    *,
+    stage: str,
+    horizon: int | None = None,
+    output_dir: str | Path | None = None,
+) -> pd.DataFrame:
+    """``exclude_blinded_rows`` for a selection that reads one label of a wide frame.
+
+    ``horizon`` is needed only when the name does not state it, and is refused
+    when it contradicts the name. The result ends on the last date that holds a
+    clean label, so that folds are not laid over dates that nothing can score.
+    """
+    from quantagent.data.label_contract import label_horizon
+
+    sessions = label_horizon(label_column, horizon)
+    end_column = f"label_end_{sessions}d"
+    names = [c for c in ("trade_date", "symbol", label_column, end_column) if c in frame.columns]
+    part = frame[names].reset_index(drop=True)
+    kept = exclude_blinded_rows(
+        part, stage=stage, horizons=(sessions,), labels={label_column: sessions}, output_dir=output_dir
+    )
+    held = kept[label_column].notna()
+    if bool(held.any()):
+        kept = kept[kept["trade_date"] <= kept.loc[held, "trade_date"].max()]
+    if len(kept) == len(frame) and bool((kept[label_column].notna() == part[label_column].notna()).all()):
+        return frame
+    out = frame.take(kept.index.to_numpy())
+    out[label_column] = kept[label_column].to_numpy()
     return out
 
 
@@ -395,6 +514,7 @@ __all__ = [
     "clamp_panel_window",
     "clean_label_mask",
     "clip_to_clean_dates",
+    "exclude_blinded_label",
     "exclude_blinded_rows",
     "excluded_windows_record",
     "last_clean_date",

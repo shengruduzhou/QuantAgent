@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Protocol, Sequence
@@ -27,6 +26,8 @@ from typing import Iterable, Protocol, Sequence
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import exclude_blinded_label
+from quantagent.data.label_contract import label_horizon
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.quant_math.performance import nonoverlapping_cohort_t_stat
@@ -937,42 +938,30 @@ def _nonoverlapping_ic_tstat(daily_ic: pd.Series, horizon: int) -> float:
     return value if np.isfinite(value) else 0.0
 
 
-def _label_horizon_sessions(label_column: str) -> int:
-    match = re.search(r"(\d+)d$", str(label_column))
-    return int(match.group(1)) if match else 1
-
-
-def _drop_quarantined_label_rows(
-    frame: pd.DataFrame, label_column: str, label_ends: pd.Series | None = None
-) -> pd.DataFrame:
-    """Keep only rows whose (delay-1) label window avoids every quarantined window."""
-    from quantagent.backtest.quarantine import clean_label_mask, excluded_windows_record
-    from quantagent.research.verdict import block_insufficient_clean_dates
-
-    clean = clean_label_mask(
-        frame["trade_date"],
-        horizon_sessions=_label_horizon_sessions(label_column),
-        symbols=frame["symbol"],
-        label_ends=label_ends,
-    )
-    dropped = int((~clean).sum())
-    if dropped:
+def _drop_quarantined_label_rows(frame: pd.DataFrame, label_column: str) -> pd.DataFrame:
+    """Keep only rows whose label is shown to avoid every quarantined window."""
+    out = exclude_blinded_label(frame, label_column, stage="factor_synthesis")
+    if len(out) < len(frame):
         logger.warning(
             "[factor-synthesis] dropped %d rows whose label window touches a quarantined window",
-            dropped,
+            len(frame) - len(out),
         )
-    out = frame.loc[clean.to_numpy()].reset_index(drop=True)
-    if out.empty:
-        dates = pd.to_datetime(frame["trade_date"], errors="coerce")
-        raise block_insufficient_clean_dates(
-            stage="factor_synthesis",
-            shortfall=(
-                f"the panel covers {dates.min():%Y-%m-%d}..{dates.max():%Y-%m-%d} and every label "
-                "window touches a quarantined window; factor acceptance cannot be scored"
-            ),
-            windows=excluded_windows_record(),
-        )
-    return out
+    return out.reset_index(drop=True)
+
+
+def _drop_quarantined_labels(
+    panel: pd.DataFrame, labels: pd.DataFrame | None, label_column: str
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The two inputs with the quarantined labels gone from whichever holds them.
+
+    Before they are merged: an excess or rank label compares all stocks of its
+    date, and the merge may drop the one that reads a quarantined price.
+    """
+    if labels is not None and label_column in labels.columns:
+        return panel, _drop_quarantined_label_rows(labels, label_column)
+    if label_column in panel.columns:
+        return _drop_quarantined_label_rows(panel, label_column), labels
+    return panel, labels
 
 
 def _chronological_split(
@@ -1271,6 +1260,9 @@ def synthesize_factors_rd_agent(
     use_llm = bool(cfg.use_llm and proposer is not None)
     persisted_memory = load_memory(cfg.memory_path)
     knowledge_rows: list[dict[str, object]] = []
+    # Factor acceptance is a selection decision: no label whose window touches a
+    # quarantined window may score it.
+    panel, labels = _drop_quarantined_labels(panel, labels, cfg.label_column)
     merged = _merge_factor_panel(panel, labels, cfg.label_column, cfg.reference_columns)
     if cfg.label_column not in merged.columns:
         raise KeyError(
@@ -1283,11 +1275,6 @@ def synthesize_factors_rd_agent(
             f"{missing_market}; available: {sorted(merged.columns)[:40]}"
         )
 
-    # Factor acceptance is a selection decision: no row whose label window
-    # touches a quarantined window may score it (Round 31 Q-F02 — the
-    # validation segment used to be the last 25% of whatever the panel held,
-    # i.e. the burned holdout and the frozen fresh window).
-    merged = _drop_quarantined_label_rows(merged, cfg.label_column)
     valid_panel, label_series, date_series = _subsample_panel(merged, cfg.label_column, cfg, rng)
     train_panel, train_labels, train_dates, oos_panel, oos_labels, oos_dates = _chronological_split(
         valid_panel,
@@ -1544,7 +1531,7 @@ def synthesize_factors_rd_agent(
                 continue
             validation_tstat = _nonoverlapping_ic_tstat(
                 _daily_rank_ic(oos_values, oos_labels, oos_dates, oos_tradable_mask),
-                _label_horizon_sessions(cfg.label_column),
+                label_horizon(cfg.label_column),
             )
             if cfg.min_validation_tstat > 0.0 and validation_tstat < cfg.min_validation_tstat:
                 feedback = (
@@ -1793,14 +1780,12 @@ def synthesize_factors(
     rng = random.Random(cfg.seed)
     panel = panel.copy()
     panel["trade_date"] = pd.to_datetime(panel["trade_date"], errors="coerce")
-    # A search over fitness is a selection: no row whose label window touches a
-    # quarantined window may enter it. Applied to the full frame, before the date
-    # and symbol samples are drawn and while each stock's later rows are there.
-    end_column = f"label_end_{_label_horizon_sessions(cfg.label_column)}d"
+    # A search over fitness is a selection: no label whose window touches a
+    # quarantined window may enter it, nor steer the date and symbol samples.
+    panel, labels = _drop_quarantined_labels(panel, labels, cfg.label_column)
     if labels is not None and not labels.empty:
         labels = labels.copy()
         labels["trade_date"] = pd.to_datetime(labels["trade_date"], errors="coerce")
-        labels = _drop_quarantined_label_rows(labels, cfg.label_column, labels.get(end_column))
         # Keep only the join keys, the label and any requested reference
         # factor columns. Carrying the full labels frame into the merge
         # used to suffix overlapping OHLCV columns (close -> close_x/_y),
@@ -1825,7 +1810,7 @@ def synthesize_factors(
             panel = panel[panel["symbol"].astype(str).isin(sampled_symbols)]
         merged = panel.merge(labels, on=["symbol", "trade_date"], how="inner")
     else:
-        merged = _drop_quarantined_label_rows(panel, cfg.label_column, panel.get(end_column))
+        merged = panel
     if cfg.label_column not in merged.columns:
         raise KeyError(
             f"synthesize_factors needs label column '{cfg.label_column}' in panel or labels"

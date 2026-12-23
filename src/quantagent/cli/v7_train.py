@@ -22,6 +22,7 @@ from quantagent.cli._utils import (
     read_frame,
     write_frame,
 )
+from quantagent.data.label_contract import attach_label_ends
 from quantagent.research.verdict import (
     RETURN_DIFFERENCING_DAYS,
     ResearchRejection,
@@ -67,7 +68,7 @@ def train_alpha_v7(
     resolved_output = Path(output_dir) if output_dir is not None else default_artifact_root()
     resolved_registry = Path(registry_root) if registry_root is not None else resolved_output / "registry"
     result = run_v7_training_experiment(
-        read_frame(dataset_path),
+        attach_label_ends(read_frame(dataset_path), dataset_path),
         V7TrainingConfig(
             model=model,
             min_train_rows=min_train_rows,
@@ -312,8 +313,8 @@ def synthesize_factors_v7(
     )
 
     resolved_output = Path(output_dir) if output_dir is not None else default_reports_root() / "v7" / "factor_synthesis"
-    panel = read_frame(market_panel_path)
-    labels = read_frame(labels_path) if labels_path else None
+    panel = attach_label_ends(read_frame(market_panel_path), market_panel_path)
+    labels = attach_label_ends(read_frame(labels_path), labels_path) if labels_path else None
     label_check = _require_synthesis_label_source(
         panel,
         labels,
@@ -482,8 +483,8 @@ def train_deep_alpha_v7(
         use_torch=use_torch,
     )
     trainer = V7DeepAlphaTrainer(config)
-    train_frame = read_frame(dataset_path)
-    val_frame = read_frame(validation_dataset) if validation_dataset else None
+    train_frame = attach_label_ends(read_frame(dataset_path), dataset_path)
+    val_frame = attach_label_ends(read_frame(validation_dataset), validation_dataset) if validation_dataset else None
     state = trainer.fit(train_frame, validation_dataset=val_frame)
     saved = trainer.save(resolved_output)
     typer.echo(

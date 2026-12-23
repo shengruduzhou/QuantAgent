@@ -27,9 +27,8 @@ def _read(path):
 # --- the shared rule ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("label_ends", [True, False])
-def test_a_label_that_ends_inside_a_blinded_period_is_dropped(label_ends):
-    frame = labelled(spoil=0, horizons=(1, 5), label_ends=label_ends)
+def test_a_label_that_ends_inside_a_blinded_period_is_dropped():
+    frame = labelled(spoil=0, horizons=(1, 5))
     kept = quarantine.exclude_blinded_rows(frame, stage="test")
 
     assert kept["trade_date"].max() < BLINDED_FROM
@@ -43,9 +42,8 @@ def test_a_label_that_ends_inside_a_blinded_period_is_dropped(label_ends):
     assert pd.Timestamp("2025-08-28") not in other.index  # 1-day exit: 09-01
 
 
-@pytest.mark.parametrize("label_ends", [True, False])
-def test_a_suspension_that_moves_the_exit_into_a_blinded_period_drops_the_label(label_ends):
-    frame = labelled(spoil=0, horizons=(1, 5), label_ends=label_ends)
+def test_a_suspension_that_moves_the_exit_into_a_blinded_period_drops_the_label():
+    frame = labelled(spoil=0, horizons=(1, 5))
     kept = quarantine.exclude_blinded_rows(frame, stage="test")
     row = kept[(kept["symbol"] == SUSPENDED)].set_index("trade_date")
     # The market's fifth session after entry is 08-27, but the stock trades on
@@ -64,9 +62,11 @@ def test_clean_data_passes_through_unchanged():
 def test_a_label_without_a_provable_end_is_not_used():
     """The frame stops before the exit and carries no label_end column."""
     frame = labelled(spoil=0, horizons=(5,))
-    cut = frame[frame["trade_date"] <= "2025-08-29"].drop(columns="label_end_5d")
+    cut = frame[frame["trade_date"] <= "2025-08-29"]
     kept = quarantine.exclude_blinded_rows(cut, stage="test")
     assert kept.loc[kept["trade_date"] >= "2025-08-22", "forward_return_5d"].isna().all()
+    with pytest.raises(ResearchRejection, match="labels carry no end date"):
+        quarantine.exclude_blinded_rows(cut.drop(columns="label_end_5d"), stage="test")
 
 
 def test_only_blinded_data_is_blocked_not_an_empty_result():

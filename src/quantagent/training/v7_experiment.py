@@ -241,7 +241,10 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
     # Before the coverage-based feature choice, the folds and every statistic.
     supplied_rows = len(data)
     data = exclude_blinded_rows(
-        data, stage="walk_forward_training", horizons=config.horizons, output_dir=config.output_dir
+        data,
+        stage="walk_forward_training",
+        horizons=[h for h in config.horizons if f"forward_return_{h}d" in data.columns],
+        output_dir=config.output_dir,
     ).reset_index(drop=True)
     quality = evaluate_data_quality_gates(
         data,

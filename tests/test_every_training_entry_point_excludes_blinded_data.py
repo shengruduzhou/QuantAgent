@@ -18,7 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 EXCLUSIONS = {
-    "exclude_blinded_rows", "clip_to_clean_dates", "clean_label_mask", "last_clean_date", "check_window",
+    "exclude_blinded_rows", "exclude_blinded_label", "clip_to_clean_dates", "clean_label_mask", "last_clean_date", "check_window",
     "build_clean_v7_training_dataset", "clean_ev_config", "clean_research_window",
 }
 
@@ -89,6 +89,7 @@ NO_GUARD_NEEDED = {
     "scripts/build_u0_full_universe_gold.py": "writes labels, chooses nothing",
     "scripts/forward_daily_inference.py": "scores with a stored model; --validate refuses blinded dates unless logged",
     "scripts/fresh_blind_daily.py": "the blinded record itself; performance stays encrypted",
+    "scripts/issue_label_end_dates.py": "writes the dates on which labels end, chooses nothing",
     "scripts/m5_leakage_audit.py": "checks label timing on synthetic panels",
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
     "scripts/stage10_paper_trade.py": "live paper monitoring, no fit",
