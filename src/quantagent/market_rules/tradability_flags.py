@@ -92,6 +92,8 @@ def ensure_tradability_flags(
             unverified.append(column)
             out[column] = False
             continue
+        if getattr(out[column], "dtype", None) == bool:
+            continue  # a plain bool column cannot hold a missing or malformed cell
         parsed = out[column].map(_measured_boolean)
         # A missing or malformed cell is an unknown state, not a measured "no".
         if parsed.isna().any():
