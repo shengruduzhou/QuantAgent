@@ -84,6 +84,10 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     printed = pd.concat([printed, printed.drop(columns="prev_close").merge(snapshot[["symbol", "prev_close"]])])
     off, unlimited = previous_close_off_limits(printed)
     confirmed = set(limits.index) - limit_bad       # the same limits imply the same reference price
+    # Without limits the previous close is compared with TickFlow's instead. A listing day has neither.
+    free = printed[unlimited & ~printed["symbol"].isin(listed_today)]
+    known = free["symbol"].map(before)
+    free_moved = set(free.loc[known.notna() & _differs(free["prev_close"], known), "symbol"])
 
     entry = {
         "rule": RULE_ID, "session": str(session.date()), "live": len(live),
@@ -101,7 +105,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "prev_close_compared": int(previous["before"].notna().sum()),
         "prev_close_without_earlier_bar": sorted(unanchored),
         "prev_close_moved": sorted(moved),
-        "prev_close_unconfirmed": sorted(set(moved) - confirmed),
+        "prev_close_unconfirmed": sorted(free_moved | set(moved) - confirmed),
+        "prev_close_unproven": sorted(set(free.loc[known.isna(), "symbol"])),
         "prev_close_off_limits": sorted(set(printed.loc[off, "symbol"])),
         "limits_unchecked": sorted(set(printed.loc[unlimited, "symbol"])),
         "limits_compared": int(len(limits)), "limit_mismatch": sorted(limit_bad),
@@ -137,7 +142,7 @@ def _limits_and_names(evidence: pd.DataFrame, instruments: pd.DataFrame | None) 
         return pd.DataFrame({"differs": pd.Series(dtype=bool)}), []
     pair = evidence.merge(instruments[["symbol", "name", "vendor_limit_up", "vendor_limit_down"]],
                           on="symbol", validate="one_to_one").set_index("symbol")
-    printed = pair[["limit_up", "limit_down", "vendor_limit_up", "vendor_limit_down"]].notna().all(axis=1)
+    printed = pair[["limit_up", "limit_down", "vendor_limit_up", "vendor_limit_down"]].gt(0).all(axis=1)
     limits = pair[printed]
     limits = pd.DataFrame({"differs": _differs(limits["limit_up"], limits["vendor_limit_up"])
                            | _differs(limits["limit_down"], limits["vendor_limit_down"])})
@@ -167,6 +172,7 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
             and entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]
             and set(entry["convention"]) == set(ALL_BOARDS)
             and set(register) >= set(REGISTERS)
+            and not entry["prev_close_unproven"]
             and entry["limits_compared"] >= MIN_LIMITS_COMPARED * entry["live"])
     return checks, bool(full)
 

@@ -944,7 +944,42 @@ def test_a_later_full_pass_replaces_an_earlier_one_but_never_a_failure(pair):
     assert state([*before, failed, now])["streak"] == 16
 
 
-def test_a_halved_previous_close_fails_and_names_without_limits_are_listed(pair):
+@pytest.mark.parametrize("symbol", ["600519.SH", "688311.SH"])                      # traded; halted
+def test_without_limits_the_previous_close_must_be_tickflows(pair, monkeypatch, symbol):
+    """Up to 1% of the names could lack limits, and so any check of the previous close, on a passing day."""
+    monkeypatch.setattr(rec, "MIN_LIMITS_COMPARED", 0.9)
+    snapshot, window, extra = pair
+    bare = snapshot.evidence.copy()
+    bare.loc[bare["symbol"].eq(symbol), ["limit_up", "limit_down"]] = float("nan")
+    earlier = window["trade_date"].lt(SESSION)
+    close = bare.set_index("symbol")["prev_close"][symbol]
+    before = window[earlier].head(1).assign(symbol=symbol, close=close)
+    mine = window["symbol"].eq(symbol) & earlier
+
+    def result(rows, instruments=extra["instruments"]):
+        return compare((eod.Snapshot(snapshot.bars, bare), pd.concat([window[~mine], *rows]), extra),
+                       instruments=instruments)
+
+    good = result([before])
+    assert good["limits_unchecked"] == [symbol] and good["passed"] and good["full"]
+    wrong = result([before.assign(close=close + 0.01)])
+    assert wrong["prev_close_unconfirmed"] == [symbol] and not wrong["checks"]["E5_previous_close"]
+    for rows in ([], [before.assign(volume=0.0)]):                                      # nothing to compare with
+        unproven = result(rows)
+        assert unproven["prev_close_unproven"] == [symbol] and unproven["passed"] and not unproven["full"]
+    dated = extra["instruments"].copy()
+    dated.loc[dated["symbol"].eq(symbol), "listing_date"] = SESSION                     # the issue price
+    assert result([], dated)["prev_close_unproven"] == [] and result([], dated)["full"]
+
+
+def test_an_absent_limit_printed_as_a_number_is_not_compared(pair):
+    instruments = pair[2]["instruments"].copy()                                         # the BSE's first day
+    instruments.loc[instruments["symbol"].eq("920000.BJ"), ["vendor_limit_up", "vendor_limit_down"]] = [99999.99, 0.0]
+    result = compare(pair, instruments=instruments)
+    assert result["limit_mismatch"] == [] and result["limits_compared"] == result["live"] - 1
+
+
+def test_a_halved_previous_close_fails(pair):
     snapshot, window, extra = pair
     halved = eod.Snapshot(snapshot.bars.assign(prev_close=snapshot.bars["prev_close"] / 2), snapshot.evidence)
     result = compare((halved, window, extra))
@@ -952,9 +987,6 @@ def test_a_halved_previous_close_fails_and_names_without_limits_are_listed(pair)
     assert result["prev_close_off_limits"] == sorted(snapshot.bars["symbol"])
     evidence = snapshot.evidence.assign(prev_close=snapshot.evidence["prev_close"] + 0.02)
     assert not compare((eod.Snapshot(snapshot.bars, evidence), window, extra))["passed"]
-    bare = snapshot.evidence.copy()
-    bare.loc[bare["symbol"].eq("600519.SH"), "limit_up"] = float("nan")
-    assert compare((eod.Snapshot(snapshot.bars, bare), window, extra))["limits_unchecked"] == ["600519.SH"]
     assert compare(pair)["limits_unchecked"] == compare(pair)["prev_close_off_limits"] == []
 
 
