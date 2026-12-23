@@ -36,6 +36,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from quantagent.data.ashare.env import load_repo_env  # noqa: E402
+from quantagent.data.ashare.eod_snapshot import TencentEodSource  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.ashare.sources import (  # noqa: E402
     EastmoneySource,
@@ -237,6 +238,9 @@ def probe_public_http() -> list[dict]:
         record("tencent", "minute_bars", f"{label}:{symbol}", tencent.minute_bars(symbol, 5, 100))
     record("tencent", "quotes_l1_depth5", "cohort",
            tencent.quotes([s for _, s, _ in COHORT[:6]]))
+
+    eod = TencentEodSource(client).probe([s for _, s, _ in COHORT[:5]])
+    out.append(_row("tencent", "eod_snapshot", "one per board", eod["status"], eod["rows"], eod["detail"]))
 
     for label, symbol, _ in COHORT:
         record("sina", "adjust_factors", f"{label}:{symbol}", sina.adjust_factors(symbol))
