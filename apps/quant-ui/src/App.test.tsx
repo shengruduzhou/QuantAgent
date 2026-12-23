@@ -158,6 +158,19 @@ test("the command palette opens an exact stock code, with its exchange", async (
   expect(await screen.findByTitle("/stock-replay?symbol=920819.BJ")).toBeInTheDocument();
 });
 
+test("the arrow keys choose another hit than the stock whose code was typed", async () => {
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "600519.csv", detail: "", path: "/runtime?query=600519.csv" }] }]);
+  renderApp("/");
+
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  fireEvent.change(input, { target: { value: "600519" } });
+  await screen.findByRole("option", { name: /600519\.csv/ });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByRole("heading", { name: "数据与产物" })).toBeInTheDocument();
+});
+
 test("a search hit says when its result is withdrawn, and opens its page", async () => {
   installFetchMock([{ type: "backtest", label: "回测", items: [{ id: "backtest_1", label: "v8/k50", detail: "2024-01-02 至 2026-05-15", path: "/backtests?run=backtest_1", standing: "withdrawn" }] }]);
   renderApp("/");

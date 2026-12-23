@@ -110,7 +110,8 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
                 event.preventDefault();
                 setSelectedIndex((current) => Math.max(current - 1, 0));
               } else if (event.key === "Enter") {
-                const stockPath = directStockPath(query);
+                // The list lags behind fast typing, so a full code opens without waiting for it.
+                const stockPath = selectedIndex === 0 ? directStockPath(query) : null;
                 const target = stockPath ? { id: stockPath, label: query, detail: "", path: stockPath } : flatResults[selectedIndex];
                 if (!target) return;
                 event.preventDefault();
