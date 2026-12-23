@@ -85,16 +85,16 @@ def journal() -> pd.DataFrame:
 
 
 def last_read() -> dict:
-    """The newest register read, and how many changes of the one before it lacks."""
+    """The newest register read, and how many changes of any earlier read it lacks."""
     reads = sorted(st31.ST30_CACHE.glob("szse_register_*.parquet"))
     if len(reads) < 2:
         raise SystemExit("fewer than two stored register reads; completeness cannot be shown")
     register = pd.read_parquet(reads[-1])
     history = [pd.read_parquet(p.with_name(p.name.replace("szse_register_", "szse_name_history_")))
-               for p in reads[-2:]]
+               for p in reads]
     return {"path": str(reads[-1]), "register": register,
             "read_at": pd.Timestamp(register["retrieved_at"].iloc[0]),
-            "lost": rule.lost_changes(*history)}
+            "lost": rule.lost_changes(pd.concat(history[:-1]), history[-1])}
 
 
 def _truth(register: pd.DataFrame, symbols, calendar, lo, hi) -> pd.DataFrame:
@@ -137,37 +137,51 @@ def cmd_enabled(_args) -> int:
     return 0 if is_enabled() else 1
 
 
-def cmd_publish(args) -> int:
+class Refused(Exception):
+    """Conditions of the registration that do not hold, one text each."""
+
+
+def cmd_publish(_args) -> int:
     if not is_enabled():
         print(f"{rule.REGISTRATION} is switched off ({CONFIG})")
         return EXIT_REFUSED
+    facts: dict = {"limit": rule.MAX_SESSIONS}
+    try:
+        _publish(facts)
+    except Refused as exc:
+        reasons = list(exc.args)
+    except (Exception, SystemExit) as exc:                 # anything unforeseen also refuses
+        reasons = [f"{type(exc).__name__}: {str(exc)[:300]}"]
+    else:
+        _write_status("IN_USE", **facts)
+        return 0
+    _write_status("REFUSED", **facts, reasons=reasons)
+    return EXIT_REFUSED
+
+
+def _publish(facts: dict) -> None:
     now, calendar = _now(), st31._calendar()
     as_of = pd.Timestamp(st31._default_as_of())
     read = last_read()
     settled = rule.settled_session(read["read_at"], calendar)
     sessions = rule.interruption(settled, as_of, calendar)
-    facts = {"register_read": read["path"], "register_read_at": read["read_at"].isoformat(),
-             "settled_through": str(settled.date()), "as_of": str(as_of.date()),
-             "sessions": [str(s.date()) for s in sessions], "limit": rule.MAX_SESSIONS}
-
-    def refuse(reasons: list[str]) -> int:
-        _write_status("REFUSED", **facts, reasons=reasons)
-        return EXIT_REFUSED
-
+    facts |= {"register_read": read["path"], "register_read_at": read["read_at"].isoformat(),
+              "settled_through": str(settled.date()), "as_of": str(as_of.date()),
+              "sessions": [str(s.date()) for s in sessions]}
     book = journal()
     if len(rule.wrong_rows(book)):
-        return refuse([f"{rule.REGISTRATION} ended: {len(rule.wrong_rows(book))} published rows were wrong"])
+        raise Refused(f"{rule.REGISTRATION} ended: {len(rule.wrong_rows(book))} published rows were wrong")
     if not len(sessions):
-        return refuse(["the last complete read already covers every session up to the as-of date"])
+        raise Refused("the last complete read already covers every session up to the as-of date")
     lists = st31._snapshot_files()
     names = st31._snapshots(lists[-1:])
-    reasons = [f"the last read lacks {read['lost']} changes of the read before"] if read["lost"] else []
+    reasons = [f"the last read lacks {read['lost']} changes of earlier reads"] if read["lost"] else []
     reasons += rule.limit_problems(sessions)
     reasons += rule.name_list_problems(names["retrieved_at"].iloc[0] if len(names) else None, now, sessions[-1])
     reasons += rule.crawl_problems(_crawl_markers(settled, now), now)
     reasons += _notice_text_problems(settled)
     if reasons:
-        return refuse(reasons)
+        raise Refused(*reasons)
 
     _, rows, _ = st31._production(calendar, as_of, exchanges=("SZSE",))
     covered = rule.covered_securities(st31._master(), settled)
@@ -179,7 +193,7 @@ def cmd_publish(args) -> int:
     reasons += [f"{r.symbol} {r.trade_date.date()} was published as {'ST' if r.is_st else 'not ST'}, "
                 f"today it is {r.state}" for r in gone.itertuples()]
     if reasons:
-        return refuse(reasons)
+        raise Refused(*reasons)
 
     out = rule.backup_rows(rows, sessions, covered, set(names["symbol"]), pending)
     new = out[out["state"].ne(STATE_UNKNOWN)]
@@ -207,7 +221,7 @@ def cmd_publish(args) -> int:
         st31.cmd_publish(argparse.Namespace(as_of=str(as_of.date())))
         manifest = json.loads(MANIFEST.read_text())
         if manifest["eng_st31"]["status"] != "PUBLISHED" or manifest["szse_register"] != read["path"]:
-            return refuse([f"ENG_ST31 publish: {manifest['eng_st31']['status']}, {manifest['szse_register']}"])
+            raise Refused(f"ENG_ST31 publish: {manifest['eng_st31']['status']}, {manifest['szse_register']}")
         evidence = rule.splice(pd.read_parquet(EVIDENCE), out, calendar, as_of=as_of)
         _replace(EVIDENCE, lambda p: evidence.to_parquet(p, index=False))
         load_historical_st_evidence(EVIDENCE)              # refuses overlapping or late rows
@@ -217,14 +231,10 @@ def cmd_publish(args) -> int:
         _replace(MANIFEST, lambda p: p.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, default=str)))
         done = True
-    except (Exception, SystemExit) as exc:
-        return refuse([f"{type(exc).__name__}: {str(exc)[:300]}"])
     finally:
         if not done:                                       # the last complete read stays in force
             for path, content in earlier.items():
                 _replace(path, lambda p, c=content: p.write_bytes(c))
-    _write_status("IN_USE", **facts)
-    return 0
 
 
 def cmd_reconcile(_args) -> int:
@@ -241,7 +251,7 @@ def cmd_reconcile(_args) -> int:
         return 0
     if read["lost"]:
         _write_status("READ_INCOMPLETE", **facts, uncompared_rows=int(len(pending)),
-                      reasons=[f"the new read lacks {read['lost']} changes of the read before"])
+                      reasons=[f"the new read lacks {read['lost']} changes of earlier reads"])
         return EXIT_REFUSED
     settled = rule.settled_session(read["read_at"], calendar)
     truth = _truth(read["register"], pending["symbol"].unique(), calendar,
