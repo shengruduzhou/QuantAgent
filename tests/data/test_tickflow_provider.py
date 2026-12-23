@@ -43,7 +43,7 @@ class _FakeKlines:
         return df
 
     def batch(self, symbols, *, period, count, as_dataframe, show_progress,
-              adjust: str | None = None):
+              adjust: str = "forward"):
         return {
             sym: self.get(
                 sym,
@@ -59,7 +59,7 @@ class _FakeKlines:
 @dataclass
 class _FakeKlinesBatchGated(_FakeKlines):
     def batch(self, symbols, *, period, count, as_dataframe, show_progress,
-              adjust: str | None = None):
+              adjust: str = "forward"):
         raise RuntimeError("无日/周/月K线查询批量查询权限")
 
 
