@@ -115,10 +115,10 @@ def request(names: list[str], holes: pd.DataFrame, calendar: pd.DataFrame, max_r
             fetch=None, sleep=time.sleep) -> tuple[dict[str, pd.DataFrame], list[str]]:
     """One request per name at the vendor's rate limit; failures are reported."""
     if fetch is None:
-        client = cu.rep._tf_client()
+        client = cu.vendor.client()
 
         def fetch(symbol, count):
-            return cu.rep.fetch_with_retry(client, symbol, count=count)
+            return cu.vendor.daily_bars(client, symbol, count)
     sessions = pd.to_datetime(calendar["trade_date"])
     today = pd.Timestamp.now().normalize()
     answers, failed = {}, []

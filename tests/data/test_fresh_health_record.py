@@ -249,7 +249,7 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
     for name, value in {
             "REPO": tmp_path, "ROOT": root, "LEDGER": root / "ledger.jsonl", "PANEL": tmp_path / "any.parquet",
             "get_key": lambda: b"k", "step_update_data": lambda dry: {"status": "OK"},
-            "step_suspension_refresh": lambda dry: {"status": "OK"}, "step_score": lambda: {"status": "OK"},
+            "step_suspension_refresh": lambda dry: {"status": "OK"}, "step_score": lambda rescore: {"status": "OK"},
             "step_freshness": lambda: {"status": "OK", "integrity": integrity},
             "step_books_and_fills": lambda today: {
                 "status": "OK", "books": {book: {"status": "OK"} for book in daily.BOOKS}}}.items():
@@ -289,7 +289,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
     debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
     certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
-    old_certificate = json.dumps({**json.loads(certificate), "generated": "2026-07-23T08:51:43"})
+    old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
         "path": "short.parquet", "sha256": hashlib.sha256(b"frozen").hexdigest()}}}}
@@ -314,7 +314,8 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     s4 = "S4 was not replayed since the last run (scripts/s4_batch_replay.py)"
     for changed, reason in [
         (refusals(first="2026-12-24"), "the first eligible date is 2026-12-24"),
-        (refusals(first=None), "the first eligible date is unknown"),
+        (refusals(first=None), "the first eligible date is unknown"), (refusals(first=""), "the first eligible date is unknown"),
+        (refusals(first="2026-06-01"), "the first eligible date is 2026-06-01"),        # not the registered one
         (refusals(sessions=119), "the panel holds 119 of 120 sessions since 2026-05-19"),
         (refusals({**good, "panel_integrity_status": "INCOMPLETE"}),
          "the panel integrity of the last run is INCOMPLETE"),
@@ -322,7 +323,8 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
         (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4="[]"), s4),
         (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
-        (refusals(frozen={}), "frozen predictions missing or changed: no manifest"),
+        *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
+            {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
         (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
     ]:
         assert changed == [reason]
@@ -375,7 +377,7 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
     order = [text.index(x) for x in (
         "\nrefresh_evidence calendar", "\nrefresh_evidence delistings", "\nrefresh_evidence halts",
         "$PY scripts/catchup_panel_chunked.py", "scripts/repair_panel_holes.py --allow-network --apply",
-        "bash scripts/auto_repair_20260715.sh --from-catchup")]
+        "$PY scripts/fresh_blind_daily.py --rescore", "$PY scripts/fresh_blind_healthcheck.py")]
     assert order == sorted(order)
 
 
@@ -447,7 +449,6 @@ def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     script = tmp_path / "scripts/catchup_supervisor.sh"
     script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
     (tmp_path / "scripts/u0_st_register_refresh.sh").write_text(refresh)
-    (tmp_path / "scripts/auto_repair_20260715.sh").write_text("exit 0\n")
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
