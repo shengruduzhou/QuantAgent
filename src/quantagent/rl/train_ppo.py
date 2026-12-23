@@ -103,14 +103,12 @@ def _quarantine_clamped_env_config(
     """
     from dataclasses import replace
 
-    from quantagent.backtest.quarantine import load_windows
+    from quantagent.backtest.quarantine import last_clean_date
 
-    windows, _ = load_windows()
     first = pd.to_datetime(market_panel["trade_date"], errors="coerce").min()
-    starts = [w.start for w in windows if pd.isna(first) or w.end >= first]
-    if not starts:
+    cutoff = last_clean_date(first)
+    if cutoff is None:
         return env_config
-    cutoff = (min(starts) - pd.Timedelta(days=1)).normalize()
     requested = env_config.reward_end_date_limit
     if requested is not None and pd.Timestamp(requested).normalize() <= cutoff:
         return env_config

@@ -12,6 +12,11 @@ import subprocess
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import (
+    clip_to_clean_dates,
+    exclude_blinded_rows,
+    excluded_windows_record,
+)
 from quantagent.config.paths import quant_paths
 from quantagent.data.v7_label_builder import V7_LABEL_HORIZONS
 from quantagent.data.v7_quality_gates import (
@@ -21,8 +26,10 @@ from quantagent.data.v7_quality_gates import (
     evaluate_data_quality_gates,
     evaluate_model_acceptance_gates,
 )
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates
 from quantagent.training.model_registry import ModelRegistry
 from quantagent.training.splitters import (
+    WalkForwardFold,
     WalkForwardSplitConfig,
     plan_walk_forward,
     split_walk_forward,
@@ -231,10 +238,17 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
     data = dataset.copy()
     data["trade_date"] = pd.to_datetime(data["trade_date"], errors="coerce")
     data = data.dropna(subset=["trade_date", "symbol"]).sort_values(["trade_date", "symbol"]).reset_index(drop=True)
+    # Before the coverage-based feature choice, the folds and every statistic.
+    supplied_rows = len(data)
+    data = exclude_blinded_rows(
+        data, stage="walk_forward_training", horizons=config.horizons, output_dir=config.output_dir
+    ).reset_index(drop=True)
     quality = evaluate_data_quality_gates(
         data,
         V7DataQualityGateConfig(min_rows=config.min_train_rows, min_symbols=2, min_dates=max(5, config.n_splits)),
     )
+    if not quality.passed and len(data) < supplied_rows:
+        raise _block_unsupported_folds(data, config, f"data quality gates failed: {quality.failures}")
     if not quality.passed:
         raise ValueError(f"V7 training data quality gates failed: {quality.failures}")
 
@@ -250,7 +264,6 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
     boosters: dict[str, object] = {}
     all_predictions: list[pd.DataFrame] = []
     fold_metrics: list[dict[str, object]] = []
-    dropped_folds: list[dict[str, object]] = []
     anchor_end = shared_oos_anchor(data, feature_columns, config)
     for horizon in config.horizons:
         label_column = f"forward_return_{horizon}d"
@@ -258,29 +271,21 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
             continue
         horizon_data = data.dropna(subset=[label_column, *feature_columns]).reset_index(drop=True)
         if len(horizon_data) < config.min_train_rows:
-            continue
+            raise _block_unsupported_folds(
+                horizon_data,
+                config,
+                f"horizon {horizon}d has {len(horizon_data)} labelled rows, "
+                f"min_train_rows={config.min_train_rows}",
+            )
         folds = _make_walk_forward_folds(horizon_data, config, anchor_end=anchor_end)
         last_artifact = None
         for fold in folds:
             train_idx = fold.train_idx
             test_idx = fold.valid_idx
             if len(train_idx) < max(config.min_train_rows, 10, len(feature_columns)):
-                # A fold the splitter promised but that cannot be fit is a
-                # shortfall in the OOS span the caller asked for, so it is
-                # recorded rather than skipped in silence: downstream protocols
-                # size their selection/holdout windows off that span.
-                dropped_folds.append(
-                    {
-                        "horizon": int(horizon),
-                        "fold_id": int(fold.fold_id),
-                        "train_rows": int(len(train_idx)),
-                        "required_rows": int(max(config.min_train_rows, 10, len(feature_columns))),
-                        "valid_start": str(pd.Timestamp(fold.valid_dates[0]).date()),
-                        "valid_end": str(pd.Timestamp(fold.valid_dates[1]).date()),
-                        "reason": "insufficient_train_rows",
-                    }
-                )
-                continue
+                # A missing fold shortens the OOS span the caller asked for, and
+                # downstream protocols size their windows off that span.
+                raise _block_unfit_fold(horizon_data, config, fold, max(config.min_train_rows, 10, len(feature_columns)))
             train = horizon_data.iloc[train_idx]
             test = horizon_data.iloc[test_idx]
             if backend in {"lightgbm", "xgboost"}:
@@ -350,6 +355,7 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
         metrics["non_converged_linear_fits"] = non_converged_fits
     metrics |= _training_manifest_metrics(prediction_frame, feature_columns, config.model)
     metrics |= _dataset_audit_metrics(data, quality)
+    metrics["excluded_windows"] = excluded_windows_record()
     adverse_label_column = "forward_return_1d" if "forward_return_1d" in prediction_frame.columns else f"forward_return_{config.horizons[0]}d"
     adverse_report = evaluate_adverse_regime(prediction_frame, label_column=adverse_label_column)
     metrics["adverse_regime_passed"] = bool(adverse_report.get("passed", False))
@@ -357,7 +363,6 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
     metrics["backend"] = backend
     metrics["model_requested"] = config.model
     metrics["model_downgraded"] = backend != config.model
-    metrics["dropped_folds"] = dropped_folds
     metrics["requested_splits"] = int(config.n_splits)
     metrics["oos_trading_days"] = int(prediction_frame["trade_date"].nunique())
     try:
@@ -557,6 +562,32 @@ def walk_forward_split_config(
     )
 
 
+def _block_unsupported_folds(
+    frame: pd.DataFrame, config: V7TrainingConfig, shortfall: str, **metrics: object
+) -> ResearchRejection:
+    dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna()
+    span = f"{dates.min().date()}..{dates.max().date()}" if len(dates) else "no date"
+    return block_insufficient_clean_dates(
+        stage="walk_forward_training",
+        shortfall=f"{shortfall}; clean labelled data covers {span} ({dates.nunique()} trading days)",
+        windows=excluded_windows_record(),
+        metrics={"requestedSplits": int(config.n_splits), **metrics},
+        output_dir=config.output_dir,
+    )
+
+
+def _block_unfit_fold(
+    frame: pd.DataFrame, config: V7TrainingConfig, fold: WalkForwardFold, required_rows: int
+) -> ResearchRejection:
+    return _block_unsupported_folds(
+        frame,
+        config,
+        f"fold {fold.fold_id} (validation {fold.valid_dates[0].date()}..{fold.valid_dates[1].date()}) "
+        f"has {len(fold.train_idx)} training rows between {fold.train_dates[0].date()} and "
+        f"{fold.train_dates[1].date()}, needs {required_rows}",
+    )
+
+
 def _make_walk_forward_folds(
     frame: pd.DataFrame,
     config: V7TrainingConfig,
@@ -564,28 +595,25 @@ def _make_walk_forward_folds(
 ):
     cfg = walk_forward_split_config(frame, config, anchor_end=anchor_end)
     folds = split_walk_forward(frame, config=cfg)
-    if not folds:
-        unique_dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna().nunique()
-        relaxed_valid_size = max(1, min(config.valid_size_days, unique_dates - cfg.min_train_days))
-        if relaxed_valid_size < config.valid_size_days:
-            folds = split_walk_forward(
-                frame,
-                config=replace(
-                    cfg,
-                    n_splits=max(1, min(config.n_splits, 2)),
-                    valid_size_days=relaxed_valid_size,
-                ),
-            )
-    if not folds:
-        usable_days = int(pd.to_datetime(frame["trade_date"], errors="coerce").dropna().nunique())
-        plan = plan_walk_forward(usable_days, cfg)
-        raise ValueError(
-            "V7 training produced no walk-forward folds: "
-            f"{usable_days} usable trading days, but one fold needs "
-            f"{plan.days_needed_for(1)} "
+    if len(folds) < cfg.n_splits:
+        # Fewer or shorter folds than requested would answer another question.
+        dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna()
+        if anchor_end is not None:
+            dates = dates[dates <= anchor_end]
+        plan = plan_walk_forward(int(dates.nunique()), cfg)
+        needed = plan.days_needed_for(cfg.n_splits)
+        raise _block_unsupported_folds(
+            frame,
+            config,
+            f"{cfg.n_splits} folds need {needed} trading days "
             f"(min_train_days={cfg.min_train_days} + embargo={cfg.embargo_days} "
-            f"+ purge={cfg.purge_days} + valid_size_days={cfg.valid_size_days}). "
-            "Increase date coverage or lower min_train_days/valid_size_days/purge_days."
+            f"+ purge={cfg.purge_days} + {cfg.n_splits} x valid_size_days={cfg.valid_size_days}), "
+            f"but only {plan.total_days} are usable, enough for {plan.achievable_splits} folds: "
+            f"{max(0, needed - plan.total_days)} trading days before "
+            f"{dates.min().date() if len(dates) else 'the first blinded period'} are missing",
+            achievableSplits=plan.achievable_splits,
+            tradingDaysAvailable=plan.total_days,
+            tradingDaysRequired=needed,
         )
     return folds
 
@@ -685,12 +713,16 @@ def _run_ft_transformer_experiment(
     required_labels = [f"forward_return_{h}d" for h in used_horizons]
     fit_frame = data.dropna(subset=[*required_labels, *feature_columns]).reset_index(drop=True)
     if len(fit_frame) < config.min_train_rows:
-        raise ValueError("FT-Transformer training has fewer rows than min_train_rows")
+        raise _block_unsupported_folds(
+            fit_frame,
+            config,
+            f"{len(fit_frame)} rows carry every requested label, min_train_rows={config.min_train_rows}",
+        )
     for fold in _make_walk_forward_folds(fit_frame, config):
         train = fit_frame.iloc[fold.train_idx].copy()
         valid = fit_frame.iloc[fold.valid_idx].copy()
         if len(train) < max(config.min_train_rows, len(feature_columns)):
-            continue
+            raise _block_unfit_fold(fit_frame, config, fold, max(config.min_train_rows, len(feature_columns)))
         fold_dir = output_dir / "walk_forward" / f"fold_{fold.fold_id:03d}"
         completed_predictions, completed_metrics = _load_completed_ft_fold(fold_dir, used_horizons)
         if completed_predictions:
@@ -749,6 +781,7 @@ def _run_ft_transformer_experiment(
             metric = _fold_metrics(fold_frame, label_column, fold.fold_id, horizon, config)
             fold_metrics.append(metric)
             metric.update(checkpoint_manifest)
+            metric["excluded_windows"] = excluded_windows_record()
             _write_incremental_fold_monitor(fold_dir, fold_frame, metric)
     if not all_predictions:
         raise ValueError("FT-Transformer training produced no out-of-sample predictions")
@@ -812,6 +845,7 @@ def _run_ft_transformer_experiment(
     metrics = _aggregate_metrics(prediction_frame, fold_metrics, coefficients={})
     metrics |= _training_manifest_metrics(prediction_frame, feature_columns, config.model)
     metrics |= _dataset_audit_metrics(data, quality)
+    metrics["excluded_windows"] = excluded_windows_record()
     adverse_label_column = "forward_return_1d" if "forward_return_1d" in prediction_frame.columns else f"forward_return_{used_horizons[0]}d"
     adverse_report = evaluate_adverse_regime(prediction_frame, label_column=adverse_label_column)
     metrics["adverse_regime_passed"] = bool(adverse_report.get("passed", False))
@@ -890,11 +924,13 @@ def _load_completed_ft_fold(
         predictions.append(pd.read_parquet(pred_path))
         metrics.append(_json.loads(metric_path.read_text(encoding="utf-8")))
     if any(
-        metric.get("checkpoint_selection_source") != "inner_train_validation"
+        metric.get("excluded_windows") != excluded_windows_record()
+        or metric.get("checkpoint_selection_source") != "inner_train_validation"
         or metric.get("oos_evaluation_source") != "outer_walk_forward_validation"
         for metric in metrics
     ):
-        # Legacy folds used the same outer validation rows for early stopping
+        # A fold that does not record the blinded periods it left out may have
+        # been fitted on them. Legacy folds used the same outer validation rows for early stopping
         # and reported OOS performance.  They must be recomputed under the
         # governed inner/outer split instead of being silently resumed.
         return [], []
@@ -1371,6 +1407,7 @@ def _load_benchmark_series(config: "V7TrainingConfig") -> pd.DataFrame | None:
             df = df.rename(columns={"observation_date": "trade_date"})
         df["trade_date"] = pd.to_datetime(df["trade_date"], errors="coerce")
         df = df.dropna(subset=["trade_date", "close"]).sort_values("trade_date").reset_index(drop=True)
+        df = clip_to_clean_dates(df).reset_index(drop=True)
         return df[["trade_date", "close"]].copy()
     except Exception:  # pragma: no cover - benchmark is optional, never fail training
         return None
@@ -1869,7 +1906,7 @@ def _compute_horizon_sleeve_backtest(
         st_path = Path(getattr(config, "universe_st_flag_path", ""))
         legacy_st_path = Path(getattr(config, "universe_st_flag_legacy_path", ""))
         st_manifest_path = Path(getattr(config, "universe_st_manifest_path", ""))
-        mp_frame = pd.read_parquet(mp_path) if mp_path.exists() else None
+        mp_frame = clip_to_clean_dates(pd.read_parquet(mp_path)) if mp_path.exists() else None
         st_frame = _load_st_flags_for_filter(
             primary_path=st_path,
             legacy_path=legacy_st_path,
@@ -2657,6 +2694,7 @@ def _write_artifacts(
             "uses_mock_or_synthetic": metrics.get("uses_mock_or_synthetic"),
             "provenance_audit_status": metrics.get("provenance_audit_status"),
             "label_alignment_status": metrics.get("label_alignment_status"),
+            "excluded_windows": metrics.get("excluded_windows"),
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "git_commit": commit,
         },
@@ -2677,6 +2715,7 @@ def _write_artifacts(
         "rank_ic_mean": float(metrics.get("rank_ic_mean", 0.0)),
         "rank_ic_stability": float(metrics.get("rank_ic_stability", 0.0)),
         "max_drawdown": float(metrics.get("max_drawdown", 0.0)),
+        "excluded_windows": metrics.get("excluded_windows"),
         "production_ready": bool(acceptance.get("passed", False) and config.mark_production_ready),
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "artifact_paths": {key: str(path) for key, path in artifacts.items()},
@@ -2694,6 +2733,7 @@ def _write_artifacts(
                 "git_commit": commit,
                 "output_dir": str(output_dir),
                 "production_ready": bool(acceptance.get("passed", False) and config.mark_production_ready),
+                "excluded_windows": metrics.get("excluded_windows"),
             },
         )
     except Exception:  # pragma: no cover - registry is best-effort

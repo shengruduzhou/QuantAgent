@@ -13,11 +13,13 @@ access is appended to an audit log.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterable
 
 import pandas as pd
 
@@ -152,6 +154,7 @@ def clean_label_mask(
     entry_delay_sessions: int = 1,
     windows: list[QuarantineWindow] | None = None,
     symbols: pd.Series | None = None,
+    label_ends: pd.Series | None = None,
 ) -> pd.Series:
     """True where a row's label window avoids every quarantined window.
 
@@ -166,21 +169,60 @@ def clean_label_mask(
     Pass ``symbols`` (aligned with ``trade_dates``) to use the later of the
     two exits; without it a gap near a window start can admit a label that
     reads holdout prices.
+
+    Pass ``label_ends`` when the frame carries the measured exit date of each
+    label. It then decides, together with the calendar exit (the later of the
+    two); rows without a measured exit fall back to the rule above.
     """
     if windows is None:
         windows, _ = load_windows()
     dates = pd.to_datetime(trade_dates, errors="coerce")
+    exits = _label_exits(
+        dates,
+        offset=int(entry_delay_sessions) + int(horizon_sessions),
+        sessions=sessions,
+        symbols=symbols,
+        label_ends=label_ends,
+    )
+    clean = exits.notna() & dates.notna()
+    return clean & ~_touches_window(dates, exits, windows)
+
+
+def _touches_window(
+    dates: pd.Series, exits: pd.Series, windows: list[QuarantineWindow]
+) -> pd.Series:
+    """True where the span date..exit is known to intersect a quarantined window."""
+    touches = pd.Series(False, index=dates.index)
+    for w in windows:
+        touches |= (dates <= w.end) & (exits >= w.start)
+    return touches
+
+
+def _label_exits(
+    dates: pd.Series,
+    *,
+    offset: int,
+    sessions: pd.DatetimeIndex | None,
+    symbols: pd.Series | None,
+    label_ends: pd.Series | None,
+) -> pd.Series:
+    """The last date each label reads a price on; NaT when it cannot be shown."""
     calendar = (
         pd.DatetimeIndex(sorted(pd.unique(dates.dropna())))
         if sessions is None
         else pd.DatetimeIndex(sessions).sort_values()
     )
-    offset = int(entry_delay_sessions) + int(horizon_sessions)
     position = calendar.searchsorted(dates.to_numpy())
     exit_position = position + offset
     exits = pd.Series(pd.NaT, index=dates.index, dtype="datetime64[ns]")
     inside = (exit_position < len(calendar)) & dates.notna().to_numpy()
     exits.loc[inside] = calendar[exit_position[inside]]
+    measured = None
+    if label_ends is not None:
+        measured = pd.to_datetime(label_ends, errors="coerce").dt.normalize()
+        measured = measured.where(~(exits > measured), exits)
+        if bool(measured.notna().all()):
+            return measured
     if symbols is not None:
         frame = pd.DataFrame({"symbol": pd.Series(symbols).to_numpy(), "date": dates.to_numpy()},
                              index=dates.index)
@@ -194,10 +236,115 @@ def clean_label_mask(
         # proven clean.
         exits = exits.where(row_exit.isna() | (exits >= row_exit), row_exit)
         exits = exits.where(row_exit.notna())
-    clean = exits.notna() & dates.notna()
-    for w in windows:
-        clean &= ~((dates <= w.end) & (exits >= w.start))
-    return clean
+    return exits if measured is None else measured.where(measured.notna(), exits)
+
+
+# ``forward_return_5d``, ``forward_excess_return_5d``, ``forward_rank_5d`` ...:
+# every column holding a future value, with its horizon in sessions.
+_LABEL_COLUMN = re.compile(r"^forward_.*?(\d+)d$")
+
+
+def last_clean_date(
+    first_date: object, windows: list[QuarantineWindow] | None = None
+) -> pd.Timestamp | None:
+    """Last calendar day a sample starting on ``first_date`` may read.
+
+    ``None`` means that no window lies at or after ``first_date``.
+    """
+    windows = load_windows()[0] if windows is None else windows
+    first = pd.to_datetime(first_date, errors="coerce")
+    starts = [w.start for w in windows if pd.isna(first) or w.end >= first]
+    return (min(starts) - pd.Timedelta(days=1)).normalize() if starts else None
+
+
+def clip_to_clean_dates(
+    frame: pd.DataFrame,
+    *,
+    date_column: str = "trade_date",
+    windows: list[QuarantineWindow] | None = None,
+) -> pd.DataFrame:
+    """Rows up to the last clean day, for prices, benchmarks and minute bars.
+
+    Everything after the first window is cut, not only the window itself, so
+    that ``shift``/``rolling`` over the result cannot bridge a window.
+    """
+    dates = pd.to_datetime(frame[date_column], errors="coerce")
+    cutoff = last_clean_date(dates.min(), windows)
+    if cutoff is None:
+        return frame
+    keep = dates.dt.normalize() <= cutoff
+    return frame if bool(keep.all()) else frame.loc[keep].copy()
+
+
+def exclude_blinded_rows(
+    frame: pd.DataFrame,
+    *,
+    stage: str,
+    horizons: Iterable[int] | None = None,
+    date_column: str = "trade_date",
+    symbol_column: str = "symbol",
+    windows: list[QuarantineWindow] | None = None,
+    output_dir: str | Path | None = None,
+) -> pd.DataFrame:
+    """The part of a feature/label frame that training and selection may see.
+
+    Every ``forward_*_{h}d`` value whose window touches a quarantined window is
+    blanked, and rows dated inside a window, or left without a single clean
+    label among ``horizons`` (default: all horizons present), are dropped. Call
+    it before folds, statistics, feature screening or a fit. The decision reads
+    dates only, never a price or a label. Raises a *blocked*
+    ``ResearchRejection`` when nothing clean remains.
+    """
+    windows = load_windows()[0] if windows is None else windows
+    dates = pd.to_datetime(frame[date_column], errors="coerce").dt.normalize()
+    inside = _touches_window(dates, dates, windows)
+    labels: dict[int, list[str]] = {}
+    for column in frame.columns:
+        match = _LABEL_COLUMN.match(str(column))
+        if match:
+            labels.setdefault(int(match.group(1)), []).append(column)
+    wanted = set(labels) if horizons is None else {int(h) for h in horizons} & set(labels)
+    unclean: dict[int, pd.Series] = {}
+    any_touch = pd.Series(False, index=frame.index)
+    all_unclean = pd.Series(bool(wanted), index=frame.index)
+    for horizon in labels:
+        end_column = f"label_end_{horizon}d"
+        exits = _label_exits(
+            dates,
+            offset=1 + horizon,
+            sessions=None,
+            symbols=frame[symbol_column] if symbol_column in frame.columns else None,
+            label_ends=frame[end_column] if end_column in frame.columns else None,
+        )
+        touches = _touches_window(dates, exits, windows)
+        unclean[horizon] = touches | exits.isna()
+        if horizon in wanted:
+            any_touch |= touches
+            all_unclean &= unclean[horizon]
+    keep = ~(inside | (all_unclean & any_touch))
+    out = frame if bool(keep.all()) else frame.loc[keep].copy()
+    for horizon, columns in labels.items():
+        blank = unclean[horizon][keep]
+        columns = [c for c in columns if bool((blank & out[c].notna()).any())]
+        if columns:
+            out = out.copy() if out is frame else out
+            out.loc[blank, columns] = float("nan")
+    if out is frame:
+        return frame
+    usable = out if not wanted else out[[c for h in wanted for c in labels[h]]].dropna(how="all")
+    if usable.empty:
+        from quantagent.research.verdict import block_insufficient_clean_dates
+
+        raise block_insufficient_clean_dates(
+            stage=stage,
+            shortfall=(
+                f"the data covers {dates.min().date()}..{dates.max().date()} and holds no row "
+                "whose label ends before a blinded period"
+            ),
+            windows=excluded_windows_record(windows),
+            output_dir=output_dir,
+        )
+    return out
 
 
 def _git_hash() -> str:
@@ -244,5 +391,9 @@ __all__ = [
     "violation_message",
     "clamp_panel_window",
     "clean_label_mask",
+    "clip_to_clean_dates",
+    "exclude_blinded_rows",
+    "excluded_windows_record",
+    "last_clean_date",
     "log_access",
 ]

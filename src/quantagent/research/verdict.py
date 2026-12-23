@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import sys
 from typing import Any, Iterable, Mapping
 
 # Distinct from 1 (engineering failure) and 2 (CLI usage error, Click's own).
@@ -230,13 +231,63 @@ def block_infeasible_oos_budget(
     )
 
 
+def block_insufficient_clean_dates(
+    *,
+    stage: str,
+    shortfall: str,
+    windows: list[list[str]],
+    metrics: Mapping[str, Any] | None = None,
+    output_dir: Path | str | None = None,
+) -> ResearchRejection:
+    """Refuse a run that would need dates inside a blinded period."""
+    blinded = ", ".join(f"{start}..{end}" for start, end in windows) or "none"
+    return ResearchRejection(
+        code="insufficient_clean_dates",
+        title="可用的非盲数据不足，运行已中止（盲测期不得用于训练或选择）",
+        reasons=(shortfall, f"blinded periods, never usable here: {blinded}"),
+        stage=stage,
+        verdict="blocked",
+        remediation="补充盲测期之前的历史数据，或减少折数/缩短标签期限。盲测期没有绕过选项。",
+        metrics={"blindedPeriods": windows, **(metrics or {})},
+        output_dir=Path(output_dir) if output_dir is not None else None,
+    )
+
+
+def run_script(main: Any) -> int:
+    """Exit status of a script's ``main``, with the CLI's verdict codes."""
+    try:
+        return int(main() or 0)
+    except ResearchRejection as rejection:
+        return report_rejection(rejection)
+
+
+def report_rejection(rejection: ResearchRejection) -> int:
+    """File and print a verdict; return the exit status that belongs to it."""
+    # One machine-readable line: the job layer reads the verdict from
+    # stdout instead of scraping a traceback.
+    print(rejection_event(rejection, rejection.persist()), flush=True)
+    print(
+        f"RESEARCH_VERDICT={rejection.verdict} code={rejection.code} :: {rejection.summary()}",
+        file=sys.stderr,
+        flush=True,
+    )
+    # A blocked run never tested anything; it must not be filed alongside
+    # candidates a gate actually refused.
+    if rejection.verdict == "blocked":
+        return CONFIGURATION_BLOCKED_EXIT_CODE
+    return RESEARCH_REJECTED_EXIT_CODE
+
+
 __all__ = [
     "CONFIGURATION_BLOCKED_EXIT_CODE",
     "RESEARCH_REJECTED_EXIT_CODE",
     "ResearchRejection",
     "VERDICT_FILENAME",
     "block_infeasible_oos_budget",
+    "block_insufficient_clean_dates",
     "reject_insufficient_oos",
     "rejection_event",
+    "report_rejection",
     "required_oos_days",
+    "run_script",
 ]
