@@ -32,6 +32,8 @@
    - 整理期证据的新鲜度只看登记表最新公告（任何类型）是否旧于 45 天，短于此的抓取中断看不见；应改为检查抓取标记的
      `retrieved_at` 与 `complete`（`scripts/u0_st_announcements.py` 写入但没有读者）。
    - 每日深市监控若撤下沪/北行，需重新预注册。
+   - 逐只取数约 7 小时。收盘快照（ENG_EOD4，见 DATA.md）若连续 20 个交易日全量通过，可改用它补当日行情，须另行评审；
+     目前 0 日，且采集没有定时任务（须所有者批准 crontab），错过的收盘无法补采。
 2. **让旧生产 blend 退出决策路径。** `configs/production_blend.json` 已标 `historical_unvalidated`，fresh_blind 仍用它打分。
    候选模型只在 r29 认证数据上重训。
 3. **v7 silver 面板 2026-05-19 前的 `is_st` 是当期快照广播（前视）。** 14.33M 行出处标签
