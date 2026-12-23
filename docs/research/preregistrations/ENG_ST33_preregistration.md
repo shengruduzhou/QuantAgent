@@ -137,3 +137,14 @@ stored read ever lost a change of the read before.
   crawl keeps only the last version of a month.
 * One UNKNOWN row of a security the catch-up needs still stops the whole market, by the
   existing coverage check. This study does not relax that check.
+
+## Amendment A1 — 2026-12-24, with the code and before any measurement
+
+1. **Correcting the panel.** The listed command writes a corrected copy of the panel and
+   refuses the live path; putting it in place is a manual step after review, as for the
+   earlier ST correction.
+2. **When the backup is asked.** Only after the 06:00 job has used up its attempts to read
+   the register (one every half hour), in one last attempt that asks the register again.
+3. **Which companies' names the replay may use.** Company name lists are stored for every
+   company that became relevant by December. For the row of session s only those of the
+   companies ENG_ST31 would have selected with the information of s are used.
