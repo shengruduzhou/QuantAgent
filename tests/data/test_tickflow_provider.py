@@ -35,7 +35,7 @@ _FAKE_FORWARD_FACTOR = [1.0, 1.0, 1.0, 2.0, 2.0]
 @dataclass
 class _FakeKlines:
     def get(self, symbol: str, *, period: str, count: int, as_dataframe: bool,
-            adjust: str | None = None):
+            adjust: str = "forward"):            # the vendor's default is adjusted prices
         df = _base_daily(symbol)
         if adjust == "forward":
             for col in ("open", "high", "low", "close"):
