@@ -84,6 +84,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     printed = evidence[["symbol", "prev_close", "limit_up", "limit_down"]]
     printed = pd.concat([printed, printed.drop(columns="prev_close").merge(snapshot[["symbol", "prev_close"]])])
     off, unlimited = previous_close_off_limits(printed)
+    closing = live if instruments is None else set(instruments["symbol"])
+    comparable = live if instruments is None else set(limits.index)
     confirmed = set(limits.index) - limit_bad       # the same limits imply the same reference price
     # Without limits the previous close is compared with TickFlow's instead. A listing day has neither.
     free = printed[unlimited & ~printed["symbol"].isin(listed_today)]
@@ -113,6 +115,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "prev_close_off_limits": sorted(set(printed.loc[off, "symbol"])),
         "limits_unchecked": sorted(set(printed.loc[unlimited, "symbol"])),
         "limits_compared": int(len(limits)), "limit_mismatch": sorted(limit_bad),
+        # Both empty without a closing list: then nothing of this was compared.
+        "not_in_closing_list": sorted(live - closing), "limits_not_compared": sorted(live - comparable),
         "risk_mark_mismatch": risk,
     }
     checks, not_full = judge(entry)

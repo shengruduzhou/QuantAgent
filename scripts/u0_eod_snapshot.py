@@ -27,6 +27,7 @@ allowed; 4 refused, or reconciled without a pass; 5 published files or the ledge
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import fcntl
 import functools
@@ -494,11 +495,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     last = state.get("last_session")
     waiting = [str(d.date()) for d in sessions if done and d <= trading_day_cutoff()
                and (d > pd.Timestamp(last) if last else d >= done[0])]
+    entries = _ledger()[0]
+    verdicts = collections.Counter(e["session"] for e in entries if "refused" not in e)
     due = [str(d.date()) for d in sessions if done and done[0] <= d <= done[-1] and d not in done]
     print(json.dumps({"published": [str(d.date()) for d in done], "missing_between": due,
                       "damaged": {str(d.date()): bad for d in done if (bad := verify_published(d))},
                       "not_judged": [{k: e[k] for k in ("session", "at", "refused")}
-                                     for e in _ledger()[0] if "refused" in e],
+                                     for e in entries if "refused" in e],
+                      "judged_more_than_once": {s: n for s, n in verdicts.items() if n > 1},
                       "last_reconciled": last, "not_reconciled_since": waiting,
                       # One is normal: TickFlow's bars and closing limits arrive the next morning.
                       "warning": f"RECONCILIATION_BEHIND: {len(waiting)} closed sessions since {last or 'the first snapshot'}"

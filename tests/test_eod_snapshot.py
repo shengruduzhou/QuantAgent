@@ -1033,6 +1033,27 @@ def test_without_limits_the_previous_close_must_be_tickflows(pair, monkeypatch, 
     assert result([], dated)["prev_close_unproven"] == [] and result([], dated)["full"]
 
 
+def test_names_the_closing_list_does_not_compare_are_recorded(pair, monkeypatch):
+    """Up to 1% may be absent from the list; their limits and risk marks are then nobody's finding."""
+    monkeypatch.setattr(rec, "MIN_LIMITS_COMPARED", 0.9)
+    instruments = pair[2]["instruments"].copy()
+    instruments.loc[instruments["symbol"].eq("920000.BJ"), "vendor_limit_down"] = float("nan")
+    result = compare(pair, instruments=instruments[instruments["symbol"].ne("600519.SH")])
+    assert result["full"] and result["passed"]
+    assert result["not_in_closing_list"] == ["600519.SH"]
+    assert result["limits_not_compared"] == ["600519.SH", "920000.BJ"]
+    assert compare(pair)["not_in_closing_list"] == compare(pair)["limits_not_compared"] == []
+
+
+def test_a_moved_previous_close_without_any_limits_to_confirm_it_is_not_a_failure(pair):
+    """301210.SZ on 2026-12-22: listed as unconfirmed, and the session is not full."""
+    window = pair[1].copy()
+    window.loc[window["symbol"].eq("600519.SH") & window["trade_date"].lt(SESSION), "close"] += 0.15
+    result = compare(pair, window, instruments=None)
+    assert result["prev_close_unconfirmed"] == ["600519.SH"]
+    assert result["passed"] and "no closing list" in result["not_full"]
+
+
 def test_an_absent_limit_printed_as_a_number_is_not_compared(pair):
     instruments = pair[2]["instruments"].copy()                                         # the BSE's first day
     instruments.loc[instruments["symbol"].eq("920000.BJ"), ["vendor_limit_up", "vendor_limit_down"]] = [99999.99, 0.0]
@@ -1182,7 +1203,7 @@ def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, mon
     assert entry["only_tickflow"] == ["688900.SH"] and "no closing list" in entry["not_full"] and not entry["full"]
 
 
-def test_a_name_the_capture_asked_for_in_vain_is_not_a_first_day(script, monkeypatch, pair):
+def test_a_name_the_capture_asked_for_in_vain_is_not_a_first_day(script, monkeypatch, capsys, pair):
     bars, instruments = _listed(pair)
     argv, _ = _reconciled(script, monkeypatch, (pair[0], bars, {**pair[2], "instruments": instruments}))
     assert script._ledger()[0][0]["first_day_only_in_tickflow"] == ["688900.SH"]
@@ -1191,6 +1212,9 @@ def test_a_name_the_capture_asked_for_in_vain_is_not_a_first_day(script, monkeyp
     manifest["validation"]["missing_live"] = {"688900.SH": "NOT_RETURNED"}
     path.write_text(json.dumps(manifest))
     assert run(script, monkeypatch, *argv) == 4 and script._ledger()[0][1]["only_tickflow"] == ["688900.SH"]
+    capsys.readouterr()
+    run(script, monkeypatch, "status")
+    assert json.loads(capsys.readouterr().out)["judged_more_than_once"] == {"2026-12-22": 2}
 
 
 def test_status_shows_when_reconciling_has_stopped(script, monkeypatch, capsys, pair):
