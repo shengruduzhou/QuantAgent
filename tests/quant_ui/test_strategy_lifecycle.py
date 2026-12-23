@@ -129,7 +129,7 @@ def test_only_a_version_the_strategy_has_can_be_moved(quant_ui_settings) -> None
     certificate.parent.mkdir(parents=True, exist_ok=True)
     certificate.write_text("{}", encoding="utf-8")
 
-    for version in ("../../data/gold/full_universe/quality_certificate", str(certificate.with_suffix("")), "20200101T000000Z"):
+    for version in ("../../data/gold/full_universe/quality_certificate", str(certificate.with_suffix("")), "20200101T000000Z", ""):
         assert request(app, "DELETE", "/api/strategies/alpha-five", params={"version": version}).status_code == 404
 
     assert certificate.exists()

@@ -228,11 +228,7 @@ class StrategyService:
         versions = self._versions(directory)
         if not versions:
             return None
-        selected = (
-            next((item for item in versions if item["version"] == version), None)
-            if version
-            else versions[0]
-        )
+        selected = next((item for item in versions if version in (None, item["version"])), None)
         if selected is None:
             return None
         return {
@@ -454,7 +450,7 @@ class StrategyService:
             raise KeyError(strategy_id)
         manifests = self._manifests(directory)
         wanted = [path for path, payload in manifests if version in (None, payload["version"])]
-        if version and not wanted:
+        if version is not None and not wanted:
             raise KeyError(f"{strategy_id}@{version}")
         # With its last version the strategy itself goes, and everything recorded with it.
         whole = len(wanted) == len(manifests)
