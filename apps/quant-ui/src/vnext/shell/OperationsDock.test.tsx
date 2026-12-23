@@ -62,8 +62,9 @@ test("deleting a job and its outputs needs a second, explicit click", async () =
   expect(init?.method).toBe("DELETE");
 });
 
-test("a paused job says it still holds memory", () => {
+test("a paused job says it still holds memory, and that deleting it stops it", () => {
   renderDock([job({ status: "paused" })]);
   expect(screen.getByRole("listitem")).toHaveTextContent("进程仍占用内存和显存");
-  expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "删除" }));
+  expect(screen.getByRole("group", { name: "确认删除" })).toHaveTextContent("停止任务，并删除它的记录、日志和产物");
 });

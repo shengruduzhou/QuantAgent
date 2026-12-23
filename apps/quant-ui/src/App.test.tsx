@@ -16,10 +16,10 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
 });
 
-function installFetchMock(): void {
+function installFetchMock(found: unknown[] = []): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/operations/health") ? operationsHealth() : [];
+    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/api/search") ? { query: "", groups: found } : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -156,6 +156,19 @@ test("the command palette opens an exact stock code, with its exchange", async (
   fireEvent.keyDown(input, { key: "Enter" });
 
   expect(await screen.findByTitle("/stock-replay?symbol=920819.BJ")).toBeInTheDocument();
+});
+
+test("a search hit says when its result is withdrawn, and opens its page", async () => {
+  installFetchMock([{ type: "backtest", label: "回测", items: [{ id: "backtest_1", label: "v8/k50", detail: "2024-01-02 至 2026-05-15", path: "/backtests?run=backtest_1", standing: "withdrawn" }] }]);
+  renderApp("/");
+
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: /^搜索股票/ }), { target: { value: "k50" } });
+  const hit = await screen.findByRole("option", { name: /v8\/k50/ });
+  expect(hit).toHaveTextContent("作废");
+  fireEvent.click(hit);
+  expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "搜索" })).not.toBeInTheDocument();
 });
 
 test("the palette's keyboard choice is announced", async () => {
