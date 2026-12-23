@@ -974,7 +974,7 @@ def test_a_later_full_pass_replaces_an_earlier_one_but_never_a_failure(pair):
     good = _entries(pair, days)
     now = {**good[3], "not_fetched": []}
     old = {**now, "not_fetched": ["600000.SH"]}                                      # fetched later
-    assert rec.judge(old)[1]
+    assert rec.judge(old)[1] == []
 
     def state(ledger):
         truth = {e["session"]: e for e in good}
@@ -1156,8 +1156,11 @@ def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, mon
     with pytest.raises(SystemExit, match="is not here yet"):
         run(script, monkeypatch, *argv)
     assert not script._ledger_path().exists()
-    _online(script, monkeypatch, None, clock="2026-12-23T09:01:00+08:00")          # it never came: not full
-    assert run(script, monkeypatch, *argv) == 4 and not script._ledger()[0][0]["full"]
+    _online(script, monkeypatch, None, clock="2026-12-23T09:01:00+08:00")          # it never came, or is unreadable
+    (script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet").write_bytes(b"PAR1")
+    assert run(script, monkeypatch, *argv) == 0
+    entry = script._ledger()[0][0]
+    assert entry["only_tickflow"] == ["688900.SH"] and "no closing list" in entry["not_full"] and not entry["full"]
 
 
 def test_a_name_the_capture_asked_for_in_vain_is_not_a_first_day(script, monkeypatch, pair):

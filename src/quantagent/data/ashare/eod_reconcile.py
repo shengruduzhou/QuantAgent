@@ -90,7 +90,7 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     free_moved = set(free.loc[known.notna() & _differs(free["prev_close"], known), "symbol"])
 
     entry = {
-        "rule": RULE_ID, "session": str(session.date()), "live": len(live),
+        "rule": RULE_ID, "session": str(session.date()), "closing_list": instruments is not None, "live": len(live),
         "snapshot_traded": int(len(snapshot)), "compared": int(len(both)), "convention": convention,
         "not_fetched": sorted(live - asked),
         "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
@@ -112,8 +112,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "limits_compared": int(len(limits)), "limit_mismatch": sorted(limit_bad),
         "risk_mark_mismatch": risk,
     }
-    checks, full = judge(entry)
-    return {**entry, "checks": checks, "full": full, "passed": all(checks.values())}
+    checks, not_full = judge(entry)
+    return {**entry, "checks": checks, "passed": all(checks.values()), "full": not not_full, "not_full": not_full}
 
 
 def _quantities(both: pd.DataFrame) -> tuple[pd.Series, dict[str, str]]:
@@ -152,14 +152,15 @@ def _limits_and_names(evidence: pd.DataFrame, instruments: pd.DataFrame | None) 
     return limits, risk
 
 
-def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
-    """(verdict per criterion, full coverage), from the recorded lists and counts only."""
+def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
+    """(verdict per criterion, why the session is not full), from the recorded lists and counts only."""
     listed, register = entry["halted"], entry["register"]
     compared = entry["compared"] > 0
     checks = {
         "E1_prices": compared and not entry["price_mismatch"],
         "E2_quantities": compared and len(entry["quantity_mismatch"]) <= MAX_QUANTITY_MISMATCHES,
-        "E3_presence": not entry["only_tickflow"] and len(entry["only_snapshot"]) <= MAX_ABSENT_IN_TICKFLOW,
+        # Only the closing list tells a new listing from a lost name; without it the session is not full.
+        "E3_presence": not (entry["only_tickflow"] and entry["closing_list"]) and len(entry["only_snapshot"]) <= MAX_ABSENT_IN_TICKFLOW,
         "E4_halts": not entry["halted_with_bar"] and all(
             [s for s in listed if s.endswith("." + suffix)] == list(names) for suffix, names in register.items()),
         # Without TickFlow's list there is nothing to confirm with; such a session is not full.
@@ -168,13 +169,17 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
         "E6_limits": not entry["limit_mismatch"],
         "E7_risk_marks": not entry["risk_mark_mismatch"],
     }
-    full = (compared and len(entry["not_fetched"]) <= MAX_NOT_FETCHED
-            and entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]
-            and set(entry["convention"]) == set(ALL_BOARDS)
-            and set(register) >= set(REGISTERS)
-            and not entry["prev_close_unproven"]
-            and entry["limits_compared"] >= MIN_LIMITS_COMPARED * entry["live"])
-    return checks, bool(full)
+    needed = {
+        "nothing compared": compared,
+        "no closing list": entry["closing_list"],
+        "names not fetched": len(entry["not_fetched"]) <= MAX_NOT_FETCHED and (
+            entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]),
+        "a board without a comparison": set(entry["convention"]) == set(ALL_BOARDS),
+        "a halt register not read": set(register) >= set(REGISTERS),
+        "previous close unproven": not entry["prev_close_unproven"],
+        "too few limits compared": entry["limits_compared"] >= MIN_LIMITS_COMPARED * entry["live"],
+    }
+    return checks, [reason for reason, met in needed.items() if not met]
 
 
 def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> pd.DataFrame:
@@ -197,8 +202,8 @@ def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[st
     for entry in ledger:
         if entry.get("rule") != RULE_ID:
             continue
-        checks, full = judge(entry)
-        entry = {**entry, "passed": all(checks.values()), "full": full}
+        checks, not_full = judge(entry)
+        entry = {**entry, "passed": all(checks.values()), "full": not not_full}
         session = pd.Timestamp(entry["session"])
         old = held.get(session)
         if old is None or (old["passed"] and (not entry["passed"] or entry["full"] or not old["full"])):
