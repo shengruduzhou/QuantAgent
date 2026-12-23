@@ -179,6 +179,38 @@ def test_quarantine_import_streams_deduplicates_and_writes_manifest(quant_ui_set
     assert len(manifest["sha256"]) == 64
 
 
+def transfer(settings, *arguments: str) -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "data_manager_transfer.py"
+    completed = subprocess.run([sys.executable, str(script), *arguments], check=False, capture_output=True, text=True,
+                               env={**os.environ, "QUANTAGENT_HOME": str(settings.runtime_root)})
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_import_keeps_the_leading_zeros_of_a_stock_code(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "import_quarantine" / "codes.csv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("code,day,close\n000001,2026-01-05,10\n600519,2026-01-05,1500\n", encoding="utf-8")
+    output = quant_ui_settings.runtime_root / "data" / "imported" / "codes.parquet"
+
+    transfer(quant_ui_settings, "--operation", "import", "--source", str(source), "--output", str(output),
+             "--symbol-column", "code", "--date-column", "day")
+
+    assert pl.read_parquet(output)["code"].to_list() == ["000001", "600519"]
+
+
+def test_export_filters_zoned_stamps_by_the_shanghai_day(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "data" / "zoned.parquet"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["a", "b"], "trade_date": [datetime(2026, 1, 5), datetime(2026, 1, 6)]}).with_columns(
+        pl.col("trade_date").dt.replace_time_zone("Asia/Shanghai")).write_parquet(source)
+    output = quant_ui_settings.runtime_root / "exports" / "day.parquet"
+
+    transfer(quant_ui_settings, "--operation", "export", "--source", str(source), "--output", str(output),
+             "--start-date", "2026-01-05", "--end-date", "2026-01-05")
+
+    assert pl.read_parquet(output)["symbol"].to_list() == ["a"]
+
+
 def test_runtime_export_filters_symbols_dates_and_writes_manifest(quant_ui_settings) -> None:
     source = quant_ui_settings.runtime_root / "data" / "source.csv"
     source.parent.mkdir(parents=True, exist_ok=True)

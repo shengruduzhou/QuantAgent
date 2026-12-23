@@ -26,9 +26,10 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def _frames(path: Path) -> Iterator[pd.DataFrame]:
+def _frames(path: Path, symbol_column: str) -> Iterator[pd.DataFrame]:
     if path.suffix.lower() == ".csv":
-        yield from pd.read_csv(path, chunksize=CHUNK_SIZE)
+        # A guessed type turns stock code 000001 into 1.
+        yield from pd.read_csv(path, chunksize=CHUNK_SIZE, dtype={symbol_column: "string"})
         return
     if path.suffix.lower() != ".parquet":
         raise ValueError("only CSV and Parquet transfers are supported")
@@ -37,6 +38,13 @@ def _frames(path: Path) -> Iterator[pd.DataFrame]:
     parquet = pq.ParquetFile(path)
     for batch in parquet.iter_batches(batch_size=CHUNK_SIZE):
         yield batch.to_pandas()
+
+
+def _exchange_time(column: pd.Series) -> pd.Series:
+    """Naive Shanghai stamps; midnight there is the previous day in UTC."""
+    if isinstance(column.dtype, pd.DatetimeTZDtype):
+        return column.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+    return pd.to_datetime(column, errors="coerce", utc=True).dt.tz_convert(None)
 
 
 def _write_frame(frame: pd.DataFrame, output: Path, writer):
@@ -103,12 +111,12 @@ def main() -> int:
     rows_read = rows_written = duplicates = 0
     writer = None
     try:
-        for batch_index, frame in enumerate(_frames(source), start=1):
+        for batch_index, frame in enumerate(_frames(source, args.symbol_column), start=1):
             rows_read += len(frame)
             missing = [name for name in (args.date_column, args.symbol_column) if name not in frame.columns]
             if missing:
                 raise ValueError(f"missing required columns: {missing}")
-            dates = pd.to_datetime(frame[args.date_column], errors="coerce", utc=True).dt.tz_convert(None)
+            dates = _exchange_time(frame[args.date_column])
             symbols = frame[args.symbol_column].astype("string").fillna("").str.strip()
             valid = dates.notna() & symbols.ne("")
             if args.start_date:
