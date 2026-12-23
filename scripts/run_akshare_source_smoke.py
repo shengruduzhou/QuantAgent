@@ -18,6 +18,7 @@ import pandas as pd
 from quantagent.data.providers.akshare_live_provider import (
     AkShareLiveProvider,
     _normalize_akshare_daily,
+    _prefixed_a_symbol,
 )
 from quantagent.data.providers.base import ProviderRequest
 from quantagent.data.trading_calendar import TradingCalendar
@@ -29,19 +30,6 @@ def _parse_symbols(value: str) -> tuple[str, ...]:
 
 def _plain_code(symbol: str) -> str:
     return str(symbol).split(".", 1)[0].zfill(6)
-
-
-def _prefixed_symbol(symbol: str) -> str:
-    text = str(symbol).strip().upper()
-    if "." in text:
-        code, exchange = text.split(".", 1)
-        return f"{exchange.lower()}{code.zfill(6)}"
-    code = text.zfill(6)
-    if code.startswith(("6", "9")):
-        return f"sh{code}"
-    if code.startswith(("4", "8", "92")):
-        return f"bj{code}"
-    return f"sz{code}"
 
 
 def _calendar_window(
@@ -150,7 +138,7 @@ def _tencent_probe(
         return {"status": "api_unavailable", "required_for_primary_smoke": False}
     try:
         raw = api(
-            symbol=_prefixed_symbol(symbol),
+            symbol=_prefixed_a_symbol(symbol),
             start_date=start_date.replace("-", ""),
             end_date=end_date.replace("-", ""),
             adjust="",
@@ -281,7 +269,7 @@ def _sina_parity_probe(
             adjust="",
         )
         sina_raw = ak.stock_zh_a_daily(
-            symbol=_prefixed_symbol(symbol),
+            symbol=_prefixed_a_symbol(symbol),
             start_date=compact_start,
             end_date=compact_end,
             adjust="",

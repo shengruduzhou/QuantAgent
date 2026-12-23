@@ -36,6 +36,7 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
@@ -48,17 +49,29 @@ CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 ELIG = REPO / "runtime/reports/h028/fresh_first_read_eligibility.json"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
-DELISTINGS = REPO / "runtime/data/u0/pit/delisting_intervals.parquet"
+# frozen U0 table + the daily register refresh (u0_pit_intervals.py delistings)
+DELISTINGS = [REPO / "runtime/data/u0/pit/delisting_intervals.parquet",
+              REPO / "runtime/data/u0/pit/delisting_fresh/delisting_intervals.parquet"]
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
 # FRESH cohort = names that printed in the 30 sessions-ish before the freeze
 # (immutable pre-window rows, so it cannot ratchet); the expected set per day is
 # that cohort restricted by the security master's listing and dated delisting.
 COHORT_LOOKBACK_DAYS = 30
-# Dated halt evidence: the U0 snapshot set (2019-09..2026-07) plus the FRESH
-# refresh written by step_suspension_refresh (u0_pit_intervals --out-dir).
+# Dated halt evidence, strongest first: the exchanges' own registers (06:00
+# chain, u0_pit_intervals.py halts), the U0 snapshot set (2019-09..2026-07), the
+# FRESH Eastmoney refresh written by step_suspension_refresh.
 SUSPENSION_FRESH = REPO / "runtime/data/u0/pit/suspension_fresh"
-SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
+SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
+                   REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
+BOOKS = ("S1", "S2", "S3")
+# Owner decisions of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3): for the books named here
+# a name in its delisting period on the signal date is not eligible, as at the freeze.
+# Any change needs its own deviation record. The final verdict also reports the books
+# without the rule: set this to () and recompute, every run starts at FRESH_START.
+EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3")
+DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
+MAX_NOTICE_SILENCE = pd.Timedelta(days=45)      # longest gap between notices since 2018: 43 days
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
               "S3_L1_D1_regime_w05", "S4_RW1_4state"]
 
@@ -80,18 +93,38 @@ def get_key() -> bytes:
     return KEY_PATH.read_bytes()
 
 
+def ledger_head() -> str:
+    """Hash of the newest ledger record; a torn last line raises."""
+    text = LEDGER.read_text() if LEDGER.exists() else ""
+    if not text.strip():
+        return "GENESIS"
+    if not text.endswith("\n"):
+        raise ValueError(f"{LEDGER} does not end in a newline; the next record would join the last one")
+    return json.loads(text.splitlines()[-1])["record_hash"]
+
+
 def ledger_append(record: dict) -> str:
-    prev = "GENESIS"
-    if LEDGER.exists():
-        lines = LEDGER.read_text().strip().splitlines()
-        if lines:
-            prev = json.loads(lines[-1])["record_hash"]
+    prev = ledger_head()
     record["prev_hash"] = prev
     payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
     record["record_hash"] = sha((prev + payload).encode())
     with open(LEDGER, "a") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return record["record_hash"]
+
+
+def _dated_delistings() -> pd.Series | None:
+    from quantagent.data.ashare.session_gaps import load_delisting_evidence
+
+    table = load_delisting_evidence(DELISTINGS)
+    return table.set_index("symbol")["effective_start"] if len(table) else None
+
+
+def _open_sessions() -> pd.Series:
+    cal = pd.read_parquet(CALENDAR)
+    return pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
 
 
 def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[pd.DataFrame, dict]:
@@ -105,22 +138,36 @@ def with_suspension_rows(bt_panel: pd.DataFrame, start: pd.Timestamp) -> tuple[p
     from quantagent.data.ashare.session_gaps import (
         augment_with_suspended_rows, gap_summary, load_suspension_evidence)
 
-    cal = pd.read_parquet(CALENDAR)
-    sessions = pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
+    sessions = _open_sessions()
     intervals, covered = load_suspension_evidence(SUSPENSION_DIRS)
-    delist = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else pd.DataFrame()
-    dated = (delist.dropna(subset=["effective_start"]).set_index("symbol")["effective_start"]
-             if len(delist) else None)
+    dated = _dated_delistings()
     out, classified = augment_with_suspended_rows(
         bt_panel, sessions=sessions, suspension_intervals=intervals,
         snapshot_dates=covered, delisting_dates=dated, start=start)
     report = gap_summary(classified)
     report["halt_snapshot_sessions"] = [str(covered[0].date()), str(covered[-1].date())] \
         if covered else None
-    report["unexplained"] = [
-        f"{r.symbol}@{r.trade_date.date()}" for r in
-        classified[classified["classification"] != "SUSPENDED"].itertuples()][:200]
+    # one entry per name, never truncated: the old flat list stopped at 200 rows
+    # and mixed evidenced delistings into "unexplained"
+    unexplained = classified[classified["classification"] == "MISSING_UNEXPLAINED"]
+    report["unexplained"] = {
+        str(symbol): {"sessions": int(len(g)), "first": str(g["trade_date"].min().date()),
+                      "last": str(g["trade_date"].max().date())}
+        for symbol, g in unexplained.groupby("symbol")}
     return out, report
+
+
+def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
+    """``market`` plus the rows that end a position when a delisting period ends (``bars``:
+    no halt rows). A name delisted without such a period (merger, below one yuan) gets
+    none: the evidence does not say what its holders received, so a book holding it stops."""
+    from quantagent.data.ashare.session_gaps import delisting_execution_rows, load_delisting_periods
+
+    periods = load_delisting_periods(DELISTING_PERIOD_EVENTS, _dated_delistings())
+    ended = periods.dropna(subset=["effective_end"]).set_index("symbol")["effective_end"]
+    market = market.assign(delisting_writeoff=False)
+    rows = delisting_execution_rows(bars, _open_sessions(), ended)
+    return pd.concat([market, rows], ignore_index=True) if len(rows) else market
 
 
 FRESH_START = pd.Timestamp("2026-05-19")
@@ -140,9 +187,7 @@ def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
     cal = pd.read_parquet(CALENDAR)
     sessions = pd.to_datetime(cal.loc[cal["is_open"].astype(bool), "trade_date"])
     intervals, covered = load_suspension_evidence(SUSPENSION_DIRS)
-    delist = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else pd.DataFrame()
-    dated = (delist.dropna(subset=["effective_start"]).set_index("symbol")["effective_start"]
-             if len(delist) else None)
+    dated = _dated_delistings()
     return panel_integrity(panel, sessions=sessions, suspension_intervals=intervals,
                            snapshot_dates=covered, delisting_dates=dated, start=start,
                            expected_universe=fresh_expected_universe(panel, dated, start),
@@ -211,10 +256,8 @@ def step_update_data(dry: bool) -> dict:
         return {"status": "SKIPPED_DRY_RUN"}
     try:
         panel_max = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
-        cst = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)
-        last_avail = cst.normalize() if cst.hour * 60 + cst.minute >= 16 * 60 \
-            else cst.normalize() - pd.Timedelta(days=1)
-        if panel_max >= last_avail:
+        from quantagent.data.ashare.calendar_notices import published_through
+        if panel_max >= published_through():
             # max date only: completeness is judged by step_freshness/integrity
             return {"status": "OK", "note": "panel max date current (no fetch needed); "
                                             "completeness reported by freshness.integrity"}
@@ -237,12 +280,20 @@ def step_update_data(dry: bool) -> dict:
             "returncode": r.returncode, "tail": tail}
 
 
-def step_freshness() -> dict:
+def step_freshness(now=None) -> dict:
+    from quantagent.data.ashare.calendar_notices import (
+        MAX_SESSIONS_BEHIND, sessions_behind)
+
     dates = pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]
     pmax = pd.to_datetime(dates).max()
-    lag_days = (pd.Timestamp(date.today()) - pmax).days
-    out = {"status": "OK" if lag_days <= 4 else "STALE",
-           "panel_max": str(pmax.date()), "lag_calendar_days": int(lag_days)}
+    out = {"status": "OK", "panel_max": str(pmax.date()),
+           "lag_calendar_days": int((pd.Timestamp(date.today()) - pmax).days)}
+    try:
+        out["sessions_behind"] = sessions_behind(pd.read_parquet(CALENDAR), pmax, now)
+        if out["sessions_behind"] > MAX_SESSIONS_BEHIND:
+            out["status"] = "STALE"
+    except Exception as e:  # noqa: BLE001 - an unknown target is not "current"
+        out.update(status="STALE", error=f"{type(e).__name__}: {str(e)[:160]}")
     try:
         integrity = integrity_report()
     except Exception as e:  # an unmeasurable panel is not a complete one
@@ -331,8 +382,8 @@ def step_books_and_fills(today: str) -> dict:
     panel = pd.read_parquet(PANEL, columns=pcols,
                             filters=[("trade_date", ">=", fresh_start - pd.Timedelta(days=210))])
     panel["trade_date"] = pd.to_datetime(panel["trade_date"])
-    bt_panel = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
-    bt_panel, gap_report = with_suspension_rows(bt_panel, fresh_start - pd.Timedelta(days=10))
+    bars = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
+    bt_panel, gap_report = with_suspension_rows(bars, fresh_start - pd.Timedelta(days=10))
     (ROOT / "risk_logs" / f"{today}_session_gaps.json").write_text(json.dumps(gap_report, indent=1))
     flags = bt_panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]]
     trade_dates = sorted(bt_panel["trade_date"].unique())
@@ -356,39 +407,130 @@ def step_books_and_fills(today: str) -> dict:
     w = m["trade_date"].map(wser).fillna(0.0).to_numpy()
     m["s3"] = (1 - w) * m["rc"] + w * m["rd"].fillna(m["rc"])
 
-    key = get_key()
-    fern = Fernet(key)
-    out = {"status": "OK", "books": {}, "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
-           "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
+    delisting = {"books": list(EXCLUDE_DELISTING_PERIOD)}
+    fern = Fernet(get_key())
     sector = pd.read_parquet(REPO / bp.SECTOR)
+    books: dict[str, dict] = {}
     for cand, col, style in (("S1", "s1", "plain"), ("S2", "c3_ema", "minhold"), ("S3", "s3", "minhold")):
-        score = m[["trade_date", "symbol"]].copy()
-        score["alpha_score"] = m[col].to_numpy()
-        p = score.merge(flags, on=["symbol", "trade_date"], how="left")
-        book = build_book(eligible_rank_lists(p),
-                          "minhold" if style == "minhold" else "plain",
-                          {"n": 10})
-        # Targets stay on their signal sessions: the strict simulator is the
-        # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
-        tw = book.sort_index()
-        last_w = holdings_in_effect(book, trade_dates)
-        holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
-        (ROOT / "order_logs" / f"{today}_{cand}_weights.json").write_text(
-            json.dumps({"date": today, "candidate": cand, "target_weights": holdings}, indent=1))
-        cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
-        r = run_strict_backtest_v8(tw, bt_panel, sector_map=sector, config=cfg)
-        nav = r.nav.copy()
-        perf = {"candidate": cand, "as_of": today,
-                "nav": {str(k): float(v) for k, v in nav.items()}}
-        (ROOT / "encrypted_performance" / f"{today}_{cand}.bin").write_bytes(
-            fern.encrypt(json.dumps(perf).encode()))
-        fo = r.failed_orders if r.failed_orders is not None else pd.DataFrame()
-        (ROOT / "fill_logs" / f"{today}_{cand}_fills.json").write_text(json.dumps(
-            {"date": today, "candidate": cand, "n_failed_orders": int(len(fo)),
-             "n_holdings": len(holdings)}, indent=1))
-        out["books"][cand] = {"n_holdings": len(holdings), "failed_orders": int(len(fo)),
-                              "weights_hash": sha(json.dumps(holdings, sort_keys=True).encode())[:16]}
-    return out
+        def run(cand=cand, col=col, style=style) -> dict:
+            score = m[["trade_date", "symbol"]].copy()
+            score["alpha_score"] = m[col].to_numpy()
+            p = score.merge(flags, on=["symbol", "trade_date"], how="left")
+            inside, detail = delisting_period_rows(m)
+            delisting.update(detail)
+            if cand in EXCLUDE_DELISTING_PERIOD:
+                p = p[~inside]
+            book = build_book(eligible_rank_lists(p), style, {"n": 10})
+            # Targets stay on their signal sessions: the strict simulator is the
+            # sole owner of the T-close -> next-session clock (#119, 2026-08-11).
+            tw = book.sort_index()
+            last_w = holdings_in_effect(book, trade_dates)
+            holdings = {s: round(float(v), 4) for s, v in last_w[last_w > 0].items()}
+            cfg = AShareExecutionSimulationConfig(initial_cash=1e6, slippage_bps=8.0)
+            r = run_strict_backtest_v8(tw, with_delisting_rows(bt_panel, bars), sector_map=sector, config=cfg)
+            nav = r.nav.copy()
+            perf = {"candidate": cand, "as_of": today,
+                    "nav": {str(k): float(v) for k, v in nav.items()}}
+            fo = r.failed_orders if r.failed_orders is not None else pd.DataFrame()
+            orders = {"date": today, "candidate": cand, "target_weights": holdings}
+            fills = {"date": today, "candidate": cand, "n_failed_orders": int(len(fo)),
+                     "n_holdings": len(holdings)}
+            publish_outputs(today, cand, orders=json.dumps(orders, indent=1).encode(),
+                            performance=fern.encrypt(json.dumps(perf).encode()),
+                            fills=json.dumps(fills, indent=1).encode())
+            return {"n_holdings": len(holdings), "failed_orders": int(len(fo)),
+                    "weights_hash": sha(json.dumps(holdings, sort_keys=True).encode())[:16]}
+        books[cand] = run_isolated(run)
+    return {"status": combined_status(books), "books": books,
+            "delisting_period": delisting,
+            "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
+            "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
+
+
+def delisting_period_rows(scored: pd.DataFrame) -> tuple[np.ndarray, dict]:
+    """Rows of ``scored`` whose name is in its delisting period on that date."""
+    from quantagent.data.ashare.session_gaps import in_delisting_period, load_delisting_periods
+
+    dated = _dated_delistings()
+    periods = load_delisting_periods(DELISTING_PERIOD_EVENTS, dated)
+    mask = in_delisting_period(scored, periods)
+    first, last = scored["trade_date"].min(), scored["trade_date"].max()
+    # The 06:00 refresh builds this file before it publishes the ST table without which
+    # the panel gets no new session, so in the chain the notices are never behind.
+    newest = pd.to_datetime(pd.read_parquet(
+        DELISTING_PERIOD_EVENTS, columns=["announcement_date"])["announcement_date"]).max()
+    if last - newest > MAX_NOTICE_SILENCE:
+        raise ValueError(f"newest notice {newest:%Y-%m-%d} is too old for signals to {last:%Y-%m-%d}")
+    names = set(scored["symbol"])
+    gone = [] if dated is None else sorted(
+        s for s, day in dated.items() if s in names and first < day <= last)
+    return mask, {"names": sorted(set(scored.loc[mask, "symbol"])), "newest_notice": f"{newest:%Y-%m-%d}",
+                  # eligible until their last bar: no dated notice of a delisting period
+                  "delisted_without_period_evidence": sorted(set(gone) - set(periods["symbol"]))}
+
+
+def output_paths(today: str, cand: str) -> dict[str, Path]:
+    return {"orders": ROOT / "order_logs" / f"{today}_{cand}_weights.json",
+            "performance": ROOT / "encrypted_performance" / f"{today}_{cand}.bin",
+            "fills": ROOT / "fill_logs" / f"{today}_{cand}_fills.json"}
+
+
+def retire_outputs(today: str, cand: str) -> str | None:
+    """Move a candidate's files of this day to ``superseded/`` (nothing is deleted)."""
+    present = [p for p in output_paths(today, cand).values() if p.exists()]
+    if not present:
+        return None
+    target = ROOT / "superseded" / f"{today}_{cand}_{datetime.now():%H%M%S%f}"
+    target.mkdir(parents=True)
+    for path in present:
+        os.replace(path, target / path.name)
+    return target.name
+
+
+def publish_outputs(today: str, cand: str, **contents: bytes) -> None:
+    """A candidate's files of one day appear together or not at all.
+
+    Everything that can fail (content, disk space) happens before the previous
+    set of the day is retired and the new one is renamed into place.
+    """
+    paths = output_paths(today, cand)
+    staged = {name: paths[name].with_name(f".{paths[name].name}.tmp") for name in paths}
+    ours = list(staged.values())
+    try:
+        for name, tmp in staged.items():
+            tmp.write_bytes(contents[name])
+        retire_outputs(today, cand)
+        ours += paths.values()               # from here these paths hold only new files
+        for name, tmp in staged.items():
+            os.replace(tmp, paths[name])
+    except BaseException:
+        for path in ours:
+            path.unlink(missing_ok=True)
+        raise
+
+
+def run_isolated(run) -> dict:
+    """One candidate's result, or its own recorded failure.
+
+    A failure never stops the other candidates and never counts as a result: the
+    candidate is FAILED, with the names and sessions the strict simulator refused.
+    """
+    try:
+        return {"status": "OK", **run()}
+    except Exception as exc:  # noqa: BLE001 - recorded per candidate, run stays unhealthy
+        blocking: dict[tuple[str, str], list[str]] = {}
+        for row in getattr(exc, "execution_errors", ()):
+            blocking.setdefault((row["symbol"], row["reason"]), []).append(row["execution_date"])
+        return {"status": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                "blocking": [{"symbol": symbol, "reason": reason, "sessions": len(days),
+                              "first": min(days), "last": max(days)}
+                             for (symbol, reason), days in sorted(blocking.items())]}
+
+
+def combined_status(books: dict[str, dict]) -> str:
+    """OK only if every candidate ran; PARTIAL (a failed job) if some did."""
+    done = [b["status"] == "OK" for b in books.values()]
+    return "OK" if done and all(done) else "PARTIAL" if any(done) else "FAILED"
 
 
 def main() -> int:
@@ -399,6 +541,7 @@ def main() -> int:
     os.chdir(REPO)  # cron-safe: all repo-relative paths resolve regardless of caller cwd
     ensure_tree()
     get_key()  # ensure key exists with 600 before any performance is produced
+    ledger_head()  # a damaged ledger stops the run before it publishes anything
     today = datetime.now().strftime("%Y-%m-%d")
 
     steps = {"data": step_update_data(args.dry_run)}
@@ -416,6 +559,16 @@ def main() -> int:
             steps["weights"] = {"status": "FAILED", "error": str(e)[:300]}
     else:
         steps["weights"] = {"status": "BLOCKED_UPSTREAM"}
+    # the files of a day always belong to its latest ledger record: an earlier
+    # success must not stand beside a later failure
+    books = steps["weights"].get("books") or {}
+    steps["weights"]["retired_outputs"] = retired = []
+    for cand in BOOKS:
+        if (books.get(cand) or {}).get("status") != "OK":
+            try:
+                retired += filter(None, [retire_outputs(today, cand)])
+            except OSError as exc:                   # the run is a failure already; record it
+                retired.append(f"{cand} NOT RETIRED: {exc}")
     steps["risk_gates"] = {"status": steps["weights"]["status"] if steps["weights"]["status"] != "OK"
                            else "OK"}
     steps["fills"] = {"status": steps["weights"]["status"]}
@@ -426,7 +579,9 @@ def main() -> int:
         "prediction_status": steps["scoring"]["status"],
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
+        "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},
         # hashed into the ledger: orders produced on INCOMPLETE data stay visible as such
+        "delisting_period_excluded": list(EXCLUDE_DELISTING_PERIOD),
         "freshness_status": steps["freshness"]["status"],
         "panel_integrity_status": (steps["freshness"].get("integrity") or {}).get("status",
                                                                                 "NOT_MEASURED"),
@@ -447,8 +602,8 @@ def main() -> int:
         "candidates": CANDIDATES,
         "blinding": "performance encrypted; no candidate-level numbers in this record",
     }
-    (ROOT / "daily" / f"{today}_health.json").write_text(json.dumps({**health, "steps": steps}, indent=2))
     h = ledger_append({"ts": datetime.now().isoformat(), "kind": "daily_run", **health})
+    (ROOT / "daily" / f"{today}_health.json").write_text(json.dumps({**health, "steps": steps}, indent=2))
     print(json.dumps(health, indent=2))
     print("ledger record:", h[:16])
     return 0 if health["failed_job_count"] == 0 else 1

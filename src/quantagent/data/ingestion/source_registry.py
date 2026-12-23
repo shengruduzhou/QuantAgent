@@ -14,17 +14,14 @@ Every URL or named source produced by an ingestor must resolve to a
   re-publication is delayed by one trading day so we never read tomorrow's
   story today).
 
-The registry ships with a deterministic default list covering the most
-common A-share public sources. Users can override or extend it from
-`configs/v7.default.yaml` under ``ingestion.source_registry`` without
-touching code.
+The registry is a deterministic default list covering the most common A-share
+public sources.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Iterable
 
 
 class SourceTier(str, Enum):
@@ -58,9 +55,6 @@ _TIER_BASELINE: dict[SourceTier, float] = {
     SourceTier.DATA_VENDOR: 0.85,
     SourceTier.COMPANY_OFFICIAL: 0.78,
 }
-
-
-_DEFAULT_PROFILES: tuple["SourceProfile", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -161,39 +155,6 @@ class SourceCredibilityRegistry:
 
     def by_source_type(self, source_type: str) -> list[SourceProfile]:
         return [profile for profile in self.profiles if profile.source_type == source_type]
-
-
-def merge_user_profiles(
-    registry: SourceCredibilityRegistry,
-    overrides: Iterable[dict] | None,
-) -> SourceCredibilityRegistry:
-    """Apply user overrides (typically from configs/v7.default.yaml) onto a registry."""
-
-    if not overrides:
-        return registry
-    for entry in overrides:
-        try:
-            profile = SourceProfile(
-                name=str(entry["name"]),
-                host_or_id=str(entry.get("host_or_id", entry["name"])),
-                tier=SourceTier(entry.get("tier", SourceTier.SELF_MEDIA.value)),
-                is_primary=bool(entry.get("is_primary", False)),
-                is_official=bool(entry.get("is_official", False)),
-                poll_minutes=int(entry.get("poll_minutes", 1440)),
-                allow_same_day_available_at=bool(entry.get("allow_same_day_available_at", False)),
-                source_type=str(entry.get("source_type", "news")),
-                reliability_override=(
-                    float(entry["reliability_override"]) if "reliability_override" in entry else None
-                ),
-                aliases=tuple(str(item) for item in entry.get("aliases", ())),
-                discovery_urls=tuple(str(item) for item in entry.get("discovery_urls", ())),
-                rss_urls=tuple(str(item) for item in entry.get("rss_urls", ())),
-                sitemap_urls=tuple(str(item) for item in entry.get("sitemap_urls", ())),
-            )
-        except (KeyError, ValueError):
-            continue
-        registry.register(profile)
-    return registry
 
 
 def _default_profiles() -> tuple[SourceProfile, ...]:

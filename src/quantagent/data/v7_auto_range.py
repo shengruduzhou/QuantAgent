@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
+
 
 @dataclass(frozen=True)
 class V7ResolvedDateRange:
@@ -32,11 +34,7 @@ def standard_a_symbol(symbol: str) -> str:
         exchange = lower[:2].upper()
         return f"{text[2:].zfill(6)}.{exchange}"
     code = upper.zfill(6)
-    if code.startswith(("6", "9")):
-        return f"{code}.SH"
-    if code.startswith(("4", "8")):
-        return f"{code}.BJ"
-    return f"{code}.SZ"
+    return f"{code}.{exchange_suffix(code)}"
 
 
 def to_qlib_instrument(symbol: str) -> str:
@@ -119,30 +117,6 @@ def resolve_akshare_market_fetch_range(
     fallback_start = (pd.Timestamp(resolved_end) - pd.DateOffset(years=5)).strftime("%Y-%m-%d")
     notes.append("no_qlib_calendar_or_market_manifest_found")
     return V7ResolvedDateRange(start_date=fallback_start, end_date=resolved_end, source="five_year_fallback", notes=tuple(notes))
-
-
-def list_qlib_feature_symbols(
-    provider_uri: str | Path,
-    *,
-    include_indices: bool = False,
-    max_symbols: int = 0,
-) -> tuple[str, ...]:
-    features_root = Path(provider_uri).expanduser() / "features"
-    if not features_root.exists():
-        return ()
-    symbols: list[str] = []
-    for path in sorted(features_root.iterdir(), key=lambda p: p.name.lower()):
-        if not path.is_dir():
-            continue
-        name = path.name.lower()
-        if not include_indices and (name.startswith("sh000") or name.startswith("sz399")):
-            continue
-        if not name.startswith(("sh", "sz", "bj")):
-            continue
-        symbols.append(from_qlib_instrument(name))
-        if max_symbols and len(symbols) >= max_symbols:
-            break
-    return tuple(symbols)
 
 
 def _read_market_manifest_range(lake_root: str | Path | None) -> V7ResolvedDateRange | None:

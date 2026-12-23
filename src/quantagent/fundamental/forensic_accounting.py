@@ -4,17 +4,31 @@ import numpy as np
 import pandas as pd
 
 
+def classify_audit_opinion(opinion: object) -> str | None:
+    """``standard``, ``modified`` or ``severe``; ``None`` when missing or not recognised."""
+    if not isinstance(opinion, str):
+        return None
+    text = opinion.strip().lower().replace("-", "_").replace(" ", "_")
+    if "adverse" in text or "disclaimer" in text or "non_standard" in text:
+        return "severe"
+    if "emphasis" in text or "qualified" in text.replace("unqualified", ""):
+        return "modified"
+    if text == "standard" or "unqualified" in text:
+        return "standard"
+    return None
+
+
 def receivable_growth_vs_revenue_growth(frame: pd.DataFrame) -> pd.Series:
     data = _prepare(frame)
-    receivable_growth = data.groupby("symbol", sort=False)["receivables"].pct_change()
-    revenue_growth = data.groupby("symbol", sort=False)["revenue"].pct_change()
+    receivable_growth = data.groupby("symbol", sort=False)["receivables"].pct_change(fill_method=None)
+    revenue_growth = data.groupby("symbol", sort=False)["revenue"].pct_change(fill_method=None)
     return (receivable_growth - revenue_growth).replace([np.inf, -np.inf], np.nan)
 
 
 def inventory_growth_vs_cogs_growth(frame: pd.DataFrame) -> pd.Series:
     data = _prepare(frame)
-    inventory_growth = data.groupby("symbol", sort=False)["inventory"].pct_change()
-    cogs_growth = data.groupby("symbol", sort=False)["cogs"].pct_change()
+    inventory_growth = data.groupby("symbol", sort=False)["inventory"].pct_change(fill_method=None)
+    cogs_growth = data.groupby("symbol", sort=False)["cogs"].pct_change(fill_method=None)
     return (inventory_growth - cogs_growth).replace([np.inf, -np.inf], np.nan)
 
 
@@ -35,7 +49,7 @@ def capex_pressure(frame: pd.DataFrame) -> pd.Series:
 
 def goodwill_impairment_risk(frame: pd.DataFrame) -> pd.Series:
     data = _prepare(frame)
-    goodwill = data["goodwill"] if "goodwill" in data.columns else pd.Series(0.0, index=data.index)
+    goodwill = data["goodwill"] if "goodwill" in data.columns else pd.Series(np.nan, index=data.index)
     return (goodwill / data["total_assets"].replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
 
 

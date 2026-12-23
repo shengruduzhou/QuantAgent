@@ -183,7 +183,7 @@ def _wire(monkeypatch, tmp_path, vendor, syms=None):
     pd.DataFrame({"symbol": syms, "listing_date": pd.Timestamp("2000-01-04"),
                   "delisting_date": pd.NaT}).to_parquet(master, index=False)
     monkeypatch.setattr(catchup, "MASTER", master)
-    monkeypatch.setattr(catchup, "DELISTINGS", tmp_path / "absent_delistings.parquet")
+    monkeypatch.setattr(catchup, "DELISTINGS", [tmp_path / "absent_delistings.parquet"])
     monkeypatch.setattr(catchup, "SUSPENSION_DIRS", [])
     monkeypatch.setattr(catchup, "COHORT_START", pd.Timestamp("2026-08-01"))
     evidence = type("E", (), {"source_sha256": "x", "mode": "test",

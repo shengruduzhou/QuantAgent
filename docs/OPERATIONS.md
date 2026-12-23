@@ -28,20 +28,77 @@
 - 凭据只经由白名单环境变量（如 `HITHINK_FINANCE_API_KEY`、`TICKFLOW_API_KEY`）进入进程；
   不读、不打印、不提交 `.env`。
 
-## 1. 定时任务 / Scheduled jobs（用户 crontab，2026-11-24 实测状态）
+## 1. 定时任务 / Scheduled jobs（用户 crontab，2026-12-23 实测状态）
 
 | 时间（JST，工作日） | 脚本 | 作用 | 状态 |
 |---|---|---|---|
-| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish），再补齐前向面板 | 2026-11-24 前每日 ABORT（沪市无证据）；2026-11-25 起全部 3,273 个种子有证据，catchup 应恢复——以 `runtime/logs` 中当日日志为准 |
-| 08:00 | `scripts/coverage_guard.sh` | 覆盖守卫 + 前向推理 + 健康检查 | 运行但无数据可推 |
-| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志 | `data_status=FAILED` 自 2026-08-14 |
+| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新交易日历，再刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish；数据源不应答则每半小时重试，2.5 小时内须完成），再刷新退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板（目标日取自本地日历，日历不覆盖当天则退出码 6 停止，不猜工作日），重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-25 起每日补齐；2026-12-23 中止（`www.szse.cn` 拒绝连接 ⇒ 深市 ST 登记未刷新 ⇒ 不合并新行情）。以 `runtime/logs` 中当日日志为准 |
+| 08:00 | `scripts/coverage_guard.sh` | 覆盖守卫 + 前向推理 + 健康检查 | 正常运行 |
+| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 起连续 97 个运行日没有盲测下单（至 11-24 `BLOCKED_UPSTREAM`，11-25 → 12-22 `orders=FAILED`；原因与修复见 HISTORY Cycle 32–33）；现状看 `health.json` |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
 | 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | 运行，但数据源限流时复用缓存；health check 偶发崩溃 |
-| 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | 每日 UNHEALTHY（面板滞后 110 天），告警写 `runtime/paper/fresh_blind/ALERT.txt` |
+| 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | FAIL 写 `ALERT.txt`，全部检查写 `health.json`（见下） |
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
+
+### 健康记录 / Health record（`runtime/paper/fresh_blind/health.json`，`fresh_health/1`）
+
+由 `scripts/fresh_blind_healthcheck.py` 每次运行原子重写；只含运行状态，不含任何候选业绩。
+字段改名或改义必须升 `schema_version`；新增检查不必。
+
+| 字段 | 含义 |
+|---|---|
+| `generated_at` / `stale_after` | 生成时间 / 过了这个时间仍未更新 = 健康检查本身没跑，读者应显示为故障（周末顺延，不识别节假日） |
+| `overall` | `FAIL` / `WARN` / `OK`，取各检查最差者 |
+| `last_without_failures` | 最近一次 `overall` 不是 FAIL 的日期；从未有过为 `null` |
+| `checks[]` | `id`、`title`、`status`、`since`（当前状态起始日）、`consecutive_failures`、`detail[]`（原因字符串）、`evidence{}`（该检查的测量值） |
+| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；目前只有 `trading_calendar_expiry` |
+| `blinding` | 固定声明 |
+
+检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
+`candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`；补救运行过时另有
+`auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
+
+- `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
+  记录，连续多少个运行日不是 OK。其余检查按健康检查运行过的天数计（一天跑多次算一次），首次记录之前的
+  失败不可知，从首次记录起算。WARN 也计入。
+- `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
+  被拒绝的候选当天不写目标权重、成交或加密业绩文件。
+- `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。
+- `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
+- `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
+  天数从生效表的那次读取算起，不从被拒绝的读取算起。
+- `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
+
+**面板过期的口径。** 只数交易日（`calendar_notices.sessions_behind`）：缺 1 个已发布交易日正常，缺 2 个起
+runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个
+自然日，不追溯改写七日证书。
+
+**重算涨跌停标志（人工决定后才运行；会改变盲测账户可成交的范围）。** 避开 06:00 链；先不带 `--apply` 看报告：
+
+```bash
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding       # 只改舍入
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band  # 连同错误涨跌幅
+```
+
+**某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
+`fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
+账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。
+
+**接受一次被拒绝的登记变更（人工判断，不自动）。** `halts` / `delistings` 拒绝丢失、改期已知行，以及重开或延长
+已结束的停牌。确属更正（取消停牌、更正起始日、退市改期）时，先核对交易所公告，再逐行确认：
+
+```bash
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py halts --start 2026-04-01 --allow-network \
+  --accept-change 002808.SZ@2026-05-06 --reason "公告编号与依据"
+```
+
+日期取被拒绝行的**旧**起始日（错误信息里已给出）。只放行写明的行，其他矛盾照旧拒绝；旧行、新行、理由、时间写入
+manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零退出。
+- `WARN` 不写 `ALERT.txt`，不改变退出码。
 
 ## 2. 任务控制 / Job control（JobRunner）
 

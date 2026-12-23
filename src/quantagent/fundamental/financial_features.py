@@ -76,10 +76,8 @@ def derive_v7_financial_columns(features: pd.DataFrame) -> pd.DataFrame:
     """Project the merged feature frame into the V7 EvidenceRecord column names.
 
     Returns a frame keyed by ``symbol`` with the columns that
-    :func:`score_financial_statements`, :func:`score_fraud_risk`,
-    :func:`compute_long_horizon_factors` and the deep-alpha model expect.
-    Missing fields are simply omitted so downstream consumers fall back to
-    their own defaults — we never invent numbers.
+    :func:`score_fraud_risk` and the deep-alpha model expect. A missing field is
+    omitted, never filled.
     """
 
     if features is None or features.empty:

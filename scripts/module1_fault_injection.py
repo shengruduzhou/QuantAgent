@@ -48,6 +48,7 @@ if str(PROJECT_ROOT / "src") not in sys.path:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from quantagent.config.paths import quant_paths  # noqa: E402
 from quantagent.domain.ledger import (  # noqa: E402
     CanonicalLedger,
     LedgerCorruption,
@@ -55,7 +56,7 @@ from quantagent.domain.ledger import (  # noqa: E402
 )
 from quantagent.paper.broker import MarketSnapshot, PaperBroker  # noqa: E402
 
-REPORT_PATH = PROJECT_ROOT / "docs" / "architecture" / "module1_fault_injection.json"
+REPORT_PATH = quant_paths().reports / "engineering" / "module1_fault_injection.json"
 
 SYMBOL = "600000.SH"
 SESSION = "2026-08-04"
@@ -808,7 +809,7 @@ def main() -> int:
         print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
         return 0 if payload["clean"] else 1
 
-    print(f"fault injection -> {destination.relative_to(PROJECT_ROOT)}")
+    print(f"fault injection -> {destination}")
     print(f"{len(experiments)} experiments, {len(payload['failed'])} failed\n")
     for experiment in experiments:
         mark = "ok  " if experiment.passed else "FAIL"

@@ -16,7 +16,6 @@ from quantagent.data.bootstrap.valuation_bootstrap import ValuationBootstrapConf
 from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_v7_training_dataset_artifact
 from quantagent.data.providers.akshare_valuation_provider import (
     AKSHARE_UNIVERSE_REQUIRED_COLUMNS,
-    AKSHARE_VALUATION_REQUIRED_COLUMNS,
     AkShareSectorProvider,
     AkShareUniverseProvider,
     AkShareValuationProvider,
@@ -321,7 +320,6 @@ def test_cli_lists_new_v7_commands():
         "train-deep-alpha-v7",
         "evaluate-alpha-v7",
         "v7-live-readiness-report",
-        "run-real-training-v7",
     ):
         assert command in result.output, command
 

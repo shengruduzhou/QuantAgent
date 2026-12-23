@@ -4,7 +4,7 @@
 `docs/u0_data_layer_final_state.md`、`docs/V7_PIT_data_contract.md`、
 `docs/V7_training_dataset_schema.md`。
 
-## 0. 现状一览 / Status (2026-11-24)
+## 0. 现状一览 / Status (2026-12-23)
 
 ### 数据血缘 / Lineage
 
@@ -29,9 +29,10 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 |---|---|---|
 | U0 原始面板 | 2026-07-24 | 冻结；无定时生产者（22:00 的 `u0_full_universe_backfill.py` 是已被取代的缺失符号补抓器，不是日更，且未带 `--allow-network` 而空转） |
 | r29 认证 gold + 执行面板 | 2026-07-24 | 冻结；研究可用窗口 ≤ 2025-08-29（隔离窗见 GOVERNANCE.md） |
-| v7 银层面板 | 2026-08-05 | REFUTED 且停更 |
-| fresh_blind 前向面板 | 2026-08-05 | **ST 证据已齐**（2026-11-25）：3,273 个种子（沪 1,210 + 深 2,063）在 2026-08-06→ 全部有带日期 ST 证据；下一次 06:00 catchup 起恢复补齐（以其日志为准） |
+| v7 银层面板（含 fresh_blind 前向窗） | 2026-12-21 | 2026-05-19 之前 REFUTED；之后由 06:00 链按日追加，每行带日期 ST 证据，沪市 05-19→07-24 除外（ROADMAP P0-4）；完整性 INCOMPLETE |
 | 行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证符号；当期快照 = 前视，只可用于归因 |
+| 股本历史 `pit/share_capital/` | 2025-08-29 | 东财 F10 股本结构（生效日 + 公告日，含退市公司），168,450 行；可用时点 = max(生效日, 公告日)，送转/拆分取生效日。总股本抽样 171/171 与巨潮一致。`scripts/u0_share_capital.py`，按需运行，无定时任务；修订不留旧版本。含约 2,200 个未上市公司的占位代码（`A` 开头）与换码前的旧代码 ⇒ 只能按主表代码取用（`shares_asof`） |
+| 申万一级行业 `pit/industry_sw/` | 2025-08-29 | 申万研究所自有变更表（计入日期 + 更新日期，含退市公司）；11,596 个区间、5,697 只。规则见下节；`scripts/u0_industry_sw.py`，按需运行 |
 | ST 区间 | 2026-11-24（每日刷新） | `pit/st_pit_evidence.parquet`，每日 06:00 刷新。深市：交易所简称变更登记（2016→）；沪/北：**2026-07-27 起**为 ENG_ST31 前向锚定登记（预注册验证通过）；**2026-07-27 之前仍 BLOCKED_BY_DATA**（ENG_ST30 HOLDOUT 未过），见下 |
 
 ### ST / 风险警示证据（ENG_ST30 + ENG_ST31，2026-11-25）
@@ -53,7 +54,29 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   **每日监控**：`publish` 每天用同一方法重算深市并与当天登记对比，V1/V2/V5 低于阈值或 V4 超界即撤下沪/北行（fail-closed）。
 - **刷新**：`scripts/u0_st_register_refresh.sh`（由 06:00 `catchup_supervisor.sh` 调用）：重取未收盘月份的公告、
   深市登记、新快照、活跃公司简称，再 `u0_st_forward.py publish`（先发深市，再按决策规则与监控追加沪/北）。
-  交易日历 `pit/trading_calendar.parquet` 止于 2026-12-31，年底前必须延长，否则构建拒绝运行。
+  超出交易日历 `pit/trading_calendar.parquet` 的构建拒绝运行；日历的延长方式见 §5 末尾。
+
+### 带日期的申万一级行业（ENG_RISK33 修订 A3，2026-12-22）
+
+- **来源**：`swsresearch.com` 的 `StockClassifyUse_stock.xls`（即 `akshare.stock_industry_clf_hist_sw`）与 2014 / 2021 两张代码表；
+  原始文件与哈希在 `pit/industry_sw/_raw/`、`manifest.json`。原始文件含 2025-08-29 之后的行，发布表已剔除。
+- **日期含义**：`计入日期` 是生效日。`更新日期` 只是最后一次编辑：2026-09-21 与 2026-12-22 两份副本之间 122 行被刷新、0 行改代码、0 行删除，
+  因此只能当可用时点的**上界**。可用时点 = min(更新日期, 计入日期 + 31 天)；31 天是假设。把它改成 1 / 92 / 183 天，
+  风险模型估计域中一级标签改变的比例为 0.14% / 0.26% / 0.64%。
+- **2021 重分类**：计入日 2021-07-30，申万 2021-07-31 在网站公告 ⇒ 2021-08-02 起使用；沪深全部股票同日切换。
+  行业名带体系前缀（`SW2014:` / `SW2021:`），任一截面只有一个体系。2014 体系自 2014-03-24 起；更早的代码没有公开代码表，不命名。
+- **未知**：无带日期行业即无区间，不用快照填补。估计域（沪深、C1 已覆盖）各年覆盖率 99.90%–100.00%，单日最低 99.87%；
+  r29 已交易 A 股中 245 只退市股全部有行业（各年 ≥ 99.92%）。
+  北交所各年 20.6% / 50.8% / 94.6% / 96.0% / 99.0% / 99.5%（2020→2025）。
+- **已知缺口**：新股上市后通常约一个月才有行业；2014-03-24 → 2025-08-29 上市的 2,865 只沪深 A 股中 85 只超过 31 天
+  （最长 309 天，601399），1 只始终没有；三只换代码的股票在新代码启用前缺失（302132、001914、601360）；B 股不在表内。
+- **独立核对**：巨潮 `p_stock2110`（`crosscheck_cninfo.parquet`，种子 33）：随机 150 只在市股在最多 11 个日期上一级行业一致
+  591/598（2014 体系）、702/702（2021 体系）；20 只北交所 69/69；另抽 60 只换过行业的股票，84 个可比变更中 80 个的巨潮日期
+  不晚于计入日期 + 31 天（44 个同日）。**40 只退市股巨潮全部无数据 ⇒ 退市股行业没有独立核对**
+- **限制**：只有当期供应商版本；若旧行在 2026-09 之前被更正过，无法发现。2014 年以来的行（不计 2021 切换）约 80% 在计入日期
+  31 天之后仍被编辑过（全部行中位约两年），其最初内容未知。
+- **适用范围**（独立审计）：可用于 2014-03-24 起的一级行业中性化，2021-08-02 处分段；未知行业剔除，不把重分类当作交易信号，
+  北交所 2022 年前不用
 
 ### r29 认证面板完整性（Round 31 复核，≤ 2025-08-29）
 
@@ -61,7 +84,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - 0 日历缺口；退市日之后 0 行；每行 `available_at` 15:00；0 个 OHLC 违例。
 - 分红送转入账在 32,378 个除权步中 99.47% 复现后复权收益；12.6% 的 factor-value 入账与 hfq 偏差 > 0.5%。
 - 已知缺陷：16 个 B 股在 r29 dataset/labels/面板中（评估器入口已排除；Round 31 起构建器排除，
-  需下次重建生效）；北交所两个成交量单位错误簇（2020-07→2021-11 六只 100×；2022-04-12→14 79 只）；
+  需下次重建生效）；北交所两个成交量错误簇（2020-07-27→2021-11-12 六只 1,896 行，大 100 倍；2022-04-12→14 79 只 214 行，小约 1,000 倍且取整到 100 股；成交额都正确）；
   r29 labels 无 `label_end_{h}d`（Round 31 起构建器写出，需下次重建）。
 
 ## 1. PIT 契约 / Point-in-Time contract
@@ -72,7 +95,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `pit_wide_merge_statements`（按报表类型加前缀，重复 `(symbol, report_period, available_at)` 抛错）。
   盘后公告的财报次一交易日可用。
 - 政策/公告/新闻原文必须保留 `source / published_at / available_at / raw_hash / confidence`，
-  以 `EvidenceRecord`（`quantagent.data.evidence.canonical`）进入证据层。
+  以 `EvidenceRecord`（`quantagent.v7.schemas`）进入证据层。
 - 每个 silver/gold 产物附 `DataManifest`（provider、source paths、generated_at、row_count、date_range、
   symbols、schema report、PIT violations、duplicate rate、warnings、content hash）。
 - 训练数据集不变量（有测试覆盖）：特征无 `available_at > trade_date`；标签与 post-decision 列
@@ -143,8 +166,9 @@ scripts/u0_audit.py / u0_bar_readiness.py / u0_pit_readiness.py
 |---|---|---|
 | 日线（raw / qfq / hfq） | TickFlow, 腾讯 | TickFlow 含 `amount`；腾讯**不提供成交额** |
 | 证券主表 | TickFlow `exchanges.get_instruments` | 含 name（带 ST/*ST 前缀）、listing_date、股本、涨跌停价 |
-| 退市名单 | SSE / SZSE（经 akshare 包装） | 361 条带退市日 |
-| 交易日历 | 新浪（akshare） | 8,797 个交易日，1990-12-19 起 |
+| 退市名单 | SSE / SZSE（经 akshare 包装） | 冻结表 361 条；`delisting_fresh/` 每日刷新（2026-12-22：371 条，原 361 条日期不变） |
+| 交易日历 | 新浪（akshare）；次年未出时用官方休市通知 | 8,797 个交易日，1990-12-19 起；2027 年 243 日（国办通知，暂定） |
+| 停复牌登记 | 深交所报表 1798 / 上交所 `GW_PL_JYTS_TFPXX` | 每只证券的**全部**历史停牌（东财只有最新一条） |
 | 复权因子 / 公司行动 | 新浪 `hfq.js` | 每个除权事件一条，含生效日；覆盖含退市股 |
 | 分红送转 | 新浪 F10 | 含公告日 / 登记日 / 除权除息日 |
 | 停牌区间 | 东财停复牌报表（按交易日快照） | 快照带停牌起始日，可折叠为区间 |
@@ -227,8 +251,49 @@ coverage summary 与就绪证书里统一声明 `adjustment_method = "none"`。
 因此"该交易日有快照文件在盘"这道门在此语义下**基本不起作用**（任何日期的查询都返回
 同一份最新列表），真正的证据只是记录自带的 (停牌时间, 停牌截止时间)。
 
+**交易所停复牌登记（Cycle 33，`u0_pit_intervals.py halts` → `pit/suspension_exchange/`）。**
+这是上述召回缺口的修法：两家交易所的登记都保留每只证券的全部停牌。深市是事件流水
+（停牌/取消停牌/盘中临停），按时间回放成区间；沪市是区间记录，只取 `controlType=TR`
+的整日停牌。盘中临停不产生停牌日。仍在停牌的区间只写到该交易所最后一次完整读取日。
+一次读取不完整、整月零记录、记录数与声明不符、字段变形，缺少现表同期已有的停牌
+（按证券 + 起始日比较），或重开、延长已结束的停牌，都报错并保留旧表；原始月份先解析通过才落盘。
+按证券逐只查询得到的行标 `quality_status=SEEDED_PER_SECURITY_QUERY`：停牌本身有效，但不代表全市场已读，
+刷新时原样保留，直到一次完整登记读取取代。登记已读的时段内只认登记，东财只补其余时段：东财把
+002898.SZ 记为 2026-06-26 停牌，而当天有成交。实测：沪市 2024-01→2026-07
+U0 面板的 2,930 个缺口 100% 命中登记；深市 2024-01→08 的 1,235 个缺口命中 1,182 个（95.7%，
+其余 5 只中 4 只的停牌早于抓取起点）；两市声称停牌的日子里都是 0 根有成交的 bar。`www.szse.cn`
+在约 100 次请求（2 次/秒）后拒绝本机，至 2026-12-23 00:32 未恢复，所以现有 FRESH 窗的深市区间
+只来自当天逐只查询的 15 只证券，不是全市场读取。限速已改为 2.5 秒/次，遇拒绝即停、
+次日续读；每次运行每个交易所最多新读 3 个月（`--months-per-run`），积压分几天补完。同一拒绝也让
+2026-12-23 06:00 的 ST 登记刷新失败、追数中止。
+
+**停牌证据目录的契约**（`session_gaps.load_suspension_evidence`，按强度排序，先命中者为准）：
+每个来源一个目录，含 `suspension_intervals.parquet`（`symbol, effective_start,
+effective_end`（含）`, suspension_reason, evidence` + 出处列）和 `covered_sessions.parquet`
+（`trade_date`）。每日收盘行情快照可直接作为又一个目录接入：每只停牌证券每日一条单日区间、
+自己的 `evidence` 名。
+
+**内部空洞重取（`scripts/repair_panel_holes.py`）。** catch-up 只追加面板末日之后的日期，
+当天供应商没给的 bar 以后永远不会再取。该脚本对每个无证据解释的缺口重新请求 TickFlow，
+只有当返回与面板已有 bar 的收盘价、成交量一致且 成交额/成交量 落在 [low, high] 内才采用，
+只加缺的那几天，来源标 `tickflow_hole_repair`，并重算空洞后第一根 bar 的涨跌停标志。
+脚本只载入窗口部分（峰值 1.6 GiB，原 11.8 GiB），更早的行按 row group 原样复制；写完回读比对，除声明的新增行和
+改动的单元格外有任何差异，或期间面板被别人写过，都拒绝替换（`quantagent.data.ashare.panel_version`）。
+供应商没有的仍为 MISSING_UNEXPLAINED，7 天后再问。ST 状态既无带日期证据、又无可承载值的
+行不加入（600037、601958、603156、603366、605116 的 05-19→07-24 与 600636 的退市整理期）。
+
+**FRESH 窗的涨跌停标志（待决定，未应用）。** 涨跌停价按四舍五入到分，规范实现是
+`quantagent.market_rules.ashare.limit_price_cents`；旧写入代码用了 Python 的 half-to-even。
+`scripts/recompute_limit_flags.py --report-dir D` 逐行列出已存标志与重算的差异（只报告）。2026-12-23 对 live 面板
+（de5a1f37，537,589 行）共 730 行：舍入 155 行（漏记跌停 151、虚增涨停 4）；另有 575 行与舍入无关——标志按别的涨跌幅
+算出，多为主板 ST 在 2026-07-06 改为 10% 后仍按 5%，或 ST 状态事后更正而标志未重算（虚增跌停 358、涨停 203）。
+收盘价在涨跌幅之外的行（整理期首日无涨跌幅、除权日）和未解释空洞后的第一行保持原值并列出。
+应用前所有写入者（含 `update_market_panel_daily.py`）沿用旧舍入，窗口内口径一致，`limit_rule` 写在各自报告里；`--apply` 写面板的同时写
+`limit_rule.json`，此后所有写入者一起改用四舍五入。替换面板期间该文件标 `pending`：若中途被打断，
+所有写入者拒绝写入，直到同一命令重跑完成。
+
 v7 silver 面板同样只保留成交日。FRESH 账簿用 `quantagent.data.ashare.session_gaps`
-把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市之后）/
+把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市**当日**及之后：361 个退市日无一成交）/
 `MISSING_UNEXPLAINED`；**只有** SUSPENDED 补成显式行（`is_suspended=1`、量额 0、
 OHLC = 上一成交日原始收盘价，仅作估值标记、不可成交），其余保持缺失，严格模拟器照旧
 以 `missing_execution_bar` 拒绝。与认证 r29 执行面板不同：后者把 MISSING_UNEXPLAINED
@@ -251,11 +316,18 @@ OHLC = 上一成交日原始收盘价，仅作估值标记、不可成交），�
 000016.SZ 有 52 个未解释交易日。真正被供应商空答的名单只以 catch-up 每次合并时写出的
 `vendor_empty_no_evidence.json` 为准。
 
-交易日历 `trading_calendar.parquet` 止于 2026-12-31。国务院 2027 年节假日安排已于
-2026-11-05 发布（国办发明电〔2026〕10号）；新浪日历（akshare）2026-11-25 实测仍无
-2027 行。**必须在 2027-01-04 16:00 CST 之前**用 `u0_pit_intervals.py calendar` 刷新
-（刷新只能延长，不能缩短或改写历史）。在此之前，所有写面板的路径（catch-up 与
-`update_market_panel_daily.py`）对超出日历的窗口一律拒绝。
+**交易日历的延长（Cycle 33，`quantagent.data.ashare.calendar_notices`）。** 每日 06:00 运行
+`u0_pit_intervals.py calendar`。新浪没有次年时依次取：上交所年度休市通知
+（`DERIVED_EXCHANGE_NOTICE`），否则国务院办公厅节假日通知（`PROVISIONAL_STATE_COUNCIL_NOTICE`，
+暂定）。推导规则：交易日 = 周一至周五 − 休市日 − 除夕（除夕一条由 2024 年通知归纳，
+故 2024 年不算独立验证；2014 年除夕 2014-01-30 开市，不适用）；调休上班的周末**从不**开市。通知正文中的
+星期、天数和复市日期都要自洽，否则拒绝。原文存 `pit/_calendar_notices/`，manifest 记录 URL、
+发布日期和哈希。新浪出数后两者必须**完全一致**，否则退出码 4、表不变、健康检查报 FAIL；历史只能
+延长，不能缩短或改写。验证：国办规则对 2016、2017、2021–2026 年、交易所规则对 2023–2026 年与
+新浪均 0 差异；其他年份的差异都来自事后修改的安排（2015-09-03、2019-05-02、2020-01-31 等），
+这类修改正是对账要拦下的。2027 年：243 个交易日，首日 2027-01-04；工作日休市 01-01、02-05、
+02-08..12、04-05、05-03..05、06-09、09-15、10-01、10-04..07。超出日历的窗口，所有写面板的路径
+一律拒绝。
 
 ## 6. 操作命令 / Operator commands
 
@@ -280,6 +352,9 @@ AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors    --allow-network
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py dividends  --allow-network --max-minutes 150
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py suspension --allow-network --start 2012-01-01 --max-minutes 240
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py st
+# 每日证据（06:00 链自动运行）：交易所退市名单与停复牌登记
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py delistings --allow-network
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py halts      --allow-network --start 2026-04-01
 
 # 4) 分钟线（分板块抽样，公开源只有滚动窗口）
 AI_quant_venv/bin/python3 scripts/u0_acquire_intraday.py --allow-network --per-board 40 --frequency 5

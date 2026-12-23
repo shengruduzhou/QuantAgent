@@ -24,6 +24,15 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import repair_fresh_window_20260704 as rep  # noqa: E402
 
+from quantagent.data.ashare.calendar_notices import (  # noqa: E402
+    CalendarExpired,
+    last_published_session,
+    published_through,
+)
+from quantagent.data.ashare.session_gaps import (  # noqa: E402
+    load_delisting_evidence,
+    load_suspension_evidence,
+)
 from quantagent.data.providers.st_pit import (  # noqa: E402
     HistoricalSTCoverageError,
     attach_historical_st,
@@ -31,20 +40,25 @@ from quantagent.data.providers.st_pit import (  # noqa: E402
     load_historical_st_evidence,
     require_symbol_coverage,
 )
+from quantagent.market_rules.ashare import half_up_cents, limit_price_cents  # noqa: E402
 from quantagent.quant_math.ashare import board_price_limit_vector  # noqa: E402
 
 
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 STAGING = PANEL.parent / "_staging_catchup"
+SUPERVISOR_LOCK = REPO / "runtime/paper/fresh_blind/.catchup_supervisor.lock"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
-DELISTINGS = REPO / "runtime/data/u0/pit/delisting_intervals.parquet"
-SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit", REPO / "runtime/data/u0/pit/suspension_fresh"]
+DELISTINGS = [REPO / "runtime/data/u0/pit/delisting_intervals.parquet",
+              REPO / "runtime/data/u0/pit/delisting_fresh/delisting_intervals.parquet"]
+SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange", REPO / "runtime/data/u0/pit",
+                   REPO / "runtime/data/u0/pit/suspension_fresh"]
 # Frozen FRESH cohort: names printing in the 30 days before the freeze (3,653 =
 # the freeze manifest's seed). Immutable pre-window rows, so it cannot ratchet.
 COHORT_START = pd.Timestamp("2026-05-19")
 COHORT_LOOKBACK_DAYS = 30
 CHUNK = 250
+EXIT_CALENDAR_EXPIRED = 6
 # Extra bars beyond the window's session count (vendor returns the latest N bars).
 FETCH_COUNT_MARGIN = 10
 # Every session in the window must carry at least this share of the seed symbols
@@ -118,17 +132,52 @@ def require_window_coverage(
     return {str(d.date()): int(per_date[d]) for d in sessions}
 
 
-def tradability_flags(target: pd.DataFrame) -> pd.DataFrame:
+HALF_UP, LEGACY_ROUNDING = "half_up", "legacy_half_even"
+
+
+class LimitRulePending(RuntimeError):
+    """A recomputation of the limit flags did not finish; no writer may add rows."""
+
+
+def window_limit_rule(panel: Path | None = None) -> str:
+    """Rounding of the limit prices behind the panel's stored limit flags.
+
+    The old code rounded half-to-even instead of 四舍五入. The stored window is
+    recomputed in one step (``recompute_limit_flags.py --apply``), which leaves
+    ``limit_rule.json`` beside the panel; until then every writer keeps the old
+    rule, so the window never mixes two. While that step is unfinished, nobody
+    can tell which rule the stored flags follow.
+    """
+    marker = (panel or PANEL).parent / "limit_rule.json"
+    if not marker.exists():
+        return LEGACY_ROUNDING
+    record = json.loads(marker.read_text())
+    if record.get("pending"):
+        raise LimitRulePending(f"{marker}: recompute_limit_flags.py --apply was interrupted; run it again "
+                               "with a new --report-dir")
+    return record["rule"]
+
+
+def tradability_flags(target: pd.DataFrame, rule: str | None = None) -> pd.DataFrame:
     """Limit/suspension flags from raw close, prev_close and dated is_st.
 
-    Shared by the catch-up merge and the trailing-symbol backfill so both write
-    identical flag semantics."""
+    Shared by every writer of the forward window; ``rule`` defaults to the one
+    the stored window was written with."""
     target = target.copy()
+    rule = rule or window_limit_rule()
     ratios = board_price_limit_vector(
         target["symbol"].astype(str),
         target["is_st"].astype(bool),
         trade_dates=target["trade_date"],
     )
+    target["is_suspended"] = target["volume"].fillna(0) <= 0
+    if rule == HALF_UP:
+        up, down = limit_price_cents(target["prev_close"], ratios)
+        close = half_up_cents(target["close"])
+        target["is_limit_up"], target["is_limit_down"] = close >= up, close <= down
+        return target
+    if rule != LEGACY_ROUNDING:
+        raise ValueError(f"unknown limit rule {rule!r}")
     up_price = (target["prev_close"] * (1.0 + ratios)).round(2)
     down_price = (target["prev_close"] * (1.0 - ratios)).round(2)
     target["is_limit_up"] = (
@@ -139,7 +188,6 @@ def tradability_flags(target: pd.DataFrame) -> pd.DataFrame:
         (target["close"].round(2) <= down_price + 0.005)
         & target["prev_close"].notna()
     )
-    target["is_suspended"] = target["volume"].fillna(0) <= 0
     return target
 
 
@@ -172,7 +220,7 @@ def seed_universe(
     ``mode="cohort"``: master-listed names of the frozen FRESH cohort.
     ``mode="master"``: every master-listed SH/SZ name (adds names never in the
     FRESH universe -- a protocol change, opt-in only).
-    Both exclude names whose dated delisting precedes the window.
+    Both exclude names already delisted when the window opens.
     """
     win_start, win_end = pd.Timestamp(win_start), pd.Timestamp(win_end)
     uni = master[["symbol", "listing_date"]].copy()
@@ -195,7 +243,7 @@ def seed_universe(
     elif mode != "master":
         raise ValueError(f"unknown seed mode {mode!r}")
     dated = dated_delistings(master, delistings)
-    gone = listed["symbol"].map(dated) < win_start
+    gone = listed["symbol"].map(dated) <= win_start    # no trading on the delisting day
     report["excluded_dated_delisting"] = int(gone.sum())
     seed = sorted(listed.loc[~gone, "symbol"])
     report["seed"] = len(seed)
@@ -237,7 +285,12 @@ def _acquire_staging_lock(staging: Path):
     """Single writer for the staging directory (the 16:30 fresh_blind_daily top-up
     and the 06:00 supervisor both run this script)."""
     staging.mkdir(exist_ok=True)
-    handle = open(staging / ".catchup.lock", "w")
+    return try_lock(staging / ".catchup.lock")
+
+
+def try_lock(path: Path):
+    """The open handle that holds the lock, or None if another process has it."""
+    handle = open(path, "a")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -268,6 +321,13 @@ def _require_st_coverage(evidence, symbols, win_start, win_end) -> None:
         raise SystemExit(f"historical ST evidence does not cover the catch-up window: {exc}") from exc
 
 
+def target_and_state(now=None) -> str:
+    """``"<panel max> <newest published session> <CURRENT|BEHIND>"`` for the supervisor."""
+    target = last_published_session(pd.read_parquet(CALENDAR), now)
+    pmax = pd.to_datetime(pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"]).max()
+    return f"{pmax.date()} {target.date()} {'CURRENT' if pmax >= target else 'BEHIND'}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end", default=None, help="last date to fetch (default: today)")
@@ -281,7 +341,16 @@ def main() -> int:
         help="cohort = master-listed names of the frozen FRESH cohort (default); "
              "master = every master-listed SH/SZ name (protocol change, opt-in)",
     )
+    parser.add_argument("--print-target", action="store_true",
+                        help="print panel max, newest published session and state; fetch nothing")
     args = parser.parse_args()
+    if args.print_target:
+        try:
+            print(target_and_state())
+        except CalendarExpired as exc:
+            print(f"CALENDAR_EXPIRED: {exc}", file=sys.stderr)
+            return EXIT_CALENDAR_EXPIRED
+        return 0
     evidence = _load_required_st_evidence(args.historical_st_path)
     started = time.time()
     lock = _acquire_staging_lock(STAGING)
@@ -302,11 +371,7 @@ def main() -> int:
     win_end = pd.Timestamp(args.end) if args.end else pd.Timestamp.now().normalize()
 
     cst_now = pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None)
-    last_available = (
-        cst_now.normalize()
-        if cst_now.hour * 60 + cst_now.minute >= 16 * 60
-        else cst_now.normalize() - pd.Timedelta(days=1)
-    )
+    last_available = published_through(cst_now)
     if win_end > last_available:
         print(
             f"clamping window end {win_end.date()} -> {last_available.date()} "
@@ -324,7 +389,7 @@ def main() -> int:
     if not MASTER.exists():
         raise SystemExit(f"refusing catch-up: security master {MASTER} missing (seed source)")
     master = pd.read_parquet(MASTER)
-    delistings = pd.read_parquet(DELISTINGS) if DELISTINGS.exists() else None
+    delistings = load_delisting_evidence(DELISTINGS)
     seed_symbols, seed_report = seed_universe(panel, master, delistings, win_start, win_end,
                                               mode=args.seed_universe)
     # Names the dated ST evidence cannot attribute are not fetched (appending them
@@ -386,8 +451,6 @@ def main() -> int:
         f"| staged {len(done_symbols)} | todo {len(todo)}",
         flush=True,
     )
-
-    from quantagent.data.ashare.session_gaps import load_suspension_evidence
 
     halt_intervals, _ = load_suspension_evidence(SUSPENSION_DIRS)
     tf = rep._tf_client()
@@ -647,6 +710,7 @@ def main() -> int:
             float(window.groupby("trade_date")["symbol"].nunique().min()) / len(seed_symbols), 6)
         if len(window) and seed_symbols else None,
         "vendor_empty_no_evidence": sorted(vendor_empty),
+        "limit_rule": window_limit_rule(),
         "historical_st_evidence_sha256": evidence.source_sha256,
         "historical_st_evidence_mode": evidence.mode,
         "runtime_s": round(time.time() - started, 1),

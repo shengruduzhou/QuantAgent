@@ -12,9 +12,8 @@ class AkShareProvider:
     """Compatibility facade for the governed live AKShare provider.
 
     This class used to inherit ``MockProvider`` and silently return synthetic
-    OHLCV when AKShare networking was disabled.  That made a caller such as
-    ``train-v8-pipeline --use-akshare`` capable of consuming mock bars while
-    believing it had selected AKShare.  The compatibility name is retained for
+    OHLCV when AKShare networking was disabled.  That let a caller
+    consume mock bars while believing it had selected AKShare.  The compatibility name is retained for
     older call sites, but data identity is now fail-closed: this facade never
     fabricates market data.
 

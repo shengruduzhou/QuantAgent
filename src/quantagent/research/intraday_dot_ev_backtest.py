@@ -528,77 +528,6 @@ def _bars_view(g: pd.DataFrame) -> pd.DataFrame | None:
     return out
 
 
-def plan_book_dot(
-    *,
-    held: pd.DataFrame,
-    minute_bars_by_symbol: dict[str, pd.DataFrame],
-    models,
-    cfg: EVBacktestConfig,
-    as_of_minute: int | None = None,
-) -> pd.DataFrame:
-    """Live do-T plan for the held book (NO_TRADE-default execution overlay).
-
-    For each held name with intraday bars, build causal features up to
-    ``as_of_minute`` (default: latest bar), seed a T+1 ledger from the carried
-    position, and run ``decide_ev``.  Only carried (sellable) shares are ever
-    touched; today's buys are never resold the same session.  Names without a
-    positive-EV, T+1-legal, gate-clearing setup return action ``NO_TRADE``.
-
-    ``held`` columns: ``symbol`` and either ``shares`` or ``weight`` (sized to
-    ``cfg.order_notional_yuan`` when only weight is given).
-    """
-    ev_cfg = cfg.ev_config()
-    feat_cols = [c for c in CAUSAL_INTRADAY_FEATURE_COLUMNS]
-    rows: list[dict[str, Any]] = []
-    held = held.copy()
-    held["symbol"] = held["symbol"].astype(str)
-    for _, hr in held.iterrows():
-        sym = str(hr["symbol"])
-        bars = minute_bars_by_symbol.get(sym)
-        if bars is None or bars.empty:
-            rows.append({"symbol": sym, "action": "NO_TRADE", "reason": "no_minute_bars"})
-            continue
-        b = bars.copy()
-        b["symbol"] = sym
-        if "trade_date" not in b.columns:
-            b["trade_date"] = pd.to_datetime(b["trade_time"]).dt.normalize()
-        feats = build_causal_intraday_feature_frame(b, include_level2=False)
-        if feats.empty:
-            rows.append({"symbol": sym, "action": "NO_TRADE", "reason": "no_features"})
-            continue
-        feats = feats.sort_values("trade_time").reset_index(drop=True)
-        idx = len(feats) - 1 if as_of_minute is None else min(int(as_of_minute), len(feats) - 1)
-        ref_price = float(pd.to_numeric(feats["close"], errors="coerce").iloc[idx])
-        if "shares" in held.columns and np.isfinite(hr.get("shares", np.nan)):
-            position = _round_lot(float(hr["shares"]))
-        else:
-            position = _round_lot(cfg.order_notional_yuan / max(ref_price, 1e-9))
-        if position <= 0:
-            rows.append({"symbol": sym, "action": "NO_TRADE", "reason": "zero_position"})
-            continue
-        ledger = IntradayLedger(symbol=sym, date=str(b["trade_date"].iloc[0]),
-                                carried_shares=position, target_shares=position,
-                                cash=position * ref_price * 3.0)
-        row = feats.iloc[idx]
-        for c in feat_cols:
-            if c not in feats.columns:
-                feats[c] = np.nan
-        sig = predict_model_signals(models, feats.iloc[[idx]])[0]
-        state = _state_from_row(row, remaining_bars=len(feats) - 1 - idx, completed_rt=0)
-        decision = decide_ev(state, ledger, sig, ev_cfg)
-        rows.append({
-            "symbol": sym, "action": decision.action, "quantity": int(decision.quantity),
-            "ev_bps": round(float(decision.ev_bps), 3),
-            "calibrated_probability": round(float(decision.calibrated_probability), 4),
-            "dynamic_min_edge_bps": round(float(decision.dynamic_min_edge_bps), 3),
-            "expected_net_edge_bps": round(float(decision.expected_net_edge_bps), 3),
-            "risk_flags": ",".join(decision.risk_flags),
-            "reason": "; ".join(decision.reason),
-            "ref_price": round(ref_price, 4), "position_shares": int(position),
-        })
-    return pd.DataFrame(rows)
-
-
 def _round_trip_cost_bps(cfg: EVBacktestConfig) -> float:
     c = cfg.cost_config()
     explicit = (2.0 * c.commission_rate + c.stamp_tax_sell + 2.0 * c.transfer_fee) * 10_000.0
@@ -611,7 +540,6 @@ __all__ = [
     "build_book_minute_panel",
     "build_feature_label_table",
     "load_book_keys",
-    "plan_book_dot",
     "run_ev_closed_loop",
     "simulate_symbol_day",
 ]

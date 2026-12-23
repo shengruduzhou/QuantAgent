@@ -27,11 +27,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
+from quantagent.config.paths import quant_paths  # noqa: E402
 from quantagent.reconciliation.composite import run_composite  # noqa: E402
 
-REPORT_PATH = PROJECT_ROOT / "docs" / "architecture" / "module1_composite_replay.json"
+REPORT_PATH = quant_paths().reports / "engineering" / "module1_composite_replay.json"
 #: Ledgers are run artifacts, not documentation, so they land under runtime/.
-WORK_DIR = PROJECT_ROOT / "runtime" / "module1_composite"
+WORK_DIR = quant_paths().home / "module1_composite"
 
 
 def main() -> int:
@@ -68,7 +69,7 @@ def main() -> int:
         print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
         return 0 if report.clean else 1
 
-    print(f"composite replay -> {destination.relative_to(PROJECT_ROOT)}")
+    print(f"composite replay -> {destination}")
     print(f"unexplained economic differences: {report.unexplained_economic_differences}")
     print()
     for path in report.paths:

@@ -43,6 +43,15 @@ class BoardRule:
     instrument_type: str = "equity"
 
 
+_STOCK_BOARD: dict[str, str] = {
+    exchange_rules.BSE: "bse",
+    exchange_rules.STAR: "star",
+    exchange_rules.CHINEXT: "chinext",
+    exchange_rules.SH_MAIN: "main_board",
+    exchange_rules.SZ_MAIN: "main_board",
+}
+
+
 @dataclass(frozen=True)
 class AshareRuleEngineConfig:
     # None = canonical, date-versioned exchange rule. A numeric value is an
@@ -71,13 +80,9 @@ class AshareRuleEngine:
             return "etf"
         if code.startswith(("110", "113", "118", "123", "127", "128")):
             return "convertible_bond"
-        if text.endswith(".BJ") or code.startswith(("8", "4", "920")):
-            return "bse"
-        if code.startswith(("688", "689")):
-            return "star"
-        if code.startswith(("300", "301", "302")):
-            return "chinext"
-        return "main_board"
+        # What is left is a stock. The board that sets its price limit also sets
+        # its lot rule, so the two cannot disagree.
+        return _STOCK_BOARD[exchange_rules.exchange_board_for_symbol(symbol)]
 
     def get_rule(self, symbol: str, trade_date: Any | None = None) -> BoardRule:
         # Lot/T+1 metadata in this compatibility adapter is not currently
@@ -125,12 +130,9 @@ class AshareRuleEngine:
         )
         if prev <= 0 or not np.isfinite(prev):
             return {"board": rule.board, "ratio": ratio, "limit_up": np.nan, "limit_down": np.nan}
-        return {
-            "board": rule.board,
-            "ratio": float(ratio),
-            "limit_up": float(round(prev * (1.0 + ratio), 2)),
-            "limit_down": float(round(prev * (1.0 - ratio), 2)),
-        }
+        up, down = exchange_rules.limit_price_cents(prev, ratio)
+        return {"board": rule.board, "ratio": float(ratio),
+                "limit_up": float(up) / 100.0, "limit_down": float(down) / 100.0}
 
     def board_lot_rule(self, symbol: str, side: str, trade_date: Any | None = None) -> dict[str, int | str | bool]:
         rule = self.get_rule(symbol, trade_date)
@@ -469,29 +471,6 @@ def suspension_mask(frame: pd.DataFrame, symbol_column: str = "symbol") -> pd.Se
     """Volume == 0 AND close == prev_close marks a trading halt."""
     prev_close = frame.groupby(symbol_column)["close"].shift(1)
     return (frame["volume"].fillna(0) == 0) & (frame["close"] == prev_close)
-
-
-def tradable_universe(
-    frame: pd.DataFrame,
-    nav: float | None = None,
-    min_amount_20d_rmb: float = 5e7,
-    exclude_st: bool = True,
-    exclude_suspended: bool = True,
-    exclude_listed_days_lt: int = 250,
-    symbol_column: str = "symbol",
-) -> pd.Series:
-    """Per-row boolean mask. True when the row is eligible to be bought today."""
-    mask = pd.Series(True, index=frame.index)
-    if "amount_mean_20d" in frame.columns:
-        mask &= frame["amount_mean_20d"].fillna(0.0) >= min_amount_20d_rmb
-    if exclude_st and "is_st" in frame.columns:
-        mask &= ~frame["is_st"].fillna(False)
-    if exclude_suspended:
-        mask &= ~suspension_mask(frame, symbol_column)
-    if exclude_listed_days_lt and "listed_days" in frame.columns:
-        mask &= frame["listed_days"].fillna(0) >= exclude_listed_days_lt
-    mask &= ~limit_up_mask(frame, symbol_column)
-    return mask
 
 
 @dataclass

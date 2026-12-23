@@ -233,32 +233,6 @@ def paper_run_loop(
         time.sleep(max(60, int(interval_seconds)))
 
 
-@paper_app.command("reflect-and-retrain")
-@app.command("paper-reflect-and-retrain")
-def paper_reflect_and_retrain(
-    dataset: Path = typer.Option(..., "--dataset"),
-    window: str = typer.Option("7d", "--window"),
-    n_trials: int = typer.Option(10, "--n-trials"),
-    generations: int = typer.Option(3, "--generations"),
-    timesteps: int = typer.Option(50_000, "--timesteps"),
-    require_gpu: bool = typer.Option(True, "--require-gpu/--no-require-gpu"),
-) -> None:
-    """Trigger a compact autopilot retrain after a paper-performance check."""
-    from quantagent.cli.v7_train import _run_autopilot_impl
-
-    result = _run_autopilot_impl(
-        dataset_path=dataset,
-        market_panel_path=None,
-        predictions_path=None,
-        n_trials=n_trials,
-        generations=generations,
-        timesteps=timesteps,
-        study_name=f"reflect_{window}",
-        require_gpu=require_gpu,
-    )
-    typer.echo(json_dump({"window": window, **result}))
-
-
 app.add_typer(paper_app, name="paper")
 
 @app.command("paper-clear-kill-switch")

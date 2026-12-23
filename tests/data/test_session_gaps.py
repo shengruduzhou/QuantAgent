@@ -177,12 +177,13 @@ def test_fresh_books_panel_gets_evidenced_suspension_rows(tmp_path, monkeypatch)
     _halt(HELD, SESSIONS[3], SESSIONS[3]).to_parquet(pit / "suspension_intervals.parquet")
     monkeypatch.setattr(module, "CALENDAR", calendar)
     monkeypatch.setattr(module, "SUSPENSION_DIRS", [pit])
-    monkeypatch.setattr(module, "DELISTINGS", tmp_path / "absent.parquet")
+    monkeypatch.setattr(module, "DELISTINGS", [tmp_path / "absent.parquet"])
 
     out, report = module.with_suspension_rows(_panel(), SESSIONS[0])
     assert len(out) == len(_panel()) + 1
     assert report["by_classification"] == {"SUSPENDED": 1, "MISSING_UNEXPLAINED": 1}
-    assert report["unexplained"] == [f"{HELD}@{SESSIONS[4].date()}"]
+    day = str(SESSIONS[4].date())
+    assert report["unexplained"] == {HELD: {"sessions": 1, "first": day, "last": day}}
 
 
 def test_integrity_is_not_current_when_holes_or_unverified_st_exist() -> None:
@@ -282,3 +283,134 @@ def test_integrity_names_vendor_empty_symbols() -> None:
                              expected_universe=_master(), vendor_empty=["600001.SH"])
     assert report["status"] == "INCOMPLETE"
     assert "VENDOR_EMPTY_NO_EVIDENCE 1 (MISSING_UNEXPLAINED)" in report["problems"]
+
+
+def test_exchange_register_explains_a_halt_eastmoney_overwrote(tmp_path) -> None:
+    """Cycle 33 root cause: Eastmoney keeps only the latest halt per security."""
+    latest = _halt(HELD, SESSIONS[6], SESSIONS[6])             # the later halt won
+    register = _halt(HELD, SESSIONS[3], SESSIONS[4]).assign(evidence="exchange_halt_register")
+    for name, table in (("exchange", register), ("eastmoney", latest)):
+        (tmp_path / name).mkdir()
+        table.to_parquet(tmp_path / name / "suspension_intervals.parquet")
+        pd.DataFrame({"trade_date": SESSIONS}).to_parquet(tmp_path / name / "covered_sessions.parquet")
+    gaps = find_session_gaps(_panel(), SESSIONS)
+
+    def classify(*names):
+        intervals, covered = load_suspension_evidence([tmp_path / n for n in names])
+        return classify_session_gaps(gaps, suspension_intervals=intervals, snapshot_dates=covered)
+    assert set(classify("eastmoney")["classification"]) == {GAP_UNEXPLAINED}
+    both = classify("exchange", "eastmoney")
+    assert set(both["classification"]) == {GAP_SUSPENDED}
+    assert set(both["evidence"]) == {"exchange_halt_register"}
+
+
+def test_a_daily_snapshot_is_one_more_evidence_directory(tmp_path) -> None:
+    day = SESSIONS[3]
+    _halt(HELD, day, day).assign(evidence="eod_quote_snapshot").to_parquet(
+        tmp_path / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": [day]}).to_parquet(tmp_path / "covered_sessions.parquet")
+    intervals, covered = load_suspension_evidence([tmp_path])
+    out = classify_session_gaps(find_session_gaps(_panel(), SESSIONS),
+                                suspension_intervals=intervals, snapshot_dates=covered)
+    assert list(out["classification"]) == [GAP_SUSPENDED, GAP_UNEXPLAINED]
+    assert list(out["evidence"]) == ["eod_quote_snapshot", "outside_halt_snapshot_window"]
+
+
+def test_the_delisting_day_itself_is_not_a_missing_session() -> None:
+    panel = _panel(hole_days=(6, 7))
+    out = classify_session_gaps(find_session_gaps(panel, SESSIONS), suspension_intervals=None,
+                                snapshot_dates=SESSIONS, delisting_dates={HELD: SESSIONS[6]})
+    assert list(out["classification"]) == [GAP_DELISTED, GAP_DELISTED]
+
+
+def _evidence_dirs(tmp_path, *, last_read, seeded=()):
+    """An exchange register read 04-01..07-31 and Eastmoney's report behind it."""
+    import json
+
+    from quantagent.data.ashare import exchange_halts as eh
+
+    register, eastmoney = tmp_path / "register", tmp_path / "eastmoney"
+    (eastmoney / "_suspension").mkdir(parents=True)
+    register.mkdir()
+
+    def rows(evidence, items, quality="OK"):
+        return pd.DataFrame([{
+            "symbol": s, "effective_start": pd.Timestamp(a), "effective_end": pd.Timestamp(b),
+            "suspension_reason": "", "evidence": evidence, "quality_status": quality,
+            "retrieved_at": "2026-07-31T10:00:00+00:00"} for s, a, b in items])
+    rows(eh.EVIDENCE, [("002898.SZ", "2026-05-06", "2026-06-25")],
+         eh.SEEDED if seeded else "OK").to_parquet(register / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.date_range("2026-04-01", "2026-07-31")}).to_parquet(
+        register / "covered_sessions.parquet")
+    (register / "suspension_manifest.json").write_text(json.dumps({"last_read": last_read}))
+    rows("eastmoney_suspension_snapshot", [
+        ("002898.SZ", "2026-05-06", "2026-06-26"), ("000001.SZ", "2026-06-26", "2026-06-26"),
+        ("000002.SZ", "2026-03-30", "2026-08-04"), ("920001.BJ", "2026-06-26", "2026-06-26"),
+    ]).to_parquet(eastmoney / "suspension_intervals.parquet")
+    pd.DataFrame({"trade_date": pd.date_range("2026-03-01", "2026-08-31")}).to_parquet(
+        eastmoney / "covered_sessions.parquet")
+    return [register, eastmoney]
+
+
+def _halted(directories, symbol, day):
+    intervals, covered = load_suspension_evidence(directories)
+    gap = pd.DataFrame({"symbol": [symbol], "trade_date": [pd.Timestamp(day)]})
+    return classify_session_gaps(gap, suspension_intervals=intervals,
+                                 snapshot_dates=covered)["classification"][0] == GAP_SUSPENDED
+
+
+def test_the_exchange_register_overrides_eastmoney_where_it_was_read(tmp_path) -> None:
+    dirs = _evidence_dirs(tmp_path, last_read={"SZSE": "2026-07-31"})
+    assert _halted(dirs, "002898.SZ", "2026-06-25")
+    assert not _halted(dirs, "002898.SZ", "2026-06-26")       # it traded that day
+    assert not _halted(dirs, "000001.SZ", "2026-06-26")
+    # outside the period or the exchange that was read, Eastmoney still counts
+    assert not _halted(dirs, "000002.SZ", "2026-06-26")
+    assert _halted(dirs, "000002.SZ", "2026-03-31") and _halted(dirs, "000002.SZ", "2026-08-03")
+    assert _halted(dirs, "920001.BJ", "2026-06-26")
+
+
+def test_a_delisting_period_runs_from_its_notice_to_the_dated_delisting(tmp_path) -> None:
+    from quantagent.data.ashare.session_gaps import in_delisting_period, load_delisting_periods
+
+    def write(**changed):
+        pd.DataFrame({
+            "symbol": ["600001.SH", "600001.SH", "000002.SZ"], "event": "DELIST_PERIOD",
+            "announcement_date": pd.to_datetime(["2026-05-23", "2026-06-01", "2026-06-10"]),
+            "effective_date": pd.to_datetime(["2026-06-01", "2026-06-01", "2026-06-18"]),
+            "announcement_id": ["1", "2", "3"], "effective_basis": "body:x", "title": "t",
+            **changed}).to_parquet(tmp_path / "events.parquet")
+        return load_delisting_periods(
+            tmp_path / "events.parquet", pd.Series({"600001.SH": pd.Timestamp("2026-06-29")}))
+    periods = write()
+    assert len(periods) == 2                                  # two notices, one period
+    days = [("600001.SH", "2026-05-29", False), ("600001.SH", "2026-06-01", True),
+            ("600001.SH", "2026-06-26", True), ("600001.SH", "2026-06-29", False),
+            ("000002.SZ", "2026-06-17", False), ("000002.SZ", "2026-09-01", True),   # still running
+            ("000003.SZ", "2026-06-18", False)]                                      # no evidence
+    rows = pd.DataFrame([d[:2] for d in days], columns=["symbol", "trade_date"])
+    assert list(in_delisting_period(rows, periods)) == [d[2] for d in days]
+    # a late notice, or one whose first day could not be read, counts from its publication
+    late = write(announcement_date=pd.Timestamp("2026-06-05")).set_index("symbol")["effective_start"]
+    assert late.to_dict() == {"600001.SH": pd.Timestamp("2026-06-05"),
+                              "000002.SZ": pd.Timestamp("2026-06-18")}
+    undated = write(effective_date=pd.NaT)
+    assert len(undated) == 2 and (undated["effective_start"] == undated["available_at"]).all()
+    with pytest.raises(SessionGapError, match="no delisting-period notice"):
+        write(event="ST_ON")
+    with pytest.raises(SessionGapError, match="undated"):
+        write(announcement_date=pd.NaT)
+
+
+def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:
+    dirs = _evidence_dirs(tmp_path, last_read={"SSE": "2026-07-31"}, seeded=True)
+    assert not _halted(dirs, "002898.SZ", "2026-06-26")
+    assert _halted(dirs, "000001.SZ", "2026-06-26")           # SZSE itself was never read
+
+
+@pytest.mark.parametrize("dated", [None, pd.Series({"600999.SH": pd.Timestamp("2025-09-04")})])
+def test_no_ending_rows_when_nobody_in_the_window_was_delisted(dated) -> None:
+    from quantagent.data.ashare.session_gaps import delisting_execution_rows
+
+    rows = delisting_execution_rows(_panel(()), SESSIONS, dated)
+    assert rows.empty and {"symbol", "trade_date", "delisting_writeoff"} <= set(rows.columns)

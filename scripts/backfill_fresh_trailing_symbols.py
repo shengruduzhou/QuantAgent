@@ -38,7 +38,10 @@ sys.path.insert(0, str(REPO / "src"))
 
 import catchup_panel_chunked as cu  # noqa: E402
 from reflag_fresh_st_provenance import UNKNOWN as ST_UNKNOWN, coverage_mask  # noqa: E402
-from quantagent.data.ashare.session_gaps import load_suspension_evidence  # noqa: E402
+from quantagent.data.ashare.session_gaps import (  # noqa: E402
+    load_delisting_evidence,
+    load_suspension_evidence,
+)
 from quantagent.data.providers.st_pit import attach_historical_st  # noqa: E402
 
 REQUESTS_PER_MINUTE = 10
@@ -291,10 +294,13 @@ def rebind_repo(root: Path) -> None:
     """Point every catch-up path at another checkout's runtime (read side)."""
     cu.PANEL = root / "runtime/data/v7/silver/market_panel/market_panel.parquet"
     cu.STAGING = cu.PANEL.parent / "_staging_catchup"
+    cu.SUPERVISOR_LOCK = root / "runtime/paper/fresh_blind/.catchup_supervisor.lock"
     cu.CALENDAR = root / "runtime/data/u0/pit/trading_calendar.parquet"
     cu.MASTER = root / "runtime/data/u0/security_master.parquet"
-    cu.DELISTINGS = root / "runtime/data/u0/pit/delisting_intervals.parquet"
-    cu.SUSPENSION_DIRS = [root / "runtime/data/u0/pit", root / "runtime/data/u0/pit/suspension_fresh"]
+    pit = root / "runtime/data/u0/pit"
+    cu.DELISTINGS = [pit / "delisting_intervals.parquet",
+                     pit / "delisting_fresh/delisting_intervals.parquet"]
+    cu.SUSPENSION_DIRS = [pit / "suspension_exchange", pit, pit / "suspension_fresh"]
 
 
 def _sha(path: Path) -> str:
@@ -336,11 +342,11 @@ def main() -> int:
     panel["trade_date"] = pd.to_datetime(panel["trade_date"])
     panel_max = panel["trade_date"].max()
     master = pd.read_parquet(cu.MASTER)
-    delistings = pd.read_parquet(cu.DELISTINGS) if cu.DELISTINGS.exists() else None
+    delistings = load_delisting_evidence(cu.DELISTINGS)
     calendar = pd.read_parquet(cu.CALENDAR)
     halts, _ = load_suspension_evidence(cu.SUSPENSION_DIRS)
     plan, report = plan_backfill(panel, master, delistings, calendar, evidence.frame)
-    report.update({"mode": "plan", "panel_sha256": _sha(cu.PANEL),
+    report.update({"mode": "plan", "limit_rule": cu.window_limit_rule(), "panel_sha256": _sha(cu.PANEL),
                    "generated_at": datetime.now(timezone.utc).isoformat()})
     staging = Path(args.staging)
     if args.fetch:

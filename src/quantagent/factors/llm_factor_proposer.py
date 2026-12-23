@@ -12,12 +12,11 @@ and it never emits orders.
 The orchestration loop lives in :func:`factor_synthesis.synthesize_factors_rd_agent`.
 This module only handles LLM I/O: build a prompt from the current hypothesis +
 escalating research directive + persisted accept/reject memory, call the model
-(with the same backoff/fallback chain proven in
-``scripts/llm_formula_alpha_candidates.py``), parse the JSON response, and turn
+(with a backoff/fallback chain), parse the JSON response, and turn
 each formula string into a parsed, deduplicated :class:`ProposedFactor`.
 
 The DSL node catalogue and A-share structure hints here are the single source
-of truth; the standalone ``llm_formula_alpha_candidates`` script imports them.
+of truth.
 """
 
 from __future__ import annotations

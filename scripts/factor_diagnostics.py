@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Factor diagnostics — the 因子诊断 foundation before orthogonalization + retrain.
 
-For every factor in the augmented library computes (mainstream AI-quant governance):
+For every factor in the given dataset computes (mainstream AI-quant governance):
   * RankIC (5d) + ICIR (mean/std of daily cross-sectional Spearman IC)
   * decay: RankIC at 1d / 5d / 20d horizons
   * stability: lag-5 cross-sectional rank autocorr (high = low turnover)
@@ -10,6 +10,7 @@ For every factor in the augmented library computes (mainstream AI-quant governan
 
 Output: runtime/reports/v8/factor_diagnostics/{table.csv, redundancy.json, summary.md}
 Read-only (no training). Date-sampled for tractability over the full library.
+The table ranks factors, so no label may read a quarantined window.
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-AUG = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_aug_v85.parquet"
-CORE = "runtime/data/v7/gold/training_dataset/training_dataset_core30.parquet"
+from quantagent.backtest.quarantine import clean_label_mask
+
+HORIZONS = (1, 5, 20)
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
 
 _NON_FACTOR = {
@@ -56,8 +58,12 @@ def _regime_labels(panel: pd.DataFrame, dates: list[pd.Timestamp]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--dataset", type=Path, required=True,
+        help="factor dataset with forward_return_1d/5d/20d (the old defaults have no producer any more)",
+    )
     ap.add_argument("--start", default="2022-01-01")
-    ap.add_argument("--end", default="2026-05-15")
+    ap.add_argument("--end", default=None, help="last signal date (the quarantined windows are always excluded)")
     ap.add_argument("--sample-every", type=int, default=2, help="use every Nth trade date (speed)")
     ap.add_argument("--min-stocks", type=int, default=200)
     ap.add_argument("--corr-dates", type=int, default=40, help="dates sampled for the correlation matrix")
@@ -65,17 +71,25 @@ def main() -> int:
     ap.add_argument("--out", default="runtime/reports/v8/factor_diagnostics")
     args = ap.parse_args()
 
-    fac = pd.read_parquet(AUG)
+    if not args.dataset.is_file():
+        ap.error(f"--dataset does not exist: {args.dataset}")
+    fac = pd.read_parquet(args.dataset)
     fac["trade_date"] = pd.to_datetime(fac["trade_date"])
-    fac = fac[(fac["trade_date"] >= pd.Timestamp(args.start)) & (fac["trade_date"] <= pd.Timestamp(args.end))]
-    factors = _factor_cols(fac)  # before adding labels
-    fwd = ["forward_return_1d", "forward_return_5d", "forward_return_20d"]
-    if all(c in fac.columns for c in fwd):
-        df = fac  # aug dataset already carries the forward-return labels
-    else:
-        lab = pd.read_parquet(CORE, columns=["symbol", "trade_date", *fwd])
-        lab["trade_date"] = pd.to_datetime(lab["trade_date"])
-        df = fac.merge(lab, on=["symbol", "trade_date"], how="inner")
+    missing = [c for h in HORIZONS if (c := f"forward_return_{h}d") not in fac.columns]
+    if missing:
+        ap.error(f"--dataset lacks the forward-return labels {missing}: {args.dataset}")
+    # on the whole dataset, whose dates are the calendar of the label windows
+    clean = {h: clean_label_mask(fac["trade_date"], horizon_sessions=h, symbols=fac["symbol"]) for h in HORIZONS}
+    for h in HORIZONS:
+        fac[f"forward_return_{h}d"] = fac[f"forward_return_{h}d"].where(clean[h])
+    kept = clean[min(HORIZONS)] & (fac["trade_date"] >= pd.Timestamp(args.start))
+    if args.end:
+        kept &= fac["trade_date"] <= pd.Timestamp(args.end)
+    dropped = int((~clean[min(HORIZONS)]).sum())
+    df = fac[kept]
+    if df.empty:
+        ap.error("no row has a label outside the quarantined windows")
+    factors = _factor_cols(df)
     print(f"factors={len(factors)} rows={len(df)} dates={df['trade_date'].nunique()}", flush=True)
 
     panel = pd.read_parquet(PANEL, columns=["symbol", "trade_date", "close"])
@@ -85,14 +99,14 @@ def main() -> int:
     regimes = _regime_labels(panel[panel["trade_date"] >= pd.Timestamp(args.start) - pd.Timedelta(days=120)], dates)
 
     # per-date cross-sectional Spearman IC for every factor at 1d/5d/20d
-    ic = {h: [] for h in (1, 5, 20)}
+    ic = {h: [] for h in HORIZONS}
     ic_reg = {r: [] for r in ("bull", "sideways", "bear")}
     for d in dates:
         day = df[df["trade_date"] == d]
         if len(day) < args.min_stocks:
             continue
         franks = day[factors].rank()
-        for h in (1, 5, 20):
+        for h in HORIZONS:
             fr = pd.to_numeric(day[f"forward_return_{h}d"], errors="coerce")
             if fr.notna().sum() < args.min_stocks:
                 continue
@@ -143,14 +157,17 @@ def main() -> int:
 
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     table.round(4).to_csv(out / "table.csv", index=False)
+    window = [str(df["trade_date"].min().date()), str(df["trade_date"].max().date())]
     (out / "redundancy.json").write_text(json.dumps({
+        "window": window, "quarantine_rows_dropped": dropped,
         "corr_threshold": args.corr_threshold, "n_clusters": len(clusters),
         "redundant_factor_count": int(sum(c["n"] for c in clusters)), "clusters": clusters,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     top = table.head(25)
     md = ["# 因子诊断 (IC/ICIR/衰减/分regime)", "",
-          f"- 窗口 {args.start}..{args.end}, 采样 every {args.sample_every}d, {len(factors)} 因子",
+          f"- 窗口 {window[0]}..{window[1]}（隔离窗内的标签已剔除 {dropped} 行）, "
+          f"采样 every {args.sample_every}d, {len(factors)} 因子",
           f"- 冗余: {len(clusters)} 个相关簇 (|ρ|≥{args.corr_threshold}), 可剔除 ~{sum(c['n'] for c in clusters)} 个冗余因子", "",
           "## Top 25 因子 (按 |ICIR|)", "",
           "| factor | RankIC_5d | ICIR | IC_1d | IC_20d | IC_bull | IC_side | IC_bear |",

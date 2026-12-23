@@ -19,6 +19,7 @@ from typing import Callable
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.base import ProviderRequest, ProviderResult, ProviderUnavailable
 from quantagent.data.trading_calendar import TradingCalendar
 
@@ -450,12 +451,8 @@ def to_akshare_symbol(symbol: str) -> str:
         return f"bj{code}"
     if upper.startswith(("SH", "SZ", "BJ")):
         return text.lower()
-    if code.startswith(("6", "9")):
-        return f"sh{code}"
-    if code.startswith(("0", "2", "3")):
-        return f"sz{code}"
-    if code.startswith(("4", "8")):
-        return f"bj{code}"
+    if len(code) == 6 and code.isdigit():
+        return f"{exchange_suffix(code).lower()}{code}"
     return code
 
 
