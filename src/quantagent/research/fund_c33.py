@@ -60,6 +60,7 @@ class Market:
     industries: tuple[str, ...]
     eligible: np.ndarray                       # section 4.1 without the score
     listed: np.ndarray                         # the name has a row that day
+    sessions: pd.DatetimeIndex                 # trading days of the sample's window
 
 
 def guard(start, end) -> None:
@@ -110,7 +111,7 @@ def build_market(panel: pd.DataFrame, sample: Sample, master: pd.DataFrame, indu
     cut = pd.DataFrame(np.where(listed, cap, np.nan)).quantile(SIZE_CUT, axis=1).to_numpy()[:, None]
     eligible = (traded & ~flags["is_st"][at] & ~flags["is_limit_up"][at] & (age >= MIN_AGE_DAYS) & (cap >= cut)
                 & (adv >= MIN_ADV) & (days_traded >= MIN_TRADED) & (code >= 0))
-    return Market(signals, sessions[at + 1], symbols, cap, code, names, eligible, listed)
+    return Market(signals, sessions[at + 1], symbols, cap, code, names, eligible, listed, sessions)
 
 
 def load_market(data: Path, sample: Sample = MAIN) -> Market:

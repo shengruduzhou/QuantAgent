@@ -199,7 +199,7 @@ def inputs(vendor_change=None, vendor_drop=()):
         vendor_change(vendor)
     used = G.readings_used(M, b, items, panel)
     return used, G.numbers_to_check(used, f, vendor[["symbol", "report_period", "net_profit_parent"]],
-                                    vendor[["symbol", "report_period", "equity_parent", "total_assets"]]), f
+                                    vendor[["symbol", "report_period", "equity_parent", "total_assets"]])[0], f
 
 
 def test_gate5_lists_the_readings_behind_the_scores_and_no_others():
@@ -234,11 +234,11 @@ def test_a_reading_without_vendor_value_is_compared_with_the_same_report_of_othe
     used = pd.DataFrame({"symbol": name, "field": "net_profit_parent", "quarter": [2024 * 4 + 1, 2024 * 4 + 2]})
     none = f.iloc[:0]
     listed = G.numbers_to_check(used, f, none[["symbol", "report_period", "net_profit_parent"]],
-                                none[["symbol", "report_period", "equity_parent", "total_assets"]])
+                                none[["symbol", "report_period", "equity_parent", "total_assets"]])[0]
     assert listed.loc[listed["check"].eq("no_vendor_far_from_neighbours"), "report_period"].tolist() == ["2024-06-30"]
     alone = f[f["report_period"].eq("2024-06-30") | f["symbol"].ne(name)]                # no neighbour at all
     listed = G.numbers_to_check(used.head(1), alone, none[["symbol", "report_period", "net_profit_parent"]],
-                                none[["symbol", "report_period", "equity_parent", "total_assets"]])
+                                none[["symbol", "report_period", "equity_parent", "total_assets"]])[0]
     assert "no_vendor_far_from_neighbours" in set(listed["check"])
 
 

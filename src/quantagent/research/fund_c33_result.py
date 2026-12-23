@@ -18,11 +18,15 @@ REGISTERED_N, WHOLE_LIBRARY_N = 78, 216
 Z95 = float(norm.ppf(0.95))
 
 
+class NavError(ValueError):
+    """Two NAV series that cannot be compared. The message never quotes a value of theirs."""
+
+
 def daily_returns(nav: pd.Series, cash: float) -> pd.Series:
     """Simple net returns by session; the first is measured from the opening cash."""
     nav = pd.Series(nav.to_numpy(float), index=pd.DatetimeIndex(nav.index))
     if not nav.index.is_monotonic_increasing or nav.index.has_duplicates or not (nav > 0).all():
-        raise ValueError("a NAV series is unordered, duplicated or not positive")
+        raise NavError("a NAV series is unordered, duplicated or not positive")
     return nav / nav.shift(1, fill_value=cash) - 1
 
 
@@ -30,9 +34,9 @@ def paired_returns(strategy: pd.Series, benchmark: pd.Series, cash: tuple[float,
                    last: pd.Timestamp) -> pd.DataFrame:
     """Daily returns of both books without the extension's execution day ``last`` (section 3)."""
     if not strategy.index.equals(benchmark.index):
-        raise ValueError("the two NAV series have different dates")
+        raise NavError("the two NAV series have different dates")
     if strategy.index[0] != first or strategy.index[-1] != last:
-        raise ValueError("the NAV series do not run from the first to the last execution day")
+        raise NavError("the NAV series do not run from the first to the last execution day")
     both = pd.DataFrame({"strategy": daily_returns(strategy, cash[0]), "benchmark": daily_returns(benchmark, cash[1])})
     return both.iloc[:-1]
 
@@ -42,7 +46,7 @@ def monthly_active(returns: pd.DataFrame, months: int) -> pd.Series:
     log = np.log1p(returns)
     d = (log["strategy"] - log["benchmark"]).groupby(returns.index.to_period("M")).sum()
     if len(d) != months:
-        raise ValueError(f"{len(d)} months of returns, {months} expected")
+        raise NavError(f"{len(d)} months of returns, {months} expected")
     return d
 
 
@@ -125,5 +129,5 @@ def describe_returns(returns: pd.DataFrame, months: int) -> dict:
             "by_year": year.round(3).to_dict("index")}
 
 
-__all__ = ["DELTA", "MAX_SE", "bootstrap_means", "daily_returns", "deflated", "describe_returns", "interval", "main_result",
+__all__ = ["DELTA", "MAX_SE", "NavError", "bootstrap_means", "daily_returns", "deflated", "describe_returns", "interval", "main_result",
            "monthly_active", "paired_returns", "power", "standard_error", "verdict", "without"]

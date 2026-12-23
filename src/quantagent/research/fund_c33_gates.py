@@ -147,8 +147,11 @@ def _far(a: pd.Series, b: pd.Series) -> pd.Series:
     return a.notna() & b.notna() & ((a * b < 0) | ((high >= FACTOR * low) & (high > 0)))
 
 
-def numbers_to_check(used: pd.DataFrame, readings: pd.DataFrame, income: pd.DataFrame, balance: pd.DataFrame) -> pd.DataFrame:
-    """Every reading to compare by hand with its filing. ``filing_value`` is empty and is filled in by a person."""
+def numbers_to_check(used: pd.DataFrame, readings: pd.DataFrame, income: pd.DataFrame, balance: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """(every reading to compare by hand with its filing, readings used that have no vendor value).
+
+    ``filing_value`` is empty and is filled in by a person.
+    """
     mainland = readings["symbol"].str.endswith((".SH", ".SZ")) & (readings["available_at"] <= LAST_DAY)
     first = _long(readings[mainland], "value")
     vendor = _long(income[["symbol", "report_period", "net_profit_parent"]].merge(
@@ -175,7 +178,7 @@ def numbers_to_check(used: pd.DataFrame, readings: pd.DataFrame, income: pd.Data
     documents = readings.assign(quarter=quarter_number(readings["report_period"]))[["symbol", "quarter", "document_url"]]
     out = out.assign(report_period=end).merge(documents, on=["symbol", "quarter"], how="left", validate="many_to_one")
     out["filing_value"] = np.nan
-    return out[["check", "symbol", "report_period", "field", "value", "vendor_value", "document_url", "filing_value"]]
+    return out[["check", "symbol", "report_period", "field", "value", "vendor_value", "document_url", "filing_value"]], len(without)
 
 
 def gate5_numbers(prepared: pd.DataFrame, checked: pd.DataFrame, used: int, used_without_vendor: int) -> dict:
