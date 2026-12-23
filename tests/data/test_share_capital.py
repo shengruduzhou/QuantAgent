@@ -7,8 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from quantagent.data.ashare.share_capital import COLUMNS, normalise, shares_asof
+from quantagent.data.ashare.http import FetchOutcome
+from quantagent.data.ashare.share_capital import (
+    COLUMNS, ShareCapitalError, fetch_window, normalise, shares_asof)
 
 
 def test_share_records_are_used_only_once_public():
@@ -47,3 +50,27 @@ def test_script_never_overwrites_a_published_vintage(tmp_path):
                            "--out", str(published)], capture_output=True, text=True, timeout=120)
     assert done.returncode == 2 and "exists" in done.stderr
     assert (published / "share_capital.parquet").read_bytes() == b"old vintage"
+
+
+class _Vendor:
+    """Answers one page per call."""
+
+    def __init__(self, *payloads):
+        self.payloads = list(payloads)
+
+    def get_json(self, url, params=None):
+        return FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload=self.payloads.pop(0))
+
+
+def _page(rows, pages=1, count=None):
+    data = [{"SECUCODE": s, "END_DATE": d, "NOTICE_DATE": d, "TOTAL_SHARES": 1.0} for s, d in rows]
+    return {"result": {"pages": pages, "count": len(rows) if count is None else count, "data": data}}
+
+
+def test_an_empty_year_or_a_page_served_twice_is_refused():
+    a, b = ("A.SZ", "2010-01-04"), ("B.SZ", "2010-01-04")
+    assert len(fetch_window(_Vendor(_page([a], 2, 2), _page([b], 2, 2)), "2010-01-01", "2010-12-31")) == 2
+    with pytest.raises(ShareCapitalError, match="duplicate"):
+        fetch_window(_Vendor(_page([a], 2, 2), _page([a], 2, 2)), "2010-01-01", "2010-12-31")
+    with pytest.raises(ShareCapitalError, match="返回数据为空"):
+        fetch_window(_Vendor({"result": None, "message": "返回数据为空"}), "2010-01-01", "2010-12-31")

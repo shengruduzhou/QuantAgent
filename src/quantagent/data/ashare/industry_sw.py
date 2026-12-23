@@ -48,8 +48,21 @@ def download(client: HttpClient, name: str) -> tuple[bytes, str]:
     return (outcome.text or "").encode("latin-1"), outcome.retrieved_at
 
 
+def _workbook(content: bytes) -> pd.DataFrame:
+    """The first sheet as text; only the old .xls format, which is what the vendor serves."""
+    try:
+        frame = pd.read_excel(io.BytesIO(content), dtype=str, engine="xlrd")
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - xlrd raises its own and struct/unicode errors
+        raise IndustrySourceError(f"not a readable .xls workbook: {type(exc).__name__}: {exc}") from exc
+    if frame.empty:
+        raise IndustrySourceError("the workbook has no rows")
+    return frame
+
+
 def parse_history(content: bytes) -> pd.DataFrame:
-    frame = pd.read_excel(io.BytesIO(content), dtype=str)
+    frame = _workbook(content)
     names = {"股票代码": "code", "计入日期": "inclusion", "行业代码": "industry_code", "更新日期": "updated"}
     if set(frame.columns) != set(names):
         raise IndustrySourceError(f"unexpected columns {list(frame.columns)}")
@@ -65,7 +78,7 @@ def parse_history(content: bytes) -> pd.DataFrame:
 
 def parse_level1(content: bytes) -> dict[str, str]:
     """Industry code -> level-1 name of one classification system."""
-    frame = pd.read_excel(io.BytesIO(content), dtype=str)
+    frame = _workbook(content)
     if "行业代码" not in frame or "一级行业名称" not in frame:
         raise IndustrySourceError(f"unexpected columns {list(frame.columns)}")
     if frame["行业代码"].duplicated().any() or frame["一级行业名称"].isna().any():

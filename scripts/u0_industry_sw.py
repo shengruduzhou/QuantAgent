@@ -26,6 +26,8 @@ from quantagent.data.ashare.industry_sw import (  # noqa: E402
     ASSUMED_LAG, BASE_URL, COLUMNS, FILES, build_intervals, download, parse_history, parse_level1)
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 
+VENDOR_ROWS = 12_944        # of the 2026-12 vintage; the vendor's change list only grows
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -59,6 +61,9 @@ def main() -> int:
         raw = {name: download(client, name) for name in FILES}
 
     history = parse_history(raw["history"][0])
+    if args.raw is None and len(history) < VENDOR_ROWS:
+        parser.error(f"the vendor served {len(history)} rows, fewer than the {VENDOR_ROWS} it had before; "
+                     "nothing written")
     kept = history[history["inclusion"].dt.normalize() <= end]
     symbol = pd.read_parquet(args.master, columns=["symbol"])["symbol"].astype(str)
     lookup = dict(zip(symbol.str[:6], symbol))

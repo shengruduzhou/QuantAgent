@@ -42,7 +42,10 @@ class ShareCapitalError(RuntimeError):
 
 
 def fetch_window(client: HttpClient, start: str, end: str) -> pd.DataFrame:
-    """Every A-share equity record with ``start <= END_DATE <= end``; raises if incomplete."""
+    """Every A-share equity record with ``start <= END_DATE <= end``; raises if incomplete.
+
+    An empty answer is refused as well: every year since 1984 has records.
+    """
     rows: list[dict[str, Any]] = []
     page, pages, expected = 1, 1, None
     while page <= pages:
@@ -58,14 +61,16 @@ def fetch_window(client: HttpClient, start: str, end: str) -> pd.DataFrame:
         result = (outcome.payload or {}).get("result")
         if not result:
             message = str((outcome.payload or {}).get("message"))
-            if page == 1 and "空" in message:  # vendor wording for "no rows"
-                return normalise([], outcome.retrieved_at)
             raise ShareCapitalError(f"{start}..{end} page {page}: {message}")
         pages, expected = int(result["pages"]), int(result["count"])
         rows.extend(result["data"])
         page += 1
     if len(rows) != expected:
         raise ShareCapitalError(f"{start}..{end}: vendor declared {expected} rows, got {len(rows)}")
+    # two rows for one name and day mean that a page was served twice and another one lost
+    keys = [(row["SECUCODE"], row["END_DATE"]) for row in rows]
+    if len(set(keys)) != len(keys):
+        raise ShareCapitalError(f"{start}..{end}: {len(keys) - len(set(keys))} duplicate records")
     return normalise(rows, utc_now())
 
 

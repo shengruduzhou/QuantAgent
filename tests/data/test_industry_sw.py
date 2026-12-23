@@ -13,7 +13,8 @@ import pandas as pd
 import pytest
 
 from quantagent.data.ashare.industry_sw import (
-    FILES, SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes)
+    FILES, SWITCH_2014, SWITCH_2021, IndustrySourceError, attach_availability, build_intervals, industry_codes,
+    parse_history, parse_level1)
 
 LEVEL1 = {"SW2014": {"220101": "化工", "210101": "采掘", "270101": "电子"},
           "SW2021": {"220101": "基础化工", "750101": "石油石化", "270101": "电子"}}
@@ -165,3 +166,34 @@ def test_a_rebuild_keeps_the_retrieval_time_and_refuses_altered_workbooks(tmp_pa
     with pytest.raises(SystemExit):
         rebuild("other")
     assert "differ from their manifest" in capsys.readouterr().err and not (tmp_path / "other").exists()
+
+
+HISTORY_SHEET = pd.DataFrame({"股票代码": ["000001"], "计入日期": ["2015-01-05"], "行业代码": ["270101"],
+                              "更新日期": ["2015-01-06 10:00:00"]})
+
+
+def test_the_vendor_workbook_is_read_strictly(monkeypatch):
+    sheets = {b"good": HISTORY_SHEET, b"empty": HISTORY_SHEET.iloc[:0],
+              b"renamed": HISTORY_SHEET.rename(columns={"行业代码": "x"}),
+              b"bad code": HISTORY_SHEET.assign(行业代码="27"),
+              b"twice": pd.concat([HISTORY_SHEET] * 2)}
+
+    def read_excel(buffer, dtype, engine):
+        assert dtype is str and engine == "xlrd"
+        return sheets[buffer.getvalue()]
+    monkeypatch.setattr(pd, "read_excel", read_excel)
+    assert parse_history(b"good").iloc[0].tolist() == [
+        "000001", pd.Timestamp("2015-01-05"), "270101", pd.Timestamp("2015-01-06 10:00")]
+    for name in (b"empty", b"renamed", b"bad code", b"twice"):
+        with pytest.raises(IndustrySourceError):
+            parse_history(name)
+
+
+def test_only_the_old_workbook_format_is_accepted(tmp_path):
+    """An .xlsx or an HTML error page is not what the vendor publishes under this name."""
+    pytest.importorskip("xlrd")
+    pytest.importorskip("openpyxl")
+    HISTORY_SHEET.to_excel(tmp_path / "new.xlsx", index=False)
+    for content in ((tmp_path / "new.xlsx").read_bytes(), b"<html>404</html>", b""):
+        with pytest.raises(IndustrySourceError, match="not a readable .xls"):
+            parse_history(content)

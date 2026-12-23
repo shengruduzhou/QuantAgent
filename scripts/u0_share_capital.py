@@ -49,7 +49,7 @@ def main() -> int:
         part = fetch_window(client, start, stop)
         parts.append(part)
         print(f"{start}..{stop}: {len(part)} rows", flush=True)
-    frame = pd.concat([p for p in parts if len(p)], ignore_index=True)
+    frame = pd.concat(parts, ignore_index=True)
     # A record disclosed after --end was not public by then either.
     frame = frame[~(frame["notice_date"] > end)].reset_index(drop=True)
     args.out.mkdir(parents=True)
