@@ -84,6 +84,7 @@ def window(tmp_path, monkeypatch):
     hole = hole[hole.trade_date != "2026-06-10"]                                  # reference unknown
     monkeypatch.setattr(cu, "PANEL", tmp_path / "silver/panel.parquet")
     monkeypatch.setattr(cu, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(cu, "SUPERVISOR_LOCK", tmp_path / "supervisor.lock")
     monkeypatch.setattr(cu, "CALENDAR", tmp_path / "calendar.parquet")
     monkeypatch.setattr(cu, "SUSPENSION_DIRS", [])
     monkeypatch.setattr(cu, "DELISTINGS", [])
@@ -125,6 +126,47 @@ def test_applying_changes_the_named_causes_and_the_rule_of_every_writer(window) 
     assert moved[["symbol", "is_limit_down"]].values.tolist() == [["000001.SZ", 1.0]]
     assert cu.window_limit_rule() == cu.HALF_UP                             # from here: the new one
     assert cu.tradability_flags(_row())["is_limit_down"].item()
+
+
+def test_an_interrupted_apply_stops_every_writer_until_it_is_run_again(window, monkeypatch) -> None:
+    import recompute_limit_flags as rl
+
+    real = rl._write_marker
+
+    def killed_after_the_panel(marker, record):
+        if not record.get("pending"):
+            raise KeyboardInterrupt
+        real(marker, record)
+    monkeypatch.setattr(rl, "_write_marker", killed_after_the_panel)
+    with pytest.raises(KeyboardInterrupt):
+        window("--apply", "rounding")
+    with pytest.raises(cu.LimitRulePending, match="run it again"):
+        cu.tradability_flags(_row())
+    monkeypatch.setattr(rl, "_write_marker", real)
+    code, changes, summary = window("--apply", "rounding")
+    assert code == 0 and summary["stored_rule"] == "pending" and "rounding" not in set(changes["cause"])
+    assert cu.window_limit_rule() == cu.HALF_UP
+
+
+def test_a_refused_apply_leaves_the_old_rule_in_force(window, monkeypatch) -> None:
+    import recompute_limit_flags as rl
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(rl, "write_version", refuse)
+    with pytest.raises(RuntimeError, match="disk full"):
+        window("--apply", "rounding")
+    assert cu.window_limit_rule() == cu.LEGACY_ROUNDING
+
+
+def test_an_apply_waits_for_the_chain_and_the_coverage_guard(window) -> None:
+    before, held = cu.PANEL.read_bytes(), cu.try_lock(cu.SUPERVISOR_LOCK)
+    try:
+        with pytest.raises(FileNotFoundError):                 # no report: it stopped at the lock
+            window("--apply", "rounding")
+    finally:
+        held.close()
+    assert cu.PANEL.read_bytes() == before
 
 
 @pytest.mark.parametrize("argv", [["--apply", "band"], ["--apply", "all"],

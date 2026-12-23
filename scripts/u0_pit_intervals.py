@@ -480,7 +480,9 @@ def cmd_halts(args: argparse.Namespace) -> int:
     """Exchange halt registers (SZSE + SSE) folded into dated halt intervals.
 
     One raw file per exchange and month; closed months are read once, the rest
-    again on every run. An exchange that cannot be read, or whose read contradicts
+    again on every run. A run asks for at most ``--months-per-run`` of them, so a
+    long backlog fills over several days instead of getting this machine blocked
+    (which also stops the daily ST check). An exchange that cannot be read, or whose read contradicts
     a halt the current table holds for the same period, keeps its previous
     intervals, and the run exits non-zero.
     """
@@ -505,7 +507,7 @@ def cmd_halts(args: argparse.Namespace) -> int:
                if pd.Timestamp(lo) <= exchange_halts.register_as_of(_now())]
     frames, report, errors, accepted = [], {}, [], []
     for exchange, fetch in exchange_halts.FETCH.items():
-        payloads = []
+        payloads, asked = [], 0
         for lo, hi in windows:
             path = raw_dir / f"{exchange.lower()}_{lo[:7]}.json"
             cached = _settled_halt_month(path, exchange, hi)
@@ -513,6 +515,9 @@ def cmd_halts(args: argparse.Namespace) -> int:
                 try:
                     if time.monotonic() > deadline:
                         raise TimeoutError("time budget reached")
+                    if asked == args.months_per_run:
+                        raise TimeoutError(f"{asked} months read, the next run continues here")
+                    asked += 1
                     cached = {"exchange": exchange, "start": lo, "end": hi, "retrieved_at": _now(),
                               "records": fetch(client, lo, hi)}
                     exchange_halts.validate_month(exchange, cached["records"], end=hi,
@@ -836,6 +841,9 @@ def main() -> int:
     parser.add_argument("--allow-network", action="store_true")
     parser.add_argument("--max-minutes", type=float, default=60.0)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--months-per-run", type=int, default=3,
+                        help="halts: unread months asked per exchange and run; www.szse.cn "
+                             "refused this machine after about 100 requests")
     parser.add_argument("--accept-change", action="append", default=[], metavar="SYMBOL@YYYY-MM-DD",
                         help="halts/delistings: accept the refused change of exactly this row "
                              "(operator decision, needs --reason, recorded in the manifest)")

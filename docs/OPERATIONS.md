@@ -86,6 +86,7 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
+账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。
 
 **接受一次被拒绝的登记变更（人工判断，不自动）。** `halts` / `delistings` 拒绝丢失、改期已知行，以及重开或延长
 已结束的停牌。确属更正（取消停牌、更正起始日、退市改期）时，先核对交易所公告，再逐行确认：

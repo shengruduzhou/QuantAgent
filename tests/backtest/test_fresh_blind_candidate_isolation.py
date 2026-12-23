@@ -175,10 +175,10 @@ def test_a_failed_publish_does_not_delete_the_earlier_set(tree, monkeypatch) -> 
     assert sorted(p.read_bytes() for p in old.iterdir()) == [b"1", b"2", b"3"]
 
 
-@pytest.mark.parametrize("later", ["candidate", "upstream"])
-def test_a_later_failure_retires_the_earlier_success(tree, monkeypatch, later) -> None:
+@pytest.fixture()
+def daily_main(tree, monkeypatch):
+    """The whole daily run with stubbed steps: ``run(scoring status, failing books)``."""
     _, root = tree
-    today = runner.datetime.now().strftime("%Y-%m-%d")
     monkeypatch.setattr(runner, "LEDGER", root / "ledger.jsonl")
     monkeypatch.setattr(runner, "PANEL", root / "ledger.jsonl")          # only hashed
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
@@ -196,6 +196,13 @@ def test_a_later_failure_retires_the_earlier_success(tree, monkeypatch, later) -
         monkeypatch.setattr(runner, "step_score", lambda: {"status": scoring})
         (root / "ledger.jsonl").touch()
         return runner.main()
+    return main
+
+
+@pytest.mark.parametrize("later", ["candidate", "upstream"])
+def test_a_later_failure_retires_the_earlier_success(tree, daily_main, later) -> None:
+    _, root = tree
+    main, today = daily_main, runner.datetime.now().strftime("%Y-%m-%d")
 
     def present():
         return {c for c in runner.BOOKS if all(
@@ -206,6 +213,26 @@ def test_a_later_failure_retires_the_earlier_success(tree, monkeypatch, later) -
     else:
         assert main("FAILED") == 1 and present() == set()
     assert any(d.name.startswith(f"{today}_S1_") for d in (root / "superseded").iterdir())
+
+
+def test_a_damaged_ledger_stops_the_run_before_it_publishes(tree, daily_main) -> None:
+    _, root = tree
+    (root / "ledger.jsonl").write_text('{"record_hash": "x"}\n{"record_ha')         # torn line
+    with pytest.raises(ValueError):
+        daily_main("OK")
+    assert not list((root / "order_logs").iterdir())
+
+
+def test_a_file_that_cannot_be_retired_does_not_cost_the_record(tree, daily_main, monkeypatch) -> None:
+    _, root = tree
+    assert daily_main("OK") == 0
+    monkeypatch.setattr(runner, "retire_outputs", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    assert daily_main("FAILED") == 1
+    today = runner.datetime.now().strftime("%Y-%m-%d")
+    steps = json.loads((root / f"daily/{today}_health.json").read_text())["steps"]
+    assert steps["weights"]["retired_outputs"][0] == "S1 NOT RETIRED: disk full"
+    records = [json.loads(line) for line in (root / "ledger.jsonl").read_text().splitlines()]
+    assert [r["failed_job_count"] > 0 for r in records] == [False, True]
 
 
 GONE = pd.Timestamp("2026-06-08")                  # HELD_BY_S1 is delisted
@@ -282,6 +309,17 @@ def test_without_delisting_evidence_no_book_runs(tree, tmp_path, monkeypatch) ->
     assert all("FileNotFoundError" in b["error"] for b in out["books"].values())
 
 
+@pytest.mark.parametrize("notices, reason", [
+    (_notice(HELD_BY_S1).assign(event="ST_ON"), "no delisting-period notice"),
+    (_notice(HELD_BY_S1).assign(announcement_date=pd.Timestamp("2026-04-20")), "is too old")])
+def test_empty_or_outdated_evidence_is_not_read_as_nobody(tree, tmp_path, monkeypatch, notices,
+                                                          reason) -> None:
+    panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    notices.to_parquet(tmp_path / "events.parquet")
+    out, orders = _run(panel, root)
+    assert orders == set() and all(reason in b["error"] for b in out["books"].values())
+
+
 def _book_with(tree, tmp_path, monkeypatch, **options):
     """Run under the decided rule; S1's target book and the market it is executed on."""
     calls = _spy_on_inputs(monkeypatch)
@@ -295,7 +333,7 @@ def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypa
     weight = seen["book"][HELD_BY_S1]
     assert (weight[:"2026-05-29"] > 0).all() and (weight["2026-06-01":] == 0).all()
     assert report == {"books": ["S1", "S2", "S3"], "names": [HELD_BY_S1],
-                      "delisted_without_period_evidence": []}
+                      "newest_notice": "2026-05-30", "delisted_without_period_evidence": []}
 
 
 def test_a_name_delisted_without_a_period_stops_its_holder(tree, tmp_path, monkeypatch) -> None:

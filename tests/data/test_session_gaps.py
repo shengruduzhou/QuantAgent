@@ -390,8 +390,14 @@ def test_a_delisting_period_runs_from_its_notice_to_the_dated_delisting(tmp_path
             ("000003.SZ", "2026-06-18", False)]                                      # no evidence
     rows = pd.DataFrame([d[:2] for d in days], columns=["symbol", "trade_date"])
     assert list(in_delisting_period(rows, periods)) == [d[2] for d in days]
-    with pytest.raises(SessionGapError, match="dated after"):
-        write(announcement_date=pd.Timestamp("2026-06-30"))
+    # a late notice, or one whose first day could not be read, counts from its publication
+    late = write(announcement_date=pd.Timestamp("2026-06-05")).set_index("symbol")["effective_start"]
+    assert late.to_dict() == {"600001.SH": pd.Timestamp("2026-06-05"),
+                              "000002.SZ": pd.Timestamp("2026-06-18")}
+    undated = write(effective_date=pd.NaT)
+    assert len(undated) == 2 and (undated["effective_start"] == undated["available_at"]).all()
+    with pytest.raises(SessionGapError, match="no delisting-period notice"):
+        write(event="ST_ON")
 
 
 def test_a_per_security_query_only_speaks_for_that_security(tmp_path) -> None:

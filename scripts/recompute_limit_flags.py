@@ -20,7 +20,8 @@ reference) or if an unexplained hole precedes it.
 
 Applying changes what the blinded books may trade. It also writes
 ``limit_rule.json`` beside the panel, from which every writer of the window takes
-its rounding rule.
+its rounding rule. The file says "pending" while the panel is replaced: after an
+interruption every writer refuses until the same command has been run again.
 """
 from __future__ import annotations
 
@@ -50,6 +51,15 @@ FLAGS = ("is_limit_up", "is_limit_down")
 CAUSES = ("rounding", "band", "reference")
 BANDS = (0.05, 0.10, 0.20, 0.30)
 EXIT_LOCKED = 73
+
+
+def _write_marker(marker: Path, record: dict) -> None:
+    tmp = marker.with_name(f".{marker.name}.tmp-{os.getpid()}")
+    with open(tmp, "w") as handle:
+        json.dump(record, handle, indent=1)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, marker)
 
 
 def _legacy(prev_close: pd.Series, close: pd.Series, ratio) -> tuple[pd.Series, pd.Series]:
@@ -118,9 +128,11 @@ def main() -> int:
         bf.rebind_repo(Path(args.repo_root))
     cu.DELISTINGS = [*cu.DELISTINGS, *map(Path, args.delisting_table)]
     path = Path(args.panel) if args.panel else cu.PANEL
-    lock = cu._acquire_staging_lock(cu.STAGING) if causes else None
-    if causes and lock is None:
-        print("another writer holds the staging lock; nothing changed")
+    # the supervisor's lock keeps the chain and the coverage guard out, the staging
+    # lock the 16:30 top-up; both are released when the process ends
+    locks = [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)] if causes else []
+    if None in locks:
+        print("another writer of the panel is running; nothing changed")
         return EXIT_LOCKED
 
     panel_sha = sha256_file(path)
@@ -130,6 +142,10 @@ def main() -> int:
     changes, kept, checked = differences(panel, gaps[gaps["classification"] == GAP_UNEXPLAINED])
     out = Path(args.report_dir)
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        stored_rule = cu.window_limit_rule()
+    except cu.LimitRulePending:
+        stored_rule = "pending"
     changes.to_csv(out / "changes.csv", index=False)
     kept.to_csv(out / "kept_as_stored.csv", index=False)
 
@@ -140,7 +156,7 @@ def main() -> int:
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "panel": str(path), "panel_sha256": panel_sha, "rows_checked": checked,
         "window": [str(cu.COHORT_START.date()), str(panel["trade_date"].max().date())],
-        "stored_rule": cu.window_limit_rule(), "changes": len(changes),
+        "stored_rule": stored_rule, "changes": len(changes),
         "rows_changed": int(len(changes.drop_duplicates(["symbol", "trade_date"]))),
         "by_cause": {cause: counts(own) for cause, own in changes.groupby("cause")},
         "last_change_by_cause": {c: str(d.date()) for c, d in
@@ -154,14 +170,20 @@ def main() -> int:
             keyed.loc[pd.MultiIndex.from_frame(own[["symbol", "trade_date"]]), flag] = \
                 own["after"].to_numpy()
         tail = keyed.reset_index().sort_values(["trade_date", "symbol"])
-        summary["output_sha256"] = write_version(
-            cu.PANEL, cu.PANEL, start, tail, source_sha=panel_sha,
-            added=applied.iloc[:0], changed=applied)
         marker = cu.PANEL.parent / "limit_rule.json"
-        tmp = marker.with_name(f".{marker.name}.tmp-{os.getpid()}")
-        tmp.write_text(json.dumps({"rule": cu.HALF_UP, **summary}, indent=1))
-        os.replace(tmp, marker)
-        lock.close()
+        earlier = marker.read_text() if marker.exists() else None
+        _write_marker(marker, {"rule": cu.HALF_UP, "pending": True, "source_sha256": panel_sha})
+        try:
+            summary["output_sha256"] = write_version(
+                cu.PANEL, cu.PANEL, start, tail, source_sha=panel_sha,
+                added=applied.iloc[:0], changed=applied)
+        except Exception:
+            if sha256_file(cu.PANEL) == panel_sha:         # refused: the panel is as it was
+                marker.unlink() if earlier is None else marker.write_text(earlier)
+            raise
+        _write_marker(marker, {"rule": cu.HALF_UP, **summary})
+        for lock in locks:
+            lock.close()
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     return 0

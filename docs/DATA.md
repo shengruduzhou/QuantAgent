@@ -241,7 +241,8 @@ U0 面板的 2,930 个缺口 100% 命中登记；深市 2024-01→08 的 1,235 �
 其余 5 只中 4 只的停牌早于抓取起点）；两市声称停牌的日子里都是 0 根有成交的 bar。`www.szse.cn`
 在约 100 次请求（2 次/秒）后拒绝本机，至 2026-12-23 00:32 未恢复，所以现有 FRESH 窗的深市区间
 只来自当天逐只查询的 15 只证券，不是全市场读取。限速已改为 2.5 秒/次，遇拒绝即停、
-次日续读。
+次日续读；每次运行每个交易所最多新读 3 个月（`--months-per-run`），积压分几天补完。同一拒绝也让
+2026-12-23 06:00 的 ST 登记刷新失败、追数中止。
 
 **停牌证据目录的契约**（`session_gaps.load_suspension_evidence`，按强度排序，先命中者为准）：
 每个来源一个目录，含 `suspension_intervals.parquet`（`symbol, effective_start,
@@ -265,7 +266,8 @@ effective_end`（含）`, suspension_reason, evidence` + 出处列）和 `covere
 算出，多为主板 ST 在 2026-07-06 改为 10% 后仍按 5%，或 ST 状态事后更正而标志未重算（虚增跌停 358、涨停 203）。
 收盘价在涨跌幅之外的行（整理期首日无涨跌幅、除权日）和未解释空洞后的第一行保持原值并列出。
 应用前所有写入者（含 `update_market_panel_daily.py`）沿用旧舍入，窗口内口径一致，`limit_rule` 写在各自报告里；`--apply` 写面板的同时写
-`limit_rule.json`，此后所有写入者一起改用四舍五入。
+`limit_rule.json`，此后所有写入者一起改用四舍五入。替换面板期间该文件标 `pending`：若中途被打断，
+所有写入者拒绝写入，直到同一命令重跑完成。
 
 v7 silver 面板同样只保留成交日。FRESH 账簿用 `quantagent.data.ashare.session_gaps`
 把开市日缺 bar 分为 `SUSPENDED`（命中带日期停牌区间）/`DELISTED`（带日期退市**当日**及之后：361 个退市日无一成交）/

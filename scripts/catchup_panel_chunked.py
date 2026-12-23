@@ -46,6 +46,7 @@ from quantagent.quant_math.ashare import board_price_limit_vector  # noqa: E402
 
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 STAGING = PANEL.parent / "_staging_catchup"
+SUPERVISOR_LOCK = REPO / "runtime/paper/fresh_blind/.catchup_supervisor.lock"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
 MASTER = REPO / "runtime/data/u0/security_master.parquet"
 DELISTINGS = [REPO / "runtime/data/u0/pit/delisting_intervals.parquet",
@@ -134,16 +135,26 @@ def require_window_coverage(
 HALF_UP, LEGACY_ROUNDING = "half_up", "legacy_half_even"
 
 
+class LimitRulePending(RuntimeError):
+    """A recomputation of the limit flags did not finish; no writer may add rows."""
+
+
 def window_limit_rule(panel: Path | None = None) -> str:
     """Rounding of the limit prices behind the panel's stored limit flags.
 
     The old code rounded half-to-even instead of 四舍五入. The stored window is
     recomputed in one step (``recompute_limit_flags.py --apply``), which leaves
     ``limit_rule.json`` beside the panel; until then every writer keeps the old
-    rule, so the window never mixes two.
+    rule, so the window never mixes two. While that step is unfinished, nobody
+    can tell which rule the stored flags follow.
     """
     marker = (panel or PANEL).parent / "limit_rule.json"
-    return json.loads(marker.read_text())["rule"] if marker.exists() else LEGACY_ROUNDING
+    if not marker.exists():
+        return LEGACY_ROUNDING
+    record = json.loads(marker.read_text())
+    if record.get("pending"):
+        raise LimitRulePending(f"{marker}: recompute_limit_flags.py --apply was interrupted; run it again")
+    return record["rule"]
 
 
 def tradability_flags(target: pd.DataFrame, rule: str | None = None) -> pd.DataFrame:
@@ -273,7 +284,12 @@ def _acquire_staging_lock(staging: Path):
     """Single writer for the staging directory (the 16:30 fresh_blind_daily top-up
     and the 06:00 supervisor both run this script)."""
     staging.mkdir(exist_ok=True)
-    handle = open(staging / ".catchup.lock", "w")
+    return try_lock(staging / ".catchup.lock")
+
+
+def try_lock(path: Path):
+    """The open handle that holds the lock, or None if another process has it."""
+    handle = open(path, "a")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

@@ -120,7 +120,7 @@ def test_an_unreachable_exchange_keeps_its_intervals_and_does_not_hide_the_other
     monkeypatch.setattr(eh, "FETCH", {
         "SZSE": refused, "SSE": lambda c, lo, hi: [_ss("600193", "20260630", "20260703")]})
     code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
-                                            max_minutes=5))
+                                            max_minutes=5, months_per_run=99))
     assert code == pit.EXIT_SUSPENSION_PARTIAL and len(calls) == 1      # no hammering
     intervals, covered = load_suspension_evidence([tmp_path])
     assert set(intervals["symbol"]) == {"000016.SZ", "600193.SH"}
@@ -140,8 +140,9 @@ def _halts(tmp_path, monkeypatch, szse, sse=None, now=None, **options):
         "SZSE": szse, "SSE": sse or (lambda c, lo, hi: [_ss("600193", "20260630", "20260703")])})
     if now:
         monkeypatch.setattr(pit, "_now", lambda: now)
-    code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
-                                            max_minutes=5, **options))
+    code = pit.cmd_halts(argparse.Namespace(**{
+        "out_dir": str(tmp_path), "start": "2026-04-01", "max_minutes": 5, "months_per_run": 99,
+        **options}))
     return code, json.loads((tmp_path / "suspension_manifest.json").read_text())
 
 
@@ -365,6 +366,21 @@ def test_the_register_client_stays_on_its_host_and_caps_the_size(server) -> None
     big = client.get_json(server + "/big")
     assert not big.ok and big.retry_class == RETRY_PERMANENT and "1000 bytes" in big.error
     assert HttpClient(max_attempts=1).get_json(server + "/away").payload == [1]   # default unchanged
+
+
+def test_a_long_backlog_is_read_over_several_runs(tmp_path, monkeypatch) -> None:
+    """www.szse.cn refused this machine after about 100 requests in one evening."""
+    asked = []
+
+    def szse(client, lo, hi):
+        asked.append(lo[:7])
+        return [_sz("000016", f"{lo[:7]}-08 开市", f"{lo[:7]}-10 开市")]
+    _known(tmp_path, "000019")                                    # what the table held before
+    runs = [_halts(tmp_path, monkeypatch, szse, now="2026-09-20T10:00:00+00:00", months_per_run=2)
+            for _ in range(2)]
+    assert asked == ["2026-04", "2026-05", "2026-06", "2026-07"]  # no month is asked twice
+    assert all(code for code, _ in runs) and "next run continues" in runs[-1][1]["errors"][0]
+    assert set(_szse_rows(tmp_path)["symbol"]) == {"000019.SZ"}   # nothing half-read is published
 
 
 def test_halt_registers_are_read_over_https_with_the_strict_client(tmp_path, monkeypatch) -> None:

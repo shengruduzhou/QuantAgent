@@ -26,6 +26,7 @@ healthcheck.log. NO candidate performance is read or printed here.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -87,10 +88,16 @@ def check(check_id: str, title: str, fail=(), warn=(), **evidence) -> dict:
 
 
 def daily_records() -> list[dict]:
-    """The last ``daily_run`` record of every run date, oldest first."""
+    """The last ``daily_run`` record of every run date, oldest first.
+
+    A line that cannot be read is skipped here; ``verify_chain`` reports it.
+    """
     if not LEDGER.exists():
         return []
-    lines = [json.loads(x) for x in LEDGER.read_text().strip().splitlines()]
+    lines = []
+    for line in LEDGER.read_text().strip().splitlines():
+        with contextlib.suppress(ValueError):
+            lines.append(json.loads(line))
     last = {r["run_date"]: r for r in lines if r.get("kind") == "daily_run"}
     return [last[day] for day in sorted(last)]
 

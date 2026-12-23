@@ -71,6 +71,7 @@ BOOKS = ("S1", "S2", "S3")
 # without the rule: set this to () and recompute, every run starts at FRESH_START.
 EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3")
 DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
+MAX_NOTICE_SILENCE = pd.Timedelta(days=45)      # longest gap between notices since 2018: 43 days
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
               "S3_L1_D1_regime_w05", "S4_RW1_4state"]
 
@@ -92,17 +93,21 @@ def get_key() -> bytes:
     return KEY_PATH.read_bytes()
 
 
+def ledger_head() -> str:
+    """Hash of the newest ledger record; a torn last line raises."""
+    lines = LEDGER.read_text().strip().splitlines() if LEDGER.exists() else []
+    return json.loads(lines[-1])["record_hash"] if lines else "GENESIS"
+
+
 def ledger_append(record: dict) -> str:
-    prev = "GENESIS"
-    if LEDGER.exists():
-        lines = LEDGER.read_text().strip().splitlines()
-        if lines:
-            prev = json.loads(lines[-1])["record_hash"]
+    prev = ledger_head()
     record["prev_hash"] = prev
     payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
     record["record_hash"] = sha((prev + payload).encode())
     with open(LEDGER, "a") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
     return record["record_hash"]
 
 
@@ -446,10 +451,16 @@ def delisting_period_rows(scored: pd.DataFrame) -> tuple[np.ndarray, dict]:
     periods = load_delisting_periods(DELISTING_PERIOD_EVENTS, dated)
     mask = in_delisting_period(scored, periods)
     first, last = scored["trade_date"].min(), scored["trade_date"].max()
+    # The 06:00 refresh builds this file before it publishes the ST table without which
+    # the panel gets no new session, so in the chain the notices are never behind.
+    newest = pd.to_datetime(pd.read_parquet(
+        DELISTING_PERIOD_EVENTS, columns=["announcement_date"])["announcement_date"]).max()
+    if last - newest > MAX_NOTICE_SILENCE:
+        raise ValueError(f"newest notice {newest:%Y-%m-%d} is too old for signals to {last:%Y-%m-%d}")
     names = set(scored["symbol"])
     gone = [] if dated is None else sorted(
         s for s, day in dated.items() if s in names and first < day <= last)
-    return mask, {"names": sorted(set(scored.loc[mask, "symbol"])),
+    return mask, {"names": sorted(set(scored.loc[mask, "symbol"])), "newest_notice": f"{newest:%Y-%m-%d}",
                   # eligible until their last bar: no dated notice of a delisting period
                   "delisted_without_period_evidence": sorted(set(gone) - set(periods["symbol"]))}
 
@@ -526,6 +537,7 @@ def main() -> int:
     os.chdir(REPO)  # cron-safe: all repo-relative paths resolve regardless of caller cwd
     ensure_tree()
     get_key()  # ensure key exists with 600 before any performance is produced
+    ledger_head()  # a damaged ledger stops the run before it publishes anything
     today = datetime.now().strftime("%Y-%m-%d")
 
     steps = {"data": step_update_data(args.dry_run)}
@@ -546,9 +558,13 @@ def main() -> int:
     # the files of a day always belong to its latest ledger record: an earlier
     # success must not stand beside a later failure
     books = steps["weights"].get("books") or {}
-    steps["weights"]["retired_outputs"] = [
-        name for cand in BOOKS if (books.get(cand) or {}).get("status") != "OK"
-        and (name := retire_outputs(today, cand))]
+    steps["weights"]["retired_outputs"] = retired = []
+    for cand in BOOKS:
+        if (books.get(cand) or {}).get("status") != "OK":
+            try:
+                retired += filter(None, [retire_outputs(today, cand)])
+            except OSError as exc:                   # the run is a failure already; record it
+                retired.append(f"{cand} NOT RETIRED: {exc}")
     steps["risk_gates"] = {"status": steps["weights"]["status"] if steps["weights"]["status"] != "OK"
                            else "OK"}
     steps["fills"] = {"status": steps["weights"]["status"]}
@@ -582,8 +598,8 @@ def main() -> int:
         "candidates": CANDIDATES,
         "blinding": "performance encrypted; no candidate-level numbers in this record",
     }
-    (ROOT / "daily" / f"{today}_health.json").write_text(json.dumps({**health, "steps": steps}, indent=2))
     h = ledger_append({"ts": datetime.now().isoformat(), "kind": "daily_run", **health})
+    (ROOT / "daily" / f"{today}_health.json").write_text(json.dumps({**health, "steps": steps}, indent=2))
     print(json.dumps(health, indent=2))
     print("ledger record:", h[:16])
     return 0 if health["failed_job_count"] == 0 else 1

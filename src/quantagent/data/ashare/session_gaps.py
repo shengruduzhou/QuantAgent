@@ -410,19 +410,23 @@ def load_delisting_periods(events_path: Any, delisting_dates: pd.Series | None) 
     SZSE and BSE), published on or before the first session of the period. The end
     is the dated delisting, exclusive; without one the period is still running. A
     name without such a notice has no row: most delistings below one yuan or by
-    merger have no delisting period at all.
+    merger have no delisting period at all. A notice that is late or whose first day
+    could not be read counts from its publication. No notice at all is missing
+    evidence, not a market without delistings.
     """
     from quantagent.data.ashare.st_announcements import DELIST_PERIOD, consolidate_delist_period
 
     events = consolidate_delist_period(pd.read_parquet(events_path))
-    events = events[events["event"].eq(DELIST_PERIOD) & events["effective_date"].notna()]
+    events = events[events["event"].eq(DELIST_PERIOD)]
+    if events.empty:
+        raise SessionGapError(f"no delisting-period notice in {events_path}: who is eligible is unknown")
+    notice = pd.to_datetime(events["announcement_date"]).dt.normalize()
+    first_day = pd.to_datetime(events["effective_date"]).dt.normalize()
     out = pd.DataFrame({
         "symbol": events["symbol"].astype(str),
-        "effective_start": pd.to_datetime(events["effective_date"]).dt.normalize(),
-        "available_at": pd.to_datetime(events["announcement_date"]).dt.normalize(),
+        "effective_start": first_day.where(first_day >= notice, notice),
+        "available_at": notice,
         "evidence_id": events["announcement_id"].astype(str)}).reset_index(drop=True)
-    if (out["available_at"] > out["effective_start"]).any():
-        raise SessionGapError("a delisting-period notice is dated after the period it starts")
     dates = {} if delisting_dates is None else {
         str(k): sorted(pd.to_datetime(g)) for k, g in delisting_dates.groupby(level=0)}
     out["effective_end"] = pd.to_datetime([
