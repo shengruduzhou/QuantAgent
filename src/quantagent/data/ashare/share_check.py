@@ -13,28 +13,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quantagent.data.ashare.share_capital import shares_asof
+
 ABOVE = "ABOVE_TOTAL_SHARES"
 WITHIN = "WITHIN_TOTAL_SHARES"
 UNCHECKED = "UNCHECKED"
 
 
 def total_shares_on(rows: pd.DataFrame, history: pd.DataFrame) -> pd.Series:
-    """Total shares in force and disclosed by each row's trade date; NaN when unknown.
-
-    Same as-of rule as ``share_capital.shares_asof`` on cycle33/risk-model: use that
-    once it is merged. A late filing about an older date never replaces a newer count.
-    """
-    known = history[history["quality_status"].eq("OK") & history["total_shares"].gt(0)]
-    known = known.sort_values(["symbol", "available_at", "effective_date", "notice_date"], kind="mergesort")
-    known = known[known["effective_date"].eq(known.groupby("symbol")["effective_date"].cummax())]
-    known = known.drop_duplicates(["symbol", "available_at"], keep="last")
-    left = pd.DataFrame({"symbol": rows["symbol"].astype(str).to_numpy(), "row": np.arange(len(rows)),
-                         "day": pd.to_datetime(rows["trade_date"]).astype("datetime64[ns]").to_numpy()})
-    right = pd.DataFrame({"symbol": known["symbol"].astype(str), "total": known["total_shares"],
-                          "day": known["available_at"].astype("datetime64[ns]")})
-    found = pd.merge_asof(left.sort_values("day", kind="mergesort"), right.sort_values("day", kind="mergesort"),
-                          on="day", by="symbol")
-    return pd.Series(found.sort_values("row")["total"].to_numpy(), index=rows.index)
+    """Total shares in force and disclosed by each row's trade date; NaN when unknown."""
+    days, symbols = pd.to_datetime(rows["trade_date"]), rows["symbol"].astype(str)
+    dates, names = pd.DatetimeIndex(days.unique()).sort_values(), pd.Index(symbols.unique())
+    table = shares_asof(history, dates, names, "total_shares")
+    return pd.Series(table[dates.get_indexer(days), names.get_indexer(symbols)], index=rows.index)
 
 
 def check_volume(rows: pd.DataFrame, history: pd.DataFrame) -> pd.Series:
