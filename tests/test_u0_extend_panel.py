@@ -824,3 +824,6 @@ def test_the_share_count_in_force_on_the_day_is_used():
                          "trade_date": pd.to_datetime(["2021-05-31", "2021-06-01", "2022-06-01", "2019-12-31", "2022-01-01"])})
     assert check_volume(rows, history).tolist() == [
         "ABOVE_TOTAL_SHARES", "WITHIN_TOTAL_SHARES", "WITHIN_TOTAL_SHARES", "UNCHECKED", "UNCHECKED"]
+    undated = rows.assign(trade_date=rows["trade_date"].where(rows["trade_date"].ne("2021-05-31")))
+    assert check_volume(undated, history).tolist()[0] == "UNCHECKED"
+    assert set(check_volume(rows.assign(trade_date=pd.NaT), history)) == {"UNCHECKED"}

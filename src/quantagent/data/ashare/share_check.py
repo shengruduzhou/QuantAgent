@@ -23,8 +23,9 @@ UNCHECKED = "UNCHECKED"
 def total_shares_on(rows: pd.DataFrame, history: pd.DataFrame) -> pd.Series:
     """Total shares in force and disclosed by each row's trade date; NaN when unknown."""
     days, symbols = pd.to_datetime(rows["trade_date"]), rows["symbol"].astype(str)
-    dates, names = pd.DatetimeIndex(days.unique()).sort_values(), pd.Index(symbols.unique())
-    table = shares_asof(history, dates, names, "total_shares")
+    dates, names = pd.DatetimeIndex(days.dropna().unique()).sort_values(), pd.Index(symbols.unique())
+    # Position -1, a row without a date, is the added row of unknowns.
+    table = np.vstack([shares_asof(history, dates, names, "total_shares"), np.full(len(names), np.nan)])
     return pd.Series(table[dates.get_indexer(days), names.get_indexer(symbols)], index=rows.index)
 
 
