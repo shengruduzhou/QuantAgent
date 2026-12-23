@@ -714,6 +714,23 @@ def test_a_read_that_lost_changes_judges_nothing(market):
     assert set(market.journal()["quality_status"]) == {rule.UNCOMPARED}
 
 
+def test_the_replay_withholds_what_the_name_list_denies(market, monkeypatch, tmp_path):
+    """The measurement judges the same rows the daily command would publish."""
+    replay = importlib.import_module("u0_st_sz_backup_replay")
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00", extra=[("000002", "2026-12-23", "万科", "ST万科")])
+    market.notice("000002.SZ", "2026-12-24", "关于公司股票被实施其他风险警示的公告")          # one day late
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={"000002.SZ": "ST万科"})
+    market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24", names={"000002.SZ": "ST万科"})
+    monkeypatch.setattr(market.st31, "_git", lambda *args: "")
+    monkeypatch.setattr("sys.argv", ["replay", "--output", str(tmp_path / "out"), "--variants", "rule"])
+    assert replay.main() == 0
+    report = json.loads((tmp_path / "out/replay.json").read_text())["variants"]["rule"]
+    listed = {day: v for day, v in report["sessions"].items() if v["name_list"]}
+    assert list(listed) == ["2026-12-22", "2026-12-23", "2026-12-24"]
+    assert listed["2026-12-23"]["no_row_securities"] == ["000002.SZ"] and listed["2026-12-23"]["changes_unknown"] == 1
+    assert report["parts"]["all"]["wrong_rows"] == 0 and report["parts"]["all"]["rows"] == 3 * len(report["sessions"])
+
+
 # --- the health record --------------------------------------------------------
 
 @pytest.fixture()

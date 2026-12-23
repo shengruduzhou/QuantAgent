@@ -69,7 +69,7 @@ def replay_runs(calendar, last, covered, *, variant: str = "rule") -> tuple[dict
         # condition 2: a list taken after the pre-open of the session
         listed[session] = rule.list_marks(lists, session, calendar) if lists["taken"].ge(
             session + rule.PRE_OPEN).any() else None
-        print(variant, session.date(), "list" if listed[session] else "no list", flush=True)
+        print(variant, session.date(), "no list" if listed[session] is None else "list", flush=True)
     return runs, listed
 
 
