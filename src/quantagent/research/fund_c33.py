@@ -8,7 +8,7 @@ It never reads a later price: ``Market`` carries the signal days only.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -132,5 +132,111 @@ def panel_keys(market: Market) -> pd.DataFrame:
                          "market_value": market.cap[row, column]})
 
 
-__all__ = ["EARLY", "ITEMS", "LAST_DAY", "MAIN", "Market", "Sample", "build_market", "guard", "load_market",
-           "panel_keys", "signal_days", "replace"]
+
+def on_grid(market: Market, panel: pd.DataFrame, columns) -> dict[str, np.ndarray]:
+    """Panel columns as (signal, name) arrays; a row that is not in the panel is missing."""
+    row, column = market.signals.get_indexer(panel["trade_date"]), market.symbols.get_indexer(panel["symbol"])
+    ok = (row >= 0) & (column >= 0)
+    if panel.loc[ok].duplicated(["trade_date", "symbol"]).any():
+        raise ValueError("two panel rows for one name and day")
+    out = {}
+    for name in columns:
+        out[name] = np.full(market.cap.shape, np.nan)
+        out[name][row[ok], column[ok]] = panel[name].to_numpy(float)[ok]
+    return out
+
+
+def cells(industry: np.ndarray, cap: np.ndarray, use: np.ndarray, groups: int = SIZE_GROUPS) -> np.ndarray:
+    """Section 4.2: industry x market value; min(groups, n // 15) equal groups, at least one. -1 = not used."""
+    out, number = np.full(len(industry), -1), 0
+    for code in np.unique(industry[use]):
+        names = np.flatnonzero(use & (industry == code))
+        names = names[np.argsort(cap[names], kind="stable")]
+        for part in np.array_split(names, max(1, min(groups, len(names) // MIN_CELL))):
+            out[part] = number
+            number += 1
+    return out
+
+
+def composite(items: np.ndarray, cell: np.ndarray) -> np.ndarray:
+    """Section 2: the mean of ``(rank - 0.5) / n - 0.5`` within the cell over the items a name has.
+
+    Rounded to 12 decimals: equal sums of ranks must be equal numbers for the tie rule to apply.
+    """
+    data = pd.DataFrame(np.where(cell >= 0, items, np.nan).T)
+    groups = data.groupby(cell)
+    ranks = (groups.rank() - 0.5) / groups.transform("count") - 0.5
+    return np.round(ranks.mean(axis=1).to_numpy(), 12)
+
+
+def select(cell: np.ndarray, score: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """Section 4.3: the top fifth of every cell; a held name stays while it is in the top two fifths.
+
+    ``held`` is the list of the previous signal. Equal scores are ordered by symbol, which is
+    the order of the columns.
+    """
+    chosen = []
+    for number in range(cell.max() + 1):
+        names = np.flatnonzero(cell == number)
+        names = names[np.argsort(-score[names], kind="stable")]
+        take, zone = max(1, (SELECT * len(names) + 5) // 10), (KEEP * len(names) + 5) // 10
+        stays = [n for n in names[:zone] if held[n]]
+        chosen += (stays + [n for n in names if n not in stays])[:take]
+    return np.sort(np.array(chosen, dtype=int))
+
+
+@dataclass(frozen=True)
+class Books:
+    """What the evaluator receives: for each signal the selected names, and every name of the universe."""
+
+    use: np.ndarray                            # eligible and scored
+    cell: np.ndarray
+    score: np.ndarray
+    chosen: np.ndarray
+    items_held: np.ndarray                     # number of items behind each score
+
+    def names(self, market: Market, which: str, days: pd.DatetimeIndex | None = None) -> pd.DataFrame:
+        row, column = np.nonzero(self.chosen if which == "strategy" else self.use)
+        return pd.DataFrame({"trade_date": (market.signals if days is None else days)[row],
+                             "symbol": market.symbols[column]})
+
+
+def build_books(market: Market, items: dict[str, np.ndarray], *, within: np.ndarray | None = None,
+                groups: int = SIZE_GROUPS, upper_half: bool = False) -> Books:
+    """Sections 2 and 4. ``within``, ``groups`` and ``upper_half`` serve the secondary runs only."""
+    stack = np.stack([items[name] for name in items])
+    count = np.isfinite(stack).sum(axis=0)
+    use = market.eligible & (count >= MIN_ITEMS)
+    if within is not None:
+        use &= within
+    if upper_half:
+        middle = np.nanmedian(np.where(use, market.cap, np.nan), axis=1)
+        use &= market.cap >= middle[:, None]
+    cell, score, chosen = np.full(use.shape, -1), np.full(use.shape, np.nan), np.zeros(use.shape, bool)
+    held = np.zeros(use.shape[1], bool)
+    for t in range(len(use)):
+        if not use[t].any():
+            raise ValueError(f"no scored name on {market.signals[t].date()}")
+        cell[t] = cells(market.industry[t], market.cap[t], use[t], groups)
+        score[t] = composite(stack[:, t], cell[t])
+        chosen[t, select(cell[t], score[t], held)] = True
+        held = chosen[t]
+    return Books(use, cell, score, chosen, np.where(use, count, 0))
+
+
+def placebo_items(market: Market, seed: int, missing: float = 0.045) -> dict[str, np.ndarray]:
+    """Random persistent items with whole quarters missing. No characteristic is read."""
+    g = np.random.default_rng(seed)
+    state = g.standard_normal((len(ITEMS), len(market.symbols)))
+    quarter, absent, out = None, None, {name: np.full(market.cap.shape, np.nan) for name in ITEMS}
+    for t, day in enumerate(market.signals):
+        if quarter != (quarter := day.to_period("Q")):
+            state = 0.72 * state + np.sqrt(1 - 0.72 ** 2) * g.standard_normal(state.shape)
+            absent = g.random(len(market.symbols)) < missing
+        for k, name in enumerate(ITEMS):
+            out[name][t] = np.where(absent, np.nan, state[k])
+    return out
+
+
+__all__ = ["Books", "EARLY", "ITEMS", "LAST_DAY", "MAIN", "Market", "Sample", "build_books", "build_market", "cells",
+           "composite", "guard", "load_market", "on_grid", "panel_keys", "placebo_items", "select", "signal_days"]
