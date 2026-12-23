@@ -35,7 +35,7 @@ def _changed(column, value, days=(DAY,), name="600005.SH", **other):
 
 
 def test_each_rule_of_the_universe_removes_a_name():
-    base = data.NAMES[80]
+    base = sorted(data.NAMES)[100]
     before = pd.bdate_range(end=DAY, periods=20)
     assert _changed("is_st", False, name=base)
     assert not _changed("is_st", True, name=base)

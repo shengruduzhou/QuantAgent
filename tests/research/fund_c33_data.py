@@ -30,9 +30,10 @@ def industry() -> pd.DataFrame:
 
 
 def shares() -> pd.DataFrame:
+    """Market value rises with the symbol, which is the column order of ``Market``."""
     return pd.DataFrame({"symbol": NAMES, "effective_date": pd.Timestamp("2015-01-05"), "notice_date": pd.Timestamp("2015-01-05"),
                          "available_at": pd.Timestamp("2015-01-05"), "quality_status": "OK",
-                         "total_shares": 1e8 * (1 + np.arange(len(NAMES), dtype=float))})
+                         "total_shares": [1e8 * (1 + sorted(NAMES).index(name)) for name in NAMES]})
 
 
 def market(f: pd.DataFrame | None = None, **other) -> R.Market:

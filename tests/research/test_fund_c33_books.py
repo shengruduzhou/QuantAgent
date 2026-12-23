@@ -103,7 +103,7 @@ def test_equal_rank_sums_are_equal_scores():
 def test_books_use_scored_names_only_and_carry_the_previous_list():
     m = data.market()
     items = R.placebo_items(m, 5, missing=0.1)
-    lone = m.symbols.get_loc(data.NAMES[80])
+    lone = m.symbols.get_loc(sorted(data.NAMES)[100])
     items["roe_q"][:, lone] = items["roa_change_4q"][:, lone] = np.nan          # one item is not enough
     b = R.build_books(m, items)
     assert not b.use[:, lone].any() and (b.use <= m.eligible).all() and (b.chosen <= b.use).all()
