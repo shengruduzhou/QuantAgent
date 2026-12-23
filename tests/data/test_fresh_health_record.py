@@ -214,6 +214,7 @@ def _run_main(health, monkeypatch, integrity=()):
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
+    monkeypatch.setattr(health, "eod_snapshot_check", lambda: health.check("eod_snapshot", "x"))
     monkeypatch.setattr(health, "calendar_check", lambda today: (
         health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry"}))
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
@@ -359,7 +360,7 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
                             "evidence"}
     assert {"ledger_chain", "daily_run_recent", "daily_run", "candidate_S1", "panel_freshness",
             "panel_integrity", "fidelity_certificate", "trading_calendar",
-            "exchange_evidence", "st_register"} == {c["id"] for c in out["checks"]}
+            "exchange_evidence", "st_register", "eod_snapshot"} == {c["id"] for c in out["checks"]}
     code, out = _run_main(health, monkeypatch, ["PANEL_INTERIOR_HOLES_UNEXPLAINED 1"])
     assert code == 1 and out["overall"] == "FAIL"
     assert "PANEL_INTERIOR_HOLES_UNEXPLAINED 1" in health.ALERT.read_text()

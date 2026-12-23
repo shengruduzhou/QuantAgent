@@ -13,10 +13,12 @@ overwritten by the file, and nothing here is ever logged.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _LOADED = False
+_CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|COOKIE", re.IGNORECASE)
 
 
 def repo_root() -> Path:
@@ -58,3 +60,18 @@ def require(name: str, hint: str = "") -> str:
         suffix = f" {hint}" if hint else ""
         raise RuntimeError(f"required environment variable {name} is not set.{suffix}")
     return value
+
+
+def redact(text: object) -> str:
+    """``text`` without the value of any credential in the environment.
+
+    Vendor errors can quote the request they rejected (a key with a trailing
+    carriage return came back inside "Illegal header value"). Redact before
+    truncating: half a key is still a leak.
+    """
+    out = str(text)
+    values = {(value.strip(), name) for name, value in os.environ.items()
+              if _CREDENTIAL_NAME.search(name) and len(value.strip()) >= 6}
+    for value, name in sorted(values, key=lambda item: -len(item[0])):
+        out = out.replace(value, f"[{name}]")
+    return out

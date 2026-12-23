@@ -41,6 +41,8 @@
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
+收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行。
+
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
 
 ### 健康记录 / Health record（`runtime/paper/fresh_blind/health.json`，`fresh_health/1`）
@@ -59,7 +61,7 @@
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
-`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`st_register`；补救运行过时另有
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`st_register`、`eod_snapshot`；补救运行过时另有
 `auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
 
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
@@ -87,11 +89,11 @@
 runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个
 自然日，不追溯改写七日证书。
 
-**重算涨跌停标志（人工决定后才运行；会改变盲测账户可成交的范围）。** 避开 06:00 链；先不带 `--apply` 看报告：
+**重算涨跌停标志（人工决定后才运行；会改变盲测账户可成交的范围）。** 2026-12-23 已应用一次（D-F5）。ST 状态若再次事后更正，
+按旧涨跌幅写入的标志会重新出现：先不带 `--apply` 看报告，登记决定后再应用。它与 06:00 链互斥，链在运行时以 73 退出。
 
 ```bash
-AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding       # 只改舍入
-AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band  # 连同错误涨跌幅
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band
 ```
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
