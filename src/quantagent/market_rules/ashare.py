@@ -41,6 +41,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Any
 
+import numpy as np
+
 # ---------------------------------------------------------------------------
 # Boards
 # ---------------------------------------------------------------------------
@@ -160,8 +162,24 @@ def _as_date(value: Any) -> date | None:
         return None
 
 
+def half_up_cents(value: Any) -> np.ndarray:
+    """CNY prices as whole cents, rounded 四舍五入 like the exchanges' price limits.
+
+    ``round`` is half-to-even on binary floats: it puts the 10% limit-down price
+    of a 2.05 close at 1.84, the exchange at 1.85.
+    """
+    return np.floor(np.asarray(value, dtype=float) * 100.0 + 0.5 + 1e-6)
+
+
+def limit_price_cents(previous_close: Any, ratio: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Limit-up and limit-down prices in cents (NaN without a previous close)."""
+    reference = np.asarray(previous_close, dtype=float)
+    band = np.asarray(ratio, dtype=float)
+    return half_up_cents(reference * (1.0 + band)), half_up_cents(reference * (1.0 - band))
+
+
 def _round_tick(value: float) -> float:
-    return round(value + 1e-12, 2)
+    return float(half_up_cents(value)) / 100.0
 
 
 def exchange_board_for_symbol(symbol: str) -> str:

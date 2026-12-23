@@ -26,6 +26,7 @@ healthcheck.log. NO candidate performance is read or printed here.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -87,10 +88,16 @@ def check(check_id: str, title: str, fail=(), warn=(), **evidence) -> dict:
 
 
 def daily_records() -> list[dict]:
-    """The last ``daily_run`` record of every run date, oldest first."""
+    """The last ``daily_run`` record of every run date, oldest first.
+
+    A line that cannot be read is skipped here; ``verify_chain`` reports it.
+    """
     if not LEDGER.exists():
         return []
-    lines = [json.loads(x) for x in LEDGER.read_text().strip().splitlines()]
+    lines = []
+    for line in LEDGER.read_text().strip().splitlines():
+        with contextlib.suppress(ValueError):
+            lines.append(json.loads(line))
     last = {r["run_date"]: r for r in lines if r.get("kind") == "daily_run"}
     return [last[day] for day in sorted(last)]
 
@@ -140,16 +147,14 @@ def candidate_checks(records: list[dict]) -> list[dict]:
 
 
 def freshness_check(pmax: pd.Timestamp, lag: int, now=None) -> dict:
-    """Published sessions the panel lacks. The chain runs once a day before the
-    close, so one is normal in the evening; two mean a run did not deliver."""
+    """Published sessions the panel lacks (rule: ``calendar_notices``)."""
     title, fail, behind = "Panel is current", [], None
     try:
-        from quantagent.data.ashare.calendar_notices import last_published_session, require_covers
+        from quantagent.data.ashare.calendar_notices import (
+            MAX_SESSIONS_BEHIND, last_published_session, sessions_behind)
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
-        target = last_published_session(calendar, now)
-        sessions = require_covers(calendar, target)
-        behind = int(((sessions > pmax) & (sessions <= target)).sum())
-        if behind > 1:
+        target, behind = last_published_session(calendar, now), sessions_behind(calendar, pmax, now)
+        if behind > MAX_SESSIONS_BEHIND:
             fail.append(f"PANEL_STALE max={pmax.date()} {behind} sessions behind {target.date()}")
     except Exception as e:  # noqa: BLE001 - an unknown target is not "current"
         fail.append(f"PANEL_FRESHNESS_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
@@ -165,9 +170,13 @@ def calendar_check(today: date) -> tuple[dict, dict | None]:
         horizon = calendar_horizon(table, today)
     except Exception as e:  # noqa: BLE001 - no readable calendar stops every writer
         return check("trading_calendar", title, [f"CALENDAR_UNREADABLE {type(e).__name__}: {str(e)[:120]}"]), None
-    path = PIT / "trading_calendar_manifest.json"
-    manifest = json.loads(path.read_text()) if path.exists() else {}
     left, fail, warn = horizon["days_remaining"], [], []
+    try:
+        manifest = json.loads((PIT / "trading_calendar_manifest.json").read_text())
+    except (OSError, ValueError):
+        manifest = {}
+    if not manifest:         # then a conflict or a failed refresh would go unseen
+        warn.append("CALENDAR_MANIFEST_MISSING: the last calendar refresh is unknown")
     if left < CALENDAR_WARN_DAYS:
         (fail if left < CALENDAR_FAIL_DAYS else warn).append(
             f"CALENDAR_EXPIRES {horizon['last_session']} ({left} days)")

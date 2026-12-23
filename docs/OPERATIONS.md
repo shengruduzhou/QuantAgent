@@ -71,6 +71,33 @@
 - `trading_calendar`：剩余 < 30 天 WARN，< 10 天 FAIL；与新浪冲突 FAIL；10 天内的交易日仍只有国办通知支持 WARN。
 - `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
   天数从生效表的那次读取算起，不从被拒绝的读取算起。
+- `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
+
+**面板过期的口径。** 只数交易日（`calendar_notices.sessions_behind`）：缺 1 个已发布交易日正常，缺 2 个起
+runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个
+自然日，不追溯改写七日证书。
+
+**重算涨跌停标志（人工决定后才运行；会改变盲测账户可成交的范围）。** 避开 06:00 链；先不带 `--apply` 看报告：
+
+```bash
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding       # 只改舍入
+AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band  # 连同错误涨跌幅
+```
+
+**某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
+`fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
+账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。
+
+**接受一次被拒绝的登记变更（人工判断，不自动）。** `halts` / `delistings` 拒绝丢失、改期已知行，以及重开或延长
+已结束的停牌。确属更正（取消停牌、更正起始日、退市改期）时，先核对交易所公告，再逐行确认：
+
+```bash
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py halts --start 2026-04-01 --allow-network \
+  --accept-change 002808.SZ@2026-05-06 --reason "公告编号与依据"
+```
+
+日期取被拒绝行的**旧**起始日（错误信息里已给出）。只放行写明的行，其他矛盾照旧拒绝；旧行、新行、理由、时间写入
+manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零退出。
 - `WARN` 不写 `ALERT.txt`，不改变退出码。
 
 ## 2. 任务控制 / Job control（JobRunner）

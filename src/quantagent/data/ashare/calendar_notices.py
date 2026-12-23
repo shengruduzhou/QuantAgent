@@ -468,3 +468,16 @@ def last_published_session(calendar: pd.DataFrame, now: Any = None) -> pd.Timest
         now = now.tz_convert("Asia/Shanghai").tz_localize(None)
     sessions = require_covers(calendar, now)
     return sessions[sessions <= published_through(now)][-1]
+
+
+#: The chain fills the panel once a day before the close, so one published session
+#: may be missing in the evening; two mean a run did not deliver.
+MAX_SESSIONS_BEHIND = 1
+
+
+def sessions_behind(calendar: pd.DataFrame, newest: Any, now: Any = None) -> int:
+    """Published sessions after ``newest``. Calendar days would call a panel stale
+    in a long closure and current three sessions late in an ordinary week."""
+    target = last_published_session(calendar, now)
+    sessions = require_covers(calendar, target)
+    return int(((sessions > pd.Timestamp(newest)) & (sessions <= target)).sum())

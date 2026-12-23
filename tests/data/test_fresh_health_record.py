@@ -38,7 +38,8 @@ def _calendar(health, last="2027-12-31", quality="OK", **manifest):
     days = pd.bdate_range("2026-12-01", last).difference([pd.Timestamp("2027-01-01")])
     pd.DataFrame({"trade_date": days, "is_open": True, "quality_status": [
         "OK" if d.year == 2026 else quality for d in days]}).to_parquet(health.PIT / "trading_calendar.parquet")
-    (health.PIT / "trading_calendar_manifest.json").write_text(json.dumps(manifest))
+    (health.PIT / "trading_calendar_manifest.json").write_text(
+        json.dumps({"rows": len(days), **manifest}))
 
 
 def _record(day, order="OK", candidates=None, failed=0):
@@ -67,6 +68,16 @@ def test_calendar_conflict_and_overdue_confirmation(health) -> None:
     assert late["status"] == "WARN" and "CALENDAR_PROVISIONAL" in late["detail"][0]
     (health.PIT / "trading_calendar.parquet").unlink()
     assert health.calendar_check(TODAY)[0]["status"] == "FAIL"
+
+
+def test_a_calendar_without_its_manifest_is_not_ok(health) -> None:
+    _calendar(health)
+    assert health.calendar_check(TODAY)[0]["status"] == "OK"
+    path = health.PIT / "trading_calendar_manifest.json"
+    for text in ("{}", "", None):
+        path.unlink() if text is None else path.write_text(text)
+        one, _ = health.calendar_check(TODAY)
+        assert one["status"] == "WARN" and "CALENDAR_MANIFEST_MISSING" in one["detail"][0]
 
 
 def test_candidates_report_their_own_blockers_and_streaks(health) -> None:
@@ -157,9 +168,41 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert code == 0 and manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
     served["sh"] = ["600001"]
     code, manifest = run("2026-12-22T00:00:00+00:00")
-    assert code != 0 and manifest["refused"]
+    assert code != 0 and "600002.SH@2020-01-02 missing" in manifest["refused"]
     assert manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 3
+    args.accept_change, args.reason = ["600002.SH@2020-01-02"], "delisting withdrawn"
+    code, manifest = run("2026-12-23T00:00:00+00:00")
+    assert code == 0 and manifest["refused"] is None
+    assert [(c["symbol"], c["reason"], c["new"]) for c in manifest["acknowledged"]] == [
+        ("600002.SH", "delisting withdrawn", None)]
+    assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
+
+
+def test_a_known_delisting_may_not_vanish_or_move() -> None:
+    import scripts.u0_pit_intervals as pit
+
+    def table(**days):
+        return pd.DataFrame({"symbol": list(days), "effective_start": list(days.values())})
+    old = table(A="2020-01-02", B="2020-01-03")
+    assert pit.delisting_changes(old, table(A="2020-01-02", B="2020-01-03", C="2020-01-06")) == []
+    lost, = pit.delisting_changes(old, table(A="2020-01-02"))
+    assert (lost["symbol"], lost["problem"]) == ("B", "missing")
+    moved, = pit.delisting_changes(old, table(A="2020-01-02", B="2020-02-03"))
+    assert (moved["start"], moved["problem"]) == ("2020-01-03", "re-dated to 2020-02-03")
+
+
+def test_the_calendar_may_only_grow_at_its_end() -> None:
+    import scripts.u0_pit_intervals as pit
+
+    def table(*days):
+        return pd.DataFrame({"trade_date": pd.to_datetime(list(days))})
+    old = table("2026-01-05", "2026-01-07")
+    assert pit.calendar_regression(old, table("2026-01-05", "2026-01-07", "2026-01-08")) is None
+    for new, why in [((), "no dates"), (("2026-01-05",), "new last date"),
+                     (("2026-01-07",), "would disappear"),
+                     (("2026-01-05", "2026-01-06", "2026-01-07"), "inserted")]:
+        assert why in pit.calendar_regression(old, table(*new))
 
 
 def _run_main(health, monkeypatch, integrity=()):
@@ -175,6 +218,19 @@ def _run_main(health, monkeypatch, integrity=()):
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
     code = health.main()
     return code, json.loads(health.HEALTH.read_text())
+
+
+def test_a_torn_ledger_line_is_reported_and_not_a_crash(health, monkeypatch) -> None:
+    import fresh_blind_status
+    import shadow_day_registry
+
+    monkeypatch.setattr(fresh_blind_status, "LEDGER", health.LEDGER)
+    health.LEDGER.write_text(json.dumps(_record("2026-12-22", candidates={"S1": "OK"})) + '\n{"record_ha')
+    assert [r["run_date"] for r in health.daily_records()] == ["2026-12-22"]
+    health.LEDGER.write_text('{"record_ha')
+    assert fresh_blind_status.verify_chain() == (False, 0)
+    monkeypatch.setattr(shadow_day_registry, "LEDGER", health.LEDGER)
+    assert shadow_day_registry.verify_chain() == (False, 0)
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:

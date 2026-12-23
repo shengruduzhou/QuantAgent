@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,9 @@ from quantagent.data.providers.st_pit import (
     load_historical_st_evidence,
     require_symbol_coverage,
 )
-from quantagent.quant_math.ashare import board_price_limit_vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from catchup_panel_chunked import tradability_flags, window_limit_rule  # noqa: E402
 
 
 PANEL = Path("runtime/data/v7/silver/market_panel/market_panel.parquet")
@@ -163,23 +166,10 @@ def main() -> int:
             f"{exc}"
         ) from exc
 
-    new["is_suspended"] = new["volume"].fillna(0) <= 0
     new = new.sort_values(["symbol", "trade_date"])
     previous = new.groupby("symbol")["close"].shift(1)
     previous = previous.fillna(new["symbol"].map(prev_close))
-    ratios = board_price_limit_vector(
-        new["symbol"].astype(str),
-        new["is_st"].astype(bool),
-        trade_dates=new["trade_date"],
-    )
-    up_price = (previous * (1.0 + ratios)).round(2)
-    down_price = (previous * (1.0 - ratios)).round(2)
-    new["is_limit_up"] = (
-        (new["close"].round(2) >= up_price - 0.005) & previous.notna()
-    )
-    new["is_limit_down"] = (
-        (new["close"].round(2) <= down_price + 0.005) & previous.notna()
-    )
+    new = tradability_flags(new.assign(prev_close=previous), window_limit_rule(PANEL))
     new["available_at"] = new["trade_date"] + pd.Timedelta(days=1)
     new["source"] = "tickflow_daily_append"
     new["source_type"] = "vendor_api"

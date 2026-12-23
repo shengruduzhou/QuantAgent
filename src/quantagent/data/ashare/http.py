@@ -115,16 +115,39 @@ class _HostPacer:
 _PACER = _HostPacer()
 
 
+class ResponseTooLarge(RuntimeError):
+    """The body exceeded the client's ``max_bytes``."""
+
+
 class HttpClient:
     """Paced, retrying HTTP client with explicit failure classification."""
 
     def __init__(self, timeout: float = 20.0, max_attempts: int = 3,
-                 user_agent: str = DEFAULT_USER_AGENT) -> None:
+                 user_agent: str = DEFAULT_USER_AGENT, *, follow_redirects: bool = True,
+                 max_bytes: int | None = None) -> None:
+        """``follow_redirects=False`` keeps every answer on the requested host;
+        ``max_bytes`` caps the decoded body."""
         self.timeout = timeout
+        self.follow_redirects = follow_redirects
+        self.max_bytes = max_bytes
         self.max_attempts = max_attempts
         self._session = requests.Session()
         self._session.headers.update({"User-Agent": user_agent, "Accept": "*/*"})
         self.rate_limit_waits = 0.0
+
+    def _request(self, url: str, params: Any, headers: Mapping[str, str]) -> requests.Response:
+        if self.follow_redirects and self.max_bytes is None:
+            return self._session.get(url, params=params, headers=headers, timeout=self.timeout)
+        resp = self._session.get(url, params=params, headers=headers, timeout=self.timeout,
+                                 allow_redirects=self.follow_redirects, stream=True)
+        with resp:
+            body = bytearray()
+            for block in resp.iter_content(1 << 16):
+                body += block
+                if self.max_bytes is not None and len(body) > self.max_bytes:
+                    raise ResponseTooLarge(f"more than {self.max_bytes} bytes")
+        resp._content = bytes(body)          # what Response.content would have stored
+        return resp
 
     def get(self, url: str, params: Mapping[str, Any] | None = None,
             headers: Mapping[str, str] | None = None,
@@ -136,8 +159,7 @@ class HttpClient:
         for attempt in range(1, self.max_attempts + 1):
             self.rate_limit_waits += _PACER.wait(host)
             try:
-                resp = self._session.get(url, params=params, headers=dict(headers or {}),
-                                         timeout=self.timeout)
+                resp = self._request(url, params, dict(headers or {}))
                 status = resp.status_code
                 if encoding:
                     resp.encoding = encoding
@@ -162,6 +184,9 @@ class HttpClient:
                                         error=f"HTTP {status}", latency_s=time.monotonic() - started,
                                         attempts=attempt)
                 return FetchOutcome(True, url, RETRY_OK, status, text=resp.text,
+                                    latency_s=time.monotonic() - started, attempts=attempt)
+            except ResponseTooLarge as exc:
+                return FetchOutcome(False, url, RETRY_PERMANENT, status, error=str(exc),
                                     latency_s=time.monotonic() - started, attempts=attempt)
             except requests.exceptions.RequestException as exc:
                 last_error = f"{type(exc).__name__}: {str(exc)[:160]}"

@@ -170,3 +170,29 @@ def test_apply_waits_for_the_catchup_lock(repo, monkeypatch) -> None:
     code, calls = _run(monkeypatch, evidence, lambda s: _vendor(SESS), "--apply")
     held.close()
     assert code == rh.EXIT_LOCKED and calls == []
+
+
+def test_a_panel_written_during_the_repair_is_not_overwritten(repo, monkeypatch) -> None:
+    _, evidence = repo
+
+    def answer(symbol):
+        panel = pd.read_parquet(rh.cu.PANEL)
+        panel.assign(source="another_writer").to_parquet(rh.cu.PANEL)
+        return _vendor(SESS)
+    with pytest.raises(rh.PanelVersionError, match="panel changed"):
+        _run(monkeypatch, evidence, answer, "--apply")
+    assert set(pd.read_parquet(rh.cu.PANEL)["source"]) == {"another_writer"}
+    assert not (rh.cu.PANEL.parent / "hole_repair/requests.json").exists()     # asked again next run
+
+
+def test_an_old_st_value_is_carried_from_before_the_loaded_part(repo, monkeypatch) -> None:
+    """The repair loads 60 days; a name's last undated-ST row may be older."""
+    _, evidence = repo
+    panel = pd.read_parquet(rh.cu.PANEL)
+    panel["symbol"] = panel["symbol"].replace(SZ, SH)                 # no dated ST on 05-19
+    old = _panel_row(SH, pd.Timestamp("2024-01-02"), prov="current_snapshot_broadcast")
+    pd.concat([pd.DataFrame([{**old, "is_st": True}]), panel]).to_parquet(rh.cu.PANEL, index=False)
+    _run(monkeypatch, evidence, lambda s: _vendor(SESS), "--apply")
+    after = pd.read_parquet(rh.cu.PANEL)
+    added = after[after["source"] == rh.SOURCE].set_index("trade_date")["is_st"]
+    assert added.to_dict() == {HOLE[0]: True, HOLE[1]: False}

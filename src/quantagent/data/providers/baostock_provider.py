@@ -397,6 +397,7 @@ def _normalise_daily_frame(
     work["is_suspended"] = (
         work.get("tradestatus", pd.Series("", index=work.index)).astype(str).eq("0")
     )
+    from quantagent.market_rules.ashare import half_up_cents, limit_price_cents
     from quantagent.quant_math.ashare import board_price_limit_vector
 
     limit_ratio = board_price_limit_vector(
@@ -404,11 +405,9 @@ def _normalise_daily_frame(
         work["is_st"],
         trade_dates=work["trade_date"],
     )
-    limit_up = (work["preclose"] * (1.0 + limit_ratio)).round(2)
-    limit_down = (work["preclose"] * (1.0 - limit_ratio)).round(2)
-    close = work["close"].round(2)
-    work["is_limit_up"] = ((close - limit_up).abs() < 0.005).fillna(False)
-    work["is_limit_down"] = ((close - limit_down).abs() < 0.005).fillna(False)
+    up, down = limit_price_cents(work["preclose"], limit_ratio)
+    close = half_up_cents(work["close"])
+    work["is_limit_up"], work["is_limit_down"] = close == up, close == down
     work["source"] = "baostock"
     work["source_type"] = "market_data"
     work["source_reliability"] = 0.85
