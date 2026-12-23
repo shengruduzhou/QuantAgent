@@ -97,7 +97,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "snapshot_traded": int(len(snapshot)), "compared": int(len(both)), "convention": convention,
         "not_fetched": sorted(live - asked),
         # The capture lost these; without TickFlow's answer nobody knows whether they traded.
-        "missing_not_fetched": sorted(set(missing) - asked),
+        # The list stands in no hashed file: kept here, a later edit of it shows.
+        "missing_live": sorted(missing), "missing_not_fetched": sorted(set(missing) - asked),
         "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
         "quantity_mismatch": sorted(both.loc[quantity_bad, "symbol"]),
         "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),

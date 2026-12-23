@@ -1240,6 +1240,10 @@ def test_a_name_the_capture_lost_needs_an_answer_from_tickflow(script, monkeypat
         assert code == 4 and entry["only_tickflow"] == [lost]
     elif answer == "EMPTY":                                                 # an old code; answered in time
         assert entry["passed"] and entry["full"] and entry["missing_not_fetched"] == []
+        assert entry["missing_live"] == [lost] and set(script.passing_sessions([SESSION])) == {SESSION}
+        content["validation"]["missing_live"] = {}                          # edited afterwards
+        manifest.write_text(json.dumps(content))
+        assert not script.passing_sessions([SESSION])
     else:
         assert entry["missing_not_fetched"] == [lost] and not entry["full"]
         assert entry["not_full"] == ["a name the capture lost was not fetched"]
