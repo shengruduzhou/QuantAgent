@@ -393,6 +393,41 @@ def test_a_research_rejection_is_surfaced_with_its_remediation(quant_ui_settings
 AFTER_CLOCK_FIX = "2026-10-05T00:00:00Z"
 
 
+@pytest.mark.parametrize(("verdict", "outcome", "standing", "reason"), [
+    ({"verdict": "rejected", "title": "候选被否决"}, "rejected", "failed", "没有达到预先登记的标准"),
+    # Nothing was measured, so nothing can have failed.
+    ({"verdict": "blocked", "title": "内存不够"}, "blocked", "unverified", "没有跑成，什么都没有检验"),
+    ({"verdict": "later"}, "incomplete", "unverified", "没有预先登记的裁决"),
+    (["rejected"], "incomplete", "unverified", "没有预先登记的裁决"),
+])
+def test_a_run_that_could_not_be_carried_out_has_not_failed(quant_ui_settings, verdict, outcome, standing, reason) -> None:
+    from services.quant_api.services.container import ServiceContainer
+
+    container = ServiceContainer.create(quant_ui_settings)
+    run_id = _register_run(container.strategies, "early", quant_ui_settings.runtime_root / "reports" / "early", verdict=verdict)
+
+    for run in (container.strategies.judged_runs()[0], container.strategies.run_result(run_id)["result"],
+                container.strategies.compare_runs([run_id])["runs"][0]):
+        assert (run["conclusion"]["outcome"], run["standing"], run["standingReasons"]) == (outcome, standing, [reason])
+        assert run["conclusion"]["promotable"] is False
+        assert run["conclusion"]["headline"].startswith("没有跑成：") is (outcome == "blocked")
+    review = container.council.review_strategy_run(run_id, container.strategies.results, container.strategies)
+    governance = next(item for item in review["findings"] if item["roleId"] == "governance")
+    assert governance["verdict"] == ("blocked" if outcome == "rejected" else "unknown")
+    assert governance["headline"] == {"rejected": "没有达到晋级条件", "blocked": "这次运行没有跑成"}.get(outcome, "没有完整的结论")
+
+
+def test_a_verdict_nobody_can_read_does_not_leave_a_pass_standing(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "torn"
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, **PASSED)
+    (root / "research_verdict.json").write_text("{", encoding="utf-8")
+
+    result = RunResultResolver(quant_ui_settings).summary(str(root))
+
+    assert (result["conclusion"]["outcome"], result["standing"]) == ("incomplete", "unverified")
+    assert result["conclusion"]["reasons"] == ["research_verdict.json 里读不出结论"]
+
+
 @pytest.mark.parametrize(("trained_at", "window", "standing"), [
     (AFTER_CLOCK_FIX, ("2016-07-29", "2017-03-28"), "passed"),
     ("2026-07-31T21:45:26Z", ("2016-07-29", "2017-03-28"), "withdrawn"),

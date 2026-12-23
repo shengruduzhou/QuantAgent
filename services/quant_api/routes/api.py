@@ -538,7 +538,7 @@ def get_strategy_run(request: Request, run_id: str) -> dict:
     result_status = data["result"]["status"]
     return response(
         data,
-        status="ready" if result_status in {"complete", "rejected"} else "partial",
+        status="ready" if result_status in {"complete", "rejected", "blocked"} else "partial",
     )
 
 

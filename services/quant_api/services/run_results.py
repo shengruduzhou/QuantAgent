@@ -89,7 +89,11 @@ _STATISTIC_REASON = re.compile(r"^(\w+)=(-?[\d.]+) (exceeds|below) (-?[\d.]+)$")
 _CANDIDATE_REASON = re.compile(r"^(\w+)_top_(\d+): (.*)$", re.DOTALL)
 _PRESSURE_REASON = re.compile(r"selection_pressure=([\d.]+) is below min_selection_pressure=([\d.]+)")
 
-_VERDICTS = {"accepted": "PASS", "not_accepted": "FAIL", "rejected": "FAIL"}
+_VERDICTS = {"accepted": "PASS", "not_accepted": "FAIL", "rejected": "FAIL", "blocked": "BLOCKED"}
+
+#: The two ways a run ends itself before its last stage. ``blocked`` means that it
+#: could not be carried out as configured: nothing was measured, so nothing failed.
+_ENDED_ITSELF = {"rejected": "没有通过预先声明的检查", "blocked": "按现在的设置没法执行"}
 
 
 def _candidate_name(candidate_id: str) -> str:
@@ -247,9 +251,9 @@ class RunResultResolver:
         }
 
     def _judge(self, root: Path) -> dict[str, Any]:
-        verdict, pipeline = _load_json(root / RESEARCH_VERDICT), _load_json(root / PIPELINE_REPORT)
-        if verdict:
-            status = "rejected"
+        verdict, pipeline = self._verdict(root), _load_json(root / PIPELINE_REPORT)
+        if verdict is not None:
+            status = verdict.get("verdict", "partial")
         elif pipeline is not None:
             status = "complete"
         else:
@@ -269,6 +273,15 @@ class RunResultResolver:
                 verdict=_VERDICTS.get(conclusion["outcome"]),
             ),
         }
+
+    @staticmethod
+    def _verdict(root: Path) -> dict[str, Any] | None:
+        """What a run that ended itself says about why. Empty when the file does not say."""
+        path = root / RESEARCH_VERDICT
+        if not path.exists():
+            return None
+        payload = _load_json(path)
+        return payload if isinstance(payload, dict) and str(payload.get("verdict")) in _ENDED_ITSELF else {}
 
     def _pipeline(self, root: Path) -> dict[str, Any] | None:
         """The acceptance status, and any claim beyond research the run made."""
@@ -294,10 +307,11 @@ class RunResultResolver:
         pipeline: dict[str, Any] | None,
     ) -> dict[str, Any]:
         """One sentence an operator can act on, plus the reasons behind it."""
-        if status == "rejected" and verdict:
+        if verdict:
+            title = verdict.get("title") or _ENDED_ITSELF[status]
             return {
-                "outcome": "rejected",
-                "headline": verdict.get("title") or "没有通过预先声明的检查",
+                "outcome": status,
+                "headline": f"没有跑成：{title}" if status == "blocked" else title,
                 "reasons": [_plain_reason(str(reason)) for reason in verdict.get("reasons") or []],
                 "remediation": verdict.get("remediation") or "",
                 "promotable": False,
@@ -314,7 +328,7 @@ class RunResultResolver:
             return {
                 "outcome": "incomplete",
                 "headline": "没有走完全部阶段，没有结论",
-                "reasons": ["缺少 full_pipeline_report.json"],
+                "reasons": ["缺少 full_pipeline_report.json" if verdict is None else f"{RESEARCH_VERDICT} 里读不出结论"],
                 "remediation": "先看失败原因，再决定重试还是修改方案。",
                 "promotable": False,
             }

@@ -111,6 +111,8 @@ def standing(
         return {"standing": WITHDRAWN, "standingReasons": reasons}
     if rejected:
         return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
+    if verdict == "BLOCKED":
+        return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}

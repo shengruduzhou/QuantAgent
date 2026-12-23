@@ -254,7 +254,7 @@ export interface JudgedRun extends StrategyRun, StandingFields {
 }
 
 export interface RunConclusion {
-  outcome: "accepted" | "not_accepted" | "rejected" | "incomplete" | "no_evidence";
+  outcome: "accepted" | "not_accepted" | "rejected" | "blocked" | "incomplete" | "no_evidence";
   headline: string;
   reasons: string[];
   remediation: string;
@@ -270,7 +270,7 @@ export interface RunGate {
 }
 
 export interface RunResult extends StandingFields {
-  status: "complete" | "rejected" | "partial" | "empty" | "absent";
+  status: "complete" | "rejected" | "blocked" | "partial" | "empty" | "absent";
   outputDir: string;
   conclusion: RunConclusion;
   stages: Array<{ id: string; label: string; present: boolean; path: string | null; sizeBytes?: number | null }>;

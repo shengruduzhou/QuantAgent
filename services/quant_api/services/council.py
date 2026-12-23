@@ -1236,6 +1236,12 @@ def _run_governance(
         "promotable": promotable,
         "upstreamVerdicts": {item["roleId"]: item["verdict"] for item in prior_findings},
     }
+    if outcome == "blocked":
+        return _finding(
+            "governance", "unknown", "这次运行没有跑成",
+            "按当时的设置没法执行，什么都没有检验。这不是研究结论。",
+            evidence, "按运行页写的办法改设置，再重新运行",
+        )
     if outcome in {None, "no_evidence", "incomplete"} or not isinstance(promotable, bool):
         return _finding(
             "governance", "unknown", "没有完整的结论",
