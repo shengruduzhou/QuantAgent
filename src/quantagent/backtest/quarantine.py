@@ -368,7 +368,9 @@ def exclude_blinded_rows(
     for the certified gold files). Without them a frame is returned unchanged if
     it lies wholly before the first window, longest horizon included; otherwise
     the run is refused, because blanking such labels would delete the last
-    returns of the stocks that turned ST or were delisted.
+    returns of the stocks that turned ST or were delisted. "Before" counts market
+    sessions: the label of a stock halted for months can end later, which only
+    its end date shows.
 
     An excess or rank label is blanked for the whole date as soon as one member
     of that date ends inside a window. Members that are not in ``frame`` cannot

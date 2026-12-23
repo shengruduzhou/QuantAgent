@@ -58,20 +58,6 @@ _LEAKAGE_FACTOR_NAME = re.compile(
 )
 
 
-def _resolve_forward_column(frame: pd.DataFrame, requested: str) -> str:
-    if requested in frame.columns:
-        return requested
-    candidates = [column for column in frame.columns if column.startswith("forward_return")]
-    if not candidates:
-        raise typer.BadParameter(
-            f"forward panel has no '{requested}' column and no forward_return* fallback; "
-            f"available columns: {sorted(frame.columns)[:20]}"
-        )
-    chosen = sorted(candidates)[0]
-    typer.echo(f"forward column '{requested}' not found; using '{chosen}'")
-    return chosen
-
-
 def _validate_factor_names_for_leakage(names: tuple[str, ...]) -> None:
     blocked = sorted(name for name in names if _LEAKAGE_FACTOR_NAME.search(name))
     if blocked:
@@ -220,15 +206,17 @@ def search_factor_fusion(
 
     factor_panel = read_labelled(factor_panel_path)
     forward_panel = read_labelled(forward_returns_path)
-    resolved_column = _resolve_forward_column(forward_panel, forward_column)
+    if forward_column not in forward_panel.columns:
+        labels = sorted(c for c in forward_panel.columns if str(c).startswith("forward_return"))
+        raise typer.BadParameter(f"the forward file has no column {forward_column!r}; its labels are {labels}")
     try:
-        horizon_days = label_horizon(resolved_column, horizon_days)
+        horizon_days = label_horizon(forward_column, horizon_days)
     except LabelConventionError as exc:
         raise typer.BadParameter(str(exc)) from exc
     # The one label that is searched, with the dates on which it ends.
-    used = ("trade_date", "symbol", resolved_column, f"label_end_{horizon_days}d")
+    used = ("trade_date", "symbol", forward_column, f"label_end_{horizon_days}d")
     forward_panel = forward_panel[[c for c in used if c in forward_panel.columns]]
-    forward_panel = forward_panel.rename(columns={resolved_column: "forward_return"})
+    forward_panel = forward_panel.rename(columns={forward_column: "forward_return"})
 
     missing = [name for name in names if name not in factor_panel.columns]
     if missing:
@@ -284,7 +272,7 @@ def search_factor_fusion(
             "command": COMMAND_ID,
             "factorPanel": str(factor_panel_path.resolve()),
             "forwardReturns": str(forward_returns_path.resolve()),
-            "forwardColumn": resolved_column,
+            "forwardColumn": forward_column,
             "config": dataclasses.asdict(config),
         }
     )

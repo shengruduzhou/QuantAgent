@@ -59,10 +59,10 @@ class StrategyDraft(StrategyModel):
         "primary_only",
     ] = Field("adaptive_oos", alias="horizonBlendMethod")
     split_mode: Literal["rolling", "expanding"] = Field("rolling", alias="splitMode")
-    # 6 folds x 20 OOS days = 120 days, the smallest budget that clears the
-    # default 80 selection + 20 holdout protocol once NAV differencing has taken
-    # its day. Pre-flight blocks anything short of it against the real panel.
-    n_splits: int = Field(6, ge=2, le=20, alias="nSplits")
+    # 7 folds x 20 OOS days = 140 days. The default protocol needs 121: 80 selection
+    # + 20 holdout days, the longest blended horizon (20) between them, and the day
+    # NAV differencing takes. Pre-flight blocks anything short of it.
+    n_splits: int = Field(7, ge=2, le=20, alias="nSplits")
     require_gpu: bool = Field(False, alias="requireGpu")
     top_k: int = Field(30, ge=5, le=500, alias="topK")
     top_k_candidates: list[int] = Field(

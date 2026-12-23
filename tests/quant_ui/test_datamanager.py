@@ -206,6 +206,16 @@ def test_a_transfer_replaces_neither_a_file_nor_its_manifest(quant_ui_settings, 
     assert [(path.name, path.read_text(encoding="utf-8")) for path in folder.iterdir()] == [(there, "kept")]
 
 
+def test_a_transfer_leaves_other_results_alone_whatever_their_name(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+    for name in (".bars.partial.parquet", "bars.parquet"):
+        transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / name}")
+
+    assert {path.name for path in folder.glob("*.parquet")} == {".bars.partial.parquet", "bars.parquet"}
+
+
 def test_a_transfer_that_fails_leaves_nothing_behind(quant_ui_settings) -> None:
     source = quant_ui_settings.runtime_root / "source.csv"
     source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")

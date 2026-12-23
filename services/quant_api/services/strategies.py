@@ -15,9 +15,15 @@ from uuid import uuid4
 
 import pandas as pd
 
-from quantagent.data.label_contract import CONVENTION_TEXT, STAMPED_BASES, read_label_convention
+from quantagent.backtest.quarantine import last_clean_date, windows_near_the_end
+from quantagent.data.label_contract import (
+    CONVENTION_TEXT,
+    LABEL_ENDS_MANIFEST,
+    STAMPED_BASES,
+    read_label_convention,
+)
+from quantagent.portfolio.multi_horizon_blender import blended_horizons
 from quantagent.research.verdict import required_oos_days as _required_oos_days
-from services.quant_api.adapters.standing import quarantine_overlap
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, input_path, project_relative
 from services.quant_api.schemas.strategy import StrategyDraft
@@ -71,13 +77,13 @@ _ROLE_ISSUES: dict[str, set[str]] = {
     },
     "factor_integrity": {"fundamentals_missing"},
     "model_validation": {
-        "missing_horizons", "label_end_missing", "evaluation_quarantined", "insufficient_oos_days",
+        "missing_horizons", "label_end_missing", "labels_without_end_dates", "insufficient_oos_days",
         "panel_too_short", "insufficient_memory",
     },
     "fusion_search": {"insufficient_oos_days", "too_few_candidates"},
     "portfolio_risk": {"benchmark_missing", "benchmark_absent", "selection_pressure", "too_few_candidates"},
     "execution_realism": {"benchmark_absent"},
-    "challenger": {"evaluation_quarantined", "pilot_scope", "statement_missing"},
+    "challenger": {"labels_without_end_dates", "pilot_scope", "statement_missing"},
 }
 
 _SYMBOL_CACHE: dict[tuple[str, float, str], bool] = {}
@@ -92,7 +98,7 @@ class LabelsFile:
     rows: int
     symbols: frozenset[str]
     horizons: tuple[int, ...]
-    #: Horizons whose label also states the date it was realised on.
+    #: Horizons whose label also states the date it was realised on, in the file or issued beside it.
     measured_ends: tuple[int, ...]
     days: pd.DatetimeIndex
     #: The last day that carries a label, per horizon.
@@ -106,18 +112,28 @@ class LabelsFile:
 
 
 def read_labels(path: Path) -> LabelsFile:
-    return _read_labels(str(path), path.stat().st_mtime_ns)
+    issued = path.parent / LABEL_ENDS_MANIFEST
+    return _read_labels(str(path), path.stat().st_mtime_ns, issued.stat().st_mtime_ns if issued.is_file() else 0)
+
+
+def _issued_ends(path: Path) -> list[str]:
+    """Columns of the end dates issued for a certified file. The run itself compares the hashes."""
+    try:
+        manifest = json.loads((path.parent / LABEL_ENDS_MANIFEST).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    return list(manifest["columns"]) if path.name in manifest["issued_for"] else []
 
 
 @lru_cache(maxsize=8)
-def _read_labels(path: str, _mtime_ns: int) -> LabelsFile:
+def _read_labels(path: str, _mtime_ns: int, _issued_ns: int) -> LabelsFile:
     import pyarrow.compute as compute
     import pyarrow.dataset as parquet_dataset
 
     dataset = parquet_dataset.dataset(path, format="parquet")
     names = dataset.schema.names
 
-    def horizons(pattern: re.Pattern[str]) -> tuple[int, ...]:
+    def horizons(pattern: re.Pattern[str], names: list[str] = names) -> tuple[int, ...]:
         return tuple(sorted({int(match.group(1)) for name in names if (match := pattern.fullmatch(name))}))
 
     keys = dataset.to_table(columns=["symbol", "trade_date"])
@@ -132,7 +148,7 @@ def _read_labels(path: str, _mtime_ns: int) -> LabelsFile:
         rows=keys.num_rows,
         symbols=frozenset(compute.unique(keys.column("symbol")).to_pylist()),
         horizons=horizons(HORIZON_COLUMN),
-        measured_ends=horizons(LABEL_END_COLUMN),
+        measured_ends=horizons(LABEL_END_COLUMN, [*names, *_issued_ends(Path(path))]),
         days=pd.DatetimeIndex(compute.unique(keys.column("trade_date")).to_pandas()).sort_values(),
         last_labelled=last_labelled,
         stamped=basis in STAMPED_BASES and convention in CONVENTION_TEXT,
@@ -603,7 +619,15 @@ class StrategyService:
                 f"缺少 {_days(missing)}，现有 {_days(labels.horizons)}。",
                 missing=missing, available=list(labels.horizons),
             )
-        if draft.model == "ft_transformer" and set(requested) - set(missing) - set(labels.measured_ends):
+        undated = sorted(set(requested) - set(missing) - set(labels.measured_ends))
+        if undated and windows_near_the_end(
+            pd.DataFrame({"trade_date": labels.days}).assign(**{f"forward_return_{h}d": 0.0 for h in undated})
+        ):
+            add(
+                "labels_without_end_dates", "标签没有写明结束日期",
+                f"{_days(undated)}的标签没有结束日期，无法证明它们没用到盲测期的价格。运行会在建完数据集之后中止。",
+            )
+        elif undated and draft.model == "ft_transformer":
             add(
                 "label_end_missing", "这份标签训练不了 FT-Transformer",
                 "它要靠每个标签的结束日期隔离验证数据，这份标签没有记录。运行会在建完数据集之后失败。",
@@ -611,14 +635,26 @@ class StrategyService:
         return labels
 
     def _check_evaluation(self, draft: StrategyDraft, labels: LabelsFile, add: AddIssue) -> dict[str, Any] | None:
-        """The days this run would be judged on: always the last ones with labels."""
+        """The days this run would be judged on: the last ones it keeps.
+
+        The pipeline leaves out every label that could read a price of a sealed window
+        (``exclude_blinded_rows``). A label is bought at the next close and sold
+        ``horizon`` closes later, so the last days before a window go too.
+        """
         from quantagent.training.splitters import WalkForwardSplitConfig, split_walk_forward
 
         horizons = _horizons(draft)
-        required = _required_oos_days(draft.selection_min_oos_days, draft.selection_min_holdout_days)
+        purge = max(blended_horizons(horizons, method=draft.horizon_blend_method, primary_horizon=draft.primary_horizon))
+        required = _required_oos_days(draft.selection_min_oos_days, draft.selection_min_holdout_days, purge)
         requested = draft.n_splits * OOS_DAYS_PER_FOLD
         minimum = -(-required // OOS_DAYS_PER_FOLD)
-        days = labels.usable_days(horizons)
+        hold = 1 + max(horizons)
+        calendar = pd.DatetimeIndex(read_sessions(self.settings.runtime_root)[0])
+        sessions = calendar if len(calendar) else labels.days
+        days, cutoff = labels.usable_days(horizons), last_clean_date(labels.days.min()) if len(labels.days) else None
+        if cutoff is not None:
+            settled = sessions[sessions <= cutoff]
+            days = days[days <= settled[-1 - hold]] if len(settled) > hold else days[:0]
         folds = split_walk_forward(pd.DataFrame({"trade_date": days}), config=WalkForwardSplitConfig(
             n_splits=draft.n_splits,
             valid_size_days=OOS_DAYS_PER_FOLD,
@@ -631,36 +667,24 @@ class StrategyService:
         if requested < required:
             add(
                 "insufficient_oos_days", "滚动折数不够",
-                f"{draft.n_splits} 折共 {requested} 个评估交易日；挑选组合加最终验收需要 {required} 天，至少 {minimum} 折。",
+                f"{draft.n_splits} 折共 {requested} 个评估交易日；挑选组合、隔开 {purge} 天再最终验收，共需要 {required} 天，至少 {minimum} 折。",
                 projectedDays=requested, requiredDays=required, minimumSplits=minimum,
             )
-        elif achieved < required:
+        elif achieved < requested:
+            sealed = f"（{cutoff.date()} 之后是盲测期，不能用）" if cutoff is not None and labels.days.max() > cutoff else ""
             add(
                 "panel_too_short", "标签覆盖的时间太短",
-                f"标签有 {len(days)} 个可用交易日，只排得下 {len(folds)} 折共 {achieved} 天，少于需要的 {required} 天。"
+                f"标签有 {len(days)} 个可用交易日{sealed}，只排得下 {len(folds)} 折共 {achieved} 天，少于要求的 {draft.n_splits} 折。"
                 "请换用时间更长的标签，或去掉较长的预测周期。",
                 achievedDays=achieved, requiredDays=required,
             )
         if not folds:
             return None
-        start, end = folds[0].valid_dates[0].date(), folds[-1].valid_dates[1].date()
-        # The last label is bought at the next close and sold `horizon` closes later, so
-        # a file cut at a clean signal date can still read prices inside a sealed window.
-        later = [day for day in read_sessions(self.settings.runtime_root)[0] if day > end]
-        reads_until = later[max(horizons)] if len(later) > max(horizons) else None
-        overlap = quarantine_overlap(start, reads_until)
-        if overlap:
-            sealed_from = min(window.split("..")[0] for window in overlap)
-            prices = f"，用到 {reads_until} 的价格" if reads_until else "，用到哪天的价格无法确认（没有交易日历）"
-            add(
-                "evaluation_quarantined", "评估会落在封存期",
-                f"这条流水线总在标签的最后一段评估，这次是 {start} 至 {end}{prices}，进了 {sealed_from} 开始的封存期。"
-                f"那里的结果一律作废，还会破坏盲测。需要数据工程提供一份只用 {sealed_from} 之前价格算出的认证标签。",
-                sealed=overlap,
-            )
+        end = folds[-1].valid_dates[1]
+        exits = sessions[sessions > end]
         return {
-            "start": str(start), "end": str(end), "days": achieved,
-            "readsUntil": str(reads_until) if reads_until else None,
+            "start": str(folds[0].valid_dates[0].date()), "end": str(end.date()), "days": achieved,
+            "readsUntil": str(exits[hold - 1].date()) if len(exits) >= hold else None,
         }
 
     @staticmethod

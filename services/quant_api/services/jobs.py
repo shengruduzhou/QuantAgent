@@ -356,6 +356,13 @@ class JobRecord:
     adopted: bool = False
 
 
+#: The file system allows 255; a command adds its own endings, such as ``.manifest.json``.
+MAX_NAME_BYTES = 200
+#: The supervisor is gone and the command it started still runs.
+ORPHAN_MESSAGE = "监督进程已消失，但训练进程仍在运行，已直接接管"
+CANCELLED_MESSAGE = "cancelled by operator"
+
+
 def _chain(job: JobRecord) -> str:
     """The first attempt, which all retries of a job share."""
     return job.retryOf or job.id
@@ -1069,25 +1076,27 @@ class JobManager:
         position = 0
         next_sample = 0.0
         worker_pid: int | None = None
+        worker_ticks: int | None = None
         while True:
+            # Asked first, so that what the supervisor wrote before it ended is read below.
+            ended = not process_is_alive(pid, start_ticks) if process is None else process.poll() is not None
             if worker_pid is None:
                 worker_pid = self._read_worker_pid(status_path)
                 if worker_pid is not None:
-                    self._update(
-                        job_id,
-                        workerPid=worker_pid,
-                        workerStartTicks=process_start_ticks(worker_pid),
-                    )
+                    worker_ticks = process_start_ticks(worker_pid)
+                    self._update(job_id, workerPid=worker_pid, workerStartTicks=worker_ticks)
             position = self._drain_log(job_id, log_path, position)
             monotonic = time.monotonic()
             if monotonic >= next_sample:
                 next_sample = monotonic + RESOURCE_SAMPLE_SECONDS
                 self._sample_resources(job_id, worker_pid or pid or (process.pid if process else None))
-            if process is not None:
-                if process.poll() is not None:
+            if ended:
+                if worker_pid == pid or not process_is_alive(worker_pid, worker_ticks):
                     break
-            elif not process_is_alive(pid, start_ticks):
-                break
+                # Only the supervisor was killed. The job is the command it started: follow
+                # that one, whose exit code nobody will see.
+                process, pid, start_ticks = None, worker_pid, worker_ticks
+                self._update(job_id, adopted=True, message=ORPHAN_MESSAGE)
             time.sleep(POLL_SECONDS)
 
         # A final drain: the last lines are usually the ones that explain the end.
@@ -1234,7 +1243,7 @@ class JobManager:
         if cancelled:
             self._update(
                 job_id, status="cancelled", finishedAt=_now(), stages=stages,
-                message="cancelled by operator",
+                message=CANCELLED_MESSAGE,
                 exitCode=exit_code, exitStatusObserved=exit_observed,
             )
             return
@@ -1433,6 +1442,8 @@ class JobManager:
                     if not any(runtime / home in path.parents for home in spec["output_homes"]):
                         homes = " 或 ".join(f"runtime/{home}" for home in spec["output_homes"])
                         raise ValueError(f"这个任务的结果只能放在 {homes} 里的新位置。")
+                    if any(len(os.fsencode(part)) > MAX_NAME_BYTES for part in path.parts):
+                        raise ValueError("输出位置的名字太长，请换一个短一些的。")
                 else:
                     path = input_path(self.settings, value)
                     if not path.exists():
@@ -1516,6 +1527,9 @@ class JobManager:
         status = _read_json(status_path)
         exit_code = status.get("exitCode") if isinstance(status, dict) else None
         state = status.get("state") if isinstance(status, dict) else None
+        cancelled = record.status == "cancelling"
+        if cancelled:
+            self._cancel_requested.add(job_id)
 
         if state in {"exited", "start_failed"} and isinstance(exit_code, int):
             record.status = "running"  # so _finalize's transition is meaningful
@@ -1525,7 +1539,7 @@ class JobManager:
                 kwargs={
                     "exit_code": exit_code,
                     "exit_observed": True,
-                    "cancelled": False,
+                    "cancelled": cancelled,
                     "log_path": log_path,
                     "spec": spec,
                     "parameters": record.parameters,
@@ -1552,7 +1566,7 @@ class JobManager:
             record.message = (
                 "已在服务重启后重新接管该进程"
                 if follow_pid == record.pid
-                else "监督进程已消失，但训练进程仍在运行，已直接接管"
+                else ORPHAN_MESSAGE
             )
             Thread(
                 target=self._supervise,
@@ -1570,6 +1584,9 @@ class JobManager:
             ).start()
             return
 
+        if cancelled:
+            record.status, record.finishedAt, record.message = "cancelled", _now(), CANCELLED_MESSAGE
+            return
         lines = _read_tail(log_path, 400)
         verdict = _own_verdict(lines)
         if verdict is not None:

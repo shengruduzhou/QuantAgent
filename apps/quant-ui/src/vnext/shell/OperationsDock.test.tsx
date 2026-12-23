@@ -48,7 +48,7 @@ test.each([["只删记录", false], ["连文件一起删", true]])("deleting ask
   const calls = renderDock([job({ status: "failed", canDeleteOutputs: true })]);
   fireEvent.click(screen.getByRole("button", { name: "删除" }));
   const confirm = screen.getByRole("group", { name: "确认删除" });
-  expect(confirm).toHaveTextContent("不能恢复。结果文件在 runtime/reports/strategy_studio/a/runs/run_60fc97979229");
+  expect(confirm).toHaveTextContent("不能恢复。选“连文件一起删”会删掉 runtime/reports/strategy_studio/a/runs/run_60fc97979229 里的全部内容");
   fireEvent.click(within(confirm).getByRole("button", { name: "保留" }));
   expect(screen.queryByRole("group", { name: "确认删除" })).not.toBeInTheDocument();
   expect(calls).not.toHaveBeenCalled();

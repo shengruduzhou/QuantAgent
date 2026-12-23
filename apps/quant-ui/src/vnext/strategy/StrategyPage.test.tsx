@@ -27,8 +27,8 @@ const READY: StrategyValidation = {
 };
 const SEALED: StrategyValidation = {
   ...READY, valid: false,
-  issues: [{ code: "evaluation_quarantined", severity: "blocking", title: "评估会落在封存期", detail: "需要数据工程提供认证标签。" }],
-  decisionCouncil: COUNCIL.map((role) => (role.id === "model_validation" ? { ...role, label: "模型验证", status: "blocked", finding: "评估会落在封存期" } : role)),
+  issues: [{ code: "labels_without_end_dates", severity: "blocking", title: "标签没有写明结束日期", detail: "无法证明它们没用到盲测期的价格。" }],
+  decisionCouncil: COUNCIL.map((role) => (role.id === "model_validation" ? { ...role, label: "模型验证", status: "blocked", finding: "标签没有写明结束日期" } : role)),
 };
 const SAVED = {
   id: "alpha-one", name: "多因子周频", version: "v2", versionCount: 2, runCount: 1, createdAt: "2026-08-01T03:00:00+00:00", updatedAt: "2026-08-01T03:00:00+00:00",
@@ -85,7 +85,7 @@ test("a new strategy is checked at once, on the certified build and the pilot li
   expect(await screen.findByRole("heading", { name: "现在不能启动" })).toBeInTheDocument();
   expect(calls[0].body).toMatchObject({ marketPanelPath: "runtime/r29/panel.parquet", labelsPath: "runtime/r29/labels.parquet", universeSymbolsFile: "runtime/pilot.txt", model: "ridge", humanApproved: false });
   const panel = screen.getByRole("region", { name: "启动检查" });
-  expect(panel).toHaveTextContent("评估会落在封存期需要数据工程提供认证标签。");
+  expect(panel).toHaveTextContent("标签没有写明结束日期无法证明它们没用到盲测期的价格。");
   expect(panel).toHaveTextContent("反对的角色模型验证");
   expect(panel).toHaveTextContent("2025-02-10 至 2025-07-31120 个交易日，用到 2025-08-29 的价格");
   expect(approval()).toBeDisabled();
@@ -218,11 +218,11 @@ test("saving again adds a version even after a rename", async () => {
 });
 
 test("a refused launch gives the server's reasons", async () => {
-  open({ refuse: { path: "/strategies/launch", status: 422, detail: { message: "现在不能启动", errors: ["评估会落在封存期"] } } });
+  open({ refuse: { path: "/strategies/launch", status: 422, detail: { message: "现在不能启动", errors: ["标签没有写明结束日期"] } } });
   await screen.findByRole("heading", { name: "可以启动" });
   fireEvent.click(approval());
   fireEvent.click(launchButton());
-  expect(await screen.findByText(/现在不能启动；评估会落在封存期/)).toBeInTheDocument();
+  expect(await screen.findByText(/现在不能启动；标签没有写明结束日期/)).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: /查看进度/ })).toBeNull();
 });
 

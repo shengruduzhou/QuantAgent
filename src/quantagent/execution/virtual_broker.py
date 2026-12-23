@@ -109,8 +109,11 @@ class VirtualBroker(BrokerBase):
         """The entry ``query_positions`` lists for ``symbol``, without the walk.
 
         The ledger keeps an entry for every symbol ever held, so a walk per sell
-        order grew with the length of the run.
+        order grew with the length of the run. A broker that reports its positions
+        in its own way is walked: that report is its state, not the ledger.
         """
+        if getattr(self.query_positions, "__func__", None) is not VirtualBroker.query_positions:
+            return next((p for p in self.query_positions() if str(p.symbol) == str(symbol)), None)
         return self.ledger.positions.get(str(symbol))
 
     def query_account_value(self) -> float:

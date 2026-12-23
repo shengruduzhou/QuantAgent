@@ -362,7 +362,10 @@ def main() -> int:
     fwd_by_h: dict[int, pd.Series] = {
         h: (grp_close.shift(-h) / close - 1.0)
         .replace([np.inf, -np.inf], np.nan)
-        .where(clean_label_mask(merged["trade_date"], horizon_sessions=h, symbols=merged["symbol"]))
+        # Bought and sold at closes h rows apart: no entry delay, so the last return before
+        # a delisting counts.
+        .where(clean_label_mask(
+            merged["trade_date"], horizon_sessions=h, entry_delay_sessions=0, symbols=merged["symbol"]))
         for h in decay_horizons
     }
 

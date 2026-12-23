@@ -69,7 +69,7 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       {/* Two keys, so that neither set of buttons takes over an element, and the focus, of the other. */}
       {removal === "asked" ? (
         <div key="confirm" className="dock-job-actions" role="group" aria-label="确认删除">
-          <span>删除后不能恢复。{job.canDeleteOutputs ? <>结果文件在 <code>{job.outputPaths.at(-1)}</code>。</> : "它写出的文件留在服务器上。"}</span>
+          <span>删除后不能恢复。{job.canDeleteOutputs ? <>选“连文件一起删”会删掉 <code>{job.outputPaths.at(-1)}</code> 里的全部内容。</> : "它写出的文件留在服务器上。"}</span>
           <button type="button" className="atlas-action" data-variant={job.canDeleteOutputs ? undefined : "danger"} onClick={() => void remove(false)}>只删记录</button>
           {job.canDeleteOutputs ? <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove(true)}>连文件一起删</button> : null}
           <button type="button" className="atlas-action" autoFocus onClick={() => setRemoval("kept")}>保留</button>

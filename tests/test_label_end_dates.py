@@ -162,6 +162,8 @@ def test_issued_end_dates_equal_the_ones_the_writer_stores(gold, tmp_path):
     with pytest.raises(ResearchRejection, match="no end date"):
         exclude_blinded_rows(label_contract.read_labelled(old / "labels.parquet"), stage="test")
 
+    # What an interrupted run left behind was never issued, and does not stop the next one.
+    (old / "label_end_dates.parquet").write_bytes(b"half")
     issue(old, gold / "u0/panel/daily_bars_raw.parquet", old, horizons=(1, 5, 20))
     assert {name: (old / name).read_bytes() for name in before} == before
     for name in ("labels.parquet", "dataset.parquet"):

@@ -8,7 +8,9 @@ the raw daily bars the build was made from, by the same rule (the stock's own
 only read. No price and no label value is written or printed.
 
 It stops when the bars do not explain the build: every label with a value must
-have an exit date, and every label without one must have none.
+have an exit date, and every label without one must have none. That does not
+notice bars with extra rows for a halted stock, so recompute the returns as well
+before placing a file (done for both builds, every row, on 2026-12-24).
 """
 
 from __future__ import annotations
@@ -27,8 +29,9 @@ from quantagent.data.ashare import gold_bridge
 
 def issue(gold_dir: Path, bars_path: Path, output_dir: Path, *, horizons: tuple[int, ...]) -> dict[str, object]:
     ends_path = output_dir / label_contract.LABEL_ENDS_FILE
-    if ends_path.exists():
-        raise FileExistsError(f"{ends_path} exists; an issued file is never replaced")
+    manifest_path = output_dir / label_contract.LABEL_ENDS_MANIFEST
+    if manifest_path.exists():  # written last, so dates without one were never issued
+        raise FileExistsError(f"{manifest_path} exists; an issued file is never replaced")
     names = [f"forward_return_{h}d" for h in horizons]
     dataset = pd.read_parquet(gold_dir / "dataset.parquet", columns=["symbol", "trade_date", *names])
     bars = pd.read_parquet(bars_path, columns=["symbol", "trade_date"])
@@ -66,9 +69,9 @@ def issue(gold_dir: Path, bars_path: Path, output_dir: Path, *, horizons: tuple[
         "bars_sha256": label_contract.file_sha256(bars_path),
         "label_ends_sha256": label_contract.file_sha256(ends_path),
     }
-    (output_dir / label_contract.LABEL_ENDS_MANIFEST).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    partial = manifest_path.with_suffix(".partial")
+    partial.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    partial.replace(manifest_path)
     return manifest
 
 

@@ -252,6 +252,7 @@ def _panel(start: str, *, signal: float = 0.02) -> pd.DataFrame:
     return pd.DataFrame({
         "alpha_a": known, "alpha_b": rng.normal(size=len(index)),
         "forward_return_5d": signal * known + 0.01 * rng.normal(size=len(index)),
+        "label_end_5d": index.get_level_values("trade_date") + pd.offsets.BDay(6),
     }, index=index).reset_index()
 
 

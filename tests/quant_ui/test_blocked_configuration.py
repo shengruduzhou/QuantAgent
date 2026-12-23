@@ -24,8 +24,9 @@ from quantagent.research.verdict import (
     CONFIGURATION_BLOCKED_EXIT_CODE,
     RESEARCH_REJECTED_EXIT_CODE,
     RETURN_DIFFERENCING_DAYS,
+    ResearchRejection,
     block_infeasible_oos_budget,
-    reject_insufficient_oos,
+    block_insufficient_oos,
     rejection_event,
     required_oos_days,
 )
@@ -49,11 +50,17 @@ def _blocked(**overrides):
     return block_infeasible_oos_budget(**payload)
 
 
-def test_blocked_and_rejected_are_different_verdicts_and_exit_codes():
-    blocked = _blocked()
-    rejected = reject_insufficient_oos(
-        observed_days=80, min_selection_days=80, min_holdout_days=20,
+def _rejected() -> ResearchRejection:
+    return ResearchRejection(
+        code="overfitting_governance", title="过拟合检验没有通过", reasons=("pbo = 0.61 > 0.25",),
+        stage="governance", remediation="换一个假设。",
     )
+
+
+def test_blocked_and_rejected_are_different_verdicts_and_exit_codes():
+    blocked, rejected = _blocked(), _rejected()
+    # Too few days for the protocol: nothing was tested, so nothing was refuted.
+    assert block_insufficient_oos(observed_days=80, min_selection_days=80, min_holdout_days=20).verdict == "blocked"
 
     assert blocked.verdict == "blocked"
     assert rejected.verdict == "rejected"
@@ -137,8 +144,7 @@ def _after_a_restart(settings, *, log: str = "", exit_code: int | None = None, w
 @pytest.mark.parametrize("left", ["exit code", "nothing", "a running worker"])
 @pytest.mark.parametrize("conclusion", ["blocked", "rejected"])
 def test_what_a_run_concluded_survives_a_restart_of_the_api(quant_ui_settings, conclusion, left) -> None:
-    said = _blocked() if conclusion == "blocked" else reject_insufficient_oos(
-        observed_days=80, min_selection_days=80, min_holdout_days=20)
+    said = _blocked() if conclusion == "blocked" else _rejected()
     line = rejection_event(said, None)
     code = {"blocked": CONFIGURATION_BLOCKED_EXIT_CODE, "rejected": RESEARCH_REJECTED_EXIT_CODE}[conclusion]
     if left == "a running worker":

@@ -35,8 +35,8 @@ export const DEFAULT_DRAFT: Draft = {
   marketPanelPath: "", labelsPath: "", fundamentalsRoot: "", valuationPath: "", disclosuresPath: "", sectorMapPath: "", synthesizedFactorsPath: "",
   researchPreset: "stable_alpha", ...BALANCED,
   horizons: "1,5,20", primaryHorizon: 5,
-  // 80 selection + 20 holdout days, plus the day NAV differencing consumes, need 101; six folds of 20 give 120.
-  splitMode: "rolling", nSplits: 6, selectionMinOosDays: 80, selectionMinHoldoutDays: 20,
+  // 80 selection + 20 holdout days, 20 between them for the longest horizon, and one for NAV differencing: 121. Seven folds give 140.
+  splitMode: "rolling", nSplits: 7, selectionMinOosDays: 80, selectionMinHoldoutDays: 20,
   topK: 30, stockSelectionModes: ["none"], fundamentalSelectionMode: "off", fundamentalSelectionThreshold: 0.5, fundamentalBlendWeight: 0.4,
   fundamentalThresholdCandidates: [0.35, 0.5], fundamentalBlendCandidates: [0.25, 0.5], selectionMaxCandidates: 64,
   maxPbo: 0.25, minDsrProbability: 0.95, maxSpaPValue: 0.05,
@@ -119,6 +119,7 @@ export function repairFor(issue: StrategyValidationIssue, draft: Draft, defaults
     case "input_lineage_mismatch":
     case "labels_unreadable":
     case "labels_unstamped":
+    case "labels_without_end_dates":
       return defaults && (draft.marketPanelPath || draft.labelsPath) ? { label: "改用认证数据", change: { marketPanelPath: "", labelsPath: "" } } : null;
     case "missing_horizons": {
       const kept = horizonsOf(draft).filter((horizon) => available.includes(horizon));

@@ -35,8 +35,11 @@ test("each problem the page can fix offers exactly the change that fixes it", ()
   // The certified files are already in use, or do not exist here: nothing to switch to.
   expect(repaired("labels_unstamped")).toBeUndefined();
   expect(repaired("input_missing", { field: "labelsPath" }, {}, null)).toBeUndefined();
-  // Only a new labels file lifts the seal; the page must not suggest a way around it.
-  expect(repaired("evaluation_quarantined")).toBeUndefined();
+  // Another model does not help here: no label may run up to a sealed window unproven.
+  expect(repaired("labels_without_end_dates", undefined, { labelsPath: "runtime/mine.parquet" })).toEqual({ marketPanelPath: "", labelsPath: "" });
+  expect(repaired("labels_without_end_dates")).toBeUndefined();
+  // Only a longer labels file adds clean days; the page must not suggest a way around the sealed ones.
+  expect(repaired("panel_too_short")).toBeUndefined();
 });
 
 test("weights always total one, and there is no excess without a benchmark", () => {

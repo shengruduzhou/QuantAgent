@@ -68,7 +68,6 @@ _READS_RETURNS = re.compile(r"forward_ret|fwd_ret|forward_exec|\blabel_|\b(sharp
 
 LIBRARY = "a function of its input; the callers in this list keep blinded rows out"
 HARD_CAP = "stops at 2025-08-31 by a constant in the script"
-WORKBENCH = "shows figures for recent market days and stores no choice; open point in docs/ROADMAP.md P0-5"
 
 NO_GUARD_NEEDED = {
     "src/quantagent/backtest/beta_decomposition.py": "splits a finished paper record into beta and alpha, chooses nothing",
@@ -85,9 +84,6 @@ NO_GUARD_NEEDED = {
     "src/quantagent/training/do_t_models.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer_impl.py": LIBRARY,
-    "services/quant_api/services/market_playbooks.py": WORKBENCH,
-    "services/quant_api/services/market_playbooks_v2.py": WORKBENCH,
-    "services/quant_api/services/market_playbooks_v3.py": WORKBENCH,
     "scripts/analysis/dual_track_d1_integration.py": HARD_CAP,
     "scripts/analysis/dual_track_eval.py": HARD_CAP,
     "scripts/analysis/exp008_walkforward_eval.py": HARD_CAP,

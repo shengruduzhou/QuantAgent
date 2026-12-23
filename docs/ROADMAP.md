@@ -65,9 +65,6 @@
      没有当前 `excluded_windows` 记录的指标文件、因子定义和因子记忆，程序拒绝重判或沿用；旧记忆里的表达式只算“已试过”。
    - 仍不检查：预先算好的宽因子表（`--cached-factors-path`）里由旧搜索合成的列、`predict-alpha-v7` 使用的旧模型。
      `run_walk_forward_deep_training`（没有命令调用）用它要报告的那一折做早停，启用前须另切验证段。
-     策略页的提交前检查（`services/quant_api/services/strategies.py`）还没有把缝隙的清除天数算进去。
-   - 未修：工作台打法 13–15（`services/quant_api/services/market_playbooks*.py`）在最近行情上显示 rank-IC 与参数敏感性，落在 FRESH 窗；
-     是否下架或截断要与工作台改写一起决定。
    - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
      全在 FRESH 窗，现在每次都拒绝运行；`intraday_dot_ev_backtest.py` 的默认持仓从 2026-01-05 开始，默认日期同样拒绝。
 

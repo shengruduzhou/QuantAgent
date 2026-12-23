@@ -8,8 +8,9 @@ from typing import get_args
 import pandas as pd
 import pytest
 
+from quantagent.backtest.quarantine import exclude_blinded_rows
 from quantagent.cli.v7_train import DATASET_BUILD_BYTES_PER_ROW, DATASET_BUILD_MEMORY_HEADROOM, run_full_real_training_v7
-from quantagent.data.label_contract import BUILDER_CONVENTIONS, write_labels_parquet
+from quantagent.data.label_contract import BUILDER_CONVENTIONS, LABEL_ENDS_MANIFEST, read_labelled, write_labels_parquet
 from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR
 from services.quant_api.app import create_app
 from services.quant_api.config import CERTIFIED_DATASET
@@ -49,7 +50,7 @@ def _write_labels(
             # Bought at the next close, sold `horizon` closes later.
             frame.loc[frame["trade_date"] > dates[-2 - horizon], f"forward_return_{horizon}d"] = float("nan")
         if measured_ends:
-            frame[f"label_end_{horizon}d"] = frame["trade_date"] + pd.Timedelta(days=horizon + 1)
+            frame[f"label_end_{horizon}d"] = frame["trade_date"] + pd.offsets.BDay(horizon + 1)
     if stamped:
         write_labels_parquet(frame, path, convention=BUILDER_CONVENTIONS["delay1"])
     else:
@@ -92,7 +93,7 @@ def _strategy_payload() -> dict:
         "primaryHorizon": 5,
         "horizonBlendMethod": "adaptive_oos",
         "splitMode": "rolling",
-        "nSplits": 6,
+        "nSplits": 7,
         "requireGpu": True,
         "topK": 30,
         "topKCandidates": [10, 20, 30, 50],
@@ -314,62 +315,57 @@ def test_only_the_certified_build_is_offered_as_input(quant_ui_settings) -> None
     assert data["symbolsFile"] is None
 
 
-def test_a_run_that_would_be_judged_inside_a_sealed_window_cannot_start(quant_ui_settings) -> None:
-    """The pipeline judges the last days that carry labels and has no guard of its own."""
-    _certified_inputs(quant_ui_settings, end="2026-07-23")
-
-    data = _validate(quant_ui_settings)
-
-    issue = _issue(data, "evaluation_quarantined")
-    assert data["launch"]["armed"] is False
-    assert issue["evidence"]["sealed"] == ["2025-09-01..2026-05-18", "2026-05-19..2027-12-31"]
-    # 120 days ending on the last day that has a 20-day label, which is realised on the last price.
-    assert data["evaluation"] == {"start": "2026-01-08", "end": "2026-06-24", "days": 120, "readsUntil": "2026-07-23"}
-    assert "2025-09-01 之前" in issue["detail"]
-    launched = request(create_app(quant_ui_settings), "POST", "/api/strategies/launch", json=_strategy_payload())
-    assert launched.status_code == 422
-    assert "评估会落在封存期" in launched.json()["detail"]["errors"]
-
-
-def test_the_check_describes_the_pipeline_as_it_is() -> None:
-    """The refusal above rests on this. Once the pipeline leaves sealed days out itself,
-    ``_check_evaluation`` has to judge the days it keeps, or the page refuses valid runs."""
-    source = inspect.getsource(run_full_real_training_v7)
-    assert not re.search("quarantine|blinded|clean_dates", source)
-
-
-def test_a_run_judged_before_the_sealed_windows_can_start(quant_ui_settings) -> None:
-    _certified_inputs(quant_ui_settings, end="2025-08-29")
+def test_a_run_is_judged_on_the_last_days_before_the_sealed_windows(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, end="2026-07-23", trading_days=700)
 
     data = _validate(quant_ui_settings)
 
     assert data["valid"] is True, data["issues"]
-    assert data["evaluation"]["readsUntil"] == "2025-08-29"
+    # 140 days; the last one is sold 21 closes later, at the last price before the window.
+    assert data["evaluation"] == {"start": "2025-01-17", "end": "2025-07-31", "days": 140, "readsUntil": "2025-08-29"}
 
 
-def test_a_file_cut_at_a_clean_date_still_reads_sealed_prices(quant_ui_settings) -> None:
-    """Every judged day is before the window; the last labels are realised inside it."""
-    _certified_inputs(quant_ui_settings, end="2025-08-29", cut_by_signal_date=True)
+@pytest.mark.parametrize("cut_by_signal_date", [False, True])
+def test_the_check_keeps_the_days_the_pipeline_keeps(quant_ui_settings, cut_by_signal_date) -> None:
+    """The same labels through the pipeline's own rule: its last day with every label is the last one announced here."""
+    _certified_inputs(quant_ui_settings, end="2025-08-29" if cut_by_signal_date else "2026-07-23",
+                      trading_days=700, symbols=60, cut_by_signal_date=cut_by_signal_date)
+    announced = _validate(quant_ui_settings, topKCandidates=[10, 20])["evaluation"]
 
-    data = _validate(quant_ui_settings)
+    labels = read_labelled(quant_ui_settings.runtime_root / CERTIFIED_DATASET / "labels.parquet")
+    kept = exclude_blinded_rows(labels, stage="test", horizons=(1, 5, 20))
+    assert announced["end"] == f"{kept.dropna(subset=['forward_return_20d'])['trade_date'].max():%Y-%m-%d}"
+    source = inspect.getsource(run_full_real_training_v7)
+    assert source.index("= exclude_blinded_rows(") < source.index("chronological_calibration_slice(\n")
 
-    assert data["evaluation"]["end"] == "2025-08-29"
-    assert data["evaluation"]["readsUntil"] == "2025-09-29"
-    assert "2025-09-29 的价格" in _issue(data, "evaluation_quarantined")["detail"]
+
+def test_labels_without_end_dates_cannot_run_up_to_a_sealed_window(quant_ui_settings) -> None:
+    """Issued beside the certified file, the dates count as well."""
+    _certified_inputs(quant_ui_settings, end="2026-07-23", trading_days=700, measured_ends=False)
+    draft = {"model": "ridge", "requireGpu": False}
+
+    refused = _validate(quant_ui_settings, **draft)
+    assert refused["launch"]["armed"] is False
+    assert "盲测期" in _issue(refused, "labels_without_end_dates")["detail"]
+    launched = request(create_app(quant_ui_settings), "POST", "/api/strategies/launch", json={**_strategy_payload(), **draft})
+    assert launched.status_code == 422 and "标签没有写明结束日期" in launched.json()["detail"]["errors"]
+
+    issued = {"issued_for": {"labels.parquet": "0" * 64}, "columns": ["label_end_1d", "label_end_5d", "label_end_20d"]}
+    folder = quant_ui_settings.runtime_root / CERTIFIED_DATASET
+    (folder / LABEL_ENDS_MANIFEST).write_text(json.dumps(issued))
+    assert _validate(quant_ui_settings, **draft)["valid"] is True
 
 
-def test_without_a_calendar_no_run_is_called_clean(quant_ui_settings) -> None:
-    _certified_inputs(quant_ui_settings, end="2025-08-29")
+def test_without_a_calendar_the_days_of_the_file_decide(quant_ui_settings) -> None:
+    _certified_inputs(quant_ui_settings, end="2026-07-23", trading_days=700)
+    before = _validate(quant_ui_settings)["evaluation"]
     (quant_ui_settings.runtime_root / TRADING_CALENDAR).unlink()
 
-    data = _validate(quant_ui_settings)
-
-    assert data["evaluation"]["readsUntil"] is None
-    assert "无法确认" in _issue(data, "evaluation_quarantined")["detail"]
+    assert _validate(quant_ui_settings)["evaluation"] == before
 
 
 def test_what_stops_a_run_is_listed_before_what_qualifies_it(quant_ui_settings) -> None:
-    _certified_inputs(quant_ui_settings, end="2026-07-23")
+    _certified_inputs(quant_ui_settings, trading_days=200)
 
     severities = [issue["severity"] for issue in _validate(quant_ui_settings, universeScope="pilot", universeSymbols="600000.SH")["issues"]]
 
@@ -631,5 +627,5 @@ def test_launch_is_blocked_when_folds_cannot_produce_the_required_oos_days(quant
     issue = _issue(_validate(quant_ui_settings, nSplits=4), "insufficient_oos_days")
 
     assert issue["severity"] == "blocking"
-    # 80 selection + 20 holdout + 1 day consumed by NAV differencing.
-    assert issue["evidence"] == {"projectedDays": 80, "requiredDays": 101, "minimumSplits": 6}
+    # 80 selection + 20 for the longest horizon + 20 holdout + 1 day consumed by NAV differencing.
+    assert issue["evidence"] == {"projectedDays": 80, "requiredDays": 121, "minimumSplits": 7}

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
+import signal
 import subprocess
 import time
 
@@ -125,6 +127,28 @@ def test_cancelling_a_paused_job_actually_terminates_it(long_running_job) -> Non
     container.jobs.cancel(job_id)
     record = _wait_for(container.jobs, job_id, "cancelled", timeout=10.0)
     assert record["status"] == "cancelled"
+
+
+def test_a_job_lasts_as_long_as_its_command(long_running_job) -> None:
+    """Killing only the supervisor once showed the job as failed while it went on writing."""
+    container, job_id = long_running_job
+    deadline = time.monotonic() + 5
+    while container.jobs._jobs[job_id].workerStartTicks is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    os.kill(container.jobs._jobs[job_id].pid, signal.SIGKILL)
+
+    deadline = time.monotonic() + 5
+    while not container.jobs.get(job_id)["adopted"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    job = container.jobs.get(job_id)
+    assert (job["status"], job["adopted"], job["message"]) == ("running", True, jobs_module.ORPHAN_MESSAGE)
+    with pytest.raises(ValueError):
+        container.jobs.retry(job_id)
+
+    # The end of the command is the end of the job. Its exit code nobody saw.
+    os.kill(container.jobs._jobs[job_id].workerPid, signal.SIGKILL)
+    ended = _wait_for(container.jobs, job_id, "failed")
+    assert (ended["exitCode"], ended["exitStatusObserved"], ended["failure"]["code"]) == (None, False, "exit_status_unknown")
 
 
 # --------------------------------------------------------------------------- #

@@ -134,7 +134,7 @@ def _protocol(min_selection_days: int, min_holdout_days: int, purge_days: int) -
     return f"(selection {min_selection_days}{purge} + holdout {min_holdout_days})"
 
 
-def reject_insufficient_oos(
+def block_insufficient_oos(
     *,
     observed_days: int,
     min_selection_days: int,
@@ -146,6 +146,7 @@ def reject_insufficient_oos(
     required = required_oos_days(min_selection_days, min_holdout_days, purge_days)
     return ResearchRejection(
         code="insufficient_oos_dates",
+        verdict="blocked",
         title="样本外交易日不足，无法执行嵌套选择与冻结 holdout",
         reasons=(
             f"observed OOS trading days = {observed_days}, required = {required} "
@@ -387,7 +388,7 @@ __all__ = [
     "block_insufficient_clean_dates",
     "block_labels_without_end_dates",
     "block_unrecorded_selection",
-    "reject_insufficient_oos",
+    "block_insufficient_oos",
     "rejection_event",
     "report_rejection",
     "required_oos_days",

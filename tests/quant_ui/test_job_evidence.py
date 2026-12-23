@@ -121,6 +121,15 @@ CLOSED = (
 )
 
 
+def test_a_name_the_file_system_cannot_hold_is_refused_with_a_reason(quant_ui_settings) -> None:
+    (quant_ui_settings.runtime_root / "bars.csv").write_text("symbol,trade_date\n", encoding="utf-8")
+    parameters = {"operation": "export", "source": "runtime/bars.csv", "output": f"runtime/exports/{'行' * 100}.parquet"}
+    refused = JobManager(quant_ui_settings)
+    with pytest.raises(ValueError, match="名字太长"):
+        refused.validate("data", "data-manager-transfer", parameters)
+    assert refused.validate("data", "data-manager-transfer", {**parameters, "output": "runtime/exports/行情.parquet"})["valid"] is True
+
+
 @pytest.fixture
 def closed_files(quant_ui_settings) -> tuple[str, ...]:
     for value in CLOSED:
@@ -238,6 +247,23 @@ def test_restart_reports_a_vanished_job_as_unknown_not_as_a_diagnosis(quant_ui_s
     assert record.failure["code"] == "lost_after_restart"
     assert record.failure["retryable"] is True
     assert record.exitStatusObserved is False
+
+
+@pytest.mark.parametrize("exit_code", [None, 143])
+def test_a_cancelled_job_stays_cancelled_over_a_restart(quant_ui_settings, exit_code) -> None:
+    jm = JobManager(quant_ui_settings)
+    jm._jobs["job_x"] = JobRecord(id="job_x", type="data", status="cancelling",
+                                  commandId="record-tickflow-quotes", createdAt=_now())
+    jm._persist()
+    if exit_code is not None:
+        status = {"state": "exited", "exitCode": exit_code}
+        (quant_ui_settings.jobs_root / "job_x.status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    reloaded, deadline = JobManager(quant_ui_settings), time.time() + 5
+    while not reloaded.get("job_x")["terminal"] and time.time() < deadline:
+        time.sleep(0.05)
+    job = reloaded.get("job_x")
+    assert (job["status"], job["failure"]) == ("cancelled", None)
 
 
 def test_restart_finalises_from_the_supervisor_exit_code(quant_ui_settings) -> None:

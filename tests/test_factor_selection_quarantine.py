@@ -107,6 +107,24 @@ def test_a_different_holdout_changes_nothing(run, tmp_path, monkeypatch):
     pd.testing.assert_frame_equal(*results)
 
 
+def test_the_decay_table_keeps_the_last_return_before_a_delisting(tmp_path, monkeypatch):
+    frame = _dataset(False)
+    last = pd.Timestamp("2025-06-27")
+    fallen = frame["symbol"] == "600000.SH"
+    frame = frame[~(fallen & (frame["trade_date"] > last))]
+    seen: dict[int, pd.Series] = {}
+    record = lambda values, by_horizon, dates, mask: seen.update(by_horizon) or {h: 0.0 for h in by_horizon}
+    monkeypatch.setattr(evaluate_discovered_factors, "_ic_decay_curve", record)
+    _evaluate(tmp_path, monkeypatch, frame)
+
+    rows = frame.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+    before = rows.index[(rows["symbol"] == "600000.SH") & (rows["trade_date"] == last)][0]
+    for h in (1, 5):
+        kept = seen[h].reset_index(drop=True)
+        assert kept[before - h] == pytest.approx(rows["close"][before] / rows["close"][before - h] - 1)
+        assert pd.isna(kept[before])
+
+
 def test_judgment_still_sees_the_signal_before_the_holdout(tmp_path, monkeypatch):
     row = _judge(tmp_path, monkeypatch, _dataset(False)).set_index("factor").loc["alpha001"]
     assert abs(row["ic_2024"]) > 0 and np.isnan(row["ic_2026"])

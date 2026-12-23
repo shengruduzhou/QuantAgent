@@ -222,3 +222,19 @@ def test_the_comparison_refuses_a_horizon_that_contradicts_the_label():
     config = ComparisonConfig(label_column="forward_return_20d", horizon_days=5, min_train_days=60)
     with pytest.raises(ValueError, match="20-day label"):
         run_model_comparison(_model_panel(False), ["alpha001", "second"], config=config, prior_family_trials=0)
+
+
+def test_a_fusion_search_uses_the_label_it_was_asked_for(tmp_path):
+    """A missing label was once replaced by the first one found, with another horizon."""
+    from typer.testing import CliRunner
+
+    from quantagent.cli import app
+
+    dates = pd.bdate_range("2023-01-02", periods=3)
+    frame = pd.DataFrame({"trade_date": dates, "symbol": "600000.SH", "alpha_a": 1.0, "forward_return_20d": 0.01})
+    frame.to_parquet(tmp_path / "panel.parquet", index=False)
+    result = CliRunner().invoke(app, [
+        "search-factor-fusion", "--factor-panel-path", str(tmp_path / "panel.parquet"),
+        "--forward-returns-path", str(tmp_path / "panel.parquet"), "--output-dir", str(tmp_path / "out"),
+        "--factor-names", "alpha_a", "--forward-column", "forward_return_5d"])
+    assert result.exit_code == 2 and "forward_return_20d" in result.output

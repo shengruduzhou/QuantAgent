@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile
 from typing import Iterator
+from uuid import uuid4
 
 import pandas as pd
 
@@ -97,8 +98,8 @@ def main() -> int:
         if path.exists():
             raise SystemExit(f"{path.name} already exists; choose a new output")
     output.parent.mkdir(parents=True, exist_ok=True)
-    partial = output.with_name(f".{output.stem}.partial{output.suffix}")
-    partial.unlink(missing_ok=True)
+    # Named after this run, so that it can never be a file someone else wrote.
+    partial = output.with_name(f".{output.stem}.{uuid4().hex[:12]}.partial{output.suffix}")
 
     wanted_symbols = {item.strip() for item in args.symbols.split(",") if item.strip()}
     seen_path: str | None = None

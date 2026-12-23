@@ -28,7 +28,7 @@ from quantagent.research.verdict import (
     RETURN_DIFFERENCING_DAYS,
     ResearchRejection,
     block_unrecorded_selection,
-    reject_insufficient_oos,
+    block_insufficient_oos,
     required_oos_days,
     verdicts_in,
 )
@@ -1928,10 +1928,9 @@ def _plan_portfolio_split(
     )
     gap = _portfolio_split_purge_days(predictions)
     if len(dates) < required_oos_days(minimum_selection_dates, minimum_holdout_dates, gap):
-        # A protocol that cannot be executed is a research-condition failure,
-        # not a crash: the walk-forward simply did not produce enough OOS days
-        # for a nested selection plus a frozen holdout.
-        raise reject_insufficient_oos(
+        # The walk-forward did not produce enough OOS days for a nested selection
+        # plus a frozen holdout: no hypothesis was tested, so none was refuted.
+        raise block_insufficient_oos(
             observed_days=len(dates),
             min_selection_days=minimum_selection_dates,
             min_holdout_days=minimum_holdout_dates,

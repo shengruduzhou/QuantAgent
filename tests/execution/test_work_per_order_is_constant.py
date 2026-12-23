@@ -10,6 +10,8 @@ claims); a clock would make them flaky.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from quantagent.domain.ledger import CanonicalLedger, LineageCollision, mirror_event, mirror_open
@@ -173,6 +175,22 @@ def test_full_liquidation_proof_is_the_same_for_both_broker_shapes(tmp_path, wra
     manager = OrderManager(broker=wrap(broker), lineage=RUN)
     assert manager._is_proven_full_liquidation("600003.SH", quantity) is proven
     assert manager._is_proven_full_liquidation("000001.SZ", 250) is False, "never held"
+
+
+def test_a_broker_that_reports_positions_its_own_way_is_asked_for_that_report(tmp_path):
+    """Its ledger alone would prove 250 free shares; the venue it speaks for holds 100 of them back."""
+    class Venue(VirtualBroker):
+        def query_positions(self):
+            return [replace(p, available_shares=150, frozen_shares=100) for p in super().query_positions()]
+
+    class Away(VirtualBroker):
+        def query_positions(self):
+            raise ConnectionError("venue away")
+
+    for kind in (Venue, Away):
+        broker = _held(tmp_path / kind.__name__, 2)
+        broker.__class__ = kind
+        assert OrderManager(broker=broker, lineage=RUN)._is_proven_full_liquidation("600000.SH", 250) is False
 
 
 def test_full_liquidation_proof_fails_closed(tmp_path, monkeypatch):
