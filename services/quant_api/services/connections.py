@@ -19,15 +19,11 @@ class ConnectionSpec:
 CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ConnectionSpec(
         "tickflow", "TickFlow", ("TICKFLOW_API_KEY",),
-        "从网页补日行情、分钟线和盘口快照。",
+        "从网页下载日行情、录制实时报价。",
     ),
     ConnectionSpec(
         "hithink", "同花顺 Fuyao", ("HITHINK_FINANCE_API_KEY",),
         "市场情报和个股图表的数据来源，没有它这两页是空的。",
-    ),
-    ConnectionSpec(
-        "tushare", "TuShare", ("TUSHARE_TOKEN",),
-        "从网页构建带公告日期的财务数据。",
     ),
     ConnectionSpec(
         "openai", "OpenAI", ("OPENAI_API_KEY",),
@@ -35,11 +31,12 @@ CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ),
 )
 
-CREDENTIAL_VARIABLES = frozenset(
-    variable
-    for spec in CONNECTIONS
-    for variable in spec.variables
-)
+#: Kept out of every job that did not ask for them. No web job uses TuShare,
+#: but its token may still be in the server's environment.
+CREDENTIAL_VARIABLES = frozenset({
+    "TUSHARE_TOKEN",
+    *(variable for spec in CONNECTIONS for variable in spec.variables),
+})
 
 
 class ConnectionManager:

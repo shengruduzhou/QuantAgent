@@ -151,11 +151,7 @@ def _required_output_evidence(
 ) -> list[str]:
     """Resolve the artifacts whose existence proves a zero-exit run completed.
 
-    A number of governed commands expose an optional ``--output`` that replaces
-    their fixed default directory. Requiring both locations makes a successful
-    custom-output run fail merely because it correctly did not write the
-    default. Explicit Runtime outputs are therefore authoritative; fixed
-    outputs are the evidence contract only when no override was supplied.
+    The outputs the request names, or the command's fixed ones when it takes none.
     """
     explicit = []
     for key, value in parameters.items():
@@ -356,21 +352,8 @@ def command_line(project_root: Path, command_id: str, spec: dict[str, Any], para
         if entrypoint
         else [sys.executable, "-m", "quantagent.cli", command_id]
     )
-    # positional subcommands (e.g. `u0_full_universe_backfill.py fetch`) are
-    # fixed by the allowlist, never taken from user input.
-    command.extend(spec.get("fixed_args", ()))
-    # A parameter named in `positional` is passed as a bare argument, but only
-    # after being matched against the command's declared choices — a caller
-    # can never smuggle an arbitrary token into the argv this way.
-    positional = spec.get("positional", ())
-    for key in positional:
-        value = parameters.get(key)
-        choices = spec.get("choices", {}).get(key)
-        if value is None or (choices and str(value) not in choices):
-            raise ValueError(f"parameter {key} must be one of {sorted(choices or [])}")
-        command.append(str(value))
     for key, value in parameters.items():
-        if value is None or key in positional or key in spec.get("consent_only", ()):
+        if value is None or key in spec.get("consent_only", ()):
             continue
         option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
         option = f"--{option_name}"
@@ -389,236 +372,6 @@ def command_line(project_root: Path, command_id: str, spec: dict[str, Any], para
 #: ``control``: the request must confirm it. ``consent_only``: confirmed here but
 #: not passed on, because the script always goes online and has no such option.
 COMMANDS: dict[str, dict[str, Any]] = {
-    "fetch-tickflow-daily": {
-        "type": "data",
-        "entrypoint": "scripts/fetch_tickflow_daily_klines.py",
-        "required": {"start_date", "end_date", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "start_date", "end_date", "batch_size", "output", "allow_network"},
-        "path_inputs": {"symbols_file"},
-        "path_outputs": {"output"},
-        "control": {"allow_network"},
-        "consent_only": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "fetch-tickflow-minute": {
-        "type": "data",
-        "entrypoint": "scripts/fetch_tickflow_minute_history.py",
-        "required": {"start", "end", "allow_network"},
-        "required_any": (("symbols", "symbols_file", "holdings_csv"),),
-        "allowed": {"symbols", "symbols_file", "holdings_csv", "start", "end", "sleep", "limit", "allow_network"},
-        "path_inputs": {"symbols_file", "holdings_csv"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/minute_bars",),
-        "control": {"allow_network"},
-        "consent_only": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "record-tickflow-depth": {
-        "type": "data",
-        "entrypoint": "scripts/collect_tickflow_depth.py",
-        "required": {"allow_network"},
-        "required_any": (("symbols", "symbols_file", "book_csv"),),
-        "allowed": {"symbols", "symbols_file", "book_csv", "loop_seconds", "max_iterations", "sleep", "allow_network"},
-        "path_inputs": {"symbols_file", "book_csv"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/depth_snapshots",),
-        "control": {"allow_network"},
-        "consent_only": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "record-tickflow-quotes": {
-        "type": "data",
-        "entrypoint": "scripts/record_tickflow_quotes.py",
-        "required": {"allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "loop_seconds", "max_iterations", "allow_network"},
-        "path_inputs": {"symbols_file"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
-        "control": {"allow_network"},
-        "consent_only": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "data-manager-transfer": {
-        "type": "data",
-        "entrypoint": "scripts/data_manager_transfer.py",
-        "required": {"operation", "source", "output"},
-        "allowed": {"operation", "source", "output", "date_column", "symbol_column", "start_date", "end_date", "symbols"},
-        "path_inputs": {"source"},
-        "path_outputs": {"output"},
-        "control": set(),
-        "choices": {"operation": {"import", "export"}},
-    },
-    "run-strict-a-share-backtest-v8": {
-        "type": "backtest",
-        "required": {"target_weights_path", "market_panel_path", "output_dir"},
-        "allowed": {
-            "target_weights_path", "market_panel_path", "sector_map_path",
-            "factor_weights_path", "output_dir", "slippage_bps", "initial_cash",
-        },
-        "path_inputs": {"target_weights_path", "market_panel_path", "sector_map_path", "factor_weights_path"},
-        "path_outputs": {"output_dir"},
-    },
-    "train-v8-deep": {
-        "type": "train",
-        "required": {"dataset_path", "silver_panel_path", "output_dir"},
-        "allowed": {
-            "horizon_class", "dataset_path", "silver_panel_path", "symbols", "symbols_file",
-            "train_start", "train_end", "test_end", "embargo_days", "purge_days",
-            "validation_days", "top_k", "max_epochs",
-            "batch_size", "d_token", "n_blocks", "n_heads", "dates_per_step",
-            "train_micro_batch", "activation_checkpointing", "cross_sectional_norm",
-            "label_norm", "feature_policy",
-            "attention_dropout", "ffn_dropout", "weight_decay", "early_stopping_patience",
-            "learning_rate", "regime_filter", "regime_min_rows", "require_gpu", "output_dir",
-        },
-        "path_inputs": {"dataset_path", "silver_panel_path", "symbols_file"},
-        "path_outputs": {"output_dir"},
-        "dual_boolean_options": {"require_gpu", "label_norm"},
-    },
-    "synthesize-factors-v7": {
-        # Two options stay off this list on purpose. ``memory_path`` reads like
-        # an input but the loop appends to it, so a caller could write lines
-        # into any runtime file, the hash-chained trial ledger included.
-        # ``rd_agent=false`` selects the old genetic search, which records no
-        # trials at all.
-        "type": "factor-discovery",
-        "required": {"market_panel_path", "output_dir"},
-        "allowed": {
-            "market_panel_path", "labels_path", "output_dir",
-            "label_column", "rounds", "factors_per_round", "top_k", "validation_fraction",
-            "min_validation_rank_ic", "fitness_sample_dates",
-            "fitness_sample_symbols", "seed",
-            "icir_weight", "reference_columns", "max_reference_correlation",
-            "max_sota_correlation", "use_llm", "allow_network", "llm_model",
-            "llm_start_round", "llm_candidates_per_round",
-            "rag_escalation_round", "llm_timeout_seconds",
-            "train_end", "exclude_st", "min_validation_icir", "min_validation_tstat",
-        },
-        "path_inputs": {"market_panel_path", "labels_path"},
-        "path_outputs": {"output_dir"},
-        "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
-        "control": {"allow_network"},
-        "conditional_controls": {"allow_network": "use_llm"},
-        "credential_providers": {"openai"},
-    },
-    "research-intraday-t-trading": {
-        # A-share has no true T+0. This command's only honest framing is the
-        # sellable-inventory one: intraday round trips are bounded by yesterday's
-        # closing position, which is why `holdings_csv` is required rather than
-        # optional. Removing it would silently manufacture T+0 capability.
-        "type": "t-plus-one-research",
-        "entrypoint": "scripts/intraday_dot_ev_backtest.py",
-        "required": {"minute_dir", "holdings_csv", "market_panel", "output_dir"},
-        "allowed": {
-            "minute_dir", "holdings_csv", "market_panel", "output_dir",
-            "start", "end", "train_end", "validation_end", "order_notional_yuan",
-            "horizon_minutes", "backend", "edge_cost_multiple",
-            "min_round_trips_enable", "maker_only", "slippage_bps", "spread_bps",
-            "commission_rate", "max_symbols", "cache_table",
-        },
-        "path_inputs": {"minute_dir", "holdings_csv", "market_panel"},
-        "path_outputs": {"output_dir", "cache_table"},
-        "control": set(),
-        "choices": {"backend": {"lightgbm", "xgboost", "catboost", "sklearn"}},
-    },
-    "search-factor-fusion": {
-        "type": "fusion-search",
-        "required": {"factor_panel_path", "forward_returns_path", "factor_names", "output_dir"},
-        "allowed": {
-            "factor_panel_path", "forward_returns_path", "factor_names", "output_dir",
-            "forward_column", "horizon_days", "top_k", "n_folds", "embargo_days",
-            "min_train_days", "min_test_days", "transaction_cost_bps",
-            "include_genetic", "random_controls", "single_factor_baselines", "seed",
-            "benchmark_path", "benchmark_symbol", "preference_excess_return",
-            "preference_annual_return", "preference_drawdown_control",
-            "preference_robustness",
-        },
-        "path_inputs": {"factor_panel_path", "forward_returns_path", "benchmark_path"},
-        "path_outputs": {"output_dir"},
-        # `n_trials` is intentionally absent: it is derived from the enumerated
-        # search space so an operator cannot deflate their own Sharpe ratio.
-        "dual_boolean_options": {"include_genetic"},
-    },
-    # Every scheme `search-factor-fusion` enumerates is a weight vector over
-    # rank-centred factors, i.e. `score = Σ wᵢ · xᵢ`. It cannot express an
-    # interaction, so "best fusion" from that command is the best *additive*
-    # fusion. This command is the governed way to ask whether letting factors
-    # interact adds anything, and without it on the allowlist the workstation
-    # had no path to the question at all.
-    "audit-nonlinear-factors": {
-        "type": "research",
-        "required": {"panel_path", "factor_names", "output_dir"},
-        "allowed": {
-            "panel_path", "factor_names", "label_column", "horizon_days", "top_k",
-            "cost_bps", "n_folds", "holdout_folds", "valid_size_days",
-            "min_train_days", "embargo_days", "output_dir", "enforce_promotion_gates",
-        },
-        "path_inputs": {"panel_path"},
-        "path_outputs": {"output_dir"},
-        "dual_boolean_options": {"enforce_promotion_gates"},
-    },
-    "predict-alpha-v7": {
-        "type": "infer",
-        "required": {"model_dir", "feature_dataset", "output"},
-        "allowed": {"model_dir", "feature_dataset", "output", "primary_horizon"},
-        "path_inputs": {"model_dir", "feature_dataset"},
-        "path_outputs": {"output"},
-    },
-    "build-akshare-market-panel-v7": {
-        "type": "data",
-        # Without ``output_root`` the command replaces the manifest of the live
-        # panel in runtime/data/v7/manifests, whatever ``output`` says.
-        "required": {"start_date", "end_date", "output_root", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {
-            "symbols", "symbols_file", "start_date", "end_date", "output_root", "output",
-            "allow_network", "adjust", "provider_uri_for_range", "as_of_date",
-        },
-        "path_inputs": {"symbols_file", "provider_uri_for_range"},
-        "path_outputs": {"output_root", "output"},
-    },
-    "build-market-panel-v7": {
-        "type": "data",
-        "required": {"provider_uri", "start_date", "end_date", "output_root", "raw_amount_field", "volume_scale_to_shares"},
-        "required_any": (("symbols", "symbols_file", "universe"),),
-        "allowed": {
-            "provider_uri", "start_date", "end_date", "output_root", "symbols",
-            "symbols_file", "universe", "region", "require_optional_flags",
-            "raw_amount_field", "volume_scale_to_shares",
-        },
-        "path_inputs": {"provider_uri", "symbols_file"},
-        "path_outputs": {"output_root"},
-    },
-    "build-labels-v7": {
-        "type": "data",
-        # The label clock is an explicit, required choice (ROADMAP P1-2):
-        # delay1 is canonical; delay0 is the legacy v7 same-close clock.
-        "required": {"market_panel_path", "output_path", "horizons", "label_convention"},
-        "allowed": {"market_panel_path", "output_path", "horizons", "label_convention",
-                    "market_calendar_path"},
-        "choices": {"label_convention": {"delay1", "delay0"}},
-        "path_inputs": {"market_panel_path", "market_calendar_path"},
-        "path_outputs": {"output_path"},
-        "option_aliases": {
-            "market_panel_path": "market-panel",
-            "market_calendar_path": "market-calendar",
-            "output_path": "output",
-        },
-    },
-    "build-fundamentals-v7": {
-        "type": "data",
-        "required": {"start_date", "end_date", "provider", "fundamentals_root", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {
-            "symbols", "symbols_file", "start_date", "end_date", "provider",
-            "fundamentals_root", "allow_network", "token_env",
-        },
-        "path_inputs": {"symbols_file"},
-        "path_outputs": {"fundamentals_root"},
-        "credential_providers": {"tushare"},
-    },
     "run-full-real-training-v7": {
         "type": "strategy-pipeline",
         "required": {"market_panel_path", "labels_path", "output_dir"},
@@ -680,368 +433,98 @@ COMMANDS: dict[str, dict[str, Any]] = {
             },
         },
     },
-    # ---- H-031 governed operational / full-universe data commands -----------
-    # All are parameterless or take a single bounded control; none exposes a
-    # free-form shell field. Outputs are fixed Runtime paths; none reads or
-    # reports candidate performance.
-    "validate-shadow-days": {
-        "type": "governance",
-        "entrypoint": "scripts/shadow_day_registry.py",
-        "required": set(),
-        "allowed": {"quiet"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/paper/fresh_blind/shadow_day_registry.json",
-            "runtime/paper/fresh_blind/shadow_accumulating_status.json",
-        ),
-        "control": set(),
-    },
-    "certify-s4-batch-replay": {
-        "type": "governance",
-        "entrypoint": "scripts/s4_batch_replay.py",
-        "required": set(),
-        "allowed": {"cutoff"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h030/s4_readiness_certificate.json",),
-        "control": set(),
-    },
-    "build-u0-security-master": {
-        "type": "data",
-        "entrypoint": "scripts/u0_build_security_master.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/historical_security_master.parquet",
-            "runtime/data/u0/pit_field_availability.json",
-        ),
-        "control": set(),
-    },
-    "report-u0-provider-coverage": {
-        "type": "data",
-        "entrypoint": "scripts/u0_provider_coverage.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/provider_coverage_matrix.parquet",
-            "runtime/data/u0/provider_coverage_matrix.csv",
-        ),
-        "control": set(),
-    },
-    "assemble-u0-full-universe": {
-        "type": "data",
-        "entrypoint": "scripts/u0_full_universe_backfill.py",
-        "fixed_args": ("assemble",),
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/full_universe/full_universe_market_panel.parquet",),
-        "control": set(),
-    },
-    "audit-u0-full-universe": {
-        "type": "data",
-        "entrypoint": "scripts/u0_audit.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/full_universe_readiness_certificate.json",),
-        "control": set(),
-    },
-    "backfill-u0-market-panel": {
-        "type": "data",
-        "entrypoint": "scripts/u0_full_universe_backfill.py",
-        "fixed_args": ("fetch",),
-        "required": {"allow_network"},
-        "allowed": {"max_minutes", "allow_network", "priority_boards"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/full_universe/_staging",),
+    "synthesize-factors-v7": {
+        # Two options stay off this list on purpose. ``memory_path`` reads like
+        # an input but the loop appends to it, so a caller could write lines
+        # into any runtime file, the hash-chained trial ledger included.
+        # ``rd_agent=false`` selects the old genetic search, which records no
+        # trials at all.
+        "type": "factor-discovery",
+        "required": {"market_panel_path", "output_dir"},
+        "allowed": {
+            "market_panel_path", "labels_path", "output_dir",
+            "label_column", "rounds", "factors_per_round", "top_k", "validation_fraction",
+            "min_validation_rank_ic", "fitness_sample_dates",
+            "fitness_sample_symbols", "seed",
+            "icir_weight", "reference_columns", "max_reference_correlation",
+            "max_sota_correlation", "use_llm", "allow_network", "llm_model",
+            "llm_start_round", "llm_candidates_per_round",
+            "rag_escalation_round", "llm_timeout_seconds",
+            "train_end", "exclude_st", "min_validation_icir", "min_validation_tstat",
+        },
+        "path_inputs": {"market_panel_path", "labels_path"},
+        "path_outputs": {"output_dir"},
+        "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
         "control": {"allow_network"},
+        "conditional_controls": {"allow_network": "use_llm"},
+        "credential_providers": {"openai"},
     },
-    "probe-u0-star-bse": {
-        "type": "data",
-        "entrypoint": "scripts/u0_star_bse_probe.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "max_symbols"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/star_bse_probe_report.json",),
-        "control": {"allow_network"},
+    "search-factor-fusion": {
+        "type": "fusion-search",
+        "required": {"factor_panel_path", "forward_returns_path", "factor_names", "output_dir"},
+        "allowed": {
+            "factor_panel_path", "forward_returns_path", "factor_names", "output_dir",
+            "forward_column", "horizon_days", "top_k", "n_folds", "embargo_days",
+            "min_train_days", "min_test_days", "transaction_cost_bps",
+            "include_genetic", "random_controls", "single_factor_baselines", "seed",
+            "benchmark_path", "benchmark_symbol", "preference_excess_return",
+            "preference_annual_return", "preference_drawdown_control",
+            "preference_robustness",
+        },
+        "path_inputs": {"factor_panel_path", "forward_returns_path", "benchmark_path"},
+        "path_outputs": {"output_dir"},
+        # `n_trials` is intentionally absent: it is derived from the enumerated
+        # search space so an operator cannot deflate their own Sharpe ratio.
+        "dual_boolean_options": {"include_genetic"},
     },
-    "benchmark-tickflow-capability": {
+    "fetch-tickflow-daily": {
         "type": "data",
-        "entrypoint": "scripts/tickflow_capability_benchmark.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h032b/tickflow_capability_benchmark.json",),
-        "control": {"allow_network"},
-    },
-    "audit-bse-identity": {
-        "type": "data",
-        "entrypoint": "scripts/u0_bse_identity.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/bse_code_mapping.parquet",
-                          "runtime/data/u0/bse_identity_audit.json"),
-        "control": {"allow_network"},
-    },
-    "audit-u0-pit-readiness": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_readiness.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/u0_strict_pit_certificate.json",
-                          "runtime/data/u0/pit_source_audit.json"),
-        "control": set(),
-    },
-    # --- tick / Level-2 / MT5 / QMT surfaces -------------------------------
-    # All read-only or acquisition-only. None of these can reach an order path:
-    # the market-data provider and the QMT execution gateway are separate
-    # modules with no shared state, enforced by an import-graph test.
-    "probe-mt5-capability": {
-        "type": "data",
-        "entrypoint": "scripts/probe_mt5_capability.py",
-        "required": set(),
-        "allowed": {"output", "dom_reads"},
-        "path_inputs": set(),
+        "entrypoint": "scripts/fetch_tickflow_daily_klines.py",
+        "required": {"start_date", "end_date", "output", "allow_network"},
+        "required_any": (("symbols", "symbols_file"),),
+        "allowed": {"symbols", "symbols_file", "start_date", "end_date", "batch_size", "output", "allow_network"},
+        "path_inputs": {"symbols_file"},
         "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/mt5/capability_matrix.json",
-                          "runtime/data/capabilities/mt5/terminal.json"),
-        "control": set(),
+        "control": {"allow_network"},
+        "consent_only": {"allow_network"},
+        "credential_providers": {"tickflow"},
     },
-    # Read-only. On a non-Windows host this writes the full capability
-    # catalogue marked PLATFORM_UNAVAILABLE rather than an empty file, so the
-    # scope of what is unmeasured stays visible.
-    "probe-qmt-entitlements": {
+    "build-akshare-market-panel-v7": {
         "type": "data",
-        "entrypoint": "scripts/probe_qmt_entitlements.py",
-        "required": set(),
-        "allowed": {"output", "earliest", "latest"},
-        "path_inputs": set(),
+        # Without ``output_root`` the command replaces the manifest of the live
+        # panel in runtime/data/v7/manifests, whatever ``output`` says.
+        "required": {"start_date", "end_date", "output_root", "output", "allow_network"},
+        "required_any": (("symbols", "symbols_file"),),
+        "allowed": {
+            "symbols", "symbols_file", "start_date", "end_date", "output_root", "output",
+            "allow_network", "adjust", "provider_uri_for_range", "as_of_date",
+        },
+        "path_inputs": {"symbols_file", "provider_uri_for_range"},
+        "path_outputs": {"output_root", "output"},
+        "control": {"allow_network"},
+    },
+    "record-tickflow-quotes": {
+        "type": "data",
+        "entrypoint": "scripts/record_tickflow_quotes.py",
+        "required": {"allow_network"},
+        "required_any": (("symbols", "symbols_file"),),
+        "allowed": {"symbols", "symbols_file", "loop_seconds", "max_iterations", "allow_network"},
+        "path_inputs": {"symbols_file"},
+        "path_outputs": set(),
+        "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
+        "control": {"allow_network"},
+        "consent_only": {"allow_network"},
+        "credential_providers": {"tickflow"},
+    },
+    "data-manager-transfer": {
+        "type": "data",
+        "entrypoint": "scripts/data_manager_transfer.py",
+        "required": {"operation", "source", "output"},
+        "allowed": {"operation", "source", "output", "date_column", "symbol_column", "start_date", "end_date", "symbols"},
+        "path_inputs": {"source"},
         "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/qmt/entitlement_matrix.json",
-                          "runtime/data/capabilities/qmt/environment.json",
-                          "runtime/data/capabilities/qmt/st_probe.json",
-                          "runtime/data/capabilities/qmt/level2_probe.json"),
         "control": set(),
-    },
-    "probe-xtdata-capability": {
-        "type": "data",
-        "entrypoint": "scripts/probe_xtdata_capability.py",
-        "required": set(),
-        "allowed": {"symbols", "output"},
-        "path_inputs": set(),
-        "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/qmt/capability_matrix.json",
-                          "runtime/data/capabilities/qmt/runtime.json"),
-        "control": set(),
-    },
-    "probe-tick-l2-source-matrix": {
-        "type": "data",
-        "entrypoint": "scripts/probe_tick_l2_source_matrix.py",
-        "required": set(),
-        "allowed": {"symbol", "trade_date", "output", "save_events"},
-        "path_inputs": set(),
-        "path_outputs": {"output"},
-        "fixed_outputs": (
-            "runtime/data/capabilities/tick_l2/tick_l2_capability_matrix.json",
-        ),
-        "control": set(),
-    },
-    "acquire-ashare-ticks": {
-        "type": "data",
-        "entrypoint": "scripts/acquire_ashare_ticks.py",
-        "required": {"trade_date"},
-        "allowed": {"trade_date", "cohort", "symbols", "output", "report", "max_pages"},
-        "path_inputs": set(),
-        "path_outputs": {"output", "report"},
-        "fixed_outputs": ("runtime/data/market_events",),
-        "control": set(),
-        "choices": {"cohort": {"board-spread"}},
-    },
-    "export-mt5-custom-symbols": {
-        "type": "data",
-        "entrypoint": "scripts/export_mt5_custom_symbols.py",
-        "required": {"trade_date"},
-        "allowed": {"trade_date", "journal", "symbols", "output", "bar_history_days"},
-        "path_inputs": {"journal"},
-        "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/mt5_custom_symbols/export_index.json",),
-        "control": set(),
-    },
-    "build-full-universe-gold": {
-        "type": "data",
-        # The builder that produced the certified r29 artifact (its manifest's
-        # rebuild_command). The older scripts/build_full_universe_gold.py has no
-        # execution panel and could not reproduce it (Round 31 D-06). An
-        # explicit output is required so a web run never overwrites a
-        # certified directory by default.
-        "entrypoint": "scripts/build_u0_full_universe_gold.py",
-        "required": {"output"},
-        "allowed": {"output", "max_symbols", "start_date", "end_date", "adjustment",
-                    "folds", "phase", "u0_root"},
-        "path_inputs": {"u0_root"},
-        "path_outputs": {"output"},
-        "fixed_outputs": (),
-        "control": set(),
-        "choices": {"adjustment": {"none", "qfq", "hfq"},
-                    "phase": {"all", "dataset", "execution"}},
-    },
-    "report-u0-bar-readiness": {
-        "type": "data",
-        "entrypoint": "scripts/u0_bar_readiness.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/u0_bar_readiness_certificate.json",),
-        "control": set(),
-    },
-    "source-u0-pit-metadata": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_metadata.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/pit/pit_metadata_manifest.json",),
-        "control": {"allow_network"},
-    },
-    "audit-tickflow-entitlement": {
-        "type": "data",
-        "entrypoint": "scripts/u0_tickflow_entitlement.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h032c/tickflow_entitlement_audit.json",),
-        "control": {"allow_network"},
-    },
-    "report-u0-reconciliation": {
-        "type": "data",
-        "entrypoint": "scripts/u0_reconcile_universe.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/universe_reconciliation.json",),
-        "control": set(),
-    },
-    # --- A-share data foundation (canonical U0 acquisition pipeline) ---------
-    "probe-ashare-capabilities": {
-        "type": "data",
-        "entrypoint": "scripts/ashare_capability_probe.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "skip_tickflow"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/capability/provider_capability_matrix.json",
-            "runtime/data/u0/capability/provider_capability_matrix.csv",
-            "runtime/data/u0/capability/provider_capability_report.md",
-        ),
-        "control": {"allow_network"},
-    },
-    "build-u0-live-security-master": {
-        "type": "data",
-        "entrypoint": "scripts/u0_security_master.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/security_master.parquet",
-            "runtime/data/u0/security_master_manifest.json",
-        ),
-        "control": {"allow_network"},
-    },
-    "acquire-u0-daily-bars": {
-        "type": "data",
-        "entrypoint": "scripts/u0_acquire_bars.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "providers", "staging_name", "max_minutes", "limit",
-                    "boards", "symbols", "status", "shard", "order", "skip_if_in", "refetch"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/bars",),
-        "control": {"allow_network"},
-    },
-    "acquire-u0-intraday-bars": {
-        "type": "data",
-        "entrypoint": "scripts/u0_acquire_intraday.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "per_board", "frequency", "count", "providers",
-                    "max_minutes"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/intraday/minute_bars.parquet",
-            "runtime/data/u0/intraday/intraday_manifest.json",
-        ),
-        "control": {"allow_network"},
-    },
-    "build-u0-pit-intervals": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_intervals.py",
-        "required": {"cmd"},
-        "allowed": {"cmd", "allow_network", "max_minutes", "limit", "start"},
-        "positional": ("cmd",),
-        "choices": {"cmd": ("calendar", "factors", "dividends", "suspension", "st")},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/pit",),
-        "control": {"allow_network"},
-    },
-    "assemble-u0-raw-panel": {
-        "type": "data",
-        "entrypoint": "scripts/u0_assemble_panel.py",
-        "required": set(),
-        "allowed": {"flush_every"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/panel/daily_bars_raw.parquet",
-            "runtime/data/u0/panel/panel_manifest.json",
-            "runtime/data/u0/panel/coverage_matrix.parquet",
-            "runtime/data/u0/panel/session_gaps.parquet",
-        ),
-        "control": set(),
-    },
-    "validate-u0-data": {
-        "type": "data",
-        "entrypoint": "scripts/u0_validate.py",
-        "required": set(),
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/validation/validation_report.json",
-            "runtime/data/u0/validation/validation_report.md",
-        ),
-        "control": {"allow_network"},
-    },
-    "audit-u0-adjustment-forensics": {
-        "type": "data",
-        "entrypoint": "scripts/u0_adjustment_forensics.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/validation/adjustment_forensics.json",),
-        "control": set(),
+        "choices": {"operation": {"import", "export"}},
     },
 }
 
@@ -1207,11 +690,6 @@ class JobManager:
         spec = COMMANDS.get(command_id)
         if spec is None or spec["type"] != job_type:
             raise ValueError(f"command {command_id!r} is not allowed for {job_type}")
-        if command_id == "train-v8-deep" and parameters.get("require_gpu") is not True:
-            raise ValueError(
-                "train-v8-deep requires require_gpu=true; CPU fallback is disabled "
-                "for governed workstation training"
-            )
         unknown = set(parameters) - set(spec["allowed"])
         if unknown:
             raise ValueError(f"unsupported parameters: {sorted(unknown)}")
@@ -1234,22 +712,14 @@ class JobManager:
         for group in spec.get("required_any", ()):
             if not any(parameters.get(key) not in (None, "", []) for key in group):
                 raise ValueError(f"one of {sorted(group)} is required")
-        if command_id == "build-market-panel-v7":
-            from quantagent.data.providers.qlib_provider import validate_qlib_raw_contract
-
-            raw_amount_field, volume_scale_to_shares = validate_qlib_raw_contract(
-                parameters.get("raw_amount_field"), parameters.get("volume_scale_to_shares"),
-            )
-            parameters = {**parameters, "raw_amount_field": raw_amount_field, "volume_scale_to_shares": volume_scale_to_shares}
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
 
     def _refuse_overwrite(self, spec: dict[str, Any], parameters: dict[str, Any], retry_of: str | None) -> None:
         """A job writes to a new place; only a retry returns to its own.
 
-        The commands replace whatever is at their output without asking. The
-        Qlib export, pointed at ``runtime/data/v7``, would have replaced the
-        panel the daily paper pipeline reads with the two stocks in the form.
+        The commands replace whatever is at their output without asking, the
+        panel that the daily paper pipeline reads included.
         """
         with self._lock:
             jobs = list(self._jobs.values())

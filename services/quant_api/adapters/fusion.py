@@ -276,6 +276,8 @@ class FusionAdapter:
             notes.append("基准是股票池等权，不是指数。它包含实际不能买的股票，超额可能偏高。")
         if horizon:
             notes.append(f"回撤按每 {horizon} 个交易日一期的净值计算，是日频回撤的下限。")
+        if summary.get("representsInteraction") is False:
+            notes.append("只比较了因子的加权和，不含因子之间的交互。要检验交互，用命令行的 audit-nonlinear-factors。")
         return notes
 
 

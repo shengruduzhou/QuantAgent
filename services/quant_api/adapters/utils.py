@@ -18,15 +18,13 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
-def read_csv_rows(path: Path, *, limit: int | None = None) -> list[dict[str, Any]]:
+def read_csv_rows(path: Path) -> list[dict[str, Any]]:
     if not path.exists() or path.stat().st_size == 0:
         return []
     try:
         frame = pl.read_csv(path, infer_schema_length=1_000, ignore_errors=True)
     except (OSError, pl.exceptions.PolarsError):
         return []
-    if limit is not None:
-        frame = frame.head(limit)
     return clean_records(frame.to_dicts())
 
 
@@ -40,33 +38,13 @@ def read_csv_columns(path: Path) -> list[str]:
         return []
 
 
-def read_parquet_rows(
-    path: Path,
-    *,
-    columns: list[str] | None = None,
-    filters: list[tuple[str, str, Any]] | None = None,
-    limit: int | None = None,
-) -> list[dict[str, Any]]:
+def read_parquet_rows(path: Path, columns: list[str]) -> list[dict[str, Any]]:
     if not path.exists() or path.stat().st_size == 0:
         return []
     try:
         lazy = pl.scan_parquet(path)
         schema = lazy.collect_schema()
-        if columns:
-            lazy = lazy.select([name for name in columns if name in schema])
-        for column, operator, value in filters or []:
-            if column not in schema:
-                continue
-            expression = pl.col(column)
-            if operator == "eq":
-                lazy = lazy.filter(expression == value)
-            elif operator == "gte":
-                lazy = lazy.filter(expression >= value)
-            elif operator == "lte":
-                lazy = lazy.filter(expression <= value)
-        if limit is not None:
-            lazy = lazy.head(limit)
-        return clean_records(lazy.collect().to_dicts())
+        return clean_records(lazy.select([name for name in columns if name in schema]).collect().to_dicts())
     except (OSError, pl.exceptions.PolarsError):
         return []
 

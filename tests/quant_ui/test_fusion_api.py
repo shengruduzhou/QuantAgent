@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 
 import httpx
@@ -213,8 +214,10 @@ def test_fusion_search_is_a_governed_command() -> None:
 
 def test_operator_cannot_declare_the_trial_count() -> None:
     """n_trials must stay derived; a caller-supplied value would break the DSR."""
-    allowed = COMMANDS["search-factor-fusion"]["allowed"]
-    assert not any("trial" in name for name in allowed)
+    from quantagent.cli.nonlinear import audit_nonlinear_factors
+
+    for names in (COMMANDS["search-factor-fusion"]["allowed"], inspect.signature(audit_nonlinear_factors).parameters):
+        assert not any("trial" in name for name in names)
 
 
 #: What the page sends, apart from the paths.
@@ -277,6 +280,8 @@ def test_the_real_command_round_trips_through_the_adapter_and_the_council(quant_
         "spa_p_value", "explicit_benchmark", "point_in_time", "untouched_holdout",
     }
     assert detail["standing"] != "passed"
+    # every scheme is a weighted sum, and the reader must not take "best" for more
+    assert any("不含因子之间的交互" in note for note in detail["caveats"])
     assert len(detail["candidates"]) == detail["trials"]["run"] == 8
     assert detail["trials"]["cumulative"] == detail["trials"]["prior"] + 8
     assert detail["preferred"]["id"] == detail["candidates"][0]["id"]

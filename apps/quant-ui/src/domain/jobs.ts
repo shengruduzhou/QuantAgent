@@ -1,20 +1,14 @@
 import type { JobSummary } from "../api/types";
 
-/** Plain names for background jobs. An unknown command keeps its id. */
+/** Plain names for the jobs a page can start. An unknown command keeps its id. */
 const COMMANDS: Record<string, string> = {
   "run-full-real-training-v7": "策略全流程",
   "search-factor-fusion": "因子融合搜索",
   "synthesize-factors-v7": "因子发现",
-  "audit-nonlinear-factors": "非线性因子审计",
   "fetch-tickflow-daily": "下载日行情（TickFlow）",
-  "fetch-tickflow-minute": "补分钟行情",
-  "record-tickflow-quotes": "录制实时报价（TickFlow）",
-  "record-tickflow-depth": "录制盘口快照",
-  "data-manager-transfer": "导入或导出数据",
-  "build-market-panel-v7": "构建行情面板（Qlib）",
   "build-akshare-market-panel-v7": "下载日行情（AkShare）",
-  "build-labels-v7": "构建收益标签",
-  "build-fundamentals-v7": "构建财务数据",
+  "record-tickflow-quotes": "录制实时报价（TickFlow）",
+  "data-manager-transfer": "导入或导出数据",
 };
 
 export const commandName = (commandId: string): string => COMMANDS[commandId] ?? commandId;

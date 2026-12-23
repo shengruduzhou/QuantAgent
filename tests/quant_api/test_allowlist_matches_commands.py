@@ -1,9 +1,9 @@
-"""Every job the workstation can start gets past its command's own option parser.
+"""The allowlist holds what a page starts, and each job gets past its command's own option parser.
 
-Four TickFlow jobs and factor discovery never did: the allowlist sent
+Three data jobs and factor discovery never did: the allowlist sent
 ``--allow-network`` to scripts that have no such option, and
 ``--market-panel-path`` to a command that calls it ``--market-panel``. Nobody
-had pressed those buttons, so nobody had noticed.
+had pressed those buttons, so nobody had noticed. Forty more had no button.
 """
 from __future__ import annotations
 
@@ -24,10 +24,15 @@ CLI = typer.main.get_command(app).commands
 OPTION = re.compile(r"(?<![\w-])--[a-z0-9][a-z0-9-]*")
 
 
+def test_every_job_on_the_list_is_one_a_page_starts() -> None:
+    page = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / "apps/quant-ui/src").rglob("*.ts*")
+                     if ".test." not in path.name)
+    launch = (ROOT / "services/quant_api/services/strategies.py").read_text(encoding="utf-8")
+    assert set(re.findall(r'"?commandId"?: "([a-z0-9-]+)"', page + launch)) == set(COMMANDS)
+
+
 def _argv(command_id: str, keys: set[str], value: object = True) -> list[str]:
-    spec = COMMANDS[command_id]
-    subcommand = {key: min(spec["choices"][key]) for key in spec.get("positional", ())}
-    return command_line(ROOT, command_id, spec, dict.fromkeys(sorted(keys), value) | subcommand)
+    return command_line(ROOT, command_id, COMMANDS[command_id], dict.fromkeys(sorted(keys), value))
 
 
 def _options(argv: list[str]) -> set[str]:
@@ -81,5 +86,5 @@ def test_no_command_needs_an_option_the_allowlist_does_not_ask_for(command_optio
 
 def test_a_consent_the_script_does_not_know_is_still_required() -> None:
     consent = {command_id for command_id, spec in COMMANDS.items() if spec.get("consent_only")}
-    assert consent == {"fetch-tickflow-daily", "fetch-tickflow-minute", "record-tickflow-depth", "record-tickflow-quotes"}
+    assert consent == {"fetch-tickflow-daily", "record-tickflow-quotes"}
     assert all(COMMANDS[command_id]["consent_only"] <= COMMANDS[command_id]["control"] for command_id in consent)

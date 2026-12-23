@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from threading import Thread
 
 from services.quant_api.adapters.backtests import BacktestAdapter
-from services.quant_api.adapters.do_t import DoTAdapter
 from services.quant_api.adapters.factors import FactorAdapter
 from services.quant_api.adapters.fusion import FusionAdapter
 from services.quant_api.adapters.models import ModelAdapter
@@ -40,7 +39,6 @@ class ServiceContainer:
     factors: FactorAdapter
     fusion: FusionAdapter
     models: ModelAdapter
-    do_t: DoTAdapter
     securities: SecurityDirectory
     events: EventBroker
     connections: ConnectionManager
@@ -83,7 +81,6 @@ class ServiceContainer:
             factors=factors,
             fusion=fusion,
             models=ModelAdapter(resolved),
-            do_t=DoTAdapter(resolved),
             securities=securities,
             events=events,
             connections=connections,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import inspect
+from typing import get_args
 
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ from quantagent.data.label_contract import BUILDER_CONVENTIONS, write_labels_par
 from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR
 from services.quant_api.app import create_app
 from services.quant_api.config import CERTIFIED_DATASET
+from services.quant_api.schemas.strategy import StrategyDraft
 from services.quant_api.services import strategies
 from services.quant_api.services.connections import ConnectionManager
 from services.quant_api.services.jobs import COMMANDS, JobManager, JobRecord
@@ -441,26 +443,9 @@ def test_the_preflight_assumes_the_defaults_the_pipeline_has() -> None:
     }
 
 
-def test_label_rebuild_and_horizon_blend_are_allowlisted_without_free_shell() -> None:
-    labels = COMMANDS["build-labels-v7"]
-    assert labels["type"] == "data"
-    assert labels["required"] == {"market_panel_path", "output_path", "horizons", "label_convention"}
-    assert labels["choices"]["label_convention"] == {"delay1", "delay0"}
-    assert labels["option_aliases"] == {
-        "market_panel_path": "market-panel",
-        "market_calendar_path": "market-calendar",
-        "output_path": "output",
-    }
-    assert "market_calendar_path" in labels["path_inputs"]
-    strategy = COMMANDS["run-full-real-training-v7"]
-    assert "horizon_blend_method" in strategy["allowed"]
-    assert strategy["choices"]["horizon_blend_method"] == {
-        "adaptive_oos",
-        "balanced",
-        "short_tactical",
-        "long_fundamental",
-        "primary_only",
-    }
+def test_the_form_offers_exactly_the_choices_the_command_accepts() -> None:
+    choices = COMMANDS["run-full-real-training-v7"]["choices"]
+    assert {name: set(get_args(StrategyDraft.model_fields[name].annotation)) for name in choices} == choices
 
 
 def test_excess_return_objective_requires_a_benchmark(quant_ui_settings) -> None:

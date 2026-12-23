@@ -633,35 +633,9 @@ def launch_strategy(request: Request, body: StrategyDraft) -> dict:
     return response({"job": job, "strategy": manifest, "run": run})
 
 
-@router.get("/do-t/sources")
-def do_t_sources(request: Request) -> dict:
-    data = services(request).do_t.list_sources()
-    return response(data, status="ready" if data else "empty")
-
-
-@router.get("/do-t/analysis")
-def do_t_analysis(request: Request, source_id: str | None = Query(None, alias="sourceId"), symbol: str | None = None, limit: int = Query(500, le=1_000)) -> dict:
-    try:
-        data = services(request).do_t.analyze(source_id, symbol, limit)
-        return response(data, status="ready" if data["pairs"] else "empty")
-    except KeyError:
-        raise HTTPException(404, "Do-T source not found")
-
-
-
 @router.post("/jobs/data")
 def create_data_job(request: Request, body: JobRequest) -> dict:
     return _create_job(request, "data", body)
-
-
-@router.post("/jobs/backtest")
-def create_backtest_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "backtest", body)
-
-
-@router.post("/jobs/train")
-def create_train_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "train", body)
 
 
 @router.post("/jobs/factor-discovery")
@@ -669,34 +643,9 @@ def create_factor_discovery_job(request: Request, body: JobRequest) -> dict:
     return _create_job(request, "factor-discovery", body)
 
 
-@router.post("/jobs/infer")
-def create_infer_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "infer", body)
-
-
-@router.post("/jobs/governance")
-def create_governance_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "governance", body)
-
-
 @router.post("/jobs/fusion-search")
 def create_fusion_search_job(request: Request, body: JobRequest) -> dict:
     return _create_job(request, "fusion-search", body)
-
-
-@router.post("/jobs/t-plus-one-research")
-def create_t_plus_one_research_job(request: Request, body: JobRequest) -> dict:
-    return _create_job(request, "t-plus-one-research", body)
-
-
-@router.post("/jobs/{job_type}/validate")
-def validate_job(request: Request, job_type: str, body: JobRequest) -> dict:
-    if job_type not in {"data", "backtest", "train", "infer", "factor-discovery", "fusion-search", "t-plus-one-research", "governance", "strategy-pipeline"}:
-        raise HTTPException(404, "job type not found")
-    try:
-        return response(services(request).jobs.validate(job_type, body.command_id, body.parameters))
-    except ValueError as exc:
-        raise HTTPException(422, str(exc))
 
 
 @router.get("/jobs")
@@ -780,14 +729,6 @@ def purge_job(
         raise HTTPException(404, "job not found")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
-
-
-@router.get("/jobs/{job_id}")
-def get_job(request: Request, job_id: str) -> dict:
-    data = services(request).jobs.get(job_id)
-    if data is None:
-        raise HTTPException(404, "job not found")
-    return response(data)
 
 
 @router.get("/jobs/{job_id}/logs")

@@ -10,9 +10,9 @@ def test_job_stream_reads_log_incrementally_and_finishes(quant_ui_settings) -> N
     job_id = "job_fixture"
     manager._jobs[job_id] = JobRecord(
         id=job_id,
-        type="train",
+        type="strategy-pipeline",
         status="succeeded",
-        commandId="train-v8-deep",
+        commandId="run-full-real-training-v7",
         createdAt="2026-01-01T00:00:00+00:00",
         startedAt="2026-01-01T00:00:01+00:00",
         finishedAt="2026-01-01T00:00:02+00:00",
@@ -38,9 +38,9 @@ def test_purge_removes_trace_and_only_owned_runtime_outputs(quant_ui_settings) -
     job_id = "job_purge_fixture"
     manager._jobs[job_id] = JobRecord(
         id=job_id,
-        type="train",
+        type="strategy-pipeline",
         status="failed",
-        commandId="train-v8-deep",
+        commandId="run-full-real-training-v7",
         createdAt="2026-01-01T00:00:00+00:00",
         outputPaths=["runtime/reports/owned_run", "runtime/data/shared.parquet"],
         ownedOutputPaths=["runtime/reports/owned_run"],
@@ -77,10 +77,10 @@ def _export(output: str) -> dict[str, str]:
         "symbols": "000001.SZ", "start_date": "2026-01-01", "end_date": "2026-01-31",
         "output": LIVE_PANEL, "allow_network": True,
     }),
-    # Writes silver/market_panel/market_panel.parquet below this directory.
-    ("build-market-panel-v7", {
-        "symbols": "000001.SZ", "provider_uri": "runtime/data", "start_date": "2020-01-01", "end_date": "2020-01-31",
-        "output_root": "runtime/data/v7", "raw_amount_field": "amount_cny", "volume_scale_to_shares": 100,
+    # Replaces the live panel's manifest below this directory.
+    ("build-akshare-market-panel-v7", {
+        "symbols": "000001.SZ", "start_date": "2026-01-01", "end_date": "2026-01-31",
+        "output_root": "runtime/data/v7", "output": "runtime/exports/bars.parquet", "allow_network": True,
     }),
 ])
 def test_a_job_never_writes_over_what_is_already_there(manager, quant_ui_settings, command, parameters) -> None:

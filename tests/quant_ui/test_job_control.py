@@ -1,4 +1,4 @@
-"""Pause / resume control plane and the T+1 research command contract."""
+"""Pause / resume control plane."""
 
 from __future__ import annotations
 
@@ -37,8 +37,7 @@ def _wait_for(manager: JobManager, job_id: str, status: str, timeout: float = 12
 
 @pytest.fixture
 def long_running_job(quant_ui_settings, monkeypatch):
-    """A governed command rewired to a slow no-op so pause/resume is observable."""
-    spec = dict(COMMANDS["audit-u0-adjustment-forensics"])
+    """A slow no-op command, so pause/resume is observable."""
     script = quant_ui_settings.project_root / "scripts" / "slow_fixture.py"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(
@@ -48,11 +47,12 @@ def long_running_job(quant_ui_settings, monkeypatch):
         "    time.sleep(0.05)\n",
         encoding="utf-8",
     )
-    spec["entrypoint"] = "scripts/slow_fixture.py"
-    spec["fixed_outputs"] = ()
-    monkeypatch.setitem(COMMANDS, "audit-u0-adjustment-forensics", spec)
+    monkeypatch.setitem(COMMANDS, "slow-fixture", {
+        "type": "data", "entrypoint": "scripts/slow_fixture.py",
+        "allowed": set(), "path_inputs": set(), "path_outputs": set(),
+    })
     container = ServiceContainer.create(quant_ui_settings)
-    job = container.jobs.submit("data", "audit-u0-adjustment-forensics", {})
+    job = container.jobs.submit("data", "slow-fixture", {})
     _wait_for(container.jobs, job["id"], "running")
     yield container, job["id"]
     # Teardown must never leave a SIGSTOP'd child behind: a stopped process
@@ -146,56 +146,3 @@ def test_pausing_an_unknown_job_raises_key_error(quant_ui_settings) -> None:
     container = ServiceContainer.create(quant_ui_settings)
     with pytest.raises(KeyError):
         container.jobs.pause("job_missing")
-
-
-# --------------------------------------------------------------------------- #
-# T+1 intraday research command                                               #
-# --------------------------------------------------------------------------- #
-
-
-def test_t_plus_one_research_requires_the_sellable_inventory_input() -> None:
-    """Without holdings, the backtest would invent T+0 capability A-share lacks."""
-    spec = COMMANDS["research-intraday-t-trading"]
-    assert "holdings_csv" in spec["required"]
-    assert "holdings_csv" in spec["path_inputs"]
-    assert spec["type"] == "t-plus-one-research"
-
-
-def test_t_plus_one_research_declares_a_cost_model() -> None:
-    allowed = COMMANDS["research-intraday-t-trading"]["allowed"]
-    for name in ("slippage_bps", "spread_bps", "commission_rate", "maker_only"):
-        assert name in allowed, f"{name} must be configurable; a single cost point is not evidence"
-
-
-def test_t_plus_one_research_rejects_a_missing_holdings_file(quant_ui_settings) -> None:
-    container = ServiceContainer.create(quant_ui_settings)
-    with pytest.raises(ValueError, match="holdings_csv"):
-        container.jobs.validate(
-            "t-plus-one-research",
-            "research-intraday-t-trading",
-            {
-                "minute_dir": "runtime/data/v7/silver/market_panel",
-                "market_panel": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "output_dir": "runtime/reports/t_plus_one/run",
-            },
-        )
-
-
-def test_t_plus_one_research_backend_choice_is_constrained(quant_ui_settings) -> None:
-    container = ServiceContainer.create(quant_ui_settings)
-    holdings = quant_ui_settings.runtime_root / "paper" / "holdings.csv"
-    holdings.parent.mkdir(parents=True, exist_ok=True)
-    holdings.write_text("trade_date,symbol,quantity\n2026-01-05,000001.SZ,1000\n", encoding="utf-8")
-    parameters = {
-        "minute_dir": "runtime/data/v7/silver/market_panel",
-        "holdings_csv": "runtime/paper/holdings.csv",
-        "market_panel": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-        "output_dir": "runtime/reports/t_plus_one/run",
-        "backend": "definitely_not_a_backend",
-    }
-    with pytest.raises(ValueError):
-        container.jobs.validate("t-plus-one-research", "research-intraday-t-trading", parameters)
-    parameters["backend"] = "lightgbm"
-    assert container.jobs.validate(
-        "t-plus-one-research", "research-intraday-t-trading", parameters
-    )["valid"] is True

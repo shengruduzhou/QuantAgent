@@ -13,7 +13,6 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import polars as pl
 import pyarrow.parquet as pq
 
 from services.quant_api.adapters.pipeline_runs import (

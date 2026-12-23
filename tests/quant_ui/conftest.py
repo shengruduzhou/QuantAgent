@@ -228,30 +228,7 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         encoding="utf-8",
     )
 
-    do_t = runtime / "reports" / "intraday_dot_factor_combo_fixture"
-    do_t.mkdir(parents=True)
-    (do_t / "factor_combo_report.json").write_text(
-        json.dumps({"verdict": "PAPER_ONLY", "metrics": {"hit_rate": 1.0}}),
-        encoding="utf-8",
-    )
-    pl.DataFrame({
-        "symbol": ["000001.SZ"],
-        "trade_date": [datetime(2026, 1, 5)],
-        "mode": ["dip_buy"],
-        "state": ["closed_profit"],
-        "gross_ret": [0.01],
-        "net_ret": [0.008],
-        "entry_px": [10.5],
-        "exit_px": [10.7],
-        "requested_qty": [100],
-        "filled_qty": [100],
-        "entry_fill_time": ["2026-01-05T10:00:00"],
-        "exit_fill_time": ["2026-01-05T13:30:00"],
-        "entry_fill_status": ["filled"],
-        "exit_fill_status": ["filled"],
-    }).write_parquet(do_t / "factor_combo_scored.parquet")
-
-    ignored_cache = runtime / "reports" / "intraday_dot_factor_combo_fixture" / "feature_cache"
+    ignored_cache = runtime / "reports" / "t_plus_one_fixture" / "feature_cache"
     ignored_cache.mkdir()
     (ignored_cache / "cached.parquet").write_bytes(b"cache")
 

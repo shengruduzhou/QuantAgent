@@ -63,20 +63,10 @@ def test_models_carry_their_training_record(quant_ui_settings) -> None:
     assert any(item["path"].endswith("ft_transformer.pt") and item["sizeBytes"] > 0 for item in deep["files"])
 
 
-def test_do_t_adapter(quant_ui_settings) -> None:
-    services = ServiceContainer.create(quant_ui_settings)
-    source = next(item for item in services.do_t.list_sources() if item["name"] == "intraday_dot_factor_combo_fixture")
-    analysis = services.do_t.analyze(source["id"], "000001.SZ")
-    assert analysis["summary"]["pairCount"] == 1
-    assert analysis["pairs"][0]["quantity"] == 100
-    assert analysis["pairs"][0]["buyPrice"] == 10.5
-
-
 def test_empty_runtime_adapters_degrade_gracefully(empty_quant_ui_settings) -> None:
     services = ServiceContainer.create(empty_quant_ui_settings)
     assert services.backtests.list() == []
     assert services.models.list() == []
-    assert services.do_t.list_sources() == []
 
 
 def test_a_research_event_table_is_not_a_backtest_and_its_rows_are_not_trades(quant_ui_settings) -> None:

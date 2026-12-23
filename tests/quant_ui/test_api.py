@@ -5,7 +5,6 @@ import shutil
 from pathlib import Path
 
 import httpx
-import polars as pl
 
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -39,7 +38,6 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
         "/api/factors/discoveries",
         "/api/models",
         "/api/risk/rules",
-        "/api/do-t/sources",
         "/api/jobs",
         "/api/search?q=000001",
     ]
@@ -57,97 +55,18 @@ def test_api_smoke_and_required_routes(quant_ui_settings) -> None:
 
 def test_job_api_rejects_arbitrary_command_and_path_escape(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
-    arbitrary = request(
-        app,
-        "POST",
-        "/api/jobs/train",
-        json={"commandId": "bash", "parameters": {}},
-    )
-    assert arbitrary.status_code == 422
 
-    escaped = request(
-        app,
-        "POST",
-        "/api/jobs/infer",
-        json={
-            "commandId": "predict-alpha-v7",
-            "parameters": {
-                "model_dir": "../../outside",
-                "feature_dataset": "runtime/data/missing.parquet",
-                "output": "runtime/predictions/test.parquet",
-            },
-        },
-    )
-    assert escaped.status_code == 422
+    def refused(command: str, parameters: dict) -> str:
+        result = request(app, "POST", "/api/jobs/data", json={"commandId": command, "parameters": parameters})
+        assert result.status_code == 422
+        return result.json()["detail"]
 
-    missing = request(
-        app,
-        "POST",
-        "/api/jobs/infer",
-        json={"commandId": "predict-alpha-v7", "parameters": {}},
-    )
-    assert missing.status_code == 422
-    assert "missing required parameters" in missing.json()["detail"]
-
-
-def test_job_validation_is_read_only_and_checks_real_inputs(quant_ui_settings) -> None:
-    app = create_app(quant_ui_settings)
-    jobs_before = request(app, "GET", "/api/jobs").json()["data"]
-    result = request(
-        app,
-        "POST",
-        "/api/jobs/train/validate",
-        json={
-            "commandId": "train-v8-deep",
-            "parameters": {
-                "dataset_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "silver_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "output_dir": "runtime/reports/v8/deep/validated_only",
-                "require_gpu": True,
-                "purge_days": 20,
-                "validation_days": 63,
-                "activation_checkpointing": True,
-            },
-        },
-    )
-
-    assert result.status_code == 200
-    assert result.json()["data"]["valid"] is True
-    assert result.json()["data"]["commandId"] == "train-v8-deep"
-    assert "GPU availability" in result.json()["data"]["warnings"][0]
-    assert request(app, "GET", "/api/jobs").json()["data"] == jobs_before
-
-    cpu_fallback = request(
-        app,
-        "POST",
-        "/api/jobs/train/validate",
-        json={
-            "commandId": "train-v8-deep",
-            "parameters": {
-                "dataset_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "silver_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "output_dir": "runtime/reports/v8/deep/cpu_not_allowed",
-                "require_gpu": False,
-            },
-        },
-    )
-    assert cpu_fallback.status_code == 422
-    assert "require_gpu=true" in cpu_fallback.text
-
-    invalid = request(
-        app,
-        "POST",
-        "/api/jobs/train/validate",
-        json={
-            "commandId": "train-v8-deep",
-            "parameters": {
-                "dataset_path": "runtime/data/does-not-exist.parquet",
-                "silver_panel_path": "runtime/data/v7/silver/market_panel/market_panel.parquet",
-                "output_dir": "runtime/reports/v8/deep/validated_only",
-            },
-        },
-    )
-    assert invalid.status_code == 422
+    transfer = {"operation": "export", "source": "../../outside", "output": "runtime/exports/x.parquet"}
+    assert "not allowed" in refused("bash", {})
+    assert "missing required parameters" in refused("data-manager-transfer", {})
+    assert "outside the QuantAgent project" in refused("data-manager-transfer", transfer)
+    assert "does not exist" in refused("data-manager-transfer", {**transfer, "source": "runtime/data/none.parquet"})
+    assert request(app, "GET", "/api/jobs").json()["data"] == []
 
 
 def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> None:
@@ -168,7 +87,7 @@ def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> N
 
 def test_empty_runtime_api(empty_quant_ui_settings) -> None:
     app = create_app(empty_quant_ui_settings)
-    for url in ("/api/backtests", "/api/models", "/api/do-t/sources"):
+    for url in ("/api/backtests", "/api/models"):
         result = request(app, "GET", url)
         assert result.status_code == 200
         assert result.json()["status"] == "empty"
