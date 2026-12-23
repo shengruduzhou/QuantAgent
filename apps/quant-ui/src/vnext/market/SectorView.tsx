@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../../components/EChart";
 import { useApi } from "../../hooks/useApi";
+import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { DataTable, MarketPanel, SourceState, money, percentPoints, timeFromMs } from "./marketUi";
@@ -23,15 +24,17 @@ export function SectorView(): JSX.Element {
     if (items?.length && !items.some((item) => item.thscode === selected)) setSelected(items[0].thscode);
   }, [items, selected]);
 
+  const bars = data?.bars;
+  const dates = useMemo(() => (bars ?? []).map((bar) => bar.datetime.slice(0, 10)), [bars]);
+  const { time } = useTimeWindow(dates, { series: selected });
   const option = useMemo<EChartsOption>(() => ({
     animation: false,
     tooltip: { trigger: "axis" },
-    grid: { left: 52, right: 16, top: 16, bottom: 32 },
-    xAxis: { type: "category", data: (data?.bars ?? []).map((bar) => bar.datetime.slice(0, 10)), axisLabel: { hideOverlap: true } },
+    grid: { left: 52, right: 40, top: 16, bottom: 52 },
+    xAxis: { type: "category", data: dates },
     yAxis: { type: "value", scale: true },
-    dataZoom: [{ type: "inside" }],
-    series: [{ name: "收盘", type: "line", showSymbol: false, data: (data?.bars ?? []).map((bar) => bar.close), lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
-  }), [data?.bars, palette.primary]);
+    series: [{ name: "收盘", type: "line", showSymbol: false, data: (bars ?? []).map((bar) => bar.close), lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
+  }), [bars, dates, palette.primary]);
 
   if (!items?.length) return <SourceState query={catalog} empty="板块目录是空的。" />;
   // A constituent without a quote is unmeasured, not flat.
@@ -53,7 +56,7 @@ export function SectorView(): JSX.Element {
             { label: "指数最后日期", value: data.bars.at(-1)?.datetime.slice(0, 10) ?? "—", detail: "日线" },
           ]} />
           <div className="market-columns">
-            <MarketPanel title="板块指数走势" note="日线收盘">{data.bars.length ? <EChart option={option} className="market-chart" ariaLabel="板块指数日线收盘走势" /> : <p>没有取到指数日线。</p>}</MarketPanel>
+            <MarketPanel title="板块指数走势" note="日线收盘">{data.bars.length ? <EChart option={option} time={time} className="market-chart" ariaLabel="板块指数日线收盘走势" /> : <p>没有取到指数日线。</p>}</MarketPanel>
             <MarketPanel title="成分涨跌" note={`当前成分，读取于 ${timeFromMs(overview.dataUpdatedAt)}`}>{ranked.length ? <DataTable label="成分涨跌" headers={["股票", "代码", "涨跌幅", "成交额"]} numeric={[2, 3]} rows={ranked.slice(0, 40).map((row) => [row.name ?? "—", row.symbol, { text: percentPoints(row.changePercent), change: row.changePercent }, money(row.amount)])} /> : <p>没有取到成分报价。</p>}</MarketPanel>
           </div>
         </>

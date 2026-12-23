@@ -52,8 +52,8 @@ export function PulseView(): JSX.Element {
   const ladderOption = useMemo<EChartsOption>(() => ({
     animation: false,
     tooltip: { trigger: "axis" },
-    grid: { left: 40, right: 16, top: 16, bottom: 32 },
-    xAxis: { type: "category", data: ladder.map((row) => row.date), axisLabel: { hideOverlap: true } },
+    grid: { left: 40, right: 40, top: 16, bottom: 32 },
+    xAxis: { type: "category", data: ladder.map((row) => row.date) },
     yAxis: { type: "value", minInterval: 1 },
     series: [{ name: "最高连板", type: "line", data: ladder.map((row) => row.height), symbolSize: 8, lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
   }), [ladder, palette.primary]);

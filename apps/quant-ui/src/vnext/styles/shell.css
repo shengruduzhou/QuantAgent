@@ -1021,6 +1021,8 @@
     flex-wrap: wrap;
     margin-left: 0;
   }
-  .vnext-system-strip .vnext-theme-switcher,
   .vnext-system-strip button[aria-label^="切换为"] { display: none; }
+  /* The button can sit anywhere in the wrapped bar, so its menu hangs from the bar. */
+  .vnext-theme-switcher { position: static; }
+  .vnext-theme-menu { top: 100%; right: 8px; }
 }

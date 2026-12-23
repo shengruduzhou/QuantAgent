@@ -51,7 +51,7 @@ function TrainingCurve({ points, withdrawn }: { points: TrainingPoint[]; withdra
     });
     return {
       animation: false,
-      legend: { top: 0, left: 48, data: ["训练损失", "验证损失"], itemWidth: 16, itemHeight: 2, textStyle: { fontSize: 12 } },
+      legend: { left: 48 },
       tooltip: { trigger: "axis", textStyle: { fontSize: 12 }, valueFormatter: (value) => (typeof value === "number" ? value.toFixed(4) : "未记录") },
       grid: { left: 56, right: 20, top: 32, bottom: 40 },
       xAxis: { type: "category", name: "训练轮次", nameLocation: "middle", nameGap: 26, data: points.map((point) => point.epoch), axisLabel: { fontSize: 11 } },

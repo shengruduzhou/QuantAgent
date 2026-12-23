@@ -6,6 +6,7 @@ import type { FusionCandidate, FusionCurves, FusionSearchDetail } from "../../ap
 import { EChart } from "../../components/EChart";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
+import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
 import { CheckTable } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
@@ -68,7 +69,7 @@ function Frontier({ candidates, selected, withdrawn, onSelect }: {
     const axis = { type: "value" as const, scale: true, nameLocation: "middle" as const, axisLabel: { fontSize: 11, formatter: (value: number) => `${Math.round(value * 1000) / 10}%` } };
     return {
       animation: false,
-      legend: { top: 0, left: 0, itemWidth: 12, itemHeight: 12, itemGap: 12, textStyle: { fontSize: 12 } },
+      legend: { itemWidth: 12, itemHeight: 12, itemGap: 12 },
       grid: { left: 64, right: 24, top: 36, bottom: 48 },
       tooltip: {
         trigger: "item", textStyle: { fontSize: 12 },
@@ -128,21 +129,19 @@ function CandidateTable({ candidates, chosen, selected, onSelect }: {
 }
 
 interface Line { id: string; name: string; color: string }
+const NO_DATES: string[] = [];
 
 function Curves({ searchId, lines }: { searchId: string; lines: Line[] }): JSX.Element {
   const query = useApi<FusionCurves>(["fusion-nav", searchId], `/fusion/runs/${searchId}/nav`, { candidates: lines.map(({ id }) => id).join(",") });
   const curves = query.data?.data;
+  const { time } = useTimeWindow(curves?.dates ?? NO_DATES);
   const option = useMemo<EChartsOption | null>(() => (curves?.dates.length ? {
     animation: false,
-    legend: { top: 0, left: 0, itemWidth: 16, itemHeight: 2, textStyle: { fontSize: 12 } },
+    legend: { show: true },
     tooltip: { trigger: "axis", textStyle: { fontSize: 12 }, valueFormatter: (value) => (typeof value === "number" ? value.toFixed(3) : "没有数据") },
-    grid: { left: 48, right: 16, top: 48, bottom: 56 }, // two legend rows on a phone
-    xAxis: { type: "category", boundaryGap: false, data: curves.dates, axisTick: { show: false }, axisLabel: { fontSize: 11, hideOverlap: true } },
+    grid: { left: 48, right: 40, top: 48, bottom: 56 }, // two legend rows on a phone
+    xAxis: { type: "category", boundaryGap: false, data: curves.dates, axisTick: { show: false }, axisLabel: { fontSize: 11 } },
     yAxis: { type: "value", scale: true, axisTick: { show: false }, axisLine: { show: false }, axisLabel: { fontSize: 11 } },
-    dataZoom: [
-      { type: "inside", filterMode: "none", zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false },
-      { type: "slider", bottom: 2, height: 16, showDetail: false },
-    ],
     series: lines.filter(({ id }) => curves.series[id]).map(({ id, name, color }) => ({
       name, type: "line" as const, data: curves.series[id], showSymbol: false, connectNulls: false,
       lineStyle: { color, width: 2 }, itemStyle: { color },
@@ -151,7 +150,7 @@ function Curves({ searchId, lines }: { searchId: string; lines: Line[] }): JSX.E
   if (query.error) return <StateView state="error" title="读不到净值" detail={query.error.message} />;
   if (!curves) return <StateView state="loading" detail="正在读取净值。" />;
   if (!option) return <StateView state="empty" title="没有净值" detail="这次搜索没有写出净值文件。" />;
-  return <EChart option={option} style={{ height: 300 }} ariaLabel={`样本外净值：${lines.map(({ name }) => name).join("、")}；滚轮缩放，拖动平移`} />;
+  return <EChart option={option} time={time} style={{ height: 300 }} ariaLabel={`样本外净值：${lines.map(({ name }) => name).join("、")}`} />;
 }
 
 function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; search: FusionSearchDetail }): JSX.Element {

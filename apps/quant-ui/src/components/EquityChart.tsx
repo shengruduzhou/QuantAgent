@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import type { EquityPoint } from "../api/types";
+import { useTimeWindow } from "../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../vnext/theme";
 import { EChart } from "./EChart";
 
@@ -27,6 +28,8 @@ const percent = measured((value) => `${(value * 100).toFixed(2)}%`);
 
 export function EquityChart({ points, withdrawn = false }: EquityChartProps): JSX.Element {
   const palette = useVNextChartPalette();
+  const dates = useMemo(() => points.map((point) => point.datetime.slice(0, 10)), [points]);
+  const { time } = useTimeWindow(dates);
   const option = useMemo<EChartsOption>(() => {
     // Benchmark NAV arrives as an index (~1.0) while the portfolio NAV is CNY:
     // plotted raw it sat flat at 0 on the CNY axis and hid a benchmark that
@@ -34,27 +37,22 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
     const anchor = points.find((point) => point.benchmarkNav && Number.isFinite(point.benchmarkNav) && Number.isFinite(point.nav));
     const scale = anchor ? anchor.nav / (anchor.benchmarkNav as number) : null;
     const line = withdrawn ? palette.muted : palette.primary;
-    const dates = points.map((point) => point.datetime.slice(0, 10));
     const category = { type: "category" as const, boundaryGap: false, data: dates, axisTick: { show: false } };
     const value = { type: "value" as const, scale: true, axisTick: { show: false }, axisLine: { show: false } };
     return {
       animation: false,
-      legend: { show: scale !== null, top: 0, left: 56, data: ["组合", "基准"], itemWidth: 16, itemHeight: 2, textStyle: { fontSize: 12 } },
+      legend: { show: scale !== null, left: 56, data: ["组合", "基准"] },
       tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       // The drawdown pane gets two ticks and ~22% so its labels never overlap.
-      grid: [{ left: 60, right: 16, top: 28, height: "50%" }, { left: 60, right: 16, top: "66%", height: "20%" }],
+      grid: [{ left: 60, right: 40, top: 28, height: "50%" }, { left: 60, right: 40, top: "66%", height: "20%" }],
       xAxis: [
         { ...category, axisLabel: { show: false } },
-        { ...category, gridIndex: 1, axisLabel: { fontSize: 11, hideOverlap: true } },
+        { ...category, gridIndex: 1, axisLabel: { fontSize: 11 } },
       ],
       yAxis: [
         { ...value, axisLabel: { fontSize: 11, formatter: (amount: number) => compact.format(amount) } },
         { ...value, gridIndex: 1, max: 0, splitNumber: 2, axisLabel: { fontSize: 11, hideOverlap: true, formatter: formatDrawdownAxis } },
-      ],
-      dataZoom: [
-        { type: "inside", xAxisIndex: [0, 1], filterMode: "none", zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false },
-        { type: "slider", xAxisIndex: [0, 1], bottom: 2, height: 16, showDetail: false },
       ],
       series: [
         {
@@ -90,7 +88,7 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
         },
       ],
     };
-  }, [palette, points, withdrawn]);
+  }, [dates, palette, points, withdrawn]);
 
-  return <EChart option={option} style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}；滚轮缩放，拖动平移`} />;
+  return <EChart option={option} time={time} style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}`} />;
 }

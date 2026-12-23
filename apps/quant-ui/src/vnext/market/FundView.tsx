@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import type { EChartsOption } from "echarts";
 import { EChart } from "../../components/EChart";
 import { useApi } from "../../hooks/useApi";
+import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
 import { DataTable, MarketPanel, SourceState, dateFromMs, percentPoints } from "./marketUi";
 
@@ -30,19 +31,20 @@ export function FundView(): JSX.Element {
   const nav = useMemo(() => [...(payload?.panels.nav?.item ?? [])]
     .map((row) => ({ at: numberOf(row.nav_date), unit: numberOf(row.unit_nav), adjusted: numberOf(row.adj_nav) }))
     .sort((a, b) => (a.at ?? 0) - (b.at ?? 0)), [payload]);
+  const dates = useMemo(() => nav.map((row) => dateFromMs(row.at)), [nav]);
+  const { time } = useTimeWindow(dates, { series: symbol });
   const option = useMemo<EChartsOption>(() => ({
     animation: false,
     tooltip: { trigger: "axis" },
-    legend: { data: ["单位净值", "复权净值"] },
-    grid: { left: 52, right: 16, top: 36, bottom: 32 },
-    xAxis: { type: "category", data: nav.map((row) => dateFromMs(row.at)), axisLabel: { hideOverlap: true } },
+    legend: { show: true },
+    grid: { left: 52, right: 40, top: 36, bottom: 52 },
+    xAxis: { type: "category", data: dates },
     yAxis: { type: "value", scale: true },
-    dataZoom: [{ type: "inside" }],
     series: [
       { name: "单位净值", type: "line", showSymbol: false, data: nav.map((row) => row.unit), lineStyle: { color: palette.series[0], width: 2 }, itemStyle: { color: palette.series[0] } },
       { name: "复权净值", type: "line", showSymbol: false, data: nav.map((row) => row.adjusted), lineStyle: { color: palette.series[1], width: 2 }, itemStyle: { color: palette.series[1] } },
     ],
-  }), [nav, palette.series]);
+  }), [dates, nav, palette.series]);
 
   const returns = rows("returns")[0];
   const submit = (event: FormEvent): void => {
@@ -61,7 +63,7 @@ export function FundView(): JSX.Element {
         <>
           {query.data?.issues?.length ? <p className="market-note" role="note">部分数据没有取到：{query.data.issues.map((issue) => issue.message).join("；")}</p> : null}
           <div className="market-columns">
-            <MarketPanel title="净值" note={[rows("profile")[0]?.fund_name, payload.symbol].filter(Boolean).join(" · ")}>{nav.length ? <EChart option={option} className="market-chart" ariaLabel={`${payload.symbol} 单位净值与复权净值`} /> : <p>没有取到净值。</p>}</MarketPanel>
+            <MarketPanel title="净值" note={[rows("profile")[0]?.fund_name, payload.symbol].filter(Boolean).join(" · ")}>{nav.length ? <EChart option={option} time={time} className="market-chart" ariaLabel={`${payload.symbol} 单位净值与复权净值`} /> : <p>没有取到净值。</p>}</MarketPanel>
             <MarketPanel title="区间收益" note="同类平均与名次由数据方给出">{returns ? <DataTable label="区间收益" headers={["区间", "基金", "同类平均", "同类名次"]} numeric={[1, 2, 3]} rows={PERIODS.map(([key, label]) => {
               const own = numberOf(returns[`return_${key}`]);
               const peer = numberOf(returns[`peer_average_${key}`]);

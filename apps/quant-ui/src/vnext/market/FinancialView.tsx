@@ -45,7 +45,7 @@ export function FinancialView({ initialSymbol }: { initialSymbol: string }): JSX
   const option = useMemo<EChartsOption>(() => ({
     animation: false,
     tooltip: { trigger: "axis", valueFormatter: (value: unknown) => money(value) },
-    legend: { data: SERIES.map((item) => item.name) },
+    legend: { itemWidth: 12, itemHeight: 10 },
     grid: { left: 64, right: 16, top: 36, bottom: 28 },
     xAxis: { type: "category", data: rows.map((row) => row.year) },
     yAxis: { type: "value", axisLabel: { formatter: (value: number) => formatCompact(value) } },
