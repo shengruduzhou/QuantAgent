@@ -378,7 +378,7 @@ def test_factor_library_screen_without_enough_clean_days_is_blocked(tmp_path, mo
 # --- train-v8-deep with --test-end set to today -------------------------------
 
 
-def _v8_run(tmp_path, monkeypatch, spoil, **panel):
+def _v8_run(tmp_path, monkeypatch, spoil, late_exit=None, **panel):
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     inputs = _write_inputs(tmp_path, spoil, horizons=(5,), **panel)
@@ -438,6 +438,9 @@ def test_the_symbolic_search_does_not_depend_on_blinded_data(tmp_path, labels_in
 
 
 def test_the_symbolic_search_command_exits_blocked_on_blinded_data(tmp_path, monkeypatch):
+    if late_exit:
+        moved = (data["symbol"] == "600002.SH") & (data["trade_date"] >= late_exit) & data["label_end_5d"].notna()
+        data["label_end_5d"] = data["label_end_5d"].mask(moved, pd.Timestamp("2025-09-10"))
     inputs = _write_inputs(tmp_path, 0, horizons=(5,), start="2025-10-01")
     assert _cli(
         monkeypatch, "synthesize-factors-v7", "--legacy-ga", "--market-panel", inputs / "market.parquet",
@@ -462,6 +465,16 @@ def _cycle_args(folder, spoil, governed, *, start="2025-01-02", window_end="2026
         "--market-panel", str(folder / f"market_{spoil}.csv"), "--market-calendar", str(folder / "calendar.csv"),
         "--start-date", start, "--end-date", window_end, "--factors", "rsi_14,momentum_20d", "--horizons", "1,5",
         "--output-dir", str(out),
+def test_v8_deep_scores_a_stock_whose_exit_slides_into_the_blinded_period(tmp_path, monkeypatch):
+    """Nobody knew at the close that it would be suspended; only its label is unusable."""
+    code, out = _v8_run(tmp_path, monkeypatch, 0, late_exit="2025-08-14")
+    assert code == 0
+    scored = pd.read_parquet(out / "predictions.parquet")
+    last_day = scored[scored["trade_date"] == scored["trade_date"].max()]
+    assert last_day["trade_date"].iloc[0] == pd.Timestamp("2025-08-21")
+    assert "600002.SH" in set(last_day["symbol"])
+
+
     ]
     if governed:
         members = pd.DataFrame({

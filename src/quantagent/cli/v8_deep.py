@@ -718,13 +718,16 @@ def train_v8_deep(
         raise typer.Exit(code=1)
     # Before the split, the feature choice and the fit. The test window ends
     # with the last clean label, so its backtest cannot trade in a blinded period.
-    rows_before = len(df)
-    df = exclude_blinded_rows(df, stage="deep_training", horizons=(primary_horizon,), output_dir=output_dir)
-    excluded_rows = rows_before - len(df)
-    if excluded_rows:
-        last_clean = df.loc[df[label_col].notna(), "trade_date"].max()
+    # A stock whose own exit slides into the period (a suspension nobody could know
+    # of at the close) loses its label, not its row: it is scored like any other.
+    supplied = df[["symbol", "trade_date", label_col, label_end_col]]
+    clean = exclude_blinded_rows(supplied, stage="deep_training", horizons=(primary_horizon,), output_dir=output_dir)
+    excluded_rows = len(supplied) - len(clean)
+    if clean is not supplied:
+        last_clean = clean.loc[clean[label_col].notna(), "trade_date"].max()
+        df[label_col] = clean[label_col].reindex(df.index)
         df = df[df["trade_date"] <= last_clean].reset_index(drop=True)
-        typer.echo(f"[{_ts()}] {excluded_rows} rows touch a blinded period and are left out; "
+        typer.echo(f"[{_ts()}] {excluded_rows} rows have no label clear of the blinded periods; "
                    f"requested end {test_end}, last usable date {last_clean.date()}")
     session_dates = pd.DatetimeIndex(sorted(df["trade_date"].dropna().unique()))
 
