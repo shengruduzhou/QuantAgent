@@ -31,7 +31,7 @@
   .vnext-shell .market-columns { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 720px) {
+@container pane (max-width: 640px) {
   .vnext-shell .kline-chart { height: 380px; }
   .vnext-shell .kline-range small { display: none; } /* wheel and keyboard */
 }
