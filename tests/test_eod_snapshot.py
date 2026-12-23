@@ -928,6 +928,20 @@ def _staging(script, name, bars):
     return staging
 
 
+def test_an_unreadable_list_stops_no_other_measurement(script, capsys):
+    lists = script.U0 / "pit/_st_forward/instrument_snapshots"
+    sessions = script.open_sessions()
+    good = pd.DataFrame({"symbol": ["600519.SH"], "name": "x", "instrument_type": "stock",
+                         "retrieved_at": "2026-12-22T20:30:00+00:00"})
+    (lists / "instruments_20261215T050050.parquet").write_bytes(b"PAR1")            # old: never opened
+    good.to_parquet(lists / "instruments_20261223T053000.parquet")
+    assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T053000.parquet"
+    assert capsys.readouterr().err == ""
+    (lists / "instruments_20261223T050050.parquet").write_bytes(b"PAR1")            # in the window: the next one serves
+    assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T053000.parquet"
+    assert "instruments_20261223T050050.parquet cannot be read" in capsys.readouterr().err
+
+
 def test_a_window_that_ends_before_the_session_is_refused_without_a_verdict(script, monkeypatch, pair):
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
     early = _staging(script, "tickflow_ext_20260720_20261221", pair[1][pair[1]["trade_date"].lt(SESSION)])

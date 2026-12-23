@@ -370,9 +370,15 @@ def closing_instrument_list(session: pd.Timestamp, sessions: pd.DatetimeIndex) -
     following = sessions[sessions > session]
     if not len(following):
         return None, None
-    for _, path in instrument_lists():
-        table = pd.read_parquet(path)
-        taken = pd.Timestamp(table["retrieved_at"].iloc[0]).tz_convert("Asia/Shanghai").tz_localize(None)
+    for day, path in instrument_lists():
+        if not session <= day <= following[0]:
+            continue
+        try:
+            table = pd.read_parquet(path)
+            taken = pd.Timestamp(table["retrieved_at"].iloc[0]).tz_convert("Asia/Shanghai").tz_localize(None)
+        except (OSError, ValueError, KeyError, IndexError) as exc:      # another list may serve; without one: not full
+            print(f"instrument list {path.name} cannot be read: {exc}", file=sys.stderr)
+            continue
         if session + eod.EARLIEST_QUOTE_CST < taken < following[0] + pd.Timedelta(hours=9):
             return table[table["instrument_type"].eq("stock")], path.name
     return None, None
