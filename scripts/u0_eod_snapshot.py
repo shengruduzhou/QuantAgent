@@ -122,6 +122,18 @@ def missing_live(session: pd.Timestamp) -> dict[str, str]:
     return manifest["validation"]["missing_live"]
 
 
+@functools.lru_cache(maxsize=None)                # every later session asks for it again
+def _names_shown(evidence: Path, written_ns: int) -> frozenset[str]:
+    return frozenset(load_published(pd.Timestamp(evidence.parent.name))[1]["symbol"])
+
+
+def live_before(session: pd.Timestamp) -> set[str]:
+    """Every name in an evidence table published for an earlier session, not only the last one:
+    a name lost two evenings running is missing from that."""
+    tables = [_root() / "published" / f"{d.date()}" / FILES[1] for d in published_sessions() if d < session]
+    return set().union(*(_names_shown(path, path.stat().st_mtime_ns) for path in tables))
+
+
 def instrument_lists() -> list[tuple[pd.Timestamp, Path]]:
     files = sorted((U0 / "pit/_st_forward/instrument_snapshots").glob("instruments_*.parquet"))
     return [(pd.Timestamp(p.stem.split("_")[1][:8]), p) for p in files]
@@ -462,7 +474,7 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     instruments, list_name = closing_instrument_list(session, open_sessions())
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
-        missing=missing_live(session),
+        missing=missing_live(session), live_before=live_before(session), delisted=gone,
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
     return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
 

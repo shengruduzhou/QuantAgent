@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -865,7 +866,7 @@ def test_a_first_trading_day_only_tickflow_has_is_named_and_not_a_failure(pair):
     for case in ({"bars": traded_before, "instruments": instruments},       # it traded before its "first" day
                  {"bars": bars, "instruments": late},                       # listed the day before: a lost name
                  {"bars": bars, "instruments": pair[2]["instruments"]},     # no list dates it
-                 {"bars": bars, "instruments": instruments, "missing": ["688900.SH"]}):  # asked for in vain
+                 {"bars": bars, "instruments": instruments, "missing": ["688900.SH"], "live_before": ()}):  # asked for in vain
         result = compare(pair, **case)
         assert result["only_tickflow"] == ["688900.SH"] and not result["checks"]["E3_presence"]
         assert result["first_day_only_in_tickflow"] == []
@@ -1247,6 +1248,61 @@ def test_a_name_the_capture_lost_needs_an_answer_from_tickflow(script, monkeypat
     else:
         assert entry["missing_not_fetched"] == [lost] and not entry["full"]
         assert entry["not_full"] == ["a name the capture lost was not fetched"]
+
+
+def _also_published(script, day: str, symbol: str | None = None) -> None:
+    """Another published session, with ``symbol`` alive in its evidence table."""
+    folder = script._root() / "published" / day
+    shutil.copytree(script._root() / "published/2026-12-22", folder)
+    if symbol:
+        path = folder / "security_evidence.parquet"
+        table = pd.read_parquet(path)
+        pd.concat([table, table[table["symbol"].eq("600519.SH")].assign(symbol=symbol)]).to_parquet(path)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest["files"][path.name]["sha256"] = script._sha(path)
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize("answer", ["no rows", "no row for the day", "no volume"])
+@pytest.mark.parametrize("seen,settled", [("never", True), ("two sessions ago", False), ("before its delisting", True)])
+def test_no_bar_settles_a_lost_name_only_if_nothing_showed_it_alive(script, monkeypatch, pair, answer, seen, settled):
+    """20 names dropped from a capture passed in full: TickFlow had answered in time, without a bar for them."""
+    lost = "688900.SH"
+    argv, staging = _reconciled(script, monkeypatch, pair)
+    script._ledger_path().unlink()
+    manifest = script._root() / "published/2026-12-22/manifest.json"
+    content = json.loads(manifest.read_text())
+    content["validation"]["missing_live"] = {lost: "NOT_RETURNED"}
+    manifest.write_text(json.dumps(content))
+    path = staging.with_name(f"{staging.name}_ledger.csv")
+    row = {"symbol": lost, "retry_class": "EMPTY" if answer == "no rows" else "OK", "recorded_at": NEXT_DAY}
+    pd.concat([pd.read_csv(path), pd.DataFrame([row])]).to_csv(path, index=False)
+    if answer != "no rows":
+        rows = pair[1][pair[1]["symbol"].eq("600519.SH")].assign(symbol=lost, retrieved_at=NEXT_DAY)
+        day = rows["trade_date"].eq(SESSION)
+        (rows[~day] if answer == "no row for the day" else rows.assign(volume=rows["volume"].mask(day, 0))).to_parquet(
+            staging / "sym_688900_SH.parquet")
+    script._staged.cache_clear()
+    _also_published(script, "2026-12-18", None if seen == "never" else lost)
+    _also_published(script, "2026-12-21")                                   # lost that evening too
+    _also_published(script, "2026-12-23", lost)                             # a code that is listed later: no matter
+    if seen == "before its delisting":
+        _delistings(script.U0, {**DATES, lost: SESSION})
+    assert run(script, monkeypatch, *argv) == 0
+    entry = script._ledger()[0][0]
+    assert entry["missing_not_fetched"] == [] and entry["missing_unsettled"] == ([] if settled else [lost])
+    assert entry["not_full"] == ([] if settled else ["a name the capture lost may have traded"])
+    assert set(script.passing_sessions([SESSION])) == ({SESSION} if settled else set())
+
+
+def test_lost_names_are_not_judged_without_the_earlier_tables(script, monkeypatch, capsys, pair):
+    with pytest.raises(ValueError, match="evidence tables published before"):
+        compare(pair, missing=["688900.SH"])
+    argv, _ = _reconciled(script, monkeypatch, pair)
+    _also_published(script, "2026-12-21")
+    (script._root() / "published/2026-12-21/security_evidence.parquet").write_bytes(b"PAR1")
+    capsys.readouterr()
+    assert run(script, monkeypatch, *argv) == 4 and "2026-12-21 fails its hashes" in capsys.readouterr().out
 
 
 def test_an_empty_answer_counts_from_the_time_in_the_ledger(script, pair):

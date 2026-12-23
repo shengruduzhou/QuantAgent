@@ -39,17 +39,23 @@ def _differs(left: pd.Series, right: pd.Series) -> pd.Series:
 
 def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.DataFrame,
                       asked: Iterable[str], *, missing: Iterable[str] = (),
+                      live_before: Iterable[str] | None = None, delisted: Iterable[str] = (),
                       register: Mapping[str, Iterable[str]] | None = None,
                       instruments: pd.DataFrame | None = None) -> dict[str, Any]:
     """Compare one session.
 
     ``bars`` is TickFlow's window, earlier sessions included (they carry the previous
     close). ``asked`` is every name it answered for: it separates "no bar for this
-    session" from "never asked". ``missing`` is what the capture asked for in vain.
-    ``register`` maps an exchange suffix to the names its
-    halt register shows for the session, delisted names removed; an exchange that was
-    not read is absent. ``instruments`` is TickFlow's list taken after the close.
+    session" from "never asked". ``missing`` is what the capture asked for in vain,
+    ``live_before`` every name in an evidence table published before the session, and
+    ``delisted`` every name with a delisting date up to it. ``register`` maps an
+    exchange suffix to the names its halt register shows for the session, delisted
+    names removed; an exchange that was not read is absent. ``instruments`` is
+    TickFlow's list taken after the close.
     """
+    lost = set(missing)
+    if lost and live_before is None:
+        raise ValueError("lost names cannot be settled without the evidence tables published before")
     sessions = set(pd.to_datetime(snapshot["trade_date"])) | set(pd.to_datetime(evidence["trade_date"]))
     if len(sessions) != 1:
         raise ValueError(f"one session expected, got {sorted(sessions)}")
@@ -75,7 +81,7 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         pd.to_datetime(instruments["listing_date"]).eq(session), "symbol"])
     listed_today = dated - set(before.index)
     only_tickflow = set(bars["symbol"]) - set(snapshot["symbol"]) - halted
-    unknown_that_evening = only_tickflow & listed_today - live - set(missing)
+    unknown_that_evening = only_tickflow & listed_today - live - lost
     limits, risk = _limits_and_names(evidence, instruments)
     limit_bad = set(limits.index[limits["differs"].astype(bool)])
     previous = both.set_index("symbol")["prev_close"].to_frame("prev_close").join(before.rename("before"))
@@ -98,7 +104,9 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "not_fetched": sorted(live - asked),
         # The capture lost these; without TickFlow's answer nobody knows whether they traded.
         # The list stands in no hashed file: kept here, a later edit of it shows.
-        "missing_live": sorted(missing), "missing_not_fetched": sorted(set(missing) - asked),
+        "missing_live": sorted(lost), "missing_not_fetched": sorted(lost - asked),
+        # TickFlow withdraws rows it once served: no bar is no proof for a name seen alive before.
+        "missing_unsettled": sorted((lost & asked & set(live_before or ())) - set(bars["symbol"]) - set(delisted)),
         "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
         "quantity_mismatch": sorted(both.loc[quantity_bad, "symbol"]),
         "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),
@@ -184,6 +192,7 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
         "names not fetched": len(entry["not_fetched"]) <= MAX_NOT_FETCHED and (
             entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]),
         "a name the capture lost was not fetched": not entry["missing_not_fetched"],
+        "a name the capture lost may have traded": not entry["missing_unsettled"],
         "a new listing unaccounted for": not entry["listed_unaccounted"],
         "a board without a comparison": set(entry["convention"]) == set(ALL_BOARDS),
         "a halt register not read": set(register) >= set(REGISTERS),
