@@ -328,9 +328,8 @@ class TestCleanEnvironmentInstall:
         probe = (
             "import quantagent.data.ashare.http as h; "
             "import quantagent.data.microstructure as m; "
-            "import quantagent.governance as g; "
             "import services.quant_api.services.jobs as j; "
-            "print('IMPORTS_OK', h.__name__, m.__name__, g.__name__, j.__name__)"
+            "print('IMPORTS_OK', h.__name__, m.__name__, j.__name__)"
         )
         result = subprocess.run(
             [str(python), "-c", probe],

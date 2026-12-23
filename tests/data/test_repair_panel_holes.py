@@ -56,7 +56,7 @@ def repo(tmp_path, monkeypatch):
     pd.DataFrame({"symbol": [SZ, SH], "start_date": ["2026-01-01", "2026-05-20"],
                   "end_date": ["2026-12-31"] * 2, "is_st": [False] * 2,
                   "available_at": ["2026-01-01T00:00:00+08:00"] * 2}).to_parquet(evidence)
-    monkeypatch.setattr(rh.cu.rep, "_tf_client", lambda: None)
+    monkeypatch.setattr(rh.cu.vendor, "client", lambda: None)
     monkeypatch.setattr(rh.time, "sleep", lambda seconds: None)
     return tmp_path, evidence
 
@@ -67,7 +67,7 @@ def _run(monkeypatch, evidence, answer, *extra):
     def fetch(client, symbol, count):
         calls.append(symbol)
         return answer(symbol)
-    monkeypatch.setattr(rh.cu.rep, "fetch_with_retry", fetch)
+    monkeypatch.setattr(rh.cu.vendor, "daily_bars", fetch)
     monkeypatch.setattr(sys, "argv", ["repair", "--allow-network", "--historical-st-path",
                                       str(evidence), *extra])
     return rh.main(), calls

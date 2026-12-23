@@ -2,7 +2,7 @@
 """H-028 Track D: blinded forward paper-trading daily runner (fu h028).
 
 Modular daily workflow for the frozen candidates S1-S4:
-  1. update PIT market data (update_market_panel_daily.py)
+  1. update PIT market data (catchup_panel_chunked.py)
   2. validate data freshness (panel max date == last exchange trading day)
   3. score sleeves with the frozen v8.9 checkpoints (REQUIRES a passing
      fidelity certificate at runtime/reports/h028/forward_fidelity_certificate.json;
@@ -26,6 +26,7 @@ Cron (documented, install manually or via --install-cron):
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -171,6 +172,8 @@ def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFram
 
 
 FRESH_START = pd.Timestamp("2026-05-19")
+RESCORE_FROM = "2026-05-08"
+SCORE_BUDGET_S = 7200
 
 
 def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
@@ -306,7 +309,8 @@ def step_freshness(now=None) -> dict:
     return out
 
 
-def step_score() -> dict:
+def step_score(rescore: bool = False) -> dict:
+    """Score the sessions the panel gained, or with ``rescore`` the whole window again."""
     if not CERT.exists():
         return {"status": "PENDING_P6_V89_FORWARD_PORT",
                 "detail": "no passing fidelity certificate; scoring fails closed. "
@@ -315,13 +319,20 @@ def step_score() -> dict:
     cert = json.loads(CERT.read_text())
     if not cert.get("passes"):
         return {"status": "FIDELITY_CERT_FAILED", "cert": {"passes": False}}
-    r = subprocess.run(
-        [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
-         "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
-         "--warmup-days", "420", "--device", "cuda",
-         "--output", str(ROOT / "daily" / "composite_forward.parquet"),
-         "--sleeve-scores-output", str(ROOT / "daily" / "sleeve_scores.parquet")],
-        capture_output=True, text=True, timeout=7200, cwd=REPO)
+    outputs = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+    if rescore:                                  # the scorer adds to the files it finds
+        for path in outputs:
+            path.unlink(missing_ok=True)
+    try:
+        r = subprocess.run(
+            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
+             "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
+             "--warmup-days", "420", "--device", "cuda",
+             "--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
+             *(["--start", RESCORE_FROM] if rescore else [])],
+            capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+    except subprocess.TimeoutExpired:
+        return {"status": "FAILED", "note": f"scoring exceeded {SCORE_BUDGET_S}s"}
     return {"status": "OK" if r.returncode == 0 else "FAILED",
             "returncode": r.returncode, "tail": (r.stdout[-200:] + r.stderr[-150:]).strip()}
 
@@ -536,10 +547,16 @@ def combined_status(books: dict[str, dict]) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--rescore", action="store_true",
+                    help="score the whole window again, because bars inside it changed")
     args = ap.parse_args()
     t0 = time.time()
     os.chdir(REPO)  # cron-safe: all repo-relative paths resolve regardless of caller cwd
     ensure_tree()
+    # Cron, the morning chain and both guards start this script. A second run waits:
+    # two at once would write the same files and give two ledger records one parent.
+    run_lock = open(ROOT / ".daily_run.lock", "w")  # noqa: SIM115 - held until the process ends
+    fcntl.flock(run_lock, fcntl.LOCK_EX)
     get_key()  # ensure key exists with 600 before any performance is produced
     ledger_head()  # a damaged ledger stops the run before it publishes anything
     today = datetime.now().strftime("%Y-%m-%d")
@@ -547,7 +564,7 @@ def main() -> int:
     steps = {"data": step_update_data(args.dry_run)}
     steps["suspension_evidence"] = step_suspension_refresh(args.dry_run)
     steps["freshness"] = step_freshness()
-    steps["scoring"] = step_score()
+    steps["scoring"] = step_score(args.rescore)
     # INCOMPLETE (holes / unverified ST) still lets the books run: the strict
     # simulator refuses exactly the held/targeted names without a bar, and the
     # run is counted as failed below so it is never reported healthy.

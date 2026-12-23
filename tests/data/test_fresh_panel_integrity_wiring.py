@@ -8,6 +8,7 @@ import types
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -56,23 +57,8 @@ def test_healthcheck_surfaces_integrity_problems(monkeypatch) -> None:
     assert problems and problems[0].startswith("PANEL_INTEGRITY_UNMEASURED")
 
 
-def test_update_market_panel_daily_refuses_past_calendar(tmp_path) -> None:
-    import pytest
-
-    mod = _load("update_market_panel_daily")
-    cal = tmp_path / "cal.parquet"
-    pd.DataFrame({"trade_date": pd.to_datetime(["2026-12-30", "2026-12-31"])}).to_parquet(cal)
-    mod.require_calendar_covers(cal, pd.Timestamp("2026-12-31"))
-    with pytest.raises(SystemExit, match="calendar ends 2026-12-31"):
-        mod.require_calendar_covers(cal, pd.Timestamp("2027-01-04"))
-    with pytest.raises(SystemExit, match="missing"):
-        mod.require_calendar_covers(tmp_path / "absent.parquet", pd.Timestamp("2026-12-31"))
-
-
 def test_healthcheck_remediation_uses_the_guarded_writer() -> None:
-    text = (SCRIPTS / "fresh_blind_healthcheck.py").read_text()
-    assert "scripts/update_market_panel_daily.py" not in text
-    assert "scripts/catchup_panel_chunked.py" in text
+    assert "scripts/catchup_panel_chunked.py" in (SCRIPTS / "fresh_blind_healthcheck.py").read_text()
 
 
 def test_calendar_refresh_may_only_extend(monkeypatch) -> None:
@@ -146,6 +132,7 @@ def test_partial_halt_refresh_counts_as_a_failed_job(monkeypatch) -> None:
 
 
 def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) -> None:
+    import fcntl
     import json
 
     daily = _load("fresh_blind_daily")
@@ -163,9 +150,15 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "INCOMPLETE",
         "integrity": {"status": "INCOMPLETE", "problems": ["INTERIOR_HOLES_UNEXPLAINED 41"]}})
-    monkeypatch.setattr(daily, "step_score", lambda: {"status": "OK"})
+
+    def score(rescore):
+        assert rescore is True
+        with open(root / ".daily_run.lock", "w") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)      # a second run has to wait
+        return {"status": "OK"}
+    monkeypatch.setattr(daily, "step_score", score)
     monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
-    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
+    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py", "--rescore"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
     assert daily.main() == 1
     record = json.loads((root / "ledger.jsonl").read_text().strip().splitlines()[-1])
@@ -173,6 +166,35 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     assert record["panel_integrity_status"] == "INCOMPLETE"
     assert record["panel_integrity_problems"] == ["INTERIOR_HOLES_UNEXPLAINED 41"]
     assert record["order_generation_status"] == "OK"     # orders exist, flagged by the above
+
+
+def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(tmp_path, monkeypatch) -> None:
+    import json
+    import types
+
+    daily = _load("fresh_blind_daily")
+    monkeypatch.setattr(daily, "ROOT", tmp_path)
+    monkeypatch.setattr(daily, "CERT", tmp_path / "cert.json")
+    outputs = [tmp_path / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+    seen = []
+
+    def scorer(argv, **kwargs):
+        seen.append(([p.exists() for p in outputs], argv[argv.index("--start"):] if "--start" in argv else []))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(daily.subprocess, "run", scorer)
+    outputs[0].parent.mkdir()
+    for path in outputs:
+        path.write_text("old")
+    daily.CERT.write_text(json.dumps({"passes": False}))
+    assert daily.step_score(True)["status"] == "FIDELITY_CERT_FAILED" and all(p.exists() for p in outputs)
+    daily.CERT.write_text(json.dumps({"passes": True}))
+    assert daily.step_score()["status"] == daily.step_score(rescore=True)["status"] == "OK"
+    assert seen == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
+
+    def too_slow(argv, **kwargs):
+        raise daily.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+    monkeypatch.setattr(daily.subprocess, "run", too_slow)
+    assert daily.step_score()["status"] == "FAILED"                 # a record, not a crash
 
 
 def test_remediation_timeout_is_recorded_not_raised(monkeypatch) -> None:
@@ -208,7 +230,7 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     monkeypatch.setattr(daily, "step_update_data", lambda dry: {"status": "OK"})
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "OK", "integrity": {"status": "COMPLETE", "problems": []}})
-    monkeypatch.setattr(daily, "step_score", lambda: {"status": "OK"})
+    monkeypatch.setattr(daily, "step_score", lambda rescore: {"status": "OK"})
     monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown

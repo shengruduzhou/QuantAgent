@@ -234,31 +234,116 @@ def test_a_damaged_ledger_line_is_reported_and_not_a_crash(health, monkeypatch, 
     assert status.verify_chain(health.LEDGER) == (True, 0) and status.read_ledger(health.LEDGER) == []
 
 
-def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch, capsys) -> None:
+def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
+    """What the paper run itself writes when every step succeeds: its words, not a fixture's."""
+    import fresh_blind_daily as daily
+    from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE, panel_integrity
+
+    day, root = pd.Timestamp("2026-12-22"), tmp_path / "good_run"
+    integrity = panel_integrity(
+        pd.DataFrame({"symbol": ["600000.SH"], "trade_date": [day], "is_st_provenance": [DATED_ST_PROVENANCE]}),
+        sessions=[day], suspension_intervals=None, snapshot_dates=None, delisting_dates=None, start=day,
+        expected_universe=pd.DataFrame({"symbol": ["600000.SH"], "listing_date": [pd.Timestamp("1999-11-10")],
+                                        "delisting_date": [pd.NaT]}))
+    (tmp_path / "any.parquet").write_bytes(b"x")
+    for name, value in {
+            "REPO": tmp_path, "ROOT": root, "LEDGER": root / "ledger.jsonl", "PANEL": tmp_path / "any.parquet",
+            "get_key": lambda: b"k", "step_update_data": lambda dry: {"status": "OK"},
+            "step_suspension_refresh": lambda dry: {"status": "OK"}, "step_score": lambda rescore: {"status": "OK"},
+            "step_freshness": lambda: {"status": "OK", "integrity": integrity},
+            "step_books_and_fills": lambda today: {
+                "status": "OK", "books": {book: {"status": "OK"} for book in daily.BOOKS}}}.items():
+        monkeypatch.setattr(daily, name, value)
+    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
+    assert daily.main() == 0
+    record = json.loads((root / "ledger.jsonl").read_text())
+    return {k: v for k, v in record.items() if k not in ("prev_hash", "record_hash")}
+
+
+def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
+    """The certificate the replay script itself writes, with a replay that reproduces the trace."""
+    monkeypatch.syspath_prepend(str(SCRIPTS / "analysis"))
+    import s4_batch_replay as s4
+
+    days = pd.bdate_range("2023-06-14", periods=26).strftime("%Y-%m-%d")
+    (tmp_path / "trace.json").write_text(json.dumps({"weight_trace": {"RW1_4state": {
+        "fold": {day: {"cutoff": day, "states": {}} for day in days}}}}))
+    monkeypatch.setattr(s4, "TRACE", tmp_path / "trace.json")
+    monkeypatch.setattr(s4, "OUT", out)
+    monkeypatch.setattr(s4, "replay", lambda cutoffs: {str(c.date()): {} for c in cutoffs})
+    monkeypatch.setattr(s4, "archive_inventory", lambda: {"panel": {"exists": True}})
+    monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py", *args])
+    assert s4.main() == 0
+    return out.read_text()
+
+
+def test_the_first_read_needs_every_registered_condition(health, tmp_path, monkeypatch, capsys) -> None:
     """2026-11-11 passed while the panel still had holes; the script then said the date was reached."""
     import hashlib
 
     import fresh_blind_status as status
 
-    monkeypatch.setattr(status, "LEDGER", tmp_path / "ledger.jsonl")
-    monkeypatch.setattr(status, "ELIG", tmp_path / "eligibility.json")
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST"):
+        monkeypatch.setattr(status, name, tmp_path / name)
+    monkeypatch.setattr(status, "REPO", tmp_path)
+    good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
+    debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
+    certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
+    old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
+    (tmp_path / "short.parquet").write_bytes(b"frozen")
+    manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
+        "path": "short.parquet", "sha256": hashlib.sha256(b"frozen").hexdigest()}}}}
+    harmless = '{"requested_window": ["2025-09-01", "2025-10-31"]}\n{"window_touched": "2026-04-23..2026-05-07"}\n'
 
-    def run(integrity):
-        record = {"kind": "daily_run", "run_date": "2026-12-22", "prev_hash": "GENESIS",
-                  "panel_integrity_status": integrity}
-        payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
-        record["record_hash"] = hashlib.sha256(("GENESIS" + payload).encode()).hexdigest()
-        status.LEDGER.write_text(json.dumps(record) + "\n")
-    run("OK")
-    assert status.first_read_refusals("2026-12-23") == ["first eligible date is unknown"]
-    status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": "2026-11-11"}))
-    assert status.first_read_refusals("2026-12-23") == []
-    assert status.first_read_refusals("2026-11-10") == ["first eligible date is 2026-11-11"]
-    run("INCOMPLETE")
-    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
-    assert status.main() == 2 and "panel integrity of the last run is INCOMPLETE" in capsys.readouterr().out
+    def refusals(*records, today="2026-12-23", sessions=120, first="2026-11-11", log=harmless,
+                 s4=certificate, frozen=manifest):
+        prev, lines = "GENESIS", []
+        for record in records or (good,):
+            record = {**record, "prev_hash": prev}
+            prev = hashlib.sha256((prev + json.dumps(record, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
+            lines.append(json.dumps({**record, "record_hash": prev}))
+        status.LEDGER.write_text("\n".join(lines) + "\n")
+        status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": first}))
+        status.ACCESS_LOG.write_text(log)
+        status.S4_CERT.write_text(s4)
+        status.MANIFEST.write_text(json.dumps(frozen))
+        pd.DataFrame({"trade_date": pd.bdate_range("2026-05-18", periods=sessions + 1)}).to_parquet(status.PANEL)
+        return status.first_read_refusals(today)
+
+    assert refusals() == refusals(log="") == []
+    s4 = "S4 was not replayed since the last run (scripts/s4_batch_replay.py)"
+    for changed, reason in [
+        (refusals(first="2026-12-24"), "the first eligible date is 2026-12-24"),
+        (refusals(first=None), "the first eligible date is unknown"), (refusals(first=""), "the first eligible date is unknown"),
+        (refusals(first="2026-06-01"), "the first eligible date is 2026-06-01"),        # not the registered one
+        (refusals(sessions=119), "the panel holds 119 of 120 sessions since 2026-05-19"),
+        (refusals({**good, "panel_integrity_status": "INCOMPLETE"}),
+         "the panel integrity of the last run is INCOMPLETE"),
+        (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
+        (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
+        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4="[]"), s4),
+        (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
+        *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
+            {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
+        (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
+    ]:
+        assert changed == [reason]
+    assert "the last run was 2027-06-01" in refusals({**good, "run_date": "2027-06-01"})
+    for window in (["2026-05-01", "2026-05-19"], ["2024-08-28", "None"], ["2024-08-28", "20261130"], ["2024-08-28"]):
+        entry = json.dumps({"requested_window": window})
+        assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
+    assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
+    refusals()
+    (tmp_path / "short.parquet").write_bytes(b"other")
+    assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]
     status.LEDGER.write_text(status.LEDGER.read_text() + "{")
     assert "the ledger chain is broken" in status.first_read_refusals("2026-12-23")
+    for path in (status.PANEL, status.LEDGER, status.ACCESS_LOG):
+        path.unlink()
+    without_files = status.first_read_refusals("2026-12-23")
+    assert len(without_files) == 7 and "logged evaluations that may touch the period: unknown" in without_files
+    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
+    assert status.main() == 2 and "REFUSED" in capsys.readouterr().out
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
@@ -292,7 +377,7 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
     order = [text.index(x) for x in (
         "\nrefresh_evidence calendar", "\nrefresh_evidence delistings", "\nrefresh_evidence halts",
         "$PY scripts/catchup_panel_chunked.py", "scripts/repair_panel_holes.py --allow-network --apply",
-        "bash scripts/auto_repair_20260715.sh --from-catchup")]
+        "$PY scripts/fresh_blind_daily.py --rescore", "$PY scripts/fresh_blind_healthcheck.py")]
     assert order == sorted(order)
 
 
@@ -364,7 +449,6 @@ def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     script = tmp_path / "scripts/catchup_supervisor.sh"
     script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
     (tmp_path / "scripts/u0_st_register_refresh.sh").write_text(refresh)
-    (tmp_path / "scripts/auto_repair_20260715.sh").write_text("exit 0\n")
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
