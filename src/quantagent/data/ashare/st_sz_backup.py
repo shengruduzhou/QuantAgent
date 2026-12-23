@@ -1,13 +1,13 @@
-"""Shenzhen ST rows for the few sessions in which the exchange's register cannot be read.
+"""ST rows for the few sessions in which the Shenzhen exchange's register cannot be read.
 
-Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3. The rows are
-the Shenzhen part of the unchanged ENG_ST31 forward register (``st_forward``). This
-module decides whether they may be used, joins them to the evidence table, and
-compares them with the register once it answers. Pure functions; files and commands
-are in ``scripts/u0_st_sz_backup.py``.
+Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3 and Amendment A3.
+The rows of all three exchanges are those of the unchanged ENG_ST31 forward register
+(``st_forward``). This module decides whether they may be used, joins them to the
+evidence table, and compares them once the Shenzhen register answers. Pure functions;
+files and commands are in ``scripts/u0_st_sz_backup.py``.
 
 ``rows`` always means ``symbol, trade_date, state`` (TRUE / FALSE / UNKNOWN) and
-``truth`` means ``symbol, trade_date, truth`` (bool) from a register read.
+``truth`` means ``symbol, trade_date, truth`` (bool) from a register.
 """
 from __future__ import annotations
 
@@ -21,13 +21,18 @@ MAX_SESSIONS = 10
 LAST_SESSION = pd.Timestamp("2027-03-31")
 FIRST_SESSION = pd.Timestamp("2026-07-27")          # first session of the forward register
 EVIDENCE_ID = f"sz_backup_{REGISTRATION}"
-SOURCE = f"{REGISTRATION} backup for the SZSE register (TickFlow names + cninfo)"
+SOURCE = f"{REGISTRATION} backup while the SZSE register is not read (TickFlow names + cninfo)"
 PRE_OPEN = pd.Timedelta(hours=9, minutes=25)
 KEYS = ["symbol", "trade_date"]
 
 UNCOMPARED = "UNCOMPARED"
-CONFIRMED = "CONFIRMED_BY_REGISTER"
-CONTRADICTED = "CONTRADICTED_BY_REGISTER"
+CONFIRMED = "CONFIRMED"                 # by what the column ``compared_with`` names
+CONTRADICTED = "CONTRADICTED"
+_BOOL_STATE = {True: STATE_TRUE, False: "FALSE"}
+
+
+def _shenzhen(frame: pd.DataFrame) -> pd.Series:
+    return frame["symbol"].str.endswith(".SZ")
 
 
 def china_time(instant) -> pd.Timestamp:
@@ -110,7 +115,7 @@ def contradictions(rows: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
 def agreement_problems(rows: pd.DataFrame, truth: pd.DataFrame, settled) -> list[str]:
     settled, out = pd.Timestamp(settled), []
     past = truth[truth["trade_date"].le(settled)]
-    if past.empty or rows.empty:
+    if rows.merge(past, on=KEYS).empty:
         return ["there is nothing to compare with the last complete read"]
     wrong = contradictions(rows, past)
     if len(wrong):
@@ -127,10 +132,34 @@ def agreement_problems(rows: pd.DataFrame, truth: pd.DataFrame, settled) -> list
     return out
 
 
+def monitor_problems(rows: pd.DataFrame, truth: pd.DataFrame, settled, calendar: Calendar, checks) -> list[str]:
+    """ENG_ST31 §7 on today's Shenzhen rows and the last complete read."""
+    rows = rows[_shenzhen(rows)]
+    settled, first = pd.Timestamp(settled), rows.groupby("symbol")["trade_date"].min()
+    past = truth[truth["trade_date"].le(settled) & truth["trade_date"].ge(truth["symbol"].map(first))]
+    found = fwd.acceptance(fwd.evaluate_forward(rows, past, calendar, window=(FIRST_SESSION, settled)))
+    return [f"ENG_ST31 monitor {c}: {found[c]['value']}, required {found[c]['threshold']}"
+            for c in checks if not found[c]["pass"]]
+
+
+def changed_history(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> list[str]:
+    """Shanghai and Beijing spans of the table in force that today's rows do not reproduce."""
+    today = fwd.rows_to_intervals(rows[~_shenzhen(rows) & rows["trade_date"].le(pd.Timestamp(as_of))],
+                                  calendar, as_of=as_of, source="")
+    keys = ["symbol", "start_date", "end_date", "is_st"]
+    old = table.loc[~_shenzhen(table), keys].astype({"start_date": "datetime64[ns]", "end_date": "datetime64[ns]"})
+    today = today[keys].astype(old.dtypes.to_dict())
+    gone = old.merge(today, how="left", indicator=True).query("_merge == 'left_only'")
+    if gone.empty:
+        return []
+    return [f"{len(gone)} Shanghai/Beijing spans of the last table are no longer computed, e.g. "
+            f"{gone['symbol'].iloc[0]} from {gone['start_date'].iloc[0].date()}"]
+
+
 def withdrawn(journal: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
     """Published backup rows that today's computation does not reproduce."""
     seen = journal.merge(rows, on=KEYS, how="left")
-    state = seen["is_st"].map({True: STATE_TRUE, False: "FALSE"})
+    state = seen["is_st"].map(_BOOL_STATE)
     return seen[seen["state"].ne(state)].reset_index(drop=True)
 
 
@@ -147,46 +176,80 @@ def covered_securities(master: pd.DataFrame, settled) -> set[str]:
                           & (gone.isna() | gone.gt(settled)), "symbol"].astype(str))
 
 
-def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str],
-                listed: set[str], journal: pd.DataFrame | None = None) -> pd.DataFrame:
-    """The rows of the interruption, one per covered security and session.
+def list_marks(lists: pd.DataFrame, session, calendar: Calendar) -> pd.Series:
+    """symbol → was it under an ST name in ``session``, by the name lists that describe it.
 
-    UNKNOWN where the forward register does not know, and where the name list lacks
-    the security, unless the row was published earlier.
+    ``lists``: ``symbol, name, taken`` (China time). The lists of a session are those taken
+    from its pre-open to the next one's or, without any, the first one after. A security
+    is left out unless each of them names it and they agree.
     """
-    out = pd.MultiIndex.from_product([sorted(covered), sessions], names=KEYS).to_frame(index=False)
-    out = out.merge(rows, on=KEYS, how="left")
-    out["state"] = out["state"].where(out["symbol"].isin(listed)).fillna(STATE_UNKNOWN)
+    session = pd.Timestamp(session)
+    after = lists[lists["taken"].ge(session + PRE_OPEN)]
+    own = after[after["taken"].lt(calendar.next_session_after(session) + PRE_OPEN)]
+    if own.empty:
+        own = after[after["taken"].eq(after["taken"].min())]
+    named = own[~own["name"].astype(str).str.strip().str.lower().isin(["", "nan", "none"])]
+    seen = named.assign(marked=named["name"].map(fwd.is_marked)).groupby("symbol").agg(
+        marked=("marked", "first"), answers=("marked", "nunique"), lists=("taken", "nunique"))
+    return seen.loc[seen["answers"].eq(1) & seen["lists"].eq(own["taken"].nunique()), "marked"].astype(bool)
+
+
+def confirmed_by_list(state: pd.Series, marks: pd.Series) -> pd.Series:
+    """Is a security's computed state the one its name shows? UNKNOWN and unnamed: no."""
+    return state.isin([STATE_TRUE, "FALSE"]) & state.eq(marks.map(_BOOL_STATE).reindex(state.index))
+
+
+def backup_rows(rows: pd.DataFrame, sessions: pd.DatetimeIndex, covered: set[str], lists: pd.DataFrame,
+                calendar: Calendar, journal: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The rows of the interruption, all exchanges: one per session and security.
+
+    ``covered`` lists the Shenzhen securities; Shanghai and Beijing have the rows ENG_ST31
+    computes. A new row needs the name lists to show the computed state both of its own
+    session and of the last one; otherwise it is UNKNOWN. Rows published earlier are kept.
+    """
+    grid = pd.MultiIndex.from_product([sorted(covered), sessions], names=KEYS).to_frame(index=False)
+    others = rows.loc[~_shenzhen(rows) & rows["trade_date"].isin(sessions), KEYS]
+    out = pd.concat([grid, others], ignore_index=True).merge(rows, on=KEYS, how="left")
+    states = out.pivot(index="symbol", columns="trade_date", values="state")
+    good = pd.DataFrame({s: confirmed_by_list(states[s], list_marks(lists, s, calendar)) for s in sessions})
+    good = good.apply(lambda own: own & good[sessions[-1]])
+    keep = good.stack().reindex(pd.MultiIndex.from_frame(out[KEYS])).to_numpy()
+    out["state"] = out["state"].where(keep, STATE_UNKNOWN)
     if journal is not None and len(journal):
         out = out.merge(journal[[*KEYS, "is_st"]], on=KEYS, how="left")
-        out["state"] = out.pop("is_st").map({True: STATE_TRUE, False: "FALSE"}).fillna(out["state"])
+        out["state"] = out.pop("is_st").map(_BOOL_STATE).fillna(out["state"])
     return out
 
 
-def splice(evidence: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> pd.DataFrame:
-    """Evidence table with the Shenzhen rows from the first backup session on replaced."""
-    first = rows["trade_date"].min()
-    shenzhen = evidence["symbol"].str.endswith(".SZ")
-    register = evidence[shenzhen].copy()
-    register[["start_date", "end_date"]] = register[["start_date", "end_date"]].apply(pd.to_datetime)
-    register = register[register["start_date"].lt(first)]
-    register["end_date"] = register["end_date"].clip(upper=first - pd.Timedelta(days=1))
+def splice(table: pd.DataFrame, rows: pd.DataFrame, calendar: Calendar, *, as_of) -> pd.DataFrame:
+    """The table of the last complete read up to the first backup session, ``rows`` from there on."""
+    first, kept = rows["trade_date"].min(), table.copy()
+    kept[["start_date", "end_date"]] = kept[["start_date", "end_date"]].apply(pd.to_datetime)
+    kept = kept[kept["start_date"].lt(first)]
+    kept["end_date"] = kept["end_date"].clip(upper=first - pd.Timedelta(days=1))
     backup = fwd.rows_to_intervals(rows, calendar, as_of=as_of, source=SOURCE)
     backup["evidence_id"] = EVIDENCE_ID
-    return pd.concat([register, evidence[~shenzhen], backup], ignore_index=True)
+    return pd.concat([kept, backup], ignore_index=True)
 
 
 def compare(journal: pd.DataFrame, truth: pd.DataFrame, settled) -> pd.DataFrame:
-    """Journal with every uncompared row up to ``settled`` judged by the register."""
-    out = journal.merge(truth, on=KEYS, how="left")
+    """Journal with every uncompared row up to ``settled`` judged by ``truth``.
+
+    ``truth["source"]`` names what a row is compared with: the Shenzhen register, which has
+    a state for every row, or for Shanghai and Beijing the ENG_ST31 register of the day the
+    exchange answered. A Shanghai or Beijing row without a state there stays uncompared.
+    """
+    out = journal.merge(truth.rename(columns={"source": "judge"}), on=KEYS, how="left")
     due = out["quality_status"].eq(UNCOMPARED) & out["trade_date"].le(pd.Timestamp(settled))
-    if out.loc[due, "truth"].isna().any():
+    if (due & out["truth"].isna() & _shenzhen(out)).any():
         raise ValueError("the register read gives no state for a published backup row")
+    due &= out["truth"].notna()
     truth_due = out.loc[due, "truth"].astype(bool)
     out.loc[due, "register_is_st"] = truth_due
+    out.loc[due, "compared_with"] = out.loc[due, "judge"]
     same = out.loc[due, "is_st"].astype(bool).eq(truth_due)
     out.loc[due, "quality_status"] = same.map({True: CONFIRMED, False: CONTRADICTED})
-    return out.drop(columns="truth")
+    return out.drop(columns=["truth", "judge"])
 
 
 # ---------------------------------------------------------------------------

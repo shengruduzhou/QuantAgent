@@ -453,6 +453,7 @@ def test_the_backup_gets_one_last_attempt_only_when_switched_on(tmp_path, code, 
     ("refresh-szse", "1", 0, "u0_st_sz_backup.py publish"),
     ("refresh-szse", "0", 75, "refresh-szse"),
     ("crawl", "1", 75, "crawl"),                               # the backup needs the announcements
+    ("backup.py begin", "1", 0, "u0_st_sz_backup.py reconcile"),    # the backup never stops the register
     ("reconcile", "0", 0, "u0_st_sz_backup.py reconcile")])    # the table is published already
 def test_the_refresh_uses_the_backup_only_for_a_silent_register(tmp_path, failing, allowed, code, last) -> None:
     import os
@@ -494,7 +495,9 @@ def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
     calls = (tmp_path / "calls").read_text().splitlines()
     assert done.returncode == 75
     assert calls[:3] == ["sleep", "sleep", "scripts/u0_st_forward.py snapshot"]
-    assert calls[3].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 4
+    # then yesterday's backup rows leave the table, before the first site can end this attempt
+    assert calls[3] == "scripts/u0_st_sz_backup.py begin"
+    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 5
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):

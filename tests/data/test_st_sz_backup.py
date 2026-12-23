@@ -1,4 +1,4 @@
-"""ENG_ST33: time-limited backup for the Shenzhen ST register.
+"""ENG_ST33: time-limited backup while the Shenzhen ST register is not read.
 
 The command tests run the real ENG_ST30/ENG_ST31 publish on a small stored market:
 the register was last read on 2026-12-22 05:00 China time and does not answer since.
@@ -8,6 +8,9 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import multiprocessing
+import os
+import signal
 from pathlib import Path
 
 import pandas as pd
@@ -103,25 +106,55 @@ def test_one_contradiction_with_the_last_read_or_a_listed_change_missing_refuses
     assert rule.agreement_problems(_rows(), truth, "2026-12-21")      # nothing compared is not agreement
 
 
+def _lists(*taken_and_name, symbol="000001.SZ"):
+    return pd.DataFrame([{"symbol": symbol, "name": n, "taken": _day(t)} for t, n in taken_and_name],
+                        columns=["symbol", "name", "taken"]).astype({"taken": "datetime64[ns]"})
+
+
+def _backup(rows, lists, journal=None, covered=("000001.SZ",)):
+    days = pd.DatetimeIndex(sorted(rows["trade_date"].unique()))
+    return list(rule.backup_rows(rows, days, set(covered), lists, CAL, journal)["state"])
+
+
 def test_a_security_missing_from_the_list_gets_no_row_unless_already_published():
-    rows, sessions = _rows("FALSE", "FALSE"), CAL.sessions[CAL.sessions >= "2026-12-21"][:2]
-    out = rule.backup_rows(rows, sessions, {"000001.SZ"}, set())
-    assert set(out["state"]) == {"UNKNOWN"}
+    rows, other = _rows("FALSE", "FALSE"), _lists(("2026-12-23 05:00", "万科"), symbol="000002.SZ")
+    assert _backup(rows, other) == ["UNKNOWN", "UNKNOWN"]
     book = pd.DataFrame({"symbol": ["000001.SZ"], "trade_date": [_day("2026-12-21")], "is_st": [False]})
-    out = rule.backup_rows(rows, sessions, {"000001.SZ"}, set(), book)
-    assert list(out["state"]) == ["FALSE", "UNKNOWN"]
+    assert _backup(rows, other, book) == ["FALSE", "UNKNOWN"]
+
+
+@pytest.mark.parametrize("symbol", ["000001.SZ", "600001.SH", "920001.BJ"])
+@pytest.mark.parametrize(("states", "lists", "published"), [
+    # sessions 12-21 and 12-22; a list of 05:00 shows the session before
+    (("FALSE", "FALSE"), [("2026-12-22 05:00", "平安"), ("2026-12-23 05:00", "平安")], ["FALSE", "FALSE"]),
+    (("FALSE", "TRUE"), [("2026-12-22 05:00", "平安"), ("2026-12-23 05:00", "ST平安")], ["FALSE", "TRUE"]),
+    # the last list denies the last state: nothing, not even the earlier session
+    (("FALSE", "FALSE"), [("2026-12-22 05:00", "平安"), ("2026-12-23 05:00", "ST平安")], ["UNKNOWN"] * 2),
+    (("TRUE", "TRUE"), [("2026-12-22 05:00", "ST平安"), ("2026-12-23 05:00", "平安")], ["UNKNOWN"] * 2),
+    # its own list denies the earlier state, or there is none and the first later one does
+    (("FALSE", "TRUE"), [("2026-12-22 05:00", "ST平安"), ("2026-12-23 05:00", "ST平安")], ["UNKNOWN", "TRUE"]),
+    (("FALSE", "TRUE"), [("2026-12-23 05:00", "ST平安")], ["UNKNOWN", "TRUE"]),
+    # two lists of one morning disagree; a list without a name; a state nobody knows
+    (("FALSE", "FALSE"), [("2026-12-23 05:00", "ST平安"), ("2026-12-23 05:30", "平安")], ["UNKNOWN"] * 2),
+    (("FALSE", "FALSE"), [("2026-12-23 05:00", " ")], ["UNKNOWN"] * 2),
+    (("FALSE", "UNKNOWN"), [("2026-12-23 05:00", "平安")], ["UNKNOWN"] * 2)])
+def test_a_row_needs_the_name_lists_to_show_its_state(symbol, states, lists, published):
+    found = _backup(_rows(*states, symbol=symbol), _lists(*lists, symbol=symbol),
+                    covered=[symbol] if symbol.endswith("SZ") else [])
+    assert found == published
 
 
 def test_the_register_judges_only_the_sessions_its_read_settles():
     days = CAL.sessions[CAL.sessions >= "2026-12-21"][:3]
     book = pd.DataFrame({"symbol": "000001.SZ", "trade_date": days, "is_st": [False, True, False],
-                         "quality_status": rule.UNCOMPARED, "registration": rule.REGISTRATION,
+                         "quality_status": rule.UNCOMPARED, "registration": rule.REGISTRATION, "compared_with": "",
                          "register_is_st": pd.Series([pd.NA] * 3, dtype="boolean")})
-    out = rule.compare(book, _truth(False, False, True), "2026-12-22")
+    out = rule.compare(book, _truth(False, False, True).assign(source="read"), "2026-12-22")
+    assert list(out["compared_with"]) == ["read", "read", ""]
     assert list(out["quality_status"]) == [rule.CONFIRMED, rule.CONTRADICTED, rule.UNCOMPARED]
     assert list(rule.wrong_rows(out)["trade_date"]) == [days[1]]
     with pytest.raises(ValueError, match="no state"):
-        rule.compare(book, _truth(False), "2026-12-22")
+        rule.compare(book, _truth(False).assign(source="read"), "2026-12-22")
 
 
 def test_lost_register_changes_are_counted():
@@ -182,6 +215,7 @@ class Market:
         self.read_register("20261222", READ)
         self.run_at("2026-12-22T21:05:00+00:00", as_of="2026-12-21")
         self.st31.cmd_publish(argparse.Namespace(as_of="2026-12-21"))
+        self.last_read = self.files()                      # the table of the last complete read
         self.switch(True)
 
     def switch(self, enabled, **changes) -> None:
@@ -201,9 +235,11 @@ class Market:
         history.to_parquet(self.cache / f"szse_name_history_{stamp}.parquet")
 
     def run_at(self, now: str, *, as_of: str, names=None) -> None:
-        """The morning's name list and announcement crawl, all complete."""
+        """The morning's refresh up to the register: `begin`, name list and announcement crawl."""
         self.now, china = pd.Timestamp(now), rule.china_time(now)
         self.patch.setattr(self.cmd, "_now", lambda: self.now)
+        if self.cmd.MANIFEST.exists():
+            assert self.cmd.cmd_begin(None) == 0
         self.patch.setattr(self.st31, "_default_as_of", lambda: _day(as_of))
         listed = {**NAMES, **(names or {})}
         listed = {s: n for s, n in listed.items() if n}
@@ -218,9 +254,9 @@ class Market:
                 (self.cache / f"{tag}_202612.done.json").write_text(json.dumps(self.crawled))
         self._write_notices()
 
-    def notice(self, symbol: str, day: str, title: str, text="正文") -> None:
+    def notice(self, symbol: str, day: str, title: str, text="正文", name=None) -> None:
         self.notices.append({"announcementId": str(len(self.notices) + 1), "secCode": symbol[:6],
-                             "secName": NAMES[symbol], "orgId": symbol, "announcementTitle": title,
+                             "secName": name or NAMES[symbol], "orgId": symbol, "announcementTitle": title,
                              "announcementTime": int(pd.Timestamp(day, tz="Asia/Shanghai").timestamp() * 1000),
                              "adjunctUrl": "x"})
         (self.cache / f"pdf_text/{len(self.notices)}.json").write_text(json.dumps(
@@ -230,15 +266,38 @@ class Market:
     def _write_notices(self) -> None:
         old = {"announcementId": "0", "secCode": "000001", "secName": "平安", "orgId": "x",
                "announcementTitle": "关于日常事项的公告", "announcementTime": 1782400000000, "adjunctUrl": "x"}
-        (self.cache / "query/sz_202612_p1.json").write_text(
-            json.dumps({"announcements": [old, *self.notices]}))
+        rows = [old, *self.notices]
+        for plate, first in (("sz", "0"), ("sh", "6"), ("bj", "9")):
+            (self.cache / f"query/{plate}_202612_p1.json").write_text(json.dumps(
+                {"announcements": [n for n in rows if n["secCode"].startswith(first)]}))
 
     def publish(self) -> int:
         return self.cmd.cmd_publish(argparse.Namespace())
 
     def reconcile(self) -> int:
         self.st31.cmd_publish(argparse.Namespace(as_of=None))
+        self.last_read = self.files()
         return self.cmd.cmd_reconcile(argparse.Namespace())
+
+    def journal(self) -> pd.DataFrame:
+        return pd.read_parquet(self.cmd.JOURNAL)
+
+    def killed(self, call, at: int, how: str) -> int | None:
+        """Exit code of ``call`` in a child that gets SIGTERM, or dies, after its ``at``-th file replacement."""
+        def child():
+            real, seen = os.replace, []
+
+            def replace(source, target):
+                real(source, target)
+                seen.append(target)
+                if len(seen) == at:
+                    os._exit(77) if how == "dies" else os.kill(os.getpid(), signal.SIGTERM)
+            self.patch.setattr(os, "replace", replace)
+            os._exit(call())
+        process = multiprocessing.get_context("fork").Process(target=child)
+        process.start()
+        process.join(120)
+        return process.exitcode
 
     def files(self) -> tuple:
         return self.cmd.EVIDENCE.read_bytes(), self.cmd.MANIFEST.read_bytes()
@@ -257,14 +316,13 @@ def market(tmp_path, monkeypatch):
     return Market(tmp_path, monkeypatch)
 
 
-def _refused(market, words: str) -> None:
-    """Nothing is published, and the reason is on record."""
-    before = market.files()
-    assert market.publish() == 3 and market.files() == before
+def _refused(market, words: str, uncovered="2026-12-23") -> None:
+    """The table of the last complete read is in force, and the reason is on record."""
+    assert market.publish() == 3 and market.files() == market.last_read
     assert market.status()["state"] == "REFUSED"
     assert any(words in r for r in market.status()["reasons"]), market.status()["reasons"]
     with pytest.raises(HistoricalSTCoverageError):
-        market.st("000001.SZ", "2026-12-23")
+        market.st("000001.SZ", uncovered)
 
 
 def test_without_the_backup_no_market_is_covered_and_with_it_all_are(market):
@@ -282,13 +340,13 @@ def test_without_the_backup_no_market_is_covered_and_with_it_all_are(market):
     # the rows say where they come from, the older ones still say "register"
     table = pd.read_parquet(market.cmd.EVIDENCE)
     backup = table[table["evidence_id"].eq("sz_backup_ENG_ST33")]
-    assert set(backup["symbol"]) == {"000001.SZ", "000002.SZ", "000004.SZ"}
+    assert set(backup["symbol"]) == set(NAMES)
     assert backup["start_date"].min() == _day("2026-12-22") and set(backup["source"]) == {rule.SOURCE}
-    book = pd.read_parquet(market.cmd.JOURNAL)
-    assert len(book) == 6 and set(book["quality_status"]) == {rule.UNCOMPARED}
+    book = market.journal()
+    assert len(book) == 12 and set(book["symbol"]) == set(NAMES) and set(book["quality_status"]) == {rule.UNCOMPARED}
     assert not book[["source", "source_endpoint", "retrieved_at", "available_at"]].isna().any().any()
     manifest = json.loads(market.cmd.MANIFEST.read_text())
-    assert manifest["sz_backup"]["session_number"] == 2 and manifest["sz_backup"]["rows"] == 6
+    assert manifest["sz_backup"]["session_number"] == 2 and manifest["sz_backup"]["rows"] == 12
 
 
 @pytest.mark.parametrize("change", [{"enabled": False}, {"registration": "ENG_ST34"}, {"decision": " "}])
@@ -349,10 +407,122 @@ def test_a_published_row_that_a_later_run_does_not_reproduce_refuses(market):
     _refused(market, "000002.SZ 2026-12-22 was published as not ST, today it is UNKNOWN")
 
 
+@pytest.mark.parametrize("symbol", list(NAMES))
+def test_a_change_the_name_list_shows_and_the_rows_lack_gets_no_row(market, symbol):
+    """ST from 12-22, the notice is dated 12-23, the list of 12-23 05:05 already says ST."""
+    other = symbol in ("000004.SZ", "600002.SH")                              # these two leave the warning
+    name = NAMES[symbol].lstrip("*ST") if other else "ST" + NAMES[symbol]
+    title = "关于撤销其他风险警示的公告" if other else "关于公司股票被实施其他风险警示的公告"
+    market.notice(symbol, "2026-12-23", title)
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22", names={symbol: name})
+    assert market.publish() == 0
+    with pytest.raises(HistoricalSTCoverageError):
+        market.st(symbol, "2026-12-22")
+    assert set(market.journal()["symbol"]) == set(NAMES) - {symbol}
+    assert market.status()["unknown_securities"] == [symbol]
+
+
+@pytest.mark.parametrize("symbol", ["000001.SZ", "600001.SH", "920001.BJ"])
+def test_a_security_the_name_list_lacks_gets_no_row_on_any_exchange(market, symbol):
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22", names={symbol: None})
+    assert market.publish() == 0
+    with pytest.raises(HistoricalSTCoverageError):
+        market.st(symbol, "2026-12-22")
+    assert market.st(symbol, "2026-12-21") is False                          # the last read's row stays
+    assert set(market.journal()["symbol"]) == set(NAMES) - {symbol}
+
+
+def test_a_second_day_extends_the_journal_and_the_table(market):
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22")
+    assert market.publish() == 0
+    first = market.journal()
+    market.notice("600001.SH", "2026-12-22", "关于公司股票被实施其他风险警示的公告")
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={"600001.SH": "ST邯钢"})
+    assert market.files() == market.last_read                                 # `begin` took the rows back
+    assert market.publish() == 0
+    book = market.journal()
+    assert len(first) == 6 and len(book) == 12 and not book.duplicated(rule.KEYS).any()
+    pd.testing.assert_frame_equal(book.iloc[:6], first)                       # kept as published
+    assert set(book.iloc[6:]["trade_date"]) == {_day("2026-12-23")}
+    assert market.status()["session_number"] == 2 and market.status()["rows"] == 12
+    assert [market.st("600001.SH", d) for d in ("2026-12-21", "2026-12-22", "2026-12-23")] == [False, False, True]
+    assert market.publish() == 0 and len(market.journal()) == 12              # asked twice on one day
+
+
+@pytest.mark.parametrize("symbol", ["000002.SZ", "600001.SH", "920001.BJ"])
+def test_after_a_refusal_the_last_reads_table_is_back_in_force(market, symbol):
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22")
+    assert market.publish() == 0 and market.files() != market.last_read
+    market.notice(symbol, "2026-12-21", "关于公司股票被实施其他风险警示的公告")   # seen late: contradicts 12-22
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={symbol: "ST"})
+    _refused(market, f"{symbol} 2026-12-22 was published as not ST, today it is UNKNOWN")
+    assert len(market.journal()) == 6                                         # still to be compared
+
+
+def test_backup_rows_leave_the_table_before_the_next_refresh_even_if_it_is_not_reached(market):
+    """The crawl failed, the job was killed or the backup was switched off since."""
+    market.run_at("2026-12-22T21:06:00+00:00", as_of="2026-12-22")
+    assert market.publish() == 0
+    in_force = market.files()
+    market.switch(False)
+    assert market.publish() == 3 and market.files() == market.last_read
+    for path, content in zip((market.cmd.EVIDENCE, market.cmd.MANIFEST), in_force):
+        path.write_bytes(content)
+    (market.cmd.LAST_READ / market.cmd.EVIDENCE.name).write_bytes(b"damaged")
+    with pytest.raises(market.cmd.Refused, match="not the one"):
+        market.cmd.cmd_begin(None)
+    assert market.files() == in_force
+
+
+@pytest.mark.parametrize("at", range(1, 7))
+@pytest.mark.parametrize("how", ["SIGTERM", "dies"])
+def test_a_publish_that_is_stopped_leaves_the_last_reads_table(market, at, how):
+    """``timeout`` sends SIGTERM; a power cut asks nobody. Six files are replaced before the status."""
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    code = market.killed(market.publish, at, how)
+    if how == "SIGTERM":
+        assert code == 3 and "signal 15" in market.status()["reasons"][0]
+    else:
+        assert code == 77 and not market.cmd.STATUS.exists()
+        market.cmd.cmd_begin(None)
+    assert market.files() == market.last_read
+
+
 def test_a_publish_that_breaks_half_way_leaves_the_old_table(market, monkeypatch):
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    real = rule.splice
     monkeypatch.setattr(rule, "splice", lambda *a, **k: 1 / 0)
     _refused(market, "ZeroDivisionError")
+    # the loader every reader of the table uses must accept it first
+    monkeypatch.setattr(rule, "splice", lambda table, *a, **k: pd.concat([table, real(table, *a, **k)]))
+    _refused(market, "overlapping intervals")
+
+
+def test_eng_st31_must_have_passed_at_the_last_read_and_pass_today(market, monkeypatch):
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    manifest = json.loads(market.cmd.MANIFEST.read_text())
+    for change, words in (({"eng_st31": manifest["eng_st31"] | {"status": "WITHHELD_BY_MONITOR"}}, "WITHHELD"),
+                          ({"szse_register": "szse_register_20261221.parquet"}, "not from the last read")):
+        market.cmd.MANIFEST.write_text(json.dumps(manifest | change))
+        market.last_read = market.files()
+        _refused(market, words)
+    market.cmd.MANIFEST.write_text(json.dumps(manifest))
+    market.last_read = market.files()
+    production = market.st31._production
+
+    def with_unknown(*args, **kwargs):                     # 2 of 318 Shenzhen rows: more than 0.5%
+        universe, rows, log = production(*args, **kwargs)
+        rows.loc[rows["symbol"].eq("000001.SZ") & rows["trade_date"].between("2026-08-03", "2026-08-04"),
+                 "state"] = "UNKNOWN"
+        return universe, rows, log
+    monkeypatch.setattr(market.st31, "_production", with_unknown)
+    _refused(market, "ENG_ST31 monitor V4")
+
+
+def test_a_shanghai_row_of_the_last_table_that_is_no_longer_computed_refuses(market):
+    market.notice("600001.SH", "2026-12-10", "关于公司股票被实施其他风险警示的公告")   # seen late
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={"600001.SH": "ST邯钢"})
+    _refused(market, "1 Shanghai/Beijing spans of the last table are no longer computed, e.g. 600001.SH")
 
 
 def test_the_register_confirms_and_the_next_interruption_counts_anew(market):
@@ -361,7 +531,11 @@ def test_the_register_confirms_and_the_next_interruption_counts_anew(market):
     market.read_register("20261225", "2026-12-24T21:00:30+00:00")
     market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24")
     assert market.reconcile() == 0
-    assert set(pd.read_parquet(market.cmd.JOURNAL)["quality_status"]) == {rule.CONFIRMED}
+    book = market.journal()
+    assert set(book["quality_status"]) == {rule.CONFIRMED}
+    judges = book.groupby(book["symbol"].str[-3:])["compared_with"].unique().map(list).to_dict()
+    assert judges == {".SZ": ["szse_register_20261225.parquet"]} | dict.fromkeys(
+        (".BJ", ".SH"), ["ENG_ST31 forward register of 2026-12-24"])
     assert market.status()["state"] == "NOT_IN_USE" and "sz_backup" not in json.loads(
         market.cmd.MANIFEST.read_text())
     market.run_at("2026-12-27T21:05:00+00:00", as_of="2026-12-27")
@@ -400,6 +574,33 @@ def test_one_difference_is_listed_corrected_and_ends_the_backup(market, monkeypa
     assert pd.read_parquet(live).equals(panel)
 
 
+@pytest.mark.parametrize("late", ["notice", "name", "withheld"])
+def test_shanghai_rows_are_compared_with_eng_st31_once_the_register_answers(market, monkeypatch, late):
+    """Published: not ST on 12-22 and 12-23. A row ENG_ST31 no longer knows stays uncompared."""
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    assert market.publish() == 0
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00")
+    if late == "notice":                                   # ST from 12-23, against the list of 12-24
+        market.notice("600001.SH", "2026-12-22", "关于公司股票被实施其他风险警示的公告")
+    if late == "name":                                     # a filing of 12-23 under an ST name, no notice
+        market.notice("600001.SH", "2026-12-23", "关于日常事项的公告", name="ST邯钢")
+    if late == "withheld":
+        monkeypatch.setitem(market.st31._fwd().THRESHOLDS, "V1", (">=", 2.0))
+    market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24")
+    assert market.reconcile() == 3
+    assert market.status()["state"] == ("ENDED" if late == "name" else "NOT_COMPARED")
+    book = market.journal().set_index(rule.KEYS)
+    assert set(book.loc[["000001.SZ", "000002.SZ", "000004.SZ"], "quality_status"]) == {rule.CONFIRMED}
+    assert list(book.loc["600001.SH", "quality_status"]) == [
+        {"notice": rule.CONFIRMED, "name": rule.CONTRADICTED, "withheld": rule.UNCOMPARED}[late], rule.UNCOMPARED]
+    if late == "name":
+        assert [w["symbol"] for w in market.status()["wrong"]] == ["600001.SH"]
+        return
+    # nothing new is published before those rows have been compared
+    market.run_at("2026-12-27T21:05:00+00:00", as_of="2026-12-27")
+    _refused(market, "never compared", uncovered="2026-12-26")
+
+
 def test_a_read_that_lost_changes_judges_nothing(market):
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
     assert market.publish() == 0
@@ -407,7 +608,7 @@ def test_a_read_that_lost_changes_judges_nothing(market):
                          extra=[("000002", "2026-12-18", "万科", "万科A")])
     market.read_register("20261225", "2026-12-24T21:00:30+00:00")
     assert market.reconcile() == 3 and market.status()["state"] == "READ_INCOMPLETE"
-    assert set(pd.read_parquet(market.cmd.JOURNAL)["quality_status"]) == {rule.UNCOMPARED}
+    assert set(market.journal()["quality_status"]) == {rule.UNCOMPARED}
 
 
 # --- the health record --------------------------------------------------------

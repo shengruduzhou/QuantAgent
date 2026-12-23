@@ -26,7 +26,7 @@ from quantagent.data.ashare.st_announcements import STATE_TRUE, STATE_UNKNOWN  #
 
 
 def _known(events, names, snapshots, list_obs, universe, calendar, session, *, variant: str):
-    """Events, observations and the newest name list, as available the morning after ``session``."""
+    """Events, observations and the name lists, as available the morning after ``session``."""
     morning = calendar.next_session_after(session)
     cutoff = morning if variant == "next_day_notices" else session
     lists = snapshots[snapshots["taken"].lt(morning + rule.PRE_OPEN)]
@@ -41,12 +41,12 @@ def _known(events, names, snapshots, list_obs, universe, calendar, session, *, v
     since = st31._a0_time().tz_convert(None).normalize() - pd.Timedelta(days=st31.EVENT_LOOKBACK_DAYS)
     active = st31._active(universe, events, list_obs, since=since)
     names = names[names["source"].ne("cninfo:company") | names["symbol"].isin(active)]
-    newest = lists[lists["taken"].eq(lists["taken"].max())] if len(lists) else lists
-    return events, pd.concat([list_obs, names], ignore_index=True), newest
+    return events, pd.concat([list_obs, names], ignore_index=True), lists
 
 
 def replay_runs(calendar, last, covered, *, variant: str = "rule") -> tuple[dict, dict]:
-    """Forward rows as computed the morning after every session up to ``last``."""
+    """Forward rows as computed the morning after every session up to ``last``, and what the
+    name lists of that session show (``None`` without a list: the rule would refuse)."""
     snapshots = st31._snapshots(st31._snapshot_files())
     snapshots["taken"] = [rule.china_time(t) for t in snapshots["retrieved_at"]]
     universe = st31._universe(("SZSE",), snapshots.iloc[:0], calendar)
@@ -61,14 +61,14 @@ def replay_runs(calendar, last, covered, *, variant: str = "rule") -> tuple[dict
     for session in rule.interruption(rule.FIRST_SESSION - pd.Timedelta(days=1), last, calendar):
         if variant.startswith("no_notices") and session < first_list:
             continue
-        known, observed, newest = _known(events, names, snapshots, list_obs, universe, calendar,
+        known, observed, lists = _known(events, names, snapshots, list_obs, universe, calendar,
                                          session, variant=variant)
         rows, _ = fwd.run_forward(universe=universe, events=known, observations=observed,
                                   calendar=calendar, as_of=session)
         runs[session] = rows.pivot(index="symbol", columns="trade_date", values="state")
         # condition 2: a list taken after the pre-open of the session
-        listed[session] = (set(newest["symbol"]) if len(newest)
-                           and newest["taken"].iloc[0] >= session + rule.PRE_OPEN else None)
+        listed[session] = rule.list_marks(lists, session, calendar) if lists["taken"].ge(
+            session + rule.PRE_OPEN).any() else None
         print(variant, session.date(), "list" if listed[session] else "no list", flush=True)
     return runs, listed
 
@@ -87,7 +87,7 @@ def score(runs: dict, listed: dict, truth: pd.DataFrame) -> dict:
     for session, states in runs.items():
         state = states[session].reindex(wide.index)
         if listed[session] is not None:
-            state = state.where(state.index.isin(listed[session]))
+            state = state.where(rule.confirmed_by_list(state, listed[session]))
         state, true = state.fillna(STATE_UNKNOWN), wide[session]
         emitted = state.ne(STATE_UNKNOWN)
         wrong = emitted & state.eq(STATE_TRUE).ne(true)

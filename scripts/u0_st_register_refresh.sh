@@ -25,6 +25,9 @@ echo "=== ST register refresh start $(date -Is) end=$END ==="
 # and nobody knows whether an earlier one already holds that day's new listings.
 while [ "$(TZ=Asia/Shanghai date +%H%M)" = 0500 ]; do sleep 5; done
 $PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
+# Backup rows (ENG_ST33) are in force for one day only: they leave the table here, whatever
+# happens below, and come back if `publish` finds every condition to hold today as well.
+$PY scripts/u0_st_sz_backup.py begin || echo "WARN: ST backup: begin failed; publish will refuse"
 $PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py pdf --cache "$C" || exit 75

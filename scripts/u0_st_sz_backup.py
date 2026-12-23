@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Backup rows for the Shenzhen ST register while www.szse.cn does not answer (ENG_ST33).
+"""Backup rows while the Shenzhen ST register at www.szse.cn does not answer (ENG_ST33).
 
   enabled        exit 0 if configs/st_sz_backup.json turns the backup on, else 1
-  publish        the register was not read today: check every condition of the
-                 registration, publish ENG_ST31's Shanghai/Beijing rows (unchanged code)
-                 and add the Shenzhen rows of the interruption; or change nothing (exit 3)
-  reconcile      the register was read: compare every published backup row with it
+  begin          before a refresh asks any site: put the table of the last complete read
+                 back in force if backup rows are in it
+  publish        the register was not read today: check every condition of the registration
+                 and add the rows of the interruption, all exchanges, to the table of the
+                 last complete read; or leave that table in force (exit 3)
+  reconcile      the register was read: compare every published backup row
   correct-panel  list wrong backup rows still in the FRESH panel; --output writes a corrected copy
 
-No command asks any site. The registration's measurement is u0_st_sz_backup_replay.py. Rules: docs/research/preregistrations/ENG_ST33_preregistration.md.
+No command asks any site. The registration's measurement is u0_st_sz_backup_replay.py.
+Rules: docs/research/preregistrations/ENG_ST33_preregistration.md.
 """
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ import argparse
 import datetime as dt
 import json
 import os
+import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -35,6 +40,7 @@ from quantagent.data.ashare.st_announcements import (  # noqa: E402
     STATE_UNKNOWN,
     classify_title,
 )
+from quantagent.data.ashare.panel_version import sha256_file  # noqa: E402
 from quantagent.data.providers.st_pit import load_historical_st_evidence  # noqa: E402
 
 CONFIG = REPO / "configs/st_sz_backup.json"
@@ -44,6 +50,7 @@ MANIFEST = PIT / "st_manifest_v2.json"
 HOME = PIT / "_st_sz_backup"
 JOURNAL = HOME / "journal.parquet"
 STATUS = HOME / "status.json"
+LAST_READ = HOME / "last_read"                      # table and manifest of the last complete read
 EXIT_REFUSED = 3
 
 
@@ -132,6 +139,23 @@ def _notice_text_problems(since) -> list[str]:
     return out
 
 
+def _put_back() -> None:
+    """If backup rows are in force, replace them by the table of the last complete read."""
+    used = json.loads(MANIFEST.read_text()).get("sz_backup")
+    if not used:
+        return
+    copies = {path: LAST_READ / path.name for path in (EVIDENCE, MANIFEST)}
+    if {p.name: sha256_file(copy) for p, copy in copies.items()} != used["last_read_sha256"]:
+        raise Refused("the kept table of the last complete read is not the one the backup rows were added to")
+    for path, copy in copies.items():                      # the manifest last: until then a rerun repeats this
+        _replace(path, lambda tmp, copy=copy: shutil.copyfile(copy, tmp))
+
+
+def cmd_begin(_args) -> int:
+    _put_back()
+    return 0
+
+
 def cmd_enabled(_args) -> int:
     return 0 if is_enabled() else 1
 
@@ -141,20 +165,31 @@ class Refused(Exception):
 
 
 def cmd_publish(_args) -> int:
-    if not is_enabled():
-        print(f"{rule.REGISTRATION} is switched off ({CONFIG})")
-        return EXIT_REFUSED
+    def stopped(signum, _frame):
+        raise SystemExit(f"stopped by signal {signum}")
+    previous = signal.signal(signal.SIGTERM, stopped)      # `timeout` in the 06:00 job sends it
     facts: dict = {"limit": rule.MAX_SESSIONS}
+    reasons: list[str] = []
     try:
+        _put_back()
+        if not is_enabled():
+            print(f"{rule.REGISTRATION} is switched off ({CONFIG})")
+            return EXIT_REFUSED
         _publish(facts)
-    except Refused as exc:
-        reasons = list(exc.args)
-    except (Exception, SystemExit) as exc:                 # anything unforeseen also refuses
-        reasons = [f"{type(exc).__name__}: {str(exc)[:300]}"]
-    else:
         _write_status("IN_USE", **facts)
         return 0
+    except Refused as exc:
+        reasons += exc.args
+    except (Exception, SystemExit) as exc:                 # anything unforeseen also refuses
+        reasons.append(f"{type(exc).__name__}: {str(exc)[:300]}")
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN if reasons else previous)
+    try:
+        _put_back()
+    except Exception as exc:  # noqa: BLE001 - put on record; the health record is FAIL
+        reasons.append(f"the backup rows are still in force: {type(exc).__name__}: {str(exc)[:300]}")
     _write_status("REFUSED", **facts, reasons=reasons)
+    signal.signal(signal.SIGTERM, previous)
     return EXIT_REFUSED
 
 
@@ -172,29 +207,40 @@ def _publish(facts: dict) -> None:
         raise Refused(f"{rule.REGISTRATION} ended: {len(rule.wrong_rows(book))} published rows were wrong")
     if not len(sessions):
         raise Refused("the last complete read already covers every session up to the as-of date")
-    lists = st31._snapshot_files()
-    names = st31._snapshots(lists[-1:])
+    pending = rule.with_status(book, rule.UNCOMPARED)
+    if len(pending) and pending["trade_date"].min() <= settled:
+        raise Refused("rows of an earlier interruption were never compared; see `reconcile`")
+    table, manifest = pd.read_parquet(EVIDENCE), json.loads(MANIFEST.read_text())
     reasons = [f"the last read lacks {read['lost']} changes of earlier reads"] if read["lost"] else []
+    if manifest["szse_register"] != read["path"]:
+        reasons.append(f"the table in force is from {manifest['szse_register']}, not from the last read")
+    if manifest["eng_st31"]["status"] != "PUBLISHED":
+        reasons.append(f"ENG_ST31 at the last read: {manifest['eng_st31']['status']}")
+    files = st31._snapshot_files()
+    lists = st31._snapshots([f for f in files if f.name >= f"instruments_{sessions[0]:%Y%m%d}"])
+    lists["taken"] = [rule.china_time(t) for t in lists["retrieved_at"]]
+    taken_at = lists.loc[lists["taken"].eq(lists["taken"].max()), "retrieved_at"].max() if len(lists) else None
     reasons += rule.limit_problems(sessions)
-    reasons += rule.name_list_problems(names["retrieved_at"].iloc[0] if len(names) else None, now, sessions[-1])
+    reasons += rule.name_list_problems(taken_at, now, sessions[-1])
     reasons += rule.crawl_problems(_crawl_markers(settled, now), now)
     reasons += _notice_text_problems(settled)
     if reasons:
         raise Refused(*reasons)
 
-    _, rows, _ = st31._production(calendar, as_of, exchanges=("SZSE",))
+    _, rows, _ = st31._production(calendar, as_of)
     covered = rule.covered_securities(st31._master(), settled)
-    rows = rows[rows["symbol"].isin(covered)]
+    rows = rows[rows["symbol"].isin(covered) | ~rows["symbol"].str.endswith(".SZ")]
     truth = _truth(read["register"], covered, calendar, rule.FIRST_SESSION, as_of)
-    pending = rule.with_status(book, rule.UNCOMPARED)
     gone = rule.withdrawn(pending, rows) if len(pending) else pending
     reasons = rule.agreement_problems(rows, truth, settled)
+    reasons += rule.monitor_problems(rows, truth, settled, calendar, st31.MONITORED)
+    reasons += rule.changed_history(table, rows, calendar, as_of=manifest["eng_st31"]["as_of"])
     reasons += [f"{r.symbol} {r.trade_date.date()} was published as {'ST' if r.is_st else 'not ST'}, "
                 f"today it is {r.state}" for r in gone.itertuples()]
     if reasons:
         raise Refused(*reasons)
 
-    out = rule.backup_rows(rows, sessions, covered, set(names["symbol"]), pending)
+    out = rule.backup_rows(rows, sessions, covered, lists, calendar, pending)
     new = out[out["state"].ne(STATE_UNKNOWN)]
     if len(pending):
         seen = pd.MultiIndex.from_frame(pending[rule.KEYS])
@@ -202,38 +248,46 @@ def _publish(facts: dict) -> None:
     entries = pd.DataFrame({
         "symbol": new["symbol"], "trade_date": new["trade_date"], "is_st": new["state"].eq(STATE_TRUE),
         "source": rule.SOURCE, "source_endpoint": f"tickflow.exchanges.get_instruments; {st31.QUERY_URL}",
-        "retrieved_at": str(names["retrieved_at"].iloc[0]),
+        "retrieved_at": str(taken_at),
         "available_at": new["trade_date"].dt.strftime("%Y-%m-%dT00:00:00+08:00"),
         "quality_status": rule.UNCOMPARED, "register_is_st": pd.Series(pd.NA, index=new.index, dtype="boolean"),
-        "registration": rule.REGISTRATION, "published_at": now.isoformat(timespec="seconds"),
-        "name_list": lists[-1].name, "register_read": Path(read["path"]).name})
-    # The journal first: a row nobody recorded must never be in force.
-    _replace(JOURNAL, lambda p: pd.concat([book, entries], ignore_index=True).to_parquet(p, index=False))
+        "compared_with": "", "registration": rule.REGISTRATION, "published_at": now.isoformat(timespec="seconds"),
+        "name_list": files[-1].name, "register_read": Path(read["path"]).name})
+    extended = pd.concat([book, entries], ignore_index=True)
+    if extended.duplicated(rule.KEYS).any():
+        raise Refused("the journal would hold two rows for one security and session")
 
     unknown = out[out["state"].eq(STATE_UNKNOWN)]
     facts |= {"session_number": len(sessions), "rows": int(len(out) - len(unknown)),
               "st_rows": int(out["state"].eq(STATE_TRUE).sum()), "unknown_rows": int(len(unknown)),
-              "unknown_securities": sorted(unknown["symbol"].unique())[:20], "name_list": lists[-1].name}
-    earlier = {path: path.read_bytes() for path in (EVIDENCE, MANIFEST)}
-    done = False
-    try:
-        st31.cmd_publish(argparse.Namespace(as_of=str(as_of.date())))
-        manifest = json.loads(MANIFEST.read_text())
-        if manifest["eng_st31"]["status"] != "PUBLISHED" or manifest["szse_register"] != read["path"]:
-            raise Refused(f"ENG_ST31 publish: {manifest['eng_st31']['status']}, {manifest['szse_register']}")
-        evidence = rule.splice(pd.read_parquet(EVIDENCE), out, calendar, as_of=as_of)
-        _replace(EVIDENCE, lambda p: evidence.to_parquet(p, index=False))
-        load_historical_st_evidence(EVIDENCE)              # refuses overlapping or late rows
-        facts["seed_coverage"] = st31._seed_coverage(EVIDENCE, as_of)
-        manifest["pit_evidence"]["rows"] = int(len(evidence))
-        manifest["sz_backup"] = {"registration": rule.REGISTRATION, "state": "IN_USE", **facts}
-        _replace(MANIFEST, lambda p: p.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2, default=str)))
-        done = True
-    finally:
-        if not done:                                       # the last complete read stays in force
-            for path, content in earlier.items():
-                _replace(path, lambda p, c=content: p.write_bytes(c))
+              "unknown_securities": sorted(unknown["symbol"].unique())[:20], "name_list": files[-1].name}
+    evidence, staged = rule.splice(table, out, calendar, as_of=as_of), HOME / "next.parquet"
+    _replace(staged, lambda p: evidence.to_parquet(p, index=False))
+    load_historical_st_evidence(staged)                    # refuses overlapping or late rows
+    facts["seed_coverage"] = st31._seed_coverage(staged, as_of)
+    for path in (EVIDENCE, MANIFEST):
+        _replace(LAST_READ / path.name, lambda p, path=path: shutil.copyfile(path, p))
+    manifest["pit_evidence"] |= {"rows": int(len(evidence)), "symbols": int(evidence["symbol"].nunique())}
+    manifest["sz_backup"] = {"registration": rule.REGISTRATION, "state": "IN_USE", **facts, "last_read_sha256": {
+        path.name: sha256_file(LAST_READ / path.name) for path in (EVIDENCE, MANIFEST)}}
+    # In this order a stop at any point is safe: a row nobody recorded is never in force,
+    # and a manifest that names the backup makes the next `begin` restore the old table.
+    _replace(JOURNAL, lambda p: extended.to_parquet(p, index=False))
+    _replace(MANIFEST, lambda p: p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, default=str)))
+    os.replace(staged, EVIDENCE)
+
+
+def _forward_truth(read: dict) -> pd.DataFrame:
+    """Shanghai and Beijing states ENG_ST31 published with this read; empty if it withheld them."""
+    manifest = json.loads(MANIFEST.read_text())
+    forward = pd.read_parquet(st31.CACHE / "forward_rows.parquet")
+    if manifest["eng_st31"]["status"] != "PUBLISHED" or manifest["szse_register"] != read["path"] \
+            or "sz_backup" in manifest:
+        forward = forward.iloc[:0]
+    forward = forward[~forward["symbol"].str.endswith(".SZ") & forward["state"].ne(STATE_UNKNOWN)]
+    return pd.DataFrame({"symbol": forward["symbol"], "trade_date": forward["trade_date"],
+                         "truth": forward["state"].eq(STATE_TRUE),
+                         "source": f"ENG_ST31 forward register of {manifest['eng_st31']['as_of']}"})
 
 
 def cmd_reconcile(_args) -> int:
@@ -253,16 +307,20 @@ def cmd_reconcile(_args) -> int:
                       reasons=[f"the new read lacks {read['lost']} changes of earlier reads"])
         return EXIT_REFUSED
     settled = rule.settled_session(read["read_at"], calendar)
-    truth = _truth(read["register"], pending["symbol"].unique(), calendar,
-                   pending["trade_date"].min(), pending["trade_date"].max())
-    judged = rule.compare(book, truth, settled)
+    shenzhen = pending.loc[pending["symbol"].str.endswith(".SZ"), "symbol"].unique()
+    truth = _truth(read["register"], shenzhen, calendar, pending["trade_date"].min(), pending["trade_date"].max())
+    judged = rule.compare(book, pd.concat([truth.assign(source=Path(read["path"]).name), _forward_truth(read)],
+                                          ignore_index=True), settled)
     _replace(JOURNAL, lambda p: judged.to_parquet(p, index=False))
-    wrong = rule.wrong_rows(judged)
-    _write_status("ENDED" if len(wrong) else "NOT_IN_USE", **facts,
-                  compared_rows=int(len(pending) - len(rule.with_status(judged, rule.UNCOMPARED))),
+    wrong, left = rule.wrong_rows(judged), rule.with_status(judged, rule.UNCOMPARED)
+    due = left[left["trade_date"].le(settled)]
+    _write_status("ENDED" if len(wrong) else "NOT_COMPARED" if len(due) else "NOT_IN_USE", **facts,
+                  compared_rows=int(len(pending) - len(left)), uncompared_rows=int(len(due)),
                   compared_sessions=sorted(str(d.date()) for d in pending["trade_date"].unique()),
-                  wrong_rows=int(len(wrong)), wrong=_listing(wrong))
-    return 0
+                  wrong_rows=int(len(wrong)), wrong=_listing(wrong),
+                  reasons=[f"ENG_ST31 gives no state for {r.symbol} {r.trade_date.date()}"
+                           for r in due.head(5).itertuples()])
+    return EXIT_REFUSED if len(due) else 0
 
 
 def _listing(wrong: pd.DataFrame) -> list[dict]:
@@ -273,7 +331,7 @@ def _listing(wrong: pd.DataFrame) -> list[dict]:
 def cmd_correct_panel(args) -> int:
     """Report the wrong rows; with --output write a corrected NEW version, never the live panel."""
     import catchup_panel_chunked as cu
-    from quantagent.data.ashare.panel_version import read_from, sha256_file, write_version
+    from quantagent.data.ashare.panel_version import read_from, write_version
 
     wrong = rule.wrong_rows(journal())
     held = rule.uncorrected(cu.PANEL, wrong)
@@ -299,7 +357,8 @@ def cmd_correct_panel(args) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name, func in (("enabled", cmd_enabled), ("publish", cmd_publish), ("reconcile", cmd_reconcile)):
+    for name, func in (("enabled", cmd_enabled), ("begin", cmd_begin), ("publish", cmd_publish),
+                       ("reconcile", cmd_reconcile)):
         sub.add_parser(name).set_defaults(func=func)
     fix = sub.add_parser("correct-panel")
     fix.add_argument("--output", default=None, help="write a corrected NEW panel version here")
