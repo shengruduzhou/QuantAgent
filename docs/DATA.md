@@ -200,13 +200,17 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 | `restated` | 供应商值与首报不同或有更正公告；只自重述日可用 |
 
 - **两者都没有时为空，绝不用供应商流量顶替**（收入、净利润、现金流），任何日期都不例外。
-- 成本、费用、资本开支、EPS 不进表 ⇒ `gross_profitability_ttm`、`gross_margin_ttm`、`capex_to_assets_ttm` 为 BLOCKED（全空）。
+- 成本、费用、资本开支、EPS 不进表。
+- **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股在每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，
+  只由 `first_reported_values` 的单季首报值算出，不取供应商存量；2025-08-29 之后一行不读。
+  `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
 - 审计判定（`docs/research/preregistrations/ENG_FV33_preregistration.md`）：供应商流量 REJECT，总资产/归母净资产 ACCEPT，
   文件读数可标首报；2010 年以前公告日无独立佐证。
 - **空值不是信号**：存量明细在"日后被重述"的期上被扣留，缺失与未来重述相关，不得用作特征或筛选。
 - 文件只印"营业总收入"的填 `total_revenue`；含金融业务的集团与"营业收入"口径不同（约 1.2% 的报告相差 >1%）。
-- 截断检查分两层：表层要求截断日前出现的每个流量值与重述值都已存在于当日重建的表中（不满足即失败）；
-  面板层另报差异数，来源是日后更正使某次重述被推迟显示（显示较旧的已公布值，不是前视）。
+- 截断检查：特征面板在每个截断日重建后须逐值相同（0 差异）；PIT 表中出现的每个流量值与重述值都须已存在于当日重建的表中。
+  两者任一不满足即失败；表中供应商存量的差异另行列出。
+  报告 `truncation_report_<tag>.json` 记下所检查的两个文件的 sha256。
 
 **下载纪律**：巨潮每晨供 06:00 JST 纸面作业取风险警示证据。`fetch-*` 限 8 线程、4 份/秒；工作日 05:45 自停，
 直到当日晨链（05:45 之后启动的最新一段日志）用完巨潮才恢复：出现 `--- iter `（之后只读 TickFlow、东财和本地文件）或 `end`。

@@ -23,7 +23,6 @@ from quantagent.data.ashare import (
     filing_store,
     fundamental_events,
     pit_fundamentals,
-    slow_characteristics,
 )
 from quantagent.data.ashare.filing_values import FIELDS, matches, parse_main_table
 from quantagent.data.ashare.fundamental_sources import (
@@ -137,12 +136,9 @@ def test_vendor_detail_is_withheld_when_a_headline_value_was_restated():
     assert restated["balance_inventory"].notna().all()
 
 
-def test_rejected_vendor_items_are_not_in_the_table_and_block_their_characteristics():
+def test_rejected_vendor_items_are_not_in_the_table():
     table, *_ = _build("kangmei_600518.json", accepted=AUDITED)
     assert not {"income_operating_cost", "cashflow_capex", "income_basic_eps"} & set(table)
-    events = slow_characteristics.characteristic_events(table)
-    assert events["roe_ttm"].notna().any()
-    assert events[["gross_profitability_ttm", "gross_margin_ttm", "capex_to_assets_ttm"]].isna().all().all()
 
 
 def test_delisted_company_is_present_and_dated():
@@ -308,63 +304,6 @@ def test_analyst_source_never_returns_eps_forecasts():
     assert set(rows[0]) == set(REPORT_FIELDS) and not any("predict" in k for k in rows[0])
 
 
-# -- characteristics -----------------------------------------------------------
-
-def _panel_inputs(table, end="2019-12-31"):
-    days = pd.bdate_range("2017-06-01", end)
-    keys = pd.DataFrame({"symbol": "600518.SH", "trade_date": days, "close": 20.0})
-    actions = pd.DataFrame({"symbol": ["600518.SH"], "ex_date": pd.to_datetime(["2018-07-02"]),
-                            "stock_dividend_ratio": [0.5]})
-    return dict(keys=keys, table=table, listing=MASTER.set_index("symbol")["listing_date"], actions=actions)
-
-
-@pytest.mark.parametrize("cutoff", ["2018-06-29", "2018-12-28", "2019-04-30", "2019-05-02"])
-def test_truncating_later_data_changes_no_historical_value(cutoff):
-    table, *_ = _build("kangmei_600518.json")
-    cutoff = pd.Timestamp(cutoff)
-    full = slow_characteristics.daily_panel(**_panel_inputs(table))
-    past = slow_characteristics.daily_panel(**_panel_inputs(table[table["available_at"] <= cutoff], cutoff))
-    expected = full[full["trade_date"] <= cutoff].reset_index(drop=True)
-    pd.testing.assert_frame_equal(past, expected, check_dtype=False)
-    assert past["roe_ttm"].notna().any()
-
-
-def test_restatement_moves_characteristics_only_from_its_own_date():
-    whole, *_ = _build("kangmei_600518.json")
-    # reports whose filing is not in the fixture; next test covers what they do
-    table = whole[whole["value_vintage"].ne("no_value")]
-    panel = slow_characteristics.daily_panel(**_panel_inputs(table)).set_index("trade_date")
-    ttm = panel["net_profit_ttm"]
-    assert ttm["2018-04-27"] != ttm["2018-04-26"]
-    assert ttm.loc["2018-10-29":"2019-04-30"].nunique() == 1
-    assert ttm["2019-05-01"] < ttm["2019-04-30"]
-    # a 5-for-10 bonus issue scales the share count from its ex-date
-    value = panel["market_value"]
-    assert value["2018-07-02"] / value["2018-06-29"] == pytest.approx(1.5)
-
-
-def test_a_report_without_a_usable_value_makes_the_company_missing_not_stale():
-    """Showing last quarter's figure instead would depend on what is corrected later."""
-    table, *_ = _build("kangmei_600518.json")
-    late = table[table["value_vintage"].eq("no_value") & table["report_period"].eq("2019-03-31")]
-    assert len(late) == 1 and late["income_net_profit_parent"].isna().all()
-    ttm = slow_characteristics.daily_panel(**_panel_inputs(table)).set_index("trade_date")["net_profit_ttm"]
-    day = late["available_at"].iloc[0]
-    assert np.isfinite(ttm[day - pd.offsets.BDay(1)]) and np.isnan(ttm[day])
-
-
-def test_percentage_guidance_uses_the_profit_known_at_the_time():
-    """FY2018 guidance is measured against FY2017 profit as published by then."""
-    table, *_ = _build("kangmei_600518.json")
-    guidance = pd.DataFrame({"symbol": "600518.SH", "report_period": [pd.Timestamp("2018-12-31")] * 2,
-                             "available_at": pd.to_datetime(["2018-07-02", "2019-06-03"]),
-                             "profit_lower": np.nan, "profit_upper": np.nan,
-                             "growth_lower": 0.1, "growth_upper": 0.3})
-    change = slow_characteristics.guidance_signal(guidance, table)["guided_profit_change"].tolist()
-    assert change[0] == pytest.approx(0.2 * 4_100_926_148.57)      # first-reported FY2017
-    assert change[1] == pytest.approx(0.2 * 2_149_836_281.41)      # after the restatement
-
-
 def test_vendor_zero_amounts_are_missing_not_break_even():
     row = {"SECURITY_CODE": "601117", "REPORT_DATE": "2010-12-31 00:00:00", "NOTICE_DATE": "2011-01-19 00:00:00",
            "PREDICT_FINANCE_CODE": "004", "PREDICT_AMT_LOWER": 0, "PREDICT_AMT_UPPER": 0, "ADD_AMP_LOWER": 55,
@@ -392,14 +331,6 @@ def test_a_report_the_vendor_received_late_is_dated_at_receipt():
 def test_guidance_ranges(text, prior, revision, expected):
     got = parse_guidance(text, prior=prior, revision=revision)
     assert (got is None) if expected is None else (got["profit_lower"], got["profit_upper"]) == pytest.approx(expected)
-
-
-def test_rating_window_counts_enter_and_leave():
-    ratings = pd.DataFrame({"symbol": "A", "available_at": pd.to_datetime(["2020-01-02", "2020-01-10"]),
-                            "rating_direction": [1, -1]})
-    signal = slow_characteristics.rating_signal(ratings).set_index("available_at")
-    assert signal["analyst_reports_90d"].tolist() == [1, 2, 1, 0]
-    assert signal["net_rating_changes_90d"].tolist() == [1, 0, -1, 0]
 
 
 def test_vendor_guidance_is_dated_at_the_last_notice_of_its_period():
