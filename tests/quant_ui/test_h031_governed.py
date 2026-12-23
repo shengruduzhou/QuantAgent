@@ -456,12 +456,34 @@ def test_governance_reads_the_current_records_not_the_july_smoke_certificate(qua
     assert (dataset["trainingPermitted"], dataset["researchClaimsPermitted"]) == (False, False)
 
 
-def test_an_unrecorded_access_audit_is_missing_not_zero(quant_ui_settings) -> None:
+@pytest.mark.parametrize(("certificate", "decision", "reason"), [
+    ({"decision": "FROZEN_BLIND_PAPER_ACTIVE"}, "FROZEN_BLIND_PAPER_ACTIVE", None),
+    ({"decision": "FROZEN_BLIND_PAPER_NOT_READY_LEDGER"}, "FROZEN_BLIND_PAPER_NOT_READY_LEDGER", None),
+    (None, None, "证书缺失或读不出来"),
+    ({}, None, "证书没有写结论"),
+    # left behind by an earlier run, when more days counted
+    ({"decision": "FROZEN_BLIND_PAPER_ACTIVE", "generated": "2026-12-21T18:45:01"}, None, "证书早于最近一次登记"),
+])
+def test_the_blind_test_shows_its_certificates_own_decision(quant_ui_settings, certificate, decision, reason) -> None:
     _registry(quant_ui_settings)
-    service = GovernanceService(quant_ui_settings)
-    assert service.status()["blindTest"]["nonRoutineAccesses"] == 0
-    _registry(quant_ui_settings, unblind_or_nonroutine_accesses=None)
-    assert service.status()["blindTest"]["nonRoutineAccesses"] is None
+    if certificate is not None:
+        path = quant_ui_settings.runtime_root / "paper/fresh_blind/shadow_test_certificate.json"
+        path.write_text(json.dumps({"generated": "2026-12-22T18:45:01.702707", "dates": ["2026-07-21"], **certificate}))
+    shown = GovernanceService(quant_ui_settings).status()["blindTest"]["certificate"]
+    assert (shown["decision"], shown["reason"]) == (decision, reason)
+    assert shown["dates"] == (None if certificate is None else ["2026-07-21"])
+
+
+@pytest.mark.parametrize(("accesses", "certain", "possible"), [
+    ([], 0, 0),
+    ([{"kind": "unreadable_ledger_line", "ts": None}], 0, 1),
+    ([{"kind": "decrypt_access", "ts": None}, {"kind": "unreadable_ledger_line", "ts": None}], 1, 1),
+    (None, None, None),
+])
+def test_an_unreadable_ledger_line_is_a_possible_access(quant_ui_settings, accesses, certain, possible) -> None:
+    _registry(quant_ui_settings, unblind_or_nonroutine_accesses=accesses)
+    shown = GovernanceService(quant_ui_settings).status()["blindTest"]
+    assert (shown["nonRoutineAccesses"], shown["possibleAccesses"]) == (certain, possible)
 
 
 def test_the_first_read_shows_the_current_panel_integrity(quant_ui_settings) -> None:

@@ -20,8 +20,10 @@ const CARDS = [
 
 const EVIDENCE = {
   blindTest: {
-    status: "ready", recordedAt: "2026-12-22T18:45:01+09:00", validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07",
-    ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0,
+    status: "ready", recordedAt: "2026-12-22T18:45:01+09:00",
+    certificate: { decision: "FROZEN_BLIND_PAPER_ACTIVE", reason: null, dates: ["2026-07-21", "2026-07-22", "2026-08-06"], sourcePath: "runtime/paper/fresh_blind/shadow_test_certificate.json" },
+    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07",
+    ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0, possibleAccesses: 0,
     firstRead: { requiredSessions: 120, panelIntegrity: "failed", sourcePath: "configs/preregistered_evals.json" },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
   },
@@ -46,6 +48,8 @@ function show(evidence: unknown = EVIDENCE, readiness: { status: number; cards?:
   );
 }
 
+const fact = async (label: string): Promise<string | null | undefined> => (await screen.findByText(label)).nextSibling?.textContent;
+
 test("the worst condition comes first, with its reasons in plain words", async () => {
   show();
   const rows = within(await screen.findByRole("table", { name: "上线条件" })).getAllByRole("row").slice(1);
@@ -66,16 +70,44 @@ test("only a certified state reads as satisfied", () => {
 
 test("incomplete data forbids the first read, and complete data does not grant it", async () => {
   show();
-  expect((await screen.findByText("首次揭盲")).nextSibling?.textContent).toMatch(/^还不能.*面板完整性没有通过/);
+  expect(await fact("首次揭盲")).toMatch(/^还不能.*面板完整性没有通过/);
   expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
   cleanup();
-  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, panelIntegrity: "ok" } } });
-  expect((await screen.findByText("首次揭盲")).nextSibling?.textContent).toMatch(/^等待人工裁决/);
+  const complete = { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, panelIntegrity: "ok" } };
+  show({ ...EVIDENCE, blindTest: complete });
+  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决/);
+  cleanup();
+  show({ ...EVIDENCE, blindTest: { ...complete, ledgerChainValid: false } });
+  expect(await fact("首次揭盲")).toMatch(/^还不能.*账本哈希链断开/);
+});
+
+test.each([
+  ["FROZEN_BLIND_PAPER_ACTIVE", null, "通过依据 2026-07-21 至 2026-08-06 的 3 个有效日，不说明现在运行正常"],
+  ["FROZEN_BLIND_PAPER_NOT_READY_LEDGER", null, "不成立账本哈希链断开"],
+  ["FROZEN_BLIND_PAPER_NOT_READY_DATA", null, "不成立打分一致性证书没有通过"],
+  ["FROZEN_BLIND_PAPER_NOT_READY_DAYS", null, "不成立有效交易日不够"],
+  [null, "证书早于最近一次登记", "没有测量证书早于最近一次登记"],
+  ["A_DECISION_ADDED_LATER", null, "没有测量不认识证书的结论 A_DECISION_ADDED_LATER"],
+])("the operating test says what its certificate decided: %s", async (decision, reason, shown) => {
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, certificate: { ...EVIDENCE.blindTest.certificate, decision, reason } } });
+  expect(await fact("运行测试")).toBe(shown);
+});
+
+test("an unreadable ledger line is a possible access, not a clean zero", async () => {
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, possibleAccesses: 2 } });
+  expect(await fact("非例行访问")).toMatch(/^可能有 2 次账本有 2 行读不出来/);
+  cleanup();
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: 1, possibleAccesses: 2 } });
+  expect(await fact("非例行访问")).toMatch(/^至少 1 次账本有 2 行读不出来/);
+  cleanup();
+  show();
+  // nothing records a read of the key by itself, so a zero is only what was registered
+  expect(await fact("非例行访问")).toMatch(/^登记了 0 次.*不能证明没人看过$/);
 });
 
 test("what was not recorded is not shown as zero or as passed", async () => {
-  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: null, ledgerChainValid: null, validDays: null } });
-  expect((await screen.findByText("非例行访问")).nextSibling?.textContent).toBe("没有审计");
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: null, possibleAccesses: null, ledgerChainValid: null, validDays: null } });
+  expect(await fact("非例行访问")).toBe("没有审计");
   expect(screen.getByText("账本").nextSibling?.textContent).toMatch(/^未记录/);
   expect(screen.getByText("有效交易日").nextSibling?.textContent).toMatch(/^未记录/);
 });

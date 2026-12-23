@@ -18,6 +18,7 @@ from services.quant_api.adapters.pipeline_runs import read_healthcheck
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 _REGISTRY = Path("paper/fresh_blind/shadow_day_registry.json")
+_CERTIFICATE = Path("paper/fresh_blind/shadow_test_certificate.json")
 _HEALTH = Path("paper/fresh_blind/health.json")
 _EVALS = Path("configs/preregistered_evals.json")
 
@@ -55,9 +56,14 @@ class GovernanceService:
         integrity = "unknown" if health.status == "unknown" else next(
             (check["state"] for check in health.checks if check["id"] == "panel_integrity"), "unknown")
         rules = (_read(self.settings.project_root / _EVALS) or {}).get("first_read_eligibility") or {}
+        accesses = record.get("unblind_or_nonroutine_accesses")
+        # A ledger line nobody can read may have been the record of an early unblinding.
+        unreadable = [row for row in accesses if isinstance(row, dict) and row.get("kind") == "unreadable_ledger_line"] \
+            if isinstance(accesses, list) else None
         return {
             "status": "ready",
             "recordedAt": _host_time(record.get("generated")),
+            "certificate": self._certificate(record),
             "validDays": record.get("valid_shadow_days"),
             "requiredDays": record.get("required_days"),
             "recordedDays": _count(record.get("days")),
@@ -65,11 +71,28 @@ class GovernanceService:
             "ledgerChainValid": record.get("ledger_chain_valid"),
             "ledgerRecords": record.get("ledger_records_total"),
             "scoringCertificatePasses": record.get("fidelity_certificate_passes"),
-            "nonRoutineAccesses": _count(record.get("unblind_or_nonroutine_accesses")),
+            "nonRoutineAccesses": None if unreadable is None else len(accesses) - len(unreadable),
+            "possibleAccesses": _count(unreadable),
             "firstRead": {"requiredSessions": rules.get("min_fresh_trading_days"), "panelIntegrity": integrity,
                           "sourcePath": _EVALS.as_posix()},
             "sourcePath": source,
         }
+
+    def _certificate(self, registry: dict[str, Any]) -> dict[str, Any]:
+        """The certificate's own decision. That the file exists decides nothing."""
+        path = self.runtime / _CERTIFICATE
+        certificate = _read(path)
+        decision = (certificate or {}).get("decision")
+        reason = None
+        if certificate is None:
+            reason = "证书缺失或读不出来"
+        elif not isinstance(decision, str) or not decision:
+            reason = "证书没有写结论"
+        elif str(certificate.get("generated")) < str(registry.get("generated")):
+            # One run writes the registry first, then the certificate.
+            reason = "证书早于最近一次登记"
+        return {"decision": None if reason else decision, "reason": reason, "dates": (certificate or {}).get("dates"),
+                "sourcePath": project_relative(self.settings, path)}
 
     def _dataset(self) -> dict[str, Any]:
         path = self.runtime / CERTIFIED_DATASET / "quality_certificate.json"
