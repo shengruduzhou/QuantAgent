@@ -44,6 +44,34 @@ def test_a_missing_price_or_a_refused_order_is_never_a_trade_at_zero(quant_ui_se
     ]
 
 
+def test_partial_fills_count_and_two_sells_on_one_day_keep_their_own_result(quant_ui_settings) -> None:
+    directory = quant_ui_settings.runtime_root / "reports/v8/deep/fixture_run/short_5d/backtest"
+    (directory / "trades.csv").write_text(
+        "trade_date,client_order_id,status,filled_quantity,avg_price,last_message,symbol,side,quantity,reference_price\n"
+        "2026-01-02,b1,filled,1000,10.0,filled,000001.SZ,buy,1000,10.0\n"
+        "2026-01-05,s1,partial,400,11.0,partial,000001.SZ,sell,600,11.0\n"
+        "2026-01-05,s2,filled,600,12.0,filled,000001.SZ,sell,600,12.0\n",
+        encoding="utf-8",
+    )
+    (directory / "realized_trades.csv").write_text(
+        "symbol,sell_date,net_pnl\n000001.SZ,2026-01-05,390\n000001.SZ,2026-01-05,1190\n", encoding="utf-8")
+    services = ServiceContainer.create(quant_ui_settings)
+    orders = services.backtests.trades(services.backtests.list()[0]["id"])["items"]
+    assert [item["positionAfter"] for item in orders] == [1000, 600, 0]
+    assert [item["pnl"] for item in orders] == [None, 390, 1190]
+
+
+def test_a_backtest_an_audit_voided_or_whose_hash_is_wrong_is_not_listed(quant_ui_settings) -> None:
+    for name in ("_VOID_lookahead/run", "changed_after_the_run"):
+        directory = quant_ui_settings.runtime_root / "reports" / name
+        directory.mkdir(parents=True)
+        (directory / "nav.csv").write_text("trade_date,nav\n2026-01-02,1\n", encoding="utf-8")
+        (directory / "summary.json").write_text('{"window": "2024-01-01..2024-12-31"}', encoding="utf-8")
+    (directory / "manifest.json").write_text(json.dumps({"content_hashes": {"summary.json": "0" * 64}}), encoding="utf-8")
+    names = {item["name"] for item in ServiceContainer.create(quant_ui_settings).backtests.list()}
+    assert names == {"v8/deep/fixture_run/short_5d"}
+
+
 def test_securities_are_found_by_code_or_name_with_delisted_names_last(quant_ui_settings) -> None:
     services = ServiceContainer.create(quant_ui_settings)
     assert [row["symbol"] for row in services.securities.search("贵州茅台", 5)] == ["600519.SH"]

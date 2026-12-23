@@ -120,6 +120,9 @@ def test_registrations_without_an_artifact_are_counted_not_listed(settings: ApiS
     _register(settings, "from_a_test_run", "/tmp/pytest-of-someone/pytest-1/out")
     _register(settings, "deleted", "runtime/models/gone")
     _register(settings, "unrecorded", None)
+    registry = settings.runtime_root / "models/v7_alpha/registry"
+    # A copy of whichever run registered last, not another model.
+    (registry / "latest.json").write_text((registry / "kept.json").read_text())
     adapter = ModelAdapter(settings)
     rows = adapter.list()
     assert [row["name"] for row in rows] == ["kept"]
@@ -178,10 +181,17 @@ def test_a_model_judged_on_a_quarantined_window_is_withdrawn(settings: ApiSettin
     _policy(settings, "burned", strict_eval_2026={"window": "2026-01-05..2026-05-06", "strict_annualized": 1.9651})
     _policy(settings, "clean", verdict={"window": "2024-01-02..2024-12-31", "verdict": "DO_NOT_ENABLE"})
     _policy(settings, "never_judged", training_summary={"status": "passed", "timesteps": 1000})
+    _policy(settings, "unreadable", verdict={"window": "2026-13-45..", "verdict": "PASS"})
+    deep = settings.runtime_root / "reports/only_an_end"
+    (deep / "ft").mkdir(parents=True)
+    (deep / "ft/ft_transformer_metrics.json").write_text("{}")
+    (deep / "run_config.json").write_text(json.dumps({"test_end": "2026-01-30"}))
     rows = {row["name"]: row for row in ModelAdapter(settings).list()}
     assert {name: row["standing"] for name, row in rows.items()} == {
-        "burned": "withdrawn", "clean": "failed", "never_judged": "unverified"}
+        "burned": "withdrawn", "clean": "failed", "never_judged": "unverified",
+        "unreadable": "withdrawn", "only_an_end": "withdrawn"}
     assert "2025-09-01..2026-05-18" in rows["burned"]["standingReasons"][0]
+    assert "日期无法解析" in rows["unreadable"]["standingReasons"][0]
 
 
 def test_a_withdrawn_rejection_still_says_it_was_rejected() -> None:

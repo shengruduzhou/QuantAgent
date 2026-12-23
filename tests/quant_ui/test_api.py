@@ -80,9 +80,13 @@ def test_global_search_returns_typed_drill_down_entities(quant_ui_settings) -> N
     assert stock["label"] == "平安银行 000001.SZ"
     assert stock["path"] == "/stock-replay?symbol=000001.SZ"
 
-    model_result = request(app, "GET", "/api/search", params={"q": "fixture"})
-    model_groups = model_result.json()["data"]["groups"]
-    assert any(group["type"] in {"model", "backtest", "artifact"} for group in model_groups)
+    delisted = request(app, "GET", "/api/search", params={"q": "000003"}).json()["data"]["groups"][0]["items"][0]
+    assert (delisted["id"], delisted["detail"]) == ("000003.SZ", "已退市")
+
+    groups = {group["type"]: group["items"] for group in request(app, "GET", "/api/search", params={"q": "fixture"}).json()["data"]["groups"]}
+    assert {"model", "backtest", "artifact"} <= set(groups)
+    # Whether a result may be used travels with the hit, not only with its page.
+    assert all(item["standing"] in {"withdrawn", "failed", "passed", "unverified"} for item in [*groups["model"], *groups["backtest"]])
 
 
 def test_empty_runtime_api(empty_quant_ui_settings) -> None:
