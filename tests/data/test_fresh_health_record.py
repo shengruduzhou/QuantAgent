@@ -281,18 +281,46 @@ def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, lo
     assert any("repair_panel_holes" in c for c in calls) == (code == 0)
 
 
-@pytest.mark.parametrize(("failures", "until", "asked", "gave_up"), [
-    (0, "60", 1, False), (2, "60", 3, False), (99, "-1", 1, True)])
-def test_the_supervisor_asks_again_when_the_exchange_refuses(tmp_path, failures, until, asked, gave_up) -> None:
+@pytest.mark.parametrize(("failures", "code", "deadline", "asked", "gave_up"), [
+    (0, 75, "700", 1, False), (2, 75, "700", 3, False),
+    (99, 75, "599", 1, True),        # too little time left for another attempt
+    (99, 1, "700", 1, True)])        # asking again does not repair a register that cannot be published
+def test_the_supervisor_asks_again_when_the_exchange_refuses(
+        tmp_path, failures, code, deadline, asked, gave_up) -> None:
     """2026-12-23: one refused connection at 06:00 cost the whole day's prices."""
-    refresh = f'echo x >> refreshes\n[ "$(wc -l < refreshes)" -gt {failures} ]\n'
+    refresh = f'echo x >> refreshes\n[ "$(wc -l < refreshes)" -gt {failures} ] || exit {code}\n'
     done, log, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
-                                  ST_RETRY_WAIT="0", ST_RETRY_UNTIL=until)
+                                  ST_RETRY_WAIT="0", ST_DEADLINE=deadline)
     assert done.returncode == 0 and len((tmp_path / "refreshes").read_text().split()) == asked
     assert log.count("asking again") == asked - 1
     assert ("continuing with the last published table" in log) == gave_up
     # the other exchange reads come after the answer, never between two attempts
     assert [c.split()[1] for c in calls if "u0_pit_intervals" in c] == ["calendar", "delistings", "halts"]
+
+
+def test_an_attempt_ends_at_the_deadline_and_the_wait_does_not_hold_the_lock(tmp_path) -> None:
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="1")
+    assert done.returncode == 0 and "FAILED rc=124" in log
+    assert 'sleep "$ST_RETRY_WAIT" 9>&-' in (SCRIPTS / "catchup_supervisor.sh").read_text()
+
+
+@pytest.mark.parametrize(("failing", "code", "published"), [
+    ("nothing", 0, True), ("keyword-crawl", 75, False), ("refresh-szse", 75, False),
+    ("build", 3, False), ("snapshot", 0, True), ("u0_st_forward.py publish", 3, True)])
+def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, failing, code, published) -> None:
+    import os
+    import subprocess
+
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/bash\necho "$*" >> calls\ncase "$*" in *"{failing}"*) exit 3 ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "PY": str(python)})
+    assert done.returncode == code
+    assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
