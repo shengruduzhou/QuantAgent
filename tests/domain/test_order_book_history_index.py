@@ -98,3 +98,17 @@ def test_index_survives_ledger_reload_and_replay(tmp_path):
 
     assert per_symbol(replayed) == per_symbol(book)
     assert len(replayed.events()) == len(book.events())
+
+
+def test_history_of_never_scans_the_whole_event_list():
+    """The simulator calls this once per order, so a scan is O(events^2) on a large book."""
+
+    class NoScan(list):
+        def __iter__(self):
+            raise AssertionError("history_of iterated every event in the book")
+
+    book = OrderBook()
+    order = _drive(book)[0]
+    expected = book.history_of(order.order_id)
+    book._events = NoScan(book._events)
+    assert book.history_of(order.order_id) == expected

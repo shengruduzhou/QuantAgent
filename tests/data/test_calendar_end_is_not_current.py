@@ -139,3 +139,25 @@ def test_st_register_is_not_published_past_the_calendar(monkeypatch) -> None:
     with pytest.raises(ValueError, match="extend the trading calendar"):
         forward.cmd_publish(argparse.Namespace(as_of="2027-01-05"))
     assert published == []                           # the previous table stays in place
+
+
+@pytest.mark.parametrize("panel_max, now, status, behind", [
+    ("2027-02-04", "2027-02-10 17:30", "OK", 0),          # closure: 6 calendar days, nothing missing
+    ("2027-02-04", "2027-02-15 17:30", "OK", 1),          # first session back, 11 calendar days
+    ("2027-02-03", "2027-02-10 17:30", "OK", 1),
+    ("2027-02-02", "2027-02-10 17:30", "STALE", 2),
+    ("2027-01-11", "2027-01-14 17:30", "STALE", 3),       # 3 calendar days, 3 sessions missing
+])
+def test_the_runner_counts_sessions_not_calendar_days(
+        extended, tmp_path, monkeypatch, panel_max, now, status, behind) -> None:
+    import fresh_blind_daily as daily
+
+    monkeypatch.setattr(daily, "PANEL", tmp_path / "panel.parquet")
+    monkeypatch.setattr(daily, "CALENDAR", tmp_path / "calendar.parquet")
+    monkeypatch.setattr(daily, "integrity_report", lambda: {"status": "COMPLETE"})
+    pd.DataFrame({"trade_date": [pd.Timestamp(panel_max)]}).to_parquet(daily.PANEL)
+    extended.to_parquet(daily.CALENDAR)
+    out = daily.step_freshness(_cst(now))
+    assert (out["status"], out["sessions_behind"]) == (status, behind)
+    extended[extended["trade_date"] <= "2026-12-31"].to_parquet(daily.CALENDAR)
+    assert daily.step_freshness(_cst(now))["status"] == "STALE"        # unknown is not current

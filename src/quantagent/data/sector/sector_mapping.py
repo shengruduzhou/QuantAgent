@@ -507,7 +507,7 @@ class SectorMapBuilder:
             output_paths=[output],
             symbols=self.config.symbols,
             required_columns=SECTOR_MAP_REQUIRED_COLUMNS,
-            pit_violation_count=int(result.validation.get("pit_violation_count", 0)),
+            pit_violation_count=result.validation.get("pit_violation_count"),
             warnings=("sector_distribution_anomaly",) if result.coverage.get("distribution_anomaly") else (),
             extra={
                 "coverage_report": result.coverage,

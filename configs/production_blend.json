@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Machine-readable production blend config. Single source of truth; consumed by scripts/materialize_production_composite.py and run_v89_closed_loop.sh step 4.",
+  "description": "Machine-readable production blend config. Single source of truth; the scripts that materialised it were removed in Cycle 33 (git show cd3c247:scripts/materialize_production_composite.py, :scripts/run_v89_closed_loop.sh, :scripts/ensemble_weight_search.py).",
   "model_run": "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
   "composite_source": "ensemble_composite.parquet",
   "sleeve_predictions": {
@@ -25,11 +25,11 @@
   },
   "long_sleeve": {
     "status": "excluded_from_blend_retained_for_diagnostics",
-    "reason": "weight 0 chosen by ensemble_weight_search on validation 2024-08-28..2025-08-31; that selection is classified likely_overfit (PBO 0.886) and was never independently validated. Training the long sleeve is optional: QUANTAGENT_TRAIN_SLEEVES env in run_v89_closed_loop.sh."
+    "reason": "weight 0 chosen by ensemble_weight_search on validation 2024-08-28..2025-08-31; that selection is classified likely_overfit (PBO 0.886) and was never independently validated. Training the long sleeve was optional."
   },
   "selection": {
     "window": "2024-08-28..2025-08-31",
-    "script": "scripts/ensemble_weight_search.py",
+    "script": "ensemble_weight_search.py (git show cd3c247:scripts/ensemble_weight_search.py)",
     "n_trials": 27,
     "pbo_s8": 0.886,
     "pbo_s16": 0.882,

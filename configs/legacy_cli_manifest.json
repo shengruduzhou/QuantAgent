@@ -13,13 +13,8 @@
   "stable_compatibility_modules": [
     {
       "module": "quantagent.cli.v8",
-      "purpose": "supported V8 command aliases required by automation and CLI compatibility tests",
+      "purpose": "run-strict-a-share-backtest-v8 (JobRunner allowlist)",
       "production_note": "command availability does not by itself grant production trust"
-    },
-    {
-      "module": "quantagent.cli.v8_gated",
-      "purpose": "supported regime-aware ensemble and factor-expert commands",
-      "production_note": "selection outputs still require governed evaluation and promotion gates"
     }
   ],
   "rules": [
@@ -48,6 +43,34 @@
       "replacement": "none (pareto_allocator was test-only and was removed in Round 31)",
       "removal_after": "2026-10-01",
       "removed_in": "round31"
+    },
+    {
+      "module": "quantagent.cli.v8_gated",
+      "category": "legacy_ensemble",
+      "replacement": "search-factor-fusion and audit-nonlinear-factors",
+      "removal_after": "2026-10-01",
+      "removed_in": "cycle33"
+    },
+    {
+      "module": "quantagent.cli.v8_verify",
+      "category": "legacy_ensemble",
+      "replacement": "scripts/baseline_protocol.py",
+      "removal_after": "2026-10-01",
+      "removed_in": "cycle33"
+    },
+    {
+      "module": "quantagent.cli.v7_backtest",
+      "category": "legacy_backtest",
+      "replacement": "run-strict-a-share-backtest-v8 and scripts/baseline_protocol.py",
+      "removal_after": "2026-10-01",
+      "removed_in": "cycle33"
+    },
+    {
+      "module": "quantagent.cli.qlib",
+      "category": "unused_integration",
+      "replacement": "none",
+      "removal_after": "2026-10-01",
+      "removed_in": "cycle33"
     }
   ]
 }

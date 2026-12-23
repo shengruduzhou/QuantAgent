@@ -107,7 +107,7 @@ class RuntimeCleanupService:
             "training_dataset_alpha181_exec_v88_rankfix.parquet",
             "training_dataset_alpha181_exec_v89.parquet",
             "training_dataset_alpha181_exec_v89_plus8.parquet",
-            # governed no-synth baseline (v8_gated / v8_verify default input)
+            # governed no-synth baseline
             "training_dataset_alpha181_full_nosynth.parquet",
         }
         superseded = [

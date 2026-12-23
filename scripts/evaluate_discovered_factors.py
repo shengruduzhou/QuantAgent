@@ -39,11 +39,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import clean_label_mask
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.factors.factor_synthesis import _node_count, load_definitions
@@ -277,6 +279,9 @@ def main() -> int:
     ap.add_argument("--profile-cost-bps", type=float, default=15.0,
                     help="Round-trip cost (bps) applied to the long-short turnover for the after-cost spread.")
     args = ap.parse_args()
+    label_horizon = re.search(r"_(\d+)d$", args.label_column)
+    if label_horizon is None:
+        ap.error(f"cannot infer the label horizon from {args.label_column!r}")
     decay_horizons = tuple(int(h) for h in args.decay_horizons.split(",") if h.strip())
 
     references = [c.strip() for c in args.reference_columns.split(",") if c.strip()]
@@ -329,6 +334,14 @@ def main() -> int:
     if args.oos_end:
         is_oos = is_oos & (merged["trade_date"] <= pd.Timestamp(args.oos_end))
     is_train = (merged["trade_date"] <= train_end) & eligible
+    # Acceptance is a selection: no label it reads may touch a quarantined window.
+    clean = clean_label_mask(
+        merged["trade_date"], horizon_sessions=int(label_horizon.group(1)), symbols=merged["symbol"]
+    )
+    is_oos &= clean
+    is_train &= clean
+    if not is_oos.any():
+        ap.error("no out-of-sample row has a label outside the quarantined windows")
     y = merged[args.label_column]
     d = merged["trade_date"]
     amount = pd.to_numeric(merged["amount"], errors="coerce")
@@ -340,7 +353,9 @@ def main() -> int:
     close = pd.to_numeric(merged["close"], errors="coerce")
     grp_close = merged.assign(_c=close).groupby("symbol", sort=False)["_c"]
     fwd_by_h: dict[int, pd.Series] = {
-        h: (grp_close.shift(-h) / close - 1.0).replace([np.inf, -np.inf], np.nan)
+        h: (grp_close.shift(-h) / close - 1.0)
+        .replace([np.inf, -np.inf], np.nan)
+        .where(clean_label_mask(merged["trade_date"], horizon_sessions=h, symbols=merged["symbol"]))
         for h in decay_horizons
     }
 
@@ -489,6 +504,7 @@ def main() -> int:
         "rejected_by_reason": table[table["status"] != "accepted"]["status"].value_counts().to_dict() if not table.empty else {},
         "reference_oos_icir_median": ref_icir_median,
         "train_end": args.train_end,
+        "quarantine_rows_dropped": int((~clean).sum()),
         "table": str(out_dir / "factor_eval_table.csv"),
         "accepted_definitions": str(out_dir / "accepted_definitions.json"),
         "rejected_factors_csv": str(rejected_csv),

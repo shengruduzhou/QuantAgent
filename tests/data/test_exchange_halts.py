@@ -120,7 +120,7 @@ def test_an_unreachable_exchange_keeps_its_intervals_and_does_not_hide_the_other
     monkeypatch.setattr(eh, "FETCH", {
         "SZSE": refused, "SSE": lambda c, lo, hi: [_ss("600193", "20260630", "20260703")]})
     code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
-                                            max_minutes=5))
+                                            max_minutes=5, months_per_run=99))
     assert code == pit.EXIT_SUSPENSION_PARTIAL and len(calls) == 1      # no hammering
     intervals, covered = load_suspension_evidence([tmp_path])
     assert set(intervals["symbol"]) == {"000016.SZ", "600193.SH"}
@@ -129,7 +129,7 @@ def test_an_unreachable_exchange_keeps_its_intervals_and_does_not_hide_the_other
     assert pd.Timestamp("2026-07-03") in covered
 
 
-def _halts(tmp_path, monkeypatch, szse, sse=None, now=None):
+def _halts(tmp_path, monkeypatch, szse, sse=None, now=None, **options):
     """Run the real refresh against stubbed registers; returns (exit code, manifest)."""
     import argparse
     import json
@@ -140,8 +140,9 @@ def _halts(tmp_path, monkeypatch, szse, sse=None, now=None):
         "SZSE": szse, "SSE": sse or (lambda c, lo, hi: [_ss("600193", "20260630", "20260703")])})
     if now:
         monkeypatch.setattr(pit, "_now", lambda: now)
-    code = pit.cmd_halts(argparse.Namespace(out_dir=str(tmp_path), start="2026-04-01",
-                                            max_minutes=5))
+    code = pit.cmd_halts(argparse.Namespace(**{
+        "out_dir": str(tmp_path), "start": "2026-04-01", "max_minutes": 5, "months_per_run": 99,
+        **options}))
     return code, json.loads((tmp_path / "suspension_manifest.json").read_text())
 
 
@@ -194,8 +195,8 @@ def test_sse_must_repeat_every_known_halt_overlapping_the_period(tmp_path, monke
                       as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
     new = eh.fold_sse([_ss("600002", "20260630", "20260703")],
                       as_of="2026-12-01", retrieved_at="2026-12-01T10:00:00+00:00")
-    lost = eh.lost_intervals("SSE", old, new, start="2026-04-01", as_of="2026-12-01")
-    assert list(lost["symbol"]) == ["600193.SH"]          # 600001 ended before the period
+    changes = eh.refused_changes("SSE", old, new, start="2026-04-01", as_of="2026-12-01")
+    assert [c["symbol"] for c in changes] == ["600193.SH"]     # 600001 ended before the period
 
 
 def test_an_unparseable_month_is_not_stored_and_heals_on_the_next_run(
@@ -255,3 +256,140 @@ def test_seeded_rows_keep_their_label_until_a_complete_read_replaces_them(
     code, manifest = _halts(tmp_path, monkeypatch, lambda c, lo, hi: good)
     assert code == 0 and set(_szse_rows(tmp_path)["quality_status"]) == {"OK"}
     assert manifest["quality_status"][eh.SOURCE["SZSE"]] == {"OK": 2}
+
+
+def test_a_reply_without_the_resumption_does_not_reopen_an_ended_halt(tmp_path, monkeypatch) -> None:
+    """002808.SZ: dropping the resumption record ran its June halt on until December."""
+    known = _known(tmp_path, "000016", "002808")
+    good = _sz("000016", "2026-09-04 开市", "2026-09-08 开市")
+
+    def answer(resume):
+        return lambda c, lo, hi: [good, _sz("002808", "2026-09-04 开市", resume)]
+    code, manifest = _halts(tmp_path, monkeypatch, answer(""))
+    assert code != 0 and "SZSE" not in manifest["last_read"]
+    assert "002808.SZ@2026-09-04 ended halt reopened" in manifest["errors"][0]
+    pd.testing.assert_frame_equal(_szse_rows(tmp_path), known, check_dtype=False)
+    code, manifest = _halts(tmp_path, monkeypatch, answer("2026-09-15 开市"))
+    assert code != 0 and "002808.SZ@2026-09-04 ended halt lengthened" in manifest["errors"][0]
+
+
+def test_a_running_halt_may_go_on_and_end() -> None:
+    def fold(code, end, as_of, exchange="SZSE"):
+        if exchange == "SSE":
+            return eh.fold_sse([_ss(code, "20260904", end)], as_of=as_of,
+                               retrieved_at=f"{as_of}T10:00:00+00:00")
+        return eh.fold_szse([_sz(code, "2026-09-04 开市", end)], as_of=as_of,
+                            retrieved_at=f"{as_of}T10:00:00+00:00")
+    def changes(exchange, old, new):
+        return eh.refused_changes(exchange, old, new, start="2026-04-01", as_of="2026-09-10")
+    running = fold("000016", "", "2026-09-07")
+    for end in ("", "2026-09-10 开市"):
+        assert changes("SZSE", running, fold("000016", end, "2026-09-10")) == []
+    # SSE publishes a planned last day: cut at the read, it had not ended yet
+    planned = fold("600193", "20260909", "2026-09-07", "SSE")
+    assert not planned["halt_open"].any()
+    assert changes("SSE", planned, fold("600193", "20260909", "2026-09-10", "SSE")) == []
+
+
+def test_only_the_named_change_is_accepted_and_it_is_recorded(tmp_path, monkeypatch) -> None:
+    _known(tmp_path, "000016", "002808", "300029")
+    keep = _sz("000016", "2026-09-04 开市", "2026-09-08 开市")
+    moved = _sz("002808", "2026-09-07 开市", "2026-09-08 开市")          # revised start date
+
+    def run(records, *accept):
+        return _halts(tmp_path, monkeypatch, lambda c, lo, hi: records,
+                      accept_change=list(accept), reason="notice 1")
+    # 300029 was lost as well: accepting 002808 does not let it through
+    code, manifest = run([keep, moved], "002808.SZ@2026-09-04")
+    assert code != 0 and "300029.SZ@2026-09-04 missing" in manifest["errors"][0]
+    assert manifest["acknowledged"] == [] and len(_szse_rows(tmp_path)) == 3
+    full = [keep, moved, _sz("300029", "2026-09-04 开市", "2026-09-08 开市")]
+    code, manifest = run(full, "002808.SZ@2026-09-04")
+    assert code == 0 and manifest["errors"] == []
+    one, = manifest["acknowledged"]
+    assert (one["symbol"], one["start"], one["reason"]) == ("002808.SZ", "2026-09-04", "notice 1")
+    assert one["old"]["effective_start"] == "2026-09-04" and one["accepted_at"]
+    assert [r["effective_start"] for r in one["new"]] == ["2026-09-07"]
+    rows = _szse_rows(tmp_path).set_index("symbol")["effective_start"]
+    assert rows["002808.SZ"] == pd.Timestamp("2026-09-07") and len(rows) == 3
+    # the record outlives later runs; an acknowledgement that matches nothing is an error
+    code, manifest = run(full, "000016.SZ@2026-09-04")
+    assert code != 0 and "000016.SZ@2026-09-04" in manifest["errors"][0]
+    assert manifest["acknowledged"] == [one]
+
+
+@pytest.mark.parametrize("argv", [
+    ["halts", "--accept-change", "002808.SZ@2026-05-06"],                      # no reason
+    ["halts", "--accept-change", "002808", "--reason", "x"],
+    ["calendar", "--accept-change", "002808.SZ@2026-05-06", "--reason", "x"]])
+def test_an_acknowledgement_must_be_exact(argv, monkeypatch) -> None:
+    import sys
+
+    import scripts.u0_pit_intervals as pit
+    monkeypatch.setattr(sys, "argv", ["u0", *argv])
+    with pytest.raises(SystemExit) as stop:
+        pit.main()
+    assert stop.value.code == 2
+
+
+@pytest.fixture()
+def server():
+    """A loopback server: /big, /away (a redirect), /ok."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            self.send_response(302 if path == "/away" else 200)
+            if path == "/away":
+                self.send_header("Location", "/ok")
+            self.end_headers()
+            self.wfile.write(b"[" + b"1," * (5000 if path == "/big" else 0) + b"1]")
+
+        def log_message(self, *args):
+            pass
+    httpd = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_the_register_client_stays_on_its_host_and_caps_the_size(server) -> None:
+    from quantagent.data.ashare.http import RETRY_PERMANENT, HttpClient
+
+    client = HttpClient(max_attempts=1, follow_redirects=False, max_bytes=1000)
+    assert client.get_json(server + "/ok").payload == [1]
+    away = client.get_json(server + "/away")
+    assert (away.ok, away.status_code, away.retry_class) == (False, 302, RETRY_PERMANENT)
+    big = client.get_json(server + "/big")
+    assert not big.ok and big.retry_class == RETRY_PERMANENT and "1000 bytes" in big.error
+    assert HttpClient(max_attempts=1).get_json(server + "/away").payload == [1]   # default unchanged
+
+
+def test_a_long_backlog_is_read_over_several_runs(tmp_path, monkeypatch) -> None:
+    """www.szse.cn refused this machine after about 100 requests in one evening."""
+    asked = []
+
+    def szse(client, lo, hi):
+        asked.append(lo[:7])
+        return [_sz("000016", f"{lo[:7]}-08 开市", f"{lo[:7]}-10 开市")]
+    _known(tmp_path, "000019")                                    # what the table held before
+    runs = [_halts(tmp_path, monkeypatch, szse, now="2026-09-20T10:00:00+00:00", months_per_run=2)
+            for _ in range(2)]
+    assert asked == ["2026-04", "2026-05", "2026-06", "2026-07"]  # no month is asked twice
+    assert all(code for code, _ in runs) and "next run continues" in runs[-1][1]["errors"][0]
+    assert set(_szse_rows(tmp_path)["symbol"]) == {"000019.SZ"}   # nothing half-read is published
+
+
+def test_halt_registers_are_read_over_https_with_the_strict_client(tmp_path, monkeypatch) -> None:
+    seen = []
+
+    def refused(client, lo, hi):
+        seen.append(client)
+        raise ConnectionError("refused")
+    _halts(tmp_path, monkeypatch, refused)
+    assert not seen[0].follow_redirects and seen[0].max_bytes == eh.MAX_PAGE_BYTES
+    assert eh.SZSE_URL.startswith("https://www.szse.cn/")
+    assert eh.SSE_URL.startswith("https://query.sse.com.cn/")

@@ -16,6 +16,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from quantagent.fundamental.forensic_accounting import classify_audit_opinion
 from quantagent.fundamental.valuation import (
     DCFInputs,
     dcf_equity_value,
@@ -341,15 +342,21 @@ def _confidence_after_haircut(
     flags: list[str],
 ) -> float:
     base = 0.55 if fair_value is not None else 0.25
-    fraud_score = _safe_float(row.get("fraud_risk_score", 30.0))
+    # A missing input takes the haircut of its worst reading and is flagged, so
+    # an unchecked company never looks more certain than a checked one.
+    fraud_score = pd.to_numeric(row.get("fraud_risk_score"), errors="coerce")
+    if pd.isna(fraud_score):
+        flags.append("fraud_risk_unknown")
+        fraud_score = 100.0
     haircut = max(0.0, fraud_score - config.fraud_confidence_haircut_threshold) / max(1.0, 100.0 - config.fraud_confidence_haircut_threshold)
     base *= 1.0 - config.fraud_confidence_haircut_strength * haircut
-    audit_opinion = str(row.get("audit_opinion", "standard")).lower()
-    if audit_opinion in {"qualified", "adverse", "disclaimer"}:
-        flags.append("non_standard_audit_opinion")
+    audit_opinion = classify_audit_opinion(row.get("audit_opinion"))
+    if audit_opinion != "standard":
+        flags.append("audit_opinion_unknown" if audit_opinion is None else "non_standard_audit_opinion")
         base *= 0.50
-    if bool(row.get("recent_restatement", False)):
-        flags.append("recent_restatement")
+    restated = row.get("recent_restatement")
+    if restated is None or pd.isna(restated) or bool(restated):
+        flags.append("restatement_unknown" if restated is None or pd.isna(restated) else "recent_restatement")
         base *= 0.65
     return float(np.clip(base, 0.05, 0.95))
 

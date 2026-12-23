@@ -106,7 +106,6 @@ def fetch_fuyao_daily(
             "source_endpoint",
             "quality_status",
         ),
-        pit_violation_count=0,
         warnings=("adjusted_view_not_canonical_raw_panel",) if adjust != "none" else (),
         extra={
             "adjustment": adjust,

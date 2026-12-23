@@ -109,7 +109,7 @@ def build_akshare_financial_cache(config: AkShareBootstrapConfig) -> dict[str, o
             end_date=config.end_date,
             symbols=config.symbols,
             required_columns=AKSHARE_FINANCIAL_REQUIRED_COLUMNS,
-            pit_violation_count=int(schema_report.get("pit_violation_count", 0)),
+            pit_violation_count=schema_report.get("pit_violation_count"),
             warnings=tuple(result.warnings),
             extra={
                 "statement": statement,

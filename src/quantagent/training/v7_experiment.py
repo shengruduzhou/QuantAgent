@@ -1248,7 +1248,7 @@ def _fold_metrics(
     excess_annualised = (
         annualised_return - benchmark_metrics["benchmark_annualised_return"]
         if benchmark_metrics["benchmark_status"] == "ok"
-        else 0.0
+        else None
     )
     return {
         "fold": fold,
@@ -1274,14 +1274,14 @@ def _fold_benchmark_metrics(
 ) -> dict[str, object]:
     benchmark = _load_benchmark_series(config)
     if benchmark is None or benchmark.empty or frame.empty:
-        return {"benchmark_status": "missing", "benchmark_annualised_return": 0.0}
+        return {"benchmark_status": "missing", "benchmark_annualised_return": None}
     H = max(int(horizon), 1)
     b = benchmark.set_index("trade_date").sort_index()
     b["bench_h_return"] = b["close"].shift(-H) / b["close"] - 1.0
     dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna().drop_duplicates().sort_values()
     aligned = dates.map(b["bench_h_return"]).dropna()
     if aligned.empty:
-        return {"benchmark_status": "missing_aligned_dates", "benchmark_annualised_return": 0.0}
+        return {"benchmark_status": "missing_aligned_dates", "benchmark_annualised_return": None}
     daily = aligned.astype(float) / float(H)
     avg_daily = float(daily.mean())
     annualised = float((1.0 + avg_daily) ** 252 - 1.0) if avg_daily > -1 else float("nan")
@@ -1350,7 +1350,7 @@ def _apply_executable_backtest_metrics(metrics: dict[str, object], exec_summary:
         excess = exec_summary["excess_annualised_pct"]
         # No benchmark (or a gappy one) means excess is unmeasured, not raw return.
         metrics["excess_return_after_costs"] = None if excess is None else float(excess) / 100.0
-        metrics["excess_return_status"] = exec_summary.get("benchmark_status", "ok")
+        metrics["excess_return_status"] = exec_summary.get("benchmark_status", "not_reported")
     if "max_drawdown_target_passed" in exec_summary:
         metrics["max_drawdown_target_passed"] = bool(exec_summary["max_drawdown_target_passed"])
 
@@ -1440,10 +1440,11 @@ def _load_st_flags_for_filter(
     asof-join so the legacy ``(trade_date, symbol, is_st)`` schema the
     filter expects is preserved. Fall back to the legacy
     market_features.parquet path when 2.2 is missing. When a manifest
-    is supplied and the 2.2 gate is closed, the helper returns ``None``
-    so the soft-block degrades to "no ST data" instead of feeding an
-    untrusted table downstream.
+    is supplied and the 2.2 gate is closed, a name missing from the table
+    may still be ST, but the names it does call ST stay blocked; the result
+    says so in ``attrs["st_evidence"]``.
     """
+    evidence = "complete"
     if primary_path.exists():
         try:
             st_silver = pd.read_parquet(
@@ -1456,10 +1457,9 @@ def _load_st_flags_for_filter(
             if manifest_path.exists():
                 from quantagent.diagnostics.sector_audit import st_flags_for_risk_filter
 
-                gated = st_flags_for_risk_filter(st_silver, manifest_path)
-                if gated is None:
-                    return None
-                st_silver = gated
+                if st_flags_for_risk_filter(st_silver, manifest_path) is None:
+                    evidence = "gate_closed_known_st_only"
+                    st_silver = st_silver[st_silver["is_st"].eq(True)]
             if prediction_frame.empty:
                 return None
             st_silver = st_silver.copy()
@@ -1484,7 +1484,9 @@ def _load_st_flags_for_filter(
                 allow_exact_matches=True,
             )
             merged["is_st"] = merged["is_st"].fillna(False).astype(bool)
-            return merged[["trade_date", "symbol", "is_st"]]
+            merged = merged[["trade_date", "symbol", "is_st"]]
+            merged.attrs["st_evidence"] = evidence
+            return merged
 
     if legacy_path.exists():
         try:
@@ -1893,7 +1895,10 @@ def _compute_horizon_sleeve_backtest(
             high_chase_combine=str(getattr(config, "universe_high_chase_combine", "and")),
         )
         uf_result = _apply_uf(pred, market_panel=mp_frame, st_flags=st_frame, config=uf_cfg)
-        universe_filter_summary = uf_result.summary
+        universe_filter_summary = {
+            **uf_result.summary,
+            "st_evidence": "none" if st_frame is None else st_frame.attrs.get("st_evidence", "legacy"),
+        }
         pred = uf_result.filtered_predictions[uf_result.filtered_predictions["universe_pass"]].drop(
             columns=["universe_pass", "universe_reason"], errors="ignore"
         ).reset_index(drop=True)

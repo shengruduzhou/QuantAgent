@@ -44,16 +44,6 @@ from quantagent.data.sector.st_history import (
     st_coverage_gate,
     validate_st_table,
 )
-from quantagent.data.sector.sector_pool import (
-    DEFAULT_TIER_WEIGHTS,
-    SECTOR_POOL_REQUIRED_COLUMNS,
-    SectorPoolBuilder,
-    SectorPoolConfig,
-    SectorPoolResult,
-    VALID_POOL_TIERS,
-    build_sector_pool,
-    sector_pool_for_weight_overlay,
-)
 
 __all__ = [
     "SectorMapBuilder",
@@ -75,12 +65,4 @@ __all__ = [
     "coverage_report_st",
     "st_coverage_gate",
     "validate_st_table",
-    "DEFAULT_TIER_WEIGHTS",
-    "SECTOR_POOL_REQUIRED_COLUMNS",
-    "SectorPoolBuilder",
-    "SectorPoolConfig",
-    "SectorPoolResult",
-    "VALID_POOL_TIERS",
-    "build_sector_pool",
-    "sector_pool_for_weight_overlay",
 ]

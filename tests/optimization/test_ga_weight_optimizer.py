@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,7 +12,6 @@ from quantagent.optimization.ga_weight_optimizer import (
     WalkForwardConfig,
     optimize_factor_weights_ga,
     purged_walk_forward_splits,
-    save_optimisation_artifacts,
 )
 
 
@@ -119,25 +116,6 @@ def test_ga_raises_on_missing_factor_columns():
             wf_config=WalkForwardConfig(n_folds=2, embargo_days=2,
                                          min_train_days=60, min_test_days=20),
         )
-
-
-def test_save_artifacts_writes_three_files(tmp_path):
-    factor_panel, forward_returns = _synth_dataset()
-    ga = GAConfig(population_size=6, generations=2, top_k=5, random_seed=1)
-    wf = WalkForwardConfig(n_folds=2, embargo_days=2, min_train_days=60, min_test_days=20)
-    result = optimize_factor_weights_ga(
-        factor_panel=factor_panel,
-        forward_returns=forward_returns,
-        factor_names=["factor_a", "factor_b"],
-        ga_config=ga, wf_config=wf,
-    )
-    out = save_optimisation_artifacts(result, output_dir=tmp_path)
-    assert out["factor_weights"].exists()
-    assert out["walk_forward_backtest"].exists()
-    assert out["metrics"].exists()
-    payload = json.loads(out["walk_forward_backtest"].read_text(encoding="utf-8"))
-    assert isinstance(payload, list)
-    assert all("fold_index" in row for row in payload)
 
 
 def test_ga_purged_split_no_overlap_with_embargo():

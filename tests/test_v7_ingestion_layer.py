@@ -7,12 +7,8 @@ from quantagent.data.ingestion import (
     EvidenceIngestor,
     PolicyIngestor,
     SourceCredibilityRegistry,
-    SourceProfile,
     SourceTier,
-    attach_source_profile,
-    merge_user_profiles,
 )
-
 
 
 def test_source_registry_resolves_known_hosts_to_correct_tier():
@@ -28,27 +24,6 @@ def test_source_registry_resolves_known_hosts_to_correct_tier():
     assert csrc is not None and csrc.tier == SourceTier.REGULATORY_PENALTY
     assert eastmoney is not None and eastmoney.tier == SourceTier.TIER2_FINANCIAL_MEDIA
     assert xueqiu is not None and xueqiu.reliability < gov.reliability
-
-
-def test_source_registry_user_override_extends_profiles():
-    registry = SourceCredibilityRegistry()
-    merge_user_profiles(
-        registry,
-        [
-            {
-                "name": "company_x_ir",
-                "host_or_id": "ir.example.com",
-                "tier": SourceTier.COMPANY_OFFICIAL.value,
-                "is_primary": True,
-                "is_official": False,
-                "source_type": "disclosure",
-                "reliability_override": 0.81,
-            }
-        ],
-    )
-    profile = registry.lookup("ir.example.com")
-    assert profile is not None
-    assert profile.reliability == 0.81
 
 
 def test_daily_evidence_job_unifies_ingestor_outputs(tmp_path):
@@ -116,9 +91,3 @@ def test_policy_ingestor_reads_local_cache(tmp_path):
     assert not frame.empty
     assert "ai_compute" in frame["theme_candidates"].iloc[0]
     assert frame["source_reliability"].iloc[0] >= 0.90  # gov.cn is OFFICIAL_PRIMARY
-
-
-
-
-
-

@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 
+from tests import repo_write_guard
+
 #: Variables the shipped `.env` injects that must not reach a test run. They are
 #: blanked rather than deleted: ``load_dotenv(override=False)`` skips names that
 #: already exist in ``os.environ``, so an empty value is what actually keeps the
@@ -55,7 +57,7 @@ def _isolate_runtime_home() -> None:
 
     Without this, any code path that resolves the default storage layout
     (``quant_paths()`` / ``ApiSettings`` defaults) writes into the operator's
-    real ``runtime/``: Round 31 found ``auto-train-v7`` tests leaving a 14-row
+    real ``runtime/``: Round 31 found training tests leaving a 14-row
     synthetic ``runtime/data/v7/labels.parquet`` that the Strategy Workbench
     then offered as its default labels, and importing ``services.quant_api.app``
     taking the real paper writer lock. Tests that genuinely read certified
@@ -64,11 +66,31 @@ def _isolate_runtime_home() -> None:
     """
     if os.environ.get("QUANTAGENT_TEST_USE_REAL_RUNTIME") == "1":
         return
+    import atexit
+    import shutil
     import tempfile
 
     home = tempfile.mkdtemp(prefix="quantagent-test-home-")
+    owner = os.getpid()  # a forked child must not delete its parent's home
+    atexit.register(lambda: os.getpid() == owner and shutil.rmtree(home, ignore_errors=True))
     os.environ["QUANTAGENT_HOME"] = home
     os.environ.pop("QUANTAGENT_DATA_ROOT", None)
 
 
 _isolate_runtime_home()
+
+
+def pytest_sessionstart(session) -> None:
+    repo_write_guard.allow_pytest_output(session.config)
+    session.config._repo_listing = repo_write_guard.start()
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    found = repo_write_guard.finish(session.config._repo_listing)
+    if found:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.section("writes inside the repository", red=True, bold=True)
+            for line in found:
+                reporter.write_line(line)
+        session.exitstatus = 1

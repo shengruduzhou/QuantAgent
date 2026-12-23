@@ -16,9 +16,11 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import time
+import warnings
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.akshare_financial_provider import to_akshare_symbol
 from quantagent.data.providers.base import ProviderRequest, ProviderResult, ProviderUnavailable
 from quantagent.data.trading_calendar import TradingCalendar
@@ -91,13 +93,18 @@ def _ensure_akshare(allow_network: bool):
     return ak
 
 
+def _symbols_from_codes(codes: pd.Series) -> pd.Series:
+    """Canonical symbols; a malformed vendor code becomes missing and is logged."""
+    text = codes.astype(str).str.strip()
+    good = text.str.fullmatch(r"\d{1,6}")        # vendors drop leading zeros
+    if not good.all():
+        warnings.warn(f"{int((~good).sum())} malformed codes dropped: {text[~good].head(5).tolist()}", stacklevel=2)
+    return text.where(good).map(_suffix_from_code, na_action="ignore")
+
+
 def _suffix_from_code(code: str) -> str:
     code = str(code).zfill(6)
-    if code.startswith(("6", "9")):
-        return f"{code}.SH"
-    if code.startswith(("4", "8", "92")):
-        return f"{code}.BJ"
-    return f"{code}.SZ"
+    return f"{code}.{exchange_suffix(code)}"
 
 
 def _shanghai_now() -> pd.Timestamp:
@@ -148,7 +155,8 @@ class AkShareUniverseProvider:
                 "名称": "name",
             }
         ).copy()
-        frame["symbol"] = frame["symbol_raw"].apply(_suffix_from_code)
+        frame["symbol"] = _symbols_from_codes(frame["symbol_raw"])
+        frame = frame.dropna(subset=["symbol"])
         frame["exchange"] = frame["symbol"].str.split(".").str[-1]
         if "list_date" not in frame.columns:
             frame["list_date"] = pd.NaT
@@ -409,8 +417,8 @@ class AkShareValuationProvider:
         keep = [c for c in keep_candidates if c in frame.columns]
         data = frame[keep].rename(columns=_VALUATION_RENAME).copy()
         if "symbol_raw" in data.columns:
-            data["symbol"] = data["symbol_raw"].astype(str).apply(_suffix_from_code)
-            data = data.drop(columns=["symbol_raw"])
+            data["symbol"] = _symbols_from_codes(data["symbol_raw"])
+            data = data.dropna(subset=["symbol"]).drop(columns=["symbol_raw"])
         data["trade_date"] = observed_at.tz_localize(None).normalize()
         data["available_at"] = observed_at.isoformat()
         for column in (
@@ -542,11 +550,10 @@ def _plain_code(symbol: str) -> str:
 def _em_symbol(symbol: str) -> str:
     code = _plain_code(symbol)
     upper = str(symbol).upper()
-    if upper.endswith(".SH") or upper.startswith("SH") or code.startswith(("6", "9")):
-        return f"SH{code}"
-    if upper.endswith(".BJ") or upper.startswith("BJ") or code.startswith(("4", "8", "92")):
-        return f"BJ{code}"
-    return f"SZ{code}"
+    for exchange in ("SH", "SZ", "BJ"):
+        if upper.endswith(f".{exchange}") or upper.startswith(exchange):
+            return f"{exchange}{code}"
+    return f"{exchange_suffix(code)}{code}"
 
 
 def _series_from_item_value(frame: pd.DataFrame) -> pd.Series:
@@ -675,8 +682,7 @@ class AkShareSectorProvider:
             )
             if code_col is None:
                 continue
-            for raw_code in members[code_col].astype(str):
-                symbol = _suffix_from_code(raw_code)
+            for symbol in _symbols_from_codes(members[code_col]).dropna():
                 if symbols_filter is not None and symbol not in symbols_filter:
                     continue
                 rows.append(

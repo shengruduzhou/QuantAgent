@@ -149,13 +149,20 @@ def test_true_failed_catchup_is_not_accepted_and_stays_auditable():
     assert rec["failed_job_count"] != 0     # remains visible in the ledger record
 
 
-def test_stale_panel_blocks_official_decisions():
-    """step_freshness marks >4 calendar days stale; runner gates books on it."""
-    def freshness(panel_max: str, today: str):
-        lag = (pd.Timestamp(today) - pd.Timestamp(panel_max)).days
-        return ("OK" if lag <= 4 else "STALE"), lag
-    assert freshness("2026-07-20", "2026-07-21")[0] == "OK"      # normal T-1
-    assert freshness("2026-07-14", "2026-07-21")[0] == "STALE"   # 7-day gap blocks
+@pytest.mark.parametrize(("freshness", "reason"), [
+    ({"lag_calendar_days": 11, "sessions_behind": 1}, None),      # Lunar New Year closure
+    ({"lag_calendar_days": 2, "sessions_behind": 2}, "stale_panel_sessions_behind=2"),
+    ({"lag_calendar_days": 4}, None),                             # a day before Cycle 33
+    ({"lag_calendar_days": 5}, "stale_panel_lag=5d"),
+])
+def test_a_day_is_judged_by_the_staleness_rule_its_runner_applied(
+        built_registry, freshness, reason) -> None:
+    path = registry_module.DAILY / "2026-07-21_health.json"
+    health = json.loads(path.read_text())
+    health["steps"]["freshness"] = {"panel_max": "2026-07-21", **freshness}
+    path.write_text(json.dumps(health))
+    day, = registry_module.build()["days"]
+    assert (day["valid_shadow_day"], day["invalid_reason"]) == (reason is None, reason or "")
 
 
 def test_registry_excludes_superseded_records(built_registry):

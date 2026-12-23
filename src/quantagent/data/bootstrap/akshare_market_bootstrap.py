@@ -220,7 +220,7 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
         end_date=panel_end,
         symbols=request.symbols,
         required_columns=AKSHARE_MARKET_REQUIRED_COLUMNS,
-        pit_violation_count=int(schema_report.get("pit_violation_count", 0)),
+        pit_violation_count=schema_report.get("pit_violation_count"),
         warnings=tuple(dict.fromkeys(warnings)),
         extra=extra,
     )

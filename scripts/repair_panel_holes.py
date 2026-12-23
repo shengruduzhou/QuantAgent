@@ -36,6 +36,12 @@ sys.path.insert(0, str(REPO / "src"))
 import backfill_fresh_trailing_symbols as bf  # noqa: E402
 import catchup_panel_chunked as cu  # noqa: E402
 from quantagent.data.ashare.calendar_notices import last_published_session  # noqa: E402
+from quantagent.data.ashare.panel_version import (  # noqa: E402
+    PanelVersionError,
+    read_from,
+    sha256_file,
+    write_version,
+)
 from quantagent.data.ashare.session_gaps import (  # noqa: E402
     GAP_UNEXPLAINED,
     classified_gaps,
@@ -47,6 +53,7 @@ from quantagent.data.ashare.session_gaps import (  # noqa: E402
 SOURCE = "tickflow_hole_repair"
 REASK_DAYS = 7
 CONTEXT_BARS = 10
+CONTEXT_DAYS = 60
 BAR_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount"]
 FLAG_COLUMNS = ["is_limit_up", "is_limit_down", "is_suspended"]
 EXIT_LOCKED = 73
@@ -54,7 +61,7 @@ EXIT_LOCKED = 73
 
 def find_holes(panel: pd.DataFrame, calendar: pd.DataFrame, extra_halt_dirs=()) -> pd.DataFrame:
     """Gaps since the FRESH start that no halt or delisting evidence explains."""
-    recent = panel[panel["trade_date"] >= cu.COHORT_START - pd.Timedelta(days=60)]
+    recent = panel[panel["trade_date"] >= cu.COHORT_START - pd.Timedelta(days=CONTEXT_DAYS)]
     halts, covered = load_suspension_evidence([*extra_halt_dirs, *cu.SUSPENSION_DIRS])
     delistings = load_delisting_evidence(cu.DELISTINGS)
     dated = delistings.set_index("symbol")["effective_start"] if len(delistings) else None
@@ -168,14 +175,15 @@ def keep_attributable(panel: pd.DataFrame, new: pd.DataFrame,
     return new[~out].reset_index(drop=True), left
 
 
-def merge(panel: pd.DataFrame, new: pd.DataFrame, answers: dict[str, pd.DataFrame],
-          evidence) -> tuple[pd.DataFrame, pd.DataFrame]:
+def merge(panel: pd.DataFrame, history: pd.DataFrame, new: pd.DataFrame,
+          answers: dict[str, pd.DataFrame], evidence) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Panel + new rows, and the flags of the bar after each hole recomputed.
 
     That bar's limit flags were derived from the close *before* the hole. Returns
-    the merged panel and a before/after table of the changed flags.
+    the merged panel and a before/after table of the changed flags. ``history``
+    holds the ST columns of the concerned names over the whole panel.
     """
-    new = bf.attach_st_or_unknown(panel, new, evidence)
+    new = bf.attach_st_or_unknown(history, new, evidence)
     # previous closes come from the vendor's own raw series: the panel's bars
     # before the window are not raw
     chain = pd.concat([answers[s] for s in sorted(set(new["symbol"]))], ignore_index=True)
@@ -241,16 +249,16 @@ def main() -> int:
     # an ended calendar would undercount the bars to request and record bars the
     # vendor has as absent
     last_published_session(calendar)
-    panel = pd.read_parquet(cu.PANEL)
-    panel["trade_date"] = pd.to_datetime(panel["trade_date"])
-    panel_sha = bf._sha(cu.PANEL)
+    panel_sha = sha256_file(cu.PANEL)
+    start = cu.COHORT_START - pd.Timedelta(days=CONTEXT_DAYS)
+    panel = read_from(cu.PANEL, start)        # holes, bars and flags all lie after this
     gaps = find_holes(panel, calendar, map(Path, args.extra_halt_dir))
     holes = gaps[gaps["classification"] == GAP_UNEXPLAINED]
     asked = json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     names = due(holes, asked, now)
     report: dict = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "panel_sha256": panel_sha, "gaps": gap_summary(gaps),
+                    "panel_sha256": panel_sha, "limit_rule": cu.window_limit_rule(), "gaps": gap_summary(gaps),
                     "unexplained_sessions": int(len(holes)),
                     "unexplained_symbols": int(holes["symbol"].nunique()), "due": names,
                     "mode": "plan"}
@@ -258,7 +266,11 @@ def main() -> int:
         report["mode"] = "repair"
         answers, failed = request(names, holes, calendar, args.max_requests)
         new, verdicts = rows_to_add(panel, holes, answers)
-        new, undated = keep_attributable(panel, new, evidence)
+        # the ST value to carry may be older than the loaded part
+        history = pd.read_parquet(cu.PANEL, columns=["symbol", "trade_date", "is_st", "is_st_provenance"],
+                                  filters=[("symbol", "in", sorted(set(new["symbol"])))]
+                                  ) if len(new) else None
+        new, undated = keep_attributable(history, new, evidence)
         for symbol, days in undated.items():
             verdicts[symbol]["found"] -= len(days)
             verdicts[symbol].update(verdict="BAR_FOUND_BUT_ST_UNDATED", no_dated_st=days,
@@ -267,17 +279,15 @@ def main() -> int:
         stamp = f"{datetime.now():%Y%m%dT%H%M%S}"
         records.mkdir(parents=True, exist_ok=True)
         if len(new) and (args.output or args.apply):
-            merged, flags = merge(panel, new, answers, evidence)
+            merged, flags = merge(panel, history, new, answers, evidence)
             added = merged[merged["source"] == SOURCE].merge(new[["symbol", "trade_date"]])
             added.to_parquet(records / f"added_{stamp}.parquet", index=False)
             flags.to_parquet(records / f"flags_changed_{stamp}.parquet", index=False)
             report["flags_changed"] = int(len(flags))
             target = Path(args.output) if args.output else cu.PANEL
-            if args.apply and bf._sha(cu.PANEL) != panel_sha:
-                raise SystemExit("live panel changed during the repair; re-run")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            cu._atomic_write_parquet(merged, target)
-            report["output"], report["output_sha256"] = str(target), bf._sha(target)
+            report["output"] = str(target)
+            report["output_sha256"] = write_version(cu.PANEL, target, start, merged,
+                                                    source_sha=panel_sha, added=new, changed=flags)
         for symbol, verdict in verdicts.items():
             asked[symbol] = {"asked_at": now.isoformat(timespec="seconds"),
                              "verdict": verdict["verdict"], "absent": verdict["absent"]}
