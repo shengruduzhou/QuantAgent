@@ -116,6 +116,12 @@ def published_hash(session: pd.Timestamp) -> str:
                                   for name in FILES).encode()).hexdigest()
 
 
+def missing_live(session: pd.Timestamp) -> dict[str, str]:
+    """Names the capture of a published session asked for in vain, with the vendor's answer."""
+    manifest = json.loads((_root() / "published" / f"{session.date()}" / "manifest.json").read_text())
+    return manifest["validation"]["missing_live"]
+
+
 def instrument_lists() -> list[tuple[pd.Timestamp, Path]]:
     files = sorted((U0 / "pit/_st_forward/instrument_snapshots").glob("instruments_*.parquet"))
     return [(pd.Timestamp(p.stem.split("_")[1][:8]), p) for p in files]
@@ -452,10 +458,9 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     bars = bars[bars["symbol"].isin(asked)]
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
-    manifest = json.loads((_root() / "published" / f"{session.date()}" / "manifest.json").read_text())
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
-        missing=manifest["validation"]["missing_live"],
+        missing=missing_live(session),
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
     return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
 

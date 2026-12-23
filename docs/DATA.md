@@ -129,7 +129,8 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `status` 另给出最近一次对账的交易日；落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。
   **上市首日**：TickFlow 清单要到下一交易日 05:00 CST 才列出新股，当晚的采集无从得知，当晚取得的清单也不算收盘清单。
   收盘清单（次日 05:00–09:00 CST）注明当日上市、TickFlow 此前无成交、采集也没有问过的证券列入 `first_day_only_in_tickflow`，不算不通过；面板的首日 K 线取自 TickFlow。其余只有 TickFlow 有的一律不通过。
-  上市日为该日而未取 K 线的证券使当日不算全量。`reconcile` 正常结束即在台账留一行，拒绝对账也留理由（`status` 的 `not_judged`）。
+  上市日为该日而未取 K 线的证券使当日不算全量；当晚采集漏掉的证券（`missing_live`）没有得到 TickFlow 及时答复的同样如此
+  （`missing_not_fetched`），因此 `fetch` 也问窗口内各已发布快照的 `missing_live`，它们不进入面板的应有集合。`reconcile` 正常结束即在台账留一行，拒绝对账也留理由（`status` 的 `not_judged`）。
   **何时取数**：某日的 K 线须在下一交易日 05:00 CST 之后取得（工作日实为 13:10 JST 起），更早取得的证券对该日等同未取，且续跑不会重取；
   当晚就开始的窗口因此只能用于更早的交易日。取数未完成（运行清单 `remaining` 不为 0）时拒绝对账。
   **起算日**：2026-12-22 永远不可能是全量日（12-23 05:00–09:00 CST 之间没有取得标的清单）。2026-12-23 只是最早可能的起点：

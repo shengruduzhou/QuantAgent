@@ -96,6 +96,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "rule": RULE_ID, "session": str(session.date()), "closing_list": instruments is not None, "live": len(live),
         "snapshot_traded": int(len(snapshot)), "compared": int(len(both)), "convention": convention,
         "not_fetched": sorted(live - asked),
+        # The capture lost these; without TickFlow's answer nobody knows whether they traded.
+        "missing_not_fetched": sorted(set(missing) - asked),
         "price_mismatch": sorted(both.loc[price_bad, "symbol"]),
         "quantity_mismatch": sorted(both.loc[quantity_bad, "symbol"]),
         "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),
@@ -180,6 +182,7 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
         "no closing list": entry["closing_list"],
         "names not fetched": len(entry["not_fetched"]) <= MAX_NOT_FETCHED and (
             entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]),
+        "a name the capture lost was not fetched": not entry["missing_not_fetched"],
         "a new listing unaccounted for": not entry["listed_unaccounted"],
         "a board without a comparison": set(entry["convention"]) == set(ALL_BOARDS),
         "a halt register not read": set(register) >= set(REGISTERS),

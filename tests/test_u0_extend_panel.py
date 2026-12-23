@@ -171,6 +171,9 @@ class _Clock(dt.datetime):
 @pytest.fixture
 def fetching(ext, tmp_path, monkeypatch):
     """``fetch`` with a fake vendor; returns (run, requested symbols, sleeps, run options)."""
+    import u0_eod_snapshot as eod_script
+
+    monkeypatch.setattr(eod_script, "U0", tmp_path / "u0")
     monkeypatch.setattr(ext, "U0", tmp_path / "u0")
     monkeypatch.setattr(ext, "_universe", lambda through: (["600519.SH", "000001.SZ"], {}))
     monkeypatch.setattr(ext, "trading_day_cutoff", lambda: pd.Timestamp("2026-12-22"))
@@ -250,6 +253,18 @@ def test_a_fetch_is_complete_when_every_name_was_answered(fetching, ext, monkeyp
     assert run("--allow-network") == (75 if remaining else 0)
     manifest = next((ext.U0 / "bars").glob("*_run_manifest.json"))
     assert json.loads(manifest.read_text())["remaining"] == remaining
+
+
+def test_fetch_also_asks_for_the_names_a_capture_lost(fetching, ext):
+    """The old codes 000022.SZ and 600849.SH are in no panel universe, so nothing ever asked for them."""
+    run, asked, _ = fetching
+    for day, lost in (("2026-12-22", ["000022.SZ", "600519.SH"]), ("2026-12-23", ["601313.SH"])):
+        folder = ext.U0 / f"eod_snapshots/published/{day}"
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps(
+            {"validation": {"missing_live": dict.fromkeys(lost, "NOT_RETURNED")}}))
+    assert run("--allow-network") == 0
+    assert sorted(asked) == ["000001.SZ", "000022.SZ", "600519.SH"]                  # 12-23 is after the window
 
 
 def test_fetch_waits_while_another_quota_owner_runs(fetching, ext, monkeypatch):

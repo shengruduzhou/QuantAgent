@@ -1214,6 +1214,35 @@ def test_bars_fetched_before_the_next_morning_count_as_not_fetched(script, monke
     assert run(script, monkeypatch, *argv) == 0 and set(script.passing_sessions([SESSION])) == {SESSION}
 
 
+@pytest.mark.parametrize("answer", ["early", "PERMANENT", "EMPTY", "bar"])
+def test_a_name_the_capture_lost_needs_an_answer_from_tickflow(script, monkeypatch, pair, answer):
+    """20 lost names passed in full: TickFlow's early or refused answers for them were dropped in silence."""
+    lost = "688900.SH"
+    argv, staging = _reconciled(script, monkeypatch, pair)
+    script._ledger_path().unlink()
+    manifest = script._root() / "published/2026-12-22/manifest.json"
+    content = json.loads(manifest.read_text())
+    content["validation"]["missing_live"] = {lost: "NOT_RETURNED"}
+    manifest.write_text(json.dumps(content))
+    path = staging.with_name(f"{staging.name}_ledger.csv")
+    row = {"symbol": lost, "retry_class": answer if answer in ("PERMANENT", "EMPTY") else "OK", "recorded_at": NEXT_DAY}
+    pd.concat([pd.read_csv(path), pd.DataFrame([row])]).to_csv(path, index=False)
+    if answer in ("early", "bar"):
+        bar = pair[1][today(pair[1], "600519.SH")].assign(
+            symbol=lost, retrieved_at=NEXT_DAY if answer == "bar" else "2026-12-22T12:00:00+00:00")
+        bar.to_parquet(staging / "sym_688900_SH.parquet")
+    script._staged.cache_clear()
+    code = run(script, monkeypatch, *argv)
+    entry = script._ledger()[0][0]
+    if answer == "bar":                                                     # it traded: the capture failed
+        assert code == 4 and entry["only_tickflow"] == [lost]
+    elif answer == "EMPTY":                                                 # an old code; answered in time
+        assert entry["passed"] and entry["full"] and entry["missing_not_fetched"] == []
+    else:
+        assert entry["missing_not_fetched"] == [lost] and not entry["full"]
+        assert entry["not_full"] == ["a name the capture lost was not fetched"]
+
+
 def test_an_empty_answer_counts_from_the_time_in_the_ledger(script, pair):
     name = "tickflow_ext_20260720_20261222"
     staging = _staging(script, name, pair[1][pair[1]["symbol"].ne("600519.SH")])

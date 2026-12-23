@@ -221,6 +221,13 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     if args.env_file:
         load_repo_env(Path(args.env_file))
     symbols, stats = _universe(through)
+    # Old codes are not in the panel's universe, but a session is full only if TickFlow
+    # answered for every name its capture lost.
+    import u0_eod_snapshot as eod_script
+
+    lost = {s for d in eod_script.published_sessions() if OVERLAP_START < d <= through
+            for s in eod_script.missing_live(d)} - set(symbols)
+    symbols, stats = [*symbols, *lost], {**stats, "lost_by_a_capture": len(lost)}
     order = shuffled(symbols)
     if args.limit:
         order = order[:args.limit]
