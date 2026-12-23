@@ -49,7 +49,7 @@ from quantagent.config.paths import quant_paths  # noqa: E402
 U0 = quant_paths().data_root / "u0"
 
 from quantagent.data.ashare import eod_reconcile, eod_snapshot as eod, exchange_halts  # noqa: E402
-from quantagent.data.ashare.acquire import load_partitions  # noqa: E402
+from quantagent.data.ashare.acquire import load_partitions, trading_day_cutoff  # noqa: E402
 from quantagent.data.ashare.contracts import QUALITY_SUSPECT  # noqa: E402
 from quantagent.data.ashare.env import redact  # noqa: E402
 from quantagent.data.ashare.share_check import load_history  # noqa: E402
@@ -455,9 +455,16 @@ def cmd_status(args: argparse.Namespace) -> int:
     sessions = open_sessions()
     done = published_sessions()
     state = acceptance_state()
+    last = state.get("last_session")
+    waiting = [str(d.date()) for d in sessions if done and d <= trading_day_cutoff()
+               and (d > pd.Timestamp(last) if last else d >= done[0])]
     due = [str(d.date()) for d in sessions if done and done[0] <= d <= done[-1] and d not in done]
     print(json.dumps({"published": [str(d.date()) for d in done], "missing_between": due,
                       "damaged": {str(d.date()): bad for d in done if (bad := verify_published(d))},
+                      "last_reconciled": last, "not_reconciled_since": waiting,
+                      # One is normal: TickFlow's bars and closing limits arrive the next morning.
+                      "warning": f"RECONCILIATION_BEHIND: {len(waiting)} closed sessions since {last or 'the first snapshot'}"
+                                 " are not reconciled; the state below is that old" if len(waiting) > 1 else None,
                       "acceptance": state}, indent=2, ensure_ascii=False))
     return 5 if state["state"] == "LEDGER_DAMAGED" else 0
 

@@ -988,6 +988,26 @@ def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, 
     assert path.read_bytes().startswith(whole + half + b"\n") and len(script._ledger()[0]) == 2
 
 
+def test_status_shows_when_reconciling_has_stopped(script, monkeypatch, capsys, pair):
+    def status(day):
+        monkeypatch.setattr(script, "trading_day_cutoff", lambda: pd.Timestamp(day))
+        capsys.readouterr()
+        assert run(script, monkeypatch, "status") == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert status("2026-12-24")["warning"] is None                                  # nothing published yet
+    assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
+    assert status("2026-12-22")["warning"] is None
+    assert "2 closed sessions since the first snapshot" in status("2026-12-23")["warning"]
+    staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
+    assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", staging) == 0
+    one = status("2026-12-23")
+    assert (one["last_reconciled"], one["not_reconciled_since"], one["warning"]) == ("2026-12-22", ["2026-12-23"], None)
+    two = status("2026-12-25")
+    assert two["not_reconciled_since"] == ["2026-12-23", "2026-12-24", "2026-12-25"]
+    assert two["warning"].startswith("RECONCILIATION_BEHIND: 3 closed sessions since 2026-12-22")
+
+
 def test_a_forged_line_is_not_admitted_against_the_real_files(script, monkeypatch, pair):
     """The whole path: published files, TickFlow partitions, registers, ledger."""
     _registers(script, sorted(HALTED_SH | HALTED_SZ))
