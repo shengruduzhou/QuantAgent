@@ -267,6 +267,16 @@ def test_units_and_signs_that_misled_the_full_build(text, kind, field, expected)
     assert got == (expected if expected is None else pytest.approx(expected))
 
 
+def test_the_bank_template_gives_shares_and_parent_equity():
+    # 600036.SH balance sheet as answered by the vendor on 2026-12-23 (four of its lines)
+    lines = [["TOTASSET", "资产总计", "13760456000000.000000"], ["TOTLIAB", "负债合计", "12369990000000.000000"],
+             ["CAPISTOCK", "股本", "25220000000.000000"], ["PARECOMPSHARRIGHT", "归属于母公司股东的权益", "1381986000000.000000"]]
+    frame = parse_payload({"statement": "balance", "symbol": "600036.SH", "endpoint": "x", "retrieved_at": "x",
+                           "report_list": {"20260930": {"publish_date": "20261031", "data": lines}}})
+    assert not frame.columns.duplicated().any()
+    assert frame.loc[0, ["paid_in_capital", "equity_parent"]].tolist() == [25_220_000_000.0, 1_381_986_000_000.0]
+
+
 def test_ambiguous_q3_layout_gives_no_blind_value():
     text = ("(一)主要会计数据和财务指标 \n 本报告期 上年同期 \n本报告期比上年同期增减 \n年初至报告期末 \n上年同期 \n年初至报告期末比上年同期增减 \n"
             " 调整前 调整后 调整后 调整前 调整后 调整后 \n营业收入（元） \n1,619,957\n,122.63 \n1,287,782\n,807.58 1,287,782,807.58 25.79% "

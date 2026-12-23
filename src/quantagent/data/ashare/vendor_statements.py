@@ -18,14 +18,17 @@ SINA_FIELDS: dict[str, dict[str, str]] = {
         "SALESEXPE": "selling_expense", "MANAEXPE": "admin_expense", "DEVEEXPE": "rd_expense",
         "FINEXPE": "finance_expense", "PERPROFIT": "operating_profit", "TOTPROFIT": "total_profit",
         "INCOTAXEXPE": "income_tax", "NETPROFIT": "net_profit", "PARENETP": "net_profit_parent",
-        "BASICEPS": "basic_eps"},
+        "BASICEPS": "basic_eps",
+        # banks, insurers and brokers come in their own templates
+        "NETPARECOMPPROF": "net_profit_parent", "NETPARESHARPROF": "net_profit_parent"},
     "balance": {
         "CURFDS": "cash", "ACCORECE": "accounts_receivable", "INVE": "inventory",
         "TOTCURRASSET": "current_assets", "FIXEDASSENET": "fixed_assets", "GOODWILL": "goodwill",
         "INTAASSET": "intangible_assets", "TOTASSET": "total_assets", "SHORTTERMBORR": "short_term_debt",
         "TOTALCURRLIAB": "current_liabilities", "LONGBORR": "long_term_debt", "BDSPAYA": "bonds_payable",
         "TOTLIAB": "total_liabilities", "PAIDINCAPI": "paid_in_capital",
-        "PARESHARRIGH": "equity_parent", "MINYSHARRIGH": "minority_equity", "RIGHAGGR": "total_equity"},
+        "PARESHARRIGH": "equity_parent", "MINYSHARRIGH": "minority_equity", "RIGHAGGR": "total_equity",
+        "CAPISTOCK": "paid_in_capital", "PARECOMPTOTEQUI": "equity_parent", "PARECOMPSHARRIGHT": "equity_parent"},
     "cashflow": {
         "LABORGETCASH": "cash_from_sales", "MANANETR": "operating_cash_flow",
         "ACQUASSETCASH": "capex", "INVNETCASHFLOW": "investing_cash_flow",
@@ -51,7 +54,7 @@ def parse_payload(cached: Mapping) -> pd.DataFrame:
         rows.append(row)
     frame = pd.DataFrame(rows, columns=["symbol", "report_period", "vendor_publish_date",
                                         "vendor_entry_time", "vendor_document", "consolidation",
-                                        "currency", "audit_opinion", *wanted.values()])
+                                        "currency", "audit_opinion", *dict.fromkeys(wanted.values())])
     for column in ("report_period", "vendor_publish_date"):
         frame[column] = pd.to_datetime(frame[column], format="%Y%m%d", errors="coerce")
     frame["vendor_entry_time"] = pd.to_datetime(frame["vendor_entry_time"], unit="s", errors="coerce")
