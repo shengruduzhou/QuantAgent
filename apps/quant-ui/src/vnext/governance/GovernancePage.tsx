@@ -100,7 +100,7 @@ function firstRead({ firstRead: { panelIntegrity, requiredSessions }, ledgerChai
     ledgerChainValid ? "" : `账本哈希链${ledgerChainValid === null ? "未知" : "断开"}`,
   ].filter(Boolean);
   if (problems.length) return <>还不能<small>{rule}{problems.join("，")}。</small></>;
-  return <>等待人工裁决<small>{rule}面板和账本检查已通过，其余条件要逐项核对。</small></>;
+  return <>等待人工裁决<small>{rule}面板和账本检查已通过，其余条件由 <code>scripts/fresh_blind_status.py</code> 逐项检查。</small></>;
 }
 
 function operatingTest({ dates, decision, reason }: BlindTest["certificate"]): JSX.Element {

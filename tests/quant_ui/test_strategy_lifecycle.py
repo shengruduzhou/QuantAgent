@@ -12,12 +12,16 @@ import re
 
 import pytest
 
+from quantagent.backtest.paper_report import PaperReportConfig, _load_quant_acceptance
+from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
+from quantagent.research.selection_governance import FrozenSelectionGateReport
 from services.quant_api.app import create_app
 from services.quant_api.services.job_diagnostics import diagnose, extract_exception
 from services.quant_api.services.run_results import RunResultResolver, _plain_reason
 from services.quant_api.services.strategies import StrategyService
 from tests.quant_ui.test_api import request
 from tests.quant_ui.test_strategy_studio import _strategy_payload
+from tests.test_v7_live_readiness_gates import _passing_metrics
 
 
 def _save(app, **overrides) -> dict:
@@ -373,8 +377,6 @@ def test_a_gate_nobody_asked_for_is_not_counted_as_passed(quant_ui_settings) -> 
 
 def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_settings) -> None:
     """A contract with the producer: no waived check reads as passed, no raw name or threshold leaks out."""
-    from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
-
     root = quant_ui_settings.runtime_root / "reports" / "contract"
 
     def gates(metrics: dict, **config) -> dict[str, dict]:
@@ -404,6 +406,24 @@ def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_se
     invented = gates({"uses_mock_or_synthetic": True})["no_mock_or_synthetic"]
     assert (invented["outcome"], invented["measured"], invented["requirement"]) == ("failed", "有", "没有")
     assert nothing["no_mock_or_synthetic"]["measured"] == "没有测量"
+
+
+def test_a_run_the_producers_pass_reads_as_accepted(quant_ui_settings) -> None:
+    """Their own words for a pass; no run on this machine has ever written them."""
+    root = quant_ui_settings.runtime_root / "reports" / "good"
+    reports = root / "reports"
+    reports.mkdir(parents=True)
+    (reports / "paper_report.json").write_text("{}", encoding="utf-8")
+    acceptance = evaluate_model_acceptance_gates(_passing_metrics(), paper_report_path=reports / "paper_report.json")
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, acceptance=acceptance.to_dict(), governance=FrozenSelectionGateReport(
+        selected_candidate="none_top_10", pbo=0.05, dsr_probability=0.97, spa_pvalue=0.01, cumulative_trials=3,
+        losing_fold_rate=0.25, observed_days=160, accepted=True, rejection_reasons=[]).to_dict())
+    word = _load_quant_acceptance(PaperReportConfig(acceptance_report_path=reports / "acceptance_report.json"), reports)
+    (reports / "full_pipeline_report.json").write_text(json.dumps({"QUANT_ACCEPTANCE_STATUS": word["status"]}))
+    result = RunResultResolver(quant_ui_settings).resolve(str(root))
+    assert (result["conclusion"]["outcome"], result["conclusion"]["reasons"]) == ("accepted", [])
+    assert {gate["outcome"] for gate in result["acceptance"]["gates"]} == {"passed"}
+    assert result["acceptance"]["passedCount"] == result["acceptance"]["totalCount"] == len(acceptance.gates)
 
 
 @pytest.mark.parametrize(("reason", "expected"), [

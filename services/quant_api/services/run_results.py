@@ -406,7 +406,6 @@ class RunResultResolver:
             "pbo": _finite(payload.get("pbo")),
             "dsrProbability": _finite(payload.get("dsr_probability")),
             "spaPValue": _finite(payload.get("spa_pvalue")),
-            "losingFoldRate": _finite(payload.get("losing_fold_rate")),
             "observedDays": payload.get("observed_days"),
             "cumulativeTrials": payload.get("cumulative_trials"),
             "selectedCandidate": _candidate_name(str(payload["selected_candidate"])) if payload.get("selected_candidate") else None,

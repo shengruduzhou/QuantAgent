@@ -75,7 +75,7 @@ test("incomplete data forbids the first read, and complete data does not grant i
   cleanup();
   const complete = { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, panelIntegrity: "ok" } };
   show({ ...EVIDENCE, blindTest: complete });
-  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决/);
+  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决.*其余条件由 scripts\/fresh_blind_status\.py 逐项检查/);
   cleanup();
   show({ ...EVIDENCE, blindTest: { ...complete, ledgerChainValid: false } });
   expect(await fact("首次揭盲")).toMatch(/^还不能.*账本哈希链断开/);
