@@ -19,7 +19,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import last_clean_date, windows_near_the_end
+from quantagent.backtest.quarantine import clip_to_clean_dates, last_clean_date, windows_near_the_end
 from quantagent.data import label_contract
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
@@ -656,10 +656,11 @@ def _feature_columns(frame: pd.DataFrame, horizons: Iterable[int]) -> list[str]:
     numeric_columns = list(frame.select_dtypes(include=[np.number, bool]).columns)
     forbidden.update(_refused_feature_columns(frame, numeric_columns))
     selected: list[str] = []
+    judged = _rows_that_decide(frame)
     for column in numeric_columns:
         if column in forbidden:
             continue
-        values = pd.to_numeric(frame[column], errors="coerce")
+        values = pd.to_numeric(judged[column], errors="coerce")
         finite = values.replace([np.inf, -np.inf], np.nan).notna()
         if not finite.any():
             continue
@@ -667,6 +668,32 @@ def _feature_columns(frame: pd.DataFrame, horizons: Iterable[int]) -> list[str]:
             continue
         selected.append(column)
     return selected
+
+
+def _rows_that_decide(frame: pd.DataFrame) -> pd.DataFrame:
+    """The rows that say which columns are features: those before the blinded periods.
+
+    A file for daily scoring keeps its recent rows, but how well they are covered
+    must not change what a model may learn from. Only a frame without any clean
+    row, on which nothing can be trained, is judged on all its rows.
+    """
+    clean = clip_to_clean_dates(frame)
+    return frame if clean.empty else clean
+
+
+def _keep_covered_columns(wide: pd.DataFrame, min_finite_ratio: float) -> tuple[pd.DataFrame, list[str], list[str]]:
+    kept: list[str] = []
+    dropped: list[str] = []
+    decides = wide.index.isin(_rows_that_decide(wide[["trade_date"]]).index)
+    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
+        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        judged = values[decides]
+        if float(judged.notna().mean()) >= min_finite_ratio and judged.nunique(dropna=True) > 1:
+            wide[column] = values
+            kept.append(column)
+        else:
+            dropped.append(column)
+    return wide[["trade_date", "symbol", *kept]], kept, dropped
 
 
 def _append_cached_factors(
@@ -701,17 +728,7 @@ def _append_cached_factors(
         wide, on=["trade_date", "symbol"], how="left", validate="one_to_one"
     )
 
-    kept: list[str] = []
-    dropped: list[str] = []
-    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
-        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        finite_ratio = float(values.notna().mean())
-        if finite_ratio >= min_finite_ratio and values.nunique(dropna=True) > 1:
-            wide[column] = values
-            kept.append(column)
-        else:
-            dropped.append(column)
-    wide = wide[["trade_date", "symbol", *kept]]
+    wide, kept, dropped = _keep_covered_columns(wide, min_finite_ratio)
     merged = features.merge(wide, on=["trade_date", "symbol"], how="left")
     return merged, {
         "status": "passed",
@@ -789,17 +806,7 @@ def _append_factor_library(
     wide = features[["trade_date", "symbol"]].drop_duplicates().merge(
         wide, on=["trade_date", "symbol"], how="left", validate="one_to_one"
     )
-    kept = []
-    dropped = []
-    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
-        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        finite_ratio = float(values.notna().mean())
-        if finite_ratio >= min_finite_ratio and values.nunique(dropna=True) > 1:
-            wide[column] = values
-            kept.append(column)
-        else:
-            dropped.append(column)
-    wide = wide[["trade_date", "symbol", *kept]]
+    wide, kept, dropped = _keep_covered_columns(wide, min_finite_ratio)
     merged = features.merge(wide, on=["trade_date", "symbol"], how="left")
     return merged, {
         "status": "passed",

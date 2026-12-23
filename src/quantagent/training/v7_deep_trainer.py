@@ -31,7 +31,11 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import exclude_blinded_rows, excluded_windows_record
+from quantagent.backtest.quarantine import (
+    exclude_blinded_rows,
+    excluded_windows_record,
+    windows_near_the_end,
+)
 from quantagent.config.paths import quant_paths
 from quantagent.factors.expression_safety import is_post_decision_column
 
@@ -705,6 +709,7 @@ def run_walk_forward_deep_training(
     from dataclasses import asdict, replace
     from datetime import datetime, timezone
 
+    from quantagent.research.verdict import block_insufficient_clean_dates
     from quantagent.training.splitters import (
         WalkForwardSplitConfig,
         require_all_folds,
@@ -733,6 +738,21 @@ def run_walk_forward_deep_training(
         stage="walk_forward_deep_training",
         output_dir=output_dir,
     )
+
+    for fold in folds:
+        for horizon in base.horizons:
+            held = frame[f"forward_return_{horizon}d"].notna().to_numpy()
+            if not (held[fold.train_idx].any() and held[fold.valid_idx].any()):
+                raise block_insufficient_clean_dates(
+                    stage="walk_forward_deep_training",
+                    shortfall=(
+                        f"fold {fold.fold_id} (validation {fold.valid_dates[0].date()}.."
+                        f"{fold.valid_dates[1].date()}) holds no {horizon}-day label to fit or to validate on"
+                    ),
+                    windows=windows_near_the_end(frame),
+                    metrics={"requestedSplits": int(split_cfg.n_splits)},
+                    output_dir=output_dir,
+                )
 
     out_root = Path(output_dir) if output_dir else None
     pred_parts: list[pd.DataFrame] = []

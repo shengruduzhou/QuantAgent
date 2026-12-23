@@ -9,6 +9,7 @@ blocked instead of answering with fewer folds.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -252,6 +253,44 @@ def test_walk_forward_deep_training_does_not_depend_on_blinded_data(tmp_path):
     assert caught.value.verdict == "blocked"
 
 
+def test_walk_forward_deep_training_needs_labels_of_every_horizon_in_every_fold(tmp_path):
+    from quantagent.training.splitters import WalkForwardSplitConfig
+    from quantagent.training.v7_deep_trainer import run_walk_forward_deep_training
+
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps({"feature_columns": ["momentum_5d", "volume_ratio"], "schema_hash": "h"}))
+    with pytest.raises(ResearchRejection, match="holds no 60-day label"):
+        run_walk_forward_deep_training(
+            labelled(spoil=0, horizons=(1, 60)), feature_schema_path=str(schema),
+            base_config=replace(_deep_config(tmp_path, 0), horizons=(1, 60)),
+            split_config=WalkForwardSplitConfig(n_splits=2, valid_size_days=20, min_train_days=60, purge_days=6),
+            output_dir=tmp_path / "wf",
+        )
+
+
+# --- building the dataset ----------------------------------------------------
+
+
+@pytest.mark.parametrize("command", ["build-training-dataset-v7", "stream-build-training-dataset-v7"])
+def test_factor_coverage_is_decided_on_clean_rows(tmp_path, monkeypatch, command):
+    built = []
+    for spoil in (0, 1):
+        inputs = _write_inputs(tmp_path, spoil)
+        wide = labelled(spoil=spoil)[["trade_date", "symbol", "noise_a", "late_feature"]]
+        wide.to_parquet(inputs / "factors.parquet")
+        out = tmp_path / f"built_{spoil}" / "dataset.parquet"
+        assert _cli(
+            monkeypatch, command, "--market-panel", inputs / "market.parquet", "--labels", inputs / "labels.parquet",
+            "--cached-factors-path", inputs / "factors.parquet", "--output", out, "--horizons", "1,5",
+        ) == 0
+        built.append(pd.read_parquet(out))
+    assert "noise_a" in built[0].columns
+    assert "late_feature" not in built[0].columns  # 20% covered before September
+    assert list(built[0].columns) == list(built[1].columns)
+    # The file also feeds the daily scoring, so the recent rows stay in it.
+    assert built[0]["trade_date"].max() > BLINDED_FROM
+
+
 # --- the command line ---------------------------------------------------------
 
 
@@ -262,7 +301,7 @@ def _cli(monkeypatch, *args) -> int:
     return main()
 
 
-def _write_inputs(tmp_path, spoil, *, horizons=(1, 5), **panel):
+def _write_inputs(tmp_path, spoil, *, horizons=(1, 5), one_labelled_until=None, **panel):
     from quantagent.data import label_contract
 
     root = tmp_path / f"in_{spoil}"
@@ -274,11 +313,14 @@ def _write_inputs(tmp_path, spoil, *, horizons=(1, 5), **panel):
     market = market.assign(is_st=False, is_suspended=False, is_limit_up=False, is_limit_down=False)
     market.to_parquet(root / "market.parquet")
     labels = data[["trade_date", "symbol", *[c for h in horizons for c in (f"forward_return_{h}d", f"label_end_{h}d")]]]
+    if one_labelled_until:
+        early = (labels["trade_date"] < one_labelled_until) & (labels["symbol"] != labels["symbol"].min())
+        labels.loc[early, [f"forward_return_{h}d" for h in horizons]] = np.nan
     label_contract.write_labels_file(labels, root / "labels.parquet", convention=label_contract.GOLD_DELAY1)
     return root
 
 
-def _full_run(tmp_path, monkeypatch, spoil, *, n_splits=4, **panel):
+def _full_run(tmp_path, monkeypatch, spoil, *extra, n_splits=4, **panel):
     inputs = _write_inputs(tmp_path, spoil, symbols=20, **panel)
     out = tmp_path / f"full_{spoil}"
     code = _cli(
@@ -291,7 +333,7 @@ def _full_run(tmp_path, monkeypatch, spoil, *, n_splits=4, **panel):
         "--top-k-candidates", "5,8,12", "--stock-selection-modes", "none",
         "--min-selection-pressure", 1.0, "--allow-top-k-covers-universe", "--max-weight", 0.1, "--max-pbo", 1.0,
         "--min-dsr-probability", 0.0, "--max-spa-pvalue", 1.0,
-        "--no-enable-macro", "--no-enable-flow", "--no-enable-index",
+        "--no-enable-macro", "--no-enable-flow", "--no-enable-index", *extra,
     )
     return code, out
 
@@ -337,6 +379,16 @@ def test_full_training_with_fewer_folds_than_requested_is_blocked_before_trainin
     assert not (out / "training").exists()
 
 
+def test_a_run_blocked_inside_the_trainer_files_its_verdict_at_the_top(tmp_path, monkeypatch):
+    # Enough dates for the check before training, too few rows for the first fold.
+    code, out = _full_run(
+        tmp_path, monkeypatch, 0, "--min-train-rows", 2000, one_labelled_until="2025-05-01",
+        start="2023-01-02", end="2025-08-29",
+    )
+    assert code == 4
+    assert _read(out / "research_verdict.json")["stage"] == "walk_forward_training"
+
+
 def test_alpha_and_deep_commands_exit_blocked_on_blinded_data(tmp_path, monkeypatch):
     dataset = tmp_path / "dataset.parquet"
     labelled(spoil=0, start="2025-09-01").to_parquet(dataset)
@@ -371,8 +423,9 @@ def test_factor_library_screen_does_not_depend_on_blinded_data(tmp_path, monkeyp
 
 
 def test_factor_library_screen_without_enough_clean_days_is_blocked(tmp_path, monkeypatch):
-    code, _ = _factor_library(tmp_path, monkeypatch, 0, start="2025-08-01")
+    code, out = _factor_library(tmp_path, monkeypatch, 0, start="2025-08-01")
     assert code == 4
+    assert _read(out / "research_verdict.json")["stage"] == "factor_calibration"
 
 
 # --- train-v8-deep with --test-end set to today -------------------------------
@@ -385,6 +438,9 @@ def _v8_run(tmp_path, monkeypatch, spoil, late_exit=None, **panel):
     data = labelled(spoil=spoil, horizons=(5,), **panel)
     data = data[data["symbol"] != SUSPENDED].assign(point_in_time_valid=True)
     data = data.rename(columns={"noise_a": "alpha001", "volume_ratio": "alpha002", "late_feature": "alpha003"})
+    if late_exit:
+        moved = (data["symbol"] == "600002.SH") & (data["trade_date"] >= late_exit) & data["label_end_5d"].notna()
+        data["label_end_5d"] = data["label_end_5d"].mask(moved, pd.Timestamp("2025-09-10"))
     data.to_parquet(inputs / "dataset.parquet")
     out = tmp_path / f"v8_{spoil}"
     code = _cli(
@@ -407,6 +463,16 @@ def test_v8_deep_test_window_ends_before_the_blinded_period(tmp_path, monkeypatc
     assert first["test_end"] == "2025-08-21"  # the last 5-day label that ends by 08-29
     assert first["excluded_windows"] == excluded_windows_record()
     assert (runs[0][1] / "backtest" / "nav.csv").read_text() == (runs[1][1] / "backtest" / "nav.csv").read_text()
+
+
+def test_v8_deep_scores_a_stock_whose_exit_slides_into_the_blinded_period(tmp_path, monkeypatch):
+    """Nobody knew at the close that it would be suspended; only its label is unusable."""
+    code, out = _v8_run(tmp_path, monkeypatch, 0, late_exit="2025-08-14")
+    assert code == 0
+    scored = pd.read_parquet(out / "predictions.parquet")
+    last_day = scored[scored["trade_date"] == scored["trade_date"].max()]
+    assert last_day["trade_date"].iloc[0] == pd.Timestamp("2025-08-21")
+    assert "600002.SH" in set(last_day["symbol"])
 
 
 def test_v8_deep_without_enough_clean_data_is_blocked(tmp_path, monkeypatch):
@@ -438,9 +504,6 @@ def test_the_symbolic_search_does_not_depend_on_blinded_data(tmp_path, labels_in
 
 
 def test_the_symbolic_search_command_exits_blocked_on_blinded_data(tmp_path, monkeypatch):
-    if late_exit:
-        moved = (data["symbol"] == "600002.SH") & (data["trade_date"] >= late_exit) & data["label_end_5d"].notna()
-        data["label_end_5d"] = data["label_end_5d"].mask(moved, pd.Timestamp("2025-09-10"))
     inputs = _write_inputs(tmp_path, 0, horizons=(5,), start="2025-10-01")
     assert _cli(
         monkeypatch, "synthesize-factors-v7", "--legacy-ga", "--market-panel", inputs / "market.parquet",
@@ -465,16 +528,6 @@ def _cycle_args(folder, spoil, governed, *, start="2025-01-02", window_end="2026
         "--market-panel", str(folder / f"market_{spoil}.csv"), "--market-calendar", str(folder / "calendar.csv"),
         "--start-date", start, "--end-date", window_end, "--factors", "rsi_14,momentum_20d", "--horizons", "1,5",
         "--output-dir", str(out),
-def test_v8_deep_scores_a_stock_whose_exit_slides_into_the_blinded_period(tmp_path, monkeypatch):
-    """Nobody knew at the close that it would be suspended; only its label is unusable."""
-    code, out = _v8_run(tmp_path, monkeypatch, 0, late_exit="2025-08-14")
-    assert code == 0
-    scored = pd.read_parquet(out / "predictions.parquet")
-    last_day = scored[scored["trade_date"] == scored["trade_date"].max()]
-    assert last_day["trade_date"].iloc[0] == pd.Timestamp("2025-08-21")
-    assert "600002.SH" in set(last_day["symbol"])
-
-
     ]
     if governed:
         members = pd.DataFrame({
@@ -709,4 +762,6 @@ def test_reward_arms_are_not_compared_on_blinded_data(tmp_path):
 @pytest.mark.parametrize("start", ["2025-10-01", "2025-07-01"])
 def test_reward_ablation_without_clean_evaluation_sessions_is_blocked(tmp_path, start):
     pytest.importorskip("gymnasium")
-    assert _ablation(tmp_path, 0, start)[0] == 4
+    code, folder = _ablation(tmp_path, 0, start)
+    assert code == 4
+    assert _read(folder / "research_verdict.json")["verdict"] == "blocked"
