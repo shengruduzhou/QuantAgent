@@ -59,7 +59,7 @@
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
-`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`；补救运行过时另有
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`eod_snapshot`；补救运行过时另有
 `auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
 
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条

@@ -175,9 +175,12 @@ def test_tencent_vendor_error_code_is_a_permanent_failure():
 
 
 def test_tickflow_entitlement_error_is_classified_not_swallowed():
+    class _Refused(Exception):
+        status_code = 403               # what every SDK APIError carries
+
     class _Klines:
         def get(self, *_args, **_kwargs):
-            raise PermissionError("无市场深度查询权限 (市场: CN)")
+            raise _Refused("无市场深度查询权限 (市场: CN)")
 
     class _Client:
         klines = _Klines()
@@ -299,14 +302,14 @@ def test_permanent_failures_are_not_retried_on_resume(tmp_path):
 
     def provider(symbol):
         attempts.append(symbol)
-        return _result(symbol, 0, RETRY_ENTITLEMENT)
+        return _result(symbol, 0, RETRY_PERMANENT)
 
     staging, ledger = tmp_path / "s", tmp_path / "l.csv"
     spec = [ProviderSpec("p", provider)]
     BarAcquisition(staging, ledger, spec, log=lambda _m: None).run(["600519.SH"], max_minutes=1)
     assert terminal_failures(ledger) == {"600519.SH"}
     BarAcquisition(staging, ledger, spec, log=lambda _m: None).run(["600519.SH"], max_minutes=1)
-    assert attempts == ["600519.SH"], "an entitlement failure must not be retried forever"
+    assert attempts == ["600519.SH"], "an answer about the symbol must not be asked for again"
 
 
 def test_cancel_file_stops_a_run_without_losing_completed_partitions(tmp_path):
