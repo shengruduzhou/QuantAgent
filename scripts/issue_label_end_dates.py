@@ -72,13 +72,35 @@ def issue(gold_dir: Path, bars_path: Path, output_dir: Path, *, horizons: tuple[
     return manifest
 
 
+def verify(gold_dir: Path) -> dict[str, object]:
+    """Check a placed file: its own bytes, and the certified files it was issued for. Recomputes nothing."""
+    manifest = json.loads((gold_dir / label_contract.LABEL_ENDS_MANIFEST).read_text(encoding="utf-8"))
+    declared = {label_contract.LABEL_ENDS_FILE: manifest["label_ends_sha256"], **manifest["issued_for"]}
+    files = {}
+    for name, expected in declared.items():
+        path = gold_dir / name
+        actual = label_contract.file_sha256(path) if path.is_file() else None
+        files[name] = {"expected": expected, "actual": actual, "ok": actual == expected}
+    return {"gold_dir": str(gold_dir), "ok": all(f["ok"] for f in files.values()), "files": files}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gold-dir", type=Path, required=True)
-    parser.add_argument("--bars", type=Path, required=True, help="the build's u0/panel/daily_bars_raw.parquet")
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--bars", type=Path, help="the build's u0/panel/daily_bars_raw.parquet")
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--horizons", default="1,5,20")
+    parser.add_argument(
+        "--verify", action="store_true",
+        help="only check the files placed in --gold-dir against their manifest; exit 1 when one differs",
+    )
     args = parser.parse_args()
+    if args.verify:
+        report = verify(args.gold_dir)
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+    if args.bars is None or args.output_dir is None:
+        parser.error("--bars and --output-dir are required to issue the file")
     horizons = tuple(int(h) for h in args.horizons.split(","))
     print(json.dumps(issue(args.gold_dir, args.bars, args.output_dir, horizons=horizons), indent=2))
     return 0

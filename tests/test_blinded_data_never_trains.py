@@ -524,14 +524,15 @@ def _minute_inputs(folder, spoil, days=_INTRADAY_DAYS, symbols=("600001.SH", "60
 
 
 def _run_main(monkeypatch, script, *argv) -> int:
-    from lightgbm import LGBMClassifier, LGBMRegressor
+    from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
     from quantagent.research.verdict import run_script
 
-    # Eleven boosted models of 200 trees each say no more here than of five.
-    small = {"n_estimators": 5, "n_jobs": 1, "random_state": 0, "verbose": -1}
+    # Eleven boosted models of 200 trees each say no more here than small trees,
+    # which also run where LightGBM is not installed.
+    small = {"max_depth": 4, "min_samples_leaf": 5, "random_state": 0}
     monkeypatch.setattr(
         "quantagent.training.do_t_models._estimator_factory",
-        lambda *_: lambda kind: LGBMClassifier(**small) if kind == "classifier" else LGBMRegressor(**small),
+        lambda *_: lambda kind: DecisionTreeClassifier(**small) if kind == "classifier" else DecisionTreeRegressor(**small),
     )
     monkeypatch.setattr("sys.argv", ["script", *map(str, argv)])
     return run_script(script.main)

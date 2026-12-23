@@ -176,8 +176,12 @@ def test_issued_end_dates_equal_the_ones_the_writer_stores(gold, tmp_path):
         issue(old, gold / "u0/panel/daily_bars_raw.parquet", old, horizons=(1, 5, 20))
 
 
-def test_end_dates_issued_for_another_file_are_refused(gold, tmp_path):
-    from scripts.issue_label_end_dates import issue
+def test_end_dates_issued_for_another_file_are_refused(gold, tmp_path, monkeypatch, capsys):
+    from scripts.issue_label_end_dates import issue, main
+
+    def verify():
+        monkeypatch.setattr("sys.argv", ["x", "--gold-dir", str(old), "--verify"])
+        return main(), json.loads(capsys.readouterr().out)["files"]
 
     old = _certified_without_ends(gold, tmp_path / "old")
     bars = pd.read_parquet(gold / "u0/panel/daily_bars_raw.parquet")
@@ -186,10 +190,16 @@ def test_end_dates_issued_for_another_file_are_refused(gold, tmp_path):
         issue(old, tmp_path / "short.parquet", old, horizons=(1, 5, 20))
 
     issue(old, gold / "u0/panel/daily_bars_raw.parquet", old, horizons=(1, 5, 20))
+    code, files = verify()
+    assert code == 0
+    assert set(files) == {"label_end_dates.parquet", "dataset.parquet", "labels.parquet"}
     labels = pd.read_parquet(old / "labels.parquet")
     labels.tail(100).to_parquet(old / "labels.parquet")
     with pytest.raises(label_contract.LabelConventionError, match="was issued for"):
         label_contract.read_labelled(old / "labels.parquet")
+    code, files = verify()
+    assert code == 1
+    assert [name for name, state in files.items() if not state["ok"]] == ["labels.parquet"]
 
 
 # --- the commands that read the certified files -------------------------------
