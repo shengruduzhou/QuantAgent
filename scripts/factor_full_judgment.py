@@ -44,6 +44,7 @@ import pandas as pd
 
 from quantagent.backtest.quarantine import exclude_blinded_rows, excluded_windows_record
 from quantagent.data.label_contract import read_labelled
+from quantagent.factors.factor_synthesis import require_window_record
 from quantagent.research.verdict import script_verdicts
 
 DATASET = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
@@ -199,8 +200,8 @@ def main() -> int:
     ap.add_argument("--end", default=None, help="judgment window end (as-of/PIT selection tests)")
     ap.add_argument("--gate-years", default=None,
                     help="comma-separated years for the sign-consistency gate (default: module GATE_YEARS)")
-    ap.add_argument("--definitions", nargs="*", default=["runtime/reports/v8/discovery/eval_v87/accepted_definitions.json"],
-                    help="GP/LLM definition JSONs to include")
+    ap.add_argument("--definitions", nargs="*", default=[],
+                    help="GP/LLM definition JSONs to include; each needs the record of the windows its search left out")
     ap.add_argument("--missing-symbols-sample", type=int, default=1200,
                     help="symbol sample for recomputing dataset-missing alphas (0 skips)")
     ap.add_argument("--batch", type=int, default=60, help="factor columns loaded per batch")
@@ -210,6 +211,11 @@ def main() -> int:
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    with script_verdicts(out_dir):
+        for def_path in args.definitions:
+            if Path(def_path).exists():
+                require_window_record(def_path)
 
     schema_names = pq.read_schema(args.dataset).names
     base_cols = ["symbol", "trade_date", "return_1d", "amount",

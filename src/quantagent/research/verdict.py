@@ -270,6 +270,22 @@ def block_insufficient_clean_dates(
     )
 
 
+def block_unrecorded_selection(*, path: Path | str, windows: list[list[str]]) -> ResearchRejection:
+    """Refuse factors chosen by an earlier run that does not say which dates it left out."""
+    return ResearchRejection(
+        code="selection_without_window_record",
+        title="因子文件没有记录其选择过程排除了哪些盲测期，运行已中止",
+        reasons=(
+            f"{path}: no record beside it says that its factors were chosen without {windows}; "
+            "they may have been chosen on the blinded periods",
+        ),
+        stage="factor_definitions",
+        verdict="blocked",
+        remediation="用 synthesize-factors-v7 在干净数据上重新生成因子文件；旧文件保留原处，不补写记录。",
+        metrics={"path": str(path), "blindedPeriods": windows},
+    )
+
+
 def block_labels_without_end_dates(
     *,
     stage: str,
@@ -354,6 +370,7 @@ __all__ = [
     "block_infeasible_oos_budget",
     "block_insufficient_clean_dates",
     "block_labels_without_end_dates",
+    "block_unrecorded_selection",
     "reject_insufficient_oos",
     "rejection_event",
     "report_rejection",

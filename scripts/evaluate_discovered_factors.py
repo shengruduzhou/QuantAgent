@@ -48,7 +48,12 @@ from quantagent.backtest.quarantine import clean_label_mask, exclude_blinded_lab
 from quantagent.data.label_contract import LabelConventionError, label_horizon, read_labelled
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
-from quantagent.factors.factor_synthesis import _node_count, load_definitions
+from quantagent.factors.factor_synthesis import (
+    _node_count,
+    load_definitions,
+    record_excluded_windows,
+    require_window_record,
+)
 from quantagent.research.verdict import script_verdicts
 
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
@@ -379,6 +384,8 @@ def main() -> int:
     candidates: list[E.FactorDefinition] = []
     seen: set[str] = set()
     for path in args.definitions:
+        with script_verdicts(args.output_dir):
+            require_window_record(path)
         for definition in load_definitions(path):
             key = repr(definition.expr)
             if key in seen:
@@ -487,6 +494,7 @@ def main() -> int:
     from quantagent.factors.factor_synthesis import save_definitions
 
     save_definitions(accepted, out_dir / "accepted_definitions.json")
+    record_excluded_windows(out_dir)
     rejected_csv, rejected_md = _write_rejected_export(table, out_dir)
     report_meta = {
         "candidates": len(candidates),

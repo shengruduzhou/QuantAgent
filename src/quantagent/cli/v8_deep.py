@@ -39,6 +39,7 @@ from quantagent.backtest.quarantine import (
     clip_to_clean_dates,
     exclude_blinded_rows,
     excluded_windows_record,
+    records_every_window,
 )
 from quantagent.cli._utils import app
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
@@ -148,10 +149,10 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    excluded = [list(map(str, w)) for w in payload.get("quarantined_windows_excluded") or []]
-    if missing := [w for w in excluded_windows_record() if w not in excluded]:
+    if not records_every_window(payload.get("quarantined_windows_excluded")):
         raise RuntimeError(
-            f"{path} does not record that its factors were judged without the quarantined windows {missing}"
+            f"{path} does not record that its factors were judged without the quarantined windows "
+            f"{excluded_windows_record()}"
         )
     key = _JUDGMENT_HORIZON_KEY.get(horizon_class)
     items = payload.get(key, []) if key else []

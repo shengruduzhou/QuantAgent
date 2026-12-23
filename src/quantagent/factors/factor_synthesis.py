@@ -26,12 +26,13 @@ from typing import Iterable, Protocol, Sequence
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import exclude_blinded_label
+from quantagent.backtest.quarantine import exclude_blinded_label, excluded_windows_record, records_every_window
 from quantagent.data.label_contract import label_horizon
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.quant_math.performance import nonoverlapping_cohort_t_stat
 from quantagent.factors.expression_safety import post_decision_column_reasons
+from quantagent.research.verdict import block_unrecorded_selection
 from quantagent.factors.factor_loop_memory import (
     RAG_EASY,
     RAG_HIGH_IC,
@@ -45,6 +46,8 @@ from quantagent.factors.factor_loop_memory import (
 )
 
 logger = logging.getLogger(__name__)
+
+SELECTION_RECORD = "synthesis_manifest.json"
 
 
 # --------------------------------------------------------------------------- #
@@ -1259,6 +1262,9 @@ def synthesize_factors_rd_agent(
             proposer = None
     use_llm = bool(cfg.use_llm and proposer is not None)
     persisted_memory = load_memory(cfg.memory_path)
+    # Outcomes of runs that do not record the windows they left out may have been
+    # scored on blinded data: their expressions count as tried, nothing else is used.
+    governed_memory = [row for row in persisted_memory if records_every_window(row.get("excluded_windows"))]
     knowledge_rows: list[dict[str, object]] = []
     # Factor acceptance is a selection decision: no label whose window touches a
     # quarantined window may score it.
@@ -1324,7 +1330,7 @@ def synthesize_factors_rd_agent(
         hypothesis = _rd_agent_hypothesis(round_idx, trace_rows)
         round_source = "blueprint"
         if use_llm and round_idx >= cfg.llm_start_round:
-            all_knowledge = [*persisted_memory, *knowledge_rows]
+            all_knowledge = [*governed_memory, *knowledge_rows]
             digest = memory_digest(all_knowledge)
             # Structured coverage feedback (lightweight RD-Agent knowledge port):
             # steer the proposer at the orthogonal whitespace, away from crowded
@@ -1670,6 +1676,7 @@ def synthesize_factors_rd_agent(
                     "status": "selected" if selected else (status_text or "rejected"),
                     "validation_rank_ic": (accepted_ic_by_name.get(name) if selected else None),
                     "hypothesis": hypothesis.hypothesis,
+                    "excluded_windows": excluded_windows_record(),
                 }
             )
         knowledge_rows.extend(round_knowledge)
@@ -2021,13 +2028,8 @@ def save_result(result: SynthesisResult, output_dir: str | Path) -> dict[str, st
     except Exception:
         hist_path = hist_path.with_suffix(".csv")
         result.history.to_csv(hist_path, index=False)
-    from quantagent.backtest.quarantine import excluded_windows_record
-
     # Both searches in this module drop these windows before they score anything.
-    manifest_path = out / "synthesis_manifest.json"
-    manifest_path.write_text(
-        json.dumps({"excluded_windows": excluded_windows_record()}, indent=2), encoding="utf-8"
-    )
+    manifest_path = record_excluded_windows(out)
     paths = {
         "definitions": str(defs_path),
         "leaderboard": str(lb_path),
@@ -2136,6 +2138,21 @@ def _build_expression_node(node):  # noqa: ANN001 - ast node
     if isinstance(node, ast.Name) and node.id in ("nan", "inf"):
         return _PARSE_NAMESPACE[node.id]
     raise ValueError(f"syntax outside the factor DSL: {type(node).__name__}")
+
+
+def record_excluded_windows(folder: Path) -> Path:
+    """Say beside a definitions file which windows its selection left out."""
+    path = Path(folder) / SELECTION_RECORD
+    path.write_text(json.dumps({"excluded_windows": excluded_windows_record()}, indent=2), encoding="utf-8")
+    return path
+
+
+def require_window_record(definitions_path: str | Path) -> None:
+    """Refuse a definitions file whose selection may have seen blinded data."""
+    record = Path(definitions_path).parent / SELECTION_RECORD
+    recorded = json.loads(record.read_text(encoding="utf-8")).get("excluded_windows") if record.is_file() else None
+    if not records_every_window(recorded):
+        raise block_unrecorded_selection(path=definitions_path, windows=excluded_windows_record())
 
 
 def load_definitions(path: str | Path) -> list[E.FactorDefinition]:

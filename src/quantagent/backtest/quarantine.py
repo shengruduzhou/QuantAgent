@@ -325,6 +325,12 @@ def _may_reach_a_window(dates: pd.Series, horizon: int, windows: list[Quarantine
     return bool(dates.notna().any()) and check_window(dates.min(), last, windows) is not None
 
 
+def records_every_window(recorded: object) -> bool:
+    """Whether a stored ``excluded_windows`` record names every current window."""
+    listed = [list(map(str, w)) for w in recorded or []]
+    return all(window in listed for window in excluded_windows_record())
+
+
 def exclude_blinded_rows(
     frame: pd.DataFrame,
     *,
@@ -519,4 +525,5 @@ __all__ = [
     "excluded_windows_record",
     "last_clean_date",
     "log_access",
+    "records_every_window",
 ]

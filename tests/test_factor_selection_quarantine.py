@@ -10,6 +10,7 @@ import pytest
 
 from quantagent.data import label_contract
 from quantagent.factors import expr as E
+from quantagent.backtest.quarantine import excluded_windows_record
 from quantagent.factors.factor_synthesis import save_definitions
 from scripts import evaluate_discovered_factors, factor_diagnostics, factor_full_judgment
 
@@ -73,6 +74,7 @@ def _evaluate(tmp_path, monkeypatch, frame) -> pd.DataFrame:
         [E.FactorDefinition(name="reversal", expr=E.Column("close"), description="fixture")],
         tmp_path / "definitions.json",
     )
+    (tmp_path / "synthesis_manifest.json").write_text(json.dumps({"excluded_windows": excluded_windows_record()}))
     argv = ["x", "--definitions", str(tmp_path / "definitions.json"), "--output-dir", str(tmp_path / "out"),
             "--market-panel", str(tmp_path / "panel.parquet"), "--labels", str(tmp_path / "labels.parquet"),
             "--reference-columns", "alpha001"]
