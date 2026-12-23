@@ -95,6 +95,12 @@ class AShareExecutionSimulationResult:
         return target
 
 
+_POSITION_COLUMNS = (
+    "trade_date", "signal_date", "execution_date", "symbol",
+    "available_shares", "frozen_shares", "market_value",
+)
+
+
 def simulate_ashare_target_weights(
     target_weight_history: pd.DataFrame,
     market_panel: pd.DataFrame,
@@ -193,7 +199,9 @@ def simulate_ashare_target_weights(
     nav_rows: list[tuple[pd.Timestamp, float]] = []
     order_rows: list[dict[str, object]] = []
     skipped_rows: list[dict[str, object]] = []
-    position_rows: list[dict[str, object]] = []
+    # One entry per held name per session, the largest record of a run (9 million on
+    # an equal-weight decade): kept as columns, a dictionary per row takes GBs.
+    position_columns: dict[str, list] = {name: [] for name in _POSITION_COLUMNS}
     risk_events: list[dict[str, object]] = []
     trace_rows: list[dict[str, object]] = []
     ca_rows: list[dict[str, object]] = []
@@ -494,17 +502,13 @@ def simulate_ashare_target_weights(
             )
         for position in broker.query_positions():
             price = _position_price(position, price_of)
-            position_rows.append(
-                {
-                    "trade_date": execution_date,
-                    "signal_date": signal_date,
-                    "execution_date": execution_date,
-                    "symbol": position.symbol,
-                    "available_shares": position.available_shares,
-                    "frozen_shares": position.frozen_shares,
-                    "market_value": (position.available_shares + position.frozen_shares) * price,
-                }
+            row_values = (
+                execution_date, signal_date, execution_date, position.symbol,
+                position.available_shares, position.frozen_shares,
+                (position.available_shares + position.frozen_shares) * price,
             )
+            for column, value in zip(position_columns.values(), row_values):
+                column.append(value)
 
     order_audit = pd.DataFrame(order_rows)
     failed = (
@@ -545,7 +549,9 @@ def simulate_ashare_target_weights(
     return AShareExecutionSimulationResult(
         nav=pd.Series(dict(nav_rows), name="nav").sort_index(),
         order_audit=order_audit,
-        position_history=pd.DataFrame(position_rows),
+        position_history=(
+            pd.DataFrame(position_columns) if position_columns["symbol"] else pd.DataFrame()
+        ),
         failed_order_audit=failed.reset_index(drop=True),
         skipped_order_audit=pd.DataFrame(skipped_rows),
         risk_events=risk_events,
