@@ -122,6 +122,34 @@ def test_the_budget_reserves_the_day_nav_differencing_consumes():
     assert required_oos_days(5, 5) == 11
 
 
+def test_the_longest_blended_horizon_is_part_of_the_budget():
+    """The labels of the last selection days must not end inside the holdout."""
+    from quantagent.portfolio.multi_horizon_blender import blended_horizons
+
+    def purge(horizons, method):
+        return max(blended_horizons(horizons, method=method, primary_horizon=5))
+
+    assert required_oos_days(80, 20, purge((1, 5, 20), "adaptive_oos")) == 121
+    assert required_oos_days(80, 20, purge((1, 5, 20, 60, 120, 126), "balanced")) == 227
+    assert required_oos_days(80, 20, purge((1, 5, 20), "primary_only")) == 106
+    assert purge((1, 5, 20, 252), "balanced") == 20  # the preset gives 252 no weight
+    blocked = _blocked(requested_splits=5, achievable_splits=5, achievable_oos_days=100, purge_days=20)
+    assert blocked.metrics["minimumSplits"] == 7
+    assert "purge 20" in blocked.summary()
+
+
+def test_the_default_full_run_can_satisfy_its_own_protocol():
+    """Four folds of 20 days could never carry 80 selection and 20 holdout days."""
+    import inspect
+
+    from quantagent.cli.v7_train import run_full_real_training_v7
+
+    default = {n: p.default.default for n, p in inspect.signature(run_full_real_training_v7).parameters.items()}
+    assert (default["selection_min_oos_days"], default["selection_min_holdout_days"]) == (80, 20)
+    longest = max(int(h) for h in default["horizons"].split(","))
+    assert default["n_splits"] * default["valid_size_days"] >= required_oos_days(80, 20, longest)
+
+
 def test_the_preflight_plan_agrees_with_the_verdict_it_raises():
     """The blocked message quotes the same fold count the splitter would use."""
     cfg = WalkForwardSplitConfig(

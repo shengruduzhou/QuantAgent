@@ -16,6 +16,10 @@ exist (and grown by RETRAIN_STEP since the last train), it AUTOMATICALLY:
 Status  -> runtime/reports/intraday_dot_ev_fundflow/status.json
 Verdict -> runtime/reports/intraday_dot_ev_fundflow/verdict_{days}d.json
 
+Days inside a blinded period (configs/quarantined_windows.json) do not count and
+are never trained on. When only such days are left the monitor stops as blocked
+(exit 4): the feed is forward-only, so waiting does not add clean days.
+
 This is the "持续监控直到找到最大超额" loop: it surfaces the max-excess result
 the moment the data is sufficient, without manual intervention.
 """
@@ -27,12 +31,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import clip_to_clean_dates, excluded_windows_record
 from quantagent.execution.intraday_features import (
     CAUSAL_INTRADAY_FEATURE_COLUMNS, FUNDFLOW_FEATURE_COLUMNS,
 )
 from quantagent.research.intraday_dot_ev_backtest import (
     EVBacktestConfig, build_book_minute_panel, build_feature_label_table,
 )
+from quantagent.research.verdict import block_insufficient_clean_dates, run_script
 from quantagent.training.do_t_models import train_do_t_models, predict_model_signals
 
 FF_DIR = Path("runtime/data/v7/silver/fundflow_minute")
@@ -93,9 +99,24 @@ def main() -> int:
                             "note": "no fund-flow collected yet; run collect_eastmoney_fundflow_minute.py daily after close"}
         (OUT / "status.json").write_text(json.dumps(status, ensure_ascii=False, indent=2))
         print(json.dumps(status, ensure_ascii=False)); return 0
+    collected = sorted(ff["trade_date"].dropna().unique())
+    ff = clip_to_clean_dates(ff)
     dates = sorted(ff["trade_date"].dropna().unique())
     days = len(dates)
+    if days < min(MIN_DAYS, len(collected)):
+        shortfall = (
+            f"{days} of the {len(collected)} collected fund-flow days "
+            f"({pd.Timestamp(collected[0]).date()}..{pd.Timestamp(collected[-1]).date()}) are clean, {MIN_DAYS} are needed"
+        )
+        status = {"fundflow_days": days, "ready": False, "min_days": MIN_DAYS, "note": shortfall,
+                  "excluded_windows": excluded_windows_record()}
+        (OUT / "status.json").write_text(json.dumps(status, ensure_ascii=False, indent=2))
+        raise block_insufficient_clean_dates(
+            stage="intraday_dot_ev_fundflow", shortfall=shortfall,
+            windows=excluded_windows_record(), output_dir=OUT,
+        )
     status = {"fundflow_days": days, "ready": days >= MIN_DAYS, "min_days": MIN_DAYS,
+              "excluded_windows": excluded_windows_record(),
               "date_range": [str(pd.Timestamp(dates[0]).date()), str(pd.Timestamp(dates[-1]).date())],
               "symbols": int(ff["symbol"].nunique()),
               "symbol_days": int(ff.drop_duplicates(["symbol", "trade_date"]).shape[0])}
@@ -145,4 +166,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))

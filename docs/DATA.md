@@ -179,6 +179,10 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `same_close_t_to_close_t_plus_h_v1`（delay0）。两种 delay-1 id 不同，不会被静默混用。`build-labels-v7` 无默认值必须显式选择；数据集构建器等消费者拒绝无戳
   （仅 `--allow-legacy-unstamped-labels` 放行并记 legacy）与混用。旧 `runtime/data/gold/full_universe/labels.parquet` 无戳
   （列推断为 delay-0），默认会被拒绝；r29 认证标签已带戳。
+- **标签结束日**：`label_end_{h}d` = 该标签最后读取价格的日期。没有它就不能证明标签不读隔离窗，训练与选择入口以
+  “已阻止”停止（不删除标签：被删的正是转 ST/退市股票最后的亏损）。gold 写入器与 `build-labels-v7` 直接写出；
+  早于此列的认证构建由 `scripts/issue_label_end_dates.py` 从原始日线另发 `label_end_dates.parquet`（只有日期，
+  清单绑定源文件哈希，认证文件不改），读取统一走 `label_contract.read_labelled` / `attach_label_ends`。
 
 ## 2. 训练数据集 schema
 

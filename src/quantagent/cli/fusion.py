@@ -30,10 +30,12 @@ import pandas as pd
 import typer
 
 from quantagent.cli._utils import app, default_reports_root
+from quantagent.data.label_contract import LabelConventionError, label_horizon, read_labelled
 from quantagent.research.foundation_gates import (
     evaluate_research_gates,
     fusion_statistical_evidence,
 )
+from quantagent.research.verdict import verdicts_in
 from quantagent.research.trial_ledger import (
     FAMILY_NONLINEAR_FUSION,
     TrialLedger,
@@ -54,12 +56,6 @@ _LEAKAGE_FACTOR_NAME = re.compile(
     r"^(?:forward[_-]?return(?:s)?(?:_|$)|future[_-]?return(?:s)?(?:_|$)|label(?:_|$)|target(?:_|$)|y(?:_|$))",
     re.IGNORECASE,
 )
-
-
-def _read_panel(path: Path) -> pd.DataFrame:
-    if path.suffix.lower() == ".csv":
-        return pd.read_csv(path)
-    return pd.read_parquet(path)
 
 
 def _resolve_forward_column(frame: pd.DataFrame, requested: str) -> str:
@@ -177,7 +173,10 @@ def search_factor_fusion(
     factor_names: str = typer.Option(..., help="comma-separated factor column names"),
     output_dir: Path = typer.Option(default_reports_root() / "fusion" / "search"),
     forward_column: str = typer.Option("forward_return"),
-    horizon_days: int = typer.Option(5, min=1, max=252),
+    horizon_days: Optional[int] = typer.Option(
+        None, min=1, max=252,
+        help="Label horizon in sessions. Taken from the forward column's name; needed only when it has no number.",
+    ),
     top_k: int = typer.Option(30, min=1, max=500),
     n_folds: int = typer.Option(4, min=1, max=12),
     embargo_days: int = typer.Option(5, min=0, max=120),
@@ -219,9 +218,16 @@ def search_factor_fusion(
         raise typer.BadParameter("factor_names resolved to an empty list")
     _validate_factor_names_for_leakage(names)
 
-    factor_panel = _read_panel(factor_panel_path)
-    forward_panel = _read_panel(forward_returns_path)
+    factor_panel = read_labelled(factor_panel_path)
+    forward_panel = read_labelled(forward_returns_path)
     resolved_column = _resolve_forward_column(forward_panel, forward_column)
+    try:
+        horizon_days = label_horizon(resolved_column, horizon_days)
+    except LabelConventionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    # The one label that is searched, with the dates on which it ends.
+    used = ("trade_date", "symbol", resolved_column, f"label_end_{horizon_days}d")
+    forward_panel = forward_panel[[c for c in used if c in forward_panel.columns]]
     forward_panel = forward_panel.rename(columns={resolved_column: "forward_return"})
 
     missing = [name for name in names if name not in factor_panel.columns]
@@ -230,7 +236,7 @@ def search_factor_fusion(
 
     benchmark_returns = None
     if benchmark_path is not None:
-        benchmark_frame = _read_panel(benchmark_path)
+        benchmark_frame = read_labelled(benchmark_path)
         if "trade_date" not in benchmark_frame.columns:
             raise typer.BadParameter("benchmark file must contain a trade_date column")
         value_column = next(
@@ -310,14 +316,15 @@ def search_factor_fusion(
     )
     prior_family_trials = int(ledger_summary["priorFamilyTrials"])
     try:
-        result = run_fusion_search(
-            factor_panel=factor_panel,
-            forward_panel=forward_panel,
-            config=config,
-            benchmark_returns=benchmark_returns,
-            progress=_progress,
-            prior_family_trials=prior_family_trials,
-        )
+        with verdicts_in(output_dir):
+            result = run_fusion_search(
+                factor_panel=factor_panel,
+                forward_panel=forward_panel,
+                config=config,
+                benchmark_returns=benchmark_returns,
+                progress=_progress,
+                prior_family_trials=prior_family_trials,
+            )
     except BaseException as exc:
         try:
             ledger.record_trial(

@@ -10,7 +10,7 @@ the alpha trainer and the live-readiness gates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
@@ -19,13 +19,15 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import clip_to_clean_dates, last_clean_date, windows_near_the_end
 from quantagent.data import label_contract
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.financial_cache import FinancialCacheConfig, FinancialStatementCache
 from quantagent.data.v7_dataset_builder import build_market_features
 from quantagent.data.v7_label_builder import V7_LABEL_HORIZONS
-from quantagent.data.v7_quality_gates import V7DataQualityGateConfig, evaluate_data_quality_gates
+from quantagent.data.v7_quality_gates import COVERAGE_FAILURES, V7DataQualityGateConfig, evaluate_data_quality_gates
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates
 
 
 REQUIRED_ENTITY_COLUMNS: tuple[str, ...] = ("symbol", "trade_date", "available_at")
@@ -94,6 +96,37 @@ class V7TrainingDatasetResult:
     summary: dict[str, object]
 
 
+class TrainingDatasetTooSmall(ValueError):
+    """The requested window holds too few rows, symbols or dates to train on."""
+
+
+def build_clean_v7_training_dataset(
+    config: V7TrainingDatasetConfig, *, stage: str, output_dir: str | Path | None = None
+) -> V7TrainingDatasetResult:
+    """The dataset artifact, built from data dated before the first blinded period.
+
+    Cross-sectional factors and the quality gates see the whole panel, so it is
+    cut before the build. The labels of the last rows can still
+    read a later price: pass the frame through ``exclude_blinded_rows`` too.
+    """
+    cutoff = last_clean_date(None)
+    cut = cutoff is not None and (config.end_date is None or pd.Timestamp(config.end_date) > cutoff)
+    if cut:
+        config = replace(config, end_date=str(cutoff.date()))
+    try:
+        return build_v7_training_dataset_artifact(config)
+    except ResearchRejection as rejection:
+        rejection.output_dir = Path(output_dir) if output_dir is not None else rejection.output_dir
+        raise
+    except TrainingDatasetTooSmall as exc:
+        raise block_insufficient_clean_dates(
+            stage=stage,
+            shortfall=f"dates up to {config.end_date} are not enough: {exc}",
+            windows=windows_near_the_end(load_table(config.market_panel_path)) if cut else [],
+            output_dir=output_dir,
+        ) from exc
+
+
 def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7TrainingDatasetResult:
     if config.allow_synthetic_fallback:
         raise ValueError(
@@ -121,9 +154,15 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
     labels = load_table(config.labels_path, allow_fallback=False)
     if labels is None or labels.empty:
         raise ValueError(f"labels frame is empty: {config.labels_path}")
+    labels = label_contract.attach_label_ends(labels, config.labels_path)
 
     market = _restrict_window(market, config.start_date, config.end_date, config.symbols)
     labels = _restrict_window(labels, config.start_date, config.end_date, config.symbols)
+    if market.empty or labels.empty:
+        raise TrainingDatasetTooSmall(
+            f"no market/label rows between {config.start_date or 'the first date'} and "
+            f"{config.end_date or 'the last date'}"
+        )
     # Force board-aware limit flags for the gold training dataset: the legacy
     # silver panel still carries flat-10% is_limit_up/down, so re-derive them
     # board-aware (main 10 / ChiNext·STAR 20 / BSE 30 / ST 5) here.
@@ -280,7 +319,8 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
     )
     quality_report = quality.to_dict()
     if config.enforce_quality_gates and not quality.passed:
-        raise ValueError(f"V7 training dataset quality gates failed: {quality.failures}")
+        error = TrainingDatasetTooSmall if COVERAGE_FAILURES.issuperset(quality.failures) else ValueError
+        raise error(f"V7 training dataset quality gates failed: {quality.failures}")
 
     output_path = _write_table(dataset, Path(config.output_path))
     schema_path = output_path.with_suffix(".feature_schema.json")
@@ -616,10 +656,11 @@ def _feature_columns(frame: pd.DataFrame, horizons: Iterable[int]) -> list[str]:
     numeric_columns = list(frame.select_dtypes(include=[np.number, bool]).columns)
     forbidden.update(_refused_feature_columns(frame, numeric_columns))
     selected: list[str] = []
+    judged = _rows_that_decide(frame)
     for column in numeric_columns:
         if column in forbidden:
             continue
-        values = pd.to_numeric(frame[column], errors="coerce")
+        values = pd.to_numeric(judged[column], errors="coerce")
         finite = values.replace([np.inf, -np.inf], np.nan).notna()
         if not finite.any():
             continue
@@ -627,6 +668,32 @@ def _feature_columns(frame: pd.DataFrame, horizons: Iterable[int]) -> list[str]:
             continue
         selected.append(column)
     return selected
+
+
+def _rows_that_decide(frame: pd.DataFrame) -> pd.DataFrame:
+    """The rows that say which columns are features: those before the blinded periods.
+
+    A file for daily scoring keeps its recent rows, but how well they are covered
+    must not change what a model may learn from. Only a frame without any clean
+    row, on which nothing can be trained, is judged on all its rows.
+    """
+    clean = clip_to_clean_dates(frame)
+    return frame if clean.empty else clean
+
+
+def _keep_covered_columns(wide: pd.DataFrame, min_finite_ratio: float) -> tuple[pd.DataFrame, list[str], list[str]]:
+    kept: list[str] = []
+    dropped: list[str] = []
+    decides = wide.index.isin(_rows_that_decide(wide[["trade_date"]]).index)
+    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
+        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        judged = values[decides]
+        if float(judged.notna().mean()) >= min_finite_ratio and judged.nunique(dropna=True) > 1:
+            wide[column] = values
+            kept.append(column)
+        else:
+            dropped.append(column)
+    return wide[["trade_date", "symbol", *kept]], kept, dropped
 
 
 def _append_cached_factors(
@@ -661,17 +728,7 @@ def _append_cached_factors(
         wide, on=["trade_date", "symbol"], how="left", validate="one_to_one"
     )
 
-    kept: list[str] = []
-    dropped: list[str] = []
-    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
-        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        finite_ratio = float(values.notna().mean())
-        if finite_ratio >= min_finite_ratio and values.nunique(dropna=True) > 1:
-            wide[column] = values
-            kept.append(column)
-        else:
-            dropped.append(column)
-    wide = wide[["trade_date", "symbol", *kept]]
+    wide, kept, dropped = _keep_covered_columns(wide, min_finite_ratio)
     merged = features.merge(wide, on=["trade_date", "symbol"], how="left")
     return merged, {
         "status": "passed",
@@ -749,17 +806,7 @@ def _append_factor_library(
     wide = features[["trade_date", "symbol"]].drop_duplicates().merge(
         wide, on=["trade_date", "symbol"], how="left", validate="one_to_one"
     )
-    kept = []
-    dropped = []
-    for column in [c for c in wide.columns if c not in {"trade_date", "symbol"}]:
-        values = pd.to_numeric(wide[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
-        finite_ratio = float(values.notna().mean())
-        if finite_ratio >= min_finite_ratio and values.nunique(dropna=True) > 1:
-            wide[column] = values
-            kept.append(column)
-        else:
-            dropped.append(column)
-    wide = wide[["trade_date", "symbol", *kept]]
+    wide, kept, dropped = _keep_covered_columns(wide, min_finite_ratio)
     merged = features.merge(wide, on=["trade_date", "symbol"], how="left")
     return merged, {
         "status": "passed",

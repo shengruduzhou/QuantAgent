@@ -50,14 +50,26 @@
    **该检查没有“已披露的缺口”这条路**：完整性只认 COMPLETE，而 P0-4 预计仍剩 6 只 / 259 个缺口与 70,217 行快照 ST。补不到证据时，
    须由所有者在看到任何业绩之前登记例外，否则永远不能首读。**它也不核对**清单中的合成分数、数据集、特征表与配置哈希、打分用的模型文件，
    以及 19e05f4 之后的候选定义变化；整理期规则（D-F3）就是一处，首读登记必须写明。
-5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH，早已存在）。** 下列入口会在隔离窗或 FRESH 窗上训练、排名或选择，
-   修复前其产物不得用于任何选择：
-   - `run-full-real-training-v7`（工作站任务）：折的终点是数据末日，随后按折结果选 Top-K；数据到 2026-12 时 4 折全在 FRESH 窗。
-   - `train-alpha-v7`、`train-deep-alpha-v7`；`--test-end` 调后时的 `train-v8-deep`；`synthesize-factors-v7 --legacy-ga`。
-   - `scripts/run_factor_research_cycle.py` 与 `_governed`（终点默认当天）、`scripts/evaluate_factor_library_v7.py`（仅当面板起点偏晚）、
-     `scripts/intraday_dot_ev_backtest.py`（工作站任务，默认 2025-09-01→2026-06-12）、`scripts/eval_fundflow_daily_factor.py`、
-     `scripts/intraday_dot_ev_fundflow_monitor.py`（满 25 天后在 FRESH 窗训练；目前 1 天）。
-   修法：统一用 `backtest.quarantine.clean_label_mask`，并用“改写隔离窗价格、结果逐位不变”的测试守住。
+5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH）：代码已修，两轮审计的意见已改，待复审。** 已登记的训练、排名和选择入口
+   先剔除标签触及隔离窗的行，再分折、筛因子、拟合；有值却无法证明结束日的标签使运行停止（结束日文件见 `docs/DATA.md`）；产物记录 `excluded_windows`；干净数据撑不起所要的折数时以“已阻止”（退出码 4）停止，不再静默少折。
+   共用实现在 `backtest/quarantine.py`（`exclude_blinded_rows`、`clip_to_clean_dates`、`last_clean_date`），没有放行开关。
+   - 已覆盖：`run-full-real-training-v7`、`train-alpha-v7`、`train-deep-alpha-v7`、`train-v8-deep`、`synthesize-factors-v7 --legacy-ga`、
+     两个 `run_factor_research_cycle*`、`evaluate_factor_library_v7.py`、三个日内/资金流脚本；审计未列出的 RL 奖励消融和 FT 折续跑也已修。
+   - 守护测试：`tests/test_blinded_data_never_trains.py`（改写隔离窗价格与标签，结果逐位不变）、
+     `tests/test_every_training_entry_point_excludes_blinded_data.py`（新入口不登记就失败）。
+   - **干净只表示不在隔离窗内，不表示未见过**：2024-07→2025-08 是 SEARCH 段，已被多轮研究用于选择，其结果是 `searched_validation`，
+     不是 `clean_oos`；试验数须按族累计。
+   - **旧产物仍不得用于选择**（都读到了隔离窗）：`runtime/` 下的 `reports/{v89_closed_loop,intraday_dot_*,dot_selective*,board_chase,llm_validation,monthly}`、
+     `stage6_*`（末折最晚到 2026-05-07，`stage6_policy_search_v89ens`）、`stage7_longshort_spread`、`stage7_riskcontrolled_beta`、
+     `stage8_sector_rotation`、`stage13`、`models/{v88_rl_overlay,v88_rl_pit*}`、`state/factor_loop_memory_v89.jsonl`。
+     没有当前 `excluded_windows` 记录的指标文件、因子定义和因子记忆，程序拒绝重判或沿用；旧记忆里的表达式只算“已试过”。
+   - 仍不检查：预先算好的宽因子表（`--cached-factors-path`）里由旧搜索合成的列、`predict-alpha-v7` 使用的旧模型。
+     `run_walk_forward_deep_training`（没有命令调用）用它要报告的那一折做早停，启用前须另切验证段。
+     策略页的提交前检查（`services/quant_api/services/strategies.py`）还没有把缝隙的清除天数算进去。
+   - 未修：工作台打法 13–15（`services/quant_api/services/market_playbooks*.py`）在最近行情上显示 rank-IC 与参数敏感性，落在 FRESH 窗；
+     是否下架或截断要与工作台改写一起决定。
+   - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
+     全在 FRESH 窗，现在每次都拒绝运行；`intraday_dot_ev_backtest.py` 的默认持仓从 2026-01-05 开始，默认日期同样拒绝。
 
 ## P1 — 研究有效性 / Research validity
 

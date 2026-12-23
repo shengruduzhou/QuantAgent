@@ -35,9 +35,15 @@ import numpy as np
 import pandas as pd
 import typer
 
-from quantagent.backtest.quarantine import excluded_windows_record
+from quantagent.backtest.quarantine import (
+    clip_to_clean_dates,
+    exclude_blinded_rows,
+    excluded_windows_record,
+    records_every_window,
+)
 from quantagent.cli._utils import app
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
+from quantagent.research.verdict import block_insufficient_clean_dates
 
 
 # ---------------------------------------------------------------------------
@@ -143,10 +149,10 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    excluded = [list(map(str, w)) for w in payload.get("quarantined_windows_excluded") or []]
-    if missing := [w for w in excluded_windows_record() if w not in excluded]:
+    if not records_every_window(payload.get("quarantined_windows_excluded")):
         raise RuntimeError(
-            f"{path} does not record that its factors were judged without the quarantined windows {missing}"
+            f"{path} does not record that its factors were judged without the quarantined windows "
+            f"{excluded_windows_record()}"
         )
     key = _JUDGMENT_HORIZON_KEY.get(horizon_class)
     items = payload.get(key, []) if key else []
@@ -660,6 +666,7 @@ def train_v8_deep(
         "learning_rate": learning_rate,
         "regime_filter": regime_filter, "regime_min_rows": regime_min_rows,
         "require_gpu": require_gpu, "gpu_probe": gpu_info,
+        "excluded_windows": excluded_windows_record(),
     }, indent=2, default=str), encoding="utf-8")
 
     # ── 1. Load + filter dataset ───────────────────────────────────────
@@ -705,11 +712,37 @@ def train_v8_deep(
     df["trade_date"] = pd.to_datetime(df["trade_date"], errors="coerce")
     df = df[(df["trade_date"] >= pd.Timestamp(train_start))
             & (df["trade_date"] <= pd.Timestamp(test_end))].reset_index(drop=True)
-    session_dates = pd.DatetimeIndex(sorted(df["trade_date"].dropna().unique()))
     typer.echo(f"[{_ts()}] after date filter rows={len(df)}")
     if df.empty:
         typer.echo("[fatal] no rows after filtering", err=True)
         raise typer.Exit(code=1)
+    # Before the split, the feature choice and the fit. The test window ends
+    # with the last clean label, so its backtest cannot trade in a blinded period.
+    # A stock whose own exit slides into the period (a suspension nobody could know
+    # of at the close) loses its label, not its row: it is scored like any other.
+    supplied = df[["symbol", "trade_date", label_col, label_end_col]]
+    clean = exclude_blinded_rows(supplied, stage="deep_training", horizons=(primary_horizon,), output_dir=output_dir)
+    excluded_rows = len(supplied) - len(clean)
+    if clean is not supplied:
+        last_clean = clean.loc[clean[label_col].notna(), "trade_date"].max()
+        df[label_col] = clean[label_col].reindex(df.index)
+        df = df[df["trade_date"] <= last_clean].reset_index(drop=True)
+        typer.echo(f"[{_ts()}] {excluded_rows} rows have no label clear of the blinded periods; "
+                   f"requested end {test_end}, last usable date {last_clean.date()}")
+    session_dates = pd.DatetimeIndex(sorted(df["trade_date"].dropna().unique()))
+
+    def stop(exc: ValueError) -> Exception:
+        """Too little data is a blocked run when blinded rows were left out."""
+        if excluded_rows:
+            return block_insufficient_clean_dates(
+                stage="deep_training",
+                shortfall=f"{exc}; usable dates {session_dates.min().date()}..{session_dates.max().date()}",
+                windows=excluded_windows_record(),
+                output_dir=output_dir,
+            )
+        typer.echo(f"[fatal] {exc}", err=True)
+        return typer.Exit(code=1)
+
     if regime_filter:
         from quantagent.risk.regime_family import compute_regime_family
 
@@ -721,7 +754,7 @@ def train_v8_deep(
             (regime_panel["trade_date"] >= pd.Timestamp(train_start) - pd.Timedelta(days=260))
             & (regime_panel["trade_date"] <= pd.Timestamp(test_end))
         ]
-        regime_by_date = compute_regime_family(regime_panel)
+        regime_by_date = compute_regime_family(clip_to_clean_dates(regime_panel))
         before = len(df)
         try:
             df = _filter_by_regime_dates(
@@ -731,8 +764,7 @@ def train_v8_deep(
                 min_rows=regime_min_rows,
             )
         except ValueError as exc:
-            typer.echo(f"[fatal] {exc}", err=True)
-            raise typer.Exit(code=1) from exc
+            raise stop(exc) from exc
         typer.echo(
             f"[{_ts()}] after regime filter rows={len(df)} "
             f"({len(df) / max(1, before):.1%} of date-filtered rows)"
@@ -762,8 +794,8 @@ def train_v8_deep(
             session_dates=session_dates,
         )
     except ValueError as exc:
-        typer.echo(f"[fatal] {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        raise stop(exc) from exc
+    split_manifest["excluded_windows"] = excluded_windows_record()
     (output_dir / "split_manifest.json").write_text(
         json.dumps(split_manifest, ensure_ascii=False, indent=2, sort_keys=True),
         encoding="utf-8",
@@ -889,6 +921,7 @@ def train_v8_deep(
     typer.echo(f"[{_ts()}] strict backtest {bt_oos_start} → {bt_oos_end}")
     panel = pd.read_parquet(silver_panel_path)
     panel["trade_date"] = pd.to_datetime(panel["trade_date"], errors="coerce").dt.normalize()
+    panel = clip_to_clean_dates(panel)
     market_sessions = pd.DatetimeIndex(sorted(panel["trade_date"].dropna().unique()))
     later_sessions = market_sessions[market_sessions > pd.Timestamp(bt_oos_end).normalize()]
     if later_sessions.empty:

@@ -29,7 +29,7 @@ from typing import Callable, Sequence
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import exclude_blinded_label, excluded_windows_record
 
 from quantagent.fusion.evaluation import SegmentEvaluation, evaluate_blend
 from quantagent.fusion.frontier import (
@@ -44,6 +44,7 @@ from quantagent.fusion.robustness import (
     search_pbo,
 )
 from quantagent.fusion.schemes import SchemeSpec, build_scheme_specs, derive_weights
+from quantagent.research.verdict import block_insufficient_clean_dates
 from quantagent.optimization.ga_weight_optimizer import (
     WalkForwardConfig,
     purged_walk_forward_splits,
@@ -301,17 +302,17 @@ def run_fusion_search(
     # Every fold here is a selection decision. Rows whose label window touches a
     # quarantined window are removed before folds are formed (Round 31 Q-F02:
     # test folds used to start inside the burned holdout).
-    clean = clean_label_mask(
-        forwards["trade_date"], horizon_sessions=config.horizon_days, symbols=forwards["symbol"]
-    )
-    forwards = forwards.loc[clean.to_numpy()].reset_index(drop=True)
+    forwards = exclude_blinded_label(
+        forwards, "forward_return", horizon=config.horizon_days, stage="factor_fusion"
+    ).reset_index(drop=True)
     clean_keys = pd.MultiIndex.from_frame(forwards[["trade_date", "symbol"]])
     factor_keys = pd.MultiIndex.from_frame(factors[["trade_date", "symbol"]])
     factors = factors.loc[factor_keys.isin(clean_keys)].reset_index(drop=True)
     if factors.empty:
-        raise ValueError(
-            "no factor rows remain after removing label windows that touch a quarantined "
-            "window (configs/quarantined_windows.json)"
+        raise block_insufficient_clean_dates(
+            stage="factor_fusion",
+            shortfall="no factor row has a label outside the quarantined windows",
+            windows=excluded_windows_record(),
         )
     missing = [name for name in config.factor_names if name not in factors.columns]
     if missing:
