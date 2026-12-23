@@ -12,16 +12,18 @@
 # snapshot or name fetch is tolerated (the register runs on what it has); a
 # failed crawl or publish aborts and leaves the previous table in place, whose
 # as-of date then stops short of new sessions, so the catch-up fails closed.
+# Exit 75: one of the four steps that ask a site failed; asking again later can
+# help. A failed build or publish will not go away by itself.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-AI_quant_venv/bin/python3}
 C=runtime/data/u0/pit/_st_announcements
 END=$(TZ=Asia/Shanghai date +%F)
 echo "=== ST register refresh start $(date -Is) end=$END ==="
-$PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END"
-$PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END"
-$PY scripts/u0_st_announcements.py pdf --cache "$C"
-$PY scripts/u0_st_announcements.py refresh-szse --cache "$C"
+$PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END" || exit 75
+$PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END" || exit 75
+$PY scripts/u0_st_announcements.py pdf --cache "$C" || exit 75
+$PY scripts/u0_st_announcements.py refresh-szse --cache "$C" || exit 75
 $PY scripts/u0_st_announcements.py build --cache "$C"
 $PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
 $PY scripts/u0_st_forward.py company-names --mode production \

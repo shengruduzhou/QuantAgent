@@ -138,6 +138,26 @@ def built_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     return registry_module.build()
 
 
+@pytest.mark.parametrize("damage", ['{"record_ha', "null", '{"kind": "daily_run"}'])
+def test_a_damaged_ledger_invalidates_the_days_and_an_earlier_certificate(
+        built_registry: dict, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    monkeypatch.setattr(registry_module, "REQUIRED_DAYS", 1)
+    monkeypatch.setattr(sys, "argv", ["shadow_day_registry.py", "--quiet"])
+    assert built_registry["valid_dates"] == ["2026-07-21"] and registry_module.main() == 0
+    certificate = registry_module.ROOT / "shadow_test_certificate.json"
+    assert json.loads(certificate.read_text())["decision"] == "FROZEN_BLIND_PAPER_ACTIVE"
+    with registry_module.LEDGER.open("a") as ledger:
+        ledger.write(damage)
+    torn = registry_module.build()
+    assert not torn["ledger_chain_valid"] and torn["valid_dates"] == []
+    assert "ledger_chain_invalid" in torn["days"][0]["invalid_reason"]
+    # the lost line may have been the record of an early unblinding
+    assert len(torn["unblind_or_nonroutine_accesses"]) == (0 if "daily_run" in damage else 1)
+    assert registry_module.main() == 0
+    assert json.loads(certificate.read_text())["decision"] == "FROZEN_BLIND_PAPER_NOT_READY_LEDGER"
+    assert "BROKEN" in (registry_module.ROOT / "shadow_test_report.md").read_text()
+
+
 def test_partial_staged_is_not_a_failure():
     """A bounded top-up that ran out of budget must not invalidate a T-1 day."""
     assert "PARTIAL_STAGED" in OK_DATA and "OK" in OK_DATA
