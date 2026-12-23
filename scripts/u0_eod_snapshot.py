@@ -127,11 +127,14 @@ def _names_shown(evidence: Path, written_ns: int) -> frozenset[str]:
     return frozenset(load_published(pd.Timestamp(evidence.parent.name))[1]["symbol"])
 
 
-def live_before(session: pd.Timestamp) -> set[str]:
-    """Every name in an evidence table published for an earlier session, not only the last one:
-    a name lost two evenings running is missing from that."""
-    tables = [_root() / "published" / f"{d.date()}" / FILES[1] for d in published_sessions() if d < session]
-    return set().union(*(_names_shown(path, path.stat().st_mtime_ns) for path in tables))
+def live_before(session: pd.Timestamp) -> tuple[set[str], list[str]]:
+    """(every name in an evidence table published for an earlier session, those sessions).
+
+    Not only the last table: a name lost two evenings running is missing from that.
+    """
+    days = [str(d.date()) for d in published_sessions() if d < session]
+    tables = [_root() / "published" / day / FILES[1] for day in days]
+    return set().union(*(_names_shown(path, path.stat().st_mtime_ns) for path in tables)), days
 
 
 def instrument_lists() -> list[tuple[pd.Timestamp, Path]]:
@@ -472,11 +475,14 @@ def measure(session: pd.Timestamp, staging: Path) -> dict:
     bars = bars[bars["symbol"].isin(asked)]
     gone = {s for s, day in delisting_dates().items() if day <= session}
     instruments, list_name = closing_instrument_list(session, open_sessions())
+    seen, tables = live_before(session)
     result = eod_reconcile.reconcile_session(
         *load_published(session), bars, asked, instruments=instruments,
-        missing=missing_live(session), live_before=live_before(session), delisted=gone,
+        missing=missing_live(session), live_before=seen, delisted=gone,
         register={suffix: names - gone for suffix, names in halt_register(session).items()})
-    return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name, "snapshot_sha256": published_hash(session)}
+    # The tables searched are named, so one that disappears later is noticed when this is measured again.
+    return {**result, "fetched_too_early": sorted(set(answered.index) - asked), "bars": str(staging), "instrument_list": list_name,
+            "earlier_tables": tables, "snapshot_sha256": published_hash(session)}
 
 
 def measure_again(entry: dict) -> dict | None:
