@@ -91,12 +91,14 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   「当日成交量 > 当日有效总股本」在该面板命中 154 行：上述 4 行、北交所 2020-07→2021-11 簇内 71 行、
   沪市 10 只老股 1991–1993 年 79 行。
 
-### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD3，2026-12-23）
+### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD4，2026-12-23）
 
 - **快照**：`scripts/u0_eod_snapshot.py capture`，腾讯 `qt.gtimg.cn` 每请求 400 只，全市场约 16 个请求、9 秒。
   产物 `u0/eod_snapshots/published/<交易日>/{daily_bars,security_evidence}.parquet + manifest.json`，发布后不可变，
   重跑只校验哈希。原始响应**先**存 `captures/<交易日>/<时刻>/` 再判断；一个批次失败不影响其余批次，沉默的代码再问一次。
-  600 秒后不再发起请求（cron 在 900 秒强制结束）：先存已得到的应答，再按完整率判定，拒绝记录写明未问的代码数。
+  600 秒后不再发起请求，单个请求至多等 120 秒（cron 在 900 秒强制结束）：先存已得到的应答，再判定。
+- **有请求未得到回答即拒绝**，即使完整率达标：发布后不可变，留下的缺口补不上；拒绝则当晚再跑一次仍可成功。第二轮提问
+  得到回答的请求不算失败，列入 `healed_requests`。两者随原始应答保存，`--from-raw` 沿用。
 - **拒绝发布**（`refused/*.json` 列出全部原因，程序崩溃也留记录）：非当日或 16:20 CST 之前采集；行情时间戳不在当日 15:30
   之后；完整率 < 99.5% 或任一板块 < 98%（一个丢失的批次 = 7%，整个北交所 = 6%）；任一（响应, 板块）的成交量单位无法由
   `amount/volume ∈ [low, high]` 证明；重复字段互相矛盾（版式变化）；标的清单早于上一交易日；上一发布日文件损坏。
@@ -117,14 +119,20 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **证据表**另有当日简称/ST 前缀、涨跌停价、流通/总股本（与公布市值不符则留空）。`available_at` = 采集时刻：
   2026-12-22 有 6 只的股本在 18:03 与 23:40 之间改变。读取者用 `eod_snapshot.known_at(frame, 决策时刻)`，不按 `trade_date` 连接。
 - **昨收**须等于涨跌停价的中点（差 ≤ 0.01 元）：不符者以 `SUSPECT` 发布并使当日对账不通过；无涨跌停价者列入
-  `limits_unchecked`。两家涨跌停价一致本身**不能**证明昨收正确（ENG_EOD2 的缺口）。
-- **对账**：`docs/research/preregistrations/ENG_EOD3_preregistration.md`（取代 ENG_EOD2）：连续 20 个交易日全量通过才
+  `limits_unchecked`，对账时改与 TickFlow 上一根有成交的收盘价比较，不等为不通过，无可比者当日不算全量。
+  两家涨跌停价一致本身**不能**证明昨收正确（ENG_EOD2 的缺口）。
+- **对账**：`docs/research/preregistrations/ENG_EOD4_preregistration.md`（取代 ENG_EOD3）：连续 20 个交易日全量通过才
   `ACCEPTED`，其后任一日不通过或缺日立即终止。状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同（`u0_eod_snapshot.py status`）。
   其后补取的证券会改变重新对账的结果，因此同一日后来的全量通过取代先前的通过；不通过永久有效。
   即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，
   并逐只写 `SourceBoundary`。20 日全过只说明日失败率 < 13.9%，且一致只证明忠实复制，不证明两家共同的上游正确。
   `status` 另给出最近一次对账的交易日；落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。
-  台账中有写了一半的行时状态为 `LEDGER_DAMAGED`（退出码 5），任何交易日都不准入，直到人工核对修复；程序不改写该行。
+  **上市首日**：TickFlow 清单要到下一交易日 05:00 CST 才列出新股，当晚的采集无从得知。收盘清单注明当日上市、TickFlow 此前无成交、
+  采集也没有问过的证券列入 `first_day_only_in_tickflow`，不算不通过；面板的首日 K 线取自 TickFlow。其余只有 TickFlow 有的一律不通过。
+  **起算日**：2026-12-22 永远不可能是全量日（收盘后至 12-23 09:00 CST 之间没有取得标的清单）。2026-12-23 只是最早可能的起点：
+  还需要 12-24 09:00 CST 之前取得的清单，以及深交所停牌登记读到 12-23 当日；该登记现有九个月未读，每次运行读三个月，
+  读到之前任何一日都不是全量，读到之后可重新对账补上。
+  台账中有写了一半或不是对账记录的行时状态为 `LEDGER_DAMAGED`（退出码 5），任何交易日都不准入，直到人工核对修复；程序不改写该行。
 - **健康记录**：`eod_snapshot` 检查列出最近五个交易日中缺失的快照与拒绝原因（WARN；错过的收盘无法补采）。
 - **U0 续接**：`scripts/u0_extend_panel.py fetch|assemble`，TickFlow 每只一个请求、所有窗口合计 ≤ 8 次/分钟（全局锁）、
   工作日 05:45–13:10 JST 让出配额、可续跑；401/403 停止整次运行，不把证券标为失败。每只证券从**自己的**最后一根认证 bar
