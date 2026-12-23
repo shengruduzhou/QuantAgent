@@ -294,6 +294,7 @@ def rebind_repo(root: Path) -> None:
     """Point every catch-up path at another checkout's runtime (read side)."""
     cu.PANEL = root / "runtime/data/v7/silver/market_panel/market_panel.parquet"
     cu.STAGING = cu.PANEL.parent / "_staging_catchup"
+    cu.SUPERVISOR_LOCK = root / "runtime/paper/fresh_blind/.catchup_supervisor.lock"
     cu.CALENDAR = root / "runtime/data/u0/pit/trading_calendar.parquet"
     cu.MASTER = root / "runtime/data/u0/security_master.parquet"
     pit = root / "runtime/data/u0/pit"
@@ -345,7 +346,7 @@ def main() -> int:
     calendar = pd.read_parquet(cu.CALENDAR)
     halts, _ = load_suspension_evidence(cu.SUSPENSION_DIRS)
     plan, report = plan_backfill(panel, master, delistings, calendar, evidence.frame)
-    report.update({"mode": "plan", "panel_sha256": _sha(cu.PANEL),
+    report.update({"mode": "plan", "limit_rule": cu.window_limit_rule(), "panel_sha256": _sha(cu.PANEL),
                    "generated_at": datetime.now(timezone.utc).isoformat()})
     staging = Path(args.staging)
     if args.fetch:

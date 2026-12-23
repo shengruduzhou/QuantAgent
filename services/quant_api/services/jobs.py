@@ -848,10 +848,8 @@ COMMANDS: dict[str, dict[str, Any]] = {
     "build-full-universe-gold": {
         "type": "data",
         # The builder that produced the certified r29 artifact (its manifest's
-        # rebuild_command). The older scripts/build_full_universe_gold.py has no
-        # execution panel and could not reproduce it (Round 31 D-06). An
-        # explicit output is required so a web run never overwrites a
-        # certified directory by default.
+        # rebuild_command). An explicit output is required so a web run never
+        # overwrites a certified directory by default.
         "entrypoint": "scripts/build_u0_full_universe_gold.py",
         "required": {"output"},
         "allowed": {"output", "max_symbols", "start_date", "end_date", "adjustment",

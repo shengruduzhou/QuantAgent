@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from quantagent.cli import app
-import quantagent.cli.v7_train as v7_train
+import quantagent.cli.v7_data as v7_data
 from quantagent.data.providers.base import ProviderRequest, ProviderUnavailable
 from quantagent.data.providers.qlib_provider import QlibProvider
 
@@ -34,7 +34,7 @@ def qlib_bundle(monkeypatch, tmp_path):
 
     monkeypatch.setitem(sys.modules, "qlib", SimpleNamespace(init=lambda **kwargs: None))
     monkeypatch.setitem(sys.modules, "qlib.data", SimpleNamespace(D=SimpleNamespace(features=features)))
-    monkeypatch.setattr(v7_train, "default_v7_lake_root", lambda: tmp_path / "lake")
+    monkeypatch.setattr(v7_data, "default_v7_lake_root", lambda: tmp_path / "lake")
     return bundle, calls
 
 
@@ -50,23 +50,22 @@ def test_check_qlib_reads_verified_fields(qlib_bundle):
     assert calls[0]["fields"][-1] == "$turnover_raw_cny"
 
 
-def test_auto_train_bootstrap_restores_raw_values_before_training(qlib_bundle, monkeypatch):
+def test_market_panel_bootstrap_restores_raw_values(qlib_bundle, tmp_path):
     bundle, calls = qlib_bundle
-    training = {}
-    monkeypatch.setattr(v7_train, "run_full_real_training_v7", lambda **kwargs: training.update(kwargs))
+    output = tmp_path / "out"
     result = CliRunner().invoke(app, [
-        "auto-train-v7", "--provider-uri", str(bundle), "--symbols", "600000.SH",
-        "--horizons", "1", "--raw-amount-field", "turnover_raw_cny",
+        "build-market-panel-v7", "--provider-uri", str(bundle), "--symbols", "600000.SH",
+        "--start-date", "2024-01-02", "--end-date", "2024-01-11", "--output-root", str(output),
+        "--raw-amount-field", "turnover_raw_cny",
         "--volume-scale-to-shares", "100",
     ])
     assert result.exit_code == 0, (result.output, result.exception)
     assert calls[0]["fields"][-1] == "$turnover_raw_cny"
-    market = pd.read_parquet(training["market_panel_path"])
+    market = pd.read_parquet(next(output.rglob("*.parquet")))
     assert market["close"].tolist() == [10.] * 8
     assert market["volume"].tolist() == [10000.] * 8
     assert market["amount"].tolist() == [100000.] * 8
-    assert training["labels_path"].exists()
-    config = json.loads(result.stdout)["stages"]["market"]["config"]
+    config = json.loads(result.stdout)["config"]
     assert config["raw_amount_field"] == "turnover_raw_cny"
     assert config["volume_scale_to_shares"] == 100.
 
@@ -78,11 +77,9 @@ def test_auto_train_bootstrap_restores_raw_values_before_training(qlib_bundle, m
     ["--raw-amount-field", "turnover_raw_cny", "--volume-scale-to-shares", "inf"],
     ["--raw-amount-field", "turnover_raw_cny", "--volume-scale-to-shares", "0"],
 ])
-@pytest.mark.parametrize("command", ["check-qlib-v7", "build-market-panel-v7", "auto-train-v7"])
-def test_cli_invalid_contract_cannot_read_or_train(qlib_bundle, monkeypatch, command, options):
+@pytest.mark.parametrize("command", ["check-qlib-v7", "build-market-panel-v7"])
+def test_cli_invalid_contract_cannot_read(qlib_bundle, monkeypatch, command, options):
     bundle, calls = qlib_bundle
-    training = []
-    monkeypatch.setattr(v7_train, "run_full_real_training_v7", lambda **kwargs: training.append(kwargs))
     args = [command, "--provider-uri", str(bundle), "--symbols", "600000.SH", *options]
     if command == "build-market-panel-v7":
         args += ["--start-date", "2024-01-02", "--end-date", "2024-01-11"]
@@ -93,7 +90,6 @@ def test_cli_invalid_contract_cannot_read_or_train(qlib_bundle, monkeypatch, com
         assert result.exit_code != 0
     assert "raw_amount_field" in result.output or "volume_scale_to_shares" in result.output
     assert calls == []
-    assert training == []
 
 
 @pytest.mark.parametrize("field, scale", [

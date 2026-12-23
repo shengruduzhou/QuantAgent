@@ -38,7 +38,8 @@ def _calendar(health, last="2027-12-31", quality="OK", **manifest):
     days = pd.bdate_range("2026-12-01", last).difference([pd.Timestamp("2027-01-01")])
     pd.DataFrame({"trade_date": days, "is_open": True, "quality_status": [
         "OK" if d.year == 2026 else quality for d in days]}).to_parquet(health.PIT / "trading_calendar.parquet")
-    (health.PIT / "trading_calendar_manifest.json").write_text(json.dumps(manifest))
+    (health.PIT / "trading_calendar_manifest.json").write_text(
+        json.dumps({"rows": len(days), **manifest}))
 
 
 def _record(day, order="OK", candidates=None, failed=0):
@@ -67,6 +68,16 @@ def test_calendar_conflict_and_overdue_confirmation(health) -> None:
     assert late["status"] == "WARN" and "CALENDAR_PROVISIONAL" in late["detail"][0]
     (health.PIT / "trading_calendar.parquet").unlink()
     assert health.calendar_check(TODAY)[0]["status"] == "FAIL"
+
+
+def test_a_calendar_without_its_manifest_is_not_ok(health) -> None:
+    _calendar(health)
+    assert health.calendar_check(TODAY)[0]["status"] == "OK"
+    path = health.PIT / "trading_calendar_manifest.json"
+    for text in ("{}", "", None):
+        path.unlink() if text is None else path.write_text(text)
+        one, _ = health.calendar_check(TODAY)
+        assert one["status"] == "WARN" and "CALENDAR_MANIFEST_MISSING" in one["detail"][0]
 
 
 def test_candidates_report_their_own_blockers_and_streaks(health) -> None:
@@ -157,9 +168,41 @@ def test_a_refused_delisting_refresh_records_the_age_of_the_table_in_force(
     assert code == 0 and manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
     served["sh"] = ["600001"]
     code, manifest = run("2026-12-22T00:00:00+00:00")
-    assert code != 0 and manifest["refused"]
+    assert code != 0 and "600002.SH@2020-01-02 missing" in manifest["refused"]
     assert manifest["accepted_at"] == "2026-12-01T00:00:00+00:00"
     assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 3
+    args.accept_change, args.reason = ["600002.SH@2020-01-02"], "delisting withdrawn"
+    code, manifest = run("2026-12-23T00:00:00+00:00")
+    assert code == 0 and manifest["refused"] is None
+    assert [(c["symbol"], c["reason"], c["new"]) for c in manifest["acknowledged"]] == [
+        ("600002.SH", "delisting withdrawn", None)]
+    assert len(pd.read_parquet(tmp_path / "delisting_intervals.parquet")) == 2
+
+
+def test_a_known_delisting_may_not_vanish_or_move() -> None:
+    import scripts.u0_pit_intervals as pit
+
+    def table(**days):
+        return pd.DataFrame({"symbol": list(days), "effective_start": list(days.values())})
+    old = table(A="2020-01-02", B="2020-01-03")
+    assert pit.delisting_changes(old, table(A="2020-01-02", B="2020-01-03", C="2020-01-06")) == []
+    lost, = pit.delisting_changes(old, table(A="2020-01-02"))
+    assert (lost["symbol"], lost["problem"]) == ("B", "missing")
+    moved, = pit.delisting_changes(old, table(A="2020-01-02", B="2020-02-03"))
+    assert (moved["start"], moved["problem"]) == ("2020-01-03", "re-dated to 2020-02-03")
+
+
+def test_the_calendar_may_only_grow_at_its_end() -> None:
+    import scripts.u0_pit_intervals as pit
+
+    def table(*days):
+        return pd.DataFrame({"trade_date": pd.to_datetime(list(days))})
+    old = table("2026-01-05", "2026-01-07")
+    assert pit.calendar_regression(old, table("2026-01-05", "2026-01-07", "2026-01-08")) is None
+    for new, why in [((), "no dates"), (("2026-01-05",), "new last date"),
+                     (("2026-01-07",), "would disappear"),
+                     (("2026-01-05", "2026-01-06", "2026-01-07"), "inserted")]:
+        assert why in pit.calendar_regression(old, table(*new))
 
 
 def _run_main(health, monkeypatch, integrity=()):
@@ -175,6 +218,47 @@ def _run_main(health, monkeypatch, integrity=()):
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
     code = health.main()
     return code, json.loads(health.HEALTH.read_text())
+
+
+@pytest.mark.parametrize("damage", [
+    b'{"record_ha', b"null", b'{"kind": "daily_run"}', '{"error": "\u6df1'.encode()[:-1]])
+def test_a_damaged_ledger_line_is_reported_and_not_a_crash(health, monkeypatch, damage) -> None:
+    import fresh_blind_status as status
+
+    good = json.dumps(_record("2026-12-22", candidates={"S1": "OK"})).encode()
+    health.LEDGER.write_bytes(good + b"\n" + damage)
+    assert [r["run_date"] for r in health.daily_records()] == ["2026-12-22"]
+    health.LEDGER.write_bytes(damage)
+    assert status.verify_chain(health.LEDGER) == (False, 0)
+    health.LEDGER.write_text("")
+    assert status.verify_chain(health.LEDGER) == (True, 0) and status.read_ledger(health.LEDGER) == []
+
+
+def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch, capsys) -> None:
+    """2026-11-11 passed while the panel still had holes; the script then said the date was reached."""
+    import hashlib
+
+    import fresh_blind_status as status
+
+    monkeypatch.setattr(status, "LEDGER", tmp_path / "ledger.jsonl")
+    monkeypatch.setattr(status, "ELIG", tmp_path / "eligibility.json")
+
+    def run(integrity):
+        record = {"kind": "daily_run", "run_date": "2026-12-22", "prev_hash": "GENESIS",
+                  "panel_integrity_status": integrity}
+        payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
+        record["record_hash"] = hashlib.sha256(("GENESIS" + payload).encode()).hexdigest()
+        status.LEDGER.write_text(json.dumps(record) + "\n")
+    run("OK")
+    assert status.first_read_refusals("2026-12-23") == ["first eligible date is unknown"]
+    status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": "2026-11-11"}))
+    assert status.first_read_refusals("2026-12-23") == []
+    assert status.first_read_refusals("2026-11-10") == ["first eligible date is 2026-11-11"]
+    run("INCOMPLETE")
+    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
+    assert status.main() == 2 and "panel integrity of the last run is INCOMPLETE" in capsys.readouterr().out
+    status.LEDGER.write_text(status.LEDGER.read_text() + "{")
+    assert "the ledger chain is broken" in status.first_read_refusals("2026-12-23")
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
@@ -218,6 +302,56 @@ def test_the_0600_chain_refreshes_evidence_before_and_repairs_holes_after() -> N
     ("2026-12-22 2026-12-22 current", 6, "TARGET_UNKNOWN"),
     ("", 6, "TARGET_UNKNOWN")])
 def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, logged) -> None:
+    done, log, calls = _supervise(tmp_path, printed)
+    assert done.returncode == code and logged in log, log
+    # an unknown target starts neither the catch-up nor the hole repair
+    assert "scripts/catchup_panel_chunked.py" not in calls
+    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+
+
+@pytest.mark.parametrize(("failures", "code", "deadline", "asked", "gave_up"), [
+    (0, 75, "700", 1, False), (2, 75, "700", 3, False),
+    (99, 75, "599", 1, True),        # too little time left for another attempt
+    (99, 1, "700", 1, True)])        # asking again does not repair a register that cannot be published
+def test_the_supervisor_asks_again_when_the_exchange_refuses(
+        tmp_path, failures, code, deadline, asked, gave_up) -> None:
+    """2026-12-23: one refused connection at 06:00 cost the whole day's prices."""
+    refresh = f'echo x >> refreshes\n[ "$(wc -l < refreshes)" -gt {failures} ] || exit {code}\n'
+    done, log, calls = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
+                                  ST_RETRY_WAIT="0", ST_DEADLINE=deadline)
+    assert done.returncode == 0 and len((tmp_path / "refreshes").read_text().split()) == asked
+    assert log.count("asking again") == asked - 1
+    assert ("continuing with the last published table" in log) == gave_up
+    # the other exchange reads come after the answer, never between two attempts
+    assert [c.split()[1] for c in calls if "u0_pit_intervals" in c] == ["calendar", "delistings", "halts"]
+
+
+def test_an_attempt_ends_at_the_deadline_and_the_wait_does_not_hold_the_lock(tmp_path) -> None:
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="1")
+    assert done.returncode == 0 and "FAILED rc=124" in log
+    assert 'sleep "$ST_RETRY_WAIT" 9>&-' in (SCRIPTS / "catchup_supervisor.sh").read_text()
+
+
+@pytest.mark.parametrize(("failing", "code", "published"), [
+    ("nothing", 0, True), ("keyword-crawl", 75, False), ("refresh-szse", 75, False),
+    ("build", 3, False), ("snapshot", 0, True), ("u0_st_forward.py publish", 3, True)])
+def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, failing, code, published) -> None:
+    import os
+    import subprocess
+
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/bash\necho "$*" >> calls\ncase "$*" in *"{failing}"*) exit 3 ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "PY": str(python)})
+    assert done.returncode == code
+    assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
+
+
+def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     """Runs the real script on a temp tree whose python and helper scripts are stubs."""
     import os
     import subprocess
@@ -229,18 +363,14 @@ def test_the_supervisor_acts_only_on_an_exact_target(tmp_path, printed, code, lo
         (tmp_path / name).mkdir(parents=True)
     script = tmp_path / "scripts/catchup_supervisor.sh"
     script.write_text(text.replace("cd /home/shanhefu/QuantAgent\n", f"cd '{tmp_path}'\n"))
-    for name in ("u0_st_register_refresh.sh", "auto_repair_20260715.sh"):
-        (tmp_path / "scripts" / name).write_text("exit 0\n")
+    (tmp_path / "scripts/u0_st_register_refresh.sh").write_text(refresh)
+    (tmp_path / "scripts/auto_repair_20260715.sh").write_text("exit 0\n")
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
                       'case "$*" in *--print-target*) cat printed ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,
-                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1"})
+                          env={"PATH": os.environ["PATH"], "MAX_ITERS": "1", **env})
     log = (tmp_path / "runtime/paper/fresh_blind/catchup_supervisor.log").read_text()
-    assert done.returncode == code and logged in log, log
-    # an unknown target starts neither the catch-up nor the hole repair
-    calls = (tmp_path / "calls").read_text().splitlines()
-    assert "scripts/catchup_panel_chunked.py" not in calls
-    assert any("repair_panel_holes" in c for c in calls) == (code == 0)
+    return done, log, (tmp_path / "calls").read_text().splitlines()

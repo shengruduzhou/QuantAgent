@@ -139,7 +139,7 @@ def train_ppo_policy(
         from stable_baselines3 import PPO
         from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
     except ImportError as exc:  # pragma: no cover - optional dependency
-        raise ImportError("train-rl-agent requires torch and stable_baselines3") from exc
+        raise ImportError("PPO training requires torch and stable_baselines3") from exc
     if cfg.require_gpu and not torch.cuda.is_available():
         raise RuntimeError(
             "RL GPU training was required, but torch.cuda.is_available() is false. "

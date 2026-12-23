@@ -86,6 +86,12 @@ def load_windows(config_path: str | Path | None = None) -> tuple[list[Quarantine
         return _parse(_BUILTIN_WINDOWS), _BUILTIN_LOG_PATH
 
 
+def excluded_windows_record(windows: list[QuarantineWindow] | None = None) -> list[list[str]]:
+    """The windows a selection left out, for the file that carries its result."""
+    windows = load_windows()[0] if windows is None else windows
+    return [[str(w.start.date()), str(w.end.date())] for w in windows]
+
+
 def check_window(
     start: object,
     end: object | None,

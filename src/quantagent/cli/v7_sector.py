@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pandas as pd
@@ -18,8 +17,6 @@ from quantagent.data.providers.base import ProviderRequest
 from quantagent.data.sector import (
     SectorMapBuilder,
     SectorMapConfig,
-    SectorPoolBuilder,
-    SectorPoolConfig,
     StFlagBuilder,
     StFlagConfig,
     board_proxy_rows,
@@ -252,69 +249,6 @@ def build_fundamental_ranker_v7(
     builder = FundamentalRankerBuilder(config)
     result = builder.build(metrics, as_of_dates=dates, sector_map=sector_map)
     written = builder.write(result)
-    typer.echo(
-        json_dump(
-            {
-                "status": written.validation["status"],
-                "coverage": written.coverage,
-                "paths": written.output_paths,
-            }
-        )
-    )
-
-
-@app.command("build-sector-pool-v7")
-def build_sector_pool_v7(
-    ic_report: Path = typer.Option(
-        ...,
-        "--ic-report",
-        help=(
-            "Path to a stratified-IC sector table. Accepts either "
-            "the JSON produced by stratified_ic_report.py "
-            "(tables.sector_level_1) or a CSV/parquet with columns "
-            "[bucket, horizon, ic_mean, ic_std, ic_ir, n_dates, n_symbols]."
-        ),
-    ),
-    output_root: Path = typer.Option(default_v7_lake_root(), "--output-root"),
-    reference_horizon: int = typer.Option(20, "--reference-horizon"),
-    min_dates: int = typer.Option(60, "--min-dates"),
-    min_symbols: int = typer.Option(20, "--min-symbols"),
-    core_quantile: float = typer.Option(0.30, "--core-quantile"),
-    core_ir_threshold: float = typer.Option(0.30, "--core-ir-threshold"),
-    watch_ir_threshold: float = typer.Option(0.10, "--watch-ir-threshold"),
-    short_term_vol_threshold: float = typer.Option(0.10, "--short-term-vol-threshold"),
-    source_version: str = typer.Option("ic_report", "--source-version"),
-) -> None:
-    """Build silver/sector_pool.parquet from a stratified-IC sector table.
-
-    The pool is **diagnostic** by default — it materialises a tiered
-    sector list but does not change optimiser weights. To consume it as
-    an overlay use ``quantagent.data.sector.sector_pool_for_weight_overlay``
-    which enforces the manifest gate.
-    """
-
-    if ic_report.suffix == ".json":
-        payload = json.loads(ic_report.read_text(encoding="utf-8"))
-        sector_rows = payload.get("tables", {}).get("sector_level_1", [])
-        if not sector_rows:
-            raise typer.BadParameter(f"no sector_level_1 table in {ic_report}")
-        ic_table = pd.DataFrame(sector_rows)
-    else:
-        ic_table = read_frame(ic_report)
-
-    config = SectorPoolConfig(
-        reference_horizon=reference_horizon,
-        min_dates=min_dates,
-        min_symbols=min_symbols,
-        core_quantile=core_quantile,
-        core_ir_threshold=core_ir_threshold,
-        watch_ir_threshold=watch_ir_threshold,
-        short_term_vol_threshold=short_term_vol_threshold,
-        source_version=source_version,
-        output_root=output_root,
-    )
-    builder = SectorPoolBuilder(config)
-    written = builder.write(builder.build(ic_table))
     typer.echo(
         json_dump(
             {

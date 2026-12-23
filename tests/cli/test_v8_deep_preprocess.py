@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
+import pytest
+from typer.testing import CliRunner
 
+from quantagent.cli import app
 from quantagent.cli.v8_deep import (
     _candidate_feature_names,
     _cross_sectional_normalize,
@@ -111,17 +116,18 @@ def test_candidate_alpha_ranges_are_numeric_not_lexicographic():
     assert "alpha999" not in long
 
 
-def test_candidate_features_core30_uses_only_core_columns():
-    columns = [
-        "symbol", "trade_date", "forward_return_5d", "alpha001",
-        "core_policy_score", "core_sentiment_score", "old_dealer_risk_score",
-        "momentum_5d",
-    ]
+def test_a_policy_that_is_not_implemented_is_refused(tmp_path):
+    # An unknown name used to fall through to the auto selection, so a run could
+    # record a policy it had not used.
+    with pytest.raises(ValueError, match="unknown feature policy 'core30'"):
+        _candidate_feature_names(["alpha001"], "short_5d", feature_policy="core30")
 
-    out = _candidate_feature_names(columns, "short_5d", feature_policy="core30")
-
-    assert out == ["core_policy_score", "core_sentiment_score", "old_dealer_risk_score", "momentum_5d"]
-    assert "alpha001" not in out
+    output = tmp_path / "run"
+    result = CliRunner().invoke(
+        app, ["train-v8-deep", "--feature-policy", "core30", "--no-require-gpu", "--output-dir", str(output)]
+    )
+    assert result.exit_code == 2
+    assert not output.exists()
 
 
 def test_filter_by_regime_dates_keeps_only_requested_regime():
@@ -269,3 +275,19 @@ def test_artifact_preprocessing_replays_cross_sectional_rank():
     expected = _cross_sectional_normalize(frame.copy(), ["f1", "f2"], method="rank")
 
     assert np.allclose(replayed[["f1", "f2"]], expected[["f1", "f2"]])
+
+
+def test_factors_judged_on_the_holdout_are_refused(tmp_path, monkeypatch):
+    from quantagent.backtest.quarantine import excluded_windows_record
+    from quantagent.cli import v8_deep
+
+    path = tmp_path / "horizon_factor_assignment.json"
+    monkeypatch.setattr(v8_deep, "_JUDGMENT_ASSIGNMENT_PATH", str(path))
+    chosen = {key: [{"factor": "alpha900"}] for key in v8_deep._JUDGMENT_HORIZON_KEY.values()}
+    for record in ({}, {"quarantined_windows_excluded": excluded_windows_record()[:1]}):
+        path.write_text(json.dumps({**chosen, **record}))
+        with pytest.raises(RuntimeError, match="quarantined windows"):
+            _candidate_feature_names(["alpha900"], "short_5d", feature_policy="judgment")
+    path.write_text(json.dumps({**chosen, "quarantined_windows_excluded": excluded_windows_record()}))
+    assert _candidate_feature_names(["alpha900"], "short_5d", feature_policy="judgment") == ["alpha900"]
+    assert v8_deep._judgment_file_record()["path"] == str(path)

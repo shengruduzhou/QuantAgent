@@ -13,8 +13,6 @@ variant C, which applies the full A-share execution model.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
-from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -454,54 +452,6 @@ def optimize_factor_weights_ga(
     )
 
 
-def save_optimisation_artifacts(
-    result: GAOptimizationResult,
-    *,
-    output_dir: str | Path,
-) -> dict[str, Path]:
-    target = Path(output_dir)
-    target.mkdir(parents=True, exist_ok=True)
-    paths = {
-        "factor_weights": target / "factor_weights.json",
-        "walk_forward_backtest": target / "walk_forward_backtest.json",
-        "metrics": target / "metrics.json",
-    }
-    paths["factor_weights"].write_text(
-        json.dumps(result.best_weights, indent=2), encoding="utf-8"
-    )
-    paths["walk_forward_backtest"].write_text(
-        json.dumps(
-            [
-                {
-                    "fold_index": row.fold_index,
-                    "train_start": str(row.train_start),
-                    "train_end": str(row.train_end),
-                    "test_start": str(row.test_start),
-                    "test_end": str(row.test_end),
-                    "best_weights": row.best_weights,
-                    "best_loss": row.best_loss,
-                    "components": row.components,
-                }
-                for row in result.fold_results
-            ],
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    paths["metrics"].write_text(
-        json.dumps(
-            {
-                "best_loss": result.best_loss,
-                "components": result.components,
-                "aggregation": "coordinate_median_of_fold_train_champions",
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return paths
-
-
 __all__ = [
     "GAConfig",
     "GAFoldResult",
@@ -509,5 +459,4 @@ __all__ = [
     "WalkForwardConfig",
     "optimize_factor_weights_ga",
     "purged_walk_forward_splits",
-    "save_optimisation_artifacts",
 ]

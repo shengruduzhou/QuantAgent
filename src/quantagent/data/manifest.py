@@ -43,7 +43,7 @@ class DataManifest:
     duplicate_rate: float = 0.0
     #: `None` means no PIT audit could run against this dataset — distinct from
     #: `0`, which means one ran and found nothing.
-    pit_violation_count: int | None = 0
+    pit_violation_count: int | None = None
     warnings: tuple[str, ...] = ()
     quality_status: str = "unknown"
     extra: dict[str, Any] = field(default_factory=dict)
@@ -108,7 +108,7 @@ def build_manifest_for_frame(
     symbols: Iterable[str] = (),
     universe: str | None = None,
     required_columns: Iterable[str] = (),
-    pit_violation_count: int | None = 0,
+    pit_violation_count: int | None = None,
     warnings: Iterable[str] = (),
     extra: dict[str, Any] | None = None,
 ) -> DataManifest:

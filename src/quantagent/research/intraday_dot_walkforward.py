@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 import pandas as pd
@@ -22,16 +20,6 @@ BASELINE_NAMES = [
 ]
 
 
-@dataclass(frozen=True)
-class WalkForwardSplit:
-    train_start: pd.Timestamp
-    train_end: pd.Timestamp
-    validation_start: pd.Timestamp
-    validation_end: pd.Timestamp
-    test_start: pd.Timestamp
-    test_end: pd.Timestamp
-
-
 @dataclass
 class WalkForwardReport:
     verdict: str
@@ -40,30 +28,6 @@ class WalkForwardReport:
     baseline_comparison: dict[str, dict[str, float | int | str]] = field(default_factory=dict)
     confidence_buckets: pd.DataFrame = field(default_factory=pd.DataFrame)
     regime_buckets: pd.DataFrame = field(default_factory=pd.DataFrame)
-
-
-def make_walk_forward_splits(
-    dates: Iterable[object],
-    *,
-    train_days: int,
-    validation_days: int,
-    test_days: int,
-    step_days: int | None = None,
-) -> list[WalkForwardSplit]:
-    unique = pd.Series(pd.to_datetime(list(dates), errors="coerce")).dropna().dt.normalize().drop_duplicates().sort_values()
-    ds = list(unique)
-    if not ds:
-        return []
-    step = int(step_days or test_days)
-    splits: list[WalkForwardSplit] = []
-    total = train_days + validation_days + test_days
-    for start in range(0, max(0, len(ds) - total + 1), max(1, step)):
-        tr = ds[start:start + train_days]
-        va = ds[start + train_days:start + train_days + validation_days]
-        te = ds[start + train_days + validation_days:start + total]
-        if len(tr) == train_days and len(va) == validation_days and len(te) == test_days:
-            splits.append(WalkForwardSplit(tr[0], tr[-1], va[0], va[-1], te[0], te[-1]))
-    return splits
 
 
 def evaluate_walk_forward_results(
@@ -185,47 +149,6 @@ def compare_baselines(
     return out
 
 
-def render_markdown_report(report: WalkForwardReport, output_path: str | Path) -> Path:
-    path = Path(output_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "# A股日内做T模型重构报告",
-        "",
-        "## 1. 当前模型问题",
-        "旧模型偏分时高低点打分，固定阈值和乐观成交容易导致过度交易或无交易。",
-        "## 2. A股交易规则与T+1约束",
-        "新 ledger 严格区分 carried_shares、today_sold、today_bought；今日买入不允许今日卖出。",
-        "## 3. 做T label 重构",
-        "逐分钟标签改为完整 round-trip success、net edge、adverse excursion、EOD restore。",
-        "## 4. 分时特征工程",
-        "特征为 causal rolling/expanding；Level-2 字段缺失时不伪造。",
-        "## 5. AI量化模型结构",
-        "表格模型输出 calibrated_probability、expected_net_edge_bps、risk_score。",
-        "## 6. EV决策逻辑",
-        "动作由动态成本、概率、流动性、趋势和库存约束共同决定，默认 NO_TRADE。",
-        "## 7. 成交模拟",
-        "主报告使用 conservative next-bar fill、5% minute volume cap、slippage/spread/limit risk。",
-        "## 8. 库存与资金会计",
-        "未闭合 pair 进入 EOD restore 风险事件，不计为成功 round-trip。",
-        "## 9. 风控规则",
-        "限制单票次数、卖出比例、超配比例、尾盘新开、涨跌停和单边趋势逆向交易。",
-        "## 10. Walk-forward 回测协议",
-        "train/validation/test 顺序切分；test 不参与调参。",
-        "## 11. Baseline 对比",
-        _format_baselines(report.baseline_comparison),
-        "## 12. 结果表",
-        _format_metrics(report.metrics),
-        "## 13. 失败归因",
-        report.reason,
-        "## 14. 是否可部署",
-        report.verdict,
-        "## 15. 下一步修改建议",
-        "接入真实分钟级训练集后跑完整 walk-forward；若 completed_round_trips < 300，只能继续 paper research。",
-    ]
-    path.write_text("\n\n".join(lines), encoding="utf-8")
-    return path
-
-
 def _daily_uplift(df: pd.DataFrame) -> pd.Series:
     if df is None or df.empty or "daily_uplift_bps" not in df.columns:
         return pd.Series(dtype=float)
@@ -284,28 +207,11 @@ def _empty_metrics() -> dict[str, float | int | str]:
     }
 
 
-def _format_metrics(metrics: dict[str, float | int | str]) -> str:
-    return "\n".join(f"- {k}: {v}" for k, v in metrics.items())
-
-
-def _format_baselines(baselines: dict[str, dict[str, float | int | str]]) -> str:
-    if not baselines:
-        return "- baseline artifacts not supplied"
-    return "\n".join(
-        f"- {name}: available={vals.get('available', 0)}, daily_uplift_bps={vals.get('daily_uplift_bps', 0.0)}, "
-        f"delta_vs_engine_bps={vals.get('delta_vs_engine_bps', 0.0)}"
-        for name, vals in baselines.items()
-    )
-
-
 __all__ = [
     "BASELINE_NAMES",
     "WalkForwardReport",
-    "WalkForwardSplit",
     "compare_baselines",
     "confidence_bucket_performance",
     "evaluate_walk_forward_results",
-    "make_walk_forward_splits",
     "regime_bucket_performance",
-    "render_markdown_report",
 ]

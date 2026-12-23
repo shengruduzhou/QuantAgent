@@ -91,14 +91,16 @@ def test_legacy_path_used_when_silver_missing(tmp_path):
     assert bool(result.set_index("symbol")["is_st"].loc["000001.SZ"]) is True
 
 
-def test_closed_gate_disables_st_filter_even_if_silver_present(tmp_path):
+def test_a_closed_gate_still_blocks_the_names_known_to_be_st(tmp_path):
+    """Too many unknown names make silence worthless, not the ST names that are known."""
     from quantagent.training.v7_experiment import _load_st_flags_for_filter
 
     primary = tmp_path / "silver" / "st_flags" / "st_flags.parquet"
     manifest = tmp_path / "manifests" / "st_flags.json"
     _write_silver_st_flags(
         primary,
-        [{"symbol": "000001.SZ", "is_st": True, "available_at": pd.Timestamp("2024-01-01")}],
+        [{"symbol": "000001.SZ", "is_st": True, "available_at": pd.Timestamp("2024-01-01")},
+         {"symbol": "000002.SZ", "is_st": False, "available_at": pd.Timestamp("2024-01-01")}],
     )
     _write_manifest(manifest, st_usable=False)
 
@@ -106,10 +108,11 @@ def test_closed_gate_disables_st_filter_even_if_silver_present(tmp_path):
         primary_path=primary,
         legacy_path=tmp_path / "missing_legacy.parquet",
         manifest_path=manifest,
-        prediction_frame=_preds(["2024-02-01"], ["000001.SZ"]),
+        prediction_frame=_preds(["2024-02-01"], ["000001.SZ", "000002.SZ"]),
     )
 
-    assert result is None
+    assert result.set_index("symbol")["is_st"].to_dict() == {"000001.SZ": True, "000002.SZ": False}
+    assert result.attrs["st_evidence"] == "gate_closed_known_st_only"
 
 
 def test_open_gate_passes_silver_through(tmp_path):

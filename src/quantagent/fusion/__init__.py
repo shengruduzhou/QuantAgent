@@ -1,7 +1,6 @@
 """Factor-fusion search: discover and rank factor blends out of sample.
 
-This package implements layer L2 of the ATLAS architecture described in
-``docs/research/institutional_quant_reference_architecture.md``. It answers a
+Its rules are in ``AGENTS.md`` (Alpha Foundry). It answers a
 single question: *given a reviewed factor library, which blend of those factors
 survives purged walk-forward validation on the four declared objectives —
 excess return, drawdown, annualised return and out-of-sample robustness?*

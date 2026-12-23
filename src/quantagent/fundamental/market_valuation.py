@@ -5,7 +5,11 @@ import pandas as pd
 
 
 def enrich_market_valuation(frame: pd.DataFrame) -> pd.DataFrame:
-    """Derive market-cap and relative valuation fields from PIT fundamentals."""
+    """Derive market-cap and relative valuation fields from PIT fundamentals.
+
+    A row without the inputs for a field gets NaN. A middle percentile would give
+    an unmeasured company a positive margin of safety.
+    """
     if frame.empty:
         return frame.copy()
     data = frame.copy()
@@ -23,7 +27,7 @@ def enrich_market_valuation(frame: pd.DataFrame) -> pd.DataFrame:
     if "pb" not in data.columns and "book_value" in data.columns:
         data["pb"] = _ratio(data["market_cap"], _numeric(data, "book_value", default=np.nan))
     if "ev_ebitda" not in data.columns and "ebitda" in data.columns:
-        enterprise_value = data["market_cap"] + _numeric(data, "total_debt", default=0.0) - _numeric(data, "cash", default=0.0)
+        enterprise_value = data["market_cap"] + _numeric(data, "total_debt", default=np.nan) - _numeric(data, "cash", default=np.nan)
         data["ev_ebitda"] = _ratio(enterprise_value, _numeric(data, "ebitda", default=np.nan))
     if "peg" not in data.columns:
         profit_growth = _numeric(data, "profit_growth", fallback=_numeric(data, "net_income_growth", default=np.nan))
@@ -33,7 +37,7 @@ def enrich_market_valuation(frame: pd.DataFrame) -> pd.DataFrame:
     data["history_valuation_percentile"] = _history_percentile(data)
     data["valuation_bubble_score"] = _bubble_score(data)
     if "margin_of_safety" not in data.columns:
-        percentile = data["industry_valuation_percentile"].fillna(data["history_valuation_percentile"]).fillna(50.0)
+        percentile = data["industry_valuation_percentile"].fillna(data["history_valuation_percentile"])
         data["margin_of_safety"] = (100.0 - percentile) / 100.0 - 0.35
     if _has_peg_overlay_inputs(data):
         from quantagent.fundamental.peg import enrich_peg_valuation
@@ -54,12 +58,12 @@ def _history_percentile(data: pd.DataFrame) -> pd.Series:
     if "symbol" not in data.columns or "report_date" not in data.columns:
         return valuation.rank(pct=True) * 100.0
     ordered = data.assign(_valuation=valuation).sort_values(["symbol", "report_date"])
-    return ordered.groupby("symbol")["_valuation"].rank(pct=True).reindex(data.index).fillna(50.0) * 100.0
+    return ordered.groupby("symbol")["_valuation"].rank(pct=True).reindex(data.index) * 100.0
 
 
 def _bubble_score(data: pd.DataFrame) -> pd.Series:
-    industry_pct = data.get("industry_valuation_percentile", pd.Series(50.0, index=data.index)).fillna(50.0)
-    history_pct = data.get("history_valuation_percentile", pd.Series(50.0, index=data.index)).fillna(50.0)
+    industry_pct = data["industry_valuation_percentile"]
+    history_pct = data["history_valuation_percentile"]
     revenue_growth = _numeric(data, "revenue_growth", default=0.0) * 100.0
     profit_growth = _numeric(data, "profit_growth", fallback=_numeric(data, "net_income_growth", default=0.0)) * 100.0
     growth_support = np.maximum(revenue_growth, profit_growth).clip(lower=0.0, upper=80.0)

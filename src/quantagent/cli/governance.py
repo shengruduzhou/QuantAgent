@@ -15,7 +15,6 @@ from quantagent.execution.live_model_trust_v2_execution_policy import (
     GOVERNED_REQUIRED_ARTIFACT_ROLES,
     issue_trace_proven_live_model_trust_v2 as issue_v2_certificate,
 )
-from quantagent.training.feature_contract import PRODUCTION_CONTRACT, RESEARCH_CONTRACT
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -72,8 +71,6 @@ def governance_status() -> None:
         "legacy_cli_manifest": _read_json(_LEGACY_MANIFEST),
         "quarantined_windows": _read_json(_QUARANTINE_CONFIG),
         "production_trust": (production or {}).get("trust"),
-        "production_feature_contract": PRODUCTION_CONTRACT.name,
-        "research_feature_contract": RESEARCH_CONTRACT.name,
         "tests_executed_by_command": False,
     }
     typer.echo(json_dump(payload))

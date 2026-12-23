@@ -93,7 +93,14 @@ def classify_code(code: str) -> tuple[str, str, str]:
         return SZSE, BOARD_SZ_MAIN, "A_share"
     if p3 == "920" or p2 in {"43", "83", "87", "88", "82", "89"}:
         return BSE_EXCHANGE, BOARD_BSE, "A_share"
+    if c[0] in "48":        # NEEQ codes outside the ranges above; Shanghai lists none
+        return BSE_EXCHANGE, BOARD_OTHER, "A_share"
     return SZSE if c[0] in "0123" else SSE, BOARD_OTHER, "A_share"
+
+
+def exchange_suffix(code: str) -> str:
+    """``SH``, ``SZ`` or ``BJ`` for a bare six-digit code."""
+    return _SUFFIX_BY_EXCHANGE[classify_code(code)[0]]
 
 
 def identify(value: str) -> SecurityIdentity:
