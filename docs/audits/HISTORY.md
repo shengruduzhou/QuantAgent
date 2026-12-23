@@ -3,7 +3,22 @@
 每轮审计一段：发现了什么、修了什么、留下什么。逐岗原始报告不再保存在工作树中；
 **任何已删除的文件都可用 `git show 2c4e296:<原路径>` 取回**（2c4e296 = Round 31 之前的
 `main`，本地另有标签 `round31-pre-consolidation`）。Round 31 的完整审计证据（六岗报告、
-复现测试、基准日志）保存在 `runtime/archives/audits/round31/`。
+复现测试、基准日志）保存在 `runtime/archives/audits/round31/`。Cycle 33 删除的文件用 `git show cd3c247:<原路径>` 取回。
+本文件、`docs/research/ledgers/` 与 `docs/governance/evidence/` 是历史记录，其中的路径指向当时的 commit，可能已不存在。
+
+## Cycle 33（2026-12-22 起）— 删除不可达代码与重复文档
+
+从 JobRunner 白名单、FastAPI 路由、crontab、CI 与规范脚本出发重建符号级引用图（含 lazy import、字符串模块路径、
+`python -m`、subprocess argv），tests / docs 不算引用；分层删除，每层后跑测试。Round 31 的"62 个无引用命令"复核为 61 个
+CLI 命令 + 4 个 v8 命令。图看不到 `globals()` 注册，所以 `alpha101` 与 `cicc_high_freq` 的因子函数靠注册表逐项比对
+（195 个因子前后一致）。被否决的做法：先隐藏 + 弃用警告（仓库所有者已授权直接删除，且可从 git 取回）。
+
+**更正（审计后）**：删除命令那次提交写的"runtime/ 没有这些命令的产物"是错的，它只看了目录。按 manifest 与文件名重查后，
+`stream-build-training-dataset-v7` 写过全宇宙数据集（`manifests/training_dataset.json`，2026-05-21，2,808,837 行），
+且是唯一能在本机内存内构建全宇宙的命令，已连同新测试恢复。其余有历史产物的已删除命令与脚本（bond / broker / policy /
+state-team 证据、选股池月报、v8.9 融合、因子批次、`target-weights-liveness`、`full_universe_smoke`）最后产物在
+2026-05 至 2026-07-28；没有在用代码按文件名读取，只有 `code_name_map.parquet` 与 `training_slice_certificate.json` 例外，
+由工作站分支处理这两处读取。
 
 ## Cycle 33（2026-12-22 → ）— 交易日历延长、盲测下单恢复、E1 独立审计
 
@@ -193,7 +208,8 @@ RL 预注册 DO NOT ENABLE；E1 非线性 +0.0126 IC（t 3.51，毛）。
 四引擎复合回放（canonical / paper / streaming / legacy）0 个无法解释的经济差异；修复重复
 execution_id 记两次、手续费费用化、wall-clock 回退改写 T+1 结算日、fsync 失败断链、
 corporate action 只改 portfolio 不写 canonical（DEF-020）、无行情持仓按零计价（DEF-021）、
-基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。证据 JSON 保存在 `docs/architecture/`。
+基准缺口填 0（DEF-022）、空 metrics 下闸门 PASS（DEF-023）。需求台账脚本与四份证据 JSON 已在 Cycle 33 删除：阶段已结束，
+台账只检查文件是否存在。重新生成证据用 `scripts/module1_composite_replay.py`、`module1_fault_injection.py`、`m5_leakage_audit.py`。
 
 ## 更早（2026-05 → 07）
 

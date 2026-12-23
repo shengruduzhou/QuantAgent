@@ -1,10 +1,8 @@
 """Governed QuantAgent CLI entry point.
 
-Supported V7/V8 command aliases and the governed V8 ensemble commands remain
-registered so existing automation has a stable CLI contract. Only reproduction-
-only the intraday do-T reproduction commands require
-``QUANTAGENT_ENABLE_LEGACY_CLI`` (the v7 research/optimize and v8 portfolio
-legacy modules were removed in Round 31 after their 2026-10-01 removal date).
+Every command here is on the JobRunner allowlist, produces an input for one that
+is, or is an operator command documented in AGENTS.md. Only the reproduction-only
+do-T overlay requires ``QUANTAGENT_ENABLE_LEGACY_CLI``.
 """
 
 from __future__ import annotations
@@ -19,21 +17,14 @@ from quantagent.cli import fuyao  # noqa: F401,E402
 from quantagent.cli import governance  # noqa: F401,E402
 from quantagent.cli import nonlinear  # noqa: F401,E402
 from quantagent.cli import paper  # noqa: F401,E402
-from quantagent.cli import qlib  # noqa: F401,E402
-from quantagent.cli import v7_backtest  # noqa: F401,E402
-from quantagent.cli import v7_bond  # noqa: F401,E402
 from quantagent.cli import v7_data  # noqa: F401,E402
 from quantagent.cli import v7_evidence  # noqa: F401,E402
-from quantagent.cli import v7_liveness  # noqa: F401,E402
-from quantagent.cli import v7_policy  # noqa: F401,E402
 from quantagent.cli import v7_readiness  # noqa: F401,E402
 from quantagent.cli import v7_sector  # noqa: F401,E402
 from quantagent.cli import v7_storage  # noqa: F401,E402
 from quantagent.cli import v7_train  # noqa: F401,E402
 from quantagent.cli import v8  # noqa: F401,E402
 from quantagent.cli import v8_deep  # noqa: F401,E402
-from quantagent.cli import v8_gated  # noqa: F401,E402
-from quantagent.cli import v8_verify  # noqa: F401,E402
 
 
 def _legacy_enabled() -> bool:

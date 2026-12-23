@@ -1,15 +1,1 @@
-from quantagent.portfolio.sleeve import (
-    SleeveAllocationResult,
-    SleeveConfig,
-    SleeveState,
-    SleeveTarget,
-    SleeveType,
-)
-
-__all__ = [
-    "SleeveAllocationResult",
-    "SleeveConfig",
-    "SleeveState",
-    "SleeveTarget",
-    "SleeveType",
-]
+"""Portfolio construction: modules here emit target weights, never orders."""

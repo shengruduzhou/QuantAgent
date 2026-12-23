@@ -163,51 +163,6 @@ def test_import_sector_source_cli_writes_bronze(tmp_path):
     assert written.loc[0, "source_version"] == "test_v1"
 
 
-def test_stratified_ic_sector_axis_uses_available_at_asof_join():
-    from quantagent.diagnostics.stratified_ic import StratifiedICConfig, compute_stratified_ic
-
-    dates = pd.bdate_range("2024-01-02", periods=12)
-    rows = []
-    for date in dates:
-        for i in range(12):
-            symbol = f"{600000 + i}.SH"
-            pred = float(i)
-            rows.append(
-                {
-                    "trade_date": date,
-                    "symbol": symbol,
-                    "horizon": 5,
-                    "prediction": pred,
-                    "forward_return_5d": pred / 100.0,
-                }
-            )
-    preds = pd.DataFrame(rows)
-    sector = pd.DataFrame(
-        [
-            {
-                "symbol": f"{600000 + i}.SH",
-                "sector_level_1": "visible" if i < 6 else "future_only",
-                "sector_level_2": "visible_l2" if i < 6 else "future_l2",
-                "source": "test",
-                "source_version": "v1",
-                "effective_date": "2024-01-01" if i < 6 else "2026-01-01",
-                "fetched_at": "2024-01-01" if i < 6 else "2026-01-01",
-                "available_at": "2024-01-01" if i < 6 else "2026-01-01",
-                "coverage_status": "pit_historical",
-            }
-            for i in range(12)
-        ]
-    )
-    result = compute_stratified_ic(
-        preds,
-        sector_map=sector,
-        config=StratifiedICConfig(min_symbols_per_date=5, min_days_per_bucket=5, top_k_for_ann_return=5),
-    )
-    buckets = set(result.by_axis["sector_level_1"]["bucket"])
-    assert "visible" in buckets
-    assert "future_only" not in buckets
-
-
 def test_st_flag_builder_keeps_source_and_available_at(tmp_path):
     from quantagent.data.sector import StFlagBuilder, StFlagConfig
 

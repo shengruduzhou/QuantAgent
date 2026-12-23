@@ -23,18 +23,6 @@ def test_setup_qlib_v7_prints_windows_chain_and_manual_fallback(tmp_path):
     assert payload["official_command"].startswith("python scripts/get_data.py qlib_data")
 
 
-def test_smoke_akshare_v7_requires_explicit_network():
-    runner = CliRunner()
-    result = runner.invoke(app, ["smoke-akshare-v7", "--symbols", "600519.SH,000001.SZ"])
-
-    assert result.exit_code != 0
-    payload = json.loads(result.stdout)
-    assert payload["status"] == "failed"
-    assert payload["allow_network"] is False
-    assert "market" in payload["probes"]
-    assert "financial_indicator" in payload["probes"]
-
-
 def test_akshare_financial_provider_emits_indicator_dividend_metadata(monkeypatch):
     from quantagent.data.providers.akshare_financial_provider import AkShareFinancialProvider
     from quantagent.data.providers.base import ProviderRequest

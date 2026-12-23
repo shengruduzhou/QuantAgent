@@ -72,7 +72,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `pit_wide_merge_statements`（按报表类型加前缀，重复 `(symbol, report_period, available_at)` 抛错）。
   盘后公告的财报次一交易日可用。
 - 政策/公告/新闻原文必须保留 `source / published_at / available_at / raw_hash / confidence`，
-  以 `EvidenceRecord`（`quantagent.data.evidence.canonical`）进入证据层。
+  以 `EvidenceRecord`（`quantagent.v7.schemas`）进入证据层。
 - 每个 silver/gold 产物附 `DataManifest`（provider、source paths、generated_at、row_count、date_range、
   symbols、schema report、PIT violations、duplicate rate、warnings、content hash）。
 - 训练数据集不变量（有测试覆盖）：特征无 `available_at > trade_date`；标签与 post-decision 列

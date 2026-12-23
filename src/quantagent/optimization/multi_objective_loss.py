@@ -45,7 +45,6 @@ applied during aggregation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
 
 import numpy as np
 import pandas as pd
@@ -377,85 +376,4 @@ def compute_multi_objective_loss(
     )
 
 
-def score_backtest(
-    equity_curve: pd.DataFrame,
-    trade_blotter: pd.DataFrame | None = None,
-    high_chase_symbols: pd.DataFrame | None = None,
-    weights: LossWeights | None = None,
-) -> LossComponents:
-    """Convenience wrapper that consumes a deployed-sleeve back-test.
-
-    Parameters
-    ----------
-    equity_curve:
-        Frame with at least ``daily_eq_return`` column (the daily net
-        return of the strategy). Other columns ignored.
-    trade_blotter:
-        Optional frame with ``trade_date``, ``symbol``, ``weight``
-        rows. Used together with ``high_chase_symbols`` to compute
-        the high-chase exposure rate.
-    high_chase_symbols:
-        Optional frame with ``trade_date``, ``symbol``, ``is_high_chase``
-        — long format. Where missing, the high-chase rate defaults to
-        0.
-    weights:
-        Component weights (default :class:`LossWeights`).
-    """
-
-    if equity_curve is None or equity_curve.empty:
-        return compute_multi_objective_loss(pd.Series(dtype=float), weights=weights)
-    if "daily_eq_return" not in equity_curve.columns:
-        raise ValueError("equity_curve must include daily_eq_return column")
-    rets = equity_curve["daily_eq_return"]
-
-    # Stage 3 — extract turnover and regime tags from the equity_curve if
-    # the upstream backtest emitted them (the v7 horizon-sleeve backtest
-    # does, by default).
-    avg_turnover = 0.0
-    if "turnover" in equity_curve.columns:
-        avg_turnover = float(
-            pd.to_numeric(equity_curve["turnover"], errors="coerce").dropna().mean() or 0.0
-        )
-    regime_states = (
-        equity_curve["regime_state"]
-        if "regime_state" in equity_curve.columns
-        else None
-    )
-
-    high_chase_rate = 0.0
-    if (
-        trade_blotter is not None
-        and not trade_blotter.empty
-        and high_chase_symbols is not None
-        and not high_chase_symbols.empty
-        and {"trade_date", "symbol", "weight"}.issubset(trade_blotter.columns)
-        and {"trade_date", "symbol", "is_high_chase"}.issubset(high_chase_symbols.columns)
-    ):
-        bl = trade_blotter[["trade_date", "symbol", "weight"]].copy()
-        hc = high_chase_symbols[["trade_date", "symbol", "is_high_chase"]].copy()
-        bl["trade_date"] = pd.to_datetime(bl["trade_date"], errors="coerce")
-        hc["trade_date"] = pd.to_datetime(hc["trade_date"], errors="coerce")
-        bl["symbol"] = bl["symbol"].astype(str)
-        hc["symbol"] = hc["symbol"].astype(str)
-        merged = bl.merge(hc, on=["trade_date", "symbol"], how="left")
-        merged["is_high_chase"] = merged["is_high_chase"].fillna(False).astype(bool)
-        weight_chase = float(merged.loc[merged["is_high_chase"], "weight"].abs().sum())
-        weight_total = float(merged["weight"].abs().sum())
-        if weight_total > 1e-12:
-            high_chase_rate = weight_chase / weight_total
-
-    return compute_multi_objective_loss(
-        rets,
-        high_chase_exposure_rate=high_chase_rate,
-        avg_daily_turnover=avg_turnover,
-        regime_states=regime_states,
-        weights=weights,
-    )
-
-
-__all__ = [
-    "LossWeights",
-    "LossComponents",
-    "compute_multi_objective_loss",
-    "score_backtest",
-]
+__all__ = ["LossWeights", "LossComponents", "compute_multi_objective_loss"]

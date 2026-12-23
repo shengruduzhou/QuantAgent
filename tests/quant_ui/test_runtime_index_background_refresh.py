@@ -11,10 +11,23 @@ from dataclasses import replace
 import threading
 import time
 
+import pytest
+
 from services.quant_api.runtime_indexer.indexer import RuntimeIndexer
 
 
-def test_stale_index_is_served_while_a_single_refresh_runs(quant_ui_settings, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("invalidate_mid_walk", "expected_walks"),
+    [
+        (False, 1),  # one background rebuild, not one per request
+        # The running walk may already have passed what the job just wrote, so the
+        # invalidation costs exactly one more walk, however many requests arrive.
+        (True, 2),
+    ],
+)
+def test_stale_index_is_served_while_a_single_refresh_runs(
+    quant_ui_settings, monkeypatch, invalidate_mid_walk, expected_walks
+) -> None:
     settings = replace(quant_ui_settings, index_background_refresh=True, index_ttl_seconds=0)
     indexer = RuntimeIndexer(settings)
     first = indexer.scan(force=True)
@@ -34,18 +47,24 @@ def test_stale_index_is_served_while_a_single_refresh_runs(quant_ui_settings, mo
     monkeypatch.setattr(indexer, "_walk", slow_walk)
     t0 = time.monotonic()
     served = indexer.scan()          # stale (ttl 0): must not block
-    indexer.invalidate()             # job completion: must not block either
-    served_again = indexer.scan()
     elapsed = time.monotonic() - t0
-    assert served == first and served_again == first
-    assert elapsed < 1.0
+    # Without this wait the invalidation lands before or after the walk starts at
+    # random, and the number of walks with it.
     assert started.wait(2)
+    t0 = time.monotonic()
+    if invalidate_mid_walk:
+        indexer.invalidate()         # job completion: must not block either
+    served_again = [indexer.scan() for _ in range(3)]
+    elapsed += time.monotonic() - t0
+    assert served == first and served_again == [first] * 3
+    assert elapsed < 1.0
     release.set()
     for _ in range(50):
         if not indexer._refreshing:
             break
         time.sleep(0.05)
-    assert calls["n"] == 1           # one background rebuild, not one per request
+    assert not indexer._refreshing
+    assert calls["n"] == expected_walks
 
 
 def test_synchronous_mode_still_reflects_invalidation(quant_ui_settings) -> None:

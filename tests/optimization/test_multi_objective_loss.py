@@ -6,11 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from quantagent.optimization.multi_objective_loss import (
-    LossWeights,
-    compute_multi_objective_loss,
-    score_backtest,
-)
+from quantagent.optimization.multi_objective_loss import LossWeights, compute_multi_objective_loss
 
 
 def test_zero_returns_yields_zero_components():
@@ -76,40 +72,6 @@ def test_custom_weights_change_balance():
     # Triple the max-dd weight; for zero-DD strategy this changes nothing
     heavy_dd = compute_multi_objective_loss(rets, weights=LossWeights(max_drawdown=6.0))
     assert default_loss.total == heavy_dd.total  # zero DD → identical
-
-
-def test_score_backtest_requires_daily_eq_return():
-    df = pd.DataFrame({"foo": [1.0, 2.0]})
-    with pytest.raises(ValueError, match="daily_eq_return"):
-        score_backtest(df)
-
-
-def test_score_backtest_with_high_chase_blotter():
-    eq = pd.DataFrame({
-        "daily_eq_return": [0.001] * 30,
-        "trade_date": pd.bdate_range("2024-01-02", periods=30),
-    })
-    blotter = pd.DataFrame({
-        "trade_date": [pd.Timestamp("2024-01-15")] * 4,
-        "symbol": ["A.SZ", "B.SZ", "C.SZ", "D.SZ"],
-        "weight": [0.05, 0.05, 0.05, 0.05],
-    })
-    chase = pd.DataFrame({
-        "trade_date": [pd.Timestamp("2024-01-15")] * 4,
-        "symbol": ["A.SZ", "B.SZ", "C.SZ", "D.SZ"],
-        "is_high_chase": [True, True, False, False],
-    })
-    loss = score_backtest(eq, trade_blotter=blotter, high_chase_symbols=chase)
-    # 2 of 4 names are chase → 50% chase exposure
-    assert loss.high_chase == pytest.approx(0.5)
-
-
-def test_score_backtest_no_blotter_zero_chase():
-    eq = pd.DataFrame({
-        "daily_eq_return": [0.001] * 30,
-    })
-    loss = score_backtest(eq)
-    assert loss.high_chase == 0.0
 
 
 def test_geometric_ann_return_matches_truth_for_volatile_series():
@@ -255,21 +217,6 @@ def test_regime_consistency_zero_when_regime_length_mismatches_returns():
     regimes = pd.Series(["normal"] * 30)  # wrong length
     loss = compute_multi_objective_loss(rets, regime_states=regimes)
     assert loss.regime_consistency == 0.0
-
-
-def test_score_backtest_extracts_turnover_and_regime_from_equity_curve():
-    rng = np.random.default_rng(17)
-    eq = pd.DataFrame(
-        {
-            "daily_eq_return": rng.normal(0.001, 0.005, 60),
-            "turnover": [0.15] * 60,
-            "regime_state": ["normal"] * 30 + ["caution"] * 30,
-        }
-    )
-    loss = score_backtest(eq)
-    assert loss.turnover == pytest.approx(0.15)
-    # regime_consistency present (both buckets ≥ 20 obs, varying returns)
-    assert loss.regime_consistency != 0.0
 
 
 def test_loss_weights_zero_disables_term():

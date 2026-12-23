@@ -109,7 +109,7 @@ def build_qlib_market_panel(config: QlibBootstrapConfig) -> dict[str, object]:
         symbols=config.symbols,
         universe=config.universe,
         required_columns=QLIB_MARKET_COLUMNS,
-        pit_violation_count=int(report.get("pit_violation_count", 0)),
+        pit_violation_count=report.get("pit_violation_count"),
         warnings=tuple(result.warnings),
         extra={
             # Preserve the provider's observed contract beside the saved bars.

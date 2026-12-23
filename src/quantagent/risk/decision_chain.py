@@ -8,9 +8,7 @@ panel (for ST / suspension / limit-state flags), and the sector_map.
 
 Inputs
 ------
-* ``composite``    : long-form ``trade_date / symbol / composite_score``
-                     (typically the output of
-                     :func:`ensemble.blend_optimizer.write_blended_composite`).
+* ``composite``    : long-form ``trade_date / symbol / composite_score``.
 * ``market_panel`` : silver panel rows for those (date, symbol)s with
                      ``open/high/low/close/volume/amount`` and the
                      state-flag columns (``is_suspended``, ``is_st``,

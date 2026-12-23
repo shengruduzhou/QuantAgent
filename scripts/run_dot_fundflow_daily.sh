@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Standalone daily do-T order-flow accumulation + auto-monitor (post A-share close).
 #
-# Isolated from run_forward_daily.sh so it does NOT resurrect the full forward
-# book pipeline -- it only collects what the order-flow do-T research needs:
+# It only collects what the order-flow do-T research needs:
 #   1) refresh 1-min bars for the held names (last 7d)
 #   2) snapshot 东财 per-minute fund flow for the held names (free, ~50 req/day)
 #   3) run the monitor: once >= MIN_DAYS forward days accumulate, it auto-trains

@@ -5,6 +5,7 @@ from typing import Mapping
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.ashare.contracts import (
     QUALITY_DERIVED,
     QUALITY_OK,
@@ -432,11 +433,7 @@ def _prefixed_a_symbol(symbol: str) -> str:
     if lower.startswith(("sh", "sz", "bj")):
         return f"{lower[:2]}{text[2:].zfill(6)}"
     code = upper.zfill(6)
-    if code.startswith(("6", "9")):
-        return f"sh{code}"
-    if code.startswith(("4", "8", "92")):
-        return f"bj{code}"
-    return f"sz{code}"
+    return f"{exchange_suffix(code).lower()}{code}"
 
 
 def _fetch_source_daily(

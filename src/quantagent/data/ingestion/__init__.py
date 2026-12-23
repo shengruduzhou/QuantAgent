@@ -23,7 +23,6 @@ from quantagent.data.ingestion.source_registry import (
     SourceCredibilityRegistry,
     SourceProfile,
     SourceTier,
-    merge_user_profiles,
 )
 
 
@@ -41,6 +40,5 @@ __all__ = [
     "SourceTier",
     "attach_source_profile",
     "enforce_pit",
-    "merge_user_profiles",
     "normalise_evidence_frame",
 ]

@@ -59,7 +59,6 @@ setuptools==84.2.1
 shellingham==1.5.4
 sparsediffpy==0.6.1
 starlette==1.10.0
-tabulate==0.10.0
 threadpoolctl==3.8.0
 typer==0.29.2
 typing-inspection==0.4.5
