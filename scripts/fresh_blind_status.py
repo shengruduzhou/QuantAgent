@@ -24,6 +24,12 @@ ELIG = REPO / "runtime/reports/h028/fresh_first_read_eligibility.json"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 ACCESS_LOG = REPO / "runtime/state/holdout_access_log.jsonl"
 S4_CERT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
+MANIFEST = REPO / "runtime/reports/h028/frozen_candidate_manifest.json"
+PREREG = REPO / "configs/preregistered_evals.json"
+#: First blinded session. A constant, because the guard in configs/quarantined_windows.json
+#: is lifted for the read itself.
+FRESH_START = "2026-05-19"
+S4_CUTOFFS = 26                 # refit dates in the frozen EXP-023 trace
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:
@@ -53,52 +59,73 @@ def verify_chain(path: Path | None = None) -> tuple[bool, int]:
     return True, len(records)
 
 
+def _json(path: Path) -> dict:
+    """The JSON object in ``path``, or an empty one if there is none to read."""
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _sha256(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def _may_touch_fresh(record: dict) -> bool:
+    """Whether a logged evaluation reached the blinded period; without a readable end it may have."""
+    import pandas as pd
+
+    days = record.get("requested_window") or re.findall(r"\d{4}-\d\d-\d\d", str(record.get("window_touched")))
+    try:
+        return len(days) < 2 or not all(pd.Timestamp(day) < pd.Timestamp(FRESH_START) for day in days)
+    except (TypeError, ValueError):
+        return True
+
+
 def first_read_refusals(today: str) -> list[str]:
     """Registered conditions that do not hold, or that no file shows to hold.
 
-    From configs/preregistered_evals.json (date, 120 sessions in the panel, decisions
-    of all candidates, no earlier access) and configs/quarantined_windows.json (panel
-    rebuilt and checked). Each daily run rebuilds the decisions of S1 to S3 from the
-    first day, so the last run stands for all dates. S4 is replayed in one batch at
-    the first read (H-030 Track F2); its certificate must say that this works.
+    From configs/preregistered_evals.json: the date, 120 sessions in the panel,
+    decisions of all candidates, frozen predictions unchanged, no earlier access;
+    from configs/quarantined_windows.json: the panel rebuilt and checked. Each daily
+    run rebuilds the decisions of S1 to S3 from the first day, so the last run stands
+    for all dates. S4 is replayed in one batch at the first read (H-030 Track F2), so
+    its certificate must be as recent as that run.
     """
     import pandas as pd
 
-    needed = json.loads((REPO / "configs/preregistered_evals.json").read_text())[
-        "first_read_eligibility"]["min_fresh_trading_days"]
-    start = max(w["start"] for w in json.loads(
-        (REPO / "configs/quarantined_windows.json").read_text())["windows"])
-    try:
-        first = json.loads(ELIG.read_text())["first_eligible_unblinding_date"]
-    except (OSError, ValueError, KeyError):
-        first = None
+    needed = _json(PREREG)["first_read_eligibility"]["min_fresh_trading_days"]
+    first = _json(ELIG).get("first_eligible_unblinding_date")
     days = pd.read_parquet(PANEL, columns=["trade_date"])["trade_date"] if PANEL.exists() else pd.Series(dtype=object)
-    sessions = days[pd.to_datetime(days) >= start].nunique()
+    sessions = days[pd.to_datetime(days) >= FRESH_START].nunique()
     records = read_ledger()
     runs = [r for r in records if r.get("kind") == "daily_run"]
     last = runs[-1] if runs else {}
-    ran = last.get("run_date") or "never"
+    ran = str(last.get("run_date") or "never")
+    age = pd.Timestamp(today) - pd.to_datetime(ran, errors="coerce")
     status = last.get("candidate_status") or {}
-    try:
-        replay = json.loads(S4_CERT.read_text())["decision"] == "S4_BATCH_REPLAY_READY"
-    except (OSError, ValueError, KeyError):
-        replay = False
-    undecided = [c for c in last.get("candidates") or ["any candidate"]
-                 if status.get(c) != "OK" and not (replay and c == "S4_RW1_4state")]
-    windows = [re.findall(r"\d{4}-\d\d-\d\d", str(r.get("requested_window") or r.get("window_touched")))
-               for r in read_ledger(ACCESS_LOG)]
-    looked = sum(not w or max(w) >= start for w in windows)
+    undecided = [book for book in ("S1", "S2", "S3") if status.get(book) != "OK"]
+    replay = _json(S4_CERT)
+    sleeves = _json(MANIFEST).get("shared_prediction_source", {}).get("sleeves", {}).values()
+    changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
+    looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
     holds = {
-        f"the first eligible date is {first or 'unknown'}": bool(first) and today >= first,
-        f"the panel holds {sessions} of {needed} sessions since {start}": sessions >= needed,
+        f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and today >= first,
+        f"the panel holds {sessions} of {needed} sessions since {FRESH_START}": sessions >= needed,
         f"the panel integrity of the last run is {last.get('panel_integrity_status')}":
-            last.get("panel_integrity_status") == "OK",
-        f"no decisions of {', '.join(undecided)} (S1 to S3: last run; S4: replay certificate)": not undecided,
-        f"the last run was {ran}": bool(runs) and pd.Timestamp(today) - pd.Timestamp(ran) <= pd.Timedelta(days=4),
+            last.get("panel_integrity_status") == "COMPLETE",
+        f"no decisions of {', '.join(undecided)} in the last run": not undecided,
+        f"the last run was {ran}": pd.Timedelta(0) <= age <= pd.Timedelta(days=4),
+        "S4 was not replayed since the last run (scripts/s4_batch_replay.py)":
+            replay.get("decision") == "S4_BATCH_REPLAY_READY"
+            and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
+            and str(replay.get("generated") or "")[:10] >= ran,
+        f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":
             len(records) == len(runs),
-        f"{looked} logged evaluations touch the period": not looked,
+        f"logged evaluations that may touch the period: {looked}": looked == 0,
     }
     return [reason for reason, ok in holds.items() if not ok]
 
