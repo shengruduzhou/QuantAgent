@@ -240,25 +240,47 @@ def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch,
 
     import fresh_blind_status as status
 
-    monkeypatch.setattr(status, "LEDGER", tmp_path / "ledger.jsonl")
-    monkeypatch.setattr(status, "ELIG", tmp_path / "eligibility.json")
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG"):
+        monkeypatch.setattr(status, name, tmp_path / name)
+    good = {"kind": "daily_run", "run_date": "2026-12-22", "panel_integrity_status": "OK",
+            "candidates": ["S1", "S4"], "candidate_status": {"S1": "OK", "S4": "OK"}}
 
-    def run(integrity):
-        record = {"kind": "daily_run", "run_date": "2026-12-22", "prev_hash": "GENESIS",
-                  "panel_integrity_status": integrity}
-        payload = json.dumps(record, sort_keys=True, ensure_ascii=False)
-        record["record_hash"] = hashlib.sha256(("GENESIS" + payload).encode()).hexdigest()
-        status.LEDGER.write_text(json.dumps(record) + "\n")
-    run("OK")
-    assert status.first_read_refusals("2026-12-23") == ["first eligible date is unknown"]
-    status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": "2026-11-11"}))
-    assert status.first_read_refusals("2026-12-23") == []
-    assert status.first_read_refusals("2026-11-10") == ["first eligible date is 2026-11-11"]
-    run("INCOMPLETE")
-    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
-    assert status.main() == 2 and "panel integrity of the last run is INCOMPLETE" in capsys.readouterr().out
+    def refusals(*records, today="2026-12-23", sessions=120, first="2026-11-11", log=""):
+        prev, lines = "GENESIS", []
+        for record in records or (good,):
+            record = {**record, "prev_hash": prev}
+            prev = hashlib.sha256((prev + json.dumps(record, sort_keys=True, ensure_ascii=False)).encode()).hexdigest()
+            lines.append(json.dumps({**record, "record_hash": prev}))
+        status.LEDGER.write_text("\n".join(lines) + "\n")
+        status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": first}) if first else "{")
+        status.ACCESS_LOG.write_text(log)
+        pd.DataFrame({"trade_date": pd.bdate_range("2026-05-18", periods=sessions + 1)}).to_parquet(status.PANEL)
+        return status.first_read_refusals(today)
+
+    assert refusals() == []
+    old = '{"requested_window": ["2025-09-01", "2025-10-31"]}\n{"window_touched": "2026-04-23..2026-05-07"}\n'
+    assert refusals(log=old) == []
+    for reason, changed in {
+        "the first eligible date is 2026-12-24": refusals(first="2026-12-24"),
+        "the first eligible date is unknown": refusals(first=None),
+        "the panel holds 119 of 120 sessions since 2026-05-19": refusals(sessions=119),
+        "the panel integrity of the last run is INCOMPLETE": refusals({**good, "panel_integrity_status": "INCOMPLETE"}),
+        "the last run has no decisions of S4": refusals({**good, "candidate_status": {"S1": "OK"}}),
+        "the last run was 2026-12-18": refusals({**good, "run_date": "2026-12-18"}),
+        "1 ledger records are not daily runs: the results may have been read": refusals({"kind": "unblind"}, good),
+        "1 logged evaluations touch the period": refusals(log=old + '{"requested_window": ["2026-05-01", "2026-05-19"]}\n'),
+    }.items():
+        assert changed == [reason]
+    assert refusals(log="{")[0].startswith("1 logged")
+    refusals()
     status.LEDGER.write_text(status.LEDGER.read_text() + "{")
     assert "the ledger chain is broken" in status.first_read_refusals("2026-12-23")
+    status.PANEL.unlink()
+    status.LEDGER.unlink()
+    assert len(status.first_read_refusals("2026-12-23")) == 4      # panel, integrity, decisions, last run
+    monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
+    assert status.main() == 2 and "REFUSED" in capsys.readouterr().out
+
 
 
 def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
