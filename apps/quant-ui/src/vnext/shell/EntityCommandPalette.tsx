@@ -110,7 +110,6 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
               }
             }}
           />
-          <kbd>⌘K</kbd>
           <button type="button" onClick={onClose} aria-label="关闭全局搜索"><X size={17} /></button>
         </header>
         <div className="vnext-command-results">

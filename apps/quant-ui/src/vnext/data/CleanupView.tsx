@@ -58,7 +58,7 @@ export function CleanupView(): JSX.Element {
       <section className="atlas-surface" aria-label="可以删除的文件">
         <header className="atlas-surface-header"><h3>可以删除的文件</h3><small>只列程序点名确认没用的，不按新旧猜</small></header>
         <div className="atlas-surface-body">
-          {result ? <TruthNotice tone={result.errors.length ? "warning" : "positive"}>已删除 {formatNumber(result.deletedFiles, 0)} 个文件，腾出 {formatBytes(result.freedBytes)}。{result.errors.length ? `${result.errors.length} 个没有删掉：${result.errors[0].path}，${result.errors[0].message}。` : ""}记录在 {result.auditPath}</TruthNotice> : null}
+          {result ? <TruthNotice tone={result.errors.length ? "warning" : "success"}>已删除 {formatNumber(result.deletedFiles, 0)} 个文件，腾出 {formatBytes(result.freedBytes)}。{result.errors.length ? `${result.errors.length} 个没有删掉：${result.errors[0].path}，${result.errors[0].message}。` : ""}记录在 {result.auditPath}</TruthNotice> : null}
           {remove.error ? <TruthNotice tone="warning">{remove.error.message}</TruthNotice> : null}
           {candidates.length ? (
             <>

@@ -19,9 +19,10 @@ import type { JobEventStreamState } from "../../hooks/useJobEvents";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { PIPELINE } from "../operations/labels";
 import { killSwitchView } from "../paper/accountState";
-import type { WorkspaceTab } from "../workspace/types";
-import type { WorkspaceTheme } from "../workspace/types";
+import type { WorkspaceTab, WorkspaceTheme } from "../workspace/types";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+
+const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
 interface GlobalCommandBarProps {
   activeTab: WorkspaceTab;
@@ -80,7 +81,7 @@ export function GlobalCommandBar({
       <button type="button" className="vnext-global-search" onClick={onOpenCommand} aria-label="打开全局实体与命令搜索">
         <MagnifyingGlass size={17} />
         <span>搜索股票、因子、模型、回测或命令</span>
-        <kbd>⌘K</kbd>
+        <kbd>{PALETTE_KEY}</kbd>
       </button>
 
       <div className="vnext-market-date" title="日行情面板覆盖到的最后交易日"><small>行情截至</small><strong>{marketData ?? "未知"}</strong></div>

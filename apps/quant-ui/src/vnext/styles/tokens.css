@@ -19,6 +19,7 @@
    appear in the same context — status colours always carry a text label.
    =========================================================================== */
 
+:root,
 .vnext-shell {
   /* ---------------------------------------------------------- identity --- */
   --atlas-brand-from: #6f8dff;
@@ -26,8 +27,6 @@
   /* The brand mark always sits on the saturated gradient, so its ink is the
      same in every theme. It is a token so the "no literal hex" rule holds. */
   --atlas-brand-ink: #ffffff;
-  --atlas-glow: rgba(91, 157, 255, .28);
-  --atlas-agent-glow: rgba(169, 139, 255, .26);
 
   /* ------------------------------------------------------------ canvas --- */
   --vnx-canvas: #06090e;
@@ -48,7 +47,6 @@
   --vnx-line: #223040;
   --vnx-line-soft: #172230;
   --vnx-line-strong: #35485c;
-  --vnx-hairline: rgba(148, 178, 208, .12);
 
   /* -------------------------------------------------------------- text --- */
   --vnx-text: #e6eef5;
@@ -65,32 +63,16 @@
   --vnx-agent: #a98bff;                /* multi-agent / model reasoning        */
   --vnx-agent-surface: #241f45;
   --vnx-realtime: #3ec9e0;             /* live streams and telemetry           */
-  --vnx-realtime-surface: #0f2f38;
 
   /* -------------------------------------------------- status semantics --- */
   --vnx-success: #2fb98d;
   --vnx-warning: #e0a838;
   --vnx-danger: #ec5f6a;
   --vnx-info: #5b9dff;
-  --state-verified: #2fb98d;
-  --state-warning: #e0a838;
-  --state-critical: #ec5f6a;
-  --state-stale: #a47b43;
-  --state-unavailable: #71879a;
 
   /* -------------------------------------------------- market semantics --- */
   --market-up: #f2646f;
   --market-down: #22b889;
-  --market-flat: #7f919f;
-  --market-bid: #f0a7c2;
-  --market-ask: #8ad9a3;
-  --trade-buy: var(--market-up);
-  --trade-sell: var(--market-down);
-  --trade-t-buy: #6f9dff;
-  --trade-t-sell: #b779ff;
-  /* Legacy aliases: `positive`/`negative` mean price direction, not goodness. */
-  --vnx-positive: var(--market-up);
-  --vnx-negative: var(--market-down);
 
   /* -------------------------------------------------------- data viz ----- */
   --viz-1: #569aff;
@@ -101,8 +83,6 @@
   --viz-6: #e37c64;
   --viz-7: #7e93a8;
   --viz-8: #d08fc4;
-  --viz-grid: rgba(148, 178, 208, .10);
-  --viz-axis: #35485c;
 
   /* ------------------------------------------------------------- type --- */
   --vnx-font-sans: "Inter Variable", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
@@ -118,63 +98,18 @@
   /* ------------------------------------------------------ shape/space --- */
   --vnx-radius-sm: 3px;
   --vnx-radius: 5px;
-  --vnx-radius-lg: 8px;
   --vnx-space-1: 4px;
   --vnx-space-2: 8px;
   --vnx-space-3: 12px;
   --vnx-space-4: 16px;
   --vnx-space-5: 20px;
   --vnx-space-6: 28px;
-  --vnx-row: 38px;
   --vnx-rail: 2px;
 
   /* ---------------------------------------------------------- motion --- */
   --vnx-ease: cubic-bezier(.22, .61, .36, 1);
   --vnx-fast: 120ms;
   --vnx-normal: 200ms;
-
-  /* -------------------------------------------- bridges for legacy CSS --- */
-  --vnx-track: var(--vnx-line-soft);
-  --vnx-accent: var(--vnx-primary);
-  --terminal-canvas: var(--vnx-canvas);
-  --terminal-panel: var(--vnx-surface-1);
-  --terminal-panel-raised: var(--vnx-surface-2);
-  --terminal-border: var(--vnx-line);
-  --terminal-border-strong: var(--vnx-line-strong);
-  --terminal-selection: var(--vnx-surface-selected);
-  --terminal-focus: var(--vnx-primary);
-  --focus: 0 0 0 2px color-mix(in srgb, var(--vnx-primary) 32%, transparent);
-  --bg: var(--vnx-canvas);
-  --surface: var(--vnx-surface-1);
-  --surface-2: var(--vnx-surface-2);
-  --surface-3: var(--vnx-surface-3);
-  --surface-raised: var(--vnx-elevated);
-  --border: var(--vnx-line);
-  --border-soft: var(--vnx-line-soft);
-  --text: var(--vnx-text);
-  --muted: var(--vnx-muted);
-  --muted-2: var(--vnx-muted-2);
-  --shadow: var(--vnx-shadow);
-  --mono: var(--vnx-font-mono);
-  --blue: var(--vnx-primary);
-  --cyan: var(--vnx-realtime);
-  --green: var(--vnx-success);
-  --red: var(--vnx-danger);
-  --amber: var(--vnx-warning);
-  --blue-soft: color-mix(in srgb, var(--vnx-primary) 13%, transparent);
-  --green-soft: color-mix(in srgb, var(--vnx-success) 12%, transparent);
-  --red-soft: color-mix(in srgb, var(--vnx-danger) 12%, transparent);
-  --amber-soft: color-mix(in srgb, var(--vnx-warning) 12%, transparent);
-  --iw-ai: var(--vnx-agent);
-  --iw-ai-surface: var(--vnx-agent-surface);
-  --iw-cyan: var(--vnx-realtime);
-  --iw-positive: var(--vnx-success);
-  --iw-warning: var(--vnx-warning);
-  --iw-danger: var(--vnx-danger);
-  --ux-cyan: var(--vnx-realtime);
-  --ux-border: var(--vnx-line);
-  --ux-panel: var(--vnx-surface-2);
-  --ux-text-soft: var(--vnx-text-soft);
 
   color: var(--vnx-text);
   font: var(--vnx-text-body)/1.45 var(--vnx-font-sans);
@@ -202,7 +137,6 @@
   --vnx-line: #324753;
   --vnx-line-soft: #253844;
   --vnx-line-strong: #486370;
-  --vnx-hairline: rgba(163, 195, 215, .14);
   --vnx-text: #ecf4f7;
   --vnx-text-bright: #f7fbfc;
   --vnx-text-soft: #c6d5db;
@@ -214,11 +148,9 @@
   --vnx-agent: #b49aff;
   --vnx-agent-surface: #2a2550;
   --vnx-realtime: #4bcfc7;
-  --vnx-realtime-surface: #123a40;
   /* Dawn surfaces are lighter than night's: lift the reds so price cells and
      danger text keep 4.5:1 on the selected row. */
   --vnx-danger: #f37580;
-  --state-critical: #f37580;
   --market-up: #ff7a84;
   --viz-1: #58a1ec;
   --viz-2: #44b48d;
@@ -228,8 +160,6 @@
   --viz-6: #df7f66;
   --viz-7: #8ea3b6;
   --viz-8: #d79ecd;
-  --viz-grid: rgba(163, 195, 215, .12);
-  --viz-axis: #486370;
 }
 
 /* --------------------------------------------------------------------------
@@ -255,7 +185,6 @@
   --vnx-line: #c6d4dd;
   --vnx-line-soft: #dbe5eb;
   --vnx-line-strong: #9db2bf;
-  --vnx-hairline: rgba(45, 78, 100, .14);
   --vnx-text: #16262f;
   --vnx-text-bright: #0a1920;
   --vnx-text-soft: #324854;
@@ -268,23 +197,12 @@
   --vnx-agent: #6d45c4;
   --vnx-agent-surface: #e9e1fa;
   --vnx-realtime: #06737c;
-  --vnx-realtime-surface: #d5eef0;
   --vnx-success: #0e6f56;
   --vnx-warning: #855a0c;
   --vnx-danger: #b3303e;
   --vnx-info: #1667c4;
-  --state-verified: #0e6f56;
-  --state-warning: #855a0c;
-  --state-critical: #b3303e;
-  --state-stale: #866430;
-  --state-unavailable: #63767f;
   --market-up: #bb2d39;
   --market-down: #0d7056;
-  --market-flat: #526876;
-  --market-bid: #a8455e;
-  --market-ask: #2c7a53;
-  --trade-t-buy: #2f5fc4;
-  --trade-t-sell: #7a45c0;
   --viz-1: #1566c4;
   --viz-2: #0a7e62;
   --viz-3: #8c6114;
@@ -293,8 +211,6 @@
   --viz-6: #c25c39;
   --viz-7: #566b78;
   --viz-8: #9c4a8c;
-  --viz-grid: rgba(45, 78, 100, .12);
-  --viz-axis: #9db2bf;
   color-scheme: light;
 }
 
@@ -305,107 +221,4 @@
   --vnx-space-4: 12px;
   --vnx-space-5: 16px;
   --vnx-space-6: 20px;
-  --vnx-row: 32px;
-}
-
-/* ------------------------------------------------------------------- resets */
-.vnext-shell *,
-.vnext-shell *::before,
-.vnext-shell *::after {
-  box-sizing: border-box;
-}
-
-.vnext-shell button,
-.vnext-shell input,
-.vnext-shell select,
-.vnext-shell textarea {
-  font: inherit;
-}
-
-.vnext-shell,
-.vnext-shell .vnext-module-rail,
-.vnext-shell .vnext-commandbar,
-.vnext-shell .vnext-workspace,
-.vnext-shell .vnext-workspace-tabs,
-.vnext-shell .vnext-operations-dock {
-  transition:
-    background-color var(--vnx-normal) var(--vnx-ease),
-    border-color var(--vnx-normal) var(--vnx-ease),
-    color var(--vnx-normal) var(--vnx-ease);
-}
-
-.vnext-shell button,
-.vnext-shell a {
-  -webkit-tap-highlight-color: transparent;
-}
-
-.vnext-shell button:focus-visible,
-.vnext-shell a:focus-visible,
-.vnext-shell input:focus-visible,
-.vnext-shell select:focus-visible,
-.vnext-shell textarea:focus-visible,
-.vnext-shell [tabindex]:focus-visible {
-  outline: 2px solid var(--vnx-primary);
-  outline-offset: 1px;
-}
-
-.vnext-shell .mono {
-  font-family: var(--vnx-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 100% zoom readability floor for dense institutional metadata. */
-.vnext-shell small {
-  font-size: var(--vnx-text-micro) !important;
-  line-height: 1.4;
-}
-
-/* Direction tones are market semantics: red up, green down. */
-.vnext-shell .tone-positive {
-  color: var(--market-up) !important;
-}
-
-.vnext-shell .tone-negative {
-  color: var(--market-down) !important;
-}
-
-.vnext-shell .spin {
-  animation: vnext-spin .9s linear infinite;
-}
-
-@keyframes vnext-spin {
-  to { transform: rotate(360deg); }
-}
-
-/* --------------------------------------------------------------- scrollbars */
-.vnext-shell ::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
-}
-
-.vnext-shell ::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.vnext-shell ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--vnx-line-strong) 70%, transparent);
-  border: 2px solid transparent;
-  background-clip: content-box;
-  border-radius: 6px;
-}
-
-.vnext-shell ::-webkit-scrollbar-thumb:hover {
-  background: var(--vnx-line-strong);
-  background-clip: content-box;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .vnext-shell *,
-  .vnext-shell *::before,
-  .vnext-shell *::after {
-    scroll-behavior: auto !important;
-    transition-duration: .01ms !important;
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-  }
 }

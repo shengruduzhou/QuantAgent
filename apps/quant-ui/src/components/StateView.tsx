@@ -1,29 +1,19 @@
-import { ClockCounterClockwise, CloudSlash, WarningCircle, Database, SpinnerGap } from "@phosphor-icons/react";
+import { CloudSlash, Database, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
 
-type StateViewState = "loading" | "empty" | "error" | "stale" | "unavailable";
+const STATE = {
+  loading: { icon: SpinnerGap, title: "正在读取" },
+  empty: { icon: Database, title: "没有数据" },
+  error: { icon: WarningCircle, title: "读取失败" },
+  unavailable: { icon: CloudSlash, title: "暂时不可用" },
+};
 
-interface StateViewProps {
-  state: StateViewState;
-  title?: string;
-  detail?: string;
-}
-
-export function StateView({ state, title, detail }: StateViewProps): JSX.Element {
-  const Icon = state === "loading" ? SpinnerGap
-    : state === "error" ? WarningCircle
-      : state === "stale" ? ClockCounterClockwise
-        : state === "unavailable" ? CloudSlash
-          : Database;
-  const defaultTitle = state === "loading" ? "正在读取 runtime"
-    : state === "error" ? "数据读取失败"
-      : state === "stale" ? "数据已过期"
-        : state === "unavailable" ? "数据当前不可用"
-          : "暂无可用数据";
+export function StateView({ state, title = STATE[state].title, detail }: { state: keyof typeof STATE; title?: string; detail?: string }): JSX.Element {
+  const { icon: StateIcon } = STATE[state];
   return (
     <div className={`state-view state-${state}`}>
-      <Icon size={24} weight="duotone" className={state === "loading" ? "spin" : ""} />
-      <strong>{title ?? defaultTitle}</strong>
-      <span>{detail ?? "该区域只展示已持久化的真实 QuantAgent artifact。"}</span>
+      <StateIcon size={24} weight="duotone" className={state === "loading" ? "spin" : undefined} aria-hidden="true" />
+      <strong>{title}</strong>
+      {detail ? <span>{detail}</span> : null}
     </div>
   );
 }

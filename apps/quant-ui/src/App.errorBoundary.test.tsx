@@ -37,7 +37,7 @@ function renderApp(path: string): void {
 
 test("a crashing page shows a contained diagnosis while the shell and safety chrome stay up", async () => {
   renderApp("/paper");
-  const panel = await screen.findByRole("alert", { name: "工作区渲染失败" });
+  const panel = await screen.findByRole("alert", { name: "这个页面打不开" });
   expect(within(panel).getByText(/TypeError: Cannot read properties of undefined/)).toBeInTheDocument();
   expect(within(panel).getByText("/paper")).toBeInTheDocument();
   // The rest of the workstation is still rendered.
@@ -48,7 +48,7 @@ test("a crashing page shows a contained diagnosis while the shell and safety chr
   // Moving to another workspace clears the contained error.
   fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("回测 · 结论 净值 委托"));
   expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
-  expect(screen.queryByRole("alert", { name: "工作区渲染失败" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert", { name: "这个页面打不开" })).not.toBeInTheDocument();
 });
 
 test("the root boundary replaces a blank page with a diagnosis", () => {
@@ -56,9 +56,9 @@ test("the root boundary replaces a blank page with a diagnosis", () => {
     throw new Error("shell exploded");
   }
   render(<ErrorBoundary scope="root" location="/"><Broken /></ErrorBoundary>);
-  const panel = screen.getByRole("alert", { name: "工作站渲染失败" });
+  const panel = screen.getByRole("alert", { name: "工作站打不开" });
   expect(within(panel).getByText("Error: shell exploded")).toBeInTheDocument();
-  expect(within(panel).getByRole("button", { name: /重新加载工作站/ })).toBeInTheDocument();
+  expect(within(panel).getByRole("button", { name: "重新加载" })).toBeInTheDocument();
   expect(panel.closest(".vnext-shell")).toHaveAttribute("data-theme", "night");
 });
 
@@ -69,8 +69,8 @@ test("the workspace boundary retries in place", () => {
     return <p>recovered</p>;
   }
   render(<ErrorBoundary scope="workspace" location="/x"><Flaky /></ErrorBoundary>);
-  expect(screen.getByRole("alert", { name: "工作区渲染失败" })).toBeInTheDocument();
+  expect(screen.getByRole("alert", { name: "这个页面打不开" })).toBeInTheDocument();
   fail = false;
-  fireEvent.click(screen.getByRole("button", { name: /重试渲染/ }));
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
   expect(screen.getByText("recovered")).toBeInTheDocument();
 });

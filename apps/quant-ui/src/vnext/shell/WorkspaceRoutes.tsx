@@ -22,7 +22,7 @@ const Help = lazy(() => import("../../pages/HelpCenterPage").then((module) => ({
 export function WorkspaceRoutes({ location }: { location: string }): JSX.Element {
   return (
     <ErrorBoundary scope="workspace" resetKey={location} location={location}>
-    <Suspense fallback={<StateView state="loading" detail="正在恢复工作区上下文。" />}>
+    <Suspense fallback={<StateView state="loading" title="正在打开页面" />}>
       <Routes location={location}>
         <Route path="/" element={<VNextDashboard />} />
         <Route path="/strategy" element={<StrategyStudio />} />
@@ -39,7 +39,7 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/governance" element={<Governance />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/help" element={<Help />} />
-        <Route path="*" element={<StateView state="unavailable" title="工作站模块不存在" detail="请使用 Global Command Bar 打开已注册模块。" />} />
+        <Route path="*" element={<StateView state="unavailable" title="没有这个页面" detail="从左侧选一个页面，或者用上方的搜索。" />} />
       </Routes>
     </Suspense>
     </ErrorBoundary>
