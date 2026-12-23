@@ -63,7 +63,7 @@ def build_fundamental_due_diligence(
                 investment_horizon_days=score.investment_horizon,
                 valuation_flags=valuation_flags,
                 fraud_flags=fraud_flags,
-                required_follow_up=_required_follow_up(row, score, market_cap),
+                required_follow_up=_required_follow_up(row, score, fraud, market_cap),
                 rationale=score.rationale,
             )
         )
@@ -121,7 +121,12 @@ def _valuation_flags(score: FundamentalScore) -> tuple[str, ...]:
     return tuple(flags)
 
 
-def _required_follow_up(row: pd.Series, score: FundamentalScore, market_cap: float | None) -> tuple[str, ...]:
+def _required_follow_up(
+    row: pd.Series,
+    score: FundamentalScore,
+    fraud: FraudRiskScore | None,
+    market_cap: float | None,
+) -> tuple[str, ...]:
     follow_up = list(score.required_follow_up)
     if market_cap is None or market_cap <= 0.0:
         follow_up.append("market_cap_and_share_capital")
@@ -129,6 +134,8 @@ def _required_follow_up(row: pd.Series, score: FundamentalScore, market_cap: flo
         follow_up.append("revenue_statement")
     if _optional_float(row.get("operating_cash_flow")) is None:
         follow_up.append("cashflow_statement")
+    if fraud is None or fraud.overall_fraud_risk_score is None:
+        follow_up.append("fraud_risk_not_assessed")
     if score.fraud_risk_score >= 60.0:
         follow_up.append("fraud_risk_manual_review")
     return tuple(sorted(set(follow_up)))

@@ -26,7 +26,6 @@ What this module refuses to assume (all measured on the 2026-12-22 payload):
 
 from __future__ import annotations
 
-import inspect
 import re
 import time
 from dataclasses import dataclass, field
@@ -143,14 +142,8 @@ def placeable(symbol: str) -> bool:
 
 
 def strict_client() -> HttpClient:
-    """No redirect to another host and no unbounded body.
-
-    Both options arrive in ``HttpClient`` with cycle33/data-continuity; until that is
-    merged they are not enforced. Afterwards pass them directly.
-    """
-    limits = {"follow_redirects": False, "max_bytes": MAX_RESPONSE_BYTES}
-    known = inspect.signature(HttpClient).parameters
-    return HttpClient(timeout=20, max_attempts=4, **{k: v for k, v in limits.items() if k in known})
+    """No redirect to another host and no unbounded body."""
+    return HttpClient(timeout=20, max_attempts=4, follow_redirects=False, max_bytes=MAX_RESPONSE_BYTES)
 
 
 class TencentEodSource:

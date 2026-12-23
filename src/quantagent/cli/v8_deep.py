@@ -1,8 +1,6 @@
 """train-v8-deep — GPU FT-Transformer per horizon → predictions → strict v8 backtest.
 
-This is the GPU entry point for the v8 pipeline. The existing
-``train-v8-pipeline`` runs a pure-numpy GA over a couple of simple
-factors; that's quick but does not exercise the hardware. This CLI:
+This CLI:
 
 1. Loads the gold training dataset (``training_dataset_alpha181_*.parquet``)
    which already carries OHLCV + 181 alpha factors + macro indicators
@@ -25,6 +23,7 @@ under test.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,8 +35,8 @@ import numpy as np
 import pandas as pd
 import typer
 
-from quantagent.cli._utils import app, default_reports_root
-from quantagent.factors.core_policy import CORE_FEATURE_COLUMNS, core_feature_columns
+from quantagent.backtest.quarantine import excluded_windows_record
+from quantagent.cli._utils import app
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
 
 
@@ -62,6 +61,8 @@ def _alpha_number(name: str) -> int | None:
     matched = re.fullmatch(r"alpha(\d{1,3})", str(name), flags=re.IGNORECASE)
     return int(matched.group(1)) if matched else None
 
+
+_FEATURE_POLICIES = ("auto", "judgment")
 
 _FEATURE_COMMON_DROP = {
     "symbol", "trade_date", "available_at", "source", "source_type",
@@ -118,14 +119,22 @@ _JUDGMENT_HORIZON_KEY = {
 }
 
 
+def _judgment_file_record() -> dict[str, str | None]:
+    path = Path(_JUDGMENT_ASSIGNMENT_PATH)
+    return {"path": str(path),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
+
+
 def _judgment_factors(horizon_class: str) -> list[str] | None:
     """Measured-best-horizon factor routing from the unified factor judgment.
 
     Unlike the ``auto`` policy (which buckets by alpha NUMBER and silently
     ignores gtja*/synth_*/llm_* columns), this reads
-    ``horizon_factor_assignment.json`` produced by
-    ``scripts/factor_full_judgment.py`` and routes every accepted factor to
-    the horizon where its |ICIR| is actually strongest.
+    ``horizon_factor_assignment.json`` and routes every accepted factor to the
+    horizon where its |ICIR| is actually strongest. Nothing in the repository
+    writes that file any more; ``QUANTAGENT_HORIZON_ASSIGNMENT`` selects one.
+    A file that does not say it left out every quarantined window is refused:
+    its factors may have been chosen on the holdout.
     """
     path = Path(_JUDGMENT_ASSIGNMENT_PATH)
     if not path.exists():
@@ -134,6 +143,11 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    excluded = [list(map(str, w)) for w in payload.get("quarantined_windows_excluded") or []]
+    if missing := [w for w in excluded_windows_record() if w not in excluded]:
+        raise RuntimeError(
+            f"{path} does not record that its factors were judged without the quarantined windows {missing}"
+        )
     key = _JUDGMENT_HORIZON_KEY.get(horizon_class)
     items = payload.get(key, []) if key else []
     names = [str(item.get("factor")) for item in items if item.get("factor")]
@@ -158,8 +172,8 @@ def _candidate_feature_names(
     The numeric / non-null filter is applied later by
     :func:`_select_feature_columns` once the (much smaller) subset is loaded.
     """
-    if feature_policy == "core30":
-        return core_feature_columns(all_columns)
+    if feature_policy not in _FEATURE_POLICIES:
+        raise ValueError(f"unknown feature policy {feature_policy!r}; use one of {', '.join(_FEATURE_POLICIES)}")
     candidate = [c for c in all_columns
                  if c not in _FEATURE_COMMON_DROP and c not in _FEATURE_LABEL_DROP]
     if feature_policy == "judgment":
@@ -167,7 +181,7 @@ def _candidate_feature_names(
         if judged is None:
             raise RuntimeError(
                 "--feature-policy judgment needs the factor judgment assignment at "
-                f"{_JUDGMENT_ASSIGNMENT_PATH} (run scripts/factor_full_judgment.py first)"
+                f"{_JUDGMENT_ASSIGNMENT_PATH}; set QUANTAGENT_HORIZON_ASSIGNMENT to an existing file"
             )
         judged_set = set(judged)
         base = {
@@ -216,10 +230,7 @@ def _select_feature_columns(
     Mid ⊇ alpha 60-120 + momentum_20d + ma-style features.
     Long ⊇ alpha 120-181 + macro indicators (idx_*).
     """
-    if feature_policy == "core30":
-        feats = [c for c in CORE_FEATURE_COLUMNS if c in panel.columns][:30]
-    else:
-        feats = _candidate_feature_names(list(panel.columns), horizon_class, feature_policy=feature_policy)
+    feats = _candidate_feature_names(list(panel.columns), horizon_class, feature_policy=feature_policy)
     # Drop columns whose dtype is non-numeric / mostly null
     out = []
     for c in feats:
@@ -600,7 +611,7 @@ def train_v8_deep(
     feature_policy: str = typer.Option(
         "auto",
         "--feature-policy",
-        help="auto | core30. core30 uses the auditable <=30 A-share factor policy.",
+        help="auto | judgment. judgment reads the assignment file named by QUANTAGENT_HORIZON_ASSIGNMENT.",
     ),
     attention_dropout: float = typer.Option(0.10, help="FT-Transformer attention dropout"),
     ffn_dropout: float = typer.Option(0.10, help="FT-Transformer FFN dropout"),
@@ -618,6 +629,10 @@ def train_v8_deep(
     ),
 ):
     """Train FT-Transformer on GPU for one horizon class + emit OOS backtest."""
+    if feature_policy not in _FEATURE_POLICIES:
+        raise typer.BadParameter(
+            f"{feature_policy!r} is not one of {', '.join(_FEATURE_POLICIES)}", param_hint="--feature-policy"
+        )
     typer.echo(f"[{_ts()}] train-v8-deep starting horizon={horizon_class}")
     gpu_info = _gpu_probe()
     typer.echo(f"[{_ts()}] gpu probe: {json.dumps(gpu_info)[:200]}")
@@ -639,6 +654,7 @@ def train_v8_deep(
         "activation_checkpointing": activation_checkpointing,
         "cross_sectional_norm": cross_sectional_norm, "label_norm": label_norm,
         "feature_policy": feature_policy,
+        "judgment_assignment": _judgment_file_record() if feature_policy == "judgment" else None,
         "attention_dropout": attention_dropout, "ffn_dropout": ffn_dropout,
         "weight_decay": weight_decay, "early_stopping_patience": early_stopping_patience,
         "learning_rate": learning_rate,
@@ -665,13 +681,6 @@ def train_v8_deep(
 
     all_names = list(pq.ParquetFile(dataset_path).schema.names)
     candidate_feats = _candidate_feature_names(all_names, horizon_class, feature_policy=feature_policy)
-    if feature_policy == "core30" and len(candidate_feats) < 20:
-        typer.echo(
-            f"[fatal] --feature-policy core30 found only {len(candidate_feats)} core features. "
-            "Run build-core-factor-dataset-v8 first.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
     read_cols = [
         "symbol", "trade_date", "available_at", "point_in_time_valid",
         label_col, label_end_col,
@@ -772,9 +781,6 @@ def train_v8_deep(
         feature_policy=feature_policy,
     )
     typer.echo(f"[{_ts()}] horizon={horizon_class} feature_cols={len(feature_cols)}")
-    if feature_policy == "core30" and len(feature_cols) > 30:
-        feature_cols = feature_cols[:30]
-        typer.echo(f"[{_ts()}] capped core30 feature_cols={len(feature_cols)}")
     if len(feature_cols) < 8:
         typer.echo(f"[warn] only {len(feature_cols)} features selected — check dataset coverage")
 

@@ -126,7 +126,7 @@ def build_valuation_cache(config: ValuationBootstrapConfig) -> dict[str, object]
         end_date=str(pd.to_datetime(frame["trade_date"]).max().date()),
         symbols=config.symbols,
         required_columns=AKSHARE_VALUATION_REQUIRED_COLUMNS,
-        pit_violation_count=int(schema_report.get("pit_violation_count", 0)),
+        pit_violation_count=schema_report.get("pit_violation_count"),
         warnings=tuple(warnings),
         extra={
             "as_of_dates": list(config.as_of_dates),

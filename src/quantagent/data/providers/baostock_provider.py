@@ -32,6 +32,7 @@ from typing import Iterable
 
 import pandas as pd
 
+from quantagent.data.ashare.symbols import exchange_suffix
 from quantagent.data.providers.base import (
     ProviderRequest,
     ProviderResult,
@@ -87,11 +88,8 @@ def to_baostock_symbol(symbol: str) -> str:
         if exch == "bj":
             return f"bj.{code}"
         raise ValueError(f"unknown exchange suffix in symbol {s!r}")
-    # bare 6-digit fall back to heuristic — Shanghai (6/9) vs Shenzhen
     if len(s) == 6 and s.isdigit():
-        if s.startswith("6") or s.startswith("9"):
-            return f"sh.{s}"
-        return f"sz.{s}"
+        return f"{exchange_suffix(s).lower()}.{s}"
     raise ValueError(f"cannot normalise symbol {s!r}")
 
 
@@ -399,6 +397,7 @@ def _normalise_daily_frame(
     work["is_suspended"] = (
         work.get("tradestatus", pd.Series("", index=work.index)).astype(str).eq("0")
     )
+    from quantagent.market_rules.ashare import half_up_cents, limit_price_cents
     from quantagent.quant_math.ashare import board_price_limit_vector
 
     limit_ratio = board_price_limit_vector(
@@ -406,11 +405,9 @@ def _normalise_daily_frame(
         work["is_st"],
         trade_dates=work["trade_date"],
     )
-    limit_up = (work["preclose"] * (1.0 + limit_ratio)).round(2)
-    limit_down = (work["preclose"] * (1.0 - limit_ratio)).round(2)
-    close = work["close"].round(2)
-    work["is_limit_up"] = ((close - limit_up).abs() < 0.005).fillna(False)
-    work["is_limit_down"] = ((close - limit_down).abs() < 0.005).fillna(False)
+    up, down = limit_price_cents(work["preclose"], limit_ratio)
+    close = half_up_cents(work["close"])
+    work["is_limit_up"], work["is_limit_down"] = close == up, close == down
     work["source"] = "baostock"
     work["source_type"] = "market_data"
     work["source_reliability"] = 0.85

@@ -152,16 +152,14 @@ def test_engine_performance_report_unchanged(seed: int) -> None:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_multi_objective_and_sleeve_helpers_unchanged(seed: int) -> None:
+def test_multi_objective_helpers_unchanged(seed: int) -> None:
     from quantagent.optimization.multi_objective_loss import _max_drawdown as mol_dd
     from quantagent.optimization.multi_objective_loss import _sharpe
-    from quantagent.portfolio.walk_forward_sleeve_allocator import _max_drawdown as sleeve_dd
 
     returns = _returns(seed)
     assert _close(_sharpe(returns.dropna()), _frozen_mol_sharpe(returns.dropna()))
     assert _close(mol_dd(returns), _frozen_returns_max_dd(returns))
-    assert _close(sleeve_dd(returns), _frozen_returns_max_dd(returns))
-    assert mol_dd(returns.iloc[0:0]) == 0.0 and sleeve_dd(returns.iloc[0:0]) == 0.0
+    assert mol_dd(returns.iloc[0:0]) == 0.0
 
 
 @pytest.mark.parametrize("seed", SEEDS)

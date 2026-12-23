@@ -195,6 +195,8 @@ vendors silently.  Missing evidence is `BLOCKED_BY_DATA`, not a synthetic fill.
 | TuShare `forecast` / `express` | `ann_date`、`first_ann_date` | 2000 积分（vip 版 5000） |
 | TuShare `report_rc`（卖方盈利预测，2010 起） | `report_date` | 2000 积分仅试用 10 次/日；8000 积分 10 万次/日；可做预测修正广度/盈余意外 |
 | TuShare `index_member_all`（申万三级） | `in_date` / `out_date` | 2000 积分；可替代当期快照行业图（ROADMAP P2-4）；申万重分类是否回溯未核实 |
+| 申万研究所 `StockClassifyUse_stock.xls`（`akshare.stock_industry_clf_hist_sw`） | 计入日期（生效）；更新日期只是最后编辑 | **已接入**（2026-12-22，`pit/industry_sw/`）：含退市公司，2014 与 2021 两套代码可分开；部分服务器 TLS 证书链不全，保持校验并重试 |
+| 巨潮 `p_stock2110`（`akshare.stock_industry_change_cninfo`） | 变更日期 | 行业的独立核对源；部分旧代码被回填到更早日期，不作主源 |
 | AkShare 新浪/同花顺报表 | 只有报告期，无公告日 | 单独使用**不 PIT 安全** |
 | AkShare 东财 datacenter（`stock_yjyg_em`/`stock_yjkb_em`/`stock_yysj_em` 含实际披露时间） | 公告日期 | 主机为 data.eastmoney.com（非 push2），本机可达性未测 |
 | 巨潮 `stock_zh_a_disclosure_report_cninfo` | 公告时间 | 可作公告日的独立交叉核对；使用条款/robots 未核实 |

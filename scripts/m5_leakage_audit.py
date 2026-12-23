@@ -43,6 +43,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
+from quantagent.config.paths import quant_paths  # noqa: E402
 from quantagent.data.v7_dataset_builder import (  # noqa: E402
     build_market_features,
     merge_pit_features,
@@ -59,7 +60,7 @@ from quantagent.data.v7_quality_gates import (  # noqa: E402
 )
 
 REAL_PANEL = PROJECT_ROOT / "runtime/data/v7/silver/market_panel/market_panel.parquet"
-OUTPUT = PROJECT_ROOT / "docs/architecture/m5_leakage_audit.json"
+OUTPUT = quant_paths().reports / "engineering" / "m5_leakage_audit.json"
 
 #: Fixed so the synthetic sections are byte-identical across runs. An evidence
 #: script that does not reproduce itself is not evidence.

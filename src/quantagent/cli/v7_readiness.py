@@ -30,33 +30,3 @@ def v7_live_readiness_report(
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(json_dump(report), encoding="utf-8")
     typer.echo(json_dump(report))
-
-
-@app.command("validate-v7")
-def validate_v7(
-    config: Path = Path("configs/v7.default.yaml"),
-) -> None:
-    """Validate a V7 config and report safety/data-quality status."""
-    from quantagent.services.v7_pipeline_service import validate_v7 as service_validate_v7
-
-    typer.echo(json_dump(service_validate_v7(config)))
-
-
-@app.command("run-daily-v7")
-def run_daily_v7(
-    config: Path = Path("configs/v7.default.yaml"),
-    date: str = typer.Option("2026-05-15", "--date"),
-    output_dir: Path = typer.Option(None, "--output-dir"),
-) -> None:
-    """Run the daily V7 research orchestrator end-to-end against a config (mock-friendly)."""
-    from quantagent.services.v7_pipeline_service import run_daily_v7_research
-
-    result = run_daily_v7_research(config, as_of_date=date)
-    resolved_dir = Path(output_dir) if output_dir is not None else default_reports_root()
-    resolved_dir.mkdir(parents=True, exist_ok=True)
-    output_path = resolved_dir / "v7_daily_research_report.json"
-    output_path.write_text(json_dump(result), encoding="utf-8")
-    typer.echo(
-        f"status=ok themes={len(result['theme_ranking'])} "
-        f"targets={len(result['portfolio_plan']['target_weights'])} output={output_path}"
-    )

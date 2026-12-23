@@ -59,17 +59,6 @@ def _frozen_interactions_daily_rank_ic(scores, labels, dates, *, min_names=5):
     return pd.Series(values, dtype=float)
 
 
-def _frozen_stratified_rank_ic(group, label_col, min_n):
-    if len(group) < min_n:
-        return float("nan")
-    p = pd.to_numeric(group["prediction"], errors="coerce")
-    y = pd.to_numeric(group[label_col], errors="coerce")
-    mask = p.notna() & y.notna()
-    if mask.sum() < min_n:
-        return float("nan")
-    return float(p[mask].rank().corr(y[mask].rank()))
-
-
 def _frozen_blender_daily_ic(subset, target_column):
     daily_ic = []
     for _, day in subset.dropna(subset=[target_column]).groupby("trade_date", sort=True):
@@ -79,25 +68,6 @@ def _frozen_blender_daily_ic(subset, target_column):
         if pd.notna(value):
             daily_ic.append(float(value))
     return daily_ic
-
-
-def _frozen_blend_optimizer_per_date_rank_ic(merged, score_col, label_col):
-    if score_col not in merged.columns or label_col not in merged.columns:
-        return float("nan")
-    sub = merged[["trade_date", score_col, label_col]].dropna()
-    if sub.empty:
-        return float("nan")
-    grouped = sub.groupby("trade_date", sort=False)
-    rows = []
-    for _, g in grouped:
-        if len(g) < 5:
-            continue
-        s = g[score_col].rank(method="average")
-        r = g[label_col].rank(method="average")
-        c = s.corr(r, method="pearson")
-        if pd.notna(c):
-            rows.append(float(c))
-    return float(np.mean(rows)) if rows else float("nan")
 
 
 def _frozen_governance_rank_ic_by_date(frame, factor_col, return_col):
@@ -150,16 +120,6 @@ def _frozen_quality_gates_adverse_ic(subset, label_column):
         if len(f) >= 2 and f["prediction"].nunique() >= 2 and f[label_column].nunique() >= 2
         else float("nan")
     ).dropna()
-
-
-def _frozen_v8_gated_mean_rank_ic(mj, target_label):
-    ics = []
-    for _, g in mj.groupby("trade_date"):
-        if len(g) >= 20:
-            c = g["composite_score"].rank().corr(g[target_label].rank())
-            if pd.notna(c):
-                ics.append(c)
-    return float(sum(ics) / len(ics)) if ics else float("nan")
 
 
 def _frozen_m5_per_date_rank_ic(frame, feature, label, min_names=2):
@@ -291,19 +251,6 @@ def test_interactions_daily_rank_ic_unchanged(seed: int) -> None:
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_stratified_bucket_ic_unchanged(seed: int) -> None:
-    from quantagent.diagnostics.stratified_ic import _per_date_rank_ic
-
-    frame = _panel(seed)
-    for min_n in (2, 5):
-        new = _per_date_rank_ic(frame, "label", min_n)
-        old = frame.groupby("trade_date", group_keys=False).apply(
-            lambda g: _frozen_stratified_rank_ic(g, "label", min_n)
-        ).dropna()
-        _assert_series_close(new, old)
-
-
-@pytest.mark.parametrize("seed", SEEDS)
 def test_multi_horizon_blender_daily_ic_unchanged(seed: int) -> None:
     from quantagent.portfolio.multi_horizon_blender import _daily_rank_ic_values
 
@@ -312,18 +259,6 @@ def test_multi_horizon_blender_daily_ic_unchanged(seed: int) -> None:
     old = _frozen_blender_daily_ic(frame, "label")
     assert len(new) == len(old)
     assert np.all(np.abs(np.asarray(new) - np.asarray(old)) <= TOL)
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_blend_optimizer_rank_ic_unchanged(seed: int) -> None:
-    from quantagent.ensemble.blend_optimizer import _per_date_rank_ic
-
-    frame = _panel(seed, big=True)
-    _assert_float_close(
-        _per_date_rank_ic(frame, "prediction", "label"),
-        _frozen_blend_optimizer_per_date_rank_ic(frame, "prediction", "label"),
-    )
-    assert np.isnan(_per_date_rank_ic(frame, "missing", "label"))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -366,14 +301,6 @@ def test_quality_gates_adverse_ic_unchanged(seed: int) -> None:
 
     frame = _panel(seed).dropna(subset=["trade_date", "prediction", "label"])
     _assert_series_close(_adverse_dates_rank_ic(frame, "label"), _frozen_quality_gates_adverse_ic(frame, "label"))
-
-
-@pytest.mark.parametrize("seed", SEEDS)
-def test_v8_gated_headline_rank_ic_unchanged(seed: int) -> None:
-    from quantagent.cli.v8_gated import _mean_rank_ic
-
-    frame = _panel(seed, big=True).rename(columns={"prediction": "composite_score"}).dropna()
-    _assert_float_close(_mean_rank_ic(frame, "label"), _frozen_v8_gated_mean_rank_ic(frame, "label"))
 
 
 @pytest.mark.parametrize("seed", SEEDS)

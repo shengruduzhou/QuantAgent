@@ -3,7 +3,8 @@ import json
 import pandas as pd
 from typer.testing import CliRunner
 
-from quantagent.backtest.ashare_execution_simulator import simulate_ashare_target_weights
+from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig, simulate_ashare_target_weights
+from quantagent.backtest.paper_report import PaperReportConfig, write_paper_report
 from quantagent.cli import app
 from quantagent.data.v7_dataset_builder import V7DatasetBuildConfig, build_market_features, build_v7_training_dataset
 from quantagent.data.v7_label_builder import build_forward_return_labels
@@ -149,44 +150,13 @@ def test_new_v7_cli_commands_smoke(tmp_path):
     paper_path.write_text("{}", encoding="utf-8")
 
     runner = CliRunner()
-    download = runner.invoke(app, ["download-qlib-v7"])
     labels = runner.invoke(app, ["build-labels-v7", "--market-panel", str(market_path), "--output", str(labels_path), "--horizons", "1,5", "--label-convention", "delay0"])
     readiness = runner.invoke(app, ["v7-live-readiness-report", "--metrics", str(metrics_path), "--paper-report", str(paper_path), "--output", str(tmp_path / "ready.json")])
 
-    assert download.exit_code == 0, download.output
-    assert "scripts/get_data.py" in download.output
     assert labels.exit_code == 0, labels.output
     assert labels_path.exists()
     assert readiness.exit_code == 0, readiness.output
     assert '"passed": true' in readiness.output
-
-
-def test_materialize_factors_writes_manifest(tmp_path):
-    market = _market_panel(days=25)
-    market_path = tmp_path / "market.csv"
-    output_path = tmp_path / "factors.csv"
-    market.to_csv(market_path, index=False)
-
-    runner = CliRunner()
-    result = runner.invoke(
-        app,
-        [
-            "materialize-factors-v7",
-            "--market-panel",
-            str(market_path),
-            "--output",
-            str(output_path),
-            "--backend",
-            "pandas",
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    manifest_path = output_path.with_suffix(".manifest.json")
-    assert manifest_path.exists()
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["dataset_name"] == "factors"
-    assert manifest["factors"][0]["no_lookahead_check"] is True
 
 
 def test_training_dataset_loader_fails_loud_on_unreadable_parquet(tmp_path):
@@ -205,8 +175,6 @@ def test_training_dataset_loader_fails_loud_on_unreadable_parquet(tmp_path):
 
 def test_run_paper_backtest_writes_user_facing_outputs(tmp_path):
     market = _market_panel(days=5, symbols=("600001.SH", "000001.SZ"))
-    market_path = tmp_path / "market.csv"
-    market.to_csv(market_path, index=False)
     dates = sorted(market["trade_date"].unique())
     weights = pd.DataFrame(
         {
@@ -219,23 +187,16 @@ def test_run_paper_backtest_writes_user_facing_outputs(tmp_path):
     weights.to_csv(weights_path, index=False)
     output_dir = tmp_path / "paper"
 
-    runner = CliRunner()
-    result = runner.invoke(
-        app,
-        [
-            "run-paper-backtest-v7",
-            "--target-weights",
-            str(weights_path),
-            "--market-panel",
-            str(market_path),
-            "--output-dir",
-            str(output_dir),
-            "--initial-cash",
-            "1000000",
-        ],
+    simulation = simulate_ashare_target_weights(
+        weights.set_index("trade_date"),
+        market,
+        AShareExecutionSimulationConfig(initial_cash=1_000_000.0, audit_log_dir=str(output_dir / "audit")),
     )
-
-    assert result.exit_code == 0, result.output
+    write_paper_report(
+        simulation,
+        market_panel=market,
+        config=PaperReportConfig(output_dir=output_dir, target_weights_path=str(weights_path)),
+    )
     for name in ["selected_stocks.csv", "trades.csv", "pnl.csv", "holdings.csv", "paper_report.json", "paper_report.html", "paper_report.md"]:
         assert (output_dir / name).exists()
     report = json.loads((output_dir / "paper_report.json").read_text(encoding="utf-8"))
@@ -243,19 +204,3 @@ def test_run_paper_backtest_writes_user_facing_outputs(tmp_path):
     selected = pd.read_csv(output_dir / "selected_stocks.csv")
     assert {"first_buy_date", "estimated_symbol_pnl"}.issubset(selected.columns)
     assert "target_weights" in report["files"]
-
-    regen_dir = tmp_path / "paper_regenerated"
-    regen = runner.invoke(
-        app,
-        [
-            "generate-paper-report-v7",
-            "--target-weights",
-            str(weights_path),
-            "--market-panel",
-            str(market_path),
-            "--output-dir",
-            str(regen_dir),
-        ],
-    )
-    assert regen.exit_code == 0, regen.output
-    assert (regen_dir / "paper_report.html").exists()

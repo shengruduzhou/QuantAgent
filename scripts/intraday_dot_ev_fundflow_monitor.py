@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Autonomous monitor: accumulate 东财 minute fund-flow, auto-retrain when ready.
 
-Run daily (wired into run_forward_daily.sh step 7). Cheap on most days -- it just
+Run daily (scripts/run_dot_fundflow_daily.sh). Cheap on most days -- it just
 records how much forward fund-flow has accumulated. Once >= MIN_DAYS trading days
 exist (and grown by RETRAIN_STEP since the last train), it AUTOMATICALLY:
 

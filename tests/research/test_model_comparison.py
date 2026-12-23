@@ -412,7 +412,11 @@ def test_folds_never_reach_a_quarantined_label_window():
         rows.append(pd.DataFrame({"trade_date": date, "symbol": symbols,
                                   "f1": x1, "f2": x2, "forward_return_5d": label}))
     panel = pd.concat(rows, ignore_index=True)
-    report = run_model_comparison(panel, ["f1", "f2"], config=ComparisonConfig(n_folds=3, holdout_folds=1), prior_family_trials=0)
+    # Default economics; only the thread count is capped. With gbm_n_jobs=-1 the
+    # LightGBM pool spun against other pytest work on the 20-core host and this
+    # test took ~60 minutes instead of ~5 seconds. Fold windows do not depend on it.
+    config = ComparisonConfig(n_folds=3, holdout_folds=1, gbm_n_jobs=2)
+    report = run_model_comparison(panel, ["f1", "f2"], config=config, prior_family_trials=0)
     assert report.quarantine_rows_dropped > 0
     import re
 

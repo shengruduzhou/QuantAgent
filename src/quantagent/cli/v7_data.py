@@ -14,32 +14,7 @@ from quantagent.cli._utils import (
     merge_symbols,
     parse_csv_tuple,
     read_frame,
-    write_frame,
 )
-
-
-@app.command("download-qlib-v7")
-def download_qlib_v7(
-    target_dir: str = typer.Option(None, "--target-dir"),
-    region: str = typer.Option("cn", "--region"),
-    interval: str = typer.Option("1d", "--interval"),
-) -> None:
-    """Deprecated alias for setup-qlib-v7 dry-run output."""
-    from quantagent.config.paths import quant_paths
-
-    resolved = Path(target_dir).expanduser() if target_dir else quant_paths().raw / "qlib" / f"{region}_data"
-    command = f"python scripts/get_data.py qlib_data --target_dir {resolved} --region {region} --interval {interval}"
-    typer.echo(
-        json_dump(
-            {
-                "status": "deprecated_alias",
-                "replacement": "setup-qlib-v7",
-                "target_dir": str(resolved),
-                "official_command": command,
-                "note": "download-qlib-v7 is retained only as a backwards-compatible alias.",
-            }
-        )
-    )
 
 
 @app.command("check-qlib-v7")
@@ -200,93 +175,6 @@ def build_akshare_market_panel_v7(
     )
     typer.echo(json_dump(payload))
     if payload["status"] != "passed":
-        raise typer.Exit(code=1)
-
-
-@app.command("smoke-akshare-v7")
-def smoke_akshare_v7(
-    symbols: str = typer.Option("", "--symbols"),
-    symbols_file: Path | None = typer.Option(None, "--symbols-file", help="Optional one-symbol-per-line universe file."),
-    start_date: str = typer.Option("2025-01-01", "--start-date"),
-    end_date: str = typer.Option("2026-05-15", "--end-date"),
-    as_of_date: str = typer.Option("2026-05-15", "--as-of-date"),
-    allow_network: bool = typer.Option(False, "--allow-network"),
-) -> None:
-    """Probe AkShare market, valuation and PIT financial availability.
-
-    The command never fabricates rows. Network access must be explicitly
-    enabled; failures are returned as per-source warnings with a non-zero
-    status when every probe fails.
-    """
-    from quantagent.data.providers.akshare_financial_provider import AkShareFinancialProvider
-    from quantagent.data.providers.akshare_live_provider import AkShareLiveProvider
-    from quantagent.data.providers.akshare_valuation_provider import AkShareValuationProvider
-    from quantagent.data.providers.base import ProviderRequest
-
-    request = ProviderRequest(start_date=start_date, end_date=end_date, symbols=merge_symbols(symbols, symbols_file))
-    probes: dict[str, object] = {}
-    warnings: list[str] = []
-
-    try:
-        market = AkShareLiveProvider(allow_network=allow_network).daily_ohlcv(request)
-        probes["market"] = {
-            "status": "passed" if not market.frame.empty else "empty",
-            "rows": int(len(market.frame)),
-            "warnings": list(market.warnings),
-            "schema_report": market.metadata.get("schema_report", {}),
-        }
-        warnings.extend(market.warnings)
-    except Exception as exc:
-        warning = f"market_failed:{type(exc).__name__}:{exc}"
-        probes["market"] = {"status": "failed", "warning": warning}
-        warnings.append(warning)
-
-    provider = AkShareFinancialProvider(allow_network=allow_network)
-    for name, fetch in {
-        "income": provider.income,
-        "balance_sheet": provider.balance_sheet,
-        "cashflow": provider.cashflow,
-        "financial_indicator": provider.financial_indicator,
-        "dividend": provider.dividend,
-    }.items():
-        try:
-            result = fetch(request)
-            probes[name] = {
-                "status": "passed" if not result.frame.empty else "empty",
-                "rows": int(len(result.frame)),
-                "warnings": list(result.warnings),
-                "schema_report": result.metadata.get("schema_report", {}),
-            }
-            warnings.extend(result.warnings)
-        except Exception as exc:
-            warning = f"{name}_failed:{type(exc).__name__}:{exc}"
-            probes[name] = {"status": "failed", "warning": warning}
-            warnings.append(warning)
-
-    try:
-        valuation = AkShareValuationProvider(allow_network=allow_network).snapshot(as_of_date, request)
-        probes["valuation"] = {
-            "status": "passed" if not valuation.frame.empty else "empty",
-            "rows": int(len(valuation.frame)),
-            "warnings": list(valuation.warnings),
-            "schema_report": valuation.metadata.get("schema_report", {}),
-        }
-        warnings.extend(valuation.warnings)
-    except Exception as exc:
-        warning = f"valuation_failed:{type(exc).__name__}:{exc}"
-        probes["valuation"] = {"status": "failed", "warning": warning}
-        warnings.append(warning)
-
-    passed = any(isinstance(item, dict) and item.get("status") == "passed" for item in probes.values())
-    payload = {
-        "status": "passed" if passed else "failed",
-        "allow_network": allow_network,
-        "symbols": list(request.symbols),
-        "probes": probes,
-        "warnings": warnings,
-    }
-    typer.echo(json_dump(payload))
-    if not passed:
         raise typer.Exit(code=1)
 
 
@@ -524,93 +412,6 @@ def build_training_dataset_v7(
     typer.echo(json_dump(result.summary))
 
 
-@app.command("materialize-factors-v7")
-def materialize_factors_v7(
-    market_panel_path: Path = typer.Option(..., "--market-panel"),
-    output_path: Path = typer.Option(None, "--output"),
-    library: str = typer.Option("expr", "--library", help="expr | alpha101 | alpha181 | cicc_ashare80"),
-    synthesized_factors_path: Path | None = typer.Option(None, "--synthesized-factors"),
-    backend: str = typer.Option("pandas", "--backend", help="pandas or polars"),
-    long_format: bool = typer.Option(False, "--long-format"),
-) -> None:
-    """Materialize factor libraries into the V7 lake."""
-    from quantagent.data.manifest import utc_now_iso
-    from quantagent.factors.expr import build_factor_frame, build_factor_manifest
-
-    resolved_output = (
-        Path(output_path)
-        if output_path is not None
-        else default_v7_lake_root() / "silver" / "factors" / "factors.parquet"
-    )
-    market = read_frame(market_panel_path)
-    if library == "expr":
-        factors = build_factor_frame(market, backend=backend, long_format=long_format)
-        factor_manifest = build_factor_manifest(backend=backend)
-    elif library == "alpha101":
-        from quantagent.factors.alpha101 import compute_alpha101
-
-        factors = compute_alpha101(market)
-        factor_manifest = [{"factor_name": name, "source": "alpha101"} for name in sorted(factors["factor_name"].unique())]
-    elif library == "alpha181":
-        from quantagent.factors.alpha181 import alpha181_source_map, compute_alpha181
-
-        factors = compute_alpha181(market, synthesized_definitions_path=synthesized_factors_path)
-        source_map = alpha181_source_map()
-        factor_manifest = [
-            {"factor_name": name, "source": source_map.get(name, "synthesized_ga")}
-            for name in sorted(factors["factor_name"].unique())
-        ]
-    elif library in {"cicc80", "cicc_ashare80"}:
-        from quantagent.factors.cicc_ashare80 import cicc_ashare80_specs, compute_cicc_ashare80_factors
-
-        factors = compute_cicc_ashare80_factors(market)
-        specs = cicc_ashare80_specs()
-        factor_manifest = [
-            {"factor_name": name, "category": specs[name].category, "source": "cicc_ashare80_proxy"}
-            for name in sorted(factors["factor_name"].unique())
-        ]
-    else:
-        raise typer.BadParameter("library must be expr, alpha101, alpha181, or cicc_ashare80")
-    if not long_format and {"factor_name", "factor_value"}.issubset(factors.columns):
-        factors = factors.pivot_table(
-            index=["trade_date", "symbol"],
-            columns="factor_name",
-            values="factor_value",
-            aggfunc="last",
-        ).reset_index()
-        factors.columns = [str(column) for column in factors.columns]
-    written = write_frame(factors, resolved_output)
-    manifest = {
-        "dataset_name": "factors",
-        "created_at": utc_now_iso(),
-        "backend": backend,
-        "library": library,
-        "row_count": int(len(factors)),
-        "column_count": int(len(factors.columns)),
-        "output_path": str(written),
-        "factors": factor_manifest,
-        "warnings": [
-            entry["fallback"]
-            for entry in factor_manifest
-            if entry.get("fallback")
-        ],
-    }
-    manifest_path = Path(written).with_suffix(".manifest.json")
-    manifest_path.write_text(json_dump(manifest), encoding="utf-8")
-    typer.echo(
-        json_dump(
-            {
-                "status": "passed",
-                "backend": backend,
-                "rows": int(len(factors)),
-                "columns": list(factors.columns),
-                "output": str(written),
-                "manifest": str(manifest_path),
-            }
-        )
-    )
-
-
 # --------------------------------------------------------------------- #
 # Macro / flow / index pulls (国家队资金流向)                            #
 # --------------------------------------------------------------------- #
@@ -695,48 +496,6 @@ def build_akshare_index_v7(
     }
     typer.echo(json_dump(summary))
     if summary["status"] != "passed":
-        raise typer.Exit(code=1)
-
-
-@app.command("smoke-akshare-macro-v7")
-def smoke_akshare_macro_v7(
-    allow_network: bool = typer.Option(False, "--allow-network"),
-) -> None:
-    """Probe akshare macro/flow/index endpoints; per-table pass/fail report."""
-    from quantagent.data.providers.akshare_flow_provider import AkShareFlowProvider
-    from quantagent.data.providers.akshare_index_provider import AkShareIndexProvider
-    from quantagent.data.providers.akshare_macro_provider import AkShareMacroProvider
-
-    probes: dict[str, object] = {}
-    warnings: list[str] = []
-
-    def _probe(prefix: str, name: str, fetch) -> None:
-        try:
-            res = fetch()
-            ok = isinstance(res, dict) and any(r.frame.shape[0] > 0 for r in res.values())
-            probes[f"{prefix}:{name}"] = {
-                "status": "passed" if ok else "empty",
-                "tables": {k: int(len(v.frame)) for k, v in res.items()} if isinstance(res, dict) else None,
-                "warnings": [w for v in (res.values() if isinstance(res, dict) else []) for w in v.warnings],
-            }
-        except Exception as exc:
-            msg = f"{prefix}_{name}_failed:{type(exc).__name__}:{exc}"
-            probes[f"{prefix}:{name}"] = {"status": "failed", "warning": msg}
-            warnings.append(msg)
-
-    _probe("macro", "all", lambda: AkShareMacroProvider(allow_network=allow_network).fetch_all())
-    _probe("flow", "all", lambda: AkShareFlowProvider(allow_network=allow_network).fetch_all())
-    _probe("index", "all", lambda: AkShareIndexProvider(allow_network=allow_network).fetch_all())
-
-    passed = any(isinstance(item, dict) and item.get("status") == "passed" for item in probes.values())
-    payload = {
-        "status": "passed" if passed else "failed",
-        "allow_network": allow_network,
-        "probes": probes,
-        "warnings": warnings,
-    }
-    typer.echo(json_dump(payload))
-    if not passed:
         raise typer.Exit(code=1)
 
 
@@ -966,11 +725,13 @@ def stream_build_training_dataset_v7(
         if writer is not None:
             writer.close()
 
+    # A failed batch leaves its symbols out of the file, which is not a pass.
+    status = "failed" if rows_total == 0 else "partial" if skipped_batches else "passed"
     typer.echo(json_dump({
-        "status": "passed" if rows_total > 0 else "failed",
+        "status": status,
         "total_rows": rows_total,
         "skipped_batches": skipped_batches,
         "output": str(output_path),
     }))
-    if rows_total == 0:
+    if status != "passed":
         raise typer.Exit(code=1)

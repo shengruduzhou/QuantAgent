@@ -18,6 +18,7 @@ AUTHORITATIVE = [
     "docs/OPERATIONS.md",
     "docs/RESEARCH.md",
     "docs/ROADMAP.md",
+    "docs/UI.md",
     "docs/audits/HISTORY.md",
 ]
 
@@ -43,7 +44,6 @@ def test_authoritative_docs_exist_and_cover_required_boundaries():
         "DO NOT ENABLE",
     ]:
         assert term in combined, term
-    assert (REPO / "configs/v7.default.yaml").exists()
 
 
 _LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
@@ -59,3 +59,21 @@ def test_local_links_in_authoritative_docs_resolve():
             if not (path.parent / target).resolve().exists():
                 broken.append(f"{name} -> {target}")
     assert broken == []
+
+
+def test_documented_cli_commands_are_registered():
+    """AGENTS.md told operators to run four commands that no longer existed."""
+    import typer
+
+    from quantagent.cli import app
+
+    registered = set(typer.main.get_command(app).commands)
+    unknown = []
+    for name in AUTHORITATIVE:
+        if name.endswith("HISTORY.md"):  # a record of past states
+            continue
+        text = (REPO / name).read_text(encoding="utf-8")
+        for command in re.findall(r"^quantagent ([a-z][a-z0-9-]+)", text, re.MULTILINE):
+            if command not in registered:
+                unknown.append(f"{name}: {command}")
+    assert unknown == []

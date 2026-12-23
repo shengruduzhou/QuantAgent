@@ -82,3 +82,23 @@ def test_rolling_peak_stays_available_as_the_ladder_control_input(tmp_path):
     curve = pd.read_csv(tmp_path / "equity_curve.csv")
     # The reported drawdown never heals without a new high; the control input does.
     assert curve["drawdown"].iloc[-1] < curve["control_drawdown"].iloc[-1]
+
+
+def test_a_fold_without_a_benchmark_reports_no_excess(tmp_path):
+    """It used to report exactly 0.0, which reads as "matched the benchmark"."""
+    from quantagent.training.v7_experiment import _fold_metrics
+
+    dates = pd.bdate_range("2024-01-01", periods=10)
+    frame = pd.DataFrame(
+        {
+            "trade_date": np.repeat(dates, 4),
+            "symbol": ["A", "B", "C", "D"] * 10,
+            "prediction": [1.0, 2.0, 3.0, 4.0] * 10,
+            "forward_return_1d": [0.01, 0.02, 0.03, 0.04] * 10,
+        }
+    )
+    config = SimpleNamespace(benchmark_path=str(tmp_path / "none.parquet"), top_k=2)
+    fold = _fold_metrics(frame, "forward_return_1d", 0, 1, config)
+    assert fold["benchmark_status"] == "missing"
+    assert fold["excess_annualised_return"] is None
+    assert fold["benchmark_annualised_return"] is None

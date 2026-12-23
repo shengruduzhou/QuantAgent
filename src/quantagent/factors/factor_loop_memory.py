@@ -3,9 +3,9 @@
 This is a *leaf* module: it imports nothing from QuantAgent and nothing that
 touches the network, so the core ``factor_synthesis`` loop can use the
 persistent accept/reject memory and the DSL prompt catalogue without pulling
-in the LLM client. The actual LLM proposer (``llm_factor_proposer``) and the
-standalone ``llm_formula_alpha_candidates`` script both import from here, so
-the DSL node catalogue and the memory schema have a single source of truth.
+in the LLM client. The actual LLM proposer (``llm_factor_proposer``) imports
+from here, so the DSL node catalogue and the memory schema have a single source
+of truth.
 """
 
 from __future__ import annotations
