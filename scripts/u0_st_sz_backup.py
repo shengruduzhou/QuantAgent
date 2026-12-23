@@ -312,7 +312,7 @@ def cmd_correct_panel(args) -> int:
 # Measurement (registration §5)
 # ---------------------------------------------------------------------------
 
-def _known(events, names, snapshots, universe, calendar, session, *, variant: str):
+def _known(events, names, snapshots, list_obs, universe, calendar, session, *, variant: str):
     """Events, observations and the newest name list, as available the morning after ``session``."""
     morning = calendar.next_session_after(session)
     cutoff = morning if variant == "next_day_notices" else session
@@ -324,7 +324,7 @@ def _known(events, names, snapshots, universe, calendar, session, *, variant: st
         events = events[events["announcement_date"].lt(first)]
         if variant == "no_notices_lists_only":
             names = names[names["observed_at"].lt(first)]
-    list_obs = st31._snapshot_obs(lists, st31._a0_time())
+    list_obs = list_obs[list_obs["ref"].isin(lists["snapshot_file"])]
     since = st31._a0_time().tz_convert(None).normalize() - pd.Timedelta(days=st31.EVENT_LOOKBACK_DAYS)
     active = st31._active(universe, events, list_obs, since=since)
     names = names[names["source"].ne("cninfo:company") | names["symbol"].isin(active)]
@@ -342,13 +342,14 @@ def replay_runs(calendar, last, covered, *, variant: str = "rule") -> tuple[dict
     events = events[events["symbol"].isin(covered)]
     names = pd.concat([notice_names, st31._company_name_obs("prod")], ignore_index=True)
     names = names[names["symbol"].isin(covered)]
+    list_obs = st31._snapshot_obs(snapshots[snapshots["symbol"].isin(covered)], st31._a0_time())
     first_list = snapshots["taken"].min().normalize()
     runs, listed = {}, {}
     for session in rule.interruption(rule.FIRST_SESSION - pd.Timedelta(days=1), last, calendar):
         if variant.startswith("no_notices") and session < first_list:
             continue
-        known, observed, newest = _known(events, names, snapshots, universe, calendar, session,
-                                         variant=variant)
+        known, observed, newest = _known(events, names, snapshots, list_obs, universe, calendar,
+                                         session, variant=variant)
         rows, _ = fwd.run_forward(universe=universe, events=known, observations=observed,
                                   calendar=calendar, as_of=session)
         runs[session] = rows.pivot(index="symbol", columns="trade_date", values="state")
