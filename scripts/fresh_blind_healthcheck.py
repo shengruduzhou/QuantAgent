@@ -220,6 +220,27 @@ def evidence_check(today: date) -> dict:
     return check("exchange_evidence", "Exchange halt and delisting registers", fail, warn, as_of=ages)
 
 
+def eod_snapshot_check(now=None) -> dict:
+    """The closing snapshot of the last five sessions; a missed evening cannot be captured later."""
+    title, root = "Whole-market closing snapshot captured", PIT.parent / "eod_snapshots"
+    try:
+        from quantagent.data.ashare.calendar_notices import require_covers
+        now = (pd.Timestamp.now(tz="Asia/Shanghai") if now is None else pd.Timestamp(now)).tz_localize(None)
+        opened = require_covers(pd.read_parquet(PIT / "trading_calendar.parquet"), now)
+        # the first of the two evening runs starts 16:40 CST and is killed after 15 minutes
+        due = [f"{d.date()}" for d in opened if d + pd.Timedelta(hours=17) <= now][-5:]
+        have = {p.parent.name for p in (root / "published").glob("20*/manifest.json")}
+        missing = [d for d in due if d not in have and d >= min(have, default=due[-1])]
+        warn = []
+        for day in missing:
+            refused = sorted((root / "refused").glob(f"{day}_*.json"))
+            why = json.loads(refused[-1].read_text())["reasons"] if refused else ["no run left a record"]
+            warn.append(f"EOD_SNAPSHOT_MISSING {day}: {'; '.join(why)[:200]}")
+    except Exception as e:  # noqa: BLE001 - unmeasured is not captured
+        return check("eod_snapshot", title, warn=[f"EOD_SNAPSHOT_UNKNOWN {type(e).__name__}: {str(e)[:160]}"])
+    return check("eod_snapshot", title, warn=warn, last_published=max(have, default=None), missing=missing)
+
+
 def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     ok, n = verify_chain()
     checks = [check("ledger_chain", "Ledger hash chain",
@@ -251,7 +272,7 @@ def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     checks.append(check("fidelity_certificate", "Scoring fidelity certificate",
                         [] if cert_ok else ["FIDELITY_CERT_MISSING_OR_FAILING"]))
     calendar, deadline = calendar_check(today)
-    checks += [calendar, evidence_check(today)]
+    checks += [calendar, evidence_check(today), eod_snapshot_check()]
     facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok}
     return checks, [deadline] if deadline else [], facts
 

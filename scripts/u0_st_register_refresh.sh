@@ -20,12 +20,16 @@ PY=${PY:-AI_quant_venv/bin/python3}
 C=runtime/data/u0/pit/_st_announcements
 END=$(TZ=Asia/Shanghai date +%F)
 echo "=== ST register refresh start $(date -Is) end=$END ==="
+# First: a day's name list cannot be fetched later, whatever the other sites answer.
+# The 06:00 job starts at 05:00 in China; every list so far was taken after 05:00:45,
+# and nobody knows whether an earlier one already holds that day's new listings.
+while [ "$(TZ=Asia/Shanghai date +%H%M)" = 0500 ]; do sleep 5; done
+$PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
 $PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py pdf --cache "$C" || exit 75
 $PY scripts/u0_st_announcements.py refresh-szse --cache "$C" || exit 75
 $PY scripts/u0_st_announcements.py build --cache "$C"
-$PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
 $PY scripts/u0_st_forward.py company-names --mode production \
     || echo "WARN: some company name lists failed; older lists are used"
 $PY scripts/u0_st_forward.py publish

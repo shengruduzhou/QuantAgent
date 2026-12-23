@@ -30,7 +30,7 @@ interface Operation {
 const NOT_IN_PIPELINE = "不会进入每日流水线，也不会改变认证研究集。";
 
 export const OPERATIONS: Operation[] = [
-  { id: "tickflow", label: "下载日行情（TickFlow）", commandId: "fetch-tickflow-daily", network: true, about: `日线。价格已按下载当天前复权，成交量没有复权，单位是手。${NOT_IN_PIPELINE}` },
+  { id: "tickflow", label: "下载日行情（TickFlow）", commandId: "fetch-tickflow-daily", network: true, about: `日线。价格和成交量都没有复权，成交量单位是手。${NOT_IN_PIPELINE}` },
   { id: "akshare", label: "下载日行情（AkShare）", commandId: "build-akshare-market-panel-v7", network: true, about: `日线。价格和成交量都没有复权，成交量单位是股。${NOT_IN_PIPELINE}` },
   { id: "record", label: "录制实时报价（TickFlow）", commandId: "record-tickflow-quotes", network: true, about: "从现在起每隔一段时间存一次报价，15:00 收盘后停止。不是逐笔成交，过去的报价补不回来。" },
   { id: "import", label: "导入服务器上的文件", commandId: "data-manager-transfer", network: false, about: "去掉重复的行，以及没有代码或日期的行。原文件不动。" },

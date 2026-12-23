@@ -181,7 +181,7 @@ describe("fetching", () => {
   test("each source says how its prices are adjusted, and consent is asked again", async () => {
     open("/runtime?view=fetch", {});
     fireEvent.click(await screen.findByRole("checkbox", { name: /允许联网/ }));
-    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格已按下载当天前复权，成交量没有复权，单位是手");
+    expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格和成交量都没有复权，成交量单位是手");
     fireEvent.change(screen.getByRole("combobox", { name: "做什么" }), { target: { value: "akshare" } });
     expect(screen.getByRole("checkbox", { name: /允许联网/ })).not.toBeChecked();
     expect(screen.getByRole("complementary", { name: "启动" })).toHaveTextContent("价格和成交量都没有复权，成交量单位是股");

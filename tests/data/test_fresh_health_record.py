@@ -213,6 +213,7 @@ def _run_main(health, monkeypatch, integrity=()):
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
+    monkeypatch.setattr(health, "eod_snapshot_check", lambda: health.check("eod_snapshot", "x"))
     monkeypatch.setattr(health, "calendar_check", lambda today: (
         health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry"}))
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
@@ -358,7 +359,7 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
                             "evidence"}
     assert {"ledger_chain", "daily_run_recent", "daily_run", "candidate_S1", "panel_freshness",
             "panel_integrity", "fidelity_certificate", "trading_calendar",
-            "exchange_evidence"} == {c["id"] for c in out["checks"]}
+            "exchange_evidence", "eod_snapshot"} == {c["id"] for c in out["checks"]}
     code, out = _run_main(health, monkeypatch, ["PANEL_INTERIOR_HOLES_UNEXPLAINED 1"])
     assert code == 1 and out["overall"] == "FAIL"
     assert "PANEL_INTERIOR_HOLES_UNEXPLAINED 1" in health.ALERT.read_text()
@@ -434,6 +435,31 @@ def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, faili
                           env={"PATH": os.environ["PATH"], "PY": str(python)})
     assert done.returncode == code
     assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
+
+
+def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
+    """It cannot be fetched later. The minute after 05:00 in China is waited out first."""
+    import os
+    import subprocess
+
+    for name in ("scripts", "bin"):
+        (tmp_path / name).mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    stubs = {
+        "python": 'echo "$*" >> calls\ncase "$*" in *crawl*) exit 3 ;; esac\n',
+        "sleep": 'echo "sleep" >> calls\n',
+        "date": 'case "$*" in *%H%M*) echo >> asked; [ "$(wc -l < asked)" -le 2 ] && echo 0500 || echo 0501 ;;\n'
+                '*) exec /bin/date "$@" ;; esac\n'}
+    for name, body in stubs.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/bash\n" + body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "PY": "python"})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert done.returncode == 75
+    assert calls[:3] == ["sleep", "sleep", "scripts/u0_st_forward.py snapshot"]
+    assert calls[3].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 4
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):

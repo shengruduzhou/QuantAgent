@@ -24,7 +24,7 @@ from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, session
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
-from services.quant_api.services.operations_health import OperationsHealthService
+from services.quant_api.services.operations_health import _CHECK_LABELS, _FINDINGS, OperationsHealthService
 from tests.data.test_fresh_health_record import _record_of_a_good_run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -237,6 +237,10 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("PANEL_EXPECTED_UNIVERSE_UNAVAILABLE", "证券主表读不到，不知道应该有哪些股票"),
     ("PANEL_EMPTY_EXPECTED_UNIVERSE_ON_SOME_SESSIONS", "按证券主表，有的交易日没有任何应有股票"),
     ("PANEL_ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
+    ("EOD_SNAPSHOT_MISSING 2026-12-22: no run left a record",
+     "2026-12-22 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
+    ("EOD_SNAPSHOT_MISSING 2026-12-22: completeness 93.3% < 99.5%",
+     "2026-12-22 的全市场收盘快照没有采用，过后补不回来。拒绝理由：completeness 93.3% < 99.5%"),
     ("SOMETHING_NEW 7", "SOMETHING_NEW 7"),
 ])
 def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
@@ -246,6 +250,21 @@ def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
     _healthcheck(service, _check("exchange_evidence", "WARN", detail))
     finding = service.view(NOW)["pipeline"]["healthcheck"]["findings"][0]
     assert finding["details"] == [{"text": text, "raw": detail}]
+
+
+def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
+    """A new check would show its English title and its raw code, as the closing snapshot did."""
+    tree = ast.parse((ROOT / "scripts/fresh_blind_healthcheck.py").read_text(encoding="utf-8"))
+    ids, codes = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "check":
+            ids |= {arg.value for arg in node.args[:1] if isinstance(arg, ast.Constant)}
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            codes |= set(re.findall(r"^[A-Z]+(?:_[A-Z]+)+(?=[ :]|$)", node.value))
+    assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECK_LABELS)
+    known = {word for pattern, _ in _FINDINGS for word in re.findall(r"[A-Z]+(?:_[A-Z]+)+", pattern)}
+    assert "EOD_SNAPSHOT_MISSING" in codes
+    assert codes - known == {"AUTO_REMEDIATION"}, "this one goes to the log only"
 
 
 def test_the_reader_accepts_what_the_healthcheck_writes(

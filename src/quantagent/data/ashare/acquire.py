@@ -14,7 +14,9 @@ Design rules enforced here:
 * a symbol is never stitched together from two providers inside one partition —
   mixing is only possible at the panel level and then only with an explicit
   :class:`~quantagent.data.ashare.contracts.SourceBoundary` record;
-* a permanent/entitlement failure is not retried on resume, a transient one is;
+* only an answer about the symbol itself (``PERMANENT``) is not retried on resume;
+* a 401/403 says nothing about the symbol: the provider is dropped for the rest of
+  the run, and the run stops when no provider is left;
 * a cancel file makes a long job stoppable from the workstation without losing
   completed partitions.
 """
@@ -31,11 +33,13 @@ from typing import Any, Callable, Iterable, Sequence
 
 import pandas as pd
 
+from quantagent.data.ashare.env import redact
 from quantagent.data.ashare.http import (
     RETRY_EMPTY,
     RETRY_ENTITLEMENT,
     RETRY_OK,
     RETRY_PERMANENT,
+    RETRY_TRANSIENT,
 )
 from quantagent.data.ashare.symbols import identify
 
@@ -45,7 +49,7 @@ LEDGER_COLUMNS = (
 )
 
 #: Retry classes that will not be re-attempted on a later resume.
-TERMINAL_CLASSES = frozenset({RETRY_PERMANENT, RETRY_ENTITLEMENT})
+TERMINAL_CLASSES = frozenset({RETRY_PERMANENT})
 
 
 @dataclass
@@ -91,6 +95,16 @@ class AcquisitionReport:
 
 def partition_path(staging: Path, symbol: str) -> Path:
     return staging / f"sym_{symbol.replace('.', '_')}.parquet"
+
+
+def write_partition(frame: pd.DataFrame, path: Path) -> None:
+    """Atomic: an interrupted write must not look like a completed partition."""
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        frame.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def completed_symbols(staging: Path) -> set[str]:
@@ -149,6 +163,7 @@ class BarAcquisition:
         skip_terminal = terminal_failures(self.ledger_path)
         pending: list[dict[str, Any]] = []
         boards = boards or {}
+        providers = list(self.providers)
 
         for index, symbol in enumerate(symbols):
             if self.cancel_file is not None and self.cancel_file.exists():
@@ -169,20 +184,23 @@ class BarAcquisition:
                     time.sleep(60)
                     if time.monotonic() > deadline:
                         break
+                if time.monotonic() > deadline:   # never fetch after the budget ran out
+                    report.stopped_reason = f"time_budget_{max_minutes}min"
+                    break
 
             report.attempted += 1
             board = boards.get(symbol, "")
             written = False
-            for spec in self.providers:
+            for spec in list(providers):
                 report.rate_limit_wait_s += spec.pace()
                 try:
                     result = spec.fetch(symbol)
                 except Exception as exc:  # noqa: BLE001 - never let one symbol kill the run
                     pending.append(self._ledger_row(symbol, board, spec.name, "ERROR",
-                                                    RETRY_PERMANENT, 0, None, None, 1,
-                                                    f"{type(exc).__name__}: {str(exc)[:160]}"))
-                    report.by_retry_class[RETRY_PERMANENT] = \
-                        report.by_retry_class.get(RETRY_PERMANENT, 0) + 1
+                                                    RETRY_TRANSIENT, 0, None, None, 1,
+                                                    f"{type(exc).__name__}: {exc}"))
+                    report.by_retry_class[RETRY_TRANSIENT] = \
+                        report.by_retry_class.get(RETRY_TRANSIENT, 0) + 1
                     continue
                 rows = int(result.rows)
                 first = last = None
@@ -194,7 +212,7 @@ class BarAcquisition:
                 report.by_retry_class[result.retry_class] = \
                     report.by_retry_class.get(result.retry_class, 0) + 1
                 if result.retry_class == RETRY_OK and rows:
-                    result.frame.to_parquet(partition_path(self.staging, symbol), index=False)
+                    write_partition(result.frame, partition_path(self.staging, symbol))
                     report.written += 1
                     report.by_provider[spec.name] = report.by_provider.get(spec.name, 0) + 1
                     pending.append(self._ledger_row(symbol, board, spec.name, "WRITTEN",
@@ -204,8 +222,14 @@ class BarAcquisition:
                 pending.append(self._ledger_row(
                     symbol, board, spec.name, "NO_DATA", result.retry_class, rows,
                     first, last, 1, result.error or ""))
+                if result.retry_class == RETRY_ENTITLEMENT:
+                    self.log(f"{spec.name} refused the credentials; dropped for this run")
+                    providers.remove(spec)
             if not written:
                 report.failed += 1
+            if not providers:
+                report.stopped_reason = "credentials_refused"
+                break
 
             if len(pending) >= checkpoint_every:
                 self._append_ledger(pending)
@@ -224,7 +248,7 @@ class BarAcquisition:
         return {
             "symbol": symbol, "board": board, "provider": provider, "status": status,
             "retry_class": retry_class, "rows": rows, "first_date": first, "last_date": last,
-            "attempts": attempts, "detail": detail[:200],
+            "attempts": attempts, "detail": redact(detail)[:200],
             "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
 

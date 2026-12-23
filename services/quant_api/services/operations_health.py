@@ -144,6 +144,9 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
     (r"AUTO_REMEDIATION_TIMEOUT \S+ after (\d+)s", "自动补数超过 {0} 秒没有完成"),
     (r"HEALTHCHECK_CRASHED (\w+)", "健康检查自己出错了（{0}），其余检查没有做"),
+    (r"EOD_SNAPSHOT_MISSING (\S+): no run left a record", "{0} 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
+    (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照没有采用，过后补不回来。拒绝理由：{1}"),
+    (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
 )
 
 _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记",
@@ -158,6 +161,7 @@ _CHECK_LABELS = {
     "fidelity_certificate": "打分一致性证书",
     "trading_calendar": "交易日历",
     "exchange_evidence": "交易所停复牌与退市登记",
+    "eod_snapshot": "全市场收盘快照",
     "auto_remediation": "自动补数",
     "healthcheck": "健康检查自身",
 }
