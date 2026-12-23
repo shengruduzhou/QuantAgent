@@ -315,3 +315,43 @@ def test_factor_library_screen_does_not_depend_on_blinded_data(tmp_path, monkeyp
 def test_factor_library_screen_without_enough_clean_days_is_blocked(tmp_path, monkeypatch):
     code, _ = _factor_library(tmp_path, monkeypatch, 0, start="2025-08-01")
     assert code == 4
+
+
+# --- train-v8-deep with --test-end set to today -------------------------------
+
+
+def _v8_run(tmp_path, monkeypatch, spoil, **panel):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    inputs = _write_inputs(tmp_path, spoil, horizons=(5,), **panel)
+    data = labelled(spoil=spoil, horizons=(5,), **panel)
+    data = data[data["symbol"] != SUSPENDED].assign(point_in_time_valid=True)
+    data = data.rename(columns={"noise_a": "alpha001", "volume_ratio": "alpha002", "late_feature": "alpha003"})
+    data.to_parquet(inputs / "dataset.parquet")
+    out = tmp_path / f"v8_{spoil}"
+    code = _cli(
+        monkeypatch, "train-v8-deep", "--dataset-path", inputs / "dataset.parquet",
+        "--silver-panel-path", inputs / "market.parquet", "--train-start", "2024-01-02",
+        "--train-end", "2025-04-30", "--test-end", "2026-06-30", "--embargo-days", 5, "--validation-days", 20,
+        "--top-k", 3, "--max-epochs", 1, "--d-token", 8, "--n-blocks", 1, "--n-heads", 2,
+        "--no-require-gpu", "--output-dir", out,
+    )
+    return code, out
+
+
+def test_v8_deep_test_window_ends_before_the_blinded_period(tmp_path, monkeypatch):
+    runs = [_v8_run(tmp_path, monkeypatch, spoil) for spoil in (0, 1)]
+    assert [code for code, _ in runs] == [0, 0]
+    frames = [pd.read_parquet(out / "predictions.parquet") for _, out in runs]
+    pd.testing.assert_frame_equal(*frames, check_exact=True)
+    first, second = (_read(out / "split_manifest.json") for _, out in runs)
+    assert first == second
+    assert first["test_end"] == "2025-08-21"  # the last 5-day label that ends by 08-29
+    assert first["excluded_windows"] == excluded_windows_record()
+    assert (runs[0][1] / "backtest" / "nav.csv").read_text() == (runs[1][1] / "backtest" / "nav.csv").read_text()
+
+
+def test_v8_deep_without_enough_clean_data_is_blocked(tmp_path, monkeypatch):
+    code, out = _v8_run(tmp_path, monkeypatch, 0, start="2025-05-01")
+    assert code == 4
+    assert "not enough sessions" in json.dumps(_read(out / "research_verdict.json"))

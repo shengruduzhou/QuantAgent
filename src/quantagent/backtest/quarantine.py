@@ -316,7 +316,10 @@ def exclude_blinded_rows(
             symbols=frame[symbol_column] if symbol_column in frame.columns else None,
             label_ends=frame[end_column] if end_column in frame.columns else None,
         )
-        touches = _touches_window(dates, exits, windows)
+        # The calendar exit is the earliest possible one, so it proves a touch
+        # even for a stock whose own exit row is missing.
+        earliest = _label_exits(dates, offset=1 + horizon, sessions=None, symbols=None, label_ends=None)
+        touches = _touches_window(dates, exits.fillna(earliest), windows)
         unclean[horizon] = touches | exits.isna()
         if horizon in wanted:
             any_touch |= touches
