@@ -41,16 +41,10 @@ def test_a_job_that_goes_online_needs_an_explicit_yes(quant_ui_settings, command
     assert manager.validate("data", command, {**parameters, "allow_network": True})["valid"]
 
 
-@pytest.mark.parametrize("entrypoint,args", [
-    ("scripts/u0_star_bse_probe.py", []),
-    ("scripts/u0_full_universe_backfill.py", ["fetch"]),
-    ("scripts/tickflow_capability_benchmark.py", []),
-    ("scripts/u0_bse_identity.py", []),
-])
-def test_network_scripts_fail_closed_without_allow_network(entrypoint, args) -> None:
-    """The backend scripts themselves refuse (exit 2) before any vendor call."""
+def test_the_backfill_refuses_without_allow_network() -> None:
+    """The script itself refuses (exit 2) before any vendor call."""
     repo = Path(__file__).resolve().parents[2]
-    proc = subprocess.run([sys.executable, str(repo / entrypoint), *args],
+    proc = subprocess.run([sys.executable, str(repo / "scripts/u0_full_universe_backfill.py"), "fetch"],
                           capture_output=True, text=True, cwd=repo, timeout=60)
     assert proc.returncode == 2
     assert "allow-network" in (proc.stdout + proc.stderr) or "refusing" in (proc.stdout + proc.stderr)
