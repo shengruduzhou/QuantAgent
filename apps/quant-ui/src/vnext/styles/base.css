@@ -45,10 +45,6 @@ button, a {
 /* 100% zoom readability floor for dense institutional metadata. */
 .vnext-shell small { font-size: var(--vnx-text-micro) !important; line-height: 1.4; }
 
-/* Direction tones are market semantics: red up, green down. */
-.vnext-shell .tone-positive { color: var(--market-up) !important; }
-.vnext-shell .tone-negative { color: var(--market-down) !important; }
-
 /* Read aloud, not shown. */
 .sr-only {
   position: absolute;

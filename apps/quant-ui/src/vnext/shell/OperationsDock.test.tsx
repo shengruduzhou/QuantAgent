@@ -38,6 +38,12 @@ test("a rejected study reads as a conclusion and links to its run", () => {
   expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229");
 });
 
+test("a finished job says how long it took, not the worker's internal note", () => {
+  renderDock([job({ status: "succeeded", message: "completed; runtime catalog invalidated", elapsedSeconds: 95 })]);
+  expect(screen.getByRole("listitem")).toHaveTextContent("完成策略全流程2026-08-01 11:41 · 用时 1 分 35 秒");
+  expect(screen.getByRole("listitem")).not.toHaveTextContent("catalog");
+});
+
 test("deleting a job and its outputs needs a second, explicit click", async () => {
   const calls = renderDock([job({ status: "failed", canRetry: true })]);
   fireEvent.click(screen.getByRole("button", { name: "删除" }));

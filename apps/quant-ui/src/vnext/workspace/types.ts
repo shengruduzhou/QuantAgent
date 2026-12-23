@@ -2,7 +2,6 @@ export type WorkspaceDensity = "compact" | "comfortable";
 export type WorkspaceTheme = "night" | "dawn" | "day";
 export type WorkspaceDockTab = "tasks" | "logs" | "alerts" | "resources";
 export type WorkspaceSplitDirection = "right" | "bottom";
-export type WorkspaceTabStatus = "idle" | "loading" | "error";
 
 export interface WorkspaceTab {
   id: string;
@@ -10,8 +9,6 @@ export interface WorkspaceTab {
   path: string;
   title: string;
   pinned: boolean;
-  dirty: boolean;
-  status: WorkspaceTabStatus;
   createdAt: number;
 }
 

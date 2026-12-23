@@ -1,18 +1,16 @@
 /* ===========================================================================
    ATLAS foundation primitives.
 
-   Reusable building blocks in the platform's visual language. Everything here
-   is composed from tokens.css — no literal colours. The vocabulary is small on
-   purpose: a research operator should be able to read any screen after learning
-   these seven ideas.
+   Building blocks composed from tokens.css, without literal colours. The main
+   ones; the rest are commented where they are defined.
 
      .atlas-surface     a panel, with an optional accent rail
-     .atlas-eyebrow     a micro-label that names a region
      .atlas-figure      a number that is meant to be compared
-     .atlas-chip        a compact state token with a text label
-     .atlas-grid        the dense metric/record grid
-     .atlas-meter       a bounded quantity rendered as a bar
-     .atlas-empty       an honest empty state with a next action
+     .atlas-chip        a compact state with a text label
+     .atlas-grid        a dense table
+     .atlas-facts       label and value pairs
+     .atlas-split       main column plus an inspector from 1181px
+     .atlas-action      a button; .atlas-field a labelled input
    =========================================================================== */
 
 /* --------------------------------------------------------------- surfaces */
@@ -35,11 +33,8 @@
   background: var(--vnx-primary);
 }
 
-.vnext-shell .atlas-surface[data-rail="agent"]::before { background: var(--vnx-agent); }
-.vnext-shell .atlas-surface[data-rail="live"]::before { background: var(--vnx-realtime); }
 .vnext-shell .atlas-surface[data-rail="warning"]::before { background: var(--vnx-warning); }
 .vnext-shell .atlas-surface[data-rail="danger"]::before { background: var(--vnx-danger); }
-.vnext-shell .atlas-surface[data-rail="success"]::before { background: var(--vnx-success); }
 
 .vnext-shell .atlas-surface-header {
   display: flex;
@@ -218,10 +213,6 @@
   color: var(--vnx-text-bright);
 }
 
-.vnext-shell .atlas-grid tbody tr[data-control="true"] td {
-  color: var(--vnx-muted);
-}
-
 /* ----------------------------------------------------------------- meter */
 
 .vnext-shell .atlas-meter {
@@ -241,10 +232,6 @@
   transition: width var(--vnx-normal) var(--vnx-ease);
 }
 
-.vnext-shell .atlas-meter[data-tone="agent"] > i { background: var(--vnx-agent); }
-.vnext-shell .atlas-meter[data-tone="success"] > i { background: var(--vnx-success); }
-.vnext-shell .atlas-meter[data-tone="warning"] > i { background: var(--vnx-warning); }
-.vnext-shell .atlas-meter[data-tone="danger"] > i { background: var(--vnx-danger); }
 
 /* ----------------------------------------------------------- empty state */
 

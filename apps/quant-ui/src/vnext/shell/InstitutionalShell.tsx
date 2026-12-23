@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { WarningCircle, X } from "@phosphor-icons/react";
 import type { JobSummary } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
@@ -15,6 +15,13 @@ import { WorkspaceRoutes } from "./WorkspaceRoutes";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { VNextThemeContext } from "../theme";
 
+const PHONE = "(max-width: 760px)";
+
+function subscribeToWidth(changed: () => void): () => void {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+}
+
 export function InstitutionalShell(): JSX.Element {
   const [commandOpen, setCommandOpen] = useState(false);
   const workspace = useWorkspaceStore();
@@ -23,6 +30,8 @@ export function InstitutionalShell(): JSX.Element {
   const paperAccount = usePaperAccount();
   const realtime = useJobEvents(true);
   const jobItems = jobs.data?.data ?? [];
+  const phone = useSyncExternalStore(subscribeToWidth, () => window.matchMedia?.(PHONE).matches ?? false);
+  const railExpanded = workspace.state.railExpanded && !phone;
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
 
@@ -32,28 +41,23 @@ export function InstitutionalShell(): JSX.Element {
         event.preventDefault();
         setCommandOpen(true);
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "t") {
-        event.preventDefault();
-        workspace.reopenLastTab();
-      }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [workspace.reopenLastTab]);
+  }, []);
 
   if (!workspace.activeTab) return <div className="vnext-shell-fatal">读不到工作区状态，请刷新页面。</div>;
 
   return (
     <VNextThemeContext.Provider value={workspace.state.theme}>
     <div
-      className={`vnext-shell theme-${workspace.state.theme} rail-${workspace.state.railExpanded ? "expanded" : "collapsed"} density-${workspace.state.density} dock-${workspace.state.dockOpen ? "open" : "closed"}`}
+      className={`vnext-shell theme-${workspace.state.theme} rail-${railExpanded ? "expanded" : "collapsed"} density-${workspace.state.density}`}
       data-theme={workspace.state.theme}
       style={{ "--vnext-dock-height": workspace.state.dockOpen ? `${workspace.state.dockSize}px` : "32px" } as React.CSSProperties}
     >
       <ModuleRail
-        expanded={workspace.state.railExpanded}
+        expanded={railExpanded}
         activeModuleId={activeModule.id}
-        jobs={jobItems}
         onToggle={workspace.toggleRail}
         openPath={workspace.openPath}
       />
@@ -65,7 +69,7 @@ export function InstitutionalShell(): JSX.Element {
         paperAccountState={paperAccount.isLoading ? "loading" : paperAccount.isError ? "error" : "ready"}
         jobs={jobItems}
         realtime={realtime}
-        railExpanded={workspace.state.railExpanded}
+        railExpanded={railExpanded}
         density={workspace.state.density}
         theme={workspace.state.theme}
         onToggleRail={workspace.toggleRail}

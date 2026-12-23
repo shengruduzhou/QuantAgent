@@ -111,15 +111,6 @@ export interface JobSummary {
   canRetry?: boolean;
 }
 
-export interface JobValidation {
-  valid: boolean;
-  type: string;
-  commandId: string;
-  entrypoint: string;
-  outputPaths: string[];
-  warnings: string[];
-}
-
 export interface ConnectionStatus {
   id: string;
   label: string;

@@ -15,7 +15,6 @@ const TASKS: Array<[string, string, string]> = [
 
 const SHORTCUTS: Array<[string, string]> = [
   ["Ctrl 或 ⌘ + K", "搜索股票、因子、模型、回测或页面"],
-  ["Ctrl 或 ⌘ + Shift + T", "重新打开刚关闭的标签"],
   ["图表：滚轮", "以鼠标位置为中心缩放"],
   ["图表：左键拖拽", "平移时间窗口"],
   ["图表：← →", "平移"],

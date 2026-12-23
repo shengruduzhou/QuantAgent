@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { CaretLeft, CaretRight, Star } from "@phosphor-icons/react";
-import type { JobSummary } from "../../api/types";
 import { vnextModuleGroups, vnextModules, type VNextModule } from "../workspace/modules";
 
 const FAVORITES_KEY = "quantagent.workstation.vnext.favorites";
@@ -17,14 +16,12 @@ function loadFavorites(): string[] {
 interface ModuleRailProps {
   expanded: boolean;
   activeModuleId: string;
-  jobs: JobSummary[];
   onToggle: () => void;
   openPath: (path: string) => void;
 }
 
-export function ModuleRail({ expanded, activeModuleId, jobs, onToggle, openPath }: ModuleRailProps): JSX.Element {
+export function ModuleRail({ expanded, activeModuleId, onToggle, openPath }: ModuleRailProps): JSX.Element {
   const [favorites, setFavorites] = useState(loadFavorites);
-  const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status));
   const favoriteModules = useMemo(() => favorites.map((id) => vnextModules.find((module) => module.id === id)).filter((module): module is VNextModule => Boolean(module)), [favorites]);
 
   const toggleFavorite = (moduleId: string): void => {
@@ -37,20 +34,12 @@ export function ModuleRail({ expanded, activeModuleId, jobs, onToggle, openPath 
     }
   };
 
-  const badgeFor = (module: VNextModule): number => {
-    if (module.id === "training") return activeJobs.filter((job) => job.type === "train").length;
-    if (module.id === "backtest") return activeJobs.filter((job) => job.type === "backtest").length;
-    if (module.id === "settings") return activeJobs.length;
-    return 0;
-  };
-
   const renderModule = (module: VNextModule, favoriteContext = false): JSX.Element => {
     const Icon = module.icon;
-    const badge = badgeFor(module);
     return (
       <div className={`vnext-module-row ${activeModuleId === module.id ? "active" : ""}`} key={`${favoriteContext ? "favorite" : "module"}-${module.id}`}>
         <button type="button" className="vnext-module-link" onClick={() => openPath(module.path)} title={`${module.label} · ${module.caption}`}>
-          <span className="vnext-module-icon"><Icon size={19} weight="duotone" />{badge ? <em>{badge > 99 ? "99+" : badge}</em> : null}</span>
+          <span className="vnext-module-icon"><Icon size={19} weight="duotone" /></span>
           {expanded ? <span><strong>{module.label}</strong><small>{module.caption}</small></span> : null}
         </button>
         {expanded && !favoriteContext ? (
@@ -66,10 +55,10 @@ export function ModuleRail({ expanded, activeModuleId, jobs, onToggle, openPath 
     <aside className="vnext-module-rail" aria-label="QuantAgent 模块栏">
       <div className="vnext-rail-brand"><span>QA</span>{expanded ? <strong>QuantAgent<br />研究工作站</strong> : null}</div>
       <nav>
-        {favoriteModules.length ? <section><h2>{expanded ? "收藏" : "★"}</h2>{favoriteModules.map((module) => renderModule(module, true))}</section> : null}
+        {favoriteModules.length ? <section aria-label="收藏">{expanded ? <h2>收藏</h2> : null}{favoriteModules.map((module) => renderModule(module, true))}</section> : null}
         {vnextModuleGroups.map((group) => (
-          <section key={group.id}>
-            <h2>{expanded ? group.label : group.label.slice(0, 1)}</h2>
+          <section key={group.id} aria-label={group.label}>
+            {expanded ? <h2>{group.label}</h2> : null}
             {vnextModules.filter((module) => module.group === group.id).map((module) => renderModule(module))}
           </section>
         ))}

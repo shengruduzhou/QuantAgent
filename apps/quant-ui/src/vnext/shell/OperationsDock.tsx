@@ -6,7 +6,7 @@ import type { JobSummary, SystemResources } from "../../api/types";
 import { commandName, isActive, jobProgress, jobStatus, recentFailures } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
-import { chinaTime, formatNumber } from "../../utils/format";
+import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
 import { PIPELINE } from "../operations/labels";
 import type { WorkspaceDockTab } from "../workspace/types";
@@ -57,11 +57,14 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
   const active = isActive(job);
   const results = runPath(job);
   const stage = job.stages?.at(-1)?.label ?? job.stage;
+  // The chip already says "done" or "stopped"; what is left to add is a reason, or how long it took.
+  const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
+  const took = job.elapsedSeconds == null ? null : `用时 ${formatDuration(job.elapsedSeconds)}`;
   return (
     <li className="dock-job" aria-current={selected || undefined}>
       <button type="button" className="dock-job-main" onClick={select}>
         <JobStatus job={job} />
-        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{[chinaTime(job.createdAt), active ? stage : job.failure?.title ?? job.message, active ? jobProgress(job) : null].filter(Boolean).join(" · ")}</small></span>
+        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{[chinaTime(job.createdAt), ...(active ? [stage, jobProgress(job)] : [reason, took])].filter(Boolean).join(" · ")}</small></span>
       </button>
       {confirming ? (
         <div className="dock-job-actions" role="group" aria-label="确认删除">

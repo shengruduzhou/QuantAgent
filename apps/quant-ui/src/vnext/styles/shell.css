@@ -40,9 +40,11 @@
   display: grid;
   place-items: center;
   border-radius: var(--vnx-radius);
-  background: var(--vnx-primary-surface);
-  color: var(--vnx-primary-strong);
+  background: linear-gradient(135deg, var(--atlas-brand-from), var(--atlas-brand-to));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--atlas-brand-to) 40%, transparent);
+  color: var(--atlas-brand-ink);
   font: 700 12px var(--vnx-font-mono);
+  letter-spacing: .04em;
 }
 
 .vnext-rail-brand strong {
@@ -87,10 +89,10 @@
 
 .vnext-module-row.active {
   background: var(--vnx-surface-selected);
-  box-shadow: inset 2px 0 var(--vnx-primary);
+  box-shadow: inset var(--vnx-rail) 0 var(--vnx-primary);
 }
 
-.vnext-module-row:hover {
+.vnext-module-row:hover:not(.active) {
   background: var(--vnx-surface-2);
 }
 
@@ -110,7 +112,7 @@
 }
 
 .vnext-module-row.active .vnext-module-link {
-  color: var(--vnx-text);
+  color: var(--vnx-text-bright);
 }
 
 .vnext-module-icon {
@@ -120,22 +122,6 @@
   flex: 0 0 23px;
   display: grid;
   place-items: center;
-}
-
-.vnext-module-icon em {
-  position: absolute;
-  top: -4px;
-  right: -8px;
-  min-width: 15px;
-  height: 15px;
-  display: grid;
-  place-items: center;
-  padding: 0 3px;
-  border-radius: 8px;
-  background: var(--vnx-warning);
-  color: var(--vnx-canvas);
-  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
-  font-style: normal;
 }
 
 .vnext-module-link > span:last-child {
@@ -176,7 +162,7 @@
 }
 
 .vnext-module-row:hover .vnext-favorite,
-.vnext-favorite.active {
+.vnext-favorite:is(.active, :focus-visible) {
   opacity: 1;
 }
 
@@ -216,10 +202,6 @@
   padding: 0;
 }
 
-.rail-collapsed .vnext-module-rail h2 {
-  display: none;
-}
-
 .rail-collapsed .vnext-module-link {
   justify-content: center;
   padding-inline: 0;
@@ -229,11 +211,8 @@
   margin-top: 8px;
 }
 
-.rail-collapsed .vnext-module-icon em {
-  right: -3px;
-}
-
 .vnext-commandbar {
+  position: relative;
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
@@ -244,6 +223,16 @@
   border-bottom: 1px solid var(--vnx-line);
   background: color-mix(in srgb, var(--vnx-command) 96%, transparent);
   box-shadow: inset 0 -1px color-mix(in srgb, var(--vnx-primary) 10%, transparent);
+}
+
+/* The one place the brand colour appears as light rather than as a control. */
+.vnext-commandbar::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 1px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--atlas-brand-from) 55%, transparent), color-mix(in srgb, var(--atlas-brand-to) 35%, transparent) 38%, transparent 72%);
+  pointer-events: none;
 }
 
 .vnext-brand-cluster,
@@ -334,8 +323,7 @@
   white-space: nowrap;
 }
 
-.vnext-global-search kbd,
-.vnext-command-palette kbd {
+.vnext-global-search kbd {
   padding: 2px 6px;
   border: 1px solid var(--vnx-line);
   border-radius: var(--vnx-radius-sm);
@@ -378,25 +366,6 @@
   border-radius: var(--vnx-radius);
   background: var(--vnx-elevated);
   box-shadow: 0 20px 58px var(--vnx-shadow);
-}
-
-.vnext-theme-menu > header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 7px 8px 8px;
-  border-bottom: 1px solid var(--vnx-line-soft);
-}
-
-.vnext-theme-menu > header span {
-  color: var(--vnx-primary);
-  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
-  letter-spacing: .14em;
-}
-
-.vnext-theme-menu > header strong {
-  color: var(--vnx-text-soft);
-  font-size: var(--vnx-text-small);
 }
 
 .vnext-theme-menu > button {
@@ -461,13 +430,11 @@
   color: var(--vnx-text-soft);
 }
 
-.vnext-status-chip.state-ready,
-.vnext-status-button.safe {
+.vnext-status-chip.state-ready {
   color: var(--vnx-success);
 }
 
-.vnext-status-chip.state-warning,
-.vnext-status-button.warning {
+.vnext-status-chip.state-warning {
   color: var(--vnx-warning);
 }
 
@@ -556,20 +523,6 @@
   font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
-.vnext-tab-main > i {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 6px;
-  border-radius: 50%;
-  background: var(--vnx-warning);
-}
-
-.vnext-tab-main > em {
-  color: var(--vnx-warning);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-  font-style: normal;
-}
-
 .vnext-tab-menu-button,
 .vnext-tab-close,
 .vnext-tab-actions button {
@@ -604,31 +557,6 @@
   border-radius: var(--vnx-radius);
   background: var(--vnx-elevated);
   box-shadow: 0 18px 50px var(--vnx-shadow);
-}
-
-.vnext-tab-menu > header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 0 3px 5px;
-  padding: 5px 5px 8px;
-  border-bottom: 1px solid var(--vnx-line-soft);
-}
-
-.vnext-tab-menu > header strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--vnx-text);
-  font-size: var(--vnx-text-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.vnext-tab-menu > header span {
-  flex: 0 0 auto;
-  color: var(--vnx-muted);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
 }
 
 .vnext-tab-menu button {
@@ -921,15 +849,12 @@
   .dock-logs ul { border-right: 0; border-bottom: 1px solid var(--vnx-line); }
 }
 
-.vnext-dock-error {
-  color: var(--vnx-danger);
-}
-
 .vnext-command-overlay {
   position: fixed;
   z-index: 500;
   inset: 0;
   display: flex;
+  align-items: flex-start;
   justify-content: center;
   padding-top: min(13vh, 120px);
   background: var(--vnx-backdrop);
@@ -947,7 +872,7 @@
   box-shadow: 0 28px 90px var(--vnx-shadow);
 }
 
-.vnext-command-palette > header {
+.vnext-command-input {
   min-height: 52px;
   display: flex;
   align-items: center;
@@ -956,21 +881,26 @@
   border-bottom: 1px solid var(--vnx-line);
 }
 
-.vnext-command-palette > header > svg {
+.vnext-command-input:focus-within { box-shadow: inset 0 -2px var(--vnx-primary); }
+
+.vnext-command-input > svg {
   color: var(--vnx-primary);
 }
 
-.vnext-command-palette input {
+.vnext-shell .vnext-command-input input:focus-visible {
+  outline: 0;
+}
+
+.vnext-command-input input {
   min-width: 0;
   flex: 1;
   border: 0;
   background: transparent;
   color: var(--vnx-text);
   font-size: 14px;
-  outline: 0;
 }
 
-.vnext-command-palette > header button {
+.vnext-command-input button {
   width: 28px;
   height: 28px;
   border: 0;
@@ -992,7 +922,7 @@
   text-transform: uppercase;
 }
 
-.vnext-command-results section > button {
+.vnext-command-results button {
   width: 100%;
   min-height: 44px;
   display: grid;
@@ -1008,8 +938,7 @@
   cursor: pointer;
 }
 
-.vnext-command-results section > button:hover,
-.vnext-command-results section > button.active {
+.vnext-command-results button[aria-selected="true"] {
   background: var(--vnx-surface-selected);
 }
 
@@ -1028,19 +957,14 @@
   font-size: var(--vnx-text-micro);
 }
 
-.vnext-command-results em {
-  color: var(--vnx-muted);
-  font: var(--vnx-text-micro) var(--vnx-font-mono);
-  font-style: normal;
-}
-
 .vnext-command-empty {
+  margin: 0;
   padding: 28px 12px;
   color: var(--vnx-muted);
   text-align: center;
 }
 
-.vnext-command-palette > footer {
+.vnext-command-keys {
   min-height: 32px;
   display: flex;
   align-items: center;
@@ -1051,7 +975,7 @@
   font-size: var(--vnx-text-micro);
 }
 
-.vnext-command-palette > footer span:last-child {
+.vnext-command-keys span:last-child {
   margin-left: auto;
 }
 
@@ -1060,25 +984,12 @@
 }
 
 @media (max-width: 1400px) {
-  .vnext-shell,
-  .vnext-shell.rail-expanded { grid-template-columns: 58px minmax(0, 1fr); }
-  .vnext-shell.rail-expanded .vnext-rail-brand { justify-content: center; padding: 0; }
-  .vnext-shell.rail-expanded .vnext-rail-brand strong,
-  .vnext-shell.rail-expanded .vnext-module-link > span:last-child,
-  .vnext-shell.rail-expanded .vnext-favorite,
-  .vnext-shell.rail-expanded .vnext-module-rail footer span,
-  .vnext-shell.rail-expanded .vnext-module-rail footer small { display: none; }
-  .vnext-shell.rail-expanded .vnext-module-rail h2 { display: none; }
-  .vnext-shell.rail-expanded .vnext-module-rail nav section + section { margin-top: 8px; }
-  .vnext-shell.rail-expanded .vnext-module-icon em { right: -3px; }
-  .vnext-shell.rail-expanded .vnext-module-link { justify-content: center; padding-inline: 0; }
   .vnext-workspace-name { min-width: 108px; }
-  .vnext-status-chip:nth-child(1),
-  .vnext-status-chip:nth-child(2) { padding-inline: 5px; }
+  .vnext-status-chip { padding-inline: 5px; }
 }
 
 @media (max-width: 1100px) {
-  /* Collapse telemetry, never the safety chips (LIVE / KILL / RISK). */
+  /* Telemetry goes first; the safety chips stay. */
   .vnext-market-date,
   .vnext-system-strip .vnext-collapsible-chip { display: none; }
   .vnext-global-search { width: 42vw; }
@@ -1086,22 +997,14 @@
   .vnext-workspace.split-right .vnext-workspace-pane.secondary { border-top: 1px solid var(--vnx-line-strong); border-left: 0; }
 }
 
-/* Phone widths. The shell used to pin min-width: 680px here, so a 390px
-   phone scrolled sideways through the whole workstation (round-29 R5/R6).
-   The rail stays at its 58px icon width (the <=1240px rule), the command bar
-   wraps onto a second line instead of overflowing, and only convenience
-   controls are dropped - never the pipeline, live-trading or kill-switch chips. */
+/* Phone widths: the command bar wraps instead of overflowing. Only convenience
+   controls are dropped, never the pipeline, live-trading or kill-switch chips. */
 @media (max-width: 760px) {
   .vnext-dock-summary span,
   .vnext-dock-tabs svg { display: none; }
-  .vnext-shell,
-  .vnext-shell.rail-collapsed,
-  .vnext-shell.rail-expanded {
-    min-width: 0;
-    grid-template-columns: 58px minmax(0, 1fr);
-    grid-template-rows: auto 38px minmax(0, 1fr) var(--vnext-dock-height);
-  }
-  .vnext-workspace-name { display: none; }
+  .vnext-shell { grid-template-rows: auto 38px minmax(0, 1fr) var(--vnext-dock-height); }
+  .vnext-brand-cluster,
+  .vnext-module-rail footer { display: none; }
   .vnext-commandbar {
     flex-wrap: wrap;
     gap: 6px;
@@ -1112,7 +1015,6 @@
     min-width: 0;
     flex: 1 1 auto;
   }
-  .vnext-global-search span,
   .vnext-global-search kbd { display: none; }
   .vnext-system-strip {
     flex: 1 1 100%;
@@ -1121,55 +1023,4 @@
   }
   .vnext-system-strip .vnext-theme-switcher,
   .vnext-system-strip button[aria-label^="切换为"] { display: none; }
-}
-
-/* ===========================================================================
-   ATLAS identity layer.
-
-   The shell's chrome carries the platform's signature so a screenshot is
-   recognisable without a logo: a brand-gradient mark, hairline separators that
-   read as instrument panel seams, and a single luminous rail marking whatever
-   is currently governing the workspace.
-   =========================================================================== */
-
-.vnext-shell .vnext-rail-brand > span {
-  background: linear-gradient(135deg, var(--atlas-brand-from), var(--atlas-brand-to));
-  color: var(--atlas-brand-ink);
-  letter-spacing: .04em;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--atlas-brand-to) 40%, transparent);
-}
-
-/* The active module gets the signal rail rather than a heavier fill, so the
-   rail stays scannable at a glance even with 20 modules registered. */
-.vnext-shell .vnext-module-row.active {
-  background: var(--vnx-surface-selected);
-  box-shadow: inset var(--vnx-rail) 0 var(--vnx-primary);
-}
-
-.vnext-shell .vnext-module-row.active .vnext-module-link {
-  color: var(--vnx-text-bright);
-}
-
-/* A hairline of brand light under the command bar: the one place the identity
-   colour appears as light rather than as a control. */
-.vnext-shell .vnext-commandbar {
-  position: relative;
-}
-
-.vnext-shell .vnext-commandbar::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--atlas-brand-from) 55%, transparent),
-    color-mix(in srgb, var(--atlas-brand-to) 35%, transparent) 38%,
-    transparent 72%
-  );
-  pointer-events: none;
-}
-
-.vnext-shell.theme-day .vnext-commandbar::after {
-  opacity: .8;
 }

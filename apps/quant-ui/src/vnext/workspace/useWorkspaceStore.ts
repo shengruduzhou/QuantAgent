@@ -35,8 +35,6 @@ function createTab(path: string, pinned = false): WorkspaceTab {
     path: normalizedPath,
     title: module.label,
     pinned,
-    dirty: false,
-    status: "idle",
     createdAt: Date.now(),
   };
 }
@@ -45,7 +43,7 @@ function defaultState(path: string): SavedWorkspaceState {
   const tab = createTab(path, path === "/");
   return {
     version: 3,
-    railExpanded: true,
+    railExpanded: window.innerWidth > 1_400,
     dockOpen: false,
     dockTab: "tasks",
     dockSize: 230,
@@ -68,13 +66,11 @@ function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
   const path = canonicalPath(tab.path);
   const module = moduleForVNextPath(path);
   return {
-    ...tab,
+    id: tab.id,
     path,
     moduleId: module.id,
     title: module.label,
     pinned: Boolean(tab.pinned),
-    dirty: Boolean(tab.dirty),
-    status: ["idle", "loading", "error"].includes(tab.status) ? tab.status : "idle",
     createdAt: Number(tab.createdAt) || Date.now(),
   };
 }

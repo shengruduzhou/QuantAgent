@@ -5,6 +5,8 @@ import { useApi } from "../../hooks/useApi";
 import { StandingChip } from "../research/standing";
 import { vnextModules } from "../workspace/modules";
 
+export const SEARCH_PROMPT = "搜索股票、因子、模型、回测或页面";
+
 interface CommandResult {
   id: string;
   label: string;
@@ -75,6 +77,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   const flatResults = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 
   useEffect(() => setSelectedIndex(0), [deferredQuery, open]);
+  useEffect(() => document.getElementById(`command-${selectedIndex}`)?.scrollIntoView?.({ block: "nearest" }), [selectedIndex]);
 
   if (!open) return null;
 
@@ -85,15 +88,20 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
 
   return (
     <div className="vnext-command-overlay" role="presentation" onMouseDown={onClose}>
-      <section className="vnext-command-palette" role="dialog" aria-modal="true" aria-label="全局实体与命令搜索" onMouseDown={(event) => event.stopPropagation()}>
-        <header>
-          <MagnifyingGlass size={20} />
+      <section className="vnext-command-palette" role="dialog" aria-modal="true" aria-label="搜索" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="vnext-command-input">
+          <MagnifyingGlass size={20} aria-hidden="true" />
           <input
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="股票、因子、模型、回测、产物或页面"
-            aria-label="搜索 QuantAgent 实体和命令"
+            placeholder={SEARCH_PROMPT}
+            aria-label={SEARCH_PROMPT}
+            role="combobox"
+            aria-expanded={flatResults.length > 0}
+            aria-controls="command-results"
+            aria-activedescendant={flatResults.length ? `command-${selectedIndex}` : undefined}
+            autoComplete="off"
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -110,34 +118,37 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
               }
             }}
           />
-          <button type="button" onClick={onClose} aria-label="关闭全局搜索"><X size={17} /></button>
-        </header>
-        <div className="vnext-command-results">
+          <button type="button" onClick={onClose} aria-label="关闭搜索"><X size={17} /></button>
+        </div>
+        <div className="vnext-command-results" id="command-results" role="listbox" aria-label="搜索结果">
           {groups.map((group) => (
-            <section key={group.label}>
-              <h3>{group.label}</h3>
+            <div key={group.label} role="group" aria-label={group.label}>
+              <h3 role="presentation">{group.label}</h3>
               {group.items.map((item) => {
                 const index = flatResults.indexOf(item);
                 return (
                   <button
                     type="button"
                     key={item.id}
-                    className={index === selectedIndex ? "active" : ""}
+                    id={`command-${index}`}
+                    role="option"
+                    aria-selected={index === selectedIndex}
+                    tabIndex={-1}
                     onMouseEnter={() => setSelectedIndex(index)}
                     onClick={() => select(item)}
                   >
                     <span><strong>{item.label}</strong><small>{item.detail}</small></span>
                     {item.standing ? <StandingChip result={{ standing: item.standing }} /> : null}
-                    <ArrowRight size={15} />
+                    <ArrowRight size={15} aria-hidden="true" />
                   </button>
                 );
               })}
-            </section>
+            </div>
           ))}
-          {remote.isError ? <div className="vnext-command-empty" role="alert">搜索失败：{remote.error.message}</div>
-            : flatResults.length ? null : <div className="vnext-command-empty">{remote.isLoading ? "正在搜索。" : "没有匹配的结果。"}</div>}
         </div>
-        <footer><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></footer>
+        {remote.isError ? <p className="vnext-command-empty" role="alert">搜索失败：{remote.error.message}</p>
+          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? "正在搜索。" : "没有匹配的结果。"}</p>}
+        <div className="vnext-command-keys"><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>
       </section>
     </div>
   );

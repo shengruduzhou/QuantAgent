@@ -102,6 +102,23 @@ test("switches and persists the institutional workstation visual theme", async (
   });
 });
 
+test("the module rail opens at any width and stays icons on a phone", async () => {
+  installFetchMock();
+  renderApp("/help");
+
+  const rail = await screen.findByLabelText("QuantAgent 模块栏");
+  // 1024 px is a small laptop: icons first, labels on request.
+  expect(within(rail).queryByText("回测")).not.toBeInTheDocument();
+  fireEvent.click(within(rail).getByRole("button", { name: "展开模块栏" }));
+  expect(within(rail).getByText("回测")).toBeInTheDocument();
+  expect(document.querySelector(".vnext-shell")).not.toHaveClass("rail-collapsed");
+
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 760px)" }));
+  fireEvent(window, new Event("resize"));
+  expect(within(rail).queryByText("回测")).not.toBeInTheDocument();
+  expect(document.querySelector(".vnext-shell")).toHaveClass("rail-collapsed");
+});
+
 test("supports duplicate workspace instances and a real split pane", async () => {
   installFetchMock();
   renderApp("/");
@@ -111,11 +128,11 @@ test("supports duplicate workspace instances and a real split pane", async () =>
   expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "管理 回测 标签" }));
-  fireEvent.click(screen.getByRole("button", { name: /复制实例/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /复制实例/ }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: "管理 回测 标签" })).toHaveLength(2));
 
   fireEvent.click(screen.getAllByRole("button", { name: "管理 回测 标签" })[0]);
-  fireEvent.click(screen.getByRole("button", { name: /在右侧打开/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /在右侧打开/ }));
   expect(await screen.findByLabelText(/回测 分屏工作区/)).toBeInTheDocument();
 });
 
@@ -132,11 +149,26 @@ test("the command palette opens an exact stock code, with its exchange", async (
   installFetchMock();
   renderApp("/");
 
-  fireEvent.click(await screen.findByRole("button", { name: "打开全局实体与命令搜索" }));
-  const input = screen.getByRole("textbox", { name: "搜索 QuantAgent 实体和命令" });
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
   // A bare Beijing code used to open as a Shenzhen one.
   fireEvent.change(input, { target: { value: "920819" } });
   fireEvent.keyDown(input, { key: "Enter" });
 
   expect(await screen.findByTitle("/stock-replay?symbol=920819.BJ")).toBeInTheDocument();
+});
+
+test("the palette's keyboard choice is announced", async () => {
+  installFetchMock();
+  renderApp("/");
+
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  const chosen = (): HTMLElement => document.getElementById(input.getAttribute("aria-activedescendant") ?? "") as HTMLElement;
+  expect(chosen()).toHaveTextContent("今日总览");
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(chosen()).toHaveTextContent("市场情报");
+  expect(chosen()).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByRole("heading", { name: "市场情报" })).toBeInTheDocument();
 });
