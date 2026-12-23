@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from quantagent.research.trial_ledger import (
     FAMILY_NONLINEAR_FUSION,
     FAMILY_RDAGENT_FACTOR,
+    FAMILY_SLOW_FUNDAMENTALS,
     HISTORICAL_BASELINES,
     TrialLedger,
     TrialLedgerCorruption,
@@ -68,6 +69,17 @@ def test_family_count_is_declared_baseline_plus_recorded(tmp_path: Path) -> None
     # Non-finite metrics are stored as null rather than breaking canonical JSON.
     row = ledger.read(FAMILY_NONLINEAR_FUSION)[1]
     assert row["metrics"]["nan_metric"] is None and row["metrics"]["np"] == 1.5
+
+
+def test_slow_fundamentals_start_at_the_count_of_the_preregistration(tmp_path: Path) -> None:
+    """FUND_C33 section 7: the upper bounds of its table add to 77, so the test itself is trial 78."""
+    baseline = HISTORICAL_BASELINES[FAMILY_SLOW_FUNDAMENTALS]
+    assert baseline.count == (7 + 1) + 28 + (4 + 2) + 2 + 0 + 3 + 10 + (8 + 3 + 2 * 3 + 2) + 1 == 77
+    assert "FUND_C33_preregistration.md section 7" in baseline.source
+    ledger = TrialLedger(tmp_path / "ledger.jsonl")
+    ledger.begin_run(FAMILY_SLOW_FUNDAMENTALS, run_id="r", command="unit-test", git_hash="g", config_hash="c",
+                     window={}, planned_trials=1)
+    assert ledger.family_count(FAMILY_SLOW_FUNDAMENTALS) == 78
 
 
 def test_default_path_lives_under_quantagent_home_not_the_repo_runtime() -> None:
