@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, field, replace
 import json
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 import pandas as pd
 
@@ -155,6 +155,14 @@ def simulate_ashare_target_weights(
 
     sessions = pd.DatetimeIndex(sorted(pd.unique(market["trade_date"])))
     session_set = set(sessions)
+    # ``market`` is sorted by date, so a session is a slice; a boolean mask per
+    # session read the whole panel once per valuation day.
+    session_starts = market["trade_date"].searchsorted(sessions, side="left")
+    session_ends = market["trade_date"].searchsorted(sessions, side="right")
+    session_rows = {
+        day: slice(int(start), int(end))
+        for day, start, end in zip(sessions, session_starts, session_ends)
+    }
 
     broker = VirtualBroker(
         initial_cash=config.initial_cash,
@@ -258,7 +266,7 @@ def simulate_ashare_target_weights(
         account_obs.append((schedule[min(schedule)][0], float(config.initial_cash), 0.0))
     for execution_date in valuation_sessions:
         signal_date, weights = schedule.get(execution_date, (None, pd.Series(dtype=float)))
-        day_market = market[market["trade_date"] == execution_date]
+        day_market = market.iloc[session_rows[execution_date]]
         if day_market.empty:
             trace_rows.append(_trace_row(
                 record_type="execution_error",
@@ -320,11 +328,12 @@ def simulate_ashare_target_weights(
             day_market.set_index(day_market["symbol"].astype(str))["close"],
             errors="coerce",
         )
+        close_of = close_by_symbol.to_dict()  # one bar per symbol, checked above
         invalid_required = sorted(
             symbol for symbol in required_symbols
-            if symbol not in close_by_symbol.index
-            or not math.isfinite(float(close_by_symbol.loc[symbol]))
-            or float(close_by_symbol.loc[symbol]) <= 0
+            if symbol not in close_of
+            or not math.isfinite(float(close_of[symbol]))
+            or float(close_of[symbol]) <= 0
         )
         if invalid_required:
             for symbol in invalid_required:
@@ -350,7 +359,8 @@ def simulate_ashare_target_weights(
             broker, day_market, execution_date=execution_date, audit_rows=ca_rows,
             tax_lots=tax_lots,
         )
-        broker.set_market_state(day_market.to_dict("records"))
+        if signal_date is not None:  # orders exist only on execution sessions
+            broker.set_market_state(day_market.to_dict("records"))
         prices = close_by_symbol.dropna()
         prices = prices[prices > 0]
         if prices.empty:
@@ -363,18 +373,19 @@ def simulate_ashare_target_weights(
                 price_source="close",
             ))
             continue
+        price_of = prices.to_dict()
 
         states = []
         manager.last_skipped_orders.clear()
         if signal_date is not None:
-            current_weights = _current_weights(broker, prices)
+            current_weights = _current_weights(broker, price_of)
             signal_weights = weights.astype(float)
             if exposure_policy is not None:
                 signal_weights = signal_weights * _exposure_multiplier(
                     exposure_policy, account_obs, signal_date, execution_date, exposure_rows,
                 )
             adjusted = _apply_st_policy(signal_weights, current_weights, day_market, config)
-            nav = _mark_to_market_nav(broker, prices)
+            nav = _mark_to_market_nav(broker, price_of)
             day_signal_id = f"bt-sig-{signal_date:%Y%m%d}-exec-{execution_date:%Y%m%d}"
             states = manager.reconcile(adjusted, prices, nav, signal_id=day_signal_id)
 
@@ -475,14 +486,14 @@ def simulate_ashare_target_weights(
                 }
             )
 
-        nav_after = _mark_to_market_nav(broker, prices)
+        nav_after = _mark_to_market_nav(broker, price_of)
         nav_rows.append((execution_date, nav_after))
         if exposure_policy is not None:
             account_obs.append(
                 (execution_date, float(nav_after), float(nav_after) - float(broker.ledger.cash))
             )
         for position in broker.query_positions():
-            price = _position_price(position, prices)
+            price = _position_price(position, price_of)
             position_rows.append(
                 {
                     "trade_date": execution_date,
@@ -631,6 +642,11 @@ def _trace_row(
     }
 
 
+_CORPORATE_ACTION_FIELDS = (
+    "symbol", "close", "ca_cash_per_share", "ca_share_ratio", "ca_basis", "delisting_writeoff",
+)
+
+
 def _apply_corporate_actions(
     broker: VirtualBroker,
     day_market: pd.DataFrame,
@@ -659,7 +675,9 @@ def _apply_corporate_actions(
     }
     if not held:
         return
-    rows = day_market[day_market["symbol"].astype(str).isin(held)]
+    # Every field the loop below reads; the other panel columns are not converted.
+    used = [column for column in _CORPORATE_ACTION_FIELDS if column in day_market.columns]
+    rows = day_market.loc[day_market["symbol"].astype(str).isin(held), used]
     for row in rows.to_dict("records"):
         if bool(row.get("delisting_writeoff") or False):
             symbol = str(row["symbol"])
@@ -715,7 +733,7 @@ def _apply_corporate_actions(
         })
 
 
-def _current_weights(broker: VirtualBroker, prices: pd.Series) -> pd.Series:
+def _current_weights(broker: VirtualBroker, prices: Mapping[str, float]) -> pd.Series:
     positions = broker.query_positions()
     nav = _mark_to_market_nav(broker, prices)
     values = {
@@ -725,7 +743,7 @@ def _current_weights(broker: VirtualBroker, prices: pd.Series) -> pd.Series:
     return pd.Series(values, dtype=float).div(nav).fillna(0.0) if nav > 0 else pd.Series(dtype=float)
 
 
-def _mark_to_market_nav(broker: VirtualBroker, prices: pd.Series) -> float:
+def _mark_to_market_nav(broker: VirtualBroker, prices: Mapping[str, float]) -> float:
     cash = float(broker.ledger.cash)
     value = 0.0
     for position in broker.query_positions():
@@ -734,7 +752,7 @@ def _mark_to_market_nav(broker: VirtualBroker, prices: pd.Series) -> float:
     return cash + value
 
 
-def _position_price(position: object, prices: pd.Series) -> float:
+def _position_price(position: object, prices: Mapping[str, float]) -> float:
     fallback = float(getattr(position, "avg_cost", 0.0))
     price_value = prices.get(getattr(position, "symbol", ""), fallback)
     return fallback if pd.isna(price_value) else float(price_value)
