@@ -71,8 +71,9 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
     states = evidence.set_index("symbol")["trading_status"]
     halted = set(states.index[states.eq(HALTED)])
     live = set(states.index)
-    listed_today: set[str] = set() if instruments is None else set(instruments.loc[
-        pd.to_datetime(instruments["listing_date"]).eq(session), "symbol"]) - set(before.index)
+    dated: set[str] = set() if instruments is None else set(instruments.loc[
+        pd.to_datetime(instruments["listing_date"]).eq(session), "symbol"])
+    listed_today = dated - set(before.index)
     only_tickflow = set(bars["symbol"]) - set(snapshot["symbol"]) - halted
     unknown_that_evening = only_tickflow & listed_today - live - set(missing)
     limits, risk = _limits_and_names(evidence, instruments)
@@ -98,6 +99,8 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "only_snapshot": sorted(set(traded["symbol"]) - set(bars["symbol"])),
         "only_tickflow": sorted(only_tickflow - unknown_that_evening),
         "first_day_only_in_tickflow": sorted(unknown_that_evening),
+        # Nobody else would miss a new name: not fetched, or without a trace in either source.
+        "listed_unaccounted": sorted(dated - asked | dated - set(bars["symbol"]) - live),
         "halted": sorted(halted), "halted_compared": len(halted & asked),
         "halted_with_bar": sorted(halted & set(bars["symbol"])),
         "traded_then_halted": sorted(states.index[states.eq(TRADED_THEN_HALTED)]),
@@ -174,6 +177,7 @@ def judge(entry: Mapping[str, Any]) -> tuple[dict[str, bool], list[str]]:
         "no closing list": entry["closing_list"],
         "names not fetched": len(entry["not_fetched"]) <= MAX_NOT_FETCHED and (
             entry["compared"] + len(entry["only_snapshot"]) + len(entry["not_fetched"]) >= entry["snapshot_traded"]),
+        "a new listing unaccounted for": not entry["listed_unaccounted"],
         "a board without a comparison": set(entry["convention"]) == set(ALL_BOARDS),
         "a halt register not read": set(register) >= set(REGISTERS),
         "previous close unproven": not entry["prev_close_unproven"],

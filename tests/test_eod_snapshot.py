@@ -865,6 +865,22 @@ def test_a_first_trading_day_only_tickflow_has_is_named_and_not_a_failure(pair):
         assert result["first_day_only_in_tickflow"] == []
 
 
+def test_a_listing_that_neither_side_has_is_named_and_the_session_is_not_full(pair):
+    window, extra = pair[1], pair[2]
+    instruments = _listed(pair)[1]                                          # dated today, in neither source
+    for asked in (EXPECTED, {*EXPECTED, "688900.SH"}):                      # never asked; answered without a bar
+        result = compare(pair, asked=asked, instruments=instruments)
+        assert result["listed_unaccounted"] == ["688900.SH"] and result["passed"] and not result["full"]
+        assert result["not_full"] == ["a new listing unaccounted for"]
+    captured = extra["instruments"].copy()                                  # captured, but not fetched
+    captured.loc[captured["symbol"].eq("600519.SH"), "listing_date"] = SESSION
+    result = compare(pair, window[window["symbol"].ne("600519.SH")], asked=set(EXPECTED) - {"600519.SH"},
+                     instruments=captured)
+    assert result["listed_unaccounted"] == ["600519.SH"] and not result["full"]
+    assert compare(pair, window[~window["symbol"].eq("600519.SH") | today(window, "600519.SH")],
+                   instruments=captured)["full"]
+
+
 def test_the_registered_thresholds():
     assert (rec.PRICE_TOLERANCE, rec.MAX_QUANTITY_MISMATCHES, rec.MAX_ABSENT_IN_TICKFLOW, rec.MAX_NOT_FETCHED,
             rec.MIN_LIMITS_COMPARED, rec.REQUIRED_SESSIONS) == (0.005, 3, 3, 5, 0.99, 20)
