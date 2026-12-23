@@ -94,8 +94,9 @@ def test_a_later_blank_row_does_not_erase_a_known_st_state():
 
     rows = [("A", True, "2024-01-01"), ("A", None, "2024-01-20"),      # known ST, then blank
             ("B", True, "2024-01-01"), ("B", False, "2024-01-20"),     # ST ended
-            ("C", None, "2024-01-20")]                                 # never known
+            ("C", None, "2024-01-20"),                                 # never known
+            ("D", False, "2019-01-01"), ("D", None, "2024-01-20")]     # not ST long ago, then blank
     source = pd.DataFrame(rows, columns=["symbol", "is_st", "available_at"]).assign(fetched_at="2024-01-25")
-    frame = StFlagBuilder(StFlagConfig(symbols=("A", "B", "C"), as_of_date="2024-02-01")).build(source).frame
+    frame = StFlagBuilder(StFlagConfig(symbols=("A", "B", "C", "D"), as_of_date="2024-02-01")).build(source).frame
     state = frame.set_index("symbol")[["is_st", "st_known"]].astype(bool).apply(tuple, axis=1).to_dict()
-    assert state == {"A": (True, True), "B": (False, True), "C": (False, False)}
+    assert state == {"A": (True, True), "B": (False, True), "C": (False, False), "D": (False, False)}
