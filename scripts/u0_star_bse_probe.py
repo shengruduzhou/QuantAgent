@@ -116,8 +116,8 @@ def main() -> int:
     if not args.allow_network:
         print("refusing to probe: --allow-network not confirmed"); return 2
 
-    import repair_fresh_window_20260704 as rep
-    tf = rep._tf_client()
+    import tickflow_bars
+    tf = tickflow_bars.client()
     end = last_available()
     reps = representative_symbols()
 

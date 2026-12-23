@@ -223,7 +223,7 @@ def cmd_fetch(args) -> int:
         print("refusing to fetch: --allow-network was not explicitly confirmed "
               "(vendor calls require an explicit network approval)", flush=True)
         return 2
-    import repair_fresh_window_20260704 as rep
+    import tickflow_bars
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     lf = open(LOCK, "w")
     try:
@@ -261,7 +261,7 @@ def cmd_fetch(args) -> int:
         print("nothing to fetch"); return 0
 
     end = last_available()
-    tf = rep._tf_client()
+    tf = tickflow_bars.client()
     t0 = time.time()
     deadline = t0 + args.max_minutes * 60
     fetched = failures = yielded = 0

@@ -193,7 +193,7 @@ def daily_main(tree, monkeypatch):
             return {"status": "PARTIAL" if bad else "OK",
                     "books": {c: {"status": "FAILED" if c in bad else "OK"} for c in runner.BOOKS}}
         monkeypatch.setattr(runner, "step_books_and_fills", books)
-        monkeypatch.setattr(runner, "step_score", lambda: {"status": scoring})
+        monkeypatch.setattr(runner, "step_score", lambda rescore: {"status": scoring})
         (root / "ledger.jsonl").touch()
         return runner.main()
     return main

@@ -96,14 +96,14 @@ def _stage_path(staging: Path, symbol: str) -> Path:
 
 def fetch(plan: pd.DataFrame, staging: Path, panel_max: pd.Timestamp, limit: int) -> dict:
     staging.mkdir(parents=True, exist_ok=True)
-    tf = cu.rep._tf_client()
+    tf = cu.vendor.client()
     done = failed = 0
     todo = [r for r in plan[plan["st_evidence"]].itertuples()
             if not _stage_path(staging, r.symbol).exists()]
     if limit:
         todo = todo[:limit]
     for index, row in enumerate(todo):
-        kline = cu.rep.fetch_with_retry(tf, row.symbol, count=int(row.fetch_count))
+        kline = cu.vendor.daily_bars(tf, row.symbol, int(row.fetch_count))
         if kline is None:
             failed += 1
         else:
