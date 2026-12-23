@@ -49,6 +49,7 @@ from services.quant_api.services.process_supervisor import (
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "rejected", "blocked"})
 #: Verdicts a run can print on stdout to declare its own terminal conclusion.
 TERMINAL_VERDICTS = frozenset({"rejected", "blocked"})
+_VERDICT_BY_EXIT_CODE = {RESEARCH_REJECTED_EXIT_CODE: "rejected", CONFIGURATION_BLOCKED_EXIT_CODE: "blocked"}
 # Retry is for recovering from an interruption, not for repeating a finished
 # experiment: a completed run's evidence must not be silently overwritten.
 RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
@@ -1360,45 +1361,22 @@ class JobManager:
                 exitCode=0, exitStatusObserved=exit_observed, failure=None,
             )
             return
-        if exit_code == CONFIGURATION_BLOCKED_EXIT_CODE:
-            # Nothing was measured: the configuration could not answer its own
-            # question. Filing this as "rejected" would imply a hypothesis was
-            # tested and refused, and filing it as "failed" would imply a bug.
-            self._update(
-                job_id, status="blocked", finishedAt=_now(), progress=1.0, stages=stages,
-                message=(verdict or {}).get("title") or "配置无法执行该研究协议",
-                exitCode=exit_code, exitStatusObserved=exit_observed,
-                verdict=verdict or {
-                    "verdict": "blocked",
-                    "title": "配置无法执行该研究协议",
-                    "reasons": (verdict or {}).get("reasons") or [],
-                },
-                failure=None,
-            )
-            return
-        if exit_code == RESEARCH_REJECTED_EXIT_CODE:
-            # A pre-registered gate refused the candidate. The run itself
-            # completed: its evidence is intact and worth reading.
+        lines = _read_tail(log_path, 400)
+        verdict = verdict or _own_verdict(lines)
+        # The exit code decides. Where nobody saw it, the run's own word does.
+        conclusion = _VERDICT_BY_EXIT_CODE.get(exit_code) if exit_observed else (verdict or {}).get("verdict")
+        if conclusion is not None:
             if self.on_success is not None:
                 try:
                     self.on_success()
                 except Exception:
                     pass
-            reasons = (verdict or {}).get("reasons") or []
             self._update(
-                job_id, status="rejected", finishedAt=_now(), progress=1.0, stages=stages,
-                message=(verdict or {}).get("title") or "研究闸门否决了该候选",
-                exitCode=exit_code, exitStatusObserved=exit_observed,
-                verdict=verdict or {
-                    "verdict": "rejected",
-                    "title": "研究闸门否决了该候选",
-                    "reasons": reasons,
-                },
-                failure=None,
+                job_id, finishedAt=_now(), stages=stages,
+                exitCode=exit_code, exitStatusObserved=exit_observed, **_concluded(conclusion, verdict),
             )
             return
 
-        lines = _read_tail(log_path, 400)
         if not exit_observed:
             failure = JobFailure(
                 code="exit_status_unknown",
@@ -1593,27 +1571,10 @@ class JobManager:
             return
 
         lines = _read_tail(log_path, 400)
-        verdict_line = next(
-            (
-                line
-                for line in reversed(lines)
-                if '"verdict"' in line
-                and any(f'"{name}"' in line for name in TERMINAL_VERDICTS)
-            ),
-            None,
-        )
-        if verdict_line is not None:
-            event = _parse_event_line(verdict_line)
-            verdict = (event or {}).get("payload") or {}
-            # A run that recorded its own conclusion keeps it across an API
-            # restart; recovering it as a generic failure would discard both the
-            # verdict and the evidence behind it.
-            record.status = "blocked" if verdict.get("verdict") == "blocked" else "rejected"
-            record.verdict = verdict or None
-            record.progress = 1.0
-            record.message = verdict.get("title") or (
-                "配置无法执行该研究协议" if record.status == "blocked" else "研究闸门否决了该候选"
-            )
+        verdict = _own_verdict(lines)
+        if verdict is not None:
+            for name, value in _concluded(verdict["verdict"], verdict).items():
+                setattr(record, name, value)
             record.finishedAt = record.finishedAt or _now()
             return
 
@@ -1771,6 +1732,22 @@ def _parse_event_line(line: str) -> dict[str, Any] | None:
         event["stage"] = payload["stage"]
     if isinstance(payload.get("message"), str):
         event["message"] = payload["message"]
-    if event["progress"] is None and event["stage"] is None and event["message"] is None:
-        return None
-    return event
+    return event if any(value is not None for value in event.values()) else None
+
+
+def _own_verdict(lines: list[str]) -> dict[str, Any] | None:
+    """What a run printed as its own conclusion, if it came that far."""
+    events = (_parse_event_line(line) for line in reversed(lines))
+    return next((event["payload"] for event in events if event and "payload" in event), None)
+
+
+def _concluded(conclusion: str, verdict: dict[str, Any] | None) -> dict[str, Any]:
+    """The fields of a run that ended itself, which is no failure.
+
+    ``blocked``: the configuration could not answer its own question, and nothing
+    was measured. ``rejected``: a pre-registered gate refused the candidate, and the
+    evidence is intact.
+    """
+    title = "配置无法执行该研究协议" if conclusion == "blocked" else "研究闸门否决了该候选"
+    verdict = verdict or {"verdict": conclusion, "title": title, "reasons": []}
+    return {"status": conclusion, "verdict": verdict, "message": verdict.get("title") or title, "progress": 1.0, "failure": None}
