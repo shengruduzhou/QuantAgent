@@ -21,7 +21,7 @@
 .vnext-shell .council-override [role="alert"] { color: var(--vnx-danger); }
 .vnext-shell .council-override button { justify-self: start; }
 
-@media (max-width: 760px) {
+@container pane (max-width: 760px) {
   .vnext-shell .council-role { grid-template-columns: minmax(0, 1fr) auto; }
   .vnext-shell .council-role > :nth-child(3) { grid-column: 1 / -1; }
   .vnext-shell .council-role > button { grid-column: 1 / -1; justify-self: start; }

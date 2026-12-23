@@ -190,11 +190,11 @@
 .iw-truth-notice[data-tone="warning"] { color: var(--vnx-warning); border-color: var(--vnx-warning); background: color-mix(in srgb, var(--vnx-warning) 8%, transparent); }
 .iw-truth-notice[data-tone="success"] { color: var(--vnx-success); border-color: var(--vnx-success); background: color-mix(in srgb, var(--vnx-success) 8%, transparent); }
 
-@media (max-width: 1250px) {
+@container pane (max-width: 1040px) {
   .iw-metric-strip { grid-template-columns: repeat(3, minmax(140px, 1fr)); }
 }
 
-@media (max-width: 820px) {
+@container pane (max-width: 700px) {
   .institutional-workbench { padding: 10px; }
   .iw-header { flex-direction: column; gap: 8px; }
   .iw-metric-strip { grid-template-columns: repeat(2, minmax(120px, 1fr)); }

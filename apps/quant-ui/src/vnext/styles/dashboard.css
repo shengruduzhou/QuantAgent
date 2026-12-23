@@ -99,12 +99,12 @@
 .vnext-shell .ops-paper dt { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .ops-paper dd { margin: 0; font-size: var(--vnx-text-lead); font-variant-numeric: tabular-nums; color: var(--vnx-text-bright); }
 
-@media (max-width: 1080px) {
+@container pane (max-width: 1000px) {
   .vnext-shell .ops-columns,
   .vnext-shell .ops-cause { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 640px) {
+@container pane (max-width: 640px) {
   .vnext-shell .ops-dashboard { padding: var(--vnx-space-3); }
   .vnext-shell .ops-pipeline > * { padding: var(--vnx-space-3) var(--vnx-space-4); }
   .vnext-shell .ops-stages { grid-template-columns: minmax(0, 1fr); }

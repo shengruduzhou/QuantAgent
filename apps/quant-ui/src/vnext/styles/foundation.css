@@ -9,7 +9,7 @@
      .atlas-chip        a compact state with a text label
      .atlas-grid        a dense table
      .atlas-facts       label and value pairs
-     .atlas-split       main column plus an inspector from 1181px
+     .atlas-split       main column plus an inspector from 1040px of pane
      .atlas-action      a button; .atlas-field a labelled input
    =========================================================================== */
 
@@ -382,7 +382,7 @@
 }
 
 /* An inspector written first is read first; where there is room it sits on the right. */
-@media (min-width: 1181px) {
+@container pane (min-width: 1040px) {
   .vnext-shell .atlas-split:has(> aside) { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
   .vnext-shell .atlas-split > aside:first-child { grid-area: 1 / 2; }
   .vnext-shell .atlas-split > aside:first-child + * { grid-area: 1 / 1; }
@@ -531,7 +531,7 @@
 .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
 
-@media (max-width: 760px) {
+@container pane (max-width: 760px) {
   .vnext-shell .atlas-grid :is(td, th) { padding-inline: var(--vnx-space-2); }
   .vnext-shell .atlas-scroll-x :is(td, th):first-child { min-width: 7em; }
   .vnext-shell .atlas-scroll-x tbody th:first-child:has(button) { min-width: 9em; }

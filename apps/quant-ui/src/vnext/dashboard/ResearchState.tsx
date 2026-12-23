@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import type { BacktestSummary, ModelSummary, Preregistration, ResultStanding, StandingFields } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
+import { ScrollTable } from "../workbench/parts";
 
 const ORDER: ResultStanding[] = ["passed", "unverified", "failed", "withdrawn"];
 
@@ -41,13 +42,13 @@ export function ResearchState(): JSX.Element {
       <header className="atlas-surface-header"><h2 id="research-state-title">研究结论</h2></header>
       <div className="ops-research">
         <p>{runs === undefined ? "正在读取回测结论。" : passed ? `${passed} 个回测通过了预先登记的检验。` : "没有策略通过预先登记的检验，目前没有可以上线的策略。"}</p>
-        <table className="atlas-grid">
+        <ScrollTable label="各结论的数量">
           <thead><tr><th scope="col">产物</th>{ORDER.map((standing) => <th scope="col" key={standing} className="num">{STANDING[standing].label}</th>)}</tr></thead>
           <tbody>
             <Counts label="回测" path="/backtests" results={runs} error={backtests.error?.message} />
             <Counts label="模型" path="/models" results={models.data?.data} error={models.error?.message} />
           </tbody>
-        </table>
+        </ScrollTable>
         {judged.map((item) => (
           <p key={item.sourcePath}><strong>{item.experiment}</strong>{verdictText(item)}<code>{item.sourcePath}</code></p>
         ))}

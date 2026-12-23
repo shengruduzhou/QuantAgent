@@ -27,7 +27,7 @@
 .vnext-shell .kline-range small { margin-left: auto; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .kline-chart { width: 100%; height: 520px; }
 
-@media (max-width: 1080px) {
+@container pane (max-width: 1000px) {
   .vnext-shell .market-columns { grid-template-columns: minmax(0, 1fr); }
 }
 

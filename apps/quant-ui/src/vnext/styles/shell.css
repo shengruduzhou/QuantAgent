@@ -628,6 +628,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--vnx-line-strong) transparent;
   overflow-wrap: break-word;
+  container: pane / inline-size; /* pages lay out by this width: the rail and split view change it */
 }
 
 .vnext-workspace-pane.secondary {
