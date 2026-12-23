@@ -92,7 +92,7 @@
      `fundamental/market_valuation.py` 的 PEG 用增长率绝对值；`forensic_accounting.fraud_risk_composite` 跨日期排名，含前视。
    - 只在已停用的实盘路径或对账回放：缺停牌/退市字段当可交易（`risk/risk_gate.py`、`quant_math/ashare.py::is_tradable`、
      `streaming/matching.py::_try_fill`）；`backtest/engine.py` 无委托时 `fill_ratio` 记 1.0。
-   - 只在做T 路径（`research-intraday-t-trading` 是工作站任务）：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
+   - 只在做T 路径（`scripts/intraday_dot_ev_backtest.py`，不能从网页启动）：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
 
 ## P2 — 工程 / Engineering
 
@@ -101,8 +101,7 @@
 3. 因子计算改为直接输出宽表 float32（长表 object 列占用约 33×内存）。
 4. 单一证券主表加载器（现有 4 份，8 个 U0 脚本读的是没有退市日期的那份）；北交所单位错误簇隔离；
    行业图改为 PIT（带日期申万一级行业已发布，见 DATA.md；现有消费方尚未切换）。
-5. UI：选择运行（selection runs）没有生产者（最后一个命令已在 Cycle 33 删除），相关页面与 `adapters/selection.py` 要么接上要么删除；模型 → 回测 → 纸面的跳转；
-   约 7.9K 行遗留全局 CSS 逐类清理；market_playbooks v1/v2/v3 合并。
+5. UI：模型 → 回测 → 纸面的跳转。
 6. cron：删除从未运行的做T 资金流行与空转的回填行（用户 crontab）；决定 stage10 去留。
 7. `runtime/` 约 40 GB 可再生/过期数据的清理清单（需用户批准，见归档目录）。
 8. 清理 76 个非祖先远程分支（需用户执行）。

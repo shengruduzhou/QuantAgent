@@ -9,7 +9,7 @@
 |---|---|---|
 | CLI | `quantagent`（`quantagent.cli:app`，Typer） | 47 个顶层命令（含 `paper` 子命令组）；`QUANTAGENT_ENABLE_LEGACY_CLI=1` 只再开放做T 复现命令 `run-do-t-overlay-v8` |
 | Web API | `python -m services.quant_api` | FastAPI，同时托管 `apps/quant-ui/dist`（React VNext） |
-| JobRunner | `services/quant_api/services/jobs.py` `COMMANDS` | 48 个白名单命令（11 个 CLI + 37 个脚本），统一经 `scripts/job_supervisor.py` |
+| JobRunner | `services/quant_api/services/jobs.py` `COMMANDS` | 网页能启动的 7 个命令（4 个 CLI + 3 个脚本），统一经 `scripts/job_supervisor.py`；其余命令只从命令行运行 |
 | 定时任务 | 用户 crontab（8 条） | 见 OPERATIONS.md §定时任务；systemd 单元已删除 |
 | CI | `.github/workflows/*.yml` | 全量 pytest（按 `requirements/ci-constraints.txt` 精确安装）+ 依赖审计 + 5 个 smoke 脚本；每周 `Dependency Drift` 用范围内最新版本跑全量 |
 | 规范评估器 | `scripts/baseline_protocol.py` variant C | 唯一可信收益数字入口 |

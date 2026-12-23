@@ -372,10 +372,8 @@ AI_quant_venv/bin/python3 scripts/u0_pit_readiness.py
 分区；`PERMANENT` / `ENTITLEMENT` 类失败不再重试，`TRANSIENT` / `RATE_LIMITED`
 会重试。在 staging 同级目录放置 `<staging>.cancel` 可让运行中的任务安全停止。
 
-以上命令同时注册为受管 JobRunner 命令（`probe-ashare-capabilities`、
-`build-u0-live-security-master`、`acquire-u0-daily-bars`、`build-u0-pit-intervals`、
-`acquire-u0-intraday-bars`、`assemble-u0-raw-panel`、`validate-u0-data`、
-`audit-u0-adjustment-forensics`），可在工作站 `/governance` 页面查看真实状态。
+以上命令只从命令行或定时任务运行，不能从网页启动。认证面板的结论在工作站 `/governance`，
+各数据集的新鲜度在首页。
 
 ## 7. 就绪判定 / Readiness
 
