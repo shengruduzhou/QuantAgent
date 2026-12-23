@@ -12,7 +12,6 @@ precisely what made failure messages unreadable in job logs.
 
 from __future__ import annotations
 
-import sys
 import traceback
 
 from quantagent.cli import app
