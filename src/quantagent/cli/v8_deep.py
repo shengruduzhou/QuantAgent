@@ -23,6 +23,7 @@ under test.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,7 @@ import numpy as np
 import pandas as pd
 import typer
 
+from quantagent.backtest.quarantine import excluded_windows_record
 from quantagent.cli._utils import app
 from quantagent.market_rules.tradability_flags import ensure_tradability_flags
 
@@ -117,6 +119,12 @@ _JUDGMENT_HORIZON_KEY = {
 }
 
 
+def _judgment_file_record() -> dict[str, str | None]:
+    path = Path(_JUDGMENT_ASSIGNMENT_PATH)
+    return {"path": str(path),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None}
+
+
 def _judgment_factors(horizon_class: str) -> list[str] | None:
     """Measured-best-horizon factor routing from the unified factor judgment.
 
@@ -125,6 +133,8 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
     ``horizon_factor_assignment.json`` and routes every accepted factor to the
     horizon where its |ICIR| is actually strongest. Nothing in the repository
     writes that file any more; ``QUANTAGENT_HORIZON_ASSIGNMENT`` selects one.
+    A file that does not say it left out every quarantined window is refused:
+    its factors may have been chosen on the holdout.
     """
     path = Path(_JUDGMENT_ASSIGNMENT_PATH)
     if not path.exists():
@@ -133,6 +143,11 @@ def _judgment_factors(horizon_class: str) -> list[str] | None:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    excluded = [list(map(str, w)) for w in payload.get("quarantined_windows_excluded") or []]
+    if missing := [w for w in excluded_windows_record() if w not in excluded]:
+        raise RuntimeError(
+            f"{path} does not record that its factors were judged without the quarantined windows {missing}"
+        )
     key = _JUDGMENT_HORIZON_KEY.get(horizon_class)
     items = payload.get(key, []) if key else []
     names = [str(item.get("factor")) for item in items if item.get("factor")]
@@ -639,6 +654,7 @@ def train_v8_deep(
         "activation_checkpointing": activation_checkpointing,
         "cross_sectional_norm": cross_sectional_norm, "label_norm": label_norm,
         "feature_policy": feature_policy,
+        "judgment_assignment": _judgment_file_record() if feature_policy == "judgment" else None,
         "attention_dropout": attention_dropout, "ffn_dropout": ffn_dropout,
         "weight_decay": weight_decay, "early_stopping_patience": early_stopping_patience,
         "learning_rate": learning_rate,

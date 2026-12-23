@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -273,3 +275,19 @@ def test_artifact_preprocessing_replays_cross_sectional_rank():
     expected = _cross_sectional_normalize(frame.copy(), ["f1", "f2"], method="rank")
 
     assert np.allclose(replayed[["f1", "f2"]], expected[["f1", "f2"]])
+
+
+def test_factors_judged_on_the_holdout_are_refused(tmp_path, monkeypatch):
+    from quantagent.backtest.quarantine import excluded_windows_record
+    from quantagent.cli import v8_deep
+
+    path = tmp_path / "horizon_factor_assignment.json"
+    monkeypatch.setattr(v8_deep, "_JUDGMENT_ASSIGNMENT_PATH", str(path))
+    chosen = {key: [{"factor": "alpha900"}] for key in v8_deep._JUDGMENT_HORIZON_KEY.values()}
+    for record in ({}, {"quarantined_windows_excluded": excluded_windows_record()[:1]}):
+        path.write_text(json.dumps({**chosen, **record}))
+        with pytest.raises(RuntimeError, match="quarantined windows"):
+            _candidate_feature_names(["alpha900"], "short_5d", feature_policy="judgment")
+    path.write_text(json.dumps({**chosen, "quarantined_windows_excluded": excluded_windows_record()}))
+    assert _candidate_feature_names(["alpha900"], "short_5d", feature_policy="judgment") == ["alpha900"]
+    assert v8_deep._judgment_file_record()["path"] == str(path)

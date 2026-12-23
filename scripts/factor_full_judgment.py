@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import clean_label_mask, excluded_windows_record
 
 DATASET = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
@@ -352,6 +352,7 @@ def main() -> int:
         "regime_specialists": table.loc[table.verdict == "regime_specialist", "factor"].tolist(),
         "window": args.start,
         "quarantine_rows_dropped": quarantine_rows_dropped,
+        "quarantined_windows_excluded": excluded_windows_record(),
         "protocol": "eligible pool, horizons 5/20/60d, per-year 2022-2026, per-regime, capacity",
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

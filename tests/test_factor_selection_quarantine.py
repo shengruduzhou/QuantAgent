@@ -1,4 +1,4 @@
-"""Scripts that select factors never read a label or a price inside a quarantined window."""
+"""Scripts that select or rank factors never read a label or a price inside a quarantined window."""
 
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ import pytest
 from quantagent.data import label_contract
 from quantagent.factors import expr as E
 from quantagent.factors.factor_synthesis import save_definitions
-from scripts import evaluate_discovered_factors, factor_full_judgment
+from scripts import evaluate_discovered_factors, factor_diagnostics, factor_full_judgment
 
 HOLDOUT = pd.Timestamp("2025-09-01")
-HORIZONS = (5, 20, 60)
+HORIZONS = (1, 5, 20, 60)
 
 
 def _dataset(spoil_holdout: bool) -> pd.DataFrame:
@@ -82,7 +82,19 @@ def _evaluate(tmp_path, monkeypatch, frame) -> pd.DataFrame:
     return table.assign(reference_icir=summary["reference_oos_icir_median"])
 
 
-@pytest.mark.parametrize("run", [_judge, _evaluate])
+def _diagnose(tmp_path, monkeypatch, frame) -> pd.DataFrame:
+    frame.to_parquet(tmp_path / "dataset.parquet")
+    monkeypatch.setattr(factor_diagnostics, "PANEL", tmp_path / "dataset.parquet")
+    argv = ["x", "--dataset", str(tmp_path / "dataset.parquet"), "--out", str(tmp_path / "out"),
+            "--start", "2024-01-01", "--min-stocks", "20", "--sample-every", "1"]
+    monkeypatch.setattr("sys.argv", argv)
+    assert factor_diagnostics.main() == 0
+    window = json.loads((tmp_path / "out" / "redundancy.json").read_text())["window"]
+    assert pd.Timestamp(window[1]) < HOLDOUT
+    return pd.read_csv(tmp_path / "out" / "table.csv")
+
+
+@pytest.mark.parametrize("run", [_judge, _evaluate, _diagnose])
 def test_a_different_holdout_changes_nothing(run, tmp_path, monkeypatch):
     results = []
     for spoil in (False, True):

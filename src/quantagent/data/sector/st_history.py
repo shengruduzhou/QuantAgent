@@ -202,7 +202,9 @@ class StFlagBuilder:
         if source_frame is not None and not source_frame.empty:
             data = _coerce_st_source(source_frame, config=self.config)
             as_of = _to_naive_timestamp(self.config.as_of_date) if self.config.as_of_date else pd.Timestamp.now(tz=None).normalize()
-            data = data[data["available_at"] <= as_of].sort_values(["symbol", "available_at", "fetched_at"])
+            # a later blank row says nothing: the latest known state stays in force
+            data = data[data["available_at"] <= as_of].sort_values(
+                ["symbol", "st_known", "available_at", "fetched_at"])
             data = data.drop_duplicates(["symbol"], keep="last").reset_index(drop=True)
         else:
             data = pd.DataFrame(columns=ST_FLAG_REQUIRED_COLUMNS)
