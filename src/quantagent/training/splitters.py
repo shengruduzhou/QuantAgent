@@ -160,7 +160,7 @@ def require_all_folds(
     requested = 1 if config.mode == "chronological" else int(config.n_splits)
     if len(folds) >= requested:
         return folds
-    from quantagent.backtest.quarantine import excluded_windows_record
+    from quantagent.backtest.quarantine import windows_near_the_end
     from quantagent.research.verdict import block_insufficient_clean_dates
 
     dates = pd.to_datetime(frame[date_column], errors="coerce").dropna()
@@ -178,7 +178,7 @@ def require_all_folds(
             f"covers {span}, {plan.total_days} trading days, enough for {plan.achievable_splits} folds; "
             f"{max(0, needed - plan.total_days)} trading days before {span[:10]} are missing"
         ),
-        windows=excluded_windows_record(),
+        windows=windows_near_the_end(frame, date_column),
         metrics={
             "requestedSplits": requested,
             "achievableSplits": plan.achievable_splits,

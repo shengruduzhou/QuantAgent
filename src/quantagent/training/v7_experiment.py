@@ -16,11 +16,13 @@ from quantagent.backtest.quarantine import (
     clip_to_clean_dates,
     exclude_blinded_rows,
     excluded_windows_record,
+    windows_near_the_end,
 )
 from quantagent.config.paths import quant_paths
 from quantagent.factors.expression_safety import is_post_decision_column
 from quantagent.data.v7_label_builder import V7_LABEL_HORIZONS
 from quantagent.data.v7_quality_gates import (
+    COVERAGE_FAILURES,
     V7DataQualityGateConfig,
     V7ModelAcceptanceGateConfig,
     evaluate_adverse_regime,
@@ -251,7 +253,7 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
         data,
         V7DataQualityGateConfig(min_rows=config.min_train_rows, min_symbols=2, min_dates=max(5, config.n_splits)),
     )
-    if not quality.passed and len(data) < supplied_rows:
+    if not quality.passed and len(data) < supplied_rows and COVERAGE_FAILURES.issuperset(quality.failures):
         raise _block_unsupported_folds(data, config, f"data quality gates failed: {quality.failures}")
     if not quality.passed:
         raise ValueError(f"V7 training data quality gates failed: {quality.failures}")
@@ -275,11 +277,13 @@ def run_v7_training_experiment(dataset: pd.DataFrame, config: V7TrainingConfig |
             continue
         horizon_data = data.dropna(subset=[label_column, *feature_columns]).reset_index(drop=True)
         if len(horizon_data) < config.min_train_rows:
+            labelled = int(data[label_column].notna().sum())
             raise _block_unsupported_folds(
                 horizon_data,
                 config,
-                f"horizon {horizon}d has {len(horizon_data)} labelled rows, "
-                f"min_train_rows={config.min_train_rows}",
+                f"horizon {horizon}d has {labelled} labelled rows, {len(horizon_data)} of them with every "
+                f"feature, min_train_rows={config.min_train_rows}",
+                short_of_dates=labelled < config.min_train_rows,
             )
         folds = _make_walk_forward_folds(horizon_data, config, anchor_end=anchor_end)
         last_artifact = None
@@ -567,14 +571,14 @@ def walk_forward_split_config(
 
 
 def _block_unsupported_folds(
-    frame: pd.DataFrame, config: V7TrainingConfig, shortfall: str
+    frame: pd.DataFrame, config: V7TrainingConfig, shortfall: str, *, short_of_dates: bool = True
 ) -> ResearchRejection:
     dates = pd.to_datetime(frame["trade_date"], errors="coerce").dropna()
     span = f"{dates.min().date()}..{dates.max().date()}" if len(dates) else "no date"
     return block_insufficient_clean_dates(
         stage="walk_forward_training",
         shortfall=f"{shortfall}; clean labelled data covers {span} ({dates.nunique()} trading days)",
-        windows=excluded_windows_record(),
+        windows=windows_near_the_end(frame) if short_of_dates else [],
         metrics={"requestedSplits": int(config.n_splits)},
         output_dir=config.output_dir,
     )
@@ -588,7 +592,9 @@ def _block_unfit_fold(
         config,
         f"fold {fold.fold_id} (validation {fold.valid_dates[0].date()}..{fold.valid_dates[1].date()}) "
         f"has {len(fold.train_idx)} training rows between {fold.train_dates[0].date()} and "
-        f"{fold.train_dates[1].date()}, needs {required_rows}",
+        f"{fold.train_dates[1].date()}, needs {required_rows} "
+        f"(min_train_rows={config.min_train_rows}, one per feature)",
+        short_of_dates=len(fold.train_idx) < max(config.min_train_rows, 10),
     )
 
 

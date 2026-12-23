@@ -19,15 +19,15 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import excluded_windows_record, last_clean_date
+from quantagent.backtest.quarantine import last_clean_date, windows_near_the_end
 from quantagent.data import label_contract
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.financial_cache import FinancialCacheConfig, FinancialStatementCache
 from quantagent.data.v7_dataset_builder import build_market_features
 from quantagent.data.v7_label_builder import V7_LABEL_HORIZONS
-from quantagent.data.v7_quality_gates import V7DataQualityGateConfig, evaluate_data_quality_gates
-from quantagent.research.verdict import block_insufficient_clean_dates
+from quantagent.data.v7_quality_gates import COVERAGE_FAILURES, V7DataQualityGateConfig, evaluate_data_quality_gates
+from quantagent.research.verdict import ResearchRejection, block_insufficient_clean_dates
 
 
 REQUIRED_ENTITY_COLUMNS: tuple[str, ...] = ("symbol", "trade_date", "available_at")
@@ -105,21 +105,24 @@ def build_clean_v7_training_dataset(
 ) -> V7TrainingDatasetResult:
     """The dataset artifact, built from data dated before the first blinded period.
 
-    Factor columns are kept or refused by how much of the panel they cover, so
-    the panel is cut before the build. The labels of the last rows can still
+    Cross-sectional factors and the quality gates see the whole panel, so it is
+    cut before the build. The labels of the last rows can still
     read a later price: pass the frame through ``exclude_blinded_rows`` too.
     """
-    windows = excluded_windows_record()
     cutoff = last_clean_date(None)
-    if cutoff is not None and (config.end_date is None or pd.Timestamp(config.end_date) > cutoff):
+    cut = cutoff is not None and (config.end_date is None or pd.Timestamp(config.end_date) > cutoff)
+    if cut:
         config = replace(config, end_date=str(cutoff.date()))
     try:
         return build_v7_training_dataset_artifact(config)
+    except ResearchRejection as rejection:
+        rejection.output_dir = Path(output_dir) if output_dir is not None else rejection.output_dir
+        raise
     except TrainingDatasetTooSmall as exc:
         raise block_insufficient_clean_dates(
             stage=stage,
             shortfall=f"dates up to {config.end_date} are not enough: {exc}",
-            windows=windows,
+            windows=windows_near_the_end(load_table(config.market_panel_path)) if cut else [],
             output_dir=output_dir,
         ) from exc
 
@@ -316,7 +319,8 @@ def build_v7_training_dataset_artifact(config: V7TrainingDatasetConfig) -> V7Tra
     )
     quality_report = quality.to_dict()
     if config.enforce_quality_gates and not quality.passed:
-        raise TrainingDatasetTooSmall(f"V7 training dataset quality gates failed: {quality.failures}")
+        error = TrainingDatasetTooSmall if COVERAGE_FAILURES.issuperset(quality.failures) else ValueError
+        raise error(f"V7 training dataset quality gates failed: {quality.failures}")
 
     output_path = _write_table(dataset, Path(config.output_path))
     schema_path = output_path.with_suffix(".feature_schema.json")

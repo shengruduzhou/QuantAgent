@@ -325,6 +325,18 @@ def _may_reach_a_window(dates: pd.Series, horizon: int, windows: list[Quarantine
     return bool(dates.notna().any()) and check_window(dates.min(), last, windows) is not None
 
 
+def windows_near_the_end(frame: pd.DataFrame, date_column: str = "trade_date") -> list[list[str]]:
+    """The window record if ``frame`` runs up to a blinded period, else an empty list.
+
+    For the message of a run that is short of data: later dates would have been
+    left out only when the frame, its longest label included, reaches a window.
+    """
+    dates = pd.to_datetime(frame[date_column], errors="coerce")
+    horizons = [int(m.group(1)) for c in frame.columns if (m := _LABEL_COLUMN.match(str(c)))]
+    windows = load_windows()[0]
+    return excluded_windows_record(windows) if _may_reach_a_window(dates, max(horizons, default=0), windows) else []
+
+
 def records_every_window(recorded: object) -> bool:
     """Whether a stored ``excluded_windows`` record names every current window."""
     listed = [list(map(str, w)) for w in recorded or []]
@@ -526,4 +538,5 @@ __all__ = [
     "last_clean_date",
     "log_access",
     "records_every_window",
+    "windows_near_the_end",
 ]

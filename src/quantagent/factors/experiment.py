@@ -11,7 +11,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import excluded_windows_record
+from quantagent.backtest.quarantine import windows_near_the_end
 from quantagent.factors.evaluation import factor_summary_table
 from quantagent.research.verdict import block_insufficient_clean_dates
 
@@ -83,7 +83,7 @@ def chronological_calibration_slice(
                 f"{len(dates)} dates ({span}), needs {minimum_calibration_days} for calibration "
                 f"plus {holdout_days} for the holdout"
             ),
-            windows=excluded_windows_record(),
+            windows=windows_near_the_end(frame, date_column),
         )
     cutoff = pd.Timestamp(dates[resolved_days - 1])
     normalized_dates = pd.to_datetime(frame[date_column], errors="coerce")

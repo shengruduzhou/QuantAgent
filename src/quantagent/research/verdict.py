@@ -256,8 +256,24 @@ def block_insufficient_clean_dates(
     metrics: Mapping[str, Any] | None = None,
     output_dir: Path | str | None = None,
 ) -> ResearchRejection:
-    """Refuse a run that would need dates inside a blinded period."""
-    blinded = ", ".join(f"{start}..{end}" for start, end in windows) or "none"
+    """Refuse a run that would need dates inside a blinded period.
+
+    ``windows`` are the periods that keep data out of this run. Empty means they
+    are not the reason: the data is short or unusable for another cause, which
+    ``shortfall`` names.
+    """
+    if not windows:
+        return ResearchRejection(
+            code="insufficient_history",
+            title="可用历史数据不足，运行已中止",
+            reasons=(shortfall,),
+            stage=stage,
+            verdict="blocked",
+            remediation="补充历史数据或修正缺失的特征，或减少折数/缩短标签期限。",
+            metrics=dict(metrics or {}),
+            output_dir=Path(output_dir) if output_dir is not None else None,
+        )
+    blinded = ", ".join(f"{start}..{end}" for start, end in windows)
     return ResearchRejection(
         code="insufficient_clean_dates",
         title="可用的非盲数据不足，运行已中止（盲测期不得用于训练或选择）",
