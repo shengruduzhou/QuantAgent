@@ -373,7 +373,7 @@ def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
         before = serving_before.get(symbol)
         if before is not None and not before.startswith("tickflow"):
             seams.append(SourceBoundary(symbol, str(first.date()), before, "tickflow",
-                                        "forward extension; overlap sessions agree exactly"))
+                                        "forward extension; overlap sessions agree, corrected rows are marked"))
     if snapshot is not None:
         for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
             seams.append(SourceBoundary(symbol, str(first.date()), "tickflow", "tencent_eod_snapshot",
@@ -525,6 +525,9 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     fix = recent[["symbol", "trade_date"]].merge(corrected, on=["symbol", "trade_date"], how="left")
     for column in ("volume", "amount"):
         recent[column] = fix[f"{column}_new"].fillna(recent[column])
+    # Corrected rows up to the certified end are TickFlow rows: the provider changes there.
+    kept = recent[fix["volume_new"].isna()].groupby("symbol")["trade_date"].max()
+    switched = corrected[~(corrected["trade_date"] <= corrected["symbol"].map(kept))]
     seam = continuity(recent[recent["symbol"].isin(fetched)],
                       partitions[["symbol", "trade_date", *PRICES, "volume", "amount"]])
     # A name halted through the whole overlap has nothing to compare. Same vendor:
@@ -596,7 +599,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     table.to_csv(tmp / CORRECTIONS_FILE, index=False)
     above.to_parquet(tmp / "certified_rows_above_total_shares.parquet", index=False)
     seam.to_parquet(tmp / "continuity.parquet", index=False)
-    boundaries(serving, good[good["serving_provider"].eq("tickflow")], snapshot).to_parquet(
+    extended = pd.concat([switched, good[good["serving_provider"].eq("tickflow")]])
+    boundaries(serving, extended, snapshot).to_parquet(
         tmp / "source_boundaries.parquet", index=False)
     panel_rows = None if pending else write_panel(certified_path, good, tmp / PANEL_FILE, corrected)
     manifest = {

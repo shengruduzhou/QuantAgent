@@ -610,9 +610,11 @@ def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeyp
     assert (code, manifest["status"], len(manifest["corrected_rows"])) == (0, "COMPLETE", 4)
     seams = pd.read_parquet(folder / "source_boundaries.parquet").set_index("symbol")
     assert seams.loc["688806.SH", ["boundary_date", "provider_before", "provider_after"]].tolist() == [
-        "2026-07-27", "tencent", "tickflow"]                       # the correction does not hide the change
+        DAY, "tencent", "tickflow"]
     full = pd.read_parquet(folder / lake.PANEL_FILE).set_index(["symbol", "trade_date"])
     rows = full.loc["688806.SH"].loc[DAY:"2026-07-24"]
+    serving = full.loc["688806.SH"]["serving_provider"]
+    assert serving[:DAY].tolist() == ["tencent", "tickflow"] and set(serving[DAY:]) == {"tickflow"}
     assert rows["volume"].tolist() == [39_286_200, 31_474_700, 25_498_800, 18_237_300]
     assert rows["amount"].notna().all()
     assert set(rows["quality_status"]) == {"CORRECTED"} and set(rows["serving_provider"]) == {"tickflow"}
@@ -620,6 +622,17 @@ def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeyp
     assert (full["quality_status"] == "CORRECTED").sum() == 4
     assert len(pd.read_csv(folder / "corrections.csv")) == 8
     assert (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes() == before
+
+
+def test_a_boundary_follows_the_last_row_of_the_old_provider(lake, monkeypatch):
+    """07-23 is right in the certified panel; only the days around it are corrected."""
+    good = pd.read_parquet(FIXTURES / "tickflow_688806.parquet").set_index("trade_date")["volume"]
+    _add_688806(lake, change=lambda table: table.drop(table.index[table["trade_date"].eq("2026-07-23")], inplace=True),
+                certified=lambda bad: bad.assign(volume=bad["volume"].where(
+                    bad["trade_date"].ne("2026-07-23"), good[pd.Timestamp("2026-07-23")])))
+    code, folder, _ = assemble(lake, monkeypatch)
+    seams = pd.read_parquet(folder / "source_boundaries.parquet").set_index("symbol")["boundary_date"]
+    assert code == 0 and seams["688806.SH"] == "2026-07-24"
 
 
 def test_without_a_correction_the_name_is_withheld_and_the_rows_are_listed(lake, monkeypatch):
