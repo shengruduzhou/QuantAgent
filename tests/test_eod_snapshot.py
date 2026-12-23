@@ -1236,5 +1236,8 @@ def test_the_closing_list_is_the_one_taken_after_the_session(script):
     # 05:00 CST on the session's own morning still carries the previous day's limits.
     base.assign(retrieved_at="2026-12-21T21:00:50+00:00").to_parquet(lists / "instruments_20261222T050050.parquet")
     assert script.closing_instrument_list(SESSION, sessions) == (None, None)
+    for stamp, taken in (("045900", "2026-12-22T20:59:00+00:00"), ("090000", "2026-12-23T01:00:00+00:00")):
+        base.assign(retrieved_at=taken).to_parquet(lists / f"instruments_20261223T{stamp}.parquet")
+        assert script.closing_instrument_list(SESSION, sessions) == (None, None)
     base.assign(retrieved_at="2026-12-22T21:00:50+00:00").to_parquet(lists / "instruments_20261223T050050.parquet")
     assert script.closing_instrument_list(SESSION, sessions)[1] == "instruments_20261223T050050.parquet"
