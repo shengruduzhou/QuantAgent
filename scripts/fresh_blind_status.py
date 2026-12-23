@@ -23,6 +23,7 @@ LEDGER = ROOT / "append_only_ledger.jsonl"
 ELIG = REPO / "runtime/reports/h028/fresh_first_read_eligibility.json"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 ACCESS_LOG = REPO / "runtime/state/holdout_access_log.jsonl"
+S4_CERT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:
@@ -57,8 +58,9 @@ def first_read_refusals(today: str) -> list[str]:
 
     From configs/preregistered_evals.json (date, 120 sessions in the panel, decisions
     of all candidates, no earlier access) and configs/quarantined_windows.json (panel
-    rebuilt and checked). Each daily run rebuilds every decision from the first day,
-    so the last run stands for all dates.
+    rebuilt and checked). Each daily run rebuilds the decisions of S1 to S3 from the
+    first day, so the last run stands for all dates. S4 is replayed in one batch at
+    the first read (H-030 Track F2); its certificate must say that this works.
     """
     import pandas as pd
 
@@ -77,7 +79,12 @@ def first_read_refusals(today: str) -> list[str]:
     last = runs[-1] if runs else {}
     ran = last.get("run_date") or "never"
     status = last.get("candidate_status") or {}
-    undecided = [c for c in last.get("candidates") or ["any candidate"] if status.get(c) != "OK"]
+    try:
+        replay = json.loads(S4_CERT.read_text())["decision"] == "S4_BATCH_REPLAY_READY"
+    except (OSError, ValueError, KeyError):
+        replay = False
+    undecided = [c for c in last.get("candidates") or ["any candidate"]
+                 if status.get(c) != "OK" and not (replay and c == "S4_RW1_4state")]
     windows = [re.findall(r"\d{4}-\d\d-\d\d", str(r.get("requested_window") or r.get("window_touched")))
                for r in read_ledger(ACCESS_LOG)]
     looked = sum(not w or max(w) >= start for w in windows)
@@ -86,7 +93,7 @@ def first_read_refusals(today: str) -> list[str]:
         f"the panel holds {sessions} of {needed} sessions since {start}": sessions >= needed,
         f"the panel integrity of the last run is {last.get('panel_integrity_status')}":
             last.get("panel_integrity_status") == "OK",
-        f"the last run has no decisions of {', '.join(undecided)}": not undecided,
+        f"no decisions of {', '.join(undecided)} (S1 to S3: last run; S4: replay certificate)": not undecided,
         f"the last run was {ran}": bool(runs) and pd.Timestamp(today) - pd.Timestamp(ran) <= pd.Timedelta(days=4),
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":

@@ -240,12 +240,13 @@ def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch,
 
     import fresh_blind_status as status
 
-    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG"):
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT"):
         monkeypatch.setattr(status, name, tmp_path / name)
     good = {"kind": "daily_run", "run_date": "2026-12-22", "panel_integrity_status": "OK",
-            "candidates": ["S1", "S4"], "candidate_status": {"S1": "OK", "S4": "OK"}}
+            "candidates": ["S1", "S2", "S4_RW1_4state"], "candidate_status": {"S1": "OK", "S2": "OK"}}
 
-    def refusals(*records, today="2026-12-23", sessions=120, first="2026-11-11", log=""):
+    def refusals(*records, today="2026-12-23", sessions=120, first="2026-11-11", log="",
+                 s4='{"decision": "S4_BATCH_REPLAY_READY"}'):
         prev, lines = "GENESIS", []
         for record in records or (good,):
             record = {**record, "prev_hash": prev}
@@ -254,6 +255,7 @@ def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch,
         status.LEDGER.write_text("\n".join(lines) + "\n")
         status.ELIG.write_text(json.dumps({"first_eligible_unblinding_date": first}) if first else "{")
         status.ACCESS_LOG.write_text(log)
+        status.S4_CERT.write_text(s4)
         pd.DataFrame({"trade_date": pd.bdate_range("2026-05-18", periods=sessions + 1)}).to_parquet(status.PANEL)
         return status.first_read_refusals(today)
 
@@ -265,7 +267,10 @@ def test_the_date_alone_does_not_open_the_blinded_results(tmp_path, monkeypatch,
         "the first eligible date is unknown": refusals(first=None),
         "the panel holds 119 of 120 sessions since 2026-05-19": refusals(sessions=119),
         "the panel integrity of the last run is INCOMPLETE": refusals({**good, "panel_integrity_status": "INCOMPLETE"}),
-        "the last run has no decisions of S4": refusals({**good, "candidate_status": {"S1": "OK"}}),
+        "no decisions of S2 (S1 to S3: last run; S4: replay certificate)":
+            refusals({**good, "candidate_status": {"S1": "OK", "S2": "BLOCKED"}}),
+        "no decisions of S4_RW1_4state (S1 to S3: last run; S4: replay certificate)":
+            refusals(s4='{"decision": "S4_NOT_READY"}'),
         "the last run was 2026-12-18": refusals({**good, "run_date": "2026-12-18"}),
         "1 ledger records are not daily runs: the results may have been read": refusals({"kind": "unblind"}, good),
         "1 logged evaluations touch the period": refusals(log=old + '{"requested_window": ["2026-05-01", "2026-05-19"]}\n'),
