@@ -8,6 +8,7 @@ had pressed those buttons, so nobody had noticed. Forty more had no button.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import inspect
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,7 @@ from quantagent.cli import app
 from quantagent.data.providers.base import ProviderRequest
 from quantagent.data.providers.tickflow_provider import TickflowProvider
 from services.quant_api.services.jobs import COMMANDS, command_line
+from services.quant_api.services.strategies import StrategyService
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = typer.main.get_command(app).commands
@@ -34,12 +36,24 @@ def test_every_job_on_the_list_is_one_a_page_starts() -> None:
     assert set(re.findall(r'"?commandId"?: "([a-z0-9-]+)"', page + launch)) == set(COMMANDS)
 
 
+def test_every_parameter_on_the_list_is_one_a_page_sends() -> None:
+    """An option nobody uses is only one more thing an attacker may set."""
+    pages = {path: path.read_text(encoding="utf-8") for path in (ROOT / "apps/quant-ui/src").rglob("*.ts")
+             if ".test." not in path.name}
+    pages[ROOT] = inspect.getsource(StrategyService.launch_parameters) + '"run-full-real-training-v7" "output_dir"'
+    unsent = {}
+    for command_id, spec in COMMANDS.items():
+        sender = "\n".join(text for text in pages.values() if f'"{command_id}"' in text)
+        unsent[command_id] = sorted(key for key in spec["allowed"] if not re.search(rf"\b{key}\b", sender))
+    assert {command_id: keys for command_id, keys in unsent.items() if keys} == {}
+
+
 def _argv(command_id: str, keys: set[str], value: object = True) -> list[str]:
     return command_line(ROOT, command_id, COMMANDS[command_id], dict.fromkeys(sorted(keys), value))
 
 
 def _options(argv: list[str]) -> set[str]:
-    return {item for item in argv if item.startswith("--")}
+    return {item.partition("=")[0] for item in argv if item.startswith("--")}
 
 
 def _command_options(command_id: str) -> tuple[set[str], set[str]]:
@@ -85,6 +99,29 @@ def test_no_command_needs_an_option_the_allowlist_does_not_ask_for(command_optio
         for command_id, spec in COMMANDS.items()
     }
     assert {command_id: options for command_id, options in forgotten.items() if options} == {}
+
+
+def test_the_declared_flags_are_the_commands_own(command_options) -> None:
+    """Whether an option takes a value decides how it is written; a wrong guess swallows the next one."""
+    for command_id, spec in COMMANDS.items():
+        if "entrypoint" in spec:
+            assert spec["flags"] <= spec.get("consent_only", set()), "these scripts have no flags"
+            continue
+        parameters = {item.opts[0]: item for item in CLI[command_id].params}
+        option = {key: parameters[_argv(command_id, {key}, "x" if key not in spec["flags"] else True)[-1].partition("=")[0]]
+                  for key in spec["allowed"]}
+        assert spec["flags"] == {key for key, item in option.items() if item.is_flag}, command_id
+        # Switched on unless told otherwise: "off" has to be said.
+        assert {key for key in spec["flags"] if option[key].default} == set(spec.get("dual_boolean_options", ()))
+
+
+def test_the_commands_parser_reads_such_a_value_as_a_value() -> None:
+    file = str(Path(__file__))
+    asked = {"factor_panel_path": file, "forward_returns_path": file, "output_dir": "c",
+             "factor_names": "--output-dir=/x", "forward_column": "--seed"}
+    argv = command_line(ROOT, "search-factor-fusion", COMMANDS["search-factor-fusion"], asked)
+    read = CLI["search-factor-fusion"].make_context("search", argv[4:]).params
+    assert {key: str(read[key]) for key in asked} == asked
 
 
 def test_a_consent_the_script_does_not_know_is_still_required() -> None:

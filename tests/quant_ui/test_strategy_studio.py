@@ -570,9 +570,7 @@ def test_strategy_pipeline_uses_cli_aliases_and_omits_false_single_flag(
     )
 
     assert observed["supervised"][1].endswith("scripts/job_supervisor.py")
-    assert "--market-panel" in observed["command"]
-    assert "--labels" in observed["command"]
-    assert "--max-weight" in observed["command"]
+    assert {f"--market-panel={market}", f"--labels={labels}", "--max-weight=0.08"} <= set(observed["command"])
     assert "--no-require-gpu" not in observed["command"]
     assert "OPENAI_API_KEY" not in observed["env"]
 

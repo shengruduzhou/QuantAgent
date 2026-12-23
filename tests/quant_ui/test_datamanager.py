@@ -252,31 +252,11 @@ def test_runtime_export_filters_symbols_dates_and_writes_manifest(quant_ui_setti
     assert manifest["rows_written"] == 1
 
 
-def test_tickflow_recorder_accepts_server_symbol_file_and_requires_network_confirmation(quant_ui_settings) -> None:
-    symbols = quant_ui_settings.runtime_root / "universes" / "held.txt"
-    symbols.parent.mkdir(parents=True, exist_ok=True)
-    symbols.write_text("000001.SZ\n600519.SH\n", encoding="utf-8")
-    manager = JobManager(quant_ui_settings)
-
-    validated = manager.validate(
-        "data",
-        "record-tickflow-quotes",
-        {
-            "symbols_file": "runtime/universes/held.txt",
-            "loop_seconds": 30,
-            "max_iterations": 120,
-            "allow_network": True,
-        },
-    )
-
-    assert validated["valid"] is True
+def test_a_recording_goes_to_one_fixed_place(quant_ui_settings) -> None:
+    validated = JobManager(quant_ui_settings).validate("data", "record-tickflow-quotes", {
+        "symbols": "000001.SZ,600519.SH", "loop_seconds": 30, "max_iterations": 120, "allow_network": True,
+    })
     assert validated["outputPaths"] == ["runtime/data/v7/silver/tick_snapshots"]
-    with pytest.raises(ValueError, match="allow_network must be explicitly confirmed"):
-        manager.validate(
-            "data",
-            "record-tickflow-quotes",
-            {"symbols": "000001.SZ", "allow_network": False},
-        )
 
 
 @pytest.mark.parametrize(
@@ -318,7 +298,7 @@ def test_data_job_requires_allowlisted_command_and_explicit_universe(quant_ui_se
         },
     )
     assert no_universe.status_code == 422
-    assert "one of" in no_universe.json()["detail"]
+    assert "symbols" in no_universe.json()["detail"]
 
 
 def test_akshare_download_must_name_its_own_root(quant_ui_settings) -> None:

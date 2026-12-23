@@ -19,6 +19,7 @@ from services.quant_api.services.jobs import (
     _output_evidence_snapshot,
     _parse_event_line,
     _unchanged_output_evidence,
+    command_line,
 )
 
 EXPORT = {"operation": "export", "source": "runtime/data/v7/silver/market_panel/market_panel.parquet"}
@@ -62,6 +63,50 @@ def test_a_parameter_or_job_type_that_is_not_the_commands_own_is_refused(quant_u
     for job_type, command in (("data", "run-full-real-training-v7"), ("fusion-search", "data-manager-transfer")):
         with pytest.raises(ValueError, match="not allowed"):
             manager.validate(job_type, command, {})
+
+
+PANEL = EXPORT["source"]
+
+
+@pytest.mark.parametrize(("job_type", "command", "parameters"), [
+    ("fusion-search", "search-factor-fusion", {
+        "factor_panel_path": PANEL, "forward_returns_path": PANEL, "output_dir": "runtime/reports/fusion/new",
+        "factor_names": True, "forward_column": ["--output-dir=runtime/data/gold/full_universe"]}),
+    ("factor-discovery", "synthesize-factors-v7", {
+        "market_panel_path": PANEL, "output_dir": "runtime/reports/factor_discovery/new",
+        "label_column": True, "rounds": ["--memory-path=runtime/state/trial_ledger.jsonl"]}),
+    ("data", "build-akshare-market-panel-v7", {
+        "symbols": "600519.SH", "output_root": "runtime/data/imported/new", "output": "runtime/data/imported/new/bars.parquet",
+        "allow_network": True, "start_date": True, "end_date": [f"--output={PANEL}"]}),
+])
+def test_a_request_cannot_smuggle_in_an_option(quant_ui_settings, job_type, command, parameters) -> None:
+    """``true`` left the option's name bare; the command took the next name as its value, and then this one as an option."""
+    manager = JobManager(quant_ui_settings)
+    with pytest.raises(ValueError):
+        manager.validate(job_type, command, parameters)
+
+
+HOSTILE = [True, ["--output=/x"], [True], [["a"]], {"a": 1}, "--output=/x", "a\nb"]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_parameter_takes_only_its_own_kind_of_value(quant_ui_settings, command) -> None:
+    manager, spec = JobManager(quant_ui_settings), COMMANDS[command]
+    for key in spec["allowed"]:
+        for value in ["true", 1, [True]] if key in spec["flags"] else HOSTILE:
+            with pytest.raises(ValueError):
+                manager._normalize_parameters(spec, {key: value})
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_no_value_can_become_an_option(quant_ui_settings, command) -> None:
+    """The last word if a value slips through: each option and its value are one word of the command line."""
+    spec = COMMANDS[command]
+    values = spec["allowed"] - spec["flags"]
+    argv = command_line(quant_ui_settings.project_root, command, spec, dict.fromkeys(values, ["--output=/x", "--output"]))
+    words = argv[2:] if "entrypoint" in spec else argv[4:]
+    assert len(words) == len(values)
+    assert all(word.partition("=")[2] == "--output=/x,--output" for word in words)
 
 
 def test_a_job_receives_only_the_credentials_its_command_declares(quant_ui_settings, monkeypatch) -> None:

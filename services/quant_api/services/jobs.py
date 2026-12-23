@@ -345,7 +345,10 @@ class JobRecord:
 
 
 def command_line(project_root: Path, command_id: str, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
-    """The argv of a job. Only the values come from the request."""
+    """The argv of a job. Only the values come from the request.
+
+    An option and its value are one word, so no value can be read as an option.
+    """
     entrypoint = spec.get("entrypoint")
     command = (
         [sys.executable, str(project_root / entrypoint)]
@@ -356,19 +359,19 @@ def command_line(project_root: Path, command_id: str, spec: dict[str, Any], para
         if value is None or key in spec.get("consent_only", ()):
             continue
         option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
-        option = f"--{option_name}"
-        if isinstance(value, bool):
+        if key in spec["flags"]:
             if value:
-                command.append(option)
-            elif key in spec.get("dual_boolean_options", set()):
+                command.append(f"--{option_name}")
+            elif key in spec.get("dual_boolean_options", ()):
                 command.append(f"--no-{option_name}")
-            continue
-        if isinstance(value, list):
-            value = ",".join(str(item) for item in value)
-        command.extend([option, str(value)])
+        else:
+            text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
+            command.append(f"--{option_name}={text}")
     return command
 
 
+#: What each page may start, with the parameters it sends and no others.
+#: ``flags``: options without a value; everything else takes one.
 #: ``control``: the request must confirm it. ``consent_only``: confirmed here but
 #: not passed on, because the script always goes online and has no such option.
 COMMANDS: dict[str, dict[str, Any]] = {
@@ -398,6 +401,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
             "objective_annual_weight", "objective_drawdown_weight",
             "do_t_mode", "minute_panel_path",
         },
+        "flags": {"require_gpu"},
         "path_inputs": {
             "market_panel_path", "labels_path", "sector_map_path",
             "synthesized_factors_path",
@@ -443,15 +447,10 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "required": {"market_panel_path", "output_dir"},
         "allowed": {
             "market_panel_path", "labels_path", "output_dir",
-            "label_column", "rounds", "factors_per_round", "top_k", "validation_fraction",
-            "min_validation_rank_ic", "fitness_sample_dates",
-            "fitness_sample_symbols", "seed",
-            "icir_weight", "reference_columns", "max_reference_correlation",
-            "max_sota_correlation", "use_llm", "allow_network", "llm_model",
-            "llm_start_round", "llm_candidates_per_round",
-            "rag_escalation_round", "llm_timeout_seconds",
-            "train_end", "exclude_st", "min_validation_icir", "min_validation_tstat",
+            "label_column", "rounds", "factors_per_round", "validation_fraction", "min_validation_tstat",
+            "fitness_sample_dates", "fitness_sample_symbols", "use_llm", "allow_network",
         },
+        "flags": {"use_llm", "allow_network"},
         "path_inputs": {"market_panel_path", "labels_path"},
         "path_outputs": {"output_dir"},
         "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
@@ -464,14 +463,11 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "required": {"factor_panel_path", "forward_returns_path", "factor_names", "output_dir"},
         "allowed": {
             "factor_panel_path", "forward_returns_path", "factor_names", "output_dir",
-            "forward_column", "horizon_days", "top_k", "n_folds", "embargo_days",
-            "min_train_days", "min_test_days", "transaction_cost_bps",
-            "include_genetic", "random_controls", "single_factor_baselines", "seed",
-            "benchmark_path", "benchmark_symbol", "preference_excess_return",
-            "preference_annual_return", "preference_drawdown_control",
-            "preference_robustness",
+            "forward_column", "horizon_days", "top_k", "n_folds", "transaction_cost_bps",
+            "include_genetic", "random_controls", "single_factor_baselines",
         },
-        "path_inputs": {"factor_panel_path", "forward_returns_path", "benchmark_path"},
+        "flags": {"include_genetic"},
+        "path_inputs": {"factor_panel_path", "forward_returns_path"},
         "path_outputs": {"output_dir"},
         # `n_trials` is intentionally absent: it is derived from the enumerated
         # search space so an operator cannot deflate their own Sharpe ratio.
@@ -480,10 +476,10 @@ COMMANDS: dict[str, dict[str, Any]] = {
     "fetch-tickflow-daily": {
         "type": "data",
         "entrypoint": "scripts/fetch_tickflow_daily_klines.py",
-        "required": {"start_date", "end_date", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "start_date", "end_date", "batch_size", "output", "allow_network"},
-        "path_inputs": {"symbols_file"},
+        "required": {"symbols", "start_date", "end_date", "output", "allow_network"},
+        "allowed": {"symbols", "start_date", "end_date", "output", "allow_network"},
+        "flags": {"allow_network"},
+        "path_inputs": set(),
         "path_outputs": {"output"},
         "control": {"allow_network"},
         "consent_only": {"allow_network"},
@@ -493,23 +489,20 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "type": "data",
         # Without ``output_root`` the command replaces the manifest of the live
         # panel in runtime/data/v7/manifests, whatever ``output`` says.
-        "required": {"start_date", "end_date", "output_root", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {
-            "symbols", "symbols_file", "start_date", "end_date", "output_root", "output",
-            "allow_network", "adjust", "provider_uri_for_range", "as_of_date",
-        },
-        "path_inputs": {"symbols_file", "provider_uri_for_range"},
+        "required": {"symbols", "start_date", "end_date", "output_root", "output", "allow_network"},
+        "allowed": {"symbols", "start_date", "end_date", "output_root", "output", "allow_network"},
+        "flags": {"allow_network"},
+        "path_inputs": set(),
         "path_outputs": {"output_root", "output"},
         "control": {"allow_network"},
     },
     "record-tickflow-quotes": {
         "type": "data",
         "entrypoint": "scripts/record_tickflow_quotes.py",
-        "required": {"allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "loop_seconds", "max_iterations", "allow_network"},
-        "path_inputs": {"symbols_file"},
+        "required": {"symbols", "allow_network"},
+        "allowed": {"symbols", "loop_seconds", "max_iterations", "allow_network"},
+        "flags": {"allow_network"},
+        "path_inputs": set(),
         "path_outputs": set(),
         "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
         "control": {"allow_network"},
@@ -521,6 +514,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "entrypoint": "scripts/data_manager_transfer.py",
         "required": {"operation", "source", "output"},
         "allowed": {"operation", "source", "output", "date_column", "symbol_column", "start_date", "end_date", "symbols"},
+        "flags": set(),
         "path_inputs": {"source"},
         "path_outputs": {"output"},
         "control": set(),
@@ -709,9 +703,6 @@ class JobManager:
             required = trigger_key is None or parameters.get(trigger_key) is True
             if required and parameters.get(control_key) is not True:
                 raise ValueError(f"{control_key} must be explicitly confirmed")
-        for group in spec.get("required_any", ()):
-            if not any(parameters.get(key) not in (None, "", []) for key in group):
-                raise ValueError(f"one of {sorted(group)} is required")
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
 
@@ -1440,10 +1431,13 @@ class JobManager:
         for key, value in parameters.items():
             if value is None:
                 normalized[key] = None
-                continue
-            if isinstance(value, str) and ("\x00" in value or "\n" in value or "\r" in value):
-                raise ValueError(f"invalid control character in {key}")
-            if key in spec["path_inputs"] | spec["path_outputs"]:
+            elif key in spec["flags"]:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} must be true or false")
+                normalized[key] = value
+            elif key in spec["path_inputs"] | spec["path_outputs"]:
+                if not isinstance(value, str) or any(character in value for character in "\x00\n\r"):
+                    raise ValueError(f"{key} must be one path")
                 if key in spec["path_outputs"]:
                     path, _, has_symlink = _declared_output_path(
                         self.settings, str(value)
@@ -1459,8 +1453,11 @@ class JobManager:
                         raise ValueError(f"input path does not exist: {key}")
                 normalized[key] = str(path)
             else:
-                if isinstance(value, str) and not re.fullmatch(r"[\w.,:+/ -]*", value):
-                    raise ValueError(f"unsupported characters in {key}")
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+                        raise ValueError(f"{key} takes text or numbers")
+                    if not re.fullmatch(r"[\w.,:+/ -]*", str(item)):
+                        raise ValueError(f"unsupported characters in {key}")
                 normalized[key] = value
         return normalized
 
