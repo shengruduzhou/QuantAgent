@@ -138,6 +138,18 @@ def test_the_longest_blended_horizon_is_part_of_the_budget():
     assert "purge 20" in blocked.summary()
 
 
+def test_the_default_full_run_can_satisfy_its_own_protocol():
+    """Four folds of 20 days could never carry 80 selection and 20 holdout days."""
+    import inspect
+
+    from quantagent.cli.v7_train import run_full_real_training_v7
+
+    default = {n: p.default.default for n, p in inspect.signature(run_full_real_training_v7).parameters.items()}
+    assert (default["selection_min_oos_days"], default["selection_min_holdout_days"]) == (80, 20)
+    longest = max(int(h) for h in default["horizons"].split(","))
+    assert default["n_splits"] * default["valid_size_days"] >= required_oos_days(80, 20, longest)
+
+
 def test_the_preflight_plan_agrees_with_the_verdict_it_raises():
     """The blocked message quotes the same fold count the splitter would use."""
     cfg = WalkForwardSplitConfig(
