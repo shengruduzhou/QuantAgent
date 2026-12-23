@@ -1079,12 +1079,15 @@ def test_an_unreadable_list_stops_no_other_measurement(script, capsys):
 def test_a_window_that_ends_before_the_session_is_refused_without_a_verdict(script, monkeypatch, pair):
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
     early = _staging(script, "tickflow_ext_20260720_20261221", pair[1][pair[1]["trade_date"].lt(SESSION)])
-    with pytest.raises(SystemExit, match="does not cover 2026-12-22"):
-        run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", early)
-    assert not script._ledger_path().exists()
+    assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", early) == 4
+    assert "does not cover 2026-12-22" in script._ledger()[0][0]["refused"]
+    assert script.acceptance_state()["state"] == "NOT_RUN"
+    double = _staging(script, "tickflow_ext_20260720_20261223", pd.concat([pair[1], pair[1]]))
+    assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", double) == 4
+    assert script._ledger()[0][1]["refused"].startswith("ValueError: duplicate TickFlow bars")
     covering = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
     assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", covering) == 0
-    entry = script._ledger()[0][0]
+    entry = script._ledger()[0][2]
     assert entry["passed"] and not entry["full"] and entry["snapshot_sha256"] == script.published_hash(SESSION)
     assert script.passing_sessions([SESSION]) == {}
 
@@ -1140,9 +1143,8 @@ def test_a_session_the_calendar_ends_with_is_not_judged(script, monkeypatch, pai
     path = script.U0 / "pit/trading_calendar.parquet"
     pd.read_parquet(path)[lambda days: days["trade_date"].le(SESSION)].to_parquet(path)
     staging = _staging(script, "tickflow_ext_20260720_20261222", pair[1])
-    with pytest.raises(SystemExit, match="calendar ends at 2026-12-22"):
-        run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", staging)
-    assert script._ledger()[0] == []
+    assert run(script, monkeypatch, "reconcile", "--session", "2026-12-22", "--bars", staging) == 4
+    assert ["calendar ends at 2026-12-22" in e["refused"] for e in script._ledger()[0]] == [True]
 
 
 def test_an_evening_list_does_not_date_the_days_listings(script, monkeypatch, pair):
@@ -1154,28 +1156,29 @@ def test_an_evening_list_does_not_date_the_days_listings(script, monkeypatch, pa
     pair[2]["instruments"].assign(instrument_type="stock", retrieved_at="2026-12-22T09:00:00+00:00").to_parquet(
         lists / "instruments_20261222T170000.parquet")
     _online(script, monkeypatch, None, clock="2026-12-23T04:00:00+08:00")
-    with pytest.raises(SystemExit, match="is not here yet"):
-        run(script, monkeypatch, *argv)
+    assert run(script, monkeypatch, *argv) == 4 and "is not here yet" in script._ledger()[0][0]["refused"]
     morning = instruments.assign(instrument_type="stock", retrieved_at="2026-12-22T21:00:50+00:00")
     morning.to_parquet(lists / "instruments_20261223T050050.parquet")
     assert run(script, monkeypatch, *argv) == 0
-    entry = script._ledger()[0][0]
+    entry = script._ledger()[0][1]
     assert entry["instrument_list"] == "instruments_20261223T050050.parquet"
     assert entry["first_day_only_in_tickflow"] == ["688900.SH"] and entry["only_tickflow"] == []
 
 
-def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, monkeypatch, pair):
+def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, monkeypatch, capsys, pair):
     assert run(script, monkeypatch, "capture", "--session", "2026-12-22", "--from-raw", stored(script)) == 0
     staging = _staging(script, "tickflow_ext_20260720_20261222", _listed(pair)[0])
     argv = ("reconcile", "--session", "2026-12-22", "--bars", staging)
     _online(script, monkeypatch, None, clock="2026-12-23T08:59:00+08:00")
-    with pytest.raises(SystemExit, match="is not here yet"):
-        run(script, monkeypatch, *argv)
-    assert not script._ledger_path().exists()
+    capsys.readouterr()
+    assert run(script, monkeypatch, *argv) == 4
+    assert capsys.readouterr().out.startswith("NOT JUDGED 2026-12-22: the instrument list of 2026-12-23 05:00:00 is not")
+    assert run(script, monkeypatch, "status") == 0                                 # the attempt stays on record
+    assert [a["session"] for a in json.loads(capsys.readouterr().out)["not_judged"]] == ["2026-12-22"]
     _online(script, monkeypatch, None, clock="2026-12-23T09:01:00+08:00")          # it never came, or is unreadable
     (script.U0 / "pit/_st_forward/instrument_snapshots/instruments_20261223T050050.parquet").write_bytes(b"PAR1")
     assert run(script, monkeypatch, *argv) == 0
-    entry = script._ledger()[0][0]
+    entry = script._ledger()[0][1]
     assert entry["only_tickflow"] == ["688900.SH"] and "no closing list" in entry["not_full"] and not entry["full"]
 
 

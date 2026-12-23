@@ -204,7 +204,7 @@ def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[st
     """
     held: dict[pd.Timestamp, dict[str, Any]] = {}
     for entry in ledger:
-        if entry.get("rule") != RULE_ID:
+        if entry.get("rule") != RULE_ID or "refused" in entry:
             continue
         checks, not_full = judge(entry)
         entry = {**entry, "passed": all(checks.values()), "full": not not_full}

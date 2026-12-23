@@ -22,7 +22,7 @@ session cannot be asked for again. Snapshot bars feed no panel until ENG_EOD4 is
 ACCEPTED, and then only sessions that passed it themselves.
 
 Exit codes: 0 published, already published or no session today; 2 network not
-allowed; 4 refused; 5 published files or the ledger damaged; 73 another run holds the lock.
+allowed; 4 refused, or reconciled without a pass; 5 published files or the ledger damaged; 73 another run holds the lock.
 """
 from __future__ import annotations
 
@@ -361,7 +361,8 @@ def _ledger() -> tuple[list[dict], list[dict]]:
             entry = json.loads(line)
             if entry["rule"] != eod_reconcile.RULE_ID:
                 raise ValueError(f"an entry of {entry['rule']}")
-            eod_reconcile.judge(entry)                          # needs every field a verdict rests on
+            if "refused" not in entry:
+                eod_reconcile.judge(entry)                      # needs every field a verdict rests on
             entries.append({**entry, "session": str(pd.Timestamp(entry["session"]).date())})
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             damaged.append({"line": number, "error": f"{type(exc).__name__}: {exc}", "starts": line[:120].decode("utf-8", "replace")})
@@ -455,19 +456,32 @@ def measure_again(entry: dict) -> dict | None:
         return None
 
 
-def cmd_reconcile(args: argparse.Namespace) -> int:
-    session, sessions = pd.Timestamp(args.session), open_sessions()
-    opens, closes = closing_list_window(session, sessions)
-    if closing_instrument_list(session, sessions)[1] is None and dt.datetime.now(CST).replace(tzinfo=None) < closes:
-        raise SystemExit(f"the instrument list of {opens} is not here yet: it dates the day's new listings, "
-                         "and a failure is permanent")
-    result = {**measure(session, Path(args.bars).resolve()),
-              "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+def _append(record: dict) -> None:
     path = _ledger_path()
     path.parent.mkdir(exist_ok=True)
     cut = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
     with open(path, "a") as handle:                # a half-written line must not swallow this one
-        handle.write("\n" * bool(cut) + json.dumps(result, ensure_ascii=False) + "\n")
+        handle.write("\n" * bool(cut) + json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    """Every run leaves a ledger line: a result, or the reason why nothing was judged."""
+    session, bars = pd.Timestamp(args.session), Path(args.bars).resolve()
+    at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    try:
+        sessions = open_sessions()
+        opens, closes = closing_list_window(session, sessions)
+        if closing_instrument_list(session, sessions)[1] is None and dt.datetime.now(CST).replace(tzinfo=None) < closes:
+            raise SystemExit(f"the instrument list of {opens} is not here yet: it dates the day's new listings, "
+                             "and a failure is permanent")
+        result = {**measure(session, bars), "at": at}
+    except (SystemExit, Exception) as exc:  # noqa: BLE001 - recorded, whatever it was
+        reason = redact(str(exc) if isinstance(exc, SystemExit) else f"{type(exc).__name__}: {exc}")
+        _append({"rule": eod_reconcile.RULE_ID, "session": str(session.date()), "refused": reason,
+                 "bars": str(bars), "at": at})
+        print(f"NOT JUDGED {session.date()}: {reason}")
+        return 4
+    _append(result)
     state = acceptance_state()
     print(json.dumps({**result, "acceptance": state}, indent=2, ensure_ascii=False))
     return 5 if state["state"] == "LEDGER_DAMAGED" else 0 if result["passed"] else 4
@@ -483,6 +497,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     due = [str(d.date()) for d in sessions if done and done[0] <= d <= done[-1] and d not in done]
     print(json.dumps({"published": [str(d.date()) for d in done], "missing_between": due,
                       "damaged": {str(d.date()): bad for d in done if (bad := verify_published(d))},
+                      "not_judged": [{k: e[k] for k in ("session", "at", "refused")}
+                                     for e in _ledger()[0] if "refused" in e],
                       "last_reconciled": last, "not_reconciled_since": waiting,
                       # One is normal: TickFlow's bars and closing limits arrive the next morning.
                       "warning": f"RECONCILIATION_BEHIND: {len(waiting)} closed sessions since {last or 'the first snapshot'}"
