@@ -604,7 +604,7 @@ def _add_688806(module, corrections=True, change=lambda table: None, bars=None, 
     path = module.U0 / "panel/daily_bars_raw.parquet"
     bad = pd.read_parquet(FIXTURES / "certified_688806.parquet")
     first, bad = bad.head(1), certified(bad)
-    first = first.assign(trade_date=pd.Timestamp(older_day), volume=39_286_150.0 * older)
+    first = first.assign(trade_date=pd.Timestamp(older_day), volume=39_286_150.0 * (older or 1)).head(int(older is not None))
     pd.concat([pd.read_parquet(path), first, bad]).to_parquet(path, index=False)
     (module.U0 / "panel/panel_manifest.json").write_text(
         json.dumps({"panel_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}))
@@ -644,6 +644,23 @@ def test_a_proven_correction_replaces_and_marks_the_certified_rows(lake, monkeyp
     assert (full["quality_status"] == "CORRECTED").sum() == 4
     assert len(pd.read_csv(folder / "corrections.csv")) == 8
     assert (lake.U0 / "panel/daily_bars_raw.parquet").read_bytes() == before
+
+
+def test_a_name_without_a_row_of_the_old_provider_has_no_boundary(lake, monkeypatch):
+    """The real case: listed 2026-07-21, so every certified row of 688806.SH is corrected."""
+    _add_688806(lake, older=None)
+    code, folder, manifest = assemble(lake, monkeypatch)
+    seams = pd.read_parquet(folder / "source_boundaries.parquet")
+    served = pd.read_parquet(folder / lake.PANEL_FILE).set_index("symbol").loc["688806.SH", "serving_provider"]
+    assert code == 0 and set(served) == {"tickflow"} and "688806.SH" not in set(seams["symbol"])
+
+
+def test_a_snapshot_boundary_names_the_provider_that_came_before(ext):
+    def rows(*symbols):
+        return pd.DataFrame({"symbol": symbols, "trade_date": pd.Timestamp("2026-07-30")})
+
+    seams = ext.boundaries({"HALTED": "tencent"}, rows("NEW"), rows("NEW", "HALTED", "FIRST"))
+    assert dict(zip(seams["symbol"], seams["provider_before"])) == {"NEW": "tickflow", "HALTED": "tencent"}
 
 
 def test_a_boundary_follows_the_last_row_of_the_old_provider(lake, monkeypatch):

@@ -378,9 +378,11 @@ def boundaries(serving_before: dict[str, str], extended: pd.DataFrame,
             seams.append(SourceBoundary(symbol, str(first.date()), before, "tickflow",
                                         "forward extension; overlap sessions agree, corrected rows are marked"))
     if snapshot is not None:
+        serving_before = {**serving_before, **dict.fromkeys(extended["symbol"], "tickflow")}
         for symbol, first in snapshot.groupby("symbol")["trade_date"].min().items():
-            seams.append(SourceBoundary(symbol, str(first.date()), "tickflow", "tencent_eod_snapshot",
-                                        "explicit --allow-snapshot-bars; ENG_EOD4 full pass"))
+            if symbol in serving_before:
+                seams.append(SourceBoundary(symbol, str(first.date()), serving_before[symbol], "tencent_eod_snapshot",
+                                            "explicit --allow-snapshot-bars; ENG_EOD4 full pass"))
     return pd.DataFrame([{k: v for k, v in asdict(s).items() if k != "metrics"} for s in seams],
                         columns=["symbol", "boundary_date", "provider_before", "provider_after", "reason"])
 
@@ -530,6 +532,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
         recent[column] = fix[f"{column}_new"].fillna(recent[column])
     # Corrected rows up to the certified end are TickFlow rows: the provider changes there.
     kept = recent[fix["volume_new"].isna()].groupby("symbol")["trade_date"].max()
+    # A name whose certified rows are all corrected keeps none of the old provider's.
+    serving = {s: p for s, p in serving.items() if s in kept.index or first_certified[s] < OVERLAP_START}
     switched = corrected[~(corrected["trade_date"] <= corrected["symbol"].map(kept))]
     seam = continuity(recent[recent["symbol"].isin(fetched)],
                       partitions[["symbol", "trade_date", *PRICES, "volume", "amount"]])
