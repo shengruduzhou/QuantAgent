@@ -3,15 +3,18 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import typer
 
 from quantagent.cli._utils import app, default_reports_root
+from quantagent.data.label_contract import LabelConventionError, label_horizon, read_labelled
 from quantagent.research.governed_model_comparison import run_governed_model_comparison
 from quantagent.research.model_comparison import ComparisonConfig, save_comparison_report
 from quantagent.research.nonlinear_promotion import NonlinearPromotionConfig
 from quantagent.research.model_comparison import planned_trial_count
+from quantagent.research.verdict import verdicts_in
 from quantagent.research.trial_ledger import (
     FAMILY_NONLINEAR_FUSION,
     TrialLedger,
@@ -59,18 +62,15 @@ def _comparison_trials(
     return records
 
 
-def _read_panel(path: Path) -> pd.DataFrame:
-    if path.suffix.lower() == ".csv":
-        return pd.read_csv(path)
-    return pd.read_parquet(path)
-
-
 @app.command("audit-nonlinear-factors")
 def audit_nonlinear_factors(
     panel_path: Path = typer.Option(..., exists=True, dir_okay=False),
     factor_names: str = typer.Option(..., help="Comma-separated PIT-safe factor columns."),
     label_column: str = typer.Option("forward_return_5d"),
-    horizon_days: int = typer.Option(5, min=1, max=252),
+    horizon_days: Optional[int] = typer.Option(
+        None, min=1, max=252,
+        help="Label horizon in sessions. Taken from the label column's name; needed only when it has no number.",
+    ),
     top_k: int = typer.Option(30, min=1, max=500),
     cost_bps: float = typer.Option(12.0, min=0.0, max=500.0),
     n_folds: int = typer.Option(6, min=4, max=20),
@@ -106,7 +106,11 @@ def audit_nonlinear_factors(
     if holdout_folds >= n_folds:
         raise typer.BadParameter("holdout_folds must be smaller than n_folds")
 
-    panel = _read_panel(panel_path)
+    try:
+        horizon_days = label_horizon(label_column, horizon_days)
+    except LabelConventionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    panel = read_labelled(panel_path)
     missing = [name for name in ("trade_date", "symbol", label_column, *names) if name not in panel.columns]
     if missing:
         raise typer.BadParameter(f"panel is missing required columns: {missing}")
@@ -162,14 +166,15 @@ def audit_nonlinear_factors(
     )
     prior_family_trials = int(ledger_summary["priorFamilyTrials"])
     try:
-        governed = run_governed_model_comparison(
-            panel,
-            names,
-            comparison_config=comparison_config,
-            promotion_config=promotion_config,
-            progress=_progress,
-            prior_family_trials=prior_family_trials,
-        )
+        with verdicts_in(output_dir):
+            governed = run_governed_model_comparison(
+                panel,
+                names,
+                comparison_config=comparison_config,
+                promotion_config=promotion_config,
+                progress=_progress,
+                prior_family_trials=prior_family_trials,
+            )
     except BaseException as exc:
         try:
             ledger.record_trial(

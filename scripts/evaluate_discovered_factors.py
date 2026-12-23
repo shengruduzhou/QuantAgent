@@ -39,16 +39,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import clean_label_mask, exclude_blinded_label
+from quantagent.data.label_contract import LabelConventionError, label_horizon, read_labelled
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.factors.factor_synthesis import _node_count, load_definitions
+from quantagent.research.verdict import script_verdicts
 
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
 LABELS = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
@@ -279,9 +280,10 @@ def main() -> int:
     ap.add_argument("--profile-cost-bps", type=float, default=15.0,
                     help="Round-trip cost (bps) applied to the long-short turnover for the after-cost spread.")
     args = ap.parse_args()
-    label_horizon = re.search(r"_(\d+)d$", args.label_column)
-    if label_horizon is None:
-        ap.error(f"cannot infer the label horizon from {args.label_column!r}")
+    try:
+        label_horizon(args.label_column)
+    except LabelConventionError as exc:
+        ap.error(str(exc))
     decay_horizons = tuple(int(h) for h in args.decay_horizons.split(",") if h.strip())
 
     references = [c.strip() for c in args.reference_columns.split(",") if c.strip()]
@@ -308,11 +310,14 @@ def main() -> int:
         consumer="evaluate_discovered_factors",
     )
     print(f"label convention: {label_check['label_convention']} ({label_check['label_convention_basis']})")
-    labels = pd.read_parquet(
-        args.labels, columns=["symbol", "trade_date", args.label_column, *references]
-    )
+    labels = read_labelled(args.labels, ["symbol", "trade_date", args.label_column, *references])
     panel["trade_date"] = pd.to_datetime(panel["trade_date"], errors="coerce")
     labels["trade_date"] = pd.to_datetime(labels["trade_date"], errors="coerce")
+    # Acceptance is a selection: no label it reads may touch a quarantined window.
+    # Decided on the whole labels file, before the panel drops any of its rows.
+    with script_verdicts(args.output_dir):
+        usable = exclude_blinded_label(labels, args.label_column, stage="factor_acceptance")
+    labels["label_clean"] = labels.index.isin(usable.index[usable[args.label_column].notna()])
     merged = panel.merge(labels, on=["symbol", "trade_date"], how="inner")
     if args.sample_symbols:
         rng = np.random.default_rng(7)
@@ -334,10 +339,7 @@ def main() -> int:
     if args.oos_end:
         is_oos = is_oos & (merged["trade_date"] <= pd.Timestamp(args.oos_end))
     is_train = (merged["trade_date"] <= train_end) & eligible
-    # Acceptance is a selection: no label it reads may touch a quarantined window.
-    clean = clean_label_mask(
-        merged["trade_date"], horizon_sessions=int(label_horizon.group(1)), symbols=merged["symbol"]
-    )
+    clean = merged["label_clean"]
     is_oos &= clean
     is_train &= clean
     if not is_oos.any():

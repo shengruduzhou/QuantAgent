@@ -428,7 +428,7 @@ def exclude_blinded_rows(
             stage=stage,
             shortfall=(
                 f"the data covers {dates.min().date()}..{dates.max().date()} and holds no "
-                "label that is shown to end outside the blinded periods"
+                "label that is shown to end outside the quarantined windows"
             ),
             windows=excluded_windows_record(windows),
             output_dir=output_dir,

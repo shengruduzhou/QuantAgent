@@ -14,7 +14,7 @@ Pipeline
 2. Annual expanding retrain: for test year Y the ridge is fitted on grid dates
    ``<= cutoff_Y`` (``EMBARGO_SESSIONS`` sessions before the first signal of Y)
    whose label exit is also ``<= cutoff_Y`` and whose label window is clean under
-   ``quantagent.backtest.quarantine.clean_label_mask``.
+   ``quantagent.backtest.quarantine`` (since 2026-12 with the issued label end dates).
 3. Score every name on the weekly signal dates of Y; long-only top-50 through
    the canonical evaluator (``scripts/baseline_protocol.py`` variant C).
 4. R0 = every eligible name equally weighted, same signal dates, same evaluator.
@@ -40,7 +40,9 @@ for _p in (REPO / "src", REPO / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from quantagent.backtest.quarantine import check_window, clean_label_mask, load_windows  # noqa: E402
+from quantagent.backtest.quarantine import check_window, exclude_blinded_label, load_windows  # noqa: E402
+from quantagent.data.label_contract import read_labelled  # noqa: E402
+from quantagent.research.verdict import run_script  # noqa: E402
 from quantagent.quant_math.performance import (  # noqa: E402
     _politis_romano_block_length,
     _stationary_bootstrap_indices,
@@ -130,15 +132,22 @@ def train_mask(frame: pd.DataFrame, cutoff: pd.Timestamp) -> pd.Series:
 
 
 def label_exits(calendar: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.Series:
-    """Later of the calendar exit and the symbol's own (ENTRY_DELAY+HORIZON)-th next row."""
+    """Later of the calendar exit and the symbol's own (ENTRY_DELAY+HORIZON)-th next row.
+
+    The own exit is the issued ``label_end`` date when the frame carries it. The
+    gold files hold no row after a stock turns ST, so their rows cannot show it.
+    """
     offset = ENTRY_DELAY + HORIZON
     dates = calendar["trade_date"]
     pos = sessions.searchsorted(dates.to_numpy()) + offset
     cal_exit = pd.Series(pd.NaT, index=calendar.index, dtype="datetime64[ns]")
     inside = pos < len(sessions)
     cal_exit[inside] = sessions[pos[inside]]
-    own = (calendar.sort_values(["symbol", "trade_date"]).groupby("symbol", sort=False)["trade_date"]
-           .shift(-offset).reindex(calendar.index))
+    if f"label_end_{HORIZON}d" in calendar.columns:
+        own = calendar[f"label_end_{HORIZON}d"]
+    else:
+        own = (calendar.sort_values(["symbol", "trade_date"]).groupby("symbol", sort=False)["trade_date"]
+               .shift(-offset).reindex(calendar.index))
     exit_ = cal_exit.where(own.isna() | (cal_exit >= own), own)
     return exit_.where(own.notna() & cal_exit.notna())
 
@@ -245,14 +254,14 @@ def build_predictions(out: Path, log) -> dict:
 
     t0 = time.time()
     windows, _ = load_windows()
-    cal = _read(FU / "dataset.parquet", ["symbol", "trade_date"], ds.field("trade_date") <= LAST_CLEAN_EXIT)
+    cal = read_labelled(FU / "dataset.parquet", ["symbol", "trade_date", "forward_return_5d"],
+                        filters=[("trade_date", "<=", LAST_CLEAN_EXIT)])
     cal["trade_date"] = pd.to_datetime(cal["trade_date"])
     assert cal["trade_date"].max() <= LAST_CLEAN_EXIT
     sessions = pd.DatetimeIndex(sorted(cal["trade_date"].unique()))
     cal["label_exit"] = label_exits(cal, sessions)
-    cal["label_clean"] = clean_label_mask(cal["trade_date"], horizon_sessions=HORIZON, sessions=sessions,
-                                          entry_delay_sessions=ENTRY_DELAY, windows=windows,
-                                          symbols=cal["symbol"])
+    usable = exclude_blinded_label(cal, "forward_return_5d", stage="e1_econ_test", output_dir=out)
+    cal["label_clean"] = cal.index.isin(usable.index[usable["forward_return_5d"].notna()])
     grid = build_grid(sessions)
     signals = grid[(grid.year >= FIRST_TEST_YEAR) & (grid < LAST_CLEAN_EXIT)]
     # The last signal must execute on a session <= LAST_CLEAN_EXIT inside the calendar.
@@ -474,4 +483,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))

@@ -164,14 +164,15 @@ def label_horizon(label_column: str, stated: int | None = None) -> int:
     A stated horizon that contradicts the name is refused: the blinded-period
     rule would otherwise treat a 20-day label as a 5-day one.
     """
-    match = re.search(r"(\d+)d$", str(label_column))
-    if match is None:
+    from quantagent.factors.evaluation import infer_horizon_days
+
+    named = infer_horizon_days(str(label_column))
+    if named is None:
         if stated is None:
             raise LabelConventionError(
                 f"the label column {label_column!r} does not name its horizon; state it explicitly"
             )
         return int(stated)
-    named = int(match.group(1))
     if stated is not None and int(stated) != named:
         raise LabelConventionError(
             f"the label column {label_column!r} is a {named}-day label but the stated horizon is {stated}"

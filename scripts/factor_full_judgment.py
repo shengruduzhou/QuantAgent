@@ -42,7 +42,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask, excluded_windows_record
+from quantagent.backtest.quarantine import exclude_blinded_rows, excluded_windows_record
+from quantagent.data.label_contract import read_labelled
+from quantagent.research.verdict import script_verdicts
 
 DATASET = "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
@@ -226,21 +228,19 @@ def main() -> int:
         print(f"gate years overridden: {GATE_YEARS}")
 
     print(f"loading base frame ({len(base_cols)} cols) ...")
-    base = pd.read_parquet(args.dataset, columns=base_cols)
+    base = read_labelled(args.dataset, base_cols)
     base["trade_date"] = pd.to_datetime(base["trade_date"])
     # This verdict selects factors, so no label may read a quarantined window. A
     # row without one clean label is dropped; a longer label is blanked on its own.
-    clean = {
-        h: clean_label_mask(base["trade_date"], horizon_sessions=h, symbols=base["symbol"]) for h in HORIZONS
-    }
-    for h in HORIZONS:
-        base[f"forward_return_{h}d"] = base[f"forward_return_{h}d"].where(clean[h])
-    kept = clean[min(HORIZONS)] & (base["trade_date"] >= pd.Timestamp(args.start))
+    with script_verdicts(out_dir):
+        clean = exclude_blinded_rows(base, stage="factor_judgment", horizons=HORIZONS)
+    clean = clean[clean[f"forward_return_{min(HORIZONS)}d"].notna()]
+    quarantine_rows_dropped = len(base) - len(clean)
+    window = clean["trade_date"] >= pd.Timestamp(args.start)
     if args.end:
-        kept &= base["trade_date"] <= pd.Timestamp(args.end)
-    kept = kept.to_numpy()
-    quarantine_rows_dropped = int((~clean[min(HORIZONS)]).sum())
-    base = base[kept].reset_index(drop=True)
+        window &= clean["trade_date"] <= pd.Timestamp(args.end)
+    kept = base.index.isin(clean.index[window])  # selects the same rows of every factor batch
+    base = clean[window].reset_index(drop=True)
     if base.empty:
         ap.error("no row has a label outside the quarantined windows")
     eligible = ~(

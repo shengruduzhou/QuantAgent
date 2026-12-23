@@ -22,7 +22,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import exclude_blinded_rows
+from quantagent.data.label_contract import read_labelled
+from quantagent.research.verdict import script_verdicts
 
 HORIZONS = (1, 5, 20)
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
@@ -73,20 +75,19 @@ def main() -> int:
 
     if not args.dataset.is_file():
         ap.error(f"--dataset does not exist: {args.dataset}")
-    fac = pd.read_parquet(args.dataset)
+    fac = read_labelled(args.dataset)
     fac["trade_date"] = pd.to_datetime(fac["trade_date"])
     missing = [c for h in HORIZONS if (c := f"forward_return_{h}d") not in fac.columns]
     if missing:
         ap.error(f"--dataset lacks the forward-return labels {missing}: {args.dataset}")
-    # on the whole dataset, whose dates are the calendar of the label windows
-    clean = {h: clean_label_mask(fac["trade_date"], horizon_sessions=h, symbols=fac["symbol"]) for h in HORIZONS}
-    for h in HORIZONS:
-        fac[f"forward_return_{h}d"] = fac[f"forward_return_{h}d"].where(clean[h])
-    kept = clean[min(HORIZONS)] & (fac["trade_date"] >= pd.Timestamp(args.start))
+    with script_verdicts(args.out):
+        clean = exclude_blinded_rows(fac, stage="factor_diagnostics", horizons=HORIZONS)
+    clean = clean[clean[f"forward_return_{min(HORIZONS)}d"].notna()]
+    dropped = len(fac) - len(clean)
+    kept = clean["trade_date"] >= pd.Timestamp(args.start)
     if args.end:
-        kept &= fac["trade_date"] <= pd.Timestamp(args.end)
-    dropped = int((~clean[min(HORIZONS)]).sum())
-    df = fac[kept]
+        kept &= clean["trade_date"] <= pd.Timestamp(args.end)
+    df = clean[kept]
     if df.empty:
         ap.error("no row has a label outside the quarantined windows")
     factors = _factor_cols(df)

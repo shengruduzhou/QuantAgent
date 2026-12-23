@@ -21,9 +21,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+from contextlib import contextmanager
 from pathlib import Path
 import sys
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 # Distinct from 1 (engineering failure) and 2 (CLI usage error, Click's own).
 RESEARCH_REJECTED_EXIT_CODE = 3
@@ -283,6 +284,30 @@ def block_labels_without_end_dates(
     )
 
 
+@contextmanager
+def verdicts_in(output_dir: Path | str) -> Iterator[None]:
+    """File any verdict raised inside in the run's own output folder.
+
+    The functions a command calls know only their part of the output, and the
+    results page looks for the verdict at the top.
+    """
+    try:
+        yield
+    except ResearchRejection as rejection:
+        rejection.output_dir = Path(output_dir)
+        raise
+
+
+@contextmanager
+def script_verdicts(output_dir: Path | str | None) -> Iterator[None]:
+    """End a script with the CLI's verdict codes, the verdict filed in ``output_dir``."""
+    try:
+        yield
+    except ResearchRejection as rejection:
+        rejection.output_dir = Path(output_dir) if output_dir is not None else None
+        raise SystemExit(report_rejection(rejection)) from rejection
+
+
 def run_script(main: Any) -> int:
     """Exit status of a script's ``main``, with the CLI's verdict codes."""
     try:
@@ -321,4 +346,6 @@ __all__ = [
     "report_rejection",
     "required_oos_days",
     "run_script",
+    "script_verdicts",
+    "verdicts_in",
 ]

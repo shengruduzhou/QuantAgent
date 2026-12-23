@@ -17,13 +17,13 @@ HOLDOUT = pd.Timestamp("2025-09-01")
 HORIZONS = (1, 5, 20, 60)
 
 
-def _dataset(spoil_holdout: bool) -> pd.DataFrame:
+def _dataset(spoil_holdout: bool, start: str = "2024-01-02") -> pd.DataFrame:
     """40 names; ``alpha001`` predicts returns before the holdout.
 
     The spoiled version reverses that inside the holdout. It is a different
     history only from the holdout's first session onward.
     """
-    dates = pd.bdate_range("2024-01-02", "2025-12-31")
+    dates = pd.bdate_range(start, "2025-12-31")
     rng = np.random.default_rng(3)
     signal = rng.normal(size=(len(dates), 40))
     drift = 0.01 * np.roll(signal, 1, axis=0) + rng.normal(scale=0.01, size=signal.shape)
@@ -49,6 +49,7 @@ def _dataset(spoil_holdout: bool) -> pd.DataFrame:
     frame[["is_st", "is_suspended", "is_limit_up"]] = False
     for h in HORIZONS:
         frame[f"forward_return_{h}d"] = (close.shift(-1 - h) / close.shift(-1) - 1).to_numpy().ravel()
+        frame[f"label_end_{h}d"] = np.repeat(pd.Series(dates).shift(-1 - h).to_numpy(), 40)
     return frame
 
 
@@ -63,7 +64,7 @@ def _judge(tmp_path, monkeypatch, frame) -> pd.DataFrame:
 
 def _evaluate(tmp_path, monkeypatch, frame) -> pd.DataFrame:
     frame.drop(columns=["alpha001"]).to_parquet(tmp_path / "panel.parquet")
-    frame[["symbol", "trade_date", "forward_return_5d", "alpha001"]].to_parquet(tmp_path / "labels.parquet")
+    frame[["symbol", "trade_date", "forward_return_5d", "label_end_5d", "alpha001"]].to_parquet(tmp_path / "labels.parquet")
     monkeypatch.setattr(
         label_contract, "require_label_convention",
         lambda *a, **k: {"label_convention": "fixture", "label_convention_basis": "fixture"},
