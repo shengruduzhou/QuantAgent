@@ -436,6 +436,33 @@ def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, faili
     assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
 
 
+@pytest.mark.parametrize("age_minutes,taken", [(None, True), (60, False), (24 * 60, True)])
+def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path, age_minutes, taken):
+    """It cannot be fetched later; an attempt repeated within the retry window keeps the one it has."""
+    import os
+    import subprocess
+    import time
+
+    lists = tmp_path / "runtime/data/u0/pit/_st_forward/instrument_snapshots"
+    lists.mkdir(parents=True)
+    if age_minutes is not None:
+        old = lists / "instruments_20261222T050050.parquet"
+        old.write_text("x")
+        os.utime(old, (time.time() - 60 * age_minutes,) * 2)
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    python = tmp_path / "python"
+    python.write_text('#!/bin/bash\necho "$*" >> calls\ncase "$*" in *crawl*) exit 3 ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "PY": str(python)})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert done.returncode == 75
+    assert [c for c in calls if "snapshot" in c] == (["scripts/u0_st_forward.py snapshot"] if taken else [])
+    assert not taken or "snapshot" in calls[0]
+
+
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     """Runs the real script on a temp tree whose python and helper scripts are stubs."""
     import os
