@@ -348,6 +348,46 @@ class JobRecord:
     adopted: bool = False
 
 
+def command_line(project_root: Path, command_id: str, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The argv of a job. Only the values come from the request."""
+    entrypoint = spec.get("entrypoint")
+    command = (
+        [sys.executable, str(project_root / entrypoint)]
+        if entrypoint
+        else [sys.executable, "-m", "quantagent.cli", command_id]
+    )
+    # positional subcommands (e.g. `u0_full_universe_backfill.py fetch`) are
+    # fixed by the allowlist, never taken from user input.
+    command.extend(spec.get("fixed_args", ()))
+    # A parameter named in `positional` is passed as a bare argument, but only
+    # after being matched against the command's declared choices — a caller
+    # can never smuggle an arbitrary token into the argv this way.
+    positional = spec.get("positional", ())
+    for key in positional:
+        value = parameters.get(key)
+        choices = spec.get("choices", {}).get(key)
+        if value is None or (choices and str(value) not in choices):
+            raise ValueError(f"parameter {key} must be one of {sorted(choices or [])}")
+        command.append(str(value))
+    for key, value in parameters.items():
+        if value is None or key in positional or key in spec.get("consent_only", ()):
+            continue
+        option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
+        option = f"--{option_name}"
+        if isinstance(value, bool):
+            if value:
+                command.append(option)
+            elif key in spec.get("dual_boolean_options", set()):
+                command.append(f"--no-{option_name}")
+            continue
+        if isinstance(value, list):
+            value = ",".join(str(item) for item in value)
+        command.extend([option, str(value)])
+    return command
+
+
+#: ``control``: the request must confirm it. ``consent_only``: confirmed here but
+#: not passed on, because the script always goes online and has no such option.
 COMMANDS: dict[str, dict[str, Any]] = {
     "fetch-tickflow-daily": {
         "type": "data",
@@ -358,6 +398,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "path_inputs": {"symbols_file"},
         "path_outputs": {"output"},
         "control": {"allow_network"},
+        "consent_only": {"allow_network"},
         "credential_providers": {"tickflow"},
     },
     "fetch-tickflow-minute": {
@@ -370,6 +411,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "path_outputs": set(),
         "fixed_outputs": ("runtime/data/v7/silver/minute_bars",),
         "control": {"allow_network"},
+        "consent_only": {"allow_network"},
         "credential_providers": {"tickflow"},
     },
     "record-tickflow-depth": {
@@ -382,6 +424,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "path_outputs": set(),
         "fixed_outputs": ("runtime/data/v7/silver/depth_snapshots",),
         "control": {"allow_network"},
+        "consent_only": {"allow_network"},
         "credential_providers": {"tickflow"},
     },
     "record-tickflow-quotes": {
@@ -394,6 +437,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         "path_outputs": set(),
         "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
         "control": {"allow_network"},
+        "consent_only": {"allow_network"},
         "credential_providers": {"tickflow"},
     },
     "data-manager-transfer": {
@@ -454,6 +498,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
         },
         "path_inputs": {"market_panel_path", "labels_path"},
         "path_outputs": {"output_dir"},
+        "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
         "control": {"allow_network"},
         "conditional_controls": {"allow_network": "use_llm"},
         "credential_providers": {"openai"},
@@ -1421,39 +1466,7 @@ class JobManager:
         # window where an operator could see "running" and have pause rejected
         # for having no process to signal.
         self._update(job_id, status="starting", startedAt=_now(), progress=0.0, message="starting")
-        entrypoint = spec.get("entrypoint")
-        command = (
-            [sys.executable, str(self.settings.project_root / entrypoint)]
-            if entrypoint
-            else [sys.executable, "-m", "quantagent.cli", command_id]
-        )
-        # positional subcommands (e.g. `u0_full_universe_backfill.py fetch`) are
-        # fixed by the allowlist, never taken from user input.
-        command.extend(spec.get("fixed_args", ()))
-        # A parameter named in `positional` is passed as a bare argument, but only
-        # after being matched against the command's declared choices — a caller
-        # can never smuggle an arbitrary token into the argv this way.
-        positional = spec.get("positional", ())
-        for key in positional:
-            value = parameters.get(key)
-            choices = spec.get("choices", {}).get(key)
-            if value is None or (choices and str(value) not in choices):
-                raise ValueError(f"parameter {key} must be one of {sorted(choices or [])}")
-            command.append(str(value))
-        for key, value in parameters.items():
-            if value is None or key in positional:
-                continue
-            option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
-            option = f"--{option_name}"
-            if isinstance(value, bool):
-                if value:
-                    command.append(option)
-                elif key in spec.get("dual_boolean_options", set()):
-                    command.append(f"--no-{option_name}")
-                continue
-            if isinstance(value, list):
-                value = ",".join(str(item) for item in value)
-            command.extend([option, str(value)])
+        command = command_line(self.settings.project_root, command_id, spec, parameters)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         status_path = self.settings.jobs_root / f"{job_id}.status.json"
         status_path.unlink(missing_ok=True)
