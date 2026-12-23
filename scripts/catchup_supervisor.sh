@@ -1,18 +1,10 @@
 #!/bin/bash
-# H-029 activation: persistent catch-up supervisor (runs detached in tmux).
+# 06:00 chain: dated evidence, prices, hole repair, scores, paper run, health record.
 #
-# Problem it solves: TickFlow throttling degraded to ~2-3 s/call, so ONE
-# full-universe pass (~3.6k symbols) exceeds the 3 h budget the daily runner
-# and auto_repair allow. catchup_panel_chunked.py stages progress and resumes,
-# but a single bounded attempt per day can never converge -- each cron run
-# times out mid-window and the ALERT persists (observed 07-18..07-20).
-#
-# This supervisor re-enters the resumable catch-up until the panel actually
-# reaches the latest AVAILABLE trading close (recomputed every iteration, so a
-# session that crosses 15:00 CST picks up the new day), then hands off to the
-# full auto-repair pipeline (rescore -> daily runner -> healthcheck).
-#
-# Bounded: MAX_ITERS iterations, each with its own timeout. No unbounded loop.
+# The vendor allows 10 requests a minute, so one pass over ~3,600 names takes hours.
+# catchup_panel_chunked.py keeps what it fetched and resumes; this script re-enters it
+# until the panel reaches the latest published close (recomputed every iteration), at
+# most MAX_ITERS times, each with its own time limit.
 # All output -> runtime/paper/fresh_blind/catchup_supervisor.log
 set -u
 cd /home/shanhefu/QuantAgent
@@ -130,7 +122,10 @@ echo "--- hole repair $(date -Is)"
 timeout 3600 $PY scripts/repair_panel_holes.py --allow-network --apply
 echo "hole repair rc=$?"
 
-echo "--- handing off to auto-repair (rescore -> runner -> healthcheck) $(date -Is)"
-bash scripts/auto_repair_20260715.sh --from-catchup
-echo "auto_repair rc=$?"
+# Added bars change the scores of earlier sessions, so the window is scored again.
+echo "--- rescore and paper run $(date -Is)"
+timeout 14400 $PY scripts/fresh_blind_daily.py --rescore
+echo "paper run rc=$?"
+$PY scripts/fresh_blind_healthcheck.py
+echo "healthcheck rc=$?"
 echo "=== catchup supervisor end $(date -Is) ==="

@@ -32,8 +32,8 @@
 
 | 时间（JST，工作日） | 脚本 | 作用 | 状态 |
 |---|---|---|---|
-| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新交易日历，再刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish；数据源不应答则每半小时重试，2.5 小时内须完成），再刷新退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板（目标日取自本地日历，日历不覆盖当天则退出码 6 停止，不猜工作日），重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-25 起每日补齐；2026-12-23 中止（`www.szse.cn` 拒绝连接 ⇒ 深市 ST 登记未刷新 ⇒ 不合并新行情）。以 `runtime/logs` 中当日日志为准 |
-| 08:00 | `scripts/coverage_guard.sh` | 覆盖守卫 + 前向推理 + 健康检查 | 正常运行 |
+| 06:00 | `scripts/catchup_supervisor.sh` | 先刷新交易日历，再刷新 ST 证据（`u0_st_register_refresh.sh`：公告、深市登记、TickFlow 名称快照、活跃公司简称、ENG_ST31 publish；数据源不应答则每半小时重试，2.5 小时内须完成），再刷新退市名单、交易所停复牌登记（不占 TickFlow 配额；日志 `runtime/paper/fresh_blind/evidence_refresh.log`），补齐前向面板（目标日取自本地日历，日历不覆盖当天则退出码 6 停止，不猜工作日；带日期 ST 证据不足 93% 的名字时退出码 3 停止，先看 `st_manifest_v2.json` 的 `eng_st31.status`），重取窗口内的空洞（`repair_panel_holes.py --apply`），最后重打分、跑盲测、健康检查 | 2026-11-25 起每日补齐；2026-12-23 中止（`www.szse.cn` 拒绝连接 ⇒ 深市 ST 登记未刷新 ⇒ 不合并新行情）。以 `runtime/logs` 中当日日志为准 |
+| 08:00 | `scripts/coverage_guard.sh` | 等 06:00 链结束；重取 6 只核对末日成交量，若是收盘前取的则删去该日并整窗重打分；健康检查 | 正常运行 |
 | 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 起连续 97 个运行日没有盲测下单（至 11-24 `BLOCKED_UPSTREAM`，11-25 → 12-22 `orders=FAILED`；原因与修复见 HISTORY Cycle 32–33）；现状看 `health.json` |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
 | 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | 运行，但数据源限流时复用缓存；health check 偶发崩溃 |

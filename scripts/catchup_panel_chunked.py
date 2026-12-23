@@ -22,7 +22,7 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
-import repair_fresh_window_20260704 as rep  # noqa: E402
+import tickflow_bars as vendor  # noqa: E402
 
 from quantagent.data.ashare.calendar_notices import (  # noqa: E402
     CalendarExpired,
@@ -62,7 +62,7 @@ EXIT_CALENDAR_EXPIRED = 6
 # Extra bars beyond the window's session count (vendor returns the latest N bars).
 FETCH_COUNT_MARGIN = 10
 # Every session in the window must carry at least this share of the seed symbols
-# (same threshold as scripts/coverage_guard.sh) before the panel is written.
+# before the panel is written, and dated ST evidence must cover that share too.
 MIN_DATE_COVERAGE = 0.93
 # Seed names the vendor answered with no in-window bar and no dated halt covers
 # (Cycle 32 review): recorded here at merge time and read by the FRESH integrity
@@ -397,6 +397,11 @@ def main() -> int:
     # the FRESH integrity report -- never silently dropped.
     st_covered = set(evidence.frame["symbol"].astype(str))
     no_st = sorted(set(seed_symbols) - st_covered)
+    # The ST step can leave a fresh table with Shenzhen only. Every check below counts
+    # against the names that are left, so half a market would pass as a whole one.
+    if len(seed_symbols) - len(no_st) < MIN_DATE_COVERAGE * len(seed_symbols):
+        raise SystemExit(f"refusing catch-up: {len(no_st)} of {len(seed_symbols)} names have no dated ST "
+                         f"evidence, e.g. {no_st[:3]}")
     seed_symbols = sorted(set(seed_symbols) & st_covered)
     seed_report["excluded_no_dated_st_evidence"] = no_st
     print(json.dumps({"seed": seed_report}, default=str), flush=True)
@@ -453,14 +458,14 @@ def main() -> int:
     )
 
     halt_intervals, _ = load_suspension_evidence(SUSPENSION_DIRS)
-    tf = rep._tf_client()
+    tf = vendor.client()
     failed: list[str] = []
     empty_unexplained: list[str] = []
     for chunk_start in range(0, len(todo), CHUNK):
         chunk_symbols = todo[chunk_start : chunk_start + CHUNK]
         rows: list[pd.DataFrame] = []
         for symbol in chunk_symbols:
-            kline = rep.fetch_with_retry(tf, symbol, count=fetch_count)
+            kline = vendor.daily_bars(tf, symbol, fetch_count)
             if kline is None:
                 failed.append(symbol)
                 continue

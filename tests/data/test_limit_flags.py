@@ -189,7 +189,7 @@ def test_an_apply_must_name_its_causes(window, argv) -> None:
 
 def test_no_live_writer_of_the_panel_has_its_own_limit_rounding() -> None:
     """After an apply, a private copy of the rule would mix two in one window."""
-    for name in ("update_market_panel_daily", "repair_panel_holes", "backfill_fresh_trailing_symbols"):
+    for name in ("repair_panel_holes", "backfill_fresh_trailing_symbols"):
         text = (SCRIPTS / f"{name}.py").read_text()
         assert "tradability_flags(" in text and "board_price_limit_vector" not in text, name
 

@@ -29,6 +29,7 @@ PREREG = REPO / "configs/preregistered_evals.json"
 #: First blinded session. A constant, because the guard in configs/quarantined_windows.json
 #: is lifted for the read itself.
 FRESH_START = "2026-05-19"
+FIRST_READ = "2026-11-11"       # registered on 2026-07-13; a recomputed date may only be later
 S4_CUTOFFS = 26                 # refit dates in the frozen EXP-023 trace
 
 
@@ -107,11 +108,14 @@ def first_read_refusals(today: str) -> list[str]:
     status = last.get("candidate_status") or {}
     undecided = [book for book in ("S1", "S2", "S3") if status.get(book) != "OK"]
     replay = _json(S4_CERT)
-    sleeves = _json(MANIFEST).get("shared_prediction_source", {}).get("sleeves", {}).values()
-    changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
+    try:
+        sleeves = _json(MANIFEST)["shared_prediction_source"]["sleeves"].values()
+        changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
+    except (AttributeError, KeyError, TypeError):
+        sleeves, changed = (), []
     looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
     holds = {
-        f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and today >= first,
+        f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and FIRST_READ <= first <= today,
         f"the panel holds {sessions} of {needed} sessions since {FRESH_START}": sessions >= needed,
         f"the panel integrity of the last run is {last.get('panel_integrity_status')}":
             last.get("panel_integrity_status") == "COMPLETE",
@@ -120,7 +124,7 @@ def first_read_refusals(today: str) -> list[str]:
         "S4 was not replayed since the last run (scripts/s4_batch_replay.py)":
             replay.get("decision") == "S4_BATCH_REPLAY_READY"
             and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
-            and str(replay.get("generated") or "")[:10] >= ran,
+            and str(replay.get("generated") or "") >= str(last.get("ts") or "never"),
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":

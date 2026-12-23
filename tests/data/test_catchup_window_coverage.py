@@ -28,7 +28,6 @@ def _load(name: str):
 
 
 catchup = _load("catchup_panel_chunked")
-repair = _load("repair_fresh_window_20260704")
 
 
 def _calendar(start: str, end: str) -> pd.DataFrame:
@@ -107,12 +106,10 @@ class _FakeTF:
 
 def test_fetch_passes_requested_count():
     tf = _FakeTF()
-    repair.fetch_with_retry(tf, "000001.SZ", count=83)
-    assert tf.klines.calls[-1]["count"] == 83
-    repair.fetch_with_retry(tf, "000001.SZ")
-    assert tf.klines.calls[-1]["count"] == 40  # legacy default for other callers
+    catchup.vendor.daily_bars(tf, "000001.SZ", 83)
+    assert tf.klines.calls[-1]["count"] == 83 and tf.klines.calls[-1]["adjust"] == "none"
     with pytest.raises(ValueError):
-        repair.fetch_with_retry(tf, "000001.SZ", count=0)
+        catchup.vendor.daily_bars(tf, "000001.SZ", 0)
 
 
 def test_staging_lock_is_exclusive(tmp_path):
@@ -199,7 +196,7 @@ def _wire(monkeypatch, tmp_path, vendor, syms=None):
         return frame
 
     monkeypatch.setattr(catchup, "attach_historical_st", _attach)
-    monkeypatch.setattr(catchup.rep, "_tf_client", lambda: vendor)
+    monkeypatch.setattr(catchup.vendor, "client", lambda: vendor)
     monkeypatch.setattr(sys, "argv", ["catchup", "--end", "2026-11-24", "--historical-st-path", "unused"])
     return panel
 
@@ -220,8 +217,8 @@ def test_main_fills_every_session(monkeypatch, tmp_path):
 
 def test_main_refuses_latest_40_bars_hole(monkeypatch, tmp_path):
     panel = _wire(monkeypatch, tmp_path, _Vendor(_sessions()))
-    real_fetch = catchup.rep.fetch_with_retry
-    monkeypatch.setattr(catchup.rep, "fetch_with_retry", lambda tf, sym, attempts=3, count=40: real_fetch(tf, sym, attempts, 40))
+    real_fetch = catchup.vendor.daily_bars
+    monkeypatch.setattr(catchup.vendor, "daily_bars", lambda tf, symbol, count: real_fetch(tf, symbol, 40))
     before = panel.read_bytes()
     with pytest.raises(SystemExit, match="sessions below"):
         catchup.main()
@@ -231,7 +228,7 @@ def test_main_refuses_latest_40_bars_hole(monkeypatch, tmp_path):
 def test_main_fetch_failure_retries_instead_of_dropping_symbol(monkeypatch, tmp_path):
     vendor = _Vendor(_sessions(), fail={"600000.SH"})
     panel = _wire(monkeypatch, tmp_path, vendor)
-    monkeypatch.setattr(catchup.rep.time, "sleep", lambda s: None)
+    monkeypatch.setattr(catchup.vendor.time, "sleep", lambda s: None)
     before = panel.read_bytes()
     assert catchup.main() == catchup.EXIT_RETRY
     assert panel.read_bytes() == before
@@ -277,7 +274,7 @@ def test_failure_retries_but_vendor_empty_does_not_block(monkeypatch, tmp_path):
     vendor = _Vendor(_sessions())
     vendor.klines = _EmptyFor(_sessions(), empty={"600000.SH"}, fail={"000002.SZ"})
     panel = _wire(monkeypatch, tmp_path, vendor, BIG)
-    monkeypatch.setattr(catchup.rep.time, "sleep", lambda s: None)
+    monkeypatch.setattr(catchup.vendor.time, "sleep", lambda s: None)
     before = panel.read_bytes()
     assert catchup.main() == catchup.EXIT_RETRY          # 000002.SZ raised
     assert panel.read_bytes() == before
@@ -302,9 +299,8 @@ def test_coverage_guard_denominator_is_names_that_returned_data(monkeypatch, tmp
     vendor2.klines = _EmptyFor(_sessions(), empty={"600000.SH"})
     (tmp_path / "b").mkdir()
     panel = _wire(monkeypatch, tmp_path / "b", vendor2, BIG)
-    real_fetch = catchup.rep.fetch_with_retry
-    monkeypatch.setattr(catchup.rep, "fetch_with_retry",
-                        lambda tf, sym, attempts=3, count=40: real_fetch(tf, sym, attempts, 40))
+    real_fetch = catchup.vendor.daily_bars
+    monkeypatch.setattr(catchup.vendor, "daily_bars", lambda tf, symbol, count: real_fetch(tf, symbol, 40))
     before = panel.read_bytes()
     with pytest.raises(SystemExit, match="sessions below"):
         catchup.main()
@@ -369,3 +365,23 @@ def test_many_empty_answers_are_retried_not_merged(monkeypatch, tmp_path):
     before = panel.read_bytes()
     assert catchup.main() == catchup.EXIT_RETRY
     assert panel.read_bytes() == before
+
+
+def test_half_a_market_without_dated_st_evidence_is_refused(monkeypatch, tmp_path):
+    """The ST step can leave a fresh table with Shenzhen only; the names left in it
+    were complete by every other check, so half the market was written as a full day."""
+    panel = _wire(monkeypatch, tmp_path, _Vendor(_sessions()), BIG)
+    before = panel.read_bytes()
+
+    def evidence_for(names):
+        table = type("E", (), {"source_sha256": "x", "mode": "test", "frame": pd.DataFrame({"symbol": names})})()
+        monkeypatch.setattr(catchup, "_load_required_st_evidence", lambda path: table)
+
+    for covered in (0, 15, 27):                              # 27 of 30 is 90%
+        evidence_for(BIG[:covered])
+        with pytest.raises(SystemExit, match=f"{30 - covered} of 30 names have no dated ST evidence"):
+            catchup.main()
+        assert panel.read_bytes() == before
+    evidence_for(BIG[:28])                                   # 93.3%: the two stay visible as gaps
+    assert catchup.main() == 0
+    assert (pd.read_parquet(panel)["trade_date"] == pd.Timestamp("2026-11-24")).sum() == 28
