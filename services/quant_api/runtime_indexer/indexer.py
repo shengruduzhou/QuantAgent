@@ -9,7 +9,7 @@ import re
 import stat as stat_module
 from threading import RLock, Thread
 import time
-from services.quant_api.config import ApiSettings, project_relative, stable_id
+from services.quant_api.config import CLOSED_SUBTREES, ApiSettings, project_relative, stable_id
 from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
 
 
@@ -17,11 +17,7 @@ CACHE_SCHEMA_VERSION = 7
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
-    # Orders, fills and scores of the blind-paper window: browsing them would
-    # reveal candidate results before the window opens.
-    "paper/fresh_blind",
-    # Evidence of past audits, not current results.
-    "archives",
+    *(path.as_posix() for path in CLOSED_SUBTREES),
     # Vendor binary stores with one directory per symbol.
     "data/raw/qlib/cn_data",
     "data/raw/qlib/cn_data_1min",

@@ -62,6 +62,10 @@ SEALED_RUNTIME_PATHS = (
     Path("paper/fresh_blind/encrypted_performance"),
     Path("paper/fresh_blind/.unblind_key"),
 )
+#: Never read for a request: orders and scores of the blind-paper window, which
+#: would show how the candidates do, and the archive, where past audits keep
+#: copies of them.
+CLOSED_SUBTREES = (Path("paper/fresh_blind"), Path("archives"))
 
 
 def safe_project_path(settings: ApiSettings, value: str | Path) -> Path:
@@ -84,6 +88,24 @@ def safe_project_path(settings: ApiSettings, value: str | Path) -> Path:
         if resolved == blocked or blocked in resolved.parents:
             raise ValueError("path is sealed by the blind-paper protocol")
     return resolved
+
+
+def overlaps(first: Path, second: Path) -> bool:
+    """Whether one path is the other or contains it."""
+    return first == second or first in second.parents or second in first.parents
+
+
+def input_path(settings: ApiSettings, value: str) -> Path:
+    """Where a request may read from: the one rule for every file it names.
+
+    Only the runtime holds data; the rest of the project holds .env and settings.
+    """
+    path, runtime = safe_project_path(settings, value), settings.runtime_root.resolve()
+    if runtime not in path.parents or any(part.startswith(".") for part in path.relative_to(runtime).parts):
+        raise ValueError("只能读 runtime 目录里的数据文件。")
+    if any(overlaps(path, runtime / closed) for closed in CLOSED_SUBTREES):
+        raise ValueError("这里存着盲测的打分和归档，盲测开封前不能读。")
+    return path
 
 
 def project_relative(settings: ApiSettings, path: str | Path) -> str:

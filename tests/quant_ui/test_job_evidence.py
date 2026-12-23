@@ -109,6 +109,72 @@ def test_no_value_can_become_an_option(quant_ui_settings, command) -> None:
     assert all(word.partition("=")[2] == "--output=/x,--output" for word in words)
 
 
+#: Settings, secrets, the blind-paper window and the archive, where past audits keep copies of its scores.
+CLOSED = (
+    ".env", "configs/settings.json", "runtime/.env",
+    "runtime/paper/fresh_blind/daily/composite_forward.parquet",
+    "runtime/data/../paper/fresh_blind/daily/composite_forward.parquet",
+    "runtime/linked.parquet",
+    "runtime/archives/audits/old/composite_forward.parquet",
+    # A folder is read with everything below it.
+    "runtime", "runtime/paper",
+)
+
+
+@pytest.fixture
+def closed_files(quant_ui_settings) -> tuple[str, ...]:
+    for value in CLOSED:
+        path = quant_ui_settings.project_root / value
+        if path.suffix == ".parquet" or not value.startswith("runtime") or path.name == ".env":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.name != "linked.parquet":
+                path.write_text("SECRET=hunter2", encoding="utf-8")
+    (quant_ui_settings.runtime_root / "linked.parquet").symlink_to(
+        quant_ui_settings.runtime_root / "paper/fresh_blind/daily/composite_forward.parquet")
+    return CLOSED
+
+
+def test_no_job_reads_a_closed_file(quant_ui_settings, closed_files) -> None:
+    """An export of the blind scores made them an ordinary file that the preview opened."""
+    manager = JobManager(quant_ui_settings)
+    readers = [(command, key) for command, spec in COMMANDS.items() for key in spec["path_inputs"]]
+    assert len(readers) > 10
+    for command, key in readers:
+        for value in closed_files:
+            with pytest.raises(ValueError):
+                manager._normalize_parameters(COMMANDS[command], {key: value})
+
+
+def test_a_symbol_file_holds_stock_codes_and_is_never_quoted(quant_ui_settings) -> None:
+    """Its lines reach the job's log and the data vendor."""
+    spec, manager = COMMANDS["run-full-real-training-v7"], JobManager(quant_ui_settings)
+    path = quant_ui_settings.runtime_root / "codes.txt"
+    path.write_text("# pilot\n000001.SZ\n\n600519.SH  # Moutai\n", encoding="utf-8")
+    assert manager._normalize_parameters(spec, {"symbols_file": "runtime/codes.txt"}) == {"symbols_file": str(path)}
+    for content, reason in [
+        (b"000001.SZ\nAPI_KEY=hunter2\nPASSWORD=hunter2\n", "2"),
+        (b"PAR1\xff\xfe\x00", "文本"),
+        (b"000001.SZ\n" * 200_000, "太大"),
+        (b"# nothing\n", "没有"),
+    ]:
+        path.write_bytes(content)
+        with pytest.raises(ValueError, match=reason) as refused:
+            manager._normalize_parameters(spec, {"symbols_file": "runtime/codes.txt"})
+        assert "hunter2" not in str(refused.value)
+    with pytest.raises(ValueError, match="runtime"):
+        manager._normalize_parameters(spec, {"symbols_file": "runtime/data"})
+
+
+@pytest.mark.parametrize("command", [command for command, spec in COMMANDS.items() if "symbols" in spec["allowed"]])
+def test_symbols_are_stock_codes(quant_ui_settings, command) -> None:
+    manager, spec = JobManager(quant_ui_settings), COMMANDS[command]
+    for good in ("000001.SZ", "000001.SZ,600519.SH, 920002.BJ", ["000001.SZ", "600519.SH"]):
+        assert manager._normalize_parameters(spec, {"symbols": good}) == {"symbols": good}
+    for bad in ("all", "000001", "000001.SZ,API/KEY", ["000001.SZ", "x"], "000001.sz", ","):
+        with pytest.raises(ValueError):
+            manager._normalize_parameters(spec, {"symbols": bad})
+
+
 def test_a_job_receives_only_the_credentials_its_command_declares(quant_ui_settings, monkeypatch) -> None:
     secrets = {"TICKFLOW_API_KEY", "HITHINK_FINANCE_API_KEY", "OPENAI_API_KEY", "TUSHARE_TOKEN"}
     for name in secrets:

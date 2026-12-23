@@ -19,13 +19,14 @@ from quantagent.data.label_contract import CONVENTION_TEXT, STAMPED_BASES, read_
 from quantagent.research.verdict import required_oos_days as _required_oos_days
 from services.quant_api.adapters.standing import quarantine_overlap
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative, safe_project_path
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, input_path, project_relative, safe_project_path
 from services.quant_api.schemas.strategy import StrategyDraft
 from services.quant_api.services.council import (
     COUNCIL_POLICY_FINGERPRINT,
     COUNCIL_PROTOCOL_VERSION,
     COUNCIL_ROLES,
 )
+from services.quant_api.services.jobs import stock_codes
 from services.quant_api.services.run_results import RunResultResolver
 
 
@@ -63,7 +64,7 @@ _INPUT_LABELS = {
 
 #: Which issues each council role answers for; governance answers for all.
 _ROLE_ISSUES: dict[str, set[str]] = {
-    "data_acquisition": {"input_missing", "labels_unreadable", "pilot_empty"},
+    "data_acquisition": {"input_missing", "labels_unreadable", "pilot_empty", "pilot_unreadable"},
     "data_quality": {
         "input_missing", "input_unsafe", "input_lineage_mismatch", "legacy_input", "labels_unreadable",
         "labels_unstamped", "missing_horizons", "fundamentals_missing",
@@ -620,9 +621,9 @@ class StrategyService:
             if not value:
                 continue
             try:
-                path = safe_project_path(self.settings, value)
+                path = input_path(self.settings, value)
             except ValueError:
-                add("input_unsafe", f"{_INPUT_LABELS[key]}不在项目目录内", value, field=key)
+                add("input_unsafe", f"{_INPUT_LABELS[key]}不能从这里读", "只能读 runtime 目录里的数据文件，盲测和归档除外。", field=key)
                 continue
             if path.exists():
                 paths[key] = path
@@ -728,12 +729,15 @@ class StrategyService:
         """How many stocks take part, and whether this machine can hold them."""
         import psutil
 
-        from quantagent.cli._utils import merge_symbols
         from quantagent.cli.v7_train import DATASET_BUILD_BYTES_PER_ROW, DATASET_BUILD_MEMORY_HEADROOM
 
         count = len(labels.symbols)
         if draft.universe_scope == "pilot":
-            asked = merge_symbols(draft.universe_symbols, paths.get("universeSymbolsFile"))
+            try:
+                asked = stock_codes(draft.universe_symbols, paths.get("universeSymbolsFile"))
+            except ValueError as exc:
+                add("pilot_unreadable", "股票清单读不懂", str(exc))
+                return
             if not asked:
                 add("pilot_empty", "还没有选股票", "请填股票代码，或给出一份清单文件。")
                 return

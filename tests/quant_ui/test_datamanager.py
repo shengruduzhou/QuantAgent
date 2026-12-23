@@ -100,17 +100,21 @@ def test_gaps_are_unknown_without_a_calendar_that_covers_the_file(quant_ui_setti
 
 
 @pytest.mark.parametrize(("path", "reason"), [
-    ("outside.csv", "没有这个文件"),
+    ("outside.csv", "runtime"),
     ("runtime/missing.csv", "没有这个文件"),
     ("runtime/notes.txt", "只能检查 Parquet 和 CSV"),
     ("runtime/no_dates.csv", "没有 trade_date 列"),
     ("runtime/empty.csv", "读不出日期"),
     ("runtime/paper/fresh_blind/encrypted_performance/S1.parquet", "sealed"),
+    ("runtime/paper/fresh_blind/daily/composite_forward.csv", "盲测"),
+    ("runtime/archives/audits/old/composite_forward.csv", "盲测"),
 ])
 def test_coverage_refuses_what_it_cannot_judge(quant_ui_settings, path, reason) -> None:
     files = {
         "outside.csv": "symbol,trade_date\na,2026-01-02\n", "runtime/notes.txt": "x", "runtime/no_dates.csv": "symbol\na\n",
         "runtime/empty.csv": "symbol,trade_date\n", "runtime/paper/fresh_blind/encrypted_performance/S1.parquet": "sealed",
+        "runtime/paper/fresh_blind/daily/composite_forward.csv": "symbol,trade_date\na,2026-01-02\n",
+        "runtime/archives/audits/old/composite_forward.csv": "symbol,trade_date\na,2026-01-02\n",
     }
     if path in files:
         target = quant_ui_settings.project_root / path

@@ -9,7 +9,7 @@ from typing import Any
 import polars as pl
 
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.config import ApiSettings, project_relative, safe_project_path
+from services.quant_api.config import ApiSettings, input_path, project_relative
 
 #: The check holds one key per row; 16 million rows need about 1.7 GB.
 MAX_ROWS = 40_000_000
@@ -36,8 +36,8 @@ class DataManagerService:
 
     def coverage(self, value: str, *, date_column: str, symbol_column: str) -> dict[str, Any]:
         """Dates, stocks, duplicate keys and missing sessions of one file."""
-        path = safe_project_path(self.settings, value)
-        if self.settings.runtime_root.resolve() not in path.parents or not path.is_file():
+        path = input_path(self.settings, value)
+        if not path.is_file():
             raise ValueError("runtime 里没有这个文件。")
         scan = _scan(path)
         schema = scan.collect_schema()

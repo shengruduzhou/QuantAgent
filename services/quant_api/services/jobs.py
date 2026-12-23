@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable, Iterator
 from uuid import uuid4
 
+from quantagent.cli._utils import merge_symbols
 from quantagent.research.verdict import (
     CONFIGURATION_BLOCKED_EXIT_CODE,
     RESEARCH_REJECTED_EXIT_CODE,
@@ -25,6 +26,7 @@ from quantagent.safety.operating_mode import reject_live_intent
 from services.quant_api.config import (
     PROJECT_ROOT,
     ApiSettings,
+    input_path,
     project_relative,
     safe_project_path,
 )
@@ -50,6 +52,9 @@ TERMINAL_VERDICTS = frozenset({"rejected", "blocked"})
 # experiment: a completed run's evidence must not be silently overwritten.
 RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
 ACTIVE_STATUSES = frozenset({"queued", "starting", "running", "paused", "cancelling"})
+_STOCK_CODE = re.compile(r"\d{6}\.(SH|SZ|BJ)")
+#: Fifteen times a list of every listed stock.
+_SYMBOL_FILE_BYTES = 1_000_000
 POLL_SECONDS = 1.0
 RESOURCE_SAMPLE_SECONDS = 5.0
 
@@ -342,6 +347,27 @@ class JobRecord:
     workerStartTicks: int | None = None
     statusPath: str | None = None
     adopted: bool = False
+
+
+def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
+    """The stocks a request names, read the way the commands read them.
+
+    The commands print these entries and send them to the vendor. An entry that is
+    no stock code could be anything, so it is refused and only counted, never quoted.
+    """
+    if symbols_file is not None:
+        if not symbols_file.is_file():
+            raise ValueError("股票清单要是 runtime 目录里的一个文件。")
+        if symbols_file.stat().st_size > _SYMBOL_FILE_BYTES:
+            raise ValueError("这份股票清单太大，不像一份代码清单。")
+    try:
+        codes = merge_symbols(symbols, symbols_file)
+    except UnicodeDecodeError:
+        raise ValueError("股票清单不是文本文件。") from None
+    unreadable = sum(not _STOCK_CODE.fullmatch(code) for code in codes)
+    if unreadable:
+        raise ValueError(f"有 {unreadable} 项不是股票代码。要写成 600519.SH 这样，文件里一行一个。")
+    return codes
 
 
 def command_line(project_root: Path, command_id: str, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
@@ -1448,9 +1474,11 @@ class JobManager:
                     if path != runtime and runtime not in path.parents:
                         raise ValueError(f"output path must be inside runtime: {key}")
                 else:
-                    path = safe_project_path(self.settings, str(value))
+                    path = input_path(self.settings, value)
                     if not path.exists():
                         raise ValueError(f"input path does not exist: {key}")
+                    if key == "symbols_file" and not stock_codes(None, path):
+                        raise ValueError("股票清单里没有代码。")
                 normalized[key] = str(path)
             else:
                 for item in value if isinstance(value, list) else [value]:
@@ -1458,6 +1486,8 @@ class JobManager:
                         raise ValueError(f"{key} takes text or numbers")
                     if not re.fullmatch(r"[\w.,:+/ -]*", str(item)):
                         raise ValueError(f"unsupported characters in {key}")
+                if key == "symbols" and not stock_codes(",".join(map(str, value)) if isinstance(value, list) else str(value)):
+                    raise ValueError("没有股票代码。")
                 normalized[key] = value
         return normalized
 
