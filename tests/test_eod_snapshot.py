@@ -1264,10 +1264,12 @@ def _also_published(script, day: str, symbol: str | None = None) -> None:
 
 
 @pytest.mark.parametrize("answer", ["no rows", "no row for the day", "no volume"])
-@pytest.mark.parametrize("seen,settled", [("never", True), ("two sessions ago", False), ("before its delisting", True)])
-def test_no_bar_settles_a_lost_name_only_if_nothing_showed_it_alive(script, monkeypatch, pair, answer, seen, settled):
+@pytest.mark.parametrize("seen", ["never", "two sessions ago", "before its delisting"])
+def test_no_bar_settles_a_lost_name_only_if_nothing_showed_it_alive(script, monkeypatch, pair, answer, seen):
     """20 names dropped from a capture passed in full: TickFlow had answered in time, without a bar for them."""
     lost = "688900.SH"
+    # With rows, TickFlow's own bar of the day before shows the name alive.
+    settled = seen == "before its delisting" or (seen == "never" and answer == "no rows")
     argv, staging = _reconciled(script, monkeypatch, pair)
     script._ledger_path().unlink()
     manifest = script._root() / "published/2026-12-22/manifest.json"
@@ -1293,6 +1295,19 @@ def test_no_bar_settles_a_lost_name_only_if_nothing_showed_it_alive(script, monk
     assert entry["missing_not_fetched"] == [] and entry["missing_unsettled"] == ([] if settled else [lost])
     assert entry["not_full"] == ([] if settled else ["a name the capture lost may have traded"])
     assert set(script.passing_sessions([SESSION])) == ({SESSION} if settled else set())
+    assert entry["earlier_tables"] == ["2026-12-18", "2026-12-21"]
+    (script._root() / "published/2026-12-18/manifest.json").unlink()         # a table that vanishes ends the pass
+    assert not script.passing_sessions([SESSION])
+
+
+def test_a_listing_lost_on_its_second_day_is_not_settled(pair):
+    """On its first day a new name is only in TickFlow, so no evidence table shows it."""
+    lost = "688900.SH"
+    first_day = pair[1][pair[1]["symbol"].eq("600519.SH") & pair[1]["trade_date"].lt(SESSION)].assign(symbol=lost)
+    for volume, unsettled in ((first_day["volume"], [lost]), (0, [])):       # a placeholder row is no trade
+        result = compare(pair, pd.concat([pair[1], first_day.assign(volume=volume)]), asked={*EXPECTED, lost},
+                         missing=[lost], live_before=())
+        assert result["missing_unsettled"] == unsettled and result["full"] == (not unsettled)
 
 
 def test_lost_names_are_not_judged_without_the_earlier_tables(script, monkeypatch, capsys, pair):
