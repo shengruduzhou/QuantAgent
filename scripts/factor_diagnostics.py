@@ -24,6 +24,7 @@ import pandas as pd
 
 from quantagent.backtest.quarantine import exclude_blinded_rows
 from quantagent.data.label_contract import read_labelled
+from quantagent.factors.expression_safety import is_post_decision_column
 from quantagent.research.verdict import script_verdicts
 
 HORIZONS = (1, 5, 20)
@@ -40,7 +41,7 @@ _NON_FACTOR = {
 def _factor_cols(df: pd.DataFrame) -> list[str]:
     out = []
     for c in df.columns:
-        if c in _NON_FACTOR or c.startswith(("forward_return", "label_end", "return_")):
+        if c in _NON_FACTOR or c.startswith("return_") or is_post_decision_column(c):
             continue
         if pd.api.types.is_numeric_dtype(df[c]):
             out.append(c)

@@ -52,7 +52,12 @@ def prices(*, spoil: int, start: str = "2024-01-02", end: str = "2026-07-31", sy
 def labelled(
     *, spoil: int, horizons: tuple[int, ...] = (1, 5), label_ends: bool = True, **kwargs
 ) -> pd.DataFrame:
-    """Features and delay-1 labels that exit on the symbol's own later row."""
+    """Features and delay-1 labels that exit on the symbol's own later row.
+
+    Also the other columns a real build carries from after the decision (entry
+    price, excess and rank labels) and the ST and suspension flags, which differ
+    between the variants inside the blinded periods.
+    """
     out = prices(spoil=spoil, **kwargs)
     by_symbol = out.groupby("symbol", sort=False)
     out["momentum_5d"] = by_symbol["close"].pct_change(5, fill_method=None).fillna(0.0)
@@ -61,9 +66,15 @@ def labelled(
     # feature choice by coverage over all rows depends on ``spoil``.
     seen = out["trade_date"].ge(BLINDED_FROM) & (spoil % 2 == 1)
     out["late_feature"] = out["noise_a"].where(seen | (out.groupby("symbol").cumcount() % 5 == 0))
+    flagged = out["trade_date"].ge(BLINDED_FROM) & (out["symbol"].str[5].astype(int) % 3 == spoil % 3)
+    out["is_st"], out["is_suspended"] = flagged, flagged & (out["trade_date"].dt.day % 5 == 0)
     entry = by_symbol["close"].shift(-1)
+    out["entry_close_t1"] = entry
     for h in horizons:
         out[f"forward_return_{h}d"] = by_symbol["close"].shift(-(1 + h)) / entry - 1.0
+        by_date = out.groupby("trade_date")[f"forward_return_{h}d"]
+        out[f"forward_excess_return_{h}d"] = out[f"forward_return_{h}d"] - by_date.transform("mean")
+        out[f"forward_rank_{h}d"] = by_date.rank(pct=True)
         if label_ends:
             out[f"label_end_{h}d"] = by_symbol["trade_date"].shift(-(1 + h))
     out["available_at"] = out["trade_date"]

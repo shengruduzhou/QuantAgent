@@ -77,6 +77,48 @@ def test_only_blinded_data_is_blocked_not_an_empty_result():
     assert "2025-10-01..2026-07-31" in caught.value.summary()
 
 
+def test_excess_and_rank_labels_carry_no_blinded_price():
+    """The mean or rank of a date moves with every member, also one whose own label is dropped."""
+    names = [f"{kind}_{h}d" for h in (1, 5) for kind in ("forward_excess_return", "forward_rank", "forward_return")]
+    clean = [
+        quarantine.exclude_blinded_rows(labelled(spoil=spoil), stage="test", horizons=(1, 5))[["trade_date", "symbol", *names]]
+        for spoil in (0, 1)
+    ]
+    pd.testing.assert_frame_equal(*clean, check_exact=True)
+    # The suspended name exits inside the window from 08-14 on; other names keep their own return.
+    day = clean[0][clean[0]["trade_date"] == "2025-08-20"]
+    assert day["forward_return_5d"].notna().sum() == len(day) - 1
+    assert day["forward_excess_return_5d"].isna().all() and day["forward_rank_5d"].isna().all()
+
+
+# --- what a model may read ---------------------------------------------------
+
+
+def _ft_columns(frame):
+    from quantagent.training.ft_transformer_trainer_impl import _auto_feature_columns
+
+    return _auto_feature_columns(frame)
+
+
+def _alpha_columns(frame):
+    from quantagent.training.v7_experiment import _auto_feature_columns
+
+    return _auto_feature_columns(frame)
+
+
+def _deep_columns(frame):
+    from quantagent.training.v7_deep_trainer import V7DeepAlphaTrainer, V7DeepAlphaTrainerConfig
+
+    return V7DeepAlphaTrainer(V7DeepAlphaTrainerConfig())._auto_feature_columns(frame)
+
+
+@pytest.mark.parametrize("choose", [_alpha_columns, _deep_columns, _ft_columns])
+def test_a_column_from_after_the_decision_is_never_picked_as_a_feature(choose):
+    columns = set(choose(labelled(spoil=0)))
+    assert {"momentum_5d", "volume_ratio"} <= columns
+    assert not {c for c in columns if c.startswith(("entry_", "forward_", "label_"))}
+
+
 # --- walk-forward training (train-alpha-v7, run-full-real-training-v7) --------
 
 

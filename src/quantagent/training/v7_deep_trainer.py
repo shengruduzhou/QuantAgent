@@ -33,6 +33,7 @@ import pandas as pd
 
 from quantagent.backtest.quarantine import exclude_blinded_rows, excluded_windows_record
 from quantagent.config.paths import quant_paths
+from quantagent.factors.expression_safety import is_post_decision_column
 
 
 def _default_deep_output_dir() -> str:
@@ -321,12 +322,7 @@ class V7DeepAlphaTrainer:
         return [
             column
             for column in dataset.select_dtypes(include=[np.number, bool]).columns
-            if not column.startswith("forward_return_")
-            and not column.startswith("label_end_")
-            and not column.startswith("forward_excess_return_")
-            and not column.startswith("forward_rank_")
-            and not column.startswith("forward_tradable_return_")
-            and column not in excluded
+            if column not in excluded and not is_post_decision_column(column)
         ]
 
     def _prepare(self, dataset: pd.DataFrame, feature_columns: list[str], horizons: list[int]) -> tuple[np.ndarray, np.ndarray, pd.Series]:

@@ -71,7 +71,7 @@ def test_a_numeric_date_column_is_refused():
 
 
 def test_a_requested_horizon_without_a_label_column_is_refused():
-    frame = labelled(spoil=0).rename(columns={"forward_return_5d": "fwd_ret_5"})
+    frame = labelled(spoil=0, horizons=(1,)).assign(fwd_ret_5=0.01)
     with pytest.raises(ValueError, match=r"requested horizon\(s\) \[5\]"):
         exclude_blinded_rows(frame, stage="test", horizons=(1, 5))
 
