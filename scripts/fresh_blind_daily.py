@@ -2,7 +2,7 @@
 """H-028 Track D: blinded forward paper-trading daily runner (fu h028).
 
 Modular daily workflow for the frozen candidates S1-S4:
-  1. update PIT market data (update_market_panel_daily.py)
+  1. update PIT market data (catchup_panel_chunked.py)
   2. validate data freshness (panel max date == last exchange trading day)
   3. score sleeves with the frozen v8.9 checkpoints (REQUIRES a passing
      fidelity certificate at runtime/reports/h028/forward_fidelity_certificate.json;
@@ -173,6 +173,7 @@ def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFram
 
 FRESH_START = pd.Timestamp("2026-05-19")
 RESCORE_FROM = "2026-05-08"
+SCORE_BUDGET_S = 7200
 
 
 def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
@@ -322,13 +323,16 @@ def step_score(rescore: bool = False) -> dict:
     if rescore:                                  # the scorer adds to the files it finds
         for path in outputs:
             path.unlink(missing_ok=True)
-    r = subprocess.run(
-        [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
-         "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
-         "--warmup-days", "420", "--device", "cuda",
-         "--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
-         *(["--start", RESCORE_FROM] if rescore else [])],
-        capture_output=True, text=True, timeout=7200, cwd=REPO)
+    try:
+        r = subprocess.run(
+            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
+             "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
+             "--warmup-days", "420", "--device", "cuda",
+             "--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
+             *(["--start", RESCORE_FROM] if rescore else [])],
+            capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+    except subprocess.TimeoutExpired:
+        return {"status": "FAILED", "note": f"scoring exceeded {SCORE_BUDGET_S}s"}
     return {"status": "OK" if r.returncode == 0 else "FAILED",
             "returncode": r.returncode, "tail": (r.stdout[-200:] + r.stderr[-150:]).strip()}
 

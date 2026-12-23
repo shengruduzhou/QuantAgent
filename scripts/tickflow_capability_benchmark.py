@@ -67,10 +67,10 @@ def main() -> int:
         print("refusing: --allow-network not confirmed"); return 2
 
     import tickflow
-    import repair_fresh_window_20260704 as rep
+    import tickflow_bars
     from tickflow._exceptions import TickFlowError  # noqa: F401
 
-    tf = rep._tf_client()
+    tf = tickflow_bars.client()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     bench: dict = {
         "generated": now, "experiment": "H-032B TickFlow capability benchmark",

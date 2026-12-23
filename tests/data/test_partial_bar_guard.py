@@ -22,6 +22,7 @@ def guard(tmp_path, monkeypatch):
     pd.DataFrame([{"symbol": s, "trade_date": d, "close": 10.0, "volume": 1000.0} for d in SESSIONS for s in names]
                  ).to_parquet(tmp_path / "market_panel.parquet")
     monkeypatch.setattr(module.cu, "PANEL", tmp_path / "market_panel.parquet")
+    monkeypatch.setattr(module.cu, "STAGING", tmp_path / "_staging_catchup")
     return module
 
 
@@ -51,8 +52,33 @@ def test_only_a_session_below_the_vendors_volume_is_dropped(guard, lots, code, l
         assert guard.cu.PANEL.read_bytes() == before and not copies
 
 
-def test_an_answer_for_another_session_proves_nothing(guard) -> None:
-    assert guard.main(_vendor(20.0, [], SESSIONS[0]), sleep=lambda s: None) == 1
+def test_an_answer_that_settles_nothing_drops_nothing(guard) -> None:
+    whole, half = _vendor(10.0, []), _vendor(20.0, [])
+    twice = lambda symbol: pd.concat([whole(symbol)] * 2)                  # one complete bar, sent twice
+    for answer in (_vendor(20.0, [], SESSIONS[0]), twice, lambda symbol: whole(symbol).drop(columns="volume")):
+        assert guard.main(answer, sleep=lambda s: None) == 1
+    # a misshapen answer does not hide the names that were asked before or after it
+    mixed = lambda symbol: half(symbol) if symbol == "600001.SH" else half(symbol).drop(columns="volume")
+    assert guard.main(mixed, sleep=lambda s: None) == 9
+
+
+def test_the_guard_waits_for_no_one_and_blocks_other_writers(guard) -> None:
+    def fetch(symbol):
+        assert guard.cu._acquire_staging_lock(guard.cu.STAGING) is None     # held while it compares
+        return _vendor(20.0, [])(symbol)
+    before = guard.cu.PANEL.read_bytes()
+    with guard.cu._acquire_staging_lock(guard.cu.STAGING):
+        assert guard.main(fetch, sleep=lambda s: None) == 1
+    assert guard.cu.PANEL.read_bytes() == before
+    assert guard.main(fetch, sleep=lambda s: None) == 9
+
+
+def test_the_request_reaches_back_to_the_last_session_of_an_old_panel(guard, monkeypatch) -> None:
+    asked = []
+    monkeypatch.setattr(guard.cu.vendor, "client", lambda: None)
+    monkeypatch.setattr(guard.cu.vendor, "daily_bars", lambda client, symbol, count: asked.append(count))
+    monkeypatch.setattr(guard.pd.Timestamp, "now", lambda: SESSIONS[1] + pd.Timedelta(days=70), raising=False)
+    assert guard.main(sleep=lambda s: None) == 1 and min(asked) >= 51      # 50 weekdays later
 
 
 @pytest.mark.parametrize(("code", "rescored"), [(0, False), (1, False), (9, True)])

@@ -57,23 +57,8 @@ def test_healthcheck_surfaces_integrity_problems(monkeypatch) -> None:
     assert problems and problems[0].startswith("PANEL_INTEGRITY_UNMEASURED")
 
 
-def test_update_market_panel_daily_refuses_past_calendar(tmp_path) -> None:
-    import pytest
-
-    mod = _load("update_market_panel_daily")
-    cal = tmp_path / "cal.parquet"
-    pd.DataFrame({"trade_date": pd.to_datetime(["2026-12-30", "2026-12-31"])}).to_parquet(cal)
-    mod.require_calendar_covers(cal, pd.Timestamp("2026-12-31"))
-    with pytest.raises(SystemExit, match="calendar ends 2026-12-31"):
-        mod.require_calendar_covers(cal, pd.Timestamp("2027-01-04"))
-    with pytest.raises(SystemExit, match="missing"):
-        mod.require_calendar_covers(tmp_path / "absent.parquet", pd.Timestamp("2026-12-31"))
-
-
 def test_healthcheck_remediation_uses_the_guarded_writer() -> None:
-    text = (SCRIPTS / "fresh_blind_healthcheck.py").read_text()
-    assert "scripts/update_market_panel_daily.py" not in text
-    assert "scripts/catchup_panel_chunked.py" in text
+    assert "scripts/catchup_panel_chunked.py" in (SCRIPTS / "fresh_blind_healthcheck.py").read_text()
 
 
 def test_calendar_refresh_may_only_extend(monkeypatch) -> None:
@@ -205,6 +190,11 @@ def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(tmp_path, mo
     daily.CERT.write_text(json.dumps({"passes": True}))
     assert daily.step_score()["status"] == daily.step_score(rescore=True)["status"] == "OK"
     assert seen == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
+
+    def too_slow(argv, **kwargs):
+        raise daily.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+    monkeypatch.setattr(daily.subprocess, "run", too_slow)
+    assert daily.step_score()["status"] == "FAILED"                 # a record, not a crash
 
 
 def test_remediation_timeout_is_recorded_not_raised(monkeypatch) -> None:

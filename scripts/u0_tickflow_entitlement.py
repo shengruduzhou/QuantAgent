@@ -75,8 +75,8 @@ def main() -> int:
         print(f"yield to Track-F ({p}); sleep 60s", flush=True); time.sleep(60)
 
     import tickflow
-    import repair_fresh_window_20260704 as rep
-    tf = rep._tf_client()
+    import tickflow_bars
+    tf = tickflow_bars.client()
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     results = []
