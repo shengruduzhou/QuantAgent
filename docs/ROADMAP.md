@@ -16,31 +16,35 @@
 ## 不能做到的 / What it cannot do
 
 - 没有已验证的成本后可交易 edge（透明量价组合 −11.73%/年 vs 等权 +6.89%；E1 ridge top-50 净超额 +2.26 pp，**无法判定**）。
-- FRESH 窗还不能用作最终 holdout：面板完整性仍为 INCOMPLETE（P0-4）；S1/S2/S3 的盲测下单自 2026-11-25 起每日失败，
-  修复随 Cycle 33 第二批合入，是否恢复以 `health.json` 的逐候选状态为准。
+- FRESH 窗还不能用作最终 holdout：面板完整性仍为 INCOMPLETE（P0-4）；2026-08-10 起连续 97 个运行日没有盲测下单记录
+  （至 11-24 上游无数据，11-25 起 S1 失败连带三个候选）。修复随 Cycle 33 第二批合入，是否恢复以 `health.json` 的逐候选状态为准。
 - “生产 FT-Transformer”只是历史产物（前视宇宙 + 被证伪面板 + likely_overfit）。
 
 ## P0 — 数据与裁决的可信度 / Unblock
 
 1. **FRESH 盲测管道。** ST 证据（ENG_ST31）、日历（至 2027-12-31）、逐候选隔离与退市整理期规则已就位；规则与偏离见
-   EXPERIMENT_LEDGER 的 D-F1 至 D-F3。未完成：
+   EXPERIMENT_LEDGER 的 D-F1 至 D-F4。未完成：
    - **待项目所有者决定**：窗内涨跌停标志重算（舍入 155 行，按错误涨跌幅写入 575 行；`scripts/recompute_limit_flags.py`，DATA.md §5）。
-     审计员复算：只改舍入不改变任何一天的目标；连同涨跌幅只改变 S1 的 1 天（2026-07-01）。
+     独立审计员 2026-12-23 用现有分数在副本上重算目标持仓（无留档产物）：只改舍入不改变任何一天；连同涨跌幅只改变 S1 的 1 天（2026-07-01）。
    - 06:00 链对 `www.szse.cn` 单点依赖：深市 ST 登记刷新失败一次，当天就没有新行情（2026-12-23 发生）。需要当天稍后自动重试。
+   - 整理期证据的新鲜度只看登记表最新公告（任何类型）是否旧于 45 天，短于此的抓取中断看不见；应改为检查抓取标记的
+     `retrieved_at` 与 `complete`（`scripts/u0_st_announcements.py` 写入但没有读者）。
    - 每日深市监控若撤下沪/北行，需重新预注册。
 2. **让旧生产 blend 退出决策路径。** `configs/production_blend.json` 已标 `historical_unvalidated`，fresh_blind 仍用它打分。
    候选模型只在 r29 认证数据上重训。
 3. **v7 silver 面板 2026-05-19 前的 `is_st` 是当期快照广播（前视）。** 14.33M 行出处标签
    `tickflow:exchanges.get_instruments`：3,654 只中 0 只曾改变 `is_st`，231 只自 1999 起每行都是 ST；深市 2024 年 36,669 / 527,062 行与
    带日期证据不符。该标签不含拒绝标记，绕过数据集构建器的广播拒绝。动作：标签加入拒绝集，深市 2016+ 按证据重标，隔离用过它的研究结论。
-4. **FRESH 面板的剩余缺口（首次读取前必须解决或预先披露）。** 6 只 / 259 个缺口没有带日期 ST 证据（5 只沪市 05-19→07-24，
-   600636.SH 的退市整理期）；沪市 2026-05-19→07-24 的 70,217 行 ST 来自当期快照，可能剔除日后才变 ST 的名字，使收益偏高；
-   7 只从未出现、10 只因无 ST 值未回补。
+4. **FRESH 面板的缺口（首次读取前必须解决或预先披露）。** 截至 2026-12-23 08:00（`health.json`）：27 只 / 809 个无解释内部空洞、
+   3 只无证据停更、4 只供应商无数据、1 个交易日覆盖率 0.9932（要求 0.995）。已审计的修补（630 根）由 06:00 链写入，**当时尚未应用**；
+   应用后预计剩 6 只 / 259 个（5 只沪市 05-19→07-24，600636.SH 的退市整理期），它们的 bar 可得但没有带日期 ST 证据。
+   **沪市 2026-05-19→07-24 的 70,217 行 ST 来自当期快照**：可选池剔除、模拟器的 ST 买入拦截与 ±5%/±10% 涨跌停判定都用它；
+   出处标签只拦 v7 训练构建器，**不保护 FRESH**。可能剔除日后才变 ST 的名字，使收益偏高。
 5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH，早已存在）。** 下列入口会在隔离窗或 FRESH 窗上训练、排名或选择，
    修复前其产物不得用于任何选择：
    - `run-full-real-training-v7`（工作站任务）：折的终点是数据末日，随后按折结果选 Top-K；数据到 2026-12 时 4 折全在 FRESH 窗。
    - `train-alpha-v7`、`train-deep-alpha-v7`；`--test-end` 调后时的 `train-v8-deep`；`synthesize-factors-v7 --legacy-ga`。
-   - `scripts/run_factor_research_cycle.py` 与 `_governed`（终点默认当天）、`scripts/evaluate_factor_library_v7.py`、
+   - `scripts/run_factor_research_cycle.py` 与 `_governed`（终点默认当天）、`scripts/evaluate_factor_library_v7.py`（仅当面板起点偏晚）、
      `scripts/intraday_dot_ev_backtest.py`（工作站任务，默认 2025-09-01→2026-06-12）、`scripts/eval_fundflow_daily_factor.py`、
      `scripts/intraday_dot_ev_fundflow_monitor.py`（满 25 天后在 FRESH 窗训练；目前 1 天）。
    修法：统一用 `backtest.quarantine.clean_label_mask`，并用“改写隔离窗价格、结果逐位不变”的测试守住。
@@ -49,7 +53,7 @@
 
 1. **E1 类组合的成本后检验：已完成，FAIL（2026-11-27；独立审计 2026-12-22）。** 净超额 +2.26 pp，95% CI [−6.9, +10.6]；检验力只够发现
    约 12–15 pp 以上的超额 ⇒ **无法判定**，不是“没有 edge”。按预注册停止日频量价 long-only 方向，转向低换手的基本面数据；
-   瓶颈是换手成本（16.4 pp/年）。基本面的预注册草案与原始公告数据在 `cycle33/fund-prereg`、`cycle33/pit-fundamentals` 分支，未合入。
+   瓶颈是换手成本（16.4 pp/年）；更慢的组合构造须另行预注册。基本面的预注册草案与原始公告数据在 `cycle33/fund-prereg`、`cycle33/pit-fundamentals` 分支，未合入。
 2. **统一标签口径为 delay-1。** `build-labels-v7` 的 delay-0 使短周期 IC 虚增最多 53%；口径戳与拒绝混用已完成（DATA.md §1）。
    剩余：用 delay-1 重建尚在使用的 v7 delay-0 产物。
 3. **收敛重复实现并做一次预注册重基线。** 交易成本 5 份（佣金 3.0 vs 2.5 bps；冲击系数相差 100×）、
@@ -72,7 +76,9 @@
    Stage-4 `ExperimentLedger`（无 CLI 调用方）与 `TrialLedger` 待统一；台账被截断或删除后仍能校验通过（计数可下降），需要外部高水位标记；
    RD-Agent `begin_run(planned_trials=0)` 并发时不预留，存在竞态。
 5. **退役 v7 银层面板。** 约 89 处引用改为经 `quant_paths` 的单一常量指向 U0/r29，随后归档。
-6. **重叠标签 IC 的 t 值**已改用非重叠 cohort，筛选用 |t| ≥ 3（校准见 RESEARCH §2）。未决（会改变门的数字，需预注册 + 重基线）：
+6. **重叠标签 IC 的 t 值**已改用非重叠 cohort，筛选用 |t| ≥ 3。零假设校准（AR(1) φ=0.98 因子、600 面板 × 750 日 × 50 名）：|t|>1.96 的拒绝率
+   h=5 HAC 7.7% vs 非重叠 3.2%，h=20 HAC 11.8% vs 3.3%；非重叠 |t| ≥ 3 为 0.17%。标签期限无法推断时非重叠 t 为 NaN，
+   `lifecycle` 的 validated 不可达（有意 fail-closed）。未决（会改变门的数字，需预注册 + 重基线）：
    RD-Agent 门 `factor_synthesis._nonoverlapping_ic_tstat` 先删未定义日再分 cohort（后续日串入相邻 cohort），且无合格 cohort 时以 0.0
    代替 NaN；`information_coefficient` 在整日无行时同样串组，有交易所日历时应先 reindex。
    注意：因子或收益本身有持续性时，非重叠 t 仍会过大，不得当作 N(0,1) 喂给 p 值或 DSR。
@@ -80,12 +86,12 @@
    对可成交限价的名义金额留容差（直接改限价会让恰好 10% 权重的订单被单票上限拒绝）。
 8. **E2（非线性设定消融）：随 P1-1 的 FAIL 搁置**（同一日频量价方向）。原计划在 P1-1 之后、按修订后的预注册（加入 rank 目标线性对照、选择折延长到 2019）。
 9. **把未测量当作正常值的默认值，单独预注册一轮再改**（会改变数字；按影响排序，2026-12-23 审计）：
-   - `data/v7_dataset_builder.py:166`：未知 ST 按 10% 涨跌幅处理，+5% 涨停日读作可买（已复现，**唯一影响在用路径的一处**）。
-   - 只在默认关闭或无人运行的路径：`universe/filters.py:357`（缺 ST 当非 ST）、`fundamental/market_valuation.py:35`、
-     `fundamental/forensic_accounting.py:70`（跨日期排名，含前视）。
-   - 只在已停用的实盘路径或对账回放：`risk/risk_gate.py:298,348`、`quant_math/ashare.py:174`、`streaming/matching.py:139`、
-     `backtest/engine.py:821`。
-   - 只在做T 路径：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
+   - `data/v7_dataset_builder.py`：未知 ST 填 False，按 10% 涨跌幅处理，+5% 涨停日读作可买（已复现，**唯一影响训练数据的一处**）。
+   - 只在默认关闭或无人运行的路径：缺 ST 当非 ST（`training/v7_experiment.py` 的 ST 过滤、`universe/filters.py`）；
+     `fundamental/market_valuation.py` 的 PEG 用增长率绝对值；`forensic_accounting.fraud_risk_composite` 跨日期排名，含前视。
+   - 只在已停用的实盘路径或对账回放：缺停牌/退市字段当可交易（`risk/risk_gate.py`、`quant_math/ashare.py::is_tradable`、
+     `streaming/matching.py::_try_fill`）；`backtest/engine.py` 无委托时 `fill_ratio` 记 1.0。
+   - 只在做T 路径（`research-intraday-t-trading` 是工作站任务）：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
 
 ## P2 — 工程 / Engineering
 
@@ -95,7 +101,7 @@
 4. 单一证券主表加载器（现有 4 份，8 个 U0 脚本读的是没有退市日期的那份）；北交所单位错误簇隔离；
    行业图改为 PIT（带日期申万一级行业已发布，见 DATA.md；现有消费方尚未切换）。
 5. UI：选择运行（selection runs）没有生产者（最后一个命令已在 Cycle 33 删除），相关页面与 `adapters/selection.py` 要么接上要么删除；模型 → 回测 → 纸面的跳转；
-   约 7.9K 行遗留全局 CSS 逐类清理。
+   约 7.9K 行遗留全局 CSS 逐类清理；market_playbooks v1/v2/v3 合并。
 6. cron：删除从未运行的做T 资金流行与空转的回填行（用户 crontab）；决定 stage10 去留。
 7. `runtime/` 约 40 GB 可再生/过期数据的清理清单（需用户批准，见归档目录）。
 8. 清理 76 个非祖先远程分支（需用户执行）。
