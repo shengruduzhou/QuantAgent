@@ -26,6 +26,7 @@ Cron (documented, install manually or via --install-cron):
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -540,6 +541,10 @@ def main() -> int:
     t0 = time.time()
     os.chdir(REPO)  # cron-safe: all repo-relative paths resolve regardless of caller cwd
     ensure_tree()
+    # Cron, the morning chain and both guards start this script. A second run waits:
+    # two at once would write the same files and give two ledger records one parent.
+    run_lock = open(ROOT / ".daily_run.lock", "w")  # noqa: SIM115 - held until the process ends
+    fcntl.flock(run_lock, fcntl.LOCK_EX)
     get_key()  # ensure key exists with 600 before any performance is produced
     ledger_head()  # a damaged ledger stops the run before it publishes anything
     today = datetime.now().strftime("%Y-%m-%d")
