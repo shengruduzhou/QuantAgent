@@ -85,10 +85,13 @@ def is_enabled() -> bool:
     except (OSError, ValueError):
         return False
     return (config.get("enabled") is True and config.get("registration") == rule.REGISTRATION
-            and bool(str(config.get("decision") or "").strip()))
+            and isinstance(config.get("decision"), str) and bool(config["decision"].strip()))
 
 
 def journal() -> pd.DataFrame:
+    """Every row ever published. ``LAST_READ`` is only written after a journal."""
+    if LAST_READ.exists() and not JOURNAL.exists():
+        raise Refused("the journal of the published rows is gone")
     return pd.read_parquet(JOURNAL) if JOURNAL.exists() else pd.DataFrame()
 
 
@@ -293,14 +296,14 @@ def _publish(facts: dict) -> None:
     _replace(staged, lambda p: evidence.to_parquet(p, index=False))
     load_historical_st_evidence(staged)                    # refuses overlapping or late rows
     facts["seed_coverage"] = st31._seed_coverage(staged, as_of)
+    # In this order a stop at any point is safe: a row nobody recorded is never in force,
+    # and a manifest that names the backup makes the next `begin` restore the old table.
+    _replace(JOURNAL, lambda p: extended.to_parquet(p, index=False))
     for path in (EVIDENCE, MANIFEST):
         _replace(LAST_READ / path.name, lambda p, path=path: shutil.copyfile(path, p))
     manifest["pit_evidence"] |= {"rows": int(len(evidence)), "symbols": int(evidence["symbol"].nunique())}
     manifest["sz_backup"] = {"registration": rule.REGISTRATION, "state": "IN_USE", **facts, "last_read_sha256": {
         path.name: sha256_file(LAST_READ / path.name) for path in (EVIDENCE, MANIFEST)}}
-    # In this order a stop at any point is safe: a row nobody recorded is never in force,
-    # and a manifest that names the backup makes the next `begin` restore the old table.
-    _replace(JOURNAL, lambda p: extended.to_parquet(p, index=False))
     _replace(MANIFEST, lambda p: p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, default=str)))
     os.replace(staged, EVIDENCE)
 
@@ -366,8 +369,9 @@ def cmd_correct_panel(args) -> int:
     summary = {"wrong_rows": _listing(wrong), "still_wrong_in_panel": _listing(held)}
     if args.output and len(held):
         target = Path(args.output).resolve()
-        if target.exists() or cu.PANEL.parent.resolve() in target.parents:
-            raise SystemExit(f"refusing {target}: write a new file outside the live panel's folder")
+        if target.exists() or cu.PANEL.parent.resolve() in target.parents or cu.PANEL.is_symlink():
+            raise SystemExit(f"refusing {target}: write a new file outside the live panel's folder, "
+                             f"and {cu.PANEL} may not be a link")
         source_sha, start = sha256_file(cu.PANEL), held["trade_date"].min()
         keyed = read_from(cu.PANEL, start).set_index(["symbol", "trade_date"])
         where = pd.MultiIndex.from_frame(held[["symbol", "trade_date"]])

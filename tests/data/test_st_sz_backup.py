@@ -378,9 +378,13 @@ def test_without_the_backup_no_market_is_covered_and_with_it_all_are(market):
     assert not book[["source", "source_endpoint", "retrieved_at", "available_at"]].isna().any().any()
     manifest = json.loads(market.cmd.MANIFEST.read_text())
     assert manifest["sz_backup"]["session_number"] == 2 and manifest["sz_backup"]["rows"] == 12
+    market.cmd.JOURNAL.unlink()                            # with it a wrong row would be forgotten
+    _refused(market, "the journal of the published rows is gone")
 
 
-@pytest.mark.parametrize("change", [{"enabled": False}, {"registration": "ENG_ST34"}, {"decision": " "}])
+@pytest.mark.parametrize("change", [
+    {"enabled": False}, {"enabled": "true"}, {"registration": "ENG_ST34"}, {"decision": " "},
+    {"decision": True}, {"decision": ["the owner"]}, {"decision": 1}])
 def test_the_switch_needs_this_registration_and_a_named_decision(market, change):
     assert market.cmd.cmd_enabled(None) == 0
     market.switch(**{"enabled": True, **change})
@@ -626,7 +630,14 @@ def test_one_difference_is_listed_corrected_and_ends_the_backup(market, monkeypa
     monkeypatch.setattr(cu, "PANEL", live)
     with pytest.raises(SystemExit, match="outside the live panel"):
         market.cmd.cmd_correct_panel(argparse.Namespace(output=str(live.parent / "new.parquet")))
-    fixed = tmp_path / "fixed.parquet"
+    fixed, link = tmp_path / "fixed.parquet", tmp_path / "linked/market_panel.parquet"
+    link.parent.mkdir()
+    link.symlink_to(live)                                                   # its folder is not the panel's
+    monkeypatch.setattr(cu, "PANEL", link)
+    for name in (str(live.parent / "new.parquet"), str(fixed)):
+        with pytest.raises(SystemExit, match="may not be a link"):
+            market.cmd.cmd_correct_panel(argparse.Namespace(output=name))
+    monkeypatch.setattr(cu, "PANEL", live)
     assert market.cmd.cmd_correct_panel(argparse.Namespace(output=str(fixed))) == 0
     after = pd.read_parquet(fixed)
     assert after.loc[after["is_st"], ["symbol", "trade_date"]].to_numpy().tolist() == [
@@ -673,7 +684,9 @@ def test_a_read_that_lost_changes_judges_nothing(market):
 
 # --- the health record --------------------------------------------------------
 
-def test_the_health_record_shows_every_state_of_the_backup(market, monkeypatch, tmp_path):
+@pytest.fixture()
+def seen(market, monkeypatch, tmp_path):
+    """The health record's words on the ST register at a given China time."""
     health = importlib.import_module("fresh_blind_healthcheck")
     panel = tmp_path / "panel.parquet"
     pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [_day("2026-12-23")],
@@ -683,32 +696,74 @@ def test_the_health_record_shows_every_state_of_the_backup(market, monkeypatch, 
     for name, value in {"PIT": market.pit, "PANEL": panel, "REPO": tmp_path}.items():
         monkeypatch.setattr(health, name, value)
 
-    def seen(now):
+    def look(now):
         one = health.st_register_check(pd.Timestamp(now, tz="Asia/Shanghai"))
         return one["status"], " ".join(one["detail"])
+    look.panel = panel
+    return look
+
+
+def test_the_health_record_shows_every_state_of_the_backup(market, seen):
     assert seen("2026-12-22 18:00") == ("OK", "")
     assert seen("2026-12-23 18:00") == ("WARN", "SZSE_REGISTER_NOT_READ since 2026-12-22")
     market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
     assert market.publish() == 0
     status, words = seen("2026-12-24 08:00")
     assert status == "WARN" and "ST_BACKUP_IN_USE 2 of 10 sessions" in words
+    kept = market.cmd.JOURNAL.read_bytes()
+    for content in (None, "short"):                        # rows in force that nobody can compare later
+        market.cmd.JOURNAL.unlink()
+        if content:
+            pd.read_parquet(pd.io.common.BytesIO(kept)).iloc[1:].to_parquet(market.cmd.JOURNAL)
+        status, words = seen("2026-12-24 08:00")
+        assert status == "FAIL" and f"ST_BACKUP_JOURNAL holds {11 if content else 0} of the 12 rows" in words
+        market.cmd.JOURNAL.write_bytes(kept)
     market.now = pd.Timestamp("2026-12-24T21:05:00+00:00")
     assert market.publish() == 3
+    status, words = seen("2026-12-25 08:00")
+    assert status == "FAIL" and "ST_BACKUP_NOT_IN_FORCE 12" in words
     later = json.loads(market.cmd.STATUS.read_text()) | {"at": "2099-01-01T00:00:00+00:00"}
     market.cmd.STATUS.write_text(json.dumps(later))
-    status, words = seen("2026-12-25 08:00")
-    assert status == "FAIL" and "ST_BACKUP_REFUSED" in words
+    assert "ST_BACKUP_REFUSED" in seen("2026-12-25 08:00")[1]
     market.read_register("20261225", "2026-12-24T21:00:30+00:00",
                          extra=[("000002", "2026-12-23", "万科", "ST万科")])
     market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24", names={"000002.SZ": "ST万科"})
     market.st31.cmd_publish(argparse.Namespace(as_of=None))
-    assert "ST_BACKUP_NOT_COMPARED" in seen("2026-12-25 08:00")[1]
+    status, words = seen("2026-12-25 08:00")
+    assert status == "FAIL" and "ST_BACKUP_NOT_COMPARED 12 rows up to 2026-12-23" in words
     assert market.cmd.cmd_reconcile(None) == 0
     status, words = seen("2026-12-25 08:00")
     assert (status, words) == ("FAIL", "ST_BACKUP_WRONG_ROW 000002.SZ 2026-12-23 still in the panel")
     pd.DataFrame({"symbol": ["000002.SZ"], "trade_date": [_day("2026-12-23")],
-                  "is_st": [True]}).to_parquet(panel)
+                  "is_st": [True]}).to_parquet(seen.panel)
     status, words = seen("2026-12-25 08:00")
     assert status == "WARN" and "ST_BACKUP_ENDED" in words
     market.cmd.MANIFEST.unlink()
     assert seen("2026-12-25 08:00")[0] == "FAIL"
+
+
+def test_the_health_record_keeps_two_interruptions_apart(market, seen):
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    assert market.publish() == 0
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00")             # read, but never compared
+    market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24")
+    market.st31.cmd_publish(argparse.Namespace(as_of=None))
+    # the backup in use again beside them: rows of 12-25, as an earlier version could write
+    book, manifest = market.journal(), json.loads(market.cmd.MANIFEST.read_text())
+    pd.concat([book, book.iloc[:6].assign(trade_date=_day("2026-12-25"))]).to_parquet(market.cmd.JOURNAL)
+    market.cmd.MANIFEST.write_text(json.dumps(manifest | {"sz_backup": {"rows": 6}}))
+    status, words = seen("2026-12-28 08:00")
+    assert status == "FAIL" and "ST_BACKUP_NOT_COMPARED 12 rows up to 2026-12-23" in words
+    assert "ST_BACKUP_IN_USE 1 of 10 sessions" in words
+
+
+def test_the_health_record_shows_a_read_that_lost_changes(market, seen):
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23")
+    assert market.publish() == 0
+    market.read_register("20261224", "2026-12-23T22:00:30+00:00", extra=[("000002", "2026-12-18", "万科", "万科A")])
+    market.read_register("20261225", "2026-12-24T21:00:30+00:00")
+    market.st31.cmd_publish(argparse.Namespace(as_of=None))
+    market.now = pd.Timestamp("2099-01-01T00:00:00+00:00")                    # after the manifest of this test run
+    assert market.cmd.cmd_reconcile(None) == 3
+    status, words = seen("2026-12-25 08:00")
+    assert status == "FAIL" and "ST_BACKUP_READ_INCOMPLETE the new read lacks 1 changes" in words

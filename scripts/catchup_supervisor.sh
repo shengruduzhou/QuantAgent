@@ -47,21 +47,26 @@ ST_LOG=runtime/data/u0/pit/_st_announcements/refresh.log
 ST_RETRY_WAIT=${ST_RETRY_WAIT:-1800}
 ST_DEADLINE=${ST_DEADLINE:-9000}   # seconds after the start of this script
 ST_ATTEMPT_MIN=600                 # a normal refresh takes ~7 minutes
+# ENG_ST33, off unless configs/st_sz_backup.json turns it on: if the Shenzhen register stays
+# silent, one last attempt may use the forward register, for at most ten sessions. Its
+# time is taken from the ordinary attempts, so that it too ends by ST_DEADLINE.
+unset ST_SZ_BACKUP                 # only that last attempt may carry it
+ST_BACKUP_TIME=0
+$PY scripts/u0_st_sz_backup.py enabled && ST_BACKUP_TIME=1500
+ST_LAST=$((ST_DEADLINE - ST_BACKUP_TIME))
 while :; do
-  timeout $((ST_DEADLINE - SECONDS)) bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
+  timeout $((ST_LAST - SECONDS)) bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
   rc=$?
   [ $rc -eq 0 ] && break
-  if [ $rc -ne 75 ] || [ $((SECONDS + ST_RETRY_WAIT + ST_ATTEMPT_MIN)) -gt "$ST_DEADLINE" ]; then
+  if [ $rc -ne 75 ] || [ $((SECONDS + ST_RETRY_WAIT + ST_ATTEMPT_MIN)) -gt "$ST_LAST" ]; then
     echo "ST register refresh FAILED rc=$rc (see $ST_LOG) -- continuing with the last published table"
     break
   fi
   echo "ST register refresh: a source did not answer $(date -Is) (see $ST_LOG) -- asking again in ${ST_RETRY_WAIT}s"
   sleep "$ST_RETRY_WAIT" 9>&-       # or the sleep would keep the lock of a run that was killed
 done
-# ENG_ST33 (off unless configs/st_sz_backup.json turns it on): when the Shenzhen register
-# stayed silent, one last attempt may use the forward register for up to ten sessions.
-if [ $rc -eq 75 ] && $PY scripts/u0_st_sz_backup.py enabled; then
-  ST_SZ_BACKUP=1 timeout 1500 bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
+if [ $rc -eq 75 ] && [ "$ST_BACKUP_TIME" -gt 0 ]; then
+  ST_SZ_BACKUP=1 timeout $((ST_DEADLINE - SECONDS)) bash scripts/u0_st_register_refresh.sh >> "$ST_LOG" 2>&1
   echo "ST register refresh, backup allowed: rc=$? (see $ST_LOG)"
 fi
 

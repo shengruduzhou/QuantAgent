@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -443,9 +444,22 @@ def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, faili
 def test_the_backup_gets_one_last_attempt_only_when_switched_on(tmp_path, code, off, attempts) -> None:
     refresh = f'echo "${{ST_SZ_BACKUP:-0}}" >> refreshes\n[ "${{ST_SZ_BACKUP:-0}}" = 1 ] || exit {code}\n'
     done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
-                              ST_RETRY_WAIT="0", ST_DEADLINE="1", BACKUP_OFF=off)
+                              ST_RETRY_WAIT="0", ST_DEADLINE="1520" if off == "0" else "20", BACKUP_OFF=off,
+                              ST_SZ_BACKUP="1")            # left over in somebody's shell: ignored
     assert done.returncode == 0 and (tmp_path / "refreshes").read_text().split() == attempts
     assert ("backup allowed: rc=0" in log) == (attempts == ["0", "1"])
+
+
+def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) -> None:
+    """The day's prices take seven hours; 1500 seconds of the deadline are kept for the backup."""
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin/timeout"
+    stub.write_text('#!/bin/bash\ncase "$*" in *register_refresh*) echo "$1" >> limits ;; esac\nshift\nexec "$@"\n')
+    stub.chmod(0o755)
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 2\nexit 75\n", ST_RETRY_WAIT="0",
+                              ST_DEADLINE="1530", BACKUP_OFF="0", PATH=f"{tmp_path}/bin:{os.environ['PATH']}")
+    ordinary, backup = map(int, (tmp_path / "limits").read_text().split())
+    assert done.returncode == 0 and 0 < ordinary <= 30 and 1500 <= backup <= 1528
 
 
 @pytest.mark.parametrize(("failing", "allowed", "code", "last"), [
