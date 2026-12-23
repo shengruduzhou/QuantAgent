@@ -120,18 +120,21 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   2026-12-22 有 6 只的股本在 18:03 与 23:40 之间改变。读取者用 `eod_snapshot.known_at(frame, 决策时刻)`，不按 `trade_date` 连接。
 - **昨收**须等于涨跌停价的中点（差 ≤ 0.01 元）：不符者以 `SUSPECT` 发布并使当日对账不通过；无涨跌停价者列入
   `limits_unchecked`，对账时改与 TickFlow 上一根有成交的收盘价比较，不等为不通过，无可比者当日不算全量。
-  两家涨跌停价一致本身**不能**证明昨收正确（ENG_EOD2 的缺口）。
-- **对账**：`docs/research/preregistrations/ENG_EOD4_preregistration.md`（取代 ENG_EOD3）：连续 20 个交易日全量通过才
+  两家涨跌停价一致本身**不能**证明昨收正确。
+- **对账**：`docs/research/preregistrations/ENG_EOD4_preregistration.md`：连续 20 个交易日全量通过才
   `ACCEPTED`，其后任一日不通过或缺日立即终止。状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同（`u0_eod_snapshot.py status`）。
   其后补取的证券会改变重新对账的结果，因此同一日后来的全量通过取代先前的通过；不通过永久有效。
   即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，
   并逐只写 `SourceBoundary`。20 日全过只说明日失败率 < 13.9%，且一致只证明忠实复制，不证明两家共同的上游正确。
   `status` 另给出最近一次对账的交易日；落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。
-  **上市首日**：TickFlow 清单要到下一交易日 05:00 CST 才列出新股，当晚的采集无从得知。收盘清单注明当日上市、TickFlow 此前无成交、
-  采集也没有问过的证券列入 `first_day_only_in_tickflow`，不算不通过；面板的首日 K 线取自 TickFlow。其余只有 TickFlow 有的一律不通过。
-  **起算日**：2026-12-22 永远不可能是全量日（收盘后至 12-23 09:00 CST 之间没有取得标的清单）。2026-12-23 只是最早可能的起点：
-  还需要 12-24 09:00 CST 之前取得的清单，以及深交所停牌登记读到 12-23 当日；该登记现有九个月未读，每次运行读三个月，
+  **上市首日**：TickFlow 清单要到下一交易日 05:00 CST 才列出新股，当晚的采集无从得知，当晚取得的清单也不算收盘清单。
+  收盘清单（次日 05:00–09:00 CST）注明当日上市、TickFlow 此前无成交、采集也没有问过的证券列入 `first_day_only_in_tickflow`，不算不通过；面板的首日 K 线取自 TickFlow。其余只有 TickFlow 有的一律不通过。
+  上市日为该日而未取 K 线的证券使当日不算全量。`reconcile` 每次运行都在台账留一行，拒绝对账也留理由（`status` 的 `not_judged`）。
+  **起算日**：2026-12-22 永远不可能是全量日（12-23 05:00–09:00 CST 之间没有取得标的清单）。2026-12-23 只是最早可能的起点：
+  还需要 12-24 05:00–09:00 CST 取得的清单，以及深交所停牌登记读到 12-23 当日；该登记现有九个月未读，每次运行读三个月，
   读到之前任何一日都不是全量，读到之后可重新对账补上。
+  还需要每只证券的 TickFlow K 线：约 5,600 只，每分钟 8 个请求，约 12 小时（工作日让出时段另计）；一次取数覆盖到其截止日，
+  期间已采集的各交易日都可用同一份对账，不必逐日重取。
   台账中有写了一半或不是对账记录的行时状态为 `LEDGER_DAMAGED`（退出码 5），任何交易日都不准入，直到人工核对修复；程序不改写该行。
 - **健康记录**：`eod_snapshot` 检查列出最近五个交易日中缺失的快照与拒绝原因（WARN；错过的收盘无法补采）。
 - **U0 续接**：`scripts/u0_extend_panel.py fetch|assemble`，TickFlow 每只一个请求、所有窗口合计 ≤ 8 次/分钟（全局锁）、
