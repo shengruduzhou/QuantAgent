@@ -176,6 +176,13 @@ def test_gate3_counts_corrections_after_the_signal_and_up_to_the_last_day(early,
     assert out["any"]["name_months"] == counted
 
 
+@pytest.mark.parametrize("day, counted", [("2024-12-30", 3), ("2024-12-31", 2)])
+def test_gate3_window_ends_on_the_same_day_of_the_last_month_inclusive(early, monkeypatch, day, counted):
+    monkeypatch.setattr(G, "WINDOW_MONTHS", 3)                # signals 2024-09-30, 10-31, 11-29, 12-31, 2025-01-31
+    b, _ = books(0.0)
+    assert G.gate3_missingness(M, b, pd.DataFrame([event(M.symbols[119], day)]))["any"]["name_months"] == counted
+
+
 # -- gate 5 ----------------------------------------------------------------------
 
 def statements():

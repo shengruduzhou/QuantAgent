@@ -34,7 +34,7 @@ g = np.random.default_rng(5); market = g.normal(0, .01, len(days)); extra = g.no
 nav = pd.Series(float(cash) * np.exp(np.cumsum(market + extra)), days, name="nav")
 if crash == "dates" and which == "s": nav = nav.drop(days[7])
 nav.to_frame().to_parquet(out + "/nav.parquet")
-sys.stdout.flush(); os._exit(0)
+sys.stdout.flush(); os._exit(7 if crash == which + "late" else 0)
 '''.replace("{secret}", SECRET)
 
 
@@ -115,6 +115,14 @@ def test_a_crashing_child_leaks_nothing_and_opens_nothing(bench, capfd, crash):
     assert not (bench.out / "sealed/attempt1/OPENED").exists() and not (bench.out / "verdict.json").exists()
     assert "123456789" in (bench.out / "sealed/attempt1" / {"s": "strategy", "b": "benchmark"}[crash] / "log.txt").read_text()
     assert [k[0] for k in bench.kinds()[-2:]] == ["start", "attempt"]                                 # the trial is counted
+
+
+@pytest.mark.parametrize("crash", ["slate", "blate"])
+def test_navs_of_a_child_that_failed_after_writing_them_are_not_read(bench, capfd, crash):
+    bench.ready().crash = crash
+    bench("run", expect=4)
+    out = capfd.readouterr().out
+    assert "exit code 7" in out and "G0" not in out and "g0" not in [k[0] for k in bench.kinds()]
 
 
 def test_g0_failing_on_the_navs_prints_no_number_of_theirs(bench, capfd, monkeypatch):
