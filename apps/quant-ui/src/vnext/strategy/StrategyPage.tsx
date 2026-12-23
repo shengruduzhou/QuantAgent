@@ -19,7 +19,7 @@ const NEW = "";
 
 /** Archiving keeps the record; deleting what the runs wrote is a separate, explicit choice. */
 function Archive({ strategy, onArchived }: { strategy: StrategyManifestSummary; onArchived: (outcome: string) => void }): JSX.Element {
-  const [asking, setAsking] = useState(false);
+  const [step, setStep] = useState<"" | "asked" | "kept">("");
   const [outputs, setOutputs] = useState(false);
   const [error, setError] = useState("");
   const archive = async (): Promise<void> => {
@@ -30,13 +30,13 @@ function Archive({ strategy, onArchived }: { strategy: StrategyManifestSummary; 
       setError(reason instanceof Error ? reason.message : "归档没有完成");
     }
   };
-  if (!asking) return <button type="button" className="atlas-action" onClick={() => setAsking(true)}>归档</button>;
+  if (step !== "asked") return <button type="button" className="atlas-action" autoFocus={step === "kept"} onClick={() => setStep("asked")}>归档</button>;
   return (
     <>
       <p>归档后，策略和它的运行不再出现在这里和“研究运行”。记录留在 <code>runtime/archives/strategies</code>。</p>
       {strategy.runCount ? <label className="atlas-check"><input type="checkbox" checked={outputs} onChange={(event) => setOutputs(event.target.checked)} />同时删除 {strategy.runCount} 次运行写出的文件，不能恢复</label> : null}
       <button type="button" className="atlas-action" data-variant="danger" onClick={archive}>{outputs ? "归档并删除文件" : "确认归档"}</button>
-      <button type="button" className="atlas-action" onClick={() => setAsking(false)}>取消</button>
+      <button type="button" className="atlas-action" autoFocus onClick={() => setStep("kept")}>取消</button>
       {error ? <p className="job-note" role="alert">{error}</p> : null}
     </>
   );

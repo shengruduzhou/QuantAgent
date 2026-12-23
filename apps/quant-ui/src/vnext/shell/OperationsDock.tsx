@@ -43,7 +43,7 @@ function JobStatus({ job }: { job: JobSummary }): JSX.Element {
 
 function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected: boolean; select: () => void; openPath: (path: string) => void }): JSX.Element {
   const queryClient = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
+  const [removal, setRemoval] = useState<"" | "asked" | "kept">("");
   const [error, setError] = useState("");
   const remove = async (outputs: boolean): Promise<void> => {
     setError("");
@@ -66,18 +66,19 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
         <JobStatus job={job} />
         <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{[chinaTime(job.createdAt), ...(active ? [stage, jobProgress(job)] : [reason, took])].filter(Boolean).join(" · ")}</small></span>
       </button>
-      {confirming ? (
-        <div className="dock-job-actions" role="group" aria-label="确认删除">
+      {/* Two keys, so that neither set of buttons takes over an element, and the focus, of the other. */}
+      {removal === "asked" ? (
+        <div key="confirm" className="dock-job-actions" role="group" aria-label="确认删除">
           <span>删除后不能恢复。{job.canDeleteOutputs ? <>结果文件在 <code>{job.outputPaths.at(-1)}</code>。</> : "它写出的文件留在服务器上。"}</span>
           <button type="button" className="atlas-action" data-variant={job.canDeleteOutputs ? undefined : "danger"} onClick={() => void remove(false)}>只删记录</button>
           {job.canDeleteOutputs ? <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove(true)}>连文件一起删</button> : null}
-          <button type="button" className="atlas-action" onClick={() => setConfirming(false)}>保留</button>
+          <button type="button" className="atlas-action" autoFocus onClick={() => setRemoval("kept")}>保留</button>
         </div>
       ) : (
-        <div className="dock-job-actions">
+        <div key="actions" className="dock-job-actions">
           <JobControls job={job} />
           {results ? <button type="button" className="atlas-action" onClick={() => openPath(results)}>查看结果</button> : null}
-          {active ? null : <button type="button" className="atlas-action" onClick={() => setConfirming(true)}>删除</button>}
+          {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>删除</button>}
         </div>
       )}
       {error ? <p className="job-note" role="alert">{error}</p> : null}

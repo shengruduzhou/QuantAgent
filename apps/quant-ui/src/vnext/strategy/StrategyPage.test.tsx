@@ -229,6 +229,10 @@ test("a refused launch gives the server's reasons", async () => {
 test("archiving asks first, and deletes run files only when told to", async () => {
   const calls = open({ saved: [SAVED], path: "/strategy?strategy=alpha-one" });
   fireEvent.click(await screen.findByRole("button", { name: "归档" }));
+  expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
+  fireEvent.click(document.activeElement!);
+  expect(screen.getByRole("button", { name: "归档" })).toHaveFocus();
+  fireEvent.click(document.activeElement!);
   expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   fireEvent.click(screen.getByRole("checkbox", { name: /同时删除 1 次运行写出的文件/ }));
   fireEvent.click(screen.getByRole("button", { name: "归档并删除文件" }));

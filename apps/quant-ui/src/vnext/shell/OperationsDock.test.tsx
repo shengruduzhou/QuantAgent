@@ -61,6 +61,16 @@ test.each([["只删记录", false], ["连文件一起删", true]])("deleting ask
   expect(init?.method).toBe("DELETE");
 });
 
+test("Enter twice on 删除 deletes nothing: focus moves to 保留, and back", () => {
+  const calls = renderDock([job({ status: "failed", canDeleteOutputs: true })]);
+  screen.getByRole("button", { name: "删除" }).focus();
+  fireEvent.click(document.activeElement!);
+  expect(screen.getByRole("button", { name: "保留" })).toHaveFocus();
+  fireEvent.click(document.activeElement!);
+  expect(screen.getByRole("button", { name: "删除" })).toHaveFocus();
+  expect(calls).not.toHaveBeenCalled();
+});
+
 test("files that cannot be proven to be the job's are not offered for deletion", () => {
   renderDock([job({ status: "failed" })]);
   fireEvent.click(screen.getByRole("button", { name: "删除" }));

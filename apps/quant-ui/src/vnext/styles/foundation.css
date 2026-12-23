@@ -386,6 +386,8 @@
   .vnext-shell .atlas-split:has(> aside) { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
   .vnext-shell .atlas-split > aside:first-child { grid-area: 1 / 2; }
   .vnext-shell .atlas-split > aside:first-child + * { grid-area: 1 / 1; }
+  /* Nothing for the main column, such as a run that could not be carried out. */
+  .vnext-shell .atlas-split:has(> :empty) { display: block; }
 }
 
 .vnext-shell .atlas-stack {
