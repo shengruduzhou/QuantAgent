@@ -106,7 +106,7 @@ def test_a_result_goes_only_where_its_command_files_results(manager, command) ->
                 manager._normalize_parameters(spec, {key: place})
 
 
-@pytest.mark.parametrize("there", [SLICE, f"{SLICE}.manifest.json", f"{SLICE}/part.parquet"])
+@pytest.mark.parametrize("there", [SLICE, f"{SLICE}.manifest.json", f"{SLICE}/part.parquet", "runtime/exports/today"])
 def test_a_job_never_writes_over_what_is_already_there(manager, there) -> None:
     file = _write(manager, there, "somebody else's")
 

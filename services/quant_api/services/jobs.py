@@ -169,7 +169,10 @@ def _required_output_evidence(settings: ApiSettings, spec: dict[str, Any], param
 
 
 def _has_content(path: Path) -> bool:
-    return any(path.iterdir()) if path.is_dir() else path.exists()
+    """Whether something is there, or a file where a folder above it would have to be."""
+    if path.is_dir():
+        return any(path.iterdir())
+    return path.exists() or any(parent.is_file() for parent in path.parents)
 
 
 def _output_evidence_snapshot(
