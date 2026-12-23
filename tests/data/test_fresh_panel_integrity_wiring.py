@@ -8,6 +8,7 @@ import types
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -146,6 +147,7 @@ def test_partial_halt_refresh_counts_as_a_failed_job(monkeypatch) -> None:
 
 
 def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) -> None:
+    import fcntl
     import json
 
     daily = _load("fresh_blind_daily")
@@ -163,7 +165,12 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "INCOMPLETE",
         "integrity": {"status": "INCOMPLETE", "problems": ["INTERIOR_HOLES_UNEXPLAINED 41"]}})
-    monkeypatch.setattr(daily, "step_score", lambda: {"status": "OK"})
+
+    def score():
+        with open(root / ".daily_run.lock", "w") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)      # a second run has to wait
+        return {"status": "OK"}
+    monkeypatch.setattr(daily, "step_score", score)
     monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
