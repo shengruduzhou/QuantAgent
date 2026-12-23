@@ -166,13 +166,14 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
         "status": "INCOMPLETE",
         "integrity": {"status": "INCOMPLETE", "problems": ["INTERIOR_HOLES_UNEXPLAINED 41"]}})
 
-    def score():
+    def score(rescore):
+        assert rescore is True
         with open(root / ".daily_run.lock", "w") as other, pytest.raises(BlockingIOError):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)      # a second run has to wait
         return {"status": "OK"}
     monkeypatch.setattr(daily, "step_score", score)
     monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
-    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
+    monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py", "--rescore"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
     assert daily.main() == 1
     record = json.loads((root / "ledger.jsonl").read_text().strip().splitlines()[-1])
@@ -180,6 +181,30 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     assert record["panel_integrity_status"] == "INCOMPLETE"
     assert record["panel_integrity_problems"] == ["INTERIOR_HOLES_UNEXPLAINED 41"]
     assert record["order_generation_status"] == "OK"     # orders exist, flagged by the above
+
+
+def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(tmp_path, monkeypatch) -> None:
+    import json
+    import types
+
+    daily = _load("fresh_blind_daily")
+    monkeypatch.setattr(daily, "ROOT", tmp_path)
+    monkeypatch.setattr(daily, "CERT", tmp_path / "cert.json")
+    outputs = [tmp_path / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+    seen = []
+
+    def scorer(argv, **kwargs):
+        seen.append(([p.exists() for p in outputs], argv[argv.index("--start"):] if "--start" in argv else []))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(daily.subprocess, "run", scorer)
+    outputs[0].parent.mkdir()
+    for path in outputs:
+        path.write_text("old")
+    daily.CERT.write_text(json.dumps({"passes": False}))
+    assert daily.step_score(True)["status"] == "FIDELITY_CERT_FAILED" and all(p.exists() for p in outputs)
+    daily.CERT.write_text(json.dumps({"passes": True}))
+    assert daily.step_score()["status"] == daily.step_score(rescore=True)["status"] == "OK"
+    assert seen == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
 
 
 def test_remediation_timeout_is_recorded_not_raised(monkeypatch) -> None:
@@ -215,7 +240,7 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     monkeypatch.setattr(daily, "step_update_data", lambda dry: {"status": "OK"})
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "OK", "integrity": {"status": "COMPLETE", "problems": []}})
-    monkeypatch.setattr(daily, "step_score", lambda: {"status": "OK"})
+    monkeypatch.setattr(daily, "step_score", lambda rescore: {"status": "OK"})
     monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
