@@ -175,10 +175,11 @@ def test_adjusted_prices_uses_forward_adjust(fake_provider):
 
 
 def test_daily_ohlcv_is_raw_not_adjusted(fake_provider):
-    result = fake_provider.daily_ohlcv(
-        ProviderRequest("2024-01-02", "2024-01-31", ("600519.SH",))
-    )
-    assert result.frame["close"].iloc[3] == pytest.approx(12.0)
+    """One name goes through get, several through batch; both would be adjusted by default."""
+    for symbols in (("600519.SH",), ("600519.SH", "000001.SZ")):
+        frame = fake_provider.daily_ohlcv(ProviderRequest("2024-01-02", "2024-01-31", symbols)).frame
+        for symbol, own in frame.groupby("symbol"):
+            assert own["close"].iloc[3] == pytest.approx(12.0), symbol
 
 
 def test_daily_ohlcv_batch_gated_falls_back_to_per_symbol(monkeypatch):
@@ -192,6 +193,7 @@ def test_daily_ohlcv_batch_gated_falls_back_to_per_symbol(monkeypatch):
     )
     assert result.frame.shape[0] == 10
     assert set(result.frame["symbol"]) == {"600519.SH", "000001.SZ"}
+    assert result.frame["close"].max() == pytest.approx(12.0)
 
 
 def test_historical_tradability_fails_closed_without_dated_st_state(fake_provider):
