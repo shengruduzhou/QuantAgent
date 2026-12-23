@@ -622,6 +622,30 @@ def test_a_failed_request_refuses_even_a_complete_enough_session_and_the_next_ru
     assert script.load_published(SESSION)[0]["symbol"].eq("600519.SH").any()
 
 
+def test_a_request_that_trickles_or_crashes_does_not_hold_the_evening(script, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(eod, "MAX_REQUEST_SECONDS", 0.5)
+    monkeypatch.setattr(eod, "BATCH_SIZE", 10)
+    vendor, release, turn = Vendor(), threading.Event(), []
+    answer = vendor.get
+
+    def get(url, **kwargs):
+        turn.append(url)
+        if len(turn) == 2:
+            release.wait(10)                                        # one byte now and then
+        if len(turn) == 3:
+            raise RuntimeError("codec")
+        return answer(url, **kwargs)
+
+    vendor.get = get
+    _online(script, monkeypatch, vendor)
+    assert run(script, monkeypatch, "capture", "--allow-network") == 0
+    release.set()
+    healed = json.loads((script._root() / "published/2026-12-22/manifest.json").read_text())["universe"]["healed_requests"]
+    assert "no complete answer after 0 s" in healed[0] and "RuntimeError: codec" in healed[1]
+
+
 def test_a_vendor_that_never_answers_leaves_a_record(script, monkeypatch):
     _online(script, monkeypatch, Vendor(*["fail"] * 9))
     assert run(script, monkeypatch, "capture", "--allow-network") == 4

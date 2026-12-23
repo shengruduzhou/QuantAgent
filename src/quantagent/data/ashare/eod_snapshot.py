@@ -27,6 +27,7 @@ What this module refuses to assume (all measured on the 2026-12-22 payload):
 from __future__ import annotations
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
@@ -36,7 +37,7 @@ import pandas as pd
 
 from quantagent.data.ashare import contracts
 from quantagent.data.ashare.env import redact
-from quantagent.data.ashare.http import FetchOutcome, HttpClient
+from quantagent.data.ashare.http import RETRY_TRANSIENT, FetchOutcome, HttpClient
 from quantagent.data.ashare.share_check import ABOVE, UNCHECKED, check_volume
 from quantagent.data.ashare.symbols import ALL_BOARDS, BOARD_OTHER, SymbolError, identify
 from quantagent.data.ashare.units import VOLUME_SCALE_CANDIDATES, implied_vwap_in_band, infer_volume_scale
@@ -45,9 +46,10 @@ SOURCE = "tencent"
 ENDPOINT = "https://qt.gtimg.cn/q="
 BATCH_SIZE = 400
 #: No request starts later than this, so that the answers are stored before the cron
-#: line kills the run at 900 s. The last request may add about 100 s (four 20 s
-#: timeouts and their back-off); a whole normal evening takes 9 s.
+#: line kills the run at 900 s; a whole normal evening takes 9 s.
 MAX_CAPTURE_SECONDS = 600.0
+#: Longer than the client's own worst case (four 20 s timeouts and back-off: 97 s).
+MAX_REQUEST_SECONDS = 120.0
 #: 400 quotes are about 240 KB.
 MAX_RESPONSE_BYTES = 4 << 20
 
@@ -155,8 +157,24 @@ class TencentEodSource:
         self.client = client or strict_client()
 
     def fetch(self, vendor_codes: Sequence[str]) -> tuple[FetchOutcome, RawPart | None]:
-        # latin-1 maps bytes 1:1, so the original GBK body is recovered exactly.
-        outcome = self.client.get(ENDPOINT + ",".join(vendor_codes), encoding="latin-1")
+        """One question, given up after ``MAX_REQUEST_SECONDS``.
+
+        The client's timeout applies to each read, so a server that sends a byte now
+        and then would never meet it. The thread left behind ends with the process.
+        """
+        url, answer = ENDPOINT + ",".join(vendor_codes), []
+
+        def ask() -> None:
+            try:            # latin-1 maps bytes 1:1, so the original GBK body is recovered exactly
+                answer.append(self.client.get(url, encoding="latin-1"))
+            except Exception as exc:  # noqa: BLE001 - a lost request must not lose the evening
+                answer.append(FetchOutcome(False, url, RETRY_TRANSIENT, error=f"{type(exc).__name__}: {exc}"))
+
+        worker = threading.Thread(target=ask, daemon=True)
+        worker.start()
+        worker.join(MAX_REQUEST_SECONDS)
+        outcome = answer[0] if answer else FetchOutcome(
+            False, url, RETRY_TRANSIENT, error=f"no complete answer after {MAX_REQUEST_SECONDS:.0f} s")
         if not outcome.ok:
             return outcome, None
         return outcome, RawPart((outcome.text or "").encode("latin-1"), tuple(vendor_codes),
