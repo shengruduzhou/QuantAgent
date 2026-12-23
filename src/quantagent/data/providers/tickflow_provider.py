@@ -301,7 +301,7 @@ class TickflowProvider(MarketDataProvider):
         self,
         request: ProviderRequest,
         *,
-        adjust: str | None = None,
+        adjust: str,
         require_token: bool = False,
     ) -> pd.DataFrame:
         symbols = tuple(request.symbols or ())
@@ -312,9 +312,8 @@ class TickflowProvider(MarketDataProvider):
             "period": "1d",
             "count": _DEFAULT_BAR_BUFFER,
             "as_dataframe": True,
+            "adjust": adjust,
         }
-        if adjust is not None:
-            kwargs["adjust"] = adjust
 
         def get_one(symbol: str) -> pd.DataFrame | None:
             frame = tf.klines.get(symbol, **kwargs)
@@ -363,7 +362,8 @@ class TickflowProvider(MarketDataProvider):
         )
 
     def _call_tickflow_daily(self, request: ProviderRequest) -> pd.DataFrame:
-        return self._fetch_daily(request, adjust=None, require_token=False)
+        # the vendor returns forward-adjusted prices unless told otherwise
+        return self._fetch_daily(request, adjust="none", require_token=False)
 
     def _call_tickflow_adjusted(self, request: ProviderRequest) -> pd.DataFrame:
         return self._fetch_daily(request, adjust="forward", require_token=True)
