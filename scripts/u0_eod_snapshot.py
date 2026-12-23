@@ -335,6 +335,8 @@ def _capture(args: argparse.Namespace, session: pd.Timestamp, now: dt.datetime, 
                       "prev_close_off_limits": report["prev_close_off_limits"],
                       "limits_unchecked": report["limits_unchecked"],
                       "total_shares_unchecked": report["total_shares_unchecked"],
+                      "failed_requests": failures, "healed_requests": healed,
+                      "instrument_list_same_day": universe["instrument_list_same_day"],
                       "unplaceable": universe["unplaceable"],
                       "instrument_list_unreadable": universe["instrument_list_unreadable"],
                       "appeared": len(report["appeared"]),
@@ -356,9 +358,13 @@ def _ledger() -> tuple[list[dict], list[dict]]:
         if not line:
             continue
         try:
-            entries.append(dict(json.loads(line)))
-        except (ValueError, TypeError) as exc:
-            damaged.append({"line": number, "error": str(exc), "starts": line[:120].decode("utf-8", "replace")})
+            entry = json.loads(line)
+            if entry["rule"] != eod_reconcile.RULE_ID:
+                raise ValueError(f"an entry of {entry['rule']}")
+            eod_reconcile.judge(entry)                          # needs every field a verdict rests on
+            entries.append({**entry, "session": str(pd.Timestamp(entry["session"]).date())})
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            damaged.append({"line": number, "error": f"{type(exc).__name__}: {exc}", "starts": line[:120].decode("utf-8", "replace")})
     return entries, damaged
 
 

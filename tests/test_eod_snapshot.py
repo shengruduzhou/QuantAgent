@@ -449,14 +449,15 @@ def captured_codes(script) -> set[str]:
 
 
 def test_a_live_capture_publishes(script, monkeypatch, capsys):
-    _online(script, monkeypatch, Vendor())
+    _online(script, monkeypatch, Vendor("fail"))                      # healed by the second question
     assert run(script, monkeypatch, "capture", "--allow-network") == 0
     assert captured_codes(script) == ASKED
     # What nothing confirmed or checked is in the evening's summary, by name.
     summary = json.loads(capsys.readouterr().out)
     assert summary["halted_unconfirmed"] == sorted(HALTED_SH | HALTED_SZ)
     assert summary["total_shares_unchecked"] == sorted(build().bars["symbol"])
-    assert summary["limits_unchecked"] == summary["prev_close_off_limits"] == []
+    assert summary["limits_unchecked"] == summary["prev_close_off_limits"] == summary["failed_requests"] == []
+    assert len(summary["healed_requests"]) == 1 and summary["instrument_list_same_day"] is True
 
 
 def test_a_stale_instrument_list_is_refused_after_the_answers_are_stored(script, monkeypatch):
@@ -1076,6 +1077,20 @@ def test_a_half_written_ledger_line_is_a_finding_and_stays(script, monkeypatch, 
     assert script.passing_sessions([SESSION]) == {}
     assert run(script, monkeypatch, *argv) == 5                                     # the new result is kept whole
     assert path.read_bytes().startswith(whole + half + b"\n") and len(script._ledger()[0]) == 2
+
+
+@pytest.mark.parametrize("line", ["[]", "{}", "null", '"x"', '{"rule": "ENG_EOD3"}', "no price list", "no session"])
+def test_a_valid_json_line_that_is_no_entry_is_damage(script, monkeypatch, capsys, pair, line):
+    _reconciled(script, monkeypatch, pair)
+    path = script._ledger_path()
+    entry = json.loads(path.read_text())
+    for name, field in (("no price list", "price_mismatch"), ("no session", "session")):
+        if line == name:
+            line = json.dumps({k: v for k, v in entry.items() if k != field})
+    path.write_text(path.read_text() + line + "\n")
+    assert run(script, monkeypatch, "status") == 5
+    assert script.acceptance_state()["damaged_lines"][0]["line"] == 2
+    assert script.passing_sessions([SESSION]) == {}
 
 
 def test_no_verdict_is_written_while_the_closing_list_may_still_come(script, monkeypatch, pair):
