@@ -68,9 +68,7 @@ class MarketDataService:
         )
 
         search_rows = _records(provider.ticker_search(symbol, asset_type="a-share", limit=5))
-        identity = next((row for row in search_rows if row.get("thscode") == symbol), None)
-        if identity is None and search_rows:
-            identity = search_rows[0]
+        identity = next((row for row in search_rows if row.get("thscode") == symbol), {})
 
         snapshot_rows = _records(provider.snapshot((symbol,)))
         snapshot = snapshot_rows[0] if snapshot_rows else {}
@@ -103,7 +101,7 @@ class MarketDataService:
 
         normalized_snapshot = {
             "symbol": snapshot.get("symbol") or snapshot.get("thscode") or symbol,
-            "ticker": snapshot.get("ticker") or (identity or {}).get("ticker"),
+            "ticker": snapshot.get("ticker") or identity.get("ticker"),
             "lastPrice": snapshot.get("last_price"),
             "priceChange": snapshot.get("price_change"),
             "changePercent": snapshot.get("price_change_ratio_pct"),
@@ -118,10 +116,10 @@ class MarketDataService:
 
         return {
             "symbol": symbol,
-            "ticker": (identity or {}).get("ticker") or normalized_snapshot["ticker"],
-            "name": (identity or {}).get("name") or valuation_raw.get("name"),
-            "exchange": (identity or {}).get("exchange"),
-            "currency": (identity or {}).get("currency") or "CNY",
+            "ticker": identity.get("ticker") or normalized_snapshot["ticker"],
+            "name": identity.get("name") or valuation_raw.get("name"),
+            "exchange": identity.get("exchange"),
+            "currency": identity.get("currency") or "CNY",
             "source": "hithink_fuyao",
             "adjustment": "forward",
             "interval": "1d",
