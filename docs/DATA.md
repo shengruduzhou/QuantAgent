@@ -225,6 +225,14 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py fetch-filings --since 2
 PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-31
 ```
 
+**当前版本 `v5_20261224`**（v1–v4 已被取代，勿用：v2 把 345 份大公司文件的单位读错，v3 缺金融业模板，v4 在文件下完之前建成）。哈希见各表清单。
+
+- 北交所流量全空。
+- 截断检查：流量、重述值与特征面板必须 0 差异，否则构建失败；首公告日的总资产/净资产可依赖日后副本（v4：≤0.05%，未核对行 ≤0.5%），
+  特征面板不用这些值。
+- `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
+- 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
+
 不要用于 PIT 研究：`financial_features.build_financial_features`（全样本去极值；对累计值直接 shift）、
 `AkShareFinancialProvider`（把最后公布日当首次公告日）、`runtime/data/v7/silver/fundamentals`（同因，且约 3,650 只）。
 同花顺/扶摇：无凭据（`NO_CREDENTIAL`），文档中也未见首报口径字段。

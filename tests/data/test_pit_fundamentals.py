@@ -229,6 +229,50 @@ def test_layouts_that_misled_the_audit_yield_no_value(text, kind, field, expecte
     assert parse_main_table(text, kind).get(field, {}).get("blind") == expected
 
 
+LOOSE = "主要会计数据和财务指标\n(人民币百万元,特别注明除外)\n"
+YUAN = "\n总资产 11,472,671,426.68 10,372,599,212.97\n营业收入 1,084,366,546.37 701,352,027.89 54.61\n"
+
+
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # 600036.SH 2022Q1: the unit stands in a bracket, not on a 单位 line
+    (LOOSE + "总资产 8,664,641 8,361,448 3.63\n归属于本行股东权益 755,107 723,750 4.33\n营业收入 93,990 86,751 8.34\n",
+     "q1", "total_assets", 8_664_641e6),
+    # 600036.SH 2025Q1: (2) is a footnote mark
+    (LOOSE + "总资产 8,664,641 8,361,448\n营业收入 93,990 86,751\n经营活动产生的现金流量净额(2) 95,026 (1,208)不适用",
+     "q1", "operating_cash_flow", 95_026e6),
+    # 601618.SH 2018H1: whole numbers and no unit anywhere
+    ("主要会计数据和财务指标\n总资产 441,236,303 414,565,174 6.43\n营业收入 126,112,573 101,085,487 24.76\n"
+     "归属于上市公司股东的净资产 83,141,824 82,499,829 0.78", "semiannual", "revenue", None),
+    # 300510.SZ 2020: yuan printed under a 万元 line; the whole table is refused
+    ("主要会计数据和财务指标 单位：万元\n总资产 3,907,819,868.73 5,381,711,588.18 -27.39%\n"
+     "营业收入 845,185,627.22 926,686,569.68 -8.79%\n", "annual", "revenue", None),
+    # 600800.SH 2014Q1: a macron printed as the minus sign
+    (HEAD + "归属于上市公司股东的净利润 \u02c95,063,870.67 4,556,593.03" + YUAN, "q1", "net_profit_parent", -5_063_870.67),
+    # 688280.SH 2022Q3: the detached minus belongs to a later column
+    (HEAD + "归属于上市公司股东的净利润 -120,070,144.60 \n-\n301,986,914.12" + YUAN, "annual", "net_profit_parent", None),
+    # 600808.SH 2015H1: the sign is in the label
+    (HEAD + "归属于上市公司股东的净亏损 1,236,592,000.00 730,266,000.00 69.3" + YUAN, "semiannual", "net_profit_parent", None),
+    # 600817.SH 2015Q3: a separator lost in extraction
+    (HEAD + "归属于上市公司股东的净利润 -1,131573.46 297,510.57 -480.35" + YUAN, "annual", "net_profit_parent", None),
+    # 002948.SZ 2022: a return ratio is not total assets
+    ("主要会计数据和财务指标 单位：人民币千元\n总资产回报率(5) 0.65 0.60\n总资产 529,613,992 522,249,934\n"
+     "营业收入 11,643,882 11,135,716 4.56\n净利息收入 8,288,412 7,645,767\n", "annual", "total_assets", 529_613_992e3),
+])
+def test_units_and_signs_that_misled_the_full_build(text, kind, field, expected):
+    got = parse_main_table(text, kind).get(field, {}).get("blind")
+    assert got == (expected if expected is None else pytest.approx(expected))
+
+
+def test_the_bank_template_gives_shares_and_parent_equity():
+    # 600036.SH balance sheet as answered by the vendor on 2026-12-23 (four of its lines)
+    lines = [["TOTASSET", "资产总计", "13760456000000.000000"], ["TOTLIAB", "负债合计", "12369990000000.000000"],
+             ["CAPISTOCK", "股本", "25220000000.000000"], ["PARECOMPSHARRIGHT", "归属于母公司股东的权益", "1381986000000.000000"]]
+    frame = parse_payload({"statement": "balance", "symbol": "600036.SH", "endpoint": "x", "retrieved_at": "x",
+                           "report_list": {"20260930": {"publish_date": "20261031", "data": lines}}})
+    assert not frame.columns.duplicated().any()
+    assert frame.loc[0, ["paid_in_capital", "equity_parent"]].tolist() == [25_220_000_000.0, 1_381_986_000_000.0]
+
+
 def test_ambiguous_q3_layout_gives_no_blind_value():
     text = ("(一)主要会计数据和财务指标 \n 本报告期 上年同期 \n本报告期比上年同期增减 \n年初至报告期末 \n上年同期 \n年初至报告期末比上年同期增减 \n"
             " 调整前 调整后 调整后 调整前 调整后 调整后 \n营业收入（元） \n1,619,957\n,122.63 \n1,287,782\n,807.58 1,287,782,807.58 25.79% "
@@ -326,6 +370,13 @@ def test_a_report_the_vendor_received_late_is_dated_at_receipt():
      (-2.65e6, -2.0e6)),                                          # columns in reverse order
     ("预计公司 2010 年度归属于上市公司股东的净利润较上年同期增长 55%--65%。", 979e6, False, (1.51745e9, 1.61535e9)),
     ("净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, None),   # no 修正后 mark: not read
+    # 600693.SH 2017: the amount is the change on last year, not the profit
+    ("预计归属于上市公司股东的净利润与上年同期相比，将增加 13,136 万元到17,178 万元，同比增加130%到 170%。", 101_046_700.0, False,
+     (232_407_410.0, 272_826_090.0)),
+    # 300534.SZ 2019: one end of the range equals last year's profit
+    ("归属于上市公司股东的净利润 比上年同期下降 0%-30% 盈利：1068 万元 盈利：748 万元—1068 万元", 1.068e7, False, (7.48e6, 1.068e7)),
+    # 002714.SZ 2025: 净利润 stands above the row for the parent's shareholders
+    ("净利润 盈利：105.00 亿元–110.00 亿元 归属于上市公司股东的净利润 盈利：102.00 亿元–107.00 亿元", 8.29e8, False, (1.02e10, 1.07e10)),
     ("项目 修正前 修正后 上年同期 净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, (1.1e8, 1.2e8)),
 ])
 def test_guidance_ranges(text, prior, revision, expected):

@@ -74,6 +74,13 @@ class PITContractError(ValueError):
     """A fundamentals table that would let a row be seen before it existed."""
 
 
+def agree_source(vendor: pd.DataFrame, original: pd.DataFrame, field: str) -> pd.Series:
+    """The vendor column that corresponds to what the document printed for ``field``."""
+    if field != "revenue":
+        return vendor[field]
+    return vendor[field].where(~original["revenue_is_total"].fillna(False).astype(bool), vendor["total_revenue"])
+
+
 def core_agreement(vendor: pd.DataFrame, original: pd.DataFrame) -> pd.DataFrame:
     """Per-field agreement of vendor and first-reported values, aligned on keys.
 
@@ -83,10 +90,7 @@ def core_agreement(vendor: pd.DataFrame, original: pd.DataFrame) -> pd.DataFrame
     """
     out = pd.DataFrame(index=original.index)
     for field in CORE:
-        theirs = vendor[field]
-        if field == "revenue":
-            theirs = theirs.where(~original["revenue_is_total"].fillna(False).astype(bool),
-                                  vendor["total_revenue"])
+        theirs = agree_source(vendor, original, field)
         ours, step = original[field], original[f"{field}_step"].fillna(0.0)
         tolerance = np.maximum(np.maximum(0.51 * step, 1.0), AGREE_REL * ours.abs())
         agree = (theirs - ours).abs() <= tolerance
@@ -191,6 +195,8 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
         # vendor when the other headline values prove the vendor row original; a flow is not.
         counts[f"core_filled_from_confirmed_vendor_{field}"] = int(
             (field in accepted) and (doc[field].isna() & first_values[field].notna()).sum())
+        ratio = (agree_source(wide, doc, field) / printed).abs()
+        counts[f"far_from_vendor_{field}"] = int(((ratio > 300) | (ratio.between(0, 1 / 300, inclusive="neither"))).sum())
         first_values[field] = printed.fillna(first_values[field]) if field in accepted else printed
     first_values["total_revenue"] = doc["revenue"].where(total)
     first_values["revenue"] = doc["revenue"].where(~total)

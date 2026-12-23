@@ -20,6 +20,7 @@ _LABEL = re.compile(r"(?:归属于?|属于)(?:本?(?:上市)?公司|母公司|�
 _STOP = re.compile(r"基本每股收益|每股收益|扣除非经常|营业收入|业绩预告[^。]{0,8}审计|三、|四、|业绩变动原因|注[:：]")
 _NUMBER = re.compile(r"(?P<word>亏损|盈利|亏|负)?[:：]?(?:人民币)?(?:约为?)?(?P<sign>-)?"
                      r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<unit>百万元|千元|万元|亿元|元|万|亿)?(?P<pct>%)?")
+_CHANGE = re.compile(r"(?:增加|减少|增长|下降|上升|降低|增亏|减亏)(?:了|额|金额)?(?:约为?|人民币|:)*$")
 _JOIN = re.compile(r"^(?:元|万元|亿元|%)?(?:左右)?(?:~|-|至|到|—)+(?:人民币)?(?:约)?$")
 _REVISED = re.compile(r"(?:修正|更正|调整)后的?(?:预计)?(?:的)?(?:本期)?(?:业绩|预计|情况|归属|净利润|经营|公司|财务)")
 
@@ -60,7 +61,9 @@ def _amounts(segment: str, prior: float | None, row_unit: str | None = None,
     """(position, "money" | "percent", values) in reading order; a range is one item.
 
     An amount equal to last year's profit IS last year's profit: notices print it
-    beside the guidance, in either column order, so it is recognised and dropped.
+    beside the guidance, in either column order, so it is recognised and dropped, except
+    as one end of a range (0% to 30% growth starts at last year's profit). An amount
+    after 增加/减少 is a change, not a level, and is dropped too.
     """
     def is_prior(token) -> bool:
         unit = token["unit"] or row_unit
@@ -71,17 +74,23 @@ def _amounts(segment: str, prior: float | None, row_unit: str | None = None,
         return abs(value - abs(prior)) <= max(0.006 * abs(prior), 0.51 * min(scale, 1e4))
 
     tokens = [m for m in _NUMBER.finditer(segment)
-              if segment[m.end(): m.end() + 1] not in tuple("年月日季倍") and not is_prior(m)]
+              if segment[m.end(): m.end() + 1] not in tuple("年月日季倍")]
     out, i = [], 0
     while i < len(tokens):
         first = tokens[i]
         group = [first]
         if i + 1 < len(tokens):
             between = segment[first.end(): tokens[i + 1].start("num")]
-            if "|" not in between and _JOIN.match(re.sub(r"亏损|盈利|亏|负|:|人民币|约", "", between)) \
+            # "盈利:221万元亏损:-200": the dash after a new 亏损: is a sign, not a range
+            new_cell = re.search(r"(?:亏损|盈利):(?:约为?)?-$", between)
+            if "|" not in between and not new_cell and _JOIN.match(re.sub(r"亏损|盈利|亏|负|:|人民币|约", "", between)) \
                     and bool(first["pct"]) <= bool(tokens[i + 1]["pct"]):
                 group.append(tokens[i + 1])
         i += len(group)
+        if len(group) == 1 and is_prior(first):
+            continue
+        if not first["pct"] and _CHANGE.search(segment[: first.start()]):
+            continue
         if any(g["pct"] for g in group):
             out.append((first.start(), "percent", [float(g["num"].replace(",", "")) / 100 for g in group]))
             continue
@@ -110,9 +119,13 @@ def parse_guidance(text: str, *, prior: float | None, revision: bool = False) ->
         if mark is None:
             return None
         clean = clean[mark:]
+    labels = []
     for label in _LABEL.finditer(clean):
         if re.search(r"上年同期业绩|去年同期业绩|同期业绩情况", clean[max(0, label.start() - 40): label.start()]):
             break                                    # only last year's figures from here on
+        labels.append(label)
+    # a row for the parent's shareholders outranks a plain 净利润 row above it
+    for label in sorted(labels, key=lambda m: not m.group().startswith(("归属", "属于"))):
         segment = clean[label.end(): label.end() + 170]
         stop = _STOP.search(segment)
         segment = segment[: stop.start()] if stop else segment
