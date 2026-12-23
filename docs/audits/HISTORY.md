@@ -59,6 +59,8 @@
 - **验证（c0ca967）**：生产 venv 3,794 passed / 47 skipped / 0 failed；按 ci-constraints 新建的环境 3,778 passed / 54 skipped / 0 failed，
   并在全新 clone 中逐条执行 CI 的命令；前端类型检查、149 个测试与构建通过。在副本上试跑当天的盲测步骤，三个候选都能下单（未读取业绩）。
   重试与盲测凭证随后单独合入（55178ef）：生产 venv 3,812 passed / 47 skipped / 0 failed，CI 环境 3,796 passed / 54 skipped / 0 failed。
+  首读检查、运行锁与闸门删除（d017aed；删除的闸门带走 44 个测试）：生产 venv 3,768 passed / 47 skipped / 0 failed，
+  CI 环境 3,752 passed / 54 skipped / 0 failed。
 
 ### 清理：删除不可达代码与重复文档
 
