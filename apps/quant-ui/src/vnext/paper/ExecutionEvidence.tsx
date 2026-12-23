@@ -87,7 +87,7 @@ export function ExecutionEvidence(): JSX.Element {
   const evidence = query.data?.data;
   return (
     <section className="atlas-surface" aria-labelledby="execution-evidence-title">
-      <header className="atlas-surface-header"><h3 id="execution-evidence-title">连续纸面循环</h3><small>独立账户，不是上面这个</small></header>
+      <header className="atlas-surface-header"><h2 id="execution-evidence-title">连续纸面循环</h2><small>独立账户，不是上面这个</small></header>
       <div className="atlas-surface-body atlas-stack">
         {query.isPending ? <StateView state="loading" detail="正在校验执行记录。" />
           : query.isError || !evidence ? <p role="alert">读不到执行记录（{query.error?.message ?? "接口没有返回内容"}）。执行状态未知。</p>

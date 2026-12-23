@@ -11,7 +11,7 @@ export const worstFirst = (datasets: DatasetHealth[]): DatasetHealth[] =>
 export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHealth[]; selected?: string }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="ops-data-title">
-      <header className="atlas-surface-header"><h3 id="ops-data-title">数据新鲜度</h3></header>
+      <header className="atlas-surface-header"><h2 id="ops-data-title">数据新鲜度</h2></header>
       <div className="atlas-scroll-x" tabIndex={0} role="group" aria-label="数据新鲜度表格">
         <table className="atlas-grid ops-table">
           <thead><tr><th scope="col">数据</th><th scope="col">用于</th><th scope="col" className="num">覆盖到</th><th scope="col">状态</th></tr></thead>
@@ -43,7 +43,7 @@ function remaining(deadline: Deadline): string {
 export function Deadlines({ deadlines }: { deadlines: Deadline[] }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="ops-deadline-title">
-      <header className="atlas-surface-header"><h3 id="ops-deadline-title">硬性截止日</h3></header>
+      <header className="atlas-surface-header"><h2 id="ops-deadline-title">硬性截止日</h2></header>
       <ul className="ops-deadlines">
         {deadlines.map((item) => {
           const state = DEADLINE[item.status];

@@ -16,7 +16,7 @@ export function CheckTable({ title, acceptance }: {
 }): JSX.Element {
   return (
     <section className="atlas-surface" aria-label={title}>
-      <header className="atlas-surface-header"><h3>{title}</h3><small>{acceptance.passedCount} / {acceptance.totalCount} 通过</small></header>
+      <header className="atlas-surface-header"><h2>{title}</h2><small>{acceptance.passedCount} / {acceptance.totalCount} 通过</small></header>
       <ScrollTable label={title}>
         <thead><tr><th scope="col">检查</th><th scope="col">实测</th><th scope="col">要求</th><th scope="col">结果</th></tr></thead>
         <tbody>

@@ -60,7 +60,7 @@ function History({ jobs }: { jobs: JobSummary[] }): JSX.Element | null {
   if (!jobs.length) return null;
   return (
     <section className="atlas-surface" aria-label="取数记录">
-      <header className="atlas-surface-header"><h3>取数记录</h3></header>
+      <header className="atlas-surface-header"><h2>取数记录</h2></header>
       <ScrollTable label="取数记录">
         <thead><tr><th scope="col">操作</th><th scope="col">状态</th><th scope="col">时间</th><th scope="col">结果</th></tr></thead>
         <tbody>{jobs.map((job) => {
@@ -101,11 +101,11 @@ export function FetchView(): JSX.Element {
       <LastJob key={mine[0]?.id} job={mine[0]} />
       <div className="atlas-split">
         <section className="atlas-surface" aria-label="设置">
-          <header className="atlas-surface-header"><h3>取数</h3></header>
+          <header className="atlas-surface-header"><h2>取数</h2></header>
           <div className="atlas-surface-body"><Settings draft={draft} change={change} /></div>
         </section>
         <aside className="atlas-surface" aria-label="启动">
-          <header className="atlas-surface-header"><h3>启动</h3></header>
+          <header className="atlas-surface-header"><h2>启动</h2></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               <Fact label="得到什么">{operation.about}</Fact>

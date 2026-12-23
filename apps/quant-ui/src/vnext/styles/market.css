@@ -2,7 +2,7 @@
 
 .vnext-shell .market-page { display: flex; flex-direction: column; gap: var(--vnx-space-4); }
 .vnext-shell .market-page p { margin: 0; font-size: var(--vnx-text-body); color: var(--vnx-muted); }
-.vnext-shell .market-page h4 { margin: 0 0 var(--vnx-space-2); font-size: var(--vnx-text-body); color: var(--vnx-text); }
+.vnext-shell .market-page h3 { margin: 0 0 var(--vnx-space-2); font-size: var(--vnx-text-body); color: var(--vnx-text); }
 
 .vnext-shell .market-note { padding: var(--vnx-space-2) var(--vnx-space-3); border-left: 2px solid var(--vnx-warning); color: var(--vnx-text-soft); }
 

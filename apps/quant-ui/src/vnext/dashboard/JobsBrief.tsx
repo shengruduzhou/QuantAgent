@@ -11,7 +11,7 @@ export function JobsBrief(): JSX.Element {
   const failed = items && !jobs.isError ? recentFailures(items) : [];
   return (
     <section className="atlas-surface" aria-labelledby="jobs-brief-title">
-      <header className="atlas-surface-header"><h3 id="jobs-brief-title">后台任务</h3><Link className="ops-link" to="/runs">研究运行 <ArrowRight size={12} aria-hidden="true" /></Link></header>
+      <header className="atlas-surface-header"><h2 id="jobs-brief-title">后台任务</h2><Link className="ops-link" to="/runs">研究运行 <ArrowRight size={12} aria-hidden="true" /></Link></header>
       <ul className="ops-jobs">
         {jobs.isError ? <li role="alert">读不到任务列表：{jobs.error.message}</li> : !items ? <li>读取中</li> : null}
         {active.map((job) => <li key={job.id}><strong>{commandName(job.commandId)}</strong><span>{[job.stages?.at(-1)?.label ?? jobStatus(job.status).label, jobProgress(job)].filter(Boolean).join(" · ")}</span></li>)}

@@ -59,7 +59,7 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
   const after = days ? `之后 ${days} 日` : "之后";
   return (
     <aside className="atlas-surface" aria-label="选中的因子">
-      <header className="atlas-surface-header"><h3>{factor.name}</h3><small>{factor.family}</small></header>
+      <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
           <Fact label="定义">{factor.description ?? "没有文字说明，看代码"}</Fact>

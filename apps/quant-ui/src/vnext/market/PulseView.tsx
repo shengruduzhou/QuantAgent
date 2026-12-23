@@ -27,7 +27,7 @@ interface Intelligence {
 function RankedList({ title, items }: { title: string; items?: HotItem[] }): JSX.Element {
   return (
     <div>
-      <h4>{title}</h4>
+      <h3>{title}</h3>
       {items?.length ? <ol className="market-ranked">{items.slice(0, 10).map((item) => (
         <li key={item.thscode ?? item.name}><b>{item.rank ?? "—"}</b><span>{item.name ?? item.thscode}</span><small>{item.rank_change == null ? "—" : `${item.rank_change > 0 ? "+" : ""}${item.rank_change} 位`}</small></li>
       ))}</ol> : <p>没有取到这张榜单。</p>}

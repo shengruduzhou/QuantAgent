@@ -18,7 +18,7 @@ const WEIGHTINGS = [["rank", "按排名"], ["equal", "等权"], ["softmax", "按
 const SPLITS = [["rolling", "固定长度，向前滚动"], ["expanding", "从头累积"]] as const;
 const DO_T = [
   ["off", "不做"], ["daily_swing", "日线择时：按 ATR 入场，持有期内少动"],
-  ["intraday", "分钟级做 T：历史验证没有通过，只能作对照"], ["both", "两者分别对照"],
+  ["intraday", "分钟级做 T：只能作对照"], ["both", "两者分别对照"],
 ] as const;
 const FUNDAMENTAL = [["off", "不用"], ["auto", "用早期样本外数据挑选阈值"], ["fixed", "用固定阈值"]] as const;
 const FILES = [
@@ -40,7 +40,7 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
   const weights = draft.objectiveWeights;
   return (
     <section className="atlas-surface" aria-label="研究方案">
-      <header className="atlas-surface-header"><h3>研究方案</h3>{defaults ? <small>认证数据 {defaults.start} 至 {defaults.end}，{formatNumber(defaults.symbols, 0)} 只股票</small> : null}</header>
+      <header className="atlas-surface-header"><h2>研究方案</h2>{defaults ? <small>认证数据 {defaults.start} 至 {defaults.end}，{formatNumber(defaults.symbols, 0)} 只股票</small> : null}</header>
       <div className="atlas-surface-body atlas-form">
         <TextField label="名称" value={draft.name} wide placeholder="例如：小盘反转，周频" onCommit={(name) => onChange({ name })} />
         <TextField label="研究假设" wide rows={2} value={draft.hypothesis} placeholder="为什么这个信号应该有效，在什么市场里有效" onCommit={(hypothesis) => onChange({ hypothesis })} />
@@ -86,7 +86,7 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
           <TextField label="基准代码" code value={draft.benchmarkSymbol ?? ""} hint="必须在行情面板里。认证面板只有个股，没有指数。" onCommit={(benchmarkSymbol) => onChange(benchmarkSymbol ? { benchmarkSymbol } : withoutBenchmark(draft))} />
           <NumberField label="允许的最大回撤" percent value={draft.riskLimits.maxDrawdown} min={0.01} max={0.8} onCommit={(maxDrawdown) => onChange({ riskLimits: { ...draft.riskLimits, maxDrawdown } })} />
           <NumberField label="最低 Sharpe" value={draft.riskLimits.minSharpe} min={-5} max={10} onCommit={(minSharpe) => onChange({ riskLimits: { ...draft.riskLimits, minSharpe } })} />
-          <SelectField label="T+1 合规做 T" value={draft.doTMode} options={DO_T} onChange={(doTMode) => onChange({ doTMode })} />
+          <SelectField label="T+1 合规做 T" value={draft.doTMode} options={DO_T} hint="分钟级做 T 没有可实现的收益，历史验证的结论是不启用。" onChange={(doTMode) => onChange({ doTMode })} />
           {draft.doTMode === "intraday" || draft.doTMode === "both" ? <TextField label="分钟行情文件" code value={draft.minutePanelPath ?? ""} onCommit={(minutePanelPath) => onChange({ minutePanelPath })} /> : null}
         </div>
       </details>

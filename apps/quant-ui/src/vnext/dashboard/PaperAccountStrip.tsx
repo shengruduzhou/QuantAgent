@@ -15,7 +15,7 @@ export function PaperAccountStrip(): JSX.Element {
   const blockers = account?.riskState ? accountBlockers(account) : [];
   return (
     <section className="atlas-surface" data-rail={risk && !blockers.length ? undefined : "warning"} aria-labelledby="paper-strip-title">
-      <header className="atlas-surface-header"><h3 id="paper-strip-title">本地纸面账户</h3><Link className="ops-link" to="/paper">纸面账户 <ArrowRight size={12} aria-hidden="true" /></Link></header>
+      <header className="atlas-surface-header"><h2 id="paper-strip-title">本地纸面账户</h2><Link className="ops-link" to="/paper">纸面账户 <ArrowRight size={12} aria-hidden="true" /></Link></header>
       <div className="ops-paper">
         {query.isPending ? <p role="status">正在读取纸面账户。</p> : !risk ? (
           <p role="alert">读不到纸面账户（{query.error?.message ?? "响应不完整"}）。净值、回撤和熔断状态都是未知。</p>

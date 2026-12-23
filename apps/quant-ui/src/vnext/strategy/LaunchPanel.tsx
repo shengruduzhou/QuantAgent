@@ -32,7 +32,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
   const headline = check.error ? "检查没有完成" : !result ? "正在检查" : ready ? "可以启动" : result.valid && contract ? "正在检查" : "现在不能启动";
   return (
     <section className="atlas-surface" data-rail={ready ? "success" : result && (!result.valid || !contract) ? "danger" : undefined} aria-label="启动检查" aria-busy={check.isFetching}>
-      <header className="atlas-surface-header"><h3 aria-live="polite">{headline}</h3>{blocking ? <small>{blocking} 个问题</small> : null}</header>
+      <header className="atlas-surface-header"><h2 aria-live="polite">{headline}</h2>{blocking ? <small>{blocking} 个问题</small> : null}</header>
       <div className="atlas-surface-body">
         {check.error ? <TruthNotice tone="warning">{check.error.message}</TruthNotice> : null}
         {contract ? null : <TruthNotice tone="warning">议事会协议和本页不一致，不能启动。请更新工作台后重试。</TruthNotice>}

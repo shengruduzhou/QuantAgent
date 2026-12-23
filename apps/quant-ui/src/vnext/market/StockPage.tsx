@@ -26,7 +26,7 @@ const ADJUSTMENT = { forward: "前复权", backward: "后复权", none: "不复�
 function Facts({ title, note, rows }: { title: string; note?: string; rows: Array<[string, string]> }): JSX.Element {
   return (
     <section className="atlas-surface">
-      <header className="atlas-surface-header"><h3>{title}</h3>{note ? <small>{note}</small> : null}</header>
+      <header className="atlas-surface-header"><h2>{title}</h2>{note ? <small>{note}</small> : null}</header>
       <div className="atlas-surface-body"><dl className="atlas-facts">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></div>
     </section>
   );
@@ -50,7 +50,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
       ]} />
       <div className="atlas-split">
         <section className="atlas-surface" aria-labelledby="kline-title">
-          <header className="atlas-surface-header"><h3 id="kline-title">{stock.name ?? stock.symbol}　{stock.symbol}</h3><small>日线，{ADJUSTMENT[stock.adjustment]}</small></header>
+          <header className="atlas-surface-header"><h2 id="kline-title">{stock.name ?? stock.symbol}　{stock.symbol}</h2><small>日线，{ADJUSTMENT[stock.adjustment]}</small></header>
           <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title="没有历史日线" detail="数据方没有返回这只股票的日线。" />}</div>
         </section>
         <aside className="atlas-stack" aria-label="行情与估值">

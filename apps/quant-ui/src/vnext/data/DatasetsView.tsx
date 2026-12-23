@@ -11,7 +11,7 @@ function DatasetDetail({ dataset }: { dataset: DatasetHealth }): JSX.Element {
   const state = DATASET[status];
   return (
     <aside className="atlas-surface" aria-label="选中的数据集">
-      <header className="atlas-surface-header"><h3>{dataset.label}</h3><span className="ops-state" data-tone={state.tone}>{state.label}</span></header>
+      <header className="atlas-surface-header"><h2>{dataset.label}</h2><span className="ops-state" data-tone={state.tone}>{state.label}</span></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
           <Fact label="用于">{dataset.feeds}</Fact>

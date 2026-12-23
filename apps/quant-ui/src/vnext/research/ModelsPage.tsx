@@ -69,7 +69,7 @@ function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestS
   const run = /\/runs\/(run_[0-9a-f]+)/.exec(model.runPath)?.[1];
   return (
     <aside className="atlas-surface" data-rail={model.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
-      <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[model.standing].label}</small></header>
+      <header className="atlas-surface-header"><h2>结论</h2><small>{STANDING[model.standing].label}</small></header>
       <div className="atlas-surface-body">
         {model.standing === "withdrawn" ? null : <ul className="reason-list">{model.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
         <dl className="atlas-facts">
@@ -101,7 +101,7 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
         {!data ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? "正在读取训练记录。"} /> : (
           <>
             <section className="atlas-surface" aria-label="评估指标" data-withdrawn={withdrawn}>
-              <header className="atlas-surface-header"><h3>评估指标{suffix}</h3><small>{period(model.evaluationStart, model.evaluationEnd)}</small></header>
+              <header className="atlas-surface-header"><h2>评估指标{suffix}</h2><small>{period(model.evaluationStart, model.evaluationEnd)}</small></header>
               <div className="atlas-surface-body">
                 {data.metrics.length
                   ? <dl className="atlas-facts" data-columns="2">{data.metrics.map((metric) => <Fact key={metric.key} label={metric.label}><span className="atlas-figure">{metricValue(metric)}</span></Fact>)}</dl>
@@ -110,12 +110,12 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
             </section>
             {data.trainingCurve.length ? (
               <section className="atlas-surface" aria-label="训练曲线">
-                <header className="atlas-surface-header"><h3>训练曲线{suffix}</h3><small>{data.trainingCurve.length} 轮</small></header>
+                <header className="atlas-surface-header"><h2>训练曲线{suffix}</h2><small>{data.trainingCurve.length} 轮</small></header>
                 <div className="atlas-surface-body"><TrainingCurve points={data.trainingCurve} withdrawn={withdrawn} /></div>
               </section>
             ) : null}
             <section className="atlas-surface" aria-label="文件">
-              <header className="atlas-surface-header"><h3>文件</h3></header>
+              <header className="atlas-surface-header"><h2>文件</h2></header>
               <ScrollTable label="文件">
                 <thead><tr><th scope="col">路径</th><th scope="col" className="num">大小</th><th scope="col">写入时间</th></tr></thead>
                 <tbody>{data.files.map((file) => <tr key={file.path}><td><code>{file.path}</code></td><td className="num">{formatBytes(file.sizeBytes)}</td><td className="when">{chinaTime(file.modifiedAt)}</td></tr>)}</tbody>

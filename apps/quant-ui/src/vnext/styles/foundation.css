@@ -47,7 +47,7 @@
   background: linear-gradient(var(--vnx-surface-2), var(--vnx-surface-1));
 }
 
-.vnext-shell .atlas-surface-header h3 {
+.vnext-shell .atlas-surface-header h2 {
   margin: 0;
   font-size: var(--vnx-text-lead);
   font-weight: 600;
@@ -448,7 +448,7 @@
 
 .vnext-shell .error-boundary-panel > header { display: flex; align-items: flex-start; gap: var(--vnx-space-3); }
 .vnext-shell .error-boundary-panel > header > svg { flex: none; color: var(--vnx-danger); }
-.vnext-shell .error-boundary-panel h2 { margin: 2px 0 4px; font-size: var(--vnx-text-title); color: var(--vnx-text-bright); }
+.vnext-shell .error-boundary-panel h1 { margin: 2px 0 4px; font-size: var(--vnx-text-title); color: var(--vnx-text-bright); }
 .vnext-shell .error-boundary-panel p { margin: 0; line-height: 1.6; color: var(--vnx-text-soft); }
 
 /* ------------------------------------------------------ withdrawn results */
@@ -538,4 +538,5 @@
   .vnext-shell .factor-table :is(td, th):nth-child(2):not([colspan]) { display: none; }
   .vnext-shell .result-table :is(td, th):first-child { min-width: 0; }
   .vnext-shell .result-table tbody th { min-width: 11em; }
+  .vnext-shell .atlas-facts[data-labels="wide"] > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

@@ -25,7 +25,7 @@ export function RunComparisonTable({ runIds, onClear }: { runIds: string[]; onCl
   const usable = data.runs.filter((run) => run.standing !== "withdrawn").length;
   return (
     <section className="atlas-surface" aria-label="运行对比">
-      <header className="atlas-surface-header"><h3>对比 {data.runs.length} 次运行</h3><button type="button" className="atlas-action" onClick={onClear}>清空</button></header>
+      <header className="atlas-surface-header"><h2>对比 {data.runs.length} 次运行</h2><button type="button" className="atlas-action" onClick={onClear}>清空</button></header>
       {data.differences.length ? <TruthNotice tone="warning">{data.differences.join("、")}不同，数字不能直接比较，所以不标出谁更好。</TruthNotice>
         : usable < 2 ? <TruthNotice tone="warning">可用的运行不足两个，所以不标出谁更好。</TruthNotice> : null}
       <ScrollTable label="运行对比">

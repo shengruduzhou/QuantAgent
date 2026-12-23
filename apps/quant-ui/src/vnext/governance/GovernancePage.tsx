@@ -121,7 +121,7 @@ function accesses(certain: number | null, possible: number | null): ReactNode {
 function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="blind-test-title">
-      <header className="atlas-surface-header"><h3 id="blind-test-title">盲测</h3>{data.status === "ready" ? <small>{chinaTime(data.recordedAt)}</small> : null}</header>
+      <header className="atlas-surface-header"><h2 id="blind-test-title">盲测</h2>{data.status === "ready" ? <small>{chinaTime(data.recordedAt)}</small> : null}</header>
       <div className="atlas-surface-body">
         {data.status === "unknown" ? <p>未知：{data.reason}。</p> : null}
         <dl className="atlas-facts">
@@ -144,7 +144,7 @@ function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
 function DatasetPanel({ data }: { data: ResearchDataset | Unknown }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="dataset-title">
-      <header className="atlas-surface-header"><h3 id="dataset-title">研究数据</h3>{data.status === "ready" ? <small>签发于 {chinaTime(data.generatedAt)?.slice(0, 10) ?? "未知日期"}</small> : null}</header>
+      <header className="atlas-surface-header"><h2 id="dataset-title">研究数据</h2>{data.status === "ready" ? <small>签发于 {chinaTime(data.generatedAt)?.slice(0, 10) ?? "未知日期"}</small> : null}</header>
       <div className="atlas-surface-body">
         {data.status === "unknown" ? <p>未知：{data.reason}。</p> : null}
         <dl className="atlas-facts">

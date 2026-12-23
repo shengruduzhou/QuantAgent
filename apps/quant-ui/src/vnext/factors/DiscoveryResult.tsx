@@ -15,7 +15,7 @@ export function DiscoveryResult({ run }: { run: FactorDiscovery }): JSX.Element 
       {run.modelRounds === 0 ? <TruthNotice tone="warning">这次要求用语言模型，但它一轮也没有回答。候选全部来自固定模板。</TruthNotice> : null}
       <section className="atlas-surface" aria-label="候选因子" data-withdrawn={run.standing === "withdrawn"}>
         <header className="atlas-surface-header">
-          <h3>试了 {run.candidates.length} 个公式，入选 {accepted} 个</h3>
+          <h2>试了 {run.candidates.length} 个公式，入选 {accepted} 个</h2>
           <small>{run.cumulativeTrials === null ? "累计试验没有记录" : `同类研究累计 ${run.cumulativeTrials} 次`}</small>
         </header>
         {accepted ? <p className="atlas-note atlas-surface-body">{run.standingReasons.join("；")}。</p> : null}

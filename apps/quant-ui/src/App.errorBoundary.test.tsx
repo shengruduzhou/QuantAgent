@@ -38,6 +38,7 @@ function renderApp(path: string): void {
 test("a crashing page shows a contained diagnosis while the shell and safety chrome stay up", async () => {
   renderApp("/paper");
   const panel = await screen.findByRole("alert", { name: "这个页面打不开" });
+  expect(within(panel).getByRole("heading", { level: 1 })).toHaveTextContent("这个页面打不开");
   expect(within(panel).getByText(/TypeError: Cannot read properties of undefined/)).toBeInTheDocument();
   expect(within(panel).getByText("/paper")).toBeInTheDocument();
   // The rest of the workstation is still rendered.

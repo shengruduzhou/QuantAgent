@@ -16,7 +16,7 @@ function Usage({ analysis }: { analysis: CleanupAnalysis }): JSX.Element {
   const used = 1 - free / total;
   return (
     <aside className="atlas-surface" aria-label="磁盘">
-      <header className="atlas-surface-header"><h3>磁盘</h3><small>已用 {formatPercent(used, 0)}</small></header>
+      <header className="atlas-surface-header"><h2>磁盘</h2><small>已用 {formatPercent(used, 0)}</small></header>
       <div className="atlas-surface-body">
         <span className="atlas-meter" aria-hidden="true"><i style={{ width: formatPercent(used) }} /></span>
         <dl className="atlas-facts">
@@ -56,7 +56,7 @@ export function CleanupView(): JSX.Element {
     <div className="atlas-split">
       <Usage analysis={analysis.data.data} />
       <section className="atlas-surface" aria-label="可以删除的文件">
-        <header className="atlas-surface-header"><h3>可以删除的文件</h3><small>只列程序点名确认没用的，不按新旧猜</small></header>
+        <header className="atlas-surface-header"><h2>可以删除的文件</h2><small>只列程序点名确认没用的，不按新旧猜</small></header>
         <div className="atlas-surface-body">
           {result ? <TruthNotice tone={result.errors.length ? "warning" : "success"}>已删除 {formatNumber(result.deletedFiles, 0)} 个文件，腾出 {formatBytes(result.freedBytes)}。{result.errors.length ? `${result.errors.length} 个没有删掉：${result.errors[0].path}，${result.errors[0].message}。` : ""}记录在 {result.auditPath}</TruthNotice> : null}
           {remove.error ? <TruthNotice tone="warning">{remove.error.message}</TruthNotice> : null}

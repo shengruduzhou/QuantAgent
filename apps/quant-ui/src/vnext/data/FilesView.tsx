@@ -40,7 +40,7 @@ function FileDetail({ file, preview }: { file: RuntimeFile; preview: FilePreview
   const keys = preview && "rows" in preview ? keyColumns(preview.columns.map(({ name }) => name)) : null;
   return (
     <aside className="atlas-surface" aria-label="选中的文件">
-      <header className="atlas-surface-header"><h3>{file.name}</h3><small>{kindLabel(file.kind)}</small></header>
+      <header className="atlas-surface-header"><h2>{file.name}</h2><small>{kindLabel(file.kind)}</small></header>
       <div className="atlas-surface-body">
         {file.issues.map(({ code, message }) => <TruthNotice key={code} tone="warning">{message}</TruthNotice>)}
         <dl className="atlas-facts">
@@ -93,7 +93,7 @@ function Subject({ file, list }: { file: RuntimeFile; list: JSX.Element }): JSX.
     <>
       <div className="atlas-split">{list}<FileDetail file={file} preview={content} /></div>
       <section className="atlas-surface" aria-label="内容">
-        <header className="atlas-surface-header"><h3>内容</h3><small>{extent(content)}</small></header>
+        <header className="atlas-surface-header"><h2>内容</h2><small>{extent(content)}</small></header>
         {content ? <Content preview={content} /> : <div className="atlas-surface-body"><p className="atlas-note">{refusal ?? "正在读取内容。"}</p></div>}
       </section>
     </>
@@ -121,7 +121,7 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   };
   const list = (
     <section className="atlas-surface" aria-label="文件列表">
-      <header className="atlas-surface-header"><h3>{needle ? "找到" : "共"} {formatNumber(total, 0)} 个</h3><small>{refreshing ? "正在更新列表" : `列表更新于 ${chinaTime(indexedAt) ?? "未知"}`}</small></header>
+      <header className="atlas-surface-header"><h2>{needle ? "找到" : "共"} {formatNumber(total, 0)} 个</h2><small>{refreshing ? "正在更新列表" : `列表更新于 ${chinaTime(indexedAt) ?? "未知"}`}</small></header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
           <Field label="查找">{(control) => <input {...control} type="search" value={text} placeholder="文件名或目录" onChange={(event) => search(() => setText(event.target.value))} />}</Field>

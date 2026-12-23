@@ -23,7 +23,7 @@ const SHORTCUTS: Array<[string, string]> = [
 ];
 
 function Section({ title, children }: { title: string; children: ReactNode }): JSX.Element {
-  return <section className="atlas-surface"><header className="atlas-surface-header"><h3>{title}</h3></header><div className="atlas-surface-body">{children}</div></section>;
+  return <section className="atlas-surface"><header className="atlas-surface-header"><h2>{title}</h2></header><div className="atlas-surface-body">{children}</div></section>;
 }
 
 export function HelpCenterPage(): JSX.Element {

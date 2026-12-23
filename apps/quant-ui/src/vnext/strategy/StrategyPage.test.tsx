@@ -188,6 +188,11 @@ test("numbers reach the server only when they are complete and in range", async 
   await waitFor(() => expect(calls.at(-1)?.body.topKCandidates).toEqual([20, 50]));
 });
 
+test("the switch for intraday trading says that the research result was negative", async () => {
+  open();
+  expect(await screen.findByLabelText("T+1 合规做 T")).toHaveAccessibleDescription(/没有可实现的收益/);
+});
+
 test("a saved strategy opens with its last conclusion and without its old approval", async () => {
   const calls = open({ saved: [SAVED], runs: [{ ...WITHDRAWN_RUN, strategyId: "alpha-one" }], path: "/strategy?strategy=alpha-one" });
   const saved = await screen.findByRole("region", { name: "已保存的策略" });

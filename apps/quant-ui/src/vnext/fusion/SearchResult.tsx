@@ -21,7 +21,7 @@ function Verdict({ search }: { search: FusionSearchDetail }): JSX.Element {
   return (
     <aside className="atlas-stack">
       <section className="atlas-surface" data-rail={withdrawn ? "danger" : undefined} aria-label="结论">
-        <header className="atlas-surface-header"><h3>{withdrawn ? "当时的结论" : "结论"}</h3><StandingChip result={search} /></header>
+        <header className="atlas-surface-header"><h2>{withdrawn ? "当时的结论" : "结论"}</h2><StandingChip result={search} /></header>
         <div className="atlas-surface-body">
           <p><strong>{search.headline}</strong></p>
           {withdrawn ? null : <ul className="reason-list">{search.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
@@ -37,7 +37,7 @@ function Verdict({ search }: { search: FusionSearchDetail }): JSX.Element {
         </div>
       </section>
       <section className="atlas-surface" aria-label="读数时注意">
-        <header className="atlas-surface-header"><h3>读数时注意</h3></header>
+        <header className="atlas-surface-header"><h2>读数时注意</h2></header>
         <div className="atlas-surface-body"><ul className="reason-list">{search.caveats.map((note) => <li key={note}>{note}</li>)}</ul></div>
       </section>
     </aside>
@@ -160,7 +160,7 @@ function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; se
   const folds = <>{candidate.folds.map((fold) => <th scope="col" className="num" key={fold.foldIndex}>第 {fold.foldIndex + 1} 折</th>)}</>;
   return (
     <section className="atlas-surface" aria-label="方案详情" data-withdrawn={search.standing === "withdrawn"}>
-      <header className="atlas-surface-header"><h3>{candidate.label}</h3><small>{candidate.isControl ? "对照方案，不读训练段" : "每一折只用训练段重新拟合"}</small></header>
+      <header className="atlas-surface-header"><h2>{candidate.label}</h2><small>{candidate.isControl ? "对照方案，不读训练段" : "每一折只用训练段重新拟合"}</small></header>
       <ScrollTable label="每一折的结果">
         <thead><tr><th scope="col">折</th>{folds}</tr></thead>
         <tbody>
@@ -228,13 +228,13 @@ export function SearchResult({ search }: { search: FusionSearchDetail }): JSX.El
       <div className="atlas-stack">
         {search.acceptance ? <CheckTable title="研究检查" acceptance={search.acceptance} /> : null}
         <section className="atlas-surface" aria-label="方案对比" data-withdrawn={withdrawn}>
-          <header className="atlas-surface-header"><h3>方案对比{withdrawn ? "（作废）" : ""}</h3><small>前沿：没有别的方案在超额、年化、回撤和稳健上都不比它差</small></header>
+          <header className="atlas-surface-header"><h2>方案对比{withdrawn ? "（作废）" : ""}</h2><small>前沿：没有别的方案在超额、年化、回撤和稳健上都不比它差</small></header>
           <div className="atlas-surface-body"><Frontier candidates={measured} selected={candidate.id} withdrawn={withdrawn} onSelect={setPicked} /></div>
           <CandidateTable candidates={all ? candidates : shortlist} chosen={search.preferred?.id} selected={candidate.id} onSelect={setPicked} />
           {shortlist.length < candidates.length ? <div className="atlas-surface-body"><div className="atlas-row"><button type="button" className="atlas-action" aria-pressed={all} onClick={() => setAll(!all)}>{all ? "只看前沿和主要对照" : `显示全部 ${candidates.length} 个方案`}</button></div></div> : null}
         </section>
         <section className="atlas-surface" aria-label="样本外净值">
-          <header className="atlas-surface-header"><h3>样本外净值{withdrawn ? "（作废）" : ""}</h3><small>已扣成本，起点为 1</small></header>
+          <header className="atlas-surface-header"><h2>样本外净值{withdrawn ? "（作废）" : ""}</h2><small>已扣成本，起点为 1</small></header>
           <div className="atlas-surface-body"><Curves searchId={search.id} lines={lines} /></div>
         </section>
         <CandidateDetail candidate={candidate} search={search} />

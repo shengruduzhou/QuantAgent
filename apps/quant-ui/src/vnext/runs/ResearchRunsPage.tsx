@@ -30,7 +30,7 @@ function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boo
   if (!training && !governance && !backtest) return null;
   return (
     <section className="atlas-surface" aria-label="实测结果" data-withdrawn={withdrawn}>
-      <header className="atlas-surface-header"><h3>实测结果{withdrawn ? "（作废）" : ""}</h3>{training?.dataRange.start ? <small>{training.dataRange.start} 至 {training.dataRange.end}</small> : null}</header>
+      <header className="atlas-surface-header"><h2>实测结果{withdrawn ? "（作废）" : ""}</h2>{training?.dataRange.start ? <small>{training.dataRange.start} 至 {training.dataRange.end}</small> : null}</header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
           {backtest ? <Fact label="扣成本后收益"><Figure>{formatPercent(backtest.totalReturn)}</Figure><small>最终留出段，{backtest.navPoints} 个交易日</small></Fact> : null}
@@ -52,7 +52,7 @@ function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boo
 function Candidates({ candidates, withdrawn }: { candidates: NonNullable<RunResult["candidates"]>; withdrawn: boolean }): JSX.Element {
   return (
     <section className="atlas-surface" aria-label="候选组合" data-withdrawn={withdrawn}>
-      <header className="atlas-surface-header"><h3>候选组合{withdrawn ? "（作废）" : ""}</h3><small>只用早期数据挑选，每一组都计入试验次数</small></header>
+      <header className="atlas-surface-header"><h2>候选组合{withdrawn ? "（作废）" : ""}</h2><small>只用早期数据挑选，每一组都计入试验次数</small></header>
       <ScrollTable label="候选组合">
         <thead><tr><th scope="col">组合</th><th scope="col" className="num">扣成本后收益</th><th scope="col" className="num">年化</th><th scope="col" className="num">最大回撤</th><th scope="col" className="num">Sharpe</th><th scope="col" className="num">成交笔数</th></tr></thead>
         <tbody>
@@ -77,7 +77,7 @@ function Verdict({ run, job, result }: { run: Run; job: JobSummary | null; resul
   return (
     <aside className="atlas-stack">
       <section className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
-        <header className="atlas-surface-header"><h3>{run.standing === "withdrawn" ? "当时的结论" : "结论"}</h3><JobChip job={job} /></header>
+        <header className="atlas-surface-header"><h2>{run.standing === "withdrawn" ? "当时的结论" : "结论"}</h2><JobChip job={job} /></header>
         <div className="atlas-surface-body">
           <p><strong>{headline}</strong></p>
           {reasons.length ? <ul className="reason-list">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
@@ -95,7 +95,7 @@ function Verdict({ run, job, result }: { run: Run; job: JobSummary | null; resul
       </section>
       {result?.stages.some((stage) => !stage.present) ? (
         <section className="atlas-surface" aria-label="阶段">
-          <header className="atlas-surface-header"><h3>阶段</h3><small>以写出的文件为准</small></header>
+          <header className="atlas-surface-header"><h2>阶段</h2><small>以写出的文件为准</small></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               {result.stages.map((stage) => (

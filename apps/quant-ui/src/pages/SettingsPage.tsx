@@ -31,7 +31,7 @@ function Connection({ item, onChanged }: { item: ConnectionStatus; onChanged: ()
   return (
     <section className="atlas-surface" aria-labelledby={`connection-${item.id}`}>
       <header className="atlas-surface-header">
-        <h3 id={`connection-${item.id}`}>{item.label}</h3>
+        <h2 id={`connection-${item.id}`}>{item.label}</h2>
         <span className="atlas-chip" data-tone={item.connected ? "success" : undefined}>{SOURCE[item.source]}</span>
       </header>
       <form className="atlas-surface-body atlas-stack" onSubmit={submit}>

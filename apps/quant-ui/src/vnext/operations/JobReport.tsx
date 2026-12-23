@@ -8,6 +8,8 @@ import { JobControls } from "./JobControls";
 
 /** A stage may be silent for a while; ten minutes is worth a look, not a verdict. */
 const QUIET_SECONDS = 600;
+/** An exception can carry a whole data structure. Its start says what went wrong; the log keeps the rest. */
+const EVIDENCE_LIMIT = 240;
 
 export function JobChip({ job }: { job: JobSummary | null | undefined }): JSX.Element {
   if (!job) return <span className="atlas-chip" data-tone="warning">任务记录已删除</span>;
@@ -19,7 +21,7 @@ export function JobProgress({ job, lines, streamError }: { job: JobSummary; line
   const quiet = job.lastOutputAt ? (Date.now() - new Date(job.lastOutputAt).getTime()) / 1000 : null;
   return (
     <section className="atlas-surface" data-rail="live" aria-label="进度">
-      <header className="atlas-surface-header"><h3>进度</h3><small>{jobProgress(job)}</small></header>
+      <header className="atlas-surface-header"><h2>进度</h2><small>{jobProgress(job)}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
           <Fact label="当前阶段">{job.stages?.at(-1)?.label ?? job.stage ?? "还没有开始"}</Fact>
@@ -37,13 +39,14 @@ export function JobProgress({ job, lines, streamError }: { job: JobSummary; line
 export function JobFailure({ job }: { job: JobSummary }): JSX.Element | null {
   const failure = job.failure;
   if (!failure) return null;
+  const cut = failure.detail.length > EVIDENCE_LIMIT && failure.logTail.length > 0;
   return (
     <section className="atlas-surface" data-rail="danger" aria-label="失败原因">
-      <header className="atlas-surface-header"><h3>{failure.title}</h3><small>{failure.exitCode == null ? "退出码未知" : `退出码 ${failure.exitCode}`}</small></header>
+      <header className="atlas-surface-header"><h2>{failure.title}</h2><small>{failure.exitCode == null ? "退出码未知" : `退出码 ${failure.exitCode}`}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
           <Fact label="下一步">{failure.remediation}</Fact>
-          <Fact label="依据"><code>{failure.detail}</code></Fact>
+          <Fact label="依据"><code>{cut ? `${failure.detail.slice(0, EVIDENCE_LIMIT)}…` : failure.detail}</code>{cut ? <small>全文在日志里。</small> : null}</Fact>
         </dl>
         {job.exitStatusObserved === false ? <TruthNotice tone="warning">没有观测到退出码，不能断定它是完成还是中断。上面的判断只依据日志。</TruthNotice> : null}
         {failure.logTail.length ? <details><summary>日志最后 {failure.logTail.length} 行</summary><pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre></details> : null}

@@ -46,7 +46,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
   if (run.standing === "withdrawn") return null;
   return (
     <aside className="atlas-surface" aria-label="结论">
-      <header className="atlas-surface-header"><h3>结论</h3><small>{STANDING[run.standing].label}</small></header>
+      <header className="atlas-surface-header"><h2>结论</h2><small>{STANDING[run.standing].label}</small></header>
       <div className="atlas-surface-body">
         <ul className="reason-list">
           {run.isReference ? <li>这是实验的等权对照组合，不是策略</li> : null}
@@ -70,7 +70,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
 function Basis({ run }: { run: BacktestSummary }): JSX.Element {
   return (
     <section className="atlas-surface" aria-label="口径">
-      <header className="atlas-surface-header"><h3>口径</h3></header>
+      <header className="atlas-surface-header"><h2>口径</h2></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
           <Fact label="成交时点">{run.timingCanonical ? "信号日的下一个交易日成交" : "修复前的时钟"}</Fact>
@@ -106,7 +106,7 @@ function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
         <Verdict run={run} />
         <div className="atlas-stack">
           <section className="atlas-surface" aria-labelledby="backtest-nav-title">
-            <header className="atlas-surface-header"><h3 id="backtest-nav-title">净值与回撤{withdrawn ? "（作废）" : ""}</h3><small>{period(run)}</small></header>
+            <header className="atlas-surface-header"><h2 id="backtest-nav-title">净值与回撤{withdrawn ? "（作废）" : ""}</h2><small>{period(run)}</small></header>
             <div className="atlas-surface-body">
               {!run.capabilities.equity ? <StateView state="empty" title="没有净值序列" detail="这次回测没有保存 nav.csv，不从成交倒推。" />
                 : equity.isPending ? <StateView state="loading" detail="正在读取净值。" />

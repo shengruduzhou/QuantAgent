@@ -76,7 +76,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <header>
           <WarningOctagon size={26} weight="duotone" aria-hidden="true" />
           <div>
-            <h2>{title}</h2>
+            <h1>{title}</h1>
             <p>
               {workspace
                 ? "只有这一页出错，其他页面、顶部状态和任务仍然可用。"

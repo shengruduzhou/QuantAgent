@@ -65,7 +65,7 @@ GATE_LABELS = {
     "training_symbols": "训练股票数",
     "prediction_symbols": "预测股票数",
     "effective_universe_by_date": "每日可选股票数",
-    "no_mock_or_synthetic": "含合成数据",
+    "no_mock_or_synthetic": "合成数据检查",
     "no_pit_violations": "前视数据行数",
     "survivorship": "幸存者偏差检查",
     "label_alignment": "标签晚于特征",
@@ -73,8 +73,9 @@ GATE_LABELS = {
 
 _PERCENT_GATES = {"turnover_adjusted_net_return", "excess_return_after_costs", "max_drawdown", "single_factor_dominance"}
 _COMPARISONS = {">=": "至少", ">": "大于", "<=": "不超过", "<": "小于"}
-_PRESENCE_GATES = {"paper_report", "benchmark"}
-_REQUIREMENTS = {"0": "等于 0", "True": "为是", "False": "为否", "pass": "通过"}
+#: Checks that ask whether something is there, and the answer they want.
+_PRESENCE_GATES = {"paper_report": "有", "benchmark": "有", "no_mock_or_synthetic": "没有"}
+_REQUIREMENTS = {"0": "等于 0", "pass": "通过"}
 _OUTCOMES = {"pass": "通过", "fail": "不通过"}
 
 _STATISTICS = {
@@ -113,7 +114,7 @@ def _requirement(name: str, threshold: Any) -> str:
     """``abs(drawdown) <= 0.15`` as a person would say it."""
     text = str(threshold)
     if name in _PRESENCE_GATES:
-        return "有"
+        return _PRESENCE_GATES[name]
     if text in _REQUIREMENTS:
         return _REQUIREMENTS[text]
     floor = re.search(r"min_rank_ic=(-?[\d.]+)", text)
@@ -125,6 +126,12 @@ def _requirement(name: str, threshold: Any) -> str:
     return f"{_COMPARISONS[match[1]]} {_quantity(float(match[2]), name in _PERCENT_GATES)}"
 
 
+def _measured(name: str, actual: Any, absent: bool) -> str:
+    if name in _PRESENCE_GATES and (actual is not None or absent):
+        return "有" if actual else "没有"
+    return _quantity(actual, name in _PERCENT_GATES)
+
+
 def _read_gate(gate: dict[str, Any]) -> dict[str, Any]:
     """One acceptance check with its outcome: passed, failed, unmeasured or not_required.
 
@@ -133,10 +140,11 @@ def _read_gate(gate: dict[str, Any]) -> dict[str, Any]:
     only by an empty ``actual``; later ones have ``required`` and ``status``.
     """
     name, actual, threshold = str(gate.get("name")), gate.get("actual"), gate.get("threshold")
-    presence = name in _PRESENCE_GATES
+    # A report that is not there is an answer; a flag nobody set is not.
+    absent = actual is None and _PRESENCE_GATES.get(name) == "有"
     if gate.get("required") is False or str(threshold).startswith(("required=False", "not required")):
         outcome = "not_required"
-    elif gate.get("status") == "unknown" or (actual is None and not presence):
+    elif gate.get("status") == "unknown" or (actual is None and not absent):
         outcome = "unmeasured"
     else:
         outcome = "passed" if gate.get("passed") is True else "failed"
@@ -145,7 +153,7 @@ def _read_gate(gate: dict[str, Any]) -> dict[str, Any]:
         "label": GATE_LABELS.get(name, name),
         "outcome": outcome,
         "actual": actual,
-        "measured": ("有" if actual else "没有") if presence else _quantity(actual, name in _PERCENT_GATES),
+        "measured": _measured(name, actual, absent),
         "requirement": "没有要求" if outcome == "not_required" else _requirement(name, threshold),
     }
 

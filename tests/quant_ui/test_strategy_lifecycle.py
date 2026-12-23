@@ -401,6 +401,10 @@ def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_se
     assert (measured["no_pit_violations"]["outcome"], measured["no_pit_violations"]["requirement"]) == ("passed", "等于 0")
     assert (measured["survivorship"]["outcome"], measured["survivorship"]["measured"]) == ("failed", "不通过")
 
+    invented = gates({"uses_mock_or_synthetic": True})["no_mock_or_synthetic"]
+    assert (invented["outcome"], invented["measured"], invented["requirement"]) == ("failed", "有", "没有")
+    assert nothing["no_mock_or_synthetic"]["measured"] == "没有测量"
+
 
 @pytest.mark.parametrize(("reason", "expected"), [
     ("dsr=0.9411 below 0.9500", "按试验次数校正后的 Sharpe 概率（DSR）为 0.9411，下限 0.9500"),

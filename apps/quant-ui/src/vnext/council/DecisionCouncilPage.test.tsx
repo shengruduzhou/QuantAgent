@@ -74,6 +74,7 @@ const posts = (fetchMock: ReturnType<typeof vi.fn>): unknown[][] => fetchMock.mo
 async function openOverride(label: string): Promise<HTMLElement> {
   const row = await role(label);
   fireEvent.click(within(row).getByRole("button", { name: `${label}的依据` }));
+  expect(within(row).getByRole("button", { name: `收起${label}的依据` })).toHaveTextContent("收起");
   fireEvent.click(within(row).getByText("人工改判"));
   return row;
 }

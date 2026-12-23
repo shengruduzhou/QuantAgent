@@ -20,7 +20,7 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
   return (
     <aside className="atlas-stack" aria-label="账户证据">
       <section className="atlas-surface">
-        <header className="atlas-surface-header"><h3>账户身份</h3></header>
+        <header className="atlas-surface-header"><h2>账户身份</h2></header>
         <div className="atlas-surface-body">
           <dl className="atlas-facts">
             <div><dt>组合</dt><dd><code>{identity.portfolioId}</code></dd></div>
@@ -31,7 +31,7 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
         </div>
       </section>
       <section className="atlas-surface">
-        <header className="atlas-surface-header"><h3>最近一次组合检查</h3></header>
+        <header className="atlas-surface-header"><h2>最近一次组合检查</h2></header>
         <div className="atlas-surface-body">
           <dl className="atlas-facts">
             <div><dt>结果</dt><dd>{check ? <>{check.approved ? "通过" : "未通过"}<small>{chinaTime(check.decided_at)}</small></> : <Unmeasured label="没有运行过" reason={risk.reasons.lastPortfolioCheck} />}</dd></div>

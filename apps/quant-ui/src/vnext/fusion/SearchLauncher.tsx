@@ -32,7 +32,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
     <div className="atlas-split">
       <section className="atlas-surface" aria-label="搜索设置">
         <header className="atlas-surface-header">
-          <h3>参与融合的因子</h3>
+          <h2>参与融合的因子</h2>
           <button type="button" className="atlas-action" onClick={() => change({ factors: every ? [] : options.factors.map(({ name }) => name) })}>{every ? "全部取消" : "全部选中"}</button>
         </header>
         <div className="atlas-surface-body">
@@ -65,7 +65,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
       </section>
       <aside className="atlas-stack">
         <section className="atlas-surface" aria-label="启动">
-          <header className="atlas-surface-header"><h3>启动</h3></header>
+          <header className="atlas-surface-header"><h2>启动</h2></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               <Fact label="方案">{plan.total} 个<small>{plan.parts}</small></Fact>

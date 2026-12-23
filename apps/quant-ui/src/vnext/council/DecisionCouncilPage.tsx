@@ -50,7 +50,7 @@ function RoleRow({ role, finding, review }: { role: CouncilRole; finding: Counci
         {finding.nextAction ? <p>下一步：{finding.nextAction}</p> : null}
         {override ? <p><strong>人工改判：{VERDICT[override.replacedVerdict].label} → {VERDICT[override.verdict].label}</strong>{override.author}，{chinaTime(override.recordedAt)}：{override.reason}</p> : null}
       </div>
-      <button type="button" className="atlas-action" aria-expanded={open} aria-label={`${role.label}的依据`} onClick={() => setOpen(!open)}>{open ? "收起" : "依据"}</button>
+      <button type="button" className="atlas-action" aria-expanded={open} aria-label={`${open ? "收起" : ""}${role.label}的依据`} onClick={() => setOpen(!open)}>{open ? "收起" : "依据"}</button>
       {open ? (
         <div className="council-evidence">
           <dl className="atlas-facts" data-labels="wide">
@@ -72,7 +72,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
   return (
     <aside className="atlas-stack">
       <section className="atlas-surface" data-rail={state.tone === "danger" ? "danger" : undefined} aria-label="议事会结论">
-        <header className="atlas-surface-header"><h3>议事会结论</h3><span className="atlas-chip" data-tone={state.tone}>{state.label}</span></header>
+        <header className="atlas-surface-header"><h2>议事会结论</h2><span className="atlas-chip" data-tone={state.tone}>{state.label}</span></header>
         <div className="atlas-surface-body">
           <p>{review.decision.summary}{review.decision.eligibleForHumanGate ? "" : "。可以继续研究，不能晋级。"}</p>
           <dl className="atlas-facts">
@@ -90,7 +90,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
       </section>
       {review.overrides.length ? (
         <section className="atlas-surface" aria-label="改判记录">
-          <header className="atlas-surface-header"><h3>改判记录</h3><small>{review.overrides.length} 条，不能删除</small></header>
+          <header className="atlas-surface-header"><h2>改判记录</h2><small>{review.overrides.length} 条，不能删除</small></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               {[...review.overrides].reverse().map((item) => (
@@ -119,7 +119,7 @@ function Review({ subject }: { subject: Subject }): JSX.Element {
       <div className="atlas-stack">
         {PHASES.map((phase) => (
           <section className="atlas-surface" key={phase.label} aria-label={phase.label}>
-            <header className="atlas-surface-header"><h3>{phase.label}</h3></header>
+            <header className="atlas-surface-header"><h2>{phase.label}</h2></header>
             <ul className="council-roles">
               {phase.roleIds.map((roleId) => {
                 const role = review.roles.find((item) => item.id === roleId);

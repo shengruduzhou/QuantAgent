@@ -42,5 +42,7 @@ describe.runIf(SERVER)("against a running server", () => {
 
     expect(client.getQueryCache().getAll().filter(({ state }) => state.error).map(({ queryKey, state }) => `${queryKey}: ${state.error}`)).toEqual([]);
     expect(container.querySelector(".state-error, .error-boundary-panel")).toBeNull();
+    const levels = [...container.querySelectorAll("h1, h2, h3, h4")].map(({ tagName }) => Number(tagName[1]));
+    expect(levels.filter((level, at) => level > (levels[at - 1] ?? 0) + 1)).toEqual([]);
   }, 40_000);
 });

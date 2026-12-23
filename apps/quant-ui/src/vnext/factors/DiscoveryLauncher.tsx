@@ -27,7 +27,7 @@ export function DiscoveryLauncher({ inputs, running }: { inputs: DiscoveryInputs
   return (
     <div className="atlas-split">
       <section className="atlas-surface" aria-label="因子发现设置">
-        <header className="atlas-surface-header"><h3>设置</h3></header>
+        <header className="atlas-surface-header"><h2>设置</h2></header>
         <div className="atlas-surface-body">
           <div className="atlas-form">
             <SelectField label="预测周期" value={String(draft.horizon)} options={inputs.horizons.map((days) => [String(days), `${days} 个交易日`] as const)} onChange={(days) => setDraft({ ...draft, horizon: Number(days) })} />
@@ -45,7 +45,7 @@ export function DiscoveryLauncher({ inputs, running }: { inputs: DiscoveryInputs
         </div>
       </section>
       <aside className="atlas-surface" aria-label="启动因子发现">
-        <header className="atlas-surface-header"><h3>启动</h3></header>
+        <header className="atlas-surface-header"><h2>启动</h2></header>
         <div className="atlas-surface-body">
           <dl className="atlas-facts">
             <Fact label="候选">{upTo}{limit} 个<small>{draft.languageModel ? "第一轮是固定模板，之后由语言模型提出。没配好时退回模板，结果里会写明。" : "都是固定模板。数据没变时，再跑一次结果一样，只会增加试验次数。"}</small></Fact>

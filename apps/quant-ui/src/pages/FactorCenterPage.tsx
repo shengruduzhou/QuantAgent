@@ -74,7 +74,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
       {evaluations.length ? null : <StateView state="empty" title="没有可以引用的因子评估" detail="下面只有公式，没有读数。要先由研究部门在认证面板上评估，再回到这里看。" />}
       <div className="atlas-split">
         <section className="atlas-surface" aria-label="因子列表">
-          <header className="atlas-surface-header"><h3>{needle ? `找到 ${listed.length} 个` : `${STATES[shown]} ${listed.length} 个`}</h3><small>按 rank IC 的大小排列，不分正负</small></header>
+          <header className="atlas-surface-header"><h2>{needle ? `找到 ${listed.length} 个` : `${STATES[shown]} ${listed.length} 个`}</h2><small>按 rank IC 的大小排列，不分正负</small></header>
           <div className="atlas-surface-body">
             <Field label="查找因子">{(control) => <input {...control} type="search" value={text} placeholder="名字、来源或说明" onChange={(event) => setText(event.target.value)} />}</Field>
             {needle ? null : <SegmentedTabs label="评估状态" active={shown} onChange={setState} items={(Object.keys(STATES) as FactorState[]).map((id) => ({ id, label: STATES[id], count: factors.filter((factor) => factor.state === id).length }))} />}
@@ -87,7 +87,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
       </div>
       {caveats.length || unused.length ? (
         <section className="atlas-surface" aria-label="读数时注意">
-          <header className="atlas-surface-header"><h3>读数时注意</h3></header>
+          <header className="atlas-surface-header"><h2>读数时注意</h2></header>
           <div className="atlas-surface-body">
             {caveats.length ? <ul className="reason-list">{caveats.map((caveat) => <li key={caveat}>{caveat}</li>)}</ul> : null}
             {unused.length ? <details><summary>没有采用的评估 {unused.length} 份</summary><ul className="issue-list">{unused.map(({ path, reason }) => <li key={path}><strong>{reason}</strong><p><code>{path}</code></p></li>)}</ul></details> : null}
@@ -125,7 +125,7 @@ export function FactorCenterPage(): JSX.Element {
       {subject ? (
         <>
           <section className="atlas-surface" aria-label="因子发现记录">
-            <header className="atlas-surface-header"><h3>因子发现</h3></header>
+            <header className="atlas-surface-header"><h2>因子发现</h2></header>
             <ResultTable label="因子发现记录" results={listed} columns={RUN_COLUMNS} name={({ path }) => path.split("/").at(-1)} subjectId={subject.id} onSelect={select} />
           </section>
           <DiscoveryResult key={subject.id} run={subject} />

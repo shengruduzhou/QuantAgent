@@ -30,7 +30,7 @@ export function BacktestOrders({ backtestId }: { backtestId: string }): JSX.Elem
   };
   return (
     <section className="atlas-surface" aria-labelledby="backtest-orders-title">
-      <header className="atlas-surface-header"><h3 id="backtest-orders-title">委托与成交</h3><small>{orders?.outcomes.map((item) => `${STATUS[item.status] ?? item.status}${item.reason ? `（${REASON[item.reason] ?? item.reason}）` : ""} ${formatNumber(item.count, 0)}`).join("，")}</small></header>
+      <header className="atlas-surface-header"><h2 id="backtest-orders-title">委托与成交</h2><small>{orders?.outcomes.map((item) => `${STATUS[item.status] ?? item.status}${item.reason ? `（${REASON[item.reason] ?? item.reason}）` : ""} ${formatNumber(item.count, 0)}`).join("，")}</small></header>
       <div className="atlas-surface-body atlas-stack">
         <form className="atlas-row" onSubmit={filter}>
           <label className="atlas-field"><span>证券代码</span><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="600519.SH" /></label>

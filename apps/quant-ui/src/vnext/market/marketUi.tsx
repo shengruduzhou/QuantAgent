@@ -45,7 +45,7 @@ export function SourceState({ query, empty }: { query: UseQueryResult<ApiRespons
 export function MarketPanel({ title, note, children }: { title: string; note?: string; children: ReactNode }): JSX.Element {
   return (
     <section className="atlas-surface">
-      <header className="atlas-surface-header"><h3>{title}</h3>{note ? <small>{note}</small> : null}</header>
+      <header className="atlas-surface-header"><h2>{title}</h2>{note ? <small>{note}</small> : null}</header>
       <div className="atlas-surface-body">{children}</div>
     </section>
   );
