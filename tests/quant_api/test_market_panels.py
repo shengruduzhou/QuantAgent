@@ -43,7 +43,7 @@ def test_without_a_connection_the_reason_is_returned(client: TestClient, path: s
     assert body["issues"][0]["code"] == "source_not_connected"
 
 
-@pytest.mark.parametrize(("path", "missing"), zip(PATHS, ["dragon-tiger-list", "holdings"]))
+@pytest.mark.parametrize(("path", "missing"), list(zip(PATHS, ["dragon-tiger-list", "holdings"])))
 def test_one_missing_capability_does_not_erase_or_fake_the_others(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, missing: str,
 ) -> None:
