@@ -33,7 +33,8 @@
      `retrieved_at` 与 `complete`（`scripts/u0_st_announcements.py` 写入但没有读者）。
    - 每日深市监控若撤下沪/北行，需重新预注册。
    - 逐只取数约 7 小时。收盘快照（ENG_EOD4，见 DATA.md）若连续 20 个交易日全量通过，可改用它补当日行情，须另行评审；
-     目前 0 日，且采集没有定时任务（须所有者批准 crontab），错过的收盘无法补采。
+     目前 0 日，且采集没有定时任务（须所有者批准 crontab），错过的收盘无法补采。对账所需的 K 线约 12 小时取完一次，周末取一次即可覆盖一周。
+   - 北交所没有带日期的退市来源：920305.BJ 因此使 U0 续接停在 INCOMPLETE；已进入收盘证据表的北交所证券日后退市，会使其后每日都不算全量。
 2. **让旧生产 blend 退出决策路径。** `configs/production_blend.json` 已标 `historical_unvalidated`，fresh_blind 仍用它打分。
    候选模型只在 r29 认证数据上重训。
 3. **v7 silver 面板 2026-05-19 前的 `is_st` 是当期快照广播（前视）。** 14.33M 行出处标签
