@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 import csv
 import re
+import shutil
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
@@ -15,7 +16,7 @@ from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
 from services.quant_api.config import safe_project_path
 from services.quant_api.runtime_indexer.previews import preview_file
-from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, JobRequest
+from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, FeedbackNote, JobRequest
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
@@ -119,8 +120,33 @@ def operations_health(request: Request) -> dict:
     return response(services(request).operations.view())
 
 
+@router.get("/operations/schedule")
+def operations_schedule(request: Request) -> dict:
+    """The jobs that run by themselves and whether each one really ran."""
+    return response(services(request).schedule.view())
+
+
+@router.get("/market/day")
+def market_day(request: Request) -> dict:
+    """What all stocks of the daily panel did, session by session. Nothing about a strategy."""
+    return response(services(request).market_day.view())
+
+
+@router.get("/feedback")
+def feedback(request: Request) -> dict:
+    return response(services(request).feedback.notes())
+
+
+@router.post("/feedback", status_code=201)
+def add_feedback(request: Request, body: FeedbackNote) -> dict:
+    try:
+        return response(services(request).feedback.add(**body.model_dump()))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.get("/system/resources")
-def system_resources() -> dict:
+def system_resources(request: Request) -> dict:
     """Return bounded host telemetry; never expose arbitrary shell execution."""
 
     payload: dict[str, Any] = {
@@ -128,8 +154,15 @@ def system_resources() -> dict:
         "memoryPercent": None,
         "memoryUsedBytes": None,
         "memoryTotalBytes": None,
+        "diskFreeBytes": None,
+        "diskTotalBytes": None,
         "gpus": [],
     }
+    try:
+        disk = shutil.disk_usage(services(request).settings.runtime_root)
+        payload.update({"diskFreeBytes": disk.free, "diskTotalBytes": disk.total})
+    except OSError:
+        pass
     try:
         import psutil
 

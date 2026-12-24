@@ -1,0 +1,72 @@
+"""The jobs that run by themselves, and whether each one really ran: the file it writes is the evidence, not the plan."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from services.quant_api.config import ApiSettings
+from services.quant_api.services.jobs import _PRICE_UPDATE_LOCK, _is_locked
+
+BEIJING = ZoneInfo("Asia/Shanghai")
+#: A job may need this long before it writes anything.
+GRACE = timedelta(minutes=10)
+_BLIND = Path("paper/fresh_blind")
+
+
+@dataclass(frozen=True)
+class ScheduledJob:
+    id: str
+    title: str
+    purpose: str
+    at: time
+    trace: Path  # the file every run writes: its log, or its result where the job is silent
+
+
+#: Weekdays, Beijing time; `crontab -l` holds the same times one hour later (Japan). See docs/OPERATIONS.md.
+JOBS = (
+    ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分", time(5), _BLIND / "catchup_supervisor.log"),
+    ScheduledJob("coverage_guard", "覆盖检查", "行情还缺时再启动一次更新", time(7), _BLIND / "coverage_guard.log"),
+    ScheduledJob("blind_test", "盲测记录", "S1 至 S3 选股并记入哈希链", time(15, 30), _BLIND / "daily/cron.log"),
+    ScheduledJob("concepts", "概念板块", "更新概念强度", time(16, 30), Path("stage10_concept/cron.log")),
+    ScheduledJob("health_check", "健康检查", "检查当天每一步并写健康记录", time(17, 30), _BLIND / "healthcheck.log"),
+    ScheduledJob("day_registry", "盲测日登记", "登记当天是否算作盲测日", time(17, 45), _BLIND / "shadow_day_registry.json"),
+)
+
+
+class ScheduleService:
+    def __init__(self, settings: ApiSettings) -> None:
+        self.settings = settings
+
+    def view(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        now = (now or datetime.now(BEIJING)).astimezone(BEIJING)
+        updating = _is_locked(self.settings.runtime_root / _PRICE_UPDATE_LOCK)
+        return [self._row(job, now, running=updating is True and job.id == "price_update") for job in JOBS]
+
+    def _row(self, job: ScheduledJob, now: datetime, *, running: bool) -> dict[str, Any]:
+        due = _neighbour(job.at, now, -1)
+        try:
+            ran = datetime.fromtimestamp((self.settings.runtime_root / job.trace).stat().st_mtime, BEIJING)
+        except OSError:
+            ran = None
+        if running:
+            state = "running"
+        elif ran is not None and ran >= due - timedelta(minutes=1):
+            state = "ran"
+        else:
+            state = "starting" if now - due < GRACE else "missed"
+        return {"id": job.id, "title": job.title, "purpose": job.purpose, "at": job.at.strftime("%H:%M"), "state": state,
+                "lastRunAt": ran.isoformat(timespec="minutes") if ran else None,
+                "nextRunAt": _neighbour(job.at, now, 1).isoformat(timespec="minutes"),
+                "tracePath": f"runtime/{job.trace.as_posix()}"}
+
+
+def _neighbour(at: time, now: datetime, step: int) -> datetime:
+    """The last start up to now (step -1) or the next one after it (step 1), weekdays only."""
+    start = datetime.combine(now.date(), at, BEIJING)
+    while start.weekday() > 4 or (start > now if step < 0 else start <= now):
+        start += timedelta(days=step)
+    return start

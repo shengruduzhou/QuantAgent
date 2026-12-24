@@ -14,12 +14,15 @@ from services.quant_api.runtime_indexer import RuntimeIndexer
 from services.quant_api.services.connections import ConnectionManager
 from services.quant_api.services.council import CouncilService
 from services.quant_api.services.data_manager import DataManagerService
+from services.quant_api.services.feedback import FeedbackService
 from services.quant_api.services.governance import GovernanceService
 from services.quant_api.services.jobs import JobManager
+from services.quant_api.services.market_day import MarketDayService
 from services.quant_api.services.market_data import MarketDataService
 from services.quant_api.services.operations_health import OperationsHealthService
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.register import RegisterService
+from services.quant_api.services.schedule import ScheduleService
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
 
@@ -52,6 +55,9 @@ class ServiceContainer:
     council: CouncilService
     operations: OperationsHealthService
     register: RegisterService
+    schedule: ScheduleService
+    market_day: MarketDayService
+    feedback: FeedbackService
     paper_orders: PaperOrderService
 
     @classmethod
@@ -100,6 +106,9 @@ class ServiceContainer:
             council=CouncilService(resolved, fusion),
             operations=OperationsHealthService(resolved),
             register=RegisterService(resolved),
+            schedule=ScheduleService(resolved),
+            market_day=MarketDayService(resolved, securities),
+            feedback=FeedbackService(resolved.runtime_root),
             # The single-writer lock is held for the API process's lifetime. Two
             # API processes against one paper account would each size orders from
             # their own in-memory portfolio, so the second is refused at startup

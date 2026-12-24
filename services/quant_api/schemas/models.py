@@ -43,3 +43,11 @@ class CouncilOverrideRequest(ApiModel):
     author: str = Field(min_length=1, max_length=120)
     protocol_version: int = Field(alias="protocolVersion", ge=2)
     policy_fingerprint: str = Field(alias="policyFingerprint", pattern=r"^[0-9a-f]{64}$")
+
+
+class FeedbackNote(BaseModel):
+    page: str = Field(pattern=r"^/[^\s]{0,200}$")
+    kind: Literal["problem", "wish"]
+    text: str = Field(max_length=4_000)
+    language: Literal["zh", "en"]
+    width: int = Field(ge=0, le=20_000)
