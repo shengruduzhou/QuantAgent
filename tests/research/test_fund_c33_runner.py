@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -85,7 +87,11 @@ def evaluator(monkeypatch):
         return {"universe_restrictions": {"predictions_without_execution_row": int(evaluate.lost)}}
     evaluate.lost = False
     monkeypatch.setattr(baseline_protocol, "evaluate", evaluate)
-    return seen, evaluate
+    console = {stream: os.dup(stream) for stream in (1, 2)}
+    yield seen, evaluate
+    for stream, saved in console.items():                    # a book turns both streams of its process to its log
+        os.dup2(saved, stream)
+        os.close(saved)
 
 
 def order(bench, folder, **change):
@@ -116,6 +122,37 @@ def test_the_child_prices_exactly_what_the_ledger_entry_names(bench, evaluator):
     bench.work("run").log(order(bench, folder / "y", end="2025-09-01"))
     with pytest.raises(runner.rules.QuarantineViolation):
         bench("book", "--folder", str(folder / "y"), "--which", "strategy")
+
+
+BY_HAND = """
+import sys
+from pathlib import Path
+import pytest
+from tests.research.fund_c33_bench import SECRET, Bench, runner
+import baseline_protocol
+
+def evaluate(path, **how):
+    print(SECRET, flush=True)
+    print(SECRET, file=sys.stderr)
+    raise RuntimeError(SECRET)
+
+baseline_protocol.evaluate = evaluate
+runner.main(Bench(Path(sys.argv[1]), pytest.MonkeyPatch()).argv("book", "--folder", sys.argv[2], "--which", "strategy"))
+"""
+
+
+def test_a_book_started_by_hand_shows_nothing_either(bench):
+    """After a failed child its command can be typed again; the evaluator prints the yearly return."""
+    bench.ready()
+    folder = bench.out / "sealed/attempt1"
+    bench.work("run").log(order(bench, folder))
+    (folder / "strategy").mkdir(parents=True)
+    (folder / "strategy/log.txt").write_text("of the failed child\n")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(runner.REPO / "src"), str(runner.REPO)])}
+    done = subprocess.run([sys.executable, "-c", BY_HAND, str(bench.tmp), str(folder)], cwd=runner.REPO, env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and done.stdout == "" and SECRET not in done.stderr and "Traceback" not in done.stderr, done.stderr
+    log = (folder / "strategy/log.txt").read_text()
+    assert log.startswith("of the failed child\n") and log.count(SECRET) == 3 and "RuntimeError" in log
 
 
 @pytest.mark.parametrize("lack", ["entry", "folder", "fingerprint", "list"])
@@ -375,6 +412,8 @@ def test_the_third_defect_ends_the_trial(broken):
         broken("run", "--continue-after-fix", commit, expect=4)
     broken.crash = ""
     broken.fixed("ccccccc")
+    broken("run", "--continue-after-fix", "ccccccd", expect=3)                                      # a typing error ends nothing
+    assert not broken.kinds("verdict")
     broken("run", "--continue-after-fix", "ccccccc", expect=3)
     assert broken.kinds("verdict") == [("verdict", "BLOCKED", 0)] and len(broken.calls) == 3
     broken("run", expect=3)

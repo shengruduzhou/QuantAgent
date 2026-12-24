@@ -232,7 +232,16 @@ def inputs(vendor_change=None, vendor_drop=()):
     if vendor_change is not None:
         vendor_change(v)
     used, table = G.readings_used(M, b, items, panel), G.readings_table(f, *vendor(v))
-    return used, G.numbers_to_check(used, table), table
+    return used, G.numbers_to_check(used, table, NOTHING), table
+
+
+def by_hand(table, ids, value=""):
+    """Rows of the corrections file; without a value the reading is removed."""
+    rows = table.set_index("row_id").loc[list(ids)]
+    return pd.DataFrame({"announcement_id": rows["announcement_id"], "field": rows["field"], "value": value}).reset_index(drop=True)
+
+
+NOTHING = pd.DataFrame(columns=["announcement_id", "field", "value"])
 
 
 def test_gate5_lists_the_readings_behind_the_scores_and_no_others():
@@ -266,11 +275,25 @@ def test_a_reading_without_vendor_value_is_compared_with_the_same_report_of_othe
     name = M.symbols[-3]
     f.loc[f["symbol"].eq(name) & f["report_period"].eq("2024-06-30"), "net_profit_parent"] *= 10
     used = pd.DataFrame({"symbol": name, "field": "net_profit_parent", "quarter": [2024 * 4 + 1, 2024 * 4 + 2]})
-    listed = G.numbers_to_check(used, G.readings_table(f, *vendor(f.iloc[:0])))
+    listed = G.numbers_to_check(used, G.readings_table(f, *vendor(f.iloc[:0])), NOTHING)
     assert listed.loc[listed["check"].eq("no_vendor_far_from_neighbours"), "report_period"].tolist() == ["2024-06-30"]
     alone = f[f["report_period"].eq("2024-06-30") | f["symbol"].ne(name)]                # no neighbour at all
-    listed = G.numbers_to_check(used.head(1), G.readings_table(alone, *vendor(f.iloc[:0])))
+    listed = G.numbers_to_check(used.head(1), G.readings_table(alone, *vendor(f.iloc[:0])), NOTHING)
     assert "no_vendor_far_from_neighbours" in set(listed["check"])
+
+
+def test_every_value_entered_by_hand_goes_to_the_checker(checked):
+    """Otherwise a wrong correction of our own settles a wrong row of the sample and nobody ever looks at it."""
+    used, listed, table = inputs()
+    first, second, third = table["row_id"].iloc[[0, 5, 9]]
+    corrections = pd.concat([by_hand(table, [first, second], "1"), by_hand(table, [third])])
+    other = pd.DataFrame({"announcement_id": ["7"], "field": ["revenue"], "value": [""]})         # a field this test does not use
+    listed = G.numbers_to_check(used, table, pd.concat([corrections, other]))
+    assert listed["check"].tolist() == ["entered_by_hand"] * 2 and set(listed["row_id"]) == {first, second}
+    t, _, sample, right = checked
+    out = judge((t, listed, sample, right), corrections=pd.concat([corrections, other]))
+    assert not out["passed"] and out["not_answered"] == sorted({first, second} - set(right["row_id"])) != []
+    assert out["removed_by_hand"] == 1 and out["listed"] == {"entered_by_hand": 2}
 
 
 def test_a_sample_is_the_smallest_hashes_and_added_readings_barely_change_it():
@@ -320,15 +343,6 @@ def checked():
     rows = pd.concat([listed, sample]).drop_duplicates("row_id")
     answers = pd.DataFrame([answer(v, row_id=i) for i, v in zip(rows["row_id"], rows["value"])])[G.ANSWER_COLUMNS]
     return table, listed, sample, answers
-
-
-def by_hand(table, ids, value=""):
-    """Rows of the corrections file; without a value the reading is removed."""
-    rows = table.set_index("row_id").loc[list(ids)]
-    return pd.DataFrame({"announcement_id": rows["announcement_id"], "field": rows["field"], "value": value}).reset_index(drop=True)
-
-
-NOTHING = pd.DataFrame(columns=["announcement_id", "field", "value"])
 
 
 def judge(checked, answers=None, table=None, samples=None, ever=(), counted=(), drawn=None, corrections=NOTHING):

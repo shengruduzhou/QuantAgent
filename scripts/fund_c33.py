@@ -177,6 +177,17 @@ def sealed(command: list[str], folder: Path) -> int:
                               check=False).returncode
 
 
+def only_to_the_log(folder: Path) -> None:
+    """From here on nothing this process prints reaches a console: the seal also holds when a book is started by hand."""
+    folder.mkdir(parents=True, exist_ok=True)
+    log = os.open(folder / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    for stream in (1, 2):
+        os.dup2(log, stream)
+    os.close(log)
+
+
 class Runner:
     def __init__(self, args):
         self.args, self.placebo, self.out = args, args.placebo, args.out.resolve()
@@ -436,7 +447,8 @@ class Runner:
         income, balance = (pd.read_parquet(FUND / f"vendor_{k}_latest_vintage.parquet", columns=["symbol", "report_period", *c])
                            for k, c in (("income", ["net_profit_parent"]), ("balance", ["equity_parent", "total_assets"])))
         table = gates.readings_table(readings, income, balance)
-        listed = gates.numbers_to_check(gates.readings_used(self.market, self.books, self.main_items, self.panel), table)
+        by_hand = pd.read_csv(CORRECTIONS, dtype=str, keep_default_na=False)
+        listed = gates.numbers_to_check(gates.readings_used(self.market, self.books, self.main_items, self.panel), table, by_hand)
         samples, drawn = self.samples(folder, table)
         everything = pd.concat([listed, *samples])
         everything.to_parquet(folder / "readings.parquet", index=False)      # our values: not for the checker
@@ -456,7 +468,7 @@ class Runner:
         for earlier in self.entries("gate5"):
             if not (path := kept / f"{earlier['metrics']['checked_sha256']}.csv").exists() or hash_file(path) != path.stem:
                 raise Refused(f"{path}, an earlier version of the answers, is gone or was changed")
-        answers, by_hand = (pd.read_csv(f, dtype=str, keep_default_na=False) for f in (kept / f"{digest}.csv", CORRECTIONS))
+        answers = pd.read_csv(kept / f"{digest}.csv", dtype=str, keep_default_na=False)
         counted = [r["metrics"] for r in self.entries("gate5.count")]
         found = gates.gate5_numbers(listed, samples, table, answers, ever, counted, drawn, by_hand)
         if new := found["samples"][len(counted):]:                           # the first complete count of a sample stands
@@ -580,6 +592,7 @@ class Runner:
         if hash_file(names) != order["sha256"][which]:
             raise NotAuthorised(f"{names} is not the list of the ledger entry")
         self.require_registered()
+        only_to_the_log(out)
         import baseline_protocol
 
         if foreign := foreign_modules():
@@ -593,7 +606,6 @@ class Runner:
         if res["universe_restrictions"]["predictions_without_execution_row"]:
             raise RuntimeError("a listed name has no row in the execution panel")
         book = kept[report.VARIANT]
-        out.mkdir(parents=True, exist_ok=True)
         book.trades.to_parquet(out / "trades.parquet")
         actions = book.corporate_action_audit
         (actions if actions is not None else pd.DataFrame()).to_parquet(out / "actions.parquet")
@@ -653,12 +665,11 @@ class Runner:
         old = self.begun_with()
         if old is None:
             raise Refused("the trial has not begun; run the gates again with the repaired code")
-        fixes = self.entries("fix")
-        if len(fixes) >= MAX_FIXES:
+        fixes, problems = self.entries("fix"), self.undocumented(commit)
+        if len(fixes) >= MAX_FIXES and not problems:          # a mistyped commit must not end the trial
             self.log(("verdict", {"reason": f"a defect after {MAX_FIXES} fixes"}, "BLOCKED"))
             raise Refused(f"{MAX_FIXES} fixes were made; the verdict is BLOCKED")
         plan = self.entries("plan")[-1]["metrics"]
-        problems = self.undocumented(commit)
         if config_hash(self.fingerprint["inputs"]) != plan["inputs"]:
             problems.append("the inputs changed")
         if self.rules_hash != plan["rules"]:

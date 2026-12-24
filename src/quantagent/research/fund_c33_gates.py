@@ -189,15 +189,18 @@ def draw(table: pd.DataFrame, n: int, seed: int) -> pd.DataFrame:
     return table.iloc[np.argsort(order, kind="stable")[:n]]
 
 
-def numbers_to_check(used: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
-    """The suspicious readings behind the scores, and 100 at random of those without a vendor figure. With our values."""
+def numbers_to_check(used: pd.DataFrame, table: pd.DataFrame, corrections: pd.DataFrame) -> pd.DataFrame:
+    """The suspicious readings behind the scores, 100 at random of those without a vendor figure, and every value of
+    the table that was entered by hand, used or not. With our values.
+    """
     mine = used.merge(table, on=["symbol", "field", "quarter"], how="left", validate="one_to_one")
     if mine["value"].isna().any():
         raise ValueError("a score rests on a reading that is not in the table of first-reported values")
     without = mine[mine["vendor_value"].isna()]
     parts = {"differs_from_vendor": mine[_far(mine["value"], mine["vendor_value"], VENDOR_FACTOR)],
              "no_vendor_far_from_neighbours": without[without["neighbour_far"]],
-             "no_vendor_random": draw(without, RANDOM_NO_VENDOR, SAMPLES[0][1])}
+             "no_vendor_random": draw(without, RANDOM_NO_VENDOR, SAMPLES[0][1]),
+             "entered_by_hand": table[table["row_id"].isin(corrected_values(corrections).dropna().index)]}
     return pd.concat([f.assign(check=name) for name, f in parts.items()], ignore_index=True)
 
 
@@ -260,7 +263,9 @@ def gate5_numbers(listed: pd.DataFrame, samples: list[pd.DataFrame], table: pd.D
     read = pd.DataFrame([read_answer(r) for r in answers.to_dict("records")], columns=["status", "filing", "step"], index=answers["row_id"])
     must = set(listed["row_id"]).union(*(s["row_id"] for s in samples))
     done = set(read.index[read["status"].isin(["answered", "illegible"])])
-    out = {"passed": False, "listed": listed["check"].value_counts().to_dict(), "samples": counted, "not_answered": sorted(must - done)[:20],
+    removed = corrected_values(corrections[corrections["field"].isin(READINGS)]).isna()
+    out = {"passed": False, "listed": listed["check"].value_counts().to_dict(), "removed_by_hand": int(removed.sum()),
+           "samples": counted, "not_answered": sorted(must - done)[:20],
            "not_answered_count": len(must - done), "invalid_answers": int(read["status"].eq("invalid").sum()), "readings_in_table": len(table)}
     if must - done:                              # no comparison before all answers are in: nobody learns which ones to change
         return out
