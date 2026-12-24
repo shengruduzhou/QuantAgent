@@ -75,6 +75,7 @@ _CJK = r"\u4e00-\u9fff（）()/、：:"
 def normalise_text(text: str) -> str:
     """Rejoin labels that PDF extraction broke with spaces or line ends."""
     text = text.replace("（", "(").replace("）", ")").replace("，", ",").replace("\u3000", " ").replace("\xa0", " ")
+    text = text.replace("亍", "于").replace("劢", "动")          # one PDF font prints 归属亍, 经营活劢
     # running page headers and page numbers interrupt rows that cross a page
     text = re.sub(r"(?m)^[^\n\d]{0,40}(?:19|20)\d{2} ?年(?:年度|半年度|第?[一三] ?季度)(?:季度)?报告(?:全文|正文|摘要)?[ \t]*$", "", text)
     text = re.sub(r"(?m)^[ \t]*(?:第? ?\d{1,3} ?页? ?(?:/|共) ?\d{1,3} ?页?|\d{1,3}|\f)[ \t]*$", "", text)
@@ -134,10 +135,13 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
         for field in FIELDS:
             if field in found:
                 continue
+            split = _split_label_row(window, field, report_type, unit_name)
             for label in sorted(_LABELS[field].finditer(window), key=lambda m: (_equity_rank(m.group(0)), m.start())):
+                if split and split["blind"] is not None and label.start() > split["at"]:
+                    break                          # the wrapped row stands above every other one
                 rest = clean[start + label.end(): start + label.end() + 420]
-                if _equity_rank(label.group(0)) == 1 and _NOT_PARENT_EQUITY.match(rest):
-                    continue
+                if _equity_rank(label.group(0)) == 1 and _NOT_PARENT_EQUITY.match(rest) or re.match(r"\s*为\s*-?\d", rest):
+                    continue                       # a sentence, possibly about last year
                 own = re.match(r"[\s]*\(?(?:人民币)?(百万元|千元|万元|亿元|元)(?:人民币)?\)?", rest)
                 if not own and (unit_match is None or unit_match.start() > label.start()):
                     own = _BARE_UNIT.search(window[: label.start()])    # nearer than a unit line further down
@@ -177,18 +181,8 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                     "blind": None if blind is None else blind * scale,
                 }
                 break
-            if field not in found and field in _SPLIT_TAIL:
-                split = _split_label_row(window, field)
-                if split:
-                    scale = UNITS[unit_name or "元"]
-                    blind = _choose(split[3], window[: window.find(split[2])], field, report_type, scale)
-                    if blind is not None and not _believable_print(split[3], blind, scale, split[0][0][1],
-                                                                   bool(unit_name), field):
-                        blind = None
-                    found[field] = {
-                        "values": [v * scale for v, _ in split[0]], "decimals": [d for _, d in split[0]],
-                        "unit": scale, "unit_stated": bool(unit_name), "label": split[1],
-                        "snippet": split[2], "blind": None if blind is None else blind * scale}
+            if field not in found and split:
+                found[field] = split
         if len(found) == len(FIELDS):
             break
     if found.get("revenue", {}).get("blind") is None:
@@ -224,7 +218,7 @@ _NOT_PARENT_EQUITY = re.compile(r"为?[^\u4e00-\u9fff]*(?:\d\s*元|负债[及和
 
 def _plain_cells(body: str) -> str:
     """A table row without footnote marks, with empty cells and rates given in words as ``~``."""
-    body = re.sub(r"\[注[^\]]{0,6}\]|\(注\s*\d*\)|注(?:\s?\d{1,2}(?![\d,.]))?|□|√", " ", body)
+    body = re.sub(r"\[注[^\]]{0,6}\]|\((?:注|说明)\s*\d*\)|注(?:\s?\d{1,2}(?![\d,.]))?|□|√", " ", body)
     body = re.sub(r"^\s*\(\d{1,2}\)(?=[\s|(]*\d)", " ", body)           # 净额(2) 95,026
     body = re.sub(r"\((?:元|万元|百万元|千元|人民币元|人民币)\)", " ", body)
     body = re.sub(r"(?:增加|增长|上升)\s*(?=\d[\d,.]*\s*[%％])", " ", body)
@@ -234,24 +228,33 @@ def _plain_cells(body: str) -> str:
     return re.sub(r"不适用|-{2,}", " ~ ", body)
 
 
-#: 归属于上市公司股 | its figures | possibly the running header of the next page | 东的净利润
+#: 归属于上市公司股 | its figures | possibly the running header and the number of the next page | 东的净利润
 _SPLIT_ROW = re.compile(
-    r"(归属于[\u4e00-\u9fff]{2,14})\s*((?:(?:\(?-?\d[\d,.%]*\)?(?=\s)|不适用|-{2,})\s*){1,8})"
-    r"(?:[\u4e00-\u9fff()A-Z*]{4,40}\s*20\d\d\s*年[\u4e00-\u9fff]{0,8}报告(?:全文|正文|摘要)?)?"
+    r"(归属于[\u4e00-\u9fff]{1,14})\s*((?:(?:\(?-?\d[\d,.%]*\)?(?=\s)|不适用|-{2,})\s*){1,8})"
+    r"(?:[\u4e00-\u9fff()A-Z*]{4,40}\s*20\d\d\s*年[\u4e00-\u9fff]{0,8}报告(?:全文|正文|摘要)?\s*(?:\d{1,3}(?:\s*/\s*\d{1,3})?\s+)?)?"
     r"([\u4e00-\u9fff]{0,9}?(?:利润|润|资产|产|权益))")
 _SPLIT_TAIL = {"net_profit_parent": re.compile(r"利?润$"), "equity_parent": re.compile(r"(?:资?产|权益)$")}
 
 
-def _split_label_row(window: str, field: str):
-    """A row whose label wraps around its own numbers (归属于上市公司 -61,056.. 股东的净利润)."""
-    for m in _SPLIT_ROW.finditer(window):
+def _split_label_row(window: str, field: str, report_type: str, unit_name: str | None) -> dict | None:
+    """The first row whose label wraps around its own numbers (归属于上市公司 -61,056.. 股东的净利润), as a cell of the
+    main table with its place ``at`` in the window."""
+    for m in _SPLIT_ROW.finditer(window) if field in _SPLIT_TAIL else ():
         label = m.group(1) + m.group(3)
         if "扣除" in label or not _SPLIT_TAIL[field].search(label) or not _LABELS[field].match(label):
             continue
         row = _plain_cells(m.group(2)) + " "
-        money = [(v, d) for v, is_money, d in _amounts(row) if is_money]
-        if money:
-            return money, label, m.group(0), row
+        tokens = _amounts(row)
+        money = [(v, d) for v, is_money, d in tokens if is_money]
+        if not money or not _is_table_row(row, report_type, (len(money), len(tokens)), window[: m.start()]):
+            continue
+        scale = UNITS[unit_name or "元"]
+        blind = _choose(row, window[: m.start()], field, report_type, scale)
+        if blind is not None and not _believable_print(row, blind, scale, money[0][1], bool(unit_name), field):
+            blind = None
+        return {"values": [v * scale for v, _ in money], "decimals": [d for _, d in money], "unit": scale,
+                "unit_stated": bool(unit_name), "label": label, "snippet": m.group(0), "at": m.start(),
+                "blind": None if blind is None else blind * scale}
     return None
 
 
@@ -281,11 +284,14 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
 
 
 def _is_table_row(row: str, report_type: str, amounts: tuple[int, ...], header: str) -> bool:
-    """False for running text (37,800万元; 减少净利润1,234.56元) and for the by-quarter table of an annual report."""
+    """False for running text (37,800万元; 减少净利润1,234.56元), for the by-quarter tables of an annual report and for
+    a table that shows the effect of a changed accounting policy."""
     if re.search(r"\d\s*(?:万元|亿元|百万元)", row) or (
             re.search(r"\d\s*元", row) and re.search(r"(?:减少|增加|影响)[^,，。]{0,24}$", header)):
         return False
     last_heading = re.sub(r"\s+", "", header)[-400:].rsplit("比上年", 1)[-1]
+    if "政策变更前" in last_heading or report_type == "annual" and "第一季度(调整" in last_heading:
+        return False
     return not (report_type == "annual" and 4 in amounts and "第四季度" in last_heading)
 
 

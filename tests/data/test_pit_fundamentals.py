@@ -374,6 +374,44 @@ def test_rows_that_the_growth_rate_and_the_labels_decide(text, kind, field, expe
     assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
 
 
+ASSETS = "主要会计数据和财务指标 单位：元 \n总资产 11,472,671,426.68 10,372,599,212.97\n"
+WRONG_GLYPHS = ("归属亍上市公司股东的净利润     44,782,665.45 43,066,260.52 3.99 \n"
+                "经营活劢产生的现金流量净额 108,836,920.22 266,542,565.54 -59.17 \n")
+
+
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # the by-quarter table with a label that wraps around its row: 600366.SH 2020
+    (ASSETS + "第一季度 （1-3 月份） 第二季度 （4-6 月份） 第三季度 （7-9 月份） 第四季度 （10-12 月份） \n"
+     "营业收入 388,612,271.16 603,734,871.33 727,574,286.51 679,186,162.66 \n"
+     "归属于上市公司股东的 -21,952,975.03 101,652,404.26 61,630,058.50 36,426,067.86 \n\x0c净利润 \n", "annual", "net_profit_parent", None),
+    # a wrapped row, and below it the effect of a changed accounting policy at the start of last year: 600939.SH 2017
+    (ASSETS + "归 属 于 上 市 公 6,634,186,379.92 4,721,580,228.42 4,270,420,004.34 40.51 4,197,527,608.29 \n\x0c司 股 东 的 净 资\n产 \n"
+     "2016 年 1 月 1 日 \n项目 会计政策变更前 会计政策变更后 影响数（增加+/减少-） \n"
+     "归属于母公司所有者权益 4,197,527,608.29   4,420,620,108.32        223,092,500.03  \n", "annual", "equity_parent", 6_634_186_379.92),
+    # the number of the next page inside the label, and a first quarter restated further down: 603227.SH 2021
+    (ASSETS + "归属于上市公司股 146,128,668.93 107,492,502.73 35.94 99,148,166.13 \n\x0c5 \n东的净利润 \n"
+     "第一季度（调整前） \n调整金额 \n第一季度（调整后） \n（1-3 月份） （1-3 月份） \n"
+     "归属于上市公司股东的净利润 19,431,103.42 9,635,617.89 29,066,721.31 \n", "annual", "net_profit_parent", 146_128_668.93),
+    # a note in the label, and segments in 万元 further down: 600153.SH 2021Q1
+    (ASSETS + "归属于上市公司股东\n的净利润（说明1） 776,672,972.98 1,467,791,855.38 -47.09 \n说明1：供应链运营业务、房地产业务及合计：\n"
+     "归属于母公司股东的净利润 67,643.40 10,023.89 77,667.30 28,702.13 118,077.05 146,779.19 135.67 -91.51 \n",
+     "q1", "net_profit_parent", 776_672_972.98),
+    # a sentence about last year below the wrapped row: 002256.SZ 2021Q3
+    (ASSETS + "归属于上市公司股东的 1,363,769,599.60 1,671,819,021.10 -18.43% \n\x0c深圳市兆新能源股份有限公司 2021 年第三季度报告 \n3 \n所有者权益（元） \n"
+     "截至2020年12月31日，归属于上市公司股东的净资产为1,671,819,021.10元。\n", "q3", "equity_parent", 1_363_769_599.60),
+    (ASSETS + "截至2020年12月31日，归属于上市公司股东的净资产为1,671,819,021.10元。\n", "q3", "equity_parent", None),
+    # the label is torn after its fourth character: 605056.SH 2024
+    (ASSETS + "归属于上 222,930,639.22 96,643,016.43 130.67 206,896,413.31 206,865,417.81\n\n市公司股东的净利润\n",
+     "annual", "net_profit_parent", 222_930_639.22),
+    # the wrong glyphs of one PDF font: 600634.SH 2014
+    (ASSETS + WRONG_GLYPHS, "semiannual", "net_profit_parent", 44_782_665.45),
+    (ASSETS + WRONG_GLYPHS, "semiannual", "operating_cash_flow", 108_836_920.22),
+])
+def test_the_row_of_the_main_table_wins_over_every_other_print_of_its_label(text, kind, field, expected):
+    got = parse_main_table(text, kind).get(field, {}).get("blind")
+    assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
+
+
 @pytest.mark.parametrize("text,kind,field,expected", [
     # the unit stands alone on its line: 300132.SZ 2023
     ("主要会计数据和财务指标 \n会计政策变更 \n百万元 \n 2023 年末 \n总资产 2,371.15 3,194.60 3,221.92 -26.41% \n营业收入 1,969.49 2,917.37 2,917.37 -32.49%\n归属于上市公司股东的净资产 1,310.07 1,379.33 1,379.33 -5.02%\n",

@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, time
@@ -241,14 +242,20 @@ def load_corrections() -> pd.DataFrame:
     return pd.read_csv(CORRECTIONS, dtype=str, keep_default_na=False).apply(lambda column: column.str.strip())
 
 
-def apply_corrections(frame: pd.DataFrame, rows: pd.DataFrame) -> int:
-    """Set or remove readings by hand, in place; refuses a row that cannot be checked against its quote."""
+def _plain(text: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
+
+
+def apply_corrections(frame: pd.DataFrame, rows: pd.DataFrame, texts: dict[str, str]) -> int:
+    """Set or remove readings by hand, in place; refuses a figure that is not in its quote, and a quote that is
+    not in the stored text of its filing (``texts``; blanks do not count)."""
     place = {aid: i for i, aid in zip(frame.index, frame["announcementId"])}
     problems = [f"duplicate {key}" for key in rows.loc[rows.duplicated(["announcement_id", "field"]), "announcement_id"]]
     for r in rows.itertuples():
         bad = [word for word, wrong in (
             ("unknown announcement", r.announcement_id not in place), ("unknown field", r.field not in FIELDS),
-            ("no quote or note", not (r.quote and r.note)), ("unknown unit", bool(r.value) and r.unit not in UNITS)) if wrong]
+            ("no quote or note", not (r.quote and r.note)), ("unknown unit", bool(r.value) and r.unit not in UNITS),
+            ("the quote is not in the filing", _plain(r.quote) not in _plain(texts.get(r.announcement_id, "")))) if wrong]
         if not bad and r.value:
             printed = r.printed.replace(",", "")
             try:
@@ -284,7 +291,8 @@ def read_documents(args, first: pd.DataFrame, corrections: pd.DataFrame) -> tupl
     frame = first[["symbol", "report_period", "report_type", "ann_date", "available_at", "announcementId",
                    "document_url", "first_doc_is_revised"]]
     frame = frame.assign(announcementId=frame["announcementId"].astype(str)).merge(values, on="announcementId")
-    apply_corrections(frame, corrections)
+    apply_corrections(frame, corrections,
+                      filing_store.stored_texts(args.root / "_raw" / "filings.sqlite", corrections["announcement_id"]))
     filers = pd.read_parquet(args.root / args.version / "announcements.parquet",
                              columns=["secCode", "symbol"]).dropna().drop_duplicates()
     other = disclosures.of_another_company(frame, dict(zip(filers["secCode"].astype(str), filers["symbol"])))
