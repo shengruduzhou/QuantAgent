@@ -1,0 +1,94 @@
+"""What ALPHA_C33 does with the formulas a search has found: accept some of them, and blend them with the library.
+
+Works on tensors only. Nothing here reads a file, so nothing here can meet a return before the study is registered.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from quantagent.factors.formula_engine import parse
+from quantagent.factors.search import FIRST_PART, Found, Judge, Search
+
+MOST_ALIKE, MOST_ACCEPTED = 0.7, 20
+LASTING = 0.5                                    # the last part keeps at least this share of the first part's correlation
+
+
+def null_threshold(best: Sequence[float], place: int) -> float:
+    """The ``place``-th largest of the best fitness of every repetition of the search on labels without information."""
+    if len(best) < 20 * place or not np.isfinite(best).all():
+        raise ValueError(f"{len(best)} repetitions are too few for place {place}, or one found nothing")
+    return sorted(best, reverse=True)[place - 1]
+
+
+@dataclass(frozen=True)
+class Accepted:
+    text: str
+    direction: int
+    fitness: float
+    first: float                                 # mean daily correlation in the first and the last part, in the direction
+    last: float
+
+
+def accept(searches: Sequence[Found], search: Search, judge: Judge, library: torch.Tensor, above: float) -> tuple[list[Accepted], dict[str, int]]:
+    """The formulas that pass every rule, best first, and how many each rule has turned away.
+
+    ``library`` holds centred ranks as features x stocks x signal days, 0 where missing.
+    """
+    score: dict[str, float] = {}
+    for found in searches:
+        for text, value in found.judged.items():
+            score[text] = max(value, score.get(text, -np.inf))
+    turned_away = {"not above the null": 0, "does not last": 0, "too like another": 0}
+    taken: list[Accepted] = []
+    known = _unit(library)
+    for text in sorted(score, key=lambda t: (-score[t], t)):
+        if score[text] <= above:                 # sorted: all that follow are no better
+            turned_away["not above the null"] = sum(1 for v in score.values() if v <= above)
+            break
+        daily = search.memory[text].daily
+        head = int(FIRST_PART * len(daily))
+        direction = int(np.sign(daily[:head].sum()))
+        first, last = direction * float(daily[:head].mean()), direction * float(daily[head:].mean())
+        if last < LASTING * first:
+            turned_away["does not last"] += 1
+            continue
+        mine = _unit(judge.ranks(parse(text))[0][None])
+        if float(torch.einsum("fsd,sd->fd", known, mine[0]).mean(1).abs().max()) > MOST_ALIKE:
+            turned_away["too like another"] += 1
+            continue
+        taken.append(Accepted(text, direction, score[text], first, last))
+        known = torch.cat([known, mine])
+        if len(taken) == MOST_ACCEPTED:
+            break
+    return taken, turned_away
+
+
+def _unit(x: torch.Tensor) -> torch.Tensor:
+    """Each feature on each day at length one, so that a product over the stocks is a correlation."""
+    return x / x.square().sum(1, keepdim=True).sqrt().clamp(min=1e-12)
+
+
+def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor, penalty: float = 1e-3) -> tuple[torch.Tensor, torch.Tensor]:
+    """Scores of every stock on every day from a ridge fitted on the days in ``train``, and its weights.
+
+    ``x`` holds centred ranks (features x stocks x days, 0 where missing), ``y`` centred label ranks, missing where a stock
+    has no label. The penalty is ``penalty`` times the number of training rows, as in E1_ECON_C32.
+    """
+    known = y.isfinite() & train
+    rows = int(known.sum())
+    if not rows:
+        raise ValueError("no labelled row on the training days")
+    a, b = torch.zeros((len(x), len(x)), dtype=torch.float64, device=x.device), torch.zeros(len(x), dtype=torch.float64, device=x.device)
+    for day in known.any(0).nonzero()[:, 0].tolist():
+        part = x[:, known[:, day], day].double()
+        a += part @ part.T
+        b += part @ y[known[:, day], day].double()
+    weights = torch.linalg.solve(a + penalty * rows * torch.eye(len(x), dtype=torch.float64, device=x.device), b)
+    return torch.einsum("f,fsd->sd", weights.to(x.dtype), x), weights
+
+
+__all__ = ["Accepted", "accept", "null_threshold", "ridge_scores"]
