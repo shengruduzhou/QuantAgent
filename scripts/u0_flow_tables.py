@@ -94,6 +94,7 @@ def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, 
         extra={"file_sha256": hash_file(target), "answers": len(paths), "answers_without_rows": empty,
                "first_row": f"{day.min().date()}", "last_row": f"{day.max().date()}",
                "unusable_rows": int(frame["quality_status"].ne("OK").sum()),
+               "sessions_the_vendor_lacks": [day for day in table.gaps if start <= day <= end],
                "vintage_note": "the vendor's rows of today; whether an old row was corrected later is not recorded",
                }).write(out / f"{name}_manifest.json")
     print(f"{name}: {len(frame)} rows, {frame['symbol'].nunique()} stocks, {day.min().date()} to {day.max().date()} -> {target}")

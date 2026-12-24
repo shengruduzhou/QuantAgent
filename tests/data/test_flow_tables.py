@@ -106,6 +106,8 @@ def test_the_windows_cover_the_period_once_and_a_part_of_the_sessions_spans_it()
     sessions = pd.bdate_range("2024-01-01", periods=50)
     first = [day for day, _ in windows(TABLES["margin"], sessions, "2024-01-01", "2024-12-31")[:10]]
     assert first == [f"{day.date()}" for day in sessions[::5]]
+    half_year_end = pd.DatetimeIndex(["2020-06-29", "2020-06-30", "2020-07-01"])
+    assert [day for day, _ in windows(TABLES["margin"], half_year_end, "2020-06-01", "2020-07-31")] == ["2020-06-29", "2020-07-01"]
     assert windows(TABLES["holders"], SESSIONS, "2024-01-15", "2024-03-10") == [
         ("2024-01-15", "2024-01-31"), ("2024-02-01", "2024-02-29"), ("2024-03-01", "2024-03-10")]
 

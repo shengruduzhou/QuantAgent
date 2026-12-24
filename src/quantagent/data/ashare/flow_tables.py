@@ -38,6 +38,7 @@ class Table:
     where: str = ""                    # restriction to A shares
     by_session: bool = False           # one session at a time instead of one month, and none may be empty
     scale: dict[str, float] = field(default_factory=dict)
+    gaps: tuple[str, ...] = ()         # sessions of which the vendor holds nothing; any other empty session is a failure
 
 
 TABLES: dict[str, Table] = {
@@ -46,7 +47,9 @@ TABLES: dict[str, Table] = {
         {"SCODE": "symbol", "DATE": "trade_date", "RZYE": "loan_balance", "RZMRE": "loan_purchases",
          "RZCHE": "loan_repayments", "RQYE": "short_balance", "RQYL": "short_balance_shares",
          "RQMCL": "short_sales_shares", "RQCHL": "short_repaid_shares"},
-        by_session=True),
+        by_session=True,
+        gaps=("2012-12-31", "2013-12-31", "2014-06-30", "2014-12-31", "2015-06-30", "2015-12-31", "2016-06-30", "2017-06-30",
+              "2019-12-31", "2020-06-30", "2020-12-31", "2021-06-30")),        # asked twice on 2026-12-24
     "block_trades": Table(
         "RPT_DATA_BLOCKTRADE", "TRADE_DATE", ("TRADE_DATE", "SECURITY_CODE", "DAILY_RANK"),
         {"SECURITY_CODE": "symbol", "TRADE_DATE": "trade_date", "DAILY_RANK": "rank_of_day", "DEAL_PRICE": "price",
@@ -78,7 +81,7 @@ PROVENANCE = ("available_at", "source", "source_endpoint", "retrieved_at", "qual
 def windows(table: Table, sessions: pd.DatetimeIndex, start: str, end: str) -> list[tuple[str, str]]:
     """What to ask for, one answer each. Of the sessions every fifth comes first: a part of them spans all years."""
     if table.by_session:
-        days = [f"{day.date()}" for day in sessions[(sessions >= start) & (sessions <= end)]]
+        days = [day for day in (f"{d.date()}" for d in sessions[(sessions >= start) & (sessions <= end)]) if day not in table.gaps]
         return [(day, day) for first in range(5) for day in days[first::5]]
     months = pd.period_range(start, end, freq="M")
     return [(max(f"{m.start_time.date()}", start), min(f"{m.end_time.date()}", end)) for m in months]
@@ -98,7 +101,7 @@ def normalise(table: Table, rows: list[dict[str, Any]], sessions: pd.DatetimeInd
     frame = frame.rename(columns=table.columns)
     for name in frame:
         if name in _DATES:
-            frame[name] = pd.to_datetime(frame[name], errors="coerce")
+            frame[name] = pd.to_datetime(frame[name].astype("string").str[:19], format="ISO8601", errors="coerce")
         elif name not in _TEXT:
             frame[name] = pd.to_numeric(frame[name], errors="coerce").astype(float)
     frame["symbol"] = frame["symbol"].map(_symbol)
