@@ -17,7 +17,7 @@ from quantagent.factors.formula import ACROSS, ARGUMENTS, ELEMENTWISE, OVER_TIME
 
 FIRST_PART = 0.7                                 # of the window: decides the direction of a formula
 NODE_PRICE, TURNOVER_PRICE = 0.05, 2.0
-MIN_COVERAGE = 0.6                               # share of the universe with a value
+MIN_COVERAGE, MIN_STOCKS = 0.6, 300              # share with a value of those who could have one; stocks with one on every day
 SIGN_BLOCK = 4                                   # neighbouring signal days of one sign in the null
 
 
@@ -26,6 +26,7 @@ class Verdict:
     daily: np.ndarray                            # correlation on each signal day
     persistence: float                           # mean correlation of the ranks of neighbouring signal days
     coverage: float
+    fewest: int                                  # stocks with a value on the poorest day
 
 
 def fitness(daily: np.ndarray, nodes: np.ndarray, persistence: np.ndarray, signs: np.ndarray) -> np.ndarray:
@@ -132,8 +133,9 @@ class Search:
     """Searches side by side. ``memory`` maps a formula's text to its verdict and may be kept for the next call."""
 
     def __init__(self, judge: Callable[[Formula], Verdict], fields: Mapping[str, tuple[int, int]], *, limit: int, population: int = 200,
-                 brood: int = 200, tournament: int = 5, fresh: float = 0.1, alike: float = 0.9, states: frozenset[str] = frozenset()):
-        self.judge, self.fields, self.limit, self.states = judge, fields, limit, states
+                 brood: int = 200, tournament: int = 5, fresh: float = 0.1, alike: float = 0.9, states: frozenset[str] = frozenset(),
+                 min_stocks: int = MIN_STOCKS):
+        self.judge, self.fields, self.limit, self.states, self.min_stocks = judge, fields, limit, states, min_stocks
         self.population, self.brood, self.tournament, self.fresh, self.alike = population, brood, tournament, fresh, alike
         self.memory: dict[str, Verdict] = {}
 
@@ -169,7 +171,7 @@ class Search:
         seen = [self.memory[t] for t in texts]
         out = fitness(np.stack([v.daily for v in seen]).astype(float), np.array([sum(1 for _ in parse(t).nodes()) for t in texts]),
                       np.array([v.persistence for v in seen]), signs)
-        return np.where([v.coverage >= MIN_COVERAGE for v in seen] & np.isfinite(out), out, -np.inf)
+        return np.where([v.coverage >= MIN_COVERAGE and v.fewest >= self.min_stocks for v in seen] & np.isfinite(out), out, -np.inf)
 
     def _select(self, search: Found, brood: list[str]) -> None:
         search.judged.update(zip(brood, self.scores(brood, search.signs[None])[0].tolist()))

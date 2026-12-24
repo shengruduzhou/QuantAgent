@@ -34,6 +34,8 @@ UNITS = {
     "market_ret1": PURE, "market_up": PURE, "market_spread": PURE, "market_limit_up": PURE, "market_limit_down": PURE,
     "market_amount": MONEY,
 }
+#: fields that only the stocks of a list have, and the field that says who is on it
+ON_LIST = dict.fromkeys(("loan_balance", "loan_purchases", "loan_repayments", "short_balance", "short_sales"), "on_margin_list")
 #: the same number for every stock: useful only together with another field
 STATES = frozenset(name for name in UNITS if name.startswith("market_") and name != "market_cap")
 PANELS = {"2012-01-04": "gold/risk_model_v1/panel_ext_2012_2016/execution_panel.parquet",
@@ -189,4 +191,4 @@ def load(data: Path, flows: Path, first: str, last: str) -> Fields:
                  {name: pd.read_parquet(flows / f"{name}.parquet") for name in ("margin", "block_trades", "unusual", "institutions", "holders")})
 
 
-__all__ = ["DECISION", "Fields", "PANEL_COLUMNS", "SEASONING", "STATES", "UNITS", "build", "load"]
+__all__ = ["DECISION", "Fields", "PANEL_COLUMNS", "ON_LIST", "SEASONING", "STATES", "UNITS", "build", "load"]

@@ -30,7 +30,7 @@ def world():
     values = {"good": draw(), "copy": None, "fades": draw(), "turned": draw(), "weak": draw(), "librarian": known + 0.3 * draw()}
     values["copy"] = values["good"] + 0.5 * draw()
     level = {"good": 0.05, "copy": 0.045, "fades": 0.05, "turned": -0.05, "weak": 0.001, "librarian": 0.05}
-    memory = {name: Verdict(np.full(DAYS, level[name], dtype=np.float32), 0.9, 1.0) for name in values}
+    memory = {name: Verdict(np.full(DAYS, level[name], dtype=np.float32), 0.9, 1.0, 400) for name in values}
     memory["fades"].daily[70:] = 0.02
     judge = SimpleNamespace(ranks=lambda formula: (_ranks(values[formula.op]), None))
     judged = {"good": 9.0, "copy": 8.0, "fades": 8.5, "turned": 7.0, "weak": 1.0, "librarian": 8.8}
@@ -49,7 +49,7 @@ def test_no_more_than_twenty_are_accepted(world):
     _, search, _, library = world
     g = torch.Generator().manual_seed(2)
     values = {f"f{i:02d}": torch.randn(STOCKS, DAYS, generator=g) for i in range(30)}
-    search.memory.update({name: Verdict(np.full(DAYS, 0.05, dtype=np.float32), 0.9, 1.0) for name in values})
+    search.memory.update({name: Verdict(np.full(DAYS, 0.05, dtype=np.float32), 0.9, 1.0, 400) for name in values})
     judge = SimpleNamespace(ranks=lambda formula: (_ranks(values[formula.op]), None))
     halves = [SimpleNamespace(judged={n: 10.0 - i / 10 for i, n in enumerate(values) if i % 2 == k}) for k in (0, 1)]
     taken, _ = accept(halves, search, judge, library, above=5.0)

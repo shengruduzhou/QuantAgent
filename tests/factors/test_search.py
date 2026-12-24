@@ -39,7 +39,7 @@ def test_the_breeder_hands_out_allowed_formulas_that_tell_stocks_apart():
 def _numbers(formula):
     """A verdict without a market: fixed noise for each text."""
     g = np.random.default_rng(zlib.crc32(formula.text.encode()))
-    return Verdict(g.normal(0, 0.1, 120).astype(np.float32), 0.9, 0.3 if "gap" in formula.text else 1.0)
+    return Verdict(g.normal(0, 0.1, 120).astype(np.float32), 0.9, 0.3 if "gap" in formula.text else 1.0, 299 if "close" in formula.text else 300)
 
 
 def test_searches_side_by_side_do_what_each_does_alone():
@@ -51,6 +51,6 @@ def test_searches_side_by_side_do_what_each_does_alone():
         alone = Search(_numbers, UNITS, **how).run([2], signs[row:row + 1])[0]
         assert alone.judged == together[2 * row + 1].judged and alone.best == together[2 * row + 1].best
     assert list(together[0].judged)[:40] == list(together[2].judged)[:40]        # the same seed starts alike
-    assert not any("gap" in text for s in together for text in s.alive)          # too few stocks have a value
+    assert not any("gap" in text or "close" in text for s in together for text in s.alive)       # too few stocks have a value
     given = Search(_numbers, UNITS, **how).run([1], signs[:1], start=["rank(heat)"])[0]
     assert next(iter(given.judged)) == "rank(heat)"

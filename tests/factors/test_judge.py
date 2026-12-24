@@ -57,6 +57,18 @@ def test_a_copy_of_a_control_says_nothing_and_a_missing_value_is_an_average_one(
     assert ranks.sum(0).abs().max() < 1e-4
 
 
+def test_a_field_of_listed_stocks_is_measured_on_the_list(market):
+    engine, labels, _ = market
+    few = (torch.arange(STOCKS)[:, None] < 40).expand(-1, SESSIONS)
+    engine.fields["loans"], engine.fields["listed"] = torch.where(few, engine.fields["heat"], float("nan")), few.float()
+    whole, listed = Judge(engine, labels)(parse("loans")), Judge(engine, labels, lists={"loans": "listed"})
+    assert whole.coverage < 0.3 and listed(parse("loans")).coverage == 1 == listed(parse("heat")).coverage
+    assert listed(parse("loans * heat")).fewest == whole.fewest < 40 < listed(parse("heat")).fewest
+    half = torch.where(torch.arange(STOCKS)[:, None] % 2 == 0, engine.fields["loans"], float("nan"))
+    engine.fields["half_loans"] = half
+    assert Judge(engine, labels, lists={"half_loans": "listed"})(parse("half_loans")).coverage == pytest.approx(0.5, abs=0.05)
+
+
 def test_turned_labels_turn_the_numbers_of_their_days(market):
     engine, labels, controls = market
     signs = torch.tensor(random_signs(1, labels.shape[1], 5)[0], dtype=torch.float32)
@@ -67,7 +79,7 @@ def test_turned_labels_turn_the_numbers_of_their_days(market):
 
 def test_a_planted_signal_is_found_and_stands_above_the_null(market):
     engine, labels, controls = market
-    search = Search(Judge(engine, labels, controls), UNITS, limit=600, population=60, brood=60, states=STATES)
+    search = Search(Judge(engine, labels, controls), UNITS, limit=600, population=60, brood=60, states=STATES, min_stocks=100)
     days = labels.shape[1]
     real, *null = search.run([0], np.vstack([np.ones(days), random_signs(8, days, 0)]))
     text, score = real.best

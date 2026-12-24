@@ -1,7 +1,7 @@
 """How well a formula orders the stocks of each signal day beyond known controls (ALPHA_C33 section 4)."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import torch
@@ -14,12 +14,15 @@ MIN_LEFT = 0.01                                  # share of a formula's variance
 
 
 class Judge:
-    """``labels`` and ``controls`` are stocks x signal days. A stock without a value takes part as an average one."""
+    """``labels`` and ``controls`` are stocks x signal days. A stock without a value takes part as an average one.
 
-    def __init__(self, engine: Engine, labels: torch.Tensor, controls: Sequence[torch.Tensor] = ()):
-        self.engine, universe = engine, engine._pick(engine.universe, False)
+    ``lists`` names, for a field that only the stocks of a list have, the field that says who is on it: a formula with
+    such a field covers those stocks or fails to, not the whole universe.
+    """
+
+    def __init__(self, engine: Engine, labels: torch.Tensor, controls: Sequence[torch.Tensor] = (), lists: Mapping[str, str] | None = None):
+        self.engine, self.lists, universe = engine, lists or {}, engine._pick(engine.universe, False)
         self.scored = universe & labels.isfinite()
-        self.count = self.scored.sum(0).clamp(min=1)
         code = engine._pick(engine.industry, False).long()
         parts = [self._centred(c)[0] for c in controls] + [self.scored.float()]
         parts += [(code == k).float() * self.scored for k in range(int(code.max()) + 1)]
@@ -48,7 +51,11 @@ class Judge:
         daily = torch.where(alive, (x * self.y).sum(0) / (left * self.y_size).clamp(min=1e-12).sqrt(), 0.0)
         size = whole.sqrt()
         near = (x[:, 1:] * x[:, :-1]).sum(0) / (size[1:] * size[:-1]).clamp(min=1e-12)
-        return Verdict(daily.cpu().numpy().astype(np.float32), float(near.mean()), float((known.sum(0) / self.count).mean()))
+        could = self.scored
+        for flag in {self.lists[node.op] for node in formula.nodes() if not node.args and node.op in self.lists}:
+            could = could & (self.engine.signals(Formula(flag)) == 1)
+        coverage = (known & could).sum(0) / could.sum(0).clamp(min=1)
+        return Verdict(daily.cpu().numpy().astype(np.float32), float(near.mean()), float(coverage.mean()), int(known.sum(0).min()))
 
 
 __all__ = ["Judge"]
