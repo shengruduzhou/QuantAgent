@@ -244,7 +244,7 @@ def test_gate_6_fails_on_each_difference(bench, power, monkeypatch, what):
     power.bend = bend
     if what == "cells":
         cells = power.cells_of
-        power.cells_of = lambda *a: np.where((c := cells(*a)) == c.max(), 0, c)
+        power.cells_of = lambda *a: np.where((c := cells(*a)) >= 0, c.max() - c, c)        # the same names are picked
     if what == "picks":
         pick = power.pick
         power.pick = lambda *a: pick(*a)[1:]
