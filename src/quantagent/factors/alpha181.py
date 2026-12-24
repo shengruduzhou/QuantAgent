@@ -21,7 +21,7 @@ import pandas as pd
 
 from quantagent.factors.alpha101 import compute_alpha101
 from quantagent.factors.cicc_ashare80 import cicc_ashare80_names, compute_cicc_ashare80_factors
-from quantagent.factors.factor_synthesis import compute_synthesized_factors
+from quantagent.factors.factor_synthesis import compute_synthesized_factors, require_window_record
 
 
 ALPHA181_CICC_COUNT = 80
@@ -66,6 +66,9 @@ def compute_alpha181(
         for source, alpha_name in ALPHA181_CICC_NAME_MAP.items()
         if alpha_name in requested
     ]
+
+    if synthesized_definitions_path is not None and Path(synthesized_definitions_path).exists():
+        require_window_record(synthesized_definitions_path)
 
     if wide:
         wide_frames: list[pd.DataFrame] = []

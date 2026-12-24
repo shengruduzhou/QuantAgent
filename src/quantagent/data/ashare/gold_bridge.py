@@ -926,6 +926,16 @@ LABEL_CONVENTION = (
 )
 
 
+def label_end_dates(panel: pd.DataFrame, *, horizons: Sequence[int] = DEFAULT_HORIZONS) -> pd.DataFrame:
+    """The measured exit session of every label: the symbol's own (h+1)-th next row.
+
+    ``panel`` must hold every row of each symbol, before infeasible entries are
+    dropped, sorted by symbol and date.
+    """
+    dates = panel.groupby("symbol", sort=False)["trade_date"]
+    return pd.DataFrame({f"label_end_{h}d": dates.shift(-(1 + h)) for h in horizons}, index=panel.index)
+
+
 def build_labels(
     panel: pd.DataFrame,
     *,
@@ -959,10 +969,9 @@ def build_labels(
     for horizon in horizons:
         exit_price = grouped["close"].shift(-(1 + horizon))
         result[f"forward_return_{horizon}d"] = exit_price / entry_price - 1.0
-        # The measured exit session (the symbol's own (h+1)-th next row). Purged
-        # checkpoint selection needs it; without it certified labels could not
-        # train the FT path (Round 31 D-07).
-        result[f"label_end_{horizon}d"] = grouped["trade_date"].shift(-(1 + horizon))
+    # Purged checkpoint selection and the blinded-period rule need these.
+    ends = label_end_dates(result, horizons=horizons)
+    result[ends.columns] = ends
 
     infeasible = pd.Series(False, index=result.index)
     reasons: dict[str, int] = {}

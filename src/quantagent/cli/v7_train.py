@@ -22,11 +22,15 @@ from quantagent.cli._utils import (
     read_frame,
     write_frame,
 )
+from quantagent.backtest.quarantine import excluded_windows_record, records_every_window
+from quantagent.data.label_contract import attach_label_ends
 from quantagent.research.verdict import (
     RETURN_DIFFERENCING_DAYS,
     ResearchRejection,
-    reject_insufficient_oos,
+    block_unrecorded_selection,
+    block_insufficient_oos,
     required_oos_days,
+    verdicts_in,
 )
 
 
@@ -67,7 +71,7 @@ def train_alpha_v7(
     resolved_output = Path(output_dir) if output_dir is not None else default_artifact_root()
     resolved_registry = Path(registry_root) if registry_root is not None else resolved_output / "registry"
     result = run_v7_training_experiment(
-        read_frame(dataset_path),
+        attach_label_ends(read_frame(dataset_path), dataset_path),
         V7TrainingConfig(
             model=model,
             min_train_rows=min_train_rows,
@@ -106,6 +110,12 @@ def evaluate_alpha_v7(
     )
 
     metrics = json.loads(Path(metrics_path).read_text(encoding="utf-8"))
+    resolved_output = (
+        Path(output_path) if output_path is not None else default_artifact_root() / "evaluation_report.json"
+    )
+    if not records_every_window(metrics.get("excluded_windows")):
+        with verdicts_in(resolved_output.parent):
+            raise block_unrecorded_selection(path=metrics_path, windows=excluded_windows_record())
     if acceptance_path and acceptance_path.exists():
         prior = json.loads(Path(acceptance_path).read_text(encoding="utf-8"))
         metrics.setdefault("prior_acceptance_passed", bool(prior.get("passed", False)))
@@ -113,9 +123,6 @@ def evaluate_alpha_v7(
     report = evaluate_model_acceptance_gates(metrics, config, paper_report_path=paper_report)
     payload = report.to_dict()
     payload["metrics_path"] = str(metrics_path)
-    resolved_output = (
-        Path(output_path) if output_path is not None else default_artifact_root() / "evaluation_report.json"
-    )
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     resolved_output.write_text(json_dump(payload), encoding="utf-8")
     payload["output_path"] = str(resolved_output)
@@ -312,8 +319,8 @@ def synthesize_factors_v7(
     )
 
     resolved_output = Path(output_dir) if output_dir is not None else default_reports_root() / "v7" / "factor_synthesis"
-    panel = read_frame(market_panel_path)
-    labels = read_frame(labels_path) if labels_path else None
+    panel = attach_label_ends(read_frame(market_panel_path), market_panel_path)
+    labels = attach_label_ends(read_frame(labels_path), labels_path) if labels_path else None
     label_check = _require_synthesis_label_source(
         panel,
         labels,
@@ -384,7 +391,8 @@ def synthesize_factors_v7(
             planned_trials=0,
         )
         try:
-            result = synthesize_factors_rd_agent(panel, labels=labels, config=config)
+            with verdicts_in(resolved_output):
+                result = synthesize_factors_rd_agent(panel, labels=labels, config=config)
         except BaseException as exc:
             try:
                 trial_ledger.record_trial(
@@ -417,7 +425,8 @@ def synthesize_factors_v7(
             max_reference_correlation=max_reference_correlation,
             exclude_st=exclude_st,
         )
-        result = synthesize_factors(panel, labels=labels, config=config)
+        with verdicts_in(resolved_output):
+            result = synthesize_factors(panel, labels=labels, config=config)
     paths = save_result(result, resolved_output)
     if trial_ledger_summary is not None:
         ledger_path = Path(resolved_output) / "trial_ledger.json"
@@ -432,6 +441,7 @@ def synthesize_factors_v7(
                 "definitions": paths["definitions"],
                 "leaderboard": paths["leaderboard"],
                 "history": paths["history"],
+                "manifest": paths["manifest"],
                 "rd_agent_trace": paths.get("rd_agent_trace"),
                 "rd_agent_task_feedback": paths.get("rd_agent_task_feedback"),
                 "selected": int(len(result.definitions)),
@@ -481,8 +491,8 @@ def train_deep_alpha_v7(
         use_torch=use_torch,
     )
     trainer = V7DeepAlphaTrainer(config)
-    train_frame = read_frame(dataset_path)
-    val_frame = read_frame(validation_dataset) if validation_dataset else None
+    train_frame = attach_label_ends(read_frame(dataset_path), dataset_path)
+    val_frame = attach_label_ends(read_frame(validation_dataset), validation_dataset) if validation_dataset else None
     state = trainer.fit(train_frame, validation_dataset=val_frame)
     saved = trainer.save(resolved_output)
     typer.echo(
@@ -740,6 +750,7 @@ def _assert_oos_budget_is_feasible(
     min_selection_days: int,
     min_holdout_days: int,
     output_dir: Path,
+    blend_method: str = "primary_only",
 ) -> dict[str, object]:
     """Abort before training when the fold budget cannot meet the protocol.
 
@@ -751,7 +762,8 @@ def _assert_oos_budget_is_feasible(
     """
     import pandas as pd
 
-    from quantagent.research.verdict import block_infeasible_oos_budget, required_oos_days
+    from quantagent.portfolio.multi_horizon_blender import blended_horizons
+    from quantagent.research.verdict import block_infeasible_oos_budget
     from quantagent.training.splitters import plan_walk_forward
     from quantagent.training.v7_experiment import (
         _auto_feature_columns,
@@ -776,13 +788,18 @@ def _assert_oos_budget_is_feasible(
 
     split_cfg = walk_forward_split_config(usable, training_config)
     plan = plan_walk_forward(usable_days, split_cfg)
-    required = required_oos_days(min_selection_days, min_holdout_days)
+    labelled = [h for h in training_config.horizons if f"forward_return_{h}d" in training_dataset.columns]
+    purge_days = max(blended_horizons(labelled, method=blend_method, primary_horizon=primary_horizon))
+    required = required_oos_days(min_selection_days, min_holdout_days, purge_days)
+    # Fewer folds than asked for is another experiment, even if it has enough days.
+    feasible = plan.oos_days >= required and plan.achievable_splits >= plan.requested_splits
 
     budget = {
-        "status": "pass" if plan.oos_days >= required else "blocked",
+        "status": "pass" if feasible else "blocked",
         "primaryHorizon": int(primary_horizon),
         "usableTradingDays": usable_days,
         "requiredOosDays": required,
+        "purgeDays": purge_days,
         **plan.as_dict(),
     }
     typer.echo(json_dump({
@@ -794,7 +811,7 @@ def _assert_oos_budget_is_feasible(
         ),
         "budget": budget,
     }))
-    if plan.oos_days < required:
+    if not feasible:
         raise block_infeasible_oos_budget(
             achievable_oos_days=plan.oos_days,
             requested_splits=plan.requested_splits,
@@ -803,9 +820,15 @@ def _assert_oos_budget_is_feasible(
             min_selection_days=min_selection_days,
             min_holdout_days=min_holdout_days,
             trading_days_available=usable_days,
-            trading_days_required=plan.days_needed_for(
-                -(-required // max(1, plan.valid_size_days))
+            usable_dates=(
+                f"{usable['trade_date'].min():%Y-%m-%d}..{usable['trade_date'].max():%Y-%m-%d}"
+                if usable_days
+                else "none"
             ),
+            trading_days_required=plan.days_needed_for(
+                max(plan.requested_splits, -(-required // max(1, plan.valid_size_days)))
+            ),
+            purge_days=purge_days,
             output_dir=output_dir,
         )
     return budget
@@ -824,7 +847,7 @@ def run_full_real_training_v7(
     symbols: str = typer.Option("", "--symbols"),
     symbols_file: Path | None = typer.Option(None, "--symbols-file", help="Optional one-symbol-per-line universe file."),
     model: str = typer.Option("ridge", "--model"),
-    horizons: str = typer.Option("1,5,20,60,120,126", "--horizons"),
+    horizons: str = typer.Option("1,5,20", "--horizons"),
     primary_horizon: int = typer.Option(5, "--primary-horizon"),
     min_rows: int = typer.Option(100, "--min-rows"),
     min_train_rows: int = typer.Option(100, "--min-train-rows"),
@@ -834,7 +857,10 @@ def run_full_real_training_v7(
     rolling_train_days: int = typer.Option(756, "--rolling-train-days"),
     embargo_days: int = typer.Option(5, "--embargo-days"),
     purge_days: int | None = typer.Option(None, "--purge-days"),
-    n_splits: int = typer.Option(4, "--n-splits", help="Walk-forward fold count; raise to cover the full OOS span."),
+    n_splits: int = typer.Option(
+        7, "--n-splits",
+        help="Walk-forward fold count. Folds x valid days must reach selection + holdout + 1 + the longest blended horizon.",
+    ),
     ft_max_epochs: int = typer.Option(60, "--ft-max-epochs"),
     ft_batch_size: int = typer.Option(8192, "--ft-batch-size"),
     ft_device: str = typer.Option("auto", "--ft-device", help="auto | cuda | cuda:0 | cpu for ft_transformer."),
@@ -1034,7 +1060,11 @@ def run_full_real_training_v7(
     """
     from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig, simulate_ashare_target_weights
     from quantagent.backtest.paper_report import PaperReportConfig, write_paper_report
-    from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_v7_training_dataset_artifact
+    from quantagent.backtest.quarantine import (
+        clip_to_clean_dates,
+        exclude_blinded_rows,
+    )
+    from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_clean_v7_training_dataset
     from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
     from quantagent.portfolio.v7_target_weights import (
         V7TargetWeightsConfig,
@@ -1170,7 +1200,7 @@ def run_full_real_training_v7(
             output_dir=output_dir,
         )
 
-    dataset_result = build_v7_training_dataset_artifact(
+    dataset_result = build_clean_v7_training_dataset(
         V7TrainingDatasetConfig(
             market_panel_path=str(market_panel_path),
             labels_path=str(labels_path),
@@ -1195,11 +1225,19 @@ def run_full_real_training_v7(
             # `is True`: a direct Python call that omits the option receives a
             # truthy typer OptionInfo; that must stay fail-closed.
             allow_legacy_unstamped_labels=allow_legacy_unstamped_labels is True,
-        )
+        ),
+        stage="dataset",
+        output_dir=output_dir,
     )
     typer.echo(json_dump({"progress": 0.18, "stage": "dataset", "message": "PIT dataset persisted"}))
 
-    training_dataset = read_frame(dataset_result.output_path)
+    # Before factor screening, the fold budget, training and the Top-K search.
+    training_dataset = exclude_blinded_rows(
+        read_frame(dataset_result.output_path),
+        stage="dataset",
+        horizons=horizons_tuple,
+        output_dir=output_dir,
+    ).reset_index(drop=True)
     factor_evaluation: dict[str, object] = {
         "status": "skipped",
         "mode": screening_mode,
@@ -1212,11 +1250,12 @@ def run_full_real_training_v7(
             factor_columns_from_report,
         )
 
-        calibration, calibration_evidence = chronological_calibration_slice(
-            training_dataset,
-            calibration_days=factor_calibration_days,
-            holdout_days=factor_holdout_days,
-        )
+        with verdicts_in(output_dir):
+            calibration, calibration_evidence = chronological_calibration_slice(
+                training_dataset,
+                calibration_days=factor_calibration_days,
+                holdout_days=factor_holdout_days,
+            )
         factor_columns = factor_columns_from_report(
             dataset_result.summary.get("factor_report")
             if isinstance(dataset_result.summary.get("factor_report"), dict)
@@ -1234,6 +1273,7 @@ def run_full_real_training_v7(
                 min_abs_monotonicity=factor_min_abs_monotonicity,
                 max_pairwise_correlation=factor_max_pairwise_correlation,
             ),
+            excluded_windows=excluded_windows_record(),
         )
         factor_evaluation = {
             **screening.to_dict(),
@@ -1300,6 +1340,7 @@ def run_full_real_training_v7(
         ft_device=ft_device,
         require_gpu=require_gpu,
     )
+    blend_method = resolved_horizon_blend_method if multi_horizon_blend else "primary_only"
     _assert_oos_budget_is_feasible(
         training_dataset,
         training_config,
@@ -1307,28 +1348,38 @@ def run_full_real_training_v7(
         min_selection_days=selection_min_oos_days,
         min_holdout_days=selection_min_holdout_days,
         output_dir=output_dir,
+        blend_method=blend_method,
     )
 
-    training_result = run_v7_training_experiment(training_dataset, training_config)
+    with verdicts_in(output_dir):
+        training_result = run_v7_training_experiment(training_dataset, training_config)
     typer.echo(json_dump({"progress": 0.48, "stage": "training", "message": "walk-forward training completed"}))
 
     raw_predictions = read_frame(Path(training_result.artifact_paths["predictions"]))
-    if (
-        multi_horizon_blend
-        and resolved_horizon_blend_method != "primary_only"
-        and "horizon" in raw_predictions.columns
-        and raw_predictions["horizon"].nunique() > 1
-    ):
-        from quantagent.portfolio.multi_horizon_blender import (
-            blend_multi_horizon_predictions,
-            resolve_horizon_blend_config,
-        )
+    from quantagent.portfolio.multi_horizon_blender import (
+        blend_multi_horizon_predictions,
+        blended_horizons,
+        resolve_horizon_blend_config,
+    )
 
+    # One split of the OOS dates, fixed before anything is learned from them:
+    # the blend weights and the portfolio search both stop before its holdout.
+    used_horizons = blended_horizons(
+        raw_predictions["horizon"].unique(), method=blend_method, primary_horizon=primary_horizon
+    )
+    with verdicts_in(output_dir):
+        split_plan = _plan_portfolio_split(
+            raw_predictions[raw_predictions["horizon"].isin(used_horizons)].dropna(subset=["prediction"]),
+            minimum_selection_dates=selection_min_oos_days,
+            minimum_holdout_dates=selection_min_holdout_days,
+        )
+    if blend_method != "primary_only" and raw_predictions["horizon"].nunique() > 1:
         blend_config, blend_policy = resolve_horizon_blend_config(
             raw_predictions,
             method=resolved_horizon_blend_method,
             primary_horizon=primary_horizon,
             holdout_days=selection_min_holdout_days,
+            holdout_start=pd.Timestamp(split_plan["holdoutStart"]),
         )
         blend_result = blend_multi_horizon_predictions(
             raw_predictions,
@@ -1371,7 +1422,7 @@ def run_full_real_training_v7(
     if timing_gate:
         from quantagent.agents.technical_timing_agent import compute_technical_timing
 
-        timing_plan_frame = compute_technical_timing(read_frame(market_panel_path))
+        timing_plan_frame = compute_technical_timing(clip_to_clean_dates(read_frame(market_panel_path)))
 
     position_state_path = (
         output_dir / "portfolio" / "position_state.parquet"
@@ -1379,7 +1430,7 @@ def run_full_real_training_v7(
         else None
     )
 
-    market_panel_frame = read_frame(market_panel_path)
+    market_panel_frame = clip_to_clean_dates(read_frame(market_panel_path))
     if benchmark_symbol and benchmark_symbol not in set(
         market_panel_frame["symbol"].astype(str)
     ):
@@ -1428,18 +1479,9 @@ def run_full_real_training_v7(
             position_state_path=candidate_state_path,
         )
 
-    try:
-        portfolio_selection_predictions, portfolio_holdout_predictions, portfolio_split = (
-            _split_portfolio_selection_holdout(
-                predictions_frame,
-                minimum_selection_dates=selection_min_oos_days,
-                minimum_holdout_dates=selection_min_holdout_days,
-            )
-        )
-    except ResearchRejection as rejection:
-        # The helper cannot know where this run files its evidence.
-        rejection.output_dir = output_dir
-        raise
+    portfolio_selection_predictions, portfolio_holdout_predictions, portfolio_split = (
+        _split_portfolio_selection_holdout(predictions_frame, plan=split_plan)
+    )
     candidates: list[dict[str, object]] = []
     candidate_errors: list[dict[str, object]] = []
     for stock_mode in selection_modes:
@@ -1706,7 +1748,7 @@ def run_full_real_training_v7(
         if "trade_date" in weights_frame.columns:
             weights_frame = weights_frame.set_index("trade_date")
         market_frame = _restrict_market_for_paper(
-            read_frame(market_panel_path),
+            market_panel_frame,
             weights_frame,
             benchmark_symbol=benchmark_symbol,
         )
@@ -1797,6 +1839,7 @@ def run_full_real_training_v7(
         typer.echo(json_dump({"progress": 0.94, "stage": "risk", "message": "A-share simulation and acceptance gates completed"}))
 
     pipeline_report = {
+        "excluded_windows": excluded_windows_record(),
         "training_dataset": dataset_result.summary,
         "factor_evaluation": factor_evaluation,
         "training": training_result,
@@ -1857,11 +1900,23 @@ def _portfolio_split_purge_days(predictions: "pd.DataFrame") -> int:
 def _split_portfolio_selection_holdout(
     predictions: "pd.DataFrame",
     *,
+    plan: dict[str, object] | None = None,
+) -> tuple["pd.DataFrame", "pd.DataFrame", dict[str, object]]:
+    """Selection and holdout rows of ``predictions``, by ``plan`` or by a plan made from its own dates."""
+    plan = plan or _plan_portfolio_split(predictions)
+    dates = pd.to_datetime(predictions["trade_date"], errors="coerce")
+    selection = predictions.loc[dates <= pd.Timestamp(plan["selectionEnd"])].copy()
+    holdout = predictions.loc[dates >= pd.Timestamp(plan["holdoutStart"])].copy()
+    return selection, holdout, plan
+
+
+def _plan_portfolio_split(
+    predictions: "pd.DataFrame",
+    *,
     holdout_fraction: float = 0.30,
     minimum_selection_dates: int = 5,
     minimum_holdout_dates: int = 5,
-    purge_days: int | None = None,
-) -> tuple["pd.DataFrame", "pd.DataFrame", dict[str, object]]:
+) -> dict[str, object]:
     if "trade_date" not in predictions.columns:
         raise ValueError("portfolio selection split requires trade_date")
     dates = (
@@ -1871,17 +1926,15 @@ def _split_portfolio_selection_holdout(
         .sort_values()
         .tolist()
     )
-    gap = (
-        _portfolio_split_purge_days(predictions) if purge_days is None else max(0, int(purge_days))
-    )
-    if len(dates) < required_oos_days(minimum_selection_dates, minimum_holdout_dates) + gap:
-        # A protocol that cannot be executed is a research-condition failure,
-        # not a crash: the walk-forward simply did not produce enough OOS days
-        # for a nested selection plus a frozen holdout.
-        raise reject_insufficient_oos(
+    gap = _portfolio_split_purge_days(predictions)
+    if len(dates) < required_oos_days(minimum_selection_dates, minimum_holdout_dates, gap):
+        # The walk-forward did not produce enough OOS days for a nested selection
+        # plus a frozen holdout: no hypothesis was tested, so none was refuted.
+        raise block_insufficient_oos(
             observed_days=len(dates),
             min_selection_days=minimum_selection_dates,
-            min_holdout_days=minimum_holdout_dates + gap,
+            min_holdout_days=minimum_holdout_dates,
+            purge_days=gap,
         )
     holdout_count = max(
         minimum_holdout_dates,
@@ -1898,10 +1951,7 @@ def _split_portfolio_selection_holdout(
     split_at = holdout_start_index - gap
     selection_end = pd.Timestamp(dates[split_at - 1])
     holdout_start = pd.Timestamp(dates[holdout_start_index])
-    normalized = pd.to_datetime(predictions["trade_date"], errors="coerce")
-    selection = predictions.loc[normalized <= selection_end].copy()
-    holdout = predictions.loc[normalized >= holdout_start].copy()
-    return selection, holdout, {
+    return {
         "policy": (
             "nested chronological OOS: select on early segment, purge the label "
             "horizon at the seam, report acceptance on frozen later segment"

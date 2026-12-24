@@ -11,7 +11,9 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import windows_near_the_end
 from quantagent.factors.evaluation import factor_summary_table
+from quantagent.research.verdict import block_insufficient_clean_dates
 
 
 @dataclass(frozen=True)
@@ -73,9 +75,15 @@ def chronological_calibration_slice(
     )
     resolved_days = min(int(calibration_days), len(dates) - int(holdout_days))
     if resolved_days < minimum_calibration_days:
-        raise ValueError(
-            "insufficient chronological history for factor calibration and holdout: "
-            f"dates={len(dates)}, calibration={resolved_days}, holdout={holdout_days}"
+        span = f"{dates[0].date()}..{dates[-1].date()}" if dates else "no date"
+        raise block_insufficient_clean_dates(
+            stage="factor_calibration",
+            shortfall=(
+                "insufficient chronological history for factor calibration and holdout: "
+                f"{len(dates)} dates ({span}), needs {minimum_calibration_days} for calibration "
+                f"plus {holdout_days} for the holdout"
+            ),
+            windows=windows_near_the_end(frame, date_column),
         )
     cutoff = pd.Timestamp(dates[resolved_days - 1])
     normalized_dates = pd.to_datetime(frame[date_column], errors="coerce")
@@ -114,8 +122,13 @@ def evaluate_factor_library(
     output_dir: str | Path,
     *,
     config: FactorScreeningConfig | None = None,
+    excluded_windows: list[list[str]] | None = None,
 ) -> FactorScreeningResult:
-    """Evaluate every materialised factor, then greedily remove correlations."""
+    """Evaluate every materialised factor, then greedily remove correlations.
+
+    ``frame`` must have been through ``exclude_blinded_rows``; the caller says
+    so with ``excluded_windows``, which is written next to the selection.
+    """
 
     cfg = config or FactorScreeningConfig()
     output = Path(output_dir)
@@ -214,6 +227,7 @@ def evaluate_factor_library(
     correlation.to_csv(output / "factor_correlation.csv")
     selection_payload = {
         **result.to_dict(),
+        "excluded_windows": excluded_windows,
         "config": cfg.__dict__,
         "correlationEvidence": evidence,
     }

@@ -15,12 +15,13 @@ def _panel(T=520, N=60, seed=0):
                        "open": close.ravel(), "high": close.ravel() * 1.01, "low": close.ravel() * 0.99,
                        "close": close.ravel(), "volume": 1e6, "amount": 1e7,
                        "f1": rng.standard_normal(T * N), "f2": rng.standard_normal(T * N),
-                       "forward_return_5d": 0.04 * rng.standard_normal(T * N)})
+                       "forward_return_5d": 0.04 * rng.standard_normal(T * N),
+                       "label_end_5d": np.repeat(pd.bdate_range("2024-03-01", periods=T + 6)[6:], N)})
     return df
 
 def test_fusion_search_tests_inside_burned_holdout():
     df = _panel()
-    fwd = df[["trade_date", "symbol", "forward_return_5d"]].rename(columns={"forward_return_5d": "forward_return"})
+    fwd = df[["trade_date", "symbol", "forward_return_5d", "label_end_5d"]].rename(columns={"forward_return_5d": "forward_return"})
     res = run_fusion_search(factor_panel=df[["trade_date", "symbol", "f1", "f2"]], forward_panel=fwd,
                             config=FusionSearchConfig(factor_names=("f1", "f2"), include_genetic=False, random_controls=1, single_factor_baselines=1))
     windows = res.to_dict()["foldWindows"] if hasattr(res, "to_dict") else res.fold_windows

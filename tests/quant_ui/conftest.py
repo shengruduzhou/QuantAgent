@@ -8,7 +8,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from services.quant_api.config import ApiSettings
+from services.quant_api.config import CERTIFIED_DATASET, ApiSettings
 
 
 @pytest.fixture
@@ -37,6 +37,20 @@ def empty_quant_ui_settings(tmp_path: Path) -> ApiSettings:
         jobs_root=runtime / "jobs" / "quant_ui",
         index_ttl_seconds=300,
     ).ensure()
+
+
+@pytest.fixture
+def certified_panel(quant_ui_settings: ApiSettings) -> Path:
+    """The files a certified build leaves behind, small enough to describe but not to train on."""
+    root = quant_ui_settings.runtime_root / CERTIFIED_DATASET
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("dataset.parquet", "labels.parquet", "adjusted_market_panel.parquet"):
+        (root / name).write_bytes(b"PAR1")
+    (root / "manifest.json").write_text(json.dumps({
+        "feature_columns": ["ret_5d", "brand_new"], "horizons": [1, 5, 20], "generated": "2026-10-03T18:51:59+00:00",
+        "date_range": ["2016-01-04", "2026-07-23"], "rows": 100, "symbols": 3,
+    }), encoding="utf-8")
+    return root
 
 
 def _write_runtime_fixture(settings: ApiSettings) -> None:
@@ -151,8 +165,13 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         "is_limit_up": [False, False],
         "is_limit_down": [False, False],
     }).write_parquet(market / "market_panel.parquet")
-    code_map = runtime / "data" / "v7" / "silver"
-    pl.DataFrame({"code": ["000001"], "name": ["平安银行"]}).write_parquet(code_map / "code_name_map.parquet")
+    master = runtime / "data" / "u0"
+    master.mkdir(parents=True)
+    pl.DataFrame({
+        "symbol": ["000001.SZ", "000003.SZ", "600519.SH"],
+        "name": ["平安银行", "PT金田Ａ", "贵州 茅台"],
+        "status": ["listed", "delisted", "listed"],
+    }).write_parquet(master / "security_master.parquet")
 
     model = runtime / "reports" / "v8" / "deep" / "fixture_run" / "short_5d" / "ft"
     model.mkdir(parents=True)
@@ -209,68 +228,7 @@ def _write_runtime_fixture(settings: ApiSettings) -> None:
         encoding="utf-8",
     )
 
-    selection = runtime / "reports" / "v8" / "llm_hybrid_fixture"
-    selection.mkdir(parents=True)
-    (selection / "summary.json").write_text(
-        json.dumps({
-            "as_of_date": "2026-01-05",
-            "candidate_rows": 2,
-            "final_stock_rows": 1,
-            "used_fallback": False,
-            "position_hint": {"no_orders_generated": True},
-        }),
-        encoding="utf-8",
-    )
-    pl.DataFrame({
-        "trade_date": [datetime(2026, 1, 5)],
-        "symbol": ["000001.SZ"],
-        "prediction": [0.7],
-        "model_rank": [1],
-        "factor_prior_score": [0.8],
-        "old_dealer_risk_score": [0.2],
-        "do_t_suitability_score": [0.6],
-        "llm_stock_score": [0.75],
-        "llm_confidence": [0.8],
-        "hybrid_score": [0.77],
-        "hybrid_rank": [1],
-        "action_bucket": ["research_buy"],
-        "sector_level_1": ["银行"],
-        "core_policy_score": [0.5],
-        "no_orders_generated": [True],
-    }).write_parquet(selection / "hybrid_stock_pool.parquet")
-
-    do_t = runtime / "reports" / "intraday_dot_factor_combo_fixture"
-    do_t.mkdir(parents=True)
-    (do_t / "factor_combo_report.json").write_text(
-        json.dumps({"verdict": "PAPER_ONLY", "metrics": {"hit_rate": 1.0}}),
-        encoding="utf-8",
-    )
-    pl.DataFrame({
-        "symbol": ["000001.SZ"],
-        "trade_date": [datetime(2026, 1, 5)],
-        "mode": ["dip_buy"],
-        "state": ["closed_profit"],
-        "gross_ret": [0.01],
-        "net_ret": [0.008],
-        "entry_px": [10.5],
-        "exit_px": [10.7],
-        "requested_qty": [100],
-        "filled_qty": [100],
-        "entry_fill_time": ["2026-01-05T10:00:00"],
-        "exit_fill_time": ["2026-01-05T13:30:00"],
-        "entry_fill_status": ["filled"],
-        "exit_fill_status": ["filled"],
-    }).write_parquet(do_t / "factor_combo_scored.parquet")
-
-    factor_report = runtime / "reports" / "v8" / "factor_full_judgment"
-    factor_report.mkdir(parents=True)
-    (factor_report / "factor_judgment_table.csv").write_text(
-        "factor,family,source,ic_5d,icir_5d,ic_20d,icir_20d,ic_60d,icir_60d,best_horizon,ic_2022,ic_2023,ic_2024,ic_2025,ic_2026,ic_bull,ic_sideways,ic_bear,capacity_ratio,verdict,years_passed,regimes_passed\n"
-        "alpha001,alpha101_worldquant,alpha101,0.02,0.4,0.03,0.5,0.04,0.6,60d,0.01,0.02,0.03,0.04,0.05,0.03,0.02,0.01,0.8,all_weather,4,3\n",
-        encoding="utf-8",
-    )
-
-    ignored_cache = runtime / "reports" / "intraday_dot_factor_combo_fixture" / "feature_cache"
+    ignored_cache = runtime / "reports" / "t_plus_one_fixture" / "feature_cache"
     ignored_cache.mkdir()
     (ignored_cache / "cached.parquet").write_bytes(b"cache")
 
@@ -288,36 +246,25 @@ def _write_fusion_fixture(runtime: Path) -> None:
     summary = {
         "generatedAt": "2026-01-06T00:00:00+00:00",
         "nTrials": 4,
+        "dsrTrials": 150,
         "pbo": 0.18,
         "benchmarkMode": "index:000300.SH",
         "horizonDays": 5,
-        "barFrequency": "1d",
-        "intradayClaim": False,
         "topK": 30,
-        "transactionCostBps": 8.0,
+        "transactionCostBps": 32.0,
         "factorNames": ["alpha001", "alpha002"],
         "foldWindows": [
             {
-                "foldIndex": "0",
-                "trainStart": "2023-01-03",
-                "trainEnd": "2024-06-28",
-                "testStart": "2024-07-08",
-                "testEnd": "2024-12-31",
-            },
-            {
-                "foldIndex": "1",
-                "trainStart": "2023-01-03",
-                "trainEnd": "2024-12-31",
-                "testStart": "2025-01-10",
-                "testEnd": "2025-06-30",
-            },
-            {
-                "foldIndex": "2",
-                "trainStart": "2023-01-03",
-                "trainEnd": "2025-06-30",
-                "testStart": "2025-07-10",
-                "testEnd": "2025-12-31",
-            },
+                "foldIndex": str(index),
+                "trainStart": "2021-01-04",
+                "trainEnd": train_end,
+                "testStart": test_start,
+                "testEnd": test_end,
+            } for index, (train_end, test_start, test_end) in enumerate((
+                ("2023-06-30", "2023-07-10", "2023-12-29"),
+                ("2023-12-29", "2024-01-09", "2024-06-28"),
+                ("2024-06-28", "2024-07-08", "2024-12-31"),
+            ))
         ],
         "frontier": ["ic_weighted", "equal"],
         "preferenceWeights": {
@@ -365,10 +312,10 @@ def _write_fusion_fixture(runtime: Path) -> None:
             },
             "folds": [{
                 "foldIndex": 0,
-                "trainStart": "2024-01-02",
-                "trainEnd": "2025-06-30",
-                "testStart": "2025-07-10",
-                "testEnd": "2025-12-31",
+                "trainStart": "2021-01-04",
+                "trainEnd": "2023-06-30",
+                "testStart": "2023-07-10",
+                "testEnd": "2023-12-29",
                 "weights": {"alpha001": 0.7, "alpha002": 0.3},
                 "metrics": {"observations": 120, "excessReturn": excess},
             }],
@@ -398,9 +345,9 @@ def _write_fusion_fixture(runtime: Path) -> None:
     )
     (run / "fusion_nav.csv").write_text(
         "trade_date,ic_weighted,equal,random_00\n"
-        "2025-07-10,1.0,1.0,1.0\n"
-        "2025-09-30,1.08,1.03,0.99\n"
-        "2025-12-31,1.19,1.09,0.97\n",
+        "2023-07-10,1.0,1.0,1.0\n"
+        "2024-01-09,1.08,1.03,0.99\n"
+        "2024-12-31,1.19,1.09,0.97\n",
         encoding="utf-8",
     )
     (run / "promotion_gate.json").write_text(

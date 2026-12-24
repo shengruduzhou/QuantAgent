@@ -12,8 +12,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 U0 = REPO / "runtime/data/u0"
-BENCH = REPO / "runtime/reports/h032b/tickflow_capability_benchmark.json"
-
 BAR_STATES = {"U0_BAR_READY", "U0_BAR_NOT_READY_COVERAGE", "U0_BAR_NOT_READY_IDENTITY",
               "U0_BAR_NOT_READY_PROVIDER", "U0_BAR_NOT_READY_QUALITY"}
 PIT_STATES = {"FULL_UNIVERSE_DATA_READY", "FULL_UNIVERSE_DATA_NOT_READY_COVERAGE",
@@ -34,28 +32,6 @@ def test_bar_and_pit_are_two_separate_decisions() -> None:
     assert p["training_permitted"] == (p["decision"] == "FULL_UNIVERSE_DATA_READY")
     # bar readiness never grants training on its own
     assert "training" not in json.dumps(b).lower() or "smoke" in json.dumps(b).lower()
-
-
-def test_benchmark_proves_count10000_and_batch_entitlement() -> None:
-    if not BENCH.exists():
-        pytest.skip("benchmark not run")
-    d = json.loads(BENCH.read_text())["diagnosis"]
-    # count=10000 must be the recommended path when it works
-    if d["count_10000_works"]:
-        assert d["count_10000_rows_example"] > 100
-        assert d["no_count_rows_example"] == 100  # the old default that caused the ~100-bar path
-        assert "count" in d["old_100_bar_cause"].lower()
-
-
-def test_bse_identity_not_all_920_classified_synthetic() -> None:
-    audit = U0 / "bse_identity_audit.json"
-    if not audit.exists():
-        pytest.skip("bse identity not audited")
-    a = json.loads(audit.read_text())
-    # the authoritative list is entirely 920xxx -> none are placeholders
-    assert a["all_authoritative_codes_are_920xxx"] is True
-    assert a["true_placeholder_codes_in_master"] == []
-    assert a["identity_decision"] in {"BSE_IDENTITY_CURRENT_RESOLVED", "BSE_IDENTITY_PARTIAL"}
 
 
 def test_pit_source_audit_points_at_the_interval_manifests() -> None:

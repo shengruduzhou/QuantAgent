@@ -7,9 +7,6 @@ export interface MarketAnalytics {
   return20: number | null;
   return60: number | null;
   return120: number | null;
-  ma20: number | null;
-  ma60: number | null;
-  ma120: number | null;
   maxDrawdown60: number | null;
   averageAmount20: number | null;
   high250: number | null;
@@ -30,13 +27,6 @@ export function sessionReturn(bars: KlineBar[], sessions: number): number | null
   return end / start - 1;
 }
 
-export function latestMovingAverage(bars: KlineBar[], sessions: number): number | null {
-  if (sessions <= 0 || bars.length < sessions) return null;
-  const values = bars.slice(-sessions).map((bar) => validClose(bar));
-  if (values.some((value) => value === null)) return null;
-  return (values as number[]).reduce((sum, value) => sum + value, 0) / sessions;
-}
-
 export function maxDrawdown(bars: KlineBar[], sessions: number): number | null {
   if (sessions <= 1 || bars.length < sessions) return null;
   const closes = bars.slice(-sessions).map((bar) => validClose(bar));
@@ -50,7 +40,7 @@ export function maxDrawdown(bars: KlineBar[], sessions: number): number | null {
   return worst;
 }
 
-export function averageAmount(bars: KlineBar[], sessions: number): number | null {
+function averageAmount(bars: KlineBar[], sessions: number): number | null {
   if (sessions <= 0 || bars.length < sessions) return null;
   const values = bars.slice(-sessions).map((bar) => bar.amount);
   if (values.some((value) => typeof value !== "number" || !Number.isFinite(value))) return null;
@@ -97,25 +87,10 @@ export function buildMarketAnalytics(bars: KlineBar[]): MarketAnalytics {
     return20: sessionReturn(bars, 20),
     return60: sessionReturn(bars, 60),
     return120: sessionReturn(bars, 120),
-    ma20: latestMovingAverage(bars, 20),
-    ma60: latestMovingAverage(bars, 60),
-    ma120: latestMovingAverage(bars, 120),
     maxDrawdown60: maxDrawdown(bars, 60),
     averageAmount20: averageAmount(bars, 20),
     high250: range.high,
     low250: range.low,
     annualizedVolatility20: annualizedVolatility(bars, 20),
   };
-}
-
-export function describeTrend(analytics: MarketAnalytics): string {
-  const close = analytics.latest?.close;
-  if (typeof close !== "number" || !Number.isFinite(close)) return "历史行情不足，无法判定趋势结构。";
-  const averages = [analytics.ma20, analytics.ma60, analytics.ma120];
-  if (averages.some((value) => value === null)) return "均线样本不足，暂不输出完整趋势判断。";
-  const [ma20, ma60, ma120] = averages as number[];
-  if (close > ma20 && ma20 > ma60 && ma60 > ma120) return "价格位于 MA20/60/120 上方且均线多头排列。";
-  if (close < ma20 && ma20 < ma60 && ma60 < ma120) return "价格位于 MA20/60/120 下方且均线空头排列。";
-  if (close > ma60) return "价格仍在中期均线之上，但均线结构尚未形成完整多头排列。";
-  return "价格处于中期均线下方，趋势结构偏弱或仍在修复。";
 }

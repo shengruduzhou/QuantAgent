@@ -144,7 +144,9 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   工作日 05:45–13:10 JST 让出配额、可续跑；401/403 停止整次运行，不把证券标为失败。每只证券从**自己的**最后一根认证 bar
   续接（认证面板有 670 只止于 2026-07-23），重叠交易日不一致则整只扣下并列名。认证面板不改动。
 - **续接产物** `u0/panel/extended/<截止日>/forward_holdout_bars_raw.parquet`：落在 FRESH 隔离窗，刻意不叫 `daily_bars_raw`，
-  没有任何筛选脚本读取它。`status = COMPLETE` 仅当每只证券每个开市日都有 K 线、带日期的停牌或退市记录；
+  没有任何筛选脚本读取它。截至 2026-12-22 的版本（12-24 生成）：续接 562,115 行 / 5,591 只，与认证面板重叠的 26,950 行全部一致，0 只扣下；
+  停牌 747、退市 233 个只·日有据；唯一无解释的是 920305.BJ（102 日，已退市而无带日期来源），故 `status = INCOMPLETE`。
+  `status = COMPLETE` 仅当每只证券每个开市日都有 K 线、带日期的停牌或退市记录；
   供应商回答为空也算缺口。`available_at` 为 16:30 CST（成交量含至 15:30 的盘后成交）。
 - **成交量上限**（`share_check.py`）：当日成交量 > 当日有效总股本（`pit/share_capital`）的行，在续接与每日快照中都拒绝；
   没有股本记录的证券列入 `total_shares_unchecked`，不算通过。股本表止于 2025-08-29，其后上市者因此全部未检查。
@@ -177,6 +179,10 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   `same_close_t_to_close_t_plus_h_v1`（delay0）。两种 delay-1 id 不同，不会被静默混用。`build-labels-v7` 无默认值必须显式选择；数据集构建器等消费者拒绝无戳
   （仅 `--allow-legacy-unstamped-labels` 放行并记 legacy）与混用。旧 `runtime/data/gold/full_universe/labels.parquet` 无戳
   （列推断为 delay-0），默认会被拒绝；r29 认证标签已带戳。
+- **标签结束日**：`label_end_{h}d` = 该标签最后读取价格的日期。没有它就不能证明标签不读隔离窗，训练与选择入口以
+  “已阻止”停止（不删除标签：被删的正是转 ST/退市股票最后的亏损）。gold 写入器与 `build-labels-v7` 直接写出；
+  早于此列的认证构建由 `scripts/issue_label_end_dates.py` 从原始日线另发 `label_end_dates.parquet`（只有日期，
+  清单绑定源文件哈希，认证文件不改），读取统一走 `label_contract.read_labelled` / `attach_label_ends`。
 
 ## 2. 训练数据集 schema
 
@@ -489,10 +495,8 @@ AI_quant_venv/bin/python3 scripts/u0_pit_readiness.py
 分区；`PERMANENT` / `ENTITLEMENT` 类失败不再重试，`TRANSIENT` / `RATE_LIMITED`
 会重试。在 staging 同级目录放置 `<staging>.cancel` 可让运行中的任务安全停止。
 
-以上命令同时注册为受管 JobRunner 命令（`probe-ashare-capabilities`、
-`build-u0-live-security-master`、`acquire-u0-daily-bars`、`build-u0-pit-intervals`、
-`acquire-u0-intraday-bars`、`assemble-u0-raw-panel`、`validate-u0-data`、
-`audit-u0-adjustment-forensics`），可在工作站 `/governance` 页面查看真实状态。
+以上命令只从命令行或定时任务运行，不能从网页启动。认证面板的结论在工作站 `/governance`，
+各数据集的新鲜度在首页。
 
 ## 7. 就绪判定 / Readiness
 

@@ -34,7 +34,6 @@ from quantagent.paper.runtime_paths import paper_runtime_paths
 from services.quant_api.config import ApiSettings, project_relative
 
 
-_CRITICAL_STATUSES = frozenset({"execution_indeterminate"})
 _WARNING_STATUSES = frozenset({"execution_blocked", "missed_execution_session"})
 _LOWER_ASSURANCE_STATUSES = frozenset(
     {"legacy_terminal_bound", "execution_reconciled"}

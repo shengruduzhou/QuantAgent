@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -86,6 +87,11 @@ LEGACY_FLAG_HINT = (
 
 #: File whose presence marks a directory as a certified, immutable build.
 CERTIFIED_MARKER = "quality_certificate.json"
+
+#: Exit dates issued after the fact for a certified build whose files predate
+#: the ``label_end_{h}d`` columns. The certified files themselves never change.
+LABEL_ENDS_FILE = "label_end_dates.parquet"
+LABEL_ENDS_MANIFEST = "label_end_dates.manifest.json"
 
 
 class CertifiedArtifactError(PermissionError):
@@ -150,6 +156,74 @@ def write_labels_parquet(
     ).encode()
     pq.write_table(table.replace_schema_metadata(metadata), target)
     return file_sha256(target)
+
+
+def label_horizon(label_column: str, stated: int | None = None) -> int:
+    """Horizon in sessions of a label column; its name decides.
+
+    A stated horizon that contradicts the name is refused: the blinded-period
+    rule would otherwise treat a 20-day label as a 5-day one.
+    """
+    from quantagent.factors.evaluation import infer_horizon_days
+
+    named = infer_horizon_days(str(label_column))
+    if named is None:
+        if stated is None:
+            raise LabelConventionError(
+                f"the label column {label_column!r} does not name its horizon; state it explicitly"
+            )
+        return int(stated)
+    if stated is not None and int(stated) != named:
+        raise LabelConventionError(
+            f"the label column {label_column!r} is a {named}-day label but the stated horizon is {stated}"
+        )
+    return named
+
+
+def attach_label_ends(frame: pd.DataFrame, path: str | Path) -> pd.DataFrame:
+    """``frame``, read from ``path``, with the exit date of each forward label.
+
+    Unchanged when it carries ``label_end_*`` columns already, or when no dates
+    were issued for that file. The dates are used only if they were issued for
+    exactly the bytes at ``path``.
+    """
+    horizons = sorted(
+        {int(m.group(1)) for c in frame.columns if (m := re.match(r"forward_.*?(\d+)d$", str(c)))}
+    )
+    wanted = [f"label_end_{h}d" for h in horizons if f"label_end_{h}d" not in frame.columns]
+    source = Path(path)
+    manifest_path = source.parent / LABEL_ENDS_MANIFEST
+    if not wanted or not manifest_path.is_file():
+        return frame
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    issued_for = manifest["issued_for"].get(source.name)
+    if issued_for is None:
+        return frame
+    ends_path = source.parent / LABEL_ENDS_FILE
+    for target, declared in ((source, issued_for), (ends_path, manifest["label_ends_sha256"])):
+        if file_sha256(target) != declared:
+            raise LabelConventionError(f"{target} is not the file that {manifest_path} was issued for")
+    columns = [c for c in wanted if c in manifest["columns"]]
+    ends = pd.read_parquet(ends_path, columns=["symbol", "trade_date", *columns])
+    keys = pd.DataFrame(
+        {"symbol": frame["symbol"].astype(str).to_numpy(),
+         "trade_date": pd.to_datetime(frame["trade_date"]).to_numpy()}
+    )
+    matched = keys.merge(ends, on=["symbol", "trade_date"], how="left", validate="many_to_one")
+    return frame.assign(**{c: matched[c].to_numpy() for c in columns})
+
+
+def read_labelled(path: str | Path, columns: list[str] | None = None, **read_options: Any) -> pd.DataFrame:
+    """Read a labelled parquet or CSV file together with its labels' exit dates."""
+    if Path(path).suffix.lower() == ".csv":
+        return attach_label_ends(pd.read_csv(path, usecols=columns, **read_options), path)
+    if columns is not None:
+        import pyarrow.parquet as pq
+
+        stored = set(pq.read_schema(path).names)
+        ends = [re.sub(r"^forward_.*?(\d+)d$", r"label_end_\1d", c) for c in columns if c.startswith("forward_")]
+        columns = [*columns, *dict.fromkeys(c for c in ends if c in stored and c not in columns)]
+    return attach_label_ends(pd.read_parquet(path, columns=columns, **read_options), path)
 
 
 def _sidecar_path(path: str | Path) -> Path:
@@ -336,9 +410,9 @@ def verify_labels_against_manifest(
 
 __all__ = [
     "BUILDER_CONVENTIONS", "CERTIFIED_MARKER", "CONVENTION_TEXT", "CertifiedArtifactError",
-    "ENTRY_DELAY_SESSIONS", "EXEC_DELAY1_SESSION", "GOLD_DELAY1", "LABEL_CONVENTION_ATTR",
+    "ENTRY_DELAY_SESSIONS", "LABEL_ENDS_FILE", "LABEL_ENDS_MANIFEST", "EXEC_DELAY1_SESSION", "GOLD_DELAY1", "LABEL_CONVENTION_ATTR",
     "LABEL_CONVENTION_METADATA_KEY", "LabelConventionError", "STAMPED_BASES",
-    "V7_SAME_CLOSE", "assert_consistent_conventions", "file_sha256",
-    "read_label_convention", "refuse_certified_overwrite", "require_label_convention",
+    "V7_SAME_CLOSE", "assert_consistent_conventions", "attach_label_ends", "file_sha256",
+    "label_horizon", "read_labelled", "read_label_convention", "refuse_certified_overwrite", "require_label_convention",
     "verify_labels_against_manifest", "write_labels_file", "write_labels_parquet",
 ]

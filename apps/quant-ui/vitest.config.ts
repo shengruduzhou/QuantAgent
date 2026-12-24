@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    css: false,
+    // Stylesheets a test reads as text are real; the ones components import stay stubbed.
+    css: { include: [/\.css\?raw$/] },
   },
 });

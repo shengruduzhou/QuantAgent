@@ -8,15 +8,21 @@ and there was no way to remove anything.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
+from quantagent.backtest.paper_report import PaperReportConfig, _load_quant_acceptance
+from quantagent.data.v7_quality_gates import V7ModelAcceptanceGateConfig, evaluate_model_acceptance_gates
+from quantagent.research.selection_governance import FrozenSelectionGateReport
 from services.quant_api.app import create_app
 from services.quant_api.services.job_diagnostics import diagnose, extract_exception
-from services.quant_api.services.run_results import RunResultResolver
+from services.quant_api.services.jobs import COMMANDS, JobRecord
+from services.quant_api.services.run_results import RunResultResolver, _plain_reason
 from services.quant_api.services.strategies import StrategyService
 from tests.quant_ui.test_api import request
 from tests.quant_ui.test_strategy_studio import _strategy_payload
+from tests.test_v7_live_readiness_gates import _passing_metrics
 
 
 def _save(app, **overrides) -> dict:
@@ -41,6 +47,20 @@ def test_repeated_saves_are_versions_of_one_strategy_not_new_strategies(quant_ui
     assert listing[0]["id"] == "alpha-one"
     assert listing[0]["versionCount"] == 3
     assert listing[0]["version"] == third["version"]  # newest is the head
+
+
+def test_two_unnamed_strategies_never_become_versions_of_one(quant_ui_settings) -> None:
+    """Ids keep only the ASCII part of a name, so every Chinese name was one strategy."""
+    app = create_app(quant_ui_settings)
+
+    reversal, momentum = _save(app, name="均值回归"), _save(app, name="低频动量")
+    assert reversal["id"] != momentum["id"]
+    assert _save(app, name="均值回归")["id"] == reversal["id"]
+    # A shared ASCII part is not an identity either.
+    assert _save(app, name="A 股反转 OOS")["id"] != _save(app, name="A 股动量 OOS")["id"]
+
+    listing = request(app, "GET", "/api/strategies").json()["data"]
+    assert sorted(item["name"] for item in listing) == sorted(["均值回归", "低频动量", "A 股反转 OOS", "A 股动量 OOS"])
 
 
 def test_a_strategy_exposes_its_full_version_history(quant_ui_settings) -> None:
@@ -101,30 +121,104 @@ def test_deleting_an_unknown_strategy_is_a_404_not_a_silent_success(quant_ui_set
     assert request(app, "DELETE", "/api/strategies/does-not-exist").status_code == 404
 
 
-def test_run_outputs_are_only_removed_on_an_explicit_request(quant_ui_settings) -> None:
-    service = StrategyService(quant_ui_settings)
-    output = quant_ui_settings.runtime_root / "reports" / "lifecycle_fixture"
-    output.mkdir(parents=True)
-    (output / "evidence.json").write_text("{}", encoding="utf-8")
-    (quant_ui_settings.runtime_root / "strategies" / "alpha-six").mkdir(parents=True)
-    (quant_ui_settings.runtime_root / "strategies" / "alpha-six" / "v1.json").write_text(
-        json.dumps({"id": "alpha-six", "version": "v1", "createdAt": "2026-01-01T00:00:00+00:00",
-                    "trustClass": "research_only", "draft": {"name": "Alpha Six"}}),
-        encoding="utf-8",
+def test_only_a_version_the_strategy_has_can_be_moved(quant_ui_settings) -> None:
+    """``?version=../../data/gold/…`` moved a dataset's certificate into the archive."""
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-five", name="Alpha Five")
+    certificate = quant_ui_settings.runtime_root / "data/gold/full_universe/quality_certificate.json"
+    certificate.parent.mkdir(parents=True, exist_ok=True)
+    certificate.write_text("{}", encoding="utf-8")
+
+    for version in ("../../data/gold/full_universe/quality_certificate", str(certificate.with_suffix("")), "20200101T000000Z", ""):
+        assert request(app, "DELETE", "/api/strategies/alpha-five", params={"version": version}).status_code == 404
+
+    assert certificate.exists()
+    assert not (quant_ui_settings.runtime_root / "archives").exists()
+
+
+def test_an_id_only_selects_a_strategy(quant_ui_settings) -> None:
+    """``.`` is the folder of all strategies, and ``..`` the whole runtime."""
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-five", name="Alpha Five")
+    runs = quant_ui_settings.runtime_root / "runs.jsonl"
+    runs.write_text(json.dumps({"outputDir": "runtime/x/run_1"}) + "\n", encoding="utf-8")
+    service = app.state.services.strategies
+
+    for strategy_id in (".", "..", "../strategies/alpha-five", "alpha-five/."):
+        with pytest.raises(KeyError):
+            service.delete(strategy_id)
+        assert service.get(strategy_id) is None and service.runs(strategy_id) == []
+
+    assert request(app, "GET", "/api/strategies").json()["data"][0]["id"] == "alpha-five"
+
+
+def test_the_last_version_takes_the_whole_strategy_into_the_archive(quant_ui_settings) -> None:
+    """An unreadable older version used to be deleted for good."""
+    app = create_app(quant_ui_settings)
+    only = _save(app, id="alpha-six", name="Alpha Six")
+    directory = quant_ui_settings.runtime_root / "strategies" / "alpha-six"
+    (directory / "20200101T000000Z.json").write_text("{half", encoding="utf-8")
+
+    removed = request(app, "DELETE", f"/api/strategies/alpha-six?version={only['version']}").json()["data"]
+
+    assert not directory.exists()
+    archive = quant_ui_settings.project_root / removed["archivedTo"]
+    assert sorted(path.name for path in archive.iterdir()) == ["20200101T000000Z.json", f"{only['version']}.json"]
+
+
+def _finished_run(app, strategy_id: str, name: str, *, seen: bool = True):
+    """A run whose job failed after writing one file, and the file."""
+    svc = app.state.services
+    output = f"runtime/reports/strategy_studio/{strategy_id}/runs/run_{name}"
+    file = svc.settings.project_root / output / "evidence.json"
+    file.parent.mkdir(parents=True)
+    file.write_text("{}", encoding="utf-8")
+    job = JobRecord(
+        id=f"job_{name}", type="strategy-pipeline", status="running" if seen else "failed", commandId="run-full-real-training-v7",
+        createdAt="2026-01-01T00:00:00+00:00", parameters={"output_dir": str(file.parent)}, outputPaths=[output],
     )
-    service.register_run(
-        strategy_id="alpha-six", version="v1", job_id="job_x",
-        output_dir="runtime/reports/lifecycle_fixture", name="Alpha Six",
+    svc.jobs._jobs[job.id] = job
+    if seen:
+        svc.jobs._finalize(
+            job.id, exit_code=1, exit_observed=True, cancelled=False, log_path=svc.settings.jobs_root / f"{job.id}.log",
+            spec=COMMANDS[job.commandId], parameters=job.parameters,
+        )
+    svc.strategies.register_run(strategy_id=strategy_id, version="v1", job_id=job.id, output_dir=output, name=strategy_id)
+    return file
+
+
+def test_run_files_are_deleted_only_when_asked_and_only_together(quant_ui_settings) -> None:
+    app = create_app(quant_ui_settings)
+    for strategy_id in ("keeps", "takes", "unsure"):
+        _save(app, id=strategy_id, name=strategy_id)
+    kept = _finished_run(app, "keeps", "a1")
+    taken = [_finished_run(app, "takes", "b1"), _finished_run(app, "takes", "b2")]
+    unsure = [_finished_run(app, "unsure", "c1"), _finished_run(app, "unsure", "c2", seen=False)]
+
+    assert request(app, "DELETE", "/api/strategies/keeps").status_code == 200
+    assert kept.exists()
+
+    removed = request(app, "DELETE", "/api/strategies/takes?deleteOutputs=true").json()["data"]
+    assert len(removed["outputsRemoved"]) == 2 and not any(file.exists() for file in taken)
+
+    refused = request(app, "DELETE", "/api/strategies/unsure?deleteOutputs=true")
+    assert refused.status_code == 409 and "run_c2" in refused.json()["detail"]
+    assert all(file.exists() for file in unsure)
+    assert app.state.services.strategies.get("unsure") is not None
+
+
+def test_a_strategy_with_an_unfinished_run_cannot_be_archived(quant_ui_settings, monkeypatch) -> None:
+    app = create_app(quant_ui_settings)
+    _save(app, id="alpha-busy", name="Alpha Busy")
+    app.state.services.strategies.register_run(
+        strategy_id="alpha-busy", version="v1", job_id="job_busy", output_dir="runtime/reports/x/runs/run_1", name="Alpha Busy",
     )
+    job = {"id": "job_busy", "terminal": False}
+    monkeypatch.setattr(app.state.services.jobs, "get", lambda job_id: job)
 
-    service.delete("alpha-six", delete_outputs=False)
-    assert output.exists(), "a plain delete must not destroy research outputs"
-
-
-def test_output_deletion_refuses_paths_outside_the_runtime_subtree(quant_ui_settings) -> None:
-    service = StrategyService(quant_ui_settings)
-    assert service._remove_output("/etc/passwd") is not None
-    assert service._remove_output("runtime") is not None
+    assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 409
+    job["terminal"] = True
+    assert request(app, "DELETE", "/api/strategies/alpha-busy").status_code == 200
 
 
 # --- runs --------------------------------------------------------------------
@@ -136,15 +230,46 @@ def test_a_launched_run_links_strategy_version_job_and_output(quant_ui_settings)
         job_id="job_abc", output_dir="runtime/reports/alpha-seven/run_1", name="Alpha Seven",
     )
 
-    stored = service.run(run["runId"])
+    # One id everywhere: the job, the model and the files all name the directory.
+    stored = service.run("run_1")
+    assert run["runId"] == "run_1"
     assert stored["jobId"] == "job_abc"
     assert stored["strategyVersion"] == "20260101T000000Z"
     assert stored["outputDir"] == "runtime/reports/alpha-seven/run_1"
 
 
+def test_a_retry_is_another_attempt_at_the_same_run(quant_ui_settings) -> None:
+    service = StrategyService(quant_ui_settings)
+    for job in ("job_first", "job_second"):
+        service.register_run(strategy_id="again", version="v1", job_id=job, output_dir="runtime/reports/again/runs/run_9", name="Again")
+    runs = service.runs("again")
+    # Two rows would show the first, failed job with the second one's results.
+    assert [(run["runId"], run["jobId"], run["attempts"]) for run in runs] == [("run_9", "job_second", 2)]
+
+
 # --- result resolution -------------------------------------------------------
-def _write_run(root, *, acceptance=None, governance=None, verdict=None, pipeline=None):
+PASSED = {
+    "acceptance": {"failures": [], "gates": [
+        {"name": "no_pit_violations", "passed": True, "actual": 0, "threshold": "0"},
+        {"name": "no_mock_or_synthetic", "passed": True, "actual": False, "threshold": "False"},
+        {"name": "training_symbols", "passed": True, "actual": 150, "threshold": ">= 2"},
+        {"name": "benchmark", "passed": True, "actual": None, "threshold": "required=False"},
+    ]},
+    "governance": {"accepted": True, "pbo": 0.05, "dsr_probability": 0.96, "spa_pvalue": 0.0, "cumulative_trials": 3, "rejection_reasons": []},
+    "pipeline": {"QUANT_ACCEPTANCE_STATUS": "passed"},
+}
+
+
+def _write_run(root, *, acceptance=None, governance=None, verdict=None, pipeline=None,
+               trained_at=None, window=("2016-07-29", "2017-03-28")):
     root.mkdir(parents=True, exist_ok=True)
+    if trained_at is not None:
+        span = {"start": window[0], "end": window[1]}
+        (root / "training").mkdir(parents=True, exist_ok=True)
+        (root / "training" / "training_manifest.json").write_text(json.dumps({"created_at": trained_at, "data_range": span}))
+        (root / "training" / "training_config.json").write_text(json.dumps({"horizons": [1, 5, 20]}))
+        (root / "training" / "metrics.json").write_text(json.dumps(
+            {"rank_ic_mean": 0.11, "evaluated_days": 480, "fold_count": 24, "data_range": span}))
     if acceptance is not None:
         (root / "reports").mkdir(parents=True, exist_ok=True)
         (root / "reports" / "acceptance_report.json").write_text(
@@ -170,7 +295,9 @@ def test_a_missing_run_directory_reports_absence_not_an_empty_success(quant_ui_s
     result = resolver.resolve("runtime/reports/never_ran")
 
     assert result["status"] == "absent"
-    assert result["issues"][0]["code"] == "output_dir_missing"
+    assert result["conclusion"]["outcome"] == "no_evidence"
+    assert (result["standing"], result["standingReasons"]) == (
+        "unverified", ["运行目录不存在：还没有写入产物，或者产物已被清理"])
 
 
 def test_a_failed_gate_is_reported_as_a_conclusion_with_its_reasons(quant_ui_settings) -> None:
@@ -195,7 +322,8 @@ def test_a_failed_gate_is_reported_as_a_conclusion_with_its_reasons(quant_ui_set
     assert result["status"] == "complete"
     assert result["conclusion"]["outcome"] == "not_accepted"
     assert result["conclusion"]["promotable"] is False
-    assert any("single_factor_dominance" in reason for reason in result["conclusion"]["reasons"])
+    assert result["conclusion"]["reasons"] == ["最大单一因子占比：实测 71%，要求不超过 60%"]
+    assert result["standing"] == "failed"
     assert result["acceptance"]["passedCount"] == 1
     assert result["acceptance"]["totalCount"] == 2
 
@@ -258,8 +386,152 @@ def test_a_research_rejection_is_surfaced_with_its_remediation(quant_ui_settings
 
     assert result["status"] == "rejected"
     assert result["conclusion"]["outcome"] == "rejected"
-    assert result["conclusion"]["reasons"] == ["pbo=0.5429 exceeds 0.2500"]
+    assert result["conclusion"]["reasons"] == ["过拟合概率（PBO）为 0.5429，上限 0.2500"]
     assert result["conclusion"]["remediation"]
+
+
+AFTER_CLOCK_FIX = "2026-10-05T00:00:00Z"
+
+
+@pytest.mark.parametrize(("verdict", "outcome", "standing", "reason"), [
+    ({"verdict": "rejected", "title": "候选被否决"}, "rejected", "failed", "没有达到预先登记的标准"),
+    # Nothing was measured, so nothing can have failed.
+    ({"verdict": "blocked", "title": "内存不够"}, "blocked", "unverified", "没有跑成，什么都没有检验"),
+    ({"verdict": "later"}, "incomplete", "unverified", "没有预先登记的裁决"),
+    (["rejected"], "incomplete", "unverified", "没有预先登记的裁决"),
+])
+def test_a_run_that_could_not_be_carried_out_has_not_failed(quant_ui_settings, verdict, outcome, standing, reason) -> None:
+    from services.quant_api.services.container import ServiceContainer
+
+    container = ServiceContainer.create(quant_ui_settings)
+    run_id = _register_run(container.strategies, "early", quant_ui_settings.runtime_root / "reports" / "early", verdict=verdict)
+
+    for run in (container.strategies.judged_runs()[0], container.strategies.run_result(run_id)["result"],
+                container.strategies.compare_runs([run_id])["runs"][0]):
+        assert (run["conclusion"]["outcome"], run["standing"], run["standingReasons"]) == (outcome, standing, [reason])
+        assert run["conclusion"]["promotable"] is False
+        assert run["conclusion"]["headline"].startswith("没有跑成：") is (outcome == "blocked")
+    review = container.council.review_strategy_run(run_id, container.strategies.results, container.strategies)
+    governance = next(item for item in review["findings"] if item["roleId"] == "governance")
+    assert governance["verdict"] == ("blocked" if outcome == "rejected" else "unknown")
+    assert governance["headline"] == {"rejected": "没有达到晋级条件", "blocked": "这次运行没有跑成"}.get(outcome, "没有完整的结论")
+
+
+def test_a_verdict_nobody_can_read_does_not_leave_a_pass_standing(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "torn"
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, **PASSED)
+    (root / "research_verdict.json").write_text("{", encoding="utf-8")
+
+    result = RunResultResolver(quant_ui_settings).summary(str(root))
+
+    assert (result["conclusion"]["outcome"], result["standing"]) == ("incomplete", "unverified")
+    assert result["conclusion"]["reasons"] == ["research_verdict.json 里读不出结论"]
+
+
+@pytest.mark.parametrize(("trained_at", "window", "standing"), [
+    (AFTER_CLOCK_FIX, ("2016-07-29", "2017-03-28"), "passed"),
+    ("2026-07-31T21:45:26Z", ("2016-07-29", "2017-03-28"), "withdrawn"),
+    (AFTER_CLOCK_FIX, ("2025-06-01", "2025-10-01"), "withdrawn"),  # reaches into the burned holdout
+    ("not a time", ("2016-07-29", "2017-03-28"), "withdrawn"),
+])
+def test_passing_every_gate_does_not_rescue_an_invalid_run(quant_ui_settings, trained_at, window, standing) -> None:
+    from services.quant_api.services.container import ServiceContainer
+
+    container = ServiceContainer.create(quant_ui_settings)
+    run_id = _register_run(container.strategies, "judged", quant_ui_settings.runtime_root / "reports" / "judged",
+                           trained_at=trained_at, window=window, **PASSED)
+
+    listed = container.strategies.judged_runs()[0]
+    assert (listed["standing"], listed["conclusion"]["outcome"]) == (standing, "accepted")
+    assert container.strategies.run_result(run_id)["result"]["standing"] == standing
+    review = container.council.review_strategy_run(run_id, container.strategies.results, container.strategies)
+    verdicts = {item["roleId"]: item["verdict"] for item in review["findings"]}
+    assert verdicts["data_quality"] == ("pass" if standing == "passed" else "blocked")
+    # The statistics were good, but nobody may vouch for a number that is void.
+    assert verdicts["fusion_search"] == ("pass" if standing == "passed" else "unknown")
+
+
+def test_evaluation_days_are_trading_days_not_days_times_horizons(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "days"
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, **PASSED)
+    training = RunResultResolver(quant_ui_settings).resolve(str(root))["training"]
+    assert (training["evaluatedDays"], training["foldCount"]) == (160, 8)
+    assert "160 个评估交易日" in training["sampleWarning"]
+
+    (root / "training" / "training_config.json").unlink()
+    unknown = RunResultResolver(quant_ui_settings).resolve(str(root))["training"]
+    assert (unknown["evaluatedDays"], unknown["foldCount"], unknown["sampleWarning"]) == (None, None, None)
+
+
+def test_a_gate_nobody_asked_for_is_not_counted_as_passed(quant_ui_settings) -> None:
+    root = quant_ui_settings.runtime_root / "reports" / "gates"
+    _write_run(root, **PASSED)
+    acceptance = RunResultResolver(quant_ui_settings).resolve(str(root))["acceptance"]
+    assert (acceptance["passedCount"], acceptance["totalCount"]) == (3, 3)
+    assert [gate["label"] for gate in acceptance["gates"] if gate["outcome"] == "not_required"] == ["基准对照"]
+
+
+def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_settings) -> None:
+    """A contract with the producer: no waived check reads as passed, no raw name or threshold leaks out."""
+    root = quant_ui_settings.runtime_root / "reports" / "contract"
+
+    def gates(metrics: dict, **config) -> dict[str, dict]:
+        report = evaluate_model_acceptance_gates(metrics, V7ModelAcceptanceGateConfig(**config)).to_dict()
+        _write_run(root, **{**PASSED, "acceptance": report, "pipeline": {"QUANT_ACCEPTANCE_STATUS": "failed"}})
+        read = RunResultResolver(quant_ui_settings).resolve(str(root))["acceptance"]["gates"]
+        assert len(read) == len(report["gates"])
+        for gate in read:
+            assert re.search("[\u4e00-\u9fff]|Sharpe", gate["label"]), gate
+            assert re.match("[\u4e00-\u9fff]", gate["requirement"]), gate
+        return {gate["name"]: gate for gate in read}
+
+    nothing = gates({}, min_sharpe=1.0)
+    assert {gate["outcome"] for name, gate in nothing.items() if name not in {"paper_report", "benchmark"}} == {"unmeasured"}
+    assert (nothing["benchmark"]["outcome"], nothing["benchmark"]["measured"]) == ("failed", "没有")
+
+    waived = gates({"pit_violation_count": 7}, require_benchmark=False, require_paper_report=False, no_pit_violations=False,
+                   no_mock_or_synthetic=False, require_survivorship_check=False, require_label_alignment_check=False)
+    assert {name for name, gate in waived.items() if gate["outcome"] == "not_required"} == {
+        "benchmark", "paper_report", "no_pit_violations", "no_mock_or_synthetic", "survivorship", "label_alignment"}
+
+    measured = gates({"max_drawdown": -0.2, "pit_violation_count": 0, "survivorship_status": "fail"})
+    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "-20%")
+    assert (measured["no_pit_violations"]["outcome"], measured["no_pit_violations"]["requirement"]) == ("passed", "等于 0")
+    assert (measured["survivorship"]["outcome"], measured["survivorship"]["measured"]) == ("failed", "不通过")
+
+    invented = gates({"uses_mock_or_synthetic": True})["no_mock_or_synthetic"]
+    assert (invented["outcome"], invented["measured"], invented["requirement"]) == ("failed", "有", "没有")
+    assert nothing["no_mock_or_synthetic"]["measured"] == "没有测量"
+
+
+def test_a_run_the_producers_pass_reads_as_accepted(quant_ui_settings) -> None:
+    """Their own words for a pass; no run on this machine has ever written them."""
+    root = quant_ui_settings.runtime_root / "reports" / "good"
+    reports = root / "reports"
+    reports.mkdir(parents=True)
+    (reports / "paper_report.json").write_text("{}", encoding="utf-8")
+    acceptance = evaluate_model_acceptance_gates(_passing_metrics(), paper_report_path=reports / "paper_report.json")
+    _write_run(root, trained_at=AFTER_CLOCK_FIX, acceptance=acceptance.to_dict(), governance=FrozenSelectionGateReport(
+        selected_candidate="none_top_10", pbo=0.05, dsr_probability=0.97, spa_pvalue=0.01, cumulative_trials=3,
+        losing_fold_rate=0.25, observed_days=160, accepted=True, rejection_reasons=[]).to_dict())
+    word = _load_quant_acceptance(PaperReportConfig(acceptance_report_path=reports / "acceptance_report.json"), reports)
+    (reports / "full_pipeline_report.json").write_text(json.dumps({"QUANT_ACCEPTANCE_STATUS": word["status"]}))
+    result = RunResultResolver(quant_ui_settings).resolve(str(root))
+    assert (result["conclusion"]["outcome"], result["conclusion"]["reasons"]) == ("accepted", [])
+    assert {gate["outcome"] for gate in result["acceptance"]["gates"]} == {"passed"}
+    assert result["acceptance"]["passedCount"] == result["acceptance"]["totalCount"] == len(acceptance.gates)
+
+
+@pytest.mark.parametrize(("reason", "expected"), [
+    ("dsr=0.9411 below 0.9500", "按试验次数校正后的 Sharpe 概率（DSR）为 0.9411，下限 0.9500"),
+    ("none_top_10: selection_pressure=2.400 is below min_selection_pressure=3.000", "持仓 10 只：选股压力只有 2.4，至少要 3"),
+    ("none_top_30: top_k selection covers the eligible universe; increase the universe",
+     "持仓 30 只：覆盖了全部可选股票，等于没有挑选"),
+    ("none_top_30: something new went wrong", "none_top_30: something new went wrong"),
+    ("an unexpected reason", "an unexpected reason"),
+])
+def test_reasons_are_translated_only_when_understood(reason: str, expected: str) -> None:
+    assert _plain_reason(reason) == expected
 
 
 def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None:
@@ -267,7 +539,7 @@ def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None
     (root / "reports").mkdir(parents=True)
     (root / "reports" / "walk_forward_backtest.json").write_text(
         json.dumps({
-            "nav": {"2026-01-05": 1_000_000.0, "2026-01-02": 900_000.0, "2026-01-06": 1_100_000.0},
+            "nav": {"2026-01-05": 1_250_000.0, "2026-01-02": 900_000.0, "2026-01-06": 1_100_000.0},
             "orders": [{}, {}], "skipped_orders": [{}], "failed_orders": [],
         }),
         encoding="utf-8",
@@ -276,8 +548,10 @@ def test_nav_is_read_from_the_simulator_mapping_shape(quant_ui_settings) -> None
     backtest = RunResultResolver(quant_ui_settings).resolve(str(root))["backtest"]
 
     assert backtest["navPoints"] == 3
-    assert [point["date"] for point in backtest["nav"]] == ["2026-01-02", "2026-01-05", "2026-01-06"]
+    assert [point["datetime"] for point in backtest["nav"]] == ["2026-01-02", "2026-01-05", "2026-01-06"]
     assert backtest["totalReturn"] == pytest.approx(1_100_000 / 900_000 - 1, abs=1e-6)
+    assert [point["drawdown"] for point in backtest["nav"]] == [0.0, 0.0, pytest.approx(-0.12)]
+    assert backtest["maxDrawdown"] == pytest.approx(-0.12)
     assert backtest["orderCount"] == 2
 
 
@@ -367,8 +641,27 @@ def test_comparison_aligns_runs_and_marks_the_better_value(quant_ui_settings) ->
     dsr = next(item for item in comparison["metrics"] if item["key"] == "governance.dsrProbability")
     assert dsr["bestIndex"] == 1
     gate = next(item for item in comparison["gates"] if item["name"] == "rank_ic_mean")
-    assert gate["values"][0]["passed"] is True
-    assert gate["values"][1]["passed"] is False
+    assert gate["values"][0]["outcome"] == "passed"
+    assert gate["values"][1]["outcome"] == "failed"
+
+
+@pytest.mark.parametrize(("other", "differences"), [
+    ({"trained_at": "2026-07-31T00:00:00Z"}, []),  # withdrawn
+    ({"trained_at": AFTER_CLOCK_FIX, "window": ("2018-01-02", "2018-12-28")}, ["评估区间"]),
+])
+def test_no_cell_is_marked_better_when_the_runs_do_not_compare(quant_ui_settings, other, differences) -> None:
+    service = StrategyService(quant_ui_settings)
+    root = quant_ui_settings.runtime_root / "reports"
+    ids = [
+        _register_run(service, "sound", root / "sound", trained_at=AFTER_CLOCK_FIX, **PASSED),
+        _register_run(service, "other", root / "other", **{
+            **PASSED, "governance": {**PASSED["governance"], "pbo": 0.01}, **other}),
+    ]
+    comparison = service.compare_runs(ids)
+    pbo = next(item for item in comparison["metrics"] if item["key"] == "governance.pbo")
+    assert pbo["values"] == [0.05, 0.01]
+    assert pbo["bestIndex"] is None
+    assert comparison["differences"] == differences
 
 
 def test_a_run_that_never_produced_a_field_shows_a_gap_not_a_zero(quant_ui_settings) -> None:

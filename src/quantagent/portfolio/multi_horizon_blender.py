@@ -204,6 +204,20 @@ def _preset_weights_for_available(
     return tuple((horizon, normalised[horizon]) for horizon in sorted(normalised))
 
 
+def blended_horizons(horizons: Iterable[int], *, method: str, primary_horizon: int) -> tuple[int, ...]:
+    """The horizons whose predictions enter the traded signal, before any weight is learned."""
+    present = {int(value) for value in horizons}
+    if len(present) < 2 or method == "primary_only":
+        return (int(primary_horizon),)
+    if method == "adaptive_oos":
+        return tuple(sorted(present))
+    bucket = {horizon: 120 if horizon == 126 else horizon for horizon in present}
+    weights = dict(
+        _preset_weights_for_available(HORIZON_BLEND_PRESETS[method], bucket.values(), primary_horizon)
+    )
+    return tuple(sorted(horizon for horizon in present if weights.get(bucket[horizon], 0.0) > 0))
+
+
 def _daily_rank_ic_values(subset: pd.DataFrame, target_column: str) -> list[float]:
     """Defined per-date rank ICs of ``prediction`` (>= 3 names), date order."""
     series = cross_sectional_rank_ic(
@@ -217,6 +231,7 @@ def _early_oos_rank_ic_scores(
     predictions: pd.DataFrame,
     *,
     holdout_days: int,
+    holdout_start: pd.Timestamp | None = None,
 ) -> tuple[dict[int, float], dict[int, dict[str, float | int]], dict[str, object]]:
     frame = predictions.copy()
     frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce")
@@ -226,6 +241,8 @@ def _early_oos_rank_ic_scores(
     frame["horizon"] = frame["horizon"].astype(int).replace({126: 120})
     dates = sorted(pd.Timestamp(value) for value in frame["trade_date"].unique())
     minimum_calibration_days = 10
+    if holdout_start is not None:
+        holdout_days = sum(date >= pd.Timestamp(holdout_start) for date in dates)
     if len(dates) < int(holdout_days) + minimum_calibration_days:
         return {}, {}, {
             "fallbackReason": "insufficient_oos_dates",
@@ -302,12 +319,14 @@ def resolve_horizon_blend_config(
     method: str,
     primary_horizon: int,
     holdout_days: int,
+    holdout_start: pd.Timestamp | None = None,
 ) -> tuple[MultiHorizonBlendConfig, dict[str, object]]:
     """Resolve a declared horizon-mix policy without reading final holdout labels.
 
     ``adaptive_oos`` learns non-negative RankIC/ICIR-style weights only from
     the early OOS segment, then freezes those weights before the final holdout.
-    All other modes are deterministic, auditable presets.
+    ``holdout_start``, when given, is where that holdout begins; otherwise it is
+    the last ``holdout_days`` dates. All other modes are deterministic, auditable presets.
     """
 
     resolved_method = str(method).strip().lower()
@@ -338,6 +357,7 @@ def resolve_horizon_blend_config(
         scores, evidence, split = _early_oos_rank_ic_scores(
             predictions,
             holdout_days=int(holdout_days),
+            holdout_start=holdout_start,
         )
         positive = {horizon: score for horizon, score in scores.items() if score > 0}
         if positive:
@@ -552,6 +572,7 @@ __all__ = [
     "MultiHorizonBlendResult",
     "DEFAULT_HORIZON_WEIGHTS",
     "HORIZON_BLEND_PRESETS",
+    "blended_horizons",
     "resolve_horizon_blend_config",
     "blend_multi_horizon_predictions",
     "attach_blender_metadata",

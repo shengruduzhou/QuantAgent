@@ -1,170 +1,162 @@
-import { useEffect, useState } from "react";
-import { ChartLineUp, Coins, DownloadSimple, Play, ShieldCheck, Flask, WarningCircle } from "@phosphor-icons/react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import type { BacktestSummary, EquityPoint } from "../api/types";
+import { DownloadSimple, Flask } from "@phosphor-icons/react";
+import { useNavigate } from "react-router-dom";
 import { downloadJson } from "../api/client";
-import { useApi } from "../hooks/useApi";
+import type { BacktestSummary, EquityPoint } from "../api/types";
 import { EquityChart } from "../components/EquityChart";
-import { Panel } from "../components/Panel";
 import { StateView } from "../components/StateView";
-import { StatusBadge } from "../components/StatusBadge";
+import { useApi } from "../hooks/useApi";
 import { formatCompact, formatNumber, formatPercent } from "../utils/format";
-import { benchmarkView, citationCaveats, costView, hasNav, timingView } from "../utils/backtestCaveats";
+import { BacktestOrders } from "../vnext/research/BacktestOrders";
+import { trustLabel, validationLabel } from "../vnext/research/labels";
+import { ResultTable, useSubject, type ResultColumn } from "../vnext/research/ResultTable";
+import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
+import { Fact } from "../vnext/workbench/parts";
+
+/** What the engine recorded as cost; a run without a record is not a free run. */
+const COST_BASIS: Record<string, string> = {
+  all_fills_explicit_fees_plus_impact_plus_slippage: "全部成交的费用、冲击和滑点",
+  matched_round_trip_fees_only_pre_fix: "只算了已平仓交易的费用，不含滑点，偏低",
+};
+
+const drawdown = (run: BacktestSummary): string => formatPercent(run.maxDrawdown === null ? null : -Math.abs(run.maxDrawdown));
+const period = (run: BacktestSummary): string => `${run.startDate ?? "未知"} 至 ${run.endDate ?? "未知"}`;
+
+function benchmarkName(run: BacktestSummary): string {
+  if (!run.benchmark) return "没有基准";
+  if (run.benchmark.mode.startsWith("universe_equal_weight")) return "全部股票等权";
+  return run.benchmark.mode === "unlabelled" ? "基准没有标注名称" : run.benchmark.mode;
+}
+
+const COLUMNS: ResultColumn<BacktestSummary>[] = [
+  { header: "区间", cell: period },
+  { header: "年化", numeric: true, cell: (run) => formatPercent(run.annualReturn) },
+  { header: "基准年化", numeric: true, cell: (run) => formatPercent(run.benchmark?.annualizedReturn) },
+  { header: "最大回撤", numeric: true, cell: drawdown },
+  { header: "Sharpe", numeric: true, cell: (run) => formatNumber(run.sharpe) },
+];
+
+function runName(run: BacktestSummary): JSX.Element {
+  return <>{run.name}{run.isReference ? <span className="atlas-chip" data-tone="control">等权对照</span> : null}</>;
+}
+
+/** The notice above a withdrawn result already says all there is to conclude. */
+function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
+  const experiment = run.preregistration;
+  if (run.standing === "withdrawn") return null;
+  return (
+    <aside className="atlas-surface" aria-label="结论">
+      <header className="atlas-surface-header"><h2>结论</h2><small>{STANDING[run.standing].label}</small></header>
+      <div className="atlas-surface-body">
+        <ul className="reason-list">
+          {run.isReference ? <li>这是实验的等权对照组合，不是策略</li> : null}
+          {run.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}
+          {experiment?.inconclusive ? <li>区间包含 0：数据无法判定有没有超额，不等于证明了没有</li> : null}
+        </ul>
+        {experiment ? (
+          <dl className="atlas-facts">
+            <Fact label="预登记实验">{experiment.experiment}</Fact>
+            {experiment.criteria.map((item) => (
+              <Fact key={item.id} label={item.passed === null ? "未评估" : item.passed ? "通过" : "未通过"}>{item.label}{item.measured ? <small>{item.measured}</small> : null}</Fact>
+            ))}
+            <Fact label="裁决文件"><code>{experiment.sourcePath}</code></Fact>
+          </dl>
+        ) : null}
+      </div>
+    </aside>
+  );
+}
+
+function Basis({ run }: { run: BacktestSummary }): JSX.Element {
+  return (
+    <section className="atlas-surface" aria-label="口径">
+      <header className="atlas-surface-header"><h2>口径</h2></header>
+      <div className="atlas-surface-body">
+        <dl className="atlas-facts" data-columns="2">
+          <Fact label="成交时点">{run.timingCanonical ? "信号日的下一个交易日成交" : "修复前的时钟"}</Fact>
+          <Fact label="基准">{benchmarkName(run)}{run.benchmark?.mode.startsWith("universe_equal_weight") ? <small>含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。</small> : null}</Fact>
+          <Fact label="成本">{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : "没有记录成本"}</Fact>
+          <Fact label="初始资金">{run.initialCash === null ? "未记录" : `${formatCompact(run.initialCash)} 元`}</Fact>
+          <Fact label="持仓数">{run.namesHeld === null ? "未记录" : `${formatNumber(run.namesHeld, 0)} 只`}</Fact>
+          <Fact label="数据可信度">{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
+          <Fact label="产物目录"><code>{run.path}</code></Fact>
+        </dl>
+      </div>
+    </section>
+  );
+}
+
+function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
+  const equity = useApi<EquityPoint[]>(["backtest-equity", run.id], run.capabilities.equity ? `/backtests/${run.id}/equity` : null);
+  const withdrawn = run.standing === "withdrawn";
+  const orders = run.tradeCount === null ? "" : `${formatNumber(run.tradeCount, 0)} 笔交易`;
+  return (
+    <>
+      <div data-withdrawn={withdrawn}>
+        <WorkbenchMetricStrip metrics={[
+          { label: "年化收益", value: formatPercent(run.annualReturn), detail: `总收益 ${formatPercent(run.totalReturn)}` },
+          { label: "基准年化", value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
+          { label: "最大回撤", value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },
+          { label: "Sharpe", value: formatNumber(run.sharpe), detail: "年化，未按试验次数校正" },
+          { label: "日均换手", value: run.turnover === null ? "未记录" : formatPercent(run.turnover), detail: orders || undefined },
+          { label: "总成本（元）", value: run.totalCost === null ? "未记录" : formatCompact(run.totalCost), detail: run.slippageCost === null ? undefined : `其中滑点 ${formatCompact(run.slippageCost)}` },
+        ]} />
+      </div>
+      <div className="atlas-split">
+        <Verdict run={run} />
+        <div className="atlas-stack">
+          <section className="atlas-surface" aria-labelledby="backtest-nav-title">
+            <header className="atlas-surface-header"><h2 id="backtest-nav-title">净值与回撤{withdrawn ? "（作废）" : ""}</h2><small>{period(run)}</small></header>
+            <div className="atlas-surface-body">
+              {!run.capabilities.equity ? <StateView state="empty" title="没有净值序列" detail="这次回测没有保存 nav.csv，不从成交倒推。" />
+                : equity.isPending ? <StateView state="loading" detail="正在读取净值。" />
+                  : equity.data?.data.length ? <EquityChart points={equity.data.data} withdrawn={withdrawn} />
+                    : <StateView state="error" title="读不到净值" detail={equity.error?.message ?? "净值文件是空的。"} />}
+            </div>
+          </section>
+          <Basis run={run} />
+          {run.capabilities.trades ? <BacktestOrders key={run.id} backtestId={run.id} /> : null}
+        </div>
+      </div>
+    </>
+  );
+}
 
 export function BacktestLabPage(): JSX.Element {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const backtests = useApi<BacktestSummary[]>(["backtest-lab"], "/backtests");
-  // Other pages link here with ?backtestId= (the API's name); ?run= is this
-  // page's own selection key. Both name the same subject.
-  const requestedId = searchParams.get("run") ?? searchParams.get("backtestId") ?? "";
-  const [selectedId, setSelectedId] = useState(requestedId);
-  const runs = backtests.data?.data ?? [];
-  const requestedMissing = Boolean(requestedId) && backtests.isSuccess && !runs.some((run) => run.id === requestedId);
-
-  // The default subject is the newest run that actually has a NAV artifact.
-  // runs[0] used to be board_chase - no NAV, every metric 暂无 - under a
-  // green "ready" badge.
-  const defaultRun = runs.find(hasNav) ?? runs[0];
-  useEffect(() => {
-    if ((!selectedId || !runs.some((run) => run.id === selectedId)) && defaultRun) {
-      setSelectedId(defaultRun.id);
-    }
-  }, [defaultRun, runs, selectedId]);
-
-  const primary = runs.find((run) => run.id === selectedId) ?? defaultRun;
-  const primaryCost = costView(primary);
-  const primaryBench = benchmarkView(primary);
-  const primaryCaveats = citationCaveats(primary);
-  const selectRun = (id: string): void => {
-    setSelectedId(id);
-    const next = new URLSearchParams(searchParams);
-    next.set("run", id);
-    setSearchParams(next, { replace: true });
-  };
-  const equity = useApi<EquityPoint[]>(
-    ["backtest-lab-equity", primary?.id],
-    primary ? `/backtests/${primary.id}/equity` : null,
-  );
-
-  if (backtests.isLoading) return <StateView state="loading" />;
-  if (!runs.length) return <div className="institutional-workbench"><WorkbenchHeader eyebrow="BACKTEST WORKSTATION / STRICT A-SHARE" title="回测工作站" description="单一活动实验上下文、成本与 T+1 约束、可追踪 artifact。" context="no fabricated metrics" /><ActionableState title="没有可识别回测实验" detail="从策略实验室启动因子、训练、组合、严格 A 股回测和风控的一体化研究闭环。" icon={Flask} primary={{ label: "打开策略实验室", onClick: () => navigate("/strategy") }} secondary={{ label: "检查 Runtime", onClick: () => navigate("/runtime?kind=backtest") }} /></div>;
+  const query = useApi<BacktestSummary[]>(["backtests"], "/backtests");
+  const runs = query.data?.data;
+  const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run", "backtestId"], (run) => !run.isReference);
+  const withdrawn = countByStanding(runs ?? []).withdrawn;
+  const toggle = <WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />;
 
   return (
-    <div className="page institutional-workbench backtest-page backtest-page-v2">
-      <WorkbenchHeader eyebrow="BACKTEST WORKSTATION / STRICT A-SHARE" title="回测工作站" description="单一活动实验驱动主图、指标和详情；多实验只进入独立 Compare，不再混合上下文。" asOf={primary?.endDate?.slice(0, 10)} context={`${primary?.trustClass ?? "trust unreported"} · ${primary?.validationStatus ?? "validation unreported"} · ${timingView(primary).label}`} actions={<><button type="button" onClick={() => primary && downloadJson("backtest-experiment.json", primary)}><DownloadSimple size={14} />导出当前</button><button type="button" className="primary" onClick={() => navigate("/strategy")}><Play size={14} weight="fill" />策略闭环</button></>} />
-      <WorkbenchMetricStrip metrics={[
-        { label: "总收益", value: formatPercent(primary?.totalReturn), detail: `${primary?.name ?? "active run"} · net of recorded cost`, tone: toneName(primary?.totalReturn), icon: ChartLineUp },
-        { label: "年化收益", value: formatPercent(primary?.annualReturn), detail: primaryBench.caveat ? `vs ${primaryBench.label} · 超额高估` : `vs ${primaryBench.label}`, tone: toneName(primary?.annualReturn), icon: ChartLineUp },
-        { label: "最大回撤", value: formatPercent(primary?.maxDrawdown), detail: "backtest NAV", tone: "danger", icon: WarningCircle },
-        { label: "Sharpe", value: formatNumber(primary?.sharpe), detail: `Calmar ${formatNumber(primary?.calmar)}`, tone: "info", icon: ChartLineUp },
-        { label: "换手率", value: formatPercent(primary?.turnover), detail: `${formatCompact(primary?.tradeCount)} trades · ${formatCompact(primary?.fillCount)} fills`, tone: "warning", icon: ShieldCheck },
-        { label: "总成本", value: primaryCost.value, detail: primaryCost.basis, tone: primaryCost.understated || !primaryCost.recorded ? "warning" : "neutral", icon: Coins },
-      ]} />
-      {requestedMissing ? <TruthNotice tone="warning">请求的回测 {requestedId} 不存在于当前 runtime，下面显示的是默认回测 {primary?.name ?? ""}，不是你链接的那个。</TruthNotice> : null}
-      {primaryCaveats.length ? <TruthNotice tone="warning">不可引用 · {primaryCaveats.join(" · ")}</TruthNotice> : null}
-
-      <section className="backtest-grid">
-        <Panel title="实验净值" eyebrow={`${primary?.name} · ${primary?.startDate?.slice(0, 10) ?? "未知"} → ${primary?.endDate?.slice(0, 10) ?? "未知"}`} className="backtest-equity-panel">
-          {equity.data?.data.length ? <EquityChart points={equity.data.data} height={286} showDrawdown /> : <ActionableState title="该实验没有 NAV artifact" detail="主指标保持暂无，不从成交或收益摘要反推净值。可切换其他实验，或检查该 run 的产物契约。" icon={ChartLineUp} primary={{ label: "检查 Runtime", onClick: () => navigate(`/runtime?runId=${encodeURIComponent(primary?.id ?? "")}`) }} />}
-        </Panel>
-
-        <Panel title="实验能力" eyebrow="Artifact Capability Matrix" className="capability-panel">
-          <div className="capability-grid">
-            {Object.entries(primary?.capabilities ?? {}).map(([name, enabled]) => (
-              <div key={name}>
-                <span>{name}</span>
-                {typeof enabled === "boolean"
-                  ? <StatusBadge status={enabled ? "ready" : "partial"} label={enabled ? "可用" : "暂无"} />
-                  : <strong>{enabled ?? "—"}</strong>}
-              </div>
-            ))}
-          </div>
-          <div className="experiment-path"><span>Artifact path</span><code>{primary?.path}</code></div>
-        </Panel>
-
-        <Panel
-          title="实验浏览"
-          eyebrow={`单一活动实验 · ${runs.length} runtime runs`}
-          className="backtest-table-panel"
-          actions={<button className="secondary-button" onClick={() => primary && downloadJson("backtest-experiment.json", primary)}><DownloadSimple size={15} /> 导出当前</button>}
-        >
-          <div className="backtest-context-note">选择一行会替换当前实验上下文；不再通过复选框同时激活多个实验。多实验统计对比应使用独立 Compare 工作区，避免主图、指标卡和详情来源不一致。</div>
-          <div className="table-scroll" role="radiogroup" aria-label="当前回测实验">
-            <table className="data-table comparison-table single-select-table">
-              <thead>
-                <tr>
-                  <th>当前</th>
-                  <th>实验 / Horizon</th>
-                  <th>区间 · 时钟 · 禁评窗</th>
-                  <th className="numeric">总收益</th>
-                  <th className="numeric">年化</th>
-                  <th className="numeric">Sharpe</th>
-                  <th className="numeric">最大回撤</th>
-                  <th className="numeric">换手</th>
-                  <th className="numeric">总成本</th>
-                  <th>基准</th>
-                  <th>Trust</th>
-                  <th>产物</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runs.map((run) => {
-                  const selected = run.id === primary?.id;
-                  const cost = costView(run);
-                  const bench = benchmarkView(run);
-                  const timing = timingView(run);
-                  return (
-                    <tr
-                      key={run.id}
-                      className={selected ? "row-selected" : ""}
-                      aria-selected={selected}
-                      tabIndex={0}
-                      onClick={() => selectRun(run.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          selectRun(run.id);
-                        }
-                      }}
-                    >
-                      <td><input type="radio" name="active-backtest" checked={selected} readOnly aria-label={`选择实验 ${run.name ?? run.id}`} /></td>
-                      <td><strong>{run.name}</strong><span>{run.horizon ?? "research"}</span></td>
-                      <td>
-                        <span className="mono">{run.startDate?.slice(0, 10) ?? "—"} → {run.endDate?.slice(0, 10) ?? "—"}</span>
-                        <span className="backtest-row-flags">
-                          <em className={timing.canonical ? "flag-ok" : "flag-warn"}>{timing.label}</em>
-                          {run.quarantineOverlap?.length ? <em className="flag-warn" title={run.quarantineOverlap.join(", ")}>overlaps quarantined ×{run.quarantineOverlap.length}</em> : <em className="flag-ok">no quarantine overlap</em>}
-                        </span>
-                      </td>
-                      <td className={`numeric ${tone(run.totalReturn)}`}>{formatPercent(run.totalReturn)}</td>
-                      <td className={`numeric ${tone(run.annualReturn)}`}>{formatPercent(run.annualReturn)}</td>
-                      <td className="numeric mono">{formatNumber(run.sharpe)}</td>
-                      <td className="numeric mono">{formatPercent(run.maxDrawdown)}</td>
-                      <td className="numeric">{formatPercent(run.turnover)}</td>
-                      <td className="numeric"><span className="mono">{cost.value}</span><span className={cost.understated ? "flag-warn" : "backtest-row-sub"}>{cost.understated ? "excl. slippage" : cost.recorded ? "incl. slippage" : "not recorded"}</span></td>
-                      <td><span>{bench.label}</span>{bench.caveat ? <span className="flag-warn" title={bench.caveat}>超额高估 · 含不可交易</span> : null}</td>
-                      <td><span>{run.trustClass ?? "unreported"}</span><span className="backtest-row-sub">{run.validationStatus ?? "unreported"}</span></td>
-                      <td>{hasNav(run) ? <StatusBadge status="ready" label="NAV" /> : <StatusBadge status="partial" label="NO NAV" />}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
-      </section>
+    <div className="page institutional-workbench">
+      <WorkbenchHeader
+        eyebrow="研究结果"
+        title="回测"
+        description="默认只列出成交时点、数据和评估窗口都有效的回测。"
+        actions={<>{toggle}{subject ? <button type="button" onClick={() => downloadJson(`${subject.name.replaceAll("/", "_")}.json`, subject)}><DownloadSimple size={14} aria-hidden="true" />导出记录</button> : null}</>}
+      />
+      {missing ? <TruthNotice tone="warning">链接指定的回测 {missing} 不存在。{subject ? `下面是 ${subject.name}。` : ""}</TruthNotice> : null}
+      {query.isPending ? <StateView state="loading" detail="正在读取回测目录。" />
+        : !runs ? <StateView state="error" title="读不到回测" detail={query.error?.message ?? "接口没有返回内容。"} />
+          : !subject ? (
+            <ActionableState
+              icon={Flask}
+              title={withdrawn ? "没有可用的回测" : "还没有回测"}
+              detail={withdrawn ? `现有 ${withdrawn} 个回测全部作废，只能用于审计。` : "从策略实验室提交一次回测，结果会出现在这里。"}
+              primary={{ label: "打开策略实验室", onClick: () => navigate("/strategy") }}
+            />
+          ) : (
+            <>
+              <section className="atlas-surface" aria-label="回测列表">
+                <ResultTable label="回测列表" results={listed} columns={COLUMNS} name={runName} subjectId={subject.id} onSelect={select} />
+              </section>
+              <WithdrawnNotice result={subject} />
+              <BacktestDetail run={subject} />
+            </>
+          )}
     </div>
   );
-}
-
-function tone(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "";
-  return value >= 0 ? "tone-positive" : "tone-negative";
-}
-
-function toneName(value: number | null | undefined): "positive" | "danger" | "neutral" {
-  if (value === null || value === undefined) return "neutral";
-  return value >= 0 ? "positive" : "danger";
 }

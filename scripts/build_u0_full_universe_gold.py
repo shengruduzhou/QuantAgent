@@ -575,7 +575,8 @@ def main() -> int:
     # certified labels were once silently replaced by a same-close v7 file
     # (R3-F11), and only a hash + declared convention can show that.
     labels_sha = label_contract.write_labels_parquet(
-        dataset[["symbol", "trade_date", "entry_close_t1", *label_columns]],
+        dataset[["symbol", "trade_date", "entry_close_t1", *label_columns,
+                 *[f"label_end_{h}d" for h in HORIZONS]]],
         target / "labels.parquet", convention=label_contract.GOLD_DELAY1)
 
     masks = dataset[["symbol", "trade_date"]].copy()

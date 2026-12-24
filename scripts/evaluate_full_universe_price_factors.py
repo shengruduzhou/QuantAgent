@@ -23,15 +23,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import exclude_blinded_label
+from quantagent.data.label_contract import LabelConventionError, label_horizon, read_labelled
 from quantagent.factors.evaluation import cross_sectional_rank_ic
+from quantagent.research.verdict import script_verdicts
 
 GOLD = Path("runtime/data/gold/full_universe")
 LABEL = "forward_return_5d"
@@ -68,23 +69,21 @@ def main() -> int:
         print(f"BLOCKED_BY_DATA: {artifact} not built", file=sys.stderr)
         return 2
 
-    base = pd.read_parquet(
-        dataset_path,
-        columns=["symbol", "trade_date", args.label, "entry_feasible"],
-    )
+    try:
+        label_horizon(args.label)
+    except LabelConventionError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    base = read_labelled(dataset_path, ["symbol", "trade_date", args.label, "entry_feasible"])
     if args.start:
         base = base[base["trade_date"] >= pd.Timestamp(args.start)]
     # A screen that ranks factors is a selection step: no label window may
     # touch a quarantined holdout (configs/quarantined_windows.json).
-    horizon = re.fullmatch(r"forward_return_(\d+)d", args.label)
-    if horizon is None:
-        print(f"cannot infer the label horizon from {args.label!r}", file=sys.stderr)
-        return 2
-    clean = clean_label_mask(
-        base["trade_date"], horizon_sessions=int(horizon.group(1)), symbols=base["symbol"]
-    )
-    quarantine_rows_dropped = int((~clean).sum())
-    base = base[clean]
+    rows = len(base)
+    with script_verdicts(args.output.parent if args.output else None):
+        base = exclude_blinded_label(base, args.label, stage="price_factor_screen")
+    base = base[base[args.label].notna()]
+    quarantine_rows_dropped = rows - len(base)
     tradable = base["entry_feasible"].astype(bool)
     print(
         f"[domain] rows={len(base):,} tradable={int(tradable.sum()):,} "

@@ -1,7 +1,5 @@
-import { Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { StateView } from "./components/StateView";
 import { InstitutionalShell } from "./vnext/shell/InstitutionalShell";
 
 function WorkstationEntry(): JSX.Element {
@@ -20,9 +18,5 @@ function WorkstationEntry(): JSX.Element {
 }
 
 export function App(): JSX.Element {
-  return (
-    <Suspense fallback={<div className="route-loading"><StateView state="loading" /></div>}>
-      <Routes><Route path="*" element={<WorkstationEntry />} /></Routes>
-    </Suspense>
-  );
+  return <Routes><Route path="*" element={<WorkstationEntry />} /></Routes>;
 }

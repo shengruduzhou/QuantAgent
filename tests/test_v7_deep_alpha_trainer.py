@@ -12,7 +12,7 @@ from quantagent.training.v7_deep_trainer import V7DeepAlphaTrainer, V7DeepAlphaT
 
 def _synthetic_dataset(rows: int = 400, seed: int = 7) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    dates = pd.date_range("2026-01-02", periods=rows // 5, freq="B")
+    dates = pd.date_range("2024-01-02", periods=rows // 5, freq="B")
     rows_out: list[dict] = []
     for date in dates:
         for sidx in range(5):
@@ -64,7 +64,7 @@ def test_trainer_fits_and_round_trips(tmp_path):
 
 def test_trainer_requires_features():
     trainer = V7DeepAlphaTrainer(V7DeepAlphaTrainerConfig(feature_columns=("nope",), use_torch=False))
-    dataset = pd.DataFrame({"trade_date": [pd.Timestamp("2026-01-02")], "symbol": ["S000"], "forward_return_1d": [0.01]})
+    dataset = pd.DataFrame({"trade_date": [pd.Timestamp("2024-01-02")], "symbol": ["S000"], "forward_return_1d": [0.01], "label_end_1d": [pd.Timestamp("2024-01-04")]})
     try:
         trainer.fit(dataset)
     except ValueError as exc:

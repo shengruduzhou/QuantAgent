@@ -345,8 +345,11 @@ class OrderManager:
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         intents: list[OrderIntent] = []
         self.last_skipped_orders = []
+        # The loop visits every priced name of the market, held or not. A repeated
+        # symbol has no single price: ``.loc`` then still refuses it.
+        price_of = prices.to_dict() if prices.index.is_unique else prices.loc
         for symbol, weight in target_weights.reindex(prices.index).fillna(0.0).items():
-            price = float(prices.loc[symbol])
+            price = float(price_of[symbol])
             if pd.isna(price) or price <= 0 or nav <= 0:
                 self._skip(str(symbol), OrderSide.BUY, 0, float(weight), 0.0 if pd.isna(price) else price, "skipped_invalid_price", now, 0.0)
                 continue
@@ -574,8 +577,16 @@ class OrderManager:
         combined round-lot-plus-residual liquidation (for example 250 shares on
         a 100-share-increment board).  Partial odd-lot splitting remains blocked.
         """
+        # A broker that can look one symbol up is asked for that position only;
+        # otherwise every position is read, as a venue query returns them. Either
+        # way the answer is the broker's state and must name this symbol.
+        lookup = getattr(self.broker, "query_position", None)
         try:
-            positions = self.broker.query_positions()
+            if callable(lookup):
+                found = lookup(symbol)
+                positions = [] if found is None else [found]
+            else:
+                positions = self.broker.query_positions()
         except Exception:
             return False
         for position in positions:

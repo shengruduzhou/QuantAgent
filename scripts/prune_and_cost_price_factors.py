@@ -32,23 +32,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import exclude_blinded_label
+from quantagent.data.label_contract import label_horizon, read_labelled
+from quantagent.research.verdict import script_verdicts
 
 GOLD = Path("runtime/data/gold/full_universe")
-
-
-def _label_horizon(label: str) -> int:
-    match = re.fullmatch(r"forward_return_(\d+)d", label)
-    if match is None:
-        raise SystemExit(f"cannot infer the label horizon from {label!r}")
-    return int(match.group(1))
 
 
 def _load(family: str, columns: list[str] | None = None) -> pd.DataFrame:
@@ -70,18 +64,17 @@ def main() -> int:
             print(f"BLOCKED_BY_DATA: factors_{family}.parquet missing", file=sys.stderr)
             return 2
 
-    base = pd.read_parquet(
-        GOLD / "dataset.parquet",
-        columns=["symbol", "trade_date", args.label, "entry_feasible"],
-    )
+    horizon = label_horizon(args.label)
+    base = read_labelled(GOLD / "dataset.parquet", ["symbol", "trade_date", args.label, "entry_feasible"])
     base = base[base["entry_feasible"].astype(bool)]
     base = base[base[args.label].notna()].reset_index(drop=True)
-    horizon = _label_horizon(args.label)
     # Factor selection must not read a quarantined holdout: drop every row
     # whose label window touches one (configs/quarantined_windows.json).
-    clean = clean_label_mask(base["trade_date"], horizon_sessions=horizon, symbols=base["symbol"])
-    quarantine_rows_dropped = int((~clean).sum())
-    base = base[clean].reset_index(drop=True)
+    rows = len(base)
+    with script_verdicts(args.output.parent):
+        base = exclude_blinded_label(base, args.label, stage="price_factor_pruning")
+    quarantine_rows_dropped = rows - len(base)
+    base = base.reset_index(drop=True)
     print(
         f"[domain] tradable labelled rows={len(base):,} "
         f"(quarantined label windows dropped: {quarantine_rows_dropped:,})",

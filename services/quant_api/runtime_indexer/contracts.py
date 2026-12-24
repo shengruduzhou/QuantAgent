@@ -1,11 +1,11 @@
+"""What the nearest manifest says about a runtime file, and whether the file still matches it."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
-from enum import Enum
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from services.quant_api.config import ApiSettings, project_relative
@@ -13,221 +13,133 @@ from services.quant_api.config import ApiSettings, project_relative
 
 MAX_MANIFEST_BYTES = 5 * 1024 * 1024
 MAX_INLINE_HASH_BYTES = 64 * 1024 * 1024
-
-
-class TrustClass(str, Enum):
-    PRODUCTION_READY = "production_ready"
-    PAPER_ONLY = "paper_only"
-    RESEARCH_ONLY = "research_only"
-    CONTAMINATED = "contaminated"
-    UNCLASSIFIED = "unclassified"
-
-
-class ValidationStatus(str, Enum):
-    VERIFIED = "verified"
-    DECLARED = "declared"
-    UNVERIFIED = "unverified"
-    INVALID = "invalid"
-
-
-class FreshnessStatus(str, Enum):
-    CURRENT = "current"
-    STALE = "stale"
-    UNKNOWN = "unknown"
-
-
-class ArtifactCapability(str, Enum):
-    METADATA = "metadata"
-    PREVIEW = "preview"
-    RESEARCH_DISPLAY = "research_display"
-    PRODUCTION_DISPLAY = "production_display"
-    PAPER_EXECUTION = "paper_execution"
-    AUDIT_REPLAY = "audit_replay"
+UNCLASSIFIED = "unclassified"
 
 
 @dataclass(frozen=True)
 class ArtifactContract:
-    schemaVersion: str | None = None
-    trustClass: str = TrustClass.UNCLASSIFIED.value
-    validationStatus: str = ValidationStatus.UNVERIFIED.value
-    freshnessStatus: str = FreshnessStatus.UNKNOWN.value
-    staleReason: str | None = None
-    sourceTime: str | None = None
+    #: verified: the content matches the recorded hash. invalid: it does not, or
+    #: the manifest cannot be read. unverified: there was nothing to check.
+    validationStatus: str = "unverified"
+    trustClass: str = UNCLASSIFIED
     manifestPath: str | None = None
-    contentHash: str | None = None
-    declaredKind: str | None = None
+    kind: str | None = None
     runId: str | None = None
     horizon: str | None = None
     producer: str | None = None
-    qualityStatus: str | None = None
-    dataAsOf: str | None = None
     rows: int | None = None
     dateStart: str | None = None
     dateEnd: str | None = None
     upstreamPaths: list[str] = field(default_factory=list)
-    capabilities: list[str] = field(default_factory=lambda: [ArtifactCapability.METADATA.value])
-    contractIssues: list[dict[str, Any]] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    issues: list[dict[str, Any]] = field(default_factory=list)
 
 
-def resolve_artifact_contract(
-    path: Path,
-    settings: ApiSettings,
-    *,
-    previewable: bool,
-) -> ArtifactContract:
-    """Resolve schema, trust and safe capabilities for one persisted artifact.
+class ManifestLookup:
+    """Nearest manifest for each artifact; one walk reads each manifest once.
 
-    Historical artifacts remain visible for research, but they are fail-closed:
-    without a readable manifest and a verified content hash they never receive
-    ``production_display`` or ``paper_execution`` capabilities.
+    A sidecar (``<name>.manifest.json``) wins over a run manifest in the same
+    directory, which wins over one in a parent directory.
     """
 
-    capabilities = [ArtifactCapability.METADATA.value]
-    if previewable:
-        capabilities.append(ArtifactCapability.PREVIEW.value)
+    _NAMES = ("run_manifest.json", "manifest.json")
 
-    manifest_path = _find_manifest(path, settings.runtime_root)
+    def __init__(self, runtime_root: Path) -> None:
+        self._root = runtime_root
+        self._inherited: dict[Path, tuple[Path, ...]] = {}
+        self._payloads: dict[Path, dict[str, Any] | str] = {}
+
+    def find(self, path: Path) -> Path | None:
+        for name in _sidecar_names(path):
+            sidecar = path.with_name(name)
+            if sidecar != path and sidecar.is_file():
+                return sidecar
+        return next((item for item in self._for_directory(path.parent) if item != path), None)
+
+    def payload(self, manifest: Path) -> dict[str, Any]:
+        if manifest not in self._payloads:
+            self._payloads[manifest] = self._read(manifest)
+        payload = self._payloads[manifest]
+        if isinstance(payload, str):
+            raise ValueError(payload)
+        return payload
+
+    def _for_directory(self, directory: Path) -> tuple[Path, ...]:
+        if directory not in self._inherited:
+            own = tuple(item for name in self._NAMES if (item := directory / name).is_file())
+            above = self._for_directory(directory.parent) if self._root in directory.parents else ()
+            self._inherited[directory] = own + above
+        return self._inherited[directory]
+
+    @staticmethod
+    def _read(manifest: Path) -> dict[str, Any] | str:
+        """The manifest, or the reason it cannot be used."""
+        try:
+            if manifest.stat().st_size > MAX_MANIFEST_BYTES:
+                return "清单超过 5 MiB，没有读取"
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return f"清单读不出来：{exc}"
+        return payload if isinstance(payload, dict) else "清单不是一个 JSON 对象"
+
+
+def _sidecar_names(path: Path) -> tuple[str, str]:
+    return f"{path.name}.manifest.json", f"{path.stem}.manifest.json"
+
+
+def _describes(payload: dict[str, Any], path: Path, manifest: Path) -> bool:
+    """The manifest is about this very file, not about the directory it lies in."""
+    outputs = payload.get("output_paths") or [payload.get("output")]
+    return manifest.name in _sidecar_names(path) or path.name in [Path(str(item)).name for item in outputs if item]
+
+
+def resolve_artifact_contract(path: Path, settings: ApiSettings, manifests: ManifestLookup) -> ArtifactContract:
+    """The manifest's facts. A claim of production trust counts only with a matching hash."""
+    manifest_path = manifests.find(path)
     if manifest_path is None:
-        capabilities.append(ArtifactCapability.RESEARCH_DISPLAY.value)
-        return ArtifactContract(capabilities=capabilities)
+        return ArtifactContract()
+    logical = project_relative(settings, manifest_path)
 
-    logical_manifest_path = project_relative(settings, manifest_path)
+    def issue(code: str, message: str) -> dict[str, Any]:
+        return {"code": code, "message": message, "path": logical, "recoverable": False}
+
     try:
-        if manifest_path.stat().st_size > MAX_MANIFEST_BYTES:
-            raise ValueError("manifest exceeds the 5 MiB control-plane limit")
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("manifest root must be a JSON object")
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        return ArtifactContract(
-            validationStatus=ValidationStatus.INVALID.value,
-            manifestPath=logical_manifest_path,
-            capabilities=capabilities,
-            contractIssues=[{
-                "code": "manifest_invalid",
-                "message": str(exc),
-                "path": logical_manifest_path,
-                "recoverable": True,
-            }],
-        )
+        payload = manifests.payload(manifest_path)
+    except ValueError as exc:
+        return ArtifactContract("invalid", manifestPath=logical, issues=[issue("manifest_invalid", str(exc))])
 
-    schema_version = _string_value(payload, "schema_version", "schemaVersion")
-    source_time = _string_value(payload, "created_at", "created", "fetch_time", "generated_at")
-    declared_kind = _string_value(payload, "artifact_type", "artifactType", "kind")
-    run_id = _string_value(payload, "run_id", "runId")
-    horizon = _string_value(payload, "horizon", "horizon_class", "horizonClass")
-    producer = _producer(payload)
-    quality_status = _quality_status(payload)
-    data_as_of = _string_value(payload, "data_as_of", "dataAsOf", "as_of", "asOf")
-    rows = _integer_value(payload, "row_count", "rowCount", "rows")
-    date_start, date_end = _date_range(payload)
-    upstream_paths = _upstream_paths(payload)
-    trust_class = _trust_class(payload)
-    expected_hash = _expected_hash(payload, path, manifest_path)
-    issues: list[dict[str, Any]] = []
-    content_hash: str | None = None
-
-    if expected_hash and path.stat().st_size <= MAX_INLINE_HASH_BYTES:
-        content_hash = _sha256_file(path)
-        if content_hash.lower() != expected_hash.lower():
-            issues.append({
-                "code": "content_hash_mismatch",
-                "message": "artifact content does not match its manifest hash",
-                "path": project_relative(settings, path),
-                "recoverable": False,
-            })
-            validation_status = ValidationStatus.INVALID
-        else:
-            validation_status = ValidationStatus.VERIFIED
-    elif expected_hash:
-        validation_status = ValidationStatus.DECLARED
-        issues.append({
-            "code": "hash_verification_deferred",
-            "message": "artifact exceeds the inline hash verification limit",
-            "path": project_relative(settings, path),
-            "recoverable": True,
-        })
-    elif schema_version or trust_class is not TrustClass.UNCLASSIFIED:
-        validation_status = ValidationStatus.DECLARED
-    else:
-        validation_status = ValidationStatus.UNVERIFIED
-
-    freshness_status, stale_reason = _freshness(payload)
-    if validation_status is not ValidationStatus.INVALID:
-        capabilities.append(ArtifactCapability.RESEARCH_DISPLAY.value)
-        capabilities.append(ArtifactCapability.AUDIT_REPLAY.value)
-
-    if trust_class is TrustClass.PRODUCTION_READY:
-        if validation_status is ValidationStatus.VERIFIED:
-            capabilities.extend([
-                ArtifactCapability.PRODUCTION_DISPLAY.value,
-                ArtifactCapability.PAPER_EXECUTION.value,
-            ])
-        else:
-            issues.append({
-                "code": "production_trust_unverified",
-                "message": "production trust requires a verified artifact hash",
-                "path": logical_manifest_path,
-                "recoverable": True,
-            })
-    elif trust_class is TrustClass.PAPER_ONLY and validation_status is ValidationStatus.VERIFIED:
-        capabilities.append(ArtifactCapability.PAPER_EXECUTION.value)
-
+    # A directory's manifest counts the rows of its main table, not of every file.
+    own = _describes(payload, path, manifest_path)
+    expected = _expected_hash(payload, path, own)
+    status, issues = "unverified", []
+    if expected and path.stat().st_size > MAX_INLINE_HASH_BYTES:
+        issues.append(issue("hash_verification_deferred", "文件超过 64 MiB，没有核对清单里的校验码"))
+    elif expected and _sha256_file(path).lower() == expected.lower():
+        status = "verified"
+    elif expected:
+        status = "invalid"
+        issues.append(issue("content_hash_mismatch", "内容和清单里的校验码不一致，文件在登记之后被改过"))
+    trust = _trust_class(payload)
+    if trust == "production_ready" and status != "verified":
+        trust = UNCLASSIFIED
+        issues.append(issue("production_trust_unverified", "清单自称可用于生产，但内容没有通过核对，不采信"))
+    date_start, date_end = _date_range(payload) if own else (None, None)
     return ArtifactContract(
-        schemaVersion=schema_version,
-        trustClass=trust_class.value,
-        validationStatus=validation_status.value,
-        freshnessStatus=freshness_status.value,
-        staleReason=stale_reason,
-        sourceTime=source_time,
-        manifestPath=logical_manifest_path,
-        contentHash=content_hash,
-        declaredKind=declared_kind,
-        runId=run_id,
-        horizon=horizon,
-        producer=producer,
-        qualityStatus=quality_status,
-        dataAsOf=data_as_of,
-        rows=rows,
+        validationStatus=status,
+        trustClass=trust,
+        manifestPath=logical,
+        kind=_string_value(payload, "artifact_type", "artifactType", "kind"),
+        runId=_string_value(payload, "run_id", "runId"),
+        horizon=_string_value(payload, "horizon", "horizon_class", "horizonClass"),
+        producer=_producer(payload),
+        rows=_integer_value(payload, "row_count", "rowCount", "rows") if own else None,
         dateStart=date_start,
         dateEnd=date_end,
-        upstreamPaths=upstream_paths,
-        capabilities=list(dict.fromkeys(capabilities)),
-        contractIssues=issues,
+        upstreamPaths=_upstream_paths(payload),
+        issues=issues,
     )
 
 
-def _find_manifest(path: Path, runtime_root: Path) -> Path | None:
-    candidates = [
-        path.with_name(f"{path.name}.manifest.json"),
-        path.with_name(f"{path.stem}.manifest.json"),
-    ]
-    current = path.parent
-    runtime = runtime_root.resolve()
-    while current == runtime or runtime in current.resolve().parents:
-        candidates.extend([
-            current / "artifact_manifest.json",
-            current / "run_manifest.json",
-            current / "manifest.json",
-        ])
-        if current.resolve() == runtime:
-            break
-        current = current.parent
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if candidate.is_file() and candidate.resolve() != path.resolve():
-            return candidate
-    return None
-
-
-def _trust_class(payload: dict[str, Any]) -> TrustClass:
+def _trust_class(payload: dict[str, Any]) -> str:
     values: list[Any] = [payload.get("trust_class"), payload.get("trustClass")]
     config_echo = payload.get("config_echo")
     if isinstance(config_echo, dict):
@@ -245,59 +157,24 @@ def _trust_class(payload: dict[str, Any]) -> TrustClass:
 
     normalized = " ".join(str(value).strip().lower() for value in values if value not in (None, ""))
     if any(token in normalized for token in ("contaminated", "forensic")):
-        return TrustClass.CONTAMINATED
+        return "contaminated"
     if "production_ready" in normalized or "production-ready" in normalized:
-        return TrustClass.PRODUCTION_READY
+        return "production_ready"
     if "paper_only" in normalized or "paper-only" in normalized:
-        return TrustClass.PAPER_ONLY
+        return "paper_only"
     if any(token in normalized for token in (
         "research_only", "research-only", "validation_only", "likely_overfit",
         "do_not_enable", "rejected", "failed",
     )):
-        return TrustClass.RESEARCH_ONLY
-    return TrustClass.UNCLASSIFIED
+        return "research_only"
+    return UNCLASSIFIED
 
 
-def _expected_hash(payload: dict[str, Any], path: Path, manifest_path: Path) -> str | None:
-    direct = _string_value(payload, "content_sha256", "sha256")
-    sidecar = manifest_path.name == f"{path.name}.manifest.json"
-    output = payload.get("output")
-    if sidecar or (isinstance(output, str) and Path(output).name == path.name):
-        direct = _string_value(payload, "output_sha256") or direct
-    if direct:
-        return direct
-
+def _expected_hash(payload: dict[str, Any], path: Path, own: bool) -> str | None:
+    direct = _string_value(payload, "output_sha256", "content_sha256", "sha256") if own else None
     hashes = payload.get("content_hashes")
-    if isinstance(hashes, dict):
-        for key, value in hashes.items():
-            if not isinstance(value, str):
-                continue
-            key_path = Path(str(key))
-            if key_path.name == path.name:
-                return value
-    return None
-
-
-def _freshness(payload: dict[str, Any]) -> tuple[FreshnessStatus, str | None]:
-    expires = _string_value(payload, "expires_at", "valid_until")
-    if not expires:
-        return FreshnessStatus.UNKNOWN, None
-    parsed = _parse_datetime(expires)
-    if parsed is None:
-        return FreshnessStatus.UNKNOWN, "manifest freshness timestamp is invalid"
-    if parsed < datetime.now(timezone.utc):
-        return FreshnessStatus.STALE, f"manifest expired at {expires}"
-    return FreshnessStatus.CURRENT, None
-
-
-def _parse_datetime(value: str) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
-    except ValueError:
-        return None
+    named = hashes.items() if isinstance(hashes, dict) else ()
+    return direct or next((value for key, value in named if isinstance(value, str) and Path(str(key)).name == path.name), None)
 
 
 def _string_value(payload: dict[str, Any], *keys: str) -> str | None:
@@ -325,20 +202,11 @@ def _producer(payload: dict[str, Any]) -> str | None:
     direct = _string_value(payload, "producer", "generated_by", "generatedBy", "command_id", "commandId")
     if direct:
         return direct
+    script = re.search(r"scripts/\S+\.(?:py|sh)", str(payload.get("rebuild_command") or ""))
+    if script:
+        return script.group(0)
     job = payload.get("job")
-    if isinstance(job, dict):
-        return _string_value(job, "command_id", "commandId", "type", "name")
-    return None
-
-
-def _quality_status(payload: dict[str, Any]) -> str | None:
-    direct = _string_value(payload, "quality_status", "qualityStatus")
-    if direct:
-        return direct
-    quality = payload.get("quality")
-    if isinstance(quality, dict):
-        return _string_value(quality, "status", "verdict")
-    return None
+    return _string_value(job, "command_id", "commandId", "type", "name") if isinstance(job, dict) else None
 
 
 def _date_range(payload: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -386,13 +254,3 @@ def _sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
         for chunk in iter(lambda: handle.read(chunk_size), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-__all__ = [
-    "ArtifactCapability",
-    "ArtifactContract",
-    "FreshnessStatus",
-    "TrustClass",
-    "ValidationStatus",
-    "resolve_artifact_contract",
-]

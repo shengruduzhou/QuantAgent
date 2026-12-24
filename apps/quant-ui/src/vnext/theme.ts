@@ -28,7 +28,7 @@ export interface VNextChartPalette {
   series: string[];
 }
 
-const chartPalettes: Record<WorkspaceTheme, VNextChartPalette> = {
+export const chartPalettes: Record<WorkspaceTheme, VNextChartPalette> = {
   night: {
     text: "#9bb0bd",
     muted: "#6f8899",
@@ -48,7 +48,7 @@ const chartPalettes: Record<WorkspaceTheme, VNextChartPalette> = {
     warning: "#e0a838",
     danger: "#ec5f6a",
     success: "#2fb98d",
-    series: ["#5b9dff", "#2fb98d", "#e0a838", "#a98bff", "#3ec9e0", "#ef7d63", "#7e93a8", "#d08fc4"],
+    series: ["#569aff", "#38b58c", "#c99218", "#a386f7", "#34aec3", "#e37c64", "#7e93a8", "#d08fc4"],
   },
   dawn: {
     text: "#a9bbc5",
@@ -69,7 +69,7 @@ const chartPalettes: Record<WorkspaceTheme, VNextChartPalette> = {
     warning: "#e6b24a",
     danger: "#f37580",
     success: "#35c295",
-    series: ["#63b0ff", "#35c295", "#e6b24a", "#b49aff", "#4bcfc7", "#f28a70", "#8ea3b6", "#d79ecd"],
+    series: ["#58a1ec", "#44b48d", "#c7931c", "#a488f0", "#3cb1aa", "#df7f66", "#8ea3b6", "#d79ecd"],
   },
   day: {
     text: "#304853",
@@ -90,7 +90,7 @@ const chartPalettes: Record<WorkspaceTheme, VNextChartPalette> = {
     warning: "#855a0c",
     danger: "#b3303e",
     success: "#0e6f56",
-    series: ["#1667c4", "#10795e", "#8f6210", "#6d45c4", "#077e88", "#c05a37", "#566b78", "#9c4a8c"],
+    series: ["#1566c4", "#0a7e62", "#8c6114", "#6e43c7", "#0f97a2", "#c25c39", "#566b78", "#9c4a8c"],
   },
 };
 

@@ -159,18 +159,37 @@ def test_a_blend_that_loses_to_its_best_single_factor_is_blocked(quant_ui_settin
     assert "factor_integrity" in review["decision"]["blockedRoles"]
 
 
+def _set_check(settings, name: str, **change) -> None:
+    path = settings.runtime_root / "reports" / "fusion" / "fixture_search" / "promotion_gate.json"
+    gate = json.loads(path.read_text(encoding="utf-8"))
+    next(item for item in gate["checks"] if item["name"] == name).update(change)
+    path.write_text(json.dumps(gate, ensure_ascii=False), encoding="utf-8")
+
+
 def test_missing_pbo_is_reported_as_unknown_not_a_pass(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "pbo", observed=None)
     app = create_app(quant_ui_settings)
-    run_dir = quant_ui_settings.runtime_root / "reports" / "fusion" / "fixture_search"
-    summary = json.loads((run_dir / "fusion_summary.json").read_text(encoding="utf-8"))
-    summary["pbo"] = None
-    (run_dir / "fusion_summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False), encoding="utf-8"
-    )
     review = request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"]
-    search = _findings(review)["fusion_search"]
-    assert search["verdict"] == "unknown"
-    assert search["verdict"] != "pass"
+    assert _findings(review)["fusion_search"]["verdict"] == "unknown"
+
+
+def test_a_measured_failure_decides_even_when_another_statistic_is_missing(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "spa_p_value", observed=None, passed=False)
+    _set_check(quant_ui_settings, "dsr_probability", observed=0.001, passed=False)
+    app = create_app(quant_ui_settings)
+    finding = _findings(request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"])["fusion_search"]
+    assert (finding["verdict"], finding["detail"]) == ("blocked", "DSR 0.001，下限 0.95。")
+
+
+def test_a_blend_below_its_benchmark_adds_nothing(quant_ui_settings) -> None:
+    path = quant_ui_settings.runtime_root / "reports" / "fusion" / "fixture_search" / "fusion_candidates.json"
+    candidates = json.loads(path.read_text(encoding="utf-8"))
+    for item in candidates:
+        item["metrics"]["excessReturn"] -= 0.2
+    path.write_text(json.dumps(candidates, ensure_ascii=False), encoding="utf-8")
+    app = create_app(quant_ui_settings)
+    finding = _findings(request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"])["factor_integrity"]
+    assert (finding["verdict"], finding["headline"]) == ("blocked", "融合没有跑赢基准")
 
 
 def test_missing_trial_count_yields_unknown_and_blocks_a_clean_decision(quant_ui_settings) -> None:
@@ -197,14 +216,35 @@ def test_missing_promotion_gate_never_receives_compliance_clearance(quant_ui_set
 
 
 def test_dsr_below_company_bar_is_blocked(quant_ui_settings) -> None:
+    _set_check(quant_ui_settings, "dsr_probability", observed=0.94, passed=False)
     app = create_app(quant_ui_settings)
-    run_dir = quant_ui_settings.runtime_root / "reports" / "fusion" / "fixture_search"
-    gate = json.loads((run_dir / "promotion_gate.json").read_text(encoding="utf-8"))
-    gate["statisticalEvidence"]["dsrProbability"] = 0.94
-    (run_dir / "promotion_gate.json").write_text(json.dumps(gate), encoding="utf-8")
     review = request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"]
     assert _findings(review)["fusion_search"]["verdict"] == "blocked"
     assert review["decision"]["state"] == "BLOCKED"
+
+
+def test_a_withdrawn_search_blocks_on_the_data_role_and_vouches_for_no_number(quant_ui_settings) -> None:
+    path = quant_ui_settings.runtime_root / "reports" / "fusion" / "fixture_search" / "fusion_summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary["foldWindows"][-1]["testEnd"] = "2025-12-31"
+    path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+    app = create_app(quant_ui_settings)
+    findings = _findings(request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"])
+    assert findings["data_quality"]["verdict"] == "blocked"
+    for role in ("factor_integrity", "fusion_search", "portfolio_risk", "execution_realism", "challenger"):
+        assert findings[role]["verdict"] == "unknown"
+
+
+def test_a_cost_below_the_standard_rates_is_a_reservation(quant_ui_settings) -> None:
+    """The command's own default charges 8 bps once per replaced holding."""
+    path = quant_ui_settings.runtime_root / "reports" / "fusion" / "fixture_search" / "fusion_summary.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    app = create_app(quant_ui_settings)
+    for cost, headline in ((8.0, "成本低于标准费率"), (32.0, "没有模拟成交")):
+        summary["transactionCostBps"] = cost
+        path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+        finding = _findings(request(app, "GET", f"/api/council/review/fusion/{_run_id(app)}").json()["data"])["execution_realism"]
+        assert (finding["verdict"], finding["headline"]) == ("warn", headline)
 
 
 def test_overlapping_train_and_test_windows_are_blocked(quant_ui_settings) -> None:
@@ -214,10 +254,10 @@ def test_overlapping_train_and_test_windows_are_blocked(quant_ui_settings) -> No
     summary["foldWindows"] = [
         {
             "foldIndex": "0",
-            "trainStart": "2024-01-02",
-            "trainEnd": "2025-12-31",
-            "testStart": "2025-07-10",
-            "testEnd": "2025-12-31",
+            "trainStart": "2021-01-04",
+            "trainEnd": "2024-12-31",
+            "testStart": "2024-07-08",
+            "testEnd": "2024-12-31",
         },
         summary["foldWindows"][0],
         summary["foldWindows"][0],

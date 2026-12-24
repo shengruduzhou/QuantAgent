@@ -31,7 +31,13 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import (
+    exclude_blinded_rows,
+    excluded_windows_record,
+    windows_near_the_end,
+)
 from quantagent.config.paths import quant_paths
+from quantagent.factors.expression_safety import is_post_decision_column
 
 
 def _default_deep_output_dir() -> str:
@@ -86,6 +92,7 @@ class V7DeepAlphaState:
     schema_hash: str = ""
     schema_path: str = ""
     gpu_peak_mb: float = 0.0   # CUDA peak allocated during fit (0 on CPU/numpy)
+    excluded_windows: list[list[str]] | None = None  # None: fitted before this was recorded
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -103,6 +110,7 @@ class V7DeepAlphaState:
             "schema_hash": self.schema_hash,
             "schema_path": self.schema_path,
             "gpu_peak_mb": self.gpu_peak_mb,
+            "excluded_windows": self.excluded_windows,
         }
 
     @classmethod
@@ -122,6 +130,7 @@ class V7DeepAlphaState:
             schema_hash=str(payload.get("schema_hash", "")),
             schema_path=str(payload.get("schema_path", "")),
             gpu_peak_mb=float(payload.get("gpu_peak_mb", 0.0)),
+            excluded_windows=payload.get("excluded_windows"),
         )
 
 
@@ -135,6 +144,22 @@ class V7DeepAlphaTrainer:
     def fit(self, dataset: pd.DataFrame, validation_dataset: pd.DataFrame | None = None) -> V7DeepAlphaState:
         if dataset is None or dataset.empty:
             raise ValueError("deep alpha trainer requires a non-empty training dataset")
+        # Before the auto train/validation split and the feature standardisation.
+        dataset = self._exclude_blinded(dataset)
+        if validation_dataset is not None and not validation_dataset.empty:
+            validation_dataset = self._exclude_blinded(validation_dataset)
+        return self._fit_clean(dataset, validation_dataset)
+
+    def _exclude_blinded(self, dataset: pd.DataFrame) -> pd.DataFrame:
+        return exclude_blinded_rows(
+            dataset,
+            stage="deep_alpha_training",
+            horizons=[h for h in self.config.horizons if f"forward_return_{h}d" in dataset.columns],
+            output_dir=self.config.output_dir,
+        )
+
+    def _fit_clean(self, dataset: pd.DataFrame, validation_dataset: pd.DataFrame | None) -> V7DeepAlphaState:
+        """Fit on frames that ``exclude_blinded_rows`` has already been applied to."""
         feature_columns, schema_version, schema_hash, schema_path = self._resolve_feature_columns(dataset)
         if not feature_columns:
             raise ValueError("deep alpha trainer found no feature columns")
@@ -168,6 +193,7 @@ class V7DeepAlphaTrainer:
         state.feature_version = schema_version
         state.schema_hash = schema_hash
         state.schema_path = schema_path
+        state.excluded_windows = excluded_windows_record()
         self.state = state
         return state
 
@@ -241,6 +267,7 @@ class V7DeepAlphaTrainer:
                     "feature_version": self.state.feature_version,
                     "schema_hash": self.state.schema_hash,
                     "source_schema_path": self.state.schema_path,
+                    "excluded_windows": self.state.excluded_windows,
                     "artifact_paths": {
                         "state": str(state_path),
                         "config": str(config_path),
@@ -299,12 +326,7 @@ class V7DeepAlphaTrainer:
         return [
             column
             for column in dataset.select_dtypes(include=[np.number, bool]).columns
-            if not column.startswith("forward_return_")
-            and not column.startswith("label_end_")
-            and not column.startswith("forward_excess_return_")
-            and not column.startswith("forward_rank_")
-            and not column.startswith("forward_tradable_return_")
-            and column not in excluded
+            if column not in excluded and not is_post_decision_column(column)
         ]
 
     def _prepare(self, dataset: pd.DataFrame, feature_columns: list[str], horizons: list[int]) -> tuple[np.ndarray, np.ndarray, pd.Series]:
@@ -687,7 +709,12 @@ def run_walk_forward_deep_training(
     from dataclasses import asdict, replace
     from datetime import datetime, timezone
 
-    from quantagent.training.splitters import WalkForwardSplitConfig, split_walk_forward
+    from quantagent.research.verdict import block_insufficient_clean_dates
+    from quantagent.training.splitters import (
+        WalkForwardSplitConfig,
+        require_all_folds,
+        split_walk_forward,
+    )
 
     if dataset is None or dataset.empty:
         raise ValueError("walk-forward deep training requires a non-empty dataset")
@@ -700,13 +727,33 @@ def run_walk_forward_deep_training(
     frame["trade_date"] = pd.to_datetime(frame["trade_date"], errors="coerce")
     frame = frame.sort_values(["trade_date", "symbol"]).reset_index(drop=True)
     split_cfg = split_config or WalkForwardSplitConfig()
-    folds = split_walk_forward(frame, config=split_cfg)
-    if not folds:
-        raise ValueError(
-            "walk-forward split produced no folds; check split_config vs the date span"
-        )
-
     base = base_config or V7DeepAlphaTrainerConfig()
+    frame = exclude_blinded_rows(
+        frame, stage="walk_forward_deep_training", horizons=base.horizons, output_dir=output_dir
+    ).reset_index(drop=True)
+    folds = require_all_folds(
+        split_walk_forward(frame, config=split_cfg),
+        frame,
+        split_cfg,
+        stage="walk_forward_deep_training",
+        output_dir=output_dir,
+    )
+
+    for fold in folds:
+        for horizon in base.horizons:
+            held = frame[f"forward_return_{horizon}d"].notna().to_numpy()
+            if not (held[fold.train_idx].any() and held[fold.valid_idx].any()):
+                raise block_insufficient_clean_dates(
+                    stage="walk_forward_deep_training",
+                    shortfall=(
+                        f"fold {fold.fold_id} (validation {fold.valid_dates[0].date()}.."
+                        f"{fold.valid_dates[1].date()}) holds no {horizon}-day label to fit or to validate on"
+                    ),
+                    windows=windows_near_the_end(frame),
+                    metrics={"requestedSplits": int(split_cfg.n_splits)},
+                    output_dir=output_dir,
+                )
+
     out_root = Path(output_dir) if output_dir else None
     pred_parts: list[pd.DataFrame] = []
     meta_rows: list[dict[str, object]] = []
@@ -721,7 +768,7 @@ def run_walk_forward_deep_training(
             output_dir=str(fold_dir) if fold_dir else base.output_dir,
         )
         trainer = V7DeepAlphaTrainer(cfg)
-        state = trainer.fit(train_frame, validation_dataset=valid_frame)
+        state = trainer._fit_clean(train_frame, valid_frame)
         # Schema-lock invariant: every fold rides the identical contract.
         if state.schema_hash != locked_hash:
             raise AssertionError(
@@ -804,6 +851,7 @@ def run_walk_forward_deep_training(
             for row in meta_rows
         ],
         "fold_checkpoints": fold_checkpoints,
+        "excluded_windows": excluded_windows_record(),
     }
 
     manifest_path: str | None = None

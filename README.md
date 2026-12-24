@@ -56,8 +56,8 @@ quantagent synthesize-factors-v7 ...        # 受限 DSL 因子发现（含显�
 quantagent paper-clear-kill-switch --ledger <ops.jsonl> --confirm --author <name> --reason "<理由>"
 ```
 
-Web 工作站（策略实验室、研究运行、Factor Lab、回测、风控、纸面账户）通过 JobRunner
-白名单启动上述命令，不开放任意 shell。
+Web 工作站通过 JobRunner 白名单启动其中的 `run-full-real-training-v7`、`search-factor-fusion`、
+`synthesize-factors-v7` 和四个取数任务，不开放任意 shell；其余命令只从命令行运行。
 
 ## 安全边界 / Safety boundary
 
