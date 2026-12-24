@@ -208,14 +208,21 @@ GOOD = {"announcement_id": FY2017, "field": "net_profit_parent", "value": "41009
         "unit": "元", "quote": f"归属于上市公司股东的净利润 {PRINTED}", "note": "read by hand"}
 
 
-def _corrected(root, *rows) -> pd.DataFrame:
+IN_WAN = "本年归属于上市公司\n股东的净利润为 410,093 万元，"         # this sentence is not in the real report
+
+
+def _corrected(root, *rows, text: str = "") -> pd.DataFrame:
     frame = pd.read_parquet(_tables(root) / "first_reported_values.parquet")
-    build.apply_corrections(frame, pd.DataFrame(rows, dtype=str))
+    texts = filing_store.stored_texts(root / "_raw" / "filings.sqlite", [FY2017, "1"])
+    assert list(texts) == [FY2017]
+    build.apply_corrections(frame, pd.DataFrame(rows, dtype=str), {FY2017: texts[FY2017] + text})
     return frame.set_index("announcementId").loc[FY2017]
 
 
 def test_a_correction_sets_or_removes_a_reading_and_its_precision(built):
-    row = _corrected(built, {**GOOD, "value": "4100930000", "printed": "410,093", "unit": "万元", "quote": "410,093 万元"})
+    assert _corrected(built, GOOD)["net_profit_parent"] == 4_100_926_148.57
+    row = _corrected(built, {**GOOD, "value": "4100930000", "printed": "410,093", "unit": "万元",
+                             "quote": "股东的净利润为 410,093万元"}, text=IN_WAN)
     assert (row["net_profit_parent"], row["net_profit_parent_step"]) == (4_100_930_000, 10_000)
     row = _corrected(built, {**GOOD, "value": "", "printed": "", "unit": "", "quote": "净利润 4,100,92 6,148"})
     assert pd.isna(row["net_profit_parent"]) and pd.isna(row["net_profit_parent_step"]) and row["total_assets"] > 0
@@ -231,6 +238,9 @@ def test_a_correction_sets_or_removes_a_reading_and_its_precision(built):
     ([{**GOOD, "quote": "归属于上市公司股东的净利润"}], "does not hold"),
     ([{**GOOD, "quote": ""}], "no quote or note"),
     ([{**GOOD, "note": ""}], "no quote or note"),
+    # a figure that its own quote confirms, and a removal, need the filing itself to say so
+    ([{**GOOD, "value": "4200926148.57", "printed": "4,200,926,148.57", "quote": "净利润 4,200,926,148.57"}], "not in the filing"),
+    ([{**GOOD, "value": "", "printed": "", "unit": "", "quote": "2018 年年度报告全文"}], "not in the filing"),
     ([GOOD, GOOD], "duplicate"),
 ])
 def test_a_correction_that_cannot_be_checked_is_refused(built, rows, problem):
@@ -240,14 +250,14 @@ def test_a_correction_that_cannot_be_checked_is_refused(built, rows, problem):
 
 def test_corrections_and_a_document_of_another_company_reach_the_tables(built, tmp_path, monkeypatch):
     path = tmp_path / "corrections.csv"
-    pd.DataFrame([{**GOOD, "value": "4100930000", "printed": "410,093", "unit": "万元", "quote": "410,093 万元"}]
+    pd.DataFrame([{**GOOD, "value": "3340403640.26", "printed": "3,340,403,640.26", "quote": f"{PRINTED} 3,340,403,640.26"}]
                  ).to_csv(path, index=False)
     monkeypatch.setattr(build, "CORRECTIONS", path)
     kept = {}
     monkeypatch.setattr(build, "save", lambda frame, *a, **k: kept.update(frame=frame, **k["extra"]))
     build.cmd_original(_args(built))
     row = kept["frame"].set_index("announcementId").loc[FY2017]
-    assert row["net_profit_parent"] == 4_100_930_000 and kept["documents_of_another_company"] == []
+    assert row["net_profit_parent"] == 3_340_403_640.26 and kept["documents_of_another_company"] == []
     assert (kept["corrections_applied"], kept["corrections_sha256"]) == (1, build.hash_file(path))
     assert kept["pypdf_versions"] == {"not recorded": 9} and len(kept["reader_sha256"]) == 64
     # the same document, now seen to be another company's: no value, listed, and no correction of it

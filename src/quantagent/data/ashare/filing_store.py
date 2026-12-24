@@ -118,6 +118,16 @@ def stored_ids(db: sqlite3.Connection) -> set[str]:
     return {r[0] for r in db.execute("SELECT announcement_id FROM filings WHERE error IS NULL")}
 
 
+def stored_texts(path: str | Path, ids: Iterable[str]) -> dict[str, str]:
+    """Text of each document in ``ids`` that has one."""
+    db = open_store(path)
+    found = (db.execute("SELECT announcement_id, text_z FROM filings WHERE announcement_id = ?", (i,)).fetchone()
+             for i in sorted(set(ids)))
+    texts = {row[0]: zlib.decompress(row[1]).decode() for row in found if row and row[1]}
+    db.close()
+    return texts
+
+
 def check_store(path: str | Path) -> dict[str, int]:
     """Read back every stored document; raises if one is not whole."""
     db, counts = open_store(path), {"stored": 0, "with_error": 0}
