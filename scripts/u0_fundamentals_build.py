@@ -48,6 +48,9 @@ DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+#: documents read by a person: whose report each is. ``document_of`` = ``symbol`` clears a false alarm
+OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
 
 
 def read_gz(path: Path):
@@ -78,6 +81,14 @@ def load_master() -> pd.DataFrame:
                            columns=["symbol", "code", "board", "listing_date", "delisting_date"])
 
 
+def reviewed_documents() -> pd.Series:
+    """announcement id -> True when the document is another company's, False when it is the filer's own."""
+    rows = pd.read_csv(OTHER_COMPANY, dtype=str)
+    if rows.isna().any(axis=None) or rows["announcement_id"].duplicated().any():
+        raise SystemExit(f"{OTHER_COMPANY}: empty cell or duplicate announcement_id")
+    return rows.set_index("announcement_id")["document_of"].ne(rows.set_index("announcement_id")["symbol"])
+
+
 def load_sessions() -> pd.Series:
     calendar = pd.read_parquet(DATA / "pit" / "trading_calendar.parquet")
     return calendar.loc[calendar["is_open"], "trade_date"]
@@ -106,17 +117,22 @@ def cmd_index(args) -> None:
     # one announcement can answer several queries; a periodic category wins over the rest
     raw["_rank"] = ~raw["category"].isin(disclosures.PERIOD_END)
     unique = raw.sort_values(["_rank", "category"]).drop_duplicates("announcementId").drop(columns="_rank")
+    reviewed = reviewed_documents()
+    foreign = unique["announcementId"].astype(str).isin(reviewed.index[reviewed])
+    if int(foreign.sum()) != int(reviewed.sum()):
+        raise SystemExit(f"{OTHER_COMPANY} names documents that are not in the index")
+    unique.loc[foreign, "doc_kind"] = "other"
     filings = disclosures.report_filings(unique)
     first = disclosures.first_publications(filings, sessions)
     first["source"], first["source_endpoint"] = "cninfo", "hisAnnouncement/query"
     first["retrieved_at"] = first["announcementId"].map(unique.set_index("announcementId")["retrieved_at"])
     first["quality_status"] = np.where(first["first_doc_is_revised"], "FIRST_DOC_IS_REVISED", "OK")
-    events = disclosures.restatement_events(unique, filings, sessions)
+    events = disclosures.restatement_events(unique[~foreign], filings, sessions)
     events["source"], events["source_endpoint"] = "cninfo", "hisAnnouncement/query"
     counts = {
         "announcements": int(len(unique)), "unmapped_symbol": int(unique["symbol"].isna().sum()),
         "unmapped_codes": int(unique.loc[unique["symbol"].isna(), "secCode"].nunique()),
-        "report_documents": int(len(filings)),
+        "report_documents": int(len(filings)), "documents_of_another_company": int(foreign.sum()),
         "excluded_impossible_period": int(filings["period_basis"].eq("impossible").sum()),
         "excluded_unmapped_documents": int(filings["symbol"].isna().sum()),
         "period_inferred": int(first["period_basis"].eq("inferred").sum()),
@@ -449,8 +465,8 @@ def cmd_original(args) -> None:
     first = pd.read_parquet(out / "periodic_reports.parquet")
     rows = []
     kinds = dict(zip(first["announcementId"].astype(str), first["report_type"]))
-    for aid, sha, cells, error, when in filing_store.reparse(args.root / "_raw" / "filings.sqlite", kinds, args.workers):
-        row = {"announcementId": aid, "document_sha256": sha, "retrieved_at": when, "extract_error": error,
+    for aid, sha, cells, (name, codes), error, when in filing_store.reparse(args.root / "_raw" / "filings.sqlite", kinds, args.workers):
+        row = {"announcementId": aid, "name": name, "codes": codes, "document_sha256": sha, "retrieved_at": when, "extract_error": error,
                "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
         for field in FIELDS:
             cell = cells.get(field)
@@ -461,12 +477,21 @@ def cmd_original(args) -> None:
     first["announcementId"] = first["announcementId"].astype(str)
     frame = first[["symbol", "report_period", "report_type", "ann_date", "available_at", "announcementId",
                    "document_url", "first_doc_is_revised"]].merge(values, on="announcementId")
+    filers = pd.read_parquet(out / "announcements.parquet", columns=["secCode", "symbol"]).dropna().drop_duplicates()
+    other = disclosures.of_another_company(frame, dict(zip(filers["secCode"].astype(str), filers["symbol"])))
+    other &= ~frame["announcementId"].isin(reviewed_documents().index)
+    frame.loc[other, [c for f in FIELDS for c in (f, f"{f}_step")]] = np.nan
+    unknown = frame.loc[other, ["announcementId", "symbol", "name", "codes"]].to_dict("records")
+    if unknown:
+        print(f"documents of another company, no value read; review and add to {OTHER_COMPANY}: {unknown}")
+    frame = frame.drop(columns=["name", "codes"])
     got = frame[list(FIELDS)].notna()
     frame["source"], frame["source_endpoint"] = "cninfo", "static finalpage document"
     frame["quality_status"] = np.where(got.all(axis=1), "OK", np.where(got.any(axis=1), "PARTIAL", "NO_VALUE"))
+    frame.loc[other, "quality_status"] = "OTHER_COMPANY"
     save(frame.sort_values(["symbol", "report_period"]), out / "first_reported_values.parquet", vendor="cninfo",
          pit_violations=int((frame["available_at"] <= frame["ann_date"]).sum()),
-         extra={"reports_in_index": int(len(first)), "documents_read": int(len(frame)),
+         extra={"reports_in_index": int(len(first)), "documents_of_another_company": unknown, "documents_read": int(len(frame)),
                 "field_present_share": got.mean().round(5).to_dict(),
                 "quality": frame["quality_status"].value_counts().to_dict()})
 

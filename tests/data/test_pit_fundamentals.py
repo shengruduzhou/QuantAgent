@@ -430,12 +430,28 @@ def test_title_periods(title, expected):
     ("中国平安：平安银行股份有限公司2022年第一季度报告", "other"),   # the subsidiary's report
     ("经纬恒润：北京经纬恒润科技股份有限公司2022年第一季度报告", "full"),
     ("公告2022-013（中国第一重型机械股份公司2022年第一季度报告）", "full"),
+    ("中国人寿偿付能力季度报告摘要（2022年第三季度）", "notice"),       # a solvency report, not the quarterly report
     ("2020 Annual Report", "foreign"),
     ("2010年年度报告（英文版）", "foreign"),
     ("2010年年度报告（国际财务报告准则）", "foreign"),
 ])
 def test_foreign_language_filings_are_told_from_company_names(title, kind):
     assert disclosures.classify_title(title)["doc_kind"] == kind
+
+
+def test_a_report_of_another_company_is_recognised_by_its_opening():
+    bank = "平安银行股份有限公司 \n2018 年第三季度报告 \n第一节 重要提示"
+    openings = [("000001.SZ", bank)] * 10 + [
+        ("601318.SH", bank),                                                           # no code line: 2018Q3
+        ("601318.SH", "平安银行 2018年半年度报告摘要 \n证券代码：000001 \n证券简称：平安银行"),     # no full name: 2018H1
+        ("601318.SH", "公司代码：601318 公司简称：中国平安 \n中国平安保险(集团)股份有限公司 2019年年度报告摘要"),
+        ("002148.SZ", "北京北纬通信科技股份有限公司2014年第一季度报告正文 \n证券代码：002418"),       # its code is mistyped
+        ("002452.SZ", "证券代码：002452 \n前10名股东 平安银行股份有限公司 5.1%"),                 # a shareholder
+        ("600000.SH", "")]
+    documents = pd.DataFrame([(s, *disclosures.opening_identity(t)) for s, t in openings], columns=["symbol", "name", "codes"])
+    codes = {"000001": "000001.SZ", "601318": "601318.SH", "002418": "002418.SZ", "002148": "002148.SZ", "002452": "002452.SZ"}
+    other = disclosures.of_another_company(documents, codes)
+    assert other[other].index.tolist() == [10, 11]
 
 
 # -- adapters: offline payload shapes ----------------------------------------

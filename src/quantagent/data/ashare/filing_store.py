@@ -19,6 +19,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolE
 from pathlib import Path
 from typing import Callable, Iterable
 
+from quantagent.data.ashare.disclosures import opening_identity
 from quantagent.data.ashare.fetch_window import HostRefused
 from quantagent.data.ashare.filing_values import FIELDS, parse_main_table
 from quantagent.data.ashare.http import _PACER, utc_now
@@ -188,12 +189,12 @@ def load_text(store: str | Path, announcement_id: str) -> str | None:
 
 def _reparse_job(item: tuple) -> tuple:
     aid, sha, text_z, kind, error, when = item
-    cells = parse_main_table(zlib.decompress(text_z).decode(), kind) if text_z else {}
-    return aid, sha, cells, error, when
+    text = zlib.decompress(text_z).decode() if text_z else ""
+    return aid, sha, parse_main_table(text, kind) if text else {}, opening_identity(text), error, when
 
 
 def reparse(store: str | Path, kinds: dict[str, str], workers: int = 4):
-    """(id, sha256, parsed table, error, retrieved_at) of each stored document in ``kinds``.
+    """(id, sha256, parsed table, opening identity, error, retrieved_at) of each stored document in ``kinds``.
 
     Parses the stored text again, so every row comes from the current parser no
     matter which version ran when the document was downloaded.
