@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from quantagent.config.paths import refuse_live_file
 from quantagent.data.providers.base import ProviderRequest
 from quantagent.data.providers.tickflow_provider import TickflowProvider
 
@@ -39,6 +40,7 @@ def main() -> int:
     ap.add_argument("--batch-size", type=int, default=80)
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
+    refuse_live_file(args.output)
 
     symbols = _parse_symbols(args.symbols, args.symbols_file)
     if not symbols:

@@ -1,0 +1,74 @@
+[
+ {
+  "name": "llm_illiquidity_premium_volume_001",
+  "expression": "Rank(expr=Div(numerator=Constant(value=1), denominator=_RollingReduction(expr=Column(name='volume'), window=20, op='mean')), method='average', pct=True)"
+ },
+ {
+  "name": "llm_liquidity_discount_reversal_062",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=Div(numerator=Column(name='volume'), denominator=_RollingReduction(expr=Column(name='volume'), window=60, op='mean')), method='average', pct=True))"
+ },
+ {
+  "name": "llm_momentum_volume_shock_interaction_007",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=Mul(left=Returns(expr=Column(name='close'), periods=5), right=CsZscore(expr=Div(numerator=Column(name='volume'), denominator=_RollingReduction(expr=Column(name='volume'), window=20, op='mean')))), method='average', pct=True))"
+ },
+ {
+  "name": "llm_price_above_rolling_min_rank_014",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=Sub(left=Column(name='close'), right=_RollingReduction(expr=Column(name='close'), window=60, op='min')), method='average', pct=True))"
+ },
+ {
+  "name": "llm_price_oscillator_60d_range_017",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=Div(numerator=Sub(left=Column(name='close'), right=_RollingReduction(expr=Column(name='close'), window=60, op='min')), denominator=Sub(left=_RollingReduction(expr=Column(name='close'), window=60, op='max'), right=_RollingReduction(expr=Column(name='close'), window=60, op='min'))), method='average', pct=True))"
+ },
+ {
+  "name": "llm_volume_price_divergence_rank_006",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=TsCorr(left=Returns(expr=Column(name='close'), periods=5), right=Returns(expr=Column(name='volume'), periods=5), window=10), method='average', pct=True))"
+ },
+ {
+  "name": "llm_volume_price_return_corr_rank_009",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=TsCorr(left=Returns(expr=Column(name='close'), periods=5), right=Returns(expr=Column(name='volume'), periods=5), window=20), method='average', pct=True))"
+ },
+ {
+  "name": "llm_volume_shock_ratio_004",
+  "expression": "Mul(left=Constant(value=-1.0), right=Rank(expr=Div(numerator=Column(name='volume'), denominator=_RollingReduction(expr=Column(name='volume'), window=20, op='mean')), method='average', pct=True))"
+ },
+ {
+  "name": "synth_001_000",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=Rank(expr=Column(name='volume'), method='average', pct=True), right=TsCorr(left=Mul(left=Column(name='close'), right=Mul(left=Column(name='close'), right=Mul(left=Column(name='close'), right=Rank(expr=Column(name='volume'), method='average', pct=True)))), right=Rank(expr=Column(name='volume'), method='average', pct=True), window=10)))"
+ },
+ {
+  "name": "synth_001_2_020",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=TsRank(expr=Rank(expr=Column(name='close'), method='average', pct=True), window=20), right=Column(name='volume')))"
+ },
+ {
+  "name": "synth_002_001",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=Rank(expr=Column(name='volume'), method='average', pct=True), right=TsCorr(left=Mul(left=Column(name='low'), right=Mul(left=Column(name='close'), right=Mul(left=Column(name='close'), right=Column(name='close')))), right=Column(name='volume'), window=10)))"
+ },
+ {
+  "name": "synth_003_002",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=Column(name='volume'), right=Mul(left=Mul(left=Column(name='volume'), right=Column(name='low')), right=Column(name='open'))))"
+ },
+ {
+  "name": "synth_003_2_022",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=TsRank(expr=Rank(expr=Constant(value=0.5), method='average', pct=True), window=10), right=Column(name='volume')))"
+ },
+ {
+  "name": "synth_004_2_023",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=TsRank(expr=Delay(expr=Sub(left=_RollingReduction(expr=Column(name='open'), window=5, op='min'), right=TsRank(expr=Column(name='high'), window=30)), periods=10), window=10), right=Column(name='volume')))"
+ },
+ {
+  "name": "synth_005_3_044",
+  "expression": "Abs(expr=Div(numerator=Delay(expr=_RollingReduction(expr=Sub(left=Sign(expr=Add(left=Add(left=Constant(value=1.0), right=Column(name='close')), right=Sub(left=Column(name='open'), right=Column(name='amount')))), right=Delay(expr=Column(name='low'), periods=5)), window=20, op='sum'), periods=5), denominator=Column(name='close')))"
+ },
+ {
+  "name": "synth_006_005",
+  "expression": "Mul(left=Constant(value=-1.0), right=Mul(left=Rank(expr=Column(name='volume'), method='average', pct=True), right=TsCorr(left=Mul(left=Column(name='close'), right=Mul(left=Rank(expr=Column(name='volume'), method='average', pct=True), right=Mul(left=Column(name='close'), right=Rank(expr=Column(name='volume'), method='average', pct=True)))), right=Rank(expr=TsRank(expr=Log(expr=Column(name='open')), window=30), method='average', pct=True), window=10)))"
+ },
+ {
+  "name": "synth_007_3_046",
+  "expression": "Abs(expr=Div(numerator=Delay(expr=_RollingReduction(expr=Delay(expr=Rank(expr=Column(name='high'), method='average', pct=True), periods=10), window=20, op='sum'), periods=5), denominator=Column(name='high')))"
+ },
+ {
+  "name": "synth_013_2_032",
+  "expression": "Mul(left=Constant(value=-1.0), right=Delta(expr=Rank(expr=Mul(left=Rank(expr=Column(name='volume'), method='average', pct=True), right=Add(left=Delta(expr=Column(name='close'), periods=5), right=_RollingReduction(expr=Column(name='volume'), window=5, op='sum'))), method='average', pct=True), periods=2))"
+ }
+]

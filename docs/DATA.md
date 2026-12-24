@@ -252,6 +252,7 @@ scripts/u0_audit.py / u0_bar_readiness.py / u0_pit_readiness.py
 | 证券主表 | TickFlow `exchanges.get_instruments` | 含 name（带 ST/*ST 前缀）、listing_date、股本、涨跌停价 |
 | 退市名单 | SSE / SZSE（经 akshare 包装） | 冻结表 361 条；`delisting_fresh/` 每日刷新（2026-12-22：371 条，原 361 条日期不变） |
 | 交易日历 | 新浪（akshare）；次年未出时用官方休市通知 | 8,797 个交易日，1990-12-19 起；2027 年 243 日（国办通知，暂定） |
+| 沪深 300 收盘价 | 新浪日 K（约四年） | 盲测打分唯一要用数值的指数输入；`raw/index/csi300_daily.parquet` 逐行带来源，与训练所用的 873 个共同交易日 0 差异 |
 | 停复牌登记 | 深交所报表 1798 / 上交所 `GW_PL_JYTS_TFPXX` | 每只证券的**全部**历史停牌（东财只有最新一条） |
 | 复权因子 / 公司行动 | 新浪 `hfq.js` | 每个除权事件一条，含生效日；覆盖含退市股 |
 | 分红送转 | 新浪 F10 | 含公告日 / 登记日 / 除权除息日 |

@@ -121,6 +121,12 @@ def test_a_name_the_file_system_cannot_hold_is_refused_with_a_reason(quant_ui_se
     refused = JobManager(quant_ui_settings)
     with pytest.raises(ValueError, match="名字太长"):
         refused.validate("data", "data-manager-transfer", parameters)
+    deep = "/".join(["行" * 60] * 30)                                      # every name is short enough, the whole is not
+    with pytest.raises(ValueError, match="名字太长"):
+        refused.validate("data", "data-manager-transfer", {**parameters, "output": f"runtime/exports/{deep}.parquet"})
+    for source in (f"runtime/{deep}.csv", f"runtime/{'行' * 100}.csv"):
+        with pytest.raises(ValueError, match="文件名太长"):
+            refused.validate("data", "data-manager-transfer", {**parameters, "source": source})
     assert refused.validate("data", "data-manager-transfer", {**parameters, "output": "runtime/exports/行情.parquet"})["valid"] is True
 
 

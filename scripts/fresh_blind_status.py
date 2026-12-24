@@ -125,6 +125,8 @@ def first_read_refusals(today: str) -> list[str]:
             replay.get("decision") == "S4_BATCH_REPLAY_READY"
             and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
             and str(replay.get("generated") or "") >= str(last.get("ts") or "never"),
+        "the replay of S4 does not exclude stocks in their delisting period (D-F3)":
+            replay.get("excludes_delisting_period") is True,
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":

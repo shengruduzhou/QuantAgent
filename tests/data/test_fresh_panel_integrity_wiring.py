@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -168,33 +170,191 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     assert record["order_generation_status"] == "OK"     # orders exist, flagged by the above
 
 
-def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(tmp_path, monkeypatch) -> None:
-    import json
-    import types
+@pytest.fixture
+def scoring(tmp_path, monkeypatch):
+    """The scoring step with a stand-in for the scorer's process: ``asked`` records what it was started with,
+    ``validation`` and ``score`` are its answers. The step runs on one code file and one frozen model file."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    daily, scorer = _load("fresh_blind_daily"), importlib.import_module("forward_daily_inference")
+    code, model, certificate = tmp_path / "code.py", tmp_path / "runtime" / "model.pt", tmp_path / "cert.json"
+    code.write_text("1")
+    model.parent.mkdir()
+    monkeypatch.chdir(tmp_path)
+    for module, name, value in ((scorer, "ROOT", tmp_path), (scorer, "FROZEN", tmp_path / "frozen.json"),
+                                (daily, "ROOT", tmp_path / "fresh"), (daily, "CERT", certificate)):
+        monkeypatch.setattr(module, name, value)
+    outputs = [tmp_path / "fresh" / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+    outputs[0].parent.mkdir(parents=True)
+    run = types.SimpleNamespace(daily=daily, code=code, model=model, outputs=outputs, certificate=certificate,
+                                asked=[], validation=0, score=0)
 
-    daily = _load("fresh_blind_daily")
-    monkeypatch.setattr(daily, "ROOT", tmp_path)
-    monkeypatch.setattr(daily, "CERT", tmp_path / "cert.json")
-    outputs = [tmp_path / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
-    seen = []
+    def register(content: str, enabled: bool = True) -> str:
+        model.write_text(content)
+        scorer.FROZEN.write_text(json.dumps({"enabled": enabled, "decision": "the owner's words", "sha256": {
+            "runtime/model.pt": hashlib.sha256(content.encode()).hexdigest()}}))
+        return scorer.frozen_inputs()["id"]
 
-    def scorer(argv, **kwargs):
-        seen.append(([p.exists() for p in outputs], argv[argv.index("--start"):] if "--start" in argv else []))
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-    monkeypatch.setattr(daily.subprocess, "run", scorer)
-    outputs[0].parent.mkdir()
-    for path in outputs:
-        path.write_text("old")
-    daily.CERT.write_text(json.dumps({"passes": False}))
-    assert daily.step_score(True)["status"] == "FIDELITY_CERT_FAILED" and all(p.exists() for p in outputs)
-    daily.CERT.write_text(json.dumps({"passes": True}))
-    assert daily.step_score()["status"] == daily.step_score(rescore=True)["status"] == "OK"
-    assert seen == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
+    def certify(passes: bool) -> None:
+        certificate.write_text(json.dumps({"passes": passes, "holds_for": {
+            "code.py": hashlib.sha256(code.read_bytes()).hexdigest(), "frozen inputs": scorer.frozen_inputs()["id"]}}))
+
+    def process(argv, **kwargs):
+        assert "--allow-network" in argv and kwargs["timeout"] == daily.SCORE_BUDGET_S
+        if "--validate" in argv:
+            run.asked.append("validate")
+            if run.validation in (0, 3):
+                certify(run.validation == 0)
+            return types.SimpleNamespace(returncode=run.validation, stdout="", stderr="scoring input missing: no close")
+        run.asked.append(argv[argv.index("--start") + 1] if "--start" in argv else "new sessions")
+        for option in ("--output", "--sleeve-scores-output"):
+            path = Path(argv[argv.index(option) + 1])
+            before = pd.read_parquet(path) if path.exists() else None
+            pd.concat([before, pd.DataFrame({"n": [len(run.asked)], "inputs": scorer.frozen_inputs()["id"]})]).to_parquet(path)
+            if run.score:                                            # breaks off after the first file
+                break
+        return types.SimpleNamespace(returncode=run.score, stdout="", stderr="a warning\nCUDA out of memory")
+    monkeypatch.setattr(daily.subprocess, "run", process)
+    run.register, run.certify = register, certify
+    run.stored = lambda: [pd.read_parquet(path)["n"].tolist() for path in outputs]
+    run.identity = register("1")
+    certify(True)
+    return run
+
+
+def test_a_daily_run_adds_to_the_scores_and_a_rescore_replaces_them(scoring) -> None:
+    daily = scoring.daily
+    assert daily.step_score()["status"] == daily.step_score()["status"] == "OK" and scoring.stored() == [[1, 2], [1, 2]]
+    out = daily.step_score(rescore=True)
+    assert scoring.asked[2:] == ["2026-05-08"] and scoring.stored() == [[3], [3]]
+    assert out["status"] == "OK" and out["kept_old_scores"] is None and out["inputs"] == scoring.identity
+    assert out["certificate"] == hashlib.sha256(scoring.certificate.read_bytes()).hexdigest()
+    assert {p.name for p in scoring.outputs[0].parent.iterdir()} == {p.name for p in scoring.outputs}        # nothing is due
+
+
+def test_a_rescore_that_fails_leaves_the_scores_as_they_are(scoring, monkeypatch) -> None:
+    daily = scoring.daily
+    daily.step_score()
+    scoring.score = 1
+    out = daily.step_score(rescore=True)
+    assert (out["status"], out["error"]) == ("FAILED", "CUDA out of memory") and scoring.stored() == [[1], [1]]
+    scoring.score = 0                                               # what the failed one left behind is not added to
+    assert daily.step_score(rescore=True)["status"] == "OK" and scoring.stored() == [[3], [3]]
 
     def too_slow(argv, **kwargs):
         raise daily.subprocess.TimeoutExpired(argv, kwargs["timeout"])
     monkeypatch.setattr(daily.subprocess, "run", too_slow)
-    assert daily.step_score()["status"] == "FAILED"                 # a record, not a crash
+    out = daily.step_score(rescore=True)                            # a record, not a crash
+    assert out["error"] == f"scoring exceeded {daily.SCORE_BUDGET_S}s" and scoring.stored() == [[3], [3]]
+    assert 2 * daily.SCORE_BUDGET_S < 14400                         # check and scoring fit into the morning chain's budget
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_scores_made_with_other_inputs_are_kept_when_they_are_replaced(scoring, which) -> None:
+    scoring.daily.step_score()
+    old = pd.read_parquet(scoring.outputs[which]).drop(columns="inputs")       # as they were before D-F7
+    old.to_parquet(scoring.outputs[which])
+    before = [path.read_bytes() for path in scoring.outputs]
+    out = scoring.daily.step_score(rescore=True)
+    archive = scoring.outputs[0].parent / "scores_with_other_inputs"
+    kept = {path.name: path for path in archive.glob("*/*")}
+    assert [kept[path.name].read_bytes() for path in scoring.outputs] == before and scoring.stored() == [[2], [2]]
+    assert out["kept_old_scores"] == {
+        path.relative_to(archive).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in kept.values()}
+    old.to_parquet(scoring.outputs[which])                                     # as if the rescore had been cut off
+    again = scoring.daily.step_score(rescore=True)["kept_old_scores"]
+    assert len(again) == 4 and out["kept_old_scores"].items() <= again.items()  # the first archive stays on record
+
+
+@pytest.mark.parametrize("damage", [lambda content: b"not a parquet file", lambda content: b"",
+                                    lambda content: content[:-40] + b"\xff" * 32 + content[-8:]])
+def test_a_rescore_repairs_a_damaged_score_file_and_keeps_it(scoring, damage) -> None:
+    scoring.daily.step_score()
+    broken = damage(scoring.outputs[0].read_bytes())
+    scoring.outputs[0].write_bytes(broken)
+    assert scoring.daily.step_score(rescore=True)["status"] == "OK" and scoring.stored() == [[2], [2]]
+    (kept,) = (scoring.outputs[0].parent / "scores_with_other_inputs").glob(f"*/{scoring.outputs[0].name}")
+    assert kept.read_bytes() == broken
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "{}", "null"])
+def test_a_damaged_certificate_or_registration_is_a_failed_run_with_a_record(scoring, content) -> None:
+    scoring.validation = 1
+    for path in (scoring.certificate, scoring.model.parents[1] / "frozen.json"):
+        path.write_text(content)
+        out = scoring.daily.step_score()
+        assert out["status"] == "FAILED" and out["error"]
+    assert "new sessions" not in scoring.asked
+
+
+@pytest.mark.parametrize("cause", ["the scorer fails", "no decision yet", "the check fails"])
+def test_a_rescore_that_did_not_succeed_stays_due(scoring, cause) -> None:
+    daily = scoring.daily
+    daily.step_score()                                              # scored from bars that turn out to be wrong
+    if cause == "the scorer fails":
+        scoring.score = 1
+    elif cause == "no decision yet":
+        scoring.register("1", enabled=False)
+    else:
+        scoring.code.write_text("2")
+        scoring.validation = 1
+    assert daily.step_score(rescore=True)["status"] == "FAILED"
+    scoring.score = scoring.validation = 0
+    scoring.register("1")
+    assert daily.step_score()["status"] == "OK" and scoring.asked[-1] == "2026-05-08"     # the whole window, not the new sessions
+    assert daily.step_score()["status"] == "OK" and scoring.asked[-1] == "new sessions"
+
+
+def test_nothing_is_scored_before_the_owner_has_decided_or_with_a_changed_model(scoring) -> None:
+    scoring.daily.step_score()
+    scoring.register("2", enabled=False)
+    out = scoring.daily.step_score(rescore=True)
+    assert out["status"] == "FAILED" and out["error"].startswith("scoring input not decided: frozen.json")
+    scoring.register("2")
+    scoring.model.write_text("3")
+    out = scoring.daily.step_score(rescore=True)
+    assert out["status"] == "FAILED" and out["error"].startswith("scoring input changed: runtime/model.pt")
+    assert scoring.asked == ["new sessions"] and scoring.stored() == [[1], [1]]
+
+
+@pytest.mark.parametrize("certificate", ["missing", "of July", "older than the code", "of other inputs"])
+def test_scoring_needs_a_certificate_for_the_code_and_the_inputs_as_they_are(scoring, certificate) -> None:
+    daily = scoring.daily
+    if certificate == "missing":
+        scoring.certificate.unlink()
+    elif certificate == "of July":
+        scoring.certificate.write_text(json.dumps({"passes": True}))
+    elif certificate == "older than the code":
+        scoring.code.write_text("2")
+    else:
+        scoring.register("2")
+    before = scoring.certificate.read_bytes() if scoring.certificate.exists() else None
+    scoring.validation = 1                                          # the check itself breaks off
+    out = daily.step_score(rescore=True)
+    assert out["status"] == "FAILED" and out["error"].startswith("no new fidelity certificate (")
+    assert out["error"].endswith("scoring input missing: no close") and not any(p.exists() for p in scoring.outputs)
+    assert (scoring.certificate.read_bytes() if scoring.certificate.exists() else None) == before
+    scoring.validation = 3                                          # it runs and does not pass
+    assert daily.step_score()["status"] == daily.step_score()["status"] == "FIDELITY_CERT_FAILED"
+    assert scoring.asked == ["validate"] * 3                        # what made it fail may have been repaired
+    scoring.validation = 0
+    out = daily.step_score()
+    assert out["status"] == "OK" and out["certificate_renewed_after"] == ["a check that did not pass"]
+    assert "certificate_renewed_after" not in daily.step_score()
+    assert scoring.asked[3:] == ["validate", "2026-05-08", "new sessions"]
+    scoring.code.write_text("3")
+    assert daily.step_score()["certificate_renewed_after"] == ["code.py"]
+
+
+def test_a_certificate_for_other_code_than_the_present_does_not_count(scoring, monkeypatch) -> None:
+    scoring.code.write_text("2")
+    process = scoring.daily.subprocess.run
+
+    def and_the_code_changes_again(argv, **kwargs):
+        done = process(argv, **kwargs)
+        scoring.code.write_text("3")
+        return done
+    monkeypatch.setattr(scoring.daily.subprocess, "run", and_the_code_changes_again)
+    assert scoring.daily.step_score()["status"] == "FIDELITY_CERT_FAILED" and scoring.asked == ["validate"]
 
 
 def test_remediation_timeout_is_recorded_not_raised(monkeypatch) -> None:
@@ -230,12 +390,17 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     monkeypatch.setattr(daily, "step_update_data", lambda dry: {"status": "OK"})
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "OK", "integrity": {"status": "COMPLETE", "problems": []}})
-    monkeypatch.setattr(daily, "step_score", lambda rescore: {"status": "OK"})
-    monkeypatch.setattr(daily, "step_books_and_fills", lambda today: {"status": "OK", "books": {}})
+    scored = {"status": "FIDELITY_CERT_FAILED", "inputs": "an id", "certificate": "a hash", "certificate_renewed_after": ["x.py"],
+              "kept_old_scores": {"a folder/a file": "a hash"}}
+    monkeypatch.setattr(daily, "step_score", lambda rescore: scored)
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
     daily.main()
     record = json.loads((root / "l.jsonl").read_text().strip().splitlines()[-1])
+    assert (record["scoring_inputs"], record["fidelity_certificate"], record["certificate_renewed_after"]) == (
+        "an id", "a hash", ["x.py"])                    # hashed into the ledger with the day they belong to
+    assert record["kept_old_scores"] == scored["kept_old_scores"]
+    assert record["failed_job_count"] == 1 and record["order_generation_status"] == "BLOCKED_UPSTREAM"
     assert record["suspension_evidence_status"] == "SKIPPED_LOCKED"
     assert record["skipped_job_count"] == 1
     assert record["skipped_jobs"] == ["suspension_evidence"]

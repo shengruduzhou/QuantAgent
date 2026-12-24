@@ -20,6 +20,7 @@ from quantagent.cli._utils import (
     merge_symbols,
     parse_csv_tuple,
     read_frame,
+    refuse_existing,
     write_frame,
 )
 from quantagent.backtest.quarantine import excluded_windows_record, records_every_window
@@ -732,8 +733,7 @@ def _assert_dataset_build_fits_in_memory(
             stage="preflight",
             verdict="blocked",
             remediation=(
-                "缩小股票池（--symbols-file），或复用已构建的数据集（--training-dataset），"
-                "或换用内存更大的机器。继续运行只会在数十分钟后被 OOM 杀掉，"
+                "缩小股票池（--symbols-file），或换用内存更大的机器。继续运行只会在数十分钟后被 OOM 杀掉，"
                 "并且看起来像是工程故障而不是规模问题。"
             ),
             metrics=report,
@@ -843,7 +843,8 @@ def run_full_real_training_v7(
     valuation_path: Path | None = typer.Option(None, "--valuation"),
     disclosures_path: Path | None = typer.Option(None, "--disclosures"),
     sector_map_path: Path | None = typer.Option(None, "--sector-map"),
-    training_dataset_path: Path = typer.Option(None, "--training-dataset"),
+    training_dataset_path: Path = typer.Option(None, "--training-dataset",
+        help="Where this run writes the dataset it builds (default: inside --output-dir). An existing file is refused."),
     symbols: str = typer.Option("", "--symbols"),
     symbols_file: Path | None = typer.Option(None, "--symbols-file", help="Optional one-symbol-per-line universe file."),
     model: str = typer.Option("ridge", "--model"),
@@ -1193,12 +1194,14 @@ def run_full_real_training_v7(
         if training_dataset_path is not None
         else output_dir / "dataset" / "training_dataset.parquet"
     )
-    if training_dataset_path is None:
-        _assert_dataset_build_fits_in_memory(
-            labels_path=labels_path,
-            symbols=merge_symbols(symbols, symbols_file),
-            output_dir=output_dir,
-        )
+    # inside --output-dir the dataset belongs to this run: a retry replaces it with everything else there
+    if training_dataset_path is not None:
+        refuse_existing(resolved_training_dataset)
+    _assert_dataset_build_fits_in_memory(
+        labels_path=labels_path,
+        symbols=merge_symbols(symbols, symbols_file),
+        output_dir=output_dir,
+    )
 
     dataset_result = build_clean_v7_training_dataset(
         V7TrainingDatasetConfig(

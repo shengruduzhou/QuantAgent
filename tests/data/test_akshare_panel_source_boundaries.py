@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from dataclasses import replace
 
 import pandas as pd
 
@@ -124,6 +125,19 @@ def test_source_switch_with_boundary_record_writes_the_seam(monkeypatch, tmp_pat
     assert (record["provider_before"], record["provider_after"]) == ("akshare:sina", "akshare:tencent")
     manifest = json.loads((tmp_path / "lake" / "manifests" / "market_panel.json").read_text())
     assert manifest["extra"]["source_boundaries"][0]["provider_after"] == "akshare:tencent"
+
+
+def test_a_panel_written_elsewhere_leaves_the_manifest_of_the_lake_alone(monkeypatch, tmp_path):
+    monkeypatch.setenv("QUANTAGENT_DATA_ROOT", str(tmp_path / "data"))
+    _calendar_akshare(monkeypatch)
+    _serve_from(monkeypatch, "akshare:sina", {})
+    of_the_lake = tmp_path / "data" / "v7" / "manifests" / "market_panel.json"
+    of_the_lake.parent.mkdir(parents=True)
+    of_the_lake.write_text("{}")
+    elsewhere = tmp_path / "elsewhere" / "panel.parquet"
+    payload = build_akshare_market_panel(replace(_config(tmp_path), output_root=None, output_path=str(elsewhere)))
+    assert payload["status"] == "passed" and of_the_lake.read_text() == "{}", payload.get("blockers")
+    assert json.loads((elsewhere.parent / "market_panel.json").read_text())["output_paths"] == [str(elsewhere)]
 
 
 def test_economic_contract_rejects_unit_ambiguous_and_suspect_rows():

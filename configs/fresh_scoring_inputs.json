@@ -1,0 +1,22 @@
+{
+ "registration": "D-F7",
+ "enabled": true,
+ "decision": "project owner, 2026-12-25, asked whether to restore the lost inputs and recompute all scores of the blinded test: Yes, recompute",
+ "sha256": {
+  "configs/v89_factor_definitions.json": "7302b95c80608ad9c0567a52d8d91885adba65be8e7dba9cd5042a8600101916",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/ensemble_summary.json": "9cecb626b45f797cc2c7257c4ecbb1f5828528d831ff061270a2df38f78f96a4",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/ensemble_composite.parquet": "c982e3a5105e6c2c01af1faa099b83b64a8d30a7719fbbb30d1dd5f304b0be85",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/short_5d/ft/ft_transformer.pt": "cafc4fc1f001a85ab8cc6e73f817d0cd1ada303d60adf3c628cc827f2b0433af",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/short_5d/ft/ft_transformer_config.json": "2e8458735fa5b9f720b143269c4e82ae4144635f299c7f97e4c05206b6058575",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/short_5d/ft/ft_transformer_feature_schema.json": "f83041fa6b98cb56c53775e3d40cb003bffe8d8e8b10c65cdd88cf93cc2cdf84",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/short_5d/predictions.parquet": "bb712c348e9f5b740cab341e94f116631983355d7ef4d8ae076520a0a0f3767d",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/mid_5d_30d/ft/ft_transformer.pt": "442e6e299842dbd8dff7d9fac13933c010a2aad228adb470ca2d1a2abcd77a5a",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/mid_5d_30d/ft/ft_transformer_config.json": "9fb5e2e13b181ab9f2b746ed059d83e106f9584f09b27adca3ba883f6e7c793b",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/mid_5d_30d/ft/ft_transformer_feature_schema.json": "0af2c6169c68f9a59ee627e813e858e5a6d02033d346fffd8ea64a03a1a60e6f",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/mid_5d_30d/predictions.parquet": "5e74683e185a5d4f209abd82d60c470eb826835b822d0ab855a067f24de4ef3f",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/long_30d_120d/ft/ft_transformer.pt": "00179622b2bea61bd0878d75aa26a5d3c8a3b326e34a4789209363f4bd889bdd",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/long_30d_120d/ft/ft_transformer_config.json": "9e44f3f01a3989ac1b90eef6511747ac2470c9ab19c4f23b5f5955a9c0ee8d24",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/long_30d_120d/ft/ft_transformer_feature_schema.json": "a134d0da389b79ec03a9d9d5dfbaa0486ea3646dadb1dc1604f8fa3ec585273e",
+  "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/long_30d_120d/predictions.parquet": "5a11a38f77bad7bcd824e283cd6a79678f1d53eb41d9def33abcf9a4c8c6c887"
+ }
+}

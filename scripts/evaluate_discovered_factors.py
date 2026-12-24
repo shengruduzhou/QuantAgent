@@ -18,7 +18,8 @@ Gates (all must pass for "accepted"):
 
 Each factor also gets a recorded (non-gating) economic profile on the full
 panel — the place where day continuity is real, so decay/capacity are valid:
-  - IC-decay curve: oos_ic_h{1,3,5,10,20} + ic_peak_horizon
+  - IC-decay curve: oos_ic_h{1,3,5,10,20} + ic_peak_horizon. Close-to-close returns from
+    the signal's own close, which nobody can trade: a profile, not an executable IC
   - top-bucket / long-short return: oos_top_bucket_return, oos_long_short_return,
     oos_long_short_after_cost (turnover × --profile-cost-bps), oos_turnover
   - capacity: capacity_ratio, capacity_risk
@@ -101,8 +102,9 @@ def _ic_decay_curve(
     """OOS rank-IC at each forward horizon (IC-decay profile).
 
     Computed on the FULL panel where per-symbol day continuity holds (forward
-    returns are derived by shifting ``close`` ``h`` trading days), so it is
-    methodologically valid — unlike the sub-sampled factor-acceptance panel.
+    returns are derived by shifting ``close`` ``h`` trading days), unlike the
+    sub-sampled factor-acceptance panel. The returns start at the signal's own
+    close, so the values are higher than what an order placed later can earn.
     """
     return {h: _ic_stats(values[mask], fwd[mask], dates[mask])[0] for h, fwd in fwd_by_h.items()}
 
@@ -248,7 +250,8 @@ def _write_standard_report(
         "capacity_ratio", "max_reference_corr",
     ])
     md += ["", "Full metrics: `factor_leaderboard.csv`. Each accepted factor carries the full "
-           "economic profile (IC-decay curve `oos_ic_h*`, top-bucket/long-short return, turnover, capacity).", ""]
+           "economic profile (IC-decay curve `oos_ic_h*`, top-bucket/long-short return, turnover, capacity). "
+           "`oos_ic_h*` and `ic_peak_horizon` use returns from the signal's own close, which cannot be traded.", ""]
     if not rej.empty:
         counts = rej["status"].value_counts()
         md += ["## Rejections by reason", "", "| reason | count |", "|---|---|"]

@@ -356,12 +356,46 @@ def test_labels_without_end_dates_cannot_run_up_to_a_sealed_window(quant_ui_sett
     assert _validate(quant_ui_settings, **draft)["valid"] is True
 
 
+@pytest.mark.parametrize("without", ["every label", "one label"])
+def test_a_column_of_end_dates_counts_only_if_every_label_has_one(quant_ui_settings, without) -> None:
+    _certified_inputs(quant_ui_settings, end="2026-07-23", trading_days=700)
+    path = quant_ui_settings.runtime_root / CERTIFIED_DATASET / "labels.parquet"
+    labels = read_labelled(path)
+    labels.loc[slice(None) if without == "every label" else 5, "label_end_20d"] = pd.NaT
+    write_labels_parquet(labels, path, convention=BUILDER_CONVENTIONS["delay1"])
+
+    issue = _issue(_validate(quant_ui_settings, model="ridge", requireGpu=False), "labels_without_end_dates")
+
+    assert issue["severity"] == "blocking" and "20" in issue["detail"]
+
+
 def test_without_a_calendar_the_days_of_the_file_decide(quant_ui_settings) -> None:
     _certified_inputs(quant_ui_settings, end="2026-07-23", trading_days=700)
     before = _validate(quant_ui_settings)["evaluation"]
-    (quant_ui_settings.runtime_root / TRADING_CALENDAR).unlink()
+    calendar = quant_ui_settings.runtime_root / TRADING_CALENDAR
+    pd.DataFrame({"trade_date": pd.bdate_range("2026-01-01", "2027-12-31")}).to_parquet(calendar, index=False)
+    assert _validate(quant_ui_settings)["evaluation"] == before           # one that starts too late
+    calendar.unlink()
 
     assert _validate(quant_ui_settings)["evaluation"] == before
+
+
+def test_a_pilot_is_judged_on_the_days_its_own_stocks_have(quant_ui_settings) -> None:
+    """Stocks listed late: the file is long enough, their part of it is not."""
+    _certified_inputs(quant_ui_settings, trading_days=700)
+    path = quant_ui_settings.runtime_root / CERTIFIED_DATASET / "labels.parquet"
+    labels = read_labelled(path)
+    old, *young = sorted(labels["symbol"].unique())[:41]
+    first = labels["trade_date"].drop_duplicates().nlargest(150).min()
+    write_labels_parquet(labels[~labels["symbol"].isin(young) | labels["trade_date"].ge(first)], path,
+                         convention=BUILDER_CONVENTIONS["delay1"])
+    pilot = {"universeScope": "pilot", "topKCandidates": [10]}
+
+    assert _validate(quant_ui_settings)["evaluation"]["days"] == 140
+    refused = _validate(quant_ui_settings, **pilot, universeSymbols=",".join(young))
+    assert "129 个可用交易日" in _issue(refused, "panel_too_short")["detail"] and refused["valid"] is False
+    older = _validate(quant_ui_settings, **pilot, universeSymbols=",".join([old, *young]))
+    assert older["evaluation"]["days"] == 140
 
 
 def test_what_stops_a_run_is_listed_before_what_qualifies_it(quant_ui_settings) -> None:
@@ -448,6 +482,8 @@ def test_the_preflight_assumes_the_defaults_the_pipeline_has() -> None:
         "embargo_days": strategies._EMBARGO_DAYS,
         "min_selection_pressure": strategies._MIN_SELECTION_PRESSURE,
     }
+    # Rows per stock can lengthen the training days, but not beyond the days asked for anyway.
+    assert parameters["min_train_rows"].default.default <= strategies._MIN_TRAIN_DAYS
 
 
 def test_the_form_offers_exactly_the_choices_the_command_accepts() -> None:

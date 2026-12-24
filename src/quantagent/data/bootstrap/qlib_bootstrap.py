@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from quantagent.config.paths import quant_paths
+from quantagent.config.paths import quant_paths, refuse_live_file
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.base import ProviderRequest, ProviderUnavailable
@@ -56,6 +56,11 @@ class QlibBootstrapConfig:
 
 
 def build_qlib_market_panel(config: QlibBootstrapConfig) -> dict[str, object]:
+    output_root = config.output_root or str(quant_paths().data_root / "v7")
+    lake = v7_lake_paths(output_root) if config.use_lake_layout else None
+    legacy_root = Path(output_root)
+    market_path = (lake.silver_market_panel / "market_panel.parquet") if lake else (legacy_root / "market_panel.parquet")
+    refuse_live_file(market_path)
     provider_path = Path(config.provider_uri).expanduser()
     if not provider_path.exists():
         raise ProviderUnavailable(
@@ -84,11 +89,9 @@ def build_qlib_market_panel(config: QlibBootstrapConfig) -> dict[str, object]:
             f"Qlib market panel missing tradability flags: {report['optional_columns_missing']}"
         )
 
-    output_root = config.output_root or str(quant_paths().data_root / "v7")
-    lake = v7_lake_paths(output_root).ensure() if config.use_lake_layout else None
-    legacy_root = Path(output_root)
+    if lake:
+        lake.ensure()
     legacy_root.mkdir(parents=True, exist_ok=True)
-    market_path = (lake.silver_market_panel / "market_panel.parquet") if lake else (legacy_root / "market_panel.parquet")
     _write_frame(result.frame, market_path)
 
     feature_path: Path | None = None
