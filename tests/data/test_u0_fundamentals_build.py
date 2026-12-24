@@ -171,6 +171,13 @@ def test_a_table_without_rows_before_a_cut_fails_the_check(built):
         build.cmd_truncation(_args(built, tag="early", cuts="2017-05-31"))
 
 
+def test_the_statement_table_says_when_its_inputs_were_retrieved(built):
+    when = pd.to_datetime(pd.read_parquet(_tables(built) / "pit_statements.parquet")["retrieved_at"])
+    inputs = [pd.read_parquet(p)["retrieved_at"].max() for p in _tables(built).glob("*.parquet")
+              if p.name.startswith(("periodic", "first", "vendor"))]
+    assert when.unique().tolist() == [pd.Timestamp(max(inputs))]
+
+
 def test_an_existing_table_is_never_overwritten(built):
     for step, name in ((build.cmd_original, "first_reported_values"), (build.cmd_features, "slow_characteristics")):
         before = (_tables(built) / f"{name}.parquet").read_bytes()

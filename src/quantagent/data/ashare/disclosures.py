@@ -91,6 +91,7 @@ def classify_title(title: object) -> dict[str, object]:
 
 
 _COMPANY = re.compile(r"[\u4e00-\u9fff()]{2,32}?有限(?:责任)?公司")
+_NEVER_THE_FILER = ("香港联合交易所", "香港中央结算")  # named in the opening of reports with H shares
 _BEFORE_NAME = re.compile(r"^.*(?:报告|摘要|全文|正文|简称|名称|公告|年度|季度|代码|半年)")
 
 
@@ -98,7 +99,8 @@ def opening_identity(text: str) -> tuple[str, str]:
     """(first company name, stock codes after 代码) on the opening of a report; "" where there is none."""
     opening = re.sub(r"\s+", "", text[:6000]).replace("（", "(").replace("）", ")")[:1500]
     names = (_BEFORE_NAME.sub("", name) for name in _COMPANY.findall(opening))
-    return next((n for n in names if len(n) >= 7), ""), " ".join(re.findall(r"代码\D{0,8}(\d{6})(?!\d)", opening))
+    own = (n for n in names if len(n) >= 7 and not any(other in n for other in _NEVER_THE_FILER))
+    return next(own, ""), " ".join(re.findall(r"代码\D{0,8}(\d{6})(?!\d)", opening))
 
 
 def of_another_company(documents: pd.DataFrame, codes: dict[str, str], known: int = 10) -> pd.Series:

@@ -9,3 +9,10 @@ announcement_id,field,value,printed,unit,quote,note
 1216565067,operating_cash_flow,,,,呈和科技股份有限公司 2022 年年度报告摘要,"the annual report of 2022, filed under 2020"
 1216565067,total_assets,,,,呈和科技股份有限公司 2022 年年度报告摘要,"the annual report of 2022, filed under 2020"
 1216565067,equity_parent,,,,呈和科技股份有限公司 2022 年年度报告摘要,"the annual report of 2022, filed under 2020"
+1213145391,revenue,707.96,707.96,元,营业收入 707.96 -99.98,the row holds one figure; last year's was read from the income statement
+1200918683,revenue,780090655.64,"780,090,655.64",元,"营业收入 780,090,655.64",the page prints every digit apart
+1205967799,revenue,9703394622.58,"9,703,394,622.58",元,"营业收入（元） 2,274,934,530.82 9,703,394,622.58 2,456,218,834.63",the report prints 2018 before and after a merger under common control; its statements are those after it
+1205967799,net_profit_parent,1090418910.77,"1,090,418,910.77",元,"股东的净利润（元） 403,711,043.83 1,090,418,910.77 504,495,064.39",the report prints 2018 before and after a merger under common control; its statements are those after it
+1205967799,operating_cash_flow,4288575424.84,"4,288,575,424.84",元,"现金流量净额（元） 737,784,730.57 4,288,575,424.84 1,162,281,754.31",the report prints 2018 before and after a merger under common control; its statements are those after it
+1205967799,total_assets,128018084415.68,"128,018,084,415.68",元,"总资产（元） 8,036,053,848.17 128,018,084,415.68 7,975,470,563.32",the report prints 2018 before and after a merger under common control; its statements are those after it
+1205967799,equity_parent,30760475412.93,"30,760,475,412.93",元,"股东的净资产（元） 4,831,911,547.56 30,760,475,412.93 4,922,969,405.92",the report prints 2018 before and after a merger under common control; its statements are those after it

@@ -32,7 +32,8 @@ _TWO_DECIMAL_CAP = {"revenue": 5e12, "net_profit_parent": 1e11, "operating_cash_
 _OWNER = r"(?:归属于?|属于|归属)(?:于)?(?:本?(?:上市)?公司|母公司|本行|本集团|本?银行|发行人|挂牌公司)?(?:普通股|的)?(?:股东|所有者|权益持有人|股东及其他权益持有者)的?"
 _LABELS = {
     "revenue": re.compile(r"(?<![其他业])营业(总)?收入"),
-    "net_profit_parent": re.compile(_OWNER + r"净(?:利润|亏损|收益)|(?<![的后])净利润\(归属于母公司(?:普通股)?股东\)"),
+    # "扣除股份支付费用影响后的归属于…净利润" is another measure
+    "net_profit_parent": re.compile(r"(?<!后的)(?<!后的归)" + _OWNER + r"净(?:利润|亏损|收益)|(?<![的后])净利润\(归属于母公司(?:普通股)?股东\)"),
     "operating_cash_flow": re.compile(r"(?<!每股)(?<!每股的)经营活动(?:所)?(?:产生|使用|\(使用\)/产生|产生/\(使用\)|产生\(使用\))?的?现金(?:流量)?(?:净流量|净额|流量净额|净流入)?(?:净额)?"),
     "total_assets": re.compile(r"(?<!流动)(?:资产总额|总资产|资产总计)(?!回报|收益|周转|报酬|贡献|净利|\s*[+/])"),
     "equity_parent": re.compile(_OWNER + r"(?:净资产|所有者权益|股东权益|权益)|所有者权益\(或股东权益\)|(?<!归属于母公司)(?<!少数)(?<!负债及)(?<!负债和)(?:所有者权益合计|股东权益合计|股东权益|所有者权益|净资产)(?![收回])"),
@@ -94,8 +95,8 @@ def normalise_text(text: str) -> str:
     text = re.sub(r"(?<=[%％])\s(\d)(?=\s-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\s+-?\d+(?:\.\d+)?[%％]\s\1(?!\S))", " ", text)
     # leading digits torn off a figure ("1 69,926,566.16", "-1 1,928,399.03"). After another
     # figure "-32 1,682,321,922.45" is a rate in whole percent and stays as it is
-    text = re.sub(r"(?<![\d,.%])(\d) (?=\d{1,2},\d{3},\d{3})", r"\1", text)
-    text = re.sub(r"(?<![\d,.%－−–-])(\d{2}) (?=\d,\d{3},\d{3})", r"\1", text)
+    text = re.sub(r"(?<![\d,.%])([1-9]) (?=\d{1,2},\d{3},\d{3})", r"\1", text)
+    text = re.sub(r"(?<![\d,.%－−–-])([1-9]\d) (?=\d,\d{3},\d{3})", r"\1", text)
     return re.sub(r"(?<=[\u4e00-\u9fff)])(\s*[-－−–]\d{2})\s(?=\d,\d{3},\d{3})", r"\1", text)
 
 
@@ -295,7 +296,7 @@ def _is_table_row(row: str, report_type: str, amounts: tuple[int, ...], header: 
     return not (report_type == "annual" and 4 in amounts and "第四季度" in last_heading)
 
 
-_BROKEN_NUMBER = re.compile(r"\d,\d{4,}|,\d{3}\.\d\d,\d{3}\.|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
+_BROKEN_NUMBER = re.compile(r"\d,\d{4,}|(?:,\d{3}){5}|,\d{3}\.\d\d,\d{3}\.|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
 
 
 def _believable_print(row: str, printed: float, scale: float, decimals: int, unit_stated: bool,
