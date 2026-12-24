@@ -147,9 +147,8 @@ export function DecisionCouncilPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("控制")}
         title={t("决策议事会")}
-        description={t("11 个角色各审一项。证据不足不算通过，一票否决就不能晋级。")}
+        description={t("11 个智能体各审一项。证据不足不算通过，一票否决就不能晋级。")}
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
       {missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.name) : "")}</TruthNotice> : null}

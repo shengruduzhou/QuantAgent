@@ -86,7 +86,7 @@ test("a new strategy is checked at once, on the certified build and the pilot li
   expect(calls[0].body).toMatchObject({ marketPanelPath: "runtime/r29/panel.parquet", labelsPath: "runtime/r29/labels.parquet", universeSymbolsFile: "runtime/pilot.txt", model: "ridge", humanApproved: false });
   const panel = screen.getByRole("region", { name: "启动检查" });
   expect(panel).toHaveTextContent("标签没有写明结束日期无法证明它们没用到盲测期的价格。");
-  expect(panel).toHaveTextContent("反对的角色模型验证");
+  expect(panel).toHaveTextContent("反对的智能体模型验证");
   expect(panel).toHaveTextContent("2025-02-10 至 2025-07-31120 个交易日，用到 2025-08-29 的价格");
   expect(approval()).toBeDisabled();
   expect(launchButton()).toBeDisabled();

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PaperAccount } from "../../api/paperAccount";
 import { paperAccount } from "../../test/paperAccount";
@@ -30,7 +31,7 @@ function open(account: PaperAccount | null, execution: unknown = NEVER_RUN): voi
     const data = url.includes("/paper/account") ? account : url.includes("/risk/rules") ? RULES : execution;
     return new Response(data === null ? "boom" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200 });
   }));
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><PaperAccountPage /></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><PaperAccountPage /></MemoryRouter></QueryClientProvider>);
 }
 
 const metric = (label: string): HTMLElement => screen.getByText(label, { selector: ".iw-metric *" }).closest(".iw-metric") as HTMLElement;
@@ -106,7 +107,7 @@ describe("the account", () => {
 
   test("no industry map explains why every buy is refused", async () => {
     open(paperAccount({}, { industryLimit: { limit: 0.3, mode: "refuse_unmeasured", mapLoaded: false, mapSymbolCount: 0, source: null, error: null } }));
-    expect(await screen.findByLabelText("需要处理")).toHaveTextContent("买入全部被拒：没有行业映射");
+    expect(await screen.findByLabelText("需要处理")).toHaveTextContent("买入全部被拒：没有行业归属表");
   });
 
   test("an unreadable account is unknown, not clear", async () => {

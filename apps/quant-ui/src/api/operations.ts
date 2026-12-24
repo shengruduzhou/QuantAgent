@@ -54,6 +54,8 @@ export interface PipelineHealth {
     since: string;
     runs: number;
     blocking: BlockingSymbol[];
+    /** What a reader has to do, in one sentence. */
+    todo: string;
   } | null;
   healthcheck: Healthcheck;
   nextAction: { text: string; path: string | null } | null;

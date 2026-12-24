@@ -81,6 +81,8 @@ export interface JobVerdict {
 
 export interface JobSummary {
   id: string;
+  /** What a finished strategy run's numbers may be used for; null for any other job. */
+  standing?: ResultStanding | null;
   type: string;
   status: string;
   commandId: string;

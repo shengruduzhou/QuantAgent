@@ -4,6 +4,7 @@ import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, Warn
 import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
 import { commandName, isActive, jobProgress, jobStatus, recentFailures } from "../../domain/jobs";
+import { StandingChip } from "../research/standing";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
@@ -38,6 +39,7 @@ function runPath(job: JobSummary): string | null {
 }
 
 function JobStatus({ job }: { job: JobSummary }): JSX.Element {
+  if (job.standing === "withdrawn") return <StandingChip result={{ standing: "withdrawn" }} />;
   const { label, tone } = jobStatus(job.status);
   return <span className="atlas-chip" data-tone={tone}>{label}</span>;
 }

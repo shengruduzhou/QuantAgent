@@ -41,7 +41,7 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/governance" element={<Governance />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/help" element={<Help />} />
-        <Route path="*" element={<div className="page institutional-workbench"><WorkbenchHeader eyebrow="QuantAgent" title={t("没有这个页面")} description={t("从左侧选一个页面，或者用上方的搜索。")} /></div>} />
+        <Route path="*" element={<div className="page institutional-workbench"><WorkbenchHeader title={t("没有这个页面")} description={t("从左侧选一个页面，或者用上方的搜索。")} /></div>} />
       </Routes>
     </Suspense>
     </ErrorBoundary>

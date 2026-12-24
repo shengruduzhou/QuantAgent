@@ -500,7 +500,8 @@
 .vnext-shell .atlas-grid tbody tr[aria-selected="true"] th button { color: var(--vnx-text-bright); }
 .vnext-shell .atlas-grid tbody th a { color: var(--vnx-primary); }
 .vnext-shell .result-table td { white-space: nowrap; }
-.vnext-shell :is(.orders-table, .factor-table) { max-height: 420px; overflow-y: auto; }
+.vnext-shell .orders-table { max-height: 420px; overflow-y: auto; }
+.vnext-shell .factor-table { max-height: max(420px, calc(100vh - 330px)); overflow-y: auto; }
 .vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }
 
 /* What stands in the way, one entry per problem, each with its repair where there is one. */

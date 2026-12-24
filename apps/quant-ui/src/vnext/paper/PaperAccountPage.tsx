@@ -101,9 +101,8 @@ export function PaperAccountPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("本地模拟")}
         title={t("纸面账户")}
-        description={t("下单接口自己的模拟账户：没有真实资金，也没有实盘通道。")}
+        description={t("模拟账户，没有真实资金，也没有实盘通道。目前还不能在页面上下单。")}
         actions={<>
           <span className="atlas-chip" data-tone={kill.tone} title={kill.detail}>{kill.tone === "success" ? <ShieldCheck size={12} aria-hidden="true" /> : <ShieldWarning size={12} aria-hidden="true" />}{kill.label}</span>
           <span className="atlas-chip" data-tone={live === false ? "success" : live ? "danger" : "warning"}>{live === false ? <LockKey size={12} aria-hidden="true" /> : <WarningCircle size={12} aria-hidden="true" />}{live === false ? t("实盘已禁用") : live ? t("实盘可用") : t("实盘状态未知")}</span>

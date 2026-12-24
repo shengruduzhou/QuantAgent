@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "../workspace/useWorkspaceStore";
 import { EntityCommandPalette } from "./EntityCommandPalette";
 import { GlobalCommandBar } from "./GlobalCommandBar";
 import { ModuleRail } from "./ModuleRail";
+import { useDialog } from "./useDialog";
 import { OperationsDock } from "./OperationsDock";
 import { WorkspaceRoutes } from "./WorkspaceRoutes";
 import { WorkspaceTabs } from "./WorkspaceTabs";
@@ -32,7 +33,10 @@ export function InstitutionalShell(): JSX.Element {
   const realtime = useJobEvents(true);
   const jobItems = jobs.data?.data ?? [];
   const phone = useSyncExternalStore(subscribeToWidth, () => window.matchMedia?.(PHONE).matches ?? false);
-  const railExpanded = workspace.state.railExpanded && !phone;
+  const [drawer, setDrawer] = useState(false); // on a phone the module bar slides in over the page
+  const railExpanded = phone ? drawer : workspace.state.railExpanded;
+  const toggleRail = (): void => (phone ? setDrawer(!drawer) : workspace.toggleRail());
+  const rail = useDialog<HTMLDivElement>(phone && drawer, () => setDrawer(false));
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
 
@@ -56,12 +60,13 @@ export function InstitutionalShell(): JSX.Element {
       data-theme={workspace.state.theme}
       style={{ "--vnext-dock-height": workspace.state.dockOpen ? `${workspace.state.dockSize}px` : "32px" } as React.CSSProperties}
     >
-      <ModuleRail
-        expanded={railExpanded}
-        activeModuleId={activeModule.id}
-        onToggle={workspace.toggleRail}
-        openPath={workspace.openPath}
-      />
+      <button type="button" className="vnext-skip" onClick={() => document.getElementById("workspace")?.focus()}>{t("跳到正文")}</button>
+      {phone && !drawer ? null : (
+        <div className="vnext-rail-slot" ref={rail}>
+          {phone ? <div className="vnext-rail-shade" role="presentation" onClick={() => setDrawer(false)} /> : null}
+          <ModuleRail expanded={railExpanded} activeModuleId={activeModule.id} onToggle={toggleRail} openPath={(path) => { setDrawer(false); workspace.openPath(path); }} />
+        </div>
+      )}
       <GlobalCommandBar
         activeTab={workspace.activeTab}
         operations={operations}
@@ -73,7 +78,7 @@ export function InstitutionalShell(): JSX.Element {
         railExpanded={railExpanded}
         density={workspace.state.density}
         theme={workspace.state.theme}
-        onToggleRail={workspace.toggleRail}
+        onToggleRail={toggleRail}
         onOpenCommand={openCommand}
         onOpenTasks={() => workspace.setDockTab("tasks")}
         onToggleDensity={workspace.toggleDensity}
@@ -99,7 +104,7 @@ export function InstitutionalShell(): JSX.Element {
         {jobs.isError ? (
           <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>{t("API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。")}</span></div>
         ) : null}
-        <section className="vnext-workspace-pane primary" tabIndex={0} aria-label={t("{0} 主工作区", workspace.activeTab.title)}>
+        <section id="workspace" className="vnext-workspace-pane primary" tabIndex={0} aria-label={t("{0} 主工作区", workspace.activeTab.title)}>
           <WorkspaceRoutes location={workspace.activeTab.path} />
         </section>
         {workspace.splitTab && workspace.state.split ? (

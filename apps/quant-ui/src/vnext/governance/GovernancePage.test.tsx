@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { REGISTER } from "../../test/register";
-import { GovernancePage, type GovernanceStatus } from "./GovernancePage";
+import type { GovernanceStatus } from "./blindTest";
+import { GovernancePage } from "./GovernancePage";
 import { readinessState, type ReadinessCard } from "./readiness";
 
 afterEach(() => {
@@ -23,9 +24,9 @@ const EVIDENCE = {
   blindTest: {
     status: "ready", recordedAt: "2026-12-22T18:45:01+09:00",
     certificate: { decision: "FROZEN_BLIND_PAPER_ACTIVE", reason: null, dates: ["2026-07-21", "2026-07-22", "2026-08-06"], sourcePath: "runtime/paper/fresh_blind/shadow_test_certificate.json" },
-    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07",
+    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07", lastFailedDay: { date: "2026-12-24", reasons: ["行情没有更新", "没有目标委托"] },
     ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0, possibleAccesses: 0,
-    firstRead: { requiredSessions: 120, refusals: [{ text: "窗口内的数据还不完整", raw: "INCOMPLETE" }, { text: "S4 还不能重放", raw: "S4 cannot be replayed: no certificate" }], checkedAt: "2026-12-22T18:30:00+09:00", sourcePath: "configs/preregistered_evals.json" },
+    firstRead: { requiredSessions: 120, sessions: 148, since: "2026-05-19", refusals: [{ text: "窗口内的数据还不完整", raw: "INCOMPLETE" }, { text: "S4 还不能重放", raw: "S4 cannot be replayed: no certificate" }], checkedAt: "2026-12-22T18:30:00+09:00", sourcePath: "configs/preregistered_evals.json" },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
   },
   dataset: {
@@ -75,6 +76,7 @@ test("every open condition of the first read is listed, and none left does not g
   const shown = await fact("首次揭盲");
   expect(shown).toMatch(/^还不能.*差 2 个条件/);
   for (const reason of ["窗口内的数据还不完整", "S4 还不能重放"]) expect(shown).toContain(reason);
+  expect(shown).toContain("要求至少 120 个交易日，且数据完整。窗口内已有 148 个。");
   expect(screen.getByText("S4 还不能重放")).toHaveAttribute("title", "S4 cannot be replayed: no certificate");
   expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
   const read = (refusals: unknown, ledgerChainValid = true): void => {
@@ -114,21 +116,29 @@ test.each([
 
 test("an unreadable ledger line is a possible access, not a clean zero", async () => {
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, possibleAccesses: 2 } });
-  expect(await fact("非例行访问")).toMatch(/^可能有 2 次账本有 2 行读不出来/);
+  expect(await fact("登记在案的提前读取")).toMatch(/^可能有 2 次账本有 2 行读不出来/);
   cleanup();
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: 1, possibleAccesses: 2 } });
-  expect(await fact("非例行访问")).toMatch(/^至少 1 次账本有 2 行读不出来/);
+  expect(await fact("登记在案的提前读取")).toMatch(/^至少 1 次账本有 2 行读不出来/);
   cleanup();
   show();
   // nothing records a read of the key by itself, so a zero is only what was registered
-  expect(await fact("非例行访问")).toMatch(/^登记了 0 次.*不能证明没人看过$/);
+  expect(await fact("登记在案的提前读取")).toMatch(/^登记了 0 次.*不能证明没人看过$/);
 });
 
 test("what was not recorded is not shown as zero or as passed", async () => {
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, nonRoutineAccesses: null, possibleAccesses: null, ledgerChainValid: null, validDays: null } });
-  expect(await fact("非例行访问")).toBe("没有审计");
-  expect(screen.getByText("账本").nextSibling?.textContent).toMatch(/^未记录/);
-  expect(screen.getByText("有效交易日").nextSibling?.textContent).toMatch(/^未记录/);
+  expect(await fact("登记在案的提前读取")).toBe("没有审计");
+  expect(screen.getByText("每日记录").nextSibling?.textContent).toMatch(/^未知/);
+  expect(screen.getByText("流水线全部正常的日子").nextSibling?.textContent).toMatch(/^未记录/);
+});
+
+test("days in the window and days the pipeline worked are two counts, and the last failed day says why", async () => {
+  show();
+  const shown = await fact("流水线全部正常的日子");
+  expect(shown).toMatch(/^8 天运行测试要求 7 天，共登记 115 天，最近一个正常日 2026-08-07/);
+  expect(shown).toContain("2026-12-24 不算正常日：行情没有更新，没有目标委托。");
+  expect(screen.getByText("四个候选策略是什么").closest("details")).not.toHaveAttribute("open");
 });
 
 test("a missing record is unknown and names the file", async () => {

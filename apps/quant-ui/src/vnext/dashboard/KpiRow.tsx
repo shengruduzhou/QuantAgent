@@ -6,8 +6,9 @@ import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { t } from "../../i18n";
 import { formatBytes, formatNumber } from "../../utils/format";
-import type { GovernanceStatus } from "../governance/GovernancePage";
+import type { GovernanceStatus } from "../governance/blindTest";
 import { DATASET, type Tone } from "../operations/labels";
+import { points } from "./GoalInterval";
 
 interface Tile { label: string; value: string | null; note: string; tone?: Tone; to: string; /** 0 to 1 */ progress?: number }
 
@@ -22,7 +23,7 @@ export function KpiRow({ operations }: { operations: OperationsHealthView }): JS
   const load = useMachineLoad().data?.data;
   const prices = operations.health?.datasets.find((item) => item.id === "market_panel");
   const blind = governance?.status === "ready" ? governance : null;
-  const needed = blind?.firstRead.requiredSessions ?? null;
+  const { requiredSessions: needed = null, sessions = null } = blind?.firstRead ?? {};
   const best = register?.questions?.find((question) => question.excess);
   const goal = register?.goal?.excessPoints;
   const open = register?.decisions?.open.length ?? null;
@@ -30,8 +31,8 @@ export function KpiRow({ operations }: { operations: OperationsHealthView }): JS
   const gpu = load?.gpus?.[0];
   const tiles: Tile[] = [
     { label: t("行情截至"), value: prices?.coveredThrough ?? null, note: prices ? (prices.sessionsBehind ? t("落后 {0} 个交易日", prices.sessionsBehind) : DATASET[prices.status].label) : UNKNOWN, tone: prices ? DATASET[prices.status].tone : "warning", to: "/runtime" },
-    { label: t("盲测有效交易日"), value: blind?.validDays == null ? null : needed ? `${blind.validDays} / ${needed}` : String(blind.validDays), note: t("够数之后才谈揭盲"), progress: blind?.validDays != null && needed ? blind.validDays / needed : undefined, to: "/governance" },
-    { label: t("年化超额（百分点）"), value: best?.excess ? `${best.excess.point > 0 ? "+" : ""}${formatNumber(best.excess.point)}` : null, note: best && goal ? t("目标 {0}，还不能证明有优势", goal) : UNKNOWN, tone: "warning", to: "/runs" },
+    { label: t("盲测窗口交易日"), value: sessions === null ? null : needed ? `${sessions} / ${needed}` : String(sessions), note: sessions !== null && needed && sessions >= needed ? t("天数够了，还有别的条件") : needed ? t("满 {0} 天才能揭盲", needed) : UNKNOWN, progress: sessions !== null && needed ? sessions / needed : undefined, to: "/governance" },
+    { label: t("回测年化超额（百分点）"), value: best?.excess ? points(best.excess.point) : null, note: best?.excess && goal ? t("95% 区间 {0} 至 {1}，目标 {2}", points(best.excess.low), points(best.excess.high), goal) : UNKNOWN, tone: "warning", to: "/runs" },
     { label: t("纸面账户净值（元）"), value: nav === null ? null : formatNumber(nav, 0), note: account ? t("持仓 {0} 只", Object.keys(account.positions ?? {}).length) : UNKNOWN, to: "/paper" },
     { label: t("等你决定"), value: open === null ? null : t("{0} 项", open), note: open === null ? UNKNOWN : open ? t("在对话里答复") : t("没有待办"), tone: open ? "warning" : undefined, to: "/governance" },
     { label: t("可用磁盘"), value: load?.diskFreeBytes == null ? null : formatBytes(load.diskFreeBytes), note: gpu ? t("显卡负载 {0}%", formatNumber(gpu.utilizationPercent, 0)) : t("没有读到显卡"), progress: load?.diskFreeBytes != null && load.diskTotalBytes ? 1 - load.diskFreeBytes / load.diskTotalBytes : undefined, to: "/runtime?view=cleanup" },

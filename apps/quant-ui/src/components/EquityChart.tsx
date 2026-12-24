@@ -39,21 +39,27 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
     const scale = anchor ? anchor.nav / (anchor.benchmarkNav as number) : null;
     const line = withdrawn ? palette.muted : palette.primary;
     const category = { type: "category" as const, boundaryGap: false, data: dates, axisTick: { show: false } };
+    const paneName = { align: "left" as const, color: palette.muted, fontSize: 11 };
     const value = { type: "value" as const, scale: true, axisTick: { show: false }, axisLine: { show: false } };
     return {
       animation: false,
       legend: { show: scale !== null, left: 56, data: [t("组合"), t("基准")] },
       tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
-      // The drawdown pane gets two ticks and ~22% so its labels never overlap.
-      grid: [{ left: 60, right: 40, top: 28, height: "50%" }, { left: 60, right: 40, top: "66%", height: "20%" }],
+      // The lower panes get two ticks each so that their labels never overlap.
+      grid: [
+        { left: 60, right: 40, top: 28, height: scale === null ? "54%" : "39%" }, { left: 60, right: 40, top: "72%", height: "17%" },
+        ...(scale === null ? [] : [{ left: 60, right: 40, top: "51%", height: "14%" }]),
+      ],
       xAxis: [
         { ...category, axisLabel: { show: false } },
         { ...category, gridIndex: 1, axisLabel: { fontSize: 11 } },
+        ...(scale === null ? [] : [{ ...category, gridIndex: 2, axisLabel: { show: false } }]),
       ],
       yAxis: [
         { ...value, axisLabel: { fontSize: 11, formatter: (amount: number) => compact.format(amount) } },
-        { ...value, gridIndex: 1, max: 0, splitNumber: 2, axisLabel: { fontSize: 11, hideOverlap: true, formatter: formatDrawdownAxis } },
+        { ...value, gridIndex: 1, max: 0, splitNumber: 2, name: t("回撤"), nameTextStyle: paneName, nameGap: 6, axisLabel: { fontSize: 11, hideOverlap: true, formatter: formatDrawdownAxis } },
+        ...(scale === null ? [] : [{ ...value, gridIndex: 2, splitNumber: 2, name: t("比基准累计多"), nameTextStyle: paneName, nameGap: 6, axisLabel: { fontSize: 11, hideOverlap: true, formatter: formatDrawdownAxis } }]),
       ],
       series: [
         {
@@ -87,9 +93,21 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
           areaStyle: { color: withdrawn ? palette.muted : palette.danger, opacity: 0.16 },
           tooltip: { valueFormatter: percent },
         },
+        ...(scale === null ? [] : [{
+          name: t("比基准累计多"),
+          type: "line" as const,
+          xAxisIndex: 2,
+          yAxisIndex: 2,
+          data: points.map((point) => (point.benchmarkNav ? point.nav / (point.benchmarkNav * scale) - 1 : null)),
+          showSymbol: false,
+          lineStyle: { color: line, width: 1.5 },
+          itemStyle: { color: line },
+          markLine: { silent: true, symbol: "none", label: { show: false }, lineStyle: { color: palette.muted, type: "solid" as const, width: 1 }, data: [{ yAxis: 0 }] },
+          tooltip: { valueFormatter: percent },
+        }]),
       ],
     };
   }, [dates, palette, points, withdrawn]);
 
-  return <EChart option={option} time={time} style={{ height: 320 }} ariaLabel={t("组合{0}净值、回撤{1}", points.some((point) => point.benchmarkNav !== null) ? t("与基准") : "", withdrawn ? t("（作废）") : "")} />;
+  return <EChart option={option} time={time} style={{ height: 480 }} ariaLabel={t("组合{0}净值、回撤{1}", points.some((point) => point.benchmarkNav !== null) ? t("与基准") : "", withdrawn ? t("（作废）") : "")} />;
 }

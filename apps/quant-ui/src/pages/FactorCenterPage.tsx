@@ -15,7 +15,7 @@ import { SegmentedTabs, TruthNotice, WorkbenchHeader } from "../vnext/workbench/
 import { Field } from "../vnext/workbench/fields";
 import { t } from "../i18n";
 
-const STATES: Record<FactorState, string> = { measured: t("有读数"), not_computable: t("算不出"), unmeasured: t("没有评估") };
+const STATES: Record<FactorState, string> = { measured: t("已评估"), not_computable: t("无法计算"), unmeasured: t("没有评估") };
 
 const RUN_COLUMNS: ResultColumn<FactorDiscovery>[] = [
   { header: t("时间"), cell: ({ finishedAt }) => chinaTime(finishedAt) ?? t("未知") },
@@ -112,7 +112,6 @@ export function FactorCenterPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("研究")}
         title={t("因子实验室")}
         description={t("每个因子单独的预测力。都是没扣成本的统计读数，不代表能赚钱。")}
         actions={<WithdrawnToggle count={countByStanding(discoveries.data?.data ?? []).withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}

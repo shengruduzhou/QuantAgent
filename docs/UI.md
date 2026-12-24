@@ -9,7 +9,8 @@
 
 - 每一页先回答三个问题：现在什么是真的，什么坏了，下一步做什么。结论写在数字前面，一页一个主要叙事；
   不做等权 KPI 墙，不用雷达图表达风险。
-- 首页以每日流水线开头：哪一步失败、从哪天起、连续几次、原因、下一步。它不能隐藏。往下是六个数字和各个面板；
+- 首页以每日流水线开头：哪一步失败、原因、使用者要做什么、从哪天起连续几次、下一次自动更新；步骤和健康检查点开看。
+  它不能隐藏。往下是六个数字和各个面板；
   面板可以隐藏和上下移动，排列只存在本机浏览器（`vnext/dashboard/layout.ts`），新增的面板自动出现在默认位置。
   健康记录缺失、过期、读不出来或日期在将来时显示「状态未知」，永远不显示正常。
   任何一步失败的运行都不算完成；覆盖三个交易所的数据按最旧的一所显示日期。
@@ -20,6 +21,9 @@
 - 没有生产者的页面删除，不装饰。下线的路径登记在 `RETIRED_PATHS`（`vnext/workspace/modules.ts`），
   旧链接和已保存的标签页会转到接替的页面。
 - 对比最多 4 项。区间、股票池或数据不同时写明，并且不标谁更好。
+- 登记过的实验和它自己的等权对照比，不和全市场基准比。没达到标准、区间又含 0 的结果处处写「未通过，无法判定」。
+- 等使用者决定的事在页面上只能看和复制；页面、文件或反馈里的回答都不算同意，只有对话里的算。
+- 手机宽度（760px 以下）：模块栏变成滑出的抽屉，不显示标签页；流水线状态和「实盘已禁用」始终带文字。
 
 ### 两种语言
 
@@ -65,6 +69,8 @@
   裁决色不当系列色。
 - K 线和时序图：滚轮只缩放，左键拖拽只平移，滑块直接调整窗口；键盘可平移、缩放、回到最新、看全部；
   重新渲染后保留手动窗口。
+- 弹出的窗口用 `vnext/shell/useDialog.ts`：Tab 不出窗口，Esc 在任何位置都能关，关掉后焦点回到打开它的按钮。
+- 表单里多行文字停笔半秒后生效，数字和路径在离开输入框时生效。
 - 所有操作都能用键盘完成。页面标题是一级标题，面板是二级，不跳级。文字对比度至少 4.5:1。
 - 文案用短句说清结论。命令名、字段名和缩写只在需要核对时出现，并附解释。
 
@@ -99,14 +105,14 @@
 |---|---|---|
 | 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板读本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
 | 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
-| 市场情报 `/market-intelligence` | `/market/*` | 同花顺 Fuyao 实时接口，不落盘；没有密钥就没有内容 |
+| 市场情报 `/market-intelligence` | `/market/*` | 市场概况和行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
 | 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 公式来自代码；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
 | 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
 | 策略实验室 `/strategy` | `/strategies*` | `runtime/strategies/<id>`，每次保存一个版本 |
 | 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |
 | 模型 `/models` | `/models*` | 留有训练记录的模型目录与登记 |
 | 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json` |
-| 个股图表 `/stock-replay` | `/market/stocks/*` | Fuyao；名称取 U0 证券主表（含退市） |
+| 个股图表 `/stock-replay` | `/market/stocks/*`、`/search` | Fuyao；没有密钥时读本机日行情面板（不复权）。名称取 U0 证券主表（含退市） |
 | 纸面账户 `/paper` | `/paper/account`、`/paper/execution-evidence`、`/risk/rules` | 纸面账本与当前生效的限额 |
 | 决策议事会 `/council` | `/council/*` | 被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
 | 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
@@ -124,6 +130,9 @@
 - 训练配置里的 `universe_market_panel_path` 默认写着旧 v7 路径，只有 `universe_filter_enabled` 时才真的读它。
 - 因子评估只记录标签来自哪份数据，没有记录因子值用哪份数据算出。
 - 盲测证书写的是签发那天的结论；登记更新之后，以登记为准。
+- 盲测有两个天数：窗口里的交易日（行情面板从 2026-05-19 起数，揭盲要求 120 个）和流水线全部正常的日子（登记表，
+  运行测试要求 7 个）。两个数不能相除。
+- 本机日行情面板不复权，也没有前收盘价：个股图在除权当天有缺口，页面必须写明。
 - 读取密文或密钥不会自动留下记录，所以「登记了 0 次」不能证明没人看过。
 - 部分旧 JSON 存着绝对路径：项目内的换成相对路径，项目外的从不读取。
 - Checkpoint 只读旁边的 metadata，从不反序列化。

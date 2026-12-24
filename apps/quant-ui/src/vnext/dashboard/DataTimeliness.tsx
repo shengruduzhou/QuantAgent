@@ -21,7 +21,7 @@ export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHeal
               const state = DATASET[item.status];
               return (
                 <tr key={item.id} data-selected={item.id === selected || undefined}>
-                  <th scope="row"><Link to={`/runtime?view=data&dataset=${item.id}`} aria-current={item.id === selected || undefined}>{item.label}</Link><code title={item.sourcePath ?? undefined}>{item.sourcePath ?? t("没有文件")}</code></th>
+                  <th scope="row" title={item.sourcePath ?? undefined}><Link to={`/runtime?view=data&dataset=${item.id}`} aria-current={item.id === selected || undefined}>{item.label}</Link>{item.sourcePath ? null : <small>{t("没有文件")}</small>}</th>
                   <td>{item.feeds}</td>
                   <td className="num">{item.coveredThrough ?? t("未知")}</td>
                   <td><span className="ops-state" data-tone={state.tone}>{state.label}</span>{item.detail ? <small>{item.detail}</small> : null}</td>

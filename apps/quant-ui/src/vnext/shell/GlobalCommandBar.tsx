@@ -1,6 +1,5 @@
 import {
   ArrowsInLineHorizontal,
-  CaretDown,
   CircleNotch,
   HardDrives,
   LockKey,
@@ -72,14 +71,10 @@ export function GlobalCommandBar({
   return (
     <header className="vnext-commandbar">
       <div className="vnext-brand-cluster">
-        <button type="button" className="vnext-icon-button" onClick={onToggleRail} aria-label={railExpanded ? t("收起模块栏") : t("展开模块栏")}>
+        <button type="button" className="vnext-icon-button" onClick={onToggleRail} aria-expanded={railExpanded} aria-label={railExpanded ? t("收起模块栏") : t("展开模块栏")}>
           <SidebarSimple size={19} weight="duotone" />
         </button>
-        <button type="button" className="vnext-workspace-name" onClick={onOpenCommand}>
-          <span>QUANTAGENT</span>
-          <strong>{activeTab.title}</strong>
-          <CaretDown size={12} />
-        </button>
+        <strong className="vnext-page-name">{activeTab.title}</strong>
       </div>
 
       <button type="button" className="vnext-global-search" onClick={onOpenCommand}>
@@ -119,7 +114,7 @@ function PipelineChip({ view, onOpen }: { view: OperationsHealthView; onOpen: ()
   const outage = view.health?.pipeline.outage;
   return (
     <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={view.error ?? view.health?.pipeline.reason}>
-      {tx("{0}流水线{1}{2}", tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />, label, outage ? t(" · 连续 {0} 次", outage.runs) : "")}
+      {tx("{0}流水线{1}{2}", tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />, label, outage ? <span className="chip-more">{t(" · 连续 {0} 次", outage.runs)}</span> : "")}
     </button>
   );
 }
@@ -147,7 +142,7 @@ function LiveChip({ account, state }: { account?: PaperAccount; state: "loading"
   }
   return live
     ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}>{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
-    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? t("策略禁止实盘")}><LockKey size={14} /> <span className="chip-words">{t("实盘已禁用")}</span></span>;
+    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? t("策略禁止实盘")}><LockKey size={14} /> {t("实盘已禁用")}</span>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {

@@ -23,10 +23,10 @@ export function formatCompact(value: number | null | undefined): string {
   }).format(value);
 }
 
-/** A large amount in a few characters, precise enough to compare two days: 1.005T, 1.005万亿. */
+/** A large amount in a few characters, always with two decimals: 1.01T, 1.01万亿. */
 export function formatAmount(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat(locale, { notation: "compact", minimumSignificantDigits: 3, maximumSignificantDigits: 4 }).format(value);
+  return new Intl.NumberFormat(locale, { notation: "compact", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 }
 
 export function formatBytes(value: number | null | undefined): string {

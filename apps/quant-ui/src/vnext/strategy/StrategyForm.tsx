@@ -108,7 +108,7 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
         <summary>{t("数据文件")}</summary>
         <div className="atlas-surface-body atlas-form">
           <TextField label={t("行情面板")} wide code value={draft.marketPanelPath} placeholder={defaults?.marketPanelPath} hint={t("留空用认证数据。")} onCommit={(marketPanelPath) => onChange({ marketPanelPath })} />
-          <TextField label={t("标签")} wide code value={draft.labelsPath} placeholder={defaults?.labelsPath} hint={t("留空用认证数据，必须和行情面板是同一次构建。")} onCommit={(labelsPath) => onChange({ labelsPath })} />
+          <TextField label={t("收益标签")} wide code value={draft.labelsPath} placeholder={defaults?.labelsPath} hint={t("留空用认证数据，必须和行情面板是同一次构建。")} onCommit={(labelsPath) => onChange({ labelsPath })} />
           {FILES.map(([key, label, hint]) => <TextField key={key} label={label} wide code value={draft[key] ?? ""} hint={hint} onCommit={(path) => onChange({ [key]: path })} />)}
           <SelectField label={t("基本面预筛")} value={draft.fundamentalSelectionMode} options={FUNDAMENTAL} onChange={(mode) => onChange({ fundamentalSelectionMode: mode, stockSelectionModes: mode === "off" ? ["none"] : ["none", "fundamental"] })} />
           {draft.fundamentalSelectionMode === "off" ? null : <TextField label={t("财务数据目录")} wide code value={draft.fundamentalsRoot ?? ""} hint={t("只能用按公告日期记录的数据。")} onCommit={(fundamentalsRoot) => onChange({ fundamentalsRoot })} />}
@@ -127,7 +127,7 @@ function Weight({ label, note, value, onChange }: { label: string; note?: string
   const id = `strategy-weight-${label}`;
   return (
     <div className="atlas-field">
-      <label htmlFor={id}>{t("挑选时更看重{0}", label)}</label>
+      <label htmlFor={id}>{t("{0}在挑选时的比重", label)}</label>
       <input id={id} type="range" min={0} max={0.95} step={0.05} value={value} aria-valuetext={formatPercent(value, 0)} onChange={(event) => onChange(Number(event.target.value))} />
       <small>{t("{0}占 {1}{2}。只用来给候选组合排序，不是收益目标。", label, formatPercent(value, 0), note ? t("，{0}", note) : "")}</small>
     </div>

@@ -59,7 +59,7 @@ export function SettingsPage(): JSX.Element {
   const items = connections.data?.data;
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow={t("系统")} title={t("数据源密钥")} description={t("只影响网页上的行情页和从网页提交的任务。密钥留在 API 进程的内存里，重启后需要重填。定时流水线用自己的环境变量，不看这里。")} />
+      <WorkbenchHeader title={t("数据源密钥")} description={t("只影响网页上的行情页和从网页提交的任务。密钥留在 API 进程的内存里，重启后需要重填。定时流水线用自己的环境变量，不看这里。")} />
       {connections.isPending ? <StateView state="loading" detail={t("正在读取连接状态。")} />
         : connections.isError || !items ? <StateView state="unavailable" title={t("连接状态未知")} detail={t("{0}。恢复 Quant API 后重新打开这一页。", connections.error?.message ?? t("接口没有返回内容"))} />
           : <div className="connection-grid">{items.map((item) => <Connection key={item.id} item={item} onChanged={connections.refetch} />)}</div>}

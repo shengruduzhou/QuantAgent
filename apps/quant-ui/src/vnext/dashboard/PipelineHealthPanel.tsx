@@ -1,5 +1,6 @@
 import { ArrowRight, CaretDown, CheckCircle, Question, WarningCircle, XCircle } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
+import { useSchedule } from "../../api/dashboard";
 import type { Healthcheck, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime } from "../../utils/format";
@@ -55,16 +56,18 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
   const { label, tone } = PIPELINE[view.status];
   const pipeline = view.health?.pipeline;
   const recorded = chinaTime(pipeline?.latestRun?.recordedAt);
+  const next = useSchedule().data?.data?.find((job) => job.id === "price_update")?.nextRunAt;
   return (
     <section className="atlas-surface ops-pipeline" data-rail={tone === "neutral" ? undefined : tone} aria-labelledby="ops-pipeline-title" aria-busy={view.status === "loading"}>
       <header>
         <div>
-          <span className="atlas-eyebrow">{t("每日纸面流水线")}</span>
           <h2 id="ops-pipeline-title">
+            <small>{t("每日流水线")}</small>
             <span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}</span>
             {pipeline && pipeline.status !== "healthy" ? <span>{pipeline.reason}</span> : null}
           </h2>
-          {pipeline ? <p>{outageLine(pipeline)}</p> : null}
+          {pipeline?.cause ? <p>{pipeline.cause.summary} <strong>{pipeline.cause.todo}</strong></p> : null}
+          {pipeline ? <p><small>{outageLine(pipeline)}</small> {next ? <small>{t("下一次自动更新 {0}。", next.slice(5, 16).replace("T", " "))}</small> : null}</p> : null}
           {view.status === "loading" ? <p role="status">{t("正在读取运行记录。")}</p> : null}
           {view.error ? <p role="alert">{t("读不到运行状态（{0}）。不要当作正常处理：先确认 API 在运行，再查看 runtime/paper/fresh_blind/health.json。", view.error)}</p> : null}
         </div>
@@ -81,33 +84,33 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
       ) : null}
 
       {pipeline ? (
-        <div className="ops-cause">
-          {pipeline.cause ? (
-            <div>
-              <h3>{tx("当前原因{0}", <small>{t("自 {0}，{1} 次运行", pipeline.cause.since, pipeline.cause.runs)}</small>)}</h3>
-              <p>{pipeline.cause.summary}</p>
-              {pipeline.cause.code === "unclassified" ? <p><code>{pipeline.cause.detail}</code></p> : null}
-              {pipeline.cause.blocking.length ? (
-                <ul className="ops-blocking" aria-label={t("阻塞下单的股票")}>
-                  {pipeline.cause.blocking.map((item) => <li key={item.symbol}><code>{item.symbol}</code><span>{item.reason ?? t("没有记录原因")}{item.first ? t("，{0}{1}", item.first, item.last && item.last !== item.first ? t(" 至 {0}", item.last) : "") : ""}</span></li>)}
-                </ul>
-              ) : null}
-            </div>
-          ) : null}
-          {pipeline.nextAction ? (
-            <div>
-              <h3>{t("下一步")}</h3>
-              <p>{pipeline.nextAction.text}{pipeline.nextAction.path ? <Link className="ops-link" to={pipeline.nextAction.path}>{tx("打开{0} {1}", moduleForVNextPath(pipeline.nextAction.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
-            </div>
-          ) : null}
-          <HealthcheckFindings check={pipeline.healthcheck} />
-        </div>
-      ) : null}
-
-      {pipeline ? (
-        <footer>
-          <small>{tx("{0}{1} · 处理手册 {2}", recorded ? t("记录于 {0}（北京时间） · ", recorded) : "", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{pipeline.runbook}</code>)}</small>
-        </footer>
+        <details className="ops-detail">
+          <summary>{t("原因、步骤和健康检查")}</summary>
+          <div className="ops-cause">
+            {pipeline.cause ? (
+              <div>
+                <h3>{tx("当前原因{0}", <small>{t("自 {0}，{1} 次运行", pipeline.cause.since, pipeline.cause.runs)}</small>)}</h3>
+                <p>{pipeline.cause.summary}</p>
+                {pipeline.cause.code === "unclassified" ? <p><code>{pipeline.cause.detail}</code></p> : null}
+                {pipeline.cause.blocking.length ? (
+                  <ul className="ops-blocking" aria-label={t("阻塞下单的股票")}>
+                    {pipeline.cause.blocking.map((item) => <li key={item.symbol}><code>{item.symbol}</code><span>{item.reason ?? t("没有记录原因")}{item.first ? t("，{0}{1}", item.first, item.last && item.last !== item.first ? t(" 至 {0}", item.last) : "") : ""}</span></li>)}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+            {pipeline.nextAction ? (
+              <div>
+                <h3>{t("下一步")}</h3>
+                <p>{pipeline.nextAction.text}{pipeline.nextAction.path ? <Link className="ops-link" to={pipeline.nextAction.path}>{tx("打开{0} {1}", moduleForVNextPath(pipeline.nextAction.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
+              </div>
+            ) : null}
+            <HealthcheckFindings check={pipeline.healthcheck} />
+          </div>
+          <footer>
+            <small>{tx("{0}{1} · 处理手册 {2}", recorded ? t("记录于 {0}（北京时间） · ", recorded) : "", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{pipeline.runbook}</code>)}</small>
+          </footer>
+        </details>
       ) : null}
     </section>
   );

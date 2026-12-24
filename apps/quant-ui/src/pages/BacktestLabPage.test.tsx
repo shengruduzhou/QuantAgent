@@ -139,3 +139,13 @@ test("an unreadable catalogue is an error, not an empty one", async () => {
   expect(await screen.findByText("读不到回测")).toBeInTheDocument();
   expect(screen.queryByText("还没有回测")).toBeNull();
 });
+
+test("a registered experiment is compared with its own equal-weight control, not with the wider benchmark", async () => {
+  const own = { ...control, annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" };
+  open([own, strategy]);
+  await list();
+  const strip = screen.getByLabelText("决策指标");
+  expect(strip).toHaveTextContent("比等权对照每年多+2.26 个百分点对照 14.54%，裁决以它为准");
+  expect(strip).not.toHaveTextContent("基准年化");
+  expect(within(await list()).getAllByText("未通过，无法判定").length).toBeGreaterThan(0);
+});

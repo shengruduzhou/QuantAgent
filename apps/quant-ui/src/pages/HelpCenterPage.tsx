@@ -7,7 +7,7 @@ import { t } from "../i18n";
 const TASKS: Array<[string, string, string]> = [
   [t("今天的流水线跑成了吗"), "/", t("失败时，今日总览写明哪一步、从哪天开始、连续几次、下一步做什么。")],
   [t("数据更新到哪一天"), "/", t("同一页列出每个数据集覆盖到的日期，和交易日历到期日。")],
-  [t("有什么等我决定"), "/", t("“等你决定”列出还没有答复的问题和原因。这里只显示，在对话里答复。")],
+  [t("有什么等我决定"), "/", t("“等你决定”列出还没有答复的问题和原因。点“复制问题”，粘贴到和 Claude 的对话里答复。")],
   [t("哪些策略能用"), "/backtests", t("看“结论”一列。作废的结果默认不列出。")],
   [t("发起一次研究"), "/strategy", t("填写参数、通过预检后提交。训练和回测在后台运行。")],
   [t("一次研究的结果"), "/runs", t("运行进度、失败原因、闸门判定和产物都在这里。")],
@@ -26,6 +26,19 @@ const SHORTCUTS: Array<[string, string]> = [
   [t("图表：End / Home"), t("跳到最新 / 显示全部")],
 ];
 
+const GLOSSARY: Array<[string, string]> = [
+  ["rank IC", t("因子排名和之后收益排名的相关程度，在 −1 到 1 之间。股票里 0.03 已经不算小。")],
+  ["ICIR", t("每日 rank IC 的平均值除以它的波动，说明这个相关稳不稳定。")],
+  ["Sharpe", t("年化收益除以年化波动。没有按试验次数校正，试得越多越容易碰出高值。")],
+  ["Calmar", t("年化收益除以最大回撤。")],
+  ["DSR", t("按试验次数校正后，Sharpe 真的大于零的概率。要求至少 0.95。")],
+  ["PBO", t("过拟合概率：样本内最好的方案，在样本外排到后一半的机会。上限 0.25。")],
+  ["SPA", t("优越性检验：在许多方案里，最好的那个是不是只靠运气跑赢。看 p 值，越小越好。")],
+  ["ST", t("交易所给风险股票加的特别标记（风险警示）。本系统不买这些股票。")],
+  [t("做 T"), t("在已有持仓上，当天低买高卖一部分来降低成本。历史验证的结论是不启用。")],
+  [t("回撤"), t("净值从最高点跌下来的幅度。")],
+];
+
 function Section({ title, children }: { title: string; children: ReactNode }): JSX.Element {
   return <section className="atlas-surface"><header className="atlas-surface-header"><h2>{title}</h2></header><div className="atlas-surface-body">{children}</div></section>;
 }
@@ -33,18 +46,21 @@ function Section({ title, children }: { title: string; children: ReactNode }): J
 export function HelpCenterPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow={t("系统")} title={t("帮助中心")} description={t("研究和纸面模拟用的工作站，不会向券商发出真实委托。")} />
+      <WorkbenchHeader title={t("帮助中心")} description={t("研究和纸面模拟用的工作站，不会向券商发出真实委托。")} />
       <Section title={t("想知道什么，看哪里")}>
         <dl className="atlas-facts" data-labels="wide">{TASKS.map(([question, path, answer]) => <div key={question}><dt><Link to={path}>{question}</Link></dt><dd>{answer}</dd></div>)}</dl>
       </Section>
       <Section title={t("结论的含义")}>
-        <dl className="atlas-facts">
+        <dl className="atlas-facts" data-labels="wide">
           <div><dt><StandingChip result={{ standing: "withdrawn" }} /></dt><dd>{t("数据、成交时点或评估窗口有错。数字不能引用，保留只为审计。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "failed" }} /></dt><dd>{t("没有达到预先登记的标准。这是研究结论，不是程序故障。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "unverified" }} /></dt><dd>{t("没有做过预先登记的检验，不能当作有效。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "passed" }} /></dt><dd>{t("达到预先登记的标准。上线前仍需人工复核。")}</dd></div>
           <div><dt>{t("未知、未测量")}</dt><dd>{t("没有证据。不等于零，也不等于正常。")}</dd></div>
         </dl>
+      </Section>
+      <Section title={t("缩写和行话")}>
+        <dl className="atlas-facts">{GLOSSARY.map(([term, meaning]) => <div key={term}><dt>{term}</dt><dd>{meaning}</dd></div>)}</dl>
       </Section>
       <Section title={t("快捷键")}>
         <dl className="atlas-facts" data-labels="wide">{SHORTCUTS.map(([keys, action]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{action}</dd></div>)}</dl>

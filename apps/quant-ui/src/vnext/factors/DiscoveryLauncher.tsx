@@ -48,7 +48,7 @@ export function DiscoveryLauncher({ inputs, running }: { inputs: DiscoveryInputs
             <Fact label={t("候选")}>{tx("{0}{1} 个{2}", upTo, limit, <small>{draft.languageModel ? t("第一轮是固定模板，之后由语言模型提出。没配好时退回模板，结果里会写明。") : t("都是固定模板。数据没变时，再跑一次结果一样，只会增加试验次数。")}</small>)}</Fact>
             <Fact label={t("累计试验")}>{priorTrials === null ? t("读不到") : t("{0} 次，加上这次{1} {2} 次", priorTrials, upTo ? t("最多") : "", priorTrials + limit)}</Fact>
             <Fact label={t("数据")}>{tx("{0} 至 {1} 之前{2}", inputs.start, inputs.quarantinedFrom, <small>{t("{0}。买不进的日子不在面板里，带回看窗口的公式会跳过它们。", inputs.symbols === null ? t("股票数未知") : t("{0} 只股票", formatNumber(inputs.symbols, 0)))}</small>)}</Fact>
-            <Fact label={t("入选说明什么")}>{tx("只能当候选{0}", <small>{t("只过了一段验证数据的显著性门。没有独立确认之前，不能进训练。")}</small>)}</Fact>
+            <Fact label={t("入选说明什么")}>{tx("只能当候选{0}", <small>{t("只说明在一段验证数据上显著。没有独立确认之前，不能进训练。")}</small>)}</Fact>
           </dl>
           <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : t("启动因子发现")}</button></div>
           {obstacle ? <p className="job-note">{obstacle}</p> : <p className="atlas-note">{t("约占 7 GB 内存。不用语言模型时，通常不到一分钟。")}</p>}

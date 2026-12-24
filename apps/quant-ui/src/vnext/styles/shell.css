@@ -13,6 +13,24 @@
   grid-template-columns: 58px minmax(0, 1fr);
 }
 
+/* The first Tab stop of every page; it shows itself only then. */
+.vnext-skip {
+  position: fixed;
+  z-index: 600;
+  top: 8px;
+  left: 8px;
+  padding: 7px 14px;
+  border: 1px solid var(--vnx-primary);
+  border-radius: var(--vnx-radius);
+  background: var(--vnx-elevated);
+  color: var(--vnx-text-bright);
+  font-size: var(--vnx-text-body);
+}
+
+.vnext-skip:not(:focus) { transform: translateY(-60px); }
+
+.vnext-rail-slot { display: contents; }
+
 .vnext-module-rail {
   grid-column: 1;
   grid-row: 1 / -1;
@@ -260,36 +278,8 @@
   color: var(--vnx-text);
 }
 
-.vnext-workspace-name {
-  min-width: 126px;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 0 8px;
-  padding: 3px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--vnx-text-soft);
-  text-align: left;
-  cursor: pointer;
-}
-
-.vnext-workspace-name span {
-  grid-column: 1;
-  color: var(--vnx-muted-2);
-  font: 700 var(--vnx-text-micro) var(--vnx-font-mono);
-  letter-spacing: .12em;
-}
-
-.vnext-workspace-name strong {
-  grid-column: 1;
-  font-size: 12px;
-}
-
-.vnext-workspace-name svg {
-  grid-column: 2;
-  grid-row: 1 / 3;
-}
+/* The page's name: on a phone, where the open tabs are not shown. */
+.vnext-page-name { display: none; }
 
 .vnext-global-search {
   min-width: 0;
@@ -1006,12 +996,7 @@
   .vnext-system-strip .vnext-collapsible-chip { display: none; }
 }
 
-@container commandbar (max-width: 870px) {
-  .vnext-workspace-name { display: none; }
-}
-
 @media (max-width: 1400px) {
-  .vnext-workspace-name { min-width: 108px; }
   .vnext-status-chip { padding-inline: 5px; }
 }
 
@@ -1025,17 +1010,27 @@
 @media (max-width: 760px) {
   .vnext-dock-summary span,
   .vnext-dock-tabs svg { display: none; }
-  .vnext-brand-cluster,
-  .vnext-module-rail footer { display: none; }
-  .vnext-commandbar { gap: 6px; padding: 6px 8px; }
-  .vnext-global-search { max-width: none; }
+  .vnext-module-rail footer,
+  .vnext-workspace-tabs,
   .vnext-global-search kbd { display: none; }
-  .vnext-system-strip {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    margin-left: 0;
-  }
-  .vnext-density { display: none; }
+  .vnext-shell, .vnext-shell.rail-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) var(--vnext-dock-height); }
+  .vnext-commandbar { grid-column: 1; gap: 6px; padding: 6px 8px; }
+  .vnext-workspace { grid-column: 1; grid-row: 2; }
+  .vnext-operations-dock { grid-column: 1; grid-row: 3; }
+  /* The module bar slides in over the page. */
+  .vnext-rail-slot { position: fixed; z-index: 400; inset: 0; display: block; }
+  .vnext-rail-shade { position: absolute; inset: 0; background: var(--vnx-backdrop); }
+  .vnext-rail-slot .vnext-module-rail { position: relative; width: min(280px, 82vw); height: 100%; box-shadow: 0 0 60px var(--vnx-shadow); }
+  .vnext-rail-slot .vnext-module-link { min-height: 40px; }
+  /* Two rows: the page and its tools, then the states that must stay in sight. */
+  .vnext-system-strip { display: contents; }
+  .vnext-commandbar::before { content: ""; order: 1; flex: 0 0 100%; height: 0; margin-top: -6px; }
+  .vnext-system-strip .vnext-status-chip { order: 2; }
+  .vnext-brand-cluster { flex: 1; min-width: 0; }
+  .vnext-page-name { display: block; overflow: hidden; color: var(--vnx-text-bright); font-size: var(--vnx-text-lead); text-overflow: ellipsis; white-space: nowrap; }
+  .vnext-global-search { flex: none; width: 32px; padding: 0; justify-content: center; }
+  .vnext-global-search span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .vnext-density, .vnext-system-strip > button.vnext-icon-button, .chip-more { display: none; }
   /* The button can sit anywhere in the wrapped bar, so its menu hangs from the bar. */
   .vnext-theme-switcher, .vnext-feedback { position: static; }
   .vnext-feedback-panel { top: 100%; right: 8px; left: 8px; width: auto; }

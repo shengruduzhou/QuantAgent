@@ -5,51 +5,9 @@ import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact, ScrollTable } from "../workbench/parts";
-import { readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
+import { recordState, whyNotCounted, type BlindTest, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
+import { readinessNext, readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
 import { t, tx } from "../../i18n";
-
-interface Unknown { status: "unknown"; reason: string; sourcePath: string }
-
-interface BlindTest {
-  status: "ready";
-  recordedAt: string | null;
-  /** The seven-day operating test. `decision` is null when there is no usable one, and `reason` says why. */
-  certificate: { decision: string | null; reason: string | null; dates: string[] | null; sourcePath: string };
-  validDays: number | null;
-  requiredDays: number | null;
-  recordedDays: number | null;
-  lastValidDate: string | null;
-  ledgerChainValid: boolean | null;
-  ledgerRecords: number | null;
-  scoringCertificatePasses: boolean | null;
-  /** null when the record carries no access audit; that is not "0 accesses". */
-  nonRoutineAccesses: number | null;
-  /** Ledger lines nobody can read: any of them may have recorded an early unblinding. */
-  possibleAccesses: number | null;
-  /** `refusals` is null when no current health record says which conditions are open. */
-  firstRead: { requiredSessions: number | null; refusals: Array<{ text: string; raw: string }> | null; checkedAt: string | null; sourcePath: string };
-  sourcePath: string;
-}
-
-interface ResearchDataset {
-  status: "ready";
-  certificate: string | null;
-  generatedAt: string | null;
-  rows: number | null;
-  symbols: number | null;
-  dateRange: [string, string] | null;
-  checks: number;
-  failedChecks: string[];
-  trainingPermitted: boolean;
-  researchClaimsPermitted: boolean;
-  stUncoveredExchanges: string[] | null;
-  sourcePath: string;
-}
-
-export interface GovernanceStatus {
-  blindTest: BlindTest | Unknown;
-  dataset: ResearchDataset | Unknown;
-}
 
 const EXCHANGES: Record<string, string> = { SH: t("沪市"), SZ: t("深市"), BJ: t("北交所") };
 
@@ -78,7 +36,7 @@ function Reasons({ codes }: { codes: string[] }): JSX.Element | null {
 function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   return (
     <ScrollTable label={t("上线条件")}>
-      <thead><tr><th scope="col">{t("条件")}</th><th scope="col">{t("状态")}</th><th scope="col">{t("依据")}</th></tr></thead>
+      <thead><tr><th scope="col">{t("条件")}</th><th scope="col">{t("状态")}</th><th scope="col">{t("依据")}</th><th scope="col">{t("怎样才能满足")}</th></tr></thead>
       <tbody>
         {worstFirst(cards).map((card) => {
           const { label, tone } = readinessState(card);
@@ -88,6 +46,7 @@ function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
               <td><strong>{readinessName(card)}</strong></td>
               <td><span className="atlas-chip" data-tone={tone}>{label}</span></td>
               <td><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</td>
+              <td>{readinessNext(card)}</td>
             </tr>
           );
         })}
@@ -96,8 +55,8 @@ function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   );
 }
 
-function firstRead({ firstRead: { refusals, requiredSessions, checkedAt }, ledgerChainValid }: BlindTest): JSX.Element {
-  const rule = t("要求至少 {0} 个交易日，且数据完整。", requiredSessions ?? t("未记录的"));
+function firstRead({ firstRead: { refusals, requiredSessions, sessions, checkedAt }, ledgerChainValid }: BlindTest): JSX.Element {
+  const rule = t("要求至少 {0} 个交易日，且数据完整。窗口内已有 {1} 个。", requiredSessions ?? t("未记录的"), sessions ?? t("未知"));
   // The chain is checked again after the health record, so it can be broken there and not here.
   const chain = ledgerChainValid === false ? [{ text: t("账本哈希链断开"), raw: "ledger_chain_valid: false" }] : [];
   const open = [...(refusals ?? []), ...chain].filter((row, index, all) => all.findIndex((other) => other.text === row.text) === index);
@@ -126,7 +85,16 @@ function accesses(certain: number | null, possible: number | null): ReactNode {
   return <>{tx("登记了 {0} 次{1}", certain, <small>{t("读取密钥或密文不会自动留下记录，所以这不能证明没人看过")}</small>)}</>;
 }
 
+/** The four frozen candidates in one line each; their results stay sealed. */
+const CANDIDATES: Array<[string, string]> = [
+  ["S1", t("两个冻结模型（短周期、中周期）的排名相加，买排名最前的股票。")],
+  ["S2", t("三个冻结模型排名的中位数，逐日平滑，买入后至少持有 10 个交易日。")],
+  ["S3", t("在 S2 的基础上，市场偏弱时更偏向波动小的股票。")],
+  ["S4", t("在 S2 的基础上，再加一个学习出来的倾斜。只在揭盲时一次算出，所以不在每日记录里。")],
+];
+
 function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
+  const missed = data.status === "ready" ? whyNotCounted(data) : null;
   return (
     <section className="atlas-surface" aria-labelledby="blind-test-title">
       <header className="atlas-surface-header"><h2 id="blind-test-title">{t("盲测")}</h2>{data.status === "ready" ? <small>{chinaTime(data.recordedAt)}</small> : null}</header>
@@ -135,15 +103,18 @@ function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
         <dl className="atlas-facts">
           {data.status === "ready" ? <>
             <Fact label={t("运行测试")}>{operatingTest(data.certificate)}</Fact>
-            <Fact label={t("有效交易日")}>{count(data.validDays, t("天"))}<small>{t("协议要求 {0}，共登记 {1}", count(data.requiredDays, t("天")), count(data.recordedDays, t("天")))}</small></Fact>
-            <Fact label={t("最后有效日")}>{data.lastValidDate ?? t("没有")}</Fact>
+            <Fact label={t("流水线全部正常的日子")}>{count(data.validDays, t("天"))}<small>{t("运行测试要求 {0}，共登记 {1}，最近一个正常日 {2}", count(data.requiredDays, t("天")), count(data.recordedDays, t("天")), data.lastValidDate ?? t("没有"))}</small>{missed ? <small>{missed}</small> : null}</Fact>
             <Fact label={t("首次揭盲")}>{firstRead(data)}</Fact>
-            <Fact label={t("账本")}>{verdict(data.ledgerChainValid, t("哈希链完整"), t("哈希链断开"))}<small>{count(data.ledgerRecords, t("条记录"))}</small></Fact>
+            <Fact label={t("每日记录")}>{recordState(data.ledgerChainValid).label}<small>{count(data.ledgerRecords, t("条记录"))}</small></Fact>
             <Fact label={t("打分一致性")}>{verdict(data.scoringCertificatePasses, t("证书通过"), t("证书没有通过"))}</Fact>
-            <Fact label={t("非例行访问")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
+            <Fact label={t("登记在案的提前读取")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
           </> : null}
           <Fact label={t("记录")}><code>{data.sourcePath}</code>{data.status === "ready" ? <><br /><code>{data.certificate.sourcePath}</code></> : null}</Fact>
         </dl>
+        <details className="blind-candidates">
+          <summary>{t("四个候选策略是什么")}</summary>
+          <dl className="atlas-facts">{CANDIDATES.map(([name, text]) => <Fact key={name} label={name}>{text}</Fact>)}</dl>
+        </details>
       </div>
     </section>
   );
@@ -198,7 +169,7 @@ export function GovernancePage(): JSX.Element {
   const cards = readiness.data?.data?.cards;
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow={t("实盘")} title={t("上线条件")} description={t("每一项都要有自己的运行证据。缺少证据按不满足处理。")} />
+      <WorkbenchHeader title={t("上线条件")} description={t("每一项都要有自己的运行证据。缺少证据按不满足处理。")} />
       <div className="atlas-split">
         <div className="atlas-stack">
           <section className="atlas-surface">

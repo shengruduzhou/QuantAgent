@@ -104,11 +104,9 @@
 .iw-metric > small {
   display: block;
   margin-top: 2px;
-  overflow: hidden;
   color: var(--vnx-muted-2);
   font-size: var(--vnx-text-micro);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
 }
 
 .iw-segmented-tabs {

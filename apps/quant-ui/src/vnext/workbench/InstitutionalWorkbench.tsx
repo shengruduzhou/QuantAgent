@@ -1,6 +1,8 @@
 import { ArrowRight, CheckCircle, Database, Info, WarningCircle, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import { t } from "../../i18n";
+import { moduleForVNextPath, vnextModuleGroups } from "../workspace/modules";
 
 export interface WorkbenchMetric {
   label: string;
@@ -8,11 +10,13 @@ export interface WorkbenchMetric {
   detail?: string;
 }
 
-export function WorkbenchHeader({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: ReactNode }): JSX.Element {
+/** Every page's head. The line above the title is the page's group in the module bar. */
+export function WorkbenchHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }): JSX.Element {
+  const { group } = moduleForVNextPath(useLocation().pathname);
   return (
     <header className="iw-header">
       <div>
-        <span>{eyebrow}</span>
+        <span>{vnextModuleGroups.find(({ id }) => id === group)?.label}</span>
         <h1>{title}</h1>
         <p>{description}</p>
       </div>

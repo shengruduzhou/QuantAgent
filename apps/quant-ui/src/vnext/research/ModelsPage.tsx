@@ -139,7 +139,6 @@ export function ModelsPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("研究结果")}
         title={t("模型")}
         description={t("留下训练记录的模型。没有通过预先登记的检验，就不能用于决策。")}
         actions={<WithdrawnToggle count={counts.withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}

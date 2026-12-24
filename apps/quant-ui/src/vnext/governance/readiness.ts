@@ -47,7 +47,7 @@ const REASONS: Array<[RegExp, (...parts: string[]) => string]> = [
   [/^pbo_above_(.+):(.+)$/, (limit, pbo) => t("过拟合概率（PBO）{0}，上限 {1}", value(pbo), limit)],
   [/^dsr_probability_below_(.+):(.+)$/, (limit, dsr) => t("校正后的 Sharpe 概率（DSR）{0}，下限 {1}", value(dsr), limit)],
   [/^spa_p_value_above_(.+):(.+)$/, (limit, p) => t("优越性检验（SPA）p 值{0}，上限 {1}", p === "missing" ? t("没有记录") : ` ${p}`, limit)],
-  [/^variant_c_not_proven$/, () => t("没有用可成交口径（variant C）证明过")],
+  [/^variant_c_not_proven$/, () => t("没有用真实可成交的口径证明过")],
   [/^benchmark_excess_not_positive$/, () => t("没有证明能跑赢基准")],
   [/^risk_capacity_gate_not_proven$/, () => t("没有证明资金容量")],
   [/^selection_not_pre_registered$/, () => t("选择过程没有预先登记")],
@@ -59,6 +59,22 @@ const REASONS: Array<[RegExp, (...parts: string[]) => string]> = [
   [/^product_policy_live_disabled$/, () => t("产品策略禁用实盘，没有下单接口")],
   [/^certificate_expired$/, () => t("证书已过期")],
 ];
+
+/** What would clear a condition, and whose move it is. */
+const NEXT: Record<string, string> = {
+  modelTrust: t("研究：先有一个策略通过盲测。"),
+  brokerQuery: t("你决定接入哪家券商，再由工程接入账户查询。"),
+  reconciliation: t("接入券商之后，由工程每日对账。"),
+  hostCertification: t("工程：在准备用的实盘主机上做一次认证。"),
+  killSwitch: t("工程：演练一次熔断，留下记录。"),
+  targetRisk: t("工程：演练一次超限组合，留下拦截记录。"),
+  orderRisk: t("工程：演练一次超限委托，留下拦截记录。"),
+  productArming: t("按规定关闭。其余各项都满足之后，才轮到你决定。"),
+};
+
+export function readinessNext(card: ReadinessCard): string {
+  return NEXT[card.key] ?? t("未知");
+}
 
 export function readinessName(card: ReadinessCard): string {
   return NAMES[card.key] ?? card.label;

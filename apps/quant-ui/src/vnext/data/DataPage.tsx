@@ -21,7 +21,7 @@ export function DataPage(): JSX.Element {
   const view: View = query === null ? VIEWS.find(({ id }) => id === params.get("view"))?.id ?? "data" : "files";
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow={t("控制")} title={t("数据与产物")} description={t("数据各到哪一天，文件在哪里，怎么取数和腾出空间。")} />
+      <WorkbenchHeader title={t("数据与产物")} description={t("数据各到哪一天，文件在哪里，怎么取数和腾出空间。")} />
       <SegmentedTabs label={t("数据视图")} items={[...VIEWS]} active={view} onChange={(next) => setParams({ view: next })} />
       {view === "data" ? <DatasetsView requested={params.get("dataset")} />
         : view === "files" ? <FilesView key={query} query={query ?? ""} />

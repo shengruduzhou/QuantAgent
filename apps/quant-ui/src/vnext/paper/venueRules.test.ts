@@ -20,7 +20,7 @@ test("a reading is measured, checked per order, or unmeasured with its reason; n
     .toEqual({ kind: "unmeasured", reason: "净值不可得，无法计算" });
   // Without an industry map every buy is refused, so exposure is not "0% of 30%".
   expect(row("max_industry_weight", paperAccount({}, { industryLimit: { ...riskState().industryLimit!, mode: "refuse_unmeasured" } }))?.reading)
-    .toEqual({ kind: "unmeasured", reason: "没有行业映射，买入全部被拒" });
+    .toEqual({ kind: "unmeasured", reason: "没有行业归属表，买入全部被拒" });
 });
 
 test("an unread account or a missing engine never reads as enforced", () => {

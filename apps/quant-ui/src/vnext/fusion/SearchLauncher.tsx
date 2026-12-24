@@ -70,7 +70,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
               <Fact label={t("方案")}>{tx("{0} 个{1}", plan.total, <small>{plan.parts}</small>)}</Fact>
               <Fact label={t("累计试验")}>{priorTrials === null ? t("读不到") : t("{0} 次，加上这次 {1} 次", priorTrials, priorTrials + plan.total)}<small>{t("次数越多，DSR 越难通过。启动后就计入，停止也不退回。")}</small></Fact>
               <Fact label={t("数据")}>{tx("{0} 至 {1} 之前{2}", options.start, options.quarantinedFrom, <small>{t("{0} 只股票。{1} 起是隔离窗，搜索会自动剔除。", count(options.symbols), options.quarantinedFrom)}</small>)}</Fact>
-              <Fact label={t("能证明什么")}>{tx("只能用来探索{0}", <small>{t("六项研究检查里有四项测不了：没有指数收益，SPA 检验也就做不了；面板没有可见时间；没有封存的留出段。")}</small>)}</Fact>
+              <Fact label={t("能证明什么")}>{tx("只能用来探索{0}", <small>{t("六项研究检查里有四项测不了：没有指数收益，SPA 检验也就做不了；数据没有记录每个值何时可知；没有封存的留出段。")}</small>)}</Fact>
             </dl>
             <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(obstacle) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : t("启动搜索")}</button></div>
             {obstacle ? <p className="job-note">{obstacle}</p> : <p className="atlas-note">{t("要读取 {0} 行，可能要半小时以上。", count(options.rows))}</p>}

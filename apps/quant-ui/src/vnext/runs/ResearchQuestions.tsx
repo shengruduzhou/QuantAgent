@@ -1,5 +1,6 @@
 import { useRegister, type QuestionStatus } from "../../api/register";
 import type { Tone } from "../operations/labels";
+import { INCONCLUSIVE } from "../research/standing";
 import { ScrollTable } from "../workbench/parts";
 import { t } from "../../i18n";
 
@@ -9,7 +10,7 @@ export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
   running: { label: t("进行中"), tone: "neutral" },
   passed: { label: t("通过"), tone: "success" },
   failed: { label: t("未通过"), tone: "danger" },
-  inconclusive: { label: t("无法判定"), tone: "warning" },
+  inconclusive: INCONCLUSIVE,
   blocked: { label: t("没有跑成"), tone: "warning" },
 };
 

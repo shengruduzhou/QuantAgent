@@ -54,7 +54,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
         <dl className="atlas-facts">
           {result?.evaluation ? <Fact label={t("评估区间")}>{tx("{0} 至 {1}{2}", result.evaluation.start, result.evaluation.end, <small>{t("{0} 个交易日{1}", result.evaluation.days, result.evaluation.readsUntil ? t("，用到 {0} 的价格", result.evaluation.readsUntil) : "")}</small>)}</Fact> : null}
           <Fact label={t("候选组合")}>{tx("{0} 个{1}", candidateCount(draft), <small>{t("每个都计入试验次数")}</small>)}</Fact>
-          {objections.length ? <Fact label={t("反对的角色")}>{objections.map((role) => role.label).join(t("、"))}<small>{t("议事会 11 个角色都能否决")}</small></Fact> : null}
+          {objections.length ? <Fact label={t("反对的智能体")}>{objections.map((role) => role.label).join(t("、"))}<small>{t("议事会的 11 个智能体都能否决")}</small></Fact> : null}
         </dl>
         <label className="atlas-check">
           {tx("{0}我核对过以上内容，批准这一次研究运行", <input type="checkbox" checked={approved} disabled={!ready} onChange={(event) => onApprove(event.target.checked)} />)}</label>

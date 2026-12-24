@@ -77,7 +77,7 @@ test("measured factors come first, with their sign explained and their file name
   const panel = await detail();
   expect(listed()).toEqual(["alpha040", "alpha002"]);
   expect(panel).toHaveTextContent("0.0673");
-  expect(panel).toHaveTextContent("之后 5 日平均涨得多");
+  expect(panel).toHaveTextContent("之后 5 日的收益名次平均越靠前");
   expect(panel).toHaveTextContent(EVALUATION.sourcePath);
   expect(screen.getByRole("region", { name: "读数时注意" })).toHaveTextContent("不是入选");
   fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
@@ -87,7 +87,7 @@ test("measured factors come first, with their sign explained and their file name
 test("a factor without a reading shows why, never a number", async () => {
   open();
   await detail();
-  fireEvent.click(screen.getByRole("button", { name: /算不出\s*1/ }));
+  fireEvent.click(screen.getByRole("button", { name: /无法计算\s*1/ }));
   expect(listed()).toEqual(["alpha048"]);
   expect(await detail()).toHaveTextContent("还没有接入");
   fireEvent.click(screen.getByRole("button", { name: /没有评估\s*1/ }));

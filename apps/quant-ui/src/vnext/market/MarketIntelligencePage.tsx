@@ -1,5 +1,6 @@
 import { useSearchParams } from "react-router-dom";
 import { SegmentedTabs, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
+import { MarketToday } from "../dashboard/MarketToday";
 import { FinancialView } from "./FinancialView";
 import { FundView } from "./FundView";
 import { PulseView } from "./PulseView";
@@ -24,9 +25,9 @@ export function MarketIntelligencePage(): JSX.Element {
   };
   return (
     <div className="page institutional-workbench market-page">
-      <WorkbenchHeader eyebrow={t("同花顺 Fuyao")} title={t("市场情报")} description={t("当日市场观察，只供研究，不构成交易指令。")} />
+      <WorkbenchHeader title={t("市场情报")} description={t("本机日行情和同花顺 Fuyao 的当日数据，只供研究，不构成交易指令。")} />
       <SegmentedTabs label={t("市场视图")} items={[...VIEWS]} active={view} onChange={open} />
-      {view === "pulse" ? <PulseView /> : view === "sector" ? <SectorView /> : view === "financial" ? <FinancialView initialSymbol={params.get("symbol")?.toUpperCase() ?? "600519.SH"} /> : <FundView />}
+      {view === "pulse" ? <><MarketToday /><PulseView /></> : view === "sector" ? <SectorView /> : view === "financial" ? <FinancialView initialSymbol={params.get("symbol")?.toUpperCase() ?? "600519.SH"} /> : <FundView />}
     </div>
   );
 }

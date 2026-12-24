@@ -129,7 +129,7 @@ export function StrategyPage(): JSX.Element {
   const ready = !defaults.isPending && (!requested || !strategies.isPending);
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow={t("研究")} title={t("策略实验室")} description={t("写清要验证什么。通过检查后，在真实数据上跑一次完整的训练和回测。")} />
+      <WorkbenchHeader title={t("策略实验室")} description={t("写清要验证什么。通过检查后，在真实数据上跑一次完整的训练和回测。")} />
       {archived ? <TruthNotice>{archived}</TruthNotice> : null}
       {strategies.data && requested && !opened ? <TruthNotice tone="warning">{t("没有找到策略 {0}，它可能已经归档。", requested)}</TruthNotice> : null}
       {defaults.data && !defaults.data.data ? <TruthNotice tone="warning">{t("这台机器上没有认证数据 runtime/data/gold/full_universe_r29，需要先构建。")}</TruthNotice> : null}

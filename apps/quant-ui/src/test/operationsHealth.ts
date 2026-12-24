@@ -11,7 +11,7 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
     generatedAt: "2026-12-22T23:47:38+08:00",
     pipeline: {
       status: "failed",
-      reason: "目标下单、模拟成交未完成",
+      reason: "目标委托、模拟成交未完成",
       expectedRunDate: "2026-12-22",
       runbook: "docs/OPERATIONS.md",
       sourcePath: "runtime/paper/fresh_blind/daily/2026-12-22_health.json",
@@ -21,17 +21,17 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
         completed: false,
         stages: [
           { id: "data", label: "行情数据", state: "ok", raw: "OK" },
-          { id: "orders", label: "目标下单", state: "failed", raw: "FAILED" },
+          { id: "orders", label: "目标委托", state: "failed", raw: "FAILED" },
         ],
       },
       outage: { since: "2026-08-10", runs: 97, unreadableRuns: 0, lastCompletedRun: "2026-08-07" },
       cause: {
         code: "missing_execution_bar", stage: "orders", summary: "有目标股票在执行日没有行情。", detail: null,
-        since: "2026-11-26", runs: 19,
+        since: "2026-11-26", runs: 19, todo: "不用做什么。下一次自动更新会再试。",
         blocking: [{ symbol: "600000.SH", reason: "没有停牌证据", sessions: 3, first: "2026-12-18", last: "2026-12-22" }],
       },
       healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, findings: [
-        { id: "panel_integrity", label: "面板完整性", state: "failed", since: "2026-12-20", days: 3, details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
+        { id: "panel_integrity", label: "行情完整性", state: "failed", since: "2026-12-20", days: 3, details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
       ] },
       nextAction: { text: "补齐这些股票的 K 线。", path: "/runtime?view=data" },
       ...pipeline,

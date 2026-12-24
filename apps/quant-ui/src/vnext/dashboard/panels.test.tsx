@@ -37,8 +37,18 @@ test("the market panel says what was measured and calls the rest unknown", async
   await waitFor(() => expect(panel).toHaveTextContent("涨停 / 跌停未知 / 1"));
   expect(panel).toHaveTextContent("涨跌幅中位数+1.23%");
   expect(panel).toHaveTextContent("比前一日 +10.0%");
-  expect(within(panel).getByRole("list", { name: "各行业涨跌幅中位数" })).toHaveTextContent("银行−2.00%综合—");
+  expect(within(panel).getByRole("list", { name: "各行业涨跌幅中位数" })).toHaveTextContent("银行−2.00%1/2 上涨综合—0/1 上涨");
   expect(within(panel).getByRole("link", { name: "贵州茅台" })).toHaveAttribute("href", "/stock-replay?symbol=600519.SH");
+});
+
+test("an industry opens its stocks, and closes again", async () => {
+  show(<MarketToday />, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY });
+  const tile = await screen.findByRole("button", { name: /银行/ });
+  expect(tile).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(tile);
+  expect(await screen.findByRole("group", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
+  fireEvent.click(tile);
+  expect(screen.queryByRole("group", { name: "银行的股票" })).toBeNull();
 });
 
 test("no panel on the machine is said, not drawn as a quiet market", async () => {
@@ -55,7 +65,7 @@ test("a job that did not start is an alarm with its last run", async () => {
 
 test("the goal chart reads as one sentence", () => {
   render(<GoalInterval excess={{ point: 2.26, low: -6.9, high: 10.63 }} goal={10} />);
-  expect(screen.getByRole("figure", { name: "年化超额 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" })).toBeInTheDocument();
+  expect(screen.getByRole("figure", { name: "比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" })).toBeInTheDocument();
 });
 
 const PLACES: PanelPlace[] = [{ id: "a", column: "main" }, { id: "b", column: "main" }, { id: "s", column: "side" }, { id: "c", column: "main" }];

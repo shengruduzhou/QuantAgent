@@ -40,7 +40,7 @@ export function accountBlockers(account: PaperAccount): Blocker[] {
   add(risk.dailyLossHalt?.active, t("当日亏损超过上限，今天停止买入。"), t("下一个交易日自动恢复。"));
   add(risk.unpriceableSymbols.length > 0, t("无法估值：{0} 没有行情。", risk.unpriceableSymbols.join(t("、"))), t("补齐行情后重新读取。"));
   add(account.accountIdentity.reasons.accountInstanceId?.startsWith("identity_record_unreadable"), t("账户身份文件读不出来或校验失败。"), t("核对 {0}。", account.accountIdentity.identityPath));
-  add(risk.industryLimit?.mode === "refuse_unmeasured", t("买入全部被拒：没有行业映射，行业集中度无法测量。"), t("把行业映射文件写入 QUANTAGENT_PAPER_SECTOR_MAP，再重启 Quant API。"));
+  add(risk.industryLimit?.mode === "refuse_unmeasured", t("买入全部被拒：没有行业归属表，算不出一个行业占多少。"), t("用 scripts/run_quant_ui.sh 启动，它会自动带上行业归属表。"));
   add(!account.writable, t("账本只读：另一个进程持有写锁。"), t("确认是哪个进程在写，不要同时开两个。"));
   return found;
 }

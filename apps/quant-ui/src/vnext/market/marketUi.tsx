@@ -34,7 +34,7 @@ export function countOf(items: unknown[] | undefined | null): string {
 /** The API's own explanation instead of zeros when the source has no data. */
 export function SourceState({ query, empty }: { query: UseQueryResult<ApiResponse<unknown>, Error>; empty: string }): JSX.Element {
   const navigate = useNavigate();
-  if (query.isPending) return <StateView state="loading" detail={t("正在读取同花顺数据。")} />;
+  if (query.isPending) return <StateView state="loading" detail={t("正在读取行情。")} />;
   const issues = query.data?.issues ?? [];
   const reason = query.error?.message ?? issues.map((issue) => issue.message).join(t("；"));
   const next = issues.some(({ code }) => code === "source_not_connected")

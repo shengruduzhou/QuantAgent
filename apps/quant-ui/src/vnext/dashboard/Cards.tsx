@@ -9,6 +9,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { t } from "../../i18n";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { accountBlockers, killSwitchView } from "../paper/accountState";
+import { StandingChip } from "../research/standing";
 import { Panel } from "./Panel";
 
 const Waiting = ({ pending, error, what }: { pending: boolean; error: Error | null; what: string }): JSX.Element =>
@@ -20,6 +21,8 @@ const JOB_STATE: Record<ScheduledJob["state"], { label: string; tone: string; ic
   starting: { label: t("正在启动"), tone: "neutral", icon: <Clock size={14} aria-hidden="true" /> },
   missed: { label: t("没有运行"), tone: "danger", icon: <WarningCircle size={14} weight="fill" aria-hidden="true" /> },
 };
+
+const moment = (iso: string): string => iso.slice(5, 16).replace("T", " ");
 
 /** What runs by itself on weekdays, and whether the last start left a trace. */
 export function Schedule(): JSX.Element {
@@ -35,7 +38,7 @@ export function Schedule(): JSX.Element {
               <li key={job.id} title={t("依据 {0}", job.tracePath)}>
                 <time>{job.at}</time>
                 <div><strong>{job.title}</strong><small>{job.purpose}</small></div>
-                <span className="ops-state" data-tone={state.tone}>{state.icon}{state.label}<small>{job.lastRunAt ? job.lastRunAt.slice(5, 16).replace("T", " ") : t("从未")}</small></span>
+                <span className="ops-state" data-tone={state.tone}>{state.icon}{state.label}<small>{t("上次写入 {0}", job.lastRunAt ? moment(job.lastRunAt) : t("从未"))}</small><small>{t("下次启动 {0}", moment(job.nextRunAt))}</small></span>
               </li>
             );
           })}
@@ -83,7 +86,7 @@ export function RecentRuns(): JSX.Element {
             return (
               <li key={job.id}>
                 <div><strong>{commandName(job.commandId)}</strong><small>{isActive(job) ? [job.stages?.at(-1)?.label, jobProgress(job)].filter(Boolean).join(" · ") || t("运行中") : job.failure?.title ?? chinaTime(job.finishedAt ?? job.createdAt)}</small></div>
-                <span className="ops-state" data-tone={state.tone}>{state.label}</span>
+                {job.standing === "withdrawn" ? <StandingChip result={{ standing: "withdrawn" }} /> : <span className="ops-state" data-tone={state.tone}>{state.label}</span>}
               </li>
             );
           })}

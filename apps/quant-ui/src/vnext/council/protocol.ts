@@ -58,7 +58,7 @@ export function isCouncilV2(check: StrategyValidation): boolean {
 export function contractIssue(roster: CouncilRoster, review: CouncilReview): string {
   if (roster.protocolVersion !== 2 || review.protocolVersion !== 2) return t("裁决不是按第 2 版协议做的。");
   if (roster.policyFingerprint !== review.policyFingerprint) return t("晋级标准在审查期间变了，请刷新后重试。");
-  if (![roster, review].every(({ roles }) => allRoles(roles.map((role) => role.id)))) return t("角色名单缺失、重复或顺序不对。");
-  if (!allRoles(review.findings.map((finding) => finding.roleId))) return t("没有收到全部 11 个角色的裁决。");
+  if (![roster, review].every(({ roles }) => allRoles(roles.map((role) => role.id)))) return t("智能体名单缺失、重复或顺序不对。");
+  if (!allRoles(review.findings.map((finding) => finding.roleId))) return t("没有收到全部 11 个智能体的裁决。");
   return "";
 }

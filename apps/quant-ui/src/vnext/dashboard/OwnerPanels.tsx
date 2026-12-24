@@ -1,22 +1,31 @@
+import { useState } from "react";
 import { useRegister } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
-import type { GovernanceStatus } from "../governance/GovernancePage";
+import { recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
 import { Panel } from "./Panel";
 
-/** Questions only the owner can answer. The page shows them; it does not take the answer. */
+/** Puts the question on the clipboard, so that the answer in the conversation names it. */
+function CopyQuestion({ question }: { question: string }): JSX.Element {
+  const [copied, setCopied] = useState(false);
+  const copy = (): void => void navigator.clipboard?.writeText(t("关于“{0}”，我的决定是：", question)).then(() => setCopied(true));
+  return <button type="button" className="atlas-action" onClick={copy}>{copied ? t("已复制，粘贴到对话里作答") : t("复制问题")}</button>;
+}
+
+/** Questions only the owner can answer. The page shows them; an answer counts only in the conversation. */
 export function OpenDecisions(): JSX.Element {
   const register = useRegister();
   const open = register.data?.data.decisions?.open;
   return (
     <section className="atlas-surface" aria-labelledby="decisions-title">
-      <header className="atlas-surface-header"><h2 id="decisions-title">{t("等你决定")}</h2>{open?.length ? <small>{t("{0} 项，在对话里答复", open.length)}</small> : null}</header>
+      <header className="atlas-surface-header"><h2 id="decisions-title">{t("等你决定")}</h2>{open?.length ? <small>{t("{0} 项，在和 Claude 的对话里答复", open.length)}</small> : null}</header>
       {open?.length ? (
         <ul className="ops-deadlines">
           {open.map((item) => (
             <li key={item.id}>
               <div><strong>{item.question}</strong><small>{t("{0} 提出", item.asked)}</small></div>
               <p>{item.why}</p>
+              <CopyQuestion question={item.question} />
             </li>
           ))}
         </ul>
@@ -39,18 +48,21 @@ export function BlindTestBrief(): JSX.Element {
   const status = useApi<GovernanceStatus>(["governance"], "/governance/status");
   const test = status.data?.data?.blindTest;
   const known = test?.status === "ready" ? test : null;
+  const record = recordState(known?.ledgerChainValid);
+  const missed = known ? whyNotCounted(known) : null;
   return (
     <Panel id="blind" title={t("盲测")} link={["/governance", t("查看条件")]}>
       {known ? (
         <dl className="ops-figures" data-columns="2">
-          <div><dt>{t("有效交易日")}</dt><dd>{known.validDays ?? t("未知")}{known.firstRead.requiredSessions ? ` / ${known.firstRead.requiredSessions}` : ""}</dd></div>
-          <div><dt>{t("最近的有效日")}</dt><dd>{known.lastValidDate ?? t("未知")}</dd></div>
-          <div><dt>{t("记录的哈希链")}</dt><dd><span className="ops-state" data-tone={known.ledgerChainValid ? "success" : "danger"}>{known.ledgerChainValid === null ? t("未知") : known.ledgerChainValid ? t("完整") : t("断开")}</span></dd></div>
-          <div><dt>{t("提前读取业绩")}</dt><dd>{known.nonRoutineAccesses === null ? t("未知") : t("{0} 次", known.nonRoutineAccesses)}</dd></div>
+          <div><dt>{t("窗口内的交易日")}</dt><dd>{known.firstRead.sessions ?? t("未知")}{known.firstRead.requiredSessions ? <small>{t("要求 {0}", known.firstRead.requiredSessions)}</small> : null}</dd></div>
+          <div><dt>{t("流水线全部正常的日子")}</dt><dd>{known.validDays ?? t("未知")}{known.lastValidDate ? <small>{t("最近 {0}", known.lastValidDate)}</small> : null}</dd></div>
+          <div><dt>{t("每日记录")}</dt><dd><span className="ops-state" data-tone={record.tone}>{record.label}</span></dd></div>
+          <div><dt>{t("登记在案的提前读取")}</dt><dd>{known.nonRoutineAccesses === null ? t("未知") : t("{0} 次", known.nonRoutineAccesses)}</dd></div>
         </dl>
       ) : null}
       <p className="ops-body">{firstRead(status.data?.data, status.isPending)}</p>
-      <p className="ops-foot">{t("揭盲之前，任何页面都不显示候选策略的业绩。")}</p>
+      {missed ? <p className="ops-body">{missed}</p> : null}
+      <p className="ops-foot">{t("揭盲之前，任何页面都不显示候选策略的业绩。提前读取靠登记，0 次不能证明没人看过。")}</p>
     </Panel>
   );
 }

@@ -57,7 +57,7 @@ export function ResearchState(): JSX.Element {
         {goal ? <p><strong>{t("目标")}</strong>{goal.text}</p> : null}
         {goal && measured?.excess ? (
           <div>
-            <h3>{t("最近一次登记过的收益检验")}</h3>
+            <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>
             <GoalInterval excess={measured.excess} goal={goal.excessPoints} />
             <p>{measured.question} {measured.result}</p>
           </div>

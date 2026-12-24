@@ -171,7 +171,6 @@ export function ResearchRunsPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("研究结果")}
         title={t("研究运行")}
         description={t("登记过的研究问题，以及每次启动策略的过程、结论和证据。")}
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}

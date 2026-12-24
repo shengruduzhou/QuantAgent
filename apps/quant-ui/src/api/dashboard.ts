@@ -8,12 +8,14 @@ export interface MarketSession {
   limitUp: number | null; limitDown: number | null; median: number | null; valueTraded: number | null;
 }
 
+export interface StockDay { symbol: string; name: string | null; close: number; change: number | null; valueTraded: number | null }
+
 export interface MarketDay {
   date: string;
   sessions: MarketSession[];
   /** null when the classification cannot be read. */
   industries: { rows: Array<{ name: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number } | null;
-  mostTraded: Array<{ symbol: string; name: string | null; close: number; change: number | null; valueTraded: number }>;
+  mostTraded: StockDay[];
   sourcePath: string;
 }
 
@@ -34,6 +36,8 @@ export interface MachineLoad {
 
 export const useMarketDay = (): UseQueryResult<ApiResponse<MarketDay | null>, Error> =>
   useApi<MarketDay | null>(["market-day"], "/market/day", undefined, { refetchInterval: 300_000, staleTime: 120_000 });
+export const useIndustry = (name: string | null): UseQueryResult<ApiResponse<StockDay[] | null>, Error> =>
+  useApi<StockDay[] | null>(["market-industry", name], name ? `/market/industries/${encodeURIComponent(name)}` : null, undefined, { staleTime: 120_000 });
 export const useSchedule = (): UseQueryResult<ApiResponse<ScheduledJob[]>, Error> =>
   useApi<ScheduledJob[]>(["schedule"], "/operations/schedule", undefined, { refetchInterval: 60_000, staleTime: 30_000 });
 export const useMachineLoad = (): UseQueryResult<ApiResponse<MachineLoad>, Error> =>

@@ -14,8 +14,17 @@ export const STANDING: Record<ResultStanding, { label: string; tone: "danger" | 
   unverified: { label: t("未裁决"), tone: "warning" },
 };
 
-export function StandingChip({ result }: { result: Partial<StandingFields> & Pick<StandingFields, "standing"> }): JSX.Element {
-  const { label, tone } = STANDING[result.standing];
+type Judged = Partial<StandingFields> & Pick<StandingFields, "standing"> & { preregistration?: { inconclusive?: boolean } | null };
+
+/** A test that missed its standard while its interval holds 0 has not shown that there is nothing. */
+export const INCONCLUSIVE = { label: t("未通过，无法判定"), tone: "warning" } as const;
+
+export function judgement(result: Judged): { label: string; tone: "danger" | "success" | "neutral" | "warning" } {
+  return result.standing === "failed" && result.preregistration?.inconclusive ? INCONCLUSIVE : STANDING[result.standing];
+}
+
+export function StandingChip({ result }: { result: Judged }): JSX.Element {
+  const { label, tone } = judgement(result);
   return <span className="atlas-chip" data-tone={tone === "neutral" ? undefined : tone} title={result.standingReasons?.join(t("；"))}>{result.standing === "withdrawn" ? <Prohibit size={11} weight="bold" aria-hidden="true" /> : null}{label}</span>;
 }
 

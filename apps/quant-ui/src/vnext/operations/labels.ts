@@ -15,7 +15,7 @@ export const STAGE: Record<StageState, { label: string; tone: Tone }> = {
   ok: { label: t("完成"), tone: "success" },
   partial: { label: t("部分完成"), tone: "warning" },
   incomplete: { label: t("不完整"), tone: "warning" },
-  blocked: { label: t("被上游阻塞"), tone: "warning" },
+  blocked: { label: t("前一步失败，没有运行"), tone: "warning" },
   failed: { label: t("失败"), tone: "danger" },
   unknown: { label: t("未知"), tone: "warning" },
 };
@@ -25,7 +25,7 @@ export const DATASET: Record<DatasetStatus, { label: string; tone: Tone }> = {
   late: { label: t("落后"), tone: "warning" },
   unknown: { label: t("未知"), tone: "warning" },
   current: { label: t("最新"), tone: "success" },
-  snapshot: { label: t("快照"), tone: "neutral" },
+  snapshot: { label: t("固定版本"), tone: "neutral" },
 };
 
 export const DEADLINE: Record<DeadlineStatus, { label: string; tone: Tone }> = {

@@ -43,7 +43,7 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
         ) : null}
         <form className="atlas-stack" onSubmit={submit}>
           <SelectField label={t("意见")} value={action} options={offered} onChange={setAction} />
-          <Field label={t("理由")} hint={t("只留痕，不能删除，也不改变因子的使用。")}>
+          <Field label={t("理由")} hint={t("意见只存档，提交后不能删除，也不改变因子的使用。")}>
             {(control) => <textarea {...control} rows={3} maxLength={2_000} value={note} onChange={(event) => setNote(event.target.value)} />}
           </Field>
           <div className="atlas-row"><button type="submit" className="atlas-action" disabled={note.trim().length < SHORTEST_NOTE || save.isPending}>{t("记录意见")}</button></div>
@@ -66,11 +66,11 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
           <Fact label={t("定义")}>{factor.description ?? t("没有文字说明，看代码")}</Fact>
           {factor.state === "measured" ? (
             <>
-              <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值高的股票，{0}平均涨得多。", after) : t("因子值高的股票，{0}平均涨得少，要反着用。", after)}</small></Fact>
+              <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>
               <Fact label="ICIR">{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
               <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
             </>
-          ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("算不出") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}
+          ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("无法计算") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}
           {evaluation ? <Fact label={t("评估于")}>{chinaTime(evaluation.evaluatedAt)}<small><code>{evaluation.sourcePath}</code></small></Fact> : null}
           {factor.codeLocation ? <Fact label={t("代码")}><code>{factor.codeLocation}</code></Fact> : null}
           {factor.alias ? <Fact label={t("别名")}>{factor.alias}<small>{t("训练流程用这个名字，公式相同。")}</small></Fact> : null}

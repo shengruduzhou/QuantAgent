@@ -28,13 +28,15 @@ function serve(routes: Record<string, unknown>): QueryClient {
   return client;
 }
 
-const pipelineRegion = (): Promise<HTMLElement> => screen.findByRole("region", { name: /^(失败|状态未知|部分完成|正常)/ });
+const pipelineRegion = (): Promise<HTMLElement> => screen.findByRole("region", { name: /^每日流水线\s*(失败|状态未知|部分完成|正常)/ });
 
 describe("landing page", () => {
   test("a failing pipeline states what failed, since when, how often and what to do", async () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
-    expect(region).toHaveTextContent("失败目标下单、模拟成交未完成");
+    expect(region).toHaveTextContent("失败目标委托、模拟成交未完成");
+    expect(region).toHaveTextContent("不用做什么。下一次自动更新会再试。"); // the reader's own part comes first
+    expect(within(region).getByText("原因、步骤和健康检查").closest("details")).not.toHaveAttribute("open");
     expect(region).toHaveTextContent("自 2026-08-10 起连续 97 次运行没有全部完成，最后一次全部完成是 2026-08-07");
     expect(region).toHaveTextContent("自 2026-11-26，19 次运行");
     expect(within(region).getByText("600000.SH")).toBeInTheDocument();
@@ -44,7 +46,7 @@ describe("landing page", () => {
   });
 
   test("an error nobody has classified yet is shown as it was written", async () => {
-    const cause = { code: "unclassified", stage: "data", summary: "原因没有归类，请看下面的原始错误。", detail: "KeyError: 'close'", since: "2026-12-22", runs: 1, blocking: [] };
+    const cause = { code: "unclassified", stage: "data", summary: "原因没有归类，请看下面的原始错误。", detail: "KeyError: 'close'", since: "2026-12-22", runs: 1, blocking: [], todo: "把原始错误交给工程处理。" };
     serve({ "/operations/health": operationsHealth({ cause }) });
     expect(within(await pipelineRegion()).getByText("KeyError: 'close'")).toBeInTheDocument();
   });
@@ -52,7 +54,7 @@ describe("landing page", () => {
   test("other healthcheck findings are listed with their age, and a missing record is not silence", async () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
-    expect(region).toHaveTextContent("面板完整性未通过，2026-12-20 起记录，3 天");
+    expect(region).toHaveTextContent("行情完整性未通过，2026-12-20 起记录，3 天");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
     cleanup();
     serve({ "/operations/health": operationsHealth({ healthcheck: { ...cleanHealthcheck, status: "unknown", reason: "健康检查没有写出记录", generatedAt: null } }) });
@@ -72,7 +74,7 @@ describe("landing page", () => {
     expect(await pipelineRegion()).toHaveTextContent("正常");
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
     await client.refetchQueries({ queryKey: ["operations-health"] }).catch(() => undefined);
-    await waitFor(() => expect(screen.getByRole("region", { name: /状态未知/ })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("region", { name: /每日流水线.*状态未知/ })).toBeInTheDocument());
   });
 
   test("partial fills are not presented as a healthy run", async () => {
@@ -99,7 +101,7 @@ describe("landing page", () => {
     const waiting = await screen.findByText("是否每晚自动抓收盘快照？");
     const region = screen.getByRole("region", { name: "等你决定" });
     expect(region).toContainElement(waiting);
-    expect(region).toHaveTextContent("1 项，在对话里答复");
+    expect(region).toHaveTextContent("1 项，在和 Claude 的对话里答复");
     expect(region).not.toHaveTextContent("是否启用备用名单？"); // answered already
     expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标每年比等权组合多赚至少 10 个百分点。");
     cleanup();

@@ -39,7 +39,6 @@ export function FusionPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("研究")}
         title={t("因子融合")}
         description={t("把几个因子按不同权重合成一个分数，在滚动样本外比较，看融合有没有赢过单个因子。")}
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}

@@ -128,12 +128,12 @@ const REASON_TEXT: Array<[prefix: string, text: string]> = [
   ["no_equity_observation", t("风险引擎还没有观察到权益")],
   ["nav_unavailable", t("净值不可得，无法计算")],
   ["peak_equity_unavailable", t("没有历史最高权益，无法计算回撤")],
-  ["no_session_observed_by_this_process", t("本进程还没有经历过交易日")],
+  ["no_session_observed_by_this_process", t("服务启动后还没有经过交易日")],
   ["no_session_start_valuation", t("没有当日开盘估值")],
-  ["no_portfolio_check_run_in_this_process", t("本进程还没有运行过组合检查")],
+  ["no_portfolio_check_run_in_this_process", t("服务启动后还没有检查过组合")],
   ["no_active_kill_switch", t("熔断没有触发")],
   ["unpriceable_positions", t("持仓缺少行情，净值算不出来")],
-  ["no industry map", t("没有行业映射，买入全部被拒")],
+  ["no industry map", t("没有行业归属表，买入全部被拒")],
 ];
 
 export function describeReason(reason: string | null | undefined): string | null {

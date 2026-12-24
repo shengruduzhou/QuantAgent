@@ -39,10 +39,11 @@ test("the switch names each language in itself, stores the choice and opens the 
   vi.stubGlobal("location", { ...window.location, reload });
   const { LanguageSwitcher } = await import("../vnext/shell/LanguageSwitcher");
   render(<LanguageSwitcher />);
-  expect(screen.getByRole("button", { name: "中文" }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "中文" }));
+  expect(screen.getByRole("button", { name: "中" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", { name: "中" }).title).toBe("中文");
+  fireEvent.click(screen.getByRole("button", { name: "中" }));
   expect(reload).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "English" }));
+  fireEvent.click(screen.getByRole("button", { name: "EN" }));
   expect(localStorage.getItem("quantagent.language")).toBe("en");
   expect(reload).toHaveBeenCalledOnce();
 });

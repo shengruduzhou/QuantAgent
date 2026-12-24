@@ -37,7 +37,7 @@ function review(changes: Record<string, Partial<CouncilFinding>> = {}, overrides
     subject: { type: "strategy_run", id: RUN.runId, path: RUN.outputDir, contentHash: HASH, candidateId: null, candidateLabel: null },
     findings: Object.keys(LABELS).map((id) => finding(id, changes[id])),
     decision: {
-      state: "BLOCKED", summary: "1 个角色否决：因子完整性", blockedRoles: ["factor_integrity"], unknownRoles: ["fusion_search"], warnedRoles: [],
+      state: "BLOCKED", summary: "1 个智能体否决：因子完整性", blockedRoles: ["factor_integrity"], unknownRoles: ["fusion_search"], warnedRoles: [],
       overriddenRoles: [], researchMayContinue: true, eligibleForHumanGate: false, liveEligible: false,
     },
   };
@@ -104,7 +104,7 @@ test("missing evidence is never shown as a pass", async () => {
   const row = await role("搜索统计");
   expect(within(row).getByText("证据不足")).toBeInTheDocument();
   expect(within(row).queryByText("通过")).toBeNull();
-  expect(screen.getByRole("complementary")).toHaveTextContent("1 个角色否决：因子完整性。可以继续研究，不能晋级。");
+  expect(screen.getByRole("complementary")).toHaveTextContent("1 个智能体否决：因子完整性。可以继续研究，不能晋级。");
 });
 
 test("each verdict exposes the evidence it read and its next step", async () => {
@@ -163,8 +163,8 @@ test("missing evidence can only be turned into a veto", async () => {
 });
 
 test.each([
-  ["a role is missing", { roster: { ...ROSTER, roles: ROSTER.roles.slice(0, 10) } }, "角色名单缺失、重复或顺序不对"],
-  ["a verdict is missing", { reviewed: { ...review(), findings: review().findings.slice(1) } }, "没有收到全部 11 个角色的裁决"],
+  ["a role is missing", { roster: { ...ROSTER, roles: ROSTER.roles.slice(0, 10) } }, "智能体名单缺失、重复或顺序不对"],
+  ["a verdict is missing", { reviewed: { ...review(), findings: review().findings.slice(1) } }, "没有收到全部 11 个智能体的裁决"],
   ["the bars moved", { reviewed: { ...review(), policyFingerprint: "c".repeat(64) } }, "晋级标准在审查期间变了"],
   ["the protocol is older", { reviewed: { ...review(), protocolVersion: 1 } }, "不是按第 2 版协议做的"],
 ])("a review is unusable when %s", async (_, scenario, message) => {

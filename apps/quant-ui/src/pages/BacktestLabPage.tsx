@@ -5,11 +5,12 @@ import type { BacktestSummary, EquityPoint } from "../api/types";
 import { EquityChart } from "../components/EquityChart";
 import { StateView } from "../components/StateView";
 import { useApi } from "../hooks/useApi";
-import { formatCompact, formatNumber, formatPercent } from "../utils/format";
+import { formatNumber, formatPercent } from "../utils/format";
+import { points } from "../vnext/dashboard/GoalInterval";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
 import { ResultTable, useSubject, type ResultColumn } from "../vnext/research/ResultTable";
-import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
+import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
 import { Fact } from "../vnext/workbench/parts";
 import { t, tx } from "../i18n";
@@ -47,7 +48,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
   if (run.standing === "withdrawn") return null;
   return (
     <aside className="atlas-surface" aria-label={t("结论")}>
-      <header className="atlas-surface-header"><h2>{t("结论")}</h2><small>{STANDING[run.standing].label}</small></header>
+      <header className="atlas-surface-header"><h2>{t("结论")}</h2><small>{judgement(run).label}</small></header>
       <div className="atlas-surface-body">
         <ul className="reason-list">
           {run.isReference ? <li>{t("这是实验的等权对照组合，不是策略")}</li> : null}
@@ -74,10 +75,10 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
       <header className="atlas-surface-header"><h2>{t("口径")}</h2></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
-          <Fact label={t("成交时点")}>{run.timingCanonical ? t("信号日的下一个交易日成交") : t("修复前的时钟")}</Fact>
+          <Fact label={t("成交时点")}>{run.timingCanonical ? t("信号日的下一个交易日成交") : t("旧的成交时点（有错）")}</Fact>
           <Fact label={t("基准")}>{benchmarkName(run)}{run.benchmark?.mode.startsWith("universe_equal_weight") ? <small>{t("含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。")}</small> : null}</Fact>
           <Fact label={t("成本")}>{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : t("没有记录成本")}</Fact>
-          <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatCompact(run.initialCash))}</Fact>
+          <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
           <Fact label={t("持仓数")}>{run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
           <Fact label={t("数据可信度")}>{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
           <Fact label={t("产物目录")}><code>{run.path}</code></Fact>
@@ -87,7 +88,13 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
   );
 }
 
-function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
+/** The equal-weight portfolio of the same experiment: its verdict is measured against this one. */
+function controlOf(run: BacktestSummary, runs: BacktestSummary[]): BacktestSummary | undefined {
+  const folder = run.preregistration?.sourcePath.replace(/[^/]*$/, ""); // the verdict lies beside the runs it judged
+  return run.isReference || !folder ? undefined : runs.find((other) => other.isReference && other.path.startsWith(folder));
+}
+
+function BacktestDetail({ run, control }: { run: BacktestSummary; control?: BacktestSummary }): JSX.Element {
   const equity = useApi<EquityPoint[]>(["backtest-equity", run.id], run.capabilities.equity ? `/backtests/${run.id}/equity` : null);
   const withdrawn = run.standing === "withdrawn";
   const orders = run.tradeCount === null ? "" : t("{0} 笔交易", formatNumber(run.tradeCount, 0));
@@ -96,11 +103,13 @@ function BacktestDetail({ run }: { run: BacktestSummary }): JSX.Element {
       <div data-withdrawn={withdrawn}>
         <WorkbenchMetricStrip metrics={[
           { label: t("年化收益"), value: formatPercent(run.annualReturn), detail: t("总收益 {0}", formatPercent(run.totalReturn)) },
-          { label: t("基准年化"), value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
+          control && run.annualReturn !== null && control.annualReturn !== null
+            ? { label: t("比等权对照每年多"), value: t("{0} 个百分点", points((run.annualReturn - control.annualReturn) * 100)), detail: t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) }
+            : { label: t("基准年化"), value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
           { label: t("最大回撤"), value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },
           { label: "Sharpe", value: formatNumber(run.sharpe), detail: t("年化，未按试验次数校正") },
           { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || undefined },
-          { label: t("总成本（元）"), value: run.totalCost === null ? t("未记录") : formatCompact(run.totalCost), detail: run.slippageCost === null ? undefined : t("其中滑点 {0}", formatCompact(run.slippageCost)) },
+          { label: t("总成本（元）"), value: run.totalCost === null ? t("未记录") : formatNumber(run.totalCost, 0), detail: run.slippageCost === null ? undefined : t("其中滑点 {0}", formatNumber(run.slippageCost, 0)) },
         ]} />
       </div>
       <div className="atlas-split">
@@ -134,7 +143,6 @@ export function BacktestLabPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow={t("研究结果")}
         title={t("回测")}
         description={t("默认只列出成交时点、数据和评估窗口都有效的回测。")}
         actions={<>{toggle}{subject ? <button type="button" onClick={() => downloadJson(`${subject.name.replaceAll("/", "_")}.json`, subject)}>{tx("{0}导出记录", <DownloadSimple size={14} aria-hidden="true" />)}</button> : null}</>}
@@ -155,7 +163,7 @@ export function BacktestLabPage(): JSX.Element {
                 <ResultTable label={t("回测列表")} results={listed} columns={COLUMNS} name={runName} subjectId={subject.id} onSelect={select} />
               </section>
               <WithdrawnNotice result={subject} />
-              <BacktestDetail run={subject} />
+              <BacktestDetail run={subject} control={controlOf(subject, runs)} />
             </>
           )}
     </div>

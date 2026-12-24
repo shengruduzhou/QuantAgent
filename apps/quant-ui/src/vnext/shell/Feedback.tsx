@@ -5,6 +5,7 @@ import { apiPost } from "../../api/client";
 import { useApi } from "../../hooks/useApi";
 import { language, t } from "../../i18n";
 import { chinaTime } from "../../utils/format";
+import { useDialog } from "./useDialog";
 
 export interface FeedbackNote {
   id: string; createdAt: string | null; page: string | null; kind: "problem" | "wish"; text: string | null;
@@ -12,7 +13,7 @@ export interface FeedbackNote {
 }
 
 const STATE: Record<FeedbackNote["state"], { label: string; tone?: string }> = {
-  open: { label: t("待处理") }, planned: { label: t("已计划"), tone: "primary" }, done: { label: t("已完成"), tone: "success" }, declined: { label: t("不做"), tone: "warning" },
+  open: { label: t("待处理") }, planned: { label: t("已计划"), tone: "primary" }, done: { label: t("已完成"), tone: "success" }, declined: { label: t("暂不做"), tone: "warning" },
 };
 const KINDS: Array<[FeedbackNote["kind"], string]> = [["problem", t("有问题")], ["wish", t("想要")]];
 
@@ -22,6 +23,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
   const [kind, setKind] = useState<FeedbackNote["kind"]>("problem");
   const [text, setText] = useState("");
   const box = useRef<HTMLDivElement>(null);
+  const dialog = useDialog<HTMLDivElement>(open, () => setOpen(false));
   const field = useRef<HTMLTextAreaElement>(null);
   const client = useQueryClient();
   const notes = useApi<FeedbackNote[]>(["feedback"], open ? "/feedback" : null);
@@ -38,10 +40,10 @@ export function Feedback({ page }: { page: string }): JSX.Element {
   }, [open]);
   const submit = (event: FormEvent): void => { event.preventDefault(); if (text.trim() && !send.isPending) send.mutate(); };
   return (
-    <div className="vnext-feedback" ref={box} onKeyDown={(event) => { if (event.key === "Escape" && open) { setOpen(false); box.current?.querySelector("button")?.focus(); } }}>
+    <div className="vnext-feedback" ref={box}>
       <button type="button" className="vnext-icon-button" aria-expanded={open} aria-label={t("写反馈")} title={t("写反馈")} onClick={() => setOpen(!open)}><ChatText size={18} /></button>
       {open ? (
-        <div className="vnext-feedback-panel" role="dialog" aria-label={t("反馈")}>
+        <div ref={dialog} className="vnext-feedback-panel" role="dialog" aria-label={t("反馈")}>
           <form onSubmit={submit}>
             <strong>{t("对这一页的反馈")}</strong> <code>{page}</code>
             <div role="radiogroup" aria-label={t("类型")}>

@@ -22,15 +22,18 @@ test("drawdown axis: percent labels, two ticks, enough height not to overlap", (
   expect(drawdown.axisLabel.formatter(-0.2)).toBe("-20%");
   expect(drawdown.axisLabel.hideOverlap).toBe(true);
   const grids = latest.grid as Array<Record<string, string>>;
-  expect(parseFloat(grids[1].height)).toBeGreaterThanOrEqual(20);
+  expect(parseFloat(grids[1].height)).toBeGreaterThanOrEqual(17);
   expect(formatDrawdownAxis(0)).toBe("0%");
 });
 
 test("the benchmark starts at the portfolio's value and a withdrawn result loses its colour", () => {
   const { rerender } = render(<EquityChart points={points} />);
   const series = (): Array<Record<string, any>> => latest.series as Array<Record<string, any>>;
-  expect(series().map((item) => item.name)).toEqual(["组合", "基准", "回撤"]);
+  expect(series().map((item) => item.name)).toEqual(["组合", "基准", "回撤", "比基准累计多"]);
   expect(series()[1].data[0]).toBe(series()[0].data[0]);
+  const lead = (39 + 1_000_000) / 1_000_000 / 1.39 - 1; // the portfolio stood still while the benchmark gained 39%
+  expect(series()[3].data[0]).toBe(0);
+  expect(series()[3].data[39]).toBeCloseTo(lead, 10);
   const used = series()[0].lineStyle.color;
   rerender(<EquityChart points={points} withdrawn />);
   expect(series()[0].lineStyle.color).not.toBe(used);

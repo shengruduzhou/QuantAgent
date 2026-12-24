@@ -10,7 +10,7 @@ export function LanguageSwitcher(): JSX.Element {
   return (
     <div className="vnext-language" role="group" aria-label="语言 / Language">
       {LANGUAGES.map(({ id, tag, short, name }) => (
-        <button key={id} type="button" lang={tag} aria-label={name} title={name} aria-pressed={id === language}
+        <button key={id} type="button" lang={tag} title={name} aria-pressed={id === language}
           onClick={() => (id === language ? undefined : setLanguage(id))}>{short}</button>
       ))}
     </div>
