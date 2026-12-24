@@ -31,6 +31,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts"))
 
+import u0_eod_snapshot as eod  # noqa: E402
 import u0_st_announcements as st30  # noqa: E402
 import u0_st_forward as st31  # noqa: E402
 from quantagent.data.ashare import st_forward as fwd  # noqa: E402
@@ -250,6 +251,10 @@ def _publish(facts: dict) -> None:
     lists = st31._snapshots([f for f in files if f.name >= f"instruments_{sessions[0]:%Y%m%d}"])
     lists["taken"] = [rule.china_time(t) for t in lists["retrieved_at"]]
     taken_at = lists.loc[lists["taken"].eq(lists["taken"].max()), "retrieved_at"].max() if len(lists) else None
+    evenings = [s for s in eod.published_sessions() if s in sessions]
+    facts["evening_captures"] = {str(s.date()): eod.published_hash(s) for s in evenings}
+    lists = pd.concat([lists.assign(evening=False),
+                       *(rule.evening_names(eod.load_published(s)[1]) for s in evenings)], ignore_index=True)
     reasons += rule.limit_problems(sessions)
     reasons += rule.name_list_problems(taken_at, now, sessions[-1])
     # every month from the window's first: a change may rest on a notice of an earlier month

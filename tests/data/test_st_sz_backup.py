@@ -10,6 +10,7 @@ import importlib
 import json
 import multiprocessing
 import os
+import shutil
 import signal
 from pathlib import Path
 
@@ -125,9 +126,10 @@ def test_one_contradiction_with_the_last_read_or_a_listed_change_missing_refuses
             "there is nothing to compare with the last complete read"]
 
 
-def _lists(*taken_and_name, symbol="000001.SZ"):
-    return pd.DataFrame([{"symbol": symbol, "name": n, "taken": _day(t)} for t, n in taken_and_name],
-                        columns=["symbol", "name", "taken"]).astype({"taken": "datetime64[ns]"})
+def _lists(*taken_and_name, symbol="000001.SZ", evening=False):
+    return pd.DataFrame([{"symbol": symbol, "name": n, "taken": _day(t), "evening": evening}
+                         for t, n in taken_and_name], columns=["symbol", "name", "taken", "evening"]).astype(
+                             {"taken": "datetime64[ns]", "evening": bool})
 
 
 def _backup(rows, lists, journal=None, covered=("000001.SZ",)):
@@ -187,6 +189,49 @@ def test_lost_register_changes_are_counted():
 
 NAMES = {"000001.SZ": "平安", "000002.SZ": "万科", "000004.SZ": "*ST国华", "600001.SH": "邯钢",
          "600002.SH": "ST齐鲁", "920001.BJ": "北一"}
+MORNING = [("2026-12-22 05:00", "平安"), ("2026-12-23 05:00", "平安")]
+
+
+@pytest.mark.parametrize("symbol", ["000001.SZ", "600001.SH", "920001.BJ"])
+@pytest.mark.parametrize(("states", "lists", "evening", "published"), [
+    # no list of its own for 12-21: that evening's capture decides, not the later list (603360.SH, A4)
+    (("FALSE", "TRUE"), [("2026-12-23 05:00", "ST平安")], ("2026-12-21 23:40", "平安"), ["FALSE", "TRUE"]),
+    (("FALSE", "TRUE"), [("2026-12-23 05:00", "ST平安")], ("2026-12-21 23:40", "ST平安"), ["UNKNOWN", "TRUE"]),
+    (("FALSE", "TRUE"), [("2026-12-23 05:00", "ST平安")], ("2026-12-21 23:40", " "), ["UNKNOWN", "TRUE"]),
+    # a blank name is no evidence, even if the lists agree
+    (("FALSE", "FALSE"), [("2026-12-23 05:00", "平安")], ("2026-12-21 23:40", " "), ["UNKNOWN", "FALSE"]),
+    (("FALSE", "FALSE"), MORNING, ("2026-12-21 16:40", " "), ["UNKNOWN", "FALSE"]),
+    # the capture of the last session denies its state: nothing, although every list agrees
+    (("FALSE", "FALSE"), MORNING, ("2026-12-22 16:40", "ST平安"), ["UNKNOWN"] * 2),
+    # the session has its list, and the capture says otherwise
+    (("FALSE", "FALSE"), MORNING, ("2026-12-21 16:40", "ST平安"), ["UNKNOWN", "FALSE"]),
+    (("FALSE", "FALSE"), MORNING, ("2026-12-21 16:40", "平安"), ["FALSE", "FALSE"]),
+    # one of two lists of the session lacks the name; a capture does not stand in for it
+    (("FALSE", "FALSE"), [("2026-12-21 16:00", None), *MORNING], ("2026-12-21 16:40", "平安"), ["UNKNOWN", "FALSE"]),
+    # a capture of 12-22 before its opening would be no evidence of 12-22
+    (("FALSE", "TRUE"), [("2026-12-23 05:00", "ST平安")], ("2026-12-22 09:00", "平安"), ["FALSE", "TRUE"])])
+def test_an_evening_capture_is_evidence_of_its_session(symbol, states, lists, evening, published):
+    other = "000009.SZ" if symbol.endswith("SZ") else "600009.SH"             # keeps every list in existence
+    known = pd.concat([_lists(*[x for x in lists if x[1] is not None], symbol=symbol),
+                       _lists(*[(taken, "其他") for taken, _ in lists], symbol=other),
+                       _lists(evening, symbol=symbol, evening=True)], ignore_index=True)
+    covered = [symbol] if symbol.endswith("SZ") else []
+    assert _backup(_rows(*states, symbol=symbol), known, covered=covered) == published
+    # a security that the capture does not name is judged by the lists alone, as before
+    lacking = known.assign(symbol=known["symbol"].where(~known["evening"], other))
+    lists_only = known[~known["evening"]]
+    assert _backup(_rows(*states, symbol=symbol), lacking, covered=covered) == _backup(
+        _rows(*states, symbol=symbol), lists_only, covered=covered)
+
+
+def test_the_names_of_a_capture_lose_the_mark_of_an_ex_date():
+    names = rule.evening_names(pd.DataFrame({
+        "symbol": ["1", "2", "3"], "security_name": ["XD中力股", "DR*ST国华", "XDST平安"],
+        "retrieved_at": ["2026-12-22T15:40:38+00:00", "2026-12-22T15:40:41+00:00", "2026-12-22T15:40:39+00:00"]}))
+    assert names["name"].tolist() == ["中力股", "*ST国华", "ST平安"] and names["evening"].all()
+    assert set(names["taken"]) == {_day("2026-12-22 23:40:41")}
+
+
 EXCHANGE = {".SZ": "SZSE", ".SH": "SSE", ".BJ": "BSE"}
 
 
@@ -198,10 +243,11 @@ class Market:
         self.st30 = importlib.import_module("u0_st_announcements")
         self.st31 = importlib.import_module("u0_st_forward")
         self.cmd = importlib.import_module("u0_st_sz_backup")
+        self.eod = importlib.import_module("u0_eod_snapshot")
         self.patch, u0 = monkeypatch, root / "u0"
         self.pit, self.cache = u0 / "pit", u0 / "pit/_st_announcements"
         home = self.pit / "_st_sz_backup"
-        for module, values in ((self.st30, {"U0": u0}),
+        for module, values in ((self.st30, {"U0": u0}), (self.eod, {"U0": u0}),
                                (self.st31, {"U0": u0, "CACHE": self.pit / "_st_forward",
                                             "ST30_CACHE": self.cache}),
                                (self.cmd, {"PIT": self.pit, "HOME": home, "JOURNAL": home / "journal.parquet",
@@ -268,6 +314,18 @@ class Market:
             self.st31._snapshot_files.__globals__["CACHE"] / "instrument_snapshots"
             / f"instruments_{china:%Y%m%dT%H%M%S}.parquet")
         self.crawl()
+
+    def capture(self, session: str, names=None) -> Path:
+        """The evening price capture of ``session``, published as the collector does."""
+        folder = self.eod._root() / "published" / session
+        folder.mkdir(parents=True)
+        shown = {**NAMES, **(names or {})}
+        pd.DataFrame({"symbol": list(shown)}).to_parquet(folder / "daily_bars.parquet")
+        pd.DataFrame({"symbol": list(shown), "security_name": list(shown.values()), "quality_status": "OK",
+                      "retrieved_at": f"{session}T08:40:00+00:00"}).to_parquet(folder / "security_evidence.parquet")
+        (folder / "manifest.json").write_text(json.dumps(
+            {"files": {name: {"sha256": self.eod._sha(folder / name)} for name in self.eod.FILES}}))
+        return folder
 
     def notice(self, symbol: str, day: str, title: str, text="正文", name=None) -> None:
         self.notices.append({"announcementId": str(len(self.notices) + 1), "secCode": symbol[:6],
@@ -501,6 +559,28 @@ def test_a_security_the_name_list_lacks_gets_no_row_on_any_exchange(market, symb
         market.st(symbol, "2026-12-22")
     assert market.st(symbol, "2026-12-21") is False                          # the last read's row stays
     assert set(market.journal()["symbol"]) == set(NAMES) - {symbol}
+
+
+@pytest.mark.parametrize("symbol", ["000002.SZ", "600001.SH"])
+def test_the_evening_capture_confirms_a_session_without_a_name_list(market, symbol):
+    """The case of 603360.SH: ST from 12-23 by a notice of 12-22, and no list on the morning of 12-23."""
+    market.notice(symbol, "2026-12-22", "关于公司股票被实施其他风险警示的公告")
+    for list_of_1222 in (market.pit / "_st_forward/instrument_snapshots").glob("instruments_20261223T05*"):
+        list_of_1222.unlink()
+    market.run_at("2026-12-23T21:05:00+00:00", as_of="2026-12-23", names={symbol: "ST" + NAMES[symbol]})
+    assert market.publish() == 0 and market.status()["evening_captures"] == {}
+    with pytest.raises(HistoricalSTCoverageError):
+        market.st(symbol, "2026-12-22")
+    market.cmd.JOURNAL.unlink()
+    shutil.rmtree(market.cmd.LAST_READ)                                       # as if nothing had been published
+    market.cmd.EVIDENCE.write_bytes(market.last_read[0])
+    market.cmd.MANIFEST.write_bytes(market.last_read[1])
+    folder = market.capture("2026-12-22")
+    assert market.publish() == 0
+    assert (market.st(symbol, "2026-12-22"), market.st(symbol, "2026-12-23")) == (False, True)
+    assert list(market.status()["evening_captures"]) == ["2026-12-22"] and market.status()["unknown_rows"] == 0
+    (folder / "security_evidence.parquet").write_bytes(b"damaged")
+    _refused(market, "2026-12-22 fails its hashes")
 
 
 def test_a_second_day_extends_the_journal_and_the_table(market):

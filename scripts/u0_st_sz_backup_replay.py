@@ -49,6 +49,7 @@ def replay_runs(calendar, last, covered, *, variant: str = "rule") -> tuple[dict
     name lists of that session show (``None`` without a list: the rule would refuse)."""
     snapshots = st31._snapshots(st31._snapshot_files())
     snapshots["taken"] = [rule.china_time(t) for t in snapshots["retrieved_at"]]
+    snapshots["evening"] = False                      # the replay ends before the first evening capture
     universe = st31._universe(("SZSE",), snapshots.iloc[:0], calendar)
     universe = universe[universe["symbol"].isin(covered)]
     events, notice_names = st31._events()

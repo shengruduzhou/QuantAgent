@@ -1,6 +1,6 @@
 """ST rows for the few sessions in which the Shenzhen exchange's register cannot be read.
 
-Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3 and Amendment A3.
+Rules: ``docs/research/preregistrations/ENG_ST33_preregistration.md`` §3, Amendments A3 and A4.
 The rows of all three exchanges are those of the unchanged ENG_ST31 forward register
 (``st_forward``). This module decides whether they may be used, joins them to the
 evidence table, and compares them once the Shenzhen register answers. Pure functions;
@@ -192,22 +192,38 @@ def covered_securities(master: pd.DataFrame, settled) -> set[str]:
                           & (gone.isna() | gone.gt(settled)), "symbol"].astype(str))
 
 
+def evening_names(evidence: pd.DataFrame) -> pd.DataFrame:
+    """The names of a published evening capture, as rows for :func:`list_marks` (A4).
+
+    On an ex-date the quote service prints XD, XR or DR in front of the name.
+    """
+    return pd.DataFrame({"symbol": evidence["symbol"],
+                         "name": evidence["security_name"].astype(str).str.replace(r"^\s*(?:XD|XR|DR)", "", regex=True),
+                         "taken": max(china_time(t) for t in evidence["retrieved_at"].unique()), "evening": True})
+
+
 def list_marks(lists: pd.DataFrame, session, calendar: Calendar) -> pd.Series:
     """symbol → was it under an ST name in ``session``, by the name lists that describe it.
 
-    ``lists``: ``symbol, name, taken`` (China time). The lists of a session are those taken
-    from its pre-open to the next one's or, without any, the first one after. A security
-    is left out unless each of them names it and they agree.
+    ``lists``: ``symbol, name, taken`` (China time), ``evening`` (from an evening capture, not
+    a full name list). The lists of a session are those taken from its pre-open to the next
+    one's. A security is left out unless each full list names it and all that name it agree.
+    Without a full list the capture decides, and for a security that it does not name the
+    first full list after the session.
     """
     session = pd.Timestamp(session)
     after = lists[lists["taken"].ge(session + PRE_OPEN)]
     own = after[after["taken"].lt(calendar.next_session_after(session) + PRE_OPEN)]
-    if own.empty:
-        own = after[after["taken"].eq(after["taken"].min())]
+    captured, full = own.loc[own["evening"], "symbol"], own.loc[~own["evening"], "taken"].nunique()
+    if not full:
+        later = after[~after["evening"] & ~after["symbol"].isin(captured)]
+        first = after.loc[~after["evening"], "taken"].min()
+        own = pd.concat([own, later[later["taken"].eq(first)]])
     named = own[~own["name"].astype(str).str.strip().str.lower().isin(["", "nan", "none"])]
     seen = named.assign(marked=named["name"].map(fwd.is_marked)).groupby("symbol").agg(
         marked=("marked", "first"), answers=("marked", "nunique"), lists=("taken", "nunique"))
-    return seen.loc[seen["answers"].eq(1) & seen["lists"].eq(own["taken"].nunique()), "marked"].astype(bool)
+    expected = full + seen.index.isin(captured) if full else 1
+    return seen.loc[seen["answers"].eq(1) & seen["lists"].eq(expected), "marked"].astype(bool)
 
 
 def confirmed_by_list(state: pd.Series, marks: pd.Series) -> pd.Series:
