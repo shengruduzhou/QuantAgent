@@ -844,9 +844,23 @@ def seen(market, monkeypatch, tmp_path):
 
     def look(now):
         one = health.st_register_check(pd.Timestamp(now, tz="Asia/Shanghai"))
+        look.ends = one["evidence"].get("backup_ends")
         return one["status"], " ".join(one["detail"])
     look.panel = panel
     return look
+
+
+def test_the_health_record_names_the_last_session_the_backup_may_serve(market, seen, tmp_path):
+    """Ten sessions after the last one the register settles; it was written down nowhere."""
+    calendar = pd.read_parquet(market.pit / "trading_calendar.parquet")
+    days = pd.to_datetime(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])
+    assert seen("2026-12-22 18:00")[0] == "OK" and seen.ends is None
+    seen("2026-12-23 18:00")
+    tenth = days[days > _day("2026-12-21")].iloc[rule.MAX_SESSIONS - 1]      # read before the open of 12-22
+    assert seen.ends == str(tenth.date())
+    (tmp_path / "configs/st_sz_backup.json").write_text('{"enabled": false}')
+    seen("2026-12-23 18:00")
+    assert seen.ends is None
 
 
 def test_the_health_record_shows_every_state_of_the_backup(market, seen):

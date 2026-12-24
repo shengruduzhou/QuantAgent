@@ -212,6 +212,7 @@ def _run_main(health, monkeypatch, integrity=()):
     pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
         health.PIT / "trading_calendar.parquet")
     (health.PIT / "st_manifest_v2.json").write_text(json.dumps({"szse_register_as_of": str(date.today())}))
+    monkeypatch.setattr(health, "first_read_refusals", lambda today: [f"asked on {today}"])
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
@@ -290,8 +291,9 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     import hashlib
 
     import fresh_blind_status as status
+    from quantagent.data.ashare.st_sz_backup import UNCOMPARED
 
-    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST"):
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST", "ST_BACKUP"):
         monkeypatch.setattr(status, name, tmp_path / name)
     monkeypatch.setattr(status, "REPO", tmp_path)
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
@@ -348,6 +350,11 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         entry = json.dumps({"requested_window": window})
         assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
     assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
+    for rows, reason in ((["OK_SZSE_AGREES"], []), (["OK_SZSE_AGREES", UNCOMPARED], [
+            "1 rows of the Shenzhen ST backup are not compared with the register (D-F6)"])):
+        pd.DataFrame({"quality_status": rows}).to_parquet(status.ST_BACKUP)
+        assert refusals() == reason
+    status.ST_BACKUP.unlink()
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]
@@ -366,7 +373,8 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
     code, out = _run_main(health, monkeypatch)
     assert code == 0 and not health.ALERT.exists() and out["overall"] == "OK"
     assert set(out) == {"schema_version", "generated_at", "stale_after", "overall",
-                        "last_without_failures", "checks", "deadlines", "blinding"}
+                        "last_without_failures", "checks", "deadlines", "first_read_refusals", "blinding"}
+    assert out["first_read_refusals"] == [f"asked on {date.today()}"]
     assert out["schema_version"] == "fresh_health/1"
     for one in out["checks"]:
         assert set(one) == {"id", "title", "status", "since", "consecutive_failures", "detail",
@@ -384,6 +392,7 @@ def test_a_crash_is_a_failure_on_record(health, monkeypatch) -> None:
     assert health.main() == 1
     out = json.loads(health.HEALTH.read_text())
     assert [c["id"] for c in out["checks"]] == ["healthcheck"] and out["overall"] == "FAIL"
+    assert out["first_read_refusals"] is None, "unknown, not nothing"
     assert health.ALERT.exists()
 
 

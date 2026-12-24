@@ -25,6 +25,7 @@ from services.quant_api.adapters.pipeline_runs import (
     read_healthcheck,
 )
 from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR, read_sessions
+from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -60,24 +61,34 @@ class DatasetSpec:
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
                 (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily",
-                "每个工作日 05:00 自动运行 scripts/catchup_supervisor.sh"),
+                "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh"),
     DatasetSpec("forward_scores", "前向打分", "下单",
                 (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
-                "每个工作日 15:30 自动运行 scripts/fresh_blind_daily.py"),
+                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py"),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
                 (("data/u0/pit/st_pit_evidence.parquet", "end_date"),), "daily",
-                "每个工作日 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
+                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
-                "每个工作日 05:00 自动运行 scripts/u0_pit_intervals.py halts"),
+                "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
+                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
+    DatasetSpec("eod_snapshot", "全市场收盘快照", "行情中断时的备用来源，连续 20 个交易日对账通过后才可用",
+                (("data/u0/eod_snapshots/published/*/manifest.json", "session"),), "daily",
+                "没有定时任务，收盘后手工运行 scripts/u0_eod_snapshot.py capture --allow-network。漏掉的一天补不回来"),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),), "reference",
                 "没有定时任务，手工运行 scripts/u0_pit_intervals.py dividends --allow-network"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
                 (("data/u0/security_master_manifest.json", "generated"),), "reference",
                 "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network"),
-    DatasetSpec("research_gold", "认证研究集 r29", "训练与回测",
+    DatasetSpec("share_capital", "股本变动", "市值与换手率",
+                (("data/u0/pit/share_capital/manifest.json", "end_date"),), "snapshot",
+                "止于隔离窗之前，不日更。重建：scripts/u0_share_capital.py"),
+    DatasetSpec("industry", "申万行业", "行业中性与行业上限",
+                (("data/u0/pit/industry_sw/manifest.json", "end_date"),), "snapshot",
+                "止于隔离窗之前，不日更。重建：scripts/u0_industry_sw.py"),
+    DatasetSpec("research_gold", "认证研究集 r29", "训练与回测（含执行面板）",
                 ((f"{CERTIFIED_DATASET.as_posix()}/dataset.parquet", "trade_date"),), "snapshot",
                 "不更新。重建会写到新目录：scripts/build_u0_full_universe_gold.py"),
 )
@@ -92,8 +103,9 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
      "先运行 ST 证据刷新，再补行情。", "/runtime?view=data"),
     (r"historical ST evidence does not (?:fully )?cover|names have no dated ST evidence", "st_evidence_behind",
      "ST 证据没有覆盖要补的交易日或股票，行情更新按设计拒绝写入。",
-     "运行 scripts/catchup_supervisor.sh：它先刷新 ST 证据，再补行情、打分和下单。"
-     "ST 证据要读深交所网站，网站拒绝本机时先等待，不要反复重试。", "/runtime?view=data"),
+     "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00）：它先刷新 ST 证据，再补行情、打分和下单。深交所网站读不到时，"
+     "它在当天最后一次尝试改用限时后备（configs/st_sz_backup.json）。不要手工反复重试，网站会因此继续拒绝本机。",
+     "/runtime?view=data"),
     (r"owns the staging dir", "data_backlog",
      "早上的补数任务到下午还没有结束，当天的行情没有补齐。",
      "等它结束：它最后会自动重新打分和下单。如果它已经不在运行，重新运行 scripts/catchup_supervisor.sh。", None),
@@ -181,6 +193,12 @@ _CHECK_LABELS = {
     "auto_remediation": "自动补数",
     "healthcheck": "健康检查自身",
 }
+#: Deadlines only the healthcheck knows: label, what happens afterwards, what to do.
+_DEADLINES: dict[str, tuple[str, str, str]] = {
+    "st_backup_ends": ("深市 ST 限时后备的最后一个交易日",
+                       "之后仍读不到深交所登记，三市都没有新行情，也没有盲测下单。",
+                       "在这之前恢复读取深交所登记；恢复不了，由项目所有者决定怎样继续。"),
+}
 #: Findings about one run, which the run's own record already states.
 _RUN_CHECKS = {"daily_run_recent", "daily_run", "orders"}
 
@@ -265,16 +283,16 @@ class OperationsHealthService:
     def _dataset(self, spec: DatasetSpec, moment: datetime, sessions: list[date]) -> dict[str, Any]:
         covered: date | None = None
         source = self.settings.runtime_root / spec.sources[0][0]
-        error = "产物不存在"
+        error, gap = "产物不存在", None
         for relative, date_field in spec.sources:
-            path = self.settings.runtime_root / relative
-            if not path.exists():
+            path = max(self.settings.runtime_root.glob(relative), default=None)
+            if path is None:
                 continue
             try:
                 ends = sorted(_ends_by_exchange(path, date_field) if spec.per_exchange else _ends(path, date_field))
                 found, newest = ends[0], ends[-1]  # a set is only as current as its oldest exchange
             except _NotCovered as exc:
-                error = str(exc)
+                error = gap = str(exc)
                 continue
             except (OSError, ValueError, KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
                 error = f"无法读取日期：{type(exc).__name__}"
@@ -294,17 +312,24 @@ class OperationsHealthService:
         }
         if covered is None:
             return {**row, "status": "unknown", "detail": error}
+        row.update(self._age(spec, behind))
+        if gap:  # an older or weaker source answers for what the first one lacks
+            row["detail"] = "；".join(filter(None, (row["detail"], f"{gap}，现在用的是备用来源")))
+        return row
+
+    @staticmethod
+    def _age(spec: DatasetSpec, behind: int | None) -> dict[str, Any]:
         if spec.cadence == "snapshot":
-            return {**row, "status": "snapshot", "detail": "认证快照，不日更"}
+            return {"status": "snapshot", "detail": "固定快照，不日更"}
         if behind is None:
-            return {**row, "status": "unknown", "detail": "交易日历不覆盖今天，无法判断应到日期"}
+            return {"status": "unknown", "detail": "交易日历不覆盖今天，无法判断应到日期"}
         if spec.cadence == "reference":
             if behind > _REFERENCE_MAX_SESSIONS:
-                return {**row, "status": "stale", "detail": f"已有 {behind} 个交易日没有刷新"}
-            return {**row, "status": "current", "detail": f"{behind} 个交易日前刷新" if behind else None}
+                return {"status": "stale", "detail": f"已有 {behind} 个交易日没有刷新"}
+            return {"status": "current", "detail": f"{behind} 个交易日前刷新" if behind else None}
         if behind > MAX_SESSIONS_BEHIND:
-            return {**row, "status": "late", "detail": f"落后 {behind} 个交易日"}
-        return {**row, "status": "current", "detail": f"还差最近 {behind} 个交易日，属于正常节奏" if behind else None}
+            return {"status": "late", "detail": f"落后 {behind} 个交易日"}
+        return {"status": "current", "detail": f"还差最近 {behind} 个交易日，属于正常节奏" if behind else None}
 
     # -- calendar and deadlines -------------------------------------------
 
@@ -333,8 +358,10 @@ class OperationsHealthService:
                 continue
             due = item["date"]
             left = sum(today < day <= due for day in sessions)
+            label, consequence, action = _DEADLINES.get(
+                item["id"], (item["id"], "由健康检查登记。", item["action"]))
             rows.append({
-                "id": item["id"], "label": item["id"], "consequence": "由健康检查登记。", "action": item["action"],
+                "id": item["id"], "label": label, "consequence": consequence, "action": action,
                 "sourcePath": self._relative(self.health_record), "status": _deadline_status(due, today, left),
                 "date": due.isoformat(), "daysLeft": (due - today).days, "sessionsLeft": left,
             })
@@ -378,7 +405,7 @@ def _findings(check: Healthcheck, latest: PipelineRun | None) -> list[dict[str, 
             "label": f"候选 {row['id'].removeprefix('candidate_')} 下单与成交" if candidate
             else _CHECK_LABELS.get(row["id"], row["title"]),
             "state": row["state"], "since": row["since"], "days": row["days"],
-            "details": [_finding(text) for text in row["detail"]],
+            "details": [in_words(text, _FINDINGS, _REGISTERS) for text in row["detail"]],
         })
     return rows
 
@@ -451,16 +478,6 @@ def _cause(runs: list[PipelineRun]) -> dict[str, Any] | None:
     }
 
 
-def _finding(text: str) -> dict[str, str]:
-    for pattern, wording in _FINDINGS:
-        match = re.search(pattern, text)
-        if match:
-            values = [f"{int(value):,}" if value.isdigit() else _REGISTERS.get(value, value)
-                      for value in match.groups()]
-            return {"text": wording.format(*values), "raw": text}
-    return {"text": text, "raw": text}
-
-
 def _action(text: str, path: str | None) -> dict[str, Any]:
     return {"text": text, "path": path}
 
@@ -499,7 +516,12 @@ def _ends(path: Path, date_field: str) -> list[date]:
         value: Any = json.loads(path.read_text(encoding="utf-8"))
         for key in date_field.split("."):
             value = value[int(key)] if isinstance(value, list) else value[key]
-        return [_as_date(day) for day in (value.values() if isinstance(value, dict) else [value])]
+        if not isinstance(value, dict):
+            return [_as_date(value)]
+        absent = [name for code, name in (("SSE", "沪市"), ("SZSE", "深市")) if code not in value]
+        if absent:
+            raise _NotCovered(f"交易所登记里没有{'、'.join(absent)}")
+        return [_as_date(day) for day in value.values()]
     metadata = pq.ParquetFile(path).metadata
     column = metadata.schema.names.index(date_field)
     latest: date | None = None

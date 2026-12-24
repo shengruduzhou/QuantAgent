@@ -106,6 +106,14 @@ def governance_status(request: Request) -> dict:
     return response(data, status="ready" if known else "partial")
 
 
+@router.get("/register")
+def register(request: Request) -> dict:
+    """What waits for the owner, what was decided, and what research has registered."""
+    data = services(request).register.view()
+    known = all(data[part] is not None for part in ("goal", "decisions", "questions", "deviations"))
+    return response(data, status="ready" if known else "partial")
+
+
 @router.get("/operations/health")
 def operations_health(request: Request) -> dict:
     return response(services(request).operations.view())

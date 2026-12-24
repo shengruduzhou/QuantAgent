@@ -52,7 +52,7 @@ CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
 
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "src"))
-from fresh_blind_status import read_ledger, verify_chain  # noqa: E402
+from fresh_blind_status import first_read_refusals, read_ledger, verify_chain  # noqa: E402
 
 
 def run_remediation(cmd: list[str], timeout_s: int, problems: list[str]) -> int | None:
@@ -241,17 +241,23 @@ def st_register_check(now=None) -> dict:
         pending, wrong = rule.with_status(journal, rule.UNCOMPARED), rule.wrong_rows(journal)
         calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
         read, late, present = manifest["szse_register_as_of"], pending, pending
-        if len(pending):
+        behind = sessions_behind(calendar, read, now)
+        enabled = record(REPO / "configs/st_sz_backup.json").get("enabled") is True
+        if len(pending) or (behind and enabled):
             newest = pd.read_parquet(max((PIT / "_st_announcements").glob("szse_register_*.parquet")),
                                      columns=["retrieved_at"])["retrieved_at"].iloc[0]
-            settled = rule.settled_session(newest, Calendar.from_dates(
-                calendar.loc[calendar["is_open"].astype(bool), "trade_date"]))
+            days = Calendar.from_dates(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])
+            settled = rule.settled_session(newest, days)
+        if len(pending):
             late, present = (pending[pending["trade_date"].le(settled)], pending[pending["trade_date"].gt(settled)])
         facts = {"last_read": read, "limit": rule.MAX_SESSIONS,
                  "backup_sessions": sorted(str(d.date()) for d in present["trade_date"].unique())
                  if len(present) else [], "uncompared_rows": len(late), "wrong_rows": len(wrong)}
-        if sessions_behind(calendar, read, now):
+        if behind:
             warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
+            if enabled and not len(wrong):
+                usable = days.sessions[days.sessions > settled][:rule.MAX_SESSIONS]
+                facts["backup_ends"] = str(min(usable[-1], rule.LAST_SESSION).date())
         if len(late):
             fail.append(f"ST_BACKUP_NOT_COMPARED {len(late)} rows up to {late['trade_date'].max().date()}, "
                         "which the last register read settles")
@@ -268,7 +274,7 @@ def st_register_check(now=None) -> dict:
         held = rule.uncorrected(PANEL, wrong)
         fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
                  for r in held.head(5).itertuples()]
-        if len(wrong) and not len(held) and record(REPO / "configs/st_sz_backup.json").get("enabled"):
+        if len(wrong) and not len(held) and enabled:
             warn.append(f"ST_BACKUP_ENDED {rule.REGISTRATION}: a new registration is needed")
     except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
         fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
@@ -327,9 +333,20 @@ def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     checks.append(check("fidelity_certificate", "Scoring fidelity certificate",
                         [] if cert_ok else ["FIDELITY_CERT_MISSING_OR_FAILING"]))
     calendar, deadline = calendar_check(today)
-    checks += [calendar, evidence_check(today), st_register_check(), eod_snapshot_check()]
-    facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok}
-    return checks, [deadline] if deadline else [], facts
+    register = st_register_check()
+    checks += [calendar, evidence_check(today), register, eod_snapshot_check()]
+    deadlines = [deadline] if deadline else []
+    if register["evidence"].get("backup_ends"):
+        deadlines.append({"id": "st_backup_ends", "date": register["evidence"]["backup_ends"],
+                          "action": "have the Shenzhen ST register read again, or ask the owner"})
+    try:
+        refusals = first_read_refusals(str(today))
+    except Exception as e:  # noqa: BLE001 - unknown is not "nothing forbids it"
+        log(f"the refusals of the first read are unknown: {type(e).__name__}: {str(e)[:160]}")
+        refusals = None
+    facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok,
+             "first_read_refusals": refusals}
+    return checks, deadlines, facts
 
 
 def with_history(checks: list[dict], previous: dict, today: date) -> list[dict]:
@@ -352,7 +369,8 @@ def with_history(checks: list[dict], previous: dict, today: date) -> list[dict]:
     return checks
 
 
-def write_health(checks: list[dict], deadlines: list[dict], now: datetime) -> dict:
+def write_health(checks: list[dict], deadlines: list[dict], now: datetime,
+                 first_read: list[str] | None = None) -> dict:
     try:
         previous = json.loads(HEALTH.read_text()) if HEALTH.exists() else {}
     except ValueError:
@@ -370,6 +388,8 @@ def write_health(checks: list[dict], deadlines: list[dict], now: datetime) -> di
         else str(now.date()),
         "checks": with_history(checks, previous, now.date()),
         "deadlines": deadlines,
+        # what still forbids the first read of the blinded test; null = could not be worked out
+        "first_read_refusals": first_read,
         "blinding": "operational status only; no candidate performance",
     }
     tmp = HEALTH.with_name(f".{HEALTH.name}.tmp-{os.getpid()}")
@@ -401,7 +421,7 @@ def main() -> int:
         checks, deadlines = [check("healthcheck", "Healthcheck itself", [
             f"HEALTHCHECK_CRASHED {type(e).__name__}: {str(e)[:200]}"])], []
         facts = {"chain_records": None}
-    payload = write_health(checks, deadlines, now)
+    payload = write_health(checks, deadlines, now, facts.get("first_read_refusals"))
     problems = [d for c in checks if c["status"] == "FAIL" for d in c["detail"]]
     warnings = [d for c in checks if c["status"] == "WARN" for d in c["detail"]]
     if warnings:

@@ -1,12 +1,15 @@
 """The go-live page's evidence: existence and gate fields only, unknown when a record is missing."""
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
 from services.quant_api.config import ApiSettings
-from services.quant_api.services.governance import GovernanceService, PerformanceLeakError
+from services.quant_api.adapters.utils import in_words
+from services.quant_api.services.governance import _REFUSALS, GovernanceService, PerformanceLeakError
 
 
 def _registry(settings: ApiSettings, **changes) -> None:
@@ -91,20 +94,38 @@ def test_an_unreadable_ledger_line_is_a_possible_access(quant_ui_settings, acces
     assert (shown["nonRoutineAccesses"], shown["possibleAccesses"]) == (certain, possible)
 
 
-def test_the_first_read_shows_the_current_panel_integrity(quant_ui_settings) -> None:
+def test_the_first_read_lists_what_still_forbids_it(quant_ui_settings) -> None:
+    """The page knew two of the conditions and called the rest a matter for a person."""
     from datetime import datetime, timezone
     now = datetime(2026, 12, 23, 1, tzinfo=timezone.utc)
     _registry(quant_ui_settings)
     service = GovernanceService(quant_ui_settings)
-    assert service.status(now)["blindTest"]["firstRead"]["panelIntegrity"] == "unknown"
+    assert service.status(now)["blindTest"]["firstRead"]["refusals"] is None
     check = {"id": "panel_integrity", "title": "Panel integrity", "status": "FAIL", "since": "2026-12-23",
              "consecutive_failures": 1, "detail": ["PANEL_VENDOR_EMPTY_NO_EVIDENCE 4"]}
     (quant_ui_settings.runtime_root / "paper/fresh_blind/health.json").write_text(json.dumps({
         "schema_version": "fresh_health/1", "generated_at": "2026-12-22T18:30:00+09:00",
-        "stale_after": "2026-12-23T19:00:00+09:00", "overall": "FAIL", "checks": [check], "deadlines": []}))
-    assert service.status(now)["blindTest"]["firstRead"]["panelIntegrity"] == "failed"
+        "stale_after": "2026-12-23T19:00:00+09:00", "overall": "FAIL", "checks": [check], "deadlines": [],
+        "first_read_refusals": ["the panel holds 119 of 120 sessions since 2026-05-19", "a new condition"]}))
+    shown = service.status(now)["blindTest"]["firstRead"]
+    assert [row["text"] for row in shown["refusals"]] == ["窗口里只有 119 个交易日，要求 120 个", "a new condition"]
+    assert shown["checkedAt"].startswith("2026-12-22T18:30")
     overdue = datetime(2026, 12, 24, tzinfo=timezone.utc)
-    assert service.status(overdue)["blindTest"]["firstRead"]["panelIntegrity"] == "unknown"
+    assert service.status(overdue)["blindTest"]["firstRead"]["refusals"] is None
+
+
+def test_every_condition_of_the_first_read_has_words_here() -> None:
+    source = (Path(__file__).resolve().parents[2] / "scripts/fresh_blind_status.py").read_text(encoding="utf-8")
+    check = next(node for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.FunctionDef) and node.name == "first_read_refusals")
+    holds = next(node.value for node in ast.walk(check) if isinstance(node, ast.Assign)
+                 and getattr(node.targets[0], "id", None) == "holds")
+    assert len(holds.keys) >= 13
+    lines = ["".join(part.value if isinstance(part, ast.Constant) else "7" for part in getattr(key, "values", [key]))
+             for key in holds.keys]
+    lines += ["the first eligible date is unknown", "the last run was never",
+              "logged evaluations that may touch the period: unknown"]
+    assert [line for line in lines if in_words(line, _REFUSALS)["text"] == line] == []
 
 
 def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:

@@ -15,12 +15,33 @@ from typing import Any
 
 from quantagent.safety.readiness_tiers import FULL_UNIVERSE_RESEARCH_READY
 from services.quant_api.adapters.pipeline_runs import read_healthcheck
+from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 
 _REGISTRY = Path("paper/fresh_blind/shadow_day_registry.json")
 _CERTIFICATE = Path("paper/fresh_blind/shadow_test_certificate.json")
 _HEALTH = Path("paper/fresh_blind/health.json")
 _EVALS = Path("configs/preregistered_evals.json")
+
+#: What scripts/fresh_blind_status.py::first_read_refusals may say, in the reader's words.
+_REFUSALS: tuple[tuple[str, str], ...] = (
+    (r"^the first eligible date is unknown", "不知道登记的最早可读日期"),
+    (r"^the first eligible date is (\S+)", "登记的最早可读日期是 {0}"),
+    (r"^the panel holds (\d+) of (\d+) sessions", "窗口里只有 {0} 个交易日，要求 {1} 个"),
+    (r"^the panel integrity of the last run is", "最近一次运行时，窗口内的数据还不完整"),
+    (r"^no decisions of (.+) in the last run", "最近一次运行没有 {0} 的选股结果"),
+    (r"^the last run was never", "还没有任何一次运行"),
+    (r"^the last run was (\S+)", "最近一次运行是 {0}，已经太旧"),
+    (r"^S4 was not replayed", "最近一次运行之后，S4 还没有重放"),
+    (r"^S4 cannot be replayed", "S4 还不能重放"),
+    (r"^the replay of S4 does not exclude", "S4 的重放没有排除退市整理期股票"),
+    (r"^frozen predictions missing or changed", "冻结的预测文件缺失，或者被改动过"),
+    (r"^the ledger chain is broken", "账本哈希链断开"),
+    (r"^(\d+) ledger records are not daily runs", "账本里有 {0} 条不是每日运行的记录，结果可能已经被看过"),
+    (r"^logged evaluations .* unknown$", "评估登记读不到，不知道盲测窗口有没有被看过"),
+    (r"^logged evaluations .* (\d+)$", "有 {0} 次登记在案的评估可能碰过盲测窗口"),
+    (r"^(\d+) rows of the Shenzhen ST backup", "还有 {0} 行深市 ST 后备数据没有与深交所登记核对"),
+)
 
 # The records are performance-free by construction; this stops a later change to
 # one of them from reaching the UI. Word boundaries keep "unavailable" legal.
@@ -53,8 +74,7 @@ class GovernanceService:
         if record is None:
             return {"status": "unknown", "reason": "有效交易日登记缺失或读不出来", "sourcePath": source}
         health = read_healthcheck(self.runtime / _HEALTH, now)
-        integrity = "unknown" if health.status == "unknown" else next(
-            (check["state"] for check in health.checks if check["id"] == "panel_integrity"), "unknown")
+        refusals = None if health.status == "unknown" else health.first_read_refusals
         rules = (_read(self.settings.project_root / _EVALS) or {}).get("first_read_eligibility") or {}
         accesses = record.get("unblind_or_nonroutine_accesses")
         # A ledger line nobody can read may have been the record of an early unblinding.
@@ -73,7 +93,9 @@ class GovernanceService:
             "scoringCertificatePasses": record.get("fidelity_certificate_passes"),
             "nonRoutineAccesses": None if unreadable is None else len(accesses) - len(unreadable),
             "possibleAccesses": _count(unreadable),
-            "firstRead": {"requiredSessions": rules.get("min_fresh_trading_days"), "panelIntegrity": integrity,
+            "firstRead": {"requiredSessions": rules.get("min_fresh_trading_days"),
+                          "refusals": None if refusals is None else [in_words(text, _REFUSALS) for text in refusals],
+                          "checkedAt": health.generated_at.isoformat() if health.generated_at else None,
                           "sourcePath": _EVALS.as_posix()},
             "sourcePath": source,
         }

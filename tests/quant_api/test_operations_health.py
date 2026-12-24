@@ -430,7 +430,8 @@ def test_orders_from_a_run_with_a_failed_stage_do_not_end_an_outage(service: Ope
     assert pipeline["outage"] == {"since": "2026-12-21", "runs": 2, "unreadableRuns": 0,
                                   "lastCompletedRun": "2026-12-18"}
     assert (pipeline["cause"]["code"], pipeline["cause"]["stage"]) == ("st_evidence_behind", "data")
-    assert "scripts/catchup_supervisor.sh" in pipeline["nextAction"]["text"]
+    advice = pipeline["nextAction"]["text"]
+    assert "scripts/catchup_supervisor.sh" in advice and "configs/st_sz_backup.json" in advice
 
 
 def test_per_candidate_failures_are_merged_without_candidate_results(service: OperationsHealthService) -> None:
@@ -506,6 +507,10 @@ def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(servic
         (pit / folder).mkdir()
         (pit / folder / "suspension_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert halts() == ("2026-12-18", "suspension_exchange")
+    # the weaker table answers for Shenzhen, and the row has to say so
+    (pit / "suspension_exchange/suspension_manifest.json").write_text('{"last_read": {"SSE": "2026-12-21"}}')
+    assert halts() == ("2026-12-17", "suspension_fresh")
+    assert "交易所登记里没有深市" in _dataset(service, "halt_evidence")["detail"]
     (pit / "suspension_exchange/suspension_manifest.json").unlink()
     assert halts() == ("2026-12-17", "suspension_fresh")
 
@@ -557,6 +562,28 @@ def test_a_deadline_only_the_healthcheck_knows_is_shown(service: OperationsHealt
     rows = service.view(NOW)["deadlines"]
     assert [(row["id"], row["status"], row["sessionsLeft"]) for row in rows] == [
         ("trading_calendar", "urgent", 7), ("vendor_contract", "urgent", 2)]
+
+
+def test_the_last_session_of_the_st_backup_is_a_deadline_in_words(service: OperationsHealthService) -> None:
+    _healthcheck(service, deadlines=[{"id": "st_backup_ends", "date": "2026-12-24", "action": "raw"}])
+    row = service.view(NOW)["deadlines"][1]
+    assert (row["status"], row["sessionsLeft"], row["date"]) == ("urgent", 2, "2026-12-24")
+    assert "raw" not in json.dumps(row) and "三市都没有新行情" in row["consequence"]
+
+
+def test_the_newest_closing_snapshot_counts(service: OperationsHealthService) -> None:
+    for day in ("2026-12-18", "2026-12-21"):
+        path = service.settings.runtime_root / f"data/u0/eod_snapshots/published/{day}/manifest.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"session": day}))
+    row = _dataset(service, "eod_snapshot")
+    assert (row["coveredThrough"], row["sessionsBehind"], row["status"]) == ("2026-12-21", 1, "current")
+
+
+def test_every_clock_time_names_its_zone(service: OperationsHealthService) -> None:
+    """The schedule runs on Japan time; "05:00" alone was read as the wrong hour."""
+    timed = [item["updatedBy"] for item in service.view(NOW)["datasets"] if re.search(r"\d\d:\d\d", item["updatedBy"])]
+    assert len(timed) >= 4 and all("北京时间" in text for text in timed)
 
 
 def test_each_dataset_names_a_script_that_exists(service) -> None:

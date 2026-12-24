@@ -134,6 +134,8 @@ class Healthcheck:
     last_without_failures: str | None = None
     checks: tuple[dict[str, Any], ...] = ()
     deadlines: tuple[dict[str, Any], ...] = ()
+    #: What still forbids the first read of the blinded test; None = the record does not say.
+    first_read_refusals: tuple[str, ...] | None = None
 
 
 def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
@@ -157,13 +159,15 @@ def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
         deadlines = tuple({"id": row["id"], "date": date.fromisoformat(row["date"]), "action": row["action"]}
                           for row in record["deadlines"])
         states = {_CHECK_STATES[record["overall"]], *(row["state"] for row in checks)}
+        refusals = record.get("first_read_refusals")
+        refusals = None if refusals is None else tuple(str(text) for text in refusals)
     except (KeyError, TypeError, ValueError) as exc:
         return Healthcheck("unknown", f"健康检查记录的字段缺失或无法识别（{type(exc).__name__}: {exc}）")
     if not checks:
         return Healthcheck("unknown", "健康检查记录里没有任何检查")
     status = next(state for state in ("failed", "warning", "ok") if state in states)
     return Healthcheck("unknown" if reason else status, reason, generated_at,
-                       record.get("last_without_failures"), checks, deadlines)
+                       record.get("last_without_failures"), checks, deadlines, refusals)
 
 
 def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:

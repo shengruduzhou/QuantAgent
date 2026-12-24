@@ -61,6 +61,10 @@ POLL_SECONDS = 1.0
 RESOURCE_SAMPLE_SECONDS = 5.0
 
 
+#: scripts/catchup_supervisor.sh holds it for as long as it runs.
+_PRICE_UPDATE_LOCK = Path("paper/fresh_blind/.catchup_supervisor.lock")
+
+
 def _declared_output_path(
     settings: ApiSettings,
     value: str | Path,
@@ -384,6 +388,16 @@ def _live_process(job: JobRecord) -> tuple[int, int | None]:
         if pid and process_is_alive(pid, start_ticks):
             return pid, start_ticks
     raise ValueError("任务的进程已经结束，结果马上会显示出来。")
+
+
+def _is_locked(path: Path) -> bool:
+    """Whether a process holds ``path``. Read from the kernel's table: trying the lock would
+    make the price update, which does not wait for it, give up if it started just then."""
+    try:
+        inode, table = path.stat().st_ino, Path("/proc/locks").read_text(encoding="ascii")
+    except OSError:
+        return False
+    return any(line.split()[-3].endswith(f":{inode}") for line in table.splitlines())
 
 
 def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
@@ -744,6 +758,8 @@ class JobManager:
             required = trigger_key is None or parameters.get(trigger_key) is True
             if required and parameters.get(control_key) is not True:
                 raise ValueError(f"{control_key} must be explicitly confirmed")
+        if "tickflow" in spec.get("credential_providers", ()) and _is_locked(self.settings.runtime_root / _PRICE_UPDATE_LOCK):
+            raise ValueError("早上的行情更新还在用 TickFlow，它每分钟只有 10 次请求。等更新结束再试。")
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
 
