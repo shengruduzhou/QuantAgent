@@ -39,7 +39,7 @@ import shutil
 import sys
 import time
 from datetime import datetime, timezone
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
@@ -278,6 +278,13 @@ def _sha256(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _installed(package: str) -> str:
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return "not installed"
+
+
 def frozen_inputs() -> dict[str, str | None]:
     """The owner's ``decision`` to score with the frozen files, and one short ``id`` for all of them; a changed file stops."""
     record = json.loads(FROZEN.read_text(encoding="utf-8"))
@@ -297,7 +304,7 @@ def scored_with() -> dict[str, str]:
     if changed := [path.name for path in code if path.stat().st_mtime > STARTED]:
         raise SystemExit(f"{changed} changed while the check was running; run it again")
     return (dict(sorted((path.relative_to(ROOT).as_posix(), _sha256(path)) for path in code))
-            | {f"package {name}": version(name) for name in ("numpy", "pandas", "torch")}
+            | {f"package {name}": _installed(name) for name in ("numpy", "pandas", "torch")}
             | {"frozen inputs": frozen_inputs()["id"]})
 
 
@@ -307,7 +314,7 @@ def changed_since(certificate: dict) -> list[str]:
         if name == "frozen inputs":
             return frozen_inputs()["id"]
         if name.startswith("package "):
-            return version(name.removeprefix("package "))
+            return _installed(name.removeprefix("package "))
         return _sha256(ROOT / name) if (ROOT / name).is_file() else None
     then = certificate.get("holds_for") or {"no list of what it holds for": ""}
     return [name for name, value in then.items() if now(name) != value]

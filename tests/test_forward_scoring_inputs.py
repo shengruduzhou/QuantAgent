@@ -198,6 +198,7 @@ def test_the_certificate_holds_only_for_the_code_packages_and_inputs_it_lists(sc
     assert scorer.changed_since({"holds_for": listed}) == []
     frozen.register("two")
     assert scorer.changed_since({"holds_for": {**listed, "package numpy": "1.0"}}) == ["package numpy", "frozen inputs"]
+    assert scorer.changed_since({"holds_for": {"package no-longer-here": "1.0"}}) == ["package no-longer-here"]
     assert scorer.changed_since({"passes": True})                           # the certificate of July
 
     monkeypatch.setattr(scorer, "ROOT", tmp_path)
