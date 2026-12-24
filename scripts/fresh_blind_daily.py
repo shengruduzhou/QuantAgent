@@ -4,9 +4,10 @@
 Modular daily workflow for the frozen candidates S1-S4:
   1. update PIT market data (catchup_panel_chunked.py)
   2. validate data freshness (panel max date == last exchange trading day)
-  3. score sleeves with the frozen v8.9 checkpoints (REQUIRES a passing
-     fidelity certificate at runtime/reports/h028/forward_fidelity_certificate.json;
-     otherwise records PENDING_P6 and fails closed — never a silent downgrade)
+  3. score sleeves with the frozen v8.9 checkpoints (REQUIRES the owner's decision
+     in configs/fresh_scoring_inputs.json and a passing fidelity certificate at
+     runtime/reports/h028/forward_fidelity_certificate.json, issued for the code
+     as it is; otherwise nothing is scored)
   4. rebuild candidate books deterministically from window start (stateless
      recompute of EMA/min-hold/regime state on accumulated forward scores)
   5. risk gates + order/fill simulation (corrected strict sim)
@@ -31,6 +32,7 @@ import hashlib
 import json
 import os
 import resource
+import shutil
 import subprocess
 import sys
 import time
@@ -173,7 +175,8 @@ def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFram
 
 FRESH_START = pd.Timestamp("2026-05-19")
 RESCORE_FROM = "2026-05-08"
-SCORE_BUDGET_S = 7200
+#: One scorer run takes four to six minutes; a daily run needs up to two, within the chain's four hours.
+SCORE_BUDGET_S = 3600
 
 
 def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
@@ -240,8 +243,9 @@ def step_suspension_refresh(dry: bool) -> dict:
 
 
 TOPUP_BUDGET_S = 1800
-#: Step statuses that make a daily run unhealthy (PARTIAL = incomplete evidence).
-FAILED_STATUSES = ("FAILED", "STALE", "INCOMPLETE", "PARTIAL")
+#: Step statuses that make a daily run unhealthy (PARTIAL = incomplete evidence). BLOCKED_UPSTREAM
+#: is not among them: the step that blocks the others has one of these itself.
+FAILED_STATUSES = ("FAILED", "STALE", "INCOMPLETE", "PARTIAL", "FIDELITY_CERT_FAILED")
 
 
 def step_update_data(dry: bool) -> dict:
@@ -309,32 +313,90 @@ def step_freshness(now=None) -> dict:
     return out
 
 
+def run_scorer(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(REPO / "scripts/forward_daily_inference.py"), "--device", "cuda", "--allow-network", *args],
+        capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+
+
 def step_score(rescore: bool = False) -> dict:
-    """Score the sessions the panel gained, or with ``rescore`` the whole window again."""
-    if not CERT.exists():
-        return {"status": "PENDING_P6_V89_FORWARD_PORT",
-                "detail": "no passing fidelity certificate; scoring fails closed. "
-                          "Fallback sanctioned by FRESH_HOLDOUT_FREEZE_MANIFEST: "
-                          "batch-score at read time once fidelity >=0.99 is certified."}
-    cert = json.loads(CERT.read_text())
-    if not cert.get("passes"):
-        return {"status": "FIDELITY_CERT_FAILED", "cert": {"passes": False}}
+    """Score the sessions the panel gained, or with ``rescore`` the whole window again.
+
+    Only with the owner's decision on the frozen inputs (D-F7) and a certificate that the scorer
+    reproduces the golden window (rank correlation of at least 0.99, never relaxed). It holds for
+    the code, packages and inputs it was issued for; when one has changed, or the last check did not
+    pass, the check runs again first. A rescore that was asked for and did not succeed is still due:
+    until one does, every run scores the whole window.
+    """
+    sys.path.insert(0, str(REPO / "scripts"))
+    import forward_daily_inference as scorer
     outputs = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
-    if rescore:                                  # the scorer adds to the files it finds
-        for path in outputs:
-            path.unlink(missing_ok=True)
+    due = ROOT / "daily" / "rescore_due"
+    out: dict = {}
+
+    def failed(message: str) -> dict:
+        return {"status": "FAILED", "error": message[:400], **out}
+
+    def last_line(r: subprocess.CompletedProcess) -> str:
+        return ((r.stderr.strip() or r.stdout.strip()).splitlines() or [f"exit code {r.returncode}"])[-1]
     try:
-        r = subprocess.run(
-            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
-             "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
-             "--warmup-days", "420", "--device", "cuda",
-             "--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
-             *(["--start", RESCORE_FROM] if rescore else [])],
-            capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+        if rescore and not due.exists():
+            due.parent.mkdir(parents=True, exist_ok=True)
+            due.write_text(f"asked for {datetime.now().isoformat(timespec='seconds')}\n")
+        rescore = due.exists()
+        frozen = scorer.frozen_inputs()
+        if not frozen["enabled"]:
+            return failed(f"scoring input not decided: {scorer.FROZEN.name} has no decision of the project owner (D-F7)")
+        out["inputs"] = frozen["id"]
+        cert = json.loads(CERT.read_text()) if CERT.exists() else {}
+        changed = scorer.changed_since(cert)
+        if changed or cert.get("passes") is not True:
+            r = run_scorer("--validate", "--certificate", str(CERT))
+            if r.returncode not in (0, 3):           # 3: the check ran and did not pass
+                return failed(f"no new fidelity certificate ({changed[:3] or 'the last one did not pass'}): {last_line(r)}")
+            cert = json.loads(CERT.read_text())
+            out["certificate_renewed_after"] = changed[:5] or ["a check that did not pass"]
+        out["certificate"] = sha(CERT.read_bytes())
+        if cert.get("passes") is not True or scorer.changed_since(cert):
+            return {"status": "FIDELITY_CERT_FAILED", **out}
+        # the scorer adds to the files it finds; a rescore replaces them, but only once it has succeeded
+        targets = [path.with_name(f"rescored_{path.name}") for path in outputs] if rescore else outputs
+        if rescore:
+            for path in targets:
+                path.unlink(missing_ok=True)
+        r = run_scorer("--output", str(targets[0]), "--sleeve-scores-output", str(targets[1]),
+                       *(["--start", RESCORE_FROM] if rescore else []))
+        if r.returncode:
+            return failed(last_line(r))
+        if rescore:
+            other = any(scorer.inputs_of(path) not in (None, frozen["id"]) for path in outputs)
+            out["kept_old_scores"] = replace_scores(outputs, targets, keep=other)
+            due.unlink()
     except subprocess.TimeoutExpired:
-        return {"status": "FAILED", "note": f"scoring exceeded {SCORE_BUDGET_S}s"}
-    return {"status": "OK" if r.returncode == 0 else "FAILED",
-            "returncode": r.returncode, "tail": (r.stdout[-200:] + r.stderr[-150:]).strip()}
+        return failed(f"scoring exceeded {SCORE_BUDGET_S}s")
+    except SystemExit as exc:                        # the scorer's own words: an input is gone or has changed
+        return failed(str(exc))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:   # a damaged registration or certificate
+        return failed(f"scoring stopped: {exc!r}")
+    return {"status": "OK", "tail": r.stdout[-200:].strip(), **out}
+
+
+def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> dict | None:
+    """Put the ``new`` score files in the place of the ``old``.
+
+    The old ones are kept if they were made with other inputs: the final verdict reports the result with them
+    too (D-F7). Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
+    """
+    archive = ROOT / "daily" / "scores_with_other_inputs"
+    if keep:
+        folder = archive / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        folder.mkdir(parents=True)
+        for path in filter(Path.exists, old):
+            shutil.copy2(path, folder)
+    # the blend last: the next run goes on after its last session
+    for path, fresh in zip(reversed(old), reversed(new), strict=True):
+        os.replace(fresh, path)
+    return {path.relative_to(archive).as_posix(): sha(path.read_bytes()) for path in sorted(archive.glob("*/*"))} or None
 
 
 def holdings_in_effect(book: pd.DataFrame, trade_dates: list) -> pd.Series:
@@ -594,6 +656,10 @@ def main() -> int:
         "run_date": today,
         "data_status": steps["data"]["status"],
         "prediction_status": steps["scoring"]["status"],
+        "scoring_inputs": steps["scoring"].get("inputs"),
+        "fidelity_certificate": steps["scoring"].get("certificate"),
+        "certificate_renewed_after": steps["scoring"].get("certificate_renewed_after"),
+        "kept_old_scores": steps["scoring"].get("kept_old_scores"),
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
         "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},

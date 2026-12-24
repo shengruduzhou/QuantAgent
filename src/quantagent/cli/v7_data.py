@@ -14,6 +14,7 @@ from quantagent.cli._utils import (
     merge_symbols,
     parse_csv_tuple,
     read_frame,
+    refuse_existing,
 )
 
 
@@ -377,6 +378,7 @@ def build_training_dataset_v7(
         if output_path is not None
         else default_v7_lake_root() / "gold" / "training_dataset" / "training_dataset.parquet"
     )
+    refuse_existing(resolved_output)
     config = V7TrainingDatasetConfig(
         market_panel_path=str(market_panel_path),
         labels_path=str(labels_path),
@@ -625,6 +627,7 @@ def stream_build_training_dataset_v7(
     from quantagent.data import label_contract
     from quantagent.data.dataset_builder import V7TrainingDatasetConfig, build_v7_training_dataset_artifact
 
+    refuse_existing(output_path)
     # Per-batch failures are logged and skipped below, so check the label clock
     # once up front: an unstamped file must stop the build, not skip every batch.
     label_contract.require_label_convention(
@@ -639,8 +642,6 @@ def stream_build_training_dataset_v7(
     del universe_df; gc.collect()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if output_path.exists():
-        output_path.unlink()  # avoid stale parquet
 
     typer.echo(json_dump({
         "status": "starting",

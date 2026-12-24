@@ -36,7 +36,7 @@
 | 08:00 | `scripts/coverage_guard.sh` | 等 06:00 链结束；重取 6 只核对末日成交量，若是收盘前取的则删去该日并整窗重打分；健康检查 | 正常运行 |
 | 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 起连续 97 个运行日没有盲测下单（至 11-24 `BLOCKED_UPSTREAM`，11-25 → 12-22 `orders=FAILED`；原因与修复见 HISTORY Cycle 32–33）；现状看 `health.json` |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
-| 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | 运行，但数据源限流时复用缓存；health check 偶发崩溃 |
+| 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | **数据停在旧日期**：东财接口本机不可达，概念板块一直复用 2026-06-30 的文件，概念强度停在 2026-11-30，记录却仍写 `concept_board_ok: true`（ROADMAP P2） |
 | 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | FAIL 写 `ALERT.txt`，全部检查写 `health.json`（见下） |
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
@@ -61,12 +61,23 @@
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
-`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`eod_snapshot`；补救运行过时另有
+`panel_integrity`、`fidelity_certificate`、`trading_calendar`、`exchange_evidence`、`st_register`、`eod_snapshot`；补救运行过时另有
 `auto_remediation`；检查自身崩溃时只有一条 `healthcheck`。
 
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
   记录，连续多少个运行日不是 OK。其余检查按健康检查运行过的天数计（一天跑多次算一次），首次记录之前的
   失败不可知，从首次记录起算。WARN 也计入。
+- `fidelity_certificate`：打分程序在 2025-06-02 → 08-29 重算的分数须与训练时存下的一致（合成与三个 sleeve 的日内秩相关中位数各 ≥ 0.99），
+  102 个输入也逐项与训练时的核对。通过不等于持仓相同：这段时间每日前 10 名与存下的合成分数相同的占 79%。
+  证书列出它所适用的代码、包版本与冻结的输入；代码改变后，下一次 `fresh_blind_daily.py` 先重新检验（约 4 分钟），不通过就不打分。
+  手工检验：`scripts/forward_daily_inference.py --validate --device cuda --allow-network`；旧证书按哈希改名保留，账本逐日记下所用的证书。
+- 打分的输入：冻结的模型、公式、存下的分数登记在 `configs/fresh_scoring_inputs.json`（哈希与项目所有者的决定）；文件改变或没有决定就不打分。
+  检验还需要训练数据 `training_dataset_alpha181_exec_v89_plus7clean.parquet`（8.5 GB）；清理数据时保留，否则代码一改变就不能再打分。
+  每行分数带输入的编号，编号不同的分数不能相加，只能用 `fresh_blind_daily.py --rescore` 整窗重算；新分数算成后才替换旧的，
+  编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。
+  整窗重算没有成功时留下 `daily/rescore_due`，此后每次运行都重算整窗，成功后自动删除。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
+  由打分程序从新浪取，文件丢失会自动重建；取来的与已存的不同，或缺一个交易日，就停止打分，文件不变。
+  新浪改了旧收盘价时，先用另一个来源查明哪个对：已存的对，不要删行（删了会把新浪的错值存进去），用另一个来源补上缺的交易日并写明来源；新浪的对，先登记为协议偏离，再改文件并整窗重算。
 - `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
 - `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。
@@ -74,6 +85,24 @@
 - `exchange_evidence`：登记 > 4 天未完整读取 WARN，> 10 天 FAIL，从未读取 WARN；最近一次读取失败或被拒绝至少 WARN，
   天数从生效表的那次读取算起，不从被拒绝的读取算起。
 - `trading_calendar`：另外，日历 manifest 缺失或为空至少 WARN（否则来源冲突会看不见）。
+
+- `st_register`：深市 ST 登记落后于已公布交易日 WARN；后备在用 WARN（写明第几日 / 上限 10）；后备被拒绝、
+  已有登记读取而未核对、已发布的行不再生效、台账与生效行数不符（含台账丢失）、面板里仍有核对出的错行 FAIL；
+  已停用而开关仍开 WARN。
+
+**深市 ST 登记的限时后备（ENG_ST33，2026-12-24 起启用）。** 规则见 DATA.md “ST / 风险警示证据”一节。
+- 开关：`configs/st_sz_backup.json`，`enabled` 为 true 且 `decision` 写明决定（谁、何时）才生效；经提交并入 main。
+  `decision` 写入 `status.json` 与 `st_manifest_v2.json`。撤回：`enabled` 改回 false 并提交，再运行
+  `u0_st_sz_backup.py begin`（不要在 06:00 任务运行时；或等下一次刷新）撤下后备行。已写入面板的行情保留；
+  发布过后备行时，健康检查保持 FAIL，直到登记恢复并核对完。
+- 运行：06:00 链照常每半小时问一次登记；全部失败后再做最后一次刷新，此时才允许用后备。开启后留出 25 分钟给它，
+  仍在 `ST_DEADLINE` 前结束。
+- 每次刷新先运行 `u0_st_sz_backup.py begin`：撤下前一天的后备行，恢复最后一次完整读取的表；并记下已存的公告编号，
+  供当天核对有无减少（关闭时也记，不影响其他步骤）。所以拒绝、中断或关闭之后，生效的总是最后一次完整读取的表。
+- 结果写 `runtime/data/u0/pit/_st_sz_backup/status.json`，拒绝时逐条列出原因。
+  同目录的 `journal.parquet`、`last_read/`、`notices_seen.json` 不得手工删除：缺台账或公告记录即拒绝。
+- 登记恢复后自动逐行核对（`status.json` 为 `NOT_COMPARED` 时表示有行没有可比状态，先查明再继续）。有不同：证据表已按登记更正；面板用
+  `scripts/u0_st_sz_backup.py correct-panel --output <新文件>` 写出更正后的副本，审阅后在 06:00 链之外人工替换并重打分。
 
 **面板过期的口径。** 只数交易日（`calendar_notices.sessions_behind`）：缺 1 个已发布交易日正常，缺 2 个起
 runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的口径判定：Cycle 33 起按交易日，此前的记录仍按 4 个

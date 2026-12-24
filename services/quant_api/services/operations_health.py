@@ -103,9 +103,14 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
     (r"scoring exceeded|NO_SLEEVE_SCORES|NO_FRESH_SCORES", "no_scores",
      "没有可用的新分数，所以没有下单。",
      "确认 GPU 没有被别的任务占用，再运行 scripts/fresh_blind_daily.py --rescore，它会重新打分和下单。", None),
-    (r"FIDELITY_CERT_FAILED|PENDING_P6_V89_FORWARD_PORT", "scoring_certificate",
-     "打分一致性证书缺失或没有通过，按设计不打分，也就没有下单。",
-     "先看 runtime/reports/h028/forward_fidelity_certificate.json。打分重新通过一致性检验后才能恢复，不要绕过它。", None),
+    (r"scoring input (?:missing|refused|changed|not decided)", "scoring_input",
+     "打分缺一项输入，或者有输入与登记的不同，按设计不打分，也就没有下单。",
+     "看下面的错误原文：缺沪深300收盘价时，下一次运行会自动再取；冻结的模型、公式文件（登记在 configs/fresh_scoring_inputs.json）"
+     "变了就恢复原文件，不要改登记；写着 not decided 时，等项目所有者决定是否用补全的输入重新打分。", None),
+    (r"FIDELITY_CERT_FAILED|no new fidelity certificate", "scoring_certificate",
+     "打分程序没有通过一致性检验，按设计不打分，也就没有下单。",
+     "先看 runtime/reports/h028/forward_fidelity_certificate.json 和当日日志。代码改变后会自动重新检验；"
+     "重新通过后才能恢复，不要绕过它。", None),
     (r"has no attribute|Column not found|ImportError|ModuleNotFoundError|NameError|TypeError", "code_error",
      "流水线代码出错，不是数据问题。",
      "查看当日日志，修复代码后重跑。", None),
@@ -147,6 +152,16 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"EOD_SNAPSHOT_MISSING (\S+): no run left a record", "{0} 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
     (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照没有采用，过后补不回来。拒绝理由：{1}"),
     (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
+    (r"SZSE_REGISTER_NOT_READ since (\S+)", "{0} 之后还没有读到深交所的 ST 登记"),
+    (r"ST_BACKUP_IN_USE (\d+) of (\d+) sessions", "深市 ST 状态暂时来自限时后备，已用 {0} 个交易日，上限 {1} 个"),
+    (r"ST_BACKUP_NOT_IN_FORCE (\d+)", "后备发布过的 {0} 行已经撤下，还没有与深交所登记核对"),
+    (r"ST_BACKUP_NOT_COMPARED (\d+) rows up to (\S+),", "截至 {1} 的 {0} 行后备数据还没有核对，深交所登记已经读到这些交易日"),
+    (r"ST_BACKUP_JOURNAL holds (\d+) of the (\d+)", "后备的台账只有 {0} 行，生效的有 {1} 行"),
+    (r"ST_BACKUP_REFUSED (.+)", "后备没有采用。理由：{0}"),
+    (r"ST_BACKUP_READ_INCOMPLETE (.+)", "新读到的深交所登记不完整，后备数据还不能核对：{0}"),
+    (r"ST_BACKUP_WRONG_ROW (\S+) (\S+) still in the panel", "{0} 在 {1} 的 ST 状态与深交所登记不同，面板里还没有更正"),
+    (r"ST_BACKUP_ENDED", "后备发布过错误的行，已经永久停用，但开关还开着"),
+    (r"ST_REGISTER_UNKNOWN (\w+)", "不知道深市 ST 登记和后备的状态（{0}）"),
 )
 
 _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记",
@@ -162,6 +177,7 @@ _CHECK_LABELS = {
     "trading_calendar": "交易日历",
     "exchange_evidence": "交易所停复牌与退市登记",
     "eod_snapshot": "全市场收盘快照",
+    "st_register": "深市 ST 登记",
     "auto_remediation": "自动补数",
     "healthcheck": "健康检查自身",
 }

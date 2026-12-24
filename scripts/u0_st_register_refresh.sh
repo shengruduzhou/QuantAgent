@@ -25,12 +25,26 @@ echo "=== ST register refresh start $(date -Is) end=$END ==="
 # and nobody knows whether an earlier one already holds that day's new listings.
 while [ "$(TZ=Asia/Shanghai date +%H%M)" = 0500 ]; do sleep 5; done
 $PY scripts/u0_st_forward.py snapshot || echo "WARN: instrument snapshot failed; no new anchor today"
+# Backup rows (ENG_ST33) are in force for one day only: they leave the table here, whatever
+# happens below, and come back if `publish` finds every condition to hold today as well.
+$PY scripts/u0_st_sz_backup.py begin || echo "WARN: ST backup: begin failed; publish will refuse"
 $PY scripts/u0_st_announcements.py crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py keyword-crawl --cache "$C" --end "$END" || exit 75
 $PY scripts/u0_st_announcements.py pdf --cache "$C" || exit 75
-$PY scripts/u0_st_announcements.py refresh-szse --cache "$C" || exit 75
+backup=0
+if ! $PY scripts/u0_st_announcements.py refresh-szse --cache "$C"; then
+    # ENG_ST33: only on the supervisor's last attempt, and only while switched on
+    [ "${ST_SZ_BACKUP:-0}" = 1 ] || exit 75
+    backup=1
+fi
 $PY scripts/u0_st_announcements.py build --cache "$C"
 $PY scripts/u0_st_forward.py company-names --mode production \
     || echo "WARN: some company name lists failed; older lists are used"
-$PY scripts/u0_st_forward.py publish
+if [ $backup = 1 ]; then
+    $PY scripts/u0_st_sz_backup.py publish     # a refused condition leaves the table as it was
+else
+    $PY scripts/u0_st_forward.py publish
+    $PY scripts/u0_st_sz_backup.py reconcile \
+        || echo "WARN: backup rows were not compared with the register; see the health record"
+fi
 echo "=== ST register refresh end $(date -Is) ==="

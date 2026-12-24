@@ -685,7 +685,11 @@ def _apply_corporate_actions(
     used = [column for column in _CORPORATE_ACTION_FIELDS if column in day_market.columns]
     rows = day_market.loc[day_market["symbol"].astype(str).isin(held), used]
     for row in rows.to_dict("records"):
-        if bool(row.get("delisting_writeoff") or False):
+        # neither "nothing happened" nor "worth nothing" may be assumed of a value that is not there
+        for name in ("delisting_writeoff", "ca_cash_per_share", "ca_share_ratio"):
+            if name in row and (pd.isna(row[name]) or not math.isfinite(row[name])):
+                raise ValueError(f"{name} is missing for the held {row['symbol']} on {execution_date}")
+        if bool(row.get("delisting_writeoff", False)):
             symbol = str(row["symbol"])
             position = held[symbol]
             shares = int(position.available_shares) + int(position.frozen_shares)
@@ -700,10 +704,8 @@ def _apply_corporate_actions(
                 "written_off_value": shares * close,
             })
             continue
-        cash_per_share = float(row.get("ca_cash_per_share") or 0.0)
-        share_ratio = float(row.get("ca_share_ratio") or 0.0)
-        if not (math.isfinite(cash_per_share) and math.isfinite(share_ratio)):
-            continue
+        cash_per_share = float(row.get("ca_cash_per_share", 0.0))
+        share_ratio = float(row.get("ca_share_ratio", 0.0))
         if cash_per_share == 0.0 and share_ratio == 0.0:
             continue
         symbol = str(row["symbol"])

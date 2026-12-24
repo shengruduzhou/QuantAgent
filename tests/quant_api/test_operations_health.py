@@ -290,8 +290,9 @@ def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             codes |= set(re.findall(r"^[A-Z]+(?:_[A-Z]+)+(?=[ :]|$)", node.value))
     assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECK_LABELS)
-    known = {word for pattern, _ in _FINDINGS for word in re.findall(r"[A-Z]+(?:_[A-Z]+)+", pattern)}
-    assert "EOD_SNAPSHOT_MISSING" in codes
+    # a pattern has to name the whole code; READ_INCOMPLETE is written behind the prefix ST_BACKUP_
+    known = {code for code in codes for pattern, _ in _FINDINGS if re.search(rf"{code}(?![A-Z_])", pattern)}
+    assert {"EOD_SNAPSHOT_MISSING", "READ_INCOMPLETE"} <= codes
     assert codes - known == {"AUTO_REMEDIATION"}, "this one goes to the log only"
 
 
@@ -370,13 +371,20 @@ NOT_ORDERED = {"order_generation_status": "BLOCKED_UPSTREAM", "fill_status": "BL
      "degraded", "data_backlog", "catch-up supervisor owns the staging dir"),
     ({"data_status": "FAILED", "data": {"tail": "refusing catch-up: 1212 of 3647 names have no dated ST evidence"}},
      "failed", "st_evidence_behind", "refusing catch-up: 1212 of 3647 names have no dated ST evidence"),
-    ({"prediction_status": "FAILED", "scoring": {"note": "scoring exceeded 7200s"}, **NOT_ORDERED},
-     "failed", "no_scores", "scoring exceeded 7200s"),
+    ({"prediction_status": "FAILED", "scoring": {"error": "scoring exceeded 3600s"}, **NOT_ORDERED},
+     "failed", "no_scores", "scoring exceeded 3600s"),
     # No text at all: the runner's own word is the only lead.
     ({"order_generation_status": "NO_FRESH_SCORES", "fill_status": "NO_FRESH_SCORES"},
      "failed", "no_scores", "NO_FRESH_SCORES"),
     ({"prediction_status": "FIDELITY_CERT_FAILED", **NOT_ORDERED},
      "failed", "scoring_certificate", "FIDELITY_CERT_FAILED"),
+    ({"prediction_status": "FAILED", "scoring": {"error": "no new fidelity certificate after a change of ['x']: exit code 1"},
+      **NOT_ORDERED}, "failed", "scoring_certificate", "no new fidelity certificate after a change of ['x']: exit code 1"),
+    *(({"prediction_status": "FAILED", "scoring": {"error": error}, **NOT_ORDERED}, "failed", "scoring_input", error) for error in (
+        "scoring input not decided: fresh_scoring_inputs.json has no decision of the project owner (D-F7)",
+        "scoring input changed: runtime/model.pt is missing, fresh_scoring_inputs.json says 0123",
+        "scoring input refused: Sina's CSI 300 closes differ from the stored ones",
+        "no new fidelity certificate after a change of ['x']: scoring input missing: Sina has no CSI 300 close for 2026-12-22")),
     ({"prediction_status": "FAILED", **NOT_ORDERED}, "failed", "unclassified", "FAILED"),
 ])
 def test_the_cause_says_what_stopped_the_run(

@@ -358,6 +358,7 @@ class JobRecord:
 
 #: The file system allows 255; a command adds its own endings, such as ``.manifest.json``.
 MAX_NAME_BYTES = 200
+MAX_PATH_BYTES = 3900
 #: The supervisor is gone and the command it started still runs.
 ORPHAN_MESSAGE = "监督进程已消失，但训练进程仍在运行，已直接接管"
 CANCELLED_MESSAGE = "cancelled by operator"
@@ -1442,7 +1443,9 @@ class JobManager:
                     if not any(runtime / home in path.parents for home in spec["output_homes"]):
                         homes = " 或 ".join(f"runtime/{home}" for home in spec["output_homes"])
                         raise ValueError(f"这个任务的结果只能放在 {homes} 里的新位置。")
-                    if any(len(os.fsencode(part)) > MAX_NAME_BYTES for part in path.parts):
+                    if len(os.fsencode(path)) > MAX_PATH_BYTES or any(
+                        len(os.fsencode(part)) > MAX_NAME_BYTES for part in path.parts
+                    ):
                         raise ValueError("输出位置的名字太长，请换一个短一些的。")
                 else:
                     path = input_path(self.settings, value)

@@ -36,6 +36,8 @@ ROOT = REPO / "runtime/paper/fresh_blind"
 LEDGER = ROOT / "append_only_ledger.jsonl"
 DAILY = ROOT / "daily"
 CERT = REPO / "runtime/reports/h028/forward_fidelity_certificate.json"
+#: The certificate in force on every day whose ledger record names none (before D-F7).
+FIRST_CERTIFICATE = "37193bb82a47756b55dffcf7c8e27e08dcca717069e0a55fd90d2a6bd50ac764"
 PANEL = REPO / "runtime/data/v7/silver/market_panel/market_panel.parquet"
 # H-031: any entry here (or any non-daily_run ledger record) is proof the blind
 # key/ciphertext was touched before the formal first read → invalidates the run.
@@ -146,8 +148,6 @@ def build() -> dict:
             reasons.append(f"stale_panel_lag={lag}d")
         if pcov is not None and pcov < 0.93:
             reasons.append(f"partial_cross_section_ratio={pcov}")
-        if not cert_ok:
-            reasons.append("fidelity_certificate_not_passing")
         if not auth.get("schema_hash"):
             reasons.append("no_schema_hash")
         if len(wh) < 3:
@@ -176,7 +176,7 @@ def build() -> dict:
             "fill_status": auth.get("fill_status"),
             "failed_job_count": auth.get("failed_job_count"),
             "schema_hash": auth.get("schema_hash"),
-            "certificate_hash": (cert_hash or "")[:16],
+            "certificate_hash": (auth.get("fidelity_certificate") or FIRST_CERTIFICATE)[:16],
             "S1_weights_hash": (wh.get("S1") or {}).get("weights_hash", ""),
             "S2_weights_hash": (wh.get("S2") or {}).get("weights_hash", ""),
             "S3_weights_hash": (wh.get("S3") or {}).get("weights_hash", ""),
@@ -234,7 +234,7 @@ def write_certificate(reg: dict) -> None:
         "dates": valid,
         "authoritative_record_ids": [days[d]["authoritative_record_id"] for d in valid],
         "schema_hashes": sorted({days[d]["schema_hash"] for d in valid}),
-        "fidelity_certificate_sha256": reg["certificate_sha256"],
+        "fidelity_certificates": sorted({days[d]["certificate_hash"] for d in valid}),
         "file_completeness": {d: {"orders": days[d]["order_files_present"],
                                   "fills": days[d]["fill_files_present"],
                                   "encrypted": days[d]["encrypted_files_present"]} for d in valid},

@@ -40,6 +40,12 @@ def default_target_weights_root() -> Path:
     return quant_paths().target_weights
 
 
+def refuse_existing(dataset: Path) -> None:
+    """Models and results name the dataset they were built from by its path: never replace one in passing."""
+    if dataset.exists():
+        raise typer.BadParameter(f"{dataset} exists already; choose another path or remove it yourself first")
+
+
 def json_dump(value: object) -> str:
     """Serialise mixed objects (dataclasses, paths, pandas) to JSON."""
 
