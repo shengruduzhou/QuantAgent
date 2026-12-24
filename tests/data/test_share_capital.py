@@ -10,9 +10,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError
 from quantagent.data.ashare.http import FetchOutcome
-from quantagent.data.ashare.share_capital import (
-    COLUMNS, MAX_PAGE_BYTES, ShareCapitalError, fetch_window, normalise, shares_asof)
+from quantagent.data.ashare.share_capital import COLUMNS, fetch_window, normalise, shares_asof
 
 
 def test_share_records_are_used_only_once_public():
@@ -61,11 +61,11 @@ def test_records_come_from_the_vendors_host_and_have_a_size_limit(tmp_path, monk
 
     def refused(client, start, stop):
         seen.append(client)
-        raise ShareCapitalError("refused")
+        raise DatacenterError("refused")
     monkeypatch.setattr(script, "fetch_window", refused)
     monkeypatch.setattr(sys, "argv", ["u0_share_capital.py", "--allow-network", "--end", "2025-08-29",
                                       "--out", str(tmp_path / "x")])
-    with pytest.raises(ShareCapitalError):
+    with pytest.raises(DatacenterError):
         script.main()
     assert not seen[0].follow_redirects and seen[0].max_bytes == MAX_PAGE_BYTES
     assert not (tmp_path / "x").exists()
@@ -89,7 +89,7 @@ def _page(rows, pages=1, count=None):
 def test_an_empty_year_or_a_page_served_twice_is_refused():
     a, b = ("A.SZ", "2010-01-04"), ("B.SZ", "2010-01-04")
     assert len(fetch_window(_Vendor(_page([a], 2, 2), _page([b], 2, 2)), "2010-01-01", "2010-12-31")) == 2
-    with pytest.raises(ShareCapitalError, match="duplicate"):
+    with pytest.raises(DatacenterError, match="duplicate"):
         fetch_window(_Vendor(_page([a], 2, 2), _page([a], 2, 2)), "2010-01-01", "2010-12-31")
-    with pytest.raises(ShareCapitalError, match="返回数据为空"):
+    with pytest.raises(DatacenterError, match="返回数据为空"):
         fetch_window(_Vendor({"result": None, "message": "返回数据为空"}), "2010-01-01", "2010-12-31")
