@@ -10,7 +10,7 @@ import pandas as pd
 
 from quantagent.data.ashare.contracts import QUALITY_OK, SourceBoundary
 
-from quantagent.config.paths import quant_paths
+from quantagent.config.paths import quant_paths, refuse_live_panel
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.akshare_calendar import load_akshare_research_calendar
@@ -61,7 +61,10 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
             ),
         }
     resolved_root = Path(config.output_root) if config.output_root else quant_paths().data_root / "v7"
-    lake = v7_lake_paths(resolved_root).ensure()
+    lake = v7_lake_paths(resolved_root)
+    resolved_output = Path(config.output_path) if config.output_path else lake.silver_market_panel / "market_panel.parquet"
+    refuse_live_panel(resolved_output)
+    lake.ensure()
     heuristic_range = resolve_akshare_market_fetch_range(
         start_date=config.start_date,
         end_date=config.end_date,
@@ -74,11 +77,6 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
     calendar_meta = calendar_evidence.metadata
     calendar_warnings = calendar_evidence.warnings
     resolved_range = _snap_range_to_calendar(heuristic_range, research_calendar)
-    resolved_output = (
-        Path(config.output_path)
-        if config.output_path
-        else lake.silver_market_panel / "market_panel.parquet"
-    )
     request = ProviderRequest(
         start_date=resolved_range.start_date,
         end_date=resolved_range.end_date,

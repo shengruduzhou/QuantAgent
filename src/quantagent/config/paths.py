@@ -132,10 +132,22 @@ def quant_paths(
     )
 
 
+def refuse_live_panel(output: str | os.PathLike[str]) -> None:
+    """Stop a panel builder from replacing the panel of the blinded forward test.
+
+    Only the daily update and its repair scripts change that file. The builders default
+    to the same place, so one run by hand would swap it for a panel of another source.
+    """
+    live = quant_paths().data_root / "v7" / "silver" / "market_panel" / "market_panel.parquet"
+    if live.exists() and Path(output).resolve() == live.resolve():
+        raise ValueError(f"{live} is the panel of the blinded forward test, kept by the daily update; write elsewhere")
+
+
 __all__ = [
     "DEFAULT_QUANT_HOME_ENV",
     "DEFAULT_DATA_ROOT_ENV",
     "QuantPaths",
     "quant_paths",
+    "refuse_live_panel",
     "resolve_quant_home",
 ]
