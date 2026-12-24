@@ -3,7 +3,7 @@ import type { Tone } from "../operations/labels";
 import { ScrollTable } from "../workbench/parts";
 import { t } from "../../i18n";
 
-const STATUS: Record<QuestionStatus, { label: string; tone: Tone }> = {
+export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
   preparing: { label: t("准备中"), tone: "neutral" },
   registered: { label: t("已登记，未运行"), tone: "neutral" },
   running: { label: t("进行中"), tone: "neutral" },
@@ -27,7 +27,7 @@ export function ResearchQuestions(): JSX.Element {
             {questions.map((item) => (
               <tr key={item.id}>
                 <td><strong>{item.question}</strong><small>{t("{0}，{1}", item.kind === "edge" ? t("收益") : t("工程"), item.id)}</small></td>
-                <td><span className="atlas-chip" data-tone={STATUS[item.status].tone}>{STATUS[item.status].label}</span></td>
+                <td><span className="atlas-chip" data-tone={QUESTION[item.status].tone}>{QUESTION[item.status].label}</span></td>
                 <td>{item.result ?? t("还没有结果")}{item.registration ? <small><code>{item.registration}</code></small> : null}</td>
               </tr>
             ))}

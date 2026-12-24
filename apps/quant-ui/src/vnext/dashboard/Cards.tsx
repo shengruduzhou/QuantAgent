@@ -1,0 +1,133 @@
+import { CheckCircle, CircleNotch, Clock, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import type { ReactNode } from "react";
+import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
+import { describeReason } from "../../api/paperAccount";
+import type { ApiResponse, CouncilRoster, JobSummary } from "../../api/types";
+import { commandName, isActive, jobProgress, jobStatus } from "../../domain/jobs";
+import { useApi } from "../../hooks/useApi";
+import { usePaperAccount } from "../../hooks/usePaperAccount";
+import { t } from "../../i18n";
+import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
+import { accountBlockers, killSwitchView } from "../paper/accountState";
+import { Panel } from "./Panel";
+
+const Waiting = ({ pending, error, what }: { pending: boolean; error: Error | null; what: string }): JSX.Element =>
+  <p className="ops-body" role={error ? "alert" : "status"}>{pending ? t("正在读取。") : t("读不到{0}：{1}", what, error?.message ?? t("响应不完整"))}</p>;
+
+const JOB_STATE: Record<ScheduledJob["state"], { label: string; tone: string; icon: ReactNode }> = {
+  running: { label: t("运行中"), tone: "primary", icon: <CircleNotch size={14} className="spin" aria-hidden="true" /> },
+  ran: { label: t("已运行"), tone: "success", icon: <CheckCircle size={14} weight="fill" aria-hidden="true" /> },
+  starting: { label: t("正在启动"), tone: "neutral", icon: <Clock size={14} aria-hidden="true" /> },
+  missed: { label: t("没有运行"), tone: "danger", icon: <WarningCircle size={14} weight="fill" aria-hidden="true" /> },
+};
+
+/** What runs by itself on weekdays, and whether the last start left a trace. */
+export function Schedule(): JSX.Element {
+  const query = useSchedule();
+  const jobs = query.data?.data;
+  return (
+    <Panel id="schedule" title={t("定时任务")} note={t("工作日，北京时间")}>
+      {!jobs ? <Waiting pending={query.isPending} error={query.error} what={t("定时任务")} /> : (
+        <ol className="ops-schedule">
+          {jobs.map((job) => {
+            const state = JOB_STATE[job.state];
+            return (
+              <li key={job.id} title={t("依据 {0}", job.tracePath)}>
+                <time>{job.at}</time>
+                <div><strong>{job.title}</strong><small>{job.purpose}</small></div>
+                <span className="ops-state" data-tone={state.tone}>{state.icon}{state.label}<small>{job.lastRunAt ? job.lastRunAt.slice(5, 16).replace("T", " ") : t("从未")}</small></span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <p className="ops-foot">{t("“已运行”只说明启动过。结果看上面的流水线。")}</p>
+    </Panel>
+  );
+}
+
+export function PaperCard(): JSX.Element {
+  const query = usePaperAccount();
+  const account = query.isError ? undefined : query.data?.data;
+  const risk = account?.riskState;
+  const kill = killSwitchView(risk);
+  const blockers = account && risk ? accountBlockers(account) : [];
+  return (
+    <Panel id="paper" title={t("纸面账户")} rail={risk && !blockers.length ? undefined : "warning"} link={["/paper", t("打开")]}>
+      {!risk ? <Waiting pending={query.isPending} error={query.error} what={t("纸面账户")} /> : (
+        <>
+          <dl className="ops-figures" data-columns="2">
+            <div><dt>{t("净值（元）")}</dt><dd>{risk.nav === null ? <span title={risk.reasons.nav}>{t("未测量")}</span> : formatNumber(risk.nav, 0)}</dd></div>
+            <div><dt>{t("持仓")}</dt><dd>{t("{0} 只", Object.keys(account?.positions ?? {}).length)}</dd></div>
+            <div><dt>{t("回撤 / 上限")}</dt><dd>{risk.drawdownFromPeak === null ? <span title={describeReason(risk.reasons.drawdownFromPeak) ?? undefined}>{t("未测量")}</span> : formatPercent(risk.drawdownFromPeak, 1)} / {risk.limits?.max_drawdown == null ? t("未配置") : formatPercent(risk.limits.max_drawdown, 0)}</dd></div>
+            <div><dt>{t("风控")}</dt><dd><span className="ops-state" data-tone={kill.tone}>{kill.label}</span></dd></div>
+          </dl>
+          {blockers.map((blocker) => <p className="ops-body" key={blocker.text}>{blocker.text}</p>)}
+        </>
+      )}
+      <p className="ops-foot">{t("下单接口自己的账户，与盲测的候选组合无关。")}</p>
+    </Panel>
+  );
+}
+
+export function RecentRuns(): JSX.Element {
+  const query = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const jobs = query.isError ? undefined : query.data?.data;
+  const shown = [...(jobs ?? [])].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 5);
+  return (
+    <Panel id="jobs" title={t("最近的任务")} link={["/runs", t("全部")]}>
+      {!jobs ? <Waiting pending={query.isPending} error={query.error} what={t("任务列表")} /> : shown.length ? (
+        <ul className="ops-list">
+          {shown.map((job) => {
+            const state = jobStatus(job.status);
+            return (
+              <li key={job.id}>
+                <div><strong>{commandName(job.commandId)}</strong><small>{isActive(job) ? [job.stages?.at(-1)?.label, jobProgress(job)].filter(Boolean).join(" · ") || t("运行中") : job.failure?.title ?? chinaTime(job.finishedAt ?? job.createdAt)}</small></div>
+                <span className="ops-state" data-tone={state.tone}>{state.label}</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="ops-body">{t("还没有任务。在策略实验室发起一次研究。")}</p>}
+    </Panel>
+  );
+}
+
+/** The independent agents that review every strategy before it may move on. */
+export function CouncilCard(): JSX.Element {
+  const query = useApi<CouncilRoster>(["council-roster"], "/council/roster");
+  const roster = (query.data as ApiResponse<CouncilRoster> | undefined)?.data;
+  return (
+    <Panel id="council" title={t("决策议事会的智能体")} note={roster?.roles ? (roster.roles.every((role) => role.veto) ? t("{0} 个，都有否决权", roster.roles.length) : t("{0} 个，{1} 个有否决权", roster.roles.length, roster.roles.filter((role) => role.veto).length)) : null} link={["/council", t("打开议事会")]}>
+      {!roster?.roles ? <Waiting pending={query.isPending} error={query.error} what={t("决策议事会")} /> : (
+        <ul className="ops-agents">
+          {roster.roles.map((role) => <li key={role.id} title={role.veto ? t("可以否决：{0}", role.vetoScope) : undefined}><ShieldCheck size={15} aria-hidden="true" /><div><strong>{role.label}</strong><small>{role.domain}</small></div></li>)}
+        </ul>
+      )}
+      <p className="ops-foot">{t("每个智能体按固定规则独立检查一个领域，并写出依据。缺少证据记为未知，不算通过。")}</p>
+    </Panel>
+  );
+}
+
+function Meter({ label, share, text }: { label: string; share: number | null; text: string }): JSX.Element {
+  return <li><span>{label}</span><i className="ops-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share * 100)} data-tone={share !== null && share > 0.9 ? "warning" : undefined}><i style={{ width: `${(share ?? 0) * 100}%` }} /></i><strong>{text}</strong></li>;
+}
+
+export function Machine(): JSX.Element {
+  const query = useMachineLoad();
+  const load = query.data?.data;
+  const part = (value: number | null | undefined): number | null => (value == null ? null : value / 100);
+  const text = (value: number | null | undefined): string => (value == null ? t("未知") : `${formatNumber(value, 0)}%`);
+  return (
+    <Panel id="machine" title={t("本机负载")}>
+      {!load ? <Waiting pending={query.isPending} error={query.error} what={t("本机负载")} /> : (
+        <ul className="ops-meters">
+          <Meter label={t("处理器")} share={part(load.cpuPercent)} text={text(load.cpuPercent)} />
+          <Meter label={t("内存")} share={part(load.memoryPercent)} text={text(load.memoryPercent)} />
+          {(load.gpus ?? []).map((gpu) => <Meter key={gpu.index} label={t("显存")} share={gpu.memoryTotalMiB ? gpu.memoryUsedMiB / gpu.memoryTotalMiB : null} text={`${formatNumber(gpu.memoryUsedMiB / 1024, 1)} / ${formatNumber(gpu.memoryTotalMiB / 1024, 0)} GiB`} />)}
+          <Meter label={t("磁盘")} share={load.diskFreeBytes != null && load.diskTotalBytes ? 1 - load.diskFreeBytes / load.diskTotalBytes : null} text={load.diskFreeBytes == null ? t("未知") : t("剩 {0}", formatBytes(load.diskFreeBytes))} />
+        </ul>
+      )}
+    </Panel>
+  );
+}

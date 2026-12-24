@@ -1,0 +1,116 @@
+import type { EChartsOption } from "echarts";
+import { useMemo, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
+import { useMarketDay, type MarketDay, type MarketSession } from "../../api/dashboard";
+import { EChart } from "../../components/EChart";
+import { t } from "../../i18n";
+import { formatAmount, formatCompact, formatNumber } from "../../utils/format";
+import { useVNextChartPalette, type VNextChartPalette } from "../theme";
+import { Panel } from "./Panel";
+
+/** A median move of this size gets the full colour. */
+const FULL_HEAT = 0.04;
+const UP = t("上涨家数");
+const DOWN = t("下跌家数");
+const VALUE = t("成交额（元）");
+
+const signed = (value: number | null, digits = 2): string =>
+  value === null ? "—" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${formatNumber(Math.abs(value) * 100, digits)}%`;
+const direction = (value: number | null): "up" | "down" | "flat" => (!value ? "flat" : value > 0 ? "up" : "down");
+const known = (value: number | null): string => (value === null ? t("未知") : formatNumber(value, 0));
+
+function breadthOption(sessions: MarketSession[], palette: VNextChartPalette): EChartsOption {
+  const dates = sessions.map((day) => day.date);
+  const axis = { type: "category" as const, data: dates, axisTick: { show: false } };
+  return {
+    animation: false,
+    legend: { top: 0, left: 0, itemWidth: 10, itemHeight: 10, data: [UP, DOWN] },
+    grid: [{ left: 48, right: 8, top: 30, height: 150 }, { left: 48, right: 8, top: 212, height: 52 }],
+    axisPointer: { link: [{ xAxisIndex: "all" }] },
+    tooltip: {
+      trigger: "axis", axisPointer: { type: "shadow" },
+      formatter: (points: unknown) => {
+        const day = sessions[(points as Array<{ dataIndex: number }>)[0]?.dataIndex ?? 0];
+        return [day.date, t("上涨 {0}，下跌 {1}，平盘 {2}", day.up, day.down, day.flat), t("涨停 {0}，跌停 {1}", known(day.limitUp), known(day.limitDown)),
+          t("涨跌幅中位数 {0}", signed(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))].join("<br>");
+      },
+    },
+    xAxis: [{ ...axis, gridIndex: 0, axisLabel: { show: false } }, { ...axis, gridIndex: 1, axisLabel: { formatter: (date: string) => date.slice(5) } }],
+    yAxis: [
+      { type: "value", gridIndex: 0, splitNumber: 4, axisLabel: { formatter: (value: number) => formatNumber(Math.abs(value), 0) } },
+      { type: "value", gridIndex: 1, splitNumber: 1, axisLabel: { formatter: (value: number) => formatCompact(value) } },
+    ],
+    series: [
+      { name: UP, type: "bar", stack: "breadth", barCategoryGap: "28%", itemStyle: { color: palette.positive, borderRadius: [2, 2, 0, 0] }, data: sessions.map((day) => day.up) },
+      { name: DOWN, type: "bar", stack: "breadth", itemStyle: { color: palette.negative, borderRadius: [0, 0, 2, 2] }, data: sessions.map((day) => -day.down) },
+      { name: VALUE, type: "bar", xAxisIndex: 1, yAxisIndex: 1, barCategoryGap: "28%", itemStyle: { color: palette.primary, borderRadius: [2, 2, 0, 0] }, data: sessions.map((day) => day.valueTraded) },
+    ],
+  };
+}
+
+function Figures({ day, before }: { day: MarketSession; before: MarketSession | undefined }): JSX.Element {
+  const change = day.valueTraded !== null && before?.valueTraded ? day.valueTraded / before.valueTraded - 1 : null;
+  return (
+    <dl className="ops-figures">
+      <div><dt>{t("上涨 / 下跌")}</dt><dd><span data-market="up">{formatNumber(day.up, 0)}</span> / <span data-market="down">{formatNumber(day.down, 0)}</span></dd></div>
+      <div><dt>{t("涨停 / 跌停")}</dt><dd><span data-market="up">{known(day.limitUp)}</span> / <span data-market="down">{known(day.limitDown)}</span></dd></div>
+      <div><dt>{t("涨跌幅中位数")}</dt><dd data-market={direction(day.median)}>{signed(day.median)}</dd></div>
+      <div><dt>{t("成交额（元）")}</dt><dd>{formatAmount(day.valueTraded)}{change === null ? null : <small>{t("比前一日 {0}", signed(change, 1))}</small>}</dd></div>
+    </dl>
+  );
+}
+
+function Industries({ industries }: { industries: MarketDay["industries"] }): JSX.Element {
+  if (!industries) return <p>{t("读不到行业分类，不显示行业涨跌。")}</p>;
+  return (
+    <ul className="ops-heat" aria-label={t("各行业涨跌幅中位数")}>
+      {industries.rows.map((row) => (
+        <li key={row.name} data-market={direction(row.median)} style={{ "--heat": Math.min(Math.abs(row.median ?? 0) / FULL_HEAT, 1) } as CSSProperties}
+          title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.name, row.stocks, row.up, formatAmount(row.valueTraded))}>
+          <span>{row.name}</span><strong>{signed(row.median)}</strong>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What all tracked stocks did. It says nothing about any strategy, so the blinded test stays blind. */
+export function MarketToday(): JSX.Element {
+  const query = useMarketDay();
+  const palette = useVNextChartPalette();
+  const day = query.data?.data;
+  const option = useMemo(() => breadthOption(day?.sessions ?? [], palette), [day, palette]);
+  const latest = day?.sessions?.at(-1);
+  if (!day || !latest) {
+    return <Panel id="market" title={t("市场")}><p className="ops-body">{query.isPending ? t("正在读取。") : query.error ? t("读不到市场概况：{0}", query.error.message) : t("本机没有日行情面板，无法计算市场概况。")}</p></Panel>;
+  }
+  return (
+    <Panel id="market" title={t("市场")} note={t("{0} · 每日跟踪的 {1} 只股票", day.date, formatNumber(latest.stocks, 0))} link={["/market-intelligence", t("市场情报")]}>
+      <Figures day={latest} before={day.sessions.at(-2)} />
+      <div className="ops-market">
+        <EChart option={option} className="ops-breadth" ariaLabel={t("最近 {0} 个交易日每天的上涨家数、下跌家数和成交额", day.sessions.length)} />
+        <div>
+          <h3>{t("行业涨跌幅中位数")}</h3>
+          <Industries industries={day.industries} />
+        </div>
+      </div>
+      <details className="ops-more">
+        <summary>{t("成交额最大的 {0} 只股票", day.mostTraded.length)}</summary>
+        <div className="atlas-scroll-x" tabIndex={0} role="group" aria-label={t("成交额最大的股票")}>
+          <table className="atlas-grid">
+            <thead><tr><th scope="col">{t("股票")}</th><th scope="col" className="num">{t("收盘价")}</th><th scope="col" className="num">{t("涨跌幅")}</th><th scope="col" className="num">{t("成交额（元）")}</th></tr></thead>
+            <tbody>
+              {day.mostTraded.map((row) => (
+                <tr key={row.symbol}>
+                  <th scope="row"><Link to={`/stock-replay?symbol=${row.symbol}`}>{row.name ?? row.symbol}</Link> <code>{row.symbol}</code></th>
+                  <td className="num">{formatNumber(row.close)}</td><td className="num" data-market={direction(row.change)}>{signed(row.change)}</td><td className="num">{formatAmount(row.valueTraded)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p className="ops-foot">{t("价格不复权，除权当天算作下跌。行业按申万一级分类。")} <code>{day.sourcePath}</code></p>
+    </Panel>
+  );
+}

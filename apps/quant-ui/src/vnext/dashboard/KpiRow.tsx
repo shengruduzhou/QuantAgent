@@ -1,0 +1,53 @@
+import { Link } from "react-router-dom";
+import { useMachineLoad } from "../../api/dashboard";
+import { useRegister } from "../../api/register";
+import { useApi } from "../../hooks/useApi";
+import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
+import { usePaperAccount } from "../../hooks/usePaperAccount";
+import { t } from "../../i18n";
+import { formatBytes, formatNumber } from "../../utils/format";
+import type { GovernanceStatus } from "../governance/GovernancePage";
+import { DATASET, type Tone } from "../operations/labels";
+
+interface Tile { label: string; value: string | null; note: string; tone?: Tone; to: string; /** 0 to 1 */ progress?: number }
+
+const UNKNOWN = t("未知");
+
+/** Six numbers to start the day with. A number nobody measured reads 未知, never 0. */
+export function KpiRow({ operations }: { operations: OperationsHealthView }): JSX.Element {
+  const governance = useApi<GovernanceStatus>(["governance"], "/governance/status").data?.data?.blindTest;
+  const register = useRegister().data?.data;
+  const paper = usePaperAccount();
+  const account = paper.isError ? undefined : paper.data?.data;
+  const load = useMachineLoad().data?.data;
+  const prices = operations.health?.datasets.find((item) => item.id === "market_panel");
+  const blind = governance?.status === "ready" ? governance : null;
+  const needed = blind?.firstRead.requiredSessions ?? null;
+  const best = register?.questions?.find((question) => question.excess);
+  const goal = register?.goal?.excessPoints;
+  const open = register?.decisions?.open.length ?? null;
+  const nav = account?.riskState?.nav ?? null;
+  const gpu = load?.gpus?.[0];
+  const tiles: Tile[] = [
+    { label: t("行情截至"), value: prices?.coveredThrough ?? null, note: prices ? (prices.sessionsBehind ? t("落后 {0} 个交易日", prices.sessionsBehind) : DATASET[prices.status].label) : UNKNOWN, tone: prices ? DATASET[prices.status].tone : "warning", to: "/runtime" },
+    { label: t("盲测有效交易日"), value: blind?.validDays == null ? null : needed ? `${blind.validDays} / ${needed}` : String(blind.validDays), note: t("够数之后才谈揭盲"), progress: blind?.validDays != null && needed ? blind.validDays / needed : undefined, to: "/governance" },
+    { label: t("年化超额（百分点）"), value: best?.excess ? `${best.excess.point > 0 ? "+" : ""}${formatNumber(best.excess.point)}` : null, note: best && goal ? t("目标 {0}，还不能证明有优势", goal) : UNKNOWN, tone: "warning", to: "/runs" },
+    { label: t("纸面账户净值（元）"), value: nav === null ? null : formatNumber(nav, 0), note: account ? t("持仓 {0} 只", Object.keys(account.positions ?? {}).length) : UNKNOWN, to: "/paper" },
+    { label: t("等你决定"), value: open === null ? null : t("{0} 项", open), note: open === null ? UNKNOWN : open ? t("在对话里答复") : t("没有待办"), tone: open ? "warning" : undefined, to: "/governance" },
+    { label: t("可用磁盘"), value: load?.diskFreeBytes == null ? null : formatBytes(load.diskFreeBytes), note: gpu ? t("显卡负载 {0}%", formatNumber(gpu.utilizationPercent, 0)) : t("没有读到显卡"), progress: load?.diskFreeBytes != null && load.diskTotalBytes ? 1 - load.diskFreeBytes / load.diskTotalBytes : undefined, to: "/runtime?view=cleanup" },
+  ];
+  return (
+    <ul className="ops-kpis" aria-label={t("今天的六个数字")}>
+      {tiles.map((tile) => (
+        <li key={tile.label}>
+          <Link to={tile.to}>
+            <span>{tile.label}</span>
+            <strong data-unknown={tile.value === null || undefined}>{tile.value ?? UNKNOWN}</strong>
+            {tile.progress === undefined ? null : <i className="ops-meter" aria-hidden="true"><i style={{ width: `${Math.min(tile.progress, 1) * 100}%` }} /></i>}
+            <small data-tone={tile.tone}>{tile.note}</small>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}

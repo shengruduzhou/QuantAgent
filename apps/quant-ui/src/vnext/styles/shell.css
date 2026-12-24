@@ -98,7 +98,7 @@
 
 .vnext-module-link {
   min-width: 0;
-  min-height: 41px;
+  min-height: 34px;
   flex: 1;
   display: flex;
   align-items: center;
@@ -128,8 +128,7 @@
   min-width: 0;
 }
 
-.vnext-module-link strong,
-.vnext-module-link small {
+.vnext-module-link strong {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -137,15 +136,9 @@
 }
 
 .vnext-module-link strong {
-  font-size: 12px;
-  line-height: 15px;
-}
-
-.vnext-module-link small {
-  margin-top: 2px;
-  color: var(--vnx-muted-2);
-  font-size: var(--vnx-text-micro);
-  line-height: 12px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 18px;
 }
 
 .vnext-favorite {
@@ -359,6 +352,16 @@
 .vnext-language button { min-width: 30px; height: 26px; padding: 0 7px; border: 0; border-radius: calc(var(--vnx-radius) - 2px); background: none; color: var(--vnx-muted); font: 600 var(--vnx-text-small)/1 var(--vnx-font-sans); cursor: pointer; }
 .vnext-language button:hover { color: var(--vnx-text); }
 .vnext-language button[aria-pressed="true"] { background: var(--vnx-elevated); color: var(--vnx-text); }
+
+.vnext-feedback { position: relative; }
+.vnext-feedback-panel { position: absolute; top: 36px; right: 0; z-index: 80; display: grid; gap: var(--vnx-space-3); width: 360px; max-height: min(70vh, 620px); overflow: auto; padding: var(--vnx-space-4); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-elevated); box-shadow: 0 20px 58px var(--vnx-shadow); color: var(--vnx-text); font-size: var(--vnx-text-body); }
+.vnext-feedback-panel form { display: grid; gap: var(--vnx-space-2); }
+.vnext-feedback-panel [role="radiogroup"] { display: flex; gap: var(--vnx-space-4); }
+.vnext-feedback-panel label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
+.vnext-feedback-panel textarea { width: 100%; padding: var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius-sm); background: var(--vnx-input); color: var(--vnx-text); font: inherit; resize: vertical; }
+.vnext-feedback-panel p { margin: 0; color: var(--vnx-text-soft); overflow-wrap: anywhere; }
+.vnext-feedback-panel :is(code, small) { color: var(--vnx-muted); font-size: var(--vnx-text-small); }
+.vnext-feedback-panel ul { display: grid; gap: var(--vnx-space-3); margin: 0; padding: var(--vnx-space-3) 0 0; border-top: 1px solid var(--vnx-line); list-style: none; }
 
 .vnext-theme-switcher {
   position: relative;
@@ -991,6 +994,12 @@
   margin-left: auto;
 }
 
+/* One row: a chip that is fine shows its icon only. Its words stay for screen readers and in the tooltip;
+   a chip with a problem always speaks. */
+@container commandbar (max-width: 1500px) {
+  .vnext-status-chip.state-ready .chip-words { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
+}
+
 /* Telemetry goes first, then the title that the open tab repeats; the safety chips stay. */
 @container commandbar (max-width: 1050px) {
   .vnext-market-date,
@@ -1026,8 +1035,9 @@
     flex-wrap: wrap;
     margin-left: 0;
   }
-  .vnext-system-strip button[aria-label^="切换为"] { display: none; }
+  .vnext-density { display: none; }
   /* The button can sit anywhere in the wrapped bar, so its menu hangs from the bar. */
-  .vnext-theme-switcher { position: static; }
+  .vnext-theme-switcher, .vnext-feedback { position: static; }
+  .vnext-feedback-panel { top: 100%; right: 8px; left: 8px; width: auto; }
   .vnext-theme-menu { top: 100%; right: 8px; }
 }

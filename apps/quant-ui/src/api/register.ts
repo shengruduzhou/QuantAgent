@@ -13,6 +13,8 @@ export interface ResearchQuestion {
   question: string;
   status: QuestionStatus;
   result: string | null;
+  /** Percentage points per year over the benchmark, with the 95% interval, where a run measured it. */
+  excess?: { point: number; low: number; high: number };
   registration: string | null;
 }
 

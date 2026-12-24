@@ -36,7 +36,7 @@ function HealthcheckFindings({ check }: { check: Healthcheck }): JSX.Element {
   }
   if (!check.findings.length) return <div><h3>{tx("健康检查{0}", <small>{at}</small>)}</h3><p>{t("没有发现运行之外的问题。")}</p></div>;
   return (
-    <div>
+    <div className="ops-findings">
       <h3>{tx("健康检查还发现{0}", <small>{at}</small>)}</h3>
       {check.findings.map((finding) => {
         const tone = finding.state === "failed" ? "danger" : "warning";
@@ -94,15 +94,18 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
               ) : null}
             </div>
           ) : null}
+          {pipeline.nextAction ? (
+            <div>
+              <h3>{t("下一步")}</h3>
+              <p>{pipeline.nextAction.text}{pipeline.nextAction.path ? <Link className="ops-link" to={pipeline.nextAction.path}>{tx("打开{0} {1}", moduleForVNextPath(pipeline.nextAction.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
+            </div>
+          ) : null}
           <HealthcheckFindings check={pipeline.healthcheck} />
         </div>
       ) : null}
 
       {pipeline ? (
         <footer>
-          {pipeline.nextAction ? (
-            <p><strong>{t("下一步")}</strong>{pipeline.nextAction.text}{pipeline.nextAction.path ? <Link to={pipeline.nextAction.path}>{tx("打开{0} {1}", moduleForVNextPath(pipeline.nextAction.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
-          ) : null}
           <small>{tx("{0}{1} · 处理手册 {2}", recorded ? t("记录于 {0}（北京时间） · ", recorded) : "", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{pipeline.runbook}</code>)}</small>
         </footer>
       ) : null}

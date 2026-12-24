@@ -1,0 +1,101 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Feedback } from "../shell/Feedback";
+import { Schedule } from "./Cards";
+import { GoalInterval } from "./GoalInterval";
+import { moved, readLayout, type PanelPlace } from "./layout";
+import { MarketToday } from "./MarketToday";
+import { VNextDashboard } from "./VNextDashboard";
+
+vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
+beforeEach(() => localStorage.clear());
+afterEach(() => vi.unstubAllGlobals());
+
+function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
+  const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const path = Object.keys(routes).find((route) => String(input).includes(route));
+    return new Response(JSON.stringify({ status: "ready", data: path ? routes[path] : [], issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>);
+  return fetch;
+}
+
+const session = { date: "2026-12-18", stocks: 3, up: 1, down: 2, flat: 0, limitUp: 0, limitDown: 0, median: -0.01, valueTraded: 1e12 };
+const DAY = {
+  date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
+  industries: { rows: [{ name: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0 },
+  mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
+};
+
+test("the market panel says what was measured and calls the rest unknown", async () => {
+  show(<MarketToday />, { "/market/day": DAY });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(panel).toHaveTextContent("涨停 / 跌停未知 / 1"));
+  expect(panel).toHaveTextContent("涨跌幅中位数+1.23%");
+  expect(panel).toHaveTextContent("比前一日 +10.0%");
+  expect(within(panel).getByRole("list", { name: "各行业涨跌幅中位数" })).toHaveTextContent("银行−2.00%综合—");
+  expect(within(panel).getByRole("link", { name: "贵州茅台" })).toHaveAttribute("href", "/stock-replay?symbol=600519.SH");
+});
+
+test("no panel on the machine is said, not drawn as a quiet market", async () => {
+  show(<MarketToday />, { "/market/day": null });
+  expect(await screen.findByText("本机没有日行情面板，无法计算市场概况。")).toBeInTheDocument();
+});
+
+test("a job that did not start is an alarm with its last run", async () => {
+  show(<Schedule />, { "/operations/schedule": [{ id: "health_check", title: "健康检查", purpose: "", at: "17:30", state: "missed", lastRunAt: "2026-12-23T17:30+08:00", nextRunAt: "", tracePath: "runtime/x.log" }] });
+  const state = (await screen.findByText("没有运行")).closest(".ops-state");
+  expect(state).toHaveAttribute("data-tone", "danger");
+  expect(state).toHaveTextContent("12-23 17:30");
+});
+
+test("the goal chart reads as one sentence", () => {
+  render(<GoalInterval excess={{ point: 2.26, low: -6.9, high: 10.63 }} goal={10} />);
+  expect(screen.getByRole("figure", { name: "年化超额 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" })).toBeInTheDocument();
+});
+
+const PLACES: PanelPlace[] = [{ id: "a", column: "main" }, { id: "b", column: "main" }, { id: "s", column: "side" }, { id: "c", column: "main" }];
+
+test("a stored arrangement survives new, removed and damaged entries", () => {
+  expect(readLayout(PLACES, null)).toEqual({ order: ["a", "b", "s", "c"], hidden: [] });
+  expect(readLayout(PLACES, JSON.stringify({ order: ["c", "gone", "a", "a", 7], hidden: ["s", "gone"] }))).toEqual({ order: ["c", "a", "b", "s"], hidden: ["s"] });
+  for (const damaged of ["{", "null", "[]", '{"order":5}']) expect(readLayout(PLACES, damaged).order).toHaveLength(4);
+});
+
+test("a panel moves within its column only", () => {
+  const layout = readLayout(PLACES, null);
+  expect(moved(layout, PLACES, "c", -1).order).toEqual(["a", "c", "s", "b"]);
+  expect(moved(layout, PLACES, "s", 1)).toBe(layout);
+  expect(moved(layout, PLACES, "a", -1)).toBe(layout);
+});
+
+test("a hidden panel stays hidden on the next visit and the pipeline cannot be hidden", async () => {
+  show(<VNextDashboard />);
+  fireEvent.click(screen.getByRole("button", { name: "排列面板" }));
+  const choice = screen.getByRole("region", { name: "排列面板" });
+  expect(within(choice).queryByText(/流水线/)).toBeNull();
+  fireEvent.click(within(choice).getByRole("checkbox", { name: "本机负载" }));
+  expect(screen.queryByRole("region", { name: "本机负载" })).toBeNull();
+  expect(JSON.parse(localStorage.getItem("quantagent.dashboard.v1") ?? "{}").hidden).toEqual(["machine"]);
+  fireEvent.click(within(choice).getByRole("button", { name: "恢复默认" }));
+  expect(await screen.findByRole("region", { name: "本机负载" })).toBeInTheDocument();
+});
+
+test("feedback is sent with its page and language, and answers are shown", async () => {
+  const note = { id: "1", createdAt: "2026-12-25T01:00:00+00:00", page: "/paper", kind: "wish", text: "显示行业分布", state: "done", answer: "已加上", answeredAt: null };
+  const fetch = show(<Feedback page="/market-intelligence?view=heat" />, { "/feedback": [note] });
+  fireEvent.click(screen.getByRole("button", { name: "写反馈" }));
+  expect(await screen.findByText(/已加上/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "内容" }), { target: { value: " 图太小 " } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await screen.findByText("已保存。处理后在下面答复。");
+  const post = fetch.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
+  expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({ page: "/market-intelligence?view=heat", kind: "problem", text: "图太小", language: "zh" });
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

@@ -41,7 +41,7 @@ export function ModuleRail({ expanded, activeModuleId, onToggle, openPath }: Mod
       <div className={`vnext-module-row ${activeModuleId === module.id ? "active" : ""}`} key={`${favoriteContext ? "favorite" : "module"}-${module.id}`}>
         <button type="button" className="vnext-module-link" onClick={() => openPath(module.path)} title={`${module.label} · ${module.caption}`}>
           <span className="vnext-module-icon"><Icon size={19} weight="duotone" /></span>
-          {expanded ? <span><strong>{module.label}</strong><small>{module.caption}</small></span> : null}
+          {expanded ? <span><strong>{module.label}</strong></span> : null}
         </button>
         {expanded && !favoriteContext ? (
           <button type="button" className={favorites.includes(module.id) ? "vnext-favorite active" : "vnext-favorite"} onClick={() => toggleFavorite(module.id)} aria-label={`${favorites.includes(module.id) ? t("取消收藏") : t("收藏")} ${module.label}`}>

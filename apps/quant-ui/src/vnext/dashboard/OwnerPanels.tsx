@@ -1,9 +1,8 @@
-import { ArrowRight } from "@phosphor-icons/react";
-import { Link } from "react-router-dom";
 import { useRegister } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
 import type { GovernanceStatus } from "../governance/GovernancePage";
-import { t, tx } from "../../i18n";
+import { t } from "../../i18n";
+import { Panel } from "./Panel";
 
 /** Questions only the owner can answer. The page shows them; it does not take the answer. */
 export function OpenDecisions(): JSX.Element {
@@ -38,13 +37,20 @@ function firstRead(status: GovernanceStatus | undefined, pending: boolean): stri
 
 export function BlindTestBrief(): JSX.Element {
   const status = useApi<GovernanceStatus>(["governance"], "/governance/status");
+  const test = status.data?.data?.blindTest;
+  const known = test?.status === "ready" ? test : null;
   return (
-    <section className="atlas-surface" aria-labelledby="blind-brief-title">
-      <header className="atlas-surface-header"><h2 id="blind-brief-title">{t("盲测")}</h2></header>
-      <div className="ops-research">
-        <p>{firstRead(status.data?.data, status.isPending)}</p>
-        <Link className="ops-link" to="/governance">{tx("查看条件 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
-      </div>
-    </section>
+    <Panel id="blind" title={t("盲测")} link={["/governance", t("查看条件")]}>
+      {known ? (
+        <dl className="ops-figures" data-columns="2">
+          <div><dt>{t("有效交易日")}</dt><dd>{known.validDays ?? t("未知")}{known.firstRead.requiredSessions ? ` / ${known.firstRead.requiredSessions}` : ""}</dd></div>
+          <div><dt>{t("最近的有效日")}</dt><dd>{known.lastValidDate ?? t("未知")}</dd></div>
+          <div><dt>{t("记录的哈希链")}</dt><dd><span className="ops-state" data-tone={known.ledgerChainValid ? "success" : "danger"}>{known.ledgerChainValid === null ? t("未知") : known.ledgerChainValid ? t("完整") : t("断开")}</span></dd></div>
+          <div><dt>{t("提前读取业绩")}</dt><dd>{known.nonRoutineAccesses === null ? t("未知") : t("{0} 次", known.nonRoutineAccesses)}</dd></div>
+        </dl>
+      ) : null}
+      <p className="ops-body">{firstRead(status.data?.data, status.isPending)}</p>
+      <p className="ops-foot">{t("揭盲之前，任何页面都不显示候选策略的业绩。")}</p>
+    </Panel>
   );
 }

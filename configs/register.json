@@ -86,6 +86,7 @@
       "question": "用价量因子每周选 50 只股票，扣除成本后能不能跑赢可交易股票的等权组合？",
       "status": "inconclusive",
       "result": "每年多赚 2.26 个百分点，95% 区间 −6.90 到 +10.63。没有达到预先登记的标准，数据也分不清有没有优势。",
+      "excess": {"point": 2.26, "low": -6.90, "high": 10.63},
       "registration": "docs/research/preregistrations/E1_ECON_C32_preregistration.md"
     },
     {
