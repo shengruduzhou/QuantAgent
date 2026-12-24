@@ -96,7 +96,7 @@ def normalise_text(text: str) -> str:
     # leading digits torn off a figure ("1 69,926,566.16", "-1 1,928,399.03"). After another
     # figure "-32 1,682,321,922.45" is a rate in whole percent and stays as it is
     text = re.sub(r"(?<![\d,.%])([1-9]) (?=\d{1,2},\d{3},\d{3})", r"\1", text)
-    text = re.sub(r"(?<![\d,.%－−–-])([1-9]\d) (?=\d,\d{3},\d{3})", r"\1", text)
+    text = re.sub(r"(?<![\d,.%－−–-])(\d{2}) (?=\d,\d{3},\d{3})", r"\1", text)
     return re.sub(r"(?<=[\u4e00-\u9fff)])(\s*[-－−–]\d{2})\s(?=\d,\d{3},\d{3})", r"\1", text)
 
 

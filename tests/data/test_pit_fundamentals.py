@@ -403,6 +403,17 @@ WRONG_GLYPHS = ("归属亍上市公司股东的净利润     44,782,665.45 43,06
     # the label is torn after its fourth character: 605056.SH 2024
     (ASSETS + "归属于上 222,930,639.22 96,643,016.43 130.67 206,896,413.31 206,865,417.81\n\n市公司股东的净利润\n",
      "annual", "net_profit_parent", 222_930_639.22),
+    # each rule on its own: a complete row below a wrapped one, a sentence, the running header with a page number
+    (ASSETS + "归属于上市公司股 146,128,668.93 107,492,502.73 35.94 \n东的净利润 \n母公司 \n"
+     "归属于上市公司股东的净利润 19,431,103.42 9,635,617.89 101.66 \n", "q1", "net_profit_parent", 146_128_668.93),
+    (ASSETS + "年初归属于上市公司股东的净资产为1,671,819,021.10元。\n归属于上市公司股东的净资产 1,363,769,599.60 1,671,819,021.10 "
+     "-18.43%\n", "q3", "equity_parent", 1_363_769_599.60),
+    (ASSETS + "归属于上市公司股 146,128,668.93 107,492,502.73 35.94 99,148,166.13 \n\x0c某某集团股份有限公司 2023 年年度报告摘要 5 / 12 \n"
+     "东的净利润 \n", "annual", "net_profit_parent", 146_128_668.93),
+    (ASSETS + "2016 年 1 月 1 日 \n项目 会计政策变更前 会计政策变更后 影响数（增加+/减少-） \n"
+     "归属于母公司所有者权益 4,197,527,608.29 4,420,620,108.32 223,092,500.03 \n", "annual", "equity_parent", None),
+    (ASSETS + "第一季度（调整前） \n调整金额 \n第一季度（调整后） \n（1-3 月份） （1-3 月份） \n"
+     "归属于上市公司股东的净利润 19,431,103.42 9,635,617.89 29,066,721.31 \n", "annual", "net_profit_parent", None),
     # the wrong glyphs of one PDF font: 600634.SH 2014
     (ASSETS + WRONG_GLYPHS, "semiannual", "net_profit_parent", 44_782_665.45),
     (ASSETS + WRONG_GLYPHS, "semiannual", "operating_cash_flow", 108_836_920.22),
