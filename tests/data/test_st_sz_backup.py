@@ -453,6 +453,8 @@ def test_the_switch_needs_this_registration_and_a_named_decision(market, change)
     before = market.files()
     assert market.cmd.cmd_enabled(None) == 1 and market.publish() == 3
     assert market.files() == before and not market.cmd.JOURNAL.exists()
+    market.cmd.CONFIG.write_text("[]")                     # not even a record: refused, and on record as refused
+    assert market.cmd.cmd_enabled(None) == 1 and market.publish() == 3
     market.cmd.CONFIG.unlink()
     assert market.cmd.cmd_enabled(None) == 1
 

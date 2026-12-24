@@ -82,7 +82,8 @@
 **深市 ST 登记的限时后备（ENG_ST33，默认关闭）。** 规则见 DATA.md “ST / 风险警示证据”一节。
 - 开关：`configs/st_sz_backup.json`，`enabled` 为 true 且 `decision` 写明决定（谁、何时）才生效；经提交并入 main。
   `decision` 写入 `status.json` 与 `st_manifest_v2.json`。撤回：`enabled` 改回 false 并提交，再运行
-  `u0_st_sz_backup.py begin`（或等下一次刷新）撤下后备行；此后健康检查保持 FAIL，直到登记恢复并核对完。
+  `u0_st_sz_backup.py begin`（不要在 06:00 任务运行时；或等下一次刷新）撤下后备行。已写入面板的行情保留；
+  发布过后备行时，健康检查保持 FAIL，直到登记恢复并核对完。
 - 运行：06:00 链照常每半小时问一次登记；全部失败后再做最后一次刷新，此时才允许用后备。开启后留出 25 分钟给它，
   仍在 `ST_DEADLINE` 前结束。
 - 每次刷新先运行 `u0_st_sz_backup.py begin`：撤下前一天的后备行，恢复最后一次完整读取的表；并记下已存的公告编号，

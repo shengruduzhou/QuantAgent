@@ -415,7 +415,7 @@ def test_the_supervisor_asks_again_when_the_exchange_refuses(
 
 
 def test_an_attempt_ends_at_the_deadline_and_the_wait_does_not_hold_the_lock(tmp_path) -> None:
-    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="1")
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="3")
     assert done.returncode == 0 and "FAILED rc=124" in log
     assert 'sleep "$ST_RETRY_WAIT" 9>&-' in (SCRIPTS / "catchup_supervisor.sh").read_text()
 

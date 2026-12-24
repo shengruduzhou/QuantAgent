@@ -85,9 +85,10 @@ def decision() -> str:
         config = json.loads(CONFIG.read_text())
     except (OSError, ValueError):
         return ""
-    words = config.get("decision")
-    on = config.get("enabled") is True and config.get("registration") == rule.REGISTRATION and isinstance(words, str)
-    return words.strip() if on else ""
+    if not isinstance(config, dict) or not isinstance(config.get("decision"), str):
+        return ""
+    on = config.get("enabled") is True and config.get("registration") == rule.REGISTRATION
+    return config["decision"].strip() if on else ""
 
 
 def journal() -> pd.DataFrame:
