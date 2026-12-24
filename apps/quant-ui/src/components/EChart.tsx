@@ -44,7 +44,10 @@ export function EChart({
     chartRef.current = chart;
     const observer = new ResizeObserver(() => chart.resize());
     observer.observe(containerRef.current);
+    const redraw = () => chart.resize(); // a canvas keeps the fallback font until it is drawn again
+    document.fonts?.addEventListener("loadingdone", redraw);
     return () => {
+      document.fonts?.removeEventListener("loadingdone", redraw);
       observer.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -57,7 +60,7 @@ export function EChart({
   useEffect(() => {
     chartRef.current?.setOption({
       textStyle: {
-        fontFamily: '"Inter Variable", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+        fontFamily: '"Inter Variable", "Noto Sans SC Variable", "Microsoft YaHei", "PingFang SC", sans-serif',
         color: palette.text,
       },
       ...themedOption,

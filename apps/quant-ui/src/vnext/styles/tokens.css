@@ -85,8 +85,8 @@
   --viz-8: #d08fc4;
 
   /* ------------------------------------------------------------- type --- */
-  --vnx-font-sans: "Inter Variable", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
-  --vnx-font-mono: "JetBrains Mono Variable", "Noto Sans CJK SC", "Microsoft YaHei", ui-monospace, monospace;
+  --vnx-font-sans: "Inter Variable", "Noto Sans SC Variable", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --vnx-font-mono: "JetBrains Mono Variable", "Noto Sans SC Variable", "Microsoft YaHei", ui-monospace, monospace;
   --vnx-text-micro: 11px;
   --vnx-text-small: 12px;
   --vnx-text-body: 13px;
