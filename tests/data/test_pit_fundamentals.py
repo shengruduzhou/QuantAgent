@@ -273,13 +273,101 @@ def test_the_bank_template_gives_shares_and_parent_equity():
     assert frame.loc[0, ["paid_in_capital", "equity_parent"]].tolist() == [25_220_000_000.0, 1_381_986_000_000.0]
 
 
-def test_ambiguous_q3_layout_gives_no_blind_value():
-    text = ("(一)主要会计数据和财务指标 \n 本报告期 上年同期 \n本报告期比上年同期增减 \n年初至报告期末 \n上年同期 \n年初至报告期末比上年同期增减 \n"
-            " 调整前 调整后 调整后 调整前 调整后 调整后 \n营业收入（元） \n1,619,957\n,122.63 \n1,287,782\n,807.58 1,287,782,807.58 25.79% "
-            "3,883,655,333.22 3,522,090,922.75 3,522,090,922.75 10.27%\n总资产（元） 11,472,671,426.68 10,372,599,212.97\n")
-    cell = parse_main_table(text, "q3")["revenue"]
-    assert cell["values"][0] == pytest.approx(1_619_957_122.63)       # digits split across lines rejoined
-    assert cell["blind"] is None
+SZ_Q3 = HEAD + "本报告期 \n本报告期比上年同期增减 \n年初至报告期末 \n年初至报告期末比上年同期增减 \n"
+SZ_Q3_RESTATED = HEAD + ("本报告期 上年同期 \n本报告期\n比上年同\n期增减 \n年初至报\n告期末 \n上年同期 \n年初至报告期\n末比上年同期\n增减 \n"
+                         "调整前 调整后 调整后 调整前 调整后 调整后 \n")
+SH_Q3 = HEAD + ("总资产 11,472,671,426.68 10,372,599,212.97 10.61\n归属于上市公司股东的净资产 1,084,366,546.37 701,352,027.89 54.61 \n"
+                "年初至报告期末 \n（1-9 月） \n上年初至上年报告期末 \n（1-9 月） \n比上年同期增减(%) \n")
+
+
+@pytest.mark.parametrize("text,field,expected", [
+    # last year's figures before and after restatement: 002947.SZ 2023, digits split across lines
+    (SZ_Q3_RESTATED + "归属于上市公司股东的\n净利润（元） \n100,447,6\n40.63 \n70,445,75\n6.36 \n70,552,14\n6.74 42.37% "
+     "195,113,275.02 151,776,876.26 151,930,626.90 28.42% \n归属于上市公司股东的\n扣除" + FILLER, "net_profit_parent", 195_113_275.02),
+    # cents torn off their figure: 600879.SH 2024
+    (SZ_Q3_RESTATED + "归属于上市\n公司股东的\n净利润 \n312,351,\n400.46 \n124,499,\n194.37 \n125,237,09\n9.47 \n149.41 \n561,799,928\n.14 "
+     "\n512,717,3\n62.46 \n513,579,8\n66.31 \n9.39 \n" + FILLER, "net_profit_parent", 561_799_928.14),
+    # months written 7~9 and 1~9: 000402.SZ 2017
+    (HEAD + "2017 年 7~9 月 本报告期比上年 同期增减（%） 2017 年 1~9 月 年初至报告期末比上年同期增减（%） \n归属于上市公司股东的净利润\n（元） "
+     "382,507,443.67 746.04% 1,443,926,530.98 79.63% \n" + FILLER, "net_profit_parent", 1_443_926_530.98),
+    # both years under each period: 601318.SH 2024
+    ("主要会计数据及财务指标 \n 2024 年 \n7-9 月 \n2023 年 \n7-9 月 \n同比变动\n(%) \n2024 年 \n1-9 月 \n2023 年 \n1-9 月 \n同比变动\n(%) \n"
+     "营业收入（人民币百万元） 280,417 216,155 29.7 775,383 704,938 10.0  \n归属于母公司股东的净利润 \n（人民币百万元） "
+     "44,563 17,734 151.3 119,182 87,575 36.1  \n", "net_profit_parent", 119_182e6),
+    # a heading of the company's own making, proved by both printed growth rates: 600028.SH 2025
+    ("主要会计数据及财务指标 \n单位：人民币百万元 \n \n截至 9 月 30 日止 \n3 个月期间 \n本报告期比 \n上年同期增减\n变动幅度(%) \n截至 9 月 30 日止 \n"
+     "9 个月期间 \n年初至报告期末\n比上年同期增减\n变动幅度(%) 2025 年 2024 年 2025 年 2024 年 \n营业收入 704,389 790,410 (10.9) "
+     "2,113,441 2,366,541 (10.7) \n利润总额 12,277 12,210 0.5 41,044 63,078 (34.9) ", "revenue", 2_113_441e6),
+    # nine months in front of the quarter: 601628.SH 2026
+    ("主要会计数据和财务指标\n单位：人民币百万元\n项目\n年初至\n报告期末\n（1-9 月）\n年初至报告期末\n比上年同期\n增减变动幅度\n本报告期\n（7-9 月）\n本报告期\n"
+     "比上年同期\n增减变动幅度\n营业收入 367,812 -31.6% (66,495) 不适用\n利润总额 94,433 -53.9% (68,616) 不适用\n"
+     "归属于母公司股东的净利润 89,430 -46.7% (45,059) 不适用\n", "net_profit_parent", 89_430e6),
+    # amounts in 万元 look like rates: 688661.SH 2023
+    ("主要会计数据和财务指标 \n单位：万元  币种：人民币 \n项目 本报告期 \n本报告期比上\n年同期增减变\n动幅度(%) \n年初至报告\n期末 \n年初至报告期\n末比上年同期\n"
+     "增减变动幅度\n(%) \n营业收入 8,365.20 33.12 18,228.99 -21.25 \n归属于上市公司股东的净利润 -542.84 -166.06 -2,236.59 -150.12 \n经营活动"
+     "产生的现金流量净额 -1,387.01 -1,360.57 -3,881.63 -", "net_profit_parent", -2_236.59e4),
+    # the quarter's cash flow is not reported; the stock code of the page heading is no amount: 600268.SH 2024
+    (SZ_Q3 + "经营活动产生的现金流\n量净额 不适用 不适用 322,560,355.90 不适用 \n\x0c600268      国电南京自动化股份有限公司 2024 年第三季度报告 \n2 / 13"
+     + FILLER, "operating_cash_flow", 322_560_355.90),
+    # the change is given as an amount: 000032.SZ 2014
+    (SZ_Q3 + "经营活动产生的现金流量净额\n（元） -- -- 67,402,841.51 增加 103,342,832.79 元 \n基本每股收益" + FILLER,
+     "operating_cash_flow", 67_402_841.51),
+    # "-1,002.22" is a rate, and the label wraps around the row: 600560.SH 2024
+    (SZ_Q3 + "经营活动产生的现金流 不适用 不适用 -88,188,617.09 -1,002.22 \n\x0c北京金自天正智能控制股份有限公司 2024 年第三季度报告 \n2 / 12 \n \n"
+     "量净额 \n基本每股收益" + FILLER, "operating_cash_flow", -88_188_617.09),
+    # digits left alone at a line end: 600415.SH 2016
+    (SH_Q3 + "经营活动产生的现金流量净额 -63\n3,723,523.66 3,170,041,017.21 -119.99 \n", "operating_cash_flow", -633_723_523.66),
+    # a footnote mark between a rate and the next figure: 301179.SZ 2026
+    (SZ_Q3 + "归属于上市公司股东的净利润（元）\n6,020,526.42 -73.77%\n注\n65,011,544.70 12.00%\n归属于上市公司股东的扣除" + FILLER,
+     "net_profit_parent", 65_011_544.70),
+    # a company without revenue: 688759.SH 2026
+    (SZ_Q3 + "营业收入 0.00 不适用 0.00 不适用\n利润总额 -53,547,653.31 不适用 -151,042,336.10 不适用" + FILLER, "revenue", 0.0),
+])
+def test_third_quarter_rows_give_the_nine_month_figure(text, field, expected):
+    assert parse_main_table(text, "q3")[field]["blind"] == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize("text,field", [
+    # growth says +, a stray dash says -: 603843.SH 2016
+    (SH_Q3 + "归属于上市公司股东的净利润 - 49,588,703.73 54,675,905.18 -9.30 \n", "net_profit_parent"),
+    # nine months below the quarter: the columns are not what the heading says
+    (SZ_Q3 + "营业收入（元） 507,107,565.64 -8.59% 170,949,854.00 -8.52%\n" + FILLER, "revenue"),
+    # one figure for two columns: 000892.SZ prints a word where the rate and the next figure belong
+    (SZ_Q3 + "归属于上市公司股东的净利润（元） 24,820,533.96 大幅增加" + FILLER, "net_profit_parent"),
+    # the heading names no nine-month column
+    (HEAD + "报告期 比上年同期增减\n归属于上市公司股东的净利润（元） 24,820,533.96 12.50%" + FILLER, "net_profit_parent"),
+])
+def test_third_quarter_rows_that_prove_nothing_give_no_value(text, field):
+    assert parse_main_table(text, "q3").get(field, {}).get("blind") is None
+
+
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # the label wraps around the figures and minority interests follow: 300679.SZ 2021
+    (HEAD + "总资产（元） 5,248,351,875.63 4,710,805,678.74 11.41%\n归属于上市公司股东 3,769,516,751.20 3,573,782,986.47 5.48%\n的所有者权益（元）\n"
+     "少数股东权益 46,182,974.43 49,288,405.12\n", "q3", "equity_parent", 3_769_516_751.20),
+    # current and non-current assets stand above the total: 601857.SH 2021
+    ("主要会计数据 单位：人民币百万元\n流动资产总额 480,838 486,767 466,913 438,241 430,294 \n非流动资产总额 2,021,424 2,001,359 2,265,997 2,002,636 1,983,205 \n"
+     "资产总额 2,502,262 2,488,126 2,732,910 2,440,877 2,413,499 \n", "annual", "total_assets", 2_502_262e6),
+    # a rate in brackets with the percent sign inside: 002142.SZ 2024
+    (HEAD + "经营活动产生的现金流量净额（百万元） 95,445  146,356  (34.79%) \n基本每股收益（元/股） 1.06" + FILLER, "q1", "operating_cash_flow", 95_445e6),
+    # a torn growth rate, "1 10.29%": 000403.SZ 2021
+    (HEAD + "归属于上市公司股东的净利润 391,063,978.44 185,965,308.33 1 10.29% 160,448,038.94" + FILLER, "annual", "net_profit_parent", 391_063_978.44),
+    # 万元 printed to the cent (read to two decimals): 600270.SH 2015
+    ("主要会计数据 单位：万元\n归属于上市公司股东的净利润  101,029.032114 61,743.886763 63.63 68,624.663443 68,083.28 \n总资产 1,110,304.844629 "
+     "1,104,098.93102 5.96 103,869.48\n", "annual", "net_profit_parent", 1_010_290_300),
+    # a leading digit is missing in the document: 1.7 billion after 11.5 is not +1.6 %: 600037.SH 2016
+    (HEAD + "归属于上市公司股东的净资产 1,714,564,663.01 11,529,982,712.40 1.60\n总资产 14,472,671,426.68 14,372,599,212.97", "q1", "equity_parent", None),
+    # a loss: companies print such rates by no common rule, so they prove nothing
+    (HEAD + "归属于上市公司股东的净利润 -6,187,296,787.94 -2,847,056,067.29 -94.71%" + FILLER, "annual", "net_profit_parent", -6_187_296_787.94),
+    # no revenue row above, and the first table after the words 合并利润表 is by quarter: 300295.SZ 2016
+    (HEAD + FILLER + "执行该规定影响合并利润表的列报。\n第一季度 第二季度 第三季度 第四季度\n营业收入 133,684,228.29 158,796,111.38 160,547,095.96 125,515,242.96",
+     "annual", "revenue", None),
+    # the income statement prints millions and names its unit out of sight: 601088.SH 2024
+    (HEAD + FILLER + "公司经营情况说明。\n" * 500 + "合并利润表\n项目 2024 年 1-3 月 2023 年 1-3 月\n营业收入 87,647 87,042\n", "q1", "revenue", None),
+])
+def test_rows_that_the_growth_rate_and_the_labels_decide(text, kind, field, expected):
+    got = parse_main_table(text, kind).get(field, {}).get("blind")
+    assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
 
 
 def test_matches_uses_the_printed_precision():
