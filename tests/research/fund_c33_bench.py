@@ -52,8 +52,8 @@ TEXT = """**状态：{status}**（2026-12-30）
 
 ## 12. 修订记录
 
-| 提交 | 停在哪里 | 改了什么 | math-stat-auditor | code-security-auditor |
-|---|---|---|---|---|
+| 提交 | 停在哪里 | 改了什么 | 封存目录未被打开 | math-stat-auditor | code-security-auditor |
+|---|---|---|---|---|---|
 {fixes}
 """
 

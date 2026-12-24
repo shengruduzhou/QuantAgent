@@ -65,6 +65,8 @@ def test_an_error_of_the_parent_shows_only_the_step(bench, capfd, monkeypatch, w
     out, err = capfd.readouterr()
     assert "stopped in: G0 and the verdict" in out and "0.1234" not in out + err and "Traceback" not in out + err
     assert "Traceback" in (bench.out / "sealed/attempt1/parent.log").read_text()
+    place = (bench.out / "places/sealed_attempt1_parent.txt").read_text()                         # enough for a diagnosis, and no number
+    assert "in judge" in place and place.endswith({"dates": "NavError\n"}.get(where, "KeyError\n")) and "'0.1234'" not in place.replace('{}["0.1234"]', "")
     assert not bench.kinds("g0", "verdict") and not list(bench.out.glob("*.json"))
 
 
@@ -109,6 +111,8 @@ def test_the_child_prices_exactly_what_the_ledger_entry_names(bench, evaluator):
     bench.work("run").log(order(bench, folder / "x"))
     with pytest.raises(RuntimeError, match="no row"):
         bench("book", "--folder", str(folder / "x"), "--which", "strategy")
+    place = (bench.out / "places/sealed_attempt1_x_strategy.txt").read_text()                     # outside the sealed folder
+    assert "in book" in place and place.endswith("RuntimeError\n")
     bench.work("run").log(order(bench, folder / "y", end="2025-09-01"))
     with pytest.raises(runner.rules.QuarantineViolation):
         bench("book", "--folder", str(folder / "y"), "--which", "strategy")
@@ -324,7 +328,7 @@ def broken(real, monkeypatch):
     monkeypatch.setattr(runner.subprocess, "run", lambda c, **k: SimpleNamespace(returncode=0 if real.git else 1)
                         if c[:2] in (["git", "merge-base"], ["git", "diff"]) else git(c, **k))
 
-    def fixed(commit, row="| {} | child | one line | APPROVE | APPROVE |"):
+    def fixed(commit, row="| {} | child | one line | YES | APPROVE | APPROVE |"):
         monkeypatch.setattr(runner.Runner, "built_from", property(lambda self: {**made(self), "code": commit}))
         real.write_text(fixes=real.text["fixes"] + row.format(commit) + "\n")
     real.fixed = fixed
@@ -344,9 +348,10 @@ def test_a_fix_goes_on_with_the_same_trial(broken):
     broken("run", "--continue-after-fix", "abcdef1234", expect=3)                                   # numbers were shown
 
 
-@pytest.mark.parametrize("wrong", ["undocumented", "one approval", "not committed", "inputs", "rules", "lists", "seal tests"])
+@pytest.mark.parametrize("wrong", ["undocumented", "one approval", "opened", "says nothing of the seal", "not committed", "inputs", "rules", "lists", "seal tests"])
 def test_what_is_not_a_fix(broken, monkeypatch, wrong):
-    row = {"undocumented": "| 9999999 | child | one line | APPROVE | APPROVE |", "one approval": "| {} | child | one line | APPROVE | REJECT |"}
+    row = {"undocumented": "| 9999999 | child | one line | YES | APPROVE | APPROVE |", "one approval": "| {} | child | one line | YES | APPROVE | REJECT |",
+           "opened": "| {} | child | one line | NO | APPROVE | APPROVE |", "says nothing of the seal": "| {} | child | one line | APPROVE | APPROVE |"}
     broken.fixed("abcdef1", **({"row": row[wrong]} if wrong in row else {}))
     if wrong == "not committed":
         broken.git = False
@@ -374,6 +379,24 @@ def test_the_third_defect_ends_the_trial(broken):
     assert broken.kinds("verdict") == [("verdict", "BLOCKED", 0)] and len(broken.calls) == 3
     broken("run", expect=3)
     broken("secondary", expect=3)
+
+
+def test_who_opened_a_sealed_file_ends_the_trial(broken):
+    broken("opened")
+    assert broken.kinds("opened", "verdict") == [("opened", "RECORDED", 0), ("verdict", "BLOCKED", 0)]
+    broken("run", expect=3)                                  # neither the unchanged repeat
+    broken.fixed("abcdef1")
+    broken("run", "--continue-after-fix", "abcdef1", expect=3)                                     # nor a fix
+    broken("secondary", expect=3)
+    assert len(broken.calls) == 1
+
+
+def test_opening_after_the_result_is_recorded_and_changes_nothing(bench):
+    bench("lists")
+    bench("opened", expect=3)                                # nothing is sealed yet
+    bench.ready()("run")
+    bench("opened")
+    assert bench.kinds("verdict", "opened")[-1] == ("opened", "RECORDED", 0) and len(bench.kinds("verdict")) == 1
 
 
 def test_a_fix_before_the_start_is_not_one(real, monkeypatch):

@@ -5,6 +5,7 @@
   gate N     data gate N of section 8, one ledger entry per attempt; gate 5 works in ``--answers``
   run        reserve the trial, price both books in sealed child processes, G0, verdict; shows nothing before the ledger has it all
   secondary  the 13 recomputations and the descriptions of section 9; the verdict is final by then
+  opened     record that somebody opened a sealed file; before the result this ends the trial as BLOCKED
 
 Usage: ``fund_c33.py COMMAND --out DIR``. With ``--placebo SEED --ledger FILE`` random scores take
 the place of the real ones, no characteristic is read, and nothing reaches the real ledger.
@@ -156,6 +157,15 @@ def foreign_modules() -> list[str]:
 def write_new(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=1, ensure_ascii=False, default=str))
+
+
+def places(error: BaseException) -> str:
+    """Where an error and its causes arose, and their types. Not their messages: those could quote a return."""
+    out: list[str] = []
+    while error is not None:
+        out = [*traceback.format_tb(error.__traceback__), f"{type(error).__name__}\n", *out]
+        error = error.__cause__ or error.__context__
+    return "".join(out)
 
 
 def sealed(command: list[str], folder: Path) -> int:
@@ -533,8 +543,24 @@ class Runner:
             codes[which] = sealed(self.book_command(folder, which), folder / which)
             print(f"{kind}, {which}: exit code {codes[which]}", flush=True)
             if codes[which]:
+                if (place := self.places_file(folder, which)).exists():
+                    print(f"where it stopped: {place}")
                 break
         return codes
+
+    def places_file(self, folder: Path, step: str) -> Path:
+        """Beside the sealed folders, for the diagnosis: nobody has to open one."""
+        return self.out / "places" / f"{'_'.join(folder.relative_to(self.out).parts)}_{step}.txt"
+
+    @contextmanager
+    def noting_the_place(self, folder: Path, step: str):
+        try:
+            yield
+        except (Exception, SystemExit) as error:
+            path = self.places_file(folder, step)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(places(error))
+            raise
 
     def book_command(self, folder: Path, which: str) -> list[str]:
         """The child learns only which entry it serves; list, cash, slippage and dates come from the ledger."""
@@ -600,7 +626,7 @@ class Runner:
         folder = self.out / f"sealed/attempt{len(self.entries('attempt')) + 1}"
         names = {which: self.names_file("main", which) for which in CASH}
         if any(self.price("attempt", folder, names, SLIPPAGE_BPS, rules.MAIN.panel, rules.LAST_DAY).values()):
-            print(f"stopped in a child process; its output is sealed in {folder}. No number was shown.")
+            print("stopped in a child process; its output is sealed. No number was shown.")
             raise SystemExit(4)
         with self.hidden(folder, "G0 and the verdict"):
             found = self.judge(folder)
@@ -647,6 +673,15 @@ class Runner:
         self.log(("fix", {"commit": commit, "old": fixes[-1]["metrics"]["new"] if fixes else old, "new": self.config,
                           "given_up": [r["metrics"]["folder"] for r in self.entries("attempt")]}, "CONTINUED"))
 
+    def opened(self) -> None:
+        """Section 5: whoever opened a sealed file says so here. Before the result there is then none to come."""
+        if not self.begun_with():
+            raise Refused("the trial has not begun; nothing is sealed yet")
+        ended = self.entries("g0") or self.entries("verdict")
+        self.log(("opened", {"folders": [r["metrics"]["folder"] for r in self.entries("attempt")]}, "RECORDED"),
+                 *([] if ended else [("verdict", {"reason": "a sealed file was opened before the result"}, "BLOCKED")]))
+        print("recorded" + ("; the result stands" if ended else "; the trial ends as BLOCKED"))
+
     @staticmethod
     def undocumented(commit: str) -> list[str]:
         """The fix is committed, the code is unchanged since, and section 12 names it with both approvals."""
@@ -656,9 +691,10 @@ class Runner:
         if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not git("merge-base", "--is-ancestor", commit, "HEAD"):
             return [f"{commit} is not a commit of this branch"]
         problems = [] if git("diff", "--quiet", commit, "HEAD", "--", "src", "scripts", "tests", "configs") else ["code changed after that commit"]
-        fits = [c for c in rows(section(DOC.read_text(), 12)) if len(c) == 5 and len(c[0]) >= 7 and commit.startswith(c[0])]
-        if len(fits) != 1 or not (fits[0][1] and fits[0][2]) or fits[0][3:] != ["APPROVE", "APPROVE"]:
-            problems.append("section 12 has no row for it with what stopped, what changed and APPROVE from both auditors")
+        fits = [c for c in rows(section(DOC.read_text(), 12)) if len(c) == 6 and len(c[0]) >= 7 and commit.startswith(c[0])]
+        if len(fits) != 1 or not (fits[0][1] and fits[0][2]) or fits[0][3:] != ["YES", "APPROVE", "APPROVE"]:
+            problems.append("section 12 has no row for it with what stopped, what changed, YES for unopened sealed folders "
+                            "and APPROVE from both auditors")
         return problems
 
     @contextmanager
@@ -667,12 +703,13 @@ class Runner:
         failed = False
         with (folder / "parent.log").open("a") as log, redirect_stdout(log), redirect_stderr(log):
             try:
-                yield
-            except Exception:  # noqa: BLE001 - whatever it is, only the step is named
+                with self.noting_the_place(folder, "parent"):
+                    yield
+            except Exception:  # noqa: BLE001 - whatever it is, only the step and the place are named
                 traceback.print_exc(file=log)
                 failed = True
         if failed:
-            print(f"stopped in: {step}. The reason is sealed in {folder}. No number was shown.")
+            print(f"stopped in: {step}. The place is in {self.places_file(folder, 'parent')}, the message is sealed. No number was shown.")
             raise SystemExit(4)
 
     def returns(self, folder: Path, first: pd.Timestamp, last: pd.Timestamp) -> pd.DataFrame:
@@ -766,7 +803,7 @@ class Runner:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["lists", "gate", "run", "secondary", "book"])
+    parser.add_argument("command", choices=["lists", "gate", "run", "secondary", "opened", "book"])
     parser.add_argument("number", nargs="?", type=int, choices=range(1, 7))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--placebo", type=int, default=None, metavar="SEED")
@@ -785,7 +822,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("book needs --folder and --which")
     runner = Runner(args)
     if args.command == "book":                   # its parent holds the lock
-        runner.book()
+        with runner.noting_the_place(args.folder.resolve(), args.which):
+            runner.book()
         return 0
     try:
         with runner.alone():
