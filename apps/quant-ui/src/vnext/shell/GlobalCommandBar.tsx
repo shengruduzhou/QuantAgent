@@ -22,6 +22,7 @@ import { killSwitchView } from "../paper/accountState";
 import type { WorkspaceTab, WorkspaceTheme } from "../workspace/types";
 import { SEARCH_PROMPT } from "./EntityCommandPalette";
 import { ThemeSwitcher } from "./ThemeSwitcher";
+import { t, tx } from "../../i18n";
 
 const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
@@ -69,7 +70,7 @@ export function GlobalCommandBar({
   return (
     <header className="vnext-commandbar">
       <div className="vnext-brand-cluster">
-        <button type="button" className="vnext-icon-button" onClick={onToggleRail} aria-label={railExpanded ? "收起模块栏" : "展开模块栏"}>
+        <button type="button" className="vnext-icon-button" onClick={onToggleRail} aria-label={railExpanded ? t("收起模块栏") : t("展开模块栏")}>
           <SidebarSimple size={19} weight="duotone" />
         </button>
         <button type="button" className="vnext-workspace-name" onClick={onOpenCommand}>
@@ -85,23 +86,22 @@ export function GlobalCommandBar({
         <kbd>{PALETTE_KEY}</kbd>
       </button>
 
-      <div className="vnext-market-date" title="日行情面板覆盖到的最后交易日"><small>行情截至</small><strong>{marketData ?? "未知"}</strong></div>
+      <div className="vnext-market-date" title={t("日行情面板覆盖到的最后交易日")}><small>{t("行情截至")}</small><strong>{marketData ?? t("未知")}</strong></div>
 
-      <div className="vnext-system-strip" aria-label="系统与安全状态">
+      <div className="vnext-system-strip" aria-label={t("系统与安全状态")}>
         <PipelineChip view={operations} onOpen={() => openPath("/")} />
         <ConnectionChip apiState={apiState} realtime={realtime} />
         {activeJobs ? (
           <button type="button" className="vnext-status-button vnext-collapsible-chip" onClick={onOpenTasks}>
-            <HardDrives size={14} /> {activeJobs} 个任务运行中
-          </button>
+            {tx("{0} {1} 个任务运行中", <HardDrives size={14} />, activeJobs)}</button>
         ) : null}
         <LiveChip account={paperAccount} state={paperAccountState} />
         <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
         <ThemeSwitcher theme={theme} onChange={onSetTheme} />
-        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={`切换为${density === "compact" ? "舒适" : "紧凑"}密度`} title={density === "compact" ? "当前为紧凑密度" : "当前为舒适密度"}>
+        <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={t("切换为{0}密度", density === "compact" ? t("舒适") : t("紧凑"))} title={density === "compact" ? t("当前为紧凑密度") : t("当前为舒适密度")}>
           <ArrowsInLineHorizontal size={17} />
         </button>
-        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label="打开帮助中心" title="帮助中心"><Question size={18} /></button>
+        <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label={t("打开帮助中心")} title={t("帮助中心")}><Question size={18} /></button>
       </div>
     </header>
   );
@@ -115,8 +115,7 @@ function PipelineChip({ view, onOpen }: { view: OperationsHealthView; onOpen: ()
   const outage = view.health?.pipeline.outage;
   return (
     <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={view.error ?? view.health?.pipeline.reason}>
-      {tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />}
-      流水线{label}{outage ? ` · 连续 ${outage.runs} 次` : ""}
+      {tx("{0}流水线{1}{2}", tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />, label, outage ? t(" · 连续 {0} 次", outage.runs) : "")}
     </button>
   );
 }
@@ -124,9 +123,9 @@ function PipelineChip({ view, onOpen }: { view: OperationsHealthView; onOpen: ()
 function ConnectionChip({ apiState, realtime }: { apiState: "loading" | "ready" | "error"; realtime: JobEventStreamState }): JSX.Element {
   const live = realtime.status === "live";
   const state = apiState === "ready" ? (live ? "ready" : "warning") : apiState;
-  const label = apiState === "error" ? "API 未连接" : apiState === "loading" ? "连接中" : live ? "已连接" : "实时事件断开";
+  const label = apiState === "error" ? t("API 未连接") : apiState === "loading" ? t("连接中") : live ? t("已连接") : t("实时事件断开");
   return (
-    <span className={`vnext-status-chip vnext-collapsible-chip state-${state}`} title={`API ${apiState}；任务事件流 ${realtime.status}`}>
+    <span className={`vnext-status-chip vnext-collapsible-chip state-${state}`} title={t("API {0}；任务事件流 {1}", apiState, realtime.status)}>
       {state === "ready" ? <WifiHigh size={14} /> : <WifiSlash size={14} />} {label}
     </span>
   );
@@ -140,11 +139,11 @@ function ConnectionChip({ apiState, realtime }: { apiState: "loading" | "ready" 
 function LiveChip({ account, state }: { account?: PaperAccount; state: "loading" | "ready" | "error" }): JSX.Element {
   const live = account?.mode?.live_trading_available;
   if (state !== "ready" || live === undefined) {
-    return <span className="vnext-status-chip state-warning vnext-safety-chip" title="读不到交易策略，实盘状态未知">{state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />} 实盘状态未知</span>;
+    return <span className="vnext-status-chip state-warning vnext-safety-chip" title={t("读不到交易策略，实盘状态未知")}>{tx("{0} 实盘状态未知", state === "loading" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />)}</span>;
   }
   return live
-    ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}><WarningCircle size={14} /> 实盘可用</span>
-    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? "策略禁止实盘"}><LockKey size={14} /> 实盘已禁用</span>;
+    ? <span className="vnext-status-chip state-error vnext-safety-chip" title={account?.mode?.banner}>{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
+    : <span className="vnext-status-chip state-ready vnext-safety-chip" title={account?.mode?.banner ?? t("策略禁止实盘")}>{tx("{0} 实盘已禁用", <LockKey size={14} />)}</span>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {

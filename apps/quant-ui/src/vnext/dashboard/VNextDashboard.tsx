@@ -3,6 +3,7 @@ import { DatasetFreshness, Deadlines } from "./DataTimeliness";
 import { BlindTestBrief, OpenDecisions } from "./OwnerPanels";
 import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { ResearchState } from "./ResearchState";
+import { t } from "../../i18n";
 
 /** The morning page: what is broken, what is true today, what to do next. */
 export function VNextDashboard(): JSX.Element {
@@ -10,7 +11,7 @@ export function VNextDashboard(): JSX.Element {
   const today = new Date().toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
   return (
     <div className="ops-dashboard">
-      <header className="ops-title"><h1>今日总览</h1><span>{today}</span></header>
+      <header className="ops-title"><h1>{t("今日总览")}</h1><span>{today}</span></header>
       <PipelineHealthPanel view={operations} />
       <div className="ops-columns">
         <div className="atlas-stack">

@@ -14,6 +14,7 @@ import { OperationsDock } from "./OperationsDock";
 import { WorkspaceRoutes } from "./WorkspaceRoutes";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { VNextThemeContext } from "../theme";
+import { t } from "../../i18n";
 
 const PHONE = "(max-width: 760px)";
 
@@ -46,7 +47,7 @@ export function InstitutionalShell(): JSX.Element {
     return () => window.removeEventListener("keydown", shortcut);
   }, []);
 
-  if (!workspace.activeTab) return <div className="vnext-shell-fatal">读不到工作区状态，请刷新页面。</div>;
+  if (!workspace.activeTab) return <div className="vnext-shell-fatal">{t("读不到工作区状态，请刷新页面。")}</div>;
 
   return (
     <VNextThemeContext.Provider value={workspace.state.theme}>
@@ -96,14 +97,14 @@ export function InstitutionalShell(): JSX.Element {
       />
       <main className={`vnext-workspace ${workspace.state.split ? `split-${workspace.state.split.direction}` : "single"}`}>
         {jobs.isError ? (
-          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。</span></div>
+          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>{t("API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。")}</span></div>
         ) : null}
-        <section className="vnext-workspace-pane primary" tabIndex={0} aria-label={`${workspace.activeTab.title} 主工作区`}>
+        <section className="vnext-workspace-pane primary" tabIndex={0} aria-label={t("{0} 主工作区", workspace.activeTab.title)}>
           <WorkspaceRoutes location={workspace.activeTab.path} />
         </section>
         {workspace.splitTab && workspace.state.split ? (
-          <section className="vnext-workspace-pane secondary" tabIndex={0} aria-label={`${workspace.splitTab.title} 分屏工作区`}>
-            <header className="vnext-split-header"><span>{workspace.splitTab.title}</span><code>{workspace.splitTab.path}</code><button type="button" onClick={workspace.clearSplit} aria-label="关闭分屏"><X size={14} /></button></header>
+          <section className="vnext-workspace-pane secondary" tabIndex={0} aria-label={t("{0} 分屏工作区", workspace.splitTab.title)}>
+            <header className="vnext-split-header"><span>{workspace.splitTab.title}</span><code>{workspace.splitTab.path}</code><button type="button" onClick={workspace.clearSplit} aria-label={t("关闭分屏")}><X size={14} /></button></header>
             <WorkspaceRoutes location={workspace.splitTab.path} />
           </section>
         ) : null}

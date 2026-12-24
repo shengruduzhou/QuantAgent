@@ -12,6 +12,7 @@ import {
 import { moduleForVNextPath } from "../workspace/modules";
 import type { WorkspaceTab } from "../workspace/types";
 import { useMenu } from "./useMenu";
+import { t, tx } from "../../i18n";
 
 interface WorkspaceTabsProps {
   tabs: WorkspaceTab[];
@@ -49,7 +50,7 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
   };
 
   return (
-    <nav className="vnext-workspace-tabs" aria-label="工作区标签">
+    <nav className="vnext-workspace-tabs" aria-label={t("工作区标签")}>
       <div className="vnext-tab-strip">
         {props.tabs.map((tab) => {
           const module = moduleForVNextPath(tab.path);
@@ -83,24 +84,24 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
                 } else {
                   positionMenu(tab.id, rect.bottom + 4, rect.right);
                 }
-              }} aria-label={`管理 ${tab.title} 标签`} aria-haspopup="menu" aria-expanded={menuTabId === tab.id}><DotsThree size={15} /></button>
-              {!tab.pinned ? <button type="button" className="vnext-tab-close" onClick={() => props.closeTab(tab.id)} aria-label={`关闭 ${tab.title}`}><X size={12} /></button> : null}
+              }} aria-label={t("管理 {0} 标签", tab.title)} aria-haspopup="menu" aria-expanded={menuTabId === tab.id}><DotsThree size={15} /></button>
+              {!tab.pinned ? <button type="button" className="vnext-tab-close" onClick={() => props.closeTab(tab.id)} aria-label={t("关闭 {0}", tab.title)}><X size={12} /></button> : null}
             </div>
           );
         })}
       </div>
       <div className="vnext-tab-actions">
-        <button type="button" onClick={props.openLauncher} aria-label="打开新工作区"><Plus size={15} /></button>
-        <button type="button" onClick={props.reopenLastTab} disabled={!props.canReopen} aria-label="恢复刚关闭的标签" title="恢复刚关闭的标签">↶</button>
+        <button type="button" onClick={props.openLauncher} aria-label={t("打开新工作区")}><Plus size={15} /></button>
+        <button type="button" onClick={props.reopenLastTab} disabled={!props.canReopen} aria-label={t("恢复刚关闭的标签")} title={t("恢复刚关闭的标签")}>↶</button>
       </div>
       {menuTab ? (
-        <div ref={menuRef} className="vnext-tab-menu" role="menu" aria-label={`${menuTab.title} 标签操作`} style={{ top: menuPosition.top, left: menuPosition.left }}>
-          <button type="button" role="menuitem" onClick={() => { props.togglePin(menuTab.id); setMenuTabId(null); }}>{menuTab.pinned ? <LockSimpleOpen size={14} /> : <LockSimple size={14} />}{menuTab.pinned ? "取消固定" : "固定标签"}</button>
-          <button type="button" role="menuitem" onClick={() => { props.duplicateTab(menuTab.id); setMenuTabId(null); }}><Copy size={14} />复制实例</button>
-          <button type="button" role="menuitem" onClick={() => { props.setSplit(menuTab.id, "right"); setMenuTabId(null); }}><ArrowBendDownRight size={14} />在右侧打开</button>
-          <button type="button" role="menuitem" onClick={() => { props.setSplit(menuTab.id, "bottom"); setMenuTabId(null); }}><ArrowBendRightDown size={14} />在下方打开</button>
-          <button type="button" role="menuitem" onClick={() => { props.closeOtherTabs(menuTab.id); setMenuTabId(null); }}><X size={14} />关闭其他</button>
-          {!menuTab.pinned ? <button type="button" role="menuitem" className="danger" onClick={() => { props.closeTab(menuTab.id); setMenuTabId(null); }}><X size={14} />关闭标签</button> : null}
+        <div ref={menuRef} className="vnext-tab-menu" role="menu" aria-label={t("{0} 标签操作", menuTab.title)} style={{ top: menuPosition.top, left: menuPosition.left }}>
+          <button type="button" role="menuitem" onClick={() => { props.togglePin(menuTab.id); setMenuTabId(null); }}>{menuTab.pinned ? <LockSimpleOpen size={14} /> : <LockSimple size={14} />}{menuTab.pinned ? t("取消固定") : t("固定标签")}</button>
+          <button type="button" role="menuitem" onClick={() => { props.duplicateTab(menuTab.id); setMenuTabId(null); }}>{tx("{0}复制实例", <Copy size={14} />)}</button>
+          <button type="button" role="menuitem" onClick={() => { props.setSplit(menuTab.id, "right"); setMenuTabId(null); }}>{tx("{0}在右侧打开", <ArrowBendDownRight size={14} />)}</button>
+          <button type="button" role="menuitem" onClick={() => { props.setSplit(menuTab.id, "bottom"); setMenuTabId(null); }}>{tx("{0}在下方打开", <ArrowBendRightDown size={14} />)}</button>
+          <button type="button" role="menuitem" onClick={() => { props.closeOtherTabs(menuTab.id); setMenuTabId(null); }}>{tx("{0}关闭其他", <X size={14} />)}</button>
+          {!menuTab.pinned ? <button type="button" role="menuitem" className="danger" onClick={() => { props.closeTab(menuTab.id); setMenuTabId(null); }}>{tx("{0}关闭标签", <X size={14} />)}</button> : null}
         </div>
       ) : null}
     </nav>

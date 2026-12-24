@@ -2,6 +2,7 @@ import { Check, CloudSun, MoonStars, SunHorizon } from "@phosphor-icons/react";
 import { useState } from "react";
 import type { WorkspaceTheme } from "../workspace/types";
 import { useMenu } from "./useMenu";
+import { t } from "../../i18n";
 
 const themeOptions: Array<{
   id: WorkspaceTheme;
@@ -9,9 +10,9 @@ const themeOptions: Array<{
   detail: string;
   icon: typeof MoonStars;
 }> = [
-  { id: "night", label: "深空", detail: "暗光环境", icon: MoonStars },
-  { id: "dawn", label: "曙光", detail: "长时间阅读", icon: CloudSun },
-  { id: "day", label: "日间", detail: "明亮环境和投影", icon: SunHorizon },
+  { id: "night", label: t("深空"), detail: t("暗光环境"), icon: MoonStars },
+  { id: "dawn", label: t("曙光"), detail: t("长时间阅读"), icon: CloudSun },
+  { id: "day", label: t("日间"), detail: t("明亮环境和投影"), icon: SunHorizon },
 ];
 
 export function ThemeSwitcher({ theme, onChange }: { theme: WorkspaceTheme; onChange: (theme: WorkspaceTheme) => void }): JSX.Element {
@@ -25,16 +26,16 @@ export function ThemeSwitcher({ theme, onChange }: { theme: WorkspaceTheme; onCh
       <button
         type="button"
         className="vnext-icon-button"
-        aria-label="切换界面主题"
+        aria-label={t("切换界面主题")}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={`主题：${active.label}`}
+        title={t("主题：{0}", active.label)}
         onClick={() => setOpen((value) => !value)}
       >
         <ActiveIcon size={18} weight="duotone" />
       </button>
       {open ? (
-        <div ref={menu} className="vnext-theme-menu" role="menu" aria-label="界面主题">
+        <div ref={menu} className="vnext-theme-menu" role="menu" aria-label={t("界面主题")}>
           {themeOptions.map((option) => {
             const Icon = option.icon;
             return (

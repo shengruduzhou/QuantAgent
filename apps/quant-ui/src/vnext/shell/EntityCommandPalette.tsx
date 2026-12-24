@@ -4,8 +4,9 @@ import type { GlobalSearchResult, ResultStanding } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { StandingChip } from "../research/standing";
 import { vnextModules } from "../workspace/modules";
+import { t } from "../../i18n";
 
-export const SEARCH_PROMPT = "搜索股票、因子、模型、回测或页面";
+export const SEARCH_PROMPT = t("搜索股票、因子、模型、回测或页面");
 
 interface CommandResult {
   id: string;
@@ -59,9 +60,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
     const needle = deferredQuery.toLowerCase();
     const stockPath = directStockPath(deferredQuery);
     const found: Array<{ label: string; items: CommandResult[] }> = [
-      { label: "打开个股", items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: "个股图表", path: stockPath }] : [] },
+      { label: t("打开个股"), items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: t("个股图表"), path: stockPath }] : [] },
       {
-        label: "页面",
+        label: t("页面"),
         items: vnextModules
           .filter((module) => !needle || `${module.label} ${module.caption} ${module.keywords}`.toLowerCase().includes(needle))
           .map((module) => ({ id: `module-${module.id}`, label: module.label, detail: module.caption, path: module.path })),
@@ -88,7 +89,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
 
   return (
     <div className="vnext-command-overlay" role="presentation" onMouseDown={onClose}>
-      <section className="vnext-command-palette" role="dialog" aria-modal="true" aria-label="搜索" onMouseDown={(event) => event.stopPropagation()}>
+      <section className="vnext-command-palette" role="dialog" aria-modal="true" aria-label={t("搜索")} onMouseDown={(event) => event.stopPropagation()}>
         <div className="vnext-command-input">
           <MagnifyingGlass size={20} aria-hidden="true" />
           <input
@@ -119,9 +120,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
               }
             }}
           />
-          <button type="button" onClick={onClose} aria-label="关闭搜索"><X size={17} /></button>
+          <button type="button" onClick={onClose} aria-label={t("关闭搜索")}><X size={17} /></button>
         </div>
-        <div className="vnext-command-results" id="command-results" role="listbox" aria-label="搜索结果">
+        <div className="vnext-command-results" id="command-results" role="listbox" aria-label={t("搜索结果")}>
           {groups.map((group) => (
             <div key={group.label} role="group" aria-label={group.label}>
               <h3 role="presentation">{group.label}</h3>
@@ -147,9 +148,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
             </div>
           ))}
         </div>
-        {remote.isError ? <p className="vnext-command-empty" role="alert">搜索失败：{remote.error.message}</p>
-          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? "正在搜索。" : "没有匹配的结果。"}</p>}
-        <div className="vnext-command-keys"><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>
+        {remote.isError ? <p className="vnext-command-empty" role="alert">{t("搜索失败：{0}", remote.error.message)}</p>
+          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? t("正在搜索。") : t("没有匹配的结果。")}</p>}
+        <div className="vnext-command-keys"><span>{t("↑↓ 选择")}</span><span>{t("Enter 打开")}</span><span>{t("Esc 关闭")}</span></div>
       </section>
     </div>
   );

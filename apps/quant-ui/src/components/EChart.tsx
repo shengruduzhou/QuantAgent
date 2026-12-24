@@ -5,6 +5,7 @@ import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } f
 import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useVNextChartPalette, type VNextChartPalette } from "../vnext/theme";
+import { t } from "../i18n";
 
 use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
@@ -29,7 +30,7 @@ interface EChartProps {
 export function EChart({
   option,
   className,
-  ariaLabel = "QuantAgent 数据图表",
+  ariaLabel = t("QuantAgent 数据图表"),
   onClick,
   style,
   time,
@@ -102,7 +103,7 @@ export function EChart({
       className={className ?? "chart"}
       role={time ? "application" : "img"}
       tabIndex={time ? 0 : undefined}
-      aria-label={time ? `${ariaLabel}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部` : ariaLabel}
+      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部", ariaLabel) : ariaLabel}
       onKeyDown={time?.onKeyDown}
       style={style}
     />

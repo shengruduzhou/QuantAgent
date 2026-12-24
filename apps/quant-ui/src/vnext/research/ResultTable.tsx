@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { StandingFields } from "../../api/types";
 import { StandingChip } from "./standing";
+import { t } from "../../i18n";
 
 type Result = StandingFields & { id: string };
 
@@ -78,7 +79,7 @@ export function ResultTable<T extends Result>({ label, results, columns, name, s
   return (
     <div className="atlas-scroll-x result-table">
       <table className="atlas-grid" aria-label={label}>
-        <thead><tr><th scope="col">结论</th><th scope="col">名称</th>{columns.map((column) => <th scope="col" key={column.header} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
+        <thead><tr><th scope="col">{t("结论")}</th><th scope="col">{t("名称")}</th>{columns.map((column) => <th scope="col" key={column.header} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
         <tbody>
           {results.map((result) => (
             <tr key={result.id} ref={result.id === subjectId ? selected : undefined} aria-selected={result.id === subjectId} data-withdrawn={result.standing === "withdrawn"} onClick={() => onSelect(result.id)}>

@@ -5,6 +5,7 @@ import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
+import { t } from "../../i18n";
 
 /** Preset ranges, in trading sessions counted back from the latest bar. */
 const RANGES = { "60 日": 60, "120 日": 120, "1 年": 250, 全部: Number.POSITIVE_INFINITY } as const;
@@ -49,11 +50,11 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
           const previous = dataIndex > 0 ? bars[dataIndex - 1].close : null;
           const change = previous && previous !== 0 ? bar.close / previous - 1 : null;
           return tooltipLines(bar.datetime.slice(0, 10), [
-            `开 ${formatNumber(bar.open)}　高 ${formatNumber(bar.high)}`,
-            `低 ${formatNumber(bar.low)}　收 ${formatNumber(bar.close)}`,
-            `涨跌 ${change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`}`,
-            `成交量 ${typeof bar.volume === "number" ? bar.volume.toLocaleString("zh-CN") : "—"}`,
-            `成交额 ${typeof bar.amount === "number" ? bar.amount.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 2 }) : "—"}`,
+            t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
+            t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
+            t("涨跌 {0}", change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`),
+            t("成交量 {0}", typeof bar.volume === "number" ? bar.volume.toLocaleString("zh-CN") : "—"),
+            t("成交额 {0}", typeof bar.amount === "number" ? bar.amount.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 2 }) : "—"),
           ]);
         },
       },
@@ -72,7 +73,7 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
       ],
       series: [
         {
-          name: "K线",
+          name: t("K线"),
           type: "candlestick",
           data: bars.map((bar) => [bar.open, bar.close, bar.low, bar.high]),
           itemStyle: { color: palette.positive, color0: palette.negative, borderColor: palette.positive, borderColor0: palette.negative },
@@ -82,7 +83,7 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
         { name: "MA60", type: "line", data: ma60, showSymbol: false, color: palette.series[2], lineStyle: { width: 1.2 } },
         { name: "MA120", type: "line", data: ma120, showSymbol: false, color: palette.series[3], lineStyle: { width: 1.4 } },
         {
-          name: "成交量",
+          name: t("成交量"),
           type: "bar",
           xAxisIndex: 1,
           yAxisIndex: 1,
@@ -94,14 +95,14 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
 
   return (
     <>
-      <div className="kline-range" role="group" aria-label="K 线区间">
+      <div className="kline-range" role="group" aria-label={t("K 线区间")}>
         {(Object.keys(RANGES) as RangeKey[]).map((key) => (
           <button key={key} type="button" className="atlas-action" aria-pressed={!moved && latest === RANGES[key]} onClick={() => showLatest(RANGES[key])}>{key}</button>
         ))}
-        {moved ? <span aria-live="polite">{dates[time.start]} 至 {dates[time.end]}，{time.end - time.start + 1} 根</span> : null}
-        <small>滚轮只缩放，左键拖拽只平移。键盘：←→ 平移，+− 缩放，End 最新，Home 全部。</small>
+        {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], time.end - time.start + 1)}</span> : null}
+        <small>{t("滚轮只缩放，左键拖拽只平移。键盘：←→ 平移，+− 缩放，End 最新，Home 全部。")}</small>
       </div>
-      <EChart option={option} className="kline-chart" ariaLabel={`${symbol} K 线、成交量与 MA20、MA60、MA120`} time={time} />
+      <EChart option={option} className="kline-chart" ariaLabel={t("{0} K 线、成交量与 MA20、MA60、MA120", symbol)} time={time} />
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiEventSourceUrl } from "../api/client";
 import type { JobSummary } from "../api/types";
+import { t } from "../i18n";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "rejected", "blocked"]);
 const MAX_LINES = 800;
@@ -33,7 +34,7 @@ export function useJobStream(jobId: string | null): {
           setLines((current) => [...current, payload.line as string].slice(-MAX_LINES));
         }
       } catch {
-        setError("任务日志流格式无效");
+        setError(t("任务日志流格式无效"));
       }
     });
     source.addEventListener("status", (event) => {
@@ -45,12 +46,12 @@ export function useJobStream(jobId: string | null): {
           source.close();
         }
       } catch {
-        setError("任务状态流格式无效");
+        setError(t("任务状态流格式无效"));
       }
     });
     source.onerror = () => {
       setConnected(false);
-      setError("实时流暂时断开；任务仍可在任务中心查询。");
+      setError(t("实时流暂时断开；任务仍可在任务中心查询。"));
     };
     return () => {
       source.close();

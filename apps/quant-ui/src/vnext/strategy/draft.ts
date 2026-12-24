@@ -1,4 +1,5 @@
 import type { StrategyDefaults, StrategyDraft, StrategyManifestSummary, StrategyValidationIssue } from "../../api/types";
+import { t } from "../../i18n";
 
 type Preset = StrategyDraft["researchPreset"];
 type Weights = StrategyDraft["objectiveWeights"];
@@ -14,17 +15,17 @@ const BALANCED = {
 } satisfies Change;
 
 export const PRESETS: ReadonlyArray<{ id: Preset; label: string; values: typeof BALANCED | Change }> = [
-  { id: "stable_alpha", label: "均衡", values: BALANCED },
+  { id: "stable_alpha", label: t("均衡"), values: BALANCED },
   {
-    id: "drawdown_first", label: "先控制回撤",
+    id: "drawdown_first", label: t("先控制回撤"),
     values: { ...BALANCED, objective: "min_variance", maxWeightPerName: 0.05, maxTurnover: 0.35, objectiveWeights: { excessReturn: 0, annualReturn: 0.2, drawdownControl: 0.8 }, riskLimits: { maxDrawdown: 0.1, minSharpe: 0.8 } },
   },
   {
-    id: "annual_growth", label: "先追求收益",
+    id: "annual_growth", label: t("先追求收益"),
     values: { ...BALANCED, weighting: "softmax", maxWeightPerName: 0.08, maxTurnover: 0.65, objectiveWeights: { excessReturn: 0, annualReturn: 0.75, drawdownControl: 0.25 }, riskLimits: { maxDrawdown: 0.2, minSharpe: 1 } },
   },
   {
-    id: "transparent_baseline", label: "可解释的对照：Ridge 加少量基础因子",
+    id: "transparent_baseline", label: t("可解释的对照：Ridge 加少量基础因子"),
     values: { ...BALANCED, factorLibrary: "basic", factorScreeningMode: "evaluate_only", horizonBlendMethod: "primary_only", topKCandidates: [20, 30], objective: "mean_variance", maxTurnover: 0.4 },
   },
 ];
@@ -114,32 +115,32 @@ export function repairFor(issue: StrategyValidationIssue, draft: Draft, defaults
     case "input_missing":
     case "input_unsafe":
     case "legacy_input":
-      if (field === "marketPanelPath" || field === "labelsPath") return defaults ? { label: "改用认证数据", change: { marketPanelPath: "", labelsPath: "" } } : null;
-      return field ? { label: "不用这份文件", change: { [field]: "" } } : null;
+      if (field === "marketPanelPath" || field === "labelsPath") return defaults ? { label: t("改用认证数据"), change: { marketPanelPath: "", labelsPath: "" } } : null;
+      return field ? { label: t("不用这份文件"), change: { [field]: "" } } : null;
     case "input_lineage_mismatch":
     case "labels_unreadable":
     case "labels_unstamped":
     case "labels_without_end_dates":
-      return defaults && (draft.marketPanelPath || draft.labelsPath) ? { label: "改用认证数据", change: { marketPanelPath: "", labelsPath: "" } } : null;
+      return defaults && (draft.marketPanelPath || draft.labelsPath) ? { label: t("改用认证数据"), change: { marketPanelPath: "", labelsPath: "" } } : null;
     case "missing_horizons": {
       const kept = horizonsOf(draft).filter((horizon) => available.includes(horizon));
-      return available.length ? { label: "只用现有周期", change: withHorizons(draft, kept.length ? kept : available) } : null;
+      return available.length ? { label: t("只用现有周期"), change: withHorizons(draft, kept.length ? kept : available) } : null;
     }
     case "label_end_missing":
-      return { label: "改用 Ridge", change: { model: "ridge", requireGpu: false } };
+      return { label: t("改用 Ridge"), change: { model: "ridge", requireGpu: false } };
     case "insufficient_oos_days":
-      return minimumSplits ? { label: `改为 ${minimumSplits} 折`, change: { nSplits: minimumSplits } } : null;
+      return minimumSplits ? { label: t("改为 {0} 折", minimumSplits), change: { nSplits: minimumSplits } } : null;
     case "insufficient_memory":
-      return draft.universeScope === "full" && defaults?.symbolsFile ? { label: "先用试点清单", change: { universeScope: "pilot", universeSymbols: "", universeSymbolsFile: "" } } : null;
+      return draft.universeScope === "full" && defaults?.symbolsFile ? { label: t("先用试点清单"), change: { universeScope: "pilot", universeSymbols: "", universeSymbolsFile: "" } } : null;
     case "selection_pressure": {
       const kept = draft.topKCandidates.filter((topK) => !crowded.includes(topK));
-      return kept.length ? { label: "去掉这些方案", change: { topKCandidates: kept } } : null;
+      return kept.length ? { label: t("去掉这些方案"), change: { topKCandidates: kept } } : null;
     }
     case "benchmark_missing":
     case "benchmark_absent":
-      return { label: "不用基准", change: withoutBenchmark(draft) };
+      return { label: t("不用基准"), change: withoutBenchmark(draft) };
     case "fundamentals_missing":
-      return { label: "关闭基本面预筛", change: { fundamentalSelectionMode: "off", stockSelectionModes: ["none"] } };
+      return { label: t("关闭基本面预筛"), change: { fundamentalSelectionMode: "off", stockSelectionModes: ["none"] } };
     default:
       return null;
   }

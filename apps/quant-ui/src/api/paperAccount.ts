@@ -1,5 +1,6 @@
 import { apiGet } from "./client";
 import type { ApiResponse } from "./types";
+import { t } from "../i18n";
 
 /**
  * `GET /api/paper/account` — the HTTP paper venue's account, replayed from its
@@ -121,18 +122,18 @@ export function fetchPaperAccount(signal?: AbortSignal): Promise<ApiResponse<Pap
  * verbatim rather than guessed at.
  */
 const REASON_TEXT: Array<[prefix: string, text: string]> = [
-  ["no_identity_record", "没有账户身份文件，组合和初始资金只是进程配置"],
-  ["identity_record_unreadable", "账户身份文件读不出来或校验失败"],
-  ["no_risk_engine_attached", "风险引擎没有接入"],
-  ["no_equity_observation", "风险引擎还没有观察到权益"],
-  ["nav_unavailable", "净值不可得，无法计算"],
-  ["peak_equity_unavailable", "没有历史最高权益，无法计算回撤"],
-  ["no_session_observed_by_this_process", "本进程还没有经历过交易日"],
-  ["no_session_start_valuation", "没有当日开盘估值"],
-  ["no_portfolio_check_run_in_this_process", "本进程还没有运行过组合检查"],
-  ["no_active_kill_switch", "熔断没有触发"],
-  ["unpriceable_positions", "持仓缺少行情，净值算不出来"],
-  ["no industry map", "没有行业映射，买入全部被拒"],
+  ["no_identity_record", t("没有账户身份文件，组合和初始资金只是进程配置")],
+  ["identity_record_unreadable", t("账户身份文件读不出来或校验失败")],
+  ["no_risk_engine_attached", t("风险引擎没有接入")],
+  ["no_equity_observation", t("风险引擎还没有观察到权益")],
+  ["nav_unavailable", t("净值不可得，无法计算")],
+  ["peak_equity_unavailable", t("没有历史最高权益，无法计算回撤")],
+  ["no_session_observed_by_this_process", t("本进程还没有经历过交易日")],
+  ["no_session_start_valuation", t("没有当日开盘估值")],
+  ["no_portfolio_check_run_in_this_process", t("本进程还没有运行过组合检查")],
+  ["no_active_kill_switch", t("熔断没有触发")],
+  ["unpriceable_positions", t("持仓缺少行情，净值算不出来")],
+  ["no industry map", t("没有行业映射，买入全部被拒")],
 ];
 
 export function describeReason(reason: string | null | undefined): string | null {

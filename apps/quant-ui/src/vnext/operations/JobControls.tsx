@@ -2,6 +2,7 @@ import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-q
 import { apiPost } from "../../api/client";
 import type { JobSummary } from "../../api/types";
 import { isActive } from "../../domain/jobs";
+import { t } from "../../i18n";
 
 type Action = "pause" | "resume" | "cancel" | "retry";
 
@@ -21,11 +22,11 @@ export function JobControls({ job }: { job: JobSummary }): JSX.Element {
   );
   return (
     <>
-      {job.status === "running" ? button("pause", "暂停") : null}
-      {job.status === "paused" ? button("resume", "继续") : null}
-      {isActive(job) ? button("cancel", "停止") : null}
-      {job.canRetry ? button("retry", "重试") : null}
-      {job.status === "paused" ? <p className="job-note">暂停不会释放资源：进程仍占用内存和显存，要释放请停止任务。</p> : null}
+      {job.status === "running" ? button("pause", t("暂停")) : null}
+      {job.status === "paused" ? button("resume", t("继续")) : null}
+      {isActive(job) ? button("cancel", t("停止")) : null}
+      {job.canRetry ? button("retry", t("重试")) : null}
+      {job.status === "paused" ? <p className="job-note">{t("暂停不会释放资源：进程仍占用内存和显存，要释放请停止任务。")}</p> : null}
       {request.error ? <p className="job-note" role="alert">{request.error.message}</p> : null}
     </>
   );

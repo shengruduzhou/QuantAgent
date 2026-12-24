@@ -1,5 +1,6 @@
+import { t } from "../i18n";
 export function formatPercent(value: number | null | undefined, digits = 2): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "暂无";
+  if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
   return `${(value * 100).toFixed(digits)}%`;
 }
 
@@ -7,7 +8,7 @@ export function formatNumber(
   value: number | null | undefined,
   digits = 2,
 ): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "暂无";
+  if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
   return new Intl.NumberFormat("zh-CN", {
     maximumFractionDigits: digits,
     minimumFractionDigits: digits,
@@ -15,7 +16,7 @@ export function formatNumber(
 }
 
 export function formatCompact(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "暂无";
+  if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
   return new Intl.NumberFormat("zh-CN", {
     notation: "compact",
     maximumFractionDigits: 2,
@@ -23,7 +24,7 @@ export function formatCompact(value: number | null | undefined): string {
 }
 
 export function formatBytes(value: number | null | undefined): string {
-  if (value === null || value === undefined) return "暂无";
+  if (value === null || value === undefined) return t("暂无");
   const units = ["B", "KB", "MB", "GB", "TB"];
   let size = value;
   let unit = 0;
@@ -42,9 +43,9 @@ export function chinaTime(iso: string | null | undefined): string | null {
 
 /** 95 → "1 分 35 秒"; 4000 → "1 小时 7 分". */
 export function formatDuration(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "未记录";
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return t("未记录");
   const total = Math.max(0, Math.round(seconds));
-  if (total < 60) return `${total} 秒`;
-  if (total < 3_600) return `${Math.floor(total / 60)} 分 ${total % 60} 秒`;
-  return `${Math.floor(total / 3_600)} 小时 ${Math.floor((total % 3_600) / 60)} 分`;
+  if (total < 60) return t("{0} 秒", total);
+  if (total < 3_600) return t("{0} 分 {1} 秒", Math.floor(total / 60), total % 60);
+  return t("{0} 小时 {1} 分", Math.floor(total / 3_600), Math.floor((total % 3_600) / 60));
 }

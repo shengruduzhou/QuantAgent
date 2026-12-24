@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 export interface ReadinessCard {
   key: string;
   label: string;
@@ -8,55 +9,55 @@ export interface ReadinessCard {
 }
 
 const NAMES: Record<string, string> = {
-  modelTrust: "可信的模型",
-  brokerQuery: "券商账户查询",
-  reconciliation: "券商对账",
-  hostCertification: "实盘主机",
-  killSwitch: "实盘熔断",
-  targetRisk: "组合风控",
-  orderRisk: "逐单风控",
-  productArming: "实盘开关",
+  modelTrust: t("可信的模型"),
+  brokerQuery: t("券商账户查询"),
+  reconciliation: t("券商对账"),
+  hostCertification: t("实盘主机"),
+  killSwitch: t("实盘熔断"),
+  targetRisk: t("组合风控"),
+  orderRisk: t("逐单风控"),
+  productArming: t("实盘开关"),
 };
 
 const STATES: Record<string, { label: string; tone?: "success" | "warning" | "danger" }> = {
-  PASS: { label: "满足", tone: "success" },
-  READY: { label: "满足", tone: "success" },
-  CLEAN: { label: "满足", tone: "success" },
-  CERTIFIED: { label: "满足", tone: "success" },
-  CLEAR: { label: "满足", tone: "success" },
-  ARMED: { label: "已打开", tone: "danger" },
-  BLOCKED: { label: "不满足", tone: "danger" },
-  KILLED: { label: "已触发", tone: "danger" },
-  EXPIRED: { label: "证据过期", tone: "danger" },
-  INVALID: { label: "证据无效", tone: "danger" },
-  NOT_CERTIFIED: { label: "没有证据", tone: "warning" },
-  NOT_CONFIGURED: { label: "没有证据", tone: "warning" },
-  WIRED: { label: "没有验证", tone: "warning" },
-  NOT_ARMED: { label: "已禁用" },
+  PASS: { label: t("满足"), tone: "success" },
+  READY: { label: t("满足"), tone: "success" },
+  CLEAN: { label: t("满足"), tone: "success" },
+  CERTIFIED: { label: t("满足"), tone: "success" },
+  CLEAR: { label: t("满足"), tone: "success" },
+  ARMED: { label: t("已打开"), tone: "danger" },
+  BLOCKED: { label: t("不满足"), tone: "danger" },
+  KILLED: { label: t("已触发"), tone: "danger" },
+  EXPIRED: { label: t("证据过期"), tone: "danger" },
+  INVALID: { label: t("证据无效"), tone: "danger" },
+  NOT_CERTIFIED: { label: t("没有证据"), tone: "warning" },
+  NOT_CONFIGURED: { label: t("没有证据"), tone: "warning" },
+  WIRED: { label: t("没有验证"), tone: "warning" },
+  NOT_ARMED: { label: t("已禁用") },
 };
 
-const value = (raw: string): string => (raw === "missing" ? "没有记录" : raw);
+const value = (raw: string): string => (raw === "missing" ? t("没有记录") : raw);
 
 /** Reason codes of configs/live_model_trust.json and the certificates, in plain words. */
 const REASONS: Array<[RegExp, (...parts: string[]) => string]> = [
-  [/^status_not_live_accepted:(.+)$/, (status) => `登记状态是 ${value(status)}，没有获准实盘`],
-  [/^trust_class_not_live_eligible:(.+)$/, (trust) => `可信等级是 ${trust === "likely_overfit" ? "很可能过拟合" : value(trust)}`],
-  [/^fresh_oos_days_below_(.+):(.+)$/, (limit, days) => `没用过的样本外交易日 ${value(days).replace(/\.0$/, "")} 天，要求 ${limit} 天`],
-  [/^final_holdout_reads_must_equal_1:(.+)$/, (reads) => `最终留出集读了 ${value(reads).replace(/\.0$/, "")} 次，只允许 1 次`],
-  [/^pbo_above_(.+):(.+)$/, (limit, pbo) => `过拟合概率（PBO）${value(pbo)}，上限 ${limit}`],
-  [/^dsr_probability_below_(.+):(.+)$/, (limit, dsr) => `校正后的 Sharpe 概率（DSR）${value(dsr)}，下限 ${limit}`],
-  [/^spa_p_value_above_(.+):(.+)$/, (limit, p) => `优越性检验（SPA）p 值${p === "missing" ? "没有记录" : ` ${p}`}，上限 ${limit}`],
-  [/^variant_c_not_proven$/, () => "没有用可成交口径（variant C）证明过"],
-  [/^benchmark_excess_not_positive$/, () => "没有证明能跑赢基准"],
-  [/^risk_capacity_gate_not_proven$/, () => "没有证明资金容量"],
-  [/^selection_not_pre_registered$/, () => "选择过程没有预先登记"],
-  [/^holdout_contamination_not_explicitly_false$/, () => "没有排除留出集被污染"],
-  [/^strict_backtest_metric_semantics_mismatch:/, () => "回测用的是旧口径，不是现行的严格口径"],
-  [/^runtime_evidence_missing:/, () => "从来没有生成过这份证据"],
-  [/^runtime_evidence_invalid:(.+)$/, (error) => `证据读不出来（${error}）`],
-  [/^wiring_presence_is_not_a_runtime_pass$/, () => "代码已接入，但没有运行证据证明它拦得住"],
-  [/^product_policy_live_disabled$/, () => "产品策略禁用实盘，没有下单接口"],
-  [/^certificate_expired$/, () => "证书已过期"],
+  [/^status_not_live_accepted:(.+)$/, (status) => t("登记状态是 {0}，没有获准实盘", value(status))],
+  [/^trust_class_not_live_eligible:(.+)$/, (trust) => t("可信等级是 {0}", trust === "likely_overfit" ? t("很可能过拟合") : value(trust))],
+  [/^fresh_oos_days_below_(.+):(.+)$/, (limit, days) => t("没用过的样本外交易日 {0} 天，要求 {1} 天", value(days).replace(/\.0$/, ""), limit)],
+  [/^final_holdout_reads_must_equal_1:(.+)$/, (reads) => t("最终留出集读了 {0} 次，只允许 1 次", value(reads).replace(/\.0$/, ""))],
+  [/^pbo_above_(.+):(.+)$/, (limit, pbo) => t("过拟合概率（PBO）{0}，上限 {1}", value(pbo), limit)],
+  [/^dsr_probability_below_(.+):(.+)$/, (limit, dsr) => t("校正后的 Sharpe 概率（DSR）{0}，下限 {1}", value(dsr), limit)],
+  [/^spa_p_value_above_(.+):(.+)$/, (limit, p) => t("优越性检验（SPA）p 值{0}，上限 {1}", p === "missing" ? t("没有记录") : ` ${p}`, limit)],
+  [/^variant_c_not_proven$/, () => t("没有用可成交口径（variant C）证明过")],
+  [/^benchmark_excess_not_positive$/, () => t("没有证明能跑赢基准")],
+  [/^risk_capacity_gate_not_proven$/, () => t("没有证明资金容量")],
+  [/^selection_not_pre_registered$/, () => t("选择过程没有预先登记")],
+  [/^holdout_contamination_not_explicitly_false$/, () => t("没有排除留出集被污染")],
+  [/^strict_backtest_metric_semantics_mismatch:/, () => t("回测用的是旧口径，不是现行的严格口径")],
+  [/^runtime_evidence_missing:/, () => t("从来没有生成过这份证据")],
+  [/^runtime_evidence_invalid:(.+)$/, (error) => t("证据读不出来（{0}）", error)],
+  [/^wiring_presence_is_not_a_runtime_pass$/, () => t("代码已接入，但没有运行证据证明它拦得住")],
+  [/^product_policy_live_disabled$/, () => t("产品策略禁用实盘，没有下单接口")],
+  [/^certificate_expired$/, () => t("证书已过期")],
 ];
 
 export function readinessName(card: ReadinessCard): string {

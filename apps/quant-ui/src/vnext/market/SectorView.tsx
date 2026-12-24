@@ -6,6 +6,7 @@ import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { DataTable, MarketPanel, SourceState, money, percentPoints, timeFromMs } from "./marketUi";
+import { t } from "../../i18n";
 
 interface Catalog { items: Array<{ thscode: string; name: string }> }
 interface Snapshot { symbol: string; name?: string | null; changePercent?: number | null; amount?: number | null }
@@ -33,10 +34,10 @@ export function SectorView(): JSX.Element {
     grid: { left: 52, right: 40, top: 16, bottom: 52 },
     xAxis: { type: "category", data: dates },
     yAxis: { type: "value", scale: true },
-    series: [{ name: "收盘", type: "line", showSymbol: false, data: (bars ?? []).map((bar) => bar.close), lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
+    series: [{ name: t("收盘"), type: "line", showSymbol: false, data: (bars ?? []).map((bar) => bar.close), lineStyle: { color: palette.primary, width: 2 }, itemStyle: { color: palette.primary } }],
   }), [bars, dates, palette.primary]);
 
-  if (!items?.length) return <SourceState query={catalog} empty="板块目录是空的。" />;
+  if (!items?.length) return <SourceState query={catalog} empty={t("板块目录是空的。")} />;
   // A constituent without a quote is unmeasured, not flat.
   const quoted = (data?.snapshots ?? []).filter((row) => typeof row.changePercent === "number");
   const up = quoted.filter((row) => (row.changePercent as number) > 0).length;
@@ -45,22 +46,22 @@ export function SectorView(): JSX.Element {
   return (
     <>
       <div className="market-controls">
-        <label className="atlas-field"><span>目录</span><select value={tag} onChange={(event) => { setTag(event.target.value); setSelected(""); }}><option value="industry">同花顺行业</option><option value="cn_concept">A 股概念</option></select></label>
-        <label className="atlas-field"><span>板块</span><select value={selected} onChange={(event) => setSelected(event.target.value)}>{items.map((item) => <option value={item.thscode} key={item.thscode}>{item.name} · {item.thscode}</option>)}</select></label>
+        <label className="atlas-field"><span>{t("目录")}</span><select value={tag} onChange={(event) => { setTag(event.target.value); setSelected(""); }}><option value="industry">{t("同花顺行业")}</option><option value="cn_concept">{t("A 股概念")}</option></select></label>
+        <label className="atlas-field"><span>{t("板块")}</span><select value={selected} onChange={(event) => setSelected(event.target.value)}>{items.map((item) => <option value={item.thscode} key={item.thscode}>{item.name} · {item.thscode}</option>)}</select></label>
       </div>
       {data ? (
         <>
           <WorkbenchMetricStrip metrics={[
-            { label: "当前成分", value: String(data.constituentCount), detail: selected },
-            { label: "上涨 / 下跌", value: quoted.length ? `${up} / ${down}` : "—", detail: `${data.constituentCount} 只成分中 ${quoted.length} 只有报价` },
-            { label: "指数最后日期", value: data.bars.at(-1)?.datetime.slice(0, 10) ?? "—", detail: "日线" },
+            { label: t("当前成分"), value: String(data.constituentCount), detail: selected },
+            { label: t("上涨 / 下跌"), value: quoted.length ? `${up} / ${down}` : "—", detail: t("{0} 只成分中 {1} 只有报价", data.constituentCount, quoted.length) },
+            { label: t("指数最后日期"), value: data.bars.at(-1)?.datetime.slice(0, 10) ?? "—", detail: t("日线") },
           ]} />
           <div className="market-columns">
-            <MarketPanel title="板块指数走势" note="日线收盘">{data.bars.length ? <EChart option={option} time={time} className="market-chart" ariaLabel="板块指数日线收盘走势" /> : <p>没有取到指数日线。</p>}</MarketPanel>
-            <MarketPanel title="成分涨跌" note={`当前成分，读取于 ${timeFromMs(overview.dataUpdatedAt)}`}>{ranked.length ? <DataTable label="成分涨跌" headers={["股票", "代码", "涨跌幅", "成交额"]} numeric={[2, 3]} rows={ranked.slice(0, 40).map((row) => [row.name ?? "—", row.symbol, { text: percentPoints(row.changePercent), change: row.changePercent }, money(row.amount)])} /> : <p>没有取到成分报价。</p>}</MarketPanel>
+            <MarketPanel title={t("板块指数走势")} note={t("日线收盘")}>{data.bars.length ? <EChart option={option} time={time} className="market-chart" ariaLabel={t("板块指数日线收盘走势")} /> : <p>{t("没有取到指数日线。")}</p>}</MarketPanel>
+            <MarketPanel title={t("成分涨跌")} note={t("当前成分，读取于 {0}", timeFromMs(overview.dataUpdatedAt))}>{ranked.length ? <DataTable label={t("成分涨跌")} headers={[t("股票"), t("代码"), t("涨跌幅"), t("成交额")]} numeric={[2, 3]} rows={ranked.slice(0, 40).map((row) => [row.name ?? "—", row.symbol, { text: percentPoints(row.changePercent), change: row.changePercent }, money(row.amount)])} /> : <p>{t("没有取到成分报价。")}</p>}</MarketPanel>
           </div>
         </>
-      ) : <SourceState query={overview} empty="这个板块没有返回数据。" />}
+      ) : <SourceState query={overview} empty={t("这个板块没有返回数据。")} />}
     </>
   );
 }

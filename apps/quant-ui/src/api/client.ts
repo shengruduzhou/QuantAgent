@@ -1,4 +1,5 @@
 import type { ApiResponse } from "./types";
+import { t } from "../i18n";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
@@ -40,14 +41,14 @@ export function compactApiErrorPayload(text: string, status: number): { message:
   };
   if (Array.isArray(body.detail)) {
     const issues = body.detail.map(compactApiIssue).filter((item): item is string => Boolean(item));
-    if (issues.length) return { message: issues.join("；"), issues };
+    if (issues.length) return { message: issues.join(t("；")), issues };
   }
   if (body.detail && typeof body.detail === "object") {
     const detail = body.detail as { message?: unknown; errors?: unknown };
     const errors = Array.isArray(detail.errors) ? detail.errors.map(String) : [];
     const heading = typeof detail.message === "string" ? detail.message : "";
     const issues = [heading, ...errors].filter(Boolean);
-    if (issues.length) return { message: issues.join("；"), issues };
+    if (issues.length) return { message: issues.join(t("；")), issues };
   }
   if (typeof body.detail === "string") {
     return { message: body.detail, issues: [body.detail] };
@@ -55,7 +56,7 @@ export function compactApiErrorPayload(text: string, status: number): { message:
   if (typeof body.message === "string") {
     const errors = Array.isArray(body.errors) ? body.errors.map(String) : [];
     return {
-      message: [body.message, ...errors].join("；"),
+      message: [body.message, ...errors].join(t("；")),
       issues: [body.message, ...errors],
     };
   }

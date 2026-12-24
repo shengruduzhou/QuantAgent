@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
+import { t } from "../../i18n";
 
 /** Label, one control and an optional hint. The control receives the id it must carry. */
 export function Field({ label, hint, wide, children }: {
@@ -68,10 +69,10 @@ export function NumberField({ label, hint, value, min, max, percent, onCommit }:
   onCommit: (value: number) => void;
 }): JSX.Element {
   const scale = percent ? 100 : 1;
-  const range = `${short(min * scale)} 到 ${short(max * scale)}`;
+  const range = t("{0} 到 {1}", short(min * scale), short(max * scale));
   return (
     <TextField
-      label={percent ? `${label}（%）` : label} hint={hint ?? range} inputMode="decimal" value={short(value * scale)}
+      label={percent ? t("{0}（%）", label) : label} hint={hint ?? range} inputMode="decimal" value={short(value * scale)}
       parse={(text) => (text && inRange(Number(text) / scale, min, max) ? short(Number(text)) : null)}
       onCommit={(text) => onCommit(Number(short(Number(text) / scale)))}
     />

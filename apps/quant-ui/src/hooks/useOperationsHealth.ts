@@ -1,5 +1,6 @@
 import type { OperationsHealth, PipelineStatus } from "../api/operations";
 import { useApi } from "./useApi";
+import { t } from "../i18n";
 
 export interface OperationsHealthView {
   /** `loading` only before the first answer; every failure reads as `unknown`. */
@@ -21,7 +22,7 @@ export function useOperationsHealth(): OperationsHealthView {
   if (query.isPending) return { status: "loading", retry };
   const health = query.data?.data;
   if (query.isError || !health?.pipeline) {
-    return { status: "unknown", error: query.error?.message ?? "响应里没有流水线状态", retry };
+    return { status: "unknown", error: query.error?.message ?? t("响应里没有流水线状态"), retry };
   }
   return { status: health.pipeline.status, health, retry };
 }

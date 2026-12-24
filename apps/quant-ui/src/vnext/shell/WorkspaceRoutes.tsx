@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StateView } from "../../components/StateView";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
+import { t } from "../../i18n";
 
 const VNextDashboard = lazy(() => import("../dashboard/VNextDashboard").then((module) => ({ default: module.VNextDashboard })));
 const StrategyStudio = lazy(() => import("../strategy/StrategyPage").then((module) => ({ default: module.StrategyPage })));
@@ -23,7 +24,7 @@ const Help = lazy(() => import("../../pages/HelpCenterPage").then((module) => ({
 export function WorkspaceRoutes({ location }: { location: string }): JSX.Element {
   return (
     <ErrorBoundary scope="workspace" resetKey={location} location={location}>
-    <Suspense fallback={<StateView state="loading" title="正在打开页面" />}>
+    <Suspense fallback={<StateView state="loading" title={t("正在打开页面")} />}>
       <Routes location={location}>
         <Route path="/" element={<VNextDashboard />} />
         <Route path="/strategy" element={<StrategyStudio />} />
@@ -40,7 +41,7 @@ export function WorkspaceRoutes({ location }: { location: string }): JSX.Element
         <Route path="/governance" element={<Governance />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/help" element={<Help />} />
-        <Route path="*" element={<div className="page institutional-workbench"><WorkbenchHeader eyebrow="QuantAgent" title="没有这个页面" description="从左侧选一个页面，或者用上方的搜索。" /></div>} />
+        <Route path="*" element={<div className="page institutional-workbench"><WorkbenchHeader eyebrow="QuantAgent" title={t("没有这个页面")} description={t("从左侧选一个页面，或者用上方的搜索。")} /></div>} />
       </Routes>
     </Suspense>
     </ErrorBoundary>

@@ -1,5 +1,6 @@
 import { ArrowRight, CheckCircle, Database, Info, WarningCircle, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
+import { t } from "../../i18n";
 
 export interface WorkbenchMetric {
   label: string;
@@ -25,7 +26,7 @@ const isFigure = (text: string): boolean => /\d/.test(text);
 
 export function WorkbenchMetricStrip({ metrics }: { metrics: WorkbenchMetric[] }): JSX.Element {
   return (
-    <section className="iw-metric-strip" aria-label="决策指标">
+    <section className="iw-metric-strip" aria-label={t("决策指标")}>
       {metrics.map(({ label, value, detail }) => (
         <article className="iw-metric" key={label}>
           <span>{label}</span>

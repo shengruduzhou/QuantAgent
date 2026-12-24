@@ -2,6 +2,7 @@ import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
 import { Fact, ScrollTable } from "../workbench/parts";
+import { t, tx } from "../../i18n";
 
 type EvidenceState = "valid" | "invalid" | "unavailable";
 
@@ -33,47 +34,47 @@ export interface PaperExecutionEvidence {
 }
 
 const STATUS: Record<string, string> = {
-  execution_started: "已开始，没有结束",
-  execution_observed: "已执行",
-  execution_blocked: "被风控或市场条件拦下",
-  missed_execution_session: "错过了应当执行的交易日",
-  execution_indeterminate: "结果不确定，账户冻结",
-  execution_reconciled: "结果不确定，已由操作员对账",
-  legacy_terminal_bound: "旧记录，由操作员绑定到账本",
-  daily_decision_frozen: "当日决策已冻结，等待执行",
-  staged_uncommitted: "目标已暂存，没有提交",
+  execution_started: t("已开始，没有结束"),
+  execution_observed: t("已执行"),
+  execution_blocked: t("被风控或市场条件拦下"),
+  missed_execution_session: t("错过了应当执行的交易日"),
+  execution_indeterminate: t("结果不确定，账户冻结"),
+  execution_reconciled: t("结果不确定，已由操作员对账"),
+  legacy_terminal_bound: t("旧记录，由操作员绑定到账本"),
+  daily_decision_frozen: t("当日决策已冻结，等待执行"),
+  staged_uncommitted: t("目标已暂存，没有提交"),
 };
 
-const yesNo = (value: boolean | null | undefined): string => (value === null || value === undefined ? "未记录" : value ? "是" : "否");
+const yesNo = (value: boolean | null | undefined): string => (value === null || value === undefined ? t("未记录") : value ? t("是") : t("否"));
 
 /** The one sentence that matters; an unresolved attempt outranks a newer success. */
 function headline({ journal, accountIdentity, canonicalPrefix, summary }: PaperExecutionEvidence): { text: string; critical: boolean } {
-  if (accountIdentity.state === "invalid") return { text: `账户身份校验失败：${accountIdentity.reason ?? "没有原因"}`, critical: true };
-  if (canonicalPrefix.state === "invalid") return { text: `执行记录与账本对不上：${canonicalPrefix.reason ?? "没有原因"}`, critical: true };
-  if (journal.state === "invalid") return { text: `执行记录校验失败：${journal.reason ?? "没有原因"}`, critical: true };
-  if (journal.unresolvedCount) return { text: `有 ${journal.unresolvedCount} 次执行开始后没有结束，不能把最近一次成功当作账户正常。`, critical: true };
-  if (summary.latestStatus === "daily_decision_frozen" && summary.latestDecisionKind === "no_target") return { text: "当日决策是不交易，已冻结。", critical: false };
-  return { text: STATUS[summary.latestStatus ?? ""] ?? summary.latestStatus ?? "没有执行记录", critical: summary.attention === "critical" };
+  if (accountIdentity.state === "invalid") return { text: t("账户身份校验失败：{0}", accountIdentity.reason ?? t("没有原因")), critical: true };
+  if (canonicalPrefix.state === "invalid") return { text: t("执行记录与账本对不上：{0}", canonicalPrefix.reason ?? t("没有原因")), critical: true };
+  if (journal.state === "invalid") return { text: t("执行记录校验失败：{0}", journal.reason ?? t("没有原因")), critical: true };
+  if (journal.unresolvedCount) return { text: t("有 {0} 次执行开始后没有结束，不能把最近一次成功当作账户正常。", journal.unresolvedCount), critical: true };
+  if (summary.latestStatus === "daily_decision_frozen" && summary.latestDecisionKind === "no_target") return { text: t("当日决策是不交易，已冻结。"), critical: false };
+  return { text: STATUS[summary.latestStatus ?? ""] ?? summary.latestStatus ?? t("没有执行记录"), critical: summary.attention === "critical" };
 }
 
 function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Element {
   const { journal, canonicalPrefix, summary, records, operatorTruth } = evidence;
   const { text, critical } = headline(evidence);
-  const change = summary.navBefore == null || summary.navAfter == null ? "未记录" : `${formatNumber(summary.navAfter - summary.navBefore)} 元`;
+  const change = summary.navBefore == null || summary.navAfter == null ? t("未记录") : t("{0} 元", formatNumber(summary.navAfter - summary.navBefore));
   return (
     <>
       <p className="paper-headline" role={critical ? "alert" : "status"}>{text}</p>
       <dl className="atlas-facts">
-        <Fact label="最近一次">{summary.latestSignalDate ?? "未知"} 的信号，{summary.latestExecutionDate ?? "未知"} 执行<small>委托 {summary.orderCount ?? "未记录"}，成交 {summary.fillCount ?? "未记录"}，净值变化 {change}，会话已收盘：{yesNo(summary.sessionClosed)}</small></Fact>
-        <Fact label="执行证据">{yesNo(operatorTruth.paperExecutionEvidence)}<small>{journal.path}，{journal.recordCount} 条</small></Fact>
-        <Fact label="账户身份已核验">{yesNo(operatorTruth.accountIdentityVerified)}</Fact>
-        <Fact label="与账本一致">{yesNo(operatorTruth.canonicalExecutionPrefixCertified)}<small>自动绑定 {canonicalPrefix.boundTerminalCount}，操作员绑定 {canonicalPrefix.legacyBoundTerminalCount}，未绑定 {canonicalPrefix.legacyUnboundTerminalCount}</small></Fact>
-        <Fact label="交易日历已认证">{yesNo(operatorTruth.authoritativeCalendarCertified)}</Fact>
-        <Fact label="实盘风控已认证">{yesNo(operatorTruth.productionLiveCertified)}<small>纸面结果再好也不等于可以实盘。</small></Fact>
+        <Fact label={t("最近一次")}>{tx("{0} 的信号，{1} 执行{2}", summary.latestSignalDate ?? t("未知"), summary.latestExecutionDate ?? t("未知"), <small>{t("委托 {0}，成交 {1}，净值变化 {2}，会话已收盘：{3}", summary.orderCount ?? t("未记录"), summary.fillCount ?? t("未记录"), change, yesNo(summary.sessionClosed))}</small>)}</Fact>
+        <Fact label={t("执行证据")}>{yesNo(operatorTruth.paperExecutionEvidence)}<small>{t("{0}，{1} 条", journal.path, journal.recordCount)}</small></Fact>
+        <Fact label={t("账户身份已核验")}>{yesNo(operatorTruth.accountIdentityVerified)}</Fact>
+        <Fact label={t("与账本一致")}>{yesNo(operatorTruth.canonicalExecutionPrefixCertified)}<small>{t("自动绑定 {0}，操作员绑定 {1}，未绑定 {2}", canonicalPrefix.boundTerminalCount, canonicalPrefix.legacyBoundTerminalCount, canonicalPrefix.legacyUnboundTerminalCount)}</small></Fact>
+        <Fact label={t("交易日历已认证")}>{yesNo(operatorTruth.authoritativeCalendarCertified)}</Fact>
+        <Fact label={t("实盘风控已认证")}>{yesNo(operatorTruth.productionLiveCertified)}<small>{t("纸面结果再好也不等于可以实盘。")}</small></Fact>
       </dl>
       {records.length ? (
-        <ScrollTable label="最近的执行记录">
-          <thead><tr><th scope="col" className="num">序号</th><th scope="col">信号日</th><th scope="col">执行日</th><th scope="col">结果</th><th scope="col">记录时间</th></tr></thead>
+        <ScrollTable label={t("最近的执行记录")}>
+          <thead><tr><th scope="col" className="num">{t("序号")}</th><th scope="col">{t("信号日")}</th><th scope="col">{t("执行日")}</th><th scope="col">{t("结果")}</th><th scope="col">{t("记录时间")}</th></tr></thead>
           <tbody>{records.map((record) => <tr key={record.sequence} title={record.recordSha256}><td className="num">{record.sequence}</td><td>{record.signalDate}</td><td>{record.executionDate}</td><td>{STATUS[record.status] ?? record.status}</td><td>{chinaTime(record.recordedAt)}</td></tr>)}</tbody>
         </ScrollTable>
       ) : null}
@@ -87,11 +88,11 @@ export function ExecutionEvidence(): JSX.Element {
   const evidence = query.data?.data;
   return (
     <section className="atlas-surface" aria-labelledby="execution-evidence-title">
-      <header className="atlas-surface-header"><h2 id="execution-evidence-title">连续纸面循环</h2><small>独立账户，不是上面这个</small></header>
+      <header className="atlas-surface-header"><h2 id="execution-evidence-title">{t("连续纸面循环")}</h2><small>{t("独立账户，不是上面这个")}</small></header>
       <div className="atlas-surface-body atlas-stack">
-        {query.isPending ? <StateView state="loading" detail="正在校验执行记录。" />
-          : query.isError || !evidence ? <p role="alert">读不到执行记录（{query.error?.message ?? "接口没有返回内容"}）。执行状态未知。</p>
-            : evidence.journal.state === "unavailable" ? <p role="status">从未运行，没有执行记录。<code>quantagent paper-run-loop</code> 运行后会写入 {evidence.journal.path}。</p>
+        {query.isPending ? <StateView state="loading" detail={t("正在校验执行记录。")} />
+          : query.isError || !evidence ? <p role="alert">{t("读不到执行记录（{0}）。执行状态未知。", query.error?.message ?? t("接口没有返回内容"))}</p>
+            : evidence.journal.state === "unavailable" ? <p role="status">{tx("从未运行，没有执行记录。{0} 运行后会写入 {1}。", <code>quantagent paper-run-loop</code>, evidence.journal.path)}</p>
               : <Evidence evidence={evidence} />}
       </div>
     </section>

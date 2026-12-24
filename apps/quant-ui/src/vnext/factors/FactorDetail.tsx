@@ -9,8 +9,9 @@ import { chinaTime, formatNumber } from "../../utils/format";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
+import { t, tx } from "../../i18n";
 
-const ACTION: Record<FactorReview["action"], string> = { approve: "赞成使用", revise: "要修改", reject: "反对使用", deprecate: "建议停用" };
+const ACTION: Record<FactorReview["action"], string> = { approve: t("赞成使用"), revise: t("要修改"), reject: t("反对使用"), deprecate: t("建议停用") };
 const SHORTEST_NOTE = 3;
 
 function Reviews({ factor }: { factor: Factor }): JSX.Element {
@@ -34,18 +35,18 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
   };
   return (
     <details>
-      <summary>人工意见 {reviews.data?.data.length ?? ""}</summary>
+      <summary>{t("人工意见 {0}", reviews.data?.data.length ?? "")}</summary>
       <div className="atlas-stack">
-        {reviews.error ? <TruthNotice tone="warning">读不到意见：{reviews.error.message}</TruthNotice> : null}
+        {reviews.error ? <TruthNotice tone="warning">{t("读不到意见：{0}", reviews.error.message)}</TruthNotice> : null}
         {reviews.data?.data.length ? (
           <ul className="issue-list">{reviews.data.data.map((review) => <li key={review.id}><strong>{ACTION[review.action]}</strong><p>{review.note}</p><p>{chinaTime(review.createdAt)}</p></li>)}</ul>
         ) : null}
         <form className="atlas-stack" onSubmit={submit}>
-          <SelectField label="意见" value={action} options={offered} onChange={setAction} />
-          <Field label="理由" hint="只留痕，不能删除，也不改变因子的使用。">
+          <SelectField label={t("意见")} value={action} options={offered} onChange={setAction} />
+          <Field label={t("理由")} hint={t("只留痕，不能删除，也不改变因子的使用。")}>
             {(control) => <textarea {...control} rows={3} maxLength={2_000} value={note} onChange={(event) => setNote(event.target.value)} />}
           </Field>
-          <div className="atlas-row"><button type="submit" className="atlas-action" disabled={note.trim().length < SHORTEST_NOTE || save.isPending}>记录意见</button></div>
+          <div className="atlas-row"><button type="submit" className="atlas-action" disabled={note.trim().length < SHORTEST_NOTE || save.isPending}>{t("记录意见")}</button></div>
           {save.error ? <TruthNotice tone="warning">{save.error.message}</TruthNotice> : null}
         </form>
       </div>
@@ -56,25 +57,25 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
 /** One factor: what it is, what was measured, where that came from. */
 export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluation: FactorEvaluation | undefined }): JSX.Element {
   const days = evaluation?.horizonDays;
-  const after = days ? `之后 ${days} 日` : "之后";
+  const after = days ? t("之后 {0} 日", days) : t("之后");
   return (
-    <aside className="atlas-surface" aria-label="选中的因子">
+    <aside className="atlas-surface" aria-label={t("选中的因子")}>
       <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
-          <Fact label="定义">{factor.description ?? "没有文字说明，看代码"}</Fact>
+          <Fact label={t("定义")}>{factor.description ?? t("没有文字说明，看代码")}</Fact>
           {factor.state === "measured" ? (
             <>
-              <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? `因子值高的股票，${after}平均涨得多。` : `因子值高的股票，${after}平均涨得少，要反着用。`}</small></Fact>
-              <Fact label="ICIR">{formatNumber(factor.icir)}<small>每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。</small></Fact>
-              <Fact label="交易日">{formatNumber(factor.dates, 0)} 天</Fact>
+              <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值高的股票，{0}平均涨得多。", after) : t("因子值高的股票，{0}平均涨得少，要反着用。", after)}</small></Fact>
+              <Fact label="ICIR">{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
+              <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
             </>
-          ) : <Fact label="读数">{factor.state === "not_computable" ? "算不出" : "没有评估过"}<small>{factor.note ?? "不能判断它有没有用。要先由研究部门在认证面板上评估。"}</small></Fact>}
-          {evaluation ? <Fact label="评估于">{chinaTime(evaluation.evaluatedAt)}<small><code>{evaluation.sourcePath}</code></small></Fact> : null}
-          {factor.codeLocation ? <Fact label="代码"><code>{factor.codeLocation}</code></Fact> : null}
-          {factor.alias ? <Fact label="别名">{factor.alias}<small>训练流程用这个名字，公式相同。</small></Fact> : null}
+          ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("算不出") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}
+          {evaluation ? <Fact label={t("评估于")}>{chinaTime(evaluation.evaluatedAt)}<small><code>{evaluation.sourcePath}</code></small></Fact> : null}
+          {factor.codeLocation ? <Fact label={t("代码")}><code>{factor.codeLocation}</code></Fact> : null}
+          {factor.alias ? <Fact label={t("别名")}>{factor.alias}<small>{t("训练流程用这个名字，公式相同。")}</small></Fact> : null}
         </dl>
-        {evaluation ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(evaluation.id)}`}>打开评估目录 <ArrowRight size={12} aria-hidden="true" /></Link> : null}
+        {evaluation ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(evaluation.id)}`}>{tx("打开评估目录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
         <Reviews key={factor.name} factor={factor} />
       </div>
     </aside>

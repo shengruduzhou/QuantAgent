@@ -1,5 +1,6 @@
 import { ArrowCounterClockwise, WarningOctagon } from "@phosphor-icons/react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { t } from "../i18n";
 
 /**
  * React 19 unmounts the whole root on an uncaught render error, so one
@@ -39,7 +40,7 @@ function storedTheme(): string {
 }
 
 function firstFrames(stack: string | null | undefined, count = 6): string {
-  if (!stack) return "没有记录组件位置。";
+  if (!stack) return t("没有记录组件位置。");
   return stack.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, count).join("\n");
 }
 
@@ -70,7 +71,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const { error, componentStack } = this.state;
     if (!error) return this.props.children;
     const workspace = this.props.scope === "workspace";
-    const title = workspace ? "这个页面打不开" : "工作站打不开";
+    const title = workspace ? t("这个页面打不开") : t("工作站打不开");
     const panel = (
       <section className="atlas-surface error-boundary-panel" data-rail="danger" role="alert" aria-label={title}>
         <header>
@@ -78,24 +79,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <div>
             <h1>{title}</h1>
             <p>
-              {workspace
-                ? "只有这一页出错，其他页面、顶部状态和任务仍然可用。"
-                : "出错的是浏览器里的界面。纸面账户、风控和任务在服务端运行，不受影响。"}
-              这是界面错误，不代表数据为空或正常。修好之前不要依据这一页做判断。
-            </p>
+              {t("{0}这是界面错误，不代表数据为空或正常。修好之前不要依据这一页做判断。", workspace
+                ? t("只有这一页出错，其他页面、顶部状态和任务仍然可用。")
+                : t("出错的是浏览器里的界面。纸面账户、风控和任务在服务端运行，不受影响。"))}</p>
           </div>
         </header>
         <dl className="atlas-facts">
-          <div><dt>错误</dt><dd><code>{error.name}: {error.message || "没有说明"}</code></dd></div>
-          {this.props.location ? <div><dt>页面</dt><dd><code>{this.props.location}</code></dd></div> : null}
-          <div><dt>先查什么</dt><dd>这一页调用的 /api 接口，返回的字段是不是缺失或换了类型。</dd></div>
+          <div><dt>{t("错误")}</dt><dd><code>{error.name}: {error.message || t("没有说明")}</code></dd></div>
+          {this.props.location ? <div><dt>{t("页面")}</dt><dd><code>{this.props.location}</code></dd></div> : null}
+          <div><dt>{t("先查什么")}</dt><dd>{t("这一页调用的 /api 接口，返回的字段是不是缺失或换了类型。")}</dd></div>
         </dl>
-        <details className="atlas-disclosure"><summary>出错的组件</summary><pre className="log-view">{firstFrames(componentStack)}</pre></details>
+        <details className="atlas-disclosure"><summary>{t("出错的组件")}</summary><pre className="log-view">{firstFrames(componentStack)}</pre></details>
         <div className="atlas-row">
           <button type="button" className="atlas-action" data-variant="primary" onClick={workspace ? this.retry : () => window.location.reload()}>
-            <ArrowCounterClockwise size={13} aria-hidden="true" />{workspace ? "重试" : "重新加载"}
+            <ArrowCounterClockwise size={13} aria-hidden="true" />{workspace ? t("重试") : t("重新加载")}
           </button>
-          {workspace ? <span className="atlas-note">也可以从左侧打开别的页面。</span> : null}
+          {workspace ? <span className="atlas-note">{t("也可以从左侧打开别的页面。")}</span> : null}
         </div>
       </section>
     );

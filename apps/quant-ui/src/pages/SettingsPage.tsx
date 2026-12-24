@@ -4,8 +4,9 @@ import type { ConnectionStatus } from "../api/types";
 import { StateView } from "../components/StateView";
 import { useApi } from "../hooks/useApi";
 import { WorkbenchHeader } from "../vnext/workbench/InstitutionalWorkbench";
+import { t } from "../i18n";
 
-const SOURCE = { environment: "已连接，来自服务器环境变量", session: "已连接，来自本次会话", none: "未连接" } as const;
+const SOURCE = { environment: t("已连接，来自服务器环境变量"), session: t("已连接，来自本次会话"), none: t("未连接") } as const;
 
 function Connection({ item, onChanged }: { item: ConnectionStatus; onChanged: () => Promise<unknown> }): JSX.Element {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -19,7 +20,7 @@ function Connection({ item, onChanged }: { item: ConnectionStatus; onChanged: ()
       setValues({});
       await onChanged();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "请求失败");
+      setError(reason instanceof Error ? reason.message : t("请求失败"));
     } finally {
       setBusy(false);
     }
@@ -39,12 +40,12 @@ function Connection({ item, onChanged }: { item: ConnectionStatus; onChanged: ()
         {item.variables.map((name) => (
           <label className="atlas-field" key={name}>
             <span>{name}</span>
-            <input type="password" autoComplete="off" required minLength={8} value={values[name] ?? ""} placeholder={item.fingerprints[name] ? `当前密钥指纹 ${item.fingerprints[name]}` : "粘贴密钥"} onChange={(event) => setValues((current) => ({ ...current, [name]: event.target.value }))} />
+            <input type="password" autoComplete="off" required minLength={8} value={values[name] ?? ""} placeholder={item.fingerprints[name] ? t("当前密钥指纹 {0}", item.fingerprints[name]) : t("粘贴密钥")} onChange={(event) => setValues((current) => ({ ...current, [name]: event.target.value }))} />
           </label>
         ))}
         <div className="atlas-row">
-          <button type="submit" className="atlas-action" data-variant="primary" disabled={busy}>{item.connected ? "替换密钥" : "连接"}</button>
-          {item.source === "session" ? <button type="button" className="atlas-action" disabled={busy} onClick={() => void change(apiDelete(`/connections/${item.id}`))}>移除密钥</button> : null}
+          <button type="submit" className="atlas-action" data-variant="primary" disabled={busy}>{item.connected ? t("替换密钥") : t("连接")}</button>
+          {item.source === "session" ? <button type="button" className="atlas-action" disabled={busy} onClick={() => void change(apiDelete(`/connections/${item.id}`))}>{t("移除密钥")}</button> : null}
         </div>
         {error ? <p role="alert">{error}</p> : null}
       </form>
@@ -58,9 +59,9 @@ export function SettingsPage(): JSX.Element {
   const items = connections.data?.data;
   return (
     <div className="page institutional-workbench">
-      <WorkbenchHeader eyebrow="系统" title="数据源密钥" description="只影响网页上的行情页和从网页提交的任务。密钥留在 API 进程的内存里，重启后需要重填。定时流水线用自己的环境变量，不看这里。" />
-      {connections.isPending ? <StateView state="loading" detail="正在读取连接状态。" />
-        : connections.isError || !items ? <StateView state="unavailable" title="连接状态未知" detail={`${connections.error?.message ?? "接口没有返回内容"}。恢复 Quant API 后重新打开这一页。`} />
+      <WorkbenchHeader eyebrow={t("系统")} title={t("数据源密钥")} description={t("只影响网页上的行情页和从网页提交的任务。密钥留在 API 进程的内存里，重启后需要重填。定时流水线用自己的环境变量，不看这里。")} />
+      {connections.isPending ? <StateView state="loading" detail={t("正在读取连接状态。")} />
+        : connections.isError || !items ? <StateView state="unavailable" title={t("连接状态未知")} detail={t("{0}。恢复 Quant API 后重新打开这一页。", connections.error?.message ?? t("接口没有返回内容"))} />
           : <div className="connection-grid">{items.map((item) => <Connection key={item.id} item={item} onChanged={connections.refetch} />)}</div>}
     </div>
   );

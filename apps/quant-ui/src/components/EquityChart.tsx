@@ -4,6 +4,7 @@ import type { EquityPoint } from "../api/types";
 import { useTimeWindow } from "../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../vnext/theme";
 import { EChart } from "./EChart";
+import { t } from "../i18n";
 
 interface EquityChartProps {
   points: EquityPoint[];
@@ -21,7 +22,7 @@ export function formatDrawdownAxis(value: number): string {
 
 const measured = (format: (value: number) => string) => (value: unknown): string => {
   const number = Array.isArray(value) ? value.at(-1) : value;
-  return typeof number === "number" && Number.isFinite(number) ? format(number) : "未测量";
+  return typeof number === "number" && Number.isFinite(number) ? format(number) : t("未测量");
 };
 const nav = measured((value) => value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
 const percent = measured((value) => `${(value * 100).toFixed(2)}%`);
@@ -41,7 +42,7 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
     const value = { type: "value" as const, scale: true, axisTick: { show: false }, axisLine: { show: false } };
     return {
       animation: false,
-      legend: { show: scale !== null, left: 56, data: ["组合", "基准"] },
+      legend: { show: scale !== null, left: 56, data: [t("组合"), t("基准")] },
       tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       // The drawdown pane gets two ticks and ~22% so its labels never overlap.
@@ -56,7 +57,7 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
       ],
       series: [
         {
-          name: "组合",
+          name: t("组合"),
           type: "line",
           data: points.map((point) => point.nav),
           showSymbol: false,
@@ -65,7 +66,7 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
           tooltip: { valueFormatter: nav },
         },
         ...(scale === null ? [] : [{
-          name: "基准",
+          name: t("基准"),
           type: "line" as const,
           data: points.map((point) => (point.benchmarkNav === null ? null : point.benchmarkNav * scale)),
           showSymbol: false,
@@ -74,7 +75,7 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
           tooltip: { valueFormatter: nav },
         }]),
         {
-          name: "回撤",
+          name: t("回撤"),
           type: "line",
           xAxisIndex: 1,
           yAxisIndex: 1,
@@ -90,5 +91,5 @@ export function EquityChart({ points, withdrawn = false }: EquityChartProps): JS
     };
   }, [dates, palette, points, withdrawn]);
 
-  return <EChart option={option} time={time} style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}`} />;
+  return <EChart option={option} time={time} style={{ height: 320 }} ariaLabel={t("组合{0}净值、回撤{1}", points.some((point) => point.benchmarkNav !== null) ? t("与基准") : "", withdrawn ? t("（作废）") : "")} />;
 }
