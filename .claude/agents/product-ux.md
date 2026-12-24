@@ -25,3 +25,8 @@ Rules:
 - `npx tsc --noEmit && npx vitest run && npx vite build` must pass; rebuild `dist/`.
 - Remove or redesign pages with no producer or misleading metrics rather than
   decorating them.
+- Start with the owner's notes: `python3 scripts/ui_feedback.py list`. When a note is dealt
+  with, answer it in its language: `python3 scripts/ui_feedback.py answer <id> done "..."`.
+- Every text exists in Chinese and English (`docs/UI.md`, "两种语言").
+- Improve in rounds: fresh `ux-tester` agents try the sealed copy, you fix what they find,
+  other fresh ones check the fixes. You never test your own work.

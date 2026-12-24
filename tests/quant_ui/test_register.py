@@ -26,9 +26,13 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     on_file = {str(path.relative_to(ROOT)) for path in (ROOT / "docs/research/preregistrations").glob("*.md")}
     assert sorted(listed) == sorted(on_file)
     for row in real["questions"]:
-        assert set(row) == {"id", "kind", "question", "status", "result", "registration"}
+        assert set(row) - {"excess"} == {"id", "kind", "question", "status", "result", "registration"}
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
+        if "excess" in row:  # the chart shows the numbers that the sentence states
+            low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
+            said = row["result"].replace("−", "-")
+            assert low < point < high and all(f"{number:.2f}" in said for number in (low, point, high)), row["id"]
 
 
 def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None:

@@ -9,7 +9,8 @@
 
 - 每一页先回答三个问题：现在什么是真的，什么坏了，下一步做什么。结论写在数字前面，一页一个主要叙事；
   不做等权 KPI 墙，不用雷达图表达风险。
-- 首页以每日流水线开头：哪一步失败、从哪天起、连续几次、原因、下一步；其次是数据新鲜度和硬性截止日。
+- 首页以每日流水线开头：哪一步失败、从哪天起、连续几次、原因、下一步。它不能隐藏。往下是六个数字和各个面板；
+  面板可以隐藏和上下移动，排列只存在本机浏览器（`vnext/dashboard/layout.ts`），新增的面板自动出现在默认位置。
   健康记录缺失、过期、读不出来或日期在将来时显示「状态未知」，永远不显示正常。
   任何一步失败的运行都不算完成；覆盖三个交易所的数据按最旧的一所显示日期。
 - 页面结构：`WorkbenchHeader`，最多 6 项指标，主画布，右侧说明栏（`atlas-split`，工作区宽 1040px 起），底部全局任务栏。页面按所在工作区的宽度排版（`@container pane`），不按窗口：导航栏展开和分屏都会改变它。
@@ -19,6 +20,22 @@
 - 没有生产者的页面删除，不装饰。下线的路径登记在 `RETIRED_PATHS`（`vnext/workspace/modules.ts`），
   旧链接和已保存的标签页会转到接替的页面。
 - 对比最多 4 项。区间、股票池或数据不同时写明，并且不标谁更好。
+
+### 两种语言
+
+- 顶栏的「中 | EN」切换语言，切换后页面重新载入，停在原来的位置。默认中文，选择存在本机浏览器。
+- 页面文字在源码里写中文，放在 `t("…{0}…", 值)` 或 `tx(…)` 里；英文写进 `src/i18n/en.json`。
+  服务端返回的中文在 `services/quant_api/english.json` 里有英文，由 `language.py` 在响应出门时替换，文件本身不变。
+  删掉的文字也要从词表删掉。`words.test.ts` 与 `tests/quant_ui/test_language.py` 会找出漏译和多余的词条。
+- 英文模式下保持中文的只有公司名、文件名、使用者自己起的策略名和原始日志。
+- 数字和日期用 `utils/format.ts`，两种语言用同一个单位。字体随工作站一起发布（Noto Sans SC），不依赖本机。
+
+### 反馈与测试轮次
+
+- 每一页的顶栏都能写反馈，存成 `runtime/ui_feedback/<id>.json`；处理后用 `scripts/ui_feedback.py answer` 答复，
+  答复显示在同一个地方。
+- 大的界面改动要经过独立测试：全新的 `ux-tester` 智能体在密封副本（`scripts/ui_round/sealed.sh`）上各试一个角色，
+  改完再由另一批复查。密封副本读真实数据，写入只落在临时目录；建不起密封层就不启动。
 
 ### 数据诚实
 
@@ -40,7 +57,7 @@
 - `vnext/styles/tokens.css` 是颜色、字号、间距、动效的**唯一**来源，三个主题（night / dawn / day）定义同一套名字。
   页面禁止写死 hex；缺少的颜色先补进 tokens。最小字号 `--vnx-text-micro`（11px），正文 13px。
 - 颜色分三族，不混用：交互（azure / violet / cyan / amber）；裁决（emerald / amber / crimson，必须带文字）；
-  行情（**红涨绿跌**，只用于价格与收益单元格 `td[data-market]`）。
+  行情（**红涨绿跌**，只用于价格与收益单元格 `td[data-market]` 和首页的市场面板）。
 - 先用 `foundation.css` 已有的原语：`atlas-surface`（`data-rail` 信号轨）、`atlas-split`、`atlas-grid`、
   `atlas-facts`、`atlas-figure`、`atlas-chip`、`atlas-action`、`atlas-field`、`atlas-disclosure`，不另造一套。
 - 图表一律经过 `EChart` 适配器，颜色取自 `useVNextChartPalette()`；悬浮提示用 `components/tooltip.ts` 拼成文本，
@@ -54,7 +71,8 @@
 ### 验证
 
 前端改动后运行 `npx tsc --noEmit && npx vitest run && npx vite build`（API 托管构建出的 `dist/`），再到真实浏览器里
-看桌面与手机宽度、浅色与深色主题。`QUANT_UI_LIVE_API=http://127.0.0.1:8000 npx vitest run src/vnext/live.test.tsx`
+看桌面与手机宽度、浅色与深色主题、两种语言；`scripts/ui_round/tour.mjs` 一次走完所有页面，
+列出漏译、被截断的文字、横向滚动和报错。`QUANT_UI_LIVE_API=http://127.0.0.1:8000 npx vitest run src/vnext/live.test.tsx`
 用真实 API 打开每一页。持久的设计决定写进本节。
 
 ## 2. 代码地图 / Code map
@@ -65,6 +83,8 @@
 |---|---|
 | 模块清单与路由 | `vnext/workspace/modules.ts`、`vnext/shell/WorkspaceRoutes.tsx` |
 | 页面 | `vnext/<领域>`；回测、因子、密钥、帮助四页在 `pages` |
+| 首页面板 | `vnext/dashboard`：`VNextDashboard.tsx` 列出全部面板 |
+| 两种语言 | `i18n`；服务端 `language.py`、`english.json` |
 | 共享部件 | `vnext/workbench`（页头、指标、表单、表格）、`vnext/research`（结论、作废标记、检查表）、`vnext/operations`（任务进度与控制） |
 | 图表 | `components/EChart.tsx`、`components/EquityChart.tsx`、`vnext/market/MarketCandlestickChart.tsx` |
 | 样式 | `vnext/styles`，加载顺序见 `main.tsx` |
@@ -77,7 +97,8 @@
 
 | 页面 | 接口（省略 `/api`） | 来源 |
 |---|---|---|
-| 今日总览 `/` | `/operations/health`、`/paper/account`、`/backtests`、`/models`、`/jobs` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历 |
+| 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板读本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
+| 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
 | 市场情报 `/market-intelligence` | `/market/*` | 同花顺 Fuyao 实时接口，不落盘；没有密钥就没有内容 |
 | 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 公式来自代码；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
 | 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
