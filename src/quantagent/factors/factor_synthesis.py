@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Protocol, Sequence
@@ -27,10 +26,13 @@ from typing import Iterable, Protocol, Sequence
 import numpy as np
 import pandas as pd
 
+from quantagent.backtest.quarantine import exclude_blinded_label, excluded_windows_record, records_every_window
+from quantagent.data.label_contract import label_horizon
 from quantagent.factors import expr as E
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.quant_math.performance import nonoverlapping_cohort_t_stat
 from quantagent.factors.expression_safety import post_decision_column_reasons
+from quantagent.research.verdict import block_unrecorded_selection
 from quantagent.factors.factor_loop_memory import (
     RAG_EASY,
     RAG_HIGH_IC,
@@ -44,6 +46,8 @@ from quantagent.factors.factor_loop_memory import (
 )
 
 logger = logging.getLogger(__name__)
+
+SELECTION_RECORD = "synthesis_manifest.json"
 
 
 # --------------------------------------------------------------------------- #
@@ -937,33 +941,30 @@ def _nonoverlapping_ic_tstat(daily_ic: pd.Series, horizon: int) -> float:
     return value if np.isfinite(value) else 0.0
 
 
-def _label_horizon_sessions(label_column: str) -> int:
-    match = re.search(r"(\d+)d$", str(label_column))
-    return int(match.group(1)) if match else 1
-
-
 def _drop_quarantined_label_rows(frame: pd.DataFrame, label_column: str) -> pd.DataFrame:
-    """Keep only rows whose (delay-1) label window avoids every quarantined window."""
-    from quantagent.backtest.quarantine import clean_label_mask
-
-    clean = clean_label_mask(
-        frame["trade_date"],
-        horizon_sessions=_label_horizon_sessions(label_column),
-        symbols=frame["symbol"],
-    )
-    dropped = int((~clean).sum())
-    if dropped:
+    """Keep only rows whose label is shown to avoid every quarantined window."""
+    out = exclude_blinded_label(frame, label_column, stage="factor_synthesis")
+    if len(out) < len(frame):
         logger.warning(
-            "[rd-agent-factor] dropped %d rows whose label window touches a quarantined window",
-            dropped,
+            "[factor-synthesis] dropped %d rows whose label window touches a quarantined window",
+            len(frame) - len(out),
         )
-    out = frame.loc[clean.to_numpy()].reset_index(drop=True)
-    if out.empty:
-        raise ValueError(
-            "every panel row's label window touches a quarantined window "
-            "(configs/quarantined_windows.json); factor acceptance cannot be scored"
-        )
-    return out
+    return out.reset_index(drop=True)
+
+
+def _drop_quarantined_labels(
+    panel: pd.DataFrame, labels: pd.DataFrame | None, label_column: str
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The two inputs with the quarantined labels gone from whichever holds them.
+
+    Before they are merged: an excess or rank label compares all stocks of its
+    date, and the merge may drop the one that reads a quarantined price.
+    """
+    if labels is not None and label_column in labels.columns:
+        return panel, _drop_quarantined_label_rows(labels, label_column)
+    if label_column in panel.columns:
+        return _drop_quarantined_label_rows(panel, label_column), labels
+    return panel, labels
 
 
 def _chronological_split(
@@ -1261,7 +1262,13 @@ def synthesize_factors_rd_agent(
             proposer = None
     use_llm = bool(cfg.use_llm and proposer is not None)
     persisted_memory = load_memory(cfg.memory_path)
+    # Outcomes of runs that do not record the windows they left out may have been
+    # scored on blinded data: their expressions count as tried, nothing else is used.
+    governed_memory = [row for row in persisted_memory if records_every_window(row.get("excluded_windows"))]
     knowledge_rows: list[dict[str, object]] = []
+    # Factor acceptance is a selection decision: no label whose window touches a
+    # quarantined window may score it.
+    panel, labels = _drop_quarantined_labels(panel, labels, cfg.label_column)
     merged = _merge_factor_panel(panel, labels, cfg.label_column, cfg.reference_columns)
     if cfg.label_column not in merged.columns:
         raise KeyError(
@@ -1274,11 +1281,6 @@ def synthesize_factors_rd_agent(
             f"{missing_market}; available: {sorted(merged.columns)[:40]}"
         )
 
-    # Factor acceptance is a selection decision: no row whose label window
-    # touches a quarantined window may score it (Round 31 Q-F02 — the
-    # validation segment used to be the last 25% of whatever the panel held,
-    # i.e. the burned holdout and the frozen fresh window).
-    merged = _drop_quarantined_label_rows(merged, cfg.label_column)
     valid_panel, label_series, date_series = _subsample_panel(merged, cfg.label_column, cfg, rng)
     train_panel, train_labels, train_dates, oos_panel, oos_labels, oos_dates = _chronological_split(
         valid_panel,
@@ -1328,7 +1330,7 @@ def synthesize_factors_rd_agent(
         hypothesis = _rd_agent_hypothesis(round_idx, trace_rows)
         round_source = "blueprint"
         if use_llm and round_idx >= cfg.llm_start_round:
-            all_knowledge = [*persisted_memory, *knowledge_rows]
+            all_knowledge = [*governed_memory, *knowledge_rows]
             digest = memory_digest(all_knowledge)
             # Structured coverage feedback (lightweight RD-Agent knowledge port):
             # steer the proposer at the orthogonal whitespace, away from crowded
@@ -1535,7 +1537,7 @@ def synthesize_factors_rd_agent(
                 continue
             validation_tstat = _nonoverlapping_ic_tstat(
                 _daily_rank_ic(oos_values, oos_labels, oos_dates, oos_tradable_mask),
-                _label_horizon_sessions(cfg.label_column),
+                label_horizon(cfg.label_column),
             )
             if cfg.min_validation_tstat > 0.0 and validation_tstat < cfg.min_validation_tstat:
                 feedback = (
@@ -1674,6 +1676,7 @@ def synthesize_factors_rd_agent(
                     "status": "selected" if selected else (status_text or "rejected"),
                     "validation_rank_ic": (accepted_ic_by_name.get(name) if selected else None),
                     "hypothesis": hypothesis.hypothesis,
+                    "excluded_windows": excluded_windows_record(),
                 }
             )
         knowledge_rows.extend(round_knowledge)
@@ -1784,6 +1787,9 @@ def synthesize_factors(
     rng = random.Random(cfg.seed)
     panel = panel.copy()
     panel["trade_date"] = pd.to_datetime(panel["trade_date"], errors="coerce")
+    # A search over fitness is a selection: no label whose window touches a
+    # quarantined window may enter it, nor steer the date and symbol samples.
+    panel, labels = _drop_quarantined_labels(panel, labels, cfg.label_column)
     if labels is not None and not labels.empty:
         labels = labels.copy()
         labels["trade_date"] = pd.to_datetime(labels["trade_date"], errors="coerce")
@@ -2022,10 +2028,13 @@ def save_result(result: SynthesisResult, output_dir: str | Path) -> dict[str, st
     except Exception:
         hist_path = hist_path.with_suffix(".csv")
         result.history.to_csv(hist_path, index=False)
+    # Both searches in this module drop these windows before they score anything.
+    manifest_path = record_excluded_windows(out)
     paths = {
         "definitions": str(defs_path),
         "leaderboard": str(lb_path),
         "history": str(hist_path),
+        "manifest": str(manifest_path),
     }
     if isinstance(result, RDAgentSynthesisResult):
         trace_path = out / "rd_agent_trace.json"
@@ -2129,6 +2138,21 @@ def _build_expression_node(node):  # noqa: ANN001 - ast node
     if isinstance(node, ast.Name) and node.id in ("nan", "inf"):
         return _PARSE_NAMESPACE[node.id]
     raise ValueError(f"syntax outside the factor DSL: {type(node).__name__}")
+
+
+def record_excluded_windows(folder: Path) -> Path:
+    """Say beside a definitions file which windows its selection left out."""
+    path = Path(folder) / SELECTION_RECORD
+    path.write_text(json.dumps({"excluded_windows": excluded_windows_record()}, indent=2), encoding="utf-8")
+    return path
+
+
+def require_window_record(definitions_path: str | Path) -> None:
+    """Refuse a definitions file whose selection may have seen blinded data."""
+    record = Path(definitions_path).parent / SELECTION_RECORD
+    recorded = json.loads(record.read_text(encoding="utf-8")).get("excluded_windows") if record.is_file() else None
+    if not records_every_window(recorded):
+        raise block_unrecorded_selection(path=definitions_path, windows=excluded_windows_record())
 
 
 def load_definitions(path: str | Path) -> list[E.FactorDefinition]:

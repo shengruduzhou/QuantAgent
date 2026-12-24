@@ -90,6 +90,13 @@ def test_workflow_command_passes_in_a_fresh_checkout(step, checkout, tmp_path):
         assert f"${{{{ runner.temp }}}}/{name}" in _uploaded("ci.yml") + _uploaded("dependency-drift.yml")
 
 
+def test_every_frontend_test_a_workflow_names_exists():
+    """vitest runs the rest of its list without a word about a file that is gone."""
+    named = re.findall(r"\bsrc/[\w/.-]+\.test\.tsx?", _uploaded("ci.yml"))
+    assert named
+    assert [name for name in named if not (REPO / "apps" / "quant-ui" / name).is_file()] == []
+
+
 @pytest.mark.parametrize("path", ["stray.log", "runtime/stray.parquet"])
 def test_workflow_command_still_fails_on_a_stray_file(path, checkout, tmp_path):
     stray = checkout / "tests" / "test_stray.py"

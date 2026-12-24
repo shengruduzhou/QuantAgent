@@ -410,7 +410,8 @@ def test_folds_never_reach_a_quarantined_label_window():
         x1, x2 = rng.normal(size=60), rng.normal(size=60)
         label = 0.01 * x1 + rng.normal(0, 0.02, 60)
         rows.append(pd.DataFrame({"trade_date": date, "symbol": symbols,
-                                  "f1": x1, "f2": x2, "forward_return_5d": label}))
+                                  "f1": x1, "f2": x2, "forward_return_5d": label,
+                                  "label_end_5d": date + 6 * pd.offsets.BDay()}))
     panel = pd.concat(rows, ignore_index=True)
     # Default economics; only the thread count is capped. With gbm_n_jobs=-1 the
     # LightGBM pool spun against other pytest work on the 20-core host and this

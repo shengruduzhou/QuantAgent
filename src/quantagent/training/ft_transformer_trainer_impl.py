@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.config.paths import quant_paths
+from quantagent.factors.expression_safety import is_post_decision_column
 from quantagent.cuda_runtime import (
     configure_cuda_environment,
     cuda_runtime_probe,
@@ -482,12 +483,11 @@ class FTTransformerTrainer:
 
 
 def _auto_feature_columns(dataset: pd.DataFrame) -> list[str]:
-    label_columns = {c for c in dataset.columns if c.startswith("forward_return_") or c.startswith("label_end_")}
-    forbidden = label_columns | {"symbol", "trade_date", "available_at"}
+    forbidden = {"symbol", "trade_date", "available_at"}
     return [
         column
         for column in dataset.select_dtypes(include=[np.number, bool]).columns
-        if column not in forbidden
+        if column not in forbidden and not is_post_decision_column(column)
     ]
 
 

@@ -18,8 +18,8 @@ from quantagent.data.dataset_builder import (
 from quantagent.data.v7_label_builder import build_forward_return_labels
 
 
-def _market_panel(days: int = 40) -> pd.DataFrame:
-    dates = pd.date_range("2026-01-02", periods=days, freq="B")
+def _market_panel(days: int = 45) -> pd.DataFrame:
+    dates = pd.date_range("2024-01-02", periods=days, freq="B")
     rows: list[dict] = []
     for sidx, symbol in enumerate(("600519.SH", "000858.SZ", "300750.SZ")):
         for didx, date in enumerate(dates):
@@ -47,8 +47,8 @@ def _market_panel(days: int = 40) -> pd.DataFrame:
 def _fundamentals_frame() -> pd.DataFrame:
     return pd.DataFrame(
         [
-            {"symbol": "600519.SH", "available_at": "2026-01-30", "revenue": 1000.0, "gross_margin": 0.55},
-            {"symbol": "000858.SZ", "available_at": "2026-02-01", "revenue": 800.0, "gross_margin": 0.42},
+            {"symbol": "600519.SH", "available_at": "2024-01-30", "revenue": 1000.0, "gross_margin": 0.55},
+            {"symbol": "000858.SZ", "available_at": "2024-02-01", "revenue": 800.0, "gross_margin": 0.42},
         ]
     )
 

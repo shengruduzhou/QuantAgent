@@ -1,0 +1,73 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, expect, test, vi } from "vitest";
+import type { BacktestSummary, ModelDetail } from "../../api/types";
+import { backtest } from "../../test/backtest";
+import { model } from "../../test/model";
+import { ModelsPage } from "./ModelsPage";
+
+vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const withdrawn = model({
+  id: "old", name: "v88_rl_overlay", modelType: "ppo_policy", standing: "withdrawn", standingReasons: ["评估窗口与隔离窗重叠"],
+  metrics: [{ key: "strict_annualized", label: "年化收益", value: 1.9651, unit: "ratio" }], runPath: "runtime/models/v88_rl_overlay",
+});
+
+function open(models: ModelDetail[], search = "", backtests: BacktestSummary[] = []): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input));
+    const id = /\/models\/(.+)$/.exec(pathname)?.[1];
+    const data = id ? models.find((item) => item.id === id) : pathname.endsWith("/backtests") ? backtests : models;
+    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={[`/models${search}`]}><ModelsPage /></MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+test("says plainly that no model may be used, and keeps withdrawn numbers off the page", async () => {
+  open([withdrawn, model()]);
+  expect(await screen.findByText(/现在不能用任何模型做决策/)).toHaveTextContent("共 2 个：1 个作废，0 个未通过，1 个未裁决");
+  const table = screen.getByRole("table", { name: "模型列表" });
+  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("v9/ridge");
+  expect(within(table).queryByText("v88_rl_overlay")).toBeNull();
+  expect(await screen.findByText("0.031")).toBeInTheDocument();
+  expect(screen.queryByText("196.51%")).toBeNull();
+});
+
+test("a linked withdrawn model is marked before its numbers", async () => {
+  open([withdrawn, model()], "?modelId=old");
+  expect(await screen.findByRole("note")).toHaveTextContent("作废，数字不能引用。评估窗口与隔离窗重叠");
+  expect(await screen.findByRole("heading", { name: "评估指标（作废）" })).toBeInTheDocument();
+  expect((await screen.findByText("196.51%")).closest("[data-withdrawn='true']")).not.toBeNull();
+});
+
+test("no evaluation is stated, not shown as an empty chart", async () => {
+  open([model({ metrics: [], trainingCurve: [] })]);
+  expect(await screen.findByText("没有评估记录")).toBeInTheDocument();
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+test("shows the training curve and links to the model's own backtest and run", async () => {
+  const run = "runtime/reports/strategy_studio/a/runs/run_abc123";
+  open([model({ trainingCurve: [{ epoch: 0, loss: 0.3, validationLoss: 0.2 }] })], "", [backtest("bt", { path: `${run}/backtest` })]);
+  expect(await screen.findByRole("img", { name: "训练损失与验证损失随轮次变化" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "打开它的回测" })).toHaveAttribute("href", "/backtests?run=bt");
+  expect(screen.getByRole("link", { name: "打开训练它的运行" })).toHaveAttribute("href", "/runs?run=run_abc123");
+});
+
+test("withdrawn models are listed only on request and never become the subject", async () => {
+  open([withdrawn, model()]);
+  fireEvent.click(await screen.findByRole("button", { name: "显示作废 1" }));
+  const table = screen.getByRole("table", { name: "模型列表" });
+  expect(within(table).getByText("v88_rl_overlay")).toBeInTheDocument();
+  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("v9/ridge");
+});

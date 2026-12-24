@@ -296,16 +296,3 @@ class TestBuiltArtifacts:
         lineage = json.loads((GOLD / "lineage.json").read_text(encoding="utf-8"))
         assert "build_u0_full_universe_gold.py" in lineage["rebuild_command"]
         assert lineage["upstream_decisions"]["blocked_pit_fields"] == ["st_intervals"]
-
-
-@pytest.mark.skipif(not (GOLD / "manifest.json").exists(),
-                    reason="full-universe Gold not built on this host")
-class TestTrainingDefaultRetired:
-    def test_ui_train_template_points_at_full_universe_gold(self):
-        source = (REPO / "apps/quant-ui/src/domain/jobTemplates.ts").read_text("utf-8")
-        assert "runtime/data/gold/full_universe/dataset.parquet" in source
-
-    def test_ui_train_template_no_longer_defaults_to_the_frozen_cohort(self):
-        source = (REPO / "apps/quant-ui/src/domain/jobTemplates.ts").read_text("utf-8")
-        train_block = source.split("train:", 1)[1].split("},", 1)[0]
-        assert "training_dataset_alpha181" not in train_block

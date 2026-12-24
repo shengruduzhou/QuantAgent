@@ -705,6 +705,11 @@ class OrderBook:
     def events(self) -> tuple[OrderEvent, ...]:
         return tuple(self._events)
 
+    @property
+    def event_count(self) -> int:
+        """How many events the book holds, without copying them like ``events()``."""
+        return len(self._events)
+
     def orders(self) -> tuple[Order, ...]:
         return tuple(self._orders.values())
 

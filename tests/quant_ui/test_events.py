@@ -51,9 +51,9 @@ def test_job_status_websocket_reconnects_with_snapshot_and_live_update(
             job_id = "job_reconnect_fixture"
             app.state.services.jobs._jobs[job_id] = JobRecord(
                 id=job_id,
-                type="train",
+                type="strategy-pipeline",
                 status="queued",
-                commandId="train-v8-deep",
+                commandId="run-full-real-training-v7",
                 createdAt="2026-01-01T00:00:00+00:00",
             )
             app.state.services.jobs._update(

@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from quantagent.backtest.quarantine import clip_to_clean_dates
 from quantagent.factors.universe_membership import (
     PIT_UNIVERSE_MODE,
     STATIC_UNIVERSE_MODE,
@@ -36,12 +37,14 @@ from quantagent.factors.universe_membership import (
     static_membership_artifact,
     symbols_for_window,
 )
+from quantagent.research.verdict import run_script
 from scripts.run_factor_research_cycle import (
     _load_market_calendar,
     _load_table,
     _research_baostock,
     _research_baostock_calendar,
     build_parser as build_base_parser,
+    clean_research_window,
     run_cycle,
 )
 
@@ -198,7 +201,7 @@ def _prepare_pit_input(
     upstream_source: dict[str, object]
     if args.market_panel:
         original_path = Path(args.market_panel)
-        raw_market = _load_table(original_path)
+        raw_market = clip_to_clean_dates(_load_table(original_path))
         upstream_source = {
             "mode": "provided_market_panel_before_universe_filter",
             "path": str(original_path),
@@ -347,6 +350,7 @@ def _bind_universe_to_reports(output: Path, universe_meta: dict[str, object]) ->
 
 
 def run_governed_cycle(args: argparse.Namespace) -> dict[str, object]:
+    args = clean_research_window(args)
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     mode = str(args.universe_mode or "").strip()
@@ -411,4 +415,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))

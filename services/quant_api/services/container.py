@@ -4,12 +4,10 @@ from dataclasses import dataclass
 from threading import Thread
 
 from services.quant_api.adapters.backtests import BacktestAdapter
-from services.quant_api.adapters.do_t import DoTAdapter
 from services.quant_api.adapters.factors import FactorAdapter
 from services.quant_api.adapters.fusion import FusionAdapter
 from services.quant_api.adapters.models import ModelAdapter
-from services.quant_api.adapters.risk import RiskAdapter
-from services.quant_api.adapters.selection import SelectionAdapter
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings, default_settings
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer import RuntimeIndexer
@@ -19,10 +17,10 @@ from services.quant_api.services.data_manager import DataManagerService
 from services.quant_api.services.governance import GovernanceService
 from services.quant_api.services.jobs import JobManager
 from services.quant_api.services.market_data import MarketDataService
+from services.quant_api.services.operations_health import OperationsHealthService
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
-from services.quant_api.services.vnpy_parity import VnpyParityService
 
 
 def _rebuild_index(indexer: RuntimeIndexer) -> None:
@@ -41,9 +39,7 @@ class ServiceContainer:
     factors: FactorAdapter
     fusion: FusionAdapter
     models: ModelAdapter
-    selections: SelectionAdapter
-    do_t: DoTAdapter
-    risk: RiskAdapter
+    securities: SecurityDirectory
     events: EventBroker
     connections: ConnectionManager
     data_manager: DataManagerService
@@ -51,16 +47,17 @@ class ServiceContainer:
     strategies: StrategyService
     jobs: JobManager
     cleanup: RuntimeCleanupService
-    vnpy_parity: VnpyParityService
     governance: GovernanceService
     council: CouncilService
+    operations: OperationsHealthService
     paper_orders: PaperOrderService
 
     @classmethod
     def create(cls, settings: ApiSettings | None = None) -> "ServiceContainer":
         resolved = (settings or default_settings()).ensure()
         indexer = RuntimeIndexer(resolved)
-        backtests = BacktestAdapter(resolved, indexer)
+        securities = SecurityDirectory(resolved)
+        backtests = BacktestAdapter(resolved, indexer, securities)
         events = EventBroker()
         connections = ConnectionManager()
         factors = FactorAdapter(resolved)
@@ -68,13 +65,8 @@ class ServiceContainer:
 
         def invalidate_runtime() -> None:
             indexer.invalidate()
-            factors.invalidate()
-            fusion.invalidate()
-            # Rebuilding the index takes tens of seconds on a large runtime.
-            # Leaving that to the next request means every finished job is
-            # followed by one operator waiting on a frozen page, so pay the cost
-            # here instead — on a background thread, right after the job that
-            # caused it.
+            # A rebuild takes seconds on a large runtime: pay for it here, not in
+            # the first request after the job.
             Thread(
                 target=_rebuild_index,
                 args=(indexer,),
@@ -89,12 +81,10 @@ class ServiceContainer:
             factors=factors,
             fusion=fusion,
             models=ModelAdapter(resolved),
-            selections=SelectionAdapter(resolved),
-            do_t=DoTAdapter(resolved),
-            risk=RiskAdapter(backtests),
+            securities=securities,
             events=events,
             connections=connections,
-            data_manager=DataManagerService(resolved, connections),
+            data_manager=DataManagerService(resolved),
             market=MarketDataService(connections),
             strategies=StrategyService(resolved),
             jobs=JobManager(
@@ -104,9 +94,9 @@ class ServiceContainer:
                 connection_environment=connections.environment_for,
             ),
             cleanup=RuntimeCleanupService(resolved),
-            vnpy_parity=VnpyParityService(),
             governance=GovernanceService(resolved),
             council=CouncilService(resolved, fusion),
+            operations=OperationsHealthService(resolved),
             # The single-writer lock is held for the API process's lifetime. Two
             # API processes against one paper account would each size orders from
             # their own in-memory portfolio, so the second is refused at startup

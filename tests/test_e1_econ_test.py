@@ -74,6 +74,14 @@ def test_label_exit_uses_later_of_calendar_and_own_row():
     assert exits[cal.trade_date == sessions[-1]].isna().all()
 
 
+def test_label_exit_of_a_stock_without_later_rows_is_its_issued_end_date():
+    sessions = _sessions(20)
+    cal = pd.DataFrame({"symbol": "A", "trade_date": sessions[:5]})  # turned ST: no gold row afterwards
+    cal["label_end_5d"] = sessions[6:11]
+    exits = e1.label_exits(cal, sessions)
+    assert list(exits) == list(sessions[6:11])
+
+
 def _preds(n_dates: int = 3, n_names: int = 120) -> pd.DataFrame:
     rng = np.random.default_rng(0)
     dates = pd.bdate_range("2020-01-06", periods=n_dates, freq="W-MON")

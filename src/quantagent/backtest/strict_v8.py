@@ -219,18 +219,12 @@ def _realized_round_trip_pnl(
             else:
                 ca_events.setdefault(symbol, []).append({**event, "trade_date": when})
 
-    def _fee_per_share(row: pd.Series, side: str, qty: float, price: float) -> float:
+    def _fee_per_share(audited: float, date: object, side: str, qty: float, price: float) -> float:
         if qty <= 0:
             return 0.0
-        audited = pd.to_numeric(
-            pd.Series([row.get("total_cost")]),
-            errors="coerce",
-        ).iloc[0]
         if pd.notna(audited) and float(audited) >= 0:
             return float(audited) / qty
-        total = cm.calculate(
-            OrderSide(side), int(qty), float(price), trade_date=row.get("trade_date")
-        )["total"]
+        total = cm.calculate(OrderSide(side), int(qty), float(price), trade_date=date)["total"]
         return total / qty
 
     trades: list[dict] = []
@@ -263,13 +257,23 @@ def _realized_round_trip_pnl(
             lot[3] = lot[3] / scale
             lot[0] = lot[0] * scale
 
-    symbols = sorted(set(f["symbol"].astype(str)) | set(ca_events))
-    for sym in symbols:
-        g = f[f["symbol"].astype(str) == sym]
+    # One pass over the fills, in date order. Selecting each symbol's rows from the
+    # whole audit made this quadratic (names x fills).
+    audited_cost = (
+        pd.to_numeric(f["total_cost"], errors="coerce") if "total_cost" in f.columns
+        else pd.Series(np.nan, index=f.index)
+    )
+    fills_of: dict[str, list[tuple]] = {}
+    for sym, *fill in zip(
+        f["symbol"].astype(str), f["filled_quantity"], f["avg_price"], f["trade_date"], f["side"], audited_cost,
+    ):
+        fills_of.setdefault(sym, []).append(tuple(fill))
+
+    for sym in sorted(set(fills_of) | set(ca_events)):
         lots: deque[list[float]] = deque()  # [qty, price, date, buy_fee_per_share]
         # Credits land at the session open (before that session's fills).
         stream = [(pd.Timestamp(e["trade_date"]), 0, e) for e in ca_events.get(sym, [])]
-        stream += [(pd.Timestamp(r["trade_date"]), 1, r) for _, r in g.iterrows()]
+        stream += [(pd.Timestamp(fill[2]), 1, fill) for fill in fills_of.get(sym, [])]
         stream.sort(key=lambda item: (item[0], item[1]))
         for when, kind, item in stream:
             if kind == 0:
@@ -280,12 +284,11 @@ def _realized_round_trip_pnl(
                 else:
                     _apply_credit(lots, item)
                 continue
-            r = item
-            qty, price, date, side = r["filled_quantity"], r["avg_price"], r["trade_date"], r["side"]
+            qty, price, date, side, audited = item
             if side == "buy":
-                lots.append([qty, price, date, _fee_per_share(r, "buy", qty, price)])
+                lots.append([qty, price, date, _fee_per_share(audited, date, "buy", qty, price)])
             elif side == "sell":
-                sell_fee_ps = _fee_per_share(r, "sell", qty, price)
+                sell_fee_ps = _fee_per_share(audited, date, "sell", qty, price)
                 tax_total = sale_tax.pop((sym, when), 0.0)
                 _close(sym, lots, qty, price, date, sell_fee_ps, tax_total)
     return pd.DataFrame(trades, columns=cols)
@@ -298,7 +301,10 @@ def _compute_metrics(
     periods: int = 252,
     initial_nav: float | None = None,
     corporate_actions: pd.DataFrame | None = None,
+    realized_trades: pd.DataFrame | None = None,
 ) -> StrictBacktestMetrics:
+    """``realized_trades`` takes the caller's own ``_realized_round_trip_pnl`` of the
+    same audit and corporate actions, so that the matching runs once."""
     if nav is None or nav.empty:
         # NaN, not 0.0: no NAV series means no backtest ran, and zeros here are
         # not placeholders but flattering claims. `max_drawdown=0.0` reads as a
@@ -381,7 +387,10 @@ def _compute_metrics(
             n_fills = int(len(filled))
 
     # Realised round-trip trade statistics (FIFO-matched, net of cost).
-    rt = _realized_round_trip_pnl(order_audit, corporate_actions=corporate_actions)
+    rt = (
+        realized_trades if realized_trades is not None
+        else _realized_round_trip_pnl(order_audit, corporate_actions=corporate_actions)
+    )
     if not rt.empty:
         net = rt["net_pnl"].astype(float)
         n_trades = int(len(net))
@@ -662,10 +671,11 @@ def run_strict_backtest_v8(
             target_weights, market_panel, cfg, exposure_policy=exposure_policy,
         )
     ca_audit = getattr(sim, "corporate_action_audit", None)
-    metrics = _compute_metrics(
-        sim.nav, sim.order_audit, initial_nav=cfg.initial_cash, corporate_actions=ca_audit
-    )
     realized_trades = _realized_round_trip_pnl(sim.order_audit, corporate_actions=ca_audit)
+    metrics = _compute_metrics(
+        sim.nav, sim.order_audit, initial_nav=cfg.initial_cash, corporate_actions=ca_audit,
+        realized_trades=realized_trades,
+    )
     by_stock = _profit_by_stock(realized_trades, sim.order_audit)
     by_sector = _profit_by_sector(by_stock, sector_map)
 

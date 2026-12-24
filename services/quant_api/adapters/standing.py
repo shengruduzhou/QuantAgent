@@ -1,0 +1,164 @@
+"""One rule for what a persisted research result may be used for.
+
+docs/GOVERNANCE.md section 2 withdraws every number produced before the execution
+clock was fixed, evaluated on a quarantined window, or built from the legacy v7
+panel (today's ST list applied to all history). Pages used to repeat fragments of
+that rule and still led with withdrawn returns; they now render this verdict.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from quantagent.backtest.quarantine import load_windows
+from services.quant_api.adapters.utils import read_json
+
+WITHDRAWN = "withdrawn"
+FAILED = "failed"
+PASSED = "passed"
+UNVERIFIED = "unverified"
+
+REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
+REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
+REASON_INVALID_RUN = "该运行已被标记为无效"
+
+#: A registered criterion in plain words, what it measures, and the key of the
+#: measured value where that is not the usual ``point`` with ``ci95``.
+_CRITERIA: dict[str, tuple[str, str, str | None]] = {
+    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", None),
+    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR", "absolute_net.dsr"),
+    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", "positive_years"),
+}
+
+_INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
+
+#: Until this commit (dcce836) the simulator filled on the signal day, and the
+#: labels a run trained on counted returns from that same close.
+EXECUTION_CLOCK_FIXED_AT = datetime(2026, 8, 9, 0, 25, 37, tzinfo=timezone.utc)
+
+
+def uses_legacy_panel(config: Mapping[str, Any]) -> bool:
+    """True when the run read the legacy panel, not when its config names it.
+
+    Every training config carries a default ``universe_market_panel_path`` into
+    the legacy tree; the file is opened only with the universe filter on.
+    """
+    keys = (*_INPUT_KEYS, "universe_market_panel_path") if config.get("universe_filter_enabled") else _INPUT_KEYS
+    return any("data/v7/" in str(config.get(key) or "") for key in keys)
+
+
+def ran_on_fixed_clock(created_at: object) -> bool:
+    """A missing or unreadable time cannot prove the fixed clock."""
+    try:
+        created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (created if created.tzinfo else created.replace(tzinfo=timezone.utc)) >= EXECUTION_CLOCK_FIXED_AT
+
+
+def pipeline_inputs(run: Path) -> dict[str, Any]:
+    """What a strategy pipeline run read, from its own dataset manifest."""
+    manifest = read_json(run / "dataset" / "training_dataset.manifest.json", None)
+    paths = manifest.get("raw_paths") if isinstance(manifest, dict) else None
+    return {"market_panel_path": str(paths[0])} if paths else {}
+
+
+def quarantine_overlap(start: object, end: object) -> list[str]:
+    """Every quarantined window an evaluation touches, as ``start..end``."""
+    if start is None and end is None:
+        return []
+    try:
+        first = pd.Timestamp(str(start)) if start is not None else None
+        last = pd.Timestamp(str(end)) if end is not None else None
+        return [
+            f"{window.start.date()}..{window.end.date()}" for window in load_windows()[0]
+            if (first is None or first <= window.end) and (last is None or last >= window.start)
+        ]
+    except (ValueError, TypeError):
+        return ["日期无法解析"]
+
+
+def standing(
+    directory: Path,
+    *,
+    timing_canonical: bool | None = None,
+    quarantine_overlap: list[str] | None = None,
+    config: Mapping[str, Any] | None = None,
+    verdict: str | None = None,
+) -> dict[str, Any]:
+    """Classify a result as withdrawn, failed, passed or unverified, with reasons.
+
+    ``timing_canonical`` is None where no execution clock applies. A withdrawal
+    always outranks a verdict: a pass obtained on invalid data is not a pass.
+    """
+    reasons: list[str] = []
+    if any(part.startswith("_invalid") for part in directory.parts):
+        reasons.append(REASON_INVALID_RUN)
+    if timing_canonical is False:
+        reasons.append(REASON_CLOCK)
+    if quarantine_overlap:
+        reasons.append(f"评估窗口与隔离窗重叠（{'、'.join(quarantine_overlap)}）")
+    if uses_legacy_panel(config or {}):
+        reasons.append(REASON_LEGACY_PANEL)
+    rejected = verdict in {"FAIL", "DO_NOT_ENABLE"}
+    if reasons:
+        if rejected:
+            reasons.append("当时的裁决也是未通过")
+        return {"standing": WITHDRAWN, "standingReasons": reasons}
+    if rejected:
+        return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
+    if verdict == "BLOCKED":
+        return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
+    if verdict == "PASS":
+        return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
+    return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
+
+
+def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
+    """The experiment verdict this backtest belongs to, from its own run folder.
+
+    A pre-registered experiment writes ``verdict.json`` (experiment, verdict,
+    criteria) above the backtests it judged. ``inconclusive`` marks a failure
+    whose interval contains zero: the data cannot tell, and a bare FAIL would be
+    read as "no effect".
+    """
+    for parent in (directory, *directory.parents[:3]):
+        path = parent / "verdict.json"
+        payload = read_json(path, None)
+        if not isinstance(payload, dict) or not payload.get("experiment") or not payload.get("verdict"):
+            continue
+        criteria = payload.get("criteria")
+        items = {name: item for name, item in criteria.items() if isinstance(item, dict)} \
+            if isinstance(criteria, dict) else {}
+        return {
+            "experiment": str(payload["experiment"]),
+            "verdict": str(payload["verdict"]),
+            "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
+            "criteria": [_criterion(name, item) for name, item in items.items()],
+            "path": path,
+        }
+    return None
+
+
+def _spans_zero(interval: object) -> bool:
+    return isinstance(interval, list) and len(interval) == 2 and interval[0] <= 0 <= interval[1]
+
+
+def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
+    label, quantity, key = _CRITERIA.get(name, (name, "估计", None))
+    measured = None
+    if isinstance(item.get("point"), (int, float)):
+        measured = f"{quantity} {item['point'] * 100:+.2f} 个百分点"
+        if isinstance(item.get("ci95"), list) and len(item["ci95"]) == 2:
+            measured += "，95% 区间 {:+.2f} 到 {:+.2f}".format(*(value * 100 for value in item["ci95"]))
+    elif key:
+        value: Any = item
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        if isinstance(value, (int, float)):
+            measured = f"{quantity} {value}" if isinstance(value, int) else f"{quantity} {value:.2f}"
+    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured}

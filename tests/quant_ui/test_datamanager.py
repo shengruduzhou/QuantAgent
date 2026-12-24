@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date, datetime
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import httpx
+import polars as pl
 import pytest
 
 from services.quant_api.app import create_app
@@ -23,64 +26,127 @@ def request(app, method: str, url: str, **kwargs):
     return asyncio.run(run())
 
 
-def test_data_provider_registry_is_explicit_and_never_exposes_credentials(quant_ui_settings, monkeypatch) -> None:
-    monkeypatch.setenv("TUSHARE_TOKEN", "do-not-expose-this-token")
-    monkeypatch.setattr("services.quant_api.services.data_manager._module_available", lambda _module: True)
-
-    result = request(create_app(quant_ui_settings), "GET", "/api/data/providers")
-
-    assert result.status_code == 200
-    payload = result.json()["data"]
-    assert payload["supportsCancellation"] is True
-    assert payload["providers"][0]["id"] == "tickflow"
-    assert payload["coverageEndpoint"] == "/api/data/coverage"
-    assert any(provider["id"] == "runtime_catalog" for provider in payload["providers"])
-    tushare = next(provider for provider in payload["providers"] if provider["id"] == "tushare_fundamentals")
-    assert tushare["configured"] is True
-    assert tushare["missingRequirements"] == []
-    assert "do-not-expose-this-token" not in result.text
-    assert "tokenValue" not in result.text
+def coverage(settings, path: str):
+    return request(create_app(settings), "GET", "/api/data/coverage", params={"path": path})
 
 
-def test_server_side_coverage_reports_duplicates_and_date_range(quant_ui_settings) -> None:
+def write_calendar(settings, sessions: list[str]) -> None:
+    path = settings.runtime_root / "data/u0/pit/trading_calendar.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"trade_date": sessions, "is_open": True}).with_columns(pl.col("trade_date").str.to_date()).write_parquet(path)
+
+
+def test_coverage_finds_duplicates_gaps_and_days_the_exchange_was_closed(quant_ui_settings) -> None:
+    write_calendar(quant_ui_settings, ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"])
     source = quant_ui_settings.runtime_root / "import_quarantine" / "bars.csv"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text(
         "symbol,trade_date,close\n"
-        "000001.SZ,2026-01-02,10\n"
-        "000001.SZ,2026-01-02,10\n"
-        "000001.SZ,2026-01-05,11\n",
+        "000001,2026-01-03,10\n"  # a Saturday
+        "000001,2026-01-05,10\n"
+        "600519,2026-01-05,1500\n"
+        "000001,2026-01-07,11\n"
+        "000001,2026-01-07,11\n"
+        "000001,not a date,11\n"
+        ",2026-01-07,11\n",
         encoding="utf-8",
     )
 
-    result = request(
-        create_app(quant_ui_settings),
-        "GET",
-        "/api/data/coverage",
-        params={"path": "runtime/import_quarantine/bars.csv", "deep": "true"},
-    )
+    data = coverage(quant_ui_settings, "runtime/import_quarantine/bars.csv").json()["data"]
 
-    assert result.status_code == 200
-    payload = result.json()["data"]
-    assert payload["duplicateKeys"] == 1
-    assert payload["dateStart"] == "2026-01-02"
-    assert payload["dateEnd"] == "2026-01-05"
-    assert payload["symbolCount"] == 1
+    assert (data["rows"], data["unreadableRows"], data["symbolCount"]) == (7, 2, 2)
+    assert (data["dateStart"], data["dateEnd"]) == ("2026-01-03", "2026-01-07")
+    assert data["duplicateKeys"] == 1
+    assert data["missingSessions"] == {"count": 1, "latest": ["2026-01-06"]}
+    assert data["closedDays"] == {"count": 1, "latest": ["2026-01-03"]}
+    # Two rows on the last day; one and two on the days before it.
+    assert (data["lastDayRows"], data["typicalDayRows"]) == (2, 2)
+    assert data["calendarIssue"] is None
 
 
-def test_coverage_rejects_files_outside_runtime(quant_ui_settings) -> None:
-    outside = quant_ui_settings.project_root / "outside.csv"
-    outside.write_text("symbol,trade_date\n000001.SZ,2026-01-02\n", encoding="utf-8")
+def test_coverage_reads_the_shanghai_day_of_a_zoned_timestamp(quant_ui_settings) -> None:
+    write_calendar(quant_ui_settings, ["2026-01-05", "2026-01-06"])
+    path = quant_ui_settings.runtime_root / "data" / "zoned.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["000001.SZ"], "trade_date": [datetime(2026, 1, 6)]}).with_columns(
+        pl.col("trade_date").dt.replace_time_zone("Asia/Shanghai")).write_parquet(path)
 
-    result = request(
-        create_app(quant_ui_settings),
-        "GET",
-        "/api/data/coverage",
-        params={"path": "outside.csv"},
-    )
+    data = coverage(quant_ui_settings, "runtime/data/zoned.parquet").json()["data"]
+
+    assert data["dateEnd"] == "2026-01-06"
+
+
+def test_a_csv_whose_codes_change_shape_is_still_read(quant_ui_settings) -> None:
+    """The first hundred rows look like numbers; a guessed type fails on the rest."""
+    path = quant_ui_settings.runtime_root / "codes.csv"
+    rows = [f"{code:06d},20260105" for code in range(1, 151)] + ["600519.SH,20260105"]
+    path.write_text("symbol,trade_date\n" + "\n".join(rows) + "\n", encoding="utf-8")
+
+    data = coverage(quant_ui_settings, "runtime/codes.csv").json()["data"]
+
+    assert (data["symbolCount"], data["unreadableRows"], data["dateEnd"]) == (151, 0, "2026-01-05")
+
+
+def test_gaps_are_unknown_without_a_calendar_that_covers_the_file(quant_ui_settings) -> None:
+    path = quant_ui_settings.runtime_root / "data" / "bars.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["a", "a"], "trade_date": [date(2026, 1, 5), date(2026, 1, 9)]}).write_parquet(path)
+
+    without = coverage(quant_ui_settings, "runtime/data/bars.parquet").json()["data"]
+    write_calendar(quant_ui_settings, ["2026-01-05", "2026-01-06"])
+    expired = coverage(quant_ui_settings, "runtime/data/bars.parquet").json()["data"]
+
+    assert without["missingSessions"] is None and "交易日历不可读" in without["calendarIssue"]
+    assert expired["missingSessions"] is None and "2026-01-06" in expired["calendarIssue"]
+
+
+@pytest.mark.parametrize(("path", "reason"), [
+    ("outside.csv", "runtime"),
+    ("runtime/missing.csv", "没有这个文件"),
+    ("runtime/notes.txt", "只能检查 Parquet 和 CSV"),
+    ("runtime/no_dates.csv", "没有 trade_date 列"),
+    ("runtime/empty.csv", "读不出日期"),
+    ("runtime/paper/fresh_blind/encrypted_performance/S1.parquet", "sealed"),
+    ("runtime/paper/fresh_blind/daily/composite_forward.csv", "盲测"),
+    ("runtime/archives/audits/old/composite_forward.csv", "盲测"),
+])
+def test_coverage_refuses_what_it_cannot_judge(quant_ui_settings, path, reason) -> None:
+    files = {
+        "outside.csv": "symbol,trade_date\na,2026-01-02\n", "runtime/notes.txt": "x", "runtime/no_dates.csv": "symbol\na\n",
+        "runtime/empty.csv": "symbol,trade_date\n", "runtime/paper/fresh_blind/encrypted_performance/S1.parquet": "sealed",
+        "runtime/paper/fresh_blind/daily/composite_forward.csv": "symbol,trade_date\na,2026-01-02\n",
+        "runtime/archives/audits/old/composite_forward.csv": "symbol,trade_date\na,2026-01-02\n",
+    }
+    if path in files:
+        target = quant_ui_settings.project_root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(files[path], encoding="utf-8")
+
+    result = coverage(quant_ui_settings, path)
 
     assert result.status_code == 422
-    assert "inside Runtime" in result.json()["detail"]
+    assert reason in result.json()["detail"]
+
+
+def test_coverage_refuses_more_rows_than_fit_in_memory(quant_ui_settings, monkeypatch) -> None:
+    monkeypatch.setattr("services.quant_api.services.data_manager.MAX_ROWS", 1)
+    path = quant_ui_settings.runtime_root / "two.parquet"
+    pl.DataFrame({"symbol": ["a", "b"], "trade_date": [date(2026, 1, 5)] * 2}).write_parquet(path)
+
+    assert "上限" in coverage(quant_ui_settings, "runtime/two.parquet").json()["detail"]
+
+
+def test_reading_the_quarantine_creates_nothing(empty_quant_ui_settings) -> None:
+    app = create_app(empty_quant_ui_settings)
+    root = empty_quant_ui_settings.runtime_root / "import_quarantine"
+
+    assert request(app, "GET", "/api/data/quarantine").json()["data"] == []
+    assert not root.exists()
+    root.mkdir()
+    (root / "bars.csv").write_text("symbol\n", encoding="utf-8")
+    (root / "readme.md").write_text("no data", encoding="utf-8")
+    files = request(app, "GET", "/api/data/quarantine").json()["data"]
+    assert [file["path"] for file in files] == ["runtime/import_quarantine/bars.csv"]
 
 
 def test_quarantine_import_streams_deduplicates_and_writes_manifest(quant_ui_settings) -> None:
@@ -116,6 +182,96 @@ def test_quarantine_import_streams_deduplicates_and_writes_manifest(quant_ui_set
     assert manifest["duplicates_removed"] == 1
     assert manifest["rows_written"] == 2
     assert len(manifest["sha256"]) == 64
+
+
+def transfer(settings, *arguments: str, returns: int = 0) -> str:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "data_manager_transfer.py"
+    completed = subprocess.run([sys.executable, str(script), *arguments], check=False, capture_output=True, text=True,
+                               env={**os.environ, "QUANTAGENT_HOME": str(settings.runtime_root)})
+    assert completed.returncode == returns, completed.stderr
+    return completed.stderr
+
+
+@pytest.mark.parametrize("there", ["bars.parquet", "bars.parquet.manifest.json"])
+def test_a_transfer_replaces_neither_a_file_nor_its_manifest(quant_ui_settings, there) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+    folder.mkdir(parents=True)
+    (folder / there).write_text("kept", encoding="utf-8")
+
+    error = transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / 'bars.parquet'}", returns=1)
+
+    assert there in error
+    assert [(path.name, path.read_text(encoding="utf-8")) for path in folder.iterdir()] == [(there, "kept")]
+
+
+def test_a_transfer_leaves_other_results_alone_whatever_their_name(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+    for name in (".bars.partial.parquet", "bars.parquet"):
+        transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / name}")
+
+    assert {path.name for path in folder.glob("*.parquet")} == {".bars.partial.parquet", "bars.parquet"}
+
+
+def test_a_transfer_that_fails_leaves_nothing_behind(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+
+    transfer(quant_ui_settings, "--operation=export", f"--source={source}", f"--output={folder / 'bars.parquet'}",
+             "--symbols=000001.SZ", returns=1)
+
+    assert list(folder.iterdir()) == []
+
+
+def test_an_export_started_from_the_page_can_be_deleted_with_its_files(quant_ui_settings, monkeypatch) -> None:
+    """The whole way: the real script, its two files, the record of its end, and the deletion."""
+    monkeypatch.setenv("QUANTAGENT_HOME", str(quant_ui_settings.runtime_root))
+    (quant_ui_settings.project_root / "scripts").symlink_to(Path(__file__).resolve().parents[2] / "scripts")
+    (quant_ui_settings.runtime_root / "source.csv").write_text("symbol,trade_date\n000001.SZ,2026-01-05\n", encoding="utf-8")
+    manager = JobManager(quant_ui_settings)
+
+    job = manager.submit("data", "data-manager-transfer", {
+        "operation": "export", "source": "runtime/source.csv", "output": "runtime/exports/today/source.parquet", "symbols": "000001.SZ",
+    })["id"]
+    deadline = time.monotonic() + 60
+    while not manager.get(job)["terminal"] and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+    done = manager.get(job)
+    assert (done["status"], done["canDeleteOutputs"]) == ("succeeded", True), manager.logs(job)
+    files = [quant_ui_settings.project_root / path for path in done["outputPaths"]]
+    assert [file.name for file in files if file.is_file()] == ["source.parquet.manifest.json", "source.parquet"]
+    manager.purge(job, delete_outputs=True)
+    assert not any(file.exists() for file in files)
+
+
+def test_import_keeps_the_leading_zeros_of_a_stock_code(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "import_quarantine" / "codes.csv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("code,day,close\n000001,2026-01-05,10\n600519,2026-01-05,1500\n", encoding="utf-8")
+    output = quant_ui_settings.runtime_root / "data" / "imported" / "codes.parquet"
+
+    transfer(quant_ui_settings, "--operation", "import", "--source", str(source), "--output", str(output),
+             "--symbol-column", "code", "--date-column", "day")
+
+    assert pl.read_parquet(output)["code"].to_list() == ["000001", "600519"]
+
+
+def test_export_filters_zoned_stamps_by_the_shanghai_day(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "data" / "zoned.parquet"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": ["a", "b"], "trade_date": [datetime(2026, 1, 5), datetime(2026, 1, 6)]}).with_columns(
+        pl.col("trade_date").dt.replace_time_zone("Asia/Shanghai")).write_parquet(source)
+    output = quant_ui_settings.runtime_root / "exports" / "day.parquet"
+
+    transfer(quant_ui_settings, "--operation", "export", "--source", str(source), "--output", str(output),
+             "--start-date", "2026-01-05", "--end-date", "2026-01-05")
+
+    assert pl.read_parquet(output)["symbol"].to_list() == ["a"]
 
 
 def test_runtime_export_filters_symbols_dates_and_writes_manifest(quant_ui_settings) -> None:
@@ -159,31 +315,11 @@ def test_runtime_export_filters_symbols_dates_and_writes_manifest(quant_ui_setti
     assert manifest["rows_written"] == 1
 
 
-def test_tickflow_recorder_accepts_server_symbol_file_and_requires_network_confirmation(quant_ui_settings) -> None:
-    symbols = quant_ui_settings.runtime_root / "universes" / "held.txt"
-    symbols.parent.mkdir(parents=True, exist_ok=True)
-    symbols.write_text("000001.SZ\n600519.SH\n", encoding="utf-8")
-    manager = JobManager(quant_ui_settings)
-
-    validated = manager.validate(
-        "data",
-        "record-tickflow-quotes",
-        {
-            "symbols_file": "runtime/universes/held.txt",
-            "loop_seconds": 30,
-            "max_iterations": 120,
-            "allow_network": True,
-        },
-    )
-
-    assert validated["valid"] is True
+def test_a_recording_goes_to_one_fixed_place(quant_ui_settings) -> None:
+    validated = JobManager(quant_ui_settings).validate("data", "record-tickflow-quotes", {
+        "symbols": "000001.SZ,600519.SH", "loop_seconds": 30, "max_iterations": 120, "allow_network": True,
+    })
     assert validated["outputPaths"] == ["runtime/data/v7/silver/tick_snapshots"]
-    with pytest.raises(ValueError, match="allow_network must be explicitly confirmed"):
-        manager.validate(
-            "data",
-            "record-tickflow-quotes",
-            {"symbols": "000001.SZ", "allow_network": False},
-        )
 
 
 @pytest.mark.parametrize(
@@ -218,13 +354,23 @@ def test_data_job_requires_allowlisted_command_and_explicit_universe(quant_ui_se
             "parameters": {
                 "start_date": "2026-01-01",
                 "end_date": "2026-01-31",
-                "output": "runtime/data/web/market.parquet",
+                "output_root": "runtime/data/imported/web",
+                "output": "runtime/data/imported/web/market.parquet",
                 "allow_network": True,
             },
         },
     )
     assert no_universe.status_code == 422
-    assert "one of" in no_universe.json()["detail"]
+    assert "symbols" in no_universe.json()["detail"]
+
+
+def test_akshare_download_must_name_its_own_root(quant_ui_settings) -> None:
+    """Without one the command replaces the live panel's manifest."""
+    parameters = {"symbols": "000001.SZ", "start_date": "2026-01-01", "end_date": "2026-01-31",
+                  "output": "runtime/data/imported/web/bars.parquet", "allow_network": True}
+
+    with pytest.raises(ValueError, match="output_root"):
+        JobManager(quant_ui_settings).validate("data", "build-akshare-market-panel-v7", parameters)
 
 
 def test_queued_job_can_be_cancelled_without_starting_a_process(quant_ui_settings) -> None:

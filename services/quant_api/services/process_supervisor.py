@@ -25,39 +25,36 @@ import subprocess
 from typing import Any
 
 
-def process_start_ticks(pid: int) -> int | None:
-    """Return the process start time in clock ticks since boot, or None."""
+def _state_and_start(pid: int) -> tuple[str, int] | None:
+    """The state letter and the start time in clock ticks since boot, or None."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    # The comm field may contain spaces and parentheses, so split after the
-    # final ')' rather than on whitespace from the beginning.
-    close = stat.rfind(")")
-    if close < 0:
-        return None
-    fields = stat[close + 2:].split()
-    # After comm and state, field 22 of the original stat line is index 19 here.
-    if len(fields) < 20:
-        return None
-    try:
-        return int(fields[19])
-    except ValueError:
-        return None
+    # The command name may contain spaces and parentheses, so split after the
+    # final ')'. The state comes next, and field 22 of the line is index 19 here.
+    fields = stat.rpartition(")")[2].split()
+    return (fields[0], int(fields[19])) if len(fields) >= 20 else None
+
+
+def process_start_ticks(pid: int) -> int | None:
+    """Return the process start time in clock ticks since boot, or None."""
+    found = _state_and_start(pid)
+    return found[1] if found else None
 
 
 def process_is_alive(pid: int | None, start_ticks: int | None) -> bool:
-    """True only when this PID is still running *and* is the same process."""
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except (OSError, ProcessLookupError, PermissionError):
-        return False
-    if start_ticks is None:
-        # Without an identity anchor we refuse to claim it is ours.
-        return False
-    return process_start_ticks(pid) == start_ticks
+    """True only when this PID is still running *and* is the same process.
+
+    A zombie has ended: only its exit code is still waiting to be collected.
+    """
+    found = _state_and_start(pid) if pid else None
+    return found is not None and found[0] not in "ZX" and found[1] == start_ticks
+
+
+def _require_same_process(pid: int, start_ticks: int | None) -> None:
+    if not process_is_alive(pid, start_ticks):
+        raise ProcessLookupError(f"process {pid} has ended")
 
 
 @dataclass(frozen=True)
@@ -174,7 +171,7 @@ def sample_process(
     )
 
 
-def terminate_tree(pid: int, *, was_paused: bool, timeout: float = 5.0) -> None:
+def terminate_tree(pid: int, start_ticks: int | None, *, was_paused: bool, timeout: float = 5.0) -> None:
     """Stop a job process and every worker it spawned.
 
     A suspended process ignores SIGTERM until it runs again, so continue it
@@ -182,6 +179,8 @@ def terminate_tree(pid: int, *, was_paused: bool, timeout: float = 5.0) -> None:
     loaders and CUDA workers holding memory the operator believes they freed.
     """
     import signal as signal_module
+
+    _require_same_process(pid, start_ticks)
 
     # Every managed job starts a new session. On POSIX, signalling that process
     # group reaches both the durable supervisor and its worker tree. Traversing
@@ -238,8 +237,9 @@ def terminate_tree(pid: int, *, was_paused: bool, timeout: float = 5.0) -> None:
             continue
 
 
-def signal_tree(pid: int, sig: int) -> None:
+def signal_tree(pid: int, start_ticks: int | None, sig: int) -> None:
     """Send a signal to a job process and its descendants."""
+    _require_same_process(pid, start_ticks)
     if os.name != "nt":
         try:
             process_group = os.getpgid(pid)

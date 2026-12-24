@@ -1,4 +1,4 @@
-# 路线图 / Roadmap（Cycle 33，2026-12-23）
+# 路线图 / Roadmap（Cycle 33，2026-12-24）
 
 只列未完成的事和仍然有效的限制。做完的工作见 [HISTORY](audits/HISTORY.md)，数字出处见 [RESEARCH](RESEARCH.md)、
 [DATA](DATA.md) 与实验台账。条目编号被代码和文档引用，完成后保留。
@@ -9,7 +9,7 @@
 - 认证 r29 全宇宙数据（原始价、分红送转、三态涨跌停/停牌、退市、隔离窗干净）+ 规范评估器
   （variant C：T+1、法定印花税日程、整手、参与率、滑点、红利税、PSR/DSR/自助法 CI）。
 - 带日期的退市、停复牌、ST（沪/北 2026-07-27 起）、申万一级行业、股本历史，均记录可用时点与出处。
-- 统计工具中 DSR / PSR / SPA 校准良好；规范评估器、模型对比、融合搜索、RD-Agent、因子评判与诊断排除隔离窗（缺口见 P0-5）。
+- 统计工具中 DSR / PSR / SPA 校准良好；登记过的训练、排名与选择入口都先排除隔离窗（剩余限制见 P0-5）。
 - 纸面账户：事件溯源、规范账本、风控接线（日亏停买、回撤只减仓锁可审计解除）、分红送转入账。
 - 安全边界：`LIVE_DISABLED` 终态，订单只经 `OrderManager`。
 
@@ -39,7 +39,7 @@
    候选模型只在 r29 认证数据上重训。
 3. **v7 silver 面板 2026-05-19 前的 `is_st` 是当期快照广播（前视）。** 14.33M 行出处标签
    `tickflow:exchanges.get_instruments`：3,654 只中 0 只曾改变 `is_st`，231 只自 1999 起每行都是 ST；深市 2024 年 36,669 / 527,062 行与
-   带日期证据不符。该标签不含拒绝标记，绕过数据集构建器的广播拒绝。动作：标签加入拒绝集，深市 2016+ 按证据重标，隔离用过它的研究结论。
+   带日期证据不符。数据集构建器自 2026-11-25 起拒绝该标签（97fd3fb）。剩余：深市 2016+ 按证据重标，隔离用过它的研究结论。
 4. **FRESH 面板的缺口（首次读取前必须解决或预先披露）。** 2026-12-23 补入 631 根（D-F1）之后（`health.json`）剩：5 只 / 240 个无解释内部空洞
    （沪市，05-19→07-24）和 600636.SH 的退市整理期 19 天，bar 可得但没有带日期 ST 证据；4 只供应商无数据。
    **沪市 2026-05-19→07-24 的 70,224 行 ST 来自当期快照**：可选池剔除、模拟器的 ST 买入拦截与 ±5%/±10% 涨跌停判定都用它；
@@ -50,14 +50,26 @@
    **该检查没有“已披露的缺口”这条路**：完整性只认 COMPLETE，而 P0-4 预计仍剩 6 只 / 259 个缺口与 70,217 行快照 ST。补不到证据时，
    须由所有者在看到任何业绩之前登记例外，否则永远不能首读。**它也不核对**清单中的合成分数、数据集、特征表与配置哈希、打分用的模型文件，
    以及 19e05f4 之后的候选定义变化；整理期规则（D-F3）就是一处，首读登记必须写明。
-5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH，早已存在）。** 下列入口会在隔离窗或 FRESH 窗上训练、排名或选择，
-   修复前其产物不得用于任何选择：
-   - `run-full-real-training-v7`（工作站任务）：折的终点是数据末日，随后按折结果选 Top-K；数据到 2026-12 时 4 折全在 FRESH 窗。
-   - `train-alpha-v7`、`train-deep-alpha-v7`；`--test-end` 调后时的 `train-v8-deep`；`synthesize-factors-v7 --legacy-ga`。
-   - `scripts/run_factor_research_cycle.py` 与 `_governed`（终点默认当天）、`scripts/evaluate_factor_library_v7.py`（仅当面板起点偏晚）、
-     `scripts/intraday_dot_ev_backtest.py`（工作站任务，默认 2025-09-01→2026-06-12）、`scripts/eval_fundflow_daily_factor.py`、
-     `scripts/intraday_dot_ev_fundflow_monitor.py`（满 25 天后在 FRESH 窗训练；目前 1 天）。
-   修法：统一用 `backtest.quarantine.clean_label_mask`，并用“改写隔离窗价格、结果逐位不变”的测试守住。
+5. **选择路径没有排除隔离窗（2026-12-23 统计审计，HIGH）：已修，统计与代码两方审计通过（2026-12-24）。** 已登记的训练、排名和选择入口
+   先剔除标签触及隔离窗的行，再分折、筛因子、拟合；有值却无法证明结束日的标签使运行停止（结束日文件见 `docs/DATA.md`）；产物记录 `excluded_windows`；干净数据撑不起所要的折数时以“已阻止”（退出码 4）停止，不再静默少折。
+   共用实现在 `backtest/quarantine.py`（`exclude_blinded_rows`、`clip_to_clean_dates`、`last_clean_date`），没有放行开关。
+   策略页启动前的检查按同一规则算出运行会保留的日子，默认 7 折。
+   - 已覆盖：`run-full-real-training-v7`、`train-alpha-v7`、`train-deep-alpha-v7`、`train-v8-deep`、`synthesize-factors-v7 --legacy-ga`、
+     两个 `run_factor_research_cycle*`、`evaluate_factor_library_v7.py`、三个日内/资金流脚本；审计未列出的 RL 奖励消融和 FT 折续跑也已修。
+   - 守护测试：`tests/test_blinded_data_never_trains.py`（改写隔离窗价格与标签，结果逐位不变）、
+     `tests/test_every_training_entry_point_excludes_blinded_data.py`（新入口不登记就失败）。
+   - **干净只表示不在隔离窗内，不表示未见过**：2024-07→2025-08 是 SEARCH 段，已被多轮研究用于选择，其结果是 `searched_validation`，
+     不是 `clean_oos`；试验数须按族累计。
+   - **旧产物仍不得用于选择**（都读到了隔离窗）：`runtime/` 下的 `reports/{v89_closed_loop,intraday_dot_*,dot_selective*,board_chase,llm_validation,monthly}`、
+     `stage6_*`（末折最晚到 2026-05-07，`stage6_policy_search_v89ens`）、`stage7_longshort_spread`、`stage7_riskcontrolled_beta`、
+     `stage8_sector_rotation`、`stage13`、`models/{v88_rl_overlay,v88_rl_pit*}`、`state/factor_loop_memory_v89.jsonl`。
+     没有当前 `excluded_windows` 记录的指标文件、因子定义和因子记忆，程序拒绝重判或沿用；旧记忆里的表达式只算“已试过”。
+   - 没有结束日的标签只在行情按交易日数可能触及隔离窗时才被拒绝（20 日标签约为 2025-07-10 以后）；更早的标签若所属股票停牌数月，
+     仍可能读到窗内价格，只有结束日能看出来。
+   - 仍不检查：预先算好的宽因子表（`--cached-factors-path`）里由旧搜索合成的列、`predict-alpha-v7` 使用的旧模型。
+     `run_walk_forward_deep_training`（没有命令调用）用它要报告的那一折做早停，启用前须另切验证段。
+   - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
+     全在 FRESH 窗，现在每次都拒绝运行；`intraday_dot_ev_backtest.py` 的默认持仓从 2026-01-05 开始，默认日期同样拒绝。
 
 ## P1 — 研究有效性 / Research validity
 
@@ -103,17 +115,16 @@
      `fundamental/market_valuation.py` 的 PEG 用增长率绝对值；`forensic_accounting.fraud_risk_composite` 跨日期排名，含前视。
    - 只在已停用的实盘路径或对账回放：缺停牌/退市字段当可交易（`risk/risk_gate.py`、`quant_math/ashare.py::is_tradable`、
      `streaming/matching.py::_try_fill`）；`backtest/engine.py` 无委托时 `fill_ratio` 记 1.0。
-   - 只在做T 路径（`research-intraday-t-trading` 是工作站任务）：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
+   - 只在做T 路径（`scripts/intraday_dot_ev_backtest.py`，不能从网页启动）：三份涨跌停拷贝；另有两个资金流脚本把沪市 B 股代码发往深市。
 
 ## P2 — 工程 / Engineering
 
-1. 无入口可达的命令、脚本与模块已在 Cycle 33 删除（方法与取回方式见 HISTORY）。**仍待决定**：`train-deep-alpha-v7`（runtime 无任何 deep 产物，但 predictor 与 UI 适配器引用它）。
+1. 无入口可达的命令、脚本与模块已在 Cycle 33 删除（方法与取回方式见 HISTORY）。**仍待决定**：`train-deep-alpha-v7`（runtime 无任何 deep 产物，但 predictor 引用它）。
 2. v7/v8 后缀的 CLI 模块改为领域名并保留别名（JobRunner 命令 ID 不变）。
 3. 因子计算改为直接输出宽表 float32（长表 object 列占用约 33×内存）。
 4. 单一证券主表加载器（现有 4 份，8 个 U0 脚本读的是没有退市日期的那份）；北交所单位错误簇隔离；
    行业图改为 PIT（带日期申万一级行业已发布，见 DATA.md；现有消费方尚未切换）。
-5. UI：选择运行（selection runs）没有生产者（最后一个命令已在 Cycle 33 删除），相关页面与 `adapters/selection.py` 要么接上要么删除；模型 → 回测 → 纸面的跳转；
-   约 7.9K 行遗留全局 CSS 逐类清理；market_playbooks v1/v2/v3 合并。
+5. UI：回测 → 纸面的跳转（纸面账本没有记录订单来自哪次回测，要先由下单方写入）。
 6. cron：删除从未运行的做T 资金流行与空转的回填行（用户 crontab）；决定 stage10 去留。
 7. `runtime/` 约 40 GB 可再生/过期数据的清理清单（需用户批准，见归档目录）。
 8. 清理 76 个非祖先远程分支（需用户执行）。
