@@ -438,6 +438,7 @@ def test_without_the_backup_no_market_is_covered_and_with_it_all_are(market):
     assert not book[["source", "source_endpoint", "retrieved_at", "available_at"]].isna().any().any()
     manifest = json.loads(market.cmd.MANIFEST.read_text())
     assert manifest["sz_backup"]["session_number"] == 2 and manifest["sz_backup"]["rows"] == 12
+    assert manifest["sz_backup"]["decision"] == market.status()["decision"] == "owner, test"
     market.cmd.JOURNAL.unlink()                            # with it a wrong row would be forgotten
     _refused(market, "the journal of the published rows is gone")
 
@@ -581,6 +582,20 @@ def test_the_evening_capture_confirms_a_session_without_a_name_list(market, symb
     assert list(market.status()["evening_captures"]) == ["2026-12-22"] and market.status()["unknown_rows"] == 0
     (folder / "security_evidence.parquet").write_bytes(b"damaged")
     _refused(market, "2026-12-22 fails its hashes")
+
+
+def test_every_captured_session_counts_not_only_the_newest(market):
+    for morning in ("20261223T05*", "20261224T05*"):
+        for listed in (market.pit / "_st_forward/instrument_snapshots").glob(f"instruments_{morning}"):
+            listed.unlink()
+    market.notice("000002.SZ", "2026-12-23", "关于公司股票被实施其他风险警示的公告")
+    market.run_at("2026-12-24T21:05:00+00:00", as_of="2026-12-24", names={"000002.SZ": "ST" + NAMES["000002.SZ"]})
+    market.capture("2026-12-22")
+    market.capture("2026-12-23")
+    assert market.publish() == 0
+    assert [market.st("000002.SZ", d) for d in ("2026-12-22", "2026-12-23", "2026-12-24")] == [False, False, True]
+    assert list(market.status()["evening_captures"]) == ["2026-12-22", "2026-12-23"]
+    assert market.status()["unknown_rows"] == 0
 
 
 def test_a_second_day_extends_the_journal_and_the_table(market):

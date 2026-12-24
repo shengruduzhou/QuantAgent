@@ -147,6 +147,15 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"EOD_SNAPSHOT_MISSING (\S+): no run left a record", "{0} 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
     (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照没有采用，过后补不回来。拒绝理由：{1}"),
     (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
+    (r"SZSE_REGISTER_NOT_READ since (\S+)", "{0} 之后还没有读到深交所的 ST 登记"),
+    (r"ST_BACKUP_IN_USE (\d+) of (\d+) sessions", "深市 ST 状态暂时来自限时后备，已用 {0} 个交易日，上限 {1} 个"),
+    (r"ST_BACKUP_NOT_IN_FORCE (\d+)", "后备发布过的 {0} 行已经撤下，还没有与深交所登记核对"),
+    (r"ST_BACKUP_NOT_COMPARED (\d+) rows up to (\S+),", "深交所登记已经读到 {1}，后备发布的 {0} 行还没有与它核对"),
+    (r"ST_BACKUP_JOURNAL holds (\d+) of the (\d+)", "后备的台账只有 {0} 行，生效的有 {1} 行"),
+    (r"ST_BACKUP_(?:REFUSED|READ_INCOMPLETE) (.+)", "后备没有采用。理由：{0}"),
+    (r"ST_BACKUP_WRONG_ROW (\S+) (\S+) still in the panel", "{0} 在 {1} 的 ST 状态与深交所登记不同，面板里还没有更正"),
+    (r"ST_BACKUP_ENDED", "后备发布过错误的行，已经永久停用，但开关还开着"),
+    (r"ST_REGISTER_UNKNOWN (\w+)", "不知道深市 ST 登记和后备的状态（{0}）"),
 )
 
 _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记",
@@ -162,6 +171,7 @@ _CHECK_LABELS = {
     "trading_calendar": "交易日历",
     "exchange_evidence": "交易所停复牌与退市登记",
     "eod_snapshot": "全市场收盘快照",
+    "st_register": "深市 ST 登记",
     "auto_remediation": "自动补数",
     "healthcheck": "健康检查自身",
 }

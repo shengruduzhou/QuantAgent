@@ -79,14 +79,15 @@ def _write_status(state: str, **fields) -> dict:
     return record
 
 
-def is_enabled() -> bool:
-    """Only for the registration this code implements, and only with a named decision."""
+def decision() -> str:
+    """The owner's decision that turns the backup on for the registration this code implements; empty while it is off."""
     try:
         config = json.loads(CONFIG.read_text())
     except (OSError, ValueError):
-        return False
-    return (config.get("enabled") is True and config.get("registration") == rule.REGISTRATION
-            and isinstance(config.get("decision"), str) and bool(config["decision"].strip()))
+        return ""
+    words = config.get("decision")
+    on = config.get("enabled") is True and config.get("registration") == rule.REGISTRATION and isinstance(words, str)
+    return words.strip() if on else ""
 
 
 def journal() -> pd.DataFrame:
@@ -188,7 +189,7 @@ def cmd_begin(_args) -> int:
 
 
 def cmd_enabled(_args) -> int:
-    return 0 if is_enabled() else 1
+    return 0 if decision() else 1
 
 
 class Refused(Exception):
@@ -199,11 +200,11 @@ def cmd_publish(_args) -> int:
     def stopped(signum, _frame):
         raise SystemExit(f"stopped by signal {signum}")
     previous = signal.signal(signal.SIGTERM, stopped)      # `timeout` in the 06:00 job sends it
-    facts: dict = {"limit": rule.MAX_SESSIONS}
+    facts: dict = {"decision": decision(), "limit": rule.MAX_SESSIONS}
     reasons: list[str] = []
     try:
         _put_back()
-        if not is_enabled():
+        if not facts["decision"]:
             print(f"{rule.REGISTRATION} is switched off ({CONFIG})")
             return EXIT_REFUSED
         _publish(facts)
