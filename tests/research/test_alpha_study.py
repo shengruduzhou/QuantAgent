@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 
-from quantagent.factors.search import Verdict
-from quantagent.research.alpha_study import accept, null_threshold, ridge_scores
+torch = pytest.importorskip("torch")
+
+from quantagent.factors.search import Verdict  # noqa: E402
+from quantagent.research.alpha_study import accept, null_threshold, ridge_scores  # noqa: E402
 
 STOCKS, DAYS = 400, 100
 

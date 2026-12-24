@@ -10,8 +10,9 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from quantagent.factors.formula_engine import parse
-from quantagent.factors.search import FIRST_PART, Found, Judge, Search
+from quantagent.factors.formula import parse
+from quantagent.factors.judge import Judge
+from quantagent.factors.search import FIRST_PART, Found, Search
 
 MOST_ALIKE, MOST_ACCEPTED = 0.7, 20
 LASTING = 0.5                                    # the last part keeps at least this share of the first part's correlation

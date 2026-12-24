@@ -17,7 +17,7 @@ from quantagent.backtest.quarantine import check_window, violation_message
 from quantagent.data.ashare.flow_checks import A_SHARE
 from quantagent.data.ashare.industry_sw import industry_codes
 from quantagent.data.ashare.share_capital import shares_asof
-from quantagent.factors.formula_engine import MONEY, PRICE, PURE, SHARES
+from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES
 
 DECISION = pd.Timedelta(hours=22)
 SEASONING = 60                                   # sessions since listing before a stock is scored

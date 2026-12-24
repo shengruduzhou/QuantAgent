@@ -10,9 +10,10 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from quantagent.factors import expr as reference  # noqa: E402
-from quantagent.factors import formula_engine as F  # noqa: E402
+from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES, check, parse  # noqa: E402
+from quantagent.factors.formula_engine import NAN, Engine, average_rank  # noqa: E402
 
-UNITS = {"close": F.PRICE, "high": F.PRICE, "volume": F.SHARES, "amount": F.MONEY, "cap": F.MONEY, "turnover": F.PURE, "event": F.PURE, "calm": F.PURE}
+UNITS = {"close": PRICE, "high": PRICE, "volume": SHARES, "amount": MONEY, "cap": MONEY, "turnover": PURE, "event": PURE, "calm": PURE}
 STOCKS, SESSIONS, FIRST, EVERY = 40, 330, 12, 5
 
 
@@ -36,7 +37,7 @@ def data():
 def engine(data, sessions=SESSIONS, **options):
     fields = {k: torch.tensor(v[:, :sessions], dtype=torch.float32) for k, v in data.items()}
     industry = torch.arange(STOCKS)[:, None].expand(-1, sessions) % 3
-    return F.Engine(fields, torch.ones(STOCKS, sessions, dtype=torch.bool), industry, first=FIRST, every=EVERY, **options)
+    return Engine(fields, torch.ones(STOCKS, sessions, dtype=torch.bool), industry, first=FIRST, every=EVERY, **options)
 
 
 class Plain(reference.Expr):
@@ -76,8 +77,8 @@ FORMULAS = [
 
 @pytest.mark.parametrize("text", FORMULAS)
 def test_values_equal_the_reference_language(data, text):
-    f = F.parse(text)
-    F.check(f, UNITS)
+    f = parse(text)
+    check(f, UNITS)
     days = pd.bdate_range("2020-01-01", periods=SESSIONS)
     frame = pd.DataFrame({k: v.ravel() for k, v in data.items() if len(v) == STOCKS})
     frame["symbol"], frame["trade_date"] = np.repeat([f"{i:06d}" for i in range(STOCKS)], SESSIONS), np.tile(days, STOCKS)
@@ -92,7 +93,7 @@ def test_values_equal_the_reference_language(data, text):
 
 @pytest.mark.parametrize("text", [*FORMULAS, "since(event, 60)", "rank(less_industry(turnover))", "rank(turnover) * calm"])
 def test_the_future_changes_nothing(data, text):
-    f, cut = F.parse(text), FIRST + 40 * EVERY + 1
+    f, cut = parse(text), FIRST + 40 * EVERY + 1
     all_, past = engine(data).signals(f), engine(data, cut).signals(f)
     assert past.shape[1] == 41 and torch.equal(all_[:, :41].isnan(), past.isnan())
     torch.testing.assert_close(all_[:, :41], past, rtol=1e-5, atol=1e-5, equal_nan=True)         # a sum in another order
@@ -101,55 +102,31 @@ def test_the_future_changes_nothing(data, text):
 def test_small_pieces_and_a_small_memory_give_the_same(data):
     small = engine(data, cache_bytes=1, window_cells=1)
     for text in FORMULAS:
-        torch.testing.assert_close(small.signals(F.parse(text)), engine(data).signals(F.parse(text)), equal_nan=True)
+        torch.testing.assert_close(small.signals(parse(text)), engine(data).signals(parse(text)), equal_nan=True)
     assert len(small._cache) == 1
 
 
 def test_days_since_an_event_industries_and_the_universe(data):
     e = engine(data)
-    since = e.signals(F.parse("since(event, 60)")).numpy()
+    since = e.signals(parse("since(event, 60)")).numpy()
     row, day = data["event"][5], FIRST + EVERY * 30
     assert since[5, 30] == min(60, day - np.flatnonzero(row[:day + 1])[-1])
     assert np.isnan(since[1, -1]) and np.nanmax(since) == 60
-    inside = e.signals(F.parse("less_industry(turnover)")).numpy()
+    inside = e.signals(parse("less_industry(turnover)")).numpy()
     assert np.nanmean(inside[::3, 20]) == pytest.approx(0, abs=1e-6) and np.nanstd(inside[::3, 20]) > 0
     e.universe = e.universe.clone()
     e.universe[7:] = False
     e._cache.clear()
-    few = e.signals(F.parse("rank(turnover)"))
+    few = e.signals(parse("rank(turnover)"))
     assert few[7:].isnan().all() and few[:7].nan_to_num().max() <= 1 and few[:7, 40].nansum() == 3.5     # of six listed ones
 
 
 def test_ties_share_their_average_rank_and_missing_values_have_none():
-    x = torch.tensor([[1.0, 3.0], [1.0, F.NAN], [F.NAN, F.NAN], [5.0, -2.0]])
-    want = torch.tensor([[0.5, 1.0], [0.5, F.NAN], [F.NAN, F.NAN], [1.0, 0.5]])
-    torch.testing.assert_close(F.average_rank(x), want, equal_nan=True)
+    x = torch.tensor([[1.0, 3.0], [1.0, NAN], [NAN, NAN], [5.0, -2.0]])
+    want = torch.tensor([[0.5, 1.0], [0.5, NAN], [NAN, NAN], [1.0, 0.5]])
+    torch.testing.assert_close(average_rank(x), want, equal_nan=True)
 
 
 def test_a_constant_window_has_no_spread(data):
-    e, f = engine(data), F.parse("turnover / ts_std(volume, 20)")
-    assert e.signals(f)[3, (130 - FIRST) // EVERY].isnan() and e.signals(F.parse("ts_corr(volume, close, 20)"))[3, (130 - FIRST) // EVERY].isnan()
-
-
-@pytest.mark.parametrize("text", [
-    "close + volume", "rank(close)", "log(close)", "zscore(high)", "less_industry(volume)", "close", "ts_mean(amount, 20)", "amount * amount * amount",
-    "ts_mean(turnover, 7)", "forward_return_5d", "ts_mean(ts_mean(ts_mean(ts_mean(turnover, 5), 5), 5), 5)",
-    "+".join(["rank(turnover)"] * 6)])
-def test_formulas_without_sense_are_refused(text):
-    with pytest.raises(F.FormulaError):
-        F.check(F.parse(text), UNITS)
-
-
-@pytest.mark.parametrize("text", [
-    "delay(close, -1)", "delay(close, 0)", "delay(close)", "rank(close, 5)", "ts_mean(close, x)", "ts_mean(close, 5.0)", "ts_mean(close, True)",
-    "__import__('os')", "close.real", "rank(x=close)", "1 + close", "lambda: 1", "close if close else high", "rank(", "ts_corr(close, 5)", ""])
-def test_what_is_no_formula_is_not_read(text):
-    with pytest.raises(F.FormulaError):
-        F.parse(text)
-
-
-def test_one_spelling_for_the_same_formula():
-    assert F.parse("rank(cap) * rank(turnover)").text == F.parse("mul(rank(turnover), rank(cap))").text
-    assert F.parse("rank(cap) - rank(turnover)").text != F.parse("rank(turnover) - rank(cap)").text
-    f = F.parse("ts_corr(volume, close, 20) / rank(cap)")
-    assert F.parse(f.text) == f and len(list(f.nodes())) == 6
+    e, f = engine(data), parse("turnover / ts_std(volume, 20)")
+    assert e.signals(f)[3, (130 - FIRST) // EVERY].isnan() and e.signals(parse("ts_corr(volume, close, 20)"))[3, (130 - FIRST) // EVERY].isnan()

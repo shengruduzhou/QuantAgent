@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from quantagent.factors import fields as F
-from quantagent.factors.formula_engine import MONEY, PRICE, SHARES
+from quantagent.factors.formula import MONEY, PRICE, SHARES
 
 CALENDAR = pd.bdate_range("2019-01-01", "2020-12-31")
 DAYS = CALENDAR[CALENDAR >= "2020-01-01"][:120]
