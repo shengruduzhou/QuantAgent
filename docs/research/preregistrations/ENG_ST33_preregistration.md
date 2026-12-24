@@ -294,3 +294,7 @@ computed one in **all** of them on both days. For Shanghai and Beijing this is t
 neither the method nor the name lists use. The replay is unchanged: it ends before the first capture.
 
 So the backup, if the owner switched it on, would let the catch-up fetch 12-22 and 12-23.
+
+A morning list that already shows a name changing that day would withhold the row of the session before, and with it
+stop the catch-up. On the 10 change days with a stored morning list (2026-11-26 to 12-15, taken 05:00 China time)
+every list still showed the old name.
