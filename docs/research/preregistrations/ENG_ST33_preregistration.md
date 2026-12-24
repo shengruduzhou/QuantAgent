@@ -270,10 +270,27 @@ and Beijing this shows a steady method, not a correct one: nothing independent j
 **What A3 costs in the present interruption.** No list was taken on the morning of 2026-12-23, so
 the rows of 2026-12-22 are judged by the list of 2026-12-23 16:06. 603360.SH became ST on
 2026-12-23 by a notice of 12-22; that list shows "ST", its row of 12-22 says "not ST", so it is
-withheld. It is in the FRESH panel, and one missing security stops the catch-up. Switching the
-backup on now would therefore bring no prices until the register answers. In a dry run on a copy
+withheld. It is in the FRESH panel, and one missing security stops the catch-up. Under A3, switching the
+backup on would therefore bring no prices until the register answers (A4 changes this). In a dry run on a copy
 of the data (12-22 and 12-23) it was the only such row; the row itself looks right. The rule stays:
 the same pattern with a late notice is the error found in the audit.
 
 **What the empty-month rule costs.** In 6 of the 23 months from February 2025 to December 2026 no
 notice was dated on the 1st. In the first days of such a month the backup refuses.
+
+## Dry run with A4 — 2026-12-24 (code commit 73d007a)
+
+Real data, read only, nothing published: the interruption as it stood that day, sessions 2026-12-22 and
+2026-12-23, last register read of 2026-12-22 05:00 China time
+(`runtime/archives/audits/cycle33/sz_fallback/dry_run_a4.py`).
+
+| | rows | under a warning | withheld | withheld in the FRESH panel |
+|---|---|---|---|---|
+| A3, name lists only | 11,154 | 399 | 3 | 1 (603360.SH, 12-22) |
+| A4, with both captures | 11,154 | 399 | 2 (920305.BJ) | 0 |
+
+The captures name 5,568 of the securities with a row on each session, on all three exchanges. Their state equals the
+computed one in **all** of them on both days. For Shanghai and Beijing this is the first comparison with a source that
+neither the method nor the name lists use. The replay is unchanged: it ends before the first capture.
+
+So the backup, if the owner switched it on, would let the catch-up fetch 12-22 and 12-23.
