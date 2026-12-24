@@ -4,7 +4,7 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import polars as pl
 
@@ -18,15 +18,13 @@ def read_json(path: Path, default: Any = None) -> Any:
         return default
 
 
-def read_csv_rows(path: Path, *, limit: int | None = None) -> list[dict[str, Any]]:
+def read_csv_rows(path: Path) -> list[dict[str, Any]]:
     if not path.exists() or path.stat().st_size == 0:
         return []
     try:
         frame = pl.read_csv(path, infer_schema_length=1_000, ignore_errors=True)
     except (OSError, pl.exceptions.PolarsError):
         return []
-    if limit is not None:
-        frame = frame.head(limit)
     return clean_records(frame.to_dicts())
 
 
@@ -40,33 +38,13 @@ def read_csv_columns(path: Path) -> list[str]:
         return []
 
 
-def read_parquet_rows(
-    path: Path,
-    *,
-    columns: list[str] | None = None,
-    filters: list[tuple[str, str, Any]] | None = None,
-    limit: int | None = None,
-) -> list[dict[str, Any]]:
+def read_parquet_rows(path: Path, columns: list[str]) -> list[dict[str, Any]]:
     if not path.exists() or path.stat().st_size == 0:
         return []
     try:
         lazy = pl.scan_parquet(path)
         schema = lazy.collect_schema()
-        if columns:
-            lazy = lazy.select([name for name in columns if name in schema])
-        for column, operator, value in filters or []:
-            if column not in schema:
-                continue
-            expression = pl.col(column)
-            if operator == "eq":
-                lazy = lazy.filter(expression == value)
-            elif operator == "gte":
-                lazy = lazy.filter(expression >= value)
-            elif operator == "lte":
-                lazy = lazy.filter(expression <= value)
-        if limit is not None:
-            lazy = lazy.head(limit)
-        return clean_records(lazy.collect().to_dicts())
+        return clean_records(lazy.select([name for name in columns if name in schema]).collect().to_dicts())
     except (OSError, pl.exceptions.PolarsError):
         return []
 
@@ -90,46 +68,6 @@ def clean_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [clean_value(item) for item in value]
     return value
-
-
-def iter_json_array(path: Path, *, start: int = 0, limit: int = 100) -> Iterator[dict[str, Any]]:
-    decoder = json.JSONDecoder()
-    buffer = ""
-    index = 0
-    yielded = 0
-    started = False
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
-        while True:
-            chunk = handle.read(64 * 1024)
-            if not chunk:
-                break
-            buffer += chunk
-            while True:
-                stripped = buffer.lstrip()
-                if not stripped:
-                    buffer = ""
-                    break
-                if not started:
-                    if not stripped.startswith("["):
-                        return
-                    stripped = stripped[1:].lstrip()
-                    started = True
-                if stripped.startswith("]"):
-                    return
-                if stripped.startswith(","):
-                    stripped = stripped[1:].lstrip()
-                try:
-                    item, consumed = decoder.raw_decode(stripped)
-                except json.JSONDecodeError:
-                    buffer = stripped
-                    break
-                buffer = stripped[consumed:]
-                if index >= start and yielded < limit and isinstance(item, dict):
-                    yield clean_value(item)
-                    yielded += 1
-                index += 1
-                if yielded >= limit:
-                    return
 
 
 def require_relative_path(settings: ApiSettings, path: Path) -> str:

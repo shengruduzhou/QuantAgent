@@ -1,0 +1,116 @@
+/* The document and the few things every page shares. Values are in tokens.css. */
+
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html,
+body,
+#root { height: 100%; margin: 0; }
+
+body {
+  overflow: hidden;
+  background: var(--vnx-canvas);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ------------------------------------------------------------- controls */
+
+.vnext-shell :is(button, input, select, textarea) { font: inherit; }
+
+/* Bare element rules, so that any class can override them. */
+button, select { color: inherit; }
+button { cursor: pointer; }
+a { color: inherit; text-decoration: none; }
+
+button, a {
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--vnx-fast), background-color var(--vnx-fast), border-color var(--vnx-fast), opacity var(--vnx-fast);
+}
+
+.vnext-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--vnx-primary);
+  outline-offset: 1px;
+}
+
+/* ----------------------------------------------------------------- text */
+
+.vnext-shell :is(code, kbd, time, .mono) { font-family: var(--vnx-font-mono); }
+.vnext-shell .mono { font-variant-numeric: tabular-nums; }
+
+/* 100% zoom readability floor for dense institutional metadata. */
+.vnext-shell small { font-size: var(--vnx-text-micro) !important; line-height: 1.4; }
+
+/* Read aloud, not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------- loading, empty, error */
+
+.state-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--vnx-space-2);
+  min-height: 132px;
+  padding: var(--vnx-space-5);
+  text-align: center;
+  color: var(--vnx-muted);
+}
+
+.state-view strong { font-size: var(--vnx-text-body); color: var(--vnx-text-soft); }
+.state-view span { max-width: 460px; font-size: var(--vnx-text-small); line-height: 1.5; }
+.state-view.state-error { color: var(--vnx-danger); }
+
+.spin { animation: spin .9s linear infinite; }
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* --------------------------------------------------------------- charts */
+
+.chart { width: 100%; height: 260px; }
+
+/* ----------------------------------------------------------- scrollbars */
+
+.vnext-shell ::-webkit-scrollbar { width: 9px; height: 9px; }
+.vnext-shell ::-webkit-scrollbar-track { background: transparent; }
+
+.vnext-shell ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--vnx-line-strong) 70%, transparent) content-box;
+}
+
+.vnext-shell ::-webkit-scrollbar-thumb:hover { background: var(--vnx-line-strong) content-box; }
+
+/* --------------------------------------------------------------- motion */
+
+.vnext-shell,
+.vnext-shell :is(.vnext-module-rail, .vnext-commandbar, .vnext-workspace, .vnext-workspace-tabs, .vnext-operations-dock) {
+  transition: background-color var(--vnx-normal) var(--vnx-ease), border-color var(--vnx-normal) var(--vnx-ease), color var(--vnx-normal) var(--vnx-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

@@ -525,10 +525,13 @@ def mirror_open(
     unconditionally wrote whatever the *previous* last event was — a stale FILL —
     into the chain as if it were a CREATED (DEF-014). Both writes go through here
     so that cannot be reconstructed by a caller.
+
+    The before/after comparison reads the event *count*. It used to copy the whole
+    history twice per order, which made a run quadratic in its number of orders.
     """
-    before = len(book.events())
+    before = book.event_count
     order = book.open(intent, parent_order_id=parent_order_id)
-    if len(book.events()) == before:
+    if book.event_count == before:
         raise LineageCollision(order.order_id, order.status.value)
     ledger.append(
         book.history_of(order.order_id)[-1], trade_date=trade_date, intent=intent
@@ -555,11 +558,11 @@ def mirror_event(
     a corrupt log. Routing both writes through one function makes book and ledger
     unable to disagree about whether an event occurred.
     """
-    before = len(book.events())
+    before = book.event_count
     updated = book.apply(
         order_id, event_type, fill=fill, reason=reason, risk_decision=risk_decision
     )
-    if len(book.events()) > before:
+    if book.event_count > before:
         ledger.append(book.history_of(order_id)[-1], trade_date=trade_date)
     return updated
 

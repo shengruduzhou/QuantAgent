@@ -3,11 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from services.quant_api.adapters.backtests import BacktestAdapter
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.runtime_indexer import RuntimeIndexer
 
 
 def test_lookups_never_see_a_half_built_index(quant_ui_settings):
-    adapter = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings))
+    adapter = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings), SecurityDirectory(quant_ui_settings))
     ids = [item["id"] for item in adapter.list()]
     assert ids
 
@@ -25,7 +26,7 @@ def test_backtests_carry_timing_and_quarantine_caveats_and_void_runs_are_hidden(
     """Round-29 R1-F12 / R8-F02: pre-fix and holdout-overlapping runs must say so."""
     import json
 
-    adapter = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings))
+    adapter = BacktestAdapter(quant_ui_settings, RuntimeIndexer(quant_ui_settings), SecurityDirectory(quant_ui_settings))
     items = adapter.list()
     assert items
     for item in items:

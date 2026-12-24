@@ -18,7 +18,7 @@ describe("empty states explain themselves", () => {
     // Without this the suite would pass vacuously if the glob ever broke.
     const files = Object.keys(sources).filter((path) => !path.includes(".test."));
     expect(files.length).toBeGreaterThan(40);
-    expect(files.some((path) => path.endsWith("RiskCenterPage.tsx"))).toBe(true);
+    expect(files.some((path) => path.endsWith("PaperAccountPage.tsx"))).toBe(true);
   });
 
   it("detects a bare empty state when one exists", () => {

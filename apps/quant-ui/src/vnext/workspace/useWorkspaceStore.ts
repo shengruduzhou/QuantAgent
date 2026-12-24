@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { contextForPath, moduleForVNextPath } from "./modules";
+import { currentPath, moduleForVNextPath } from "./modules";
 import type {
   SavedWorkspaceState,
   WorkspaceDockTab,
@@ -20,7 +20,7 @@ function createId(): string {
 }
 
 function canonicalPath(path: string): string {
-  const url = new URL(path, window.location.origin);
+  const url = new URL(currentPath(path), window.location.origin);
   url.searchParams.delete("ui");
   const search = url.searchParams.toString();
   return `${url.pathname}${search ? `?${search}` : ""}`;
@@ -34,10 +34,7 @@ function createTab(path: string, pinned = false): WorkspaceTab {
     moduleId: module.id,
     path: normalizedPath,
     title: module.label,
-    context: contextForPath(normalizedPath),
     pinned,
-    dirty: false,
-    status: "idle",
     createdAt: Date.now(),
   };
 }
@@ -46,7 +43,7 @@ function defaultState(path: string): SavedWorkspaceState {
   const tab = createTab(path, path === "/");
   return {
     version: 3,
-    railExpanded: true,
+    railExpanded: window.innerWidth > 1_400,
     dockOpen: false,
     dockTab: "tasks",
     dockSize: 230,
@@ -69,14 +66,11 @@ function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
   const path = canonicalPath(tab.path);
   const module = moduleForVNextPath(path);
   return {
-    ...tab,
+    id: tab.id,
     path,
     moduleId: module.id,
     title: module.label,
-    context: contextForPath(path),
     pinned: Boolean(tab.pinned),
-    dirty: Boolean(tab.dirty),
-    status: ["idle", "loading", "error"].includes(tab.status) ? tab.status : "idle",
     createdAt: Number(tab.createdAt) || Date.now(),
   };
 }
@@ -105,7 +99,7 @@ function loadState(path: string): SavedWorkspaceState {
       version: 3,
       railExpanded: parsed.railExpanded !== false,
       dockOpen: Boolean(parsed.dockOpen),
-      dockTab: ["tasks", "logs", "alerts", "events", "resources"].includes(String(parsed.dockTab))
+      dockTab: ["tasks", "logs", "alerts", "resources"].includes(String(parsed.dockTab))
         ? parsed.dockTab as WorkspaceDockTab
         : "tasks",
       dockSize: Math.min(420, Math.max(160, Number(parsed.dockSize) || 230)),
@@ -146,11 +140,7 @@ export function useWorkspaceStore() {
       if (active?.moduleId === routeModule.id) {
         return {
           ...current,
-          tabs: current.tabs.map((tab) => tab.id === active.id ? {
-            ...tab,
-            path: routePath,
-            context: contextForPath(routePath),
-          } : tab),
+          tabs: current.tabs.map((tab) => tab.id === active.id ? { ...tab, path: routePath } : tab),
         };
       }
       const tab = createTab(routePath, routePath === "/");

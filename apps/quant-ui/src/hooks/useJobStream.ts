@@ -22,7 +22,10 @@ export function useJobStream(jobId: string | null): {
     setError("");
     if (!jobId) return undefined;
     const source = new EventSource(apiEventSourceUrl(`/jobs/${jobId}/stream`));
-    source.onopen = () => setConnected(true);
+    source.onopen = () => {
+      setConnected(true);
+      setError("");
+    };
     source.addEventListener("log", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent<string>).data) as { line?: string };

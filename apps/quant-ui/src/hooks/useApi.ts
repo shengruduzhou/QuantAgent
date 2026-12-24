@@ -1,23 +1,28 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { apiGet } from "../api/client";
 import type { ApiResponse } from "../api/types";
 
-interface ApiQueryOptions {
-  refetchInterval?: number | false;
+interface ApiQueryOptions<T> {
+  /** Milliseconds, or a decision made from the last answer. */
+  refetchInterval?: number | false | ((last: ApiResponse<T> | undefined) => number | false);
   staleTime?: number;
+  /** Show the last answer while the next search runs, instead of a blank list. */
+  keepPrevious?: boolean;
 }
 
 export function useApi<T>(
   key: readonly unknown[],
   path: string | null,
   params?: Record<string, string | number | boolean | null | undefined>,
-  options?: ApiQueryOptions,
+  options?: ApiQueryOptions<T>,
 ): UseQueryResult<ApiResponse<T>, Error> {
+  const interval = options?.refetchInterval;
   return useQuery({
     queryKey: [...key, params],
     queryFn: ({ signal }) => apiGet<T>(path as string, params, signal),
     enabled: Boolean(path),
-    refetchInterval: options?.refetchInterval,
+    refetchInterval: typeof interval === "function" ? ({ state }) => interval(state.data) : interval,
     staleTime: options?.staleTime,
+    placeholderData: options?.keepPrevious ? keepPreviousData : undefined,
   });
 }

@@ -22,7 +22,7 @@ from quantagent.training.v7_deep_trainer import (
 
 def _dataset(rows: int = 600, seed: int = 7) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
-    dates = pd.date_range("2026-01-02", periods=rows // 6, freq="B")
+    dates = pd.date_range("2024-01-02", periods=rows // 6, freq="B")
     out: list[dict] = []
     for date in dates:
         for sidx in range(6):

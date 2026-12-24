@@ -1,14 +1,17 @@
 import { useMemo } from "react";
 import type { EChartsOption } from "echarts";
 import type { EquityPoint } from "../api/types";
+import { useTimeWindow } from "../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../vnext/theme";
 import { EChart } from "./EChart";
 
 interface EquityChartProps {
   points: EquityPoint[];
-  height?: number;
-  showDrawdown?: boolean;
+  /** A withdrawn series is drawn without the colour of a usable result. */
+  withdrawn?: boolean;
 }
+
+const compact = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 });
 
 /** Drawdown is stored as a negative fraction (-0.0609); read it as a percent. */
 export function formatDrawdownAxis(value: number): string {
@@ -16,129 +19,76 @@ export function formatDrawdownAxis(value: number): string {
   return `${(value * 100).toFixed(Math.abs(value) < 0.1 && value !== 0 ? 1 : 0)}%`;
 }
 
-function formatTooltipValue(value: unknown, kind: "nav" | "drawdown"): string {
-  const number = Array.isArray(value) ? value[value.length - 1] : value;
-  if (typeof number !== "number" || !Number.isFinite(number)) return "未测量";
-  return kind === "drawdown" ? `${(number * 100).toFixed(2)}%` : number.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
-}
+const measured = (format: (value: number) => string) => (value: unknown): string => {
+  const number = Array.isArray(value) ? value.at(-1) : value;
+  return typeof number === "number" && Number.isFinite(number) ? format(number) : "未测量";
+};
+const nav = measured((value) => value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
+const percent = measured((value) => `${(value * 100).toFixed(2)}%`);
 
-function formatAxisDate(value: string): string {
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match?.[1] ?? value;
-}
-
-export function EquityChart({
-  points,
-  height = 280,
-  showDrawdown = true,
-}: EquityChartProps): JSX.Element {
+export function EquityChart({ points, withdrawn = false }: EquityChartProps): JSX.Element {
   const palette = useVNextChartPalette();
+  const dates = useMemo(() => points.map((point) => point.datetime.slice(0, 10)), [points]);
+  const { time } = useTimeWindow(dates);
   const option = useMemo<EChartsOption>(() => {
-    const hasBenchmark = points.some((point) => point.benchmarkNav !== null && point.benchmarkNav !== undefined);
     // Benchmark NAV arrives as an index (~1.0) while the portfolio NAV is CNY:
     // plotted raw it sat flat at 0 on the CNY axis and hid a benchmark that
     // beat the strategy (round-29 R6). Rebase it to the portfolio's first NAV.
-    const anchor = points.find((point) => point.benchmarkNav != null && point.benchmarkNav !== 0
-      && Number.isFinite(point.benchmarkNav) && Number.isFinite(point.nav));
-    const benchmarkScale = anchor ? anchor.nav / (anchor.benchmarkNav as number) : null;
-    const xAxisIndexes = showDrawdown ? [0, 1] : [0];
-    return ({
-    animation: false,
-    backgroundColor: "transparent",
-    grid: showDrawdown
-      // The drawdown pane used to be 13% tall with 8 stacked tick labels;
-      // it now gets ~22% and two ticks so its labels never overlap.
-      ? [{ left: 64, right: 18, top: 34, height: "46%" }, { left: 64, right: 18, top: "64%", height: "21%" }]
-      : { left: 64, right: 18, top: 34, bottom: 46 },
-    legend: {
-      show: hasBenchmark,
-      top: 2,
-      left: 60,
-      itemWidth: 15,
-      itemHeight: 2,
-      textStyle: { color: palette.text, fontSize: 11 },
-    },
-    tooltip: {
-      trigger: "axis",
-      backgroundColor: palette.tooltip,
-      borderColor: palette.tooltipBorder,
-      borderWidth: 1,
-      padding: [9, 11],
-      textStyle: { color: palette.tooltipText, fontSize: 11 },
-    },
-    axisPointer: { link: [{ xAxisIndex: "all" }] },
-    xAxis: showDrawdown
-      ? [
-          { type: "category", boundaryGap: false, data: points.map((point) => point.datetime), axisLabel: { show: false }, axisTick: { show: false }, axisLine: { lineStyle: { color: palette.axis } } },
-          { type: "category", boundaryGap: false, gridIndex: 1, data: points.map((point) => point.datetime), axisLabel: { color: palette.muted, fontSize: 11, hideOverlap: true, formatter: formatAxisDate }, axisTick: { show: false }, axisLine: { lineStyle: { color: palette.axis } } },
-        ]
-      : { type: "category", boundaryGap: false, data: points.map((point) => point.datetime), axisLabel: { color: palette.muted, fontSize: 11, hideOverlap: true, formatter: formatAxisDate }, axisTick: { show: false }, axisLine: { lineStyle: { color: palette.axis } } },
-    yAxis: showDrawdown
-      ? [
-          { type: "value", scale: true, axisLabel: { color: palette.muted, fontSize: 11 }, axisTick: { show: false }, axisLine: { show: false }, splitLine: { lineStyle: { color: palette.grid } } },
-          { type: "value", gridIndex: 1, max: 0, splitNumber: 2, name: "回撤", nameLocation: "middle", nameGap: 46, nameTextStyle: { color: palette.muted, fontSize: 10 }, axisLabel: { color: palette.muted, fontSize: 10, hideOverlap: true, formatter: formatDrawdownAxis }, axisTick: { show: false }, axisLine: { show: false }, splitLine: { lineStyle: { color: palette.grid } } },
-        ]
-      : { type: "value", scale: true, axisLabel: { color: palette.muted, fontSize: 11 }, axisTick: { show: false }, axisLine: { show: false }, splitLine: { lineStyle: { color: palette.grid } } },
-    dataZoom: [
-      {
-        type: "inside",
-        xAxisIndex: xAxisIndexes,
-        filterMode: "none",
-        zoomOnMouseWheel: true,
-        moveOnMouseMove: true,
-        moveOnMouseWheel: false,
-      },
-      {
-        type: "slider",
-        xAxisIndex: xAxisIndexes,
-        bottom: 4,
-        height: 13,
-        borderColor: palette.axis,
-        backgroundColor: palette.slider,
-        fillerColor: palette.sliderSelected,
-        dataBackground: { lineStyle: { color: palette.muted }, areaStyle: { color: palette.sliderData } },
-        selectedDataBackground: { lineStyle: { color: palette.primary }, areaStyle: { color: palette.sliderSelected } },
-        handleStyle: { color: palette.primary, borderColor: palette.primary },
-        textStyle: { color: palette.muted, fontSize: 9 },
-      },
-    ],
-    series: [
-      {
-        name: "Portfolio NAV",
-        type: "line",
-        data: points.map((point) => point.nav),
-        showSymbol: false,
-        lineStyle: { color: palette.primary, width: 1.8 },
-        areaStyle: { color: palette.primary, opacity: 0.06 },
-        tooltip: { valueFormatter: (value: unknown) => formatTooltipValue(value, "nav") },
-      },
-      ...(hasBenchmark && benchmarkScale !== null
-        ? [{
-            name: "Benchmark (rebased to initial NAV)",
-            type: "line" as const,
-            data: points.map((point) => (point.benchmarkNav == null ? null : point.benchmarkNav * benchmarkScale)),
-            showSymbol: false,
-            lineStyle: { color: palette.muted, width: 1.2, type: "dashed" as const },
-            tooltip: { valueFormatter: (value: unknown) => formatTooltipValue(value, "nav") },
-          }]
-        : []),
-      ...(showDrawdown
-        ? [{
-            name: "Drawdown",
-            type: "line" as const,
-            xAxisIndex: 1,
-            yAxisIndex: 1,
-            data: points.map((point) => point.drawdown ?? null),
-            showSymbol: false,
-            // A risk measure, so status danger — not market red, which means "up".
-            lineStyle: { color: palette.danger, width: 1.2 },
-            areaStyle: { color: palette.danger, opacity: 0.16 },
-            tooltip: { valueFormatter: (value: unknown) => formatTooltipValue(value, "drawdown") },
-          }]
-        : []),
-    ],
-    });
-  }, [palette, points, showDrawdown]);
+    const anchor = points.find((point) => point.benchmarkNav && Number.isFinite(point.benchmarkNav) && Number.isFinite(point.nav));
+    const scale = anchor ? anchor.nav / (anchor.benchmarkNav as number) : null;
+    const line = withdrawn ? palette.muted : palette.primary;
+    const category = { type: "category" as const, boundaryGap: false, data: dates, axisTick: { show: false } };
+    const value = { type: "value" as const, scale: true, axisTick: { show: false }, axisLine: { show: false } };
+    return {
+      animation: false,
+      legend: { show: scale !== null, left: 56, data: ["组合", "基准"] },
+      tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      // The drawdown pane gets two ticks and ~22% so its labels never overlap.
+      grid: [{ left: 60, right: 40, top: 28, height: "50%" }, { left: 60, right: 40, top: "66%", height: "20%" }],
+      xAxis: [
+        { ...category, axisLabel: { show: false } },
+        { ...category, gridIndex: 1, axisLabel: { fontSize: 11 } },
+      ],
+      yAxis: [
+        { ...value, axisLabel: { fontSize: 11, formatter: (amount: number) => compact.format(amount) } },
+        { ...value, gridIndex: 1, max: 0, splitNumber: 2, axisLabel: { fontSize: 11, hideOverlap: true, formatter: formatDrawdownAxis } },
+      ],
+      series: [
+        {
+          name: "组合",
+          type: "line",
+          data: points.map((point) => point.nav),
+          showSymbol: false,
+          lineStyle: { color: line, width: 2 },
+          itemStyle: { color: line },
+          tooltip: { valueFormatter: nav },
+        },
+        ...(scale === null ? [] : [{
+          name: "基准",
+          type: "line" as const,
+          data: points.map((point) => (point.benchmarkNav === null ? null : point.benchmarkNav * scale)),
+          showSymbol: false,
+          lineStyle: { color: palette.muted, width: 1.5, type: "dashed" as const },
+          itemStyle: { color: palette.muted },
+          tooltip: { valueFormatter: nav },
+        }]),
+        {
+          name: "回撤",
+          type: "line",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: points.map((point) => point.drawdown),
+          showSymbol: false,
+          // A risk measure, so status danger, not market red, which means "up".
+          lineStyle: { color: withdrawn ? palette.muted : palette.danger, width: 1.5 },
+          itemStyle: { color: withdrawn ? palette.muted : palette.danger },
+          areaStyle: { color: withdrawn ? palette.muted : palette.danger, opacity: 0.16 },
+          tooltip: { valueFormatter: percent },
+        },
+      ],
+    };
+  }, [dates, palette, points, withdrawn]);
 
-  return <EChart option={option} className="chart equity-chart" style={{ height }} ariaLabel="组合净值与回撤交互图表；滚轮缩放，拖动平移" />;
+  return <EChart option={option} time={time} style={{ height: 320 }} ariaLabel={`组合${points.some((point) => point.benchmarkNav !== null) ? "与基准" : ""}净值、回撤${withdrawn ? "（作废）" : ""}`} />;
 }

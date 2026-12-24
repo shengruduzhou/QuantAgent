@@ -87,6 +87,12 @@ class V7GateReport:
         return data
 
 
+#: The data-quality failures that more data would cure.
+COVERAGE_FAILURES = frozenset({
+    "insufficient_training_rows", "insufficient_symbol_coverage", "insufficient_date_coverage",
+})
+
+
 def evaluate_data_quality_gates(frame: pd.DataFrame, config: V7DataQualityGateConfig | None = None) -> V7GateReport:
     config = config or V7DataQualityGateConfig()
     failures: list[str] = []

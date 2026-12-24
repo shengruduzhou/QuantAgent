@@ -241,6 +241,13 @@ def run_ablation(
     cfg = config or AblationConfig()
     sink = Path(results_path) if results_path is not None else None
     rows_done: list[dict] = _load_completed(sink) if sink is not None else []
+    if any(row.get("eval_reward_end_limit") != cfg.eval_reward_end_limit for row in rows_done):
+        # A row scored to another date, or before the date was recorded, may
+        # hold a blinded period and must not be ranked with new ones.
+        raise ValueError(
+            f"{sink} holds runs evaluated to another end date than {cfg.eval_reward_end_limit}; "
+            "use a new results path"
+        )
     completed = {(row["arm"], int(row["seed"])) for row in rows_done}
     if sink is not None:
         sink.parent.mkdir(parents=True, exist_ok=True)
@@ -335,6 +342,7 @@ def run_ablation(
                 "seed": int(seed),
                 "drawdown_lambda": float(arm.drawdown_lambda),
                 "volatility_lambda": float(arm.volatility_lambda),
+                "eval_reward_end_limit": cfg.eval_reward_end_limit,
                 "wall_seconds": round(time.time() - started, 2),
             }
             row.update(metrics.as_row())

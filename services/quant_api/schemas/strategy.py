@@ -24,24 +24,22 @@ class ObjectiveWeights(StrategyModel):
 
 class RiskLimits(StrategyModel):
     max_drawdown: float = Field(0.15, gt=0, le=0.80, alias="maxDrawdown")
-    max_turnover: float = Field(0.50, gt=0, le=2.0, alias="maxTurnover")
     min_sharpe: float = Field(1.0, ge=-5, le=10, alias="minSharpe")
 
 
 class StrategyDraft(StrategyModel):
     id: str | None = Field(None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}$")
-    name: str = Field(min_length=3, max_length=120)
-    hypothesis: str = Field(min_length=10, max_length=2_000)
-    invalidation_criteria: str = Field(min_length=10, max_length=2_000, alias="invalidationCriteria")
+    # The preflight asks for these; a half-written draft can still be checked.
+    name: str = Field("", max_length=120)
+    hypothesis: str = Field("", max_length=2_000)
+    invalidation_criteria: str = Field("", max_length=2_000, alias="invalidationCriteria")
     market_panel_path: str = Field(alias="marketPanelPath")
     labels_path: str = Field(alias="labelsPath")
     fundamentals_root: str | None = Field(None, alias="fundamentalsRoot")
     valuation_path: str | None = Field(None, alias="valuationPath")
     disclosures_path: str | None = Field(None, alias="disclosuresPath")
     sector_map_path: str | None = Field(None, alias="sectorMapPath")
-    training_dataset_path: str | None = Field(None, alias="trainingDatasetPath")
     synthesized_factors_path: str | None = Field(None, alias="synthesizedFactorsPath")
-    output_dir: str = Field(alias="outputDir")
     factor_library: Literal["all_reviewed", "basic", "alpha101", "alpha181", "cicc_ashare80"] = Field("all_reviewed", alias="factorLibrary")
     model: Literal["ridge", "ft_transformer"] = "ridge"
     research_preset: Literal[
@@ -51,7 +49,7 @@ class StrategyDraft(StrategyModel):
         "transparent_baseline",
         "custom",
     ] = Field("stable_alpha", alias="researchPreset")
-    horizons: str = Field("1,5,20,60,120", pattern=r"^\d+(,\d+)*$")
+    horizons: str = Field("1,5,20", pattern=r"^\d+(,\d+)*$")
     primary_horizon: int = Field(5, ge=1, le=252, alias="primaryHorizon")
     horizon_blend_method: Literal[
         "adaptive_oos",
@@ -61,10 +59,10 @@ class StrategyDraft(StrategyModel):
         "primary_only",
     ] = Field("adaptive_oos", alias="horizonBlendMethod")
     split_mode: Literal["rolling", "expanding"] = Field("rolling", alias="splitMode")
-    # 6 folds x 20 OOS days = 120 days, the smallest budget that clears the
-    # default 80 selection + 20 holdout protocol once NAV differencing has taken
-    # its day. Pre-flight blocks anything short of it against the real panel.
-    n_splits: int = Field(6, ge=2, le=20, alias="nSplits")
+    # 7 folds x 20 OOS days = 140 days. The default protocol needs 121: 80 selection
+    # + 20 holdout days, the longest blended horizon (20) between them, and the day
+    # NAV differencing takes. Pre-flight blocks anything short of it.
+    n_splits: int = Field(7, ge=2, le=20, alias="nSplits")
     require_gpu: bool = Field(False, alias="requireGpu")
     top_k: int = Field(30, ge=5, le=500, alias="topK")
     top_k_candidates: list[int] = Field(
@@ -158,21 +156,23 @@ class StrategyDraft(StrategyModel):
             return [item for item in value.split(",") if item]
         return value
 
+    def candidate_count(self) -> int:
+        """Portfolios the run will search; every one counts as a trial."""
+        variants = 1 if "none" in self.stock_selection_modes else 0
+        if "fundamental" in self.stock_selection_modes:
+            variants += (
+                len(set(self.fundamental_threshold_candidates)) * len(set(self.fundamental_blend_candidates))
+                if self.fundamental_selection_mode == "auto" else 1
+            )
+        return len(set(self.top_k_candidates)) * variants
+
     @model_validator(mode="after")
     def validate_cross_fields(self) -> "StrategyDraft":
-        if self.universe_scope == "pilot" and not (
-            self.universe_symbols or self.universe_symbols_file
-        ):
-            raise ValueError(
-                "pilot universeScope requires universeSymbols or universeSymbolsFile"
-            )
         horizons = {int(value) for value in self.horizons.split(",")}
         if self.primary_horizon not in horizons:
             raise ValueError("primaryHorizon must be included in horizons")
         if self.model == "ft_transformer" and not self.require_gpu:
             raise ValueError("FT-Transformer strategy training requires GPU")
-        if self.max_turnover > self.risk_limits.max_turnover:
-            raise ValueError("portfolio maxTurnover cannot exceed the risk limit")
         if any(value < 5 or value > 500 for value in self.top_k_candidates):
             raise ValueError("topKCandidates must remain between 5 and 500")
         if not self.top_k_candidates:
@@ -210,19 +210,7 @@ class StrategyDraft(StrategyModel):
             raise ValueError("fundamentalThresholdCandidates is bounded to 8 unique values")
         if len(set(self.fundamental_blend_candidates)) > 8:
             raise ValueError("fundamentalBlendCandidates is bounded to 8 unique values")
-        fundamental_variants = 0
-        if "fundamental" in self.stock_selection_modes:
-            fundamental_variants = (
-                len(set(self.fundamental_threshold_candidates))
-                * len(set(self.fundamental_blend_candidates))
-                if self.fundamental_selection_mode == "auto"
-                else 1
-            )
-        baseline_variants = 1 if "none" in self.stock_selection_modes else 0
-        total_candidates = (
-            len(set(self.top_k_candidates))
-            * (fundamental_variants + baseline_variants)
-        )
+        total_candidates = self.candidate_count()
         if total_candidates > self.selection_max_candidates:
             raise ValueError(
                 "automatic portfolio search exceeds selectionMaxCandidates: "

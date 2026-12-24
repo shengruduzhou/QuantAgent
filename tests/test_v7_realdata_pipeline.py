@@ -13,7 +13,7 @@ from quantagent.training.v7_experiment import V7TrainingConfig, run_v7_training_
 
 
 def _market_panel(days: int = 36, symbols: tuple[str, ...] = ("600001.SH", "000001.SZ", "300750.SZ")) -> pd.DataFrame:
-    dates = pd.date_range("2026-01-01", periods=days, freq="B")
+    dates = pd.date_range("2024-01-01", periods=days, freq="B")
     rows = []
     for sidx, symbol in enumerate(symbols):
         for didx, date in enumerate(dates):

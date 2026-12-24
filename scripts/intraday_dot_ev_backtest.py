@@ -22,9 +22,11 @@ from quantagent.research.intraday_dot_ev_backtest import (
     EVBacktestConfig,
     build_book_minute_panel,
     build_feature_label_table,
+    clean_ev_config,
     load_book_keys,
     run_ev_closed_loop,
 )
+from quantagent.research.verdict import run_script
 
 
 def _json_ready(obj):
@@ -78,7 +80,8 @@ def main() -> int:
         slippage_bps=slippage, spread_bps=spread, commission_rate=commission,
     )
 
-    start, end = pd.Timestamp(args.start), pd.Timestamp(args.end)
+    cfg = clean_ev_config(cfg, output_dir=out)
+    start, end = pd.Timestamp(cfg.start), pd.Timestamp(cfg.end)
     table = None
     cache_path = Path(args.cache_table) if args.cache_table else None
     if cache_path and cache_path.exists():
@@ -108,7 +111,7 @@ def main() -> int:
 
     print("=== Phase 3: walk-forward train + closed-loop simulate test dates ===", flush=True)
     result = run_ev_closed_loop(minute_dir=args.minute_dir, holdings_csv=args.holdings_csv,
-                                panel_path=args.market_panel, cfg=cfg, feature_label_table=table)
+                                panel_path=args.market_panel, cfg=cfg, feature_label_table=table, output_dir=out)
 
     if not result.trades.empty:
         result.trades.to_parquet(out / "ev_trades.parquet", index=False)
@@ -134,4 +137,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))

@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile
 from typing import Iterator
+from uuid import uuid4
 
 import pandas as pd
 
@@ -26,9 +27,10 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def _frames(path: Path) -> Iterator[pd.DataFrame]:
+def _frames(path: Path, symbol_column: str) -> Iterator[pd.DataFrame]:
     if path.suffix.lower() == ".csv":
-        yield from pd.read_csv(path, chunksize=CHUNK_SIZE)
+        # A guessed type turns stock code 000001 into 1.
+        yield from pd.read_csv(path, chunksize=CHUNK_SIZE, dtype={symbol_column: "string"})
         return
     if path.suffix.lower() != ".parquet":
         raise ValueError("only CSV and Parquet transfers are supported")
@@ -37,6 +39,13 @@ def _frames(path: Path) -> Iterator[pd.DataFrame]:
     parquet = pq.ParquetFile(path)
     for batch in parquet.iter_batches(batch_size=CHUNK_SIZE):
         yield batch.to_pandas()
+
+
+def _exchange_time(column: pd.Series) -> pd.Series:
+    """Naive Shanghai stamps; midnight there is the previous day in UTC."""
+    if isinstance(column.dtype, pd.DatetimeTZDtype):
+        return column.dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+    return pd.to_datetime(column, errors="coerce", utc=True).dt.tz_convert(None)
 
 
 def _write_frame(frame: pd.DataFrame, output: Path, writer):
@@ -84,9 +93,13 @@ def main() -> int:
         raise SystemExit("output must remain inside Runtime")
     if args.operation == "import" and not _inside(source, runtime / "import_quarantine"):
         raise SystemExit("imports must originate in Runtime/import_quarantine")
+    manifest_path = output.with_name(f"{output.name}.manifest.json")
+    for path in (output, manifest_path):
+        if path.exists():
+            raise SystemExit(f"{path.name} already exists; choose a new output")
     output.parent.mkdir(parents=True, exist_ok=True)
-    partial = output.with_name(f".{output.stem}.partial{output.suffix}")
-    partial.unlink(missing_ok=True)
+    # Named after this run, so that it can never be a file someone else wrote.
+    partial = output.with_name(f".{output.stem}.{uuid4().hex[:12]}.partial{output.suffix}")
 
     wanted_symbols = {item.strip() for item in args.symbols.split(",") if item.strip()}
     seen_path: str | None = None
@@ -103,12 +116,12 @@ def main() -> int:
     rows_read = rows_written = duplicates = 0
     writer = None
     try:
-        for batch_index, frame in enumerate(_frames(source), start=1):
+        for batch_index, frame in enumerate(_frames(source, args.symbol_column), start=1):
             rows_read += len(frame)
             missing = [name for name in (args.date_column, args.symbol_column) if name not in frame.columns]
             if missing:
                 raise ValueError(f"missing required columns: {missing}")
-            dates = pd.to_datetime(frame[args.date_column], errors="coerce", utc=True).dt.tz_convert(None)
+            dates = _exchange_time(frame[args.date_column])
             symbols = frame[args.symbol_column].astype("string").fillna("").str.strip()
             valid = dates.notna() & symbols.ne("")
             if args.start_date:
@@ -138,7 +151,6 @@ def main() -> int:
             writer = None
         if rows_written == 0 or not partial.exists():
             raise ValueError("no valid rows matched the transfer contract")
-        partial.replace(output)
         manifest = {
             "schema_version": "quantagent.data-transfer.v1",
             "operation": args.operation,
@@ -148,11 +160,12 @@ def main() -> int:
             "rows_read": rows_read,
             "rows_written": rows_written,
             "duplicates_removed": duplicates,
-            "sha256": _sha256(output),
+            "sha256": _sha256(partial),
             "filters": {"symbols": sorted(wanted_symbols), "start_date": args.start_date, "end_date": args.end_date},
         }
-        manifest_path = output.with_suffix(f"{output.suffix}.manifest.json")
+        # Before the data, so that no file ever stands there without one.
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        partial.replace(output)
         print(json.dumps({"progress": 1.0, "output": str(output), "manifest": str(manifest_path), **manifest}, ensure_ascii=False), flush=True)
     finally:
         if writer is not None:
@@ -163,6 +176,7 @@ def main() -> int:
             Path(seen_path).unlink(missing_ok=True)
         if partial.exists():
             partial.unlink()
+            manifest_path.unlink(missing_ok=True)
     return 0
 
 
