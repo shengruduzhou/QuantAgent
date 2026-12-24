@@ -9,7 +9,7 @@ import pytest
 
 from services.quant_api.config import ApiSettings
 from services.quant_api.adapters.utils import in_words
-from services.quant_api.services.governance import _REFUSALS, GovernanceService, PerformanceLeakError
+from services.quant_api.services.governance import _REFUSALS, GovernanceService, PerformanceLeakError, _failed_day
 
 
 def _registry(settings: ApiSettings, **changes) -> None:
@@ -135,3 +135,14 @@ def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:
     _certificate(quant_ui_settings, certificate="S1 Sharpe 1.2")
     with pytest.raises(PerformanceLeakError):
         service.status()
+
+
+@pytest.mark.parametrize(("day", "shown"), [
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False,
+      "invalid_reason": "data_status=FAILED;failed_job_count=2;order_status=BLOCKED_UPSTREAM;stale_panel_sessions_behind=2;missing_order_files"},
+     {"date": "2026-12-24", "reasons": ["行情没有更新", "没有下单", "行情落后 2 个交易日"]}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "sharpe=1.2"}, {"date": "2026-12-24", "reasons": ["原因没有归类"]}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": True, "invalid_reason": ""}, None),
+])
+def test_a_day_that_did_not_count_says_why(day, shown):
+    assert _failed_day([day]) == shown

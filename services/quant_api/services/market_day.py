@@ -1,4 +1,4 @@
-"""What the whole market did, from the local daily panel: no download, and nothing about any strategy."""
+"""What the market did, from the local daily panel: no download, and nothing about any strategy."""
 
 from __future__ import annotations
 
@@ -16,9 +16,12 @@ PANEL = Path("data/v7/silver/market_panel/market_panel.parquet")
 INDUSTRY = Path("data/u0/pit/industry_sw/industry_sw.parquet")
 SESSIONS = 60
 MOST_TRADED = 10
+#: Sessions of one stock's chart; its yearly high and low need 250.
+BARS = 320
 #: A flag that is missing for more names than this says nothing about the session.
 KNOWN_SHARE = 0.95
 _COLUMNS = ["symbol", "trade_date", "close", "amount", "is_limit_up", "is_limit_down"]
+_PRICES = ["open", "high", "low", "close", "volume", "amount"]
 
 
 class MarketDayService:
@@ -28,6 +31,8 @@ class MarketDayService:
         self._lock = threading.Lock()
         self._read: tuple[int, int] | None = None
         self._view: dict[str, Any] | None = None
+        self._stocks: dict[str, list[dict[str, Any]]] = {}
+        self._sessions: dict[str, tuple[tuple[int, int], int]] = {}
 
     def view(self) -> dict[str, Any] | None:
         """None when there is no panel; computed once per version of the panel."""
@@ -43,7 +48,48 @@ class MarketDayService:
                 self._read = version
             return self._view
 
+    def industry(self, name: str) -> list[dict[str, Any]] | None:
+        """Every stock of one industry on the last session, the best day first."""
+        self.view()
+        return self._stocks.get(name)
+
+    def stock(self, symbol: str) -> dict[str, Any] | None:
+        """One stock as the panel stores it: prices are not adjusted, so an ex-date shows as a gap."""
+        try:
+            rows = pq.read_table(self.settings.runtime_root / PANEL, columns=["trade_date", *_PRICES],
+                                 filters=[("symbol", "==", symbol)]).to_pandas()
+        except OSError:
+            return None
+        rows = rows[rows["close"] > 0].sort_values("trade_date").tail(BARS)
+        if rows.empty:
+            return None
+        bars = [{"datetime": row.trade_date.date().isoformat(), "symbol": symbol,
+                 **{name: _number(getattr(row, name)) for name in _PRICES}} for row in rows.itertuples()]
+        last, before = bars[-1], bars[-2]["close"] if len(bars) > 1 else None
+        return {
+            "symbol": symbol, "name": self.securities.name(symbol), "asOf": last["datetime"], "adjustment": "none",
+            "snapshot": {"lastPrice": last["close"], "prevClose": before,
+                         "changePercent": None if before is None else (last["close"] / before - 1) * 100,
+                         **{name: last[name] for name in _PRICES if name != "close"}},
+            "valuation": {}, "bars": bars, "sourcePath": f"runtime/{PANEL.as_posix()}",
+        }
+
+    def sessions_since(self, first: str) -> int | None:
+        """How many sessions the panel holds from that day on; None without a panel."""
+        path = self.settings.runtime_root / PANEL
+        try:
+            seen = path.stat()
+            version = (seen.st_mtime_ns, seen.st_size)
+            known = self._sessions.get(first)
+            if known is None or known[0] != version:
+                dates = pq.read_table(path, columns=["trade_date"], filters=[("trade_date", ">=", pd.Timestamp(first))])
+                known = self._sessions[first] = (version, len(dates["trade_date"].unique()))
+            return known[1]
+        except (OSError, ValueError):
+            return None
+
     def _compute(self, path: Path) -> dict[str, Any] | None:
+        self._stocks = {}
         groups = pq.ParquetFile(path)
         column = groups.schema_arrow.names.index("trade_date")
         parts = [groups.metadata.row_group(number).column(column).statistics for number in range(groups.num_row_groups)]
@@ -63,11 +109,13 @@ class MarketDayService:
             "sessions": [self._session(date, day) for date, day in rows.groupby("trade_date", sort=True)],
             "industries": self._industries(latest),
             "mostTraded": [
-                {"symbol": row.symbol, "name": self.securities.name(row.symbol), "close": float(row.close),
-                 "change": _number(row.change), "valueTraded": float(row.amount)}
-                for row in latest.dropna(subset=["amount"]).nlargest(MOST_TRADED, "amount").itertuples()],
+                self._listed(row) for row in latest.dropna(subset=["amount"]).nlargest(MOST_TRADED, "amount").itertuples()],
             "sourcePath": f"runtime/{PANEL.as_posix()}",
         }
+
+    def _listed(self, row: Any) -> dict[str, Any]:
+        return {"symbol": row.symbol, "name": self.securities.name(row.symbol), "close": float(row.close),
+                "change": _number(row.change), "valueTraded": _number(row.amount)}
 
     @staticmethod
     def _session(date: Any, day: pd.DataFrame) -> dict[str, Any]:
@@ -92,6 +140,9 @@ class MarketDayService:
             return None
         known = known[(known["system"] == "SW2021") & known["end_date"].isna()].drop_duplicates("symbol", keep="last")
         joined = latest.merge(known[["symbol", "industry"]], on="symbol", how="left")
+        self._stocks = {
+            str(name).split(":", 1)[-1]: [self._listed(row) for row in group.sort_values("change", ascending=False).itertuples()]
+            for name, group in joined.groupby("industry")}
         rows = [
             {"name": str(name).split(":", 1)[-1], "stocks": len(group), "up": int((group["change"] > 0).sum()),
              "median": _number(group["change"].median()), "valueTraded": _number(group["amount"].sum(min_count=1))}

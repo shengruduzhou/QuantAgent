@@ -28,7 +28,7 @@ function look() {
     if (!text || !element.offsetParent) continue;
     if (han.test(text) && !element.closest(".vnext-language")) chinese.add(text.slice(0, 60));
     const style = getComputedStyle(element);
-    if (element.scrollWidth > element.clientWidth + 1 && style.overflowX !== "visible" && style.textOverflow !== "clip" && !element.closest("[title]")) cut.add(text.slice(0, 40));
+    if (element.clientWidth > 1 && element.scrollWidth > element.clientWidth + 1 && style.overflowX !== "visible" && style.textOverflow !== "clip" && !element.closest("[title]")) cut.add(text.slice(0, 40));
   }
   for (const element of document.querySelectorAll("[aria-label],[title],[placeholder]")) {
     for (const name of ["aria-label", "title", "placeholder"]) {

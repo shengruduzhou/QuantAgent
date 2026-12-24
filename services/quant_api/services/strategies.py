@@ -38,6 +38,7 @@ from services.quant_api.services.run_results import RunResultResolver
 
 HORIZON_COLUMN = re.compile(r"^forward_return_(\d+)d$")
 LABEL_END_COLUMN = re.compile(r"^label_end_(\d+)d$")
+_RUN_FOLDER = re.compile(r"/runs/(run_[0-9a-f]+)")
 
 # `run-full-real-training-v7` fixes the per-fold validation window at 20 trading
 # days and the web layer does not expose it, so the OOS days a run will produce
@@ -58,7 +59,7 @@ PILOT_SYMBOLS = Path("data/u0/pilot_symbols.txt")
 
 _INPUT_LABELS = {
     "marketPanelPath": "行情面板",
-    "labelsPath": "标签",
+    "labelsPath": "收益标签",
     "sectorMapPath": "行业归属",
     "synthesizedFactorsPath": "新因子",
     "fundamentalsRoot": "财务数据",
@@ -352,6 +353,17 @@ class StrategyService:
             summary = self.results.summary(run["outputDir"])
             judged.append({**run, **{key: summary[key] for key in ("conclusion", "standing", "standingReasons")}})
         return judged
+
+    def with_standing(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each job with what its numbers may be used for: None unless it is a finished strategy run."""
+        folders = {run.get("runId"): run["outputDir"] for run in self.runs()}
+
+        def standing(job: dict[str, Any]) -> str | None:
+            run = _RUN_FOLDER.search(" ".join(job.get("outputPaths") or ())) if job["terminal"] else None
+            folder = folders.get(run[1]) if run else None
+            return self.results.summary(folder)["standing"] if folder else None
+
+        return [{**job, "standing": standing(job)} for job in jobs]
 
     def run_result(self, run_id: str) -> dict[str, Any] | None:
         record = self.run(run_id)

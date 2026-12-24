@@ -14,7 +14,7 @@ def venue_rules() -> list[dict[str, Any]]:
     limits = RiskLimits()
     rules = [
         ("max_single_name_weight", "单只股票", "买入后一只股票占权益的比例，逐笔检查。", limits.max_single_name_weight, "fraction"),
-        ("max_industry_weight", "单个行业", "买入后一个行业占权益的比例；没有行业映射时拒绝全部买入。", limits.max_industry_weight, "fraction"),
+        ("max_industry_weight", "单个行业", "买入后一个行业占权益的比例；没有行业归属时拒绝全部买入。", limits.max_industry_weight, "fraction"),
         ("max_gross_exposure", "总仓位", "全部持仓占权益的比例，成交后和开盘时检查。", limits.max_gross_exposure, "fraction"),
         ("max_drawdown", "回撤熔断", "从历史最高权益回落超过这个比例后只能减仓，需要人工解除。", limits.max_drawdown, "fraction"),
         # A session-scoped halt, not a latch (RiskEngine.check_portfolio).

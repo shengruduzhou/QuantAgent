@@ -20,9 +20,9 @@ from typing import Any
 #: Pipeline order. A cause is attributed to the first stage that is not ok.
 STAGES: tuple[tuple[str, str], ...] = (
     ("data", "行情数据"),
-    ("panel", "面板完整性"),
+    ("panel", "行情完整性"),
     ("scoring", "模型打分"),
-    ("orders", "目标下单"),
+    ("orders", "目标委托"),
     ("fills", "模拟成交"),
 )
 _STAGE_FIELDS = {

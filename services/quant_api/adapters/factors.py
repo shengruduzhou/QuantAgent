@@ -168,7 +168,7 @@ class FactorAdapter:
             rounds = read_json(directory / "rd_agent_trace.json", None) or []
             standing, reason = (
                 ("withdrawn", "输入不是当前认证的面板") if not certified
-                else ("unverified", "入选只说明过了一段验证数据的显著性门，还没有独立确认") if any(row.get("decision") is True for row in candidates)
+                else ("unverified", "入选只说明在一段验证数据上显著，还没有独立确认") if any(row.get("decision") is True for row in candidates)
                 else ("failed", "没有一个公式过了验证段的门槛")
             )
             found.append({

@@ -93,38 +93,47 @@ DATASETS: tuple[DatasetSpec, ...] = (
                 "不更新。重建会写到新目录：scripts/build_u0_full_universe_gold.py"),
 )
 
-#: (pattern, code, what it means, next action, workstation path or None).
-_CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
+#: (pattern, code, what it means, what a reader has to do, the steps in full, workstation path or None).
+_CAUSES: tuple[tuple[str, str, str, str, str, str | None], ...] = (
     (r"missing_execution_bar", "missing_execution_bar",
      "有目标股票在执行日既没有行情也没有停牌证据。严格成交模拟不猜价格，所以整批下单和成交都没有产生。",
+     "需要处理：补齐这些股票的行情或停牌证据。",
      "补齐这些股票的 K 线，或取得交易所停牌证据，然后重跑当日流水线。", "/runtime?view=data"),
     (r"historical ST PIT evidence is required", "st_evidence_missing",
-     "缺少带日期的 ST 证据，行情更新按设计拒绝写入。",
+     "缺少带日期的 ST 名单。为避免写入错误数据，行情没有更新。",
+     "需要处理：先刷新 ST 名单，再补行情。",
      "先运行 ST 证据刷新，再补行情。", "/runtime?view=data"),
     (r"historical ST evidence does not (?:fully )?cover|names have no dated ST evidence", "st_evidence_behind",
-     "ST 证据没有覆盖要补的交易日或股票，行情更新按设计拒绝写入。",
+     "ST 名单还没有覆盖要补的交易日或股票。为避免写入错误数据，行情没有更新。",
+     "不用做什么。下一次自动更新会再试。",
      "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00）：它先刷新 ST 证据，再补行情、打分和下单。深交所网站读不到时，"
      "它在当天最后一次尝试改用限时后备（configs/st_sz_backup.json）。不要手工反复重试，网站会因此继续拒绝本机。",
      "/runtime?view=data"),
     (r"owns the staging dir", "data_backlog",
      "早上的补数任务到下午还没有结束，当天的行情没有补齐。",
+     "先等它结束，它会自动重新打分和下单。",
      "等它结束：它最后会自动重新打分和下单。如果它已经不在运行，重新运行 scripts/catchup_supervisor.sh。", None),
     (r"TIMEOUT|top-up exceeded", "data_backlog",
      "行情补数超过每日时间窗，数据没有补到最新。",
-     "单独运行补数任务直到面板追上最新交易日。", "/runtime?view=data"),
+     "需要处理：单独运行一次补数任务。",
+     "单独运行补数任务，直到行情追上最新交易日。", "/runtime?view=data"),
     (r"scoring exceeded|NO_SLEEVE_SCORES|NO_FRESH_SCORES", "no_scores",
      "没有可用的新分数，所以没有下单。",
+     "需要处理：确认显卡空闲，再重新打分。",
      "确认 GPU 没有被别的任务占用，再运行 scripts/fresh_blind_daily.py --rescore，它会重新打分和下单。", None),
     (r"scoring input (?:missing|refused|changed|not decided)", "scoring_input",
-     "打分缺一项输入，或者有输入与登记的不同，按设计不打分，也就没有下单。",
+     "打分缺一项输入，或者有输入与登记的不同，所以不打分，也不下单。",
+     "需要处理：先看清缺了哪一项。",
      "看下面的错误原文：缺沪深300收盘价时，下一次运行会自动再取；冻结的模型、公式文件（登记在 configs/fresh_scoring_inputs.json）"
      "变了就恢复原文件，不要改登记；写着 not decided 时，等项目所有者决定是否用补全的输入重新打分。", None),
     (r"FIDELITY_CERT_FAILED|no new fidelity certificate", "scoring_certificate",
-     "打分程序没有通过一致性检验，按设计不打分，也就没有下单。",
+     "打分程序没有通过一致性检验，所以不打分，也不下单。",
+     "需要处理：看证书和当日日志，不要绕过它。",
      "先看 runtime/reports/h028/forward_fidelity_certificate.json 和当日日志。代码改变后会自动重新检验；"
      "重新通过后才能恢复，不要绕过它。", None),
     (r"has no attribute|Column not found|ImportError|ModuleNotFoundError|NameError|TypeError", "code_error",
      "流水线代码出错，不是数据问题。",
+     "需要处理：修复代码后重跑。",
      "查看当日日志，修复代码后重跑。", None),
 )
 
@@ -183,8 +192,8 @@ _CHECK_LABELS = {
     "daily_run_recent": "当日是否运行",
     "daily_run": "运行有失败步骤",
     "orders": "下单",
-    "panel_freshness": "面板新鲜度",
-    "panel_integrity": "面板完整性",
+    "panel_freshness": "行情新鲜度",
+    "panel_integrity": "行情完整性",
     "fidelity_certificate": "打分一致性证书",
     "trading_calendar": "交易日历",
     "exchange_evidence": "交易所停复牌与退市登记",
@@ -262,7 +271,7 @@ class OperationsHealthService:
             },
             "outage": _outage(runs),
             "cause": None if cause is None else {key: cause[key] for key in
-                                                 ("code", "stage", "summary", "detail", "since", "runs", "blocking")},
+                                                 ("code", "stage", "summary", "detail", "since", "runs", "blocking", "todo")},
             "healthcheck": self._healthcheck(check, findings),
             "nextAction": action,
         }
@@ -320,7 +329,7 @@ class OperationsHealthService:
     @staticmethod
     def _age(spec: DatasetSpec, behind: int | None) -> dict[str, Any]:
         if spec.cadence == "snapshot":
-            return {"status": "snapshot", "detail": "固定快照，不日更"}
+            return {"status": "snapshot", "detail": "固定版本，不每日更新"}
         if behind is None:
             return {"status": "unknown", "detail": "交易日历不覆盖今天，无法判断应到日期"}
         if spec.cadence == "reference":
@@ -468,13 +477,13 @@ def _cause(runs: list[PipelineRun]) -> dict[str, Any] | None:
             break
         first, count = run, count + 1
     known = next((entry for entry in _CAUSES if re.search(entry[0], latest.error or "")), None)
-    code, summary, action, path = known[1:] if known else (
-        "unclassified", "原因没有归类，请看下面的原始错误。", "查看当日日志并定位原因。", None)
+    code, summary, todo, action, path = known[1:] if known else (
+        "unclassified", "原因没有归类，请看下面的原始错误。", "需要处理：先找到原因。", "查看当日日志并定位原因。", None)
     return {
         "code": code, "stage": latest.error_stage, "summary": summary,
         "detail": latest.error,
         "since": first.run_date.isoformat(), "runs": count,
-        "blocking": list(latest.blocking), "action": action, "path": path,
+        "blocking": list(latest.blocking), "todo": todo, "action": action, "path": path,
     }
 
 

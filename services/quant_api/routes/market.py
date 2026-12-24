@@ -34,19 +34,6 @@ def _unavailable(exc: ProviderUnavailable, *, empty: Any) -> dict[str, Any]:
     )
 
 
-@router.get("/search")
-def market_search(
-    request: Request,
-    q: str = Query(min_length=1, max_length=80),
-    limit: int = Query(12, ge=1, le=50),
-) -> dict[str, Any]:
-    try:
-        data = request.app.state.services.market.search(q, limit=limit)
-    except ProviderUnavailable as exc:
-        return _unavailable(exc, empty=[])
-    return _response(data, status="ready" if data else "empty")
-
-
 @router.get("/stocks/{symbol}/overview")
 def market_stock_overview(
     request: Request,

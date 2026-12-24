@@ -51,15 +51,16 @@ FAILURE_RULES: tuple[FailureRule, ...] = (
     ),
     FailureRule(
         code="universe_too_small_for_top_k",
-        title="可交易宇宙相对 Top-K 太小",
+        title="可选的股票太少，挑不出组合",
         remediation=(
-            "选股压力 = 可交易宇宙 / Top-K。扩大研究范围（试点宇宙改为更多标的或改用全宇宙）、"
-            "降低 Top-K，或放宽因子筛选，使每期有足够候选可选。"
+            "每期可买的股票数除以持仓数，低于要求的倍数。"
+            "扩大股票范围、减少持仓只数，或放宽因子筛选，再重新运行。"
         ),
         patterns=_compile(
             r"selection_pressure=[\d.]+ is below",
             r"top_k selection covers the eligible universe",
             r"every portfolio candidate failed",
+            r"min_selection_pressure",
         ),
     ),
     FailureRule(

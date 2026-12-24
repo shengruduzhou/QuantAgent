@@ -61,7 +61,7 @@ def _read_gate(check: dict[str, Any], benchmark: str | None) -> dict[str, Any]:
         outcome = "passed" if observed is True else "unmeasured"
         measured, requirement = ("已声明" if observed is True else "没有声明"), "有声明"
     elif name == "point_in_time":
-        measured, requirement = {True: "是", False: "否"}.get(observed, "数据里没有可见时间"), "是"
+        measured, requirement = {True: "是", False: "否"}.get(observed, "数据没有记录每个值何时可知"), "是"
     else:
         small = isinstance(observed, float) and 0 < observed < 0.001
         measured = "小于 0.001" if small else f"{observed:.3f}" if isinstance(observed, (int, float)) else "没有测量"

@@ -17,11 +17,14 @@ from quantagent.safety.readiness_tiers import FULL_UNIVERSE_RESEARCH_READY
 from services.quant_api.adapters.pipeline_runs import read_healthcheck
 from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
+from services.quant_api.services.market_day import MarketDayService
 
 _REGISTRY = Path("paper/fresh_blind/shadow_day_registry.json")
 _CERTIFICATE = Path("paper/fresh_blind/shadow_test_certificate.json")
 _HEALTH = Path("paper/fresh_blind/health.json")
 _EVALS = Path("configs/preregistered_evals.json")
+#: First day of the blinded window (scripts/fresh_blind_status.py).
+BLIND_START = "2026-05-19"
 
 #: What scripts/fresh_blind_status.py::first_read_refusals may say, in the reader's words.
 _REFUSALS: tuple[tuple[str, str], ...] = (
@@ -43,6 +46,17 @@ _REFUSALS: tuple[tuple[str, str], ...] = (
     (r"^(\d+) rows of the Shenzhen ST backup", "还有 {0} 行深市 ST 后备数据没有与深交所登记核对"),
 )
 
+#: Why a day did not count (scripts/shadow_day_registry.py). A code that only repeats another is left out.
+_DAY_REASONS: tuple[tuple[str, str], ...] = (
+    (r"^data_status=", "行情没有更新"),
+    (r"^stale_panel_sessions_behind=(\d+)", "行情落后 {0} 个交易日"),
+    (r"^prediction_status=", "没有打分"),
+    (r"^order_status=", "没有下单"),
+    (r"^fill_status=", "没有模拟成交"),
+    (r"^no_health_record", "没有健康记录"),
+    (r"^ledger_chain_invalid", "账本哈希链断开"),
+)
+
 # The records are performance-free by construction; this stops a later change to
 # one of them from reaching the UI. Word boundaries keep "unavailable" legal.
 _PERFORMANCE = re.compile(r"\b(nav|sharpe|cagr|drawdown|return_pct|pnl|calmar|sortino)\b")
@@ -53,8 +67,9 @@ class PerformanceLeakError(RuntimeError):
 
 
 class GovernanceService:
-    def __init__(self, settings: ApiSettings) -> None:
+    def __init__(self, settings: ApiSettings, market_day: MarketDayService | None = None) -> None:
         self.settings = settings
+        self.market_day = market_day
         self.runtime = settings.runtime_root
 
     def status(self, now: datetime | None = None) -> dict[str, Any]:
@@ -93,7 +108,9 @@ class GovernanceService:
             "scoringCertificatePasses": record.get("fidelity_certificate_passes"),
             "nonRoutineAccesses": None if unreadable is None else len(accesses) - len(unreadable),
             "possibleAccesses": _count(unreadable),
+            "lastFailedDay": _failed_day(record.get("days")),
             "firstRead": {"requiredSessions": rules.get("min_fresh_trading_days"),
+                          "sessions": self.market_day.sessions_since(BLIND_START) if self.market_day else None, "since": BLIND_START,
                           "refusals": None if refusals is None else [in_words(text, _REFUSALS) for text in refusals],
                           "checkedAt": health.generated_at.isoformat() if health.generated_at else None,
                           "sourcePath": _EVALS.as_posix()},
@@ -140,6 +157,16 @@ class GovernanceService:
             "stUncoveredExchanges": coverage.get("uncovered"),
             "sourcePath": source,
         }
+
+
+def _failed_day(days: object) -> dict[str, Any] | None:
+    """The last recorded day when it did not count, with the reasons in words."""
+    last = days[-1] if isinstance(days, list) and days and isinstance(days[-1], dict) else {}
+    if last.get("valid_shadow_day") is not False:
+        return None
+    told = [in_words(code, _DAY_REASONS) for code in str(last.get("invalid_reason") or "").split(";") if code]
+    known = [reason["text"] for reason in told if reason["text"] != reason["raw"]]
+    return {"date": last.get("trade_date"), "reasons": known or ["原因没有归类"]}
 
 
 def _read(path: Path) -> dict[str, Any] | None:

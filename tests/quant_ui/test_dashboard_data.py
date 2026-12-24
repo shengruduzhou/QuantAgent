@@ -51,6 +51,37 @@ THREE_DAYS = [
 ]
 
 
+def _priced(runtime):
+    rows = pd.DataFrame(
+        [("A.SZ", "2026-05-18", 9.0), ("A.SZ", "2026-05-19", 10.0), ("A.SZ", "2026-05-20", 0.0), ("A.SZ", "2026-05-21", 11.0), ("B.SZ", "2026-05-21", 5.0)],
+        columns=["symbol", "trade_date", "close"])
+    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
+    for name in ("open", "high", "low", "volume", "amount"):
+        rows[name] = rows["close"]
+    path = runtime / market_day.PANEL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows.to_parquet(path, index=False)
+    return path
+
+
+def test_a_stock_has_a_chart_without_a_data_key(client, runtime):
+    assert client.get("/api/market/stocks/A.SZ/local").json()["status"] == "empty"
+    _priced(runtime)
+    stock = client.get("/api/market/stocks/a.sz/local").json()["data"]
+    assert [bar["datetime"] for bar in stock["bars"]] == ["2026-05-18", "2026-05-19", "2026-05-21"]  # a day without a price is no bar
+    assert (stock["asOf"], stock["adjustment"], stock["snapshot"]["prevClose"]) == ("2026-05-21", "none", 10.0)
+    assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
+    assert client.get("/api/market/stocks/Z.SZ/local").json()["status"] == "empty"
+
+
+def test_the_sessions_of_the_blinded_window_are_counted_in_the_panel(client, runtime):
+    service = client.app.state.services.market_day
+    assert service.sessions_since("2026-05-19") is None
+    _priced(runtime)
+    assert service.sessions_since("2026-05-19") == 3
+    assert service.sessions_since("2026-05-21") == 1
+
+
 def test_no_panel_is_no_overview(client):
     assert client.get("/api/market/day").json() == {"status": "empty", "data": None, "issues": []}
 
@@ -159,3 +190,14 @@ def test_a_damaged_note_stays_visible_and_an_id_cannot_leave_the_folder(runtime)
 def test_free_disk_space_is_reported(client):
     resources = client.get("/api/system/resources").json()["data"]
     assert 0 < resources["diskFreeBytes"] < resources["diskTotalBytes"]
+
+
+def test_a_finished_run_says_in_the_job_list_what_its_numbers_are_worth(client, monkeypatch):
+    api = client.app.state.services
+    folder = "runtime/reports/strategy_studio/a/runs/run_"
+    jobs = [{"id": "job_1", "terminal": True, "outputPaths": ["runtime/x.json", folder + "0a1"]}, {"id": "job_2", "terminal": False, "outputPaths": [folder + "0a1"]},
+            {"id": "job_3", "terminal": True, "outputPaths": [folder + "fff"]}, {"id": "job_4", "terminal": True, "outputPaths": []}]
+    monkeypatch.setattr(api.jobs, "list", lambda: jobs)
+    monkeypatch.setattr(api.strategies, "runs", lambda: [{"runId": "run_0a1", "outputDir": "gone"}, {"outputDir": "nameless"}])
+    monkeypatch.setattr(api.strategies.results, "summary", lambda _: {"standing": "withdrawn"})
+    assert [job["standing"] for job in client.get("/api/jobs").json()["data"]] == ["withdrawn", None, None, None]

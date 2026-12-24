@@ -34,27 +34,6 @@ class MarketDataService:
             raise SourceNotConnected("行情来自同花顺 Fuyao，还没有填写它的密钥。")
         return FuyaoProvider(allow_network=True)
 
-    def search(self, query: str, *, limit: int = 12) -> list[dict[str, Any]]:
-        provider = self._provider()
-        frame = provider.ticker_search(
-            query.strip(),
-            asset_type="a-share",
-            limit=max(1, min(50, limit)),
-        )
-        rows = _records(frame)
-        return [
-            {
-                "symbol": row.get("thscode"),
-                "ticker": row.get("ticker"),
-                "name": row.get("name"),
-                "exchange": row.get("exchange"),
-                "assetType": row.get("asset_type"),
-                "currency": row.get("currency") or "CNY",
-            }
-            for row in rows
-            if row.get("thscode")
-        ]
-
     def stock_overview(self, symbol: str, *, calendar_days: int = 420) -> dict[str, Any]:
         symbol = symbol.strip().upper()
         provider = self._provider()

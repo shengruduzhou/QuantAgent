@@ -526,13 +526,13 @@ def _search_data_quality(search: dict[str, Any], subject: dict[str, Any], thresh
     if not _judged(visible) or observations is None:
         return _finding(
             "data_quality", "unknown", "不能确认因子在决策时已经可见",
-            "数据里没有可见时间，或者方案没有样本外结果。",
-            evidence, "请数据工程师给面板补上每一行的可见时间",
+            "数据没有记录每个值何时可知，或者方案没有样本外结果。",
+            evidence, "请数据工程师给每一行补上何时可知的时间",
         )
     if visible["outcome"] == "failed":
         return _finding(
             "data_quality", "blocked", "用到了决策之后才有的数据",
-            "有因子的可见时间晚于决策日，结果不成立。",
+            "有因子在决策日之后才可知，结果不成立。",
             evidence, "修复数据时点后重新运行",
         )
     if observations < thresholds.min_observations:
@@ -845,16 +845,16 @@ def _aggregate_decision(findings: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     if blocked:
         state = "BLOCKED"
-        summary = f"{len(blocked)} 个角色否决：{'、'.join(_ROLE_LABELS.get(role, role) for role in blocked)}"
+        summary = f"{len(blocked)} 个智能体否决：{'、'.join(_ROLE_LABELS.get(role, role) for role in blocked)}"
     elif unknown:
         state = "INSUFFICIENT_EVIDENCE"
-        summary = f"{len(unknown)} 个角色证据不足：{'、'.join(_ROLE_LABELS.get(role, role) for role in unknown)}"
+        summary = f"{len(unknown)} 个智能体证据不足：{'、'.join(_ROLE_LABELS.get(role, role) for role in unknown)}"
     elif warned:
         state = "PROMOTABLE_WITH_WARNINGS"
-        summary = f"{len(warned)} 个角色有保留意见：{'、'.join(_ROLE_LABELS.get(role, role) for role in warned)}"
+        summary = f"{len(warned)} 个智能体有保留意见：{'、'.join(_ROLE_LABELS.get(role, role) for role in warned)}"
     else:
         state = "PROMOTABLE"
-        summary = "全部角色通过。进入下一层还要人工复核。"
+        summary = "全部智能体通过。进入下一层还要人工复核。"
     return {
         "state": state,
         "summary": summary,
@@ -930,13 +930,13 @@ def _closing_finding(prior_findings: list[dict[str, Any]], evidence: dict[str, A
 
     if named("blocked"):
         return _finding(
-            "governance", "blocked", "前面的角色有否决",
+            "governance", "blocked", "前面的智能体有否决",
             f"主席不能绕过它们：{named('blocked')}。",
             evidence, "先解决被否决的项目",
         )
     if named("unknown"):
         return _finding(
-            "governance", "unknown", "前面的角色证据不足",
+            "governance", "unknown", "前面的智能体证据不足",
             f"还不能下结论：{named('unknown')}。",
             evidence, "补齐证据后再审查",
         )

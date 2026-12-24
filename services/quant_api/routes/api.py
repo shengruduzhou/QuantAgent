@@ -132,6 +132,17 @@ def market_day(request: Request) -> dict:
     return response(services(request).market_day.view())
 
 
+@router.get("/market/stocks/{symbol}/local")
+def local_stock(request: Request, symbol: str) -> dict:
+    """One stock's stored daily prices: what a chart can show without a data key."""
+    return response(services(request).market_day.stock(symbol.strip().upper()))
+
+
+@router.get("/market/industries/{name}")
+def market_industry(request: Request, name: str) -> dict:
+    return response(services(request).market_day.industry(name))
+
+
 @router.get("/feedback")
 def feedback(request: Request) -> dict:
     return response(services(request).feedback.notes())
@@ -690,9 +701,9 @@ def create_fusion_search_job(request: Request, body: JobRequest) -> dict:
 
 @router.get("/jobs")
 def list_jobs(request: Request) -> dict:
-    data = services(request).jobs.list()
+    svc = services(request)
+    data = svc.strategies.with_standing(svc.jobs.list())
     return response(data, status="ready" if data else "empty")
-
 
 
 @router.post("/jobs/{job_id}/retry")

@@ -18,6 +18,8 @@ case "${1:-}" in
     layer="$(realpath -m "$2")"; port="${3:-8151}"
     mkdir -p "$layer/changes" "$layer/work"
     stop "$port"; sleep 0.5
+    sectors="$RUNTIME/data/v7/silver/sector_map/sector_map.parquet" # what scripts/run_quant_ui.sh gives the paper account
+    if [ -f "$sectors" ]; then export QUANTAGENT_PAPER_SECTOR_MAP="${QUANTAGENT_PAPER_SECTOR_MAP:-$sectors}"; fi
     export ROOT RUNTIME PYTHON layer port PYTHONPATH="$ROOT/src:$ROOT"
     setsid unshare --user --map-root-user --mount bash -ec '
       mount -t overlay overlay -o "lowerdir=$RUNTIME,upperdir=$layer/changes,workdir=$layer/work" "$RUNTIME"

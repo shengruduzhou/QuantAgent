@@ -66,6 +66,7 @@ class ServiceContainer:
         indexer = RuntimeIndexer(resolved)
         securities = SecurityDirectory(resolved)
         backtests = BacktestAdapter(resolved, indexer, securities)
+        market_day = MarketDayService(resolved, securities)
         events = EventBroker()
         connections = ConnectionManager()
         factors = FactorAdapter(resolved)
@@ -102,12 +103,12 @@ class ServiceContainer:
                 connection_environment=connections.environment_for,
             ),
             cleanup=RuntimeCleanupService(resolved),
-            governance=GovernanceService(resolved),
+            governance=GovernanceService(resolved, market_day),
             council=CouncilService(resolved, fusion),
             operations=OperationsHealthService(resolved),
             register=RegisterService(resolved),
             schedule=ScheduleService(resolved),
-            market_day=MarketDayService(resolved, securities),
+            market_day=market_day,
             feedback=FeedbackService(resolved.runtime_root),
             # The single-writer lock is held for the API process's lifetime. Two
             # API processes against one paper account would each size orders from
