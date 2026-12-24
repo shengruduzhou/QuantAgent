@@ -1,5 +1,5 @@
 import type { ApiResponse } from "./types";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
@@ -69,6 +69,9 @@ async function apiError(response: Response): Promise<ApiError> {
   return new ApiError(compact.message, response.status, compact.issues);
 }
 
+/** The server answers in the language of the page. */
+const inLanguage = { "Accept-Language": locale };
+
 export async function apiGet<T>(
   path: string,
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -80,7 +83,7 @@ export async function apiGet<T>(
       url.searchParams.set(key, String(value));
     }
   });
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }
@@ -95,7 +98,7 @@ export async function apiPost<T>(
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...inLanguage, "Content-Type": "application/json" },
     body: JSON.stringify(value),
     signal,
   });
@@ -110,7 +113,7 @@ export async function apiDelete<T>(
   signal?: AbortSignal,
 ): Promise<ApiResponse<T>> {
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
-  const response = await fetch(url, { method: "DELETE", signal });
+  const response = await fetch(url, { method: "DELETE", headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }

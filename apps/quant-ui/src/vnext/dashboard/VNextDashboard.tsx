@@ -3,12 +3,12 @@ import { DatasetFreshness, Deadlines } from "./DataTimeliness";
 import { BlindTestBrief, OpenDecisions } from "./OwnerPanels";
 import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { ResearchState } from "./ResearchState";
-import { t } from "../../i18n";
+import { locale, t } from "../../i18n";
 
 /** The morning page: what is broken, what is true today, what to do next. */
 export function VNextDashboard(): JSX.Element {
   const operations = useOperationsHealth();
-  const today = new Date().toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  const today = new Date().toLocaleDateString(locale, { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
   return (
     <div className="ops-dashboard">
       <header className="ops-title"><h1>{t("今日总览")}</h1><span>{today}</span></header>

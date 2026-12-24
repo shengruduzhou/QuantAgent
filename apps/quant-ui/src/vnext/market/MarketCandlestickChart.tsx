@@ -5,11 +5,11 @@ import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
-import { t } from "../../i18n";
+import { locale, t } from "../../i18n";
 
 /** Preset ranges, in trading sessions counted back from the latest bar. */
-const RANGES = { "60 日": 60, "120 日": 120, "1 年": 250, 全部: Number.POSITIVE_INFINITY } as const;
-type RangeKey = keyof typeof RANGES;
+const YEAR = 250;
+const RANGES: Array<[string, number]> = [[t("60 日"), 60], [t("120 日"), 120], [t("1 年"), YEAR], [t("全部"), Number.POSITIVE_INFINITY]];
 
 function movingAverage(bars: KlineBar[], period: number): Array<number | null> {
   const result: Array<number | null> = Array(bars.length).fill(null);
@@ -29,7 +29,7 @@ function formatNumber(value: number | null | undefined, digits = 2): string {
 export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; symbol: string }): JSX.Element {
   const palette = useVNextChartPalette();
   const dates = useMemo(() => bars.map((bar) => bar.datetime.slice(0, 10)), [bars]);
-  const { time, moved, latest, showLatest } = useTimeWindow(dates, { series: symbol, latest: RANGES["1 年"] });
+  const { time, moved, latest, showLatest } = useTimeWindow(dates, { series: symbol, latest: YEAR });
 
   const option = useMemo<EChartsOption>(() => {
     const ma20 = movingAverage(bars, 20);
@@ -53,8 +53,8 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
             t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
             t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
             t("涨跌 {0}", change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`),
-            t("成交量 {0}", typeof bar.volume === "number" ? bar.volume.toLocaleString("zh-CN") : "—"),
-            t("成交额 {0}", typeof bar.amount === "number" ? bar.amount.toLocaleString("zh-CN", { notation: "compact", maximumFractionDigits: 2 }) : "—"),
+            t("成交量 {0}", typeof bar.volume === "number" ? bar.volume.toLocaleString(locale) : "—"),
+            t("成交额 {0}", typeof bar.amount === "number" ? bar.amount.toLocaleString(locale, { notation: "compact", maximumFractionDigits: 2 }) : "—"),
           ]);
         },
       },
@@ -69,7 +69,7 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
       ],
       yAxis: [
         { scale: true, splitArea: { show: false }, position: "right" },
-        { min: 0, gridIndex: 1, splitNumber: 2, position: "right", axisLabel: { showMaxLabel: false, formatter: (value: number) => new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(value) } },
+        { min: 0, gridIndex: 1, splitNumber: 2, position: "right", axisLabel: { showMaxLabel: false, formatter: (value: number) => new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value) } },
       ],
       series: [
         {
@@ -96,8 +96,8 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
   return (
     <>
       <div className="kline-range" role="group" aria-label={t("K 线区间")}>
-        {(Object.keys(RANGES) as RangeKey[]).map((key) => (
-          <button key={key} type="button" className="atlas-action" aria-pressed={!moved && latest === RANGES[key]} onClick={() => showLatest(RANGES[key])}>{key}</button>
+        {RANGES.map(([label, sessions]) => (
+          <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
         ))}
         {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], time.end - time.start + 1)}</span> : null}
         <small>{t("滚轮只缩放，左键拖拽只平移。键盘：←→ 平移，+− 缩放，End 最新，Home 全部。")}</small>

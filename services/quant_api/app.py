@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from services.quant_api.config import ApiSettings
 from services.quant_api.events.routes import router as events_router
+from services.quant_api.language import EnglishAnswers
 from services.quant_api.routes import router
 from services.quant_api.routes.market import router as market_router
 from services.quant_api.routes.paper_execution import router as paper_execution_router
@@ -41,6 +42,7 @@ def create_app(settings: ApiSettings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(EnglishAnswers)
     app.include_router(router)
     app.include_router(market_router)
     app.include_router(production_readiness_router)

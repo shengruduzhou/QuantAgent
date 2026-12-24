@@ -1,0 +1,121 @@
+"""The API speaks English on request, and no text of the services lacks an English version."""
+
+import ast
+import json
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from services.quant_api.services.register import _DEVIATION, LEDGER
+from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, translate, translate_json
+
+SERVICES = ENGLISH.parent
+ROOT = SERVICES.parents[1]
+WORDS = json.loads(ENGLISH.read_text(encoding="utf-8"))
+HAN = re.compile("[\u3400-\u9fff]")
+
+
+def _holes(text: str) -> set[str]:
+    return set(re.findall(r"\{(\d+)", text))
+
+
+def _texts(tree: ast.AST) -> dict[str, int]:
+    """Every Chinese constant and f-string below a node that is not a docstring, with its line."""
+    skip, found = set(), {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.FunctionDef | ast.ClassDef | ast.AsyncFunctionDef) and node.body and isinstance(node.body[0], ast.Expr):
+            skip.add(id(node.body[0].value))
+        if isinstance(node, ast.JoinedStr):
+            skip.update(map(id, node.values))
+    for node in ast.walk(tree):
+        if id(node) in skip:
+            continue
+        if isinstance(node, ast.JoinedStr):
+            holes = iter(range(len(node.values)))
+            text = "".join(part.value if isinstance(part, ast.Constant) else "{%d}" % next(holes) for part in node.values)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+        else:
+            continue
+        if HAN.search(text):
+            found.setdefault(text, node.lineno)
+    return found
+
+
+def _strings(value) -> list[str]:
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return [value] if isinstance(value, str) and HAN.search(value) else []
+
+
+def test_every_text_of_the_services_has_an_english_version():
+    missing = {f"{path.name}:{line}": text for path in SERVICES.rglob("*.py") for text, line in _texts(ast.parse(path.read_text(encoding="utf-8"))).items() if text not in WORDS}
+    assert missing == {}
+
+
+def test_the_register_of_decisions_and_questions_has_an_english_version():
+    register = json.loads((ROOT / "configs/register.json").read_text(encoding="utf-8"))
+    assert [text for text in _strings(register) if HAN.search(translate(text))] == []
+
+
+def test_the_verdicts_of_research_runs_have_an_english_version():
+    calls = [call for path in (ROOT / "src/quantagent").rglob("*.py") if "ResearchRejection(" in (source := path.read_text(encoding="utf-8"))
+             for call in ast.walk(ast.parse(source)) if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "ResearchRejection"]
+    texts = [text for call in calls for text in _texts(call)]
+    assert len(texts) >= 20
+    assert [text for text in texts if text not in WORDS] == []
+
+
+def test_the_registered_deviations_have_an_english_version():
+    found = _DEVIATION.findall((ROOT / LEDGER).read_text(encoding="utf-8"))
+    assert len(found) >= 9
+    assert [text for _, title, note in found for text in (title, note) if HAN.search(translate(text))] == []
+
+
+def test_the_english_versions_are_english_and_keep_every_value():
+    assert [text for text, english in WORDS.items() if CHINESE.search(english) or _holes(text) != _holes(english)] == []
+
+
+@pytest.fixture
+def book(monkeypatch, tmp_path):
+    words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown"}
+    (tmp_path / "english.json").write_text(json.dumps(words), encoding="utf-8")
+    import services.quant_api.language as language
+
+    monkeypatch.setattr(language, "ENGLISH", tmp_path / "english.json")
+    language._book.cache_clear(), translate.cache_clear()
+    yield
+    language._book.cache_clear(), translate.cache_clear()
+
+
+@pytest.mark.parametrize(("chinese", "english"), [
+    ("行情", "Prices"), ("已覆盖到 2026-12-24", "Covered up to 2026-12-24"), ("1 个交易日", "1 trading day"), ("3 个交易日", "3 trading days"),
+    ("行情：已覆盖到 2026-12-24；未知。", "Prices: Covered up to 2026-12-24; Unknown."), ("行情（未知）", "Prices (Unknown)"),
+    ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, Prices"), ("plain", "plain"),
+])
+def test_exact_texts_values_and_joined_texts(book, chinese, english):
+    assert translate(chinese) == english
+
+
+def test_only_values_of_a_json_document_change(book):
+    document = {"行情": ["行情", 1.5, None], "note": '未知 "quoted"', "path": "a\\b", "escaped": "行情"}
+    for ascii_only in (False, True):
+        answer = json.loads(translate_json(json.dumps(document, ensure_ascii=ascii_only).encode()))
+        assert answer == {"行情": ["Prices", 1.5, None], "note": 'Unknown "quoted"', "path": "a\\b", "escaped": "Prices"}
+
+
+def test_the_first_language_of_the_request_decides(book):
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.add_middleware(EnglishAnswers)
+    app.get("/x")(lambda: {"title": "行情"})
+    client = TestClient(app)
+    for asked, title in {"en": "Prices", "en-US,en;q=0.9,zh;q=0.8": "Prices", "zh-CN,en;q=0.8": "行情", "": "行情"}.items():
+        answer = client.get("/x", headers={"Accept-Language": asked})
+        assert answer.json() == {"title": title}, asked
+        assert int(answer.headers["content-length"]) == len(answer.content)

@@ -4,7 +4,7 @@ import type { EquityPoint } from "../api/types";
 import { useTimeWindow } from "../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../vnext/theme";
 import { EChart } from "./EChart";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 
 interface EquityChartProps {
   points: EquityPoint[];
@@ -12,7 +12,7 @@ interface EquityChartProps {
   withdrawn?: boolean;
 }
 
-const compact = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 });
+const compact = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 2 });
 
 /** Drawdown is stored as a negative fraction (-0.0609); read it as a percent. */
 export function formatDrawdownAxis(value: number): string {
@@ -24,7 +24,7 @@ const measured = (format: (value: number) => string) => (value: unknown): string
   const number = Array.isArray(value) ? value.at(-1) : value;
   return typeof number === "number" && Number.isFinite(number) ? format(number) : t("未测量");
 };
-const nav = measured((value) => value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }));
+const nav = measured((value) => value.toLocaleString(locale, { maximumFractionDigits: 2 }));
 const percent = measured((value) => `${(value * 100).toFixed(2)}%`);
 
 export function EquityChart({ points, withdrawn = false }: EquityChartProps): JSX.Element {

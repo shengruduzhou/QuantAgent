@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 export function formatPercent(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
   return `${(value * 100).toFixed(digits)}%`;
@@ -9,7 +9,7 @@ export function formatNumber(
   digits = 2,
 ): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat("zh-CN", {
+  return new Intl.NumberFormat(locale, {
     maximumFractionDigits: digits,
     minimumFractionDigits: digits,
   }).format(value);
@@ -17,7 +17,7 @@ export function formatNumber(
 
 export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat("zh-CN", {
+  return new Intl.NumberFormat(locale, {
     notation: "compact",
     maximumFractionDigits: 2,
   }).format(value);

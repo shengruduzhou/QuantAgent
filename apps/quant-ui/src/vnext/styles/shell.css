@@ -355,6 +355,11 @@
   margin-left: auto;
 }
 
+.vnext-language { display: inline-flex; padding: 2px; border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); }
+.vnext-language button { min-width: 30px; height: 26px; padding: 0 7px; border: 0; border-radius: calc(var(--vnx-radius) - 2px); background: none; color: var(--vnx-muted); font: 600 var(--vnx-text-small)/1 var(--vnx-font-sans); cursor: pointer; }
+.vnext-language button:hover { color: var(--vnx-text); }
+.vnext-language button[aria-pressed="true"] { background: var(--vnx-elevated); color: var(--vnx-text); }
+
 .vnext-theme-switcher {
   position: relative;
 }

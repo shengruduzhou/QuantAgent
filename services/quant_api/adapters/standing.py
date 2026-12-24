@@ -154,7 +154,9 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
     if isinstance(item.get("point"), (int, float)):
         measured = f"{quantity} {item['point'] * 100:+.2f} 个百分点"
         if isinstance(item.get("ci95"), list) and len(item["ci95"]) == 2:
-            measured += "，95% 区间 {:+.2f} 到 {:+.2f}".format(*(value * 100 for value in item["ci95"]))
+            low, high = (value * 100 for value in item["ci95"])
+            interval = f"95% 区间 {low:+.2f} 到 {high:+.2f}"
+            measured = f"{measured}，{interval}"
     elif key:
         value: Any = item
         for part in key.split("."):

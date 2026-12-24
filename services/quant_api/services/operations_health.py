@@ -424,7 +424,7 @@ def _judge_run(latest: PipelineRun, expected: date) -> tuple[str, str]:
     broken = [stage for stage, state in states.items()
               if state in {"failed", "blocked"} or (stage in producing and state == "partial")]
     if broken:
-        return "failed", "、".join(labels[stage] for stage in broken) + "未完成"
+        return "failed", f"{'、'.join(labels[stage] for stage in broken)}未完成"
     unknown = [stage for stage, state in states.items() if state == "unknown"]
     if unknown:
         return "unknown", "、".join(labels[stage] for stage in unknown) + "没有可识别的状态"

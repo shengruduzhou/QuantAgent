@@ -21,6 +21,7 @@ import { PIPELINE } from "../operations/labels";
 import { killSwitchView } from "../paper/accountState";
 import type { WorkspaceTab, WorkspaceTheme } from "../workspace/types";
 import { SEARCH_PROMPT } from "./EntityCommandPalette";
+import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { t, tx } from "../../i18n";
 
@@ -97,6 +98,7 @@ export function GlobalCommandBar({
         ) : null}
         <LiveChip account={paperAccount} state={paperAccountState} />
         <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
+        <LanguageSwitcher />
         <ThemeSwitcher theme={theme} onChange={onSetTheme} />
         <button type="button" className="vnext-icon-button" onClick={onToggleDensity} aria-label={t("切换为{0}密度", density === "compact" ? t("舒适") : t("紧凑"))} title={density === "compact" ? t("当前为紧凑密度") : t("当前为舒适密度")}>
           <ArrowsInLineHorizontal size={17} />

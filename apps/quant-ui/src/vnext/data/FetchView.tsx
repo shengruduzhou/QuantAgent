@@ -113,7 +113,7 @@ export function FetchView(): JSX.Element {
               <Fact label={t("写到")}><code>{outputOf(draft, t("<启动时间>"))}</code></Fact>
             </dl>
             {operation.network ? <label className="atlas-check">{tx("{0}允许联网，向数据源发送上面的股票代码", <input type="checkbox" checked={draft.network} onChange={(event) => change({ network: event.target.checked })} />)}</label> : null}
-            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(blocked) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : operation.label.replace(/（.*/, "")}</button></div>
+            <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(blocked) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : operation.label.replace(/\s*[（(].*/, "")}</button></div>
             {blocked ? <p className="job-note">{blocked}</p> : null}
             {launch.error ? <TruthNotice tone="warning">{launch.error.message}</TruthNotice> : null}
           </div>
