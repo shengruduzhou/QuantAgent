@@ -413,7 +413,8 @@ class Runner:
             return {"passed": False, "exit_code": done.returncode, "message": (done.stdout + done.stderr)[-500:]}
         found = json.loads((folder / "gate4.json").read_text())
         same = found["mask_sha256"] == hash_file(mask) and found["script_sha256"] == self.fingerprint["inputs"]["placebo_gate4.py"]
-        return {"passed": done.returncode == 0 and found["gate4"] == "PASS" and same and found["not_in_power_study"] == 0, **found}
+        return {"passed": done.returncode == 0 and found["gate4"] == "PASS" and same and found["not_in_power_study"] == 0, **found,
+                "exit_code": done.returncode, "message": done.stderr[-500:]}      # an abort at exit blocks too: repeat the gate
 
     def gate5(self) -> dict:
         """Writes the list to compare by hand, without our values; run again once the answers lie beside it."""
@@ -496,7 +497,7 @@ class Runner:
         return {"passed": all(same.values()) and cells_differ == names_differ == 0 and same_dates and tests.returncode == 0,
                 "same_market": same, "signal_days_compared": 10 * len(m.signals), "days_cells_differ": cells_differ,
                 "days_names_differ": names_differ, "exit_codes": codes, "same_nav_dates": same_dates,
-                "seal_tests": tests.stdout.strip().splitlines()[-1:]}
+                "seal_tests_exit_code": tests.returncode, "seal_tests": tests.stdout.strip().splitlines()[-1:]}
 
     @staticmethod
     def seal_tests() -> subprocess.CompletedProcess:

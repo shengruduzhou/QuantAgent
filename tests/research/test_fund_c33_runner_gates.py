@@ -57,8 +57,9 @@ f, say = pd.read_parquet(mask), json.loads(os.environ["SAY"])
 os.makedirs(out)
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
 json.dump({"gate4": "PASS", "b": 0.05, "signals": f.trade_date.nunique(), "rows": len(f), "mask_sha256": sha(mask),
-           "script_sha256": sha(__file__), "not_in_power_study": 0, **say}, open(out + "/gate4.json", "w"))
-sys.exit(say.get("exit", 0))
+           "script_sha256": sha(__file__), "not_in_power_study": 0, **say}, f := open(out + "/gate4.json", "w"))
+f.close()
+os._exit(say.get("exit", 0))        # sys.exit now and then aborts in a pyarrow thread
 ''')
     monkeypatch.setattr(runner, "POWER", tmp_path / "power")
     monkeypatch.setattr(runner.Runner, "inputs", lambda self: {"placebo_gate4.py": script})
@@ -71,6 +72,7 @@ sys.exit(say.get("exit", 0))
 def test_gate_4_passes_only_when_all_of_it_fits(bench, placebo_script, monkeypatch, say):
     monkeypatch.setenv("SAY", json.dumps(say))
     bench("gate", "4", expect=3)
+    assert bench.ledger.read()[-1]["metrics"]["exit_code"] == say.get("exit", 0)      # tells an abort from a FAIL
     monkeypatch.setenv("SAY", "{}")
     bench("gate", "4")
     assert [k[1] for k in bench.kinds("gate4")] == ["BLOCKED", "PASS"]

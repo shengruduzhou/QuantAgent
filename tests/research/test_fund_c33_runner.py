@@ -267,6 +267,16 @@ def test_code_from_another_checkout_is_refused(bench, monkeypatch, tmp_path):
     assert runner.foreign_modules() == []
     monkeypatch.setitem(sys.modules, "services", SimpleNamespace(__file__=None, __path__=[str(tmp_path)]))
     assert len(runner.foreign_modules()) == 1
+    with pytest.raises(SystemExit):
+        bench.work("run")
+
+
+def test_a_folder_that_holds_something_is_never_priced_into(bench):
+    left = bench.ready().out / "sealed/attempt1/left"
+    left.parent.mkdir(parents=True)
+    left.write_text("")
+    bench("run", expect=3)
+    assert not bench.calls and not bench.kinds("attempt")
 
 
 # -- repeats and fixes -------------------------------------------------------------
