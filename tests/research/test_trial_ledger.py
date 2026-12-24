@@ -328,7 +328,7 @@ def test_search_factor_fusion_feeds_cumulative_family_n_to_dsr(tmp_path, monkeyp
         app,
         [
             "search-factor-fusion", "--factor-panel-path", str(factors),
-            "--forward-returns-path", str(forwards), "--factor-names", "alpha_a,alpha_b",
+            "--forward-returns-path", str(forwards), "--horizon-days", "5", "--factor-names", "alpha_a,alpha_b",
             "--output-dir", str(tmp_path / "fusion"), "--n-folds", "2", "--top-k", "5",
             "--min-train-days", "100", "--min-test-days", "40", "--no-include-genetic",
             "--random-controls", "2", "--single-factor-baselines", "2",
@@ -539,7 +539,7 @@ def test_a_fusion_search_that_raises_mid_run_still_counts(tmp_path, monkeypatch)
     result = CliRunner().invoke(
         app,
         ["search-factor-fusion", "--factor-panel-path", str(factors),
-         "--forward-returns-path", str(forwards), "--factor-names", "alpha_a,alpha_b",
+         "--forward-returns-path", str(forwards), "--horizon-days", "5", "--factor-names", "alpha_a,alpha_b",
          "--output-dir", str(tmp_path / "fusion"), "--n-folds", "2", "--top-k", "5",
          "--min-train-days", "100", "--min-test-days", "40", "--no-include-genetic",
          "--random-controls", "2", "--single-factor-baselines", "2"],

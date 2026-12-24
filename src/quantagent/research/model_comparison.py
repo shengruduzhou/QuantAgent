@@ -71,7 +71,7 @@ from typing import Callable, Literal, Sequence
 import numpy as np
 import pandas as pd
 
-from quantagent.backtest.quarantine import clean_label_mask
+from quantagent.backtest.quarantine import exclude_blinded_label
 from quantagent.factors.evaluation import cross_sectional_rank_ic
 from quantagent.models.interactions import (
     InteractionPair,
@@ -557,6 +557,9 @@ def _prepare_comparison_panel(
         for column in ("is_suspended", "is_limit_up", "is_st")
         if column in panel.columns
     ]
+    end_column = f"label_end_{config.horizon_days}d"
+    if end_column in panel.columns:
+        columns.append(end_column)
     work = panel[columns].copy()
     work["trade_date"] = pd.to_datetime(work["trade_date"], errors="coerce")
     work["symbol"] = work["symbol"].astype(str)
@@ -614,11 +617,11 @@ def run_model_comparison(
     # Folds are anchored at the end of whatever panel arrives, so an unclamped
     # panel puts every fold - holdout folds included - inside the burned and
     # frozen-fresh windows. Evaluate only rows whose label window is clean.
-    clean = clean_label_mask(
-        work["trade_date"], horizon_sessions=cfg.horizon_days, symbols=work["symbol"]
-    )
-    quarantine_rows_dropped = int((~clean).sum())
-    work = work[clean].reset_index(drop=True)
+    prepared_rows = len(work)
+    work = exclude_blinded_label(
+        work, cfg.label_column, horizon=cfg.horizon_days, stage="nonlinear_comparison"
+    ).reset_index(drop=True)
+    quarantine_rows_dropped = prepared_rows - len(work)
     if work.empty or not bool(work[cfg.label_column].notna().any()):
         return _invalid_report(
             cfg,

@@ -1,0 +1,31 @@
+import { useSearchParams } from "react-router-dom";
+import { SegmentedTabs, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
+import { CleanupView } from "./CleanupView";
+import { DatasetsView } from "./DatasetsView";
+import { FetchView } from "./FetchView";
+import { FilesView } from "./FilesView";
+
+const VIEWS = [
+  { id: "data", label: "数据集" },
+  { id: "files", label: "文件" },
+  { id: "fetch", label: "取数" },
+  { id: "cleanup", label: "清理" },
+] as const;
+type View = (typeof VIEWS)[number]["id"];
+
+export function DataPage(): JSX.Element {
+  const [params, setParams] = useSearchParams();
+  const query = params.get("query");
+  // A link that searches is about files, whatever older name its view carries.
+  const view: View = query === null ? VIEWS.find(({ id }) => id === params.get("view"))?.id ?? "data" : "files";
+  return (
+    <div className="page institutional-workbench">
+      <WorkbenchHeader eyebrow="控制" title="数据与产物" description="数据各到哪一天，文件在哪里，怎么取数和腾出空间。" />
+      <SegmentedTabs label="数据视图" items={[...VIEWS]} active={view} onChange={(next) => setParams({ view: next })} />
+      {view === "data" ? <DatasetsView requested={params.get("dataset")} />
+        : view === "files" ? <FilesView key={query} query={query ?? ""} />
+          : view === "fetch" ? <FetchView />
+            : <CleanupView />}
+    </div>
+  );
+}

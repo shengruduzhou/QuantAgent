@@ -1,90 +1,38 @@
-import type { Icon } from "@phosphor-icons/react";
-import {
-  ArrowRight,
-  Database,
-  WarningCircle,
-} from "@phosphor-icons/react";
+import { ArrowRight, CheckCircle, Database, Info, WarningCircle, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
-
-export type WorkbenchTone = "neutral" | "info" | "positive" | "warning" | "danger" | "ai";
 
 export interface WorkbenchMetric {
   label: string;
   value: string;
   detail?: string;
-  tone?: WorkbenchTone;
-  icon?: Icon;
 }
 
-export function WorkbenchHeader({
-  eyebrow,
-  title,
-  description,
-  asOf,
-  context,
-  actions,
-}: {
-  eyebrow: string;
-  title: string;
-  description: string;
-  asOf?: string;
-  context?: string;
-  actions?: ReactNode;
-}): JSX.Element {
+export function WorkbenchHeader({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: ReactNode }): JSX.Element {
   return (
     <header className="iw-header">
-      <div className="iw-header-copy">
+      <div>
         <span>{eyebrow}</span>
         <h1>{title}</h1>
         <p>{description}</p>
       </div>
-      <div className="iw-header-context">
-        {actions ? <div className="iw-header-actions">{actions}</div> : null}
-        {asOf || context ? <div><strong>{asOf ?? "runtime"}</strong><span>{context ?? "source-backed context"}</span></div> : null}
-      </div>
+      {actions ? <div className="iw-header-actions">{actions}</div> : null}
     </header>
   );
 }
 
+/** Only a figure can be struck out when its result is withdrawn; “未记录” is not one. */
+const isFigure = (text: string): boolean => /\d/.test(text);
+
 export function WorkbenchMetricStrip({ metrics }: { metrics: WorkbenchMetric[] }): JSX.Element {
   return (
-    <section className={`iw-metric-strip iw-metrics-${Math.min(6, metrics.length)}`} aria-label="决策指标">
-      {metrics.map((metric) => {
-        const MetricIcon = metric.icon;
-        return (
-          <article className={`iw-metric tone-${metric.tone ?? "neutral"}`} key={metric.label}>
-            <header><span>{metric.label}</span>{MetricIcon ? <MetricIcon size={15} weight="duotone" /> : null}</header>
-            <strong>{metric.value}</strong>
-            <small>{metric.detail ?? "persisted runtime"}</small>
-          </article>
-        );
-      })}
-    </section>
-  );
-}
-
-export function WorkbenchPanel({
-  eyebrow,
-  title,
-  meta,
-  actions,
-  className = "",
-  children,
-}: {
-  eyebrow?: string;
-  title: string;
-  meta?: string;
-  actions?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}): JSX.Element {
-  return (
-    <section className={`iw-panel ${className}`.trim()}>
-      <header className="iw-panel-header">
-        <div>{eyebrow ? <span>{eyebrow}</span> : null}<h2>{title}</h2>{meta ? <small>{meta}</small> : null}</div>
-        {actions ? <div className="iw-panel-actions">{actions}</div> : null}
-      </header>
-      <div className="iw-panel-body">{children}</div>
+    <section className="iw-metric-strip" aria-label="决策指标">
+      {metrics.map(({ label, value, detail }) => (
+        <article className="iw-metric" key={label}>
+          <span>{label}</span>
+          <strong data-figure={isFigure(value)}>{value}</strong>
+          {detail ? <small data-figure={isFigure(detail)}>{detail}</small> : null}
+        </article>
+      ))}
     </section>
   );
 }
@@ -111,35 +59,26 @@ export function SegmentedTabs<T extends string>({
   );
 }
 
-export function ActionableState({
-  title,
-  detail,
-  icon: StateIcon = Database,
-  tone = "neutral",
-  primary,
-  secondary,
-  compact = false,
-}: {
+/** Nothing to show: what is missing and what to do about it. */
+export function ActionableState({ title, detail, icon: StateIcon = Database, tone, primary }: {
   title: string;
   detail: string;
   icon?: Icon;
-  tone?: WorkbenchTone;
+  tone?: "warning";
   primary?: { label: string; onClick: () => void };
-  secondary?: { label: string; onClick: () => void };
-  compact?: boolean;
 }): JSX.Element {
   return (
-    <div className={`iw-actionable-state tone-${tone} ${compact ? "compact" : ""}`}>
-      <StateIcon size={compact ? 19 : 25} weight="duotone" />
+    <div className="iw-actionable-state" data-tone={tone}>
+      <StateIcon size={25} weight="duotone" aria-hidden="true" />
       <div><strong>{title}</strong><p>{detail}</p></div>
-      {primary || secondary ? <div className="iw-state-actions">
-        {primary ? <button type="button" className="iw-primary-action" onClick={primary.onClick}>{primary.label}<ArrowRight size={13} /></button> : null}
-        {secondary ? <button type="button" onClick={secondary.onClick}>{secondary.label}</button> : null}
-      </div> : null}
+      {primary ? <button type="button" className="atlas-action" data-variant="primary" onClick={primary.onClick}>{primary.label}<ArrowRight size={13} aria-hidden="true" /></button> : null}
     </div>
   );
 }
 
-export function TruthNotice({ children, tone = "info" }: { children: ReactNode; tone?: WorkbenchTone }): JSX.Element {
-  return <div className={`iw-truth-notice tone-${tone}`}><WarningCircle size={15} weight="duotone" /><span>{children}</span></div>;
+const NOTICE = { info: Info, success: CheckCircle, warning: WarningCircle };
+
+export function TruthNotice({ children, tone = "info" }: { children: ReactNode; tone?: keyof typeof NOTICE }): JSX.Element {
+  const NoticeIcon = NOTICE[tone];
+  return <div className="iw-truth-notice" data-tone={tone}><NoticeIcon size={15} weight="duotone" aria-hidden="true" /><span>{children}</span></div>;
 }

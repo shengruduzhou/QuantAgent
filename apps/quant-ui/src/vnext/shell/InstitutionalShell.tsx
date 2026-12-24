@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { WarningCircle, X } from "@phosphor-icons/react";
-import type { JobSummary, SystemOverview } from "../../api/types";
+import type { JobSummary } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { useJobEvents } from "../../hooks/useJobEvents";
+import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { moduleForVNextPath } from "../workspace/modules";
 import { useWorkspaceStore } from "../workspace/useWorkspaceStore";
@@ -14,16 +15,23 @@ import { WorkspaceRoutes } from "./WorkspaceRoutes";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { VNextThemeContext } from "../theme";
 
+const PHONE = "(max-width: 760px)";
+
+function subscribeToWidth(changed: () => void): () => void {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+}
+
 export function InstitutionalShell(): JSX.Element {
   const [commandOpen, setCommandOpen] = useState(false);
   const workspace = useWorkspaceStore();
-  const overview = useApi<SystemOverview>(["system-overview-shell"], "/system/overview", undefined, { refetchInterval: 15_000, staleTime: 10_000 });
+  const operations = useOperationsHealth();
   const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
   const paperAccount = usePaperAccount();
   const realtime = useJobEvents(true);
-  const data = overview.data?.data;
   const jobItems = jobs.data?.data ?? [];
-  const riskEventCount = Object.values(data?.risk.eventCounts ?? {}).reduce((sum, count) => sum + count, 0);
+  const phone = useSyncExternalStore(subscribeToWidth, () => window.matchMedia?.(PHONE).matches ?? false);
+  const railExpanded = workspace.state.railExpanded && !phone;
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
 
@@ -33,45 +41,40 @@ export function InstitutionalShell(): JSX.Element {
         event.preventDefault();
         setCommandOpen(true);
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "t") {
-        event.preventDefault();
-        workspace.reopenLastTab();
-      }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [workspace.reopenLastTab]);
+  }, []);
 
-  if (!workspace.activeTab) return <div className="vnext-shell-fatal">Workspace state unavailable.</div>;
+  if (!workspace.activeTab) return <div className="vnext-shell-fatal">读不到工作区状态，请刷新页面。</div>;
 
   return (
     <VNextThemeContext.Provider value={workspace.state.theme}>
     <div
-      className={`vnext-shell theme-${workspace.state.theme} rail-${workspace.state.railExpanded ? "expanded" : "collapsed"} density-${workspace.state.density} dock-${workspace.state.dockOpen ? "open" : "closed"}`}
+      className={`vnext-shell theme-${workspace.state.theme} rail-${railExpanded ? "expanded" : "collapsed"} density-${workspace.state.density}`}
       data-theme={workspace.state.theme}
       style={{ "--vnext-dock-height": workspace.state.dockOpen ? `${workspace.state.dockSize}px` : "32px" } as React.CSSProperties}
     >
       <ModuleRail
-        expanded={workspace.state.railExpanded}
+        expanded={railExpanded}
         activeModuleId={activeModule.id}
-        jobs={jobItems}
-        riskEventCount={riskEventCount}
         onToggle={workspace.toggleRail}
         openPath={workspace.openPath}
       />
       <GlobalCommandBar
         activeTab={workspace.activeTab}
-        overview={data}
-        apiState={overview.isLoading ? "loading" : overview.isError ? "error" : "ready"}
+        operations={operations}
+        apiState={jobs.isError ? "error" : jobs.isPending ? "loading" : "ready"}
         paperAccount={paperAccount.data?.data?.riskState ? paperAccount.data.data : undefined}
         paperAccountState={paperAccount.isLoading ? "loading" : paperAccount.isError ? "error" : "ready"}
         jobs={jobItems}
         realtime={realtime}
-        railExpanded={workspace.state.railExpanded}
+        railExpanded={railExpanded}
         density={workspace.state.density}
         theme={workspace.state.theme}
         onToggleRail={workspace.toggleRail}
         onOpenCommand={openCommand}
+        onOpenTasks={() => workspace.setDockTab("tasks")}
         onToggleDensity={workspace.toggleDensity}
         onSetTheme={workspace.setTheme}
         openPath={workspace.openPath}
@@ -92,14 +95,14 @@ export function InstitutionalShell(): JSX.Element {
         openLauncher={openCommand}
       />
       <main className={`vnext-workspace ${workspace.state.split ? `split-${workspace.state.split.direction}` : "single"}`}>
-        {overview.isError ? (
-          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>Quant API 未连接；工作站保持真实 unavailable 状态，不使用模拟 Dashboard 数据。</span></div>
+        {jobs.isError ? (
+          <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。</span></div>
         ) : null}
-        <section className="vnext-workspace-pane primary" aria-label={`${workspace.activeTab.title} 主工作区`}>
+        <section className="vnext-workspace-pane primary" tabIndex={0} aria-label={`${workspace.activeTab.title} 主工作区`}>
           <WorkspaceRoutes location={workspace.activeTab.path} />
         </section>
         {workspace.splitTab && workspace.state.split ? (
-          <section className="vnext-workspace-pane secondary" aria-label={`${workspace.splitTab.title} 分屏工作区`}>
+          <section className="vnext-workspace-pane secondary" tabIndex={0} aria-label={`${workspace.splitTab.title} 分屏工作区`}>
             <header className="vnext-split-header"><span>{workspace.splitTab.title}</span><code>{workspace.splitTab.path}</code><button type="button" onClick={workspace.clearSplit} aria-label="关闭分屏"><X size={14} /></button></header>
             <WorkspaceRoutes location={workspace.splitTab.path} />
           </section>
@@ -110,8 +113,7 @@ export function InstitutionalShell(): JSX.Element {
         tab={workspace.state.dockTab}
         size={workspace.state.dockSize}
         jobs={jobItems}
-        overview={data}
-        realtime={realtime}
+        operations={operations}
         setTab={workspace.setDockTab}
         toggle={workspace.toggleDock}
         setSize={workspace.setDockSize}

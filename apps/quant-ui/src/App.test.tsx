@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { operationsHealth } from "./test/operationsHealth";
 
 vi.mock("./components/EChart", () => ({
   EChart: () => <div data-testid="chart" />,
@@ -15,31 +16,10 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
 });
 
-const overview = {
-  modelStatus: "ready",
-  latestModel: null,
-  latestBacktest: null,
-  latestSelection: null,
-  stockPoolCount: 0,
-  candidateCount: 0,
-  signalCount: 0,
-  buySignalCount: 0,
-  sellSignalCount: 0,
-  doTSignalCount: 0,
-  riskStatus: "normal",
-  risk: { eventCounts: {}, rules: [] },
-  runtime: {
-    artifactCount: 0,
-    totalSizeBytes: 0,
-    byKind: {},
-    indexedAt: "2026-06-19T00:00:00+00:00",
-  },
-};
-
-function installFetchMock(): void {
+function installFetchMock(found: unknown[] = []): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/system/overview") ? overview : [];
+    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/api/search") ? { query: "", groups: found } : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -62,48 +42,58 @@ function renderApp(path = "/"): void {
   );
 }
 
-test("renders the VNext institutional module rail with T+1 terminology", async () => {
+test("the shell shows the pipeline state on every page", async () => {
   installFetchMock();
-  renderApp("/");
+  renderApp("/help");
 
   expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(screen.getByText("T+1 分析")).toBeInTheDocument();
-  expect(screen.queryByText("T+0 Analysis")).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /流水线失败 · 连续 97 次/ })).toBeInTheDocument();
+  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
+  fireEvent.click(screen.getByRole("button", { name: /告警/ }));
+  expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();
 });
 
-test("VNext dashboard separates decision states from the primary canvas", async () => {
+test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+  renderApp("/help");
+
+  expect(await screen.findByRole("button", { name: /流水线状态未知/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /熔断未知/ })).toBeInTheDocument();
+  expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
+  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("未知");
+});
+
+test("a link to a removed page opens the page that took over", async () => {
   installFetchMock();
-  renderApp("/");
+  renderApp("/training?job=job_1");
 
-  expect(await screen.findByRole("heading", { name: "今日决策总览" }, { timeout: 3_000 })).toBeInTheDocument();
-  expect(screen.getByText("Latest Backtest · research")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Paper Account & Risk" })).toBeInTheDocument();
-  expect(screen.getByText("Model State")).toBeInTheDocument();
-  expect(screen.getByText("Risk State")).toBeInTheDocument();
-  expect(screen.getByText("Operations State")).toBeInTheDocument();
-  expect(screen.getByText("PRIMARY DECISION CANVAS")).toBeInTheDocument();
-
-  const portfolio = screen.getByRole("button", { name: "Portfolio" });
-  const risk = screen.getByRole("button", { name: "Risk" });
-  expect(portfolio).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(risk);
-  expect(risk).toHaveAttribute("aria-pressed", "true");
-  expect(portfolio).toHaveAttribute("aria-pressed", "false");
+  expect(await screen.findByRole("heading", { name: "模型" })).toBeInTheDocument();
 });
 
-test("keeps the institutional workstation active when a retired legacy query is present", async () => {
+test("an unknown address says so in its own tab and leaves the landing page alone", async () => {
+  installFetchMock();
+  const home = { id: "home", moduleId: "dashboard", path: "/", title: "今日总览", pinned: true, createdAt: 1 };
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, tabs: [home], activeTabId: "home" }));
+  renderApp("/no-such-page");
+
+  expect(await screen.findByRole("heading", { level: 1, name: "没有这个页面" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "关闭 没有这个页面" })).toBeInTheDocument();
+  fireEvent.click(screen.getByTitle("/"));
+  expect(await screen.findByRole("heading", { level: 1, name: "今日总览" })).toBeInTheDocument();
+});
+
+test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");
 
-  expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(await screen.findByRole("heading", { name: "今日决策总览" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "今日总览" }, { timeout: 3_000 })).toBeInTheDocument();
 });
 
 test("opens QuantAgent help internally from the VNext command bar", async () => {
   installFetchMock();
   renderApp("/");
 
-  fireEvent.click(await screen.findByRole("button", { name: "打开用户与帮助" }));
+  fireEvent.click(await screen.findByRole("button", { name: "打开帮助中心" }));
   expect(await screen.findByRole("heading", { name: "帮助中心" })).toBeInTheDocument();
   expect(document.querySelector('a[href^="http"]')).toBeNull();
 });
@@ -124,126 +114,99 @@ test("switches and persists the institutional workstation visual theme", async (
   });
 });
 
+test("the module rail opens at any width and stays icons on a phone", async () => {
+  installFetchMock();
+  renderApp("/help");
+
+  const rail = await screen.findByLabelText("QuantAgent 模块栏");
+  // 1024 px is a small laptop: icons first, labels on request.
+  expect(within(rail).queryByText("回测")).not.toBeInTheDocument();
+  fireEvent.click(within(rail).getByRole("button", { name: "展开模块栏" }));
+  expect(within(rail).getByText("回测")).toBeInTheDocument();
+  expect(document.querySelector(".vnext-shell")).not.toHaveClass("rail-collapsed");
+
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 760px)" }));
+  fireEvent(window, new Event("resize"));
+  expect(within(rail).queryByText("回测")).not.toBeInTheDocument();
+  expect(document.querySelector(".vnext-shell")).toHaveClass("rail-collapsed");
+});
+
 test("supports duplicate workspace instances and a real split pane", async () => {
   installFetchMock();
   renderApp("/");
 
   const rail = await screen.findByLabelText("QuantAgent 模块栏");
-  fireEvent.click(within(rail).getByTitle("训练实验室 · Training Lab"));
-  expect(await screen.findByRole("heading", { name: "训练实验室" })).toBeInTheDocument();
+  fireEvent.click(within(rail).getByTitle("回测 · 结论 净值 委托"));
+  expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "管理 训练实验室 标签" }));
-  fireEvent.click(screen.getByRole("button", { name: /复制实例/ }));
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "管理 训练实验室 标签" })).toHaveLength(2));
+  fireEvent.click(screen.getByRole("button", { name: "管理 回测 标签" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /复制实例/ }));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "管理 回测 标签" })).toHaveLength(2));
 
-  fireEvent.click(screen.getAllByRole("button", { name: "管理 训练实验室 标签" })[0]);
-  fireEvent.click(screen.getByRole("button", { name: /在右侧打开/ }));
-  expect(await screen.findByLabelText(/训练实验室 分屏工作区/)).toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole("button", { name: "管理 回测 标签" })[0]);
+  fireEvent.click(screen.getByRole("menuitem", { name: /在右侧打开/ }));
+  expect(await screen.findByLabelText(/回测 分屏工作区/)).toBeInTheDocument();
 });
 
-test("control center reports API and connector unavailability truthfully", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-    detail: "Quant API unavailable",
-  }), {
-    status: 503,
-    headers: { "Content-Type": "application/json" },
-  })));
+test("provider keys are unknown, not missing, when the API is down", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Quant API unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } })));
+  renderApp("/settings");
 
-  renderApp("/settings?view=jobs");
-
-  expect(await screen.findByRole("heading", { name: "控制中心" })).toBeInTheDocument();
-  expect(screen.getByText("API unavailable")).toBeInTheDocument();
-  expect(await screen.findByText("连接器状态不可用")).toBeInTheDocument();
-  expect(screen.queryByText("API ready")).not.toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "数据源密钥" })).toBeInTheDocument();
+  expect(await screen.findByText("连接状态未知")).toBeInTheDocument();
+  expect(screen.queryByText("未连接")).not.toBeInTheDocument();
 });
 
-test("renders explicit empty state without fabricated data", async () => {
-  installFetchMock();
-  renderApp("/factors");
-
-  expect((await screen.findAllByText("暂无可用数据")).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/只展示已持久化的真实 QuantAgent artifact/).length).toBeGreaterThan(0);
-});
-
-test("VNext command palette routes an exact stock code to Chart Workstation", async () => {
+test("the command palette opens an exact stock code, with its exchange", async () => {
   installFetchMock();
   renderApp("/");
 
-  fireEvent.click(await screen.findByRole("button", { name: "打开全局实体与命令搜索" }));
-  const input = screen.getByRole("textbox", { name: "搜索 QuantAgent 实体和命令" });
-  fireEvent.change(input, { target: { value: "000001.SZ" } });
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  // A bare Beijing code used to open as a Shenzhen one.
+  fireEvent.change(input, { target: { value: "920819" } });
   fireEvent.keyDown(input, { key: "Enter" });
 
-  expect(await screen.findByTitle("/stock-replay?symbol=000001.SZ")).toBeInTheDocument();
+  expect(await screen.findByTitle("/stock-replay?symbol=920819.BJ")).toBeInTheDocument();
 });
 
-test("runtime explorer distinguishes verified production artifacts", async () => {
-  const artifact = {
-    id: "artifact_metrics",
-    kind: "backtest",
-    name: "metrics.json",
-    path: "runtime/reports/run-1/backtest/metrics.json",
-    extension: ".json",
-    sizeBytes: 128,
-    modifiedAt: "2026-01-06T00:00:00+00:00",
-    status: "ready",
-    parser: "json",
-    runId: "run-1",
-    horizon: "short_5d",
-    tags: [],
-    schemaVersion: "quantagent.backtest.metrics.1",
-    trustClass: "production_ready",
-    validationStatus: "verified",
-    freshnessStatus: "unknown",
-    sourceTime: "2026-01-06T00:00:00+00:00",
-    manifestPath: "runtime/reports/run-1/backtest/metrics.json.manifest.json",
-    contentHash: "a".repeat(64),
-    upstreamPaths: ["runtime/data/v7/gold/dataset.parquet"],
-    capabilities: ["metadata", "preview", "research_display", "production_display"],
-    issues: [],
-  };
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    const data = url.includes("/system/overview") ? overview
-      : url.includes("/system/runtime-catalog") ? {
-        summary: {
-          artifactCount: 1, totalSizeBytes: 128, byKind: { backtest: 1 },
-          byTrust: { production_ready: 1 }, byValidation: { verified: 1 },
-          byFreshness: { unknown: 1 }, byCapability: { production_display: 1 },
-          byStatus: { ready: 1 }, runCount: 1, manifestCoverage: 1,
-          indexedAt: "2026-01-06T00:00:00+00:00",
-        },
-        runs: [{
-          id: "run-1", artifactCount: 1, totalSizeBytes: 128, kinds: ["backtest"],
-          trustClasses: ["production_ready"], validationStatuses: ["verified"],
-          capabilities: ["production_display"], issueCount: 0,
-          latestModifiedAt: "2026-01-06T00:00:00+00:00",
-        }],
-        roots: ["runtime"],
-      }
-        : url.includes("/lineage") ? {
-          artifact, upstream: [{ reference: artifact.upstreamPaths[0], artifact: null }],
-          downstream: [], status: "partial", issues: [],
-        }
-      : url.includes("/system/runtime-index/artifact_metrics/preview") ? { total_return: 0.12 }
-        : url.includes("/system/runtime-index") ? {
-          items: [artifact], total: 1, page: 1, pageSize: 100, hasNext: false,
-        }
-          : [];
-    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }));
+test("the arrow keys choose another hit than the stock whose code was typed", async () => {
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "600519.csv", detail: "", path: "/runtime?query=600519.csv" }] }]);
+  renderApp("/");
 
-  renderApp("/runtime");
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  fireEvent.change(input, { target: { value: "600519" } });
+  await screen.findByRole("option", { name: /600519\.csv/ });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByRole("heading", { name: "数据与产物" })).toBeInTheDocument();
+});
 
-  expect(await screen.findByText("metrics.json")).toBeInTheDocument();
-  expect(screen.getAllByText("production_ready").length).toBeGreaterThan(0);
-  expect(screen.getAllByText("verified").length).toBeGreaterThan(0);
-  fireEvent.click(screen.getByText("metrics.json"));
-  expect(await screen.findByText("quantagent.backtest.metrics.1")).toBeInTheDocument();
-  expect(screen.getAllByText(/production_display/).length).toBeGreaterThan(0);
-  fireEvent.click(screen.getByRole("button", { name: "Runs" }));
-  expect(await screen.findByText("run-1")).toBeInTheDocument();
+test("a search hit says when its result is withdrawn, and opens its page", async () => {
+  installFetchMock([{ type: "backtest", label: "回测", items: [{ id: "backtest_1", label: "v8/k50", detail: "2024-01-02 至 2026-05-15", path: "/backtests?run=backtest_1", standing: "withdrawn" }] }]);
+  renderApp("/");
+
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: /^搜索股票/ }), { target: { value: "k50" } });
+  const hit = await screen.findByRole("option", { name: /v8\/k50/ });
+  expect(hit).toHaveTextContent("作废");
+  fireEvent.click(hit);
+  expect(await screen.findByRole("heading", { name: "回测" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "搜索" })).not.toBeInTheDocument();
+});
+
+test("the palette's keyboard choice is announced", async () => {
+  installFetchMock();
+  renderApp("/");
+
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  const chosen = (): HTMLElement => document.getElementById(input.getAttribute("aria-activedescendant") ?? "") as HTMLElement;
+  expect(chosen()).toHaveTextContent("今日总览");
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(chosen()).toHaveTextContent("市场情报");
+  expect(chosen()).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByRole("heading", { name: "市场情报" })).toBeInTheDocument();
 });

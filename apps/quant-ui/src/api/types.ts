@@ -1,7 +1,4 @@
 export type DataStatus = "ready" | "partial" | "empty" | "error" | "stale" | "unavailable";
-export type ArtifactTrustClass = "production_ready" | "paper_only" | "research_only" | "contaminated" | "unclassified";
-export type ArtifactValidationStatus = "verified" | "declared" | "unverified" | "invalid";
-export type ArtifactFreshnessStatus = "current" | "stale" | "unknown";
 
 export interface DataIssue {
   code: string;
@@ -28,139 +25,6 @@ export interface Page<T> {
   page: number;
   pageSize: number;
   hasNext: boolean;
-}
-
-export interface RuntimeArtifact {
-  id: string;
-  kind: string;
-  name: string;
-  path: string;
-  extension: string;
-  sizeBytes: number;
-  modifiedAt: string;
-  status: DataStatus;
-  parser?: string | null;
-  runId?: string | null;
-  horizon?: string | null;
-  rows?: number | null;
-  dateStart?: string | null;
-  dateEnd?: string | null;
-  tags: string[];
-  schemaVersion?: string | null;
-  trustClass: ArtifactTrustClass;
-  validationStatus: ArtifactValidationStatus;
-  freshnessStatus: ArtifactFreshnessStatus;
-  staleReason?: string | null;
-  sourceTime?: string | null;
-  manifestPath?: string | null;
-  contentHash?: string | null;
-  declaredKind?: string | null;
-  kindSource?: "manifest" | "path_heuristic";
-  runIdSource?: "manifest" | "path_heuristic" | null;
-  producer?: string | null;
-  qualityStatus?: string | null;
-  dataAsOf?: string | null;
-  upstreamPaths: string[];
-  capabilities: string[];
-  issues: DataIssue[];
-}
-
-export interface RuntimeRunSummary {
-  id: string;
-  artifactCount: number;
-  totalSizeBytes: number;
-  kinds: string[];
-  trustClasses: ArtifactTrustClass[];
-  validationStatuses: ArtifactValidationStatus[];
-  capabilities: string[];
-  issueCount: number;
-  latestModifiedAt: string;
-  dateStart?: string | null;
-  dateEnd?: string | null;
-}
-
-export interface RuntimeCatalogSummary {
-  artifactCount: number;
-  totalSizeBytes: number;
-  byKind: Record<string, number>;
-  byTrust: Record<string, number>;
-  byValidation: Record<string, number>;
-  byFreshness: Record<string, number>;
-  byCapability: Record<string, number>;
-  byStatus: Record<string, number>;
-  runCount: number;
-  manifestCoverage: number;
-  indexedAt: string;
-}
-
-export interface RuntimeCatalog {
-  summary: RuntimeCatalogSummary;
-  runs: RuntimeRunSummary[];
-  roots: string[];
-}
-
-export interface RuntimeLineage {
-  artifact: RuntimeArtifact;
-  upstream: Array<{ reference: string; artifact?: RuntimeArtifact | null }>;
-  downstream: RuntimeArtifact[];
-  status: "complete" | "partial" | "undeclared";
-  issues: DataIssue[];
-}
-
-
-export interface DataProvider {
-  id: string;
-  label: string;
-  module: string | null;
-  commandId: string | null;
-  assetClasses: string[];
-  intervals: string[];
-  operations: string[];
-  requires: string[];
-  note: string;
-  installed: boolean;
-  configured: boolean;
-  status: "ready" | "partial" | "needs_configuration" | "unavailable";
-  missingRequirements: string[];
-  optionalRequirements?: string[];
-  missingOptionalRequirements?: string[];
-}
-
-export interface DataManagerOverview {
-  providers: DataProvider[];
-  constraints: string[];
-  jobEndpoint: string;
-  coverageEndpoint: string;
-  quarantineEndpoint: string;
-  supportsCancellation: boolean;
-  runtimeRoot: string;
-  serverPaths: { quarantine: string; imports: string; exports: string };
-}
-
-export interface QuarantineFile {
-  path: string;
-  name: string;
-  format: string;
-  sizeBytes: number;
-  modifiedAt: string;
-}
-
-export interface DataCoverage {
-  path: string;
-  format: string;
-  sizeBytes: number;
-  columns: string[];
-  rows: number;
-  scannedKeyRows: number;
-  symbolCount: number;
-  dateCount: number;
-  dateStart: string | null;
-  dateEnd: string | null;
-  duplicateKeys: number;
-  duplicateMode: "exact" | "within_batch";
-  missingBusinessDayCandidates: string[];
-  missingBusinessDayCount: number;
-  warnings: string[];
 }
 
 export interface JobStage {
@@ -245,27 +109,19 @@ export interface JobSummary {
   terminal?: boolean;
   elapsedSeconds?: number | null;
   canRetry?: boolean;
-}
-
-export interface JobValidation {
-  valid: boolean;
-  type: string;
-  commandId: string;
-  entrypoint: string;
-  outputPaths: string[];
-  warnings: string[];
+  /** Its files still look the way the job left them. */
+  canDeleteOutputs?: boolean;
 }
 
 export interface ConnectionStatus {
   id: string;
   label: string;
   variables: string[];
-  capabilities: string[];
   note: string;
   connected: boolean;
   source: "session" | "environment" | "none";
+  /** Short one-way hash per configured variable, never the key itself. */
   fingerprints: Record<string, string>;
-  persistence: "process_memory" | "server_environment" | "none";
 }
 
 export interface StrategyObjectiveWeights {
@@ -276,7 +132,6 @@ export interface StrategyObjectiveWeights {
 
 export interface StrategyRiskLimits {
   maxDrawdown: number;
-  maxTurnover: number;
   minSharpe: number;
 }
 
@@ -291,9 +146,7 @@ export interface StrategyDraft {
   valuationPath?: string | null;
   disclosuresPath?: string | null;
   sectorMapPath?: string | null;
-  trainingDatasetPath?: string | null;
   synthesizedFactorsPath?: string | null;
-  outputDir: string;
   factorLibrary: "all_reviewed" | "basic" | "alpha101" | "alpha181" | "cicc_ashare80";
   model: "ridge" | "ft_transformer";
   researchPreset: "stable_alpha" | "drawdown_first" | "annual_growth" | "transparent_baseline" | "custom";
@@ -335,46 +188,18 @@ export interface StrategyDraft {
   humanApproved: boolean;
 }
 
-export interface DecisionCouncilMember {
-  id: string;
-  label: string;
-  responsibility: string;
-  status: "ready" | "approved" | "waiting" | "blocked";
-  veto: boolean;
-  finding?: string;
-  nextAction?: string;
-  issueCount?: number;
-  issueCodes?: string[];
-}
-
 export interface StrategyValidationIssue {
   code: string;
-  severity: "blocking" | "warning" | "info";
+  severity: "blocking" | "warning";
   title: string;
   detail: string;
-  field?: string;
-  action?: {
-    kind: string;
-    label: string;
-  };
   evidence?: {
-    requestedHorizons?: number[];
-    availableHorizons?: number[];
-    missingHorizons?: number[];
-    candidateCount?: number;
-    candidateLimit?: number;
-    method?: string;
-    // Pre-flight arithmetic for the nested selection protocol: what the
-    // configured folds will produce versus what the protocol requires.
-    nSplits?: number;
-    oosDaysPerFold?: number;
-    projectedOosDays?: number;
-    requiredOosDays?: number;
+    /** The draft field an input issue is about. */
+    field?: string;
+    missing?: number[];
+    available?: number[];
     minimumSplits?: number;
-    benchmarkSymbol?: string;
-    marketPanelPath?: string;
-    universeSymbolsFile?: string | null;
-    inlineSymbolCount?: number;
+    crowded?: number[];
   };
 }
 
@@ -382,19 +207,11 @@ export interface StrategyValidation {
   councilProtocolVersion: number;
   councilPolicyFingerprint: string;
   valid: boolean;
-  errors: string[];
-  warnings: string[];
-  issues?: StrategyValidationIssue[];
-  requestedHorizons?: number[];
-  availableHorizons?: number[];
-  resolvedInputs: Record<string, string>;
-  launch: {
-    jobType: "strategy-pipeline";
-    commandId: "run-full-real-training-v7";
-    parameters: Record<string, string | number | boolean | Array<string | number>>;
-    armed: boolean;
-  };
-  decisionCouncil: DecisionCouncilMember[];
+  issues: StrategyValidationIssue[];
+  /** The days this run would be judged on and the last price its labels read; null when no fold fits. */
+  evaluation: { start: string; end: string; days: number; readsUntil: string | null } | null;
+  availableHorizons: number[];
+  decisionCouncil: Array<{ id: string; label: string; status: "ready" | "approved" | "waiting" | "blocked"; finding: string }>;
 }
 
 export interface StrategyManifestSummary {
@@ -426,161 +243,100 @@ export interface StrategyRun {
   jobId: string;
   outputDir: string;
   createdAt: string;
+  /** A retry writes into the same directory: one run, several attempts. */
+  attempts: number;
   job?: JobSummary | null;
 }
 
-export interface RunGate {
-  name: string;
-  passed: boolean;
-  actual: unknown;
-  threshold: unknown;
-  reason?: string | null;
+/** A run with its conclusion and what its numbers may still be used for. */
+export interface JudgedRun extends StrategyRun, StandingFields {
+  conclusion: RunConclusion;
 }
 
 export interface RunConclusion {
-  outcome: "accepted" | "not_accepted" | "rejected" | "incomplete" | "no_evidence";
+  outcome: "accepted" | "not_accepted" | "rejected" | "blocked" | "incomplete" | "no_evidence";
   headline: string;
   reasons: string[];
   remediation: string;
   promotable: boolean;
 }
 
-export interface RunResult {
-  status: "complete" | "rejected" | "partial" | "empty" | "absent" | "unavailable";
+export interface RunGate {
+  name: string;
+  label: string;
+  outcome: "passed" | "failed" | "unmeasured" | "not_required";
+  measured: string;
+  requirement: string;
+}
+
+export interface RunResult extends StandingFields {
+  status: "complete" | "rejected" | "blocked" | "partial" | "empty" | "absent";
   outputDir: string;
-  conclusion?: RunConclusion;
-  verdict?: JobVerdict | null;
-  acceptance?: {
-    failures: string[];
-    gates: RunGate[];
-    passedCount: number;
-    totalCount: number;
-    sourcePath: string;
-  } | null;
+  conclusion: RunConclusion;
+  stages: Array<{ id: string; label: string; present: boolean; path: string | null; sizeBytes?: number | null }>;
+  acceptance?: { gates: RunGate[]; passedCount: number; totalCount: number; sourcePath: string } | null;
   governance?: {
-    accepted: boolean;
-    pbo?: number | null;
-    dsrProbability?: number | null;
-    spaPValue?: number | null;
-    losingFoldRate?: number | null;
-    observedDays?: number | null;
-    cumulativeTrials?: number | null;
-    selectedCandidate?: string | null;
-    rejectionReasons: string[];
+    pbo: number | null;
+    dsrProbability: number | null;
+    spaPValue: number | null;
+    observedDays: number | null;
+    cumulativeTrials: number | null;
+    selectedCandidate: string | null;
     sourcePath: string;
   } | null;
   training?: {
-    backend?: string | null;
-    rankIcMean?: number | null;
-    icir?: number | null;
-    hitRate?: number | null;
-    foldCount?: number | null;
-    featureCount?: number | null;
-    evaluatedDays?: number | null;
-    dataRange?: { start?: string | null; end?: string | null };
-    annualisedReturn?: number | null;
-    annualisedSharpe?: number | null;
-    excessReturnAfterCosts?: number | null;
-    adverseRegimePassed?: boolean | null;
-    executable?: Record<string, unknown> | null;
-    annualisationWarning?: string | null;
+    rankIcMean: number | null;
+    icir: number | null;
+    hitRate: number | null;
+    foldCount: number | null;
+    horizons: number[];
+    featureCount: number | null;
+    evaluatedDays: number | null;
+    dataRange: { start: string | null; end: string | null };
+    sampleWarning: string | null;
     sourcePath: string;
   } | null;
   backtest?: {
     navPoints: number;
-    nav: Array<{ date: string; nav: number }>;
-    totalReturn?: number | null;
-    maxDrawdown?: number | null;
-    orderCount?: number | null;
-    skippedOrderCount?: number | null;
-    failedOrderCount?: number | null;
-    sourcePath: string;
-  } | null;
-  paper?: {
-    status?: string | null;
-    acceptanceStatus?: string | null;
-    summary?: Record<string, unknown> | null;
-    warnings: string[];
+    nav: EquityPoint[];
+    totalReturn: number | null;
+    maxDrawdown: number | null;
+    orderCount: number | null;
+    skippedOrderCount: number | null;
     sourcePath: string;
   } | null;
   candidates?: Array<{
     id: string;
+    name: string;
     selected: boolean;
-    annualisedReturn?: number | null;
-    netReturnAfterCosts?: number | null;
-    excessReturnAfterCosts?: number | null;
-    maxDrawdown?: number | null;
-    sharpe?: number | null;
-    informationRatio?: number | null;
-    tradeCount?: number | null;
-    skippedOrderCount?: number | null;
-    estimatedCosts?: number | null;
-    acceptanceStatus?: string | null;
+    annualisedReturn: number | null;
+    netReturnAfterCosts: number | null;
+    maxDrawdown: number | null;
+    sharpe: number | null;
+    tradeCount: number | null;
     sourcePath: string;
   }>;
-  stages?: Array<{ id: string; label: string; present: boolean; path?: string | null; sizeBytes?: number | null }>;
-  artifacts?: Array<{ name: string; path: string; relative: string; sizeBytes: number; extension: string }>;
-  issues?: Array<{ code: string; message: string }>;
+  artifacts?: { count: number; sizeBytes: number };
 }
 
 export interface StrategyRunDetail extends StrategyRun {
   result: RunResult;
 }
 
-export interface CouncilRunReview {
-  subject: {
-    type: string;
-    id: string;
-    path: string;
-    strategyId?: string;
-    strategyName?: string;
-    outcome?: string | null;
-  };
-  roles: Array<{ id: string; label: string; domain: string; vetoScope: string; veto: boolean }>;
-  findings: Array<{
-    roleId: string;
-    verdict: "pass" | "warn" | "blocked" | "unknown";
-    headline: string;
-    detail: string;
-    evidence: Record<string, unknown>;
-    nextAction: string;
-    override?: {
-      verdict: string;
-      reason: string;
-      author: string;
-      recordedAt: string;
-      replacedVerdict: string;
-    };
-  }>;
-  decision: { state: string; summary: string; blockedRoles?: string[]; unknownRoles?: string[] };
-  overrides: unknown[];
-}
-
 export interface RunComparison {
-  runs: Array<{
-    runId: string;
-    strategyId: string;
-    strategyName: string;
-    strategyVersion: string;
-    createdAt: string;
-    outputDir: string;
-    outcome?: RunConclusion["outcome"] | null;
-    headline?: string | null;
-    promotable: boolean;
-  }>;
+  runs: Array<Pick<JudgedRun, "runId" | "strategyId" | "strategyName" | "createdAt" | "conclusion" | keyof StandingFields>>;
   metrics: Array<{
     key: string;
     label: string;
     group: string;
     direction: "higher" | "lower" | null;
-    values: Array<number | string | null>;
+    unit: "percent" | "number" | "count";
+    values: Array<number | null>;
     bestIndex: number | null;
   }>;
-  gates: Array<{
-    name: string;
-    values: Array<{ passed: boolean; actual: unknown; threshold: unknown } | null>;
-  }>;
-  note?: string;
+  gates: Array<{ name: string; label: string; values: Array<Omit<RunGate, "name" | "label"> | null> }>;
+  /** What makes these runs incomparable; no cell is marked better when set. */
+  differences: string[];
 }
 
 export interface StrategyLaunchResult {
@@ -589,39 +345,25 @@ export interface StrategyLaunchResult {
   run: StrategyRun;
 }
 
+/** The certified build a new strategy starts from. */
 export interface StrategyDefaults {
-  selected: {
-    marketPanelPath?: string | null;
-    labelsPath?: string | null;
-    trainingDatasetPath?: string | null;
-    sectorMapPath?: string | null;
-    fundamentalsRoot?: string | null;
-    valuationPath?: string | null;
-    disclosuresPath?: string | null;
-  };
-  options?: Record<string, StrategyInputOption[]>;
-  evidence: Array<{ field: string; path: string; sizeBytes: number; modifiedAt: string }>;
-  selectionRule: string;
-}
-
-export interface StrategyInputOption {
-  field: string;
-  path: string;
-  exists: boolean;
-  isDirectory: boolean;
-  sizeBytes: number;
-  modifiedAt: string | null;
-  availableHorizons: number[];
+  marketPanelPath: string;
+  labelsPath: string;
+  symbolsFile: string | null;
+  horizons: number[];
+  start: string;
+  end: string;
+  rows: number;
+  symbols: number;
 }
 
 export interface SearchEntity {
   id: string;
-  kind: string;
   label: string;
   detail: string;
   path: string;
-  status: string;
-  source: string;
+  /** Models and backtests only. */
+  standing?: ResultStanding;
 }
 
 export interface SearchGroup {
@@ -647,99 +389,88 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
-export interface BacktestSummary {
-  id: string;
-  name?: string | null;
-  strategyVersion?: string | null;
-  modelVersion?: string | null;
-  factorVersion?: string | null;
-  horizon?: string | null;
-  startDate?: string | null;
-  endDate?: string | null;
-  universeSize?: number | null;
-  initialCash?: number | null;
-  totalReturn?: number | null;
-  annualReturn?: number | null;
-  maxDrawdown?: number | null;
-  sharpe?: number | null;
-  calmar?: number | null;
-  volatility?: number | null;
-  winRate?: number | null;
-  profitFactor?: number | null;
-  turnover?: number | null;
-  tradeCount?: number | null;
-  fillCount?: number | null;
-  tTradeCount?: number | null;
-  tContribution?: number | null;
-  /** Total trading cost in CNY; null = not recorded (never "zero cost"). */
-  totalCost?: number | null;
-  /**
-   * "all_fills_explicit_fees_plus_impact_plus_slippage" (round-29 fix) or
-   * "matched_round_trip_fees_only_pre_fix" (excludes slippage; understated).
-   */
-  totalCostBasis?: string | null;
-  slippageCost?: number | null;
-  benchmark?: BacktestBenchmark | null;
-  status: DataStatus;
-  path: string;
-  tags: string[];
-  trustClass?: ArtifactTrustClass;
-  validationStatus?: ArtifactValidationStatus;
-  manifestPath?: string | null;
-  capabilities?: Record<string, boolean | string | null>;
-  /** Clock stamp the run declared; "unstamped_pre_timing_fix" when absent. */
-  timingSemantics?: string;
-  timingCanonical?: boolean;
-  /** Quarantined holdout windows the evaluation window overlaps. */
-  quarantineOverlap?: string[];
+/** What a persisted result may be used for; decided by the API, never by a page. */
+export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified";
+
+export interface StandingFields {
+  standing: ResultStanding;
+  standingReasons: string[];
 }
 
-export interface BacktestBenchmark {
-  /** e.g. "universe_equal_weight", "unlabelled", or an index code. */
-  mode: string | null;
-  source: string | null;
-  annualizedReturn?: number | null;
-  gapSessions?: number | null;
-  caveat?: string | null;
+export interface Preregistration {
+  experiment: string;
+  verdict: string;
+  /** It failed on an interval that contains zero: the data cannot tell. */
+  inconclusive: boolean;
+  criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+  sourcePath: string;
+}
+
+export interface BacktestSummary extends StandingFields {
+  id: string;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  namesHeld: number | null;
+  /** The equal-weight comparison book of an experiment, not a strategy. */
+  isReference: boolean;
+  initialCash: number | null;
+  totalReturn: number | null;
+  annualReturn: number | null;
+  /** Positive magnitude. */
+  maxDrawdown: number | null;
+  sharpe: number | null;
+  calmar: number | null;
+  turnover: number | null;
+  tradeCount: number | null;
+  fillCount: number | null;
+  /** Total trading cost in CNY; null = not recorded, never "zero cost". */
+  totalCost: number | null;
+  totalCostBasis: string | null;
+  slippageCost: number | null;
+  benchmark: { mode: string; source: string; annualizedReturn: number | null; caveat: string | null } | null;
+  path: string;
+  trustClass: string;
+  validationStatus: "verified" | "unverified" | "invalid";
+  manifestPath: string | null;
+  capabilities: { equity: boolean; trades: boolean };
+  timingSemantics: string;
+  timingCanonical: boolean;
+  /** Quarantined holdout windows the evaluation window overlaps. */
+  quarantineOverlap: string[];
+  /** The pre-registered experiment that judged this run, when there is one. */
+  preregistration: Preregistration | null;
 }
 
 export interface EquityPoint {
   datetime: string;
   nav: number;
-  dailyReturn?: number | null;
-  drawdown?: number | null;
-  benchmarkNav?: number | null;
-  excessNav?: number | null;
+  drawdown: number | null;
+  benchmarkNav: number | null;
 }
 
-export interface Trade {
+/** One order of a backtest's blotter; null = the blotter does not record it. */
+export interface BacktestTrade {
   id: string;
   datetime: string;
   symbol: string;
-  name?: string | null;
-  action: string;
-  price: number;
-  quantity: number;
-  amount?: number | null;
-  fee?: number | null;
-  commission?: number | null;
-  slippage?: number | null;
-  tax?: number | null;
-  transferFee?: number | null;
-  impactCost?: number | null;
-  positionAfter?: number | null;
-  positionWeightAfter?: number | null;
-  cashAfter?: number | null;
-  signalSource?: string | null;
-  modelScore?: number | null;
-  factorContributions?: Record<string, number> | null;
-  riskReason?: string | null;
-  pnl?: number | null;
-  cumulativePnl?: number | null;
-  success?: boolean | null;
-  failureReason?: string | null;
-  status?: string | null;
-  tPairId?: string | null;
+  name: string | null;
+  action: "BUY" | "SELL" | "UNKNOWN";
+  price: number | null;
+  quantity: number | null;
+  amount: number | null;
+  cost: number | null;
+  positionAfter: number | null;
+  pnl: number | null;
+  status: string | null;
+  reason: string | null;
+}
+
+export interface BacktestTrades extends Page<BacktestTrade> {
+  sourcePath?: string;
+  /** Every order of the blotter by outcome, not only the ones on this page. */
+  outcomes: Array<{ status: string; reason: string | null; count: number }>;
+  issues: DataIssue[];
 }
 
 export interface KlineBar {
@@ -751,226 +482,120 @@ export interface KlineBar {
   close: number;
   volume?: number | null;
   amount?: number | null;
-  isSt?: boolean | null;
-  isSuspended?: boolean | null;
-  isLimitUp?: boolean | null;
-  isLimitDown?: boolean | null;
 }
 
-export interface StockReplay {
-  backtestId: string;
-  symbol: string;
-  name?: string | null;
-  bars: KlineBar[];
-  trades: Trade[];
-  signals: Array<Record<string, unknown>>;
-  positions: Array<Record<string, unknown>>;
-  scoreSeries: Array<Record<string, unknown>>;
-  equity: EquityPoint[];
-  summary: Record<string, number | string | null>;
-  availability: Record<string, boolean>;
-  issues?: DataIssue[];
-}
+export type FactorState = "measured" | "not_computable" | "unmeasured";
 
 export interface Factor {
   name: string;
-  displayName?: string | null;
-  category?: string | null;
-  description?: string | null;
-  codeLocation?: string | null;
-  formula?: string | null;
-  direction: string;
-  horizonDays?: number | null;
-  parameters: Record<string, unknown>;
-  dataSource: string[];
-  requiredColumns: string[];
-  frequency?: string | null;
-  lookback?: number | null;
-  pitSafe?: boolean | null;
-  usedInTraining?: boolean | null;
-  usedInSelection?: boolean | null;
-  usedInTiming?: boolean | null;
-  usedInRisk?: boolean | null;
-  lifecycle?: string | null;
-  sourceKind: string;
+  /** A second name the training pipeline uses for the same formula. */
+  alias: string | null;
+  family: string;
+  description: string | null;
+  codeLocation: string | null;
+  state: FactorState;
+  /** Why it could not be computed. */
+  note: string | null;
+  rankIc: number | null;
+  icir: number | null;
+  dates: number;
+  evaluation: string | null;
 }
 
-export interface ModelSummary {
+export interface FactorEvaluation {
   id: string;
-  modelType?: string | null;
-  version?: string | null;
-  featureVersion?: string | null;
-  createdAt?: string | null;
-  trainStart?: string | null;
-  trainEnd?: string | null;
-  testEnd?: string | null;
+  sourcePath: string;
+  evaluatedAt: string;
+  horizonDays: number | null;
+  dataset: string;
+}
+
+/** What a discovery run reads. Always the certified panel. */
+export interface DiscoveryInputs {
+  marketPanelPath: string;
+  labelsPath: string;
   horizons: number[];
-  featureCount?: number | null;
-  sampleCount?: number | null;
-  device?: string | null;
-  gpuName?: string | null;
-  productionReady?: boolean | null;
-  status: DataStatus;
+  start: string;
+  quarantinedFrom: string;
+  rows: number | null;
+  symbols: number | null;
+  /** Null when the trial ledger does not verify. */
+  priorTrials: number | null;
+}
+
+export interface FactorLibrary {
+  factors: Factor[];
+  evaluations: FactorEvaluation[];
+  /** Evaluations on disk that cannot be quoted, and why. */
+  unused: { path: string; reason: string }[];
+  caveats: string[];
+  discovery: DiscoveryInputs | null;
+}
+
+export interface DiscoveryCandidate {
+  name: string;
+  formula: string | null;
+  description: string | null;
+  accepted: boolean;
+  trainRankIc: number | null;
+  validationRankIc: number | null;
+  reason: string;
+}
+
+export interface FactorDiscovery extends StandingFields {
+  id: string;
   path: string;
-  issues: DataIssue[];
-  modelFamily?: string | null;
-  sourceKind?: string | null;
-  verdict?: string | null;
-  capabilities?: Record<string, boolean>;
+  finishedAt: string | null;
+  horizonDays: number | null;
+  /** Rounds the language model answered; null when it was not asked. */
+  modelRounds: number | null;
+  cumulativeTrials: number | null;
+  candidates: DiscoveryCandidate[];
+}
+
+export interface FactorReview {
+  id: string;
+  action: "approve" | "revise" | "reject" | "deprecate";
+  note: string;
+  createdAt: string;
+}
+
+export interface ModelSummary extends StandingFields {
+  id: string;
+  name: string;
+  modelType: string;
+  createdAt: string;
+  trainStart: string | null;
+  trainEnd: string | null;
+  evaluationStart: string | null;
+  evaluationEnd: string | null;
+  horizons: number[];
+  featureCount: number | null;
+  sampleCount: number | null;
+  /** The training panel the run recorded. */
+  dataset: string | null;
+  path: string;
+  /** The run directory; its backtest, if any, is `<runPath>/backtest`. */
+  runPath: string;
 }
 
 export interface ModelMetric {
   key: string;
   label: string;
   value: number;
-  source: string;
-  group: "return" | "risk" | "quality" | "scale" | "other";
-  unit: "ratio" | "bps" | "count" | "number";
+  unit: "ratio" | "count" | "number";
 }
 
-export interface TrainingMetricPoint {
+export interface TrainingPoint {
   epoch: number;
-  step?: number | null;
-  loss?: number | null;
-  validationLoss?: number | null;
-  learningRate?: number | null;
-  rankIc?: number | null;
-  gradientNorm?: number | null;
-  gpuMemory?: number | null;
-  samplesPerSecond?: number | null;
-  metrics: Record<string, number>;
+  loss: number | null;
+  validationLoss: number | null;
 }
 
-export interface ModelArtifact {
-  role: string;
-  name: string;
-  path: string;
-  extension: string;
-  sizeBytes: number;
-  modifiedAt: string;
-  previewable: boolean;
-}
-
-export interface ModelObservability extends ModelSummary {
+export interface ModelDetail extends ModelSummary {
   metrics: ModelMetric[];
-  artifacts: ModelArtifact[];
-  evaluations: Array<{ name: string; path: string; data: Record<string, unknown> }>;
-  config: Record<string, unknown>;
-  availability: Record<string, boolean>;
-  checkpoint: {
-    contentExposed: boolean;
-    count: number;
-    sizeBytes: number;
-  };
-}
-
-export interface ModelComparison {
-  models: Array<{
-    id: string;
-    version?: string | null;
-    modelType?: string | null;
-    modelFamily?: string | null;
-    verdict?: string | null;
-    status: string;
-    metrics: Record<string, number>;
-  }>;
-  metricKeys: string[];
-}
-
-export interface CleanupCandidate {
-  id: string;
-  category: string;
-  label: string;
-  reason: string;
-  paths: string[];
-  sizeBytes: number;
-  itemCount: number;
-  modifiedAt?: string | null;
-  safeDefault: boolean;
-  requiresExplicit: boolean;
-}
-
-export interface RuntimeCleanupAnalysis {
-  runtimeSizeBytes: number;
-  candidateSizeBytes: number;
-  safeDefaultSizeBytes: number;
-  candidates: CleanupCandidate[];
-  protected: string[];
-}
-
-export interface CleanupResult {
-  generatedAt: string;
-  deleted: Array<{
-    id: string;
-    label: string;
-    items: Array<{ path: string; sizeBytes: number }>;
-    sizeBytes: number;
-  }>;
-  errors: Array<{ path: string; message: string }>;
-  freedBytes: number;
-  auditPath: string;
-}
-
-export interface SelectionRun {
-  id: string;
-  asOfDate?: string | null;
-  candidateCount?: number | null;
-  finalCount?: number | null;
-  usedFallback?: boolean | null;
-  noOrdersGenerated?: boolean | null;
-  path: string;
-  status: DataStatus;
-  modifiedAt: number;
-}
-
-export interface RiskOverview {
-  backtestId?: string | null;
-  maxDrawdown?: number | null;
-  maxSingleStockLoss?: number | null;
-  maxDailyLoss?: number | null;
-  consecutiveLossDays?: number | null;
-  concentration?: number | null;
-  sectorConcentration?: number | null;
-  volatilityExposure?: number | null;
-  liquidityRisk?: number | null;
-  limitDownRisk?: number | null;
-  suspensionRisk?: number | null;
-  doTFailureRisk?: number | null;
-  /** null when the backtest wrote no risk_events artifact: unmeasured, not zero. */
-  eventCounts: Record<string, number> | null;
-  /** False when the counts cover only the first page of persisted events. */
-  eventCountsExact?: boolean;
-  eventCountsBasis?: string;
-  backtestName?: string | null;
-  rules: Array<Record<string, unknown>>;
-}
-
-export interface SystemOverview {
-  modelStatus: string;
-  latestModel?: ModelSummary | null;
-  latestBacktest?: BacktestSummary | null;
-  latestSelection?: SelectionRun | null;
-  stockPoolCount?: number | null;
-  candidateCount?: number | null;
-  signalCount?: number | null;
-  buySignalCount?: number | null;
-  sellSignalCount?: number | null;
-  doTSignalCount?: number | null;
-  riskStatus: string;
-  risk: RiskOverview;
-  runtime: {
-    artifactCount: number;
-    totalSizeBytes: number;
-    byKind: Record<string, number>;
-    byTrust?: Record<string, number>;
-    byValidation?: Record<string, number>;
-    byFreshness?: Record<string, number>;
-    byCapability?: Record<string, number>;
-    byStatus?: Record<string, number>;
-    runCount?: number;
-    manifestCoverage?: number;
-    indexedAt: string;
-  };
+  trainingCurve: TrainingPoint[];
+  files: Array<{ path: string; sizeBytes: number; modifiedAt: string }>;
 }
 
 export interface SystemResources {
@@ -996,28 +621,24 @@ export interface FusionCandidate {
   id: string;
   label: string;
   scheme: string;
-  /** Controls never read the training segment; they exist to be beaten. */
+  /** Never read the training segment: they exist to be beaten. */
   isControl: boolean;
+  onFrontier: boolean;
   weights: Record<string, number>;
   metrics: {
     observations: number;
     annualReturn: number;
     excessReturn: number;
-    benchmarkAnnualReturn: number;
     maxDrawdown: number;
     sharpe: number;
-    calmar: number;
     averageTurnover: number;
-    costDrag: number;
-    winRate: number;
     robustness: number;
   };
   robustnessBreakdown: {
-    foldConsistency: number;
-    overfittingResistance: number;
-    deflatedSharpeProbability: number;
-    regimeConsistency: number;
-    pbo: number | null;
+    foldConsistency: number | null;
+    overfittingResistance: number | null;
+    deflatedSharpeProbability: number | null;
+    regimeConsistency: number | null;
   };
   folds: Array<{
     foldIndex: number;
@@ -1026,66 +647,63 @@ export interface FusionCandidate {
     testStart: string;
     testEnd: string;
     weights: Record<string, number>;
-    metrics: Record<string, number>;
+    metrics: { excessReturn?: number; maxDrawdown?: number };
   }>;
-  onFrontier: boolean;
-  preferenceRank: number | null;
-  preferenceScore: number | null;
 }
 
-export interface FusionRunSummary {
+export interface FusionSearch extends StandingFields {
+  /** The directory name. */
   id: string;
-  name: string;
   path: string;
   generatedAt: string | null;
-  contentHash: string | null;
-  nTrials: number | null;
-  pbo: number | null;
-  benchmarkMode: string | null;
+  evaluation: { start: string; end: string } | null;
   horizonDays: number | null;
   topK: number | null;
-  transactionCostBps: number | null;
-  factorNames: string[];
-  frontierSize: number;
-  candidateCount: number | null;
-  evaluatedCandidateCount: number | null;
-  foldCount: number;
+  nTrials: number | null;
+  headline: string;
+  /** The search's own choice, the only candidate its significance checks judged. */
+  preferred: { id: string; label: string; isControl: boolean; excessReturn: number | null } | null;
 }
 
-export interface FusionRunDetail {
-  id: string;
-  path: string;
-  summary: {
-    generatedAt?: string;
-    nTrials?: number;
-    pbo?: number | null;
-    benchmarkMode?: string;
-    horizonDays?: number;
-    topK?: number;
-    transactionCostBps?: number;
-    factorNames?: string[];
-    foldWindows?: Array<{
-      foldIndex: string;
-      trainStart: string;
-      trainEnd: string;
-      testStart: string;
-      testEnd: string;
-    }>;
-    frontier?: string[];
-    preferenceWeights?: Record<string, number>;
-    candidateCount?: number;
-    evaluatedCandidateCount?: number;
-  };
-  manifest: Record<string, unknown>;
-  ranking: Array<{
-    id: string;
-    preferenceScore: number;
-    contributions: Record<string, number>;
-  }>;
+export interface NamedFactor {
+  name: string;
+  label: string;
+}
+
+export interface FusionSearchDetail extends FusionSearch {
+  acceptance: { passedCount: number; totalCount: number; gates: RunGate[] } | null;
+  caveats: string[];
+  trials: { run: number | null; prior: number | null; cumulative: number | null };
+  transactionCostBps: number | null;
+  benchmark: string | null;
+  preference: Record<string, number>;
+  factors: NamedFactor[];
   candidates: FusionCandidate[];
 }
 
-export type FusionNavRow = Record<string, string | number | null>;
+export interface FusionCurves {
+  dates: string[];
+  series: Record<string, Array<number | null>>;
+}
+
+/** The only inputs a new search is offered. */
+export interface FusionOptions {
+  panelPath: string;
+  labelsPath: string;
+  sourcePath: string;
+  factors: NamedFactor[];
+  horizons: number[];
+  start: string;
+  end: string;
+  quarantinedFrom: string;
+  rows: number | null;
+  symbols: number | null;
+  /** Cost of replacing one holding under the older and the current stamp duty. */
+  roundTripCostBps: number;
+  roundTripCostBpsNow: number;
+  /** Trials already counted against this research family; null when the ledger cannot be read. */
+  priorTrials: number | null;
+}
 
 /* --------------------------------------------------------------- council --- */
 
@@ -1108,8 +726,6 @@ export interface CouncilRoster {
   protocolEffectiveAt: string;
   roles: CouncilRole[];
   thresholds: Record<string, number>;
-  protocol: string;
-  migration: string;
 }
 
 export interface CouncilOverride {

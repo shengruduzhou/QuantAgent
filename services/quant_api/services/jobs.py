@@ -17,6 +17,7 @@ import time
 from typing import Any, Callable, Iterator
 from uuid import uuid4
 
+from quantagent.cli._utils import merge_symbols
 from quantagent.research.verdict import (
     CONFIGURATION_BLOCKED_EXIT_CODE,
     RESEARCH_REJECTED_EXIT_CODE,
@@ -25,11 +26,14 @@ from quantagent.safety.operating_mode import reject_live_intent
 from services.quant_api.config import (
     PROJECT_ROOT,
     ApiSettings,
+    input_path,
+    overlaps,
     project_relative,
     safe_project_path,
 )
 from services.quant_api.events import EventBroker
-from services.quant_api.services.connections import CREDENTIAL_VARIABLES
+from services.quant_api.runtime_indexer.previews import tail_lines
+from services.quant_api.services.connections import holds_secret
 from services.quant_api.services.job_diagnostics import JobFailure, diagnose
 from services.quant_api.services.process_supervisor import (
     process_is_alive,
@@ -45,10 +49,14 @@ from services.quant_api.services.process_supervisor import (
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled", "rejected", "blocked"})
 #: Verdicts a run can print on stdout to declare its own terminal conclusion.
 TERMINAL_VERDICTS = frozenset({"rejected", "blocked"})
+_VERDICT_BY_EXIT_CODE = {RESEARCH_REJECTED_EXIT_CODE: "rejected", CONFIGURATION_BLOCKED_EXIT_CODE: "blocked"}
 # Retry is for recovering from an interruption, not for repeating a finished
 # experiment: a completed run's evidence must not be silently overwritten.
 RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
 ACTIVE_STATUSES = frozenset({"queued", "starting", "running", "paused", "cancelling"})
+_STOCK_CODE = re.compile(r"\d{6}\.(SH|SZ|BJ)")
+#: Fifteen times a list of every listed stock.
+_SYMBOL_FILE_BYTES = 1_000_000
 POLL_SECONDS = 1.0
 RESOURCE_SAMPLE_SECONDS = 5.0
 
@@ -143,26 +151,29 @@ def _missing_output_evidence(settings: ApiSettings, outputs: list[str]) -> list[
     return missing
 
 
-def _required_output_evidence(
-    settings: ApiSettings,
-    spec: dict[str, Any],
-    parameters: dict[str, Any],
-) -> list[str]:
-    """Resolve the artifacts whose existence proves a zero-exit run completed.
-
-    A number of governed commands expose an optional ``--output`` that replaces
-    their fixed default directory. Requiring both locations makes a successful
-    custom-output run fail merely because it correctly did not write the
-    default. Explicit Runtime outputs are therefore authoritative; fixed
-    outputs are the evidence contract only when no override was supplied.
-    """
-    explicit = []
+def _own_outputs(settings: ApiSettings, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The places a request names, each after the files its command puts beside it."""
+    own: list[str] = []
     for key, value in parameters.items():
         if key in spec["path_outputs"] and value not in (None, ""):
-            _, evidence_key, _ = _declared_output_path(settings, value)
-            explicit.append(evidence_key)
-    expected = explicit or list(spec.get("fixed_outputs", ()))
-    return list(dict.fromkeys(expected))
+            _, path, _ = _declared_output_path(settings, value)
+            own += [*(path + ending for ending in spec.get("beside_output", ())), path]
+    return list(dict.fromkeys(own))
+
+
+def _required_output_evidence(settings: ApiSettings, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The files whose existence proves that a zero-exit run completed.
+
+    The job's own, or the shared place of a command that takes no output.
+    """
+    return _own_outputs(settings, spec, parameters) or list(spec.get("fixed_outputs", ()))
+
+
+def _has_content(path: Path) -> bool:
+    """Whether something is there, or a file where a folder above it would have to be."""
+    if path.is_dir():
+        return any(path.iterdir())
+    return path.exists() or any(parent.is_file() for parent in path.parents)
 
 
 def _output_evidence_snapshot(
@@ -313,7 +324,6 @@ class JobRecord:
     outputPaths: list[str] = field(default_factory=list)
     error: str | None = None
     logPath: str | None = None
-    ownedOutputPaths: list[str] = field(default_factory=list)
     # --- reproducibility -----------------------------------------------------
     # Without the parameters a finished job cannot be re-run, compared, or even
     # explained; "what did this run actually do" required reading the log's
@@ -325,6 +335,9 @@ class JobRecord:
     # Metadata-only snapshot captured before launch. It survives API restarts
     # and prevents a retry from claiming artifacts left by an earlier attempt.
     outputEvidenceBaseline: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # What the job had written when it ended, or None when nobody saw it end. Only
+    # while its outputs still look like this may a retry or a deletion touch them.
+    outputsAtEnd: dict[str, dict[str, Any]] | None = None
     # --- observability -------------------------------------------------------
     stage: str | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
@@ -343,244 +356,89 @@ class JobRecord:
     adopted: bool = False
 
 
+#: The file system allows 255; a command adds its own endings, such as ``.manifest.json``.
+MAX_NAME_BYTES = 200
+#: The supervisor is gone and the command it started still runs.
+ORPHAN_MESSAGE = "监督进程已消失，但训练进程仍在运行，已直接接管"
+CANCELLED_MESSAGE = "cancelled by operator"
+
+
+def _chain(job: JobRecord) -> str:
+    """The first attempt, which all retries of a job share."""
+    return job.retryOf or job.id
+
+
+def _placed(job: JobRecord) -> list[str]:
+    """The outputs that are the job's alone. A folder that all jobs of a command fill is not."""
+    shared = COMMANDS.get(job.commandId, {}).get("fixed_outputs", ())
+    return [path for path in job.outputPaths if path not in shared]
+
+
+def _live_process(job: JobRecord) -> tuple[int, int | None]:
+    """The half of an unfinished job that still runs: the command, else its supervisor.
+
+    Both are in one session, so a signal reaches the other half as well.
+    """
+    for pid, start_ticks in ((job.workerPid, job.workerStartTicks), (job.pid, job.processStartTicks)):
+        if pid and process_is_alive(pid, start_ticks):
+            return pid, start_ticks
+    raise ValueError("任务的进程已经结束，结果马上会显示出来。")
+
+
+def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
+    """The stocks a request names, read the way the commands read them.
+
+    The commands print these entries and send them to the vendor. An entry that is
+    no stock code could be anything, so it is refused and only counted, never quoted.
+    """
+    if symbols_file is not None:
+        if not symbols_file.is_file():
+            raise ValueError("股票清单要是 runtime 目录里的一个文件。")
+        if symbols_file.stat().st_size > _SYMBOL_FILE_BYTES:
+            raise ValueError("这份股票清单太大，不像一份代码清单。")
+    try:
+        codes = merge_symbols(symbols, symbols_file)
+    except UnicodeDecodeError:
+        raise ValueError("股票清单不是文本文件。") from None
+    unreadable = sum(not _STOCK_CODE.fullmatch(code) for code in codes)
+    if unreadable:
+        raise ValueError(f"有 {unreadable} 项不是股票代码。要写成 600519.SH 这样，文件里一行一个。")
+    return codes
+
+
+def command_line(project_root: Path, command_id: str, spec: dict[str, Any], parameters: dict[str, Any]) -> list[str]:
+    """The argv of a job. Only the values come from the request.
+
+    An option and its value are one word, so no value can be read as an option.
+    """
+    entrypoint = spec.get("entrypoint")
+    command = (
+        [sys.executable, str(project_root / entrypoint)]
+        if entrypoint
+        else [sys.executable, "-m", "quantagent.cli", command_id]
+    )
+    for key, value in parameters.items():
+        if value is None or key in spec.get("consent_only", ()):
+            continue
+        option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
+        if key in spec["flags"]:
+            if value:
+                command.append(f"--{option_name}")
+            elif key in spec.get("dual_boolean_options", ()):
+                command.append(f"--no-{option_name}")
+        else:
+            text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
+            command.append(f"--{option_name}={text}")
+    return command
+
+
+#: What each page may start, with the parameters it sends and no others.
+#: ``flags``: options without a value; everything else takes one.
+#: ``output_homes``: the runtime folders its results may go into, as something new.
+#: ``beside_output``: endings of files the command adds next to its output.
+#: ``control``: the request must confirm it. ``consent_only``: confirmed here but
+#: not passed on, because the script always goes online and has no such option.
 COMMANDS: dict[str, dict[str, Any]] = {
-    "fetch-tickflow-daily": {
-        "type": "data",
-        "entrypoint": "scripts/fetch_tickflow_daily_klines.py",
-        "required": {"start_date", "end_date", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "start_date", "end_date", "batch_size", "output", "allow_network"},
-        "path_inputs": {"symbols_file"},
-        "path_outputs": {"output"},
-        "control": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "fetch-tickflow-minute": {
-        "type": "data",
-        "entrypoint": "scripts/fetch_tickflow_minute_history.py",
-        "required": {"start", "end", "allow_network"},
-        "required_any": (("symbols", "symbols_file", "holdings_csv"),),
-        "allowed": {"symbols", "symbols_file", "holdings_csv", "start", "end", "sleep", "limit", "allow_network"},
-        "path_inputs": {"symbols_file", "holdings_csv"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/minute_bars",),
-        "control": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "record-tickflow-depth": {
-        "type": "data",
-        "entrypoint": "scripts/collect_tickflow_depth.py",
-        "required": {"allow_network"},
-        "required_any": (("symbols", "symbols_file", "book_csv"),),
-        "allowed": {"symbols", "symbols_file", "book_csv", "loop_seconds", "max_iterations", "sleep", "allow_network"},
-        "path_inputs": {"symbols_file", "book_csv"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/depth_snapshots",),
-        "control": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "record-tickflow-quotes": {
-        "type": "data",
-        "entrypoint": "scripts/record_tickflow_quotes.py",
-        "required": {"allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {"symbols", "symbols_file", "loop_seconds", "max_iterations", "allow_network"},
-        "path_inputs": {"symbols_file"},
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
-        "control": {"allow_network"},
-        "credential_providers": {"tickflow"},
-    },
-    "data-manager-transfer": {
-        "type": "data",
-        "entrypoint": "scripts/data_manager_transfer.py",
-        "required": {"operation", "source", "output"},
-        "allowed": {"operation", "source", "output", "date_column", "symbol_column", "start_date", "end_date", "symbols"},
-        "path_inputs": {"source"},
-        "path_outputs": {"output"},
-        "control": set(),
-        "choices": {"operation": {"import", "export"}},
-    },
-    "run-strict-a-share-backtest-v8": {
-        "type": "backtest",
-        "required": {"target_weights_path", "market_panel_path", "output_dir"},
-        "allowed": {
-            "target_weights_path", "market_panel_path", "sector_map_path",
-            "factor_weights_path", "output_dir", "slippage_bps", "initial_cash",
-        },
-        "path_inputs": {"target_weights_path", "market_panel_path", "sector_map_path", "factor_weights_path"},
-        "path_outputs": {"output_dir"},
-    },
-    "train-v8-deep": {
-        "type": "train",
-        "required": {"dataset_path", "silver_panel_path", "output_dir"},
-        "allowed": {
-            "horizon_class", "dataset_path", "silver_panel_path", "symbols", "symbols_file",
-            "train_start", "train_end", "test_end", "embargo_days", "purge_days",
-            "validation_days", "top_k", "max_epochs",
-            "batch_size", "d_token", "n_blocks", "n_heads", "dates_per_step",
-            "train_micro_batch", "activation_checkpointing", "cross_sectional_norm",
-            "label_norm", "feature_policy",
-            "attention_dropout", "ffn_dropout", "weight_decay", "early_stopping_patience",
-            "learning_rate", "regime_filter", "regime_min_rows", "require_gpu", "output_dir",
-        },
-        "path_inputs": {"dataset_path", "silver_panel_path", "symbols_file"},
-        "path_outputs": {"output_dir"},
-        "dual_boolean_options": {"require_gpu", "label_norm"},
-    },
-    "synthesize-factors-v7": {
-        "type": "factor-discovery",
-        "required": {"market_panel_path", "output_dir"},
-        "allowed": {
-            "market_panel_path", "labels_path", "output_dir", "rd_agent",
-            "label_column", "rounds", "factors_per_round", "population",
-            "generations", "top_k", "max_depth", "validation_fraction",
-            "min_validation_rank_ic", "fitness_sample_dates",
-            "fitness_sample_symbols", "seed", "warm_start_fraction",
-            "icir_weight", "reference_columns", "max_reference_correlation",
-            "max_sota_correlation", "use_llm", "allow_network", "llm_model",
-            "llm_start_round", "llm_candidates_per_round",
-            "rag_escalation_round", "llm_timeout_seconds", "memory_path",
-            "train_end", "exclude_st", "min_validation_icir", "min_validation_tstat",
-        },
-        "path_inputs": {"market_panel_path", "labels_path", "memory_path"},
-        "path_outputs": {"output_dir"},
-        "control": {"allow_network"},
-        "conditional_controls": {"allow_network": "use_llm"},
-        "credential_providers": {"openai"},
-    },
-    "evaluate-factor-library-v7": {
-        "type": "factor-evaluation",
-        "entrypoint": "scripts/evaluate_factor_library_v7.py",
-        "required": {"market_panel_path", "labels_path", "output_dir"},
-        "allowed": {
-            "market_panel_path", "labels_path", "output_dir", "factor_library",
-            "horizon_days", "calibration_days", "holdout_days",
-            "min_finite_ratio", "min_abs_rank_ic", "min_abs_rank_icir",
-            "min_abs_monotonicity", "max_pairwise_correlation",
-        },
-        "path_inputs": {"market_panel_path", "labels_path"},
-        "path_outputs": {"output_dir"},
-        "choices": {
-            "factor_library": {
-                "all_reviewed", "basic", "alpha101", "alpha181", "cicc_ashare80",
-            },
-        },
-    },
-    "research-intraday-t-trading": {
-        # A-share has no true T+0. This command's only honest framing is the
-        # sellable-inventory one: intraday round trips are bounded by yesterday's
-        # closing position, which is why `holdings_csv` is required rather than
-        # optional. Removing it would silently manufacture T+0 capability.
-        "type": "t-plus-one-research",
-        "entrypoint": "scripts/intraday_dot_ev_backtest.py",
-        "required": {"minute_dir", "holdings_csv", "market_panel", "output_dir"},
-        "allowed": {
-            "minute_dir", "holdings_csv", "market_panel", "output_dir",
-            "start", "end", "train_end", "validation_end", "order_notional_yuan",
-            "horizon_minutes", "backend", "edge_cost_multiple",
-            "min_round_trips_enable", "maker_only", "slippage_bps", "spread_bps",
-            "commission_rate", "max_symbols", "cache_table",
-        },
-        "path_inputs": {"minute_dir", "holdings_csv", "market_panel"},
-        "path_outputs": {"output_dir", "cache_table"},
-        "control": set(),
-        "choices": {"backend": {"lightgbm", "xgboost", "catboost", "sklearn"}},
-    },
-    "search-factor-fusion": {
-        "type": "fusion-search",
-        "required": {"factor_panel_path", "forward_returns_path", "factor_names", "output_dir"},
-        "allowed": {
-            "factor_panel_path", "forward_returns_path", "factor_names", "output_dir",
-            "forward_column", "horizon_days", "top_k", "n_folds", "embargo_days",
-            "min_train_days", "min_test_days", "transaction_cost_bps",
-            "include_genetic", "random_controls", "single_factor_baselines", "seed",
-            "benchmark_path", "benchmark_symbol", "preference_excess_return",
-            "preference_annual_return", "preference_drawdown_control",
-            "preference_robustness",
-        },
-        "path_inputs": {"factor_panel_path", "forward_returns_path", "benchmark_path"},
-        "path_outputs": {"output_dir"},
-        # `n_trials` is intentionally absent: it is derived from the enumerated
-        # search space so an operator cannot deflate their own Sharpe ratio.
-        "dual_boolean_options": {"include_genetic"},
-    },
-    # Every scheme `search-factor-fusion` enumerates is a weight vector over
-    # rank-centred factors, i.e. `score = Σ wᵢ · xᵢ`. It cannot express an
-    # interaction, so "best fusion" from that command is the best *additive*
-    # fusion. This command is the governed way to ask whether letting factors
-    # interact adds anything, and without it on the allowlist the workstation
-    # had no path to the question at all.
-    "audit-nonlinear-factors": {
-        "type": "research",
-        "required": {"panel_path", "factor_names", "output_dir"},
-        "allowed": {
-            "panel_path", "factor_names", "label_column", "horizon_days", "top_k",
-            "cost_bps", "n_folds", "holdout_folds", "valid_size_days",
-            "min_train_days", "embargo_days", "output_dir", "enforce_promotion_gates",
-        },
-        "path_inputs": {"panel_path"},
-        "path_outputs": {"output_dir"},
-        "dual_boolean_options": {"enforce_promotion_gates"},
-    },
-    "predict-alpha-v7": {
-        "type": "infer",
-        "required": {"model_dir", "feature_dataset", "output"},
-        "allowed": {"model_dir", "feature_dataset", "output", "primary_horizon"},
-        "path_inputs": {"model_dir", "feature_dataset"},
-        "path_outputs": {"output"},
-    },
-    "build-akshare-market-panel-v7": {
-        "type": "data",
-        "required": {"start_date", "end_date", "output", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {
-            "symbols", "symbols_file", "start_date", "end_date", "output_root", "output",
-            "allow_network", "adjust", "provider_uri_for_range", "as_of_date",
-        },
-        "path_inputs": {"symbols_file", "provider_uri_for_range"},
-        "path_outputs": {"output_root", "output"},
-    },
-    "build-market-panel-v7": {
-        "type": "data",
-        "required": {"provider_uri", "start_date", "end_date", "output_root", "raw_amount_field", "volume_scale_to_shares"},
-        "required_any": (("symbols", "symbols_file", "universe"),),
-        "allowed": {
-            "provider_uri", "start_date", "end_date", "output_root", "symbols",
-            "symbols_file", "universe", "region", "require_optional_flags",
-            "raw_amount_field", "volume_scale_to_shares",
-        },
-        "path_inputs": {"provider_uri", "symbols_file"},
-        "path_outputs": {"output_root"},
-    },
-    "build-labels-v7": {
-        "type": "data",
-        # The label clock is an explicit, required choice (ROADMAP P1-2):
-        # delay1 is canonical; delay0 is the legacy v7 same-close clock.
-        "required": {"market_panel_path", "output_path", "horizons", "label_convention"},
-        "allowed": {"market_panel_path", "output_path", "horizons", "label_convention",
-                    "market_calendar_path"},
-        "choices": {"label_convention": {"delay1", "delay0"}},
-        "path_inputs": {"market_panel_path", "market_calendar_path"},
-        "path_outputs": {"output_path"},
-        "option_aliases": {
-            "market_panel_path": "market-panel",
-            "market_calendar_path": "market-calendar",
-            "output_path": "output",
-        },
-    },
-    "build-fundamentals-v7": {
-        "type": "data",
-        "required": {"start_date", "end_date", "provider", "fundamentals_root", "allow_network"},
-        "required_any": (("symbols", "symbols_file"),),
-        "allowed": {
-            "symbols", "symbols_file", "start_date", "end_date", "provider",
-            "fundamentals_root", "allow_network", "token_env",
-        },
-        "path_inputs": {"symbols_file"},
-        "path_outputs": {"fundamentals_root"},
-        "credential_providers": {"tushare"},
-    },
     "run-full-real-training-v7": {
         "type": "strategy-pipeline",
         "required": {"market_panel_path", "labels_path", "output_dir"},
@@ -590,7 +448,7 @@ COMMANDS: dict[str, dict[str, Any]] = {
             "symbols", "symbols_file",
             "market_panel_path", "labels_path", "output_dir", "sector_map_path",
             "fundamentals_root", "valuation_path", "disclosures_path",
-            "training_dataset_path", "synthesized_factors_path", "factor_library",
+            "synthesized_factors_path", "factor_library",
             "model", "horizons", "primary_horizon", "split_mode", "n_splits",
             "horizon_blend_method",
             "require_gpu", "top_k", "max_weight_per_name", "max_sector_weight",
@@ -607,18 +465,19 @@ COMMANDS: dict[str, dict[str, Any]] = {
             "objective_annual_weight", "objective_drawdown_weight",
             "do_t_mode", "minute_panel_path",
         },
+        "flags": {"require_gpu"},
         "path_inputs": {
             "market_panel_path", "labels_path", "sector_map_path",
-            "training_dataset_path", "synthesized_factors_path",
+            "synthesized_factors_path",
             "fundamentals_root", "valuation_path", "disclosures_path",
             "minute_panel_path", "symbols_file",
         },
         "path_outputs": {"output_dir"},
+        "output_homes": ("reports/strategy_studio",),
         "option_aliases": {
             "market_panel_path": "market-panel",
             "labels_path": "labels",
             "sector_map_path": "sector-map",
-            "training_dataset_path": "training-dataset",
             "synthesized_factors_path": "synthesized-factors",
             "valuation_path": "valuation",
             "disclosures_path": "disclosures",
@@ -643,366 +502,94 @@ COMMANDS: dict[str, dict[str, Any]] = {
             },
         },
     },
-    # ---- H-031 governed operational / full-universe data commands -----------
-    # All are parameterless or take a single bounded control; none exposes a
-    # free-form shell field. Outputs are fixed Runtime paths; none reads or
-    # reports candidate performance.
-    "validate-shadow-days": {
-        "type": "governance",
-        "entrypoint": "scripts/shadow_day_registry.py",
-        "required": set(),
-        "allowed": {"quiet"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/paper/fresh_blind/shadow_day_registry.json",
-            "runtime/paper/fresh_blind/shadow_accumulating_status.json",
-        ),
-        "control": set(),
-    },
-    "certify-s4-batch-replay": {
-        "type": "governance",
-        "entrypoint": "scripts/s4_batch_replay.py",
-        "required": set(),
-        "allowed": {"cutoff"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h030/s4_readiness_certificate.json",),
-        "control": set(),
-    },
-    "build-u0-security-master": {
-        "type": "data",
-        "entrypoint": "scripts/u0_build_security_master.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/historical_security_master.parquet",
-            "runtime/data/u0/pit_field_availability.json",
-        ),
-        "control": set(),
-    },
-    "report-u0-provider-coverage": {
-        "type": "data",
-        "entrypoint": "scripts/u0_provider_coverage.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/provider_coverage_matrix.parquet",
-            "runtime/data/u0/provider_coverage_matrix.csv",
-        ),
-        "control": set(),
-    },
-    "assemble-u0-full-universe": {
-        "type": "data",
-        "entrypoint": "scripts/u0_full_universe_backfill.py",
-        "fixed_args": ("assemble",),
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/full_universe/full_universe_market_panel.parquet",),
-        "control": set(),
-    },
-    "audit-u0-full-universe": {
-        "type": "data",
-        "entrypoint": "scripts/u0_audit.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/full_universe_readiness_certificate.json",),
-        "control": set(),
-    },
-    "backfill-u0-market-panel": {
-        "type": "data",
-        "entrypoint": "scripts/u0_full_universe_backfill.py",
-        "fixed_args": ("fetch",),
-        "required": {"allow_network"},
-        "allowed": {"max_minutes", "allow_network", "priority_boards"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/v7/full_universe/_staging",),
+    "synthesize-factors-v7": {
+        # Two options stay off this list on purpose. ``memory_path`` reads like
+        # an input but the loop appends to it, so a caller could write lines
+        # into any runtime file, the hash-chained trial ledger included.
+        # ``rd_agent=false`` selects the old genetic search, which records no
+        # trials at all.
+        "type": "factor-discovery",
+        "required": {"market_panel_path", "output_dir"},
+        "allowed": {
+            "market_panel_path", "labels_path", "output_dir",
+            "label_column", "rounds", "factors_per_round", "validation_fraction", "min_validation_tstat",
+            "fitness_sample_dates", "fitness_sample_symbols", "use_llm", "allow_network",
+        },
+        "flags": {"use_llm", "allow_network"},
+        "path_inputs": {"market_panel_path", "labels_path"},
+        "path_outputs": {"output_dir"},
+        "output_homes": ("reports/factor_discovery",),
+        "option_aliases": {"market_panel_path": "market-panel", "labels_path": "labels"},
         "control": {"allow_network"},
+        "conditional_controls": {"allow_network": "use_llm"},
+        "credential_providers": {"openai"},
     },
-    "probe-u0-star-bse": {
-        "type": "data",
-        "entrypoint": "scripts/u0_star_bse_probe.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "max_symbols"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/star_bse_probe_report.json",),
-        "control": {"allow_network"},
+    "search-factor-fusion": {
+        "type": "fusion-search",
+        "required": {"factor_panel_path", "forward_returns_path", "factor_names", "output_dir"},
+        "allowed": {
+            "factor_panel_path", "forward_returns_path", "factor_names", "output_dir",
+            "forward_column", "horizon_days", "top_k", "n_folds", "transaction_cost_bps",
+            "include_genetic", "random_controls", "single_factor_baselines",
+        },
+        "flags": {"include_genetic"},
+        "path_inputs": {"factor_panel_path", "forward_returns_path"},
+        "path_outputs": {"output_dir"},
+        "output_homes": ("reports/fusion",),
+        # `n_trials` is intentionally absent: it is derived from the enumerated
+        # search space so an operator cannot deflate their own Sharpe ratio.
+        "dual_boolean_options": {"include_genetic"},
     },
-    "benchmark-tickflow-capability": {
+    "fetch-tickflow-daily": {
         "type": "data",
-        "entrypoint": "scripts/tickflow_capability_benchmark.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h032b/tickflow_capability_benchmark.json",),
-        "control": {"allow_network"},
-    },
-    "audit-bse-identity": {
-        "type": "data",
-        "entrypoint": "scripts/u0_bse_identity.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/bse_code_mapping.parquet",
-                          "runtime/data/u0/bse_identity_audit.json"),
-        "control": {"allow_network"},
-    },
-    "audit-u0-pit-readiness": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_readiness.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/u0_strict_pit_certificate.json",
-                          "runtime/data/u0/pit_source_audit.json"),
-        "control": set(),
-    },
-    # --- tick / Level-2 / MT5 / QMT surfaces -------------------------------
-    # All read-only or acquisition-only. None of these can reach an order path:
-    # the market-data provider and the QMT execution gateway are separate
-    # modules with no shared state, enforced by an import-graph test.
-    "probe-mt5-capability": {
-        "type": "data",
-        "entrypoint": "scripts/probe_mt5_capability.py",
-        "required": set(),
-        "allowed": {"output", "dom_reads"},
+        "entrypoint": "scripts/fetch_tickflow_daily_klines.py",
+        "required": {"symbols", "start_date", "end_date", "output", "allow_network"},
+        "allowed": {"symbols", "start_date", "end_date", "output", "allow_network"},
+        "flags": {"allow_network"},
         "path_inputs": set(),
         "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/mt5/capability_matrix.json",
-                          "runtime/data/capabilities/mt5/terminal.json"),
-        "control": set(),
+        "output_homes": ("data/imported",),
+        "control": {"allow_network"},
+        "consent_only": {"allow_network"},
+        "credential_providers": {"tickflow"},
     },
-    # Read-only. On a non-Windows host this writes the full capability
-    # catalogue marked PLATFORM_UNAVAILABLE rather than an empty file, so the
-    # scope of what is unmeasured stays visible.
-    "probe-qmt-entitlements": {
+    "build-akshare-market-panel-v7": {
         "type": "data",
-        "entrypoint": "scripts/probe_qmt_entitlements.py",
-        "required": set(),
-        "allowed": {"output", "earliest", "latest"},
+        # Without ``output_root`` the command replaces the manifest of the live
+        # panel in runtime/data/v7/manifests, whatever ``output`` says.
+        "required": {"symbols", "start_date", "end_date", "output_root", "output", "allow_network"},
+        "allowed": {"symbols", "start_date", "end_date", "output_root", "output", "allow_network"},
+        "flags": {"allow_network"},
         "path_inputs": set(),
+        "path_outputs": {"output_root", "output"},
+        "output_homes": ("data/imported",),
+        "control": {"allow_network"},
+    },
+    "record-tickflow-quotes": {
+        "type": "data",
+        "entrypoint": "scripts/record_tickflow_quotes.py",
+        "required": {"symbols", "allow_network"},
+        "allowed": {"symbols", "loop_seconds", "max_iterations", "allow_network"},
+        "flags": {"allow_network"},
+        "path_inputs": set(),
+        "path_outputs": set(),
+        "fixed_outputs": ("runtime/data/v7/silver/tick_snapshots",),
+        "control": {"allow_network"},
+        "consent_only": {"allow_network"},
+        "credential_providers": {"tickflow"},
+    },
+    "data-manager-transfer": {
+        "type": "data",
+        "entrypoint": "scripts/data_manager_transfer.py",
+        "required": {"operation", "source", "output"},
+        "allowed": {"operation", "source", "output", "date_column", "symbol_column", "start_date", "end_date", "symbols"},
+        "flags": set(),
+        "path_inputs": {"source"},
         "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/qmt/entitlement_matrix.json",
-                          "runtime/data/capabilities/qmt/environment.json",
-                          "runtime/data/capabilities/qmt/st_probe.json",
-                          "runtime/data/capabilities/qmt/level2_probe.json"),
+        "output_homes": ("data/imported", "exports"),
+        "beside_output": (".manifest.json",),
         "control": set(),
-    },
-    "probe-xtdata-capability": {
-        "type": "data",
-        "entrypoint": "scripts/probe_xtdata_capability.py",
-        "required": set(),
-        "allowed": {"symbols", "output"},
-        "path_inputs": set(),
-        "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/capabilities/qmt/capability_matrix.json",
-                          "runtime/data/capabilities/qmt/runtime.json"),
-        "control": set(),
-    },
-    "probe-tick-l2-source-matrix": {
-        "type": "data",
-        "entrypoint": "scripts/probe_tick_l2_source_matrix.py",
-        "required": set(),
-        "allowed": {"symbol", "trade_date", "output", "save_events"},
-        "path_inputs": set(),
-        "path_outputs": {"output"},
-        "fixed_outputs": (
-            "runtime/data/capabilities/tick_l2/tick_l2_capability_matrix.json",
-        ),
-        "control": set(),
-    },
-    "acquire-ashare-ticks": {
-        "type": "data",
-        "entrypoint": "scripts/acquire_ashare_ticks.py",
-        "required": {"trade_date"},
-        "allowed": {"trade_date", "cohort", "symbols", "output", "report", "max_pages"},
-        "path_inputs": set(),
-        "path_outputs": {"output", "report"},
-        "fixed_outputs": ("runtime/data/market_events",),
-        "control": set(),
-        "choices": {"cohort": {"board-spread"}},
-    },
-    "export-mt5-custom-symbols": {
-        "type": "data",
-        "entrypoint": "scripts/export_mt5_custom_symbols.py",
-        "required": {"trade_date"},
-        "allowed": {"trade_date", "journal", "symbols", "output", "bar_history_days"},
-        "path_inputs": {"journal"},
-        "path_outputs": {"output"},
-        "fixed_outputs": ("runtime/data/mt5_custom_symbols/export_index.json",),
-        "control": set(),
-    },
-    "build-full-universe-gold": {
-        "type": "data",
-        # The builder that produced the certified r29 artifact (its manifest's
-        # rebuild_command). An explicit output is required so a web run never
-        # overwrites a certified directory by default.
-        "entrypoint": "scripts/build_u0_full_universe_gold.py",
-        "required": {"output"},
-        "allowed": {"output", "max_symbols", "start_date", "end_date", "adjustment",
-                    "folds", "phase", "u0_root"},
-        "path_inputs": {"u0_root"},
-        "path_outputs": {"output"},
-        "fixed_outputs": (),
-        "control": set(),
-        "choices": {"adjustment": {"none", "qfq", "hfq"},
-                    "phase": {"all", "dataset", "execution"}},
-    },
-    "report-u0-bar-readiness": {
-        "type": "data",
-        "entrypoint": "scripts/u0_bar_readiness.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/u0_bar_readiness_certificate.json",),
-        "control": set(),
-    },
-    "source-u0-pit-metadata": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_metadata.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/pit/pit_metadata_manifest.json",),
-        "control": {"allow_network"},
-    },
-    "audit-tickflow-entitlement": {
-        "type": "data",
-        "entrypoint": "scripts/u0_tickflow_entitlement.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/reports/h032c/tickflow_entitlement_audit.json",),
-        "control": {"allow_network"},
-    },
-    "report-u0-reconciliation": {
-        "type": "data",
-        "entrypoint": "scripts/u0_reconcile_universe.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/universe_reconciliation.json",),
-        "control": set(),
-    },
-    # --- A-share data foundation (canonical U0 acquisition pipeline) ---------
-    "probe-ashare-capabilities": {
-        "type": "data",
-        "entrypoint": "scripts/ashare_capability_probe.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "skip_tickflow"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/capability/provider_capability_matrix.json",
-            "runtime/data/u0/capability/provider_capability_matrix.csv",
-            "runtime/data/u0/capability/provider_capability_report.md",
-        ),
-        "control": {"allow_network"},
-    },
-    "build-u0-live-security-master": {
-        "type": "data",
-        "entrypoint": "scripts/u0_security_master.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/security_master.parquet",
-            "runtime/data/u0/security_master_manifest.json",
-        ),
-        "control": {"allow_network"},
-    },
-    "acquire-u0-daily-bars": {
-        "type": "data",
-        "entrypoint": "scripts/u0_acquire_bars.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "providers", "staging_name", "max_minutes", "limit",
-                    "boards", "symbols", "status", "shard", "order", "skip_if_in", "refetch"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/bars",),
-        "control": {"allow_network"},
-    },
-    "acquire-u0-intraday-bars": {
-        "type": "data",
-        "entrypoint": "scripts/u0_acquire_intraday.py",
-        "required": {"allow_network"},
-        "allowed": {"allow_network", "per_board", "frequency", "count", "providers",
-                    "max_minutes"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/intraday/minute_bars.parquet",
-            "runtime/data/u0/intraday/intraday_manifest.json",
-        ),
-        "control": {"allow_network"},
-    },
-    "build-u0-pit-intervals": {
-        "type": "data",
-        "entrypoint": "scripts/u0_pit_intervals.py",
-        "required": {"cmd"},
-        "allowed": {"cmd", "allow_network", "max_minutes", "limit", "start"},
-        "positional": ("cmd",),
-        "choices": {"cmd": ("calendar", "factors", "dividends", "suspension", "st")},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/pit",),
-        "control": {"allow_network"},
-    },
-    "assemble-u0-raw-panel": {
-        "type": "data",
-        "entrypoint": "scripts/u0_assemble_panel.py",
-        "required": set(),
-        "allowed": {"flush_every"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/panel/daily_bars_raw.parquet",
-            "runtime/data/u0/panel/panel_manifest.json",
-            "runtime/data/u0/panel/coverage_matrix.parquet",
-            "runtime/data/u0/panel/session_gaps.parquet",
-        ),
-        "control": set(),
-    },
-    "validate-u0-data": {
-        "type": "data",
-        "entrypoint": "scripts/u0_validate.py",
-        "required": set(),
-        "allowed": {"allow_network"},
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": (
-            "runtime/data/u0/validation/validation_report.json",
-            "runtime/data/u0/validation/validation_report.md",
-        ),
-        "control": {"allow_network"},
-    },
-    "audit-u0-adjustment-forensics": {
-        "type": "data",
-        "entrypoint": "scripts/u0_adjustment_forensics.py",
-        "required": set(),
-        "allowed": set(),
-        "path_inputs": set(),
-        "path_outputs": set(),
-        "fixed_outputs": ("runtime/data/u0/validation/adjustment_forensics.json",),
-        "control": set(),
+        "choices": {"operation": {"import", "export"}},
     },
 }
 
@@ -1022,9 +609,7 @@ class JobManager:
         self.state_path = settings.jobs_root / "jobs.json"
         self._lock = RLock()
         self._jobs: dict[str, JobRecord] = {}
-        self._processes: dict[str, subprocess.Popen] = {}
         self._cancel_requested: set[str] = set()
-        self._purged: set[str] = set()
         self._load()
 
     def submit(
@@ -1034,18 +619,12 @@ class JobManager:
         parameters: dict[str, Any],
         *,
         labels: dict[str, str] | None = None,
-        retry_of: str | None = None,
-        attempt: int = 1,
+        previous: JobRecord | None = None,
     ) -> dict[str, Any]:
         spec, normalized = self._validate(job_type, command_id, parameters)
         job_id = f"job_{uuid4().hex[:16]}"
         log_path = self.settings.jobs_root / f"{job_id}.log"
-        declared_outputs = [
-            Path(str(normalized[key]))
-            for key in spec["path_outputs"]
-            if normalized.get(key) not in (None, "")
-        ]
-        evidence_outputs = _required_output_evidence(self.settings, spec, normalized)
+        outputs = _required_output_evidence(self.settings, spec, normalized)
         record = JobRecord(
             id=job_id,
             type=job_type,
@@ -1054,25 +633,18 @@ class JobManager:
             createdAt=_now(),
             message="queued",
             logPath=project_relative(self.settings, log_path),
-            outputPaths=[
-                project_relative(self.settings, path) for path in declared_outputs
-            ],
-            ownedOutputPaths=[
-                project_relative(self.settings, path)
-                for path in declared_outputs
-                if not path.exists()
-            ],
+            outputPaths=outputs,
             parameters=dict(normalized),
             labels=dict(labels or {}),
-            retryOf=retry_of,
-            attempt=attempt,
-            outputEvidenceBaseline=_output_evidence_snapshot(
-                self.settings,
-                evidence_outputs,
-            ),
+            retryOf=_chain(previous) if previous else None,
+            attempt=previous.attempt + 1 if previous else 1,
+            outputEvidenceBaseline=_output_evidence_snapshot(self.settings, outputs),
             statusPath=project_relative(self.settings, self.settings.jobs_root / f"{job_id}.status.json"),
         )
         with self._lock:
+            # Checked and registered in one step: a double click must not start
+            # two jobs that write to the same place.
+            self._refuse_overwrite(spec, normalized, previous)
             self._jobs[job_id] = record
             self._persist()
         self._emit(record)
@@ -1109,34 +681,17 @@ class JobManager:
                     f"job {job_id} predates parameter capture and cannot be replayed; "
                     "resubmit it from the page that created it"
                 )
-            source = record
-            root = source.retryOf or source.id
-            attempt = source.attempt + 1
-            parameters = dict(source.parameters)
-            labels = dict(source.labels)
-            job_type, command_id = source.type, source.commandId
-        return self.submit(
-            job_type,
-            command_id,
-            parameters,
-            labels=labels,
-            retry_of=root,
-            attempt=attempt,
-        )
+        return self.submit(record.type, record.commandId, dict(record.parameters), labels=record.labels, previous=record)
 
     def validate(self, job_type: str, command_id: str, parameters: dict[str, Any]) -> dict[str, Any]:
-        spec, _ = self._validate(job_type, command_id, parameters)
+        spec, normalized = self._validate(job_type, command_id, parameters)
+        self._refuse_overwrite(spec, normalized, None)
         outputs = _required_output_evidence(self.settings, spec, parameters)
         warnings = ["GPU availability is checked by the training process"] if parameters.get("require_gpu") else []
         if command_id == "synthesize-factors-v7":
             warnings.append("Factor discovery writes research candidates only; registration and training remain separate human-gated steps")
             if parameters.get("use_llm"):
                 warnings.append("LLM network execution is armed for this research job")
-        if command_id == "evaluate-factor-library-v7":
-            warnings.extend([
-                "Every materialised factor is evaluated from PIT-labelled data; the registry is not mutated",
-                "Selection is frozen on an early calibration window; later dates remain an untouched holdout",
-            ])
         if command_id == "run-full-real-training-v7":
             warnings.extend([
                 "End-to-end strategy pipeline remains research/paper only; no live order route is enabled",
@@ -1169,11 +724,6 @@ class JobManager:
         spec = COMMANDS.get(command_id)
         if spec is None or spec["type"] != job_type:
             raise ValueError(f"command {command_id!r} is not allowed for {job_type}")
-        if command_id == "train-v8-deep" and parameters.get("require_gpu") is not True:
-            raise ValueError(
-                "train-v8-deep requires require_gpu=true; CPU fallback is disabled "
-                "for governed workstation training"
-            )
         unknown = set(parameters) - set(spec["allowed"])
         if unknown:
             raise ValueError(f"unsupported parameters: {sorted(unknown)}")
@@ -1193,18 +743,40 @@ class JobManager:
             required = trigger_key is None or parameters.get(trigger_key) is True
             if required and parameters.get(control_key) is not True:
                 raise ValueError(f"{control_key} must be explicitly confirmed")
-        for group in spec.get("required_any", ()):
-            if not any(parameters.get(key) not in (None, "", []) for key in group):
-                raise ValueError(f"one of {sorted(group)} is required")
-        if command_id == "build-market-panel-v7":
-            from quantagent.data.providers.qlib_provider import validate_qlib_raw_contract
-
-            raw_amount_field, volume_scale_to_shares = validate_qlib_raw_contract(
-                parameters.get("raw_amount_field"), parameters.get("volume_scale_to_shares"),
-            )
-            parameters = {**parameters, "raw_amount_field": raw_amount_field, "volume_scale_to_shares": volume_scale_to_shares}
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
+
+    def _refuse_overwrite(self, spec: dict[str, Any], parameters: dict[str, Any], previous: JobRecord | None) -> None:
+        """The commands replace whatever is at their output without asking, so the place has to be free."""
+        for path in _own_outputs(self.settings, spec, parameters):
+            obstacle = self._obstacle(path, previous)
+            if obstacle:
+                raise ValueError(obstacle)
+
+    def _obstacle(self, path: str, owner: JobRecord | None) -> str | None:
+        """Why ``path`` may not be written, replaced or deleted, or None.
+
+        The one rule for a new job, a retry and a deletion. A place belongs to the
+        last job sent there, for as long as it holds exactly what that job left.
+        """
+        with self._lock:
+            jobs = list(self._jobs.values())
+        for job in jobs:
+            if owner and (job is owner or (_chain(job) == _chain(owner) and job.attempt < owner.attempt)):
+                continue
+            taken = next((other for other in job.outputPaths if overlaps(Path(path), Path(other))), None)
+            if taken and job.status not in TERMINAL_STATUSES:
+                return f"任务 {job.id} 正在写 {taken}，等它结束再试。"
+            if taken:
+                return f"{taken} 是任务 {job.id} 的结果，这里不会动它。"
+        location, _, _ = _declared_output_path(self.settings, path)
+        if not _has_content(location):
+            return None
+        if owner is None:
+            return f"{path} 已经有内容，任务不会覆盖它。请换一个新的输出位置。"
+        if (owner.outputsAtEnd or {}).get(path) != _output_evidence_snapshot(self.settings, [path])[path]:
+            return f"{path} 和任务结束时留下的不一样，或者当时没有记录，所以这里不会动它。确实不要了，请到服务器上删除。"
+        return None
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1218,7 +790,6 @@ class JobManager:
             record = self._jobs.get(job_id)
             return self._public(record) if record else None
 
-
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             record = self._jobs.get(job_id)
@@ -1226,9 +797,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status in TERMINAL_STATUSES:
                 raise ValueError(f"job {job_id} already finished with status {record.status}")
-            self._cancel_requested.add(job_id)
+            target = _live_process(record) if record.pid else None
             was_paused = record.status == "paused"
-            target = record.workerPid or record.pid
+            self._cancel_requested.add(job_id)
             if target is None:
                 record.status = "cancelled"
                 record.message = "cancelled before process start"
@@ -1240,7 +811,10 @@ class JobManager:
             public = self._public(record)
         self._emit(record)
         if target is not None:
-            terminate_tree(target, was_paused=was_paused)
+            try:
+                terminate_tree(*target, was_paused=was_paused)
+            except ProcessLookupError:
+                pass  # it ended by itself in the meantime
         return public
 
     def pause(self, job_id: str) -> dict[str, Any]:
@@ -1257,11 +831,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status != "running":
                 raise ValueError(f"job {job_id} is {record.status}, only a running job can be paused")
-            target = record.workerPid or record.pid
-            if target is None:
-                raise ValueError(f"job {job_id} has no live process to pause")
+            target = _live_process(record)
             try:
-                signal_tree(target, signal.SIGSTOP)
+                signal_tree(*target, signal.SIGSTOP)
             except OSError as exc:
                 raise ValueError(f"could not pause job {job_id}: {exc}") from exc
             record.status = "paused"
@@ -1279,11 +851,9 @@ class JobManager:
                 raise KeyError(job_id)
             if record.status != "paused":
                 raise ValueError(f"job {job_id} is {record.status}, only a paused job can be resumed")
-            target = record.workerPid or record.pid
-            if target is None:
-                raise ValueError(f"job {job_id} has no live process to resume")
+            target = _live_process(record)
             try:
-                signal_tree(target, signal.SIGCONT)
+                signal_tree(*target, signal.SIGCONT)
             except OSError as exc:
                 raise ValueError(f"could not resume job {job_id}: {exc}") from exc
             record.status = "running"
@@ -1294,59 +864,52 @@ class JobManager:
         return public
 
     def purge(self, job_id: str, *, delete_outputs: bool = False) -> dict[str, Any]:
-        """Stop a job and remove its operational trace and owned outputs."""
-
+        """Take a finished job off the list, with its log and, when asked, what it wrote."""
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None:
                 raise KeyError(job_id)
-            process = self._processes.pop(job_id, None)
-            was_paused = record.status == "paused"
-            target = record.workerPid or record.pid
-            owned_outputs = list(record.ownedOutputPaths)
-            self._cancel_requested.add(job_id)
-            self._purged.add(job_id)
-            self._jobs.pop(job_id, None)
+            self._require_ended(record)
+            removed = self.delete_outputs([job_id]) if delete_outputs else []
+            del self._jobs[job_id]
             self._persist()
-        if target is not None:
-            # Same trap as cancel: a suspended process ignores SIGTERM until it
-            # is continued, and purge would then block waiting for it.
-            terminate_tree(target, was_paused=was_paused)
-        if process is not None:
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-        log_path = self.settings.jobs_root / f"{job_id}.log"
-        log_path.unlink(missing_ok=True)
-        (self.settings.jobs_root / f"{job_id}.status.json").unlink(missing_ok=True)
-        removed_outputs: list[str] = []
-        output_errors: list[str] = []
-        if delete_outputs:
-            for value in owned_outputs:
+        for ending in ("log", "status.json"):
+            (self.settings.jobs_root / f"{job_id}.{ending}").unlink(missing_ok=True)
+        return {"id": job_id, "status": "purged", "removedOutputs": removed}
+
+    def delete_outputs(self, job_ids: list[str]) -> list[str]:
+        """Delete what these finished jobs wrote: all of it, or nothing and the reason.
+
+        The lock is held throughout, so no retry can start in a place being cleared.
+        """
+        with self._lock:
+            paths: list[str] = []
+            for job_id in job_ids:
+                record = self._jobs.get(job_id)
+                if record is None:
+                    raise ValueError(f"任务 {job_id} 的记录已经不在，没法确认它写出的文件有没有变过，所以不会删除。")
+                self._require_ended(record)
+                for path in _placed(record):
+                    obstacle = self._obstacle(path, record)
+                    if obstacle:
+                        raise ValueError(obstacle)
+                    paths.append(path)
+            removed = []
+            for path in paths:
+                location, _, _ = _declared_output_path(self.settings, path)
+                if not location.exists():
+                    continue
                 try:
-                    path = safe_project_path(self.settings, value)
-                    runtime = self.settings.runtime_root.resolve()
-                    resolved = path.resolve()
-                    if resolved == runtime or runtime not in resolved.parents:
-                        raise ValueError("owned output is outside the bounded Runtime subtree")
-                    if path.is_dir():
-                        shutil.rmtree(path)
-                    else:
-                        path.unlink(missing_ok=True)
-                    removed_outputs.append(value)
-                except (OSError, ValueError) as exc:
-                    output_errors.append(f"{value}: {exc}")
-        return {
-            "id": job_id,
-            "status": "purged",
-            "traceRemoved": True,
-            "outputsRemoved": bool(delete_outputs and not output_errors),
-            "removedOutputs": removed_outputs,
-            "outputErrors": output_errors,
-            "sharedOutputsPreserved": True,
-        }
+                    shutil.rmtree(location) if location.is_dir() else location.unlink()
+                except OSError as exc:
+                    raise ValueError(f"{path} 没有全部删掉：{exc}") from exc
+                removed.append(path)
+            return removed
+
+    @staticmethod
+    def _require_ended(record: JobRecord) -> None:
+        if record.status not in TERMINAL_STATUSES:
+            raise ValueError("任务还没有结束，请先停止它。")
 
     def logs(self, job_id: str, limit: int = 500) -> list[str]:
         with self._lock:
@@ -1356,40 +919,34 @@ class JobManager:
         path = safe_project_path(self.settings, record.logPath)
         if not path.exists():
             return []
-        from services.quant_api.runtime_indexer.parsers import parse_log
+        return tail_lines(path, max(1, limit))
 
-        return list(parse_log(path, limit).get("data") or [])
+    def stream(self, job_id: str, position: int = 0) -> Iterator[str]:
+        """Server-sent events until the job ends: its log from ``position`` on, and its status.
 
-    def stream(self, job_id: str) -> Iterator[str]:
-        position = 0
-        pending = ""
+        The id of a line is the position after it. A browser that lost the connection
+        sends back the last one, and gets what it missed instead of the whole log.
+        """
         path = self.settings.jobs_root / f"{job_id}.log"
         while True:
             record = self.get(job_id)
             if record is None:
                 yield f"event: error\ndata: {json.dumps({'message': 'job not found'})}\n\n"
                 return
+            terminal = record["terminal"]
             if path.exists():
-                with path.open("r", encoding="utf-8", errors="replace") as handle:
+                with path.open("rb") as handle:
                     handle.seek(position)
                     chunk = handle.read()
-                    position = handle.tell()
-                text = pending + chunk
-                lines = text.splitlines(keepends=True)
-                pending = ""
-                if lines and not lines[-1].endswith(("\n", "\r")):
-                    pending = lines.pop()
-                for line in lines:
-                    yield f"event: log\ndata: {json.dumps({'line': line.rstrip()}, ensure_ascii=False)}\n\n"
-            terminal = record["status"] in TERMINAL_STATUSES
-            if terminal and pending:
-                yield f"event: log\ndata: {json.dumps({'line': pending}, ensure_ascii=False)}\n\n"
-                pending = ""
+                for line in chunk.splitlines(keepends=True):
+                    if not terminal and not line.endswith((b"\n", b"\r")):
+                        break  # still being written
+                    position += len(line)
+                    text = json.dumps({"line": line.decode("utf-8", errors="replace").rstrip()}, ensure_ascii=False)
+                    yield f"id: {position}\nevent: log\ndata: {text}\n\n"
             yield f"event: status\ndata: {json.dumps(record, ensure_ascii=False)}\n\n"
             if terminal:
                 return
-            import time
-
             time.sleep(1.0)
 
     def _run(
@@ -1409,39 +966,7 @@ class JobManager:
         # window where an operator could see "running" and have pause rejected
         # for having no process to signal.
         self._update(job_id, status="starting", startedAt=_now(), progress=0.0, message="starting")
-        entrypoint = spec.get("entrypoint")
-        command = (
-            [sys.executable, str(self.settings.project_root / entrypoint)]
-            if entrypoint
-            else [sys.executable, "-m", "quantagent.cli", command_id]
-        )
-        # positional subcommands (e.g. `u0_full_universe_backfill.py fetch`) are
-        # fixed by the allowlist, never taken from user input.
-        command.extend(spec.get("fixed_args", ()))
-        # A parameter named in `positional` is passed as a bare argument, but only
-        # after being matched against the command's declared choices — a caller
-        # can never smuggle an arbitrary token into the argv this way.
-        positional = spec.get("positional", ())
-        for key in positional:
-            value = parameters.get(key)
-            choices = spec.get("choices", {}).get(key)
-            if value is None or (choices and str(value) not in choices):
-                raise ValueError(f"parameter {key} must be one of {sorted(choices or [])}")
-            command.append(str(value))
-        for key, value in parameters.items():
-            if value is None or key in positional:
-                continue
-            option_name = spec.get("option_aliases", {}).get(key, key.replace("_", "-"))
-            option = f"--{option_name}"
-            if isinstance(value, bool):
-                if value:
-                    command.append(option)
-                elif key in spec.get("dual_boolean_options", set()):
-                    command.append(f"--no-{option_name}")
-                continue
-            if isinstance(value, list):
-                value = ",".join(str(item) for item in value)
-            command.extend([option, str(value)])
+        command = command_line(self.settings.project_root, command_id, spec, parameters)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         status_path = self.settings.jobs_root / f"{job_id}.status.json"
         status_path.unlink(missing_ok=True)
@@ -1482,7 +1007,9 @@ class JobManager:
                 handle.write(f"$ {' '.join(command)}\n")
                 handle.flush()
                 with self._lock:
-                    if job_id in self._purged or job_id not in self._jobs:
+                    # In one step with a cancellation: either it came first and
+                    # nothing starts, or it will find this process to stop.
+                    if job_id not in self._jobs or job_id in self._cancel_requested:
                         return
                     process = subprocess.Popen(
                         supervised,
@@ -1495,13 +1022,10 @@ class JobManager:
                         # does not take a multi-hour training down with it.
                         start_new_session=True,
                     )
-                    self._processes[job_id] = process
-                    cancel_requested = job_id in self._cancel_requested
+                    record.pid = process.pid
+                    record.processStartTicks = process_start_ticks(process.pid)
+                    record.status = "running"
         except OSError as exc:
-            with self._lock:
-                purged = job_id in self._purged
-            if purged:
-                return
             self._update(
                 job_id, status="failed", finishedAt=_now(), message="failed to start",
                 error=str(exc),
@@ -1518,17 +1042,7 @@ class JobManager:
             )
             return
 
-        self._update(
-            job_id,
-            status="running",
-            message="running",
-            pid=process.pid,
-            processStartTicks=process_start_ticks(process.pid),
-            statusPath=project_relative(self.settings, status_path),
-            lastOutputAt=_now(),
-        )
-        if cancel_requested:
-            terminate_tree(process.pid, was_paused=False)
+        self._update(job_id, message="running", lastOutputAt=_now())
         self._supervise(
             job_id,
             process=process,
@@ -1562,38 +1076,33 @@ class JobManager:
         position = 0
         next_sample = 0.0
         worker_pid: int | None = None
+        worker_ticks: int | None = None
         while True:
-            with self._lock:
-                if job_id in self._purged or job_id not in self._jobs:
-                    return
+            # Asked first, so that what the supervisor wrote before it ended is read below.
+            ended = not process_is_alive(pid, start_ticks) if process is None else process.poll() is not None
             if worker_pid is None:
                 worker_pid = self._read_worker_pid(status_path)
                 if worker_pid is not None:
-                    self._update(
-                        job_id,
-                        workerPid=worker_pid,
-                        workerStartTicks=process_start_ticks(worker_pid),
-                    )
+                    worker_ticks = process_start_ticks(worker_pid)
+                    self._update(job_id, workerPid=worker_pid, workerStartTicks=worker_ticks)
             position = self._drain_log(job_id, log_path, position)
             monotonic = time.monotonic()
             if monotonic >= next_sample:
                 next_sample = monotonic + RESOURCE_SAMPLE_SECONDS
                 self._sample_resources(job_id, worker_pid or pid or (process.pid if process else None))
-            if process is not None:
-                if process.poll() is not None:
+            if ended:
+                if worker_pid == pid or not process_is_alive(worker_pid, worker_ticks):
                     break
-            elif not process_is_alive(pid, start_ticks):
-                break
+                # Only the supervisor was killed. The job is the command it started: follow
+                # that one, whose exit code nobody will see.
+                process, pid, start_ticks = None, worker_pid, worker_ticks
+                self._update(job_id, adopted=True, message=ORPHAN_MESSAGE)
             time.sleep(POLL_SECONDS)
 
         # A final drain: the last lines are usually the ones that explain the end.
         position = self._drain_log(job_id, log_path, position)
         with self._lock:
-            self._processes.pop(job_id, None)
             cancelled = job_id in self._cancel_requested
-            purged = job_id in self._purged
-        if purged:
-            return
         exit_code, observed = self._resolve_exit_code(process, status_path)
         self._finalize(
             job_id,
@@ -1717,10 +1226,12 @@ class JobManager:
         log_path: Path,
         spec: dict[str, Any],
         parameters: dict[str, Any],
+        end_seen: bool = True,
     ) -> None:
-        outputs = _required_output_evidence(self.settings, spec, parameters)
         with self._lock:
             record = self._jobs.get(job_id)
+            if record and end_seen:
+                record.outputsAtEnd = _output_evidence_snapshot(self.settings, _placed(record))
             stages = list(record.stages) if record else []
             verdict = dict(record.verdict) if record and record.verdict else None
             output_baseline = dict(record.outputEvidenceBaseline) if record else {}
@@ -1732,7 +1243,7 @@ class JobManager:
         if cancelled:
             self._update(
                 job_id, status="cancelled", finishedAt=_now(), stages=stages,
-                message="cancelled by operator", outputPaths=outputs,
+                message=CANCELLED_MESSAGE,
                 exitCode=exit_code, exitStatusObserved=exit_observed,
             )
             return
@@ -1769,7 +1280,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             baseline_keys: list[str] = []
@@ -1810,7 +1320,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             stale_outputs = (
@@ -1848,7 +1357,6 @@ class JobManager:
                     failure=failure.to_dict(),
                     exitCode=0,
                     exitStatusObserved=exit_observed,
-                    outputPaths=outputs,
                 )
                 return
             if self.on_success is not None:
@@ -1858,49 +1366,26 @@ class JobManager:
                     pass
             self._update(
                 job_id, status="succeeded", finishedAt=_now(), progress=1.0, stages=stages,
-                message="completed; runtime catalog invalidated", outputPaths=outputs,
+                message="completed; runtime catalog invalidated",
                 exitCode=0, exitStatusObserved=exit_observed, failure=None,
             )
             return
-        if exit_code == CONFIGURATION_BLOCKED_EXIT_CODE:
-            # Nothing was measured: the configuration could not answer its own
-            # question. Filing this as "rejected" would imply a hypothesis was
-            # tested and refused, and filing it as "failed" would imply a bug.
-            self._update(
-                job_id, status="blocked", finishedAt=_now(), progress=1.0, stages=stages,
-                message=(verdict or {}).get("title") or "配置无法执行该研究协议",
-                outputPaths=outputs, exitCode=exit_code, exitStatusObserved=exit_observed,
-                verdict=verdict or {
-                    "verdict": "blocked",
-                    "title": "配置无法执行该研究协议",
-                    "reasons": (verdict or {}).get("reasons") or [],
-                },
-                failure=None,
-            )
-            return
-        if exit_code == RESEARCH_REJECTED_EXIT_CODE:
-            # A pre-registered gate refused the candidate. The run itself
-            # completed: its evidence is intact and worth reading.
+        lines = _read_tail(log_path, 400)
+        verdict = verdict or _own_verdict(lines)
+        # The exit code decides. Where nobody saw it, the run's own word does.
+        conclusion = _VERDICT_BY_EXIT_CODE.get(exit_code) if exit_observed else (verdict or {}).get("verdict")
+        if conclusion is not None:
             if self.on_success is not None:
                 try:
                     self.on_success()
                 except Exception:
                     pass
-            reasons = (verdict or {}).get("reasons") or []
             self._update(
-                job_id, status="rejected", finishedAt=_now(), progress=1.0, stages=stages,
-                message=(verdict or {}).get("title") or "研究闸门否决了该候选",
-                outputPaths=outputs, exitCode=exit_code, exitStatusObserved=exit_observed,
-                verdict=verdict or {
-                    "verdict": "rejected",
-                    "title": "研究闸门否决了该候选",
-                    "reasons": reasons,
-                },
-                failure=None,
+                job_id, finishedAt=_now(), stages=stages,
+                exitCode=exit_code, exitStatusObserved=exit_observed, **_concluded(conclusion, verdict),
             )
             return
 
-        lines = _read_tail(log_path, 400)
         if not exit_observed:
             failure = JobFailure(
                 code="exit_status_unknown",
@@ -1909,7 +1394,7 @@ class JobManager:
                     "进程在本 API 进程之外结束，没有留下退出码。"
                     "下方日志尾部是它最后写出的内容。"
                 ),
-                remediation="根据日志判断是否已完成；需要时用相同参数重试。",
+                remediation="根据日志判断是否已完成；要重跑，请回到原来的页面重新开始。",
                 retryable=True,
                 log_tail=lines[-40:],
                 exit_code=None,
@@ -1926,15 +1411,10 @@ class JobManager:
             failure=failure.to_dict(),
             exitCode=exit_code,
             exitStatusObserved=exit_observed,
-            outputPaths=outputs,
         )
 
     def _process_environment(self, spec: dict[str, Any]) -> dict[str, str]:
-        environment = {
-            name: value
-            for name, value in os.environ.items()
-            if name not in CREDENTIAL_VARIABLES
-        }
+        environment = {name: value for name, value in os.environ.items() if not holds_secret(name)}
         providers = set(spec.get("credential_providers", set()))
         if providers and self.connection_environment is not None:
             environment.update(self.connection_environment(providers))
@@ -1945,10 +1425,13 @@ class JobManager:
         for key, value in parameters.items():
             if value is None:
                 normalized[key] = None
-                continue
-            if isinstance(value, str) and ("\x00" in value or "\n" in value or "\r" in value):
-                raise ValueError(f"invalid control character in {key}")
-            if key in spec["path_inputs"] | spec["path_outputs"]:
+            elif key in spec["flags"]:
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} must be true or false")
+                normalized[key] = value
+            elif key in spec["path_inputs"] | spec["path_outputs"]:
+                if not isinstance(value, str) or any(character in value for character in "\x00\n\r"):
+                    raise ValueError(f"{key} must be one path")
                 if key in spec["path_outputs"]:
                     path, _, has_symlink = _declared_output_path(
                         self.settings, str(value)
@@ -1956,23 +1439,33 @@ class JobManager:
                     if has_symlink:
                         raise ValueError(f"output path cannot be a symlink: {key}")
                     runtime = Path(os.path.abspath(self.settings.runtime_root))
-                    if path != runtime and runtime not in path.parents:
-                        raise ValueError(f"output path must be inside runtime: {key}")
+                    if not any(runtime / home in path.parents for home in spec["output_homes"]):
+                        homes = " 或 ".join(f"runtime/{home}" for home in spec["output_homes"])
+                        raise ValueError(f"这个任务的结果只能放在 {homes} 里的新位置。")
+                    if any(len(os.fsencode(part)) > MAX_NAME_BYTES for part in path.parts):
+                        raise ValueError("输出位置的名字太长，请换一个短一些的。")
                 else:
-                    path = safe_project_path(self.settings, str(value))
+                    path = input_path(self.settings, value)
                     if not path.exists():
                         raise ValueError(f"input path does not exist: {key}")
+                    if key == "symbols_file" and not stock_codes(None, path):
+                        raise ValueError("股票清单里没有代码。")
                 normalized[key] = str(path)
             else:
-                if isinstance(value, str) and not re.fullmatch(r"[\w.,:+/ -]*", value):
-                    raise ValueError(f"unsupported characters in {key}")
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+                        raise ValueError(f"{key} takes text or numbers")
+                    if not re.fullmatch(r"[\w.,:+/ -]*", str(item)):
+                        raise ValueError(f"unsupported characters in {key}")
+                if key == "symbols" and not stock_codes(",".join(map(str, value)) if isinstance(value, list) else str(value)):
+                    raise ValueError("没有股票代码。")
                 normalized[key] = value
         return normalized
 
     def _update(self, job_id: str, **changes: Any) -> None:
         with self._lock:
             record = self._jobs.get(job_id)
-            if record is None or job_id in self._purged:
+            if record is None:
                 return
             for key, value in changes.items():
                 setattr(record, key, value)
@@ -2034,6 +1527,9 @@ class JobManager:
         status = _read_json(status_path)
         exit_code = status.get("exitCode") if isinstance(status, dict) else None
         state = status.get("state") if isinstance(status, dict) else None
+        cancelled = record.status == "cancelling"
+        if cancelled:
+            self._cancel_requested.add(job_id)
 
         if state in {"exited", "start_failed"} and isinstance(exit_code, int):
             record.status = "running"  # so _finalize's transition is meaningful
@@ -2043,10 +1539,11 @@ class JobManager:
                 kwargs={
                     "exit_code": exit_code,
                     "exit_observed": True,
-                    "cancelled": False,
+                    "cancelled": cancelled,
                     "log_path": log_path,
                     "spec": spec,
                     "parameters": record.parameters,
+                    "end_seen": False,
                 },
                 daemon=True,
             ).start()
@@ -2069,7 +1566,7 @@ class JobManager:
             record.message = (
                 "已在服务重启后重新接管该进程"
                 if follow_pid == record.pid
-                else "监督进程已消失，但训练进程仍在运行，已直接接管"
+                else ORPHAN_MESSAGE
             )
             Thread(
                 target=self._supervise,
@@ -2087,28 +1584,14 @@ class JobManager:
             ).start()
             return
 
+        if cancelled:
+            record.status, record.finishedAt, record.message = "cancelled", _now(), CANCELLED_MESSAGE
+            return
         lines = _read_tail(log_path, 400)
-        verdict_line = next(
-            (
-                line
-                for line in reversed(lines)
-                if '"verdict"' in line
-                and any(f'"{name}"' in line for name in TERMINAL_VERDICTS)
-            ),
-            None,
-        )
-        if verdict_line is not None:
-            event = _parse_event_line(verdict_line)
-            verdict = (event or {}).get("payload") or {}
-            # A run that recorded its own conclusion keeps it across an API
-            # restart; recovering it as a generic failure would discard both the
-            # verdict and the evidence behind it.
-            record.status = "blocked" if verdict.get("verdict") == "blocked" else "rejected"
-            record.verdict = verdict or None
-            record.progress = 1.0
-            record.message = verdict.get("title") or (
-                "配置无法执行该研究协议" if record.status == "blocked" else "研究闸门否决了该候选"
-            )
+        verdict = _own_verdict(lines)
+        if verdict is not None:
+            for name, value in _concluded(verdict["verdict"], verdict).items():
+                setattr(record, name, value)
             record.finishedAt = record.finishedAt or _now()
             return
 
@@ -2121,7 +1604,7 @@ class JobManager:
                 "API 重启时该任务仍在运行，重启后进程已消失且没有留下退出码，"
                 "因此无法断定它是完成还是中断。"
             ),
-            remediation="查看日志尾部与输出目录判断进度；需要时用相同参数重试。",
+            remediation="查看日志尾部与输出目录判断进度；要重跑，请回到原来的页面重新开始。",
             retryable=True,
             log_tail=lines[-40:],
             exit_code=None,
@@ -2149,17 +1632,22 @@ class JobManager:
             temp.unlink(missing_ok=True)
             raise
 
-    @staticmethod
-    def _public(record: JobRecord) -> dict[str, Any]:
+    def _public(self, record: JobRecord) -> dict[str, Any]:
         data = asdict(record)
-        data.pop("logPath", None)
-        data.pop("ownedOutputPaths", None)
-        data.pop("outputEvidenceBaseline", None)
-        data.pop("processStartTicks", None)
-        data.pop("statusPath", None)
+        for private in ("logPath", "outputEvidenceBaseline", "outputsAtEnd", "processStartTicks", "statusPath"):
+            data.pop(private)
         data["terminal"] = record.status in TERMINAL_STATUSES
         data["elapsedSeconds"] = _elapsed_seconds(record)
-        data["canRetry"] = bool(record.status in RETRYABLE_STATUSES and record.parameters)
+        # A first answer for the buttons. Asking for either compares the files.
+        with self._lock:
+            latest = not any(_chain(job) == _chain(record) and job.attempt > record.attempt for job in self._jobs.values())
+        seen = record.outputsAtEnd is not None
+        data["canRetry"] = bool(
+            latest and record.status in RETRYABLE_STATUSES and record.parameters and record.commandId in COMMANDS
+            and (seen or not any(_has_content(_declared_output_path(self.settings, path)[0]) for path in _placed(record)))
+        )
+        data["canDeleteOutputs"] = latest and seen and any(
+            state["kind"] in ("file", "directory") for state in record.outputsAtEnd.values())
         return data
 
 
@@ -2240,7 +1728,7 @@ def _parse_event_line(line: str) -> dict[str, Any] | None:
         return None
 
     event: dict[str, Any] = {"progress": None, "stage": None, "message": None}
-    if payload.get("verdict") in TERMINAL_VERDICTS:
+    if str(payload.get("verdict")) in TERMINAL_VERDICTS:
         event["verdict"] = payload["verdict"]
         event["payload"] = payload
     value = payload.get("progress")
@@ -2261,20 +1749,22 @@ def _parse_event_line(line: str) -> dict[str, Any] | None:
         event["stage"] = payload["stage"]
     if isinstance(payload.get("message"), str):
         event["message"] = payload["message"]
-    if event["progress"] is None and event["stage"] is None and event["message"] is None:
-        return None
-    return event
+    return event if any(value is not None for value in event.values()) else None
 
 
-    value = payload.get("progress")
-    if isinstance(value, (int, float)):
-        return min(0.99, max(0.0, float(value)))
-    for current_key, total_key in (
-        ("batch", "total_batches"),
-        ("iteration", "total_iterations"),
-        ("rows_written", "total_rows"),
-    ):
-        current, total = payload.get(current_key), payload.get(total_key)
-        if isinstance(current, (int, float)) and isinstance(total, (int, float)) and total > 0:
-            return min(0.99, max(0.0, float(current) / float(total)))
-    return None
+def _own_verdict(lines: list[str]) -> dict[str, Any] | None:
+    """What a run printed as its own conclusion, if it came that far."""
+    events = (_parse_event_line(line) for line in reversed(lines))
+    return next((event["payload"] for event in events if event and "payload" in event), None)
+
+
+def _concluded(conclusion: str, verdict: dict[str, Any] | None) -> dict[str, Any]:
+    """The fields of a run that ended itself, which is no failure.
+
+    ``blocked``: the configuration could not answer its own question, and nothing
+    was measured. ``rejected``: a pre-registered gate refused the candidate, and the
+    evidence is intact.
+    """
+    title = "配置无法执行该研究协议" if conclusion == "blocked" else "研究闸门否决了该候选"
+    verdict = verdict or {"verdict": conclusion, "title": title, "reasons": []}
+    return {"status": conclusion, "verdict": verdict, "message": verdict.get("title") or title, "progress": 1.0, "failure": None}

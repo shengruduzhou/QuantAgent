@@ -19,13 +19,13 @@ async def main() -> int:
     transport = httpx.ASGITransport(app=app)
     checks = [
         "/health",
-        "/api/system/overview",
+        "/api/operations/health",
         "/api/backtests",
-        "/api/factors?query=alpha016",
+        "/api/factors",
         "/api/models",
-        "/api/selection/runs",
-        "/api/risk/overview",
-        "/api/do-t/sources",
+        "/api/strategies/runs",
+        "/api/risk/rules",
+        "/api/governance/status",
     ]
     results = []
     async with httpx.AsyncClient(

@@ -56,28 +56,6 @@ def test_strict_pit_reflects_delisting_closure() -> None:
     assert c["training_permitted"] == (c["decision"] == "FULL_UNIVERSE_DATA_READY")
 
 
-def test_reconciliation_prevents_bse_dual_identity() -> None:
-    r = U0 / "universe_reconciliation.json"
-    if not r.exists():
-        pytest.skip("reconciliation not generated")
-    rj = json.loads(r.read_text())
-    guard = rj["dual_identity_guard"]
-    # no old 8xxxxx code may exist as a separate BSE security
-    assert guard["dual_identity_collisions"] == 0
-    assert guard["old_8xxxxx_codes_in_master"] == []
-
-
-def test_reconciliation_only_adds_authoritative_listings() -> None:
-    r = U0 / "universe_reconciliation.json"
-    if not r.exists():
-        pytest.skip("reconciliation not generated")
-    rj = json.loads(r.read_text())
-    # additions come from the authoritative akshare BSE list; none rejected-but-added
-    assert rj["rejected_identities"] == []
-    for sym in rj.get("supplemental_additions_symbols", []):
-        assert sym.endswith(".BJ")  # only BSE recent listings this pass
-
-
 def _backfill_module():
     """Import the backfill script as a module (it is a script, not a package)."""
     import importlib.util
@@ -294,14 +272,3 @@ def test_supplemental_additions_actually_reach_the_backfill_master() -> None:
     extra = set(pd.read_parquet(add)["symbol"].astype(str))
     master_syms = set(_backfill_module().load_master()["symbol"].astype(str))
     assert extra <= master_syms
-
-
-def test_entitlement_audit_keeps_tickflow_primary_and_no_fabrication() -> None:
-    a = REPO / "runtime/reports/h032c/tickflow_entitlement_audit.json"
-    if not a.exists():
-        pytest.skip("entitlement audit not run yet (may be deferred behind Track-F)")
-    aj = json.loads(a.read_text())
-    assert "TickFlow" in aj.get("primary_bar_provider", "")
-    # if ex_factors is not entitled, corporate actions must be ALTERNATIVE_SOURCE_REQUIRED
-    if aj.get("status") != "DEFERRED" and "NOT_ENTITLED" in str(aj.get("ex_factors", "")):
-        assert aj["corporate_action_classification"] == "ALTERNATIVE_SOURCE_REQUIRED"

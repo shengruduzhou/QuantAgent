@@ -1,239 +1,29 @@
-/* Decision council — role-scoped verdicts with visible evidence. */
+/* Eleven roles as compact rows: who, verdict, why, and the evidence on demand. */
+.vnext-shell .council-roles { margin: 0; padding: 0; list-style: none; }
 
-.vnext-shell .council-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--vnx-space-4);
-  padding: var(--vnx-space-4);
-}
-
-.vnext-shell .council-findings {
-  display: flex;
-  flex-direction: column;
-  gap: var(--vnx-space-3);
-}
-
-.vnext-shell .council-company-flow {
+.vnext-shell .council-role {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--vnx-space-2);
-  margin: 0 0 var(--vnx-space-3);
-  padding: 0;
-  list-style: none;
-}
-
-.vnext-shell .council-company-flow li {
-  position: relative;
-  min-width: 0;
-  padding: var(--vnx-space-3);
-  border: 1px solid var(--vnx-line-soft);
-  border-radius: var(--vnx-radius-sm);
-  background: var(--vnx-surface-2);
-}
-
-.vnext-shell .council-company-flow li > strong {
-  display: block;
-  margin-bottom: var(--vnx-space-2);
-  color: var(--vnx-text-bright);
-  font-size: var(--vnx-text-small);
-}
-
-.vnext-shell .council-company-flow li > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--vnx-space-1);
-}
-
-.vnext-shell .council-company-flow li > svg {
-  position: absolute;
-  top: 50%;
-  right: calc(var(--vnx-space-2) * -1 - 7px);
-  z-index: 1;
-  color: var(--vnx-muted);
-  transform: translateY(-50%);
-}
-
-.vnext-shell .council-finding {
+  grid-template-columns: 168px 84px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--vnx-space-1) var(--vnx-space-4);
   padding: var(--vnx-space-3) var(--vnx-space-4);
-  padding-left: calc(var(--vnx-space-4) + var(--vnx-rail));
-  background: var(--vnx-surface-2);
-}
-
-.vnext-shell .council-finding > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--vnx-space-3);
-  margin-bottom: var(--vnx-space-2);
-}
-
-.vnext-shell .council-finding > header strong {
-  display: block;
-  font-size: var(--vnx-text-lead);
-  font-weight: 600;
-  color: var(--vnx-text-bright);
-}
-
-.vnext-shell .council-finding > header small {
-  color: var(--vnx-muted);
-}
-
-.vnext-shell .council-headline {
-  margin: 0 0 var(--vnx-space-1);
   font-size: var(--vnx-text-body);
-  font-weight: 600;
-  color: var(--vnx-text);
 }
 
-.vnext-shell .council-detail {
-  margin: 0 0 var(--vnx-space-2);
-  max-width: 78ch;
-  color: var(--vnx-text-soft);
-  font-size: var(--vnx-text-small);
-}
+.vnext-shell .council-role + .council-role { border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .council-role strong { display: block; font-weight: 600; color: var(--vnx-text-bright); }
+.vnext-shell .council-role small { display: block; font-size: var(--vnx-text-small); line-height: 1.5; color: var(--vnx-muted); }
+.vnext-shell .council-role p { margin: 0; line-height: 1.6; color: var(--vnx-text-soft); }
+.vnext-shell .council-role > .atlas-chip { justify-self: start; }
+.vnext-shell .council-evidence { grid-column: 2 / -1; min-width: 0; }
 
-/* ---------------------------------------------------------------- evidence */
+.vnext-shell .council-override { display: grid; gap: var(--vnx-space-3); max-width: 420px; padding: var(--vnx-space-2) 0; }
+.vnext-shell .council-override [role="alert"] { color: var(--vnx-danger); }
+.vnext-shell .council-override button { justify-self: start; }
 
-.vnext-shell .council-evidence summary {
-  cursor: pointer;
-  font-size: var(--vnx-text-micro);
-  font-weight: 600;
-  letter-spacing: var(--vnx-tracking-micro);
-  text-transform: uppercase;
-  color: var(--vnx-primary);
-}
-
-.vnext-shell .council-evidence dl {
-  display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
-  gap: 2px var(--vnx-space-3);
-  margin: var(--vnx-space-2) 0 0;
-  padding: var(--vnx-space-2);
-  border: 1px solid var(--vnx-line-soft);
-  border-radius: var(--vnx-radius-sm);
-  background: var(--vnx-code);
-  font-size: var(--vnx-text-micro);
-}
-
-.vnext-shell .council-evidence dl > div {
-  display: contents;
-}
-
-.vnext-shell .council-evidence dt {
-  color: var(--vnx-muted);
-}
-
-.vnext-shell .council-evidence dd {
-  margin: 0;
-  color: var(--vnx-text-soft);
-  overflow-wrap: anywhere;
-}
-
-/* ---------------------------------------------------------------- override */
-
-.vnext-shell .council-override-record {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--vnx-space-2);
-  margin-top: var(--vnx-space-2);
-  padding: var(--vnx-space-2);
-  border: 1px solid color-mix(in srgb, var(--vnx-agent) 38%, var(--vnx-line));
-  border-left: var(--vnx-rail) solid var(--vnx-agent);
-  border-radius: var(--vnx-radius-sm);
-  background: color-mix(in srgb, var(--vnx-agent) 9%, transparent);
-}
-
-.vnext-shell .council-override-record strong {
-  display: block;
-  font-size: var(--vnx-text-small);
-  color: var(--vnx-text-bright);
-}
-
-.vnext-shell .council-override-record small {
-  display: block;
-  color: var(--vnx-muted);
-}
-
-.vnext-shell .council-finding > footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--vnx-space-3);
-  margin-top: var(--vnx-space-3);
-  padding-top: var(--vnx-space-2);
-  border-top: 1px solid var(--vnx-line-soft);
-  font-size: var(--vnx-text-small);
-  color: var(--vnx-muted);
-}
-
-.vnext-shell .council-override-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--vnx-space-2);
-  margin-top: var(--vnx-space-3);
-  padding: var(--vnx-space-3);
-  border: 1px solid var(--vnx-line);
-  border-radius: var(--vnx-radius-sm);
-  background: var(--vnx-surface-1);
-}
-
-.vnext-shell .council-override-form textarea {
-  resize: vertical;
-}
-
-.vnext-shell .council-error {
-  margin: 0;
-  color: var(--vnx-danger);
-  font-size: var(--vnx-text-small);
-}
-
-@media (max-width: 1100px) {
-  .vnext-shell .council-company-flow {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .vnext-shell .council-company-flow li > svg {
-    display: none;
-  }
-}
-
-@media (max-width: 640px) {
-  .vnext-shell .council-company-flow {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .vnext-shell .council-finding > header,
-  .vnext-shell .council-finding > footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-}
-
-/* --------------------------------------------------------------- audit log */
-
-.vnext-shell .council-audit {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--vnx-space-2);
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.vnext-shell .council-audit li {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: var(--vnx-space-2);
-  border: 1px solid var(--vnx-line-soft);
-  border-radius: var(--vnx-radius-sm);
-  background: var(--vnx-surface-2);
-}
-
-.vnext-shell .council-audit p {
-  margin: 0;
-  font-size: var(--vnx-text-small);
-  color: var(--vnx-text-soft);
+@container pane (max-width: 760px) {
+  .vnext-shell .council-role { grid-template-columns: minmax(0, 1fr) auto; }
+  .vnext-shell .council-role > :nth-child(3) { grid-column: 1 / -1; }
+  .vnext-shell .council-role > button { grid-column: 1 / -1; justify-self: start; }
+  .vnext-shell .council-evidence { grid-column: 1 / -1; }
 }

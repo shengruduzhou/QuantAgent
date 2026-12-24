@@ -1,18 +1,16 @@
 /* ===========================================================================
    ATLAS foundation primitives.
 
-   Reusable building blocks in the platform's visual language. Everything here
-   is composed from tokens.css — no literal colours. The vocabulary is small on
-   purpose: a research operator should be able to read any screen after learning
-   these seven ideas.
+   Building blocks composed from tokens.css, without literal colours. The main
+   ones; the rest are commented where they are defined.
 
      .atlas-surface     a panel, with an optional accent rail
-     .atlas-eyebrow     a micro-label that names a region
      .atlas-figure      a number that is meant to be compared
-     .atlas-chip        a compact state token with a text label
-     .atlas-grid        the dense metric/record grid
-     .atlas-meter       a bounded quantity rendered as a bar
-     .atlas-empty       an honest empty state with a next action
+     .atlas-chip        a compact state with a text label
+     .atlas-grid        a dense table
+     .atlas-facts       label and value pairs
+     .atlas-split       main column plus an inspector from 1040px of pane
+     .atlas-action      a button; .atlas-field a labelled input
    =========================================================================== */
 
 /* --------------------------------------------------------------- surfaces */
@@ -35,23 +33,21 @@
   background: var(--vnx-primary);
 }
 
-.vnext-shell .atlas-surface[data-rail="agent"]::before { background: var(--vnx-agent); }
-.vnext-shell .atlas-surface[data-rail="live"]::before { background: var(--vnx-realtime); }
 .vnext-shell .atlas-surface[data-rail="warning"]::before { background: var(--vnx-warning); }
 .vnext-shell .atlas-surface[data-rail="danger"]::before { background: var(--vnx-danger); }
-.vnext-shell .atlas-surface[data-rail="success"]::before { background: var(--vnx-success); }
 
 .vnext-shell .atlas-surface-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--vnx-space-3);
+  gap: var(--vnx-space-1) var(--vnx-space-3);
   padding: var(--vnx-space-3) var(--vnx-space-4);
   border-bottom: 1px solid var(--vnx-line-soft);
   background: linear-gradient(var(--vnx-surface-2), var(--vnx-surface-1));
 }
 
-.vnext-shell .atlas-surface-header h3 {
+.vnext-shell .atlas-surface-header h2 {
   margin: 0;
   font-size: var(--vnx-text-lead);
   font-weight: 600;
@@ -59,9 +55,17 @@
   letter-spacing: -.01em;
 }
 
+.vnext-shell .atlas-surface-header small { color: var(--vnx-muted); font-size: var(--vnx-text-small); }
+
 .vnext-shell .atlas-surface-body {
+  display: grid;
+  align-content: start;
+  gap: var(--vnx-space-3);
   padding: var(--vnx-space-4);
 }
+
+.vnext-shell .atlas-surface-body > * { min-width: 0; }
+.vnext-shell .atlas-surface-body > p { margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; }
 
 /* ----------------------------------------------------------- micro-labels */
 
@@ -87,7 +91,6 @@
 }
 
 .vnext-shell .atlas-figure.small { font-size: var(--vnx-text-lead); }
-.vnext-shell .atlas-figure.large { font-size: var(--vnx-text-display); }
 
 /* ----------------------------------------------------------------- chips */
 
@@ -109,37 +112,37 @@
 
 .vnext-shell .atlas-chip[data-tone="primary"] {
   border-color: color-mix(in srgb, var(--vnx-primary) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-primary) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-primary) 14%, var(--vnx-surface-1));
   color: var(--vnx-primary-strong);
 }
 
 .vnext-shell .atlas-chip[data-tone="agent"] {
   border-color: color-mix(in srgb, var(--vnx-agent) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-agent) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-agent) 14%, var(--vnx-surface-1));
   color: var(--vnx-agent);
 }
 
 .vnext-shell .atlas-chip[data-tone="success"] {
   border-color: color-mix(in srgb, var(--vnx-success) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-success) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-success) 14%, var(--vnx-surface-1));
   color: var(--vnx-success);
 }
 
 .vnext-shell .atlas-chip[data-tone="warning"] {
   border-color: color-mix(in srgb, var(--vnx-warning) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-warning) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-warning) 14%, var(--vnx-surface-1));
   color: var(--vnx-warning);
 }
 
 .vnext-shell .atlas-chip[data-tone="danger"] {
   border-color: color-mix(in srgb, var(--vnx-danger) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-danger) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-danger) 14%, var(--vnx-surface-1));
   color: var(--vnx-danger);
 }
 
 .vnext-shell .atlas-chip[data-tone="live"] {
   border-color: color-mix(in srgb, var(--vnx-realtime) 46%, var(--vnx-line));
-  background: color-mix(in srgb, var(--vnx-realtime) 14%, transparent);
+  background: color-mix(in srgb, var(--vnx-realtime) 14%, var(--vnx-surface-1));
   color: var(--vnx-realtime);
 }
 
@@ -154,7 +157,7 @@
 .vnext-shell .atlas-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--vnx-text-small);
+  font-size: var(--vnx-text-body);
 }
 
 .vnext-shell .atlas-grid th {
@@ -163,15 +166,26 @@
   z-index: 1;
   padding: var(--vnx-space-2) var(--vnx-space-3);
   text-align: left;
-  font-size: var(--vnx-text-micro);
+  font-size: var(--vnx-text-small);
   font-weight: 600;
-  letter-spacing: var(--vnx-tracking-micro);
-  text-transform: uppercase;
   color: var(--vnx-muted);
   background: var(--vnx-surface-2);
   border-bottom: 1px solid var(--vnx-line);
   white-space: nowrap;
 }
+
+.vnext-shell .atlas-grid tbody th {
+  position: static;
+  font-size: inherit;
+  color: var(--vnx-text);
+  background: none;
+  border-bottom-color: var(--vnx-line-soft);
+  white-space: normal;
+}
+
+.vnext-shell .atlas-grid strong { color: var(--vnx-text-bright); font-weight: 600; }
+.vnext-shell .atlas-grid code { font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); font-weight: 400; color: var(--vnx-muted); overflow-wrap: anywhere; }
+.vnext-shell .atlas-grid small { display: block; font-family: var(--vnx-font-sans); font-size: var(--vnx-text-small); font-weight: 400; line-height: 1.5; color: var(--vnx-muted); }
 
 .vnext-shell .atlas-grid td {
   padding: var(--vnx-space-2) var(--vnx-space-3);
@@ -187,17 +201,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-.vnext-shell .atlas-grid tbody tr:hover td {
+.vnext-shell .atlas-grid :is(td.num, td.when) { white-space: nowrap; }
+.vnext-shell .atlas-grid td small { white-space: normal; }
+
+.vnext-shell .atlas-grid tbody tr:hover > * {
   background: color-mix(in srgb, var(--vnx-primary) 6%, transparent);
 }
 
-.vnext-shell .atlas-grid tbody tr[aria-selected="true"] td {
+.vnext-shell .atlas-grid tbody tr:is([aria-selected="true"], [data-selected="true"]) > * {
   background: var(--vnx-surface-selected);
   color: var(--vnx-text-bright);
-}
-
-.vnext-shell .atlas-grid tbody tr[data-control="true"] td {
-  color: var(--vnx-muted);
 }
 
 /* ----------------------------------------------------------------- meter */
@@ -219,10 +232,6 @@
   transition: width var(--vnx-normal) var(--vnx-ease);
 }
 
-.vnext-shell .atlas-meter[data-tone="agent"] > i { background: var(--vnx-agent); }
-.vnext-shell .atlas-meter[data-tone="success"] > i { background: var(--vnx-success); }
-.vnext-shell .atlas-meter[data-tone="warning"] > i { background: var(--vnx-warning); }
-.vnext-shell .atlas-meter[data-tone="danger"] > i { background: var(--vnx-danger); }
 
 /* ----------------------------------------------------------- empty state */
 
@@ -282,7 +291,7 @@
   cursor: not-allowed;
 }
 
-.vnext-shell .atlas-action[data-variant="primary"] {
+.vnext-shell .atlas-action:is([data-variant="primary"], [aria-pressed="true"]) {
   border-color: color-mix(in srgb, var(--vnx-primary) 55%, var(--vnx-line));
   background: color-mix(in srgb, var(--vnx-primary) 18%, transparent);
   color: var(--vnx-primary-strong);
@@ -310,11 +319,11 @@
   min-width: 0;
 }
 
-.vnext-shell .atlas-field > span {
+.vnext-shell .atlas-field > :is(span, label, legend) {
+  padding: 0;
   font-size: var(--vnx-text-micro);
   font-weight: 600;
   letter-spacing: var(--vnx-tracking-micro);
-  text-transform: uppercase;
   color: var(--vnx-muted);
 }
 
@@ -337,21 +346,48 @@
 
 .vnext-shell .atlas-field small {
   color: var(--vnx-muted-2);
+  line-height: 1.5;
 }
+
+.vnext-shell .atlas-field ::placeholder { color: var(--vnx-muted); opacity: 1; }
+.vnext-shell .atlas-field textarea { resize: vertical; font-family: inherit; line-height: 1.6; }
+.vnext-shell .atlas-field .mono { font-family: var(--vnx-font-mono); }
+.vnext-shell .atlas-field input[type="range"] { width: 100%; padding: 0; accent-color: var(--vnx-primary); }
+.vnext-shell fieldset.atlas-field { margin: 0; padding: 0; border: 0; }
+
+.vnext-shell .atlas-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: var(--vnx-space-4);
+}
+.vnext-shell .atlas-form > [data-wide] { grid-column: 1 / -1; }
+
+.vnext-shell .atlas-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vnx-space-2);
+  min-height: 24px;
+  color: var(--vnx-text);
+  font-size: var(--vnx-text-small);
+}
+.vnext-shell .atlas-check input { width: 16px; height: 16px; min-height: 0; margin: 0; flex: none; accent-color: var(--vnx-primary); }
 
 /* --------------------------------------------------------------- layout */
 
 .vnext-shell .atlas-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--vnx-space-4);
   align-items: start;
 }
 
-@media (max-width: 1180px) {
-  .vnext-shell .atlas-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* An inspector written first is read first; where there is room it sits on the right. */
+@container pane (min-width: 1040px) {
+  .vnext-shell .atlas-split:has(> aside) { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); }
+  .vnext-shell .atlas-split > aside:first-child { grid-area: 1 / 2; }
+  .vnext-shell .atlas-split > aside:first-child + * { grid-area: 1 / 1; }
+  /* Nothing for the main column, such as a run that could not be carried out. */
+  .vnext-shell .atlas-split:has(> :empty) { display: block; }
 }
 
 .vnext-shell .atlas-stack {
@@ -368,109 +404,142 @@
   flex-wrap: wrap;
 }
 
+.vnext-shell .atlas-row:empty { display: none; }
+
+/* Facts about one subject: label on the left, value and its caveat on the right. */
+.vnext-shell .atlas-facts {
+  margin: 0;
+  font-size: var(--vnx-text-body);
+}
+
+.vnext-shell .atlas-facts > div {
+  display: grid;
+  grid-template-columns: var(--facts-label, 88px) minmax(0, 1fr);
+  gap: var(--vnx-space-3);
+  padding: var(--vnx-space-2) 0;
+  border-bottom: 1px solid var(--vnx-line-soft);
+}
+
+.vnext-shell .atlas-facts[data-labels="wide"] { --facts-label: 190px; }
+.vnext-shell .atlas-facts[data-columns="2"] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); column-gap: var(--vnx-space-6); }
+.vnext-shell .atlas-facts[data-columns="2"] > div { align-content: start; }
+.vnext-shell .atlas-facts > div:last-child { border-bottom: 0; }
+.vnext-shell .atlas-facts dt { color: var(--vnx-muted); }
+.vnext-shell .atlas-facts dd { margin: 0; color: var(--vnx-text); overflow-wrap: anywhere; }
+.vnext-shell .atlas-facts dd small { display: block; font-size: var(--vnx-text-small); line-height: 1.6; color: var(--vnx-muted); }
+.vnext-shell .atlas-facts code { font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
+
 /* Wide content must scroll inside its own container, never the page body. */
 .vnext-shell .atlas-scroll-x {
   overflow-x: auto;
   max-width: 100%;
 }
 
-/* ------------------------------------------------- error boundary (R8-F18) */
+/* -------------------------------------------------------- error boundary */
 
-.vnext-shell .error-boundary-workspace {
-  padding: var(--vnx-space-5);
-}
-
-.vnext-shell.error-boundary-root {
-  display: block;
-  overflow: auto;
-  padding: var(--vnx-space-6);
-}
+.vnext-shell .error-boundary-workspace { padding: var(--vnx-space-5); }
+.vnext-shell.error-boundary-root { display: block; overflow: auto; padding: var(--vnx-space-6); }
 
 .vnext-shell .error-boundary-panel {
-  max-width: 920px;
   display: flex;
   flex-direction: column;
   gap: var(--vnx-space-3);
+  max-width: 820px;
   padding: var(--vnx-space-4) var(--vnx-space-5);
 }
 
-.vnext-shell .error-boundary-panel > header {
+.vnext-shell .error-boundary-panel > header { display: flex; align-items: flex-start; gap: var(--vnx-space-3); }
+.vnext-shell .error-boundary-panel > header > svg { flex: none; color: var(--vnx-danger); }
+.vnext-shell .error-boundary-panel h1 { margin: 2px 0 4px; font-size: var(--vnx-text-title); color: var(--vnx-text-bright); }
+.vnext-shell .error-boundary-panel p { margin: 0; line-height: 1.6; color: var(--vnx-text-soft); }
+
+/* ------------------------------------------------------ withdrawn results */
+
+.vnext-shell .withdrawn-notice {
   display: flex;
-  align-items: flex-start;
-  gap: var(--vnx-space-3);
-}
-
-.vnext-shell .error-boundary-panel > header > svg {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vnx-space-1) var(--vnx-space-3);
+  padding: var(--vnx-space-3) var(--vnx-space-4);
+  border: 1px solid color-mix(in srgb, var(--vnx-danger) 50%, var(--vnx-line));
+  border-radius: var(--vnx-radius);
+  background: color-mix(in srgb, var(--vnx-danger) 10%, var(--vnx-surface-1));
   color: var(--vnx-danger);
-  flex: none;
 }
 
-.vnext-shell .error-boundary-panel h2 {
-  margin: 2px 0 4px;
-  color: var(--vnx-text-bright);
-  font-size: var(--vnx-text-title);
-}
+.vnext-shell .withdrawn-notice p { flex: 1 1 200px; margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; color: var(--vnx-text); }
+.vnext-shell .withdrawn-notice strong { margin-right: var(--vnx-space-2); color: var(--vnx-danger); }
 
-.vnext-shell .error-boundary-panel p {
-  margin: 0;
-  max-width: 78ch;
-  color: var(--vnx-text-soft);
-  line-height: 1.55;
-}
-
-.vnext-shell .error-boundary-facts {
-  display: grid;
-  gap: var(--vnx-space-2);
-  margin: 0;
-}
-
-.vnext-shell .error-boundary-facts > div {
-  display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
-  gap: var(--vnx-space-3);
-}
-
-.vnext-shell .error-boundary-facts dt {
+/* Figures of a withdrawn result are struck through wherever they are drawn. */
+.vnext-shell [data-withdrawn="true"] :is(.atlas-figure, .iw-metric [data-figure="true"], td.num:not([data-fact])) {
+  text-decoration: line-through;
   color: var(--vnx-muted);
-  font-size: var(--vnx-text-micro);
-  font-weight: 600;
-  letter-spacing: var(--vnx-tracking-micro);
-  text-transform: uppercase;
 }
 
-.vnext-shell .error-boundary-facts dd {
-  margin: 0;
+/* ------------------------------------------------------------ result lists */
+
+.vnext-shell .result-table { max-height: 340px; overflow-y: auto; }
+.vnext-shell .atlas-grid tbody tr[aria-selected] { cursor: pointer; }
+.vnext-shell .atlas-grid tbody th:has(button) { padding-block: 0; }
+.vnext-shell .atlas-grid tbody th:has(button + code) { padding-bottom: var(--vnx-space-2); }
+.vnext-shell .atlas-grid tbody th button {
+  display: flex;
+  align-items: center;
+  gap: var(--vnx-space-2);
+  min-height: 32px;
+  padding: var(--vnx-space-1) 0;
+  border: 0;
+  background: none;
   color: var(--vnx-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vnext-shell .atlas-grid tbody th > button { width: 100%; }
+.vnext-shell .atlas-grid tbody th > .atlas-row { gap: 0 var(--vnx-space-2); padding-block: var(--vnx-space-1); }
+.vnext-shell .atlas-grid tbody tr[aria-selected="true"] th button { color: var(--vnx-text-bright); }
+.vnext-shell .atlas-grid tbody th a { color: var(--vnx-primary); }
+.vnext-shell .result-table td { white-space: nowrap; }
+.vnext-shell :is(.orders-table, .factor-table) { max-height: 420px; overflow-y: auto; }
+.vnext-shell .reason-list { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text); }
+
+/* What stands in the way, one entry per problem, each with its repair where there is one. */
+.vnext-shell .issue-list { margin: 0; padding: 0; list-style: none; }
+.vnext-shell .issue-list > li { padding: var(--vnx-space-3) 0; border-top: 1px solid var(--vnx-line-soft); }
+.vnext-shell .issue-list > li:first-child { padding-top: 0; border-top: 0; }
+.vnext-shell .issue-list strong { font-weight: 600; color: var(--vnx-text-bright); }
+.vnext-shell .issue-list p { margin: var(--vnx-space-1) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); line-height: 1.6; }
+
+/* ------------------------------------------------------- links, logs, notes */
+
+.vnext-shell .ops-link { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 24px; color: var(--vnx-primary); font-size: var(--vnx-text-small); }
+.vnext-shell .atlas-note { margin: 0; color: var(--vnx-muted); font-size: var(--vnx-text-small); line-height: 1.6; }
+.vnext-shell .job-note { flex-basis: 100%; margin: 0; color: var(--vnx-warning); font-size: var(--vnx-text-small); }
+.vnext-shell .log-view {
+  max-height: 280px;
+  margin: 0;
+  overflow: auto;
+  padding: var(--vnx-space-3);
+  border: 1px solid var(--vnx-line-soft);
+  border-radius: var(--vnx-radius);
+  background: var(--vnx-code);
+  color: var(--vnx-text-soft);
+  font: var(--vnx-text-small)/1.6 var(--vnx-font-mono);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.vnext-shell .log-view.file-text { max-height: 60vh; }
+.vnext-shell .file-rows td { max-width: 26em; overflow: hidden; font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); text-overflow: ellipsis; white-space: nowrap; }
+.vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
+.vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
 
-.vnext-shell .error-boundary-stack summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--vnx-muted);
-  cursor: pointer;
-  font-size: var(--vnx-text-small);
-}
-
-.vnext-shell .error-boundary-stack pre {
-  margin: var(--vnx-space-2) 0 0;
-  padding: var(--vnx-space-3);
-  max-height: 220px;
-  overflow: auto;
-  border: 1px solid var(--vnx-line-soft);
-  border-radius: var(--vnx-radius-sm);
-  background: var(--vnx-surface-2);
-  color: var(--vnx-text-soft);
-  font: var(--vnx-text-small)/1.5 var(--vnx-font-mono);
-  white-space: pre-wrap;
-}
-
-.vnext-shell .error-boundary-hint {
-  color: var(--vnx-muted);
-  font-size: var(--vnx-text-small);
-}
-
-@media (max-width: 760px) {
-  .vnext-shell .error-boundary-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+@container pane (max-width: 760px) {
+  .vnext-shell .atlas-grid :is(td, th) { padding-inline: var(--vnx-space-2); }
+  .vnext-shell .atlas-scroll-x :is(td, th):first-child { min-width: 7em; }
+  .vnext-shell .atlas-scroll-x tbody th:first-child:has(button) { min-width: 9em; }
+  .vnext-shell .atlas-scroll-x tbody th:first-child:has(code) { min-width: 17em; }
+  .vnext-shell .factor-table :is(td, th):nth-child(2):not([colspan]) { display: none; }
+  .vnext-shell .result-table :is(td, th):first-child { min-width: 0; }
+  .vnext-shell .result-table tbody th { min-width: 11em; }
+  .vnext-shell .atlas-facts[data-labels="wide"] > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

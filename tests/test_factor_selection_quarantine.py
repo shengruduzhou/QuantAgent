@@ -10,6 +10,7 @@ import pytest
 
 from quantagent.data import label_contract
 from quantagent.factors import expr as E
+from quantagent.backtest.quarantine import excluded_windows_record
 from quantagent.factors.factor_synthesis import save_definitions
 from scripts import evaluate_discovered_factors, factor_diagnostics, factor_full_judgment
 
@@ -17,13 +18,13 @@ HOLDOUT = pd.Timestamp("2025-09-01")
 HORIZONS = (1, 5, 20, 60)
 
 
-def _dataset(spoil_holdout: bool) -> pd.DataFrame:
+def _dataset(spoil_holdout: bool, start: str = "2024-01-02") -> pd.DataFrame:
     """40 names; ``alpha001`` predicts returns before the holdout.
 
     The spoiled version reverses that inside the holdout. It is a different
     history only from the holdout's first session onward.
     """
-    dates = pd.bdate_range("2024-01-02", "2025-12-31")
+    dates = pd.bdate_range(start, "2025-12-31")
     rng = np.random.default_rng(3)
     signal = rng.normal(size=(len(dates), 40))
     drift = 0.01 * np.roll(signal, 1, axis=0) + rng.normal(scale=0.01, size=signal.shape)
@@ -49,6 +50,7 @@ def _dataset(spoil_holdout: bool) -> pd.DataFrame:
     frame[["is_st", "is_suspended", "is_limit_up"]] = False
     for h in HORIZONS:
         frame[f"forward_return_{h}d"] = (close.shift(-1 - h) / close.shift(-1) - 1).to_numpy().ravel()
+        frame[f"label_end_{h}d"] = np.repeat(pd.Series(dates).shift(-1 - h).to_numpy(), 40)
     return frame
 
 
@@ -63,7 +65,7 @@ def _judge(tmp_path, monkeypatch, frame) -> pd.DataFrame:
 
 def _evaluate(tmp_path, monkeypatch, frame) -> pd.DataFrame:
     frame.drop(columns=["alpha001"]).to_parquet(tmp_path / "panel.parquet")
-    frame[["symbol", "trade_date", "forward_return_5d", "alpha001"]].to_parquet(tmp_path / "labels.parquet")
+    frame[["symbol", "trade_date", "forward_return_5d", "label_end_5d", "alpha001"]].to_parquet(tmp_path / "labels.parquet")
     monkeypatch.setattr(
         label_contract, "require_label_convention",
         lambda *a, **k: {"label_convention": "fixture", "label_convention_basis": "fixture"},
@@ -72,6 +74,7 @@ def _evaluate(tmp_path, monkeypatch, frame) -> pd.DataFrame:
         [E.FactorDefinition(name="reversal", expr=E.Column("close"), description="fixture")],
         tmp_path / "definitions.json",
     )
+    (tmp_path / "synthesis_manifest.json").write_text(json.dumps({"excluded_windows": excluded_windows_record()}))
     argv = ["x", "--definitions", str(tmp_path / "definitions.json"), "--output-dir", str(tmp_path / "out"),
             "--market-panel", str(tmp_path / "panel.parquet"), "--labels", str(tmp_path / "labels.parquet"),
             "--reference-columns", "alpha001"]
@@ -102,6 +105,24 @@ def test_a_different_holdout_changes_nothing(run, tmp_path, monkeypatch):
         folder.mkdir()
         results.append(run(folder, monkeypatch, _dataset(spoil)))
     pd.testing.assert_frame_equal(*results)
+
+
+def test_the_decay_table_keeps_the_last_return_before_a_delisting(tmp_path, monkeypatch):
+    frame = _dataset(False)
+    last = pd.Timestamp("2025-06-27")
+    fallen = frame["symbol"] == "600000.SH"
+    frame = frame[~(fallen & (frame["trade_date"] > last))]
+    seen: dict[int, pd.Series] = {}
+    record = lambda values, by_horizon, dates, mask: seen.update(by_horizon) or {h: 0.0 for h in by_horizon}
+    monkeypatch.setattr(evaluate_discovered_factors, "_ic_decay_curve", record)
+    _evaluate(tmp_path, monkeypatch, frame)
+
+    rows = frame.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+    before = rows.index[(rows["symbol"] == "600000.SH") & (rows["trade_date"] == last)][0]
+    for h in (1, 5):
+        kept = seen[h].reset_index(drop=True)
+        assert kept[before - h] == pytest.approx(rows["close"][before] / rows["close"][before - h] - 1)
+        assert pd.isna(kept[before])
 
 
 def test_judgment_still_sees_the_signal_before_the_holdout(tmp_path, monkeypatch):

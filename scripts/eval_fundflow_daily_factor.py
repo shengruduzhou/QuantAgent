@@ -8,6 +8,11 @@ tradable forward returns (rank-IC + IR), with PIT-honest tradability filters
 Inputs:
   runtime/data/v7/silver/fundflow_daily/fundflow_daily.parquet  (fetcher output)
   runtime/data/v7/silver/market_panel/market_panel.parquet
+
+Fund flow and prices stop before the first blinded period of
+configs/quarantined_windows.json, so no factor is judged on it. The source serves
+about 120 trailing days; when none of them can carry a label the script stops as
+blocked (exit 4).
 """
 from __future__ import annotations
 
@@ -16,6 +21,9 @@ import json
 
 import numpy as np
 import pandas as pd
+
+from quantagent.backtest.quarantine import clip_to_clean_dates, excluded_windows_record
+from quantagent.research.verdict import block_insufficient_clean_dates, run_script
 
 FF = "runtime/data/v7/silver/fundflow_daily/fundflow_daily.parquet"
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
@@ -44,11 +52,25 @@ def main() -> int:
     ff = pd.read_parquet(args.fundflow)
     ff["symbol"] = ff["symbol"].astype(str)
     ff["trade_date"] = pd.to_datetime(ff["date"], errors="coerce").dt.normalize()
+    collected = ff["trade_date"]
+    ff = clip_to_clean_dates(ff)
+
+    def blocked(reason: str):
+        return block_insufficient_clean_dates(
+            stage="fundflow_daily_factor",
+            shortfall=f"fund flow covers {collected.min().date()}..{collected.max().date()}: {reason}",
+            windows=excluded_windows_record(),
+        )
+
+    if ff.empty:
+        raise blocked("no clean day")
     panel = pd.read_parquet(args.panel, columns=["symbol", "trade_date", "close", "amount",
                                                  "is_st", "is_suspended", "is_limit_up", "is_limit_down"])
     panel["symbol"] = panel["symbol"].astype(str)
     panel["trade_date"] = pd.to_datetime(panel["trade_date"]).dt.normalize()
     panel = panel[panel["trade_date"] >= ff["trade_date"].min() - pd.Timedelta(days=5)]
+    # Before the forward shift: a return that would end inside a blinded period is NaN.
+    panel = clip_to_clean_dates(panel)
 
     df = panel.merge(ff[["symbol", "trade_date", "main_net", "super_net", "large_net"]],
                      on=["symbol", "trade_date"], how="inner")
@@ -75,6 +97,7 @@ def main() -> int:
     out = {"coverage": {"rows": int(len(df)), "tradable_rows": int(len(dft)),
                         "symbols": int(df["symbol"].nunique()), "days": int(df["trade_date"].nunique()),
                         "date_range": [str(df["trade_date"].min().date()), str(df["trade_date"].max().date())]},
+           "excluded_windows": excluded_windows_record(),
            "rank_IC": {}}
     for h in horizons:
         rcol = f"fwd_ret_{h}"
@@ -82,9 +105,11 @@ def main() -> int:
         for f in factors:
             ic, ir, n = _ic(dft, f, rcol)
             out["rank_IC"][f"h{h}"][f] = {"IC": round(ic, 4), "IR": round(ir, 3), "days": n}
+    if len(ff) < len(collected) and not any(row["days"] for h in out["rank_IC"].values() for row in h.values()):
+        raise blocked("the clean days are too few for a single daily rank-IC")
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_script(main))
