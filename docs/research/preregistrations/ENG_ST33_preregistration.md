@@ -193,6 +193,27 @@ Shanghai and Beijing after the result was seen. Where A3 and §3 differ, A3 hold
 6. **Time.** The last attempt ends by the same deadline as the ordinary ones (1,500 s are
    reserved for it).
 
+## Amendment A4 — 2026-12-24, after a dry run of A3, before any use and before its code
+
+1. **Evening captures are evidence of their session.** Since 2026-12-22 the evening price capture
+   (ENG_EOD4, `scripts/u0_eod_snapshot.py`, another vendor than the name lists) keeps the short name of
+   every listed security as shown after the close, with a quote time of that day. A published
+   capture whose files match their hashes counts for the securities it names, on all exchanges. A
+   name that is blank or shows another state than the computed one: no row.
+   * The session has name lists of its own: they and the capture must all agree. Stricter than A3.
+   * It has none: for the securities the capture names, the capture decides instead of the first
+     later list. An observation of the session itself replaces one of a later session.
+   * Securities the capture does not name are judged as in A3.
+   A damaged publication refuses the run. The full name list from the day of the run
+   (condition 2) is required as before; a capture never replaces it.
+2. **What I knew when writing this.** A3 withholds one row the catch-up needs, 603360.SH on 2026-12-22,
+   because no list was taken on the morning of 2026-12-23. The capture of 12-22 (23:40 China
+   time) shows it as 百傲化学, halted; that of 12-23 shows ST百傲. So this amendment releases that row.
+   The error A3 was written for (a late notice, while the next morning's list already says ST)
+   stays closed: a capture or list that shows ST still stops a row "not ST".
+3. **What it does not prove.** Two captures exist so far, with one change between them. When the
+   vendor switches a name before midnight, or late, the row is withheld, not wrong.
+
 ## Result — 2026-12-24 (code commit 07d7617)
 
 Register read of 2026-12-22, settled to 2026-12-21; 2,894 Shenzhen securities.
