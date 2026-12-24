@@ -290,8 +290,9 @@ def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             codes |= set(re.findall(r"^[A-Z]+(?:_[A-Z]+)+(?=[ :]|$)", node.value))
     assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECK_LABELS)
-    known = {word for pattern, _ in _FINDINGS for word in re.findall(r"[A-Z]+(?:_[A-Z]+)+", pattern)}
-    assert "EOD_SNAPSHOT_MISSING" in codes
+    # a pattern has to name the whole code; READ_INCOMPLETE is written behind the prefix ST_BACKUP_
+    known = {code for code in codes for pattern, _ in _FINDINGS if re.search(rf"{code}(?![A-Z_])", pattern)}
+    assert {"EOD_SNAPSHOT_MISSING", "READ_INCOMPLETE"} <= codes
     assert codes - known == {"AUTO_REMEDIATION"}, "this one goes to the log only"
 
 

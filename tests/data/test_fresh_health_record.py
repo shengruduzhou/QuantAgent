@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -210,6 +211,7 @@ def _run_main(health, monkeypatch, integrity=()):
     health.CERT.write_text(json.dumps({"passes": True}))
     pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
         health.PIT / "trading_calendar.parquet")
+    (health.PIT / "st_manifest_v2.json").write_text(json.dumps({"szse_register_as_of": str(date.today())}))
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
@@ -359,7 +361,7 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
                             "evidence"}
     assert {"ledger_chain", "daily_run_recent", "daily_run", "candidate_S1", "panel_freshness",
             "panel_integrity", "fidelity_certificate", "trading_calendar",
-            "exchange_evidence", "eod_snapshot"} == {c["id"] for c in out["checks"]}
+            "exchange_evidence", "st_register", "eod_snapshot"} == {c["id"] for c in out["checks"]}
     code, out = _run_main(health, monkeypatch, ["PANEL_INTERIOR_HOLES_UNEXPLAINED 1"])
     assert code == 1 and out["overall"] == "FAIL"
     assert "PANEL_INTERIOR_HOLES_UNEXPLAINED 1" in health.ALERT.read_text()
@@ -413,7 +415,7 @@ def test_the_supervisor_asks_again_when_the_exchange_refuses(
 
 
 def test_an_attempt_ends_at_the_deadline_and_the_wait_does_not_hold_the_lock(tmp_path) -> None:
-    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="1")
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 30\n", ST_DEADLINE="3")
     assert done.returncode == 0 and "FAILED rc=124" in log
     assert 'sleep "$ST_RETRY_WAIT" 9>&-' in (SCRIPTS / "catchup_supervisor.sh").read_text()
 
@@ -435,6 +437,54 @@ def test_the_register_refresh_says_whether_asking_again_can_help(tmp_path, faili
                           env={"PATH": os.environ["PATH"], "PY": str(python)})
     assert done.returncode == code
     assert ("u0_st_forward.py publish" in (tmp_path / "calls").read_text()) == published
+
+
+@pytest.mark.parametrize(("code", "off", "attempts"), [
+    (75, "1", ["0"]), (75, "0", ["0", "1"]), (3, "0", ["0"]), (0, "0", ["0"])])
+def test_the_backup_gets_one_last_attempt_only_when_switched_on(tmp_path, code, off, attempts) -> None:
+    refresh = f'echo "${{ST_SZ_BACKUP:-0}}" >> refreshes\n[ "${{ST_SZ_BACKUP:-0}}" = 1 ] || exit {code}\n'
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", refresh,
+                              ST_RETRY_WAIT="0", ST_DEADLINE="1520" if off == "0" else "20", BACKUP_OFF=off,
+                              ST_SZ_BACKUP="1")            # left over in somebody's shell: ignored
+    assert done.returncode == 0 and (tmp_path / "refreshes").read_text().split() == attempts
+    assert ("backup allowed: rc=0" in log) == (attempts == ["0", "1"])
+
+
+def test_the_backup_attempt_ends_at_the_deadline_of_the_ordinary_ones(tmp_path) -> None:
+    """The day's prices take seven hours; 1500 seconds of the deadline are kept for the backup."""
+    (tmp_path / "bin").mkdir()
+    stub = tmp_path / "bin/timeout"
+    stub.write_text('#!/bin/bash\ncase "$*" in *register_refresh*) echo "$1" >> limits ;; esac\nshift\nexec "$@"\n')
+    stub.chmod(0o755)
+    done, log, _ = _supervise(tmp_path, "2026-12-22 2026-12-22 CURRENT", "sleep 2\nexit 75\n", ST_RETRY_WAIT="0",
+                              ST_DEADLINE="1530", BACKUP_OFF="0", PATH=f"{tmp_path}/bin:{os.environ['PATH']}")
+    ordinary, backup = map(int, (tmp_path / "limits").read_text().split())
+    assert done.returncode == 0 and 0 < ordinary <= 30 and 1500 <= backup <= 1528
+
+
+@pytest.mark.parametrize(("failing", "allowed", "code", "last"), [
+    ("nothing", "1", 0, "u0_st_sz_backup.py reconcile"),       # the register answered after all
+    ("refresh-szse", "1", 0, "u0_st_sz_backup.py publish"),
+    ("refresh-szse", "0", 75, "refresh-szse"),
+    ("crawl", "1", 75, "crawl"),                               # the backup needs the announcements
+    ("backup.py begin", "1", 0, "u0_st_sz_backup.py reconcile"),    # the backup never stops the register
+    ("reconcile", "0", 0, "u0_st_sz_backup.py reconcile")])    # the table is published already
+def test_the_refresh_uses_the_backup_only_for_a_silent_register(tmp_path, failing, allowed, code, last) -> None:
+    import os
+    import subprocess
+
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts/u0_st_register_refresh.sh"
+    script.write_text((SCRIPTS / "u0_st_register_refresh.sh").read_text())
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/bash\necho "$*" >> calls\ncase "$*" in *"{failing}"*) exit 3 ;; esac\n')
+    python.chmod(0o755)
+    done = subprocess.run(["bash", str(script)], timeout=60, check=False, capture_output=True,
+                          env={"PATH": os.environ["PATH"], "PY": str(python), "ST_SZ_BACKUP": allowed})
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert done.returncode == code and last in calls[-1]
+    # ENG_ST31's own publish is never run on a register that was not read
+    assert ("u0_st_forward.py publish" in " ".join(calls)) == ("reconcile" in last)
 
 
 def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
@@ -459,7 +509,9 @@ def test_the_days_name_list_comes_before_any_site_that_may_refuse(tmp_path):
     calls = (tmp_path / "calls").read_text().splitlines()
     assert done.returncode == 75
     assert calls[:3] == ["sleep", "sleep", "scripts/u0_st_forward.py snapshot"]
-    assert calls[3].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 4
+    # then yesterday's backup rows leave the table, before the first site can end this attempt
+    assert calls[3] == "scripts/u0_st_sz_backup.py begin"
+    assert calls[4].startswith("scripts/u0_st_announcements.py crawl") and len(calls) == 5
 
 
 def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
@@ -478,7 +530,8 @@ def _supervise(tmp_path, printed, refresh="exit 0\n", **env):
     (tmp_path / "printed").write_text(printed)
     python = tmp_path / "AI_quant_venv/bin/python3"
     python.write_text('#!/bin/bash\necho "$*" >> calls\n'
-                      'case "$*" in *--print-target*) cat printed ;; esac\n')
+                      'case "$*" in *--print-target*) cat printed ;;\n'
+                      '*"u0_st_sz_backup.py enabled"*) exit "${BACKUP_OFF:-1}" ;; esac\n')
     python.chmod(0o755)
     done = subprocess.run(["bash", str(script)], timeout=60, check=False,
                           env={"PATH": os.environ["PATH"], "MAX_ITERS": "1", **env})

@@ -220,6 +220,61 @@ def evidence_check(today: date) -> dict:
     return check("exchange_evidence", "Exchange halt and delisting registers", fail, warn, as_of=ages)
 
 
+def st_register_check(now=None) -> dict:
+    """Is the Shenzhen ST register being read, or is its backup (ENG_ST33) in use?
+
+    A row at or before the last read must have been compared; later rows belong to the
+    present interruption and must be the ones the table in force holds.
+    """
+    title, fail, warn, facts = "Shenzhen ST register", [], [], {}
+    try:
+        from quantagent.data.ashare import st_sz_backup as rule
+        from quantagent.data.ashare.calendar_notices import sessions_behind
+        from quantagent.data.ashare.st_announcements import Calendar
+
+        def record(path: Path) -> dict:
+            return json.loads(path.read_text()) if path.exists() else {}
+        manifest = json.loads((PIT / "st_manifest_v2.json").read_text())
+        status = record(PIT / "_st_sz_backup/status.json")
+        book = PIT / "_st_sz_backup/journal.parquet"
+        journal = pd.read_parquet(book) if book.exists() else pd.DataFrame()
+        pending, wrong = rule.with_status(journal, rule.UNCOMPARED), rule.wrong_rows(journal)
+        calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
+        read, late, present = manifest["szse_register_as_of"], pending, pending
+        if len(pending):
+            newest = pd.read_parquet(max((PIT / "_st_announcements").glob("szse_register_*.parquet")),
+                                     columns=["retrieved_at"])["retrieved_at"].iloc[0]
+            settled = rule.settled_session(newest, Calendar.from_dates(
+                calendar.loc[calendar["is_open"].astype(bool), "trade_date"]))
+            late, present = (pending[pending["trade_date"].le(settled)], pending[pending["trade_date"].gt(settled)])
+        facts = {"last_read": read, "limit": rule.MAX_SESSIONS,
+                 "backup_sessions": sorted(str(d.date()) for d in present["trade_date"].unique())
+                 if len(present) else [], "uncompared_rows": len(late), "wrong_rows": len(wrong)}
+        if sessions_behind(calendar, read, now):
+            warn.append(f"SZSE_REGISTER_NOT_READ since {read}")
+        if len(late):
+            fail.append(f"ST_BACKUP_NOT_COMPARED {len(late)} rows up to {late['trade_date'].max().date()}, "
+                        "which the last register read settles")
+        used = manifest.get("sz_backup")
+        if used and used["rows"] != len(present):
+            fail.append(f"ST_BACKUP_JOURNAL holds {len(present)} of the {used['rows']} rows in force")
+        if used:
+            warn.append(f"ST_BACKUP_IN_USE {len(facts['backup_sessions'])} of {rule.MAX_SESSIONS} sessions")
+        elif len(present):
+            fail.append(f"ST_BACKUP_NOT_IN_FORCE {len(present)} published rows, withdrawn and not yet compared")
+        if status.get("state") in ("REFUSED", "READ_INCOMPLETE") and \
+                pd.Timestamp(status["at"]) > pd.Timestamp(manifest["generated"]):
+            fail += [f"ST_BACKUP_{status['state']} {r}" for r in status["reasons"][:3]]
+        held = rule.uncorrected(PANEL, wrong)
+        fail += [f"ST_BACKUP_WRONG_ROW {r.symbol} {r.trade_date.date()} still in the panel"
+                 for r in held.head(5).itertuples()]
+        if len(wrong) and not len(held) and record(REPO / "configs/st_sz_backup.json").get("enabled"):
+            warn.append(f"ST_BACKUP_ENDED {rule.REGISTRATION}: a new registration is needed")
+    except Exception as e:  # noqa: BLE001 - an unreadable record is not a healthy register
+        fail.append(f"ST_REGISTER_UNKNOWN {type(e).__name__}: {str(e)[:160]}")
+    return check("st_register", title, fail, warn, **facts)
+
+
 def eod_snapshot_check(now=None) -> dict:
     """The closing snapshot of the last five sessions; a missed evening cannot be captured later."""
     title, root = "Whole-market closing snapshot captured", PIT.parent / "eod_snapshots"
@@ -272,7 +327,7 @@ def collect(today: date) -> tuple[list[dict], list[dict], dict]:
     checks.append(check("fidelity_certificate", "Scoring fidelity certificate",
                         [] if cert_ok else ["FIDELITY_CERT_MISSING_OR_FAILING"]))
     calendar, deadline = calendar_check(today)
-    checks += [calendar, evidence_check(today), eod_snapshot_check()]
+    checks += [calendar, evidence_check(today), st_register_check(), eod_snapshot_check()]
     facts = {"chain_ok": ok, "chain_records": n, "record": rec, "lag": lag, "cert_ok": cert_ok}
     return checks, [deadline] if deadline else [], facts
 
