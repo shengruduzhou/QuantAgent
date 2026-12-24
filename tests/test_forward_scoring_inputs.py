@@ -35,9 +35,9 @@ def frozen(scorer, monkeypatch, tmp_path):
     model = tmp_path / "runtime" / "model.pt"
     model.parent.mkdir()
 
-    def register(content: str, decision: str | None = "yes") -> str:
+    def register(content: str, decision: str | None = "yes", enabled: object = True) -> str:
         model.write_text(content)
-        scorer.FROZEN.write_text(json.dumps({"decision": decision, "sha256": {
+        scorer.FROZEN.write_text(json.dumps({"enabled": enabled, "decision": decision, "sha256": {
             "runtime/model.pt": hashlib.sha256(content.encode()).hexdigest()}}))
         return scorer.frozen_inputs()["id"]
     return SimpleNamespace(model=model, register=register)
@@ -149,11 +149,11 @@ def test_an_input_that_nearly_every_stock_lacks_stops_the_run(scorer):
     days = pd.to_datetime(["2024-10-10", "2026-05-20"])
     frame = pd.DataFrame({"trade_date": days.repeat(25), "a": np.arange(50.0), "b": np.nan})
     frame.loc[:8, "b"] = np.arange(9.0)         # 36 % of the stocks, as after the rally of 2024-09: no reason to stop
-    frame.loc[25:30, "b"] = np.arange(6.0)      # 24 %
-    frame.loc[31:, "b"] = np.inf
+    frame.loc[25:26, "b"] = np.arange(2.0)      # 8 %
+    frame.loc[27:, "b"] = np.inf
     ranked = scorer.rank_normalize(frame.iloc[:25].copy(), ["a", "b"])["b"]
     assert ranked.iloc[:9].tolist() == pytest.approx([rank / 9 - 0.5 for rank in range(1, 10)]) and not ranked.iloc[9:].any()
-    with pytest.raises(SystemExit, match="scoring input missing: on 2026-05-20 fewer than 25% of the stocks have b$"):
+    with pytest.raises(SystemExit, match="scoring input missing: on 2026-05-20 fewer than 10% of the stocks have b$"):
         scorer.rank_normalize(frame.copy(), ["a", "b"])
 
 
@@ -183,8 +183,8 @@ def test_the_registration_names_the_formulas_and_every_file_of_the_models(scorer
 
 
 def test_a_frozen_file_that_changed_or_is_gone_stops_every_use(scorer, frozen, monkeypatch):
-    first, second = frozen.register("one"), frozen.register("two", decision=None)
-    assert first != second and scorer.frozen_inputs() == {"id": second, "decision": None}
+    first, second = frozen.register("one"), frozen.register("two")
+    assert first != second and scorer.frozen_inputs() == {"id": second, "enabled": True}
     monkeypatch.setattr(sys, "argv", ["x", "--output", "scores.parquet"])
     for change in (lambda: frozen.model.write_text("three"), frozen.model.unlink):
         change()
@@ -232,7 +232,20 @@ def test_agreement_is_per_session_and_a_lost_stock_is_an_error(scorer):
 
 def test_the_bar_and_the_golden_window_are_those_of_the_registration(scorer):
     assert (scorer.MIN_FIDELITY, scorer.GOLDEN_SESSIONS) == (0.99, 64)          # never relaxed
+    assert (scorer.MIN_INPUT_AGREEMENT, scorer.MIN_INPUT_FOUND) == (0.95, 0.95)
     assert all(scorer.GOLDEN[1] < pd.Timestamp(window.start) for window in load_windows()[0])
+
+
+@pytest.mark.parametrize(("decision", "enabled"), [
+    ("yes", False), ("no: keep the old scores", False), ("yes", "false"), (None, True), ("", True)])
+def test_without_the_owners_yes_nothing_is_written_for_the_blinded_test(scorer, frozen, monkeypatch, decision, enabled):
+    frozen.register("one", decision, enabled)
+    assert scorer.frozen_inputs()["enabled"] is False
+    for option in ("--output", "--sleeve-scores-output"):
+        where = {"--output": "elsewhere.parquet", option: "runtime/paper/fresh_blind/daily/scores.parquet"}
+        monkeypatch.setattr(sys, "argv", ["x", *(word for pair in where.items() for word in pair)])
+        with pytest.raises(SystemExit, match="^scoring input not decided: frozen.json"):
+            scorer.main()
 
 
 @pytest.fixture

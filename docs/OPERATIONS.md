@@ -72,9 +72,12 @@
   证书列出它所适用的代码、包版本与冻结的输入；代码改变后，下一次 `fresh_blind_daily.py` 先重新检验（约 4 分钟），不通过就不打分。
   手工检验：`scripts/forward_daily_inference.py --validate --device cuda --allow-network`；旧证书按哈希改名保留，账本逐日记下所用的证书。
 - 打分的输入：冻结的模型、公式、存下的分数登记在 `configs/fresh_scoring_inputs.json`（哈希与项目所有者的决定）；文件改变或没有决定就不打分。
+  检验还需要训练数据 `training_dataset_alpha181_exec_v89_plus7clean.parquet`（8.5 GB）；清理数据时保留，否则代码一改变就不能再打分。
   每行分数带输入的编号，编号不同的分数不能相加，只能用 `fresh_blind_daily.py --rescore` 整窗重算；新分数算成后才替换旧的，
-  编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
+  编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。
+  整窗重算没有成功时留下 `daily/rescore_due`，此后每次运行都重算整窗，成功后自动删除。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
   由打分程序从新浪取，文件丢失会自动重建；取来的与已存的不同，或缺一个交易日，就停止打分，文件不变。
+  新浪改了旧收盘价时，先用另一个来源查明哪个对：已存的对，删去文件中新取的行后重跑；新浪的对，先登记为协议偏离，再改文件并整窗重算。
 - `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
 - `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。

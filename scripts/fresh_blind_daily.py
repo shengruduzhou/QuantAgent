@@ -324,11 +324,14 @@ def step_score(rescore: bool = False) -> dict:
 
     Only with the owner's decision on the frozen inputs (D-F7) and a certificate that the scorer
     reproduces the golden window (rank correlation of at least 0.99, never relaxed). It holds for
-    the code, packages and inputs it was issued for; when one has changed, the check runs again first.
+    the code, packages and inputs it was issued for; when one has changed, or the last check did not
+    pass, the check runs again first. A rescore that was asked for and did not succeed is still due:
+    until one does, every run scores the whole window.
     """
     sys.path.insert(0, str(REPO / "scripts"))
     import forward_daily_inference as scorer
     outputs = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+    due = ROOT / "daily" / "rescore_due"
     out: dict = {}
 
     def failed(message: str) -> dict:
@@ -337,18 +340,22 @@ def step_score(rescore: bool = False) -> dict:
     def last_line(r: subprocess.CompletedProcess) -> str:
         return ((r.stderr.strip() or r.stdout.strip()).splitlines() or [f"exit code {r.returncode}"])[-1]
     try:
+        if rescore and not due.exists():
+            due.parent.mkdir(parents=True, exist_ok=True)
+            due.write_text(f"asked for {datetime.now().isoformat(timespec='seconds')}\n")
+        rescore = due.exists()
         frozen = scorer.frozen_inputs()
-        if not frozen["decision"]:
+        if not frozen["enabled"]:
             return failed(f"scoring input not decided: {scorer.FROZEN.name} has no decision of the project owner (D-F7)")
         out["inputs"] = frozen["id"]
         cert = json.loads(CERT.read_text()) if CERT.exists() else {}
         changed = scorer.changed_since(cert)
-        if changed:
+        if changed or cert.get("passes") is not True:
             r = run_scorer("--validate", "--certificate", str(CERT))
             if r.returncode not in (0, 3):           # 3: the check ran and did not pass
-                return failed(f"no new fidelity certificate after a change of {changed[:3]}: {last_line(r)}")
+                return failed(f"no new fidelity certificate ({changed[:3] or 'the last one did not pass'}): {last_line(r)}")
             cert = json.loads(CERT.read_text())
-            out["certificate_renewed_after"] = changed[:5]
+            out["certificate_renewed_after"] = changed[:5] or ["a check that did not pass"]
         out["certificate"] = sha(CERT.read_bytes())
         if cert.get("passes") is not True or scorer.changed_since(cert):
             return {"status": "FIDELITY_CERT_FAILED", **out}
@@ -364,32 +371,32 @@ def step_score(rescore: bool = False) -> dict:
         if rescore:
             other = any(scorer.inputs_of(path) not in (None, frozen["id"]) for path in outputs)
             out["kept_old_scores"] = replace_scores(outputs, targets, keep=other)
+            due.unlink()
     except subprocess.TimeoutExpired:
         return failed(f"scoring exceeded {SCORE_BUDGET_S}s")
     except SystemExit as exc:                        # the scorer's own words: an input is gone or has changed
         return failed(str(exc))
-    except (OSError, ValueError, KeyError) as exc:   # a damaged registration or certificate
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:   # a damaged registration or certificate
         return failed(f"scoring stopped: {exc!r}")
     return {"status": "OK", "tail": r.stdout[-200:].strip(), **out}
 
 
 def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> dict | None:
-    """Put the ``new`` score files in the place of the ``old`` and return the folder and hashes of the old ones.
+    """Put the ``new`` score files in the place of the ``old``.
 
-    They are kept if they were made with other inputs: the final verdict reports the result with them too (D-F7).
+    The old ones are kept if they were made with other inputs: the final verdict reports the result with them
+    too (D-F7). Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
     """
-    kept = None
+    archive = ROOT / "daily" / "scores_with_other_inputs"
     if keep:
-        folder = ROOT / "daily" / "scores_with_other_inputs" / datetime.now().strftime("%Y%m%d_%H%M%S")
+        folder = archive / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         folder.mkdir(parents=True)
         for path in filter(Path.exists, old):
             shutil.copy2(path, folder)
-        kept = {"folder": folder.relative_to(ROOT).as_posix(),
-                "sha256": {path.name: sha(path.read_bytes()) for path in sorted(folder.iterdir())}}
     # the blend last: the next run goes on after its last session
     for path, fresh in zip(reversed(old), reversed(new), strict=True):
         os.replace(fresh, path)
-    return kept
+    return {path.relative_to(archive).as_posix(): sha(path.read_bytes()) for path in sorted(archive.glob("*/*"))} or None
 
 
 def holdings_in_effect(book: pd.DataFrame, trade_dates: list) -> pd.Series:

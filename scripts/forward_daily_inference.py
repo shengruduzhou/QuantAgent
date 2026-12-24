@@ -58,6 +58,8 @@ CSI300 = Path("runtime/data/v7/raw/index/csi300_daily.parquet")
 SLEEVES = ("short_5d", "mid_5d_30d", "long_30d_120d")
 
 CERTIFICATE = Path("runtime/reports/h028/forward_fidelity_certificate.json")
+#: The scores of the blinded test; nothing is written here without the owner's decision.
+BLINDED = Path("runtime/paper/fresh_blind")
 #: What the checkpoints were trained on.
 TRAINING_DATA = Path("runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus7clean.parquet")
 #: 64 sessions before every blinded window (EXP-029).
@@ -69,9 +71,10 @@ MIN_FIDELITY = 0.99
 MIN_INPUT_AGREEMENT = 0.95
 #: The lowest share, over the sessions, of an input's training values for which the scorer must find a value too.
 MIN_INPUT_FOUND = 0.95
-#: Share of a session's stocks that must have an input. A lost input has none. The lowest honest share in the
-#: training data from 2021 on is 0.36: alpha026 and gtja005 on 2024-10-10, undefined for most stocks after a rally.
-MIN_INPUT_SHARE = 0.25
+#: Share of a session's stocks that must have an input. A lost input has none. The lowest honest shares in the
+#: training data are 0.36 (alpha026 and gtja005 on 2024-10-10, undefined for most stocks after a rally) and 0.20
+#: (alpha094 in the first days it exists, 2020-12-29).
+MIN_INPUT_SHARE = 0.1
 
 STARTED = time.time()
 
@@ -288,8 +291,10 @@ def _installed(package: str) -> str:
         return "not installed"
 
 
-def frozen_inputs() -> dict[str, str | None]:
-    """The owner's ``decision`` to score with the frozen files, and one short ``id`` for all of them; a changed file stops."""
+def frozen_inputs() -> dict[str, str | bool]:
+    """Whether the owner has decided to score with the frozen files (``enabled``), and one short ``id`` for all of them.
+
+    A changed file stops."""
     record = json.loads(FROZEN.read_text(encoding="utf-8"))
     for name, registered in record["sha256"].items():
         path = Path(name) if name.startswith("runtime/") else ROOT / name
@@ -297,7 +302,8 @@ def frozen_inputs() -> dict[str, str | None]:
         if found != registered:
             raise SystemExit(f"scoring input changed: {name} is {found[:16]}, {FROZEN.name} says {registered[:16]}")
     everything = json.dumps(record["sha256"], sort_keys=True).encode()
-    return {"id": hashlib.sha256(everything).hexdigest()[:16], "decision": record["decision"]}
+    return {"id": hashlib.sha256(everything).hexdigest()[:16],
+            "enabled": record["enabled"] is True and bool(record["decision"])}
 
 
 def scored_with() -> dict[str, str]:
@@ -407,7 +413,7 @@ def inputs_of(path: Path) -> str | None:
         if "inputs" not in pq.read_schema(path).names:
             return "not recorded"
         return "+".join(sorted(pd.read_parquet(path, columns=["inputs"])["inputs"].unique()))
-    except pa.ArrowInvalid:
+    except (pa.ArrowException, OSError):
         return "unreadable"
 
 
@@ -445,7 +451,8 @@ def main() -> int:
                     help="also append per-sleeve raw scores (wide parquet) — "
                          "needed by the frozen candidates S2-S4 (H-029)")
     args = ap.parse_args()
-    inputs = frozen_inputs()["id"]
+    frozen = frozen_inputs()
+    inputs = frozen["id"]
     how = {"warmup_days": args.warmup_days, "allow_network": args.allow_network}
 
     if args.validate:
@@ -459,6 +466,8 @@ def main() -> int:
     if args.output is None:
         ap.error("--output is required")
     for path in filter(None, (args.output, args.sleeve_scores_output)):
+        if not frozen["enabled"] and path.resolve().is_relative_to(BLINDED.resolve()):
+            raise SystemExit(f"scoring input not decided: {FROZEN.name} has no decision of the project owner (D-F7)")
         if inputs_of(path) not in (None, inputs):
             raise SystemExit(f"scoring input changed: {path} was made with {inputs_of(path)}, now it is {inputs}; scores of "
                              "two kinds are never mixed, so the whole window is scored again: fresh_blind_daily.py --rescore")

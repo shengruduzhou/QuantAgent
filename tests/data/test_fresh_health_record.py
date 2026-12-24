@@ -291,7 +291,9 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     monkeypatch.setattr(status, "REPO", tmp_path)
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
     debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
-    certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
+    without_rule = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)     # what the script writes today
+    certificate = json.dumps({**json.loads(without_rule), "excludes_delisting_period": True})
+    debug = json.dumps({**json.loads(debug), "excludes_delisting_period": True})
     old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
@@ -315,6 +317,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
 
     assert refusals() == refusals(log="") == []
     s4 = "S4 was not replayed since the last run (scripts/s4_batch_replay.py)"
+    rule = "the replay of S4 does not exclude stocks in their delisting period (D-F3)"
     for changed, reason in [
         (refusals(first="2026-12-24"), "the first eligible date is 2026-12-24"),
         (refusals(first=None), "the first eligible date is unknown"), (refusals(first=""), "the first eligible date is unknown"),
@@ -324,13 +327,14 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
          "the panel integrity of the last run is INCOMPLETE"),
         (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
-        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4="[]"), s4),
+        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4=without_rule), rule),
         (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
         *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
             {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
         (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
     ]:
         assert changed == [reason]
+    assert refusals(s4="[]") == [s4, rule]
     assert "the last run was 2027-06-01" in refusals({**good, "run_date": "2027-06-01"})
     for window in (["2026-05-01", "2026-05-19"], ["2024-08-28", "None"], ["2024-08-28", "20261130"], ["2024-08-28"]):
         entry = json.dumps({"requested_window": window})

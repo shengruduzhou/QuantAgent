@@ -106,7 +106,7 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
     (r"scoring input (?:missing|refused|changed|not decided)", "scoring_input",
      "打分缺一项输入，或者有输入与登记的不同，按设计不打分，也就没有下单。",
      "看下面的错误原文：缺沪深300收盘价时，下一次运行会自动再取；冻结的模型、公式文件（登记在 configs/fresh_scoring_inputs.json）"
-     "变了就恢复原文件，不要改登记。", None),
+     "变了就恢复原文件，不要改登记；写着 not decided 时，等项目所有者决定是否用补全的输入重新打分。", None),
     (r"FIDELITY_CERT_FAILED|no new fidelity certificate", "scoring_certificate",
      "打分程序没有通过一致性检验，按设计不打分，也就没有下单。",
      "先看 runtime/reports/h028/forward_fidelity_certificate.json 和当日日志。代码改变后会自动重新检验；"

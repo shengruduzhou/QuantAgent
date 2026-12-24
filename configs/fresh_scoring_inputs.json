@@ -1,5 +1,6 @@
 {
  "registration": "D-F7",
+ "enabled": false,
  "decision": null,
  "sha256": {
   "configs/v89_factor_definitions.json": "7302b95c80608ad9c0567a52d8d91885adba65be8e7dba9cd5042a8600101916",
