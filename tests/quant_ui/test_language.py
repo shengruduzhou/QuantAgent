@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from services.quant_api.services.register import _DEVIATION, LEDGER
-from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, translate, translate_json
+from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, factor_notes, translate, translate_json
 
 SERVICES = ENGLISH.parent
 ROOT = SERVICES.parents[1]
@@ -55,6 +55,16 @@ def _strings(value) -> list[str]:
 def test_every_text_of_the_services_has_an_english_version():
     missing = {f"{path.name}:{line}": text for path in SERVICES.rglob("*.py") for text, line in _texts(ast.parse(path.read_text(encoding="utf-8"))).items() if text not in WORDS}
     assert missing == {}
+
+
+def test_every_formula_explains_itself_in_both_languages(tmp_path):
+    from services.quant_api.adapters.factors import FactorAdapter
+    from services.quant_api.config import ApiSettings
+
+    shown = {row["description"] for row in FactorAdapter(ApiSettings(runtime_root=tmp_path)).list() if row["description"]}
+    notes = factor_notes()
+    assert shown == set(notes.values()) and len(set(notes.values())) == len(notes)
+    assert {translate(chinese) for chinese in shown} == set(notes)
 
 
 def test_the_register_of_decisions_and_questions_has_an_english_version():

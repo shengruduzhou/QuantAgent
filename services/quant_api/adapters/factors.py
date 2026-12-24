@@ -19,6 +19,7 @@ from quantagent.research.trial_ledger import FAMILY_RDAGENT_FACTOR, LEDGER_FILEN
 from services.quant_api.adapters.certified_panel import read_certified_panel
 from services.quant_api.adapters.utils import read_csv_rows, read_json
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative, safe_project_path
+from services.quant_api.language import factor_notes
 
 _FAMILIES = {
     "alpha101": "Alpha101",
@@ -70,7 +71,7 @@ class FactorAdapter:
                 "alias": ALPHA181_CICC_NAME_MAP.get(name),
                 "family": _FAMILIES.get(meta.category or "", meta.category or "其他"),
                 # A description that only repeats the name explains nothing.
-                "description": None if name.removeprefix("cicc_") in description else description,
+                "description": None if name.removeprefix("cicc_") in description else factor_notes().get(description, description),
                 "codeLocation": self._code_location(meta.compute),
                 "missingInput": meta.description.startswith(_PLACEHOLDER),
             })
