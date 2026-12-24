@@ -79,7 +79,7 @@
   已有登记读取而未核对、已发布的行不再生效、台账与生效行数不符（含台账丢失）、面板里仍有核对出的错行 FAIL；
   已停用而开关仍开 WARN。
 
-**深市 ST 登记的限时后备（ENG_ST33，默认关闭）。** 规则见 DATA.md “ST / 风险警示证据”一节。
+**深市 ST 登记的限时后备（ENG_ST33，2026-12-24 起启用）。** 规则见 DATA.md “ST / 风险警示证据”一节。
 - 开关：`configs/st_sz_backup.json`，`enabled` 为 true 且 `decision` 写明决定（谁、何时）才生效；经提交并入 main。
   `decision` 写入 `status.json` 与 `st_manifest_v2.json`。撤回：`enabled` 改回 false 并提交，再运行
   `u0_st_sz_backup.py begin`（不要在 06:00 任务运行时；或等下一次刷新）撤下后备行。已写入面板的行情保留；
