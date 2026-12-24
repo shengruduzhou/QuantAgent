@@ -234,12 +234,17 @@ def _plain_cells(body: str) -> str:
     return re.sub(r"不适用|-{2,}", " ~ ", body)
 
 
+#: 归属于上市公司股 | its figures | possibly the running header of the next page | 东的净利润
+_SPLIT_ROW = re.compile(
+    r"(归属于[\u4e00-\u9fff]{2,14})\s*((?:(?:\(?-?\d[\d,.%]*\)?(?=\s)|不适用|-{2,})\s*){1,8})"
+    r"(?:[\u4e00-\u9fff()A-Z*]{4,40}\s*20\d\d\s*年[\u4e00-\u9fff]{0,8}报告(?:全文|正文|摘要)?)?"
+    r"([\u4e00-\u9fff]{0,9}?(?:利润|润|资产|产|权益))")
 _SPLIT_TAIL = {"net_profit_parent": re.compile(r"利?润$"), "equity_parent": re.compile(r"(?:资?产|权益)$")}
 
 
 def _split_label_row(window: str, field: str):
     """A row whose label wraps around its own numbers (归属于上市公司 -61,056.. 股东的净利润)."""
-    for m in re.finditer(r"(归属于[\u4e00-\u9fff]{2,14})\s*((?:(?:\(?-?\d[\d,.%]*\)?|不适用|-{2,})\s+){1,8})([\u4e00-\u9fff]{0,9}?(?:利润|润|资产|产|权益))", window):
+    for m in _SPLIT_ROW.finditer(window):
         label = m.group(1) + m.group(3)
         if "扣除" in label or not _SPLIT_TAIL[field].search(label) or not _LABELS[field].match(label):
             continue

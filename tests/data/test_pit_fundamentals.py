@@ -430,6 +430,10 @@ def test_units_that_the_rest_of_the_table_contradicts(text, kind, field, expecte
      "\n资产总额 9,905,600 9,531,171\n", "annual", "net_profit_parent", 77_281e6),
     (LOOSE + "归属于银行股东的净利润   76,170      64,199  18.65 60,933\n资产总额 12,587,873 11,353,263\n营业收入 318,762 286,202",
      "annual", "net_profit_parent", 76_170e6),
+    # 600569.SH 2025H1 and 601789.SH 2022: the label wraps around its figures, there over a page end
+    (HEAD + "归属于上市公司股 38,058,251.14 -1,263,058,871.61 不适用\n东的净利润" + YUAN, "semiannual", "net_profit_parent", 38_058_251.14),
+    (HEAD + "归属于上市公司股 348,790,038.37 415,745,740.78 -16.10 279,589,539.24 \n\f宁波建工股份有限公司 2022 年年度报告摘要 \n东的净利润" + YUAN,
+     "annual", "net_profit_parent", 348_790_038.37),
 ])
 def test_layouts_that_left_profits_missing(text, kind, field, expected):
     cell = parse_main_table(text, kind).get(field)
