@@ -140,8 +140,8 @@ def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:
 @pytest.mark.parametrize(("day", "shown"), [
     ({"trade_date": "2026-12-24", "valid_shadow_day": False,
       "invalid_reason": "data_status=FAILED;failed_job_count=2;order_status=BLOCKED_UPSTREAM;stale_panel_sessions_behind=2;missing_order_files"},
-     {"date": "2026-12-24", "reasons": ["行情没有更新", "没有下单", "行情落后 2 个交易日"]}),
-    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "sharpe=1.2"}, {"date": "2026-12-24", "reasons": ["原因没有归类"]}),
+     {"date": "2026-12-24", "reason": "行情没有更新，没有下单，行情落后 2 个交易日"}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "sharpe=1.2"}, {"date": "2026-12-24", "reason": "原因没有归类"}),
     ({"trade_date": "2026-12-24", "valid_shadow_day": True, "invalid_reason": ""}, None),
 ])
 def test_a_day_that_did_not_count_says_why(day, shown):

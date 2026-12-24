@@ -24,7 +24,7 @@ const EVIDENCE = {
   blindTest: {
     status: "ready", recordedAt: "2026-12-22T18:45:01+09:00",
     certificate: { decision: "FROZEN_BLIND_PAPER_ACTIVE", reason: null, dates: ["2026-07-21", "2026-07-22", "2026-08-06"], sourcePath: "runtime/paper/fresh_blind/shadow_test_certificate.json" },
-    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07", lastFailedDay: { date: "2026-12-24", reasons: ["行情没有更新", "没有目标委托"] },
+    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07", lastFailedDay: { date: "2026-12-24", reason: "行情没有更新，没有目标委托" },
     ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0, possibleAccesses: 0,
     firstRead: { requiredSessions: 120, sessions: 148, since: "2026-05-19", refusals: [{ text: "窗口内的数据还不完整", raw: "INCOMPLETE" }, { text: "S4 还不能重放", raw: "S4 cannot be replayed: no certificate" }], checkedAt: "2026-12-22T18:30:00+09:00", sourcePath: "configs/preregistered_evals.json" },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",

@@ -13,7 +13,7 @@ export interface BlindTest {
   recordedDays: number | null;
   lastValidDate: string | null;
   /** The last recorded day, when it did not count. */
-  lastFailedDay: { date: string; reasons: string[] } | null;
+  lastFailedDay: { date: string; reason: string } | null;
   ledgerChainValid: boolean | null;
   ledgerRecords: number | null;
   scoringCertificatePasses: boolean | null;
@@ -54,5 +54,5 @@ export function recordState(valid: boolean | null | undefined): { label: string;
 
 /** Why the last day does not count towards the operating test; null when it does. */
 export function whyNotCounted({ lastFailedDay }: BlindTest): string | null {
-  return lastFailedDay ? t("{0} 不算正常日：{1}。每日更新恢复后，正常日继续累计。", lastFailedDay.date, lastFailedDay.reasons.join(t("，"))) : null;
+  return lastFailedDay ? t("{0} 不算正常日：{1}。每日更新恢复后，正常日继续累计。", lastFailedDay.date, lastFailedDay.reason) : null;
 }

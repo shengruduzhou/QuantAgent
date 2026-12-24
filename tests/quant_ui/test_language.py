@@ -92,20 +92,21 @@ def test_the_english_versions_are_english_and_keep_every_value():
 
 @pytest.fixture
 def book(monkeypatch, tmp_path):
-    words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown"}
+    words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown", "深市": "Shenzhen", "来自深市": "From Shenzhen"}
     (tmp_path / "english.json").write_text(json.dumps(words), encoding="utf-8")
     import services.quant_api.language as language
 
     monkeypatch.setattr(language, "ENGLISH", tmp_path / "english.json")
-    language._book.cache_clear(), translate.cache_clear()
+    language._book.cache_clear(), language._names.cache_clear(), translate.cache_clear()
     yield
-    language._book.cache_clear(), translate.cache_clear()
+    language._book.cache_clear(), language._names.cache_clear(), translate.cache_clear()
 
 
 @pytest.mark.parametrize(("chinese", "english"), [
     ("行情", "Prices"), ("已覆盖到 2026-12-24", "Covered up to 2026-12-24"), ("1 个交易日", "1 trading day"), ("3 个交易日", "3 trading days"),
     ("行情：已覆盖到 2026-12-24；未知。", "Prices: Covered up to 2026-12-24; Unknown."), ("行情（未知）", "Prices (Unknown)"),
-    ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, Prices"), ("plain", "plain"),
+    ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, prices"), ("plain", "plain"),
+    ("行情，未知、深市", "Prices, unknown, Shenzhen"),
 ])
 def test_exact_texts_values_and_joined_texts(book, chinese, english):
     assert translate(chinese) == english

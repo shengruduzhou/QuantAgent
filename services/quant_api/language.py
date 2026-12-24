@@ -50,6 +50,18 @@ def _fill(english: str, values: dict[int, str]) -> str:
     return _HOLE.sub(value, english)
 
 
+@lru_cache(maxsize=1)
+def _names() -> frozenset[str]:
+    """Words the book writes with a capital in the middle of a sentence, and those it only starts with."""
+    return frozenset({"Shenwan", "Sina", "Tencent"}.union(*(re.findall(r"(?<=[a-z,)] )[A-Z][a-z]+", english) for english in _book()[0].values())))
+
+
+def _inside(part: str) -> str:
+    """A text that goes on after a comma does not start with a capital letter."""
+    first = re.match(r"[A-Z][a-z]+", part)
+    return part if first is None or first[0] in _names() else part[0].lower() + part[1:]
+
+
 @lru_cache(maxsize=20_000)
 def translate(text: str) -> str:
     """The English version, or the text itself where the book holds none."""
@@ -66,6 +78,8 @@ def translate(text: str) -> str:
     for chinese, english in _BREAKS:
         if chinese in text.rstrip(chinese):
             parts = [translate(part) for part in text.split(chinese) if part.strip()]
+            if english == ", ":
+                parts[1:] = map(_inside, parts[1:])
             return english.join(parts) + (english.rstrip() if text.endswith(chinese) else "")
         if text.endswith(chinese):
             return translate(text.rstrip(chinese)) + english.rstrip()

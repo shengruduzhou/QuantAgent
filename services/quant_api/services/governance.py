@@ -166,7 +166,7 @@ def _failed_day(days: object) -> dict[str, Any] | None:
         return None
     told = [in_words(code, _DAY_REASONS) for code in str(last.get("invalid_reason") or "").split(";") if code]
     known = [reason["text"] for reason in told if reason["text"] != reason["raw"]]
-    return {"date": last.get("trade_date"), "reasons": known or ["原因没有归类"]}
+    return {"date": last.get("trade_date"), "reason": "，".join(known) or "原因没有归类"}
 
 
 def _read(path: Path) -> dict[str, Any] | None:

@@ -42,7 +42,7 @@
 .vnext-shell .ops-pipeline h2 { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); margin: var(--vnx-space-1) 0; font-size: var(--vnx-text-lead); font-weight: 650; color: var(--vnx-text-bright); }
 
 /* Five steps in a line: each hangs on the one before. */
-.vnext-shell .ops-stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center; gap: 0; margin: 0; list-style: none; }
+.vnext-shell .ops-stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: start; gap: 0; margin: 0; list-style: none; }
 .vnext-shell .ops-stages li { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--vnx-space-1); min-width: 0; padding: 0 var(--vnx-space-1); text-align: center; color: var(--vnx-text-soft); }
 .vnext-shell .ops-stages li + li::before { content: ""; position: absolute; top: 8px; right: calc(50% + 14px); left: calc(-50% + 14px); height: 2px; border-radius: 2px; background: var(--vnx-line-strong); }
 .vnext-shell .ops-stages li[data-tone="success"] svg { color: var(--vnx-success); }
