@@ -414,6 +414,9 @@ WRONG_GLYPHS = ("归属亍上市公司股东的净利润     44,782,665.45 43,06
      "归属于母公司所有者权益 4,197,527,608.29 4,420,620,108.32 223,092,500.03 \n", "annual", "equity_parent", None),
     (ASSETS + "第一季度（调整前） \n调整金额 \n第一季度（调整后） \n（1-3 月份） （1-3 月份） \n"
      "归属于上市公司股东的净利润 19,431,103.42 9,635,617.89 29,066,721.31 \n", "annual", "net_profit_parent", None),
+    # by quarter, and the last digit of the first figure stands on the next line: 603236.SH 2020
+    (ASSETS + "第一季度 （1-3 月份） 第二季度 （4-6 月份） 第三季度 （7-9 月份） 第四季度 （10-12 月份） \n"
+     "经营活动产生的现金流量净额 \n-390,099,666.1\n0 65,741,623.20 -196,559,216.15 122,377,054.83 \n", "annual", "operating_cash_flow", None),
     # the wrong glyphs of one PDF font: 600634.SH 2014
     (ASSETS + WRONG_GLYPHS, "semiannual", "net_profit_parent", 44_782_665.45),
     (ASSETS + WRONG_GLYPHS, "semiannual", "operating_cash_flow", 108_836_920.22),

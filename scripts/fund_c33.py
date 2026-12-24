@@ -459,6 +459,7 @@ class Runner:
         pd.DataFrame({"row_id": sorted(ever)}).to_csv(known, index=False)
         if not checked.exists():
             print(f"{len(ask)} readings to look up in their filings: {folder / 'to_check.csv'}\n"
+                  "the checker gets a copy of this file in a folder of its own: readings.parquet beside it holds our values\n"
                   f"answers go to {checked} with the columns {', '.join(gates.ANSWER_COLUMNS)}")
             raise SystemExit(2)                  # no answer yet: not an attempt
         content, kept = checked.read_bytes(), folder / "versions"            # every version that was ever judged stays

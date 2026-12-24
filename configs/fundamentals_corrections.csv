@@ -16,3 +16,5 @@ announcement_id,field,value,printed,unit,quote,note
 1205967799,operating_cash_flow,4288575424.84,"4,288,575,424.84",元,"现金流量净额（元） 737,784,730.57 4,288,575,424.84 1,162,281,754.31",the report prints 2018 before and after a merger under common control; its statements are those after it
 1205967799,total_assets,128018084415.68,"128,018,084,415.68",元,"总资产（元） 8,036,053,848.17 128,018,084,415.68 7,975,470,563.32",the report prints 2018 before and after a merger under common control; its statements are those after it
 1205967799,equity_parent,30760475412.93,"30,760,475,412.93",元,"股东的净资产（元） 4,831,911,547.56 30,760,475,412.93 4,922,969,405.92",the report prints 2018 before and after a merger under common control; its statements are those after it
+1219908933,revenue,948221814.92,"948,221,814.92",元,"营业收入 948,221,814.92 989,736,616.68 989,736,616.68 -4.19%",the page breaks the figures of the third year in two; this year's is whole
+1218188206,revenue,21927545009.46,"21,927,545,009.46",元,"其中：营业收入 21,927,545,009.46 24,856,370,145.43",the summary table breaks its figures in two; this is the income statement

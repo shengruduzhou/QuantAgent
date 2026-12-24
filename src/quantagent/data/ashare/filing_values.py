@@ -95,7 +95,8 @@ def normalise_text(text: str) -> str:
     text = re.sub(r"(?<=[%％])\s(\d)(?=\s-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\s+-?\d+(?:\.\d+)?[%％]\s\1(?!\S))", " ", text)
     # leading digits torn off a figure ("1 69,926,566.16", "-1 1,928,399.03"). After another
     # figure "-32 1,682,321,922.45" is a rate in whole percent and stays as it is
-    text = re.sub(r"(?<![\d,.%])([1-9]) (?=\d{1,2},\d{3},\d{3})", r"\1", text)
+    # a zero right behind its label is this period's figure: "营业收入 0 19,328,619.60 -100.00%"
+    text = re.sub(r"(?<![\d,.%])(?!(?<=[\u4e00-\u9fff)]\s)0)(\d) (?=\d{1,2},\d{3},\d{3})", r"\1", text)
     text = re.sub(r"(?<![\d,.%－−–-])(\d{2}) (?=\d,\d{3},\d{3})", r"\1", text)
     return re.sub(r"(?<=[\u4e00-\u9fff)])(\s*[-－−–]\d{2})\s(?=\d,\d{3},\d{3})", r"\1", text)
 
