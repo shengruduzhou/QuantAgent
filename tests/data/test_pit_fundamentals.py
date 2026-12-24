@@ -384,6 +384,24 @@ def test_rows_that_the_growth_rate_and_the_labels_decide(text, kind, field, expe
     (HEAD + "总资产 94,009,174 90,913,208 91,019,317 3.28% 84,084,253 84,209,911\n,838.88 ,561.92 ,004.27 ,695.73 ,307.41 \n营业收入 7,069,427,042.61 8,185,068,157.04\n归属于上市公司股东的净资产 54,953,527,378.00 49,442,131,558.99\n", "annual", "total_assets", None),
     # running text in 万元 below the words 合并利润表: 300703.SZ 2018Q1
     (HEAD + FILLER + "合并利润表项目。公司实现营业收入\n14,308.28\n万元\n，比上年同期下降\n2.37%\n", "q1", "revenue", None),
+    # thousands printed under "单位：元": 601618.SH 2018H1. Torn cents are not whole numbers: 603696.SH 2025
+    (HEAD + "总资产 441,236,303 414,565,174 6.43\n归属于上市公司股东的净资产 83,141,824 82,499,829 0.78\n营业收入 126,112,573 101,085,487 24.76\n", "semiannual", "revenue", None),
+    (HEAD + "总资产 647,087,248 .36 602,204,171 .32 618,162,689 .88 7.45\n归属于上市公司股东的净资产 500,000,000.00 400,000,000.00\n营业收入 647,000,000.00 602,000,000.00\n",
+     "annual", "total_assets", 647_087_248.0),
+    # the by-quarter table when one of its four figures is small: 601778.SH 2021
+    (HEAD + FILLER + "单位：万元 \n第一季度 第二季度 第三季度 第四季度 \n归属于上市公司股东的净利润 -11,090.29 28,120.28 18,394.97 676.43 \n", "annual", "net_profit_parent", None),
+    # running text, and the balance sheet total that carries the word equity: 300967.SZ 2023, 601328.SH 2014
+    (HEAD + FILLER.replace("归属于上市公司股东的净资产", "每股") + "相应减少所有者权益 19,996,525.88 元。具体内容详见公告", "annual", "equity_parent", None),
+    (HEAD + FILLER.replace("归属于上市公司股东的净资产", "每股") + "负债及股东权益合计 5,954,733,000.00 5,392,452,000.00\n利息净收入", "annual", "equity_parent", None),
+    # total equity stands above the share of the parent's owners: 002142.SZ 2014Q3
+    ("主要会计数据 单位：人民币千元\n总资产 543,266,000 467,772,601 16.14%\n股东权益 32,730,686 25,521,888 28.25% 22,116,960\n"
+     " 其中：归属于母公司股东的权益 32,661,567 25,506,693 28.05% 22,000,000\n", "q3", "equity_parent", 32_661_567e3),
+    # ordinary shareholders only stand below the total of a bank without minorities: 000001.SZ 2019Q1
+    ("主要会计数据 单位：人民币百万元\n总资产 3,530,180 3,418,592 3.3%\n股东权益 250,938 240,042 4.5%\n归属于普通股股东的股东权益 230,985 220,089 5.0%\n"
+     "营业收入 32,476 28,026 15.9%\n", "q1", "equity_parent", 250_938e6),
+    # a broker's own risk table and a balance sheet total: 601995.SH 2024Q3, 601628.SH 2019Q1
+    (HEAD + FILLER.replace("归属于上市公司股东的净资产", "每股") + "净资产 82,452,170,881 78,137,322,506\n各项风险资本准备之和 25,233,618,269", "q1", "equity_parent", None),
+    (HEAD + FILLER.replace("归属于上市公司股东的净资产", "每股") + "股东权益合计 369,439,000,000 323,290,000,000\n负债及股东权益总计 3,373,287,000,000", "q1", "equity_parent", None),
 ])
 def test_units_that_the_rest_of_the_table_contradicts(text, kind, field, expected):
     got = parse_main_table(text, kind).get(field, {}).get("blind")

@@ -35,7 +35,7 @@ _LABELS = {
     "net_profit_parent": re.compile(_OWNER + r"净(?:利润|亏损|收益)"),
     "operating_cash_flow": re.compile(r"(?<!每股)(?<!每股的)经营活动(?:所)?(?:产生|使用|\(使用\)/产生|产生/\(使用\)|产生\(使用\))?的?现金(?:流量)?(?:净流量|净额|流量净额|净流入)?(?:净额)?"),
     "total_assets": re.compile(r"(?<!流动)(?:资产总额|总资产|资产总计)(?!回报|收益|周转|报酬|贡献|净利|\s*[+/])"),
-    "equity_parent": re.compile(_OWNER + r"(?:净资产|所有者权益|股东权益|权益)|所有者权益\(或股东权益\)|(?<!归属于母公司)(?<!少数)(?:所有者权益合计|股东权益合计|股东权益|所有者权益|净资产)(?![收回])"),
+    "equity_parent": re.compile(_OWNER + r"(?:净资产|所有者权益|股东权益|权益)|所有者权益\(或股东权益\)|(?<!归属于母公司)(?<!少数)(?<!负债及)(?<!负债和)(?:所有者权益合计|股东权益合计|股东权益|所有者权益|净资产)(?![收回])"),
 }
 _GROWTH = (r"(?:20\d\d年)?(?:本?报告期|年初至本?报告期期?末?|7-9月|1-9月)?(?:[比较](?:上年|去年|20\d\d年)(?:同期)?|同比)(?:\(调整后\))?"
            r"(?:增减|变动|增长)?(?:变动)?(?:幅度|比例|率)?(?:\(%(?:/百分点)?\)|%)?")
@@ -133,8 +133,10 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
         for field in FIELDS:
             if field in found:
                 continue
-            for label in _LABELS[field].finditer(window):
+            for label in sorted(_LABELS[field].finditer(window), key=lambda m: (_equity_rank(m.group(0)), m.start())):
                 rest = clean[start + label.end(): start + label.end() + 420]
+                if _equity_rank(label.group(0)) == 1 and _NOT_PARENT_EQUITY.match(rest):
+                    continue
                 own = re.match(r"[\s]*\(?(?:人民币)?(百万元|千元|万元|亿元|元)\)?", rest)
                 if not own and (unit_match is None or unit_match.start() > label.start()):
                     own = _BARE_UNIT.search(window[: label.start()])    # nearer than a unit line further down
@@ -160,7 +162,7 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                     money = [(v, d) for v, _, d in tokens if d == tokens[0][2]]
                 else:
                     money = [(v, d) for v, is_money, d in tokens if is_money]
-                if not money or not _is_table_row(body[: len(row) + 4], report_type, len(money), window[: label.start()]):
+                if not money or not _is_table_row(body[: len(row) + 4], report_type, (len(money), len(tokens)), window[: label.start()]):
                     continue
                 stated = bool(own or unit_name or scale > 1)
                 blind = _choose(row, window[: label.start()], field, report_type, scale) if unit_known else None
@@ -196,7 +198,9 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
         size = abs(cell["blind"] or 0)
         # yuan with two decimals under a 千元/万元 heading reads thousands of times too large
         cap = _TWO_DECIMAL_CAP[field] if cell["unit"] in (1e3, 1e4) and cell["decimals"][0] == 2 else _ASSET_RANGE[1]
-        if size > cap or (field == "total_assets" and cell["blind"] is not None and size < _ASSET_RANGE[0]):
+        # whole numbers under "单位：元": 441,236,303 are thousands (601618.SH, 601390.SH, 600221.SH), unless cents are torn off
+        whole = cell["unit"] == 1 and size < 1e9 and not any(cell["decimals"]) and not re.search(r"\d\s+\.\d", cell["snippet"])
+        if size > cap or (field == "total_assets" and cell["blind"] is not None and (size < _ASSET_RANGE[0] or whole)):
             for other in (found.values() if field == "total_assets" else (cell,)):
                 other["blind"] = None            # wrong assets: the whole table has the wrong unit
     assets = found.get("total_assets", {}).get("blind")
@@ -206,6 +210,15 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
     if "亏损" in found.get("net_profit_parent", {}).get("label", ""):
         found["net_profit_parent"]["blind"] = None      # 净亏损 1,236,592: the sign is in the label
     return found
+
+
+def _equity_rank(label: str) -> int:
+    """0 for the parent owners' row, 1 for equity without an owner (it may include minorities), 2 for ordinary shareholders only."""
+    return 2 if re.match("归属于?(?:本行)?普通股.*(?:权益|净资产)$", label) else 1 if re.match("(?:所有者|股东)权益|净资产", label) else 0
+
+
+#: equity without an owner that is not the parent's: a sentence, the balance sheet total, a broker's own risk table
+_NOT_PARENT_EQUITY = re.compile(r"为?[^\u4e00-\u9fff]*(?:\d\s*元|负债[及和]|净资本|各项风险)")
 
 
 def _plain_cells(body: str) -> str:
@@ -261,11 +274,13 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
     return None
 
 
-def _is_table_row(row: str, report_type: str, amounts: int, header: str) -> bool:
-    """False for running text (37,800万元) and for the by-quarter table of an annual report."""
-    if re.search(r"\d\s*(?:万元|亿元|百万元)", row):
+def _is_table_row(row: str, report_type: str, amounts: tuple[int, ...], header: str) -> bool:
+    """False for running text (37,800万元; 减少净利润1,234.56元) and for the by-quarter table of an annual report."""
+    if re.search(r"\d\s*(?:万元|亿元|百万元)", row) or (
+            re.search(r"\d\s*元", row) and re.search(r"(?:减少|增加|影响)[^,，。]{0,24}$", header)):
         return False
-    return not (report_type == "annual" and amounts == 4 and "第四季度" in re.sub(r"\s+", "", header)[-400:])
+    last_heading = re.sub(r"\s+", "", header)[-400:].rsplit("比上年", 1)[-1]
+    return not (report_type == "annual" and 4 in amounts and "第四季度" in last_heading)
 
 
 _BROKEN_NUMBER = re.compile(r"\d,\d{4,}|,\d{3}\.\d\d,\d{3}\.|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
