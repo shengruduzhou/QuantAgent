@@ -24,24 +24,22 @@ def margin():
 
 
 def test_margin_needs_both_exchanges_every_session_and_balances_that_follow(margin):
-    good = C.margin_complete(margin, DAYS, ())
+    good = C.margin_complete(margin, DAYS)
     assert good["passed"] and good["sessions"] == len(DAYS) and good["balances_that_add_up"] == {"SH": 1.0, "SZ": 1.0}
-    day = DAYS[7]
-    lacking = margin[~(margin["trade_date"].eq(day) & margin["symbol"].str.endswith(".SZ"))]
-    out = C.margin_complete(lacking, DAYS, ())
-    assert not out["passed"] and out["sessions_without_an_exchange"] == [f"{day.date()}"]
-    whole_day = margin[~margin["trade_date"].eq(day)]
-    assert not C.margin_complete(whole_day, DAYS, ())["passed"] and C.margin_complete(whole_day, DAYS, (f"{day.date()}",))["passed"]
+    day = margin["trade_date"].eq(DAYS[7])
+    for lost in (day & margin["symbol"].str.endswith(".SZ"), day):
+        out = C.margin_complete(margin[~lost], DAYS)
+        assert not out["passed"] and out["sessions_without_an_exchange"] == [f"{DAYS[7].date()}"]
+    only_a_balance = margin.assign(loan_purchases=margin["loan_purchases"].where(~day))          # a filled session
+    assert C.margin_complete(only_a_balance, DAYS)["passed"]
     for end, passes in ((".SZ", False), (".SH", True)):                       # Shanghai publishes such days itself
         broken = margin.assign(loan_purchases=margin["loan_purchases"].where(~margin["symbol"].str.endswith(end), margin["loan_purchases"] + 5e8))
-        assert C.margin_complete(broken, DAYS, ())["passed"] is passes
+        assert C.margin_complete(broken, DAYS)["passed"] is passes
 
 
 def test_margin_is_compared_number_by_number_with_the_exchange(margin, monkeypatch):
     monkeypatch.setattr(C, "MIN_EXCHANGE_DAYS", 2)
-    back = {v: k for k, v in C.SSE_COLUMNS.items()}
-    own = {day: margin[margin["trade_date"].eq(day) & margin["symbol"].str.endswith(".SH")].rename(columns=back).assign(
-        **{"标的证券代码": lambda f: f["标的证券代码"].str[:6].astype(int)}) for day in DAYS[3:5]}
+    own = {day: margin[margin["trade_date"].eq(day) & margin["symbol"].str.endswith(".SH")].drop(columns="trade_date") for day in DAYS[3:5]}
     assert C.same_as_exchange(margin, own)["passed"]
     assert not C.same_as_exchange(margin, {DAYS[3]: own[DAYS[3]]})["passed"]                      # too few days
     assert C.same_as_exchange(margin[margin["symbol"] != NAMES[0]], own)["stocks_that_differ"] == {f"{d.date()}": 1 for d in DAYS[3:5]}

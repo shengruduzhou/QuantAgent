@@ -14,34 +14,30 @@ PERIODS = {"2012-2015": (2012, 2015), "2016-2019": (2016, 2019), "2020-2025": (2
 MIN_ADD_UP, MIN_SAME_CLOSE, MIN_EXCHANGE_DAYS = 0.999, 0.99, 20
 #: how often a stock that was delisted later appears in a table, relative to the others of its year and size of trading
 MIN_DELISTED_RATE, MIN_DELISTED_NAMES = 0.7, 30
-SSE_COLUMNS = {"标的证券代码": "symbol", "本日融资余额(元)": "loan_balance", "本日融资买入额(元)": "loan_purchases",
-               "本日融资偿还额(元)": "loan_repayments", "本日融券余量": "short_balance_shares", "本日融券卖出量": "short_sales_shares"}
 
 
-def margin_complete(margin: pd.DataFrame, sessions: pd.DatetimeIndex, gaps: tuple[str, ...]) -> dict:
-    """Both exchanges on every session but the named gaps; in Shenzhen balances follow from purchases and repayments.
+def margin_complete(margin: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict:
+    """Both exchanges on every session; in Shenzhen balances follow from purchases and repayments where these are known.
 
     Shanghai's own files do not always add up (80 % of the stocks on 2015-03-03), so its share is only reported.
     """
     exchange = margin["symbol"].str[-2:]
-    asked = sessions[~sessions.isin(pd.DatetimeIndex(gaps))]
-    rows = margin.groupby(["trade_date", exchange]).size().unstack(fill_value=0).reindex(index=asked, columns=["SH", "SZ"], fill_value=0)
+    rows = margin.groupby(["trade_date", exchange]).size().unstack(fill_value=0).reindex(index=sessions, columns=["SH", "SZ"], fill_value=0)
     m = margin.assign(exchange=exchange, place=sessions.get_indexer(margin["trade_date"])).sort_values(["symbol", "place"])
     before = m.groupby("symbol")[["loan_balance", "place"]].shift(1)
-    follows = m["place"].sub(before["place"]).eq(1)
+    follows = m["place"].sub(before["place"]).eq(1) & m["loan_purchases"].notna()
     left = (before["loan_balance"] + m["loan_purchases"] - m["loan_repayments"] - m["loan_balance"]).abs()
     fits = left.le(1e-3 * m["loan_balance"].clip(lower=1e4))[follows].groupby(m["exchange"][follows]).mean()
     empty = [f"{day.date()}" for day in rows.index[rows.eq(0).any(axis=1)]]
-    return {"passed": bool(not empty and fits.get("SZ", 0) >= MIN_ADD_UP), "sessions": len(asked), "sessions_without_an_exchange": empty[:20],
-            "balances_that_add_up": fits.round(5).to_dict(), "gaps": list(gaps)}
+    return {"passed": bool(not empty and fits.get("SZ", 0) >= MIN_ADD_UP), "sessions": len(sessions), "sessions_without_an_exchange": empty[:20],
+            "balances_that_add_up": fits.round(5).to_dict()}
 
 
 def same_as_exchange(margin: pd.DataFrame, files: Mapping[pd.Timestamp, pd.DataFrame]) -> dict:
-    """Shanghai's own files of some sessions, row by row and number by number."""
-    wrong, numbers = {}, list(SSE_COLUMNS.values())[1:]
-    for day, sheet in files.items():
-        own = sheet.rename(columns=SSE_COLUMNS)[list(SSE_COLUMNS.values())]
-        own = own.assign(symbol=own["symbol"].astype(str).str.zfill(6) + ".SH").set_index("symbol")
+    """The rows of Shanghai's own files of some sessions, number by number."""
+    wrong = {}
+    for day, own in files.items():
+        own, numbers = own.set_index("symbol"), own.columns.drop("symbol")
         ours = margin[margin["trade_date"].eq(day) & margin["symbol"].str.endswith(".SH")].set_index("symbol")[numbers]
         same = (ours.reindex(own.index.union(ours.index)) - own.reindex(own.index.union(ours.index))).abs().le(1)
         if not same.to_numpy().all():

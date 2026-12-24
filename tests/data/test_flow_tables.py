@@ -5,6 +5,7 @@ import importlib.util
 import json
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -37,6 +38,25 @@ class Vendor:
         answer = {"code": 0, "result": {"count": len(rows), "pages": -(-len(rows) // 2), "data": page}} if rows else {
             "code": 9201, "message": "返回数据为空", "result": None}
         return FetchOutcome(ok=True, endpoint=url, retry_class="OK", payload=self.serve(answer, len(self.asked)))
+
+
+class Exchange(Vendor):
+    """Also serves Shanghai's own files, as text instead of a workbook."""
+
+    def __init__(self, rows, files):
+        super().__init__(rows)
+        self.files, self.files_asked = files, []
+
+    def get(self, url, encoding=None):
+        day = re.search(r"gk(\d{8})\.xls$", url).group(1)
+        self.files_asked.append(day)
+        content = self.files.get(day)
+        return FetchOutcome(ok=content is not None, endpoint=url, retry_class="OK", text=content and content.encode().decode("latin-1"),
+                            error=None if content else "HTTP 403")
+
+
+def _file(code, balance):
+    return f"标的证券代码,标的证券简称,本日融资余额(元),本日融资买入额(元),本日融资偿还额(元),本日融券余量,本日融券卖出量\n{code},某,{balance},7,5,3,1\n"
 
 
 def _margin(codes, day="2024-09-30"):
@@ -163,14 +183,16 @@ def script(tmp_path, monkeypatch):
     return module
 
 
-def test_fetching_goes_on_where_it_stopped_and_only_a_complete_period_is_built(script, tmp_path, capsys):
+def test_fetching_goes_on_where_it_stopped_and_only_a_complete_period_is_built(script, tmp_path, capsys, monkeypatch):
     period = ("--table", "margin", "--start", "2024-09-30", "--end", "2024-10-09")
     rows = [row for day in ("2024-09-30", "2024-10-08", "2024-10-09") for row in _margin(CODES[:2], day)]
-    first = Vendor([row for row in rows if "10-08" not in row["DATE"]])
+    monkeypatch.setattr(pd, "read_excel", lambda file, **how: pd.read_csv(file, dtype=str))
+    monkeypatch.setattr(script, "SHANGHAI_PAUSE", 0)
+    first = Exchange([row for row in rows if "10-08" not in row["DATE"]], {})
     assert script.run("fetch", "--allow-network", *period, vendor=first) == 4          # one session failed, the run went on
     assert script.run("build", *period, "--out", str(tmp_path / "v1")) == 4 and not (tmp_path / "v1").exists()
     assert "1 answers are missing, e.g. margin/2024-10-08.json.gz; nothing is built" in capsys.readouterr().out
-    second = Vendor(rows)
+    second = Exchange(rows, dict.fromkeys(("20240930", "20241008", "20241009"), _file(600519, 1)))
     assert script.run("fetch", "--allow-network", *period, vendor=second) == 0
     assert [asked["filter"] for asked in second.asked] == ["(DATE='2024-10-08')"]
     assert script.run("build", *period, "--out", str(tmp_path / "v1")) == 0
@@ -178,6 +200,48 @@ def test_fetching_goes_on_where_it_stopped_and_only_a_complete_period_is_built(s
     assert len(built) == 6 and built["quality_status"].eq("OK").all() and built["trade_date"].is_monotonic_increasing
     manifest = json.loads((tmp_path / "v1" / "margin_manifest.json").read_text())
     assert manifest["extra"]["answers"] == 3 and manifest["extra"]["unusable_rows"] == 0
+
+
+@pytest.fixture
+def lacking(script, monkeypatch):
+    """The vendor has nothing of 2024-09-30; the exchange's files are read as text."""
+    monkeypatch.setitem(TABLES, "margin", replace(TABLES["margin"], gaps=("2024-09-30",)))
+    monkeypatch.setattr(pd, "read_excel", lambda file, **how: pd.read_csv(file, dtype=str))
+    monkeypatch.setattr(script, "SHANGHAI_PAUSE", 0)
+    return ("--table", "margin", "--start", "2024-09-27", "--end", "2024-10-08")
+
+
+def test_a_session_the_vendor_lacks_is_filled_from_the_exchange_and_the_next_session(script, lacking, tmp_path):
+    rows = _margin(["000001", "600519"], "2024-09-27") + _margin(["000001", "000002", "600519"], "2024-10-08")
+    files = {"20240927": _file(600519, 100), "20240930": _file(600519, 123), "20241008": _file(600519, 100)}
+    vendor = Exchange(rows, {**files, "20240930": None})
+    assert script.run("fetch", "--allow-network", *lacking, vendor=vendor) == 4 and vendor.files_asked == ["20240930"]   # refused: left alone
+    assert script.run("build", *lacking, "--out", str(tmp_path / "v1")) == 4 and not (tmp_path / "v1").exists()
+    vendor = Exchange(rows, files)
+    assert script.run("fetch", "--allow-network", *lacking, vendor=vendor) == 0
+    assert vendor.files_asked == ["20240930", "20240927", "20241008"] and not vendor.asked                 # the rest was there
+    assert script.run("build", *lacking, "--out", str(tmp_path / "v1")) == 0
+    built = pd.read_parquet(tmp_path / "v1" / "margin.parquet")
+    day = built[built["trade_date"] == "2024-09-30"].set_index("symbol")
+    assert list(day.index) == ["600519.SH", "000001.SZ"]                         # 000002.SZ was put on the list later
+    assert day.loc["600519.SH", ["loan_balance", "loan_purchases", "short_sales_shares", "source"]].tolist() == [123, 7, 1, "sse.com.cn"]
+    assert day.loc["000001.SZ", "loan_balance"] == 100 - 1 + 2 and day.loc["000001.SZ", "source"] == "derived"
+    assert day.loc["000001.SZ", ["loan_purchases", "loan_repayments", "short_balance_shares"]].isna().all()
+    assert day["available_at"].eq(pd.Timestamp("2024-10-08 09:00")).all() and day["quality_status"].eq("OK").all()
+    assert json.loads((tmp_path / "v1" / "margin_manifest.json").read_text())["extra"]["sessions_the_vendor_lacks"] == ["2024-09-30"]
+
+
+def test_a_page_that_is_no_margin_file_is_refused(lacking):
+    with pytest.raises(DatacenterError, match="columns"):
+        flow_tables.shanghai_rows("a,b\n1,2\n".encode())
+    assert flow_tables.shanghai_rows(_file(510050, 9).encode())["symbol"].tolist() == ["510050.SH"]
+
+
+def test_the_sessions_to_compare_are_drawn_once_for_all(script):
+    days = pd.bdate_range("2012-01-04", "2025-08-29")
+    fill, compare = script.shanghai_days(days, "2012-01-04", "2025-08-29")
+    assert len(fill) == 12 and len(compare) == 20 and compare == script.shanghai_days(days, "2012-01-04", "2025-08-29")[1]
+    assert not set(fill) & set(compare) and compare[0].year < 2015 and compare[-1].year > 2021
 
 
 def test_a_host_that_refuses_is_left_alone(script):
@@ -198,7 +262,7 @@ def test_what_the_script_refuses(script, words):
 
 def test_a_built_folder_and_an_answer_to_another_question_are_refused(script, tmp_path, monkeypatch):
     period = ("--table", "margin", "--start", "2024-09-30", "--end", "2024-09-30")
-    assert script.run("fetch", "--allow-network", *period, vendor=Vendor(_margin(CODES[:1]))) == 0
+    assert script.run("fetch", "--allow-network", *period, vendor=Exchange(_margin(CODES[:1]), {})) == 4       # only the exchange's file is lacking
     (tmp_path / "v1").mkdir()
     with pytest.raises(SystemExit) as refused:
         script.run("build", *period, "--out", str(tmp_path / "v1"))

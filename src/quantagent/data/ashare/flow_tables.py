@@ -18,13 +18,14 @@ executives' trades lack the stocks that were delisted since, northbound holdings
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare.datacenter import ENDPOINT, fetch_rows
+from quantagent.data.ashare.datacenter import ENDPOINT, DatacenterError, fetch_rows
 from quantagent.data.ashare.http import RETRY_OK, HttpClient
 from quantagent.data.ashare.symbols import SymbolError, canonical_symbol
 
@@ -78,6 +79,10 @@ TABLES: dict[str, Table] = {
 }
 _TEXT = {"symbol", "reason_code", "reason", "buyer", "seller", "holder", "direction", "way"}
 _DATES = {"trade_date", "notice_date", "first_trade", "last_trade", "vendor_entry"}
+#: Shanghai's own file of a session and its columns, the only ones that are read
+SHANGHAI_FILE = "https://www.sse.com.cn/market/dealingdata/overview/margin/a/rzrqjygk{day}.xls"
+SHANGHAI_COLUMNS = {"标的证券代码": "symbol", "本日融资余额(元)": "loan_balance", "本日融资买入额(元)": "loan_purchases",
+                    "本日融资偿还额(元)": "loan_repayments", "本日融券余量": "short_balance_shares", "本日融券卖出量": "short_sales_shares"}
 PROVENANCE = ("available_at", "source", "source_endpoint", "retrieved_at", "quality_status")
 
 
@@ -123,6 +128,38 @@ def normalise(table: Table, rows: list[dict[str, Any]], sessions: pd.DatetimeInd
     return frame
 
 
+def shanghai_rows(content: bytes) -> pd.DataFrame:
+    """Shanghai's own margin rows of one session, with our names and units."""
+    try:
+        sheet = pd.read_excel(io.BytesIO(content), sheet_name="明细信息", dtype=str, engine="xlrd")
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - xlrd raises its own and struct/unicode errors
+        raise DatacenterError(f"not a margin file of the Shanghai exchange: {type(exc).__name__}: {exc}") from exc
+    if not set(SHANGHAI_COLUMNS) <= set(sheet) or sheet.empty:
+        raise DatacenterError(f"the Shanghai file has the columns {list(sheet)} and {len(sheet)} rows")
+    rows = sheet[list(SHANGHAI_COLUMNS)].rename(columns=SHANGHAI_COLUMNS)
+    numbers = rows.columns.drop("symbol")
+    return rows.assign(symbol=rows["symbol"].str.zfill(6) + ".SH", **{name: pd.to_numeric(rows[name]) for name in numbers})
+
+
+def fill_gap(margin: pd.DataFrame, day: pd.Timestamp, shanghai: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.DataFrame:
+    """Rows of a session the vendor lacks; both exchanges published them the next morning like any other day's.
+
+    Shanghai: its own file. Shenzhen: the balance that the next session's purchases and repayments started from, for
+    stocks listed for margin trading on both neighbouring sessions; everything else of that day stays missing.
+    """
+    here = sessions.get_loc(day)
+    before, after = (margin[margin["trade_date"].eq(sessions[here + step]) & margin["symbol"].str.endswith(".SZ")] for step in (-1, 1))
+    after = after[after["symbol"].isin(before["symbol"]) & after["quality_status"].eq(RETRY_OK)]
+    own = shanghai.assign(source="sse.com.cn", source_endpoint=SHANGHAI_FILE.format(day=f"{day:%Y%m%d}"))
+    derived = pd.DataFrame({"symbol": after["symbol"], "loan_balance": after["loan_balance"] - after["loan_purchases"] + after["loan_repayments"],
+                            "retrieved_at": after["retrieved_at"], "source": "derived",
+                            "source_endpoint": after["source_endpoint"] + " next session: balance - purchases + repayments"})
+    rows = pd.concat([own, derived], ignore_index=True)
+    return rows.assign(trade_date=day, available_at=sessions[here + 1] + pd.Timedelta(hours=9), quality_status=RETRY_OK).reindex(columns=margin.columns)
+
+
 def _symbol(code: Any) -> str | None:
     try:
         return canonical_symbol(code)
@@ -140,4 +177,4 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["PROVENANCE", "TABLES", "Table", "fetch", "normalise", "windows"]
+__all__ = ["PROVENANCE", "SHANGHAI_FILE", "TABLES", "Table", "fetch", "fill_gap", "normalise", "shanghai_rows", "windows"]
