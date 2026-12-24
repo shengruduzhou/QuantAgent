@@ -1,7 +1,7 @@
 # ENG_ST33 — time-limited backup for the Shenzhen ST register: PRE-REGISTRATION
 
 Status: PRE-REGISTERED 2026-12-24 (JST), committed before any backup row is computed
-or compared. Switched off. Turning it on needs both audits and the owner's decision
+or compared. Switched on 2026-12-24 by the owner's decision, after both audits
 (EXPERIMENT_LEDGER D-F6). Rules, windows and thresholds do not change after a result is seen.
 
 ## 1. Why

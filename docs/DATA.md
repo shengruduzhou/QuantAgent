@@ -55,7 +55,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **刷新**：`scripts/u0_st_register_refresh.sh`（由 06:00 `catchup_supervisor.sh` 调用）：重取未收盘月份的公告、
   深市登记、新快照、活跃公司简称，再 `u0_st_forward.py publish`（先发深市，再按决策规则与监控追加沪/北）。
   超出交易日历 `pit/trading_calendar.parquet` 的构建拒绝运行；日历的延长方式见 §5 末尾。
-- **深市登记读不到时的限时后备（ENG_ST33，`scripts/u0_st_sz_backup.py`；默认关闭，待审计与项目所有者决定）**：
+- **深市登记读不到时的限时后备（ENG_ST33，`scripts/u0_st_sz_backup.py`；2026-12-24 由项目所有者决定启用）**：
   最后一次完整读取之后最多 10 个交易日（且不晚于 2027-03-31），深市行可取自 ENG_ST31 的前向登记（其代码不变）；
   条件是当天的名称快照、当天读全的巨潮公告、与最后一次读取零矛盾，任何一项不满足就不发布，生效的是最后一次完整读取的表。
   名称快照与推算状态不一致、或快照里没有的证券，不发布该行；收盘行情快照（腾讯）里的简称也算当日证据，须与推算状态一致（A4）；沪/北同样处理，第 10 日后三市一起停。
