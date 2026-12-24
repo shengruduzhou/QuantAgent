@@ -47,7 +47,7 @@ run2，外加涨停封板敏感性重评分 6，见 `git show 2c4e296:docs/audit
 `audit-nonlinear-factors` run1 **6**（`runtime/reports/nonlinearity/round29_r29_panel/run1_20261003`）+ Round 31 描述性复现
 X1 **5**（`runtime/archives/audits/round31/audit/quant/notes.md`）⇒ **非线性/融合族 = 146**（旧估算 134 把 E1 只算了一次）。
 **台账（Cycle 32 起）**：唯一来源是 `quantagent.research.trial_ledger`
-（`$QUANTAGENT_HOME/state/trial_ledger.jsonl`）。`family_count(family)` = 声明的历史基线（附出处）+ 已入账试验；
+（`$QUANTAGENT_HOME/state/trial_ledger.jsonl`；旁边的 `trial_ledger.head.json` 记条目数与末条哈希，截去末尾几行即无法通过校验）。`family_count(family)` = 声明的历史基线（附出处）+ 已入账试验；
 基线：`slow_fundamentals` = 77（FUND_C33 预注册 §7 逐行上界之和），`nonlinear_fusion` = 146（即上述逐项计数），`rdagent_factor_synthesis` = 153（runtime/ 下 7 份
 `rd_agent_task_feedback.json` 的候选数之和，下界）。`audit-nonlinear-factors`、`search-factor-fusion`、
 `synthesize-factors-v7`（RD-Agent）在计算前锁内预留本次试验（失败的运行也计数），再把每个试验（含对照/失败/拒绝）写入台账，DSR 的 N =

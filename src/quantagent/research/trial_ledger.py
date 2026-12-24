@@ -26,6 +26,10 @@ This module is the single source for that count:
   writers chain onto the same predecessor and fork the log (Round 22 A-04
   measured four processes x forty entries: zero reachable from genesis). A
   batch is written with a single ``write`` + ``fsync``.
+* A chain cut at a line end still verifies, so ``<name>.head.json`` beside the
+  file keeps the number of entries and the last hash. It is replaced atomically
+  after every append; a ledger with fewer entries, or another hash at that
+  position, does not verify. A ledger without it gets one at its next append.
 
 There was no live generic hash-chain helper to reuse: ``domain.ledger`` and
 ``paper.ledger`` embed theirs in economic-event classes, and the generic
@@ -302,6 +306,7 @@ class TrialLedger:
 
     def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
         self.path = Path(path) if path is not None else default_trial_ledger_path()
+        self.head_path = self.path.with_suffix(".head.json")
         self._write_failure: str | None = None
 
     # -- writing --------------------------------------------------------------
@@ -472,6 +477,7 @@ class TrialLedger:
             if written != len(blob):
                 raise OSError(f"short write: {written} of {len(blob)} bytes")
             os.fsync(fd)
+            self._write_head(sequence, previous)
         except OSError as exc:
             self._write_failure = f"trial ledger write failed ({exc}); restart to re-read {self.path}"
             raise TrialLedgerWriteUnavailable(self._write_failure) from exc
@@ -479,7 +485,25 @@ class TrialLedger:
             os.close(fd)
         return entries
 
+    def _write_head(self, entries: int, head: str) -> None:
+        """Replace the head file in one step. Caller holds the lock."""
+        fresh = self.head_path.with_suffix(".tmp")
+        with fresh.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"entries": entries, "last_hash": head}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(fresh, self.head_path)
+
     # -- reading --------------------------------------------------------------
+    def _read_head(self) -> tuple[int, str] | None:
+        try:
+            head = json.loads(self.head_path.read_text(encoding="utf-8"))
+            return int(head["entries"]), str(head["last_hash"])
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError):
+            return -1, "unreadable"
+
     def _lines(self) -> list[str]:
         if not self.path.exists():
             return []
@@ -487,6 +511,8 @@ class TrialLedger:
 
     def verify(self) -> dict[str, Any]:
         """Recompute the chain; report the first break instead of a bare bool."""
+        # Read before the ledger: a writer extends the ledger first and the head after it.
+        known = self._read_head()
         lines = self._lines()
         # A well-formed file ends with "\n", so the final split element is "".
         if lines and lines[-1] != "":
@@ -513,6 +539,12 @@ class TrialLedger:
                 return {"valid": False, "brokenAt": index, "reason": "hash chain mismatch", "records": count}
             previous = str(row["record_hash"])
             count += 1
+            if known is not None and known[0] == count and known[1] != previous:
+                return {"valid": False, "brokenAt": index, "reason": f"not the entry {self.head_path.name} names",
+                        "records": count - 1}
+        if known is not None and not 0 < known[0] <= count:
+            return {"valid": False, "brokenAt": count + 1, "reason": f"{count} entries, {self.head_path.name} names {known[0]}",
+                    "records": count}
         return {"valid": True, "records": count, "headHash": previous}
 
     def require_intact(self) -> dict[str, Any]:
