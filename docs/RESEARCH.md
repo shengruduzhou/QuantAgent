@@ -59,6 +59,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 - [FUND_C33](research/preregistrations/FUND_C33_preregistration.md)（公开财报 composite，只检验一次）：**DRAFT，未运行**。
   Runner：`scripts/fund_c33.py {lists | gate 1…6 | run | secondary} --out DIR`；第 4、6 门、`run`、`secondary` 在文本为 REGISTERED
   且含全部输入 sha256 之前拒绝真实分数。演练：加 `--placebo SEED --ledger FILE`（随机分数，不读任何特征，不进真实台账）。
+  第 5 门的人工核对在登记之前做，清单与答案放在 `--answers DIR`（表重建后仍用同一目录）；核对者只拿 `to_check.csv`。
+  `run` 中途停止不显示任何数字；修复按 §5 走，再用 `run --continue-after-fix COMMIT` 续跑，最多两次。合并任何代码后须重建清单并重过各门。
 - [E1_ECON_C32](research/preregistrations/E1_ECON_C32_preregistration.md)（P1-1 成本后经济检验）：2026-11-27 **FAIL**，
   (a)(b)(c) 均未通过（见 §1 与 EXPERIMENT_LEDGER）⇒ 按预注册的**资源分配规则**，日频量价 long-only 方向停止，转向基本面/一致预期数据；
   检验力不足以把它读作“没有 edge”。
