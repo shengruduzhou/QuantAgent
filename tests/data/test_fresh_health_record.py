@@ -263,7 +263,7 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
     return {k: v for k, v in record.items() if k not in ("prev_hash", "record_hash")}
 
 
-def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
+def _certify_s4(out: Path, tmp_path, monkeypatch, *args, quality=0.8, chosen=0) -> str:
     """The certificate the replay script itself writes, with a replay that reproduces the trace."""
     monkeypatch.syspath_prepend(str(SCRIPTS / "analysis"))
     import s4_batch_replay as s4
@@ -275,8 +275,13 @@ def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
     monkeypatch.setattr(s4, "OUT", out)
     monkeypatch.setattr(s4, "replay", lambda cutoffs: {str(c.date()): {} for c in cutoffs})
     monkeypatch.setattr(s4, "archive_inventory", lambda: {"panel": {"exists": True}})
+    parts = {"d1": 0.99, "sector_rs": 0.99}
+    monkeypatch.setattr(s4, "fold_check", lambda: ({"F1": True}, {**parts, "quality": 0.8}))
+    monkeypatch.setattr(s4, "blinded_inputs", lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None))
+    monkeypatch.setattr(s4, "coverage", lambda scored: {**parts, "quality": quality})
+    monkeypatch.setattr(s4, "rule_check", lambda *a: {"rows": 9, "chosen": chosen, "names": ["300029.SZ"]})
     monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py", *args])
-    assert s4.main() == 0
+    assert s4.main() == (0 if quality > 0.7 and not chosen else 2)
     return out.read_text()
 
 
@@ -291,9 +296,9 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     monkeypatch.setattr(status, "REPO", tmp_path)
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
     debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
-    without_rule = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)     # what the script writes today
-    certificate = json.dumps({**json.loads(without_rule), "excludes_delisting_period": True})
-    debug = json.dumps({**json.loads(debug), "excludes_delisting_period": True})
+    certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
+    no_quality = _certify_s4(tmp_path / "thin.json", tmp_path, monkeypatch, quality=0.0)
+    chosen = _certify_s4(tmp_path / "chosen.json", tmp_path, monkeypatch, chosen=1)
     old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
@@ -327,14 +332,17 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
          "the panel integrity of the last run is INCOMPLETE"),
         (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
-        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4=without_rule), rule),
-        (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
+        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4),
+        (refusals(s4=no_quality), "S4 cannot be replayed: quality has values for 0.0% of the names on the thinnest day "
+                                  "of the blinded window, 80.0% in the folds"),
         *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
             {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
         (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
     ]:
         assert changed == [reason]
-    assert refusals(s4="[]") == [s4, rule]
+    assert refusals(s4="[]") == [s4, "S4 cannot be replayed: no certificate", rule]
+    assert refusals(s4=chosen) == [
+        "S4 cannot be replayed: a name in its delisting period is chosen, or none was found to try it on", rule]
     assert "the last run was 2027-06-01" in refusals({**good, "run_date": "2027-06-01"})
     for window in (["2026-05-01", "2026-05-19"], ["2024-08-28", "None"], ["2024-08-28", "20261130"], ["2024-08-28"]):
         entry = json.dumps({"requested_window": window})

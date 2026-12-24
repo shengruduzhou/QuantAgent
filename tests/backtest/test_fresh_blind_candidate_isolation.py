@@ -268,7 +268,7 @@ def _spy_on_inputs(monkeypatch) -> list[tuple[pd.DataFrame, pd.DataFrame]]:
 
 
 def test_all_three_skip_the_delisting_period(tree, tmp_path, monkeypatch) -> None:
-    assert runner.EXCLUDE_DELISTING_PERIOD == runner.BOOKS == ("S1", "S2", "S3")
+    assert runner.EXCLUDE_DELISTING_PERIOD == (*runner.BOOKS, "S4") == ("S1", "S2", "S3", "S4")
     calls = _spy_on_inputs(monkeypatch)
     panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
     path = root / "daily/sleeve_scores.parquet"
@@ -281,6 +281,34 @@ def test_all_three_skip_the_delisting_period(tree, tmp_path, monkeypatch) -> Non
         assert (book.loc[:"2026-05-29", HELD_BY_S1] > 0).any()
         assert (book.loc["2026-06-01":, HELD_BY_S1] == 0).all()
         assert market["delisting_writeoff"].sum() == 1
+
+
+def test_s4_chooses_from_the_inputs_of_s2_and_by_the_same_rule(tree, tmp_path, monkeypatch) -> None:
+    import dual_track_d1_integration as d1
+    import s4_batch_replay as s4
+
+    calls = _spy_on_inputs(monkeypatch)
+    panel, root = _delisting_tree(tree, tmp_path, monkeypatch)
+    path = root / "daily/sleeve_scores.parquet"
+    scores = pd.read_parquet(path)
+    scores.loc[scores["symbol"] == HELD_BY_S1, "score_long_30d_120d"] = 99.0
+    scores.to_parquet(path)
+    _run(panel, root)
+    scores[["symbol", "trade_date"]].assign(roe=1.0, net_margin=1.0, gross_margin=1.0).to_parquet(tmp_path / "fin.parquet")
+    for module, name, value in [(s4, "daily", runner), (d1, "REPO", tmp_path), (d1, "FIN", tmp_path / "fin.parquet")]:
+        monkeypatch.setattr(module, name, value)
+    scored, flags = s4.blinded_inputs()
+
+    def no_tilt(sessions):
+        return dict.fromkeys(sessions, {"tau": 0.0, "weights": {}})
+    pd.testing.assert_frame_equal(s4.positions(scored, flags, no_tilt, s4.delisting_rule), calls[1][0])       # = S2
+    seen = s4.rule_check(scored, flags)
+    assert (seen["rows"], seen["chosen"], seen["names"]) == (5, 0, [HELD_BY_S1])
+    monkeypatch.setattr(runner, "EXCLUDE_DELISTING_PERIOD", ())
+    assert s4.rule_check(scored, flags)["chosen"] > 0
+    scores[scores["trade_date"] < "2026-06-01"][["symbol", "trade_date"]].assign(
+        roe=1.0, net_margin=1.0, gross_margin=1.0).to_parquet(tmp_path / "fin.parquet")
+    assert s4.coverage(s4.blinded_inputs()[0])["quality"] == 0                                                # data that end early
 
 
 def test_the_result_without_the_rule_can_be_produced(tree, tmp_path, monkeypatch) -> None:
@@ -333,7 +361,7 @@ def test_a_name_in_its_delisting_period_is_not_eligible(tree, tmp_path, monkeypa
     report, seen = _book_with(tree, tmp_path, monkeypatch)
     weight = seen["book"][HELD_BY_S1]
     assert (weight[:"2026-05-29"] > 0).all() and (weight["2026-06-01":] == 0).all()
-    assert report == {"books": ["S1", "S2", "S3"], "names": [HELD_BY_S1],
+    assert report == {"books": ["S1", "S2", "S3", "S4"], "names": [HELD_BY_S1],
                       "newest_notice": "2026-05-30", "delisted_without_period_evidence": []}
 
 

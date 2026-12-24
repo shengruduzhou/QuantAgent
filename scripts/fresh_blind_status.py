@@ -122,9 +122,10 @@ def first_read_refusals(today: str) -> list[str]:
         f"no decisions of {', '.join(undecided)} in the last run": not undecided,
         f"the last run was {ran}": pd.Timedelta(0) <= age <= pd.Timedelta(days=4),
         "S4 was not replayed since the last run (scripts/s4_batch_replay.py)":
-            replay.get("decision") == "S4_BATCH_REPLAY_READY"
-            and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
+            replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
             and str(replay.get("generated") or "") >= str(last.get("ts") or "never"),
+        f"S4 cannot be replayed: {'; '.join(replay.get('not_ready_because') or ['no certificate'])}":
+            replay.get("decision") == "S4_BATCH_REPLAY_READY",
         "the replay of S4 does not exclude stocks in their delisting period (D-F3)":
             replay.get("excludes_delisting_period") is True,
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,

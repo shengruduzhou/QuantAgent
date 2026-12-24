@@ -68,11 +68,11 @@ SUSPENSION_DIRS = [REPO / "runtime/data/u0/pit/suspension_exchange",
                    REPO / "runtime/data/u0/pit", SUSPENSION_FRESH]
 SUSPENSION_REFRESH_BUDGET_S = 900
 BOOKS = ("S1", "S2", "S3")
-# Owner decisions of 2026-12-23 (EXPERIMENT_LEDGER.md D-F3): for the books named here
+# Owner decisions of 2026-12-23 and, for S4, 2026-12-25 (EXPERIMENT_LEDGER.md D-F3): for the books named here
 # a name in its delisting period on the signal date is not eligible, as at the freeze.
 # Any change needs its own deviation record. The final verdict also reports the books
 # without the rule: set this to () and recompute, every run starts at FRESH_START.
-EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3")
+EXCLUDE_DELISTING_PERIOD = ("S1", "S2", "S3", "S4")     # S4: scripts/s4_batch_replay.py
 DELISTING_PERIOD_EVENTS = REPO / "runtime/data/u0/pit/_st_announcements/events.parquet"
 MAX_NOTICE_SILENCE = pd.Timedelta(days=45)      # longest gap between notices since 2018: 43 days
 CANDIDATES = ["S1_production_2sleeve_rank_k10", "S2_L1_c3ema07_minhold10",
@@ -425,9 +425,35 @@ def holdings_in_effect(book: pd.DataFrame, trade_dates: list) -> pd.Series:
     return book.iloc[int(effective.iloc[-1])]
 
 
+def decision_inputs(sc: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
+    """What all four candidates decide on, from the sleeve scores ``sc`` of the FRESH window.
+
+    The scores with S1's sum (``s1``) and the carrier of S2 to S4 (``c3_ema``); the panel with 210 days of
+    run-up; the window's bars; the same bars with a row for every evidenced halt; and the report of all gaps.
+    """
+    fresh_start = pd.Timestamp("2026-05-19")
+    pcols = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount",
+             "available_at", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
+    panel = pd.read_parquet(PANEL, columns=pcols,
+                            filters=[("trade_date", ">=", fresh_start - pd.Timedelta(days=210))])
+    panel["trade_date"] = pd.to_datetime(panel["trade_date"])
+    bars = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
+    bt_panel, gap_report = with_suspension_rows(bars, fresh_start - pd.Timedelta(days=10))
+
+    slv = ["short_5d", "mid_5d_30d", "long_30d_120d"]
+    for c in slv:
+        sc[f"rk_{c}"] = sc.groupby("trade_date")[f"score_{c}"].rank(pct=True)
+    sc["c3"] = sc[[f"rk_{c}" for c in slv]].median(axis=1)
+    sc = sc.sort_values(["symbol", "trade_date"])
+    sc["c3_ema"] = sc.groupby("symbol", sort=False)["c3"].transform(
+        lambda s: s.ewm(alpha=0.7, adjust=False).mean())
+    sc["s1"] = sc["rk_short_5d"] + sc["rk_mid_5d_30d"]
+    return sc, panel, bars, bt_panel, gap_report
+
+
 def step_books_and_fills(today: str) -> dict:
     """S1/S2/S3 decisions + strict-sim fills on the FRESH window; performance
-    is encrypted, never printed. S4 learner port = recorded PENDING item.
+    is encrypted, never printed. S4 is built at the first read (s4_batch_replay.py).
     Stateless recompute from window start on accumulated sleeve scores."""
     from cryptography.fernet import Fernet
     sys.path.insert(0, str(REPO / "scripts"))
@@ -450,25 +476,10 @@ def step_books_and_fills(today: str) -> dict:
     if sc.empty:
         return {"status": "NO_FRESH_SCORES"}
     fresh_start = pd.Timestamp("2026-05-19")
-    pcols = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount",
-             "available_at", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
-    panel = pd.read_parquet(PANEL, columns=pcols,
-                            filters=[("trade_date", ">=", fresh_start - pd.Timedelta(days=210))])
-    panel["trade_date"] = pd.to_datetime(panel["trade_date"])
-    bars = panel[panel["trade_date"] >= fresh_start - pd.Timedelta(days=10)].copy()
-    bt_panel, gap_report = with_suspension_rows(bars, fresh_start - pd.Timedelta(days=10))
+    sc, panel, bars, bt_panel, gap_report = decision_inputs(sc)
     (ROOT / "risk_logs" / f"{today}_session_gaps.json").write_text(json.dumps(gap_report, indent=1))
     flags = bt_panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]]
     trade_dates = sorted(bt_panel["trade_date"].unique())
-
-    slv = ["short_5d", "mid_5d_30d", "long_30d_120d"]
-    for c in slv:
-        sc[f"rk_{c}"] = sc.groupby("trade_date")[f"score_{c}"].rank(pct=True)
-    sc["c3"] = sc[[f"rk_{c}" for c in slv]].median(axis=1)
-    sc = sc.sort_values(["symbol", "trade_date"])
-    sc["c3_ema"] = sc.groupby("symbol", sort=False)["c3"].transform(
-        lambda s: s.ewm(alpha=0.7, adjust=False).mean())
-    sc["s1"] = sc["rk_short_5d"] + sc["rk_mid_5d_30d"]
 
     tilt = tilt_series(panel.sort_values(["symbol", "trade_date"]), "d1")
     m = sc.merge(tilt, on=["symbol", "trade_date"], how="left")
@@ -516,7 +527,7 @@ def step_books_and_fills(today: str) -> dict:
         books[cand] = run_isolated(run)
     return {"status": combined_status(books), "books": books,
             "delisting_period": delisting,
-            "s4": "PENDING_S4_LEARNER_PORT (regime_weight_meta daily port spec'd)",
+            "s4": "built once, at the first read (scripts/s4_batch_replay.py)",
             "session_gaps": {k: v for k, v in gap_report.items() if k != "unexplained"}}
 
 
