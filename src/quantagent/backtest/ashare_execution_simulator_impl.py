@@ -685,7 +685,10 @@ def _apply_corporate_actions(
     used = [column for column in _CORPORATE_ACTION_FIELDS if column in day_market.columns]
     rows = day_market.loc[day_market["symbol"].astype(str).isin(held), used]
     for row in rows.to_dict("records"):
-        if bool(row.get("delisting_writeoff") or False):
+        writeoff = row.get("delisting_writeoff", False)
+        if pd.isna(writeoff):            # neither "keep the position" nor "worth nothing" may be assumed
+            raise ValueError(f"delisting_writeoff is missing for the held {row['symbol']} on {execution_date}")
+        if bool(writeoff):
             symbol = str(row["symbol"])
             position = held[symbol]
             shares = int(position.available_shares) + int(position.frozen_shares)

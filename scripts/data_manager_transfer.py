@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import signal
 import sqlite3
+import sys
 from tempfile import NamedTemporaryFile
 from typing import Iterator
 from uuid import uuid4
@@ -115,6 +117,8 @@ def main() -> int:
 
     rows_read = rows_written = duplicates = 0
     writer = None
+    # A cancelled job gets SIGTERM: leave through `finally`, which removes the partial file.
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     try:
         for batch_index, frame in enumerate(_frames(source, args.symbol_column), start=1):
             rows_read += len(frame)

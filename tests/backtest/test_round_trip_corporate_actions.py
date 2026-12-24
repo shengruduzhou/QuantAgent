@@ -11,23 +11,40 @@ import pytest
 
 from quantagent.backtest.ashare_execution_simulator import AShareExecutionSimulationConfig
 from quantagent.backtest.strict_v8 import _realized_round_trip_pnl, run_strict_backtest_v8
+from quantagent.backtest.trace_proven_strict_v8 import run_trace_proven_strict_backtest_v8
 from quantagent.data.ashare import execution_panel as ep
 from tests.data.test_execution_panel import SESSIONS, _bars, _factors
 
 
-def test_bonus_issue_round_trip_is_not_a_trading_loss():
+@pytest.mark.parametrize("run", [run_strict_backtest_v8, run_trace_proven_strict_backtest_v8])
+def test_bonus_issue_round_trip_is_not_a_trading_loss(run):
     bars = _bars("300059.SZ", [20.0, 20.0, 10.0, 10.0, 10.0, 10.0])
     factors = _factors("300059.SZ", [("2010-01-01", 1.0), (SESSIONS[2], 2.0)])
     ca = pd.DataFrame([{"symbol": "300059.SZ", "ex_date": SESSIONS[2], "cash_dividend_per_share": 0.0,
                         "stock_dividend_ratio": 0.0, "rights_ratio": 1.0}])
     panel, _ = ep.build_execution_panel(bars, session_gaps=None, factors=factors, corporate_actions=ca)
     weights = pd.DataFrame({"300059.SZ": [0.5, 0.0]}, index=SESSIONS[[0, 4]])
-    result = run_strict_backtest_v8(weights, panel, config=AShareExecutionSimulationConfig(slippage_bps=0))
+    result = run(weights, panel, config=AShareExecutionSimulationConfig(slippage_bps=0))
     metrics = result.metrics
+    assert result.realized_trades["gross_pnl"].sum() == pytest.approx(0.0, abs=1.0)
     assert metrics.total_return == pytest.approx(0.0, abs=2e-3)
     # Only fees were lost; the halved price is the bonus issue, not a trade loss.
     assert metrics.gross_loss < 0.01 * 1_000_000 * 0.5
     assert metrics.n_trades >= 1
+
+
+def test_a_missing_write_off_flag_is_neither_a_loss_nor_a_live_position():
+    bars = _bars("300059.SZ", [20.0] * 6)
+    panel, _ = ep.build_execution_panel(bars, session_gaps=None, factors=_factors("300059.SZ", [("2010-01-01", 1.0)]),
+                                        corporate_actions=None)
+    weights = pd.DataFrame({"300059.SZ": [0.5, 0.5]}, index=SESSIONS[[0, 4]])
+    config = AShareExecutionSimulationConfig(slippage_bps=0)
+    panel["delisting_writeoff"] = False
+    kept = run_strict_backtest_v8(weights, panel, config=config)
+    assert kept.metrics.total_return == pytest.approx(0.0, abs=2e-3)
+    panel["delisting_writeoff"] = [False, False, False, None, False, False]
+    with pytest.raises(ValueError, match="delisting_writeoff is missing for the held 300059.SZ"):
+        run_strict_backtest_v8(weights, panel, config=config)
 
 
 def _fills(rows):

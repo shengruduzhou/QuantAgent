@@ -105,6 +105,8 @@ def input_path(settings: ApiSettings, value: str) -> Path:
         raise ValueError("只能读 runtime 目录里的数据文件。")
     if any(overlaps(path, runtime / closed) for closed in CLOSED_SUBTREES):
         raise ValueError("这里存着盲测的打分和归档，盲测开封前不能读。")
+    if len(os.fsencode(path)) > 4095 or any(len(os.fsencode(part)) > 255 for part in path.parts):
+        raise ValueError("文件名太长，系统打不开。")
     return path
 
 

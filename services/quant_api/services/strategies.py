@@ -111,9 +111,11 @@ class LabelsFile:
         return self.days[self.days <= min(ends)] if ends else self.days[:0]
 
 
-def read_labels(path: Path) -> LabelsFile:
+def read_labels(path: Path, symbols: Iterable[str] | None = None) -> LabelsFile:
+    """What the file holds, or what it holds for ``symbols``."""
     issued = path.parent / LABEL_ENDS_MANIFEST
-    return _read_labels(str(path), path.stat().st_mtime_ns, issued.stat().st_mtime_ns if issued.is_file() else 0)
+    return _read_labels(str(path), path.stat().st_mtime_ns, issued.stat().st_mtime_ns if issued.is_file() else 0,
+                        None if symbols is None else frozenset(symbols))
 
 
 def _issued_ends(path: Path) -> list[str]:
@@ -126,7 +128,7 @@ def _issued_ends(path: Path) -> list[str]:
 
 
 @lru_cache(maxsize=8)
-def _read_labels(path: str, _mtime_ns: int, _issued_ns: int) -> LabelsFile:
+def _read_labels(path: str, _mtime_ns: int, _issued_ns: int, symbols: frozenset[str] | None) -> LabelsFile:
     import pyarrow.compute as compute
     import pyarrow.dataset as parquet_dataset
 
@@ -136,19 +138,25 @@ def _read_labels(path: str, _mtime_ns: int, _issued_ns: int) -> LabelsFile:
     def horizons(pattern: re.Pattern[str], names: list[str] = names) -> tuple[int, ...]:
         return tuple(sorted({int(match.group(1)) for name in names if (match := pattern.fullmatch(name))}))
 
-    keys = dataset.to_table(columns=["symbol", "trade_date"])
-    last_labelled = {}
+    asked = compute.field("symbol").isin(sorted(symbols)) if symbols is not None else compute.scalar(True)
+    keys = dataset.to_table(columns=["symbol", "trade_date"], filter=asked)
+    last_labelled, measured = {}, set(horizons(LABEL_END_COLUMN, _issued_ends(Path(path))))
     for horizon in horizons(HORIZON_COLUMN):
         label = compute.field(f"forward_return_{horizon}d")
-        dates = dataset.to_table(columns=["trade_date"], filter=label.is_valid() & ~label.is_nan()).column("trade_date")
+        labelled = asked & label.is_valid() & ~label.is_nan()
+        dates = dataset.to_table(columns=["trade_date"], filter=labelled).column("trade_date")
         if len(dates):
             last_labelled[horizon] = pd.Timestamp(compute.max(dates).as_py())
+        end = f"label_end_{horizon}d"
+        # The run refuses the whole file for one label without its end date.
+        if end in names and not dataset.count_rows(filter=labelled & ~compute.field(end).is_valid()):
+            measured.add(horizon)
     convention, basis = read_label_convention(path)
     return LabelsFile(
         rows=keys.num_rows,
         symbols=frozenset(compute.unique(keys.column("symbol")).to_pylist()),
         horizons=horizons(HORIZON_COLUMN),
-        measured_ends=horizons(LABEL_END_COLUMN, [*names, *_issued_ends(Path(path))]),
+        measured_ends=tuple(sorted(measured)),
         days=pd.DatetimeIndex(compute.unique(keys.column("trade_date")).to_pandas()).sort_values(),
         last_labelled=last_labelled,
         stamped=basis in STAMPED_BASES and convention in CONVENTION_TEXT,
@@ -534,11 +542,13 @@ class StrategyService:
                 f"请填写{'、'.join(unwritten)}。假设和放弃条件至少 {_MIN_STATEMENT} 个字；看到结果之后再写就没有意义了。",
             )
         paths = self._check_inputs(draft, add)
-        labels = self._check_labels(draft, paths.get("labelsPath"), add)
+        pilot = self._pilot_codes(draft, paths, add)
+        labels = self._check_labels(draft, paths.get("labelsPath"), pilot, add)
         evaluation = None
         if labels is not None:
-            evaluation = self._check_evaluation(draft, labels, add)
-            self._check_scope(draft, paths, labels, add)
+            if labels.rows or pilot is None:     # none of the listed stocks: _check_scope says so
+                evaluation = self._check_evaluation(draft, labels, add)
+            self._check_scope(draft, pilot, labels, add)
         self._check_preferences(draft, paths, add)
 
         issues.sort(key=lambda issue: issue["severity"] != "blocking")
@@ -601,11 +611,29 @@ class StrategyService:
         return paths
 
     @staticmethod
-    def _check_labels(draft: StrategyDraft, path: Path | None, add: AddIssue) -> LabelsFile | None:
+    def _pilot_codes(draft: StrategyDraft, paths: dict[str, Path], add: AddIssue) -> frozenset[str] | None:
+        """The stocks of a pilot run; None for the whole market, or for a list that names none."""
+        if draft.universe_scope != "pilot":
+            return None
+        try:
+            asked = stock_codes(draft.universe_symbols, paths.get("universeSymbolsFile"))
+        except ValueError as exc:
+            add("pilot_unreadable", "股票清单读不懂", str(exc))
+            return None
+        if not asked:
+            add("pilot_empty", "还没有选股票", "请填股票代码，或给出一份清单文件。")
+            return None
+        return frozenset(asked)
+
+    @staticmethod
+    def _check_labels(
+        draft: StrategyDraft, path: Path | None, pilot: frozenset[str] | None, add: AddIssue,
+    ) -> LabelsFile | None:
+        """The labels of the stocks that take part: a pilot can start and end later than the file."""
         if path is None:
             return None
         try:
-            labels = read_labels(path)
+            labels = read_labels(path, pilot)
         except Exception as exc:  # noqa: BLE001 - any unreadable file is one finding
             add("labels_unreadable", "标签文件读不出来", f"{type(exc).__name__}。请改用认证标签。")
             return None
@@ -649,8 +677,8 @@ class StrategyService:
         requested = draft.n_splits * OOS_DAYS_PER_FOLD
         minimum = -(-required // OOS_DAYS_PER_FOLD)
         hold = 1 + max(horizons)
-        calendar = pd.DatetimeIndex(read_sessions(self.settings.runtime_root)[0])
-        sessions = calendar if len(calendar) else labels.days
+        # The calendar may start later, or be missing: the days of the file are sessions too.
+        sessions = pd.DatetimeIndex(read_sessions(self.settings.runtime_root)[0]).union(labels.days)
         days, cutoff = labels.usable_days(horizons), last_clean_date(labels.days.min()) if len(labels.days) else None
         if cutoff is not None:
             settled = sessions[sessions <= cutoff]
@@ -688,7 +716,7 @@ class StrategyService:
         }
 
     @staticmethod
-    def _check_scope(draft: StrategyDraft, paths: dict[str, Path], labels: LabelsFile, add: AddIssue) -> None:
+    def _check_scope(draft: StrategyDraft, pilot: frozenset[str] | None, labels: LabelsFile, add: AddIssue) -> None:
         """How many stocks take part, and whether this machine can hold them."""
         import psutil
 
@@ -696,16 +724,9 @@ class StrategyService:
 
         count = len(labels.symbols)
         if draft.universe_scope == "pilot":
-            try:
-                asked = stock_codes(draft.universe_symbols, paths.get("universeSymbolsFile"))
-            except ValueError as exc:
-                add("pilot_unreadable", "股票清单读不懂", str(exc))
+            if pilot is None:
                 return
-            if not asked:
-                add("pilot_empty", "还没有选股票", "请填股票代码，或给出一份清单文件。")
-                return
-            count = len(labels.symbols.intersection(asked))
-            absent = f"另有 {len(asked) - count} 只不在标签里。" if len(asked) > count else ""
+            absent = f"另有 {len(pilot) - count} 只不在标签里。" if len(pilot) > count else ""
             if not count:
                 add("pilot_empty", "清单里的股票都不在标签里", "请检查代码格式，例如 600519.SH。")
                 return
@@ -718,7 +739,7 @@ class StrategyService:
                 blocking=len(crowded) == len(set(draft.top_k_candidates)),
                 crowded=crowded,
             )
-        needed = labels.rows * count / len(labels.symbols) * DATASET_BUILD_BYTES_PER_ROW
+        needed = labels.rows * DATASET_BUILD_BYTES_PER_ROW
         machine = psutil.virtual_memory().total * DATASET_BUILD_MEMORY_HEADROOM
         if needed > machine:
             add(

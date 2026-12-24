@@ -206,6 +206,25 @@ def test_a_transfer_replaces_neither_a_file_nor_its_manifest(quant_ui_settings, 
     assert [(path.name, path.read_text(encoding="utf-8")) for path in folder.iterdir()] == [(there, "kept")]
 
 
+def test_a_cancelled_transfer_leaves_nothing_behind(quant_ui_settings) -> None:
+    source = quant_ui_settings.runtime_root / "source.csv"
+    days = "\n".join(f"a{index},2026-01-05" for index in range(3_000_000))
+    source.write_text(f"symbol,trade_date\n{days}\n", encoding="utf-8")
+    folder = quant_ui_settings.runtime_root / "exports" / "today"
+    script = Path(__file__).resolve().parents[2] / "scripts" / "data_manager_transfer.py"
+    running = subprocess.Popen(
+        [sys.executable, str(script), "--operation=export", f"--source={source}", f"--output={folder / 'bars.parquet'}"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={**os.environ, "QUANTAGENT_HOME": str(quant_ui_settings.runtime_root)})
+    deadline = time.monotonic() + 60
+    while not (folder.is_dir() and list(folder.iterdir())) and running.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert running.poll() is None, "it finished before it could be cancelled"
+    running.terminate()
+
+    running.communicate(timeout=60)
+    assert running.returncode == 143 and list(folder.iterdir()) == []
+
+
 def test_a_transfer_leaves_other_results_alone_whatever_their_name(quant_ui_settings) -> None:
     source = quant_ui_settings.runtime_root / "source.csv"
     source.write_text("symbol,trade_date\na,2026-01-05\n", encoding="utf-8")
