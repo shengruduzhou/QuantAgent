@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -168,33 +170,75 @@ def test_ledger_record_carries_freshness_and_integrity(tmp_path, monkeypatch) ->
     assert record["order_generation_status"] == "OK"     # orders exist, flagged by the above
 
 
-def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(tmp_path, monkeypatch) -> None:
-    import json
-    import types
-
+@pytest.fixture
+def scoring(tmp_path, monkeypatch):
+    """The scoring step with a stand-in for the scorer's process: what it was asked for, and what it answers."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
     daily = _load("fresh_blind_daily")
+    code = tmp_path / "runtime" / "model.pt"
+    code.parent.mkdir()
+    code.write_text("1")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(daily, "ROOT", tmp_path)
     monkeypatch.setattr(daily, "CERT", tmp_path / "cert.json")
     outputs = [tmp_path / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
-    seen = []
-
-    def scorer(argv, **kwargs):
-        seen.append(([p.exists() for p in outputs], argv[argv.index("--start"):] if "--start" in argv else []))
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-    monkeypatch.setattr(daily.subprocess, "run", scorer)
     outputs[0].parent.mkdir()
     for path in outputs:
         path.write_text("old")
-    daily.CERT.write_text(json.dumps({"passes": False}))
+    run = types.SimpleNamespace(daily=daily, code=code, outputs=outputs, asked=[], validation=0)
+
+    def certify(passes: bool) -> None:
+        daily.CERT.write_text(json.dumps({"passes": passes, "holds_for": {
+            "runtime/model.pt": hashlib.sha256(code.read_bytes()).hexdigest()}}))
+    run.certify = certify
+
+    def scorer(argv, **kwargs):
+        if "--validate" in argv:
+            run.asked.append("validate")
+            if run.validation in (0, 3):
+                certify(run.validation == 0)
+            return types.SimpleNamespace(returncode=run.validation, stdout="", stderr="no close for 2026-12-22")
+        run.asked.append(([p.exists() for p in outputs], argv[argv.index("--start"):] if "--start" in argv else []))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(daily.subprocess, "run", scorer)
+    return run
+
+
+def test_a_rescore_replaces_the_scores_and_a_daily_run_adds_to_them(scoring, monkeypatch) -> None:
+    daily, outputs = scoring.daily, scoring.outputs
+    scoring.certify(False)
     assert daily.step_score(True)["status"] == "FIDELITY_CERT_FAILED" and all(p.exists() for p in outputs)
-    daily.CERT.write_text(json.dumps({"passes": True}))
+    scoring.certify(True)
     assert daily.step_score()["status"] == daily.step_score(rescore=True)["status"] == "OK"
-    assert seen == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
+    assert scoring.asked == [([True, True], []), ([False, False], ["--start", "2026-05-08"])]
 
     def too_slow(argv, **kwargs):
         raise daily.subprocess.TimeoutExpired(argv, kwargs["timeout"])
     monkeypatch.setattr(daily.subprocess, "run", too_slow)
     assert daily.step_score()["status"] == "FAILED"                 # a record, not a crash
+
+
+@pytest.mark.parametrize("certificate", ["missing", "of July", "older than the model"])
+def test_scoring_needs_a_certificate_for_the_code_and_models_as_they_are(scoring, certificate) -> None:
+    daily, daily_run = scoring.daily, ([True, True], [])
+    if certificate == "of July":
+        daily.CERT.write_text(json.dumps({"passes": True}))
+    elif certificate == "older than the model":
+        scoring.certify(True)
+        scoring.code.write_text("2")
+    before = daily.CERT.read_bytes() if daily.CERT.exists() else None
+    scoring.validation = 1                                          # the check itself breaks off
+    out = daily.step_score(rescore=True)
+    assert out["status"] == "FAILED" and out["note"].startswith("no new fidelity certificate after a change of")
+    assert out["tail"].endswith("no close for 2026-12-22") and all(p.exists() for p in scoring.outputs)
+    assert (daily.CERT.read_bytes() if daily.CERT.exists() else None) == before
+    scoring.validation = 3                                          # it runs and does not pass
+    assert daily.step_score()["status"] == daily.step_score()["status"] == "FIDELITY_CERT_FAILED"
+    assert scoring.asked == ["validate", "validate"]                # and is not repeated every day
+    scoring.code.write_text("3")
+    scoring.validation = 0
+    assert daily.step_score()["status"] == daily.step_score()["status"] == "OK"
+    assert scoring.asked[2:] == ["validate", daily_run, daily_run]
 
 
 def test_remediation_timeout_is_recorded_not_raised(monkeypatch) -> None:

@@ -103,9 +103,10 @@ _CAUSES: tuple[tuple[str, str, str, str, str | None], ...] = (
     (r"scoring exceeded|NO_SLEEVE_SCORES|NO_FRESH_SCORES", "no_scores",
      "没有可用的新分数，所以没有下单。",
      "确认 GPU 没有被别的任务占用，再运行 scripts/fresh_blind_daily.py --rescore，它会重新打分和下单。", None),
-    (r"FIDELITY_CERT_FAILED|PENDING_P6_V89_FORWARD_PORT", "scoring_certificate",
-     "打分一致性证书缺失或没有通过，按设计不打分，也就没有下单。",
-     "先看 runtime/reports/h028/forward_fidelity_certificate.json。打分重新通过一致性检验后才能恢复，不要绕过它。", None),
+    (r"FIDELITY_CERT_FAILED|no new fidelity certificate", "scoring_certificate",
+     "打分程序没有通过一致性检验，按设计不打分，也就没有下单。",
+     "先看 runtime/reports/h028/forward_fidelity_certificate.json 和当日日志。代码、模型或公式改变后会自动重新检验；"
+     "重新通过后才能恢复，不要绕过它。", None),
     (r"has no attribute|Column not found|ImportError|ModuleNotFoundError|NameError|TypeError", "code_error",
      "流水线代码出错，不是数据问题。",
      "查看当日日志，修复代码后重跑。", None),

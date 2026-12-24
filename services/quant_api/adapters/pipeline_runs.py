@@ -41,7 +41,6 @@ _STATES = {
     "SKIPPED_LOCKED": "partial",  # the morning chain is still fetching
     "INCOMPLETE": "incomplete",
     "BLOCKED_UPSTREAM": "blocked",
-    "PENDING_P6_V89_FORWARD_PORT": "blocked",  # no scoring certificate that passes
     "NO_SLEEVE_SCORES": "blocked",
     "NO_FRESH_SCORES": "blocked",
 }

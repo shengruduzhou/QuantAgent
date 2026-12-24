@@ -93,7 +93,6 @@ NO_GUARD_NEEDED = {
     "scripts/analysis/regime_weight_meta.py": HARD_CAP,
     "scripts/build_executable_labels_dataset.py": "writes labels, chooses nothing",
     "scripts/build_u0_full_universe_gold.py": "writes labels, chooses nothing",
-    "scripts/forward_daily_inference.py": "scores with a stored model; --validate refuses blinded dates unless logged",
     "scripts/fresh_blind_daily.py": "the blinded record itself; performance stays encrypted",
     "scripts/issue_label_end_dates.py": "writes the dates on which labels end, chooses nothing",
     "scripts/m5_leakage_audit.py": "checks label timing on synthetic panels",

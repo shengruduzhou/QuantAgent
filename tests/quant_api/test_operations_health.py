@@ -378,6 +378,8 @@ NOT_ORDERED = {"order_generation_status": "BLOCKED_UPSTREAM", "fill_status": "BL
      "failed", "no_scores", "NO_FRESH_SCORES"),
     ({"prediction_status": "FIDELITY_CERT_FAILED", **NOT_ORDERED},
      "failed", "scoring_certificate", "FIDELITY_CERT_FAILED"),
+    ({"prediction_status": "FAILED", "scoring": {"note": "no new fidelity certificate after a change of ['x']"}, **NOT_ORDERED},
+     "failed", "scoring_certificate", "no new fidelity certificate after a change of ['x']"),
     ({"prediction_status": "FAILED", **NOT_ORDERED}, "failed", "unclassified", "FAILED"),
 ])
 def test_the_cause_says_what_stopped_the_run(

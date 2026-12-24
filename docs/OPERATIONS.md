@@ -67,6 +67,9 @@
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
   记录，连续多少个运行日不是 OK。其余检查按健康检查运行过的天数计（一天跑多次算一次），首次记录之前的
   失败不可知，从首次记录起算。WARN 也计入。
+- `fidelity_certificate`：打分程序在 2025-06-02 → 08-29 重算的分数须与训练时存下的一致（合成与三个 sleeve 的日内秩相关中位数各 ≥ 0.99）。
+  证书列出它所适用的代码、模型、公式与包版本；其中任何一项改变，下一次 `fresh_blind_daily.py` 先重新检验（约 4 分钟），不通过就不打分。
+  手工检验：`scripts/forward_daily_inference.py --validate --device cuda`；旧证书按哈希改名保留。
 - `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
 - `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。

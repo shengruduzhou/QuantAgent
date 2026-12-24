@@ -5,8 +5,8 @@ Modular daily workflow for the frozen candidates S1-S4:
   1. update PIT market data (catchup_panel_chunked.py)
   2. validate data freshness (panel max date == last exchange trading day)
   3. score sleeves with the frozen v8.9 checkpoints (REQUIRES a passing
-     fidelity certificate at runtime/reports/h028/forward_fidelity_certificate.json;
-     otherwise records PENDING_P6 and fails closed — never a silent downgrade)
+     fidelity certificate at runtime/reports/h028/forward_fidelity_certificate.json,
+     issued for the code and models as they are; otherwise nothing is scored)
   4. rebuild candidate books deterministically from window start (stateless
      recompute of EMA/min-hold/regime state on accumulated forward scores)
   5. risk gates + order/fill simulation (corrected strict sim)
@@ -309,28 +309,38 @@ def step_freshness(now=None) -> dict:
     return out
 
 
+def run_scorer(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(REPO / "scripts/forward_daily_inference.py"), "--device", "cuda", *args],
+        capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+
+
 def step_score(rescore: bool = False) -> dict:
-    """Score the sessions the panel gained, or with ``rescore`` the whole window again."""
-    if not CERT.exists():
-        return {"status": "PENDING_P6_V89_FORWARD_PORT",
-                "detail": "no passing fidelity certificate; scoring fails closed. "
-                          "Fallback sanctioned by FRESH_HOLDOUT_FREEZE_MANIFEST: "
-                          "batch-score at read time once fidelity >=0.99 is certified."}
-    cert = json.loads(CERT.read_text())
-    if not cert.get("passes"):
-        return {"status": "FIDELITY_CERT_FAILED", "cert": {"passes": False}}
+    """Score the sessions the panel gained, or with ``rescore`` the whole window again.
+
+    Only with a certificate that the scorer reproduces the stored scores of the golden window
+    (rank correlation of at least 0.99, never relaxed). It holds for the code, models and
+    formulas it was issued for; when one of them has changed, the check runs again first.
+    """
+    sys.path.insert(0, str(REPO / "scripts"))
+    from forward_daily_inference import changed_since
     outputs = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
-    if rescore:                                  # the scorer adds to the files it finds
-        for path in outputs:
-            path.unlink(missing_ok=True)
     try:
-        r = subprocess.run(
-            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"),
-             "--run-dir", "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300",
-             "--warmup-days", "420", "--device", "cuda",
-             "--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
-             *(["--start", RESCORE_FROM] if rescore else [])],
-            capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+        cert = json.loads(CERT.read_text()) if CERT.exists() else {}
+        changed = changed_since(cert)
+        if changed:
+            r = run_scorer("--validate", "--certificate", str(CERT))
+            if r.returncode not in (0, 3):           # 3: the check ran and did not pass
+                return {"status": "FAILED", "note": f"no new fidelity certificate after a change of {changed[:5]}",
+                        "returncode": r.returncode, "tail": (r.stdout[-200:] + r.stderr[-150:]).strip()}
+            cert = json.loads(CERT.read_text())
+        if cert.get("passes") is not True or changed_since(cert):
+            return {"status": "FIDELITY_CERT_FAILED", "cert": {"passes": False}}
+        if rescore:                                  # the scorer adds to the files it finds
+            for path in outputs:
+                path.unlink(missing_ok=True)
+        r = run_scorer("--output", str(outputs[0]), "--sleeve-scores-output", str(outputs[1]),
+                       *(["--start", RESCORE_FROM] if rescore else []))
     except subprocess.TimeoutExpired:
         return {"status": "FAILED", "note": f"scoring exceeded {SCORE_BUDGET_S}s"}
     return {"status": "OK" if r.returncode == 0 else "FAILED",

@@ -1,5 +1,8 @@
+import json
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from quantagent.factors.alpha181 import (
     ALPHA181_CICC_COUNT,
@@ -9,6 +12,7 @@ from quantagent.factors.alpha181 import (
     compute_alpha181,
 )
 from quantagent.factors.cicc_ashare80 import cicc_ashare80_names
+from quantagent.factors.factor_synthesis import compute_synthesized_factors
 
 
 def _ohlcv(days: int = 160, symbols: tuple[str, ...] = ("A", "B", "C", "D")) -> pd.DataFrame:
@@ -72,12 +76,16 @@ def test_compute_alpha181_respects_name_subset():
     assert set(factors["factor_name"].unique()) == set(subset)
 
 
-def test_compute_alpha181_handles_missing_synth_path(tmp_path):
+def test_a_missing_definitions_file_or_a_failing_formula_stops_the_computation(tmp_path):
     frame = _ohlcv()
-    missing = tmp_path / "does_not_exist.json"
-    factors = compute_alpha181(frame, synthesized_definitions_path=missing)
-    # 181 base factors still produced even with absent synth definitions file.
-    assert set(factors["factor_name"].unique()) == set(ALPHA181_NAMES)
+    with pytest.raises(FileNotFoundError):
+        compute_alpha181(frame, names=["alpha001"], synthesized_definitions_path=tmp_path / "moved_away.json")
+    path = tmp_path / "definitions.json"
+    path.write_text(json.dumps([{"name": "synth_a", "expression": "Rank(Column('not_in_the_panel'))"}]))
+    with pytest.raises(KeyError, match="not_in_the_panel"):
+        compute_synthesized_factors(frame, path)
+    path.write_text("[]")  # a search without survivors
+    assert compute_synthesized_factors(frame, path).empty
 
 
 def test_compute_alpha181_wide_matches_long():

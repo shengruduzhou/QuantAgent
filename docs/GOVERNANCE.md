@@ -22,7 +22,7 @@
 - 解除方式只有**修改配置**（在 PIT 重建、重新 QC、预注册之后），永远不是 override。
 - 诊断例外：`--allow-quarantined "<原因>"` 留痕，产出数字不得参与选择。
 - **当前状态（2026-12-23）**：FRESH 窗的数据自 2026-11-25 起重新按日更新，面板完整性仍为 INCOMPLETE；冻结后的协议偏离登记在
-  EXPERIMENT_LEDGER 的 D-F1 至 D-F5。窗口仍是冻结的最终 holdout：补齐数据不等于读取或评估它。未完成事项见 [ROADMAP](ROADMAP.md) P0-1、P0-4。
+  EXPERIMENT_LEDGER 的 D-F1 至 D-F7。窗口仍是冻结的最终 holdout：补齐数据不等于读取或评估它。未完成事项见 [ROADMAP](ROADMAP.md) P0-1、P0-4。
 
 ## 2. 信任分级 / Trust classes
 
