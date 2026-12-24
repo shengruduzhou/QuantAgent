@@ -22,6 +22,8 @@ _UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "百万": 
 _UNIT_LINE = re.compile(r"(?:单位|币种|货币单位|金额单位)[:：]?[^\n]{0,24}?(百万元|百万|千元|万元|亿元|元)")
 #: units written outside a 单位 line: "(人民币百万元)", "以人民币千元列示", "(千元)"
 _LOOSE_UNIT = re.compile(r"(?:人民币|\()\s*(百万元|百万|千元|万元|亿元)")
+#: a unit alone on its line above the table; normalising joins it to the words before it
+_BARE_UNIT = re.compile(r"(?m)(?<=[\u4e00-\u9fff])(百万元|千元|万元|亿元)[ \t]*$")
 #: no listed company reported total assets outside this range (CNY); a reading that
 #: does has the wrong unit or the wrong row
 _ASSET_RANGE = (1e7, 1e14)
@@ -134,10 +136,12 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
             for label in _LABELS[field].finditer(window):
                 rest = clean[start + label.end(): start + label.end() + 420]
                 own = re.match(r"[\s]*\(?(?:人民币)?(百万元|千元|万元|亿元|元)\)?", rest)
-                scale = _UNITS[(own.group(1) if own else unit_name) or "元"]
+                if not own and (unit_match is None or unit_match.start() > label.start()):
+                    own = _BARE_UNIT.search(window[: label.start()])    # nearer than a unit line further down
+                scale = _UNITS[own.group(1) if own else unit_name or "元"]
                 # the row ends where the next row label starts (3+ consecutive CJK
                 # characters that are not a filler such as 不适用 / 个百分点)
-                body = rest[own.end():] if own else rest
+                body = rest[own.end():] if own and own.string is rest else rest
                 body = _plain_cells(body)
                 stop = re.search(r"[\u4e00-\u9fff]{2,}", body)
                 # a row longer than the excerpt ends in half a figure
@@ -195,6 +199,10 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
         if size > cap or (field == "total_assets" and cell["blind"] is not None and size < _ASSET_RANGE[0]):
             for other in (found.values() if field == "total_assets" else (cell,)):
                 other["blind"] = None            # wrong assets: the whole table has the wrong unit
+    assets = found.get("total_assets", {}).get("blind")
+    equity = found.get("equity_parent", {}).get("blind")
+    if assets and equity and equity > 1.2 * assets:   # one of the two is wrong (negative minorities explain a few percent)
+        found["total_assets"]["blind"] = found["equity_parent"]["blind"] = None
     if "亏损" in found.get("net_profit_parent", {}).get("label", ""):
         found["net_profit_parent"]["blind"] = None      # 净亏损 1,236,592: the sign is in the label
     return found
@@ -233,7 +241,7 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
     start = re.search(r"合并利润表", clean)
     while start:
         window = clean[start.start(): start.start() + 2500]
-        row = re.search(r"营业(?:总)?收入((?:\s*\(?-?\d[\d,.]*\)?){1,4})", window)
+        row = re.search(r"营业(?:总)?收入((?:\s*\(?-?\d[\d,.]*\)?){1,4})(?![\d,.]|\s*(?:万元|亿元|百万元))", window)
         money = [(v, d) for v, ok, d in _amounts(row.group(1) + " ") if ok] if row else []
         if money and "第四季度" not in window[: row.start()]:
             unit_match = _UNIT_LINE.search(window[: row.start()])
@@ -260,7 +268,7 @@ def _is_table_row(row: str, report_type: str, amounts: int, header: str) -> bool
     return not (report_type == "annual" and amounts == 4 and "第四季度" in re.sub(r"\s+", "", header)[-400:])
 
 
-_BROKEN_NUMBER = re.compile(r"\d,\d{4,}|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
+_BROKEN_NUMBER = re.compile(r"\d,\d{4,}|,\d{3}\.\d\d,\d{3}\.|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
 
 
 def _believable_print(row: str, printed: float, scale: float, decimals: int, unit_stated: bool) -> bool:

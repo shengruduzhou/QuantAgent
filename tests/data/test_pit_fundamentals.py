@@ -370,6 +370,26 @@ def test_rows_that_the_growth_rate_and_the_labels_decide(text, kind, field, expe
     assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
 
 
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # the unit stands alone on its line: 300132.SZ 2023
+    ("主要会计数据和财务指标 \n会计政策变更 \n百万元 \n 2023 年末 \n总资产 2,371.15 3,194.60 3,221.92 -26.41% \n营业收入 1,969.49 2,917.37 2,917.37 -32.49%\n归属于上市公司股东的净资产 1,310.07 1,379.33 1,379.33 -5.02%\n",
+     "annual", "total_assets", 2_371.15e6),
+    # assets and equity printed in each other's row: 600871.SH 2024H1
+    ("主要财务数据 单位：千元 \n总资产 8,724,132 8,023,202 8.7 \n归属于上市公司股东的净资产 75,900,751 75,162,974 1.0\n营业收入 36,873,214 37,241,532 -1.0\n", "semiannual", "equity_parent", None),
+    ("主要财务数据 单位：千元 \n总资产 8,724,132 8,023,202 8.7 \n归属于上市公司股东的净资产 75,900,751 75,162,974 1.0\n营业收入 36,873,214 37,241,532 -1.0\n", "semiannual", "total_assets", None),
+    # equity far below zero is real: 300104.SZ 2019; a little above assets too, with negative minorities: 300242.SZ 2025
+    (HEAD + "总资产（元） 5,907,557,676.78 8,450,006,617.06 -30.09%\n归属于上市公司股东的净资产 -14,329,160,421.37 -3,026,109,742.91\n营业收入 486,000,000.00 1,558,000,000.00\n", "annual", "equity_parent", -14_329_160_421.37),
+    (HEAD + "总资产 218,694,649.77 435,393,483.26 -49.77%\n归属于上市公司股东的净资产 248,532,265.77 297,200,376.68 -16.38%\n营业收入 181,159,191.99 200,000,000.00\n", "annual", "equity_parent", 248_532_265.77),
+    # cells torn over a page end: 001965.SZ 2020
+    (HEAD + "总资产 94,009,174 90,913,208 91,019,317 3.28% 84,084,253 84,209,911\n,838.88 ,561.92 ,004.27 ,695.73 ,307.41 \n营业收入 7,069,427,042.61 8,185,068,157.04\n归属于上市公司股东的净资产 54,953,527,378.00 49,442,131,558.99\n", "annual", "total_assets", None),
+    # running text in 万元 below the words 合并利润表: 300703.SZ 2018Q1
+    (HEAD + FILLER + "合并利润表项目。公司实现营业收入\n14,308.28\n万元\n，比上年同期下降\n2.37%\n", "q1", "revenue", None),
+])
+def test_units_that_the_rest_of_the_table_contradicts(text, kind, field, expected):
+    got = parse_main_table(text, kind).get(field, {}).get("blind")
+    assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
+
+
 def test_matches_uses_the_printed_precision():
     assert matches(1_234_567.0, 1_230_000.0, 1e4, 0)
     assert not matches(1_244_567.0, 1_230_000.0, 1e4, 0)
