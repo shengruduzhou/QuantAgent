@@ -35,6 +35,8 @@ SAMPLES = ((400, 1, 2), (800, 2, 4))
 UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "亿元": 1e8}
 LIST_COLUMNS = ["row_id", "symbol", "report_period", "report_type", "field", "announcement_id", "document_url"]
 ANSWER_COLUMNS = ["row_id", "filing_value", "printed", "unit", "quote", "note"]
+#: what is kept of the whole table when a sample is drawn from it
+DRAWN_COLUMNS = ["row_id", "symbol", "report_period", "available_at", "value"]
 
 
 def gate1_dates(folder: Path, tag: str = "v1") -> dict:
@@ -168,7 +170,7 @@ def readings_table(readings: pd.DataFrame, income: pd.DataFrame, balance: pd.Dat
     """Every first-reported value of a Shanghai or Shenzhen share up to the last day, with the vendor's figure beside it."""
     f = readings[readings["symbol"].str.endswith((".SH", ".SZ")) & (readings["available_at"] <= LAST_DAY)]
     f = f.rename(columns={"announcementId": "announcement_id"}).astype({"announcement_id": str})
-    first = _long(f, "value", ("report_period", "report_type", "announcement_id", "document_url"))
+    first = _long(f, "value", ("report_period", "report_type", "available_at", "announcement_id", "document_url"))
     vendor = _long(income[["symbol", "report_period", "net_profit_parent"]].merge(
         balance[["symbol", "report_period", "equity_parent", "total_assets"]], how="outer"), "vendor_value")
     keys = ["symbol", "field", "quarter"]
@@ -228,34 +230,63 @@ def read_answer(row) -> tuple[str, float, float]:
     return "answered", float(value), step
 
 
-def gate5_numbers(listed: pd.DataFrame, samples: list[pd.DataFrame], table: pd.DataFrame, answers: pd.DataFrame,
-                  ever_listed: set[str]) -> dict:
-    """Section 8.5. ``samples`` hold the values of the table each was drawn from; ``table`` is the current one."""
+def corrected_values(corrections: pd.DataFrame) -> pd.Series:
+    """The hand corrections by row id; a removed reading is NaN."""
+    return pd.Series([float(v) if v else np.nan for v in corrections["value"]], dtype=float,
+                     index=[row_id(a, f) for a, f in zip(corrections["announcement_id"], corrections["field"])])
+
+
+def changed_without_correction(drawn: pd.DataFrame, table: pd.DataFrame, corrections: pd.DataFrame) -> list[str]:
+    """Readings that are not what they were when the sample was drawn, and not what a correction row says either."""
+    then, now, by_hand = drawn.set_index("row_id"), table.set_index("row_id"), corrected_values(corrections)
+    both = then.index.intersection(now.index)
+    a, b = then.loc[both], now.loc[both]
+    moved = both[(a[DRAWN_COLUMNS[1:-1]] != b[DRAWN_COLUMNS[1:-1]]).any(axis=1)]
+    changed = both[a["value"] != b["value"]].union(then.index.symmetric_difference(now.index))
+    value, wanted = now["value"].reindex(changed), by_hand.reindex(changed)
+    explained = changed.isin(by_hand.index) & (value.eq(wanted) | (value.isna() & wanted.isna())).to_numpy()
+    return sorted({*moved, *changed[~explained]})
+
+
+def gate5_numbers(listed: pd.DataFrame, samples: list[pd.DataFrame], table: pd.DataFrame, answers: pd.DataFrame, ever_listed: set[str],
+                  counted: list[dict], drawn: pd.DataFrame, corrections: pd.DataFrame) -> dict:
+    """Section 8.5. ``samples`` hold the values of the table each was drawn from, ``drawn`` all readings of the last of these
+    tables; ``table`` is the current one. A sample is counted once: what ``counted`` holds for it stands.
+    """
     if list(answers.columns) != ANSWER_COLUMNS:
         raise ValueError(f"the answers must have the columns {ANSWER_COLUMNS}")
     if answers["row_id"].duplicated().any() or not set(answers["row_id"]) <= ever_listed:
         raise ValueError("an answer is given twice, or for a row that was never on a list")
     read = pd.DataFrame([read_answer(r) for r in answers.to_dict("records")], columns=["status", "filing", "step"], index=answers["row_id"])
+    must = set(listed["row_id"]).union(*(s["row_id"] for s in samples))
+    done = set(read.index[read["status"].isin(["answered", "illegible"])])
+    out = {"passed": False, "listed": listed["check"].value_counts().to_dict(), "samples": counted, "not_answered": sorted(must - done)[:20],
+           "not_answered_count": len(must - done), "invalid_answers": int(read["status"].eq("invalid").sum()), "readings_in_table": len(table)}
+    if must - done:                              # no comparison before all answers are in: nobody learns which ones to change
+        return out
 
     def differs(values: pd.Series) -> pd.Series:
         a = read.reindex(values.index)
         return a["status"].eq("answered") & ~((values - a["filing"]).abs() <= a["step"] + 1e-9 * values.abs())
 
+    unread, counted = read["status"].eq("illegible"), list(counted)
+    for number in range(len(counted) + 1, len(samples) + 1):
+        value = samples[number - 1].set_index("row_id")["value"]
+        wrong = value.index[differs(value) | unread.reindex(value.index)]      # what nobody can read is not known to be right
+        counted.append({"number": number, "rows": len(value), "wrong": len(wrong), "allowed": SAMPLES[number - 1][2], "wrong_rows": sorted(wrong)})
     now = table.set_index("row_id")["value"]
-    now = now[now.index.isin(read.index)]
-    must = set(listed["row_id"]).union(*(s["row_id"] for s in samples))
-    done = set(read.index[read["status"].isin(["answered", "illegible"])])
-    wrong_now, unread = differs(now), read["status"].eq("illegible")
-    sampled = [{"rows": len(s), "wrong": int(differs(s.set_index("row_id")["value"]).sum()), "allowed": allowed}
-               for s, (_, _, allowed) in zip(samples, SAMPLES)]
-    checks = {"every_row_answered": must <= done, "no_wrong_value_left": not wrong_now.any(),
-              "no_illegible_value_left": not now.index.isin(unread.index[unread]).any(),
+    wrong_now, last = differs(now[now.index.isin(read.index)]), counted[-1]
+    by_hand = corrected_values(corrections).index
+    unsettled = [i for s, c in zip(samples, counted) for i, v in s.set_index("row_id")["value"].reindex(c["wrong_rows"]).items()
+                 if now.get(i) == v and i not in by_hand]
+    changed = changed_without_correction(drawn, table, corrections)
+    checks = {"no_wrong_value_left": not wrong_now.any(), "no_illegible_value_left": not now.index.isin(unread.index[unread]).any(),
               "few_illegible": int(unread.sum()) <= MAX_ILLEGIBLE * len(table),
-              "random_sample": sampled[-1]["rows"] >= min(SAMPLES[len(samples) - 1][0], len(table)) and sampled[-1]["wrong"] <= sampled[-1]["allowed"]}
-    return {"passed": all(checks.values()), "checks": checks, "listed": listed["check"].value_counts().to_dict(), "samples": sampled,
-            "not_answered": sorted(must - done)[:20], "not_answered_count": len(must - done), "invalid_answers": int(read["status"].eq("invalid").sum()),
-            "wrong_values_left": wrong_now.index[wrong_now].tolist()[:200], "illegible": int(unread.sum()), "readings_in_table": len(table)}
+              "random_sample": last["rows"] >= min(SAMPLES[len(samples) - 1][0], len(table)) and last["wrong"] <= last["allowed"],
+              "wrong_sample_rows_settled": not unsettled, "only_corrections_since_the_draw": not changed}
+    return {**out, "passed": all(checks.values()), "checks": checks, "samples": counted, "wrong_values_left": wrong_now.index[wrong_now].tolist()[:200],
+            "illegible": int(unread.sum()), "unsettled": unsettled, "changed_without_correction": changed[:20], "changed_count": len(changed)}
 
 
-__all__ = ["gate1_dates", "gate2_coverage", "gate3_missingness", "gate5_numbers", "draw", "later_delisted", "numbers_to_check",
+__all__ = ["changed_without_correction", "gate1_dates", "gate2_coverage", "gate3_missingness", "gate5_numbers", "draw", "later_delisted", "numbers_to_check",
            "read_answer", "readings_table", "readings_used", "row_id"]

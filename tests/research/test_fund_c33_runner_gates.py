@@ -98,6 +98,7 @@ def tables(real, tmp_path, monkeypatch):
     f, m = statements(), data.market()
     panel = signal_panel(R.panel_keys(m), f, f)
     monkeypatch.setattr(runner, "FUND", tmp_path)
+    monkeypatch.setattr(runner, "CORRECTIONS", tmp_path / "corrections.csv")
     for k in ("income", "balance"):
         f.to_parquet(tmp_path / f"vendor_{k}_latest_vintage.parquet")
     items = R.on_grid(m, panel, R.ITEMS)
@@ -106,12 +107,15 @@ def tables(real, tmp_path, monkeypatch):
     path = tmp_path / "first_reported_values.parquet"
     monkeypatch.setattr(runner.Runner, "inputs", lambda self: {"first_reported_values": path})
 
-    def rebuild(wrong=(), blank=()):
+    def rebuild(wrong=(), blank=(), by_hand=()):
+        """``wrong``: what the reader gets wrong by a factor; ``blank``: what it does not read; ``by_hand``: removed by a correction row."""
         g = f.set_index("announcementId")
         for (a, field), factor in dict(wrong).items():
             g.loc[a, field] *= factor
-        for a, field in blank:
+        for a, field in [*blank, *by_hand]:
             g.loc[a, field] = np.nan
+        rows = [f"{a},{field},,,,the line,why" for a, field in by_hand]
+        runner.CORRECTIONS.write_text("\n".join(["announcement_id,field,value,printed,unit,quote,note", *rows]) + "\n")
         g.reset_index().to_parquet(path)
         real.out = real.tmp / f"out{len(list(real.tmp.glob('out*')))}"
         real.ready((1, 2, 3))                                # and not gate 4, which comes after registration
@@ -119,7 +123,7 @@ def tables(real, tmp_path, monkeypatch):
     real.true = f.set_index("announcementId")
     real.answers = tmp_path / "answers"
     real.rebuild = rebuild
-    real.check = lambda expect: real("gate", "5", "--answers", str(real.answers), expect=expect)
+    real.check = lambda expect, *more: real("gate", "5", "--answers", str(real.answers), *more, expect=expect)
 
     def reply():
         todo = pd.read_csv(real.answers / "to_check.csv", dtype=str)
@@ -143,17 +147,57 @@ def test_the_checker_never_sees_our_values(tables, capfd):
     assert "value" in pd.read_parquet(tables.answers / "readings.parquet") and tables.kinds("gate5") == []
     tables.reply()
     tables.check(0)
-    assert tables.kinds("gate5", "gate5.sample") == [("gate5.sample", "DRAWN", 0), ("gate5", "PASS", 0)]
+    assert tables.kinds("gate5", "gate5.sample", "gate5.count") == [("gate5.sample", "DRAWN", 0), ("gate5.count", "COUNTED", 0), ("gate5", "PASS", 0)]
 
 
-def test_a_known_error_passes_only_after_the_table_is_corrected(tables):
+def last_gate5(tables):
+    return [r for r in tables.ledger.read(tables.family) if ":gate5#" in r["trial_id"]][-1]["metrics"]
+
+
+def test_a_known_error_passes_only_after_a_correction(tables):
     first = drawn(tables.true, 400, 1)
-    tables.rebuild(wrong={first[0]: 1000}).check(2)
+    wrong = {first[0]: 1000}
+    tables.rebuild(wrong=wrong).check(2)
     tables.reply()
     tables.check(3)                                          # 1 of 400 is allowed, but it may not stay in the table
-    tables.rebuild(blank=[first[0]]).check(0)                # the earlier answers still count
-    last = [r for r in tables.ledger.read(tables.family) if ":gate5#" in r["trial_id"]][-1]["metrics"]
-    assert last["samples"] == [{"allowed": 2, "rows": 400, "wrong": 1}] and len(tables.kinds("gate5.sample")) == 1
+    tables.rebuild(blank=[first[0]]).check(3)                # gone, but no row says why
+    tables.rebuild(wrong=wrong, by_hand=[first[0]]).check(0)           # the earlier answers still count
+    assert [(c["wrong"], c["rows"]) for c in last_gate5(tables)["samples"]] == [(1, 400)] and len(tables.kinds("gate5.sample")) == 1
+
+
+def test_an_edited_answer_does_not_change_the_count(tables):
+    """The auditor's case: three wrong rows, then answers that agree with our values."""
+    first = drawn(tables.true, 400, 1)
+    tables.rebuild(wrong={k: 1000 for k in first[:3]}).check(2)
+    tables.reply()
+    tables.check(3)
+    before = (tables.answers / "checked.csv").read_bytes()
+    for key in first[:3]:
+        tables.true.loc[key] *= 1000
+    tables.reply()                                           # every answer now equals the table
+    tables.check(3)
+    assert last_gate5(tables)["samples"][0]["wrong"] == 3 and len(tables.kinds("gate5.count")) == 1
+    kept = {p.read_bytes() for p in (tables.answers / "versions").iterdir()}
+    assert kept == {before, (tables.answers / "checked.csv").read_bytes()}
+    (tables.answers / "versions" / f"{last_gate5(tables)['checked_sha256']}.csv").write_text("other")
+    (tables.answers / "checked.csv").write_bytes(before)
+    entries = len(tables.kinds("gate5"))
+    tables.check(3)                                          # an earlier version was changed
+    assert len(tables.kinds("gate5")) == entries
+
+
+def test_a_change_after_the_draw_needs_a_second_sample(tables):
+    """The first sample was good; then the reader changes readings that no list and no correction names."""
+    first = drawn(tables.true, 400, 1)
+    other = [k for k in drawn(tables.true, 900, 3) if k not in first]
+    tables.rebuild().check(2)
+    tables.reply()
+    tables.check(0)
+    tables.check(3, "--second-sample")                       # the same tables
+    tables.rebuild(wrong={other[0]: 1.3}).check(3)
+    assert last_gate5(tables)["changed_count"] == 1 and len(tables.kinds("gate5.sample")) == 1
+    tables.check(3, "--second-sample")                       # drawn from the new table; its rows have no answers yet
+    assert len(tables.kinds("gate5.sample")) == 2 and last_gate5(tables)["not_answered_count"] > 0
 
 
 def test_a_failed_first_sample_is_replaced_once_after_a_rebuild(tables):
@@ -163,17 +207,17 @@ def test_a_failed_first_sample_is_replaced_once_after_a_rebuild(tables):
     tables.rebuild(wrong=bad).check(2)
     tables.reply()
     tables.check(3)
-    tables.check(3)                                          # the same tables: no new sample
+    tables.check(3, "--second-sample")                       # the same tables: no new sample
+    tables.rebuild(wrong=worse).check(3)                     # nor without the word
     assert len(tables.kinds("gate5.sample")) == 1
-    tables.rebuild(wrong=worse).check(3)                     # now drawn, and its rows have no answers yet
+    tables.check(3, "--second-sample")                       # now drawn, and its rows have no answers yet
     todo = pd.read_csv(tables.answers / "to_check.csv")
     assert len(tables.kinds("gate5.sample")) == 2 and len(todo) >= 1200
     tables.reply()
     tables.check(3)                                          # 5 wrong of 800
     tables.rebuild().check(3)                                # all right now, but there is no third sample
-    assert len(tables.kinds("gate5.sample")) == 2
-    samples = [r["metrics"]["samples"] for r in tables.ledger.read(tables.family) if ":gate5#" in r["trial_id"]][-1]
-    assert [s["wrong"] for s in samples] == [3, 5]
+    tables.check(3, "--second-sample")
+    assert len(tables.kinds("gate5.sample")) == 2 and [c["wrong"] for c in last_gate5(tables)["samples"]] == [3, 5]
 
 
 def test_a_good_second_sample_passes(tables):
@@ -181,7 +225,7 @@ def test_a_good_second_sample_passes(tables):
     tables.rebuild(wrong={k: 1000 for k in first[:3]}).check(2)
     tables.reply()
     tables.check(3)
-    tables.rebuild().check(3)
+    tables.rebuild().check(3, "--second-sample")
     tables.reply()
     tables.check(0)
 

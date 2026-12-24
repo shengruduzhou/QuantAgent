@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,7 @@ DATA, POWER = RUNTIME / "data", RUNTIME / "archives/audits/cycle33/fund_power"
 FUND = DATA / "u0/fundamentals" / rules.TABLES
 DOC = REPO / "docs/research/preregistrations/FUND_C33_preregistration.md"
 SEAL_TESTS = REPO / "tests/research/test_fund_c33_runner.py"
+CORRECTIONS = REPO / "configs/fundamentals_corrections.csv"
 LIBRARIES = ("numpy", "pandas", "scipy", "pyarrow")
 
 RUN_ID = "FUND_C33"
@@ -425,7 +427,7 @@ class Runner:
                            for k, c in (("income", ["net_profit_parent"]), ("balance", ["equity_parent", "total_assets"])))
         table = gates.readings_table(readings, income, balance)
         listed = gates.numbers_to_check(gates.readings_used(self.market, self.books, self.main_items, self.panel), table)
-        samples = self.samples(folder, table)
+        samples, drawn = self.samples(folder, table)
         everything = pd.concat([listed, *samples])
         everything.to_parquet(folder / "readings.parquet", index=False)      # our values: not for the checker
         ask = everything[gates.LIST_COLUMNS].drop_duplicates("row_id").sort_values("row_id")
@@ -437,31 +439,44 @@ class Runner:
             print(f"{len(ask)} readings to look up in their filings: {folder / 'to_check.csv'}\n"
                   f"answers go to {checked} with the columns {', '.join(gates.ANSWER_COLUMNS)}")
             raise SystemExit(2)                  # no answer yet: not an attempt
-        answers = pd.read_csv(checked, dtype=str, keep_default_na=False)
-        return {**gates.gate5_numbers(listed, samples, table, answers, ever), "checked_sha256": hash_file(checked)}
+        content, kept = checked.read_bytes(), folder / "versions"            # every version that was ever judged stays
+        digest = hashlib.sha256(content).hexdigest()
+        kept.mkdir(exist_ok=True)
+        (kept / f"{digest}.csv").write_bytes(content)
+        for earlier in self.entries("gate5"):
+            if not (path := kept / f"{earlier['metrics']['checked_sha256']}.csv").exists() or hash_file(path) != path.stem:
+                raise Refused(f"{path}, an earlier version of the answers, is gone or was changed")
+        answers, by_hand = (pd.read_csv(f, dtype=str, keep_default_na=False) for f in (kept / f"{digest}.csv", CORRECTIONS))
+        counted = [r["metrics"] for r in self.entries("gate5.count")]
+        found = gates.gate5_numbers(listed, samples, table, answers, ever, counted, drawn, by_hand)
+        if new := found["samples"][len(counted):]:                           # the first complete count of a sample stands
+            self.log(*(("gate5.count", {**c, "checked_sha256": digest}, "COUNTED") for c in new))
+        return {**found, "checked_sha256": digest, "corrections_sha256": hash_file(CORRECTIONS)}
 
-    def samples(self, folder: Path, table: pd.DataFrame) -> list[pd.DataFrame]:
-        """The random samples drawn so far, with the values of the table each came from; each is drawn once.
+    def samples(self, folder: Path, table: pd.DataFrame) -> tuple[list[pd.DataFrame], pd.DataFrame]:
+        """The random samples drawn so far with the values they were drawn with, and the whole table of the last draw.
 
-        The second is drawn only after the first had too many wrong rows and the tables were rebuilt.
+        The first is drawn at the first call, the second and last with ``--second-sample`` from rebuilt tables.
         """
         drawn, tables = self.entries("gate5.sample"), self.built_from["inputs"].get("first_reported_values")
         for number, entry in enumerate(drawn, 1):
-            path = folder / f"sample{number}.parquet"
-            if not path.exists() or hash_file(path) != entry["metrics"]["sha256"]:
-                raise Refused(f"{path} is not the sample the ledger names; give the folder of the first answers as --answers")
-        last = self.entries("gate5")
-        failed = bool(last) and last[-1]["metrics"]["samples"][-1]["wrong"] > last[-1]["metrics"]["samples"][-1]["allowed"]
-        again = len(drawn) == 1 and failed and drawn[0]["metrics"]["tables"] != tables
+            for name in ("sample", "table"):
+                path = folder / f"{name}{number}.parquet"
+                if not path.exists() or hash_file(path) != entry["metrics"][name]:
+                    raise Refused(f"{path} is not the file the ledger names; give the folder of the first answers as --answers")
         have = [pd.read_parquet(folder / f"sample{n}.parquet") for n in range(1, len(drawn) + 1)]
-        if not drawn or again:
+        if self.args.second_sample and (len(drawn) != 1 or drawn[0]["metrics"]["first_reported_values"] == tables):
+            raise Refused("a second sample is drawn once, after the first and from rebuilt tables; there is no third")
+        if not drawn or self.args.second_sample:
             rest = table[~table["row_id"].isin([i for s in have for i in s["row_id"]])]
-            size, seed, _ = gates.SAMPLES[len(have)]
-            have.append(gates.draw(rest, size, seed).assign(check=f"random_sample_{len(have) + 1}"))
-            path = folder / f"sample{len(have)}.parquet"
-            have[-1].to_parquet(path, index=False)
-            self.log(("gate5.sample", {"number": len(have), "rows": len(have[-1]), "sha256": hash_file(path), "tables": tables}, "DRAWN"))
-        return have
+            number, (size, seed, _) = len(have) + 1, gates.SAMPLES[len(have)]
+            have.append(gates.draw(rest, size, seed).assign(check=f"random_sample_{number}"))
+            files = {"sample": folder / f"sample{number}.parquet", "table": folder / f"table{number}.parquet"}
+            have[-1].to_parquet(files["sample"], index=False)
+            table[gates.DRAWN_COLUMNS].to_parquet(files["table"], index=False)
+            self.log(("gate5.sample", {"number": number, "rows": len(have[-1]), "first_reported_values": tables,
+                                       **{name: hash_file(path) for name, path in files.items()}}, "DRAWN"))
+        return have, pd.read_parquet(folder / f"table{len(have)}.parquet")
 
     def gate6(self) -> dict:
         """Cells and names equal the power study on shared placebo scores; both NAVs share dates; the seal is tested."""
@@ -758,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger", type=Path, default=None, help="placebo runs only")
     parser.add_argument("--jobs", type=int, default=2, help="processes of gate 4")
     parser.add_argument("--answers", type=Path, help="gate 5: folder of the lists and answers, the same one after a rebuild of the tables")
+    parser.add_argument("--second-sample", action="store_true", help="gate 5: draw the second and last sample from the rebuilt tables")
     parser.add_argument("--continue-after-fix", metavar="COMMIT", help="run: go on after a repaired defect, section 5")
     child = parser.add_argument_group("used by the runner for its child processes")
     child.add_argument("--folder", type=Path)

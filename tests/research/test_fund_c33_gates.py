@@ -322,20 +322,36 @@ def checked():
     return table, listed, sample, answers
 
 
-def judge(checked, answers=None, table=None, samples=None, ever=()):
+def by_hand(table, ids, value=""):
+    """Rows of the corrections file; without a value the reading is removed."""
+    rows = table.set_index("row_id").loc[list(ids)]
+    return pd.DataFrame({"announcement_id": rows["announcement_id"], "field": rows["field"], "value": value}).reset_index(drop=True)
+
+
+NOTHING = pd.DataFrame(columns=["announcement_id", "field", "value"])
+
+
+def judge(checked, answers=None, table=None, samples=None, ever=(), counted=(), drawn=None, corrections=NOTHING):
+    """``drawn`` is the table of the last draw; unless given, the one judged now."""
     t, listed, sample, right = checked
-    samples = [sample] if samples is None else samples
+    samples, table = [sample] if samples is None else samples, t if table is None else table
     known = set(right["row_id"]).union(ever, *(s["row_id"] for s in samples))
-    return G.gate5_numbers(listed, samples, t if table is None else table, right if answers is None else answers, known)
+    return G.gate5_numbers(listed, samples, table, right if answers is None else answers, known, list(counted),
+                           table if drawn is None else drawn, corrections)
 
 
 def scaled(frame, ids, factor):
     return frame.assign(value=frame["value"].where(~frame["row_id"].isin(ids), frame["value"] * factor))
 
 
+def unreadable(answers, ids):
+    hit = answers["row_id"].isin(ids)
+    return answers.assign(filing_value=answers["filing_value"].where(~hit, ""), note=answers["note"].where(~hit, "读不清"))
+
+
 def test_gate5_passes_when_every_answer_equals_the_table(checked):
     out = judge(checked)
-    assert out["passed"] and out["samples"] == [{"rows": 400, "wrong": 0, "allowed": 2}]
+    assert out["passed"] and out["samples"] == [{"number": 1, "rows": 400, "wrong": 0, "allowed": 2, "wrong_rows": []}]
     assert judge(checked, checked[3].sample(frac=1, random_state=1))["passed"]                    # in any order
 
 
@@ -392,9 +408,68 @@ def test_answers_for_rows_that_were_never_listed_or_given_twice_are_refused(chec
 def test_a_reading_nobody_can_verify_is_blanked_and_there_are_few(checked, monkeypatch):
     table, listed, sample, answers = checked
     ids = answers["row_id"].iloc[:1]
-    unread = answers.assign(filing_value=answers["filing_value"].where(~answers["row_id"].isin(ids), ""),
-                            note=answers["note"].where(~answers["row_id"].isin(ids), "读不清"))
+    unread, without = unreadable(answers, ids), table[~table["row_id"].isin(ids)]
     assert not judge(checked, unread)["checks"]["no_illegible_value_left"]
-    assert judge(checked, unread, table=table[~table["row_id"].isin(ids)])["passed"]
+    assert judge(checked, unread, table=without)["passed"]
     monkeypatch.setattr(G, "MAX_ILLEGIBLE", 0.9 / len(table))
-    assert judge(checked, unread, table=table[~table["row_id"].isin(ids)])["checks"]["few_illegible"] is False
+    assert judge(checked, unread, table=without)["checks"]["few_illegible"] is False
+
+
+@pytest.mark.parametrize("unread, passes", [(1, True), (2, False)])
+def test_an_unreadable_row_of_the_sample_counts_as_wrong(checked, unread, passes, monkeypatch):
+    monkeypatch.setattr(G, "MAX_ILLEGIBLE", 1)
+    table, _, sample, answers = checked
+    ids = [i for i in sample["row_id"]][:unread + 1]
+    out = judge(checked, unreadable(answers, ids[1:]), table=table[~table["row_id"].isin(ids)], samples=[scaled(sample, ids[:1], 1000)])
+    out2 = judge(checked, unreadable(answers, ids), table=table[~table["row_id"].isin(ids)])
+    assert out["samples"][0]["wrong"] == out2["samples"][0]["wrong"] == unread + 1 and out["passed"] is out2["passed"] is passes
+
+
+def test_the_first_count_of_a_sample_stands(checked):
+    """Three wrong rows, then the answers are edited to agree with the table: the count stays."""
+    table, _, sample, _ = checked
+    ids = sorted(sample["row_id"].iloc[:3])
+    bad, answers = scaled(sample, ids, 1000), checked[3]
+    first = judge(checked, samples=[bad])["samples"]
+    assert first == [{"number": 1, "rows": 400, "wrong": 3, "allowed": 2, "wrong_rows": ids}]
+    agreeing = pd.DataFrame([answer(v, row_id=i) for i, v in zip(answers["row_id"], scaled(table, ids, 1000).set_index("row_id").loc[answers["row_id"], "value"])])
+    again = judge(checked, agreeing[G.ANSWER_COLUMNS], table=scaled(table, ids, 1000), samples=[bad], counted=first)
+    assert not again["passed"] and again["samples"] == first and again["checks"]["no_wrong_value_left"]
+
+
+def test_a_row_counted_wrong_needs_a_change_or_a_correction(checked):
+    """One wrong row is allowed, but an edited answer does not settle it."""
+    table, _, sample, _ = checked
+    one = [sample["row_id"].iloc[0]]
+    first = [{"number": 1, "rows": 400, "wrong": 1, "allowed": 2, "wrong_rows": one}]
+    out = judge(checked, counted=first)
+    assert not out["passed"] and out["unsettled"] == one
+    value = table.set_index("row_id")["value"][one[0]]
+    assert judge(checked, counted=first, corrections=by_hand(table, one, repr(float(value))))["passed"]       # the table was right: say so with a quote
+
+
+def test_before_every_answer_is_there_nothing_is_compared(checked):
+    out = judge(checked, checked[3].iloc[1:], table=scaled(checked[0], checked[3]["row_id"].iloc[1:9], 1000))
+    assert not out["passed"] and out["samples"] == [] and "wrong_values_left" not in out and "checks" not in out
+
+
+def test_a_change_after_the_draw_needs_a_correction_row(checked):
+    """The auditor's case: a tenth of the table times 1.3 after the draw, none of it on the list."""
+    table, _, _, answers = checked
+    rest = table.loc[~table["row_id"].isin(answers["row_id"]), "row_id"]
+    many = rest.sample(frac=0.1, random_state=0)
+    out = judge(checked, table=scaled(table, many, 1.3), drawn=table)
+    assert not out["passed"] and out["changed_count"] == len(many) and out["checks"]["random_sample"]
+    one = rest.iloc[:1]
+    value = float(table.set_index("row_id")["value"][one.iloc[0]] * 1.3)
+    changed, row = scaled(table, one, 1.3), by_hand(table, one, repr(value))
+    assert judge(checked, table=changed, drawn=table, corrections=row)["passed"]
+    assert not judge(checked, table=changed, drawn=table, corrections=by_hand(table, one, repr(value * 2)))["passed"]          # another value
+    assert not judge(checked, table=changed, drawn=table, corrections=by_hand(table, one))["passed"]                          # should be gone
+    gone = table[~table["row_id"].isin(one)]
+    assert judge(checked, table=gone, drawn=table, corrections=by_hand(table, one))["passed"]
+    assert not judge(checked, table=gone, drawn=table)["passed"] and not judge(checked, table=table, drawn=gone)["passed"]
+    found = repr(float(table.set_index("row_id")["value"][one.iloc[0]]))
+    assert judge(checked, table=table, drawn=gone, corrections=by_hand(table, one, found))["passed"]                          # read by hand
+    late = table.assign(available_at=table["available_at"].where(~table["row_id"].isin(one), pd.Timestamp("2025-01-01")))
+    assert not judge(checked, table=late, drawn=table, corrections=row)["passed"]                 # a date is not corrected by hand

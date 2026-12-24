@@ -102,7 +102,7 @@ class Bench:
 
     def work(self, command="gate", **other):
         """A Runner object, as the command would make it."""
-        return runner.Runner(SimpleNamespace(**{"out": self.out, "placebo": self.placebo, "command": command, "answers": None,
+        return runner.Runner(SimpleNamespace(**{"out": self.out, "placebo": self.placebo, "command": command, "answers": None, "second_sample": False,
                                                 "ledger": self.path if self.placebo is not None else None, "continue_after_fix": None, **other}))
 
     def ready(self, gates=None, verdict="PASS", b=0.1):
