@@ -531,7 +531,9 @@ def test_a_report_of_another_company_is_recognised_by_its_opening():
         ("601318.SH", "公司代码：601318 公司简称：中国平安 \n中国平安保险(集团)股份有限公司 2019年年度报告摘要"),
         ("002148.SZ", "北京北纬通信科技股份有限公司2014年第一季度报告正文 \n证券代码：002418"),       # its code is mistyped
         ("002452.SZ", "证券代码：002452 \n前10名股东 平安银行股份有限公司 5.1%"),                 # a shareholder
-        ("600000.SH", "")]
+        ("600000.SH", ""),
+        ("603993.SH", "投资者应当到上海证券交易所、香 港 联 合 交 易 所 有 限 公 司网站阅读全文")] + [      # H shares
+        ("601318.SH", "香港联合交易所有限公司 \n证券代码：601318")] * 10
     documents = pd.DataFrame([(s, *disclosures.opening_identity(t)) for s, t in openings], columns=["symbol", "name", "codes"])
     codes = {"000001": "000001.SZ", "601318": "601318.SH", "002418": "002418.SZ", "002148": "002148.SZ", "002452": "002452.SZ"}
     other = disclosures.of_another_company(documents, codes)

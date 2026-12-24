@@ -345,7 +345,8 @@ def pit_inputs(args) -> dict:
 
 
 def cmd_pit(args) -> None:
-    table, counts = pit_fundamentals.build_pit_statements(**pit_inputs(args))
+    source = pit_inputs(args)
+    table, counts = pit_fundamentals.build_pit_statements(**source)
     master = load_master().set_index("symbol")
     year = table["report_period"].dt.year
     gone = table["symbol"].map(master["delisting_date"].notna())
@@ -353,7 +354,9 @@ def cmd_pit(args) -> None:
     coverage = {name: first[mask].groupby(year[mask.index][mask])["symbol"].nunique().to_dict()
                 for name, mask in (("listed", ~gone.loc[first.index]), ("delisted", gone.loc[first.index]))}
     table["source"], table["source_endpoint"] = "cninfo+sina", "first documents + getFinanceReport2022"
-    table["retrieved_at"], table["quality_status"] = args.version, table["value_vintage"].str.upper()
+    inputs = (source["reports"], source["original"], *source["vendor"].values())
+    table["retrieved_at"] = max(frame["retrieved_at"].max() for frame in inputs)
+    table["quality_status"] = table["value_vintage"].str.upper()
     print(json.dumps(counts, indent=1))
     save(table, args.root / args.version / "pit_statements.parquet", vendor="cninfo+sina",
          pit_violations=int((table["available_at"] <= table["ann_date"]).sum()),
