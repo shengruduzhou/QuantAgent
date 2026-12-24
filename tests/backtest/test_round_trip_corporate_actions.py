@@ -33,18 +33,22 @@ def test_bonus_issue_round_trip_is_not_a_trading_loss(run):
     assert metrics.n_trades >= 1
 
 
-def test_a_missing_write_off_flag_is_neither_a_loss_nor_a_live_position():
+@pytest.mark.parametrize(("column", "there", "gone"), [
+    ("delisting_writeoff", False, None), ("ca_cash_per_share", 0.0, None), ("ca_share_ratio", 0.0, float("inf"))])
+def test_a_missing_corporate_action_of_a_held_stock_is_not_taken_for_none(column, there, gone):
     bars = _bars("300059.SZ", [20.0] * 6)
     panel, _ = ep.build_execution_panel(bars, session_gaps=None, factors=_factors("300059.SZ", [("2010-01-01", 1.0)]),
                                         corporate_actions=None)
     weights = pd.DataFrame({"300059.SZ": [0.5, 0.5]}, index=SESSIONS[[0, 4]])
     config = AShareExecutionSimulationConfig(slippage_bps=0)
-    panel["delisting_writeoff"] = False
+    panel[column] = there
     kept = run_strict_backtest_v8(weights, panel, config=config)
     assert kept.metrics.total_return == pytest.approx(0.0, abs=2e-3)
-    panel["delisting_writeoff"] = [False, False, False, None, False, False]
-    with pytest.raises(ValueError, match="delisting_writeoff is missing for the held 300059.SZ"):
+    panel[column] = [there, there, there, gone, there, there]
+    with pytest.raises(ValueError, match=f"{column} is missing for the held 300059.SZ"):
         run_strict_backtest_v8(weights, panel, config=config)
+    panel[column] = [gone, there, there, there, there, there]        # before the purchase nobody needs it
+    assert run_strict_backtest_v8(weights, panel, config=config).metrics.total_return == kept.metrics.total_return
 
 
 def _fills(rows):

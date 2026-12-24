@@ -1194,6 +1194,7 @@ def run_full_real_training_v7(
         if training_dataset_path is not None
         else output_dir / "dataset" / "training_dataset.parquet"
     )
+    # inside --output-dir the dataset belongs to this run: a retry replaces it with everything else there
     if training_dataset_path is not None:
         refuse_existing(resolved_training_dataset)
     _assert_dataset_build_fits_in_memory(

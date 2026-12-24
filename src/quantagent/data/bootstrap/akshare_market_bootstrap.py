@@ -10,7 +10,7 @@ import pandas as pd
 
 from quantagent.data.ashare.contracts import QUALITY_OK, SourceBoundary
 
-from quantagent.config.paths import quant_paths, refuse_live_panel
+from quantagent.config.paths import quant_paths, refuse_live_file
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.akshare_calendar import load_akshare_research_calendar
@@ -63,7 +63,9 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
     resolved_root = Path(config.output_root) if config.output_root else quant_paths().data_root / "v7"
     lake = v7_lake_paths(resolved_root)
     resolved_output = Path(config.output_path) if config.output_path else lake.silver_market_panel / "market_panel.parquet"
-    refuse_live_panel(resolved_output)
+    refuse_live_file(resolved_output)
+    # a panel written elsewhere has its manifest beside it: the one in the lake describes the lake's panel
+    manifests = resolved_output.parent if config.output_path and not config.output_root else lake.manifests
     lake.ensure()
     heuristic_range = resolve_akshare_market_fetch_range(
         start_date=config.start_date,
@@ -157,7 +159,7 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
         }
 
     written = _write_frame(normalised, resolved_output)
-    boundary_log = _append_source_boundaries(lake.manifests, boundaries)
+    boundary_log = _append_source_boundaries(manifests, boundaries)
     panel_start = (
         str(pd.to_datetime(normalised["trade_date"]).min().date())
         if not normalised.empty
@@ -168,7 +170,7 @@ def build_akshare_market_panel(config: AkShareMarketPanelConfig) -> dict[str, ob
         if not normalised.empty
         else resolved_range.end_date
     )
-    manifest_path = lake.manifests / "market_panel.json"
+    manifest_path = manifests / "market_panel.json"
     prior_manifest = _read_prior_manifest(manifest_path)
     prior_extra = (
         prior_manifest.get("extra", {})

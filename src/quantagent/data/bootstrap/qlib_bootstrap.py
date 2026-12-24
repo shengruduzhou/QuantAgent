@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from quantagent.config.paths import quant_paths, refuse_live_panel
+from quantagent.config.paths import quant_paths, refuse_live_file
 from quantagent.data.lake import v7_lake_paths
 from quantagent.data.manifest import build_manifest_for_frame
 from quantagent.data.providers.base import ProviderRequest, ProviderUnavailable
@@ -60,7 +60,7 @@ def build_qlib_market_panel(config: QlibBootstrapConfig) -> dict[str, object]:
     lake = v7_lake_paths(output_root) if config.use_lake_layout else None
     legacy_root = Path(output_root)
     market_path = (lake.silver_market_panel / "market_panel.parquet") if lake else (legacy_root / "market_panel.parquet")
-    refuse_live_panel(market_path)
+    refuse_live_file(market_path)
     provider_path = Path(config.provider_uri).expanduser()
     if not provider_path.exists():
         raise ProviderUnavailable(

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from quantagent.cli import app
@@ -20,6 +21,7 @@ from quantagent.paper import ledger as paper_ledger
 from quantagent.paper.account_identity import ensure_paper_account_identity
 from quantagent.paper.canonical_receipt import canonical_snapshot
 from quantagent.paper.continuous_execution import (
+    ContinuousPaperExecutionBlocked,
     ContinuousPaperExecutionConfig,
     execute_pending_for_session,
 )
@@ -230,6 +232,16 @@ def test_cash_dividend_and_fractional_bonus_follow_canonical_semantics(tmp_path)
     ex_close = (10.0 - 0.5) / 1.3
     expected_credit = shares * 0.5 + (shares * 0.3 - new_shares) * ex_close
     assert abs((after.portfolio.cash - before.portfolio.cash) - expected_credit) < 1.0
+
+
+def test_a_missing_dividend_of_a_held_stock_stops_the_paper_day(tmp_path):
+    rows = _bonus_rows()
+    next(row for row in rows if (row["trade_date"], row["symbol"]) == ("2024-06-05", B1))["ca_cash_per_share"] = None
+    record_target(tmp_path, "2024-06-03", {B1: 0.09})
+    paper_day(tmp_path, "2024-06-04", paper_panel(rows), DATES)
+    record_target(tmp_path, "2024-06-04", {B1: 0.09})
+    with pytest.raises(ContinuousPaperExecutionBlocked, match="ca_cash_per_share is missing for the held 600000.SH on 2024-06-05"):
+        paper_day(tmp_path, "2024-06-05", paper_panel(rows), DATES)
 
 
 STAR = "688001.SH"

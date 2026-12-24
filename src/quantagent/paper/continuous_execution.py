@@ -428,12 +428,14 @@ def _market_state(
 
 
 def _corporate_action_terms(row: pd.Series) -> tuple[float, float]:
-    """(cash per share, additional shares per share) published on a panel row."""
+    """(cash per share, additional shares per share) published on the panel row of a held stock."""
     def _value(name: str) -> float:
         if name not in row.index:
             return 0.0
-        value = pd.to_numeric(row[name], errors="coerce")
-        return float(value) if np.isfinite(value) else 0.0
+        value = float(pd.to_numeric(row[name], errors="coerce"))
+        if not np.isfinite(value):       # "no dividend" may not be assumed
+            raise ContinuousPaperExecutionBlocked(f"{name} is missing for the held {row['symbol']} on {row['trade_date'].date()}")
+        return value
 
     return max(_value("ca_cash_per_share"), 0.0), max(_value("ca_share_ratio"), 0.0)
 

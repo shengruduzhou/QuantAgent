@@ -8,6 +8,7 @@ import pandas as pd
 import typer
 
 from quantagent.cli._utils import app, default_v7_lake_root, json_dump, merge_symbols, read_frame, write_frame
+from quantagent.config.paths import refuse_live_file
 from quantagent.data.fundamental import (
     FundamentalRankerBuilder,
     FundamentalRankerConfig,
@@ -76,6 +77,7 @@ def build_sector_map_v7(
     silently backfilling future industry labels.
     """
 
+    refuse_live_file(output_root / "silver" / "sector_map" / "sector_map.parquet")
     resolved_symbols = tuple(dict.fromkeys((*merge_symbols(symbols, symbols_file), *_symbols_from_market_panel(market_panel))))
     source_frame: pd.DataFrame | None = None
     source = "manual_vendor_sector"

@@ -15,13 +15,17 @@ the artifacts):
 
 The sleeves are blended with the run's ensemble weights into ``composite_score``.
 
-``--validate`` scores the golden window the same way, compares every score with the
-one the training run stored, and writes the certificate that daily scoring requires.
-It reads no session after the window and no returns. The certificate lists the code,
-models, formulas and packages it holds for; ``changed_since`` names those that changed.
+``--validate`` scores the golden window the same way and writes the certificate that daily
+scoring requires: every input and every score has to agree with the one that training used
+or stored. It reads no session after the window and no returns. The certificate lists the
+code, packages and frozen files it holds for; ``changed_since`` names those that changed.
 
-An input without any value stops the run. A model scored without one of its inputs
-looks normal and is wrong: EXP-029 in July 2026, and again until D-F7 in December.
+The models, formulas and stored scores are frozen: ``configs/fresh_scoring_inputs.json`` has
+their hashes and the owner's decision to score with them. Scores made with other inputs are
+never added to: the whole window is scored again (``fresh_blind_daily.py --rescore``).
+
+A lost input stops the run. A model scored without one of its inputs looks normal and is
+wrong: EXP-029 in July 2026, and again until D-F7 in December.
 """
 
 from __future__ import annotations
@@ -33,28 +37,40 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 PANEL = "runtime/data/v7/silver/market_panel/market_panel.parquet"
 RUN_DIR = Path("runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300")
 ROOT = Path(__file__).resolve().parents[1]
 #: Under version control: the copy among the run reports was lost in a clean-up (D-F7).
 DEFINITIONS = ROOT / "configs/v89_factor_definitions.json"
-#: Daily closes of the CSI 300 from 2010 on; ``csi300_closes`` adds new sessions.
+FROZEN = ROOT / "configs/fresh_scoring_inputs.json"
+#: Daily closes of the CSI 300. ``csi300_closes`` writes and extends the file.
 CSI300 = Path("runtime/data/v7/raw/index/csi300_daily.parquet")
 SLEEVES = ("short_5d", "mid_5d_30d", "long_30d_120d")
 
 CERTIFICATE = Path("runtime/reports/h028/forward_fidelity_certificate.json")
+#: What the checkpoints were trained on.
+TRAINING_DATA = Path("runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus7clean.parquet")
 #: 64 sessions before every blinded window (EXP-029).
 GOLDEN = (pd.Timestamp("2025-06-02"), pd.Timestamp("2025-08-29"))
 GOLDEN_SESSIONS = 64
 #: Median over the days of the rank correlation with the stored scores, for the blend and each sleeve.
 MIN_FIDELITY = 0.99
+#: The same for each input. The lowest is alpha045 with 0.959: vectorised after the training (EXP-029).
+MIN_INPUT_AGREEMENT = 0.95
+#: Share of a session's stocks that must have an input. The lowest of the golden window is 0.68 (alpha066).
+MIN_INPUT_SHARE = 0.5
+
+STARTED = time.time()
 
 
 def _sleeve_features(run_dir: Path) -> dict[str, list[str]]:
@@ -64,6 +80,10 @@ def _sleeve_features(run_dir: Path) -> dict[str, list[str]]:
                             .read_text(encoding="utf-8"))
         out[sl] = [str(c) for c in schema["feature_columns"]]
     return out
+
+
+def all_inputs(run_dir: Path) -> list[str]:
+    return sorted({c for columns in _sleeve_features(run_dir).values() for c in columns})
 
 
 def _base_features(panel: pd.DataFrame) -> pd.DataFrame:
@@ -80,28 +100,54 @@ def _base_features(panel: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
-def csi300_closes(through: pd.Timestamp) -> pd.Series:
-    """Daily closes up to ``through``; missing sessions come from Sina, the source of the training data."""
-    closes = pd.read_parquet(CSI300).set_index("trade_date")["close"]
-    if closes.index[-1] >= through:
-        return closes
+def _sina_csi300() -> pd.DataFrame:
+    """The CSI 300 closes that Sina serves, about the last four years; the training data hold the same ones."""
     from quantagent.data.ashare.http import HttpClient
     from quantagent.data.ashare.sources import SinaSource
     answer = HttpClient().get_json(SinaSource.KLINE_URL, params={
         "symbol": "sh000300", "scale": "240", "ma": "no", "datalen": str(SinaSource.MAX_SESSIONS)})
     if not answer.ok:
-        raise SystemExit(f"no CSI 300 closes after {closes.index[-1].date()}: {answer.error}")
-    served = pd.Series({pd.Timestamp(row["day"]): float(row["close"]) for row in answer.payload}).sort_index()
-    known = closes[closes.index >= served.index[0]]
-    if known.empty or not served.reindex(known.index).equals(known):
-        raise SystemExit("Sina's CSI 300 closes differ from the stored ones or do not reach back to them")
-    closes = pd.concat([closes, served[(served.index > closes.index[-1]) & (served.index <= through)]])
-    _write(CSI300, lambda path: closes.rename_axis("trade_date").rename("close").reset_index().to_parquet(path, index=False))
-    return closes
+        raise SystemExit(f"scoring input missing: Sina did not serve the CSI 300 closes ({answer.error})")
+    try:
+        served = pd.DataFrame({"trade_date": pd.to_datetime([row["day"] for row in answer.payload]),
+                               "close": [float(row["close"] or "nan") for row in answer.payload]})
+        if served.empty or served["trade_date"].duplicated().any():
+            raise ValueError(f"{len(served)} rows, {served['trade_date'].nunique()} sessions")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SystemExit(f"scoring input missing: Sina's answer for the CSI 300 is not readable ({exc!r})") from exc
+    served = served[np.isfinite(served["close"]) & served["close"].gt(0)]
+    return served.assign(source="sina", source_endpoint=SinaSource.KLINE_URL, retrieved_at=answer.retrieved_at,
+                         available_at=served["trade_date"] + pd.Timedelta(hours=15), quality_status="OK")
 
 
-def build_feature_frame(panel: pd.DataFrame, needed: list[str],
-                        target_dates: pd.DatetimeIndex) -> pd.DataFrame:
+def csi300_closes(sessions: pd.DatetimeIndex, *, allow_network: bool) -> pd.Series:
+    """The daily closes of the CSI 300 by session: every one of ``sessions``, and what else is stored.
+
+    One that is not stored comes from Sina. An answer that contradicts a stored close, or still
+    lacks one of the sessions, changes nothing.
+    """
+    stored = pd.read_parquet(CSI300) if CSI300.exists() else None
+    lost = sessions if stored is None else sessions.difference(pd.DatetimeIndex(stored["trade_date"]))
+    if len(lost):
+        if not allow_network:
+            raise SystemExit(f"scoring input missing: no stored CSI 300 close for {lost[0].date()}; --allow-network fetches it")
+        rows = _sina_csi300()
+        rows = rows[rows["trade_date"] <= sessions[-1]]
+        if stored is not None:
+            both = stored.merge(rows, on="trade_date", suffixes=("", "_served"))
+            if both.empty or both["close"].ne(both["close_served"]).any():
+                raise SystemExit("scoring input refused: Sina's CSI 300 closes differ from the stored ones or do not reach back to them")
+            rows = pd.concat([stored, rows[~rows["trade_date"].isin(stored["trade_date"])]])
+        lost = sessions.difference(pd.DatetimeIndex(rows["trade_date"]))
+        if len(lost):
+            raise SystemExit(f"scoring input missing: Sina has no CSI 300 close for {lost[0].date()}")
+        stored = rows.sort_values("trade_date", ignore_index=True)
+        _write(CSI300, lambda path: stored.to_parquet(path, index=False))
+    return stored.set_index("trade_date")["close"]
+
+
+def build_feature_frame(panel: pd.DataFrame, needed: list[str], target_dates: pd.DatetimeIndex,
+                        *, allow_network: bool = False) -> pd.DataFrame:
     """Compute the union feature frame for the target dates (warmup included
     in ``panel``; rows outside target_dates are dropped at the end)."""
     need = set(needed)
@@ -127,7 +173,7 @@ def build_feature_frame(panel: pd.DataFrame, needed: list[str],
         s_long = compute_synthesized_factors(panel, DEFINITIONS)
         undefined = sorted(set(synth_names) - set(s_long["factor_name"]))
         if undefined:
-            raise SystemExit(f"{DEFINITIONS} does not define {', '.join(undefined)}")
+            raise SystemExit(f"scoring input missing: {DEFINITIONS} does not define {', '.join(undefined)}")
         s_wide = s_long[s_long["factor_name"].isin(synth_names)].pivot(
             index=["symbol", "trade_date"], columns="factor_name", values="factor_value").reset_index()
         feats = feats.merge(s_wide, on=["symbol", "trade_date"], how="left")
@@ -138,10 +184,7 @@ def build_feature_frame(panel: pd.DataFrame, needed: list[str],
         # without ranking has to be real.
         feats[[c for c in idx_names if c not in _NO_CROSS_SECTIONAL_NORM]] = 0.0
         if "idx_csi300_ret5" in idx_names:
-            closes = csi300_closes(target_dates.max())
-            lost = pd.DatetimeIndex(panel["trade_date"].unique()).difference(closes.index)
-            if len(lost):
-                raise SystemExit(f"the CSI 300 has no close for {lost.min().date()}")
+            closes = csi300_closes(pd.DatetimeIndex(panel["trade_date"].unique()).sort_values(), allow_network=allow_network)
             feats["idx_csi300_ret5"] = feats["trade_date"].map(np.log(closes / closes.shift(5)))
         print(f"  idx: {len(idx_names)} columns", flush=True)
 
@@ -163,12 +206,13 @@ _NO_CROSS_SECTIONAL_NORM = {
 def rank_normalize(feats: pd.DataFrame, needed: list[str]) -> pd.DataFrame:
     """Per-date percentile rank centred to [-0.5, 0.5]; NaN -> 0 (median).
 
-    A stock may lack a value; an input that no stock has on a session is an error.
+    A stock may lack a value; an input that most stocks of a session lack is an error.
     """
-    empty = feats.groupby("trade_date")[needed].count().eq(0)
-    if empty.to_numpy().any():
-        first = empty.index[empty.any(axis=1)][0]
-        raise SystemExit(f"no stock has {', '.join(empty.columns[empty.loc[first]])} on {first.date()}")
+    share = feats[needed].apply(np.isfinite).groupby(feats["trade_date"]).mean()
+    if (few := share < MIN_INPUT_SHARE).to_numpy().any():
+        day = few.index[few.any(axis=1)][0]
+        raise SystemExit(f"scoring input missing: on {day.date()} fewer than half of the stocks have "
+                         f"{', '.join(few.columns[few.loc[day]])}")
     normalize_cols = [c for c in needed if c not in _NO_CROSS_SECTIONAL_NORM]
     passthrough = [c for c in needed if c in _NO_CROSS_SECTIONAL_NORM]
     for c in passthrough:
@@ -180,14 +224,8 @@ def rank_normalize(feats: pd.DataFrame, needed: list[str]) -> pd.DataFrame:
     return feats
 
 
-def score(target: pd.DatetimeIndex, run_dir: Path, *, warmup_days: int, device: str) -> tuple[dict, pd.DataFrame]:
-    """The sleeves' scores and their blend for the ``target`` sessions."""
-    from quantagent.training.ft_transformer_trainer import predict_ft_transformer_artifact
-    from quantagent.training.horizon_models import (
-        HorizonClass, HorizonEnsembleWeights, ensemble_horizon_predictions)
-
-    sleeve_feats = _sleeve_features(run_dir)
-    union_feats = sorted({c for cols in sleeve_feats.values() for c in cols})
+def features(target: pd.DatetimeIndex, inputs: list[str], *, warmup_days: int, allow_network: bool) -> pd.DataFrame:
+    """The ``inputs`` of every stock that can be bought in the ``target`` sessions, as computed (not ranked)."""
     flags = ["is_st", "is_suspended"]
     panel = pd.read_parquet(
         PANEL, columns=["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", *flags],
@@ -198,7 +236,7 @@ def score(target: pd.DatetimeIndex, run_dir: Path, *, warmup_days: int, device: 
     panel = panel[panel["symbol"].isin(active)].reset_index(drop=True)
     print(f"universe {len(active)} symbols, panel slice {len(panel)} rows", flush=True)
 
-    feats = build_feature_frame(panel.drop(columns=flags), union_feats, target)
+    feats = build_feature_frame(panel.drop(columns=flags), inputs, target, allow_network=allow_network)
 
     # Replicate the training population (exec dataset drops st(t)|susp(t)
     # rows; the t+1-flag part of that filter is unknowable at signal time)
@@ -206,7 +244,17 @@ def score(target: pd.DatetimeIndex, run_dir: Path, *, warmup_days: int, device: 
     feats = feats.merge(panel[["symbol", "trade_date", *flags]], on=["symbol", "trade_date"], how="left")
     bad = feats["is_st"].fillna(False).astype(bool) \
         | feats["is_suspended"].fillna(False).astype(bool)
-    feats = rank_normalize(feats[~bad].drop(columns=flags), union_feats)
+    return feats[~bad].drop(columns=flags).reset_index(drop=True)
+
+
+def predict(feats: pd.DataFrame, run_dir: Path, *, device: str) -> tuple[dict, pd.DataFrame]:
+    """The sleeves' scores and their blend for the rows of ``feats``."""
+    from quantagent.training.ft_transformer_trainer import predict_ft_transformer_artifact
+    from quantagent.training.horizon_models import (
+        HorizonClass, HorizonEnsembleWeights, ensemble_horizon_predictions)
+
+    sleeve_feats = _sleeve_features(run_dir)
+    feats = rank_normalize(feats.copy(), all_inputs(run_dir))
     print(f"feature frame: {feats.shape} (rank-normalized, st/susp dropped)", flush=True)
 
     sleeves: dict[str, pd.DataFrame] = {}
@@ -230,23 +278,37 @@ def _sha256(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def scored_with(run_dir: Path) -> dict[str, str]:
-    """The hash of every code, model and formula file behind the scores of this process, and the package versions."""
+def frozen_inputs() -> dict[str, str | None]:
+    """The owner's ``decision`` to score with the frozen files, and one short ``id`` for all of them; a changed file stops."""
+    record = json.loads(FROZEN.read_text(encoding="utf-8"))
+    for name, registered in record["sha256"].items():
+        path = Path(name) if name.startswith("runtime/") else ROOT / name
+        found = _sha256(path) if path.is_file() else "missing"
+        if found != registered:
+            raise SystemExit(f"scoring input changed: {name} is {found[:16]}, {FROZEN.name} says {registered[:16]}")
+    everything = json.dumps(record["sha256"], sort_keys=True).encode()
+    return {"id": hashlib.sha256(everything).hexdigest()[:16], "decision": record["decision"]}
+
+
+def scored_with() -> dict[str, str]:
+    """The hash of every code file of this process, the package versions and the frozen inputs."""
     code = {Path(module.__file__).resolve() for name, module in list(sys.modules.items())
-            if name.partition(".")[0] == "quantagent" and getattr(module, "__file__", None)}
-    used = {path.relative_to(ROOT).as_posix(): _sha256(path) for path in code | {Path(__file__).resolve(), DEFINITIONS}}
-    models = [run_dir / "ensemble_summary.json", *(p for sl in SLEEVES for p in sorted((run_dir / sl / "ft").iterdir()))]
-    used |= {path.as_posix(): _sha256(path) for path in models}
-    return dict(sorted(used.items())) | {f"package {name}": version(name) for name in ("numpy", "pandas", "torch")}
+            if name.partition(".")[0] == "quantagent" and getattr(module, "__file__", None)} | {Path(__file__).resolve()}
+    if changed := [path.name for path in code if path.stat().st_mtime > STARTED]:
+        raise SystemExit(f"{changed} changed while the check was running; run it again")
+    return (dict(sorted((path.relative_to(ROOT).as_posix(), _sha256(path)) for path in code))
+            | {f"package {name}": version(name) for name in ("numpy", "pandas", "torch")}
+            | {"frozen inputs": frozen_inputs()["id"]})
 
 
 def changed_since(certificate: dict) -> list[str]:
     """What is no longer as it was when ``certificate`` was issued; empty while the certificate holds."""
     def now(name: str) -> str | None:
+        if name == "frozen inputs":
+            return frozen_inputs()["id"]
         if name.startswith("package "):
             return version(name.removeprefix("package "))
-        path = Path(name) if name.startswith("runtime/") else ROOT / name
-        return _sha256(path) if path.is_file() else None
+        return _sha256(ROOT / name) if (ROOT / name).is_file() else None
     then = certificate.get("holds_for") or {"no list of what it holds for": ""}
     return [name for name, value in then.items() if now(name) != value]
 
@@ -262,15 +324,34 @@ def daily_agreement(scores: pd.DataFrame, stored: pd.DataFrame, column: str) -> 
         lambda day: day[column].corr(day[f"{column}_stored"], method="spearman"), include_groups=False)
 
 
-def validate(run_dir: Path, *, warmup_days: int, device: str) -> dict:
-    """Score the golden window and compare it with what the training run stored there."""
+def input_agreement(feats: pd.DataFrame, stored: pd.DataFrame, inputs: list[str]) -> pd.Series:
+    """Per input, the median over the sessions of the rank correlation with the training value.
+
+    For an input that is one number for all stocks, the share of stocks for which it is the same number.
+    """
+    both = stored.merge(feats, on=["symbol", "trade_date"], how="left", suffixes=("_stored", ""))
+    days = [day for _, day in both.groupby("trade_date")]
+    def of(day: pd.DataFrame, name: str) -> float:
+        mine, training = day[name], day[f"{name}_stored"]
+        if name.startswith("idx_"):
+            return float(((mine - training).abs() < 1e-9).mean())
+        return mine.corr(training, method="spearman")
+    return pd.Series({name: float(np.median([of(day, name) for day in days])) for name in inputs}).sort_values()
+
+
+def validate(run_dir: Path, *, warmup_days: int, device: str, allow_network: bool) -> dict:
+    """Score the golden window and compare inputs and scores with what the training used and stored."""
     window = [("trade_date", ">=", GOLDEN[0]), ("trade_date", "<=", GOLDEN[1])]
     keys = ["symbol", "trade_date"]
     stored = pd.read_parquet(run_dir / "ensemble_composite.parquet", columns=[*keys, "composite_score"], filters=window)
     sessions = pd.DatetimeIndex(sorted(stored["trade_date"].unique()))
     if len(sessions) != GOLDEN_SESSIONS:
         raise SystemExit(f"the stored scores cover {len(sessions)} sessions of the golden window, not {GOLDEN_SESSIONS}")
-    sleeves, blended = score(sessions, run_dir, warmup_days=warmup_days, device=device)
+    feats = features(sessions, all_inputs(run_dir), warmup_days=warmup_days, allow_network=allow_network)
+    # the other index inputs are the same for every stock and are ranked: no number in them can matter
+    inputs = [c for c in all_inputs(run_dir) if not c.startswith("idx_") or c in _NO_CROSS_SECTIONAL_NORM]
+    by_input = input_agreement(feats, pd.read_parquet(TRAINING_DATA, columns=[*keys, *inputs], filters=window), inputs)
+    sleeves, blended = predict(feats, run_dir, device=device)
 
     agreement = {"composite": daily_agreement(blended, stored, "composite_score")}
     for sl in SLEEVES:
@@ -281,13 +362,41 @@ def validate(run_dir: Path, *, warmup_days: int, device: str) -> dict:
         "computed": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "golden_window": f"{GOLDEN[0].date()}..{GOLDEN[1].date()} ({GOLDEN_SESSIONS} sessions)",
         "threshold": MIN_FIDELITY,
-        "passes": all(median >= MIN_FIDELITY for median in medians.values()),
+        "passes": all(median >= MIN_FIDELITY for median in medians.values()) and bool((by_input >= MIN_INPUT_AGREEMENT).all()),
         "daily_median_spearman": medians,
         "daily_min_spearman": {name: round(float(days.min()), 5) for name, days in agreement.items()},
+        "input_threshold": MIN_INPUT_AGREEMENT,
+        "inputs_compared": len(inputs),
+        "lowest_inputs": {name: None if np.isnan(value) else round(value, 5) for name, value in by_input.items()
+                          if not value >= MIN_INPUT_AGREEMENT or name in by_input.index[:5]},
+        # for the record: another value means other prices or index closes in the window, or other code
+        "golden_inputs": hashlib.sha256(pd.util.hash_pandas_object(feats, index=False).to_numpy().tobytes()).hexdigest()[:16],
         "run_dir": run_dir.as_posix(),
         "device": device,
-        "holds_for": scored_with(run_dir),
+        "holds_for": scored_with(),
     }
+
+
+def inputs_of(path: Path) -> str | None:
+    """The ``frozen_inputs`` id of the scores in ``path``; None without a file."""
+    if not path.exists():
+        return None
+    try:
+        if "inputs" not in pq.read_schema(path).names:
+            return "not recorded"
+        return "+".join(sorted(pd.read_parquet(path, columns=["inputs"])["inputs"].unique()))
+    except pa.ArrowInvalid:
+        return "unreadable"
+
+
+def add_scores(path: Path, scores: pd.DataFrame, inputs: str) -> None:
+    """Add ``scores`` to those in ``path``; a session that is there already is replaced."""
+    scores = scores.assign(trade_date=pd.to_datetime(scores["trade_date"]), inputs=inputs)
+    if path.exists():
+        before = pd.read_parquet(path)
+        scores = pd.concat([before[~before["trade_date"].isin(scores["trade_date"].unique())], scores], ignore_index=True)
+    _write(path, lambda partial: scores.to_parquet(partial, index=False))
+    print(f"wrote {path} ({len(scores)} rows, max date {scores['trade_date'].max().date()})", flush=True)
 
 
 def _write(path: Path, save) -> None:
@@ -300,23 +409,25 @@ def _write(path: Path, save) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--run-dir", type=Path, default=RUN_DIR)
     ap.add_argument("--start", default=None,
                     help="first date to score (default: after last forward/base prediction)")
     ap.add_argument("--end", default=None, help="last date to score (default: panel max)")
     ap.add_argument("--warmup-days", type=int, default=420)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--allow-network", action="store_true", help="fetch CSI 300 closes that are not stored yet")
     ap.add_argument("--validate", action="store_true",
-                    help="compare the golden window with the stored scores and write the certificate")
+                    help="compare the golden window with the stored inputs and scores and write the certificate")
     ap.add_argument("--certificate", type=Path, default=CERTIFICATE)
     ap.add_argument("--output", type=Path, default=None, help="blended scores; new sessions are added to the file")
     ap.add_argument("--sleeve-scores-output", type=Path, default=None,
                     help="also append per-sleeve raw scores (wide parquet) — "
                          "needed by the frozen candidates S2-S4 (H-029)")
     args = ap.parse_args()
+    inputs = frozen_inputs()["id"]
+    how = {"warmup_days": args.warmup_days, "allow_network": args.allow_network}
 
     if args.validate:
-        certificate = validate(args.run_dir, warmup_days=args.warmup_days, device=args.device)
+        certificate = validate(RUN_DIR, device=args.device, **how)
         if args.certificate.exists():      # days scored under the old one refer to it by its hash
             shutil.copyfile(args.certificate, args.certificate.with_name(
                 f"{args.certificate.stem}_{_sha256(args.certificate)[:16]}.json"))
@@ -325,9 +436,13 @@ def main() -> int:
         return 0 if certificate["passes"] else 3
     if args.output is None:
         ap.error("--output is required")
+    for path in filter(None, (args.output, args.sleeve_scores_output)):
+        if inputs_of(path) not in (None, inputs):
+            raise SystemExit(f"scoring input changed: {path} was made with {inputs_of(path)}, now it is {inputs}; scores of "
+                             "two kinds are never mixed, so the whole window is scored again: fresh_blind_daily.py --rescore")
 
     last_scored = pd.to_datetime(
-        pd.read_parquet(args.run_dir / "ensemble_composite.parquet", columns=["trade_date"])["trade_date"]).max()
+        pd.read_parquet(RUN_DIR / "ensemble_composite.parquet", columns=["trade_date"])["trade_date"]).max()
     if args.output.exists():
         prev = pd.read_parquet(args.output, columns=["trade_date"])
         if len(prev):
@@ -341,30 +456,15 @@ def main() -> int:
         print("nothing to score (panel has no new dates) — refresh the panel first")
         return 0
     print(f"scoring {len(target)} dates: {target.min().date()}..{target.max().date()}", flush=True)
-    sleeves, blended = score(target, args.run_dir, warmup_days=args.warmup_days, device=args.device)
+    sleeves, blended = predict(features(target, all_inputs(RUN_DIR), **how), RUN_DIR, device=args.device)
 
     if args.sleeve_scores_output:
         wide = None
         for sl in SLEEVES:
             p = sleeves[sl].rename(columns={"alpha_score": f"score_{sl}"})
             wide = p if wide is None else wide.merge(p, on=["symbol", "trade_date"], how="outer")
-        sp_path = args.sleeve_scores_output
-        if sp_path.exists():
-            prev = pd.read_parquet(sp_path)
-            prev["trade_date"] = pd.to_datetime(prev["trade_date"])
-            wide = pd.concat([prev[~prev["trade_date"].isin(wide["trade_date"].unique())], wide],
-                             ignore_index=True)
-        _write(sp_path, lambda path: wide.to_parquet(path, index=False))
-        print(f"sleeve scores -> {sp_path} ({len(wide)} rows total)", flush=True)
-
-    if args.output.exists():
-        prev = pd.read_parquet(args.output)
-        prev["trade_date"] = pd.to_datetime(prev["trade_date"])
-        blended = pd.concat([prev, blended], ignore_index=True).drop_duplicates(
-            ["trade_date", "symbol"], keep="last")
-    _write(args.output, lambda path: blended.to_parquet(path, index=False))
-    print(f"wrote {args.output} ({len(blended)} rows, "
-          f"max date {pd.to_datetime(blended['trade_date']).max().date()})")
+        add_scores(args.sleeve_scores_output, wide, inputs)
+    add_scores(args.output, blended, inputs)
     return 0
 
 
