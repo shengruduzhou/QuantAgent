@@ -119,6 +119,7 @@
 8. **E2（非线性设定消融）：并入第 10 条**，不单独运行。原计划在 P1-1 之后、按修订后的预注册（加入 rank 目标线性对照、选择折延长到 2019）。
 9. **把未测量当作正常值的默认值，单独预注册一轮再改**（会改变数字；按影响排序，2026-12-23 审计）：
    - `data/v7_dataset_builder.py`：未知 ST 填 False，按 10% 涨跌幅处理，+5% 涨停日读作可买（已复现，**唯一影响训练数据的一处**）。
+   - `factors/expr.py`：加减法把缺失的一项当 0，乘法当 1，因此 `a − b` 在 b 缺失时返回 a（影响 GP 与 RD-Agent 的公式；新引擎 `factors/formula_engine.py` 传递缺失，待旧搜索退役时一并处理）。
    - 只在默认关闭或无人运行的路径：缺 ST 当非 ST（`training/v7_experiment.py` 的 ST 过滤、`universe/filters.py`）；
      `fundamental/market_valuation.py` 的 PEG 用增长率绝对值；`forensic_accounting.fraud_risk_composite` 跨日期排名，含前视。
    - 只在已停用的实盘路径或对账回放：缺停牌/退市字段当可交易（`risk/risk_gate.py`、`quant_math/ashare.py::is_tradable`、
