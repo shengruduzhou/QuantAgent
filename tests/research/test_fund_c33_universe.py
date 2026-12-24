@@ -43,6 +43,8 @@ def test_each_rule_of_the_universe_removes_a_name():
     assert not _changed("is_suspended", True, name=base)
     assert not _changed("amount", 0.0, name=base)                       # no trade that day
     assert not _changed("amount", 1e6, days=before, name=base)          # 20-day average below 20 million
+    assert not _changed("amount", 1.99e7, days=before, name=base)       # just below it
+    assert _changed("amount", 2.01e7, days=before, name=base)
     assert not _changed("is_suspended", True, days=before[:6], name=base)   # 14 of 20 sessions
     assert _changed("is_suspended", True, days=before[:5], name=base)
     young = data.master().assign(listing_date=lambda f: f["listing_date"].where(f["symbol"].ne(base), DAY - pd.Timedelta(days=364)))

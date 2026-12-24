@@ -2,15 +2,16 @@
 """Runner of FUND_C33 (docs/research/preregistrations/FUND_C33_preregistration.md).
 
   lists      build every list of names (main and secondary) from the score panel; no return is read
-  gate N     data gate N of section 8, one ledger entry per attempt; each needs the one before it
-  run        reserve the trial, evaluate both books in sealed child processes, G0, open, verdict
+  gate N     data gate N of section 8, one ledger entry per attempt; gate 5 works in ``--answers``
+  run        reserve the trial, price both books in sealed child processes, G0, verdict; shows nothing before the ledger has it all
   secondary  the 13 recomputations and the descriptions of section 9; the verdict is final by then
 
 Usage: ``fund_c33.py COMMAND --out DIR``. With ``--placebo SEED --ledger FILE`` random scores take
 the place of the real ones, no characteristic is read, and nothing reaches the real ledger.
 
 Until the pre-registration is REGISTERED and holds the hash of every input, real scores
-never meet a later price: gates 4 and 6, ``run`` and ``secondary`` refuse.
+never meet a later price: gates 4 and 6, ``run`` and ``secondary`` refuse, and the child that prices
+a list (``book``) works only for a ledger entry that names its lists, folder and fingerprint.
 """
 from __future__ import annotations
 
@@ -19,19 +20,20 @@ import fcntl
 import json
 import os
 import re
+import platform
 import subprocess
 import sys
-from contextlib import contextmanager
+import traceback
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from functools import cached_property
+from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
-for _p in (REPO / "src", REPO / "scripts"):
-    if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]      # first, whatever PYTHONPATH names
 
 from quantagent.data.ashare.pit_fundamentals import validate_pit_statements  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
@@ -42,9 +44,10 @@ from quantagent.research import fund_c33_result as result  # noqa: E402
 from quantagent.research.trial_ledger import (  # noqa: E402
     FAMILY_SLOW_FUNDAMENTALS,
     TrialLedger,
+    TrialLedgerWriteUnavailable,
+    TrialRecord,
     config_hash,
     current_git_hash,
-    default_trial_ledger_path,
 )
 
 RUNTIME = Path("/home/shanhefu/QuantAgent/runtime")
@@ -52,6 +55,7 @@ DATA, POWER = RUNTIME / "data", RUNTIME / "archives/audits/cycle33/fund_power"
 FUND = DATA / "u0/fundamentals" / rules.TABLES
 DOC = REPO / "docs/research/preregistrations/FUND_C33_preregistration.md"
 SEAL_TESTS = REPO / "tests/research/test_fund_c33_runner.py"
+LIBRARIES = ("numpy", "pandas", "scipy", "pyarrow")
 
 RUN_ID = "FUND_C33"
 WINDOW = {"start": rules.MAIN.first, "end": str(rules.LAST_DAY.date())}
@@ -60,6 +64,8 @@ CASH = {"strategy": 2e8, "benchmark": 1e9}     # section 4.5
 SLIPPAGE_BPS, HIGH_SLIPPAGE_BPS = 8.0, 15.0
 MONTHS, EARLY_MONTHS = 115, 20
 STOPPED = "NOT RUN: UNDERPOWERED"
+SHORT_RUN = slice(35, 38)                      # signals of the placebo book that gate 6 prices
+MAX_FIXES = 2                                  # section 5: a third defect ends the trial as BLOCKED
 #: lists that need their own simulation, besides ``main``; the slippage run reuses the main lists
 LISTS = ("restated", "one_day_later", "shenzhen", "no_loss_makers", "upper_half", "one_size_group",
          *(f"without_{item}" for item in rules.ITEMS), "early_2014_2015")
@@ -74,14 +80,75 @@ class Refused(SystemExit):
         super().__init__(3)
 
 
+class NotAuthorised(SystemExit):
+    """No ledger entry allows pricing this. Exit code 4."""
+
+    def __init__(self, reason: str):
+        print(f"NOT AUTHORISED: {reason}", flush=True)
+        super().__init__(4)
+
+
+def section(text: str, number: int) -> str:
+    """One numbered section of the pre-registration."""
+    found = re.search(rf"^## {number}\. .*?(?=^## {number + 1}\. |\Z)", text, re.M | re.S)
+    if found is None:
+        raise Refused(f"the pre-registration has no section {number}")
+    return found[0]
+
+
+def rows(text: str) -> list[list[str]]:
+    """The cells of every table row."""
+    return [[c.strip().strip("`") for c in line.strip().strip("|").split("|")] for line in text.splitlines() if line.startswith("|")]
+
+
+def registered(text: str) -> dict[str, list[str]]:
+    """Section 11: name -> every value given for it."""
+    out: dict[str, list[str]] = {}
+    for cells in rows(section(text, 11)):
+        if len(cells) == 2 and not set(cells[0]) <= set("-:"):
+            out.setdefault(cells[0], []).append(cells[1])
+    return {k: v for k, v in out.items() if k not in ("输入", "台账")}
+
+
 def unregistered(text: str, hashes: dict[str, str]) -> list[str]:
     """What keeps this pre-registration from covering these inputs; empty when nothing does."""
     problems = [] if re.search(r"^\*\*状态：REGISTERED\*\*", text, re.M) else ["its status is not REGISTERED"]
-    stamps = re.findall(r"\b([0-9a-f]{8,64})(?:…([0-9a-f]{4,}))?", text)
+    given = registered(text)
     for name, digest in hashes.items():
-        if not digest or not any(digest.startswith(a) and digest.endswith(b) and (b or len(a) >= 16) for a, b in stamps):
-            problems.append(f"it does not hold the sha256 of {name} ({digest or 'file missing'})")
+        if not digest or given.get(name) != [digest]:
+            problems.append(f"section 11 does not give {name} once with its sha256 ({digest or 'file missing'})")
+    problems += [f"section 11 names {name}, which this runner does not read"
+                 for name in given if name not in hashes and name not in ("path", "entries", "last hash")]
     return problems
+
+
+def ledger_path(text: str) -> Path:
+    given = registered(text).get("path", [])
+    if len(given) != 1 or not Path(given[0]).is_absolute():
+        raise Refused("section 11 does not name the ledger")
+    return Path(given[0])
+
+
+def ledger_continues(text: str, ledger: TrialLedger) -> list[str]:
+    """The entries that stood in the ledger at registration must be the first ones of the file."""
+    given = registered(text)
+    entries, last = given.get("entries", []), given.get("last hash", [])
+    if len(entries) != 1 or not entries[0].isdigit() or int(entries[0]) < 1 or len(last) != 1:
+        return ["section 11 does not say what the ledger held"]
+    have = ledger.read()
+    n = int(entries[0])
+    ok = len(have) >= n and have[n - 1]["record_hash"] == last[0]
+    return [] if ok else [f"{ledger.path} does not begin with the {n} entries of section 11"]
+
+
+def foreign_modules() -> list[str]:
+    """Loaded modules of this project that do not come from the checkout whose code is hashed."""
+    out = []
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] in ("quantagent", "services", "scripts", "baseline_protocol", "fund_c33"):
+            places = [module.__file__] if getattr(module, "__file__", None) else list(getattr(module, "__path__", []))
+            out += [f"{name} ({p})" for p in places if not Path(p).resolve().is_relative_to(REPO)]
+    return out
 
 
 def write_new(path: Path, payload: dict) -> None:
@@ -98,43 +165,23 @@ def sealed(command: list[str], folder: Path) -> int:
                               check=False).returncode
 
 
-def book_command(names: Path, folder: Path, cash: float, slippage: float, panel: Path, end: pd.Timestamp) -> list[str]:
-    return [sys.executable, str(Path(__file__).resolve()), "book", "--names", str(names), "--out", str(folder), "--cash", repr(cash),
-            "--slippage", repr(slippage), "--panel", str(panel), "--end", str(end.date())]
-
-
-def book(args) -> None:
-    """Child process: one list through the canonical evaluator, variant C, all artifacts to ``--out``."""
-    import baseline_protocol
-
-    first = pd.read_parquet(args.names, columns=["trade_date"])["trade_date"].min()
-    rules.guard(first, args.end)
-    kept: dict = {}
-    out = baseline_protocol.evaluate(
-        str(args.names), top_k=None, start=str(first.date()), end=args.end, slippage_bps=args.slippage,
-        variants=[report.VARIANT], panel_path=str(args.panel), initial_cash=args.cash, keep_results=kept)
-    if out["universe_restrictions"]["predictions_without_execution_row"]:
-        raise RuntimeError("a listed name has no row in the execution panel")
-    res = kept[report.VARIANT]
-    res.nav.rename("nav").to_frame().to_parquet(args.out / "nav.parquet")
-    res.trades.to_parquet(args.out / "trades.parquet")
-    actions = res.corporate_action_audit
-    (actions if actions is not None else pd.DataFrame()).to_parquet(args.out / "actions.parquet")
-    write_new(args.out / "result.json", out)
-
-
 class Runner:
     def __init__(self, args):
         self.args, self.placebo, self.out = args, args.placebo, args.out.resolve()
         self.real = self.placebo is None
+        if foreign := foreign_modules():
+            raise Refused("modules from another checkout are loaded: " + ", ".join(foreign[:3]))
+        pinned = ledger_path(DOC.read_text())
         if self.real:
-            if args.ledger or os.environ.get("QUANTAGENT_HOME"):
-                raise Refused("real scores use the real ledger: no --ledger, and QUANTAGENT_HOME unset")
-            self.ledger = TrialLedger()
+            if args.ledger or (os.environ.get("QUANTAGENT_HOME") and args.command != "book"):
+                raise Refused("real scores use the ledger of section 11: no --ledger, and QUANTAGENT_HOME unset")
+            self.ledger = TrialLedger(pinned)
+            if problems := ledger_continues(DOC.read_text(), self.ledger):
+                raise Refused("; ".join(problems))
         else:
-            if not args.ledger or args.ledger.resolve() == default_trial_ledger_path().resolve():
+            if not args.ledger or args.ledger.resolve() == pinned.resolve():
                 raise Refused("a placebo run needs its own --ledger file")
-            self.ledger = TrialLedger(args.ledger)
+            self.ledger = TrialLedger(args.ledger.resolve())
         self.family = FAMILY_SLOW_FUNDAMENTALS if self.real else "slow_fundamentals_placebo"
         self.gates = (1, 2, 3, 4, 5, 6) if self.real else (2, 3, 4, 6)       # 1 and 5 look at real statements
 
@@ -145,7 +192,7 @@ class Runner:
                  "share capital": DATA / "u0/pit/share_capital/share_capital.parquet",
                  "security master": DATA / "u0/security_master.parquet", "quarantine": REPO / "configs/quarantined_windows.json",
                  "restatement_events": FUND / "restatement_events.parquet", "placebo_gate4.py": POWER / "rev1/placebo_gate4.py",
-                 "fund_power.py": POWER / "fund_power.py", "quarterly_model.json": POWER / "rev1/quarterly_model.json"}
+                 "fund_power.py": POWER / "fund_power.py", "wide_r29.npz": POWER / "wide_r29.npz", "quarterly_model.json": POWER / "rev1/quarterly_model.json"}
         if self.real:
             files |= {name: FUND / f"{name}.parquet" for name in (
                 "periodic_reports", "first_reported_values", "pit_statements", "slow_characteristics", "slow_characteristics_restated")}
@@ -153,15 +200,21 @@ class Runner:
         return files
 
     @cached_property
+    def built_from(self) -> dict:
+        """Input files, code, seal tests and library versions: all that the lists follow from."""
+        files = [*sorted((REPO / "src").rglob("*.py")), REPO / "scripts/fund_c33.py", REPO / "scripts/baseline_protocol.py",
+                 *sorted((REPO / "tests/research").glob("*fund_c33*.py"))]
+        versions = {"python": platform.python_version(), **{n: version(n) for n in LIBRARIES}}
+        return {"inputs": {k: hash_file(p) if p.exists() else "" for k, p in self.inputs().items()},
+                "code": {str(p.relative_to(REPO)): hash_file(p) for p in files}, "versions": versions, "placebo": self.placebo}
+
+    @cached_property
     def fingerprint(self) -> dict:
-        """Input files, code and lists. Every gate and the run must share it."""
-        code = {str(p.relative_to(REPO)): hash_file(p) for p in sorted((REPO / "src").rglob("*.py"))}
-        code |= {f"scripts/{n}": hash_file(REPO / "scripts" / n) for n in ("fund_c33.py", "baseline_protocol.py")}
+        """What every gate and the run must share: the lists and all that they follow from."""
         lists = self.out / "lists/lists.json"
         if not lists.exists():
             raise Refused(f"no lists in {self.out}; run the lists command first")
-        return {"inputs": {k: hash_file(p) for k, p in self.inputs().items()}, "code": config_hash(code),
-                "lists": json.loads(lists.read_text()), "placebo": self.placebo}
+        return {**self.built_from, "lists": json.loads(lists.read_text())}
 
     @cached_property
     def config(self) -> str:
@@ -170,11 +223,20 @@ class Runner:
                 raise Refused(f"{name} was changed after it was written")
         return config_hash(self.fingerprint)
 
+    def require_fresh_lists(self) -> None:
+        if self.fingerprint["lists"]["built_from"] != config_hash(self.built_from):
+            raise Refused("the lists were built from other inputs, code or libraries; build them again in a new --out")
+
+    @cached_property
+    def rules_hash(self) -> str:
+        """Sections 1 to 10 of the text. Sections 11 and 12 may still record hashes and fixes."""
+        return config_hash({n: section(DOC.read_text(), n) for n in range(1, 11)})
+
     def require_registered(self) -> None:
         if not self.real:
             return
         problems = unregistered(DOC.read_text(), self.fingerprint["inputs"])
-        dirty = subprocess.run(["git", "status", "--porcelain", "--", str(DOC), "src", "scripts", "configs"], cwd=REPO,
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", str(DOC), "src", "scripts", "configs", "tests"], cwd=REPO,
                                capture_output=True, text=True, check=True).stdout
         if dirty:
             problems.append("the text or the code has changes that are not committed")
@@ -185,10 +247,11 @@ class Runner:
     def entries(self, kind: str) -> list[dict]:
         return [r for r in self.ledger.read(self.family) if r["trial_id"].split("#")[0] == f"{RUN_ID}:{kind}"]
 
-    def log(self, kind: str, metrics: dict, verdict: str) -> None:
-        number = len(self.entries(kind)) + 1
-        self.ledger.record_trial(self.family, f"{RUN_ID}:{kind}#{number}", "scripts/fund_c33.py " + self.args.command, current_git_hash(),
-                                 self.config, WINDOW, metrics, verdict, trials=0)
+    def log(self, *results: tuple[str, dict, str]) -> None:
+        """One write for all (kind, metrics, verdict) given: they are in the ledger together or not at all."""
+        self.ledger.record_trials([
+            TrialRecord(self.family, f"{RUN_ID}:{kind}#{len(self.entries(kind)) + 1}", "scripts/fund_c33.py " + self.args.command,
+                        current_git_hash(), self.config, WINDOW, metrics, verdict, trials=0) for kind, metrics, verdict in results])
 
     @contextmanager
     def alone(self):
@@ -269,12 +332,17 @@ class Runner:
         folder = self.out / "lists"
         if (folder / "lists.json").exists():
             raise Refused(f"{folder} already holds lists; use a new --out")
+        built = self.build_lists(folder)
+        write_new(folder / "lists.json", {**built, "built_from": config_hash(self.built_from)})
+        print(json.dumps({"lists": len(built["files"]), "cancelled": built["cancelled"], "signals": len(self.market.signals)}, indent=1))
+
+    def build_lists(self, folder: Path) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
         m, items, files, cancelled = self.market, self.main_items, {}, {}
 
         def save(name: str, books: rules.Books, market: rules.Market, days: pd.DatetimeIndex | None = None) -> None:
             for which in CASH:
-                path = self.names_file(name, which)
+                path = folder / f"{name}_{which}.parquet"
                 books.names(market, which, days).assign(alpha_score=0.0).to_parquet(path, index=False)
                 files[path.name] = hash_file(path)
 
@@ -294,29 +362,29 @@ class Runner:
         else:
             early = rules.load_market(DATA, rules.EARLY)
             save("early_2014_2015", rules.build_books(early, self.items(early)), early)
-        write_new(folder / "lists.json", {"files": files, "cancelled": cancelled})
-        print(json.dumps({"lists": len(files), "cancelled": cancelled, "signals": len(m.signals),
-                          "names_first_last": [int(main.use[0].sum()), int(main.use[-1].sum())]}, indent=1))
+        return {"files": files, "cancelled": cancelled}
 
     # -- gates --------------------------------------------------------------------
-    def passed(self, number: int) -> dict | None:
-        """The latest entry of a gate, if it is a PASS for exactly these inputs, code and lists."""
-        rows = self.entries(f"gate{number}")
-        return rows[-1] if rows and rows[-1]["verdict"] == "PASS" and rows[-1]["config_hash"] == self.config else None
+    def passed(self, number: int, config: str) -> dict | None:
+        """The latest entry of a gate, if it is a PASS for exactly this fingerprint."""
+        found = self.entries(f"gate{number}")
+        return found[-1] if found and found[-1]["verdict"] == "PASS" and found[-1]["config_hash"] == config else None
 
     def gate(self, number: int) -> None:
         if number not in self.gates:
             raise Refused(f"gate {number} reads real statements; a placebo run has {self.gates}")
         if self.entries("start"):
             raise Refused("the trial has begun; gates may only be repeated before that")
+        self.require_fresh_lists()
         for before in self.gates[:self.gates.index(number)]:
-            if not self.passed(before):
+            # the comparison by hand of gate 5 comes before registration, and gate 4 after it
+            if (number, before) != (5, 4) and not self.passed(before, self.config):
                 raise Refused(f"gate {before} has not passed with these inputs, this code and these lists")
         if number in (4, 6):
             self.require_registered()
         found = getattr(self, f"gate{number}")()
         ok = found.pop("passed")
-        self.log(f"gate{number}", found, "PASS" if ok else "BLOCKED")
+        self.log((f"gate{number}", found, "PASS" if ok else "BLOCKED"))
         write_new(self.out / f"gate{number}/{len(self.entries(f'gate{number}'))}.json", {"passed": ok, **found})
         print(json.dumps(found, indent=1, ensure_ascii=False, default=str))
         print(f"gate {number}: {'PASS' if ok else 'BLOCKED'}")
@@ -348,22 +416,51 @@ class Runner:
         return {"passed": done.returncode == 0 and found["gate4"] == "PASS" and same and found["not_in_power_study"] == 0, **found}
 
     def gate5(self) -> dict:
-        """Writes the list to compare by hand; run again once the filled-in copy lies beside it."""
+        """Writes the list to compare by hand, without our values; run again once the answers lie beside it."""
+        folder = (self.args.answers or self.out / "gate5").resolve()
+        folder.mkdir(parents=True, exist_ok=True)
         readings = pd.read_parquet(FUND / "first_reported_values.parquet", filters=[("available_at", "<=", rules.LAST_DAY)])
         income, balance = (pd.read_parquet(FUND / f"vendor_{k}_latest_vintage.parquet", columns=["symbol", "report_period", *c])
                            for k, c in (("income", ["net_profit_parent"]), ("balance", ["equity_parent", "total_assets"])))
-        used = gates.readings_used(self.market, self.books, self.main_items, self.panel)
-        prepared, without = gates.numbers_to_check(used, readings, income, balance)
-        folder = self.out / "gate5"
-        folder.mkdir(parents=True, exist_ok=True)
-        todo, checked = folder / "to_check.csv", folder / "checked.csv"
-        prepared.to_csv(todo, index=False)
+        table = gates.readings_table(readings, income, balance)
+        listed = gates.numbers_to_check(gates.readings_used(self.market, self.books, self.main_items, self.panel), table)
+        samples = self.samples(folder, table)
+        everything = pd.concat([listed, *samples])
+        everything.to_parquet(folder / "readings.parquet", index=False)      # our values: not for the checker
+        ask = everything[gates.LIST_COLUMNS].drop_duplicates("row_id").sort_values("row_id")
+        ask.to_csv(folder / "to_check.csv", index=False)
+        known, checked = folder / "ever_listed.csv", folder / "checked.csv"
+        ever = set(ask["row_id"]) | (set(pd.read_csv(known, dtype=str)["row_id"]) if known.exists() else set())
+        pd.DataFrame({"row_id": sorted(ever)}).to_csv(known, index=False)
         if not checked.exists():
-            print(f"{len(prepared)} readings to compare with their filings: copy {todo} to {checked} and fill in filing_value (CNY)\n"
-                  + prepared["check"].value_counts().to_string())
-            raise SystemExit(2)                  # the comparison is not made yet: not an attempt
-        found = gates.gate5_numbers(prepared, pd.read_csv(checked), len(used), without)
-        return {**found, "checked_sha256": hash_file(checked)}
+            print(f"{len(ask)} readings to look up in their filings: {folder / 'to_check.csv'}\n"
+                  f"answers go to {checked} with the columns {', '.join(gates.ANSWER_COLUMNS)}")
+            raise SystemExit(2)                  # no answer yet: not an attempt
+        answers = pd.read_csv(checked, dtype=str, keep_default_na=False)
+        return {**gates.gate5_numbers(listed, samples, table, answers, ever), "checked_sha256": hash_file(checked)}
+
+    def samples(self, folder: Path, table: pd.DataFrame) -> list[pd.DataFrame]:
+        """The random samples drawn so far, with the values of the table each came from; each is drawn once.
+
+        The second is drawn only after the first had too many wrong rows and the tables were rebuilt.
+        """
+        drawn, tables = self.entries("gate5.sample"), self.built_from["inputs"].get("first_reported_values")
+        for number, entry in enumerate(drawn, 1):
+            path = folder / f"sample{number}.parquet"
+            if not path.exists() or hash_file(path) != entry["metrics"]["sha256"]:
+                raise Refused(f"{path} is not the sample the ledger names; give the folder of the first answers as --answers")
+        last = self.entries("gate5")
+        failed = bool(last) and last[-1]["metrics"]["samples"][-1]["wrong"] > last[-1]["metrics"]["samples"][-1]["allowed"]
+        again = len(drawn) == 1 and failed and drawn[0]["metrics"]["tables"] != tables
+        have = [pd.read_parquet(folder / f"sample{n}.parquet") for n in range(1, len(drawn) + 1)]
+        if not drawn or again:
+            rest = table[~table["row_id"].isin([i for s in have for i in s["row_id"]])]
+            size, seed, _ = gates.SAMPLES[len(have)]
+            have.append(gates.draw(rest, size, seed).assign(check=f"random_sample_{len(have) + 1}"))
+            path = folder / f"sample{len(have)}.parquet"
+            have[-1].to_parquet(path, index=False)
+            self.log(("gate5.sample", {"number": len(have), "rows": len(have[-1]), "sha256": hash_file(path), "tables": tables}, "DRAWN"))
+        return have
 
     def gate6(self) -> dict:
         """Cells and names equal the power study on shared placebo scores; both NAVs share dates; the seal is tested."""
@@ -385,166 +482,254 @@ class Runner:
                 held[chosen] = True
                 cells_differ += int((cell != books.cell[t]).any())
                 names_differ += int((held != books.chosen[t]).any())
-        folder, codes, dates = self.out / f"gate6/run{len(self.entries('gate6')) + 1}", {}, {}
-        folder.mkdir(parents=True)
+        number, days = len(self.entries("gate6")) + len(self.entries("priced.gate6")) + 1, m.signals[SHORT_RUN]
+        folder, names = self.out / f"gate6/run{number}", {}
+        folder.mkdir(parents=True, exist_ok=True)
         for which in CASH:                       # three signals of the last placebo book through the evaluator
-            names = books.names(m, which)
-            days = m.signals[35:38]
-            names[names["trade_date"].isin(days)].assign(alpha_score=0.0).to_parquet(folder / f"{which}.parquet", index=False)
-            codes[which] = sealed(book_command(folder / f"{which}.parquet", folder / which, CASH[which], SLIPPAGE_BPS,
-                                               DATA / rules.MAIN.panel, m.executions[37]), folder / which)
-            dates[which] = pd.read_parquet(folder / which / "nav.parquet").index if codes[which] == 0 else None
-        tests = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(SEAL_TESTS)], cwd=REPO, check=False,
-                               capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO / "src"), str(REPO)])})
-        same_dates = all(c == 0 for c in codes.values()) and dates["strategy"].equals(dates["benchmark"])
+            f = books.names(m, which)
+            names[which] = folder / f"{which}.parquet"
+            f[f["trade_date"].isin(days)].assign(alpha_score=0.0).to_parquet(names[which], index=False)
+        codes = self.price("priced.gate6", folder / "sealed", names, SLIPPAGE_BPS, rules.MAIN.panel, m.executions[SHORT_RUN][-1])
+        dates = [pd.read_parquet(folder / "sealed" / w / "nav.parquet").index for w in CASH] if not any(codes.values()) else []
+        tests = self.seal_tests()
+        same_dates = len(dates) == 2 and dates[0].equals(dates[1])
         return {"passed": all(same.values()) and cells_differ == names_differ == 0 and same_dates and tests.returncode == 0,
                 "same_market": same, "signal_days_compared": 10 * len(m.signals), "days_cells_differ": cells_differ,
                 "days_names_differ": names_differ, "exit_codes": codes, "same_nav_dates": same_dates,
                 "seal_tests": tests.stdout.strip().splitlines()[-1:]}
 
-    # -- the trial ----------------------------------------------------------------
-    def run(self) -> None:
-        with self.alone():
-            if self.entries("verdict"):
-                raise Refused("the verdict is recorded; there is no second run")
-            self.require_registered()
-            if g0 := self.entries("g0"):
-                if g0[-1]["verdict"] != "PASS":
-                    raise Refused(f"G0 stopped this trial: {g0[-1]['verdict']}")
-                self.reserve()
-                self.open_and_judge(g0[-1])      # stopped between G0 and the verdict: nothing is simulated again
-                return
-            for number in self.gates:
-                if not self.passed(number):
-                    raise Refused(f"gate {number} has not passed with these inputs, this code and these lists")
-            self.reserve()
-            attempt = len(self.entries("attempt")) + 1
-            folder = self.out / f"sealed/attempt{attempt}"
-            folder.mkdir(parents=True, mode=0o700)
-            self.log("attempt", {"folder": str(folder)}, "started")
-            codes = self.evaluate("main", folder, SLIPPAGE_BPS)
-            if any(codes.values()):
-                print(f"a child process failed; its output is sealed in {folder}. Nothing was opened.")
-                raise SystemExit(4)
-            self.g0(folder)
-            self.open_and_judge(self.entries("g0")[-1])
+    @staticmethod
+    def seal_tests() -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(SEAL_TESTS)], cwd=REPO, check=False,
+                              capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO / "src"), str(REPO)])})
 
-    def reserve(self) -> None:
-        """begin_run before any child exists; after a stop only an unchanged, unopened trial may go on (trials=0)."""
-        registered = config_hash({"run": self.config, "text": hash_file(DOC) if self.real else "placebo"})
-        start = [r for r in self.ledger.read(self.family) if r["trial_id"] == f"{RUN_ID}:start"]
-        if not start:
-            self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/fund_c33.py run", git_hash=current_git_hash(),
-                                  config_hash=registered, window=WINDOW, planned_trials=1)
-            return
-        if start[0]["config_hash"] != registered:
-            raise Refused("the trial began with another configuration, code, input or text")
-        if self.entries("g0"):                   # nothing is repeated: the verdict is read from the NAVs G0 read
-            return
-        for row in self.entries("attempt"):
-            folder = Path(row["metrics"]["folder"])
-            if not folder.is_dir() or (folder / "OPENED").exists():
-                raise Refused(f"{folder} was opened or is gone; the trial may not be repeated")
-
-    def evaluate(self, name: str, folder: Path, slippage: float) -> dict[str, int]:
-        """Both books of one list, one after the other: together they do not fit in the memory budget."""
-        market = rules.EARLY if name == "early_2014_2015" else rules.MAIN
-        end = pd.Timestamp(market.read_to)
+    # -- pricing: a ledger entry first, then the child processes ----------------------
+    def price(self, kind: str, folder: Path, names: dict[str, Path], slippage: float, panel: str, end: pd.Timestamp) -> dict[str, int]:
+        """Both books, one after the other: together they do not fit in the memory budget. Prints steps and exit codes."""
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if any(folder.iterdir()):
+            raise Refused(f"{folder} is not empty")
+        self.log((kind, {"folder": str(folder), "names": {k: str(p) for k, p in names.items()},
+                         "sha256": {k: hash_file(p) for k, p in names.items()}, "slippage_bps": slippage, "panel": panel,
+                         "end": str(end.date())}, "started"))
         codes = {}
-        for which, cash in CASH.items():
-            names = self.names_file(name, which)
-            codes[which] = sealed(book_command(names, folder / which, cash, slippage, DATA / market.panel, end), folder / which)
-            print(f"{name} {which}: exit code {codes[which]}", flush=True)
+        for which in names:
+            codes[which] = sealed(self.book_command(folder, which), folder / which)
+            print(f"{kind}, {which}: exit code {codes[which]}", flush=True)
             if codes[which]:
                 break
         return codes
+
+    def book_command(self, folder: Path, which: str) -> list[str]:
+        """The child learns only which entry it serves; list, cash, slippage and dates come from the ledger."""
+        placebo = [] if self.real else ["--placebo", str(self.placebo), "--ledger", str(self.ledger.path)]
+        return [sys.executable, str(Path(__file__).resolve()), "book", "--out", str(self.out), "--folder", str(folder), "--which", which, *placebo]
+
+    def book(self) -> None:
+        """Child process: one list through the canonical evaluator, variant C, all artifacts to the sealed folder."""
+        folder, which = self.args.folder.resolve(), self.args.which
+        order = [r for r in self.ledger.read(self.family) if r["metrics"].get("folder") == str(folder) and which in r["metrics"].get("names", {})]
+        if not order or order[-1]["config_hash"] != self.config:
+            raise NotAuthorised(f"the ledger holds no attempt for {folder} with these inputs, this code and these lists")
+        order, out = order[-1]["metrics"], folder / which
+        if (out / "nav.parquet").exists():
+            raise NotAuthorised(f"{out} was priced already")
+        names = Path(order["names"][which])
+        if hash_file(names) != order["sha256"][which]:
+            raise NotAuthorised(f"{names} is not the list of the ledger entry")
+        self.require_registered()
+        import baseline_protocol
+
+        if foreign := foreign_modules():
+            raise Refused("modules from another checkout are loaded: " + ", ".join(foreign[:3]))
+        first = pd.read_parquet(names, columns=["trade_date"])["trade_date"].min()
+        rules.guard(first, order["end"])
+        kept: dict = {}
+        res = baseline_protocol.evaluate(
+            str(names), top_k=None, start=str(first.date()), end=order["end"], slippage_bps=order["slippage_bps"],
+            variants=[report.VARIANT], panel_path=str(DATA / order["panel"]), initial_cash=CASH[which], keep_results=kept)
+        if res["universe_restrictions"]["predictions_without_execution_row"]:
+            raise RuntimeError("a listed name has no row in the execution panel")
+        book = kept[report.VARIANT]
+        out.mkdir(parents=True, exist_ok=True)
+        book.trades.to_parquet(out / "trades.parquet")
+        actions = book.corporate_action_audit
+        (actions if actions is not None else pd.DataFrame()).to_parquet(out / "actions.parquet")
+        write_new(out / "result.json", res)
+        book.nav.rename("nav").to_frame().to_parquet(out / "nav.parquet")
+
+    # -- the trial ----------------------------------------------------------------
+    def begun_with(self) -> str | None:
+        """Fingerprint under which the trial was reserved, that is, the one its gates passed with."""
+        start = [r for r in self.ledger.read(self.family) if r["trial_id"] == f"{RUN_ID}:start"]
+        return start[0]["config_hash"] if start else None
+
+    def run(self) -> None:
+        if self.entries("verdict") or self.entries("g0"):
+            raise Refused("this trial has its result in the ledger; there is no second run")
+        self.require_registered()
+        if self.args.continue_after_fix:
+            self.continue_after_fix(self.args.continue_after_fix)
+        elif not self.begun_with():
+            self.require_fresh_lists()
+            for number in self.gates:
+                if not self.passed(number, self.config):
+                    raise Refused(f"gate {number} has not passed with these inputs, this code and these lists")
+            # what a later repeat or fix is held against
+            self.log(("plan", {"inputs": config_hash(self.fingerprint["inputs"]), "lists": self.fingerprint["lists"]["files"],
+                               "rules": self.rules_hash}, "PLANNED"))
+            self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/fund_c33.py run", git_hash=current_git_hash(),
+                                  config_hash=self.config, window=WINDOW, planned_trials=1)
+        self.require_same_trial()
+        folder = self.out / f"sealed/attempt{len(self.entries('attempt')) + 1}"
+        names = {which: self.names_file("main", which) for which in CASH}
+        if any(self.price("attempt", folder, names, SLIPPAGE_BPS, rules.MAIN.panel, rules.LAST_DAY).values()):
+            print(f"stopped in a child process; its output is sealed in {folder}. No number was shown.")
+            raise SystemExit(4)
+        with self.hidden(folder, "G0 and the verdict"):
+            found = self.judge(folder)
+        self.log(*found)                         # everything is in the ledger before anything is shown
+        for kind, metrics, verdict in found:
+            write_new(self.out / f"{kind}.json", {**metrics, "outcome": verdict})
+            print(json.dumps({kind: verdict, **metrics}, indent=1, default=str))
+        if found[-1][2] == STOPPED:
+            raise SystemExit(3)
+
+    def require_same_trial(self) -> None:
+        """A repeat (trials=0) needs the fingerprint of the start, or of the last fix, the same rules and every earlier folder."""
+        fixes = self.entries("fix")
+        if self.config != (fixes[-1]["metrics"]["new"] if fixes else self.begun_with()):
+            raise Refused("the trial began with other inputs, code, libraries or lists")
+        if self.rules_hash != self.entries("plan")[-1]["metrics"]["rules"]:
+            raise Refused("sections 1 to 10 of the pre-registration changed after the trial began")
+        for row in self.entries("attempt"):
+            if not Path(row["metrics"]["folder"]).is_dir():
+                raise Refused(f"{row['metrics']['folder']} is gone; the trial may not be repeated")
+
+    def continue_after_fix(self, commit: str) -> None:
+        """Section 5: a repaired defect, before any number was shown. Same trial, same rules, inputs and lists."""
+        old = self.begun_with()
+        if old is None:
+            raise Refused("the trial has not begun; run the gates again with the repaired code")
+        fixes = self.entries("fix")
+        if len(fixes) >= MAX_FIXES:
+            self.log(("verdict", {"reason": f"a defect after {MAX_FIXES} fixes"}, "BLOCKED"))
+            raise Refused(f"{MAX_FIXES} fixes were made; the verdict is BLOCKED")
+        plan = self.entries("plan")[-1]["metrics"]
+        problems = self.undocumented(commit)
+        if config_hash(self.fingerprint["inputs"]) != plan["inputs"]:
+            problems.append("the inputs changed")
+        if self.rules_hash != plan["rules"]:
+            problems.append("sections 1 to 10 changed: that is another test, not a fix")
+        if self.fingerprint["lists"]["files"] != plan["lists"] or self.build_lists(
+                self.out / f"lists_after_fix{len(fixes) + 1}")["files"] != plan["lists"]:
+            problems.append("the lists changed")
+        if not problems and self.seal_tests().returncode:
+            problems.append("the seal tests fail")
+        if problems:
+            raise Refused("no fix of this trial: " + "; ".join(problems))
+        self.log(("fix", {"commit": commit, "old": fixes[-1]["metrics"]["new"] if fixes else old, "new": self.config,
+                          "given_up": [r["metrics"]["folder"] for r in self.entries("attempt")]}, "CONTINUED"))
+
+    @staticmethod
+    def undocumented(commit: str) -> list[str]:
+        """The fix is committed, the code is unchanged since, and section 12 names it with both approvals."""
+        def git(*command: str) -> bool:
+            return subprocess.run(["git", *command], cwd=REPO, capture_output=True, check=False).returncode == 0
+
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit) or not git("merge-base", "--is-ancestor", commit, "HEAD"):
+            return [f"{commit} is not a commit of this branch"]
+        problems = [] if git("diff", "--quiet", commit, "HEAD", "--", "src", "scripts", "tests", "configs") else ["code changed after that commit"]
+        fits = [c for c in rows(section(DOC.read_text(), 12)) if len(c) == 5 and len(c[0]) >= 7 and commit.startswith(c[0])]
+        if len(fits) != 1 or not (fits[0][1] and fits[0][2]) or fits[0][3:] != ["APPROVE", "APPROVE"]:
+            problems.append("section 12 has no row for it with what stopped, what changed and APPROVE from both auditors")
+        return problems
+
+    @contextmanager
+    def hidden(self, folder: Path, step: str):
+        """Output, warnings and tracebacks of the parent go to the sealed folder: each could quote a return."""
+        failed = False
+        with (folder / "parent.log").open("a") as log, redirect_stdout(log), redirect_stderr(log):
+            try:
+                yield
+            except Exception:  # noqa: BLE001 - whatever it is, only the step is named
+                traceback.print_exc(file=log)
+                failed = True
+        if failed:
+            print(f"stopped in: {step}. The reason is sealed in {folder}. No number was shown.")
+            raise SystemExit(4)
 
     def returns(self, folder: Path, first: pd.Timestamp, last: pd.Timestamp) -> pd.DataFrame:
         nav = {k: pd.read_parquet(folder / k / "nav.parquet")["nav"] for k in CASH}
         return result.paired_returns(nav["strategy"], nav["benchmark"], tuple(CASH.values()), first, last)
 
-    def g0(self, folder: Path) -> None:
-        """Reads both NAVs by machine and gives out one number: the standard error."""
-        try:
-            nav_hashes = {k: hash_file(folder / k / "nav.parquet") for k in CASH}
-            d = result.monthly_active(self.returns(folder, self.market.executions[0], self.market.executions[-1]), MONTHS)
-            se = result.standard_error(d)
-            if not se > 0:
-                raise result.NavError("the standard error is not a positive number")
-        except Exception as exc:  # noqa: BLE001 - a traceback could quote a return
-            print(f"G0 could not be computed: {exc if isinstance(exc, result.NavError) else type(exc).__name__}. Nothing was opened.")
-            raise SystemExit(4) from None
-        ok = se <= result.MAX_SE
-        write_new(self.out / "g0.json", {"standard_error_pp": se})
-        self.log("g0", {"standard_error_pp": se, "folder": str(folder), "nav_sha256": nav_hashes}, "PASS" if ok else STOPPED)
-        print(f"G0 standard error: {se:.4f} pp a year (limit {result.MAX_SE})")
-        if not ok:
-            print(STOPPED)
-            raise SystemExit(3)
+    def judge(self, folder: Path) -> list[tuple[str, dict, str]]:
+        """G0, and the verdict if G0 lets it through, as ledger entries. Shows nothing."""
+        hashes = {k: hash_file(folder / k / "nav.parquet") for k in CASH}
+        returns = self.returns(folder, self.market.executions[0], self.market.executions[-1])
+        se = result.standard_error(result.monthly_active(returns, MONTHS))
+        if not se > 0:
+            raise result.NavError("the standard error is not a positive number")
+        g0 = {"standard_error_pp": se, "limit_pp": result.MAX_SE, "folder": str(folder), "nav_sha256": hashes}
+        if se > result.MAX_SE:
+            return [("g0", g0, STOPPED)]
+        out = result.main_result(returns, MONTHS, self.placebo_mean(), self.ledger.family_count(self.family))
+        out |= {"descriptive": result.describe_returns(returns, MONTHS), "window": WINDOW,
+                "trust_class": TRUST if self.real else "PLACEBO: random scores"}
+        return [("g0", g0, "PASS"), ("verdict", out, out["verdict"])]
 
-    def main_folder(self, g0: dict) -> Path:
-        folder = Path(g0["metrics"]["folder"])
-        if {k: hash_file(folder / k / "nav.parquet") for k in CASH} != g0["metrics"]["nav_sha256"]:
+    def placebo_mean(self) -> float:
+        """``b`` as the last gate 4 before the start fixed it."""
+        return self.passed(4, self.begun_with())["metrics"]["b"]
+
+    def main_folder(self) -> Path:
+        g0 = self.entries("g0")[-1]["metrics"]
+        folder = Path(g0["folder"])
+        if {k: hash_file(folder / k / "nav.parquet") for k in CASH} != g0["nav_sha256"]:
             raise Refused("the NAV files are not the ones G0 read")
         return folder
-
-    def placebo_mean(self, g0: dict) -> float:
-        """``b`` as gate 4 fixed it for the inputs, code and lists that G0 belongs to."""
-        rows = [r for r in self.entries("gate4") if r["verdict"] == "PASS" and r["config_hash"] == g0["config_hash"]]
-        return rows[-1]["metrics"]["b"]
-
-    def open_and_judge(self, g0: dict) -> None:
-        folder = self.main_folder(g0)
-        b = self.placebo_mean(g0)
-        (folder / "OPENED").touch()
-        returns = self.returns(folder, self.market.executions[0], self.market.executions[-1])
-        out = result.main_result(returns, MONTHS, b, self.ledger.family_count(self.family))
-        out["descriptive"] = result.describe_returns(returns, MONTHS)
-        out |= {"trust_class": TRUST if self.real else "PLACEBO: random scores", "window": WINDOW}
-        write_new(self.out / "verdict.json", out)
-        self.log("verdict", out, out["verdict"])
-        print(json.dumps(out, indent=1))
 
     # -- section 9 ----------------------------------------------------------------
     def secondary(self) -> None:
         """Describes; it cannot change the verdict, which is already in the ledger and is only read here."""
-        with self.alone():
-            if not self.entries("verdict"):
-                raise Refused("section 9 comes after the verdict")
-            self.require_registered()
-            verdict = self.entries("verdict")[-1]
-            main = self.main_folder(self.entries("g0")[-1])
-            m, table, failed = self.market, {}, []
-            returns = self.returns(main, m.executions[0], m.executions[-1])
-            for name in SECONDARY:
-                if done := self.entries(f"secondary.{name}"):
-                    table[name] = done[-1]["metrics"]
-                    continue
-                try:
-                    table[name], label = self.recompute(name, main, returns)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    failed.append(name)
-                    print(f"{name}: not computed ({exc})")
-                    continue
-                self.log(f"secondary.{name}", table[name], label)
-            if not self.entries("secondary.descriptions"):
-                self.log("secondary.descriptions", self.describe(main), "DESCRIPTIVE")
-            table["descriptions"] = self.entries("secondary.descriptions")[-1]["metrics"]
-            write_new(self.out / "secondary.json", {"verdict_unchanged": verdict["verdict"], "not_computed": failed, **table})
-            print(json.dumps({k: {x: v.get(x) for x in ("estimate", "L", "U", "months", "cancelled")} for k, v in table.items()
-                              if k != "descriptions"}, indent=1))
-            if failed:
-                raise SystemExit(4)
+        if not self.entries("verdict") or self.entries("verdict")[-1]["verdict"] == "BLOCKED":
+            raise Refused("section 9 comes after the verdict")
+        self.require_registered()
+        if self.entries("attempt")[-1]["config_hash"] != self.config:
+            raise Refused("the main test ran with other inputs, code, libraries or lists")
+        main, m, table, failed = self.main_folder(), self.market, {}, []
+        returns = self.returns(main, m.executions[0], m.executions[-1])
+        for name in SECONDARY:
+            if done := self.entries(f"secondary.{name}"):
+                table[name] = done[-1]["metrics"]
+                continue
+            try:
+                table[name], label = self.recompute(name, returns)
+            except (OSError, ValueError, RuntimeError) as exc:
+                failed.append(name)
+                print(f"{name}: not computed ({exc})")
+                continue
+            self.log((f"secondary.{name}", table[name], label))
+        if not self.entries("secondary.descriptions"):
+            self.log(("secondary.descriptions", self.describe(main), "DESCRIPTIVE"))
+        table["descriptions"] = self.entries("secondary.descriptions")[-1]["metrics"]
+        write_new(self.out / "secondary.json", {"verdict_unchanged": self.entries("verdict")[-1]["verdict"], "not_computed": failed, **table})
+        print(json.dumps({k: {x: v.get(x) for x in ("estimate", "L", "U", "months", "cancelled")} for k, v in table.items()
+                          if k != "descriptions"}, indent=1))
+        if failed:
+            raise SystemExit(4)
 
-    def recompute(self, name: str, main: Path, returns: pd.DataFrame) -> tuple[dict, str]:
+    def recompute(self, name: str, returns: pd.DataFrame) -> tuple[dict, str]:
         if name in ("without_best_year", "without_2024_01_02"):
             d, removed = result.without(result.monthly_active(returns, MONTHS), "best_year" if name.endswith("year") else "2024")
             return {"estimate": float(d.mean() * 1200), "months": len(d), "removed": removed}, "DESCRIPTIVE"
         if reason := self.fingerprint["lists"]["cancelled"].get(name):
             return {"cancelled": reason}, "CANCELLED"
         lists, slippage = ("main", HIGH_SLIPPAGE_BPS) if name == "slippage_15bps" else (name, SLIPPAGE_BPS)
-        folder = self.out / "secondary" / f"{name}_{len(list((self.out / 'secondary').glob(f'{name}_*'))) + 1}"
-        if any(self.evaluate(lists, folder, slippage).values()):
+        sample = rules.EARLY if name == "early_2014_2015" else rules.MAIN
+        kind = f"priced.{name}"
+        folder = self.out / f"secondary/{name}_{len(self.entries(kind)) + 1}"
+        if any(self.price(kind, folder, {w: self.names_file(lists, w) for w in CASH}, slippage, sample.panel, pd.Timestamp(sample.read_to)).values()):
             raise RuntimeError(f"a child process failed, see {folder}")
         first, last, months = self.market.executions[0], self.market.executions[-1], MONTHS
         if name == "one_day_later":
@@ -571,23 +756,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--placebo", type=int, default=None, metavar="SEED")
     parser.add_argument("--ledger", type=Path, default=None, help="placebo runs only")
     parser.add_argument("--jobs", type=int, default=2, help="processes of gate 4")
+    parser.add_argument("--answers", type=Path, help="gate 5: folder of the lists and answers, the same one after a rebuild of the tables")
+    parser.add_argument("--continue-after-fix", metavar="COMMIT", help="run: go on after a repaired defect, section 5")
     child = parser.add_argument_group("used by the runner for its child processes")
-    child.add_argument("--names", type=Path)
-    child.add_argument("--panel", type=Path)
-    child.add_argument("--end")
-    child.add_argument("--cash", type=float)
-    child.add_argument("--slippage", type=float)
+    child.add_argument("--folder", type=Path)
+    child.add_argument("--which", choices=list(CASH))
     args = parser.parse_args(argv)
-    if args.command == "book":
-        book(args)
-        return 0
+    if args.command == "gate" and args.number is None:
+        parser.error("which gate? 1 to 6")
+    if args.command == "book" and not (args.folder and args.which):
+        parser.error("book needs --folder and --which")
     runner = Runner(args)
-    if args.command == "gate":
-        if args.number is None:
-            parser.error("which gate? 1 to 6")
-        runner.gate(args.number)
-    else:
-        getattr(runner, args.command)()
+    if args.command == "book":                   # its parent holds the lock
+        runner.book()
+        return 0
+    try:
+        with runner.alone():
+            runner.gate(args.number) if args.command == "gate" else getattr(runner, args.command)()
+    except TrialLedgerWriteUnavailable as exc:
+        print(f"{exc}. Nothing was priced or shown after the last entry; the command may be repeated.")
+        return 4
     return 0
 
 

@@ -6,7 +6,10 @@ reads a price or a return. Gates 4 and 6 need the audited power study and live i
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -16,37 +19,46 @@ from quantagent.data.ashare.slow_characteristics import READINGS, item_readings,
 from quantagent.data.manifest import hash_file
 from quantagent.research.fund_c33 import ITEMS, LAST_DAY, Books, Market
 
+# gate 1
+CUTS = ("2017-06-30", "2019-04-26", "2021-10-29", "2024-05-10")
+PANELS = ("slow_characteristics", "slow_characteristics_restated")
+TABLES = ("periodic_reports", "first_reported_values", "pit_statements", *PANELS)
 # gate 2
 MIN_SCORED_DAY, MIN_SCORED_PART, MIN_YEAR_NAMES = 0.85, 0.70, 200
 # gate 3
 CORRECTIONS = ("corrected_version", "report_correction", "accounting_error_correction")
 LAST_CORRECTION_SIGNAL, WINDOW_MONTHS, MAX_GAP = pd.Timestamp("2023-08-31"), 24, 0.05
 # gate 5
-FACTOR, MAX_OPEN, MIN_CORRECT = 5.0, 0.0005, 0.995
-RANDOM_NO_VENDOR, RANDOM_TABLE, SEED = 100, 400, 20261223
+VENDOR_FACTOR, NEIGHBOUR_FACTOR, MAX_ILLEGIBLE, RANDOM_NO_VENDOR = 1.5, 5.0, 0.0005, 100
+#: the random samples of the whole table: (rows, seed, wrong rows allowed); there is no third
+SAMPLES = ((400, 1, 2), (800, 2, 4))
+UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "亿元": 1e8}
+LIST_COLUMNS = ["row_id", "symbol", "report_period", "report_type", "field", "announcement_id", "document_url"]
+ANSWER_COLUMNS = ["row_id", "filing_value", "printed", "unit", "quote", "note"]
 
 
-def gate1_dates(folder: Path, tag: str = "v1", panel: str = "slow_characteristics") -> dict:
-    """The statement table and the panel are published, rebuilt without a difference, and hold no look-ahead."""
-    out, files = {}, {"pit_statements": folder / "pit_statements.parquet", "panel": folder / f"{panel}.parquet"}
-    for name, path in files.items():
-        manifest = path.with_suffix(".manifest.json")
-        recorded = json.loads(manifest.read_text()) if path.exists() and manifest.exists() else {}
-        digest = hash_file(path)
-        out[f"{name}_published"] = bool(digest) and digest in recorded.get("content_hashes", {}).values()
-        out[f"{name}_dates_ok"] = recorded.get("pit_violation_count") == 0
+def gate1_dates(folder: Path, tag: str = "v1") -> dict:
+    """Every table the test reads is published, was rebuilt at every cut without a difference, and holds no look-ahead."""
     report_file = folder / f"truncation_report_{tag}.json"
-    report = json.loads(report_file.read_text()) if report_file.exists() else {}
-    out["rebuild_checked_these_files"] = bool(report.get("cuts")) and [
-        report.get("pit_statements_sha256"), report.get("panel_sha256")] == [hash_file(p) for p in files.values()]
-    out["rebuild_differences"] = report.get("differences")
-    if out["panel_published"]:
-        f = pd.read_parquet(files["panel"], columns=["trade_date", "fundamentals_available_at"])
-        out["values_after_the_signal"] = int((f["fundamentals_available_at"] > f["trade_date"]).sum())
-        out["rows_after_the_last_day"] = int((f["trade_date"] > LAST_DAY).sum())
-    ok = all(v for k, v in out.items() if k.endswith(("_published", "_ok", "_files")))
-    zero = [out["rebuild_differences"], out.get("values_after_the_signal"), out.get("rows_after_the_last_day")]
-    return {"passed": ok and all(z == 0 and z is not None for z in zero), **out}
+    rebuilt = json.loads(report_file.read_text()).get("tables", {}) if report_file.exists() else {}
+    out, problems = {}, []
+    for name in TABLES:
+        path = folder / f"{name}.parquet"
+        manifest = path.with_suffix(".manifest.json")
+        recorded = json.loads(manifest.read_text()) if manifest.exists() else {}
+        digest, report = hash_file(path) if path.exists() else "", rebuilt.get(name, {})
+        cuts = {c: report.get("cuts", {}).get(c, {}) for c in CUTS}
+        checks = {"published": bool(digest) and digest in recorded.get("content_hashes", {}).values(),
+                  "dates_ok": recorded.get("pit_violation_count") == 0, "rebuild_of_this_file": bool(digest) and report.get("sha256") == digest,
+                  "every_cut_compared": all((c.get("rows") or 0) > 0 for c in cuts.values()),
+                  "no_difference": all(c.get("differences") == 0 for c in cuts.values())}
+        if name in PANELS and digest:
+            f = pd.read_parquet(path, columns=["trade_date", "fundamentals_available_at"])
+            checks |= {"nothing_after_the_signal": not (f["fundamentals_available_at"] > f["trade_date"]).any(),
+                       "nothing_after_the_last_day": not (f["trade_date"] > LAST_DAY).any()}
+        problems += [f"{name}: {k}" for k, ok in checks.items() if not ok]
+        out[name] = {"sha256": digest, "rows_compared": {c: v.get("rows") for c, v in cuts.items()}}
+    return {"passed": not problems, "problems": problems, "tables": out}
 
 
 def later_delisted(market: Market, master: pd.DataFrame) -> np.ndarray:
@@ -136,73 +148,114 @@ def readings_used(market: Market, books: Books, items: dict[str, np.ndarray], pa
     return pd.concat(parts).drop_duplicates().sort_values(["symbol", "field", "quarter"]).reset_index(drop=True)
 
 
-def _long(frame: pd.DataFrame, value: str) -> pd.DataFrame:
-    f = frame.assign(quarter=quarter_number(frame["report_period"])).melt(["symbol", "quarter"], list(READINGS), "field", value)
+def _long(frame: pd.DataFrame, value: str, keep: tuple[str, ...] = ()) -> pd.DataFrame:
+    f = frame.assign(quarter=quarter_number(frame["report_period"])).melt(["symbol", "quarter", *keep], list(READINGS), "field", value)
     return f.dropna(subset=[value])
 
 
-def _far(a: pd.Series, b: pd.Series) -> pd.Series:
-    """Opposite signs, or five times apart or more. A missing side is not a finding here."""
+def _far(a: pd.Series, b: pd.Series, factor: float) -> pd.Series:
+    """Opposite signs, or more than ``factor`` times apart. A missing side is not a finding here."""
     low, high = np.minimum(a.abs(), b.abs()), np.maximum(a.abs(), b.abs())
-    return a.notna() & b.notna() & ((a * b < 0) | ((high >= FACTOR * low) & (high > 0)))
+    return a.notna() & b.notna() & ((a * b < 0) | (high > factor * low))
 
 
-def numbers_to_check(used: pd.DataFrame, readings: pd.DataFrame, income: pd.DataFrame, balance: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-    """(every reading to compare by hand with its filing, readings used that have no vendor value).
+def row_id(announcement_id: str, field: str) -> str:
+    """Name of one reading; the same after a rebuild of the tables."""
+    return hashlib.sha256(f"{announcement_id}|{field}".encode()).hexdigest()[:16]
 
-    ``filing_value`` is empty and is filled in by a person.
-    """
-    mainland = readings["symbol"].str.endswith((".SH", ".SZ")) & (readings["available_at"] <= LAST_DAY)
-    first = _long(readings[mainland], "value")
+
+def readings_table(readings: pd.DataFrame, income: pd.DataFrame, balance: pd.DataFrame) -> pd.DataFrame:
+    """Every first-reported value of a Shanghai or Shenzhen share up to the last day, with the vendor's figure beside it."""
+    f = readings[readings["symbol"].str.endswith((".SH", ".SZ")) & (readings["available_at"] <= LAST_DAY)]
+    f = f.rename(columns={"announcementId": "announcement_id"}).astype({"announcement_id": str})
+    first = _long(f, "value", ("report_period", "report_type", "announcement_id", "document_url"))
     vendor = _long(income[["symbol", "report_period", "net_profit_parent"]].merge(
         balance[["symbol", "report_period", "equity_parent", "total_assets"]], how="outer"), "vendor_value")
     keys = ["symbol", "field", "quarter"]
-    table = first.merge(vendor, on=keys, how="left").sort_values([*keys[:2], "quarter"])
+    table = first.merge(vendor, on=keys, how="left", validate="one_to_one").sort_values(keys)
     kind = [table["symbol"], table["field"], table["quarter"] % 4]      # the same type of report of the same company
     before, after = table.groupby(kind)["value"].shift(1), table.groupby(kind)["value"].shift(-1)
-    table["neighbour_far"] = _far(table["value"], before) | _far(table["value"], after) | (before.isna() & after.isna())
-    mine = used.merge(table, on=keys, how="left", validate="one_to_one")
+    table["neighbour_far"] = (_far(table["value"], before, NEIGHBOUR_FACTOR) | _far(table["value"], after, NEIGHBOUR_FACTOR)
+                              | (before.isna() & after.isna()))
+    return table.assign(row_id=[row_id(*x) for x in zip(table["announcement_id"], table["field"])],
+                        report_period=pd.to_datetime(table["report_period"]).dt.date.astype(str)).reset_index(drop=True)
+
+
+def draw(table: pd.DataFrame, n: int, seed: int) -> pd.DataFrame:
+    """The ``n`` readings with the smallest sha256(seed | announcement id | field)."""
+    order = [hashlib.sha256(f"{seed}|{a}|{f}".encode()).hexdigest() for a, f in zip(table["announcement_id"], table["field"])]
+    return table.iloc[np.argsort(order, kind="stable")[:n]]
+
+
+def numbers_to_check(used: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
+    """The suspicious readings behind the scores, and 100 at random of those without a vendor figure. With our values."""
+    mine = used.merge(table, on=["symbol", "field", "quarter"], how="left", validate="one_to_one")
     if mine["value"].isna().any():
         raise ValueError("a score rests on a reading that is not in the table of first-reported values")
     without = mine[mine["vendor_value"].isna()]
-    rng = np.random.default_rng(SEED)
-
-    def draw(frame: pd.DataFrame, n: int) -> pd.DataFrame:
-        return frame.iloc[np.sort(rng.choice(len(frame), min(n, len(frame)), replace=False))]
-
-    out = pd.concat([mine[_far(mine["value"], mine["vendor_value"])].assign(check="differs_from_vendor"),
-                     without[without["neighbour_far"]].assign(check="no_vendor_far_from_neighbours"),
-                     draw(without, RANDOM_NO_VENDOR).assign(check="no_vendor_random"),
-                     draw(table, RANDOM_TABLE).assign(check="table_random")], ignore_index=True)
-    end = [pd.Period(year=q // 4, quarter=q % 4 + 1, freq="Q").end_time.date().isoformat() for q in out["quarter"]]
-    documents = readings.assign(quarter=quarter_number(readings["report_period"]))[["symbol", "quarter", "document_url"]]
-    out = out.assign(report_period=end).merge(documents, on=["symbol", "quarter"], how="left", validate="many_to_one")
-    out["filing_value"] = np.nan
-    return out[["check", "symbol", "report_period", "field", "value", "vendor_value", "document_url", "filing_value"]], len(without)
+    parts = {"differs_from_vendor": mine[_far(mine["value"], mine["vendor_value"], VENDOR_FACTOR)],
+             "no_vendor_far_from_neighbours": without[without["neighbour_far"]],
+             "no_vendor_random": draw(without, RANDOM_NO_VENDOR, SAMPLES[0][1])}
+    return pd.concat([f.assign(check=name) for name, f in parts.items()], ignore_index=True)
 
 
-def gate5_numbers(prepared: pd.DataFrame, checked: pd.DataFrame, used: int, used_without_vendor: int) -> dict:
-    """Section 8.5 from the file a person filled in: ``filing_value`` in CNY; empty = not resolved."""
-    keys = ["check", "symbol", "report_period", "field"]
-    a, b = prepared.sort_values(keys).reset_index(drop=True), checked.sort_values(keys).reset_index(drop=True)
-    if not (a[keys].astype(str).equals(b[keys].astype(str)) and np.allclose(a["value"], b["value"], rtol=1e-9)):
-        raise ValueError("the checked file is not the prepared list")
-    printed = pd.to_numeric(b["filing_value"], errors="coerce")
-    right = (printed - b["value"]).abs() <= np.maximum(1.0, 1e-6 * b["value"].abs())       # the printed figure in CNY
-    out, checks = {}, {}
-    for name, base in (("differs_from_vendor", used), ("no_vendor_far_from_neighbours", used_without_vendor), ("no_vendor_random", None)):
-        mask = b["check"].eq(name)
-        base = int(mask.sum()) if base is None else base
-        open_ = int((mask & ~right).sum())
-        out[name] = {"listed": int(mask.sum()), "not_resolved": open_, "of": base}
-        checks[name] = open_ <= MAX_OPEN * base
-    table = b["check"].eq("table_random")
-    share = float(right[table].mean()) if table.any() else 0.0
-    out["table_random"] = {"listed": int(table.sum()), "correct": share}
-    checks["table_random"] = int(table.sum()) >= RANDOM_TABLE and share >= MIN_CORRECT
-    checks["no_vendor_random"] &= out["no_vendor_random"]["listed"] >= min(RANDOM_NO_VENDOR, used_without_vendor)
-    return {"passed": all(checks.values()), "checks": checks, **out, "readings_used": used, "without_vendor": used_without_vendor}
+def _plain(text) -> str:
+    """One spelling for digits, signs, brackets and blanks; no thousands separators."""
+    text = "" if pd.isna(text) else unicodedata.normalize("NFKC", str(text))
+    return re.sub(r"\s+", " ", re.sub("[−–—‐‑]", "-", text).replace(",", "")).strip()
 
 
-__all__ = ["gate1_dates", "gate2_coverage", "gate3_missingness", "gate5_numbers", "later_delisted", "numbers_to_check",
-           "readings_used"]
+def read_answer(row) -> tuple[str, float, float]:
+    """(status, value in CNY, size of the last printed digit in CNY) of one answer.
+
+    ``answered`` needs a figure that stands in the quoted line beside its label and that gives
+    ``filing_value`` in the named unit. ``illegible``: no value, with a note. Else ``missing`` or ``invalid``.
+    """
+    value = pd.to_numeric(row["filing_value"], errors="coerce")
+    if pd.isna(value):
+        blank = _plain(row["filing_value"]) == ""
+        return ("illegible" if blank and _plain(row["note"]) else "missing" if blank else "invalid"), np.nan, np.nan
+    printed, quote = _plain(row["printed"]), _plain(row["quote"])
+    unit = UNITS.get(_plain(row["unit"]).replace("人民币", ""))
+    number = re.fullmatch(r"([-(]*)(\d+)(?:\.(\d+))?\)?", printed.replace(" ", ""))
+    stands = re.search(rf"(?<![\d.]){re.escape(printed)}(?![\d]|\.\d)", quote) if printed else None
+    if number is None or unit is None or not stands or len(re.findall(r"[^\W\d_]", quote)) < 2:
+        return "invalid", np.nan, np.nan
+    step = unit * 10.0 ** -len(number[3] or "")
+    figure = float(f"{number[2]}.{number[3] or 0}") * unit * (-1 if number[1] else 1)
+    if abs(figure - value) > 0.5 * step + 1e-9 * abs(value):
+        return "invalid", np.nan, np.nan
+    return "answered", float(value), step
+
+
+def gate5_numbers(listed: pd.DataFrame, samples: list[pd.DataFrame], table: pd.DataFrame, answers: pd.DataFrame,
+                  ever_listed: set[str]) -> dict:
+    """Section 8.5. ``samples`` hold the values of the table each was drawn from; ``table`` is the current one."""
+    if list(answers.columns) != ANSWER_COLUMNS:
+        raise ValueError(f"the answers must have the columns {ANSWER_COLUMNS}")
+    if answers["row_id"].duplicated().any() or not set(answers["row_id"]) <= ever_listed:
+        raise ValueError("an answer is given twice, or for a row that was never on a list")
+    read = pd.DataFrame([read_answer(r) for r in answers.to_dict("records")], columns=["status", "filing", "step"], index=answers["row_id"])
+
+    def differs(values: pd.Series) -> pd.Series:
+        a = read.reindex(values.index)
+        return a["status"].eq("answered") & ~((values - a["filing"]).abs() <= a["step"] + 1e-9 * values.abs())
+
+    now = table.set_index("row_id")["value"]
+    now = now[now.index.isin(read.index)]
+    must = set(listed["row_id"]).union(*(s["row_id"] for s in samples))
+    done = set(read.index[read["status"].isin(["answered", "illegible"])])
+    wrong_now, unread = differs(now), read["status"].eq("illegible")
+    sampled = [{"rows": len(s), "wrong": int(differs(s.set_index("row_id")["value"]).sum()), "allowed": allowed}
+               for s, (_, _, allowed) in zip(samples, SAMPLES)]
+    checks = {"every_row_answered": must <= done, "no_wrong_value_left": not wrong_now.any(),
+              "no_illegible_value_left": not now.index.isin(unread.index[unread]).any(),
+              "few_illegible": int(unread.sum()) <= MAX_ILLEGIBLE * len(table),
+              "random_sample": sampled[-1]["rows"] >= min(SAMPLES[len(samples) - 1][0], len(table)) and sampled[-1]["wrong"] <= sampled[-1]["allowed"]}
+    return {"passed": all(checks.values()), "checks": checks, "listed": listed["check"].value_counts().to_dict(), "samples": sampled,
+            "not_answered": sorted(must - done)[:20], "not_answered_count": len(must - done), "invalid_answers": int(read["status"].eq("invalid").sum()),
+            "wrong_values_left": wrong_now.index[wrong_now].tolist()[:200], "illegible": int(unread.sum()), "readings_in_table": len(table)}
+
+
+__all__ = ["gate1_dates", "gate2_coverage", "gate3_missingness", "gate5_numbers", "draw", "later_delisted", "numbers_to_check",
+           "read_answer", "readings_table", "readings_used", "row_id"]
