@@ -106,6 +106,26 @@ def par_ratio(income: pd.DataFrame, balance: pd.DataFrame) -> pd.Series:
     return (income["net_profit_parent"] / income["basic_eps"]).where(usable) / capital
 
 
+def last_corrections(ann_date: pd.Series, events: pd.DataFrame) -> pd.Series:
+    """Date of the last correction that touches each report; ``ann_date`` is keyed by (symbol, report_period)."""
+    later = events[events["report_period"].notna()
+                   & events["event_kind"].isin(["corrected_version", "report_correction",
+                                                "accounting_error_correction"])]
+    last_event = later.groupby(["symbol", "report_period"])["ann_date"].max().reindex(ann_date.index)
+    # An accounting-error correction whose title names no period (Kangmei's 2019-04-30
+    # notice is one) casts doubt on every report of the preceding three years.
+    company = events[events["report_period"].isna()
+                     & events["event_kind"].eq("accounting_error_correction")][["symbol", "ann_date"]]
+    if len(company):
+        near = ann_date.reset_index().merge(
+            company.rename(columns={"ann_date": "event_date"}), on="symbol")
+        near = near[(near["event_date"] > near["ann_date"])
+                    & (near["event_date"] <= near["ann_date"] + pd.Timedelta(days=3 * 366))]
+        last_company = near.groupby(["symbol", "report_period"])["event_date"].max().reindex(ann_date.index)
+        last_event = pd.concat([last_event, last_company], axis=1).max(axis=1)
+    return last_event
+
+
 def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFrame],
                          original: pd.DataFrame, events: pd.DataFrame, sessions: Iterable,
                          accepted_fields: Iterable[str] = ()) -> tuple[pd.DataFrame, dict]:
@@ -145,21 +165,7 @@ def build_pit_statements(reports: pd.DataFrame, vendor: Mapping[str, pd.DataFram
     compared = agree.notna().sum(axis=1)
     differs = agree.eq(False).fillna(False).any(axis=1)
 
-    later = events[events["report_period"].notna()
-                   & events["event_kind"].isin(["corrected_version", "report_correction",
-                                                "accounting_error_correction"])]
-    last_event = later.groupby(["symbol", "report_period"])["ann_date"].max().reindex(base.index)
-    # An accounting-error correction whose title names no period (Kangmei's 2019-04-30
-    # notice is one) casts doubt on every report of the preceding three years.
-    company = events[events["report_period"].isna()
-                     & events["event_kind"].eq("accounting_error_correction")][["symbol", "ann_date"]]
-    if len(company):
-        near = base.reset_index()[["symbol", "report_period", "ann_date"]].merge(
-            company.rename(columns={"ann_date": "event_date"}), on="symbol")
-        near = near[(near["event_date"] > near["ann_date"])
-                    & (near["event_date"] <= near["ann_date"] + pd.Timedelta(days=3 * 366))]
-        last_company = near.groupby(["symbol", "report_period"])["event_date"].max().reindex(base.index)
-        last_event = pd.concat([last_event, last_company], axis=1).max(axis=1)
+    last_event = last_corrections(base["ann_date"], events)
     flagged = (last_event > base["ann_date"]).fillna(False)
 
     # A vendor row equals the first report only if every comparable headline value
@@ -279,12 +285,6 @@ def validate_pit_statements(table: pd.DataFrame) -> None:
         raise PITContractError("restated values dated at the original announcement")
     if table.duplicated(["symbol", "report_period", "available_at"]).any():
         raise PITContractError("duplicate (symbol, report_period, available_at)")
-
-
-def as_known_at(table: pd.DataFrame, when) -> pd.DataFrame:
-    """The state of knowledge at ``when``: the latest visible row of every period."""
-    seen = table[table["available_at"] <= pd.Timestamp(when)]
-    return seen.sort_values("available_at").drop_duplicates(["symbol", "report_period"], keep="last")
 
 
 def values_from_after(full: pd.DataFrame, known: pd.DataFrame, cut) -> pd.DataFrame:

@@ -2,17 +2,13 @@
 
   index            first publication per periodic report + restatement events
   vendor           Sina latest-vintage statements, wide per (symbol, period, statement)
-  audit-sample     draw the ENG_FV33 sample (run once, before audit-fetch)
-  audit-fetch      download the sampled original documents
-  audit-compare    vendor value vs the figure printed in the original document
-  audit-report     apply the pre-registered rules to comparison + hand adjudication
   fetch-filings    download every first document and extract first-reported values
-  original         first-reported headline values from the stored documents
+  original         first-reported headline values from the stored documents, with the hand corrections
   pit              the PIT statement table
   fetch-notices    guidance and flash notices of names the vendor tables miss
   events           guidance, flash results and analyst ratings
   features         single-quarter characteristics on the signal days of FUND_C33
-  truncation       rebuild from data cut at several dates and compare with the panel
+  truncation       rebuild every table from data cut at several dates and compare
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
@@ -28,16 +24,17 @@ import sys
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from time import sleep
 
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare import (disclosures, filing_store, fundamental_events, pit_fundamentals,
-                                    slow_characteristics)
+from quantagent.data.ashare import (disclosures, filing_store, filing_values, fundamental_events,
+                                    pit_fundamentals, slow_characteristics)
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
-from quantagent.data.ashare.filing_values import FIELDS, matches
+from quantagent.data.ashare.filing_values import FIELDS, UNITS
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.ashare.guidance_values import guidance_period, parse_guidance
 from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
@@ -48,6 +45,11 @@ DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+#: documents read by a person: whose report each is. ``document_of`` = ``symbol`` clears a false alarm
+OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
+#: readings set or removed by hand, each with the line of the filing it rests on
+CORRECTIONS = CONFIGS / "fundamentals_corrections.csv"
 
 
 def read_gz(path: Path):
@@ -78,6 +80,14 @@ def load_master() -> pd.DataFrame:
                            columns=["symbol", "code", "board", "listing_date", "delisting_date"])
 
 
+def reviewed_documents() -> pd.Series:
+    """announcement id -> True when the document is another company's, False when it is the filer's own."""
+    rows = pd.read_csv(OTHER_COMPANY, dtype=str)
+    if rows.isna().any(axis=None) or rows["announcement_id"].duplicated().any():
+        raise SystemExit(f"{OTHER_COMPANY}: empty cell or duplicate announcement_id")
+    return rows.set_index("announcement_id")["document_of"].ne(rows.set_index("announcement_id")["symbol"])
+
+
 def load_sessions() -> pd.Series:
     calendar = pd.read_parquet(DATA / "pit" / "trading_calendar.parquet")
     return calendar.loc[calendar["is_open"], "trade_date"]
@@ -99,6 +109,16 @@ def load_announcements(root: Path) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def first_reports(announcements: pd.DataFrame, sessions) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(report documents, first publication per company and period) from the announcement table."""
+    filings = disclosures.report_filings(announcements)
+    first = disclosures.first_publications(filings, sessions)
+    first["source"], first["source_endpoint"] = "cninfo", "hisAnnouncement/query"
+    first["retrieved_at"] = first["announcementId"].map(announcements.set_index("announcementId")["retrieved_at"])
+    first["quality_status"] = np.where(first["first_doc_is_revised"], "FIRST_DOC_IS_REVISED", "OK")
+    return filings, first
+
+
 def cmd_index(args) -> None:
     out, master, sessions = args.root / args.version, load_master(), load_sessions()
     raw = load_announcements(args.root)
@@ -106,17 +126,18 @@ def cmd_index(args) -> None:
     # one announcement can answer several queries; a periodic category wins over the rest
     raw["_rank"] = ~raw["category"].isin(disclosures.PERIOD_END)
     unique = raw.sort_values(["_rank", "category"]).drop_duplicates("announcementId").drop(columns="_rank")
-    filings = disclosures.report_filings(unique)
-    first = disclosures.first_publications(filings, sessions)
-    first["source"], first["source_endpoint"] = "cninfo", "hisAnnouncement/query"
-    first["retrieved_at"] = first["announcementId"].map(unique.set_index("announcementId")["retrieved_at"])
-    first["quality_status"] = np.where(first["first_doc_is_revised"], "FIRST_DOC_IS_REVISED", "OK")
-    events = disclosures.restatement_events(unique, filings, sessions)
+    reviewed = reviewed_documents()
+    foreign = unique["announcementId"].astype(str).isin(reviewed.index[reviewed])
+    if int(foreign.sum()) != int(reviewed.sum()):
+        raise SystemExit(f"{OTHER_COMPANY} names documents that are not in the index")
+    unique.loc[foreign, "doc_kind"] = "other"
+    filings, first = first_reports(unique, sessions)
+    events = disclosures.restatement_events(unique[~foreign], filings, sessions)
     events["source"], events["source_endpoint"] = "cninfo", "hisAnnouncement/query"
     counts = {
         "announcements": int(len(unique)), "unmapped_symbol": int(unique["symbol"].isna().sum()),
         "unmapped_codes": int(unique.loc[unique["symbol"].isna(), "secCode"].nunique()),
-        "report_documents": int(len(filings)),
+        "report_documents": int(len(filings)), "documents_of_another_company": int(foreign.sum()),
         "excluded_impossible_period": int(filings["period_basis"].eq("impossible").sum()),
         "excluded_unmapped_documents": int(filings["symbol"].isna().sum()),
         "period_inferred": int(first["period_basis"].eq("inferred").sum()),
@@ -153,117 +174,6 @@ def cmd_vendor(args) -> None:
              warnings=("latest_vintage_only_never_join_on_original_ann_date",),
              extra={"symbols_with_no_data": empty, "duplicate_keys":
                     int(frame.duplicated(["symbol", "report_period"]).sum())})
-
-
-# -- ENG_FV33 vintage audit ---------------------------------------------------
-
-AUDIT_SEED = 20261223
-YEAR_BLOCKS = [(2010, 2012), (2013, 2015), (2016, 2018), (2019, 2021), (2022, 2025)]
-
-
-def audit_population(args) -> pd.DataFrame:
-    out = args.root / args.version
-    first = pd.read_parquet(out / "periodic_reports.parquet")
-    master = load_master()
-    dev = {str(r["id"]) for r in json.loads((args.root / "vintage_audit" / "dev_ids.json").read_text())}
-    pop = first.merge(master[["symbol", "board", "listing_date", "delisting_date"]], on="symbol")
-    pop = pop[pop["report_period"].between("2010-12-31", "2025-09-30")
-              & (pop["ann_date"] >= pop["listing_date"])
-              & (pop["delisting_date"].isna() | (pop["ann_date"] <= pop["delisting_date"]))
-              & ~pop["announcementId"].astype(str).isin(dev)]
-    for statement in ("income", "balance", "cashflow"):
-        keys = pd.read_parquet(out / f"vendor_{statement}_latest_vintage.parquet",
-                               columns=["symbol", "report_period"])
-        pop = pop.merge(keys, on=["symbol", "report_period"])
-    year = pop["report_period"].dt.year
-    pop["block"] = np.select([year.between(a, b) for a, b in YEAR_BLOCKS],
-                             [f"{a}-{b}" for a, b in YEAR_BLOCKS], default="")
-    pop["delisted"] = pop["delisting_date"].notna()
-    return pop.sort_values(["symbol", "report_period"]).reset_index(drop=True)
-
-
-def cmd_audit_sample(args) -> None:
-    pop, rng = audit_population(args), np.random.default_rng(AUDIT_SEED)
-    parts = []
-    for (_block, _kind, delisted), group in pop.groupby(["block", "report_type", "delisted"], sort=True):
-        take = min(len(group), 20 if delisted else 60)
-        part = group.iloc[np.sort(rng.choice(len(group), take, replace=False))].copy()
-        part["stratum_size"], part["stratum_n"] = len(group), take
-        parts.append(part)
-    sample = pd.concat(parts, ignore_index=True)
-    path = args.root / "vintage_audit" / "sample.parquet"
-    if path.exists():
-        raise SystemExit("the audit sample is drawn once")
-    sample.to_parquet(path, index=False)
-    print(f"population={len(pop)} sample={len(sample)} sha256={hash_file(path)}")
-    print(sample.groupby(["delisted", "report_type"]).size().unstack())
-
-
-def cmd_audit_fetch(args) -> None:
-    sample = pd.read_parquet(args.root / "vintage_audit" / "sample.parquet")
-    jobs = list(zip(sample["announcementId"], sample["document_url"], sample["report_type"]))
-    guarded_fetch(args, jobs, args.root / "vintage_audit" / "filings.sqlite")
-
-
-def vendor_core(out: Path) -> pd.DataFrame:
-    """The five audited fields (revenue under both of its printed names)."""
-    frames = [pd.read_parquet(out / f"vendor_{s}_latest_vintage.parquet",
-                              columns=["symbol", "report_period", *cols])
-              for s, cols in (("income", ["vendor_publish_date", "revenue", "total_revenue", "net_profit_parent"]),
-                              ("balance", ["total_assets", "equity_parent"]),
-                              ("cashflow", ["operating_cash_flow"]))]
-    core = frames[0]
-    for frame in frames[1:]:
-        core = core.merge(frame, on=["symbol", "report_period"], how="outer")
-    return core
-
-
-def compare_filing(parsed: dict, vendor: dict) -> list[dict]:
-    """One row per field: the vendor value against the current-period printed figure."""
-    rows = []
-    for field in FIELDS:
-        cell = parsed.get(field)
-        column = "total_revenue" if field == "revenue" and cell and "总" in cell["label"] else field
-        value = vendor.get(column)
-        row = {"field": field, "vendor_value": value, "blind": None, "match_index": None,
-               "printed": None, "snippet": None, "unit": None, "print_step": None}
-        if cell:
-            row.update(blind=cell["blind"], printed=json.dumps(cell["values"]), snippet=cell["snippet"],
-                       unit=cell["unit"], print_step=cell["unit"] * 10.0 ** -cell["decimals"][0])
-        if value is None or pd.isna(value):
-            row["status"] = "VENDOR_MISSING"
-        elif not cell:
-            row["status"] = "TO_ADJUDICATE"
-        else:
-            hits = [i for i, (p, d) in enumerate(zip(cell["values"], cell["decimals"]))
-                    if matches(value, p, cell["unit"], d)]
-            blind = cell["blind"]
-            row["match_index"] = hits[0] if hits else None
-            same = bool(hits) and (blind is None or cell["values"][hits[0]] == blind)
-            row["status"] = "SAME" if same else "TO_ADJUDICATE"
-        rows.append(row)
-    return rows
-
-
-def cmd_audit_compare(args) -> None:
-    folder = args.root / "vintage_audit"
-    sample = pd.read_parquet(folder / "sample.parquet")
-    core = vendor_core(args.root / args.version).set_index(["symbol", "report_period"])
-    store = dict(filing_store.open_store(folder / "filings.sqlite").execute(
-        "SELECT announcement_id, parsed FROM filings"))
-    rows = []
-    for item in sample.itertuples():
-        parsed = json.loads(store.get(str(item.announcementId)) or "{}")
-        vendor = core.loc[(item.symbol, item.report_period)].to_dict()
-        for row in compare_filing(parsed, vendor):
-            rows.append({"symbol": item.symbol, "report_period": item.report_period,
-                         "report_type": item.report_type, "announcementId": item.announcementId, **row})
-    result = pd.DataFrame(rows)
-    path = folder / f"comparison_{args.tag}.parquet"
-    if path.exists():
-        raise SystemExit(f"refusing to overwrite {path}")
-    result.to_parquet(path, index=False)
-    print(result.groupby(["field", "status"]).size().unstack(fill_value=0))
 
 
 def filing_jobs(args) -> tuple[pd.DataFrame, pd.Series]:
@@ -327,148 +237,84 @@ def cmd_fetch_filings(args) -> None:
                   args.root / "_raw" / "filings.sqlite")
 
 
-def wilson(p: float, n: float, z: float = 1.959964) -> tuple[float, float]:
-    centre, half = p + z * z / (2 * n), z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return (centre - half) / (1 + z * z / n), (centre + half) / (1 + z * z / n)
+def load_corrections() -> pd.DataFrame:
+    return pd.read_csv(CORRECTIONS, dtype=str, keep_default_na=False).apply(lambda column: column.str.strip())
 
 
-def stratified_share(flag: pd.Series, stratum: pd.Series, size: pd.Series) -> dict:
-    """Population share with N_h/N weights, smoothed within-stratum variance, n_eff Wilson CI."""
-    g = pd.DataFrame({"x": flag.astype(float), "h": stratum, "N": size}).groupby("h").agg(
-        x=("x", "sum"), n=("x", "size"), N=("N", "first"))
-    w = g["N"] / g["N"].sum()
-    p = float((w * g["x"] / g["n"]).sum())
-    smooth = (g["x"] + 0.5) / (g["n"] + 1)
-    var = float((w ** 2 * smooth * (1 - smooth) / g["n"] * (1 - g["n"] / g["N"]).clip(lower=0)).sum())
-    centre = p if 0 < p < 1 else float((w * smooth).sum())
-    low, high = wilson(p, centre * (1 - centre) / var) if var > 0 else (p, p)
-    return {"n": int(len(flag)), "events": int(flag.sum()), "share": round(p, 5),
-            "ci95": [round(max(low, 0), 5), round(min(high, 1), 5)]}
+def apply_corrections(frame: pd.DataFrame, rows: pd.DataFrame) -> int:
+    """Set or remove readings by hand, in place; refuses a row that cannot be checked against its quote."""
+    place = {aid: i for i, aid in zip(frame.index, frame["announcementId"])}
+    problems = [f"duplicate {key}" for key in rows.loc[rows.duplicated(["announcement_id", "field"]), "announcement_id"]]
+    for r in rows.itertuples():
+        bad = [word for word, wrong in (
+            ("unknown announcement", r.announcement_id not in place), ("unknown field", r.field not in FIELDS),
+            ("no quote or note", not (r.quote and r.note)), ("unknown unit", bool(r.value) and r.unit not in UNITS)) if wrong]
+        if not bad and r.value:
+            printed = r.printed.replace(",", "")
+            try:
+                if Decimal(r.value) != Decimal(printed) * Decimal(UNITS[r.unit]):
+                    bad.append("value is not printed x unit")
+                elif r.printed not in r.quote:
+                    bad.append("the quote does not hold the printed figure")
+            except InvalidOperation:
+                bad.append("not a number")
+        problems += [f"{r.announcement_id} {r.field}: {word}" for word in bad]
+        if not bad:
+            step = UNITS[r.unit] * 10.0 ** -len(r.printed.partition(".")[2]) if r.value else np.nan
+            frame.loc[place[r.announcement_id], [r.field, f"{r.field}_step"]] = float(r.value or "nan"), step
+    if problems:
+        raise SystemExit(f"{CORRECTIONS}: " + "; ".join(problems))
+    return len(rows)
 
 
-def cmd_audit_report(args) -> None:
-    """Rules A, B and C of ENG_FV33, from the comparison table and the hand readings."""
-    folder, out = args.root / "vintage_audit", args.root / args.version
-    sample = pd.read_parquet(folder / "sample.parquet")
-    rows = pd.read_parquet(folder / f"comparison_{args.tag}.parquet")
-    hand = pd.DataFrame(json.loads((folder / "adjudication.json").read_text()))
-    hand["announcementId"] = hand["announcementId"].astype(str)
-    rows["announcementId"] = rows["announcementId"].astype(str)
-    rows = rows.merge(hand[["announcementId", "field", "verdict", "first_reported", "evidence"]],
-                      on=["announcementId", "field"], how="left", validate="one_to_one")
-    open_items = rows["status"].eq("TO_ADJUDICATE") & rows["verdict"].isna()
-    if open_items.any():
-        raise SystemExit(f"{int(open_items.sum())} comparisons not adjudicated")
-    rows["final"] = rows["verdict"].where(rows["status"].eq("TO_ADJUDICATE"), rows["status"])
-    differs = rows["final"].eq("DIFF")
-    rows["rel_error"] = np.where(differs, (rows["vendor_value"] - rows["first_reported"]).abs()
-                                 / rows["first_reported"].abs(), 0.0)
-    flip = differs & (np.sign(rows["vendor_value"]) != np.sign(rows["first_reported"]))
-    unreadable = rows["final"].eq("UNREADABLE")
-    rows["material"] = (rows["rel_error"] > 0.01) | flip | unreadable
-    rows["severe"] = (rows["rel_error"] > 0.10) | flip
-    events = pd.read_parquet(out / "restatement_events.parquet")
-    events = events[events["event_kind"].isin(["corrected_version", "report_correction",
-                                               "accounting_error_correction"])]
-    last = events.groupby(["symbol", "report_period"])["ann_date"].max().rename("last_event").reset_index()
-    sample = sample.merge(last, on=["symbol", "report_period"], how="left")
-    sample["known_restatement"] = sample["last_event"] > sample["ann_date"]
-    sample["stratum"] = sample["block"] + "|" + sample["report_type"] + "|" + sample["delisted"].astype(str)
-    sample["announcementId"] = sample["announcementId"].astype(str)
-    rows = rows.merge(sample[["announcementId", "block", "delisted", "stratum", "stratum_size",
-                              "known_restatement"]], on="announcementId", validate="many_to_one")
-    share = lambda d, c: stratified_share(d[c], d["stratum"], d["stratum_size"])  # noqa: E731
-    report: dict = {"rule_A": {}, "rule_B": {}, "sample_size": int(len(sample)),
-                    "known_restatement_in_sample": int(sample["known_restatement"].sum())}
-    for field in FIELDS:
-        data = rows[rows["field"].eq(field) & rows["final"].ne("VENDOR_MISSING")]
-        clean = data[~data["known_restatement"]]
-        by_type = {k: share(g, "material")["share"] for k, g in clean.groupby("report_type")}
-        whole, gone = share(clean, "material"), share(clean[clean["delisted"]], "material")
-        nonzero = data.loc[data["final"].eq("DIFF"), "rel_error"]
-        report["rule_A"][field] = {
-            "decision": "ACCEPT" if whole["ci95"][1] <= 0.05 and gone["ci95"][1] <= 0.10
-            and max(by_type.values()) <= 0.075 else "REJECT",
-            "unflagged_material": whole, "unflagged_material_delisted": gone,
-            "unflagged_material_by_type": by_type,
-            "all_any_difference": share(data.assign(d=data["final"].ne("SAME")), "d"),
-            "all_material": share(data, "material"), "all_severe": share(data, "severe"),
-            "all_material_by_block": {k: share(g, "material")["share"] for k, g in data.groupby("block")},
-            "all_material_surviving_vs_delisted": {str(k): share(g, "material")["share"]
-                                                   for k, g in data.groupby("delisted")},
-            "rel_error_quantiles_of_differences": nonzero.quantile([.5, .75, .9, 1.0]).round(4).to_dict(),
-            "vendor_missing": int((rows["field"].eq(field) & rows["final"].eq("VENDOR_MISSING")).sum()),
-            "unreadable": int(data["final"].eq("UNREADABLE").sum())}
-    # rule B: the layout-only choice against the settled first-reported value
-    truth = rows["first_reported"].where(rows["verdict"].notna(), rows["vendor_value"])
-    known = truth.notna() & rows["final"].isin(["SAME", "DIFF"])
-    blind = rows["blind"].notna()
-    right = (rows["blind"] - truth).abs() <= np.maximum(1.0, rows["print_step"].fillna(0) * 0.51)
-    report["rule_B"] = {
-        "blind_present": round(float(blind[known].mean()), 5), "blind_correct": round(float(right[known & blind].mean()), 5),
-        "n": int(known.sum()), "wrong": rows.loc[known & blind & ~right, ["announcementId", "field"]].to_dict("records"),
-        "present_by_field": blind[known].groupby(rows.loc[known, "field"]).mean().round(4).to_dict()}
-    report["rule_B"]["decision"] = "PASS" if report["rule_B"]["blind_present"] >= 0.95 \
-        and report["rule_B"]["blind_correct"] >= 0.995 else "FAIL"
-    report["rule_C"] = date_check(args)
-    flows = [report["rule_A"][f]["decision"] for f in ("revenue", "net_profit_parent", "operating_cash_flow")]
-    stocks = [report["rule_A"][f]["decision"] for f in ("total_assets", "equity_parent")]
-    report["accepted_fields"] = [f for f in FIELDS if report["rule_A"][f]["decision"] == "ACCEPT"]
-    report["unsampled_flow_fields"] = "REJECT" if "REJECT" in flows else "ACCEPT"
-    report["unsampled_balance_fields"] = "REJECT" if "REJECT" in stocks else "ACCEPT"
-    rows.to_parquet(folder / f"adjudicated_{args.tag}.parquet", index=False)
-    path = folder / f"report_{args.tag}.json"
-    if path.exists():
-        raise SystemExit(f"refusing to overwrite {path}")
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
-    print(path.read_text())
-
-
-def date_check(args) -> dict:
-    """Rule C: first cninfo date against Eastmoney's first notice date (listed names)."""
-    rows = []
-    for path in sorted((args.root / "_raw" / "summary").glob("*.json.gz")):
-        rows += [(r["SECURITY_CODE"], r["REPORTDATE"], r["NOTICE_DATE"]) for r in read_gz(path)["rows"]]
-    theirs = pd.DataFrame(rows, columns=["code", "report_period", "notice_date"])
-    theirs["report_period"], theirs["notice_date"] = (pd.to_datetime(theirs[c]) for c in ("report_period", "notice_date"))
-    theirs["symbol"] = theirs["code"].map(load_master().set_index("code")["symbol"])
-    theirs = theirs.dropna().drop_duplicates(["symbol", "report_period"])
-    first = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
-    both = first.merge(theirs, on=["symbol", "report_period"])
-    gap = (both["ann_date"] - both["notice_date"]).dt.days
-    by_year = (gap.abs() <= 1).groupby(both["report_period"].dt.year).mean().round(4).to_dict()
-    share = float((gap.abs() <= 1).mean())
-    return {"compared": int(len(both)), "vendor_only": int(len(theirs) - len(both)),
-            "within_1_day": round(share, 5), "ours_later": round(float((gap > 1).mean()), 5),
-            "ours_earlier": round(float((gap < -1).mean()), 5), "within_1_day_by_year": by_year,
-            "decision": "PASS" if share >= 0.98 else "FAIL"}
-
-
-def cmd_original(args) -> None:
-    out = args.root / args.version
-    first = pd.read_parquet(out / "periodic_reports.parquet")
+def read_documents(args, first: pd.DataFrame, corrections: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    """(first-reported values of ``first``, documents that turned out to be another company's)."""
     rows = []
     kinds = dict(zip(first["announcementId"].astype(str), first["report_type"]))
-    for aid, sha, cells, error, when in filing_store.reparse(args.root / "_raw" / "filings.sqlite", kinds, args.workers):
-        row = {"announcementId": aid, "document_sha256": sha, "retrieved_at": when, "extract_error": error,
-               "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
+    for aid, sha, cells, (name, codes), error, when in filing_store.reparse(
+            args.root / "_raw" / "filings.sqlite", kinds, args.workers):
+        row = {"announcementId": aid, "name": name, "codes": codes, "document_sha256": sha, "retrieved_at": when,
+               "extract_error": error, "revenue_is_total": "总" in cells.get("revenue", {}).get("label", "")}
         for field in FIELDS:
             cell = cells.get(field)
             row[field] = cell["blind"] if cell else None
             row[f"{field}_step"] = cell["unit"] * 10.0 ** -cell["decimals"][0] if cell else None
         rows.append(row)
-    values = pd.DataFrame(rows).astype({f: float for f in FIELDS})
-    first["announcementId"] = first["announcementId"].astype(str)
+    values = pd.DataFrame(rows).astype({c: float for f in FIELDS for c in (f, f"{f}_step")})
     frame = first[["symbol", "report_period", "report_type", "ann_date", "available_at", "announcementId",
-                   "document_url", "first_doc_is_revised"]].merge(values, on="announcementId")
+                   "document_url", "first_doc_is_revised"]]
+    frame = frame.assign(announcementId=frame["announcementId"].astype(str)).merge(values, on="announcementId")
+    apply_corrections(frame, corrections)
+    filers = pd.read_parquet(args.root / args.version / "announcements.parquet",
+                             columns=["secCode", "symbol"]).dropna().drop_duplicates()
+    other = disclosures.of_another_company(frame, dict(zip(filers["secCode"].astype(str), filers["symbol"])))
+    other &= ~frame["announcementId"].isin(reviewed_documents().index)
+    unknown = frame.loc[other, ["announcementId", "symbol", "name", "codes"]].to_dict("records")
+    if twice := sorted(set(corrections["announcement_id"]) & set(frame.loc[other, "announcementId"])):
+        raise SystemExit(f"{CORRECTIONS}: {twice} are reports of another company; they give no value")
+    frame.loc[other, [c for f in FIELDS for c in (f, f"{f}_step")]] = np.nan
     got = frame[list(FIELDS)].notna()
     frame["source"], frame["source_endpoint"] = "cninfo", "static finalpage document"
-    frame["quality_status"] = np.where(got.all(axis=1), "OK", np.where(got.any(axis=1), "PARTIAL", "NO_VALUE"))
-    save(frame.sort_values(["symbol", "report_period"]), out / "first_reported_values.parquet", vendor="cninfo",
+    frame["quality_status"] = np.select([other, got.all(axis=1), got.any(axis=1)],
+                                        ["OTHER_COMPANY", "OK", "PARTIAL"], "NO_VALUE")
+    return frame.drop(columns=["name", "codes"]).sort_values(["symbol", "report_period"]), unknown
+
+
+def cmd_original(args) -> None:
+    out, corrections = args.root / args.version, load_corrections()
+    first = pd.read_parquet(out / "periodic_reports.parquet")
+    frame, unknown = read_documents(args, first, corrections)
+    if unknown:
+        print(f"documents of another company give no value; review them and add them to {OTHER_COMPANY}: {unknown}")
+    save(frame, out / "first_reported_values.parquet", vendor="cninfo",
          pit_violations=int((frame["available_at"] <= frame["ann_date"]).sum()),
          extra={"reports_in_index": int(len(first)), "documents_read": int(len(frame)),
-                "field_present_share": got.mean().round(5).to_dict(),
-                "quality": frame["quality_status"].value_counts().to_dict()})
+                "field_present_share": frame[list(FIELDS)].notna().mean().round(5).to_dict(),
+                "quality": frame["quality_status"].value_counts().to_dict(), "documents_of_another_company": unknown,
+                "corrections_sha256": hash_file(CORRECTIONS), "corrections_applied": len(corrections),
+                "reader_sha256": hash_file(Path(filing_values.__file__)),
+                "pypdf_versions": filing_store.extractor_versions(
+                    args.root / "_raw" / "filings.sqlite", frame["announcementId"])})
 
 
 def pit_inputs(args) -> dict:
@@ -514,7 +360,7 @@ def cmd_fetch_notices(args) -> None:
     ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
               & (ann["ann_date"] >= "2010-01-01")]
     mine = ann[ann["symbol"].isin(gone)]
-    check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=AUDIT_SEED)
+    check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=20261223)
     chosen = pd.concat([mine, check])
     print(f"delisted notices={len(mine)} survivor check={len(check)}")
     jobs = [(a, u, "annual") for a, u in zip(chosen["announcementId"], chosen["adjunctUrl"])]
@@ -668,56 +514,88 @@ def cmd_features(args) -> None:
                                                   for k, row in coverage.to_dict("index").items()}})
 
 
-def cmd_truncation(args) -> None:
-    """Rebuild everything as if collected on each cut-off date and compare history.
+#: columns of periodic_reports that describe documents published after the first one
+LATER_DOCUMENTS = ("first_revised_version_date", "n_versions")
 
-    The panel must not differ in a single value. The statement table must hold no headline
-    flow or restated value that its rebuild at the cut lacks.
+
+def table_differences(published: pd.DataFrame, rebuilt: pd.DataFrame, keys: list[str], leave_out: tuple = ()) -> dict:
+    """Compared rows and every difference: a row that one side lacks counts once, an unequal cell once."""
+    now, past = (t.drop(columns=[*leave_out]).set_index(keys).sort_index() for t in (published, rebuilt))
+    both = now.index.intersection(past.index)
+    now_, past_ = now.loc[both], past.loc[both]
+    cells = {c: int((~(now_[c].eq(past_[c]) | (now_[c].isna() & past_[c].isna()))).sum()) for c in now}
+    result = {"rows": len(now), "rows_only_published": len(now) - len(both), "rows_only_rebuilt": len(past) - len(both),
+              "unequal_cells": {c: n for c, n in cells.items() if n}}
+    result["differences"] = result["rows_only_published"] + result["rows_only_rebuilt"] + sum(cells.values())
+    return result
+
+
+def cmd_truncation(args) -> None:
+    """Rebuild every table from what had been published by each cut-off date and compare it with the published one.
+
+    The first publications, the readings and both panels must not differ in a cell. The statement
+    table must hold no headline flow or restated value that its rebuild at the cut lacks.
     """
-    out, source, features, report, failures = args.root / args.version, pit_inputs(args), feature_inputs(args), {}, 0
-    full = pd.read_parquet(out / "pit_statements.parquet")
-    published = pd.read_parquet(out / f"{PANEL}.parquet")
-    values = [c for c in published if c not in ("symbol", "trade_date", "market_value")]
+    out, sessions, source = args.root / args.version, load_sessions(), pit_inputs(args)
+    names = ("periodic_reports", "first_reported_values", "pit_statements", PANEL, f"{PANEL}_restated")
+    published = {name: pd.read_parquet(out / f"{name}.parquet") for name in names}
+    announcements, corrections = pd.read_parquet(out / "announcements.parquet"), load_corrections()
     keyed = {k: f.set_index(["symbol", "report_period"]) for k, f in source["vendor"].items()}
     source["vendor"]["balance"] = keyed["balance"].assign(
         par_ratio=pit_fundamentals.par_ratio(keyed["income"], keyed["balance"])).reset_index()
 
+    announced = published["periodic_reports"].set_index(["symbol", "report_period"])["ann_date"]
+    corrected = pit_fundamentals.last_corrections(announced, source["events"])
+
     def as_of(frame: pd.DataFrame, cut: pd.Timestamp) -> pd.DataFrame:
-        # a latest-vintage row published after the cut did not exist in this form; only
-        # registered capital, which restatements do not touch, is kept
+        # The vendor overwrites its copy. Published after the cut, or corrected after it, a period
+        # shows nothing of what the copy held at the cut: only registered capital, which
+        # restatements do not touch, is kept.
         frame = frame.copy()
-        keep = {"symbol", "report_period", "vendor_publish_date", *pit_fundamentals.SHARE_FACTS,
-                *pit_fundamentals.VENDOR_META}
-        frame.loc[frame["vendor_publish_date"] > cut, [c for c in frame if c not in keep]] = np.nan
+        keep = {"symbol", "report_period", *pit_fundamentals.SHARE_FACTS, *pit_fundamentals.VENDOR_META}
+        gone = (frame["vendor_publish_date"] > cut) | pd.MultiIndex.from_frame(
+            frame[["symbol", "report_period"]]).isin(corrected.index[corrected > cut])
+        frame.loc[gone, [c for c in frame if c not in keep]] = np.nan
         return frame
 
+    tables = {name: {"sha256": hash_file(out / f"{name}.parquet"), "cuts": {}} for name in names}
+    unused: dict[str, dict] = {}
     for cut in (pd.Timestamp(c) for c in args.cuts.split(",")):
-        known = {**source, "reports": source["reports"][source["reports"]["ann_date"] <= cut],
-                 "original": source["original"][source["original"]["ann_date"] <= cut],
-                 "events": source["events"][source["events"]["ann_date"] <= cut],
-                 "vendor": {k: as_of(f, cut) for k, f in source["vendor"].items()}}
-        table, _ = pit_fundamentals.build_pit_statements(**known)
-        table = table[table["available_at"] <= cut]
-        leaks = pit_fundamentals.values_from_after(full, table, cut)
-        now = published[published["trade_date"] <= cut].reset_index(drop=True)
-        past = slow_characteristics.signal_panel(now[["symbol", "trade_date", "market_value"]], **{
-            k: f[f["ann_date"] <= cut] for k, f in features.items()})
-        differs = {c: int((~(now[c].eq(past[c]) | (now[c].isna() & past[c].isna()))).sum()) for c in values}
+        _, reports = first_reports(announcements[announcements["ann_date"] <= cut], sessions)
+        readings, _ = read_documents(args, reports, corrections[
+            corrections["announcement_id"].isin(reports["announcementId"].astype(str))])
+        statements, _ = pit_fundamentals.build_pit_statements(**{
+            **source, "reports": reports, "original": readings,
+            "events": source["events"][source["events"]["ann_date"] <= cut],
+            "vendor": {k: as_of(f, cut) for k, f in source["vendor"].items()}})
+        statements = statements[statements["available_at"] <= cut]
+        leaks = pit_fundamentals.values_from_after(published["pit_statements"], statements, cut)
         # accepted balance items may rest on a later vendor copy; that is what the audit measured
         must_hold = [i for i in leaks.index if i[0] == "restated" or i[1].startswith(("income_", "cashflow_"))]
-        report[str(cut.date())] = {
-            "panel_rows": int(len(now)), "panel_values": int(now[list(slow_characteristics.ITEMS)].notna().sum().sum()),
-            "panel_differences": differs, "table_flow_or_restated_values_from_after_cut": int(
-                leaks.loc[must_hold, "from_later"].sum()),
-            "table_values_from_after_cut": {f"{vintage}|{column}": row.to_dict()
-                                            for (vintage, column), row in leaks[leaks["from_later"] > 0].iterrows()}}
-        print(cut.date(), json.dumps(report[str(cut.date())]), flush=True)
-        failures += sum(differs.values()) + report[str(cut.date())]["table_flow_or_restated_values_from_after_cut"]
+        found = {"pit_statements": {
+            "rows": int((published["pit_statements"]["available_at"] <= cut).sum()),
+            "differences": int(leaks.loc[must_hold, "from_later"].sum())}}
+        unused[str(cut.date())] = {f"{vintage}|{column}": row.to_dict() for (vintage, column), row
+                                   in leaks.drop(index=must_hold)[lambda t: t["from_later"] > 0].iterrows()}
+        for name, rebuilt, leave_out in (("periodic_reports", reports, LATER_DOCUMENTS),
+                                         ("first_reported_values", readings, ())):
+            then = published[name][published[name]["ann_date"] <= cut]
+            found[name] = table_differences(then, rebuilt, ["symbol", "report_period"], leave_out)
+        for name, restated in ((PANEL, None), (f"{PANEL}_restated", statements)):
+            then = published[name][published[name]["trade_date"] <= cut]
+            rebuilt = slow_characteristics.signal_panel(
+                then[["symbol", "trade_date", "market_value"]], reports, readings, restated=restated)
+            found[name] = table_differences(then, rebuilt, ["symbol", "trade_date"])
+        for name in names:
+            tables[name]["cuts"][str(cut.date())] = found[name]
+        print(cut.date(), json.dumps(found), flush=True)
+    cuts = [cut for table in tables.values() for cut in table["cuts"].values()]
+    differences = sum(cut["differences"] for cut in cuts)
     (out / f"truncation_report_{args.tag}.json").write_text(json.dumps({
-        "pit_statements_sha256": hash_file(out / "pit_statements.parquet"),
-        "panel_sha256": hash_file(out / f"{PANEL}.parquet"), "differences": failures, "cuts": report}, indent=1))
-    if failures:
-        raise SystemExit(f"FAILED: {failures} values were not known at the cut")
+        "tables": tables, "differences": differences, "columns_left_out": {"periodic_reports": LATER_DOCUMENTS},
+        "unused_vendor_balance_items_from_after_cut": unused}, indent=1))
+    if differences or not all(cut["rows"] for cut in cuts):
+        raise SystemExit(f"FAILED: {differences} values were not known at the cut, or a table had no rows to compare")
 
 
 MEMORY_LIMIT_GB = 6.0
@@ -753,9 +631,7 @@ def cmd_build(args) -> None:
         json.dumps({**status, "stages": stages}, indent=1))
 
 
-COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "audit-sample": cmd_audit_sample,
-            "audit-fetch": cmd_audit_fetch, "audit-compare": cmd_audit_compare,
-            "audit-report": cmd_audit_report, "fetch-filings": cmd_fetch_filings,
+COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
             "events": cmd_events, "features": cmd_features, "truncation": cmd_truncation}
 

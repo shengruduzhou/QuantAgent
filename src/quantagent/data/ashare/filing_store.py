@@ -15,20 +15,25 @@ import sqlite3
 import threading
 import time
 import zlib
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from importlib.metadata import version
 from pathlib import Path
 from typing import Callable, Iterable
 
+from quantagent.data.ashare.disclosures import opening_identity
 from quantagent.data.ashare.fetch_window import HostRefused
 from quantagent.data.ashare.filing_values import FIELDS, parse_main_table
 from quantagent.data.ashare.http import _PACER, utc_now
 
+PYPDF_VERSION = version("pypdf")
 LEADING_PAGES = 10
 MAX_PAGES = 40
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS filings (
   announcement_id TEXT PRIMARY KEY, url TEXT, report_type TEXT, sha256 TEXT, bytes INTEGER,
   pages INTEGER, text_z BLOB, parsed TEXT, parse_seconds REAL, error TEXT, retrieved_at TEXT)"""
+_EXTRACTIONS = "CREATE TABLE IF NOT EXISTS extractions (announcement_id TEXT PRIMARY KEY, pypdf TEXT)"
 
 
 def open_store(path: str | Path) -> sqlite3.Connection:
@@ -39,16 +44,33 @@ def open_store(path: str | Path) -> sqlite3.Connection:
     return db
 
 
+def extractor_versions(path: str | Path, ids: Iterable[str]) -> dict[str, int]:
+    """Stored documents per pypdf version; ``not recorded`` for those extracted before 2026-12-24."""
+    db = open_store(path)
+    has = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'extractions'").fetchone()
+    known = dict(db.execute("SELECT announcement_id, pypdf FROM extractions")) if has else {}
+    stored = stored_ids(db)
+    return dict(sorted(Counter(known.get(i, "not recorded") for i in ids if i in stored).items()))
+
+
 def _html_text(content: bytes) -> str:
     head = content[:2048].decode("ascii", "ignore").lower()
     charset = "gb18030" if "gb" in head else "utf-8"
-    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", content.decode(charset, "replace"))
+    html = content.decode(charset, "replace")
+
+    def cut(pattern: str, closing: str, text: str) -> str:
+        # searched only up to the last closing mark: behind it every opening one would be followed to the end
+        end = max((m.end() for m in re.finditer(closing, text)), default=0)
+        return re.sub(pattern, " ", text[:end]) + text[end:]
+
+    for name in ("script", "style"):
+        html = cut(rf"(?is)<{name}[^>]*>.*?</{name}>", rf"(?i)</{name}>", html)
     html = re.sub(r"(?i)</(tr|p|div)>", "\n", html)
-    return re.sub(r"&nbsp;|&#160;", " ", re.sub(r"(?s)<[^>]+>", " ", html))
+    return re.sub(r"&nbsp;|&#160;", " ", cut(r"<[^>]+>", ">", html))
 
 
 def extract(content: bytes, report_type: str) -> tuple[str, int, dict]:
-    """(text, page count, parsed table); reads on past the leading pages only if needed."""
+    """(text, page count, parsed table); reads on past the leading pages while a value is missing."""
     if content[:5].lstrip()[:4] != b"%PDF":
         if b"<" not in content[:512]:
             raise ValueError("neither PDF nor HTML")
@@ -63,7 +85,7 @@ def extract(content: bytes, report_type: str) -> tuple[str, int, dict]:
         for page in reader.pages[len(pages): stop]:
             pages.append(page.extract_text() or "")
         parsed = parse_main_table("\n\f".join(pages), report_type)
-        if len(parsed) == len(FIELDS):
+        if sum(cell["blind"] is not None for cell in parsed.values()) == len(FIELDS):
             break
     return "\n\f".join(pages), len(reader.pages), parsed
 
@@ -125,6 +147,7 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
     ``max_failures`` failed downloads in a row, raises :class:`HostRefused`.
     """
     db = open_store(store)
+    db.execute(_EXTRACTIONS)
     done = stored_ids(db)
     queue = [j for j in jobs if str(j[0]) not in done]
     stats = {"requested": len(queue), "stored": 0, "failed": 0, "bytes": 0, "stopped": None}
@@ -160,6 +183,7 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
                 aid, url, kind, sha, size, (text_z, pages, parsed, seconds, error) = row
                 db.execute("INSERT OR REPLACE INTO filings VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                            (str(aid), url, kind, sha, size, pages, text_z, parsed, seconds, error, utc_now()))
+                db.execute("INSERT OR REPLACE INTO extractions VALUES (?,?)", (str(aid), PYPDF_VERSION))
                 stats["stored"] += error is None
                 stats["failed"] += error is not None
                 stats["bytes"] += size
@@ -180,20 +204,14 @@ def fetch_filings(jobs: Iterable[tuple[str, str, str]], store: str | Path, *, th
     return stats
 
 
-def load_text(store: str | Path, announcement_id: str) -> str | None:
-    row = open_store(store).execute("SELECT text_z FROM filings WHERE announcement_id=?",
-                                    (str(announcement_id),)).fetchone()
-    return zlib.decompress(row[0]).decode() if row and row[0] else None
-
-
 def _reparse_job(item: tuple) -> tuple:
     aid, sha, text_z, kind, error, when = item
-    cells = parse_main_table(zlib.decompress(text_z).decode(), kind) if text_z else {}
-    return aid, sha, cells, error, when
+    text = zlib.decompress(text_z).decode() if text_z else ""
+    return aid, sha, parse_main_table(text, kind) if text else {}, opening_identity(text), error, when
 
 
 def reparse(store: str | Path, kinds: dict[str, str], workers: int = 4):
-    """(id, sha256, parsed table, error, retrieved_at) of each stored document in ``kinds``.
+    """(id, sha256, parsed table, opening identity, error, retrieved_at) of each stored document in ``kinds``.
 
     Parses the stored text again, so every row comes from the current parser no
     matter which version ran when the document was downloaded.

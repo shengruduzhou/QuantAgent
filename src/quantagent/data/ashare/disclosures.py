@@ -30,7 +30,7 @@ _TYPE_PATTERNS = (
     ("q3", re.compile(r"第?[三3３]季")),
     ("annual", re.compile(r"年度报告|年报|年度报|年年度")),
 )
-_NOTICE = re.compile(r"公告|说明|意见|提示|决议|通知|声明|回复|函|附件|审计报告|专项|制度|补充资料|更正事项|承诺|事项")
+_NOTICE = re.compile(r"偿付能力|公告|说明|意见|提示|决议|通知|声明|回复|函|附件|审计报告|专项|制度|补充资料|更正事项|承诺|事项")
 # "国际" alone is part of many company names (中国国际航空, 中芯国际), never a language mark
 _FOREIGN = re.compile(r"英文|境外|H股|Ｈ股|国际(?:财务报告|会计)?准则|^[^\u4e00-\u9fff]*[A-Za-z]{6,}[^\u4e00-\u9fff]*$")
 _REVISED = re.compile(r"更正|修订|修正|更新|修改|调整后|补充|补正|订正|[更修改]后")
@@ -88,6 +88,33 @@ def classify_title(title: object) -> dict[str, object]:
     else:
         kind = "abstract" if "摘要" in text else "full"
     return {"doc_kind": kind, "is_revised": revised, "is_cancelled": cancelled}
+
+
+_COMPANY = re.compile(r"[\u4e00-\u9fff()]{2,32}?有限(?:责任)?公司")
+_BEFORE_NAME = re.compile(r"^.*(?:报告|摘要|全文|正文|简称|名称|公告|年度|季度|代码|半年)")
+
+
+def opening_identity(text: str) -> tuple[str, str]:
+    """(first company name, stock codes after 代码) on the opening of a report; "" where there is none."""
+    opening = re.sub(r"\s+", "", text[:6000]).replace("（", "(").replace("）", ")")[:1500]
+    names = (_BEFORE_NAME.sub("", name) for name in _COMPANY.findall(opening))
+    return next((n for n in names if len(n) >= 7), ""), " ".join(re.findall(r"代码\D{0,8}(\d{6})(?!\d)", opening))
+
+
+def of_another_company(documents: pd.DataFrame, codes: dict[str, str], known: int = 10) -> pd.Series:
+    """True where the opening of a document (symbol, name, codes) names only another listed company.
+
+    A name belongs to the company under which most documents open with it, if at least ``known``
+    do. Without such a name the stock codes of the opening decide. A document that also prints
+    its filer's own code is the filer's.
+    """
+    counts = documents[documents["name"].ne("")].groupby(["name", "symbol"]).size().rename("n").reset_index()
+    owner = counts[counts["n"] >= known].sort_values("n").drop_duplicates("name", keep="last").set_index("name")["symbol"]
+    printed = documents["codes"].str.split().map(lambda found: {codes.get(c, "") for c in found})
+    by_code = printed.map(lambda found: next(iter(found)) if len(found) == 1 else "")
+    named = documents["name"].map(owner).fillna(by_code.where(documents["name"].eq(""), ""))
+    own = [symbol in found for symbol, found in zip(documents["symbol"], printed)]
+    return named.ne("") & named.ne(documents["symbol"]) & ~pd.Series(own, index=documents.index)
 
 
 def _infer_year(category: str, ann_date: pd.Timestamp) -> int:

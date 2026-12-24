@@ -1,0 +1,262 @@
+"""The builder of the fundamentals tables, run on a small root made of real Kangmei (600518) payloads.
+
+Nine first documents, 2016 to 2018. The profit of 2017 was 4.10bn when first reported (2018-04-26)
+and 2.15bn after the correction of 2019-04-30, which is all the vendor still has.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import shutil
+import zlib
+from argparse import Namespace
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import scripts.u0_fundamentals_build as build
+from quantagent.data.ashare import filing_store
+from quantagent.data.ashare.vendor_statements import parse_payload
+
+KANGMEI = json.loads((Path(__file__).parent / "fixtures" / "pit_fundamentals" / "kangmei_600518.json").read_text())
+FY2017 = "1204793691"
+TABLES = ("periodic_reports", "first_reported_values", "pit_statements", "slow_characteristics",
+          "slow_characteristics_restated")
+HEADER = "announcement_id,field,value,printed,unit,quote,note\n"
+
+
+def _tables(root: Path) -> Path:
+    return root / "v0"
+
+
+def _args(root: Path, **changes) -> Namespace:
+    return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 1, "since": "2016-12-31",
+                        "needed_until": "2018-12-31", "allow_partial": False, "cuts": "2018-05-31,2018-11-30,2019-06-28", **changes})
+
+
+@pytest.fixture(scope="module")
+def raw_root(tmp_path_factory):
+    """Raw payloads, vendor tables and calendar, as they lie on disk before the build."""
+    data = tmp_path_factory.mktemp("u0")
+    root = data / "fundamentals"
+    (data / "pit").mkdir()
+    pd.DataFrame({"symbol": ["600518.SH"], "code": ["600518"], "board": ["main"],
+                  "listing_date": pd.to_datetime(["2001-03-19"]), "delisting_date": pd.to_datetime([None])}
+                 ).to_parquet(data / "security_master.parquet")
+    pd.DataFrame({"trade_date": pd.bdate_range("2009-01-01", "2021-12-31"), "is_open": True}
+                 ).to_parquet(data / "pit" / "trading_calendar.parquet")
+    (root / "_raw" / "announcements").mkdir(parents=True)
+    for category, records in KANGMEI["announcements"].items():
+        (root / "_raw" / "announcements" / f"{category}_all.json.gz").write_bytes(gzip.compress(json.dumps(
+            {"complete": True, "announcements": records, "retrieved_at": "2026-12-23T00:00:00+00:00"}).encode()))
+    store = filing_store.open_store(root / "_raw" / "filings.sqlite")
+    for aid, text in KANGMEI["documents"].items():
+        store.execute("INSERT INTO filings VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
+            aid, f"finalpage/{aid}.PDF", "", "0" * 64, 1, 1, zlib.compress(text.encode()), "{}", 0.0, None, "2026-12-23"))
+    store.commit()
+    store.close()
+    (root / "vintage_audit").mkdir()
+    (root / "vintage_audit" / "report_v1.json").write_text(json.dumps({
+        "rule_B": {"decision": "PASS"}, "accepted_fields": ["total_assets", "equity_parent"],
+        "unsampled_flow_fields": "REJECT", "unsampled_balance_fields": "ACCEPT"}))
+    _tables(root).mkdir()
+    for statement, payload in KANGMEI["sina"].items():
+        parse_payload(payload).to_parquet(_tables(root) / f"vendor_{statement}_latest_vintage.parquet")
+    (data / "other.csv").write_text("announcement_id,symbol,document_of,title\n")
+    (data / "corrections.csv").write_text(HEADER)
+    return data
+
+
+@pytest.fixture
+def surroundings(raw_root, monkeypatch):
+    days = pd.date_range("2017-06-30", "2020-06-30", freq="BME")
+    monkeypatch.setattr(build, "DATA", raw_root)
+    monkeypatch.setattr(build, "OTHER_COMPANY", raw_root / "other.csv")
+    monkeypatch.setattr(build, "CORRECTIONS", raw_root / "corrections.csv")
+    monkeypatch.setattr(build, "feature_keys", lambda: pd.DataFrame(
+        {"symbol": "600518.SH", "trade_date": days, "market_value": 1e11}))
+    return raw_root / "fundamentals"
+
+
+@pytest.fixture
+def built(surroundings):
+    if not (_tables(surroundings) / "slow_characteristics.parquet").exists():
+        for step in (build.cmd_index, build.cmd_original, build.cmd_pit, build.cmd_features):
+            step(_args(surroundings))
+    return surroundings
+
+
+def _report(root: Path, tag: str) -> dict:
+    return json.loads((_tables(root) / f"truncation_report_{tag}.json").read_text())
+
+
+def _published(root: Path, name: str, monkeypatch, change) -> None:
+    """Let the check read ``name`` as if it had been published with ``change`` applied."""
+    read = pd.read_parquet
+
+    def changed(path, *args, **kwargs):
+        frame = read(path, *args, **kwargs)
+        return change(frame) if Path(path).name == f"{name}.parquet" else frame
+    monkeypatch.setattr(pd, "read_parquet", changed)
+
+
+def test_every_table_equals_its_rebuild_at_each_cut(built):
+    build.cmd_truncation(_args(built, tag="v1"))
+    report = _report(built, "v1")
+    assert sorted(report["tables"]) == sorted(TABLES) and report["differences"] == 0
+    assert report["columns_left_out"] == {"periodic_reports": ["first_revised_version_date", "n_versions"]}
+    for name, table in report["tables"].items():
+        assert table["sha256"] == build.hash_file(_tables(built) / f"{name}.parquet")
+        rows = [cut["rows"] for cut in table["cuts"].values()]
+        assert list(table["cuts"]) == ["2018-05-31", "2018-11-30", "2019-06-28"] and 0 < rows[0] < rows[1] < rows[2]
+
+
+def _one_cell(column, where):
+    def change(frame):
+        frame = frame.copy()
+        frame.loc[where(frame), column] = 1.0
+        return frame
+    return change
+
+
+def _early_restatement(frame):
+    """The naive join: the corrected profit of 2017 on the first notice date."""
+    frame = frame.copy()
+    mine = frame["report_period"].eq("2017-12-31")
+    later = frame.loc[mine & frame["value_vintage"].eq("restated")].assign(available_at=pd.Timestamp("2018-04-27"))
+    return pd.concat([frame[~(mine & frame["value_vintage"].ne("restated"))], later], ignore_index=True)
+
+
+@pytest.mark.parametrize("name,change", [
+    ("periodic_reports", lambda f: f[f["report_period"].ne("2017-12-31")]),
+    ("first_reported_values", _one_cell("net_profit_parent", lambda f: f["report_period"].eq("2017-12-31"))),
+    ("pit_statements", _early_restatement),
+    ("slow_characteristics", _one_cell("roe_q", lambda f: f["trade_date"].eq("2018-05-31"))),
+    ("slow_characteristics_restated", _one_cell("roa_change_4q", lambda f: f["trade_date"].eq("2018-05-31"))),
+])
+def test_the_rebuild_check_fails_on_a_value_from_after_the_cut(built, monkeypatch, name, change):
+    tag = f"broken_{name}"
+    _published(built, name, monkeypatch, change)
+    (built / "vintage_audit" / f"report_{tag}.json").write_text((built / "vintage_audit" / "report_v1.json").read_text())
+    with pytest.raises(SystemExit, match="FAILED"):
+        build.cmd_truncation(_args(built, tag=tag))
+    found = _report(built, tag)["tables"]
+    assert found[name]["cuts"]["2018-05-31"]["differences"] > 0
+
+
+def test_a_correction_after_the_cut_hides_the_vendor_copy_it_may_have_changed(built, tmp_path):
+    """The vendor's nine months of 2017 are dated 2018-10-27; the correction of 2019-04-30 may have changed them."""
+    root = tmp_path / "fundamentals"
+    shutil.copytree(built, root)
+    for name in TABLES[2:]:
+        (_tables(root) / f"{name}.parquet").unlink()
+    path = _tables(root) / "vendor_income_latest_vintage.parquet"
+    income = pd.read_parquet(path)
+    income.loc[income["report_period"].eq("2017-09-30"), "net_profit_parent"] *= 0.5
+    income.to_parquet(path)
+    build.cmd_pit(_args(root))
+    build.cmd_features(_args(root))
+    table = pd.read_parquet(_tables(root) / "pit_statements.parquet")
+    rows = table[table["report_period"].eq("2017-09-30") & table["value_vintage"].eq("restated")]
+    assert rows["available_at"].tolist() == [pd.Timestamp("2019-05-01")]
+    (_tables(root) / "truncation_report_v1.json").unlink(missing_ok=True)
+    build.cmd_truncation(_args(root))
+    assert _report(root, "v1")["differences"] == 0
+
+
+def test_a_table_without_rows_before_a_cut_fails_the_check(built):
+    (built / "vintage_audit" / "report_early.json").write_text((built / "vintage_audit" / "report_v1.json").read_text())
+    with pytest.raises(SystemExit, match="no rows"):
+        build.cmd_truncation(_args(built, tag="early", cuts="2017-05-31"))
+
+
+def test_an_existing_table_is_never_overwritten(built):
+    for step, name in ((build.cmd_original, "first_reported_values"), (build.cmd_features, "slow_characteristics")):
+        before = (_tables(built) / f"{name}.parquet").read_bytes()
+        with pytest.raises(SystemExit, match="refusing to overwrite"):
+            step(_args(built))
+        assert (_tables(built) / f"{name}.parquet").read_bytes() == before
+
+
+def test_the_build_does_not_start_with_filings_missing(built, monkeypatch):
+    """Two needed filings of 2018 are in the index and not in the store."""
+    monkeypatch.setattr(build.subprocess, "Popen", lambda *a, **k: pytest.fail("a stage was started"))
+    needed, stored = build.filing_jobs(_args(built))[1].sum(), len(KANGMEI["documents"])
+    assert needed == stored
+    with pytest.raises(SystemExit, match="BLOCKED"):
+        build.cmd_build(_args(built, needed_until="2019-06-30"))
+
+
+def test_nothing_after_the_last_day_reaches_the_characteristics(built, monkeypatch):
+    last, seen = pd.Timestamp("2018-10-31"), {}
+    monkeypatch.setattr(build.fund_c33, "LAST_DAY", last)
+    monkeypatch.setattr(build, "save", lambda *a, **k: None)
+    real = build.slow_characteristics.signal_panel
+
+    def spy(keys, reports, readings, restated=None):
+        seen.update(reports=reports, readings=readings, **({} if restated is None else {"restated": restated}))
+        return real(keys, reports, readings, restated=restated)
+    monkeypatch.setattr(build.slow_characteristics, "signal_panel", spy)
+    build.cmd_features(_args(built))
+    for name in ("reports", "readings", "restated"):
+        assert len(seen[name]) and seen[name]["available_at"].max() <= last, name
+
+
+PRINTED = "4,100,926,148.57"
+GOOD = {"announcement_id": FY2017, "field": "net_profit_parent", "value": "4100926148.57", "printed": PRINTED,
+        "unit": "元", "quote": f"归属于上市公司股东的净利润 {PRINTED}", "note": "read by hand"}
+
+
+def _corrected(root, *rows) -> pd.DataFrame:
+    frame = pd.read_parquet(_tables(root) / "first_reported_values.parquet")
+    build.apply_corrections(frame, pd.DataFrame(rows, dtype=str))
+    return frame.set_index("announcementId").loc[FY2017]
+
+
+def test_a_correction_sets_or_removes_a_reading_and_its_precision(built):
+    row = _corrected(built, {**GOOD, "value": "4100930000", "printed": "410,093", "unit": "万元", "quote": "410,093 万元"})
+    assert (row["net_profit_parent"], row["net_profit_parent_step"]) == (4_100_930_000, 10_000)
+    row = _corrected(built, {**GOOD, "value": "", "printed": "", "unit": "", "quote": "净利润 4,100,92 6,148"})
+    assert pd.isna(row["net_profit_parent"]) and pd.isna(row["net_profit_parent_step"]) and row["total_assets"] > 0
+
+
+@pytest.mark.parametrize("rows,problem", [
+    ([{**GOOD, "announcement_id": "1"}], "unknown announcement"),
+    ([{**GOOD, "field": "goodwill"}], "unknown field"),
+    ([{**GOOD, "value": "4100926148"}], "printed x unit"),
+    ([{**GOOD, "unit": "千元"}], "printed x unit"),
+    ([{**GOOD, "unit": "股"}], "unknown unit"),
+    ([{**GOOD, "value": "4.1bn"}], "not a number"),
+    ([{**GOOD, "quote": "归属于上市公司股东的净利润"}], "does not hold"),
+    ([{**GOOD, "quote": ""}], "no quote or note"),
+    ([{**GOOD, "note": ""}], "no quote or note"),
+    ([GOOD, GOOD], "duplicate"),
+])
+def test_a_correction_that_cannot_be_checked_is_refused(built, rows, problem):
+    with pytest.raises(SystemExit, match=problem):
+        _corrected(built, *rows)
+
+
+def test_corrections_and_a_document_of_another_company_reach_the_tables(built, tmp_path, monkeypatch):
+    path = tmp_path / "corrections.csv"
+    pd.DataFrame([{**GOOD, "value": "4100930000", "printed": "410,093", "unit": "万元", "quote": "410,093 万元"}]
+                 ).to_csv(path, index=False)
+    monkeypatch.setattr(build, "CORRECTIONS", path)
+    kept = {}
+    monkeypatch.setattr(build, "save", lambda frame, *a, **k: kept.update(frame=frame, **k["extra"]))
+    build.cmd_original(_args(built))
+    row = kept["frame"].set_index("announcementId").loc[FY2017]
+    assert row["net_profit_parent"] == 4_100_930_000 and kept["documents_of_another_company"] == []
+    assert (kept["corrections_applied"], kept["corrections_sha256"]) == (1, build.hash_file(path))
+    assert kept["pypdf_versions"] == {"not recorded": 9} and len(kept["reader_sha256"]) == 64
+    # the same document, now seen to be another company's: no value, listed, and no correction of it
+    monkeypatch.setattr(build.disclosures, "of_another_company",
+                        lambda frame, codes: frame["announcementId"].eq(FY2017))
+    with pytest.raises(SystemExit, match="another company"):
+        build.cmd_original(_args(built))
+    path.write_text(HEADER)
+    build.cmd_original(_args(built))
+    row = kept["frame"].set_index("announcementId").loc[FY2017]
+    assert row["quality_status"] == "OTHER_COMPANY" and row[list(build.FIELDS)].isna().all()
+    assert [d["announcementId"] for d in kept["documents_of_another_company"]] == [FY2017]
