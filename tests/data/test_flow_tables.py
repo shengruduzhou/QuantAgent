@@ -116,7 +116,7 @@ def test_a_row_is_dated_by_when_it_was_public():
     margin = normalise(TABLES["margin"], _margin(["000001"], "2024-09-30") + _margin(["600519"], "2024-10-11"), SESSIONS, "now")
     assert margin["available_at"].tolist() == [pd.Timestamp("2024-10-08 09:00"), pd.NaT]       # the holiday lies between
     assert margin["quality_status"].tolist() == ["OK", "UNUSABLE"]                              # its next session is unknown
-    assert set(PROVENANCE) < set(margin)
+    assert set(PROVENANCE) < set(margin) and not [name for name in margin if "repaid" in name]
     notice = {"SECURITY_CODE": "600519", "NOTICE_DATE": "2024-10-05 00:00:00", "START_DATE": "2024-09-02", "END_DATE": "2024-09-27",
               "HOLDER_NAME": "a fund", "DIRECTION": "减持", "CHANGE_NUM": 12.5, "CHANGE_FREE_RATIO": 1.0, "HOLD_RATIO": 5.0,
               "MARKET": "二级市场", "EITIME": "2024-10-04 18:00:00"}

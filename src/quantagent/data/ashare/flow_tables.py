@@ -41,12 +41,15 @@ class Table:
     gaps: tuple[str, ...] = ()         # sessions of which the vendor holds nothing; any other empty session is a failure
 
 
+#: shares of borrowed stock returned: the vendor derives them, and they differ from Shanghai's own figure
+_DROPPED = "short_repaid_shares_of_the_vendor"
+
 TABLES: dict[str, Table] = {
     "margin": Table(
         "RPTA_WEB_RZRQ_GGMX", "DATE", ("SCODE",),
         {"SCODE": "symbol", "DATE": "trade_date", "RZYE": "loan_balance", "RZMRE": "loan_purchases",
          "RZCHE": "loan_repayments", "RQYE": "short_balance", "RQYL": "short_balance_shares",
-         "RQMCL": "short_sales_shares", "RQCHL": "short_repaid_shares"},
+         "RQMCL": "short_sales_shares", "RQCHL": _DROPPED},
         by_session=True,
         gaps=("2012-12-31", "2013-12-31", "2014-06-30", "2014-12-31", "2015-06-30", "2015-12-31", "2016-06-30", "2017-06-30",
               "2019-12-31", "2020-06-30", "2020-12-31", "2021-06-30")),        # asked twice on 2026-12-24
@@ -98,7 +101,7 @@ def normalise(table: Table, rows: list[dict[str, Any]], sessions: pd.DatetimeInd
     frame = pd.DataFrame(rows, columns=list(table.columns))
     for name, factor in table.scale.items():
         frame[name] = pd.to_numeric(frame[name], errors="coerce") * factor
-    frame = frame.rename(columns=table.columns)
+    frame = frame.rename(columns=table.columns).drop(columns=_DROPPED, errors="ignore")
     for name in frame:
         if name in _DATES:
             frame[name] = pd.to_datetime(frame[name].astype("string").str[:19], format="ISO8601", errors="coerce")

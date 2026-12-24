@@ -194,9 +194,9 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   早于此列的认证构建由 `scripts/issue_label_end_dates.py` 从原始日线另发 `label_end_dates.parquet`（只有日期，
   清单绑定源文件哈希，认证文件不改），读取统一走 `label_contract.read_labelled` / `attach_label_ends`。
 
-### 资金流与交易事件表（ALPHA_C33，采集中）
+### 资金流与交易事件表（ALPHA_C33）
 
-`scripts/u0_flow_tables.py` → `runtime/data/u0/flows/`，来源东方财富数据中心，五张表都见到已退市股票，是否齐全尚待逐表逐年核对：融资融券（逐日逐股，次一交易日 09:00 可用）、
+`scripts/u0_flow_tables.py` → `runtime/data/u0/flows/`，来源东方财富数据中心，2012-01-04 → 2025-08-29 已采集，数据门见 ALPHA_C33 §2：融资融券（逐日逐股，次一交易日 09:00 可用）、
 大宗交易、龙虎榜、机构席位（当日 21:00 可用）、大股东增减持（公告日 21:00 可用）。单位为元与股。每次提问的行数与供应商声明的总数一致才保存；
 供应商附带的“之后 N 日涨幅”从不请求。隔离窗内的行不请求。不采集的表：股东户数、股权质押、高管交易（缺已退市股票）、北向持股（只剩最近一季）、
 研报（已退市股票几乎没有）；HiThink 的分单资金流只给近一年且不对外开放（2026-12-24 核对官方文档）。
