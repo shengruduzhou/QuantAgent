@@ -18,7 +18,7 @@ import re
 FIELDS = ("revenue", "net_profit_parent", "operating_cash_flow", "total_assets", "equity_parent")
 FLOW_FIELDS = ("revenue", "net_profit_parent", "operating_cash_flow")
 
-_UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "百万": 1e6, "亿元": 1e8}
+UNITS = {"元": 1.0, "千元": 1e3, "万元": 1e4, "百万元": 1e6, "百万": 1e6, "亿元": 1e8}
 _UNIT_LINE = re.compile(r"(?:单位|币种|货币单位|金额单位)[:：]?[^\n]{0,24}?(百万元|百万|千元|万元|亿元|元)")
 #: units written outside a 单位 line: "(人民币百万元)", "以人民币千元列示", "(千元)"
 _LOOSE_UNIT = re.compile(r"(?:人民币|\()\s*(百万元|百万|千元|万元|亿元)")
@@ -29,10 +29,10 @@ _BARE_UNIT = re.compile(r"(?m)(?<=[\u4e00-\u9fff])(百万元|千元|万元|亿�
 _ASSET_RANGE = (1e7, 1e14)
 _TWO_DECIMAL_CAP = {"revenue": 5e12, "net_profit_parent": 1e11, "operating_cash_flow": 1e11,
                     "total_assets": 5e12, "equity_parent": 5e12}
-_OWNER = r"(?:归属于?|属于|归属)(?:于)?(?:本?(?:上市)?公司|母公司|本行|本集团|本银行|发行人|挂牌公司)?(?:普通股|的)?(?:股东|所有者|权益持有人|股东及其他权益持有者)的?"
+_OWNER = r"(?:归属于?|属于|归属)(?:于)?(?:本?(?:上市)?公司|母公司|本行|本集团|本?银行|发行人|挂牌公司)?(?:普通股|的)?(?:股东|所有者|权益持有人|股东及其他权益持有者)的?"
 _LABELS = {
     "revenue": re.compile(r"(?<![其他业])营业(总)?收入"),
-    "net_profit_parent": re.compile(_OWNER + r"净(?:利润|亏损|收益)"),
+    "net_profit_parent": re.compile(_OWNER + r"净(?:利润|亏损|收益)|(?<![的后])净利润\(归属于母公司(?:普通股)?股东\)"),
     "operating_cash_flow": re.compile(r"(?<!每股)(?<!每股的)经营活动(?:所)?(?:产生|使用|\(使用\)/产生|产生/\(使用\)|产生\(使用\))?的?现金(?:流量)?(?:净流量|净额|流量净额|净流入)?(?:净额)?"),
     "total_assets": re.compile(r"(?<!流动)(?:资产总额|总资产|资产总计)(?!回报|收益|周转|报酬|贡献|净利|\s*[+/])"),
     "equity_parent": re.compile(_OWNER + r"(?:净资产|所有者权益|股东权益|权益)|所有者权益\(或股东权益\)|(?<!归属于母公司)(?<!少数)(?<!负债及)(?<!负债和)(?:所有者权益合计|股东权益合计|股东权益|所有者权益|净资产)(?![收回])"),
@@ -67,7 +67,7 @@ _WORDS = ("(?:同比|大幅|净额(?=增加|减少)|由正转负|由负转正|�
           "|增亏|减亏|亏损|盈利)+")
 _CELL = re.compile(r"(?P<open>\()?(?P<sign>[-－−–])?(?P<number>(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)"
                    r"(?P<percent>\s*[%％])?(?P<close>\))?(?P<after>\s*[%％])?|(?P<gap>~|—+|/)|(?P<dash>[-－−–])")
-_SECTION = re.compile(r"主要(?:会计|财务)(?:数据|指标)|会计数据(?:和|及)财务指标|主要财务会计数据")
+_SECTION = re.compile(r"主要(?:会计|财务)(?:数据|指标)|会计数据(?:和|及)财务指标|主要财务会计数据|财务概要")
 _AMOUNT = re.compile(r"\(?[-－−–]?\d{1,3}(?:[,，]\d{3})+(?:\.\d{1,2})?\)?|\(?[-－−–]?\d+(?:\.\d+)?\)?")
 _CJK = r"\u4e00-\u9fff（）()/、：:"
 
@@ -82,6 +82,7 @@ def normalise_text(text: str) -> str:
     text = re.sub(r"[\u02c9\u00af](?=\s*\d)", "-", text)       # a macron printed as the minus sign
     text = re.sub(r"(?<=\d)[ \t]+(?=\))", "", text)
     text = re.sub(r"(?<=[\u4e00-\u9fff()/])\s*(?=[\u4e00-\u9fff(/])", "", text)
+    text = re.sub(r"\((?:净?亏损|净?流出|损失)[^()]{0,24}\)", "", text)          # (净亏损以"-"号填列)
     # digits split inside a thousands group ("18,936,396,1 55.42", "1,619,957\n,122.63")
     text = re.sub(r"(?<=\d)\s+(?=,\d{3})", "", text)
     text = re.sub(r"(?<=\d,)\s+(?=\d{3}(?!\d))", "", text)
@@ -137,10 +138,10 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                 rest = clean[start + label.end(): start + label.end() + 420]
                 if _equity_rank(label.group(0)) == 1 and _NOT_PARENT_EQUITY.match(rest):
                     continue
-                own = re.match(r"[\s]*\(?(?:人民币)?(百万元|千元|万元|亿元|元)\)?", rest)
+                own = re.match(r"[\s]*\(?(?:人民币)?(百万元|千元|万元|亿元|元)(?:人民币)?\)?", rest)
                 if not own and (unit_match is None or unit_match.start() > label.start()):
                     own = _BARE_UNIT.search(window[: label.start()])    # nearer than a unit line further down
-                scale = _UNITS[own.group(1) if own else unit_name or "元"]
+                scale = UNITS[own.group(1) if own else unit_name or "元"]
                 # the row ends where the next row label starts (3+ consecutive CJK
                 # characters that are not a filler such as 不适用 / 个百分点)
                 body = rest[own.end():] if own and own.string is rest else rest
@@ -154,8 +155,8 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                     # whole numbers: yuan only if no larger unit is named around the table
                     loose = [m.group(1) for m in _LOOSE_UNIT.finditer(window[: label.start()])]
                     if loose and not unit_name:
-                        scale = _UNITS[loose[-1]]
-                        unit_known = len({_UNITS[u] for u in loose}) == 1
+                        scale = UNITS[loose[-1]]
+                        unit_known = len({UNITS[u] for u in loose}) == 1
                     elif loose:
                         unit_known = False
                 if scale > 1 and tokens:       # 千元/百万元 rows: percentages differ in decimals
@@ -166,7 +167,7 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
                     continue
                 stated = bool(own or unit_name or scale > 1)
                 blind = _choose(row, window[: label.start()], field, report_type, scale) if unit_known else None
-                if blind is not None and not _believable_print(row, blind, scale, money[0][1], stated):
+                if blind is not None and not _believable_print(row, blind, scale, money[0][1], stated, field):
                     blind = None
                 found[field] = {
                     "values": [v * scale for v, _ in money],
@@ -179,10 +180,10 @@ def parse_main_table(text: str, report_type: str) -> dict[str, dict]:
             if field not in found and field in _SPLIT_TAIL:
                 split = _split_label_row(window, field)
                 if split:
-                    scale = _UNITS[unit_name or "元"]
+                    scale = UNITS[unit_name or "元"]
                     blind = _choose(split[3], window[: window.find(split[2])], field, report_type, scale)
                     if blind is not None and not _believable_print(split[3], blind, scale, split[0][0][1],
-                                                                   bool(unit_name)):
+                                                                   bool(unit_name), field):
                         blind = None
                     found[field] = {
                         "values": [v * scale for v, _ in split[0]], "decimals": [d for _, d in split[0]],
@@ -223,7 +224,7 @@ _NOT_PARENT_EQUITY = re.compile(r"为?[^\u4e00-\u9fff]*(?:\d\s*元|负债[及和
 
 def _plain_cells(body: str) -> str:
     """A table row without footnote marks, with empty cells and rates given in words as ``~``."""
-    body = re.sub(r"\(注\s*\d*\)|注(?:\s?\d{1,2}(?![\d,.]))?|□|√", " ", body)
+    body = re.sub(r"\[注[^\]]{0,6}\]|\(注\s*\d*\)|注(?:\s?\d{1,2}(?![\d,.]))?|□|√", " ", body)
     body = re.sub(r"^\s*\(\d{1,2}\)(?=[\s|(]*\d)", " ", body)           # 净额(2) 95,026
     body = re.sub(r"\((?:元|万元|百万元|千元|人民币元|人民币)\)", " ", body)
     body = re.sub(r"(?:增加|增长|上升)\s*(?=\d[\d,.]*\s*[%％])", " ", body)
@@ -258,7 +259,7 @@ def _income_statement_revenue(clean: str, report_type: str) -> dict | None:
         money = [(v, d) for v, ok, d in _amounts(row.group(1) + " ") if ok] if row else []
         if money and "第四季度" not in window[: row.start()]:
             unit_match = _UNIT_LINE.search(window[: row.start()])
-            scale = _UNITS[unit_match.group(1) if unit_match else "元"]
+            scale = UNITS[unit_match.group(1) if unit_match else "元"]
             blind = money[0][0] * scale
             if report_type == "q3":
                 # 7-9月 | 上年7-9月 | 1-9月 | 上年1-9月
@@ -286,7 +287,8 @@ def _is_table_row(row: str, report_type: str, amounts: tuple[int, ...], header: 
 _BROKEN_NUMBER = re.compile(r"\d,\d{4,}|,\d{3}\.\d\d,\d{3}\.|\d,\d{1,2}(?!\d)|\.\d+\.\d|\d,(?!\d)|(?:\d[ ,.]+){8}")
 
 
-def _believable_print(row: str, printed: float, scale: float, decimals: int, unit_stated: bool) -> bool:
+def _believable_print(row: str, printed: float, scale: float, decimals: int, unit_stated: bool,
+                      field: str = "revenue") -> bool:
     """False when the digits as printed contradict the unit, or the number was cut in extraction."""
     if _BROKEN_NUMBER.search(row):
         return False                   # "1,131573.46", "4,582,459.040.19", "102,865,826,"
@@ -294,7 +296,7 @@ def _believable_print(row: str, printed: float, scale: float, decimals: int, uni
     if decimals == 0 and not unit_stated and size:
         return False                   # whole numbers without any unit: yuan or thousands
     if 1e3 <= scale < 1e8 and size:    # a percentage, a footnote mark or a year instead of an amount
-        return not (size < 1000 and decimals == 2 or decimals == 0 and (size < 100 or 1990 <= size <= 2035))
+        return field in FLOW_FIELDS and _growth_fits(row, printed) or not (size < 1000 and decimals == 2 or decimals == 0 and (size < 100 or 1990 <= size <= 2035))
     return True
 
 
@@ -306,12 +308,23 @@ def _choose(row: str, header: str, field: str, report_type: str, scale: float) -
     """
     if report_type == "q3" and field in FLOW_FIELDS:
         return _nine_months(row, header, field, scale)
-    if re.search(r"(?<![\d%])[-－−–]\s+\d", row):
-        return None                    # "- 239,330,646": a minus sign, or an empty cell before a figure
+    torn = re.match(r"\s*[-－−–]\s+\d", row)
+    if torn and field in ("revenue", "total_assets"):
+        return None                    # "- 82,041.27": no revenue this year
+    # "- 239,330,646": profit, cash flow and equity are never an empty cell, so the dash is a minus sign
+    row = re.sub(r"(?<![\d%])[-－−–]\s+(?=\d)", "-", row)
     tokens = _amounts(row)
     if not tokens or not (scale > 1 or tokens[0][1]):
         return None                    # an unrecognised leading number: the column order is not known
-    return None if _contradicts(row, tokens[0][0], scale) else tokens[0][0]
+    value = tokens[0][0]
+    return None if _contradicts(row, value, scale) or torn and _growth_fits(row, -value) else value
+
+
+def _growth_fits(row: str, value: float) -> bool:
+    """True when ``value`` in the first cell reproduces a growth rate printed for one of the next two figures."""
+    cells = _tokens(_mend(row))
+    return bool(cells) and any(_growth_agrees((value, *cells[0][1:]), prior, rate) for prior in cells[1:3]
+                               for rate in cells[2:] if prior[0] and rate is not prior and (rate[1] or rate[3]))
 
 
 def _contradicts(row: str, value: float, scale: float) -> bool:

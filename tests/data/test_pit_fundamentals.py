@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import sqlite3
+import time
 import zlib
 from pathlib import Path
 
@@ -79,9 +80,8 @@ def _build(*names: str, with_documents: bool = True, accepted=(), sessions=SESSI
 
 
 def _profit(table, when, period=FY2017, symbol="600518.SH"):
-    known = pit_fundamentals.as_known_at(table, when)
-    row = known[(known["symbol"] == symbol) & (known["report_period"] == period)]
-    return None if row.empty else row["income_net_profit_parent"].iloc[0]
+    row = table[table["symbol"].eq(symbol) & table["report_period"].eq(period) & table["available_at"].le(when)]
+    return None if row.empty else row.sort_values("available_at")["income_net_profit_parent"].iloc[-1]
 
 
 def test_restated_profit_is_never_visible_on_the_original_notice_date():
@@ -220,7 +220,11 @@ FILLER = "\n总资产 11,472,671,426.68 10,372,599,212.97\n归属于上市公司
     (HEAD + "归属于上市公司股东的所有者权益为133,036.87 万元，" + FILLER.replace("归属于上市公司股东的净资产", "每股"),
      "annual", "equity_parent", None),
     # a minus sign detached from its digits is not dropped
-    (HEAD + "归属于上市公司股东的净利润 - 239,330,646.00 12,000,000.00" + FILLER, "annual", "net_profit_parent", None),
+    (HEAD + "归属于上市公司股东的净利润 - 239,330,646.00 12,000,000.00" + FILLER, "annual", "net_profit_parent", -239_330_646.0),
+    # unless the printed growth says that the dash is none
+    (HEAD + "归属于上市公司股东的净利润 - 12,000,000.00 10,000,000.00 20.00%" + FILLER, "annual", "net_profit_parent", None),
+    # and a company can have no revenue at all (688520.SH 2021Q1: the figure is last year's)
+    (HEAD + "营业收入 - 82,041.27 -100.00" + FILLER, "q1", "revenue", None),
     # variance table of a Q3 report: current | prior year, betrayed by its own growth rate
     (HEAD + "本报告期(7-9月) 年初至报告期末(1-9月)\n营业收入 9,227,774,726.16 5,479,998,451.85 68.39%" + FILLER,
      "q3", "revenue", None),
@@ -249,7 +253,7 @@ YUAN = "\n总资产 11,472,671,426.68 10,372,599,212.97\n营业收入 1,084,366,
     # 600800.SH 2014Q1: a macron printed as the minus sign
     (HEAD + "归属于上市公司股东的净利润 \u02c95,063,870.67 4,556,593.03" + YUAN, "q1", "net_profit_parent", -5_063_870.67),
     # 688280.SH 2022Q3: the detached minus belongs to a later column
-    (HEAD + "归属于上市公司股东的净利润 -120,070,144.60 \n-\n301,986,914.12" + YUAN, "annual", "net_profit_parent", None),
+    (HEAD + "归属于上市公司股东的净利润 -120,070,144.60 \n-\n301,986,914.12" + YUAN, "annual", "net_profit_parent", -120_070_144.60),
     # 600808.SH 2015H1: the sign is in the label
     (HEAD + "归属于上市公司股东的净亏损 1,236,592,000.00 730,266,000.00 69.3" + YUAN, "semiannual", "net_profit_parent", None),
     # 600817.SH 2015Q3: a separator lost in extraction
@@ -406,6 +410,44 @@ def test_rows_that_the_growth_rate_and_the_labels_decide(text, kind, field, expe
 def test_units_that_the_rest_of_the_table_contradicts(text, kind, field, expected):
     got = parse_main_table(text, kind).get(field, {}).get("blind")
     assert got == (expected if expected is None else pytest.approx(expected, abs=0.01))
+
+
+@pytest.mark.parametrize("text,kind,field,expected", [
+    # 300166.SZ 2023: a loss whose sign and cents stand on other lines of its narrow column
+    (HEAD + "归属于上市公司股东的净利润 \n- 386,361,434. \n- 361,136,453. \n- 361,207,628. \n-6.96% 301,962,926.86" + YUAN,
+     "annual", "net_profit_parent", -386_361_434.0),
+    # 688244.SH 2024: under 1,000 in 万元, proved by the printed growth; 605255.SH 2024Q1 prints nothing that proves it
+    ("主要会计数据和财务指标 单位：万元 \n归属于上市公司股东的净利润 848.22 3,110.54 -72.73 5,080.64\n总资产 211,472.68 210,372.97\n"
+     "营业收入 108,436.54 101,352.89 6.99\n", "annual", "net_profit_parent", 8_482_200.0),
+    ("主要会计数据和财务指标 单位：万元 \n归属于上市公司股东的净利润 972.92 10.44\n总资产 211,472.68 210,372.97\n"
+     "营业收入 108,436.54 101,352.89 6.99\n", "q1", "net_profit_parent", None),
+    # 000063.SZ 2016Q1, 600871.SH 2019, 000012.SZ 2018Q1, 601328.SH 2019, 601658.SH 2021
+    (HEAD + "归属于上市公司普通股股东的净利润(千元人民币) \n 949,510 818,723 15.97%" + FILLER, "q1", "net_profit_parent", 949_510_000.0),
+    ("主要会计数据和财务指标 单位：千元 \n归属于上市公司股东的\n净利润  （亏损以 “-”号填\n列）  \n914,244 142,056 543.6"
+     "\n总资产 62,069,378 60,904,715 1.9\n营业收入 69,870,147 58,409,078 19.6\n", "annual", "net_profit_parent", 914_244_000.0),
+    (HEAD + "归属于上市公司股东的净利润(元)[注(1)] 159,382,821 170,130,942 -6.32%" + FILLER, "q1", "net_profit_parent", 159_382_821.0),
+    (LOOSE + "净利润（归属于母公司股东）  77,281 73,630  4.96  70,223\n扣除非经常性损益后的净利润\n（归属于母公司股东）\n 76,619 73,281 4.56"
+     "\n资产总额 9,905,600 9,531,171\n", "annual", "net_profit_parent", 77_281e6),
+    (LOOSE + "归属于银行股东的净利润   76,170      64,199  18.65 60,933\n资产总额 12,587,873 11,353,263\n营业收入 318,762 286,202",
+     "annual", "net_profit_parent", 76_170e6),
+])
+def test_layouts_that_left_profits_missing(text, kind, field, expected):
+    cell = parse_main_table(text, kind).get(field)
+    assert (cell and cell["blind"]) == expected
+
+
+def test_wrong_total_assets_void_the_whole_table():
+    """Total assets of 1.1 million yuan: the unit is wrong, and so is every other row of the table."""
+    cells = parse_main_table(HEAD + "营业收入 108,436.54 101,352.89 6.99\n归属于上市公司股东的净利润 84,822.22 51,054.37 66.14\n"
+                             "总资产 1,147,267.14 1,037,259.92\n归属于上市公司股东的净资产 503,133.87 485,204.11\n", "annual")
+    assert len(cells) == 4 and all(cell["blind"] is None for cell in cells.values())
+
+
+def test_the_unit_of_a_table_is_applied():
+    for name, factor in (("千元", 1e3), ("万元", 1e4), ("百万元", 1e6)):
+        cells = parse_main_table(f"主要会计数据和财务指标 单位：{name} \n营业收入 1,084,366 701,352 54.61\n"
+                                 "归属于上市公司股东的净利润 84,822 51,054 66.14\n总资产 11,472,671 10,372,599\n", "annual")
+        assert cells["net_profit_parent"]["blind"] == 84_822 * factor, name
 
 
 def test_matches_uses_the_printed_precision():
@@ -659,6 +701,47 @@ def test_download_stops_when_the_host_refuses(tmp_path, monkeypatch, error, limi
     with pytest.raises(filing_store.HostRefused):
         filing_store.fetch_filings(JOBS, tmp_path / "s.sqlite", threads=2, workers=1)
     assert len(calls) <= limit
+
+
+def test_a_failed_download_is_not_stored(tmp_path, monkeypatch):
+    """Two documents in turn fail; they are errors in the store and are asked for again."""
+    calls = _fake_host(monkeypatch, lambda n: OSError("reset") if n in (2, 3) else PAGE)
+    store = tmp_path / "s.sqlite"
+    first = filing_store.fetch_filings(JOBS[:6], store, threads=1, workers=1)
+    assert (first["stored"], first["failed"]) == (4, 2)
+    assert filing_store.check_store(store) == {"stored": 4, "with_error": 2}
+    assert filing_store.stored_ids(filing_store.open_store(store)) == {i for i, *_ in JOBS[:6]} - {calls[1][1:], calls[2][1:]}
+    filing_store.fetch_filings(JOBS[:6], store, threads=1, workers=1)
+    assert calls[6:] == calls[1:3] and filing_store.check_store(store)["stored"] == 6
+    assert filing_store.extractor_versions(store, [i for i, *_ in JOBS]) == {filing_store.PYPDF_VERSION: 6}
+
+
+@pytest.mark.parametrize("complete,read", [(True, 10), (False, 40)])
+def test_pages_after_the_tenth_are_read_while_a_value_is_missing(monkeypatch, complete, read):
+    import pypdf
+
+    table = (HEAD + "营业收入 1,084,366,546.37 701,352,027.89 54.61\n归属于上市公司股东的净利润 84,822,221.14 51,054,371.20 66.14\n"
+             "经营活动产生的现金流量净额 " + ("14,822,221.14 11,054,371.20" if complete else "14,822,22 11,054,371.20") + FILLER)
+
+    class Page:
+        def __init__(self, number):
+            self.number = number
+
+        def extract_text(self):
+            return table if self.number == 2 else f"page {self.number}"
+
+    monkeypatch.setattr(pypdf, "PdfReader", lambda _: type("Reader", (), {"pages": [Page(i) for i in range(50)]}))
+    text, pages, parsed = filing_store.extract(b"%PDF-1.4", "annual")
+    assert (text.count("\f") + 1, pages) == (read, 50) and parsed["net_profit_parent"]["blind"] == 84_822_221.14
+
+
+def test_html_cleaning_keeps_the_text_and_is_linear():
+    page = "<html><STYLE>p {x}</style><script>if (a<b) {}</script><p>营业收入&nbsp;5</p><td>6</td></html> 1 < 2"
+    assert filing_store._html_text(page.encode()).split() == ["营业收入", "5", "6", "1", "<", "2"]
+    for unclosed in (b"<script>", b"<style ", b"<"):
+        started = time.process_time()
+        filing_store._html_text(b"<p>x</p>" + unclosed * (150_000 // len(unclosed)))
+        assert time.process_time() - started < 1
 
 
 def test_restart_skips_whole_documents_and_a_pause_stops_requests(tmp_path, monkeypatch):
