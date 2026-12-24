@@ -58,8 +58,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 
 - [E1_ECON_C32](research/preregistrations/E1_ECON_C32_preregistration.md)（P1-1 成本后经济检验）：2026-11-27 **FAIL**，
   (a)(b)(c) 均未通过（见 §1 与 EXPERIMENT_LEDGER）⇒ 当时按预注册的**资源分配规则**停止日频量价 long-only 方向，转向基本面/一致预期数据；
-  检验力不足以把它读作“没有 edge”。2026-12-24 按 GOVERNANCE R9 改列为“无法判定，方向开放”：量价因子作为融合的一个来源、
-  用低换手和低跟踪误差的构造再检验，不重跑 E1。
+  检验力不足以把它读作“没有 edge”。裁决仍为 FAIL；项目所有者 2026-12-24 只撤销“停止方向”这一后果（GOVERNANCE R9）：
+  量价因子作为融合的一个来源，用低换手、低跟踪误差的构造再检验，不重跑 E1。
 - [ALPHA_C33](research/preregistrations/ALPHA_C33_preregistration.md)（多来源新因子的发现与融合）：**草案，未登记**，没有计算过任何收益。
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（因子风险模型）：**结束**。C1、C2 均 **REJECTED**
   （结果在预注册 §12、§1 与台账）；C3 已撤回、从未运行。再次尝试须新预注册，并用未见过的证据。
