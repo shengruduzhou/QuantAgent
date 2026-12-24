@@ -1,7 +1,7 @@
 {
  "registration": "D-F7",
- "enabled": false,
- "decision": null,
+ "enabled": true,
+ "decision": "project owner, 2026-12-25, asked whether to restore the lost inputs and recompute all scores of the blinded test: Yes, recompute",
  "sha256": {
   "configs/v89_factor_definitions.json": "7302b95c80608ad9c0567a52d8d91885adba65be8e7dba9cd5042a8600101916",
   "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/ensemble_summary.json": "9cecb626b45f797cc2c7257c4ecbb1f5828528d831ff061270a2df38f78f96a4",
