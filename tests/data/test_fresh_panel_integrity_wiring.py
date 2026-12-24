@@ -255,15 +255,17 @@ def test_scores_made_with_other_inputs_are_kept_when_they_are_replaced(scoring, 
     old.to_parquet(scoring.outputs[which])
     before = [path.read_bytes() for path in scoring.outputs]
     out = scoring.daily.step_score(rescore=True)
-    kept = scoring.outputs[0].parents[1] / out["kept_old_scores"]
+    kept = scoring.outputs[0].parents[1] / out["kept_old_scores"]["folder"]
     assert [(kept / path.name).read_bytes() for path in scoring.outputs] == before and scoring.stored() == [[2], [2]]
+    assert out["kept_old_scores"]["sha256"] == {
+        path.name: hashlib.sha256(content).hexdigest() for path, content in zip(scoring.outputs, before)}
 
 
 def test_a_damaged_file_is_a_failed_run_with_a_record_and_a_rescore_repairs_the_scores(scoring) -> None:
     scoring.daily.step_score()
     scoring.outputs[0].write_text("not a parquet file")
     out = scoring.daily.step_score(rescore=True)
-    kept = scoring.outputs[0].parents[1] / out["kept_old_scores"]
+    kept = scoring.outputs[0].parents[1] / out["kept_old_scores"]["folder"]
     assert (kept / scoring.outputs[0].name).read_text() == "not a parquet file" and scoring.stored() == [[2], [2]]
     for path in (scoring.certificate, scoring.model.parents[1] / "frozen.json"):
         path.write_text("{")
@@ -356,7 +358,8 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     monkeypatch.setattr(daily, "step_update_data", lambda dry: {"status": "OK"})
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "OK", "integrity": {"status": "COMPLETE", "problems": []}})
-    scored = {"status": "FIDELITY_CERT_FAILED", "inputs": "an id", "certificate": "a hash", "certificate_renewed_after": ["x.py"]}
+    scored = {"status": "FIDELITY_CERT_FAILED", "inputs": "an id", "certificate": "a hash", "certificate_renewed_after": ["x.py"],
+              "kept_old_scores": {"folder": "a folder", "sha256": {"a file": "a hash"}}}
     monkeypatch.setattr(daily, "step_score", lambda rescore: scored)
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
@@ -364,6 +367,7 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     record = json.loads((root / "l.jsonl").read_text().strip().splitlines()[-1])
     assert (record["scoring_inputs"], record["fidelity_certificate"], record["certificate_renewed_after"]) == (
         "an id", "a hash", ["x.py"])                    # hashed into the ledger with the day they belong to
+    assert record["kept_old_scores"] == scored["kept_old_scores"]
     assert record["failed_job_count"] == 1 and record["order_generation_status"] == "BLOCKED_UPSTREAM"
     assert record["suspension_evidence_status"] == "SKIPPED_LOCKED"
     assert record["skipped_job_count"] == 1

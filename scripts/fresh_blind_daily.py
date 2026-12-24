@@ -373,20 +373,23 @@ def step_score(rescore: bool = False) -> dict:
     return {"status": "OK", "tail": r.stdout[-200:].strip(), **out}
 
 
-def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> str | None:
-    """Put the ``new`` score files in the place of the ``old`` and return the folder of the old ones.
+def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> dict | None:
+    """Put the ``new`` score files in the place of the ``old`` and return the folder and hashes of the old ones.
 
     They are kept if they were made with other inputs: the final verdict reports the result with them too (D-F7).
     """
-    folder = ROOT / "daily" / "scores_with_other_inputs" / datetime.now().strftime("%Y%m%d_%H%M%S")
+    kept = None
     if keep:
+        folder = ROOT / "daily" / "scores_with_other_inputs" / datetime.now().strftime("%Y%m%d_%H%M%S")
         folder.mkdir(parents=True)
         for path in filter(Path.exists, old):
             shutil.copy2(path, folder)
+        kept = {"folder": folder.relative_to(ROOT).as_posix(),
+                "sha256": {path.name: sha(path.read_bytes()) for path in sorted(folder.iterdir())}}
     # the blend last: the next run goes on after its last session
     for path, fresh in zip(reversed(old), reversed(new), strict=True):
         os.replace(fresh, path)
-    return folder.relative_to(ROOT).as_posix() if keep else None
+    return kept
 
 
 def holdings_in_effect(book: pd.DataFrame, trade_dates: list) -> pd.Series:
@@ -649,6 +652,7 @@ def main() -> int:
         "scoring_inputs": steps["scoring"].get("inputs"),
         "fidelity_certificate": steps["scoring"].get("certificate"),
         "certificate_renewed_after": steps["scoring"].get("certificate_renewed_after"),
+        "kept_old_scores": steps["scoring"].get("kept_old_scores"),
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
         "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},

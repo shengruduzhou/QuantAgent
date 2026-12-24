@@ -145,13 +145,15 @@ def test_an_answer_that_is_damaged_or_contradicts_the_store_changes_nothing(scor
     assert scorer.CSI300.read_bytes() == before
 
 
-def test_an_input_that_most_stocks_lack_stops_the_run(scorer):
-    days = pd.to_datetime(["2026-05-19", "2026-05-20"])
-    frame = pd.DataFrame({"trade_date": days.repeat(4), "a": np.arange(8.0),
-                          "b": [1.0, np.nan, 3, np.nan, np.inf, -np.inf, np.nan, 4]})
-    ranked = scorer.rank_normalize(frame.iloc[:4].copy(), ["a", "b"])
-    assert ranked["b"].tolist() == [0.0, 0.0, 0.5, 0.0]
-    with pytest.raises(SystemExit, match="scoring input missing: on 2026-05-20 fewer than half of the stocks have b$"):
+def test_an_input_that_nearly_every_stock_lacks_stops_the_run(scorer):
+    days = pd.to_datetime(["2024-10-10", "2026-05-20"])
+    frame = pd.DataFrame({"trade_date": days.repeat(25), "a": np.arange(50.0), "b": np.nan})
+    frame.loc[:8, "b"] = np.arange(9.0)         # 36 % of the stocks, as after the rally of 2024-09: no reason to stop
+    frame.loc[25:30, "b"] = np.arange(6.0)      # 24 %
+    frame.loc[31:, "b"] = np.inf
+    ranked = scorer.rank_normalize(frame.iloc[:25].copy(), ["a", "b"])["b"]
+    assert ranked.iloc[:9].tolist() == pytest.approx([rank / 9 - 0.5 for rank in range(1, 10)]) and not ranked.iloc[9:].any()
+    with pytest.raises(SystemExit, match="scoring input missing: on 2026-05-20 fewer than 25% of the stocks have b$"):
         scorer.rank_normalize(frame.copy(), ["a", "b"])
 
 
@@ -279,6 +281,23 @@ def test_a_wrong_input_fails_even_if_the_scores_still_agree(golden, name, spoil,
     assert certificate["passes"] is False and certificate["lowest_inputs"][name] == found
     assert certificate["golden_inputs"] != before
     assert set(certificate["daily_median_spearman"].values()) == {1.0}
+
+
+@pytest.mark.parametrize("name", ["idx_csi300_ret5", "momentum_5d"])
+def test_an_input_that_is_lost_for_some_stocks_of_one_session_fails(golden, name):
+    golden.feats.loc[golden.feats.index[7], name] = np.nan         # one of five stocks; a correlation does not see it
+    certificate = golden.check()
+    assert certificate["passes"] is False and certificate["least_found_inputs"][name] == 0.8
+    assert certificate["lowest_inputs"][name] == 1.0
+
+
+def test_a_value_that_the_training_did_not_have_is_not_missed(golden, scorer):
+    training = pd.read_parquet(scorer.TRAINING_DATA)
+    training.loc[7, "momentum_5d"] = np.nan
+    training.to_parquet(scorer.TRAINING_DATA)
+    golden.feats.loc[golden.feats.index[7], "momentum_5d"] = np.nan
+    certificate = golden.check()
+    assert certificate["passes"] is True and certificate["least_found_inputs"]["momentum_5d"] == 1.0
 
 
 def test_a_stored_run_that_does_not_cover_the_golden_window_is_refused(golden):

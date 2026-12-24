@@ -67,8 +67,11 @@ GOLDEN_SESSIONS = 64
 MIN_FIDELITY = 0.99
 #: The same for each input. The lowest is alpha045 with 0.959: vectorised after the training (EXP-029).
 MIN_INPUT_AGREEMENT = 0.95
-#: Share of a session's stocks that must have an input. The lowest of the golden window is 0.68 (alpha066).
-MIN_INPUT_SHARE = 0.5
+#: The lowest share, over the sessions, of an input's training values for which the scorer must find a value too.
+MIN_INPUT_FOUND = 0.95
+#: Share of a session's stocks that must have an input. A lost input has none. The lowest honest share in the
+#: training data from 2021 on is 0.36: alpha026 and gtja005 on 2024-10-10, undefined for most stocks after a rally.
+MIN_INPUT_SHARE = 0.25
 
 STARTED = time.time()
 
@@ -206,12 +209,12 @@ _NO_CROSS_SECTIONAL_NORM = {
 def rank_normalize(feats: pd.DataFrame, needed: list[str]) -> pd.DataFrame:
     """Per-date percentile rank centred to [-0.5, 0.5]; NaN -> 0 (median).
 
-    A stock may lack a value; an input that most stocks of a session lack is an error.
+    A stock may lack a value; an input that nearly every stock of a session lacks is an error.
     """
     share = feats[needed].apply(np.isfinite).groupby(feats["trade_date"]).mean()
     if (few := share < MIN_INPUT_SHARE).to_numpy().any():
         day = few.index[few.any(axis=1)][0]
-        raise SystemExit(f"scoring input missing: on {day.date()} fewer than half of the stocks have "
+        raise SystemExit(f"scoring input missing: on {day.date()} fewer than {MIN_INPUT_SHARE:.0%} of the stocks have "
                          f"{', '.join(few.columns[few.loc[day]])}")
     normalize_cols = [c for c in needed if c not in _NO_CROSS_SECTIONAL_NORM]
     passthrough = [c for c in needed if c in _NO_CROSS_SECTIONAL_NORM]
@@ -331,19 +334,24 @@ def daily_agreement(scores: pd.DataFrame, stored: pd.DataFrame, column: str) -> 
         lambda day: day[column].corr(day[f"{column}_stored"], method="spearman"), include_groups=False)
 
 
-def input_agreement(feats: pd.DataFrame, stored: pd.DataFrame, inputs: list[str]) -> pd.Series:
-    """Per input, the median over the sessions of the rank correlation with the training value.
+def input_agreement(feats: pd.DataFrame, stored: pd.DataFrame, inputs: list[str]) -> pd.DataFrame:
+    """Per input, how the values of the scorer compare with those of the training.
 
-    For an input that is one number for all stocks, the share of stocks for which it is the same number.
+    ``agreement`` is the median over the sessions of their rank correlation; for an input that is one number
+    for all stocks, the share of stocks for which it is the same number. A correlation leaves out the stocks
+    without a value, so ``found`` is the share of the training values that have one, in the worst session.
     """
     both = stored.merge(feats, on=["symbol", "trade_date"], how="left", suffixes=("_stored", ""))
     days = [day for _, day in both.groupby("trade_date")]
-    def of(day: pd.DataFrame, name: str) -> float:
+    def of(day: pd.DataFrame, name: str) -> tuple[float, float]:
         mine, training = day[name], day[f"{name}_stored"]
+        found = np.isfinite(mine[np.isfinite(training)]).mean()
         if name.startswith("idx_"):
-            return float(((mine - training).abs() < 1e-9).mean())
-        return mine.corr(training, method="spearman")
-    return pd.Series({name: float(np.median([of(day, name) for day in days])) for name in inputs}).sort_values()
+            return float(((mine - training).abs() < 1e-9).mean()), found
+        return mine.corr(training, method="spearman"), found
+    rows = {name: np.array([of(day, name) for day in days]) for name in inputs}
+    return pd.DataFrame({name: (np.median(row[:, 0]), row[:, 1].min()) for name, row in rows.items()},
+                        index=["agreement", "found"]).T.sort_values("agreement")
 
 
 def validate(run_dir: Path, *, warmup_days: int, device: str, allow_network: bool) -> dict:
@@ -365,17 +373,24 @@ def validate(run_dir: Path, *, warmup_days: int, device: str, allow_network: boo
         own = pd.read_parquet(run_dir / sl / "predictions.parquet", columns=[*keys, "alpha_score"], filters=window)
         agreement[sl] = daily_agreement(sleeves[sl], own, "alpha_score")
     medians = {name: round(float(days.median()), 5) for name, days in agreement.items()}
+    def lowest(values: pd.Series, limit: float) -> dict:
+        values = values.sort_values()
+        return {name: None if np.isnan(value) else round(value, 5) for name, value in values.items()
+                if not value >= limit or name in values.index[:5]}
     return {
         "computed": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "golden_window": f"{GOLDEN[0].date()}..{GOLDEN[1].date()} ({GOLDEN_SESSIONS} sessions)",
         "threshold": MIN_FIDELITY,
-        "passes": all(median >= MIN_FIDELITY for median in medians.values()) and bool((by_input >= MIN_INPUT_AGREEMENT).all()),
+        "passes": (all(median >= MIN_FIDELITY for median in medians.values())
+                   and bool((by_input["agreement"] >= MIN_INPUT_AGREEMENT).all())
+                   and bool((by_input["found"] >= MIN_INPUT_FOUND).all())),
         "daily_median_spearman": medians,
         "daily_min_spearman": {name: round(float(days.min()), 5) for name, days in agreement.items()},
         "input_threshold": MIN_INPUT_AGREEMENT,
         "inputs_compared": len(inputs),
-        "lowest_inputs": {name: None if np.isnan(value) else round(value, 5) for name, value in by_input.items()
-                          if not value >= MIN_INPUT_AGREEMENT or name in by_input.index[:5]},
+        "lowest_inputs": lowest(by_input["agreement"], MIN_INPUT_AGREEMENT),
+        "found_threshold": MIN_INPUT_FOUND,
+        "least_found_inputs": lowest(by_input["found"], MIN_INPUT_FOUND),
         # for the record: another value means other prices or index closes in the window, or other code
         "golden_inputs": hashlib.sha256(pd.util.hash_pandas_object(feats, index=False).to_numpy().tobytes()).hexdigest()[:16],
         "run_dir": run_dir.as_posix(),
