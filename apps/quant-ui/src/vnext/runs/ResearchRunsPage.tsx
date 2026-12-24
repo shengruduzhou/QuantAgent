@@ -15,6 +15,7 @@ import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTa
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact, ScrollTable } from "../workbench/parts";
+import { ResearchQuestions } from "./ResearchQuestions";
 import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
 
 type Run = JudgedRun & { id: string };
@@ -171,9 +172,10 @@ export function ResearchRunsPage(): JSX.Element {
       <WorkbenchHeader
         eyebrow="研究结果"
         title="研究运行"
-        description="每次启动策略的过程、结论和证据。结论只来自这次运行自己写出的文件。"
+        description="登记过的研究问题，以及每次启动策略的过程、结论和证据。"
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
+      <ResearchQuestions />
       {missing ? <TruthNotice tone="warning">链接指定的运行 {missing} 不存在。{subject ? `下面是 ${subject.strategyName}。` : ""}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail="正在读取运行记录。" />
         : !runs ? <StateView state="error" title="读不到运行记录" detail={query.error?.message ?? "接口没有返回内容。"} />

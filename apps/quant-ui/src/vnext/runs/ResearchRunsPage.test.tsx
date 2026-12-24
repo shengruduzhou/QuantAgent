@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSummary, JudgedRun, RunComparison, RunResult } from "../../api/types";
+import { REGISTER } from "../../test/register";
 import { JOB, RESULT, RUN, WITHDRAWN_RUN } from "../../test/run";
 import { ResearchRunsPage } from "./ResearchRunsPage";
 
@@ -18,7 +19,7 @@ interface Scenario { runs: JudgedRun[]; result?: Partial<RunResult>; job?: JobSu
 function open({ runs, result, job, comparison, path = "/runs" }: Scenario): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/strategies/runs/compare") ? comparison
+    const data = url.includes("/register") ? REGISTER : url.includes("/strategies/runs/compare") ? comparison
       : url.includes("/strategies/runs/") ? { ...runs.find((run) => url.includes(run.runId)), job: job ?? JOB, result: { ...RESULT, ...result } }
         : runs;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
@@ -111,4 +112,11 @@ test("a link that names a missing run says so instead of silently showing anothe
   open({ runs: [WITHDRAWN_RUN], path: "/runs?run=run_gone" });
   expect(await screen.findByText(/链接指定的运行 run_gone 不存在。/)).toBeInTheDocument();
   expect(screen.getByText("没有可用的运行")).toBeInTheDocument();
+});
+
+test("every registered question is listed with its answer, the open ones as open", async () => {
+  open({ runs: [] });
+  const rows = within(await screen.findByRole("table", { name: "研究问题" })).getAllByRole("row").slice(1);
+  expect(rows[0]).toHaveTextContent("每周选 50 只能不能跑赢等权？收益，E1无法判定数据分不清。docs/research/preregistrations/E1.md");
+  expect(rows[1]).toHaveTextContent("准备中还没有结果");
 });

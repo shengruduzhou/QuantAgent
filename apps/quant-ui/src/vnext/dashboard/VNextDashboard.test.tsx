@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
+import { REGISTER } from "../../test/register";
 import { recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
 
@@ -91,6 +92,39 @@ describe("landing page", () => {
     const deadline = screen.getByRole("region", { name: "硬性截止日" });
     expect(deadline).toHaveTextContent("2026-12-31");
     expect(deadline).toHaveTextContent("还剩 7 个交易日");
+  });
+
+  test("what waits for the owner is on the first page, and an unreadable list is not an empty one", async () => {
+    serve({ "/register": REGISTER });
+    const waiting = await screen.findByText("是否每晚自动抓收盘快照？");
+    const region = screen.getByRole("region", { name: "等你决定" });
+    expect(region).toContainElement(waiting);
+    expect(region).toHaveTextContent("1 项，在对话里答复");
+    expect(region).not.toHaveTextContent("是否启用备用名单？"); // answered already
+    expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标每年比等权组合多赚至少 10 个百分点。");
+    cleanup();
+    serve({ "/register": { ...REGISTER, decisions: { open: [], answered: [] } } });
+    expect(await screen.findByText("目前没有等你决定的事。")).toBeInTheDocument();
+    for (const answer of [{ ...REGISTER, decisions: null }, "down"]) {
+      cleanup();
+      serve({ "/register": answer });
+      expect(await screen.findByText("读不到待决事项。这不代表没有。")).toBeInTheDocument();
+    }
+  });
+
+  test.each([
+    [[{ text: "窗口不完整", raw: "x" }, { text: "S4 还没有重放", raw: "y" }], "还不能揭盲，差 2 个条件。"],
+    [[], "文件能证明的条件都已满足，等待人工裁决。"],
+    [null, "不知道还差哪些条件才能揭盲。"],
+  ])("the blinded test says how far it is from its first read: %#", async (refusals, shown) => {
+    serve({ "/governance/status": { blindTest: { status: "ready", firstRead: { refusals } } } });
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "查看条件" })).toHaveAttribute("href", "/governance");
+  });
+
+  test("an unreadable blinded test is unknown", async () => {
+    serve({ "/governance/status": { blindTest: { status: "unknown", reason: "登记缺失", sourcePath: "x" } } });
+    expect(await screen.findByText("不知道还差哪些条件才能揭盲。")).toBeInTheDocument();
   });
 
   test("withdrawn backtests are counted, never quoted", async () => {

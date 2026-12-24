@@ -37,7 +37,7 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
       ...pipeline,
     },
     datasets: [
-      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日 05:00 自动运行 scripts/catchup_supervisor.sh", coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
+      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh", coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
       { id: "security_master", label: "证券主表", feeds: "股票清单", cadence: "reference", updatedBy: "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network", coveredThrough: "2026-07-26", sessionsBehind: 100, sourcePath: "runtime/master.json", status: "stale", detail: "已有 100 个交易日没有刷新" },
     ],
     deadlines: [

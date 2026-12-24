@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useRegister } from "../../api/register";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
@@ -24,7 +25,8 @@ interface BlindTest {
   nonRoutineAccesses: number | null;
   /** Ledger lines nobody can read: any of them may have recorded an early unblinding. */
   possibleAccesses: number | null;
-  firstRead: { requiredSessions: number | null; panelIntegrity: "ok" | "warning" | "failed" | "unknown"; sourcePath: string };
+  /** `refusals` is null when no current health record says which conditions are open. */
+  firstRead: { requiredSessions: number | null; refusals: Array<{ text: string; raw: string }> | null; checkedAt: string | null; sourcePath: string };
   sourcePath: string;
 }
 
@@ -93,14 +95,19 @@ function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   );
 }
 
-function firstRead({ firstRead: { panelIntegrity, requiredSessions }, ledgerChainValid }: BlindTest): JSX.Element {
+function firstRead({ firstRead: { refusals, requiredSessions, checkedAt }, ledgerChainValid }: BlindTest): JSX.Element {
   const rule = `要求至少 ${requiredSessions ?? "未记录的"} 个交易日，且数据完整。`;
-  const problems = [
-    panelIntegrity === "ok" ? "" : `面板完整性${panelIntegrity === "unknown" ? "未知" : "没有通过"}`,
-    ledgerChainValid ? "" : `账本哈希链${ledgerChainValid === null ? "未知" : "断开"}`,
-  ].filter(Boolean);
-  if (problems.length) return <>还不能<small>{rule}{problems.join("，")}。</small></>;
-  return <>等待人工裁决<small>{rule}面板和账本检查已通过，其余条件由 <code>scripts/fresh_blind_status.py</code> 逐项检查。</small></>;
+  // The chain is checked again after the health record, so it can be broken there and not here.
+  const chain = ledgerChainValid === false ? [{ text: "账本哈希链断开", raw: "ledger_chain_valid: false" }] : [];
+  const open = [...(refusals ?? []), ...chain].filter((row, index, all) => all.findIndex((other) => other.text === row.text) === index);
+  if (open.length) {
+    return (
+      <>还不能<small>{rule}{chinaTime(checkedAt) ?? "未知时间"}检查，{refusals ? `差 ${open.length} 个条件：` : "其余条件未知："}</small>
+        <ul className="reason-list">{open.map((row) => <li key={row.raw} title={row.raw}>{row.text}</li>)}</ul></>
+    );
+  }
+  if (refusals === null) return <>未知<small>{rule}没有当天的健康检查记录，不知道还差哪些条件。</small></>;
+  return <>等待人工裁决<small>{rule}文件能证明的条件都已满足。其余条件由人核对，读取之前先登记。</small></>;
 }
 
 function operatingTest({ dates, decision, reason }: BlindTest["certificate"]): JSX.Element {
@@ -160,6 +167,29 @@ function DatasetPanel({ data }: { data: ResearchDataset | Unknown }): JSX.Elemen
   );
 }
 
+/** Where the blinded test departs from what was frozen, and what the owner settled. */
+function RegisterPanels(): JSX.Element {
+  const register = useRegister();
+  const data = register.data?.data;
+  const missing = register.isPending ? "正在读取。" : "读不到登记，不代表没有。";
+  return (
+    <>
+      <section className="atlas-surface" aria-labelledby="deviations-title">
+        <header className="atlas-surface-header"><h2 id="deviations-title">盲测的偏离</h2><small>在看到任何业绩之前登记</small></header>
+        <div className="atlas-surface-body">
+          {data?.deviations ? <dl className="atlas-facts">{data.deviations.map((item) => <Fact key={item.id} label={item.id}>{item.title}{item.note ? <small>{item.note}</small> : null}</Fact>)}</dl> : <p>{missing}</p>}
+        </div>
+      </section>
+      <section className="atlas-surface" aria-labelledby="answers-title">
+        <header className="atlas-surface-header"><h2 id="answers-title">你已经决定的事</h2></header>
+        <div className="atlas-surface-body">
+          {data?.decisions ? <dl className="atlas-facts">{data.decisions.answered.map((item) => <Fact key={item.id} label={item.answered ?? ""}>{item.question}<small>{item.answer}</small></Fact>)}</dl> : <p>{missing}</p>}
+        </div>
+      </section>
+    </>
+  );
+}
+
 /** What still stands between this system and live trading. */
 export function GovernancePage(): JSX.Element {
   const readiness = useApi<{ cards: ReadinessCard[] }>(["production-readiness"], "/governance/production-readiness");
@@ -169,10 +199,13 @@ export function GovernancePage(): JSX.Element {
     <div className="page institutional-workbench">
       <WorkbenchHeader eyebrow="实盘" title="上线条件" description="每一项都要有自己的运行证据。缺少证据按不满足处理。" />
       <div className="atlas-split">
-        <section className="atlas-surface">
-          {cards?.length ? <ReadinessTable cards={cards} />
-            : <StateView state={readiness.isPending ? "loading" : "error"} title={readiness.isPending ? undefined : "读不到上线条件"} detail={readiness.isPending ? "正在读取上线条件。" : `${readiness.error?.message ?? "接口没有返回内容"}。读不到不代表满足。`} />}
-        </section>
+        <div className="atlas-stack">
+          <section className="atlas-surface">
+            {cards?.length ? <ReadinessTable cards={cards} />
+              : <StateView state={readiness.isPending ? "loading" : "error"} title={readiness.isPending ? undefined : "读不到上线条件"} detail={readiness.isPending ? "正在读取上线条件。" : `${readiness.error?.message ?? "接口没有返回内容"}。读不到不代表满足。`} />}
+          </section>
+          <RegisterPanels />
+        </div>
         <aside className="atlas-stack" aria-label="支撑证据">
           {evidence.data?.data ? <><BlindTestPanel data={evidence.data.data.blindTest} /><DatasetPanel data={evidence.data.data.dataset} /></>
             : <StateView state={evidence.isPending ? "loading" : "error"} title={evidence.isPending ? undefined : "读不到盲测和数据证据"} detail={evidence.error?.message ?? "正在读取证据。"} />}

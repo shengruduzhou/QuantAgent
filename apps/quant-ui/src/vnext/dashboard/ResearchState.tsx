@@ -1,5 +1,6 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
+import { useRegister } from "../../api/register";
 import type { BacktestSummary, ModelSummary, Preregistration, ResultStanding, StandingFields } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
@@ -34,6 +35,7 @@ function verdictText({ verdict, criteria, inconclusive }: Preregistration): stri
 export function ResearchState(): JSX.Element {
   const backtests = useApi<BacktestSummary[]>(["backtests"], "/backtests");
   const models = useApi<ModelSummary[]>(["models"], "/models");
+  const goal = useRegister().data?.data.goal;
   const runs = backtests.data?.data?.filter((run) => !run.isReference);
   const judged = experiments(runs ?? []);
   const passed = runs?.filter((run) => run.standing === "passed").length;
@@ -41,6 +43,7 @@ export function ResearchState(): JSX.Element {
     <section className="atlas-surface" aria-labelledby="research-state-title">
       <header className="atlas-surface-header"><h2 id="research-state-title">研究结论</h2></header>
       <div className="ops-research">
+        {goal ? <p><strong>目标</strong>{goal.text}</p> : null}
         <p>{runs === undefined ? "正在读取回测结论。" : passed ? `${passed} 个回测通过了预先登记的检验。` : "没有策略通过预先登记的检验，目前没有可以上线的策略。"}</p>
         <ScrollTable label="各结论的数量">
           <thead><tr><th scope="col">产物</th>{ORDER.map((standing) => <th scope="col" key={standing} className="num">{STANDING[standing].label}</th>)}</tr></thead>
@@ -52,7 +55,7 @@ export function ResearchState(): JSX.Element {
         {judged.map((item) => (
           <p key={item.sourcePath}><strong>{item.experiment}</strong>{verdictText(item)}<code>{item.sourcePath}</code></p>
         ))}
-        <Link className="ops-link" to="/backtests">查看回测 <ArrowRight size={12} aria-hidden="true" /></Link>
+        <Link className="ops-link" to="/runs">查看全部研究问题 <ArrowRight size={12} aria-hidden="true" /></Link>
       </div>
     </section>
   );

@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import { REGISTER } from "../../test/register";
 import { GovernancePage, type GovernanceStatus } from "./GovernancePage";
 import { readinessState, type ReadinessCard } from "./readiness";
 
@@ -24,7 +25,7 @@ const EVIDENCE = {
     certificate: { decision: "FROZEN_BLIND_PAPER_ACTIVE", reason: null, dates: ["2026-07-21", "2026-07-22", "2026-08-06"], sourcePath: "runtime/paper/fresh_blind/shadow_test_certificate.json" },
     validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07",
     ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0, possibleAccesses: 0,
-    firstRead: { requiredSessions: 120, panelIntegrity: "failed", sourcePath: "configs/preregistered_evals.json" },
+    firstRead: { requiredSessions: 120, refusals: [{ text: "窗口内的数据还不完整", raw: "INCOMPLETE" }, { text: "S4 还不能重放", raw: "S4 cannot be replayed: no certificate" }], checkedAt: "2026-12-22T18:30:00+09:00", sourcePath: "configs/preregistered_evals.json" },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
   },
   dataset: {
@@ -34,10 +35,11 @@ const EVIDENCE = {
   },
 } satisfies GovernanceStatus;
 
-function show(evidence: unknown = EVIDENCE, readiness: { status: number; cards?: ReadinessCard[] } = { status: 200, cards: CARDS }): void {
+function show(evidence: unknown = EVIDENCE, readiness: { status: number; cards?: ReadinessCard[] } = { status: 200, cards: CARDS }, register: unknown = REGISTER): void {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const production = String(url).includes("production-readiness");
-    return new Response(JSON.stringify({ status: "ready", data: production ? { cards: readiness.cards } : evidence, issues: [] }), {
+    const data = production ? { cards: readiness.cards } : String(url).includes("/register") ? register : evidence;
+    return new Response(JSON.stringify({ status: "ready", data, issues: [] }), {
       status: production ? readiness.status : 200, headers: { "Content-Type": "application/json" },
     });
   }));
@@ -68,17 +70,34 @@ test("only a certified state reads as satisfied", () => {
   expect(readinessState(card("x", "CLEAN", [])).tone).toBe("success");
 });
 
-test("incomplete data forbids the first read, and complete data does not grant it", async () => {
+test("every open condition of the first read is listed, and none left does not grant it", async () => {
   show();
-  expect(await fact("首次揭盲")).toMatch(/^还不能.*面板完整性没有通过/);
+  const shown = await fact("首次揭盲");
+  expect(shown).toMatch(/^还不能.*差 2 个条件/);
+  for (const reason of ["窗口内的数据还不完整", "S4 还不能重放"]) expect(shown).toContain(reason);
+  expect(screen.getByText("S4 还不能重放")).toHaveAttribute("title", "S4 cannot be replayed: no certificate");
   expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
+  const read = (refusals: unknown, ledgerChainValid = true): void => {
+    cleanup();
+    show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, ledgerChainValid, firstRead: { ...EVIDENCE.blindTest.firstRead, refusals } } });
+  };
+  read([]);
+  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决.*其余条件由人核对/);
+  read(null);
+  expect(await fact("首次揭盲")).toMatch(/^未知.*不知道还差哪些条件/);
+  read([], false);
+  expect(await fact("首次揭盲")).toMatch(/^还不能.*账本哈希链断开$/);
+  read(null, false);
+  expect(await fact("首次揭盲")).toMatch(/^还不能.*其余条件未知/);
+});
+
+test("deviations and settled questions are shown with their notes, or as unreadable", async () => {
+  show();
+  expect(await fact("D-F3")).toBe("恢复整理期排除项目所有者决定");
+  expect(screen.getByRole("region", { name: "你已经决定的事" })).toHaveTextContent("2026-12-24是否启用备用名单？启用，最多 10 个交易日。");
   cleanup();
-  const complete = { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, panelIntegrity: "ok" } };
-  show({ ...EVIDENCE, blindTest: complete });
-  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决.*其余条件由 scripts\/fresh_blind_status\.py 逐项检查/);
-  cleanup();
-  show({ ...EVIDENCE, blindTest: { ...complete, ledgerChainValid: false } });
-  expect(await fact("首次揭盲")).toMatch(/^还不能.*账本哈希链断开/);
+  show(EVIDENCE, { status: 200, cards: CARDS }, { ...REGISTER, deviations: null, decisions: null });
+  expect(await screen.findAllByText("读不到登记，不代表没有。")).toHaveLength(2);
 });
 
 test.each([

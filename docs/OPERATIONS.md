@@ -56,8 +56,12 @@
 | `overall` | `FAIL` / `WARN` / `OK`，取各检查最差者 |
 | `last_without_failures` | 最近一次 `overall` 不是 FAIL 的日期；从未有过为 `null` |
 | `checks[]` | `id`、`title`、`status`、`since`（当前状态起始日）、`consecutive_failures`、`detail[]`（原因字符串）、`evidence{}`（该检查的测量值） |
-| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；目前只有 `trading_calendar_expiry` |
+| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；`trading_calendar_expiry`，以及深市 ST 登记读不到且后备已启用时的 `st_backup_ends`（后备最后可用的交易日） |
+| `first_read_refusals` | 盲测首次揭盲还差的条件（`fresh_blind_status.py::first_read_refusals`）；`null` = 没能算出来，不是没有 |
 | `blinding` | 固定声明 |
+
+工作台的“等你决定”和“研究问题”读 `configs/register.json`：提出问题、得到答复、登记预注册或得出裁决时，在同一次提交里更新它。
+测试要求每个预注册文件都有一行；盲测的偏离直接读 EXPERIMENT_LEDGER。
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、

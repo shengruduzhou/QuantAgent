@@ -1,0 +1,31 @@
+import type { UseQueryResult } from "@tanstack/react-query";
+import { useApi } from "../hooks/useApi";
+import type { ApiResponse } from "./types";
+
+export interface Decision { id: string; asked: string; question: string; why: string; answered: string | null; answer: string | null; source: string }
+
+export type QuestionStatus = "preparing" | "registered" | "running" | "passed" | "failed" | "inconclusive" | "blocked";
+
+export interface ResearchQuestion {
+  id: string;
+  /** edge = does it earn more than the benchmark; engineering = does a method or data source hold. */
+  kind: "edge" | "engineering";
+  question: string;
+  status: QuestionStatus;
+  result: string | null;
+  registration: string | null;
+}
+
+export interface Deviation { id: string; title: string; note: string }
+
+/** A part the server could not read is null; that is not "none". */
+export interface Register {
+  goal: { since: string; excessPoints: number; aspirationPoints: number; text: string } | null;
+  decisions: { open: Decision[]; answered: Decision[] } | null;
+  questions: ResearchQuestion[] | null;
+  deviations: Deviation[] | null;
+  sourcePath: string;
+  deviationsPath: string;
+}
+
+export const useRegister = (): UseQueryResult<ApiResponse<Register>, Error> => useApi<Register>(["register"], "/register");

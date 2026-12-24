@@ -1,7 +1,6 @@
 import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import { DatasetFreshness, Deadlines } from "./DataTimeliness";
-import { JobsBrief } from "./JobsBrief";
-import { PaperAccountStrip } from "./PaperAccountStrip";
+import { BlindTestBrief, OpenDecisions } from "./OwnerPanels";
 import { PipelineHealthPanel } from "./PipelineHealthPanel";
 import { ResearchState } from "./ResearchState";
 
@@ -15,13 +14,13 @@ export function VNextDashboard(): JSX.Element {
       <PipelineHealthPanel view={operations} />
       <div className="ops-columns">
         <div className="atlas-stack">
+          <OpenDecisions />
           {operations.health ? <DatasetFreshness datasets={operations.health.datasets} /> : null}
           <ResearchState />
         </div>
         <div className="atlas-stack">
           {operations.health ? <Deadlines deadlines={operations.health.deadlines} /> : null}
-          <PaperAccountStrip />
-          <JobsBrief />
+          <BlindTestBrief />
         </div>
       </div>
     </div>
