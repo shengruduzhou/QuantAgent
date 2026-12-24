@@ -8,8 +8,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from quantagent.factors.fields import UNITS  # noqa: E402
+from quantagent.factors.formula import parse, units_of  # noqa: E402
+from quantagent.factors.formula_engine import Engine  # noqa: E402
 from quantagent.factors.search import Verdict  # noqa: E402
-from quantagent.research.alpha_study import accept, null_threshold, ridge_scores  # noqa: E402
+from quantagent.research.alpha_study import BETA, CONTROLS, accept, null_threshold, ridge_scores  # noqa: E402
 
 STOCKS, DAYS = 400, 100
 
@@ -78,3 +81,20 @@ def test_the_ridge_is_the_textbook_one_and_sees_the_training_days_only():
     assert torch.equal(ridge_scores(x, y, train)[1], weights)
     with pytest.raises(ValueError, match="no labelled row"):
         ridge_scores(x, y, torch.zeros(30, dtype=torch.bool))
+
+
+def test_the_controls_are_formulas_and_beta_is_the_regression_slope():
+    for text in CONTROLS:
+        units_of(parse(text), UNITS)
+    g = np.random.default_rng(5)
+    market = g.normal(0, 0.01, (1, 300))
+    stocks = np.array([[0.5], [1.0], [1.6]]) * market + g.normal(0, 0.01, (3, 300))
+    stocks[2, 100] = np.nan
+    fields = {"ret1": torch.tensor(stocks, dtype=torch.float32), "market_ret1": torch.tensor(market, dtype=torch.float32)}
+    engine = Engine(fields, torch.ones(3, 300, dtype=torch.bool), torch.zeros(3, 300, dtype=torch.long), first=260, every=39)
+    got = engine.signals(parse(BETA)).numpy()
+    for day, t in enumerate((260, 299)):
+        for stock in (0, 1):
+            window = slice(t - 249, t + 1)
+            assert got[stock, day] == pytest.approx(np.polyfit(market[0, window], stocks[stock, window], 1)[0], rel=1e-3)
+    assert np.isnan(got[2]).all()                                            # a return is missing in the window

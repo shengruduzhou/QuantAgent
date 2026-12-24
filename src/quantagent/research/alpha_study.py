@@ -14,6 +14,10 @@ from quantagent.factors.formula import parse
 from quantagent.factors.judge import Judge
 from quantagent.factors.search import FIRST_PART, Found, Search
 
+#: sensitivity to the equally weighted market over 250 sessions; a stock without that history has none and is not bought
+BETA = "ts_cov(ret1, market_ret1, 250) / (ts_std(market_ret1, 250) * ts_std(market_ret1, 250))"
+#: what a formula must add to, besides the industries: size, volatility, turnover, beta, margin list
+CONTROLS = ("market_cap", "ts_std(ret1, 60)", "ts_mean(turnover, 20)", BETA, "on_margin_list")
 MOST_ALIKE, MOST_ACCEPTED = 0.7, 20
 LASTING = 0.5                                    # the last part keeps at least this share of the first part's correlation
 
@@ -92,4 +96,4 @@ def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor, penalty:
     return torch.einsum("f,fsd->sd", weights.to(x.dtype), x), weights
 
 
-__all__ = ["Accepted", "accept", "null_threshold", "ridge_scores"]
+__all__ = ["Accepted", "BETA", "CONTROLS", "accept", "null_threshold", "ridge_scores"]
