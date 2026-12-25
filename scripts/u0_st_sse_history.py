@@ -4,7 +4,7 @@
   check    the limits of both registrations -> <second_source>/st35/check.json, and the reader's list when it is drawn
   build    the evidence table, only if every limit holds (A3 read included); --candidate writes a refused one under its name
   notices  a company's notices in a window (short names as printed, titles about warnings, halts, names): for the reader
-  notice   the text of one of them
+  notice   the text of one of them; both ask cninfo only with --allow-network, what was asked before is read without it
 
 Inputs: the tables extracted from the pinned Baostock collection (<second_source>/zsm), Tushare's ST intervals, cninfo's
 notices, the exchange's list of unusual trading. The live panel is changed by u0_second_source.py panel, by the owner only.
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -216,25 +217,40 @@ def cmd_build(args: argparse.Namespace) -> int:
 ABOUT = "风险警示|特别处理|退市|终止上市|暂停上市|恢复上市|停牌|复牌|简称|更名|摘帽|撤销|ST"
 
 
-def _quiet_hours() -> None:
-    now = pd.Timestamp.now(tz="Asia/Tokyo")
-    if now.weekday() < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
-        raise SystemExit("cninfo is left to the daily job between 05:45 and 08:00 JST; try later")
+CNINFO_GAP = 0.5        # seconds before each request: at most two a second
+
+
+def _quiet_hours(now: pd.Timestamp | None = None) -> None:
+    now = pd.Timestamp.now(tz="Asia/Tokyo") if now is None else now
+    if now.weekday() < 5 and "05:45" <= f"{now:%H:%M}" < "08:30":        # the 06:00 ST refresh may run until 08:30
+        raise SystemExit("cninfo is left to the daily job between 05:45 and 08:30 JST; try later")
+
+
+def _may_ask(args: argparse.Namespace) -> None:
+    if not args.allow_network:
+        raise SystemExit("nothing is kept for this, and cninfo is asked only with --allow-network")
+    _quiet_hours()
 
 
 def cmd_notices(args: argparse.Namespace) -> int:
     import u0_st_announcements as st30
 
+    if not (re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", args.symbol)                  # the three words name the cache file
+            and all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) for day in (args.first, args.last))):
+        raise SystemExit("wanted: a symbol such as 600000.SH and two days as YYYY-MM-DD")
     cache = args.root / FOLDER / "reader/cache" / f"{args.symbol}_{args.first}_{args.last}.json"
     if not cache.exists():
-        _quiet_hours()
+        _may_ask(args)
         lists = (base.PIT / "_st_forward/cninfo_stock_lists").glob("*")
         orgs = {r["code"]: r["orgId"] for p in lists for r in json.loads(p.read_text(encoding="utf-8")).get("stockList", [])}
         rows, page, total = [], 1, None
         while total is None or len(rows) < total:
             answer = st30._post({"pageNum": str(page), "pageSize": str(st30.PAGE_SIZE), "column": "szse", "tabName": "fulltext",
-                                 "stock": f"{args.symbol[:6]},{orgs[args.symbol[:6]]}", "seDate": f"{args.first}~{args.last}"}, 0.4)
-            total, got = int(answer.get("totalAnnouncement") or 0), answer.get("announcements") or []
+                                 "stock": f"{args.symbol[:6]},{orgs[args.symbol[:6]]}", "seDate": f"{args.first}~{args.last}"},
+                                CNINFO_GAP)
+            if answer.get("totalAnnouncement") is None:                   # not "0 notices": nothing may be kept
+                raise SystemExit("cninfo answered without totalAnnouncement; run again")
+            total, got = int(answer["totalAnnouncement"]), answer.get("announcements") or []
             rows, page = rows + got, page + 1
             if not got and len(rows) < total:
                 raise SystemExit(f"cninfo returned {len(rows)} of {total} notices; run again")
@@ -254,7 +270,6 @@ def cmd_notices(args: argparse.Namespace) -> int:
 
 def cmd_notice(args: argparse.Namespace) -> int:
     import io
-    import re
     import time
 
     import pypdf
@@ -265,8 +280,8 @@ def cmd_notice(args: argparse.Namespace) -> int:
         raise SystemExit("not the address of a notice as `notices` prints it")
     cache = args.root / FOLDER / "reader/cache" / (args.url.replace("/", "_") + ".txt")
     if not cache.exists():
-        _quiet_hours()
-        time.sleep(0.4)
+        _may_ask(args)
+        time.sleep(CNINFO_GAP)
         answer = requests.get(st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
         answer.raise_for_status()
         text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(answer.content)).pages[:6]) \
@@ -289,10 +304,12 @@ def main() -> int:
     for name in ("symbol", "first", "last"):
         notices.add_argument(name)
     notices.add_argument("--all", action="store_true", help="every title, not only those about warnings, halts and names")
+    notices.add_argument("--allow-network", action="store_true")
     notices.set_defaults(func=cmd_notices)
     notice = sub.add_parser("notice")
     notice.add_argument("url")
     notice.add_argument("--chars", type=int, default=2500)
+    notice.add_argument("--allow-network", action="store_true")
     notice.set_defaults(func=cmd_notice)
     args = parser.parse_args()
     return args.func(args)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import fnmatch
 import hashlib
 import importlib
 import io
 import json
+import re
 import sys
 import tarfile
 import zipfile
@@ -253,6 +255,63 @@ def test_a_missing_bar_without_dated_st_is_refused(command, tmp_path) -> None:
         command.new_panel(_panel(), bars, _evidence(tmp_path, ["600001.SH"]), None, None)
 
 
+def test_a_check_that_compared_nothing_does_not_pass(command, monkeypatch) -> None:
+    table = pd.DataFrame({"symbol": ["600001.SH"], "trade_date": [command.ST_WINDOW[1]], "state": ["TRUE"]})
+    events = pd.DataFrame({"symbol": [], "effective_date": pd.Series(dtype="datetime64[ns]")})
+    register = pd.DataFrame({"symbol": ["600001.SH"], "start_date": ["2026-07-28"], "is_st": [True]})   # no row of the 27th
+    monkeypatch.setattr(command.pd, "read_parquet", lambda *a, **k: register)
+    limit = command.last_day_limit(table, events)
+    assert limit["compared"] == 0 and limit["pass"] is False
+    register["start_date"] = "2026-07-27"
+    limit = command.last_day_limit(table, events)
+    assert limit["compared"] == 1 and limit["pass"] is True
+
+
+def _second_build(command, monkeypatch, root: Path, holes: bool | None, bars: bool | None, factors: bool | None) -> dict:
+    """``build`` on made-up outcomes; returns the manifests it wrote."""
+    for part, outcome in (("holes", holes), ("bars", bars), ("factors", factors)):
+        if outcome is not None:
+            (root / f"check_{part}.json").write_text(json.dumps({"accepted": outcome}))
+    day = pd.Timestamp("2020-03-02")
+    pd.DataFrame([{"symbol": "600001.SH", "trade_date": day, "amount_ref": 1.0, "replaceable": True}]).to_parquet(
+        root / "unmeasured_turnovers.parquet", index=False)
+    pd.DataFrame([{"symbol": "600001.SH", "ex_date": day, "cry": 1.1, "inv": 1.1, "status": "ACCEPTED"}]).to_parquet(
+        root / "later_ex_dates.parquet", index=False)
+    certified = root / "certified.bin"
+    certified.write_bytes(b"panel")
+    monkeypatch.setattr(command, "CERTIFIED", certified)
+    monkeypatch.setattr(command, "missing_bars", lambda *a: (pd.DataFrame([_bar("600001.SH", day)]), {}))
+    assert command.cmd_build(argparse.Namespace(root=root)) == 0
+    return {p.name.removesuffix(".manifest.json"): json.loads(p.read_text()) for p in root.glob("*.manifest.json")}
+
+
+def test_the_bars_of_a_refused_check_are_not_built(command, monkeypatch, tmp_path) -> None:
+    assert "missing_bars" not in _second_build(command, monkeypatch, tmp_path, False, True, True)
+    assert not (tmp_path / "missing_bars.parquet").exists()
+
+
+def test_a_manifest_says_what_its_check_said(command, monkeypatch, tmp_path) -> None:
+    built = _second_build(command, monkeypatch, tmp_path, True, None, False)
+    assert built["missing_bars"]["check"] == "accepted" and built["missing_bars"]["source_boundaries"]
+    assert built["measured_turnover"]["check"] == "not_run" and built["later_factor_steps"]["check"] == "not_accepted"
+
+
+def test_the_certified_panel_must_have_the_very_bar(command, monkeypatch, tmp_path) -> None:
+    day = DAYS[0]
+    hole = {"symbols": ["600001.SH"], "start": str(day.date()), "end": str(day.date()), "rows": 1}
+    command.PIT.mkdir(parents=True)
+    pd.DataFrame({"trade_date": [day], "is_open": [True]}).to_parquet(command.PIT / "trading_calendar.parquet")
+    bar = pd.DataFrame([_bar("600001.SH", day)])
+    monkeypatch.setattr(command, "_inv", lambda *a, **k: bar)
+    monkeypatch.setattr(command, "_minutes", lambda job: bar)
+    monkeypatch.setattr(command, "CERTIFIED", tmp_path / "certified.parquet")
+    bar.to_parquet(command.CERTIFIED, index=False)
+    assert len(command.missing_bars(tmp_path, hole)[0]) == 1
+    bar.assign(close=10.25).to_parquet(command.CERTIFIED, index=False)
+    with pytest.raises(ss.SecondSourceError, match="certified panel"):
+        command.missing_bars(tmp_path, hole)
+
+
 # --- panel --apply on a made-up repository ---
 
 PANEL_CODE = ("catchup_panel_chunked", "backfill_fresh_trailing_symbols", "recompute_limit_flags", "repair_panel_holes")
@@ -330,6 +389,16 @@ def test_apply_writes_the_accepted_files(live) -> None:
     assert added["close"].tolist() == [10.5] and not out["is_st"].any()
 
 
+def test_the_old_panel_stays_under_a_name_the_0800_guard_does_not_prune(live) -> None:
+    old = ss.sha256_file(live.panel)
+    assert live.run() == 0
+    [backup] = [p for p in live.panel.parent.glob("*.parquet") if p != live.panel]
+    assert ss.sha256_file(backup) == old and ss.sha256_file(live.panel) != old
+    pruned = re.search(r"ls -1t \S+/(\S+)", (REPO / "scripts/coverage_guard.sh").read_text())[1]      # it keeps three of these
+    assert pruned.startswith("market_panel.") and not fnmatch.fnmatch(backup.name, pruned)
+    assert json.loads((live.root / "panel_apply.json").read_text())["backup"] == str(backup)
+
+
 @pytest.mark.parametrize("name", ["bars", "evidence"])
 def test_apply_takes_no_file_of_another_content(live, name) -> None:
     """The review's reproductions: bars no check ever saw, and a table that carries an accepted manifest."""
@@ -373,6 +442,33 @@ def test_the_rehearsal_needs_no_decision_and_leaves_the_live_panel(live) -> None
     before = ss.sha256_file(live.panel)
     assert live.run(apply=False) == 0
     assert ss.sha256_file(live.panel) == before and len(pd.read_parquet(live.out)) == len(_panel()) + 1
+
+
+def test_apply_refuses_flags_that_would_change_outside_this_step(live) -> None:
+    panel = pd.read_parquet(live.panel)
+    stale = panel["symbol"].eq("600002.SH") & panel["trade_date"].eq(pd.Timestamp("2026-06-02"))
+    panel.loc[stale, ["is_limit_up", "is_st_provenance"]] = 1.0, "dated_pit_st_evidence"     # a dated row, wrong before
+    panel.to_parquet(live.panel, index=False)
+    live.refused("outside this step")
+    assert live.run(apply=False) == 0
+    assert json.loads((live.root / "panel_rehearsal.json").read_text())["counts"]["flags_changed_outside_this_step"] == 1
+
+
+@pytest.mark.parametrize("close, named", [(10.5, []), (15.0, ["600002.SH 2026-06-03 outside_band"])])
+def test_an_added_bar_whose_flags_are_not_computed_is_named(live, close, named) -> None:
+    pd.DataFrame([_bar("600002.SH", live.day, close=close, high=max(close, 10.5))]).to_parquet(live.bars, index=False)
+    live.register()
+    assert live.run(apply=False) == 0
+    assert json.loads((live.root / "panel_rehearsal.json").read_text())["counts"]["added_rows_flags_not_computed"] == named
+
+
+def test_an_added_first_bar_is_named_too(command, tmp_path) -> None:
+    from recompute_limit_flags import differences
+    day = pd.bdate_range("2026-06-01", periods=4)[0]
+    bars = pd.DataFrame([_bar("600003.SH", day)])
+    none = lambda frame: pd.DataFrame({"symbol": pd.Series(dtype=str), "trade_date": pd.Series(dtype="datetime64[ns]")})
+    counts = command.new_panel(_panel(), bars, _evidence(tmp_path, ["600001.SH", "600003.SH"]), none, differences)[2]
+    assert counts["added_rows_flags_not_computed"] == ["600003.SH 2026-06-01 no_previous_close"]
 
 
 def test_the_registered_evidence_is_the_one_in_the_registration() -> None:
@@ -422,6 +518,77 @@ def test_no_evidence_from_a_refused_check_or_another_table(history, monkeypatch,
     assert _build(history, monkeypatch, tmp_path, _halted_rows(), accepted, registered) == 4
     assert not list((tmp_path / "st35").glob("st_evidence*"))
 
+
+
+def _ask(history, monkeypatch, root: Path, answer, *, allow: bool = True, **change) -> list:
+    """``notices`` with a stand-in for cninfo; returns the requests it got."""
+    import u0_st_announcements as st30
+
+    lists = history.base.PIT / "_st_forward/cninfo_stock_lists"
+    lists.mkdir(parents=True, exist_ok=True)
+    (lists / "sh.json").write_text('{"stockList": [{"code": "600000", "orgId": "o"}]}')
+    calls: list = []
+    monkeypatch.setattr(st30, "_post", lambda payload, sleep: calls.append((payload, sleep)) or answer)
+    asked = {"symbol": "600000.SH", "first": "2020-01-01", "last": "2020-03-01", **change}
+    history.cmd_notices(argparse.Namespace(root=root, all=False, allow_network=allow, **asked))
+    return calls
+
+
+@pytest.mark.parametrize("answer", [{}, {"announcements": None}, {"totalAnnouncement": None}])
+def test_an_answer_without_the_count_is_not_kept_as_no_notices(history, monkeypatch, tmp_path, answer) -> None:
+    monkeypatch.setattr(history, "_quiet_hours", lambda: None)
+    with pytest.raises(SystemExit, match="totalAnnouncement"):
+        _ask(history, monkeypatch, tmp_path, answer)
+    assert not list((tmp_path / "st35").rglob("*.json"))                   # no cache file
+
+
+def test_no_notices_is_an_answer_and_is_read_again_without_the_network(history, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(history, "_quiet_hours", lambda: None)
+    [(_, gap)] = _ask(history, monkeypatch, tmp_path, {"totalAnnouncement": 0, "announcements": None})
+    assert gap >= 0.5                                                      # at most two requests a second
+    assert _ask(history, monkeypatch, tmp_path, {}, allow=False) == []
+
+
+def test_cninfo_is_asked_only_with_the_network_switch(history, monkeypatch, tmp_path) -> None:
+    import requests
+
+    monkeypatch.setattr(history, "_quiet_hours", lambda: None)
+    monkeypatch.setattr(requests, "get", lambda *a, **k: pytest.fail("a request without the switch"))
+    with pytest.raises(SystemExit, match="allow-network"):
+        _ask(history, monkeypatch, tmp_path, {"totalAnnouncement": 0}, allow=False)
+    with pytest.raises(SystemExit, match="allow-network"):
+        history.cmd_notice(argparse.Namespace(root=tmp_path, url="finalpage/2020-01-01/1.PDF", chars=10, allow_network=False))
+    for command_line in (["notices", "600000.SH", "2020-01-01", "2020-03-01"], ["notice", "finalpage/2020-01-01/1.PDF"]):
+        monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), *command_line])
+        with pytest.raises(SystemExit, match="allow-network"):
+            history.main()
+
+
+@pytest.mark.parametrize("change", [{"last": "x/../../../../../../escaped"}, {"first": "2020-01-01/.."}, {"symbol": "600000.SH/.."},
+                                    {"symbol": "../../60"}])
+def test_the_readers_words_do_not_choose_the_file(history, monkeypatch, tmp_path, change) -> None:
+    monkeypatch.setattr(history, "_quiet_hours", lambda: None)
+    with pytest.raises(SystemExit, match="symbol"):
+        _ask(history, monkeypatch, tmp_path / "deep", {"totalAnnouncement": 0}, **change)
+    assert not list(tmp_path.rglob("escaped.json")) and not list((tmp_path / "deep").rglob("*.json"))
+
+
+@pytest.mark.parametrize("when, quiet", [("2026-12-28 05:44", False), ("2026-12-28 05:45", True), ("2026-12-28 08:00", True),
+                                         ("2026-12-28 08:29", True), ("2026-12-28 08:30", False), ("2026-12-26 06:30", False)])
+def test_cninfo_is_left_to_the_daily_job_until_its_deadline(history, when, quiet) -> None:
+    now = pd.Timestamp(when, tz="Asia/Tokyo")                              # 2026-12-26 is a Saturday
+    if quiet:
+        with pytest.raises(SystemExit, match="daily job"):
+            history._quiet_hours(now)
+    else:
+        history._quiet_hours(now)
+
+
+def test_the_readers_command_keeps_the_quiet_hours(history, monkeypatch, tmp_path) -> None:
+    hours = history._quiet_hours
+    monkeypatch.setattr(history, "_quiet_hours", lambda: hours(pd.Timestamp("2026-12-28 06:30", tz="Asia/Tokyo")))
+    with pytest.raises(SystemExit, match="daily job"):
+        _ask(history, monkeypatch, tmp_path, {"totalAnnouncement": 0})
 
 
 def test_a_day_is_not_st_only_where_the_source_has_the_stock_that_day() -> None:
