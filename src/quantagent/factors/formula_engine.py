@@ -77,9 +77,10 @@ class Engine:
             code = self._pick(self.industry, daily)
             known &= code >= 0
             place, size = code.clamp(min=0).long(), int(self.industry.max()) + 1
-            total = torch.zeros(size, x.shape[1], device=x.device).scatter_add_(0, place, torch.where(known, x, 0.0))
-            count = torch.zeros_like(total).scatter_add_(0, place, known.float())
-            return torch.where(known, x - (total / count).gather(0, place), NAN)
+            # the graphics card adds in any order; in double precision that does not show in the result
+            total = torch.zeros(size, x.shape[1], device=x.device, dtype=torch.float64).scatter_add_(0, place, torch.where(known, x, 0.0).double())
+            count = torch.zeros_like(total).scatter_add_(0, place, known.double())
+            return torch.where(known, x - (total / count).float().gather(0, place), NAN)
         n = known.sum(0)
         mean = torch.where(known, x, 0.0).sum(0) / n
         spread = (torch.where(known, x - mean, 0.0).square().sum(0) / (n - 1)).sqrt()
@@ -97,10 +98,12 @@ class Engine:
         xs = [pad(v.expand(max(v.shape[0] for v in xs), -1), (w - 1, 0), value=NAN) for v in xs]
         lost = sum(v.isnan() for v in xs).cumsum(1, dtype=torch.int32)
         complete = self._pick((lost[:, w - 1:] - pad(lost, (1, 0))[:, :-w]) == 0, daily)
-        views = [self._pick(v.nan_to_num().unfold(1, w, 1), daily) for v in xs]
-        step = max(1, self.window_cells // (views[0].shape[1] * w))
-        parts = [_reduce(op, *(v[i:i + step] for v in views)) for i in range(0, views[0].shape[0], step)]
-        return torch.where(complete, torch.cat(parts), NAN)
+        xs = [v.nan_to_num() for v in xs]
+        if op not in ("ts_max", "ts_min", "ts_rank"):
+            return torch.where(complete, _from_sums(op, w, xs, 0 if daily else self.first, 1 if daily else self.every).float(), NAN)
+        view = self._pick(xs[0].unfold(1, w, 1), daily)
+        step = max(1, self.window_cells // (view.shape[1] * w))
+        return torch.where(complete, torch.cat([_order(op, view[i:i + step]) for i in range(0, view.shape[0], step)]), NAN)
 
 
 def _elementwise(op: str, x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
@@ -113,34 +116,62 @@ def _elementwise(op: str, x: torch.Tensor, y: torch.Tensor | None = None) -> tor
     return {"add": torch.add, "sub": torch.sub, "mul": torch.mul}[op](x, y) if y is not None else getattr(torch, op)(x)
 
 
-def _reduce(op: str, x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
-    """One number for each window along the last axis."""
-    w = x.shape[-1]
-    if op == "ts_max" or op == "ts_min":
+def _order(op: str, x: torch.Tensor) -> torch.Tensor:
+    """Largest, smallest, or the place of the last value, for each window along the last axis."""
+    if op != "ts_rank":
         return x.amax(-1) if op == "ts_max" else x.amin(-1)
-    if op == "ts_rank":
-        last = x[..., -1:]
-        return ((x < last).sum(-1) + ((x == last).sum(-1) + 1) / 2) / w
-    if op == "ts_decay":
-        weight = torch.arange(1, w + 1, device=x.device, dtype=x.dtype)
-        return (x * (weight / weight.sum())).sum(-1)
-    total = x.sum(-1)
+    w = x.shape[-1]
+    return (w + 1 - (x - x[..., -1:]).sign_().sum(-1)) / (2 * w)       # ties at their average
+
+
+def _sliding_sum(x: torch.Tensor, w: int, first: int, every: int) -> torch.Tensor:
+    """Sums of ``w`` neighbours in double precision, beginning at ``first, first + every, ...``.
+
+    They are put together from sums of 1, 2, 4, ... neighbours, or groups of ``every``. Nothing is subtracted, so a value
+    that has left the window leaves no trace.
+    """
+    piece = x.double()
+    if w % every:
+        return _sliding_sum(x, w, 0, 1)[:, first::every]
+    if every > 1:
+        piece = piece[:, first:]
+        piece, w = piece[:, :piece.shape[1] // every * every].unflatten(1, (-1, every)).sum(-1), w // every
+    size, total, done = 1, 0.0, 0
+    while True:
+        if w & size:
+            total = total + piece if not done else total[:, :piece.shape[1] - done] + piece[:, done:]
+            done += size
+        if done == w:
+            return total
+        piece = piece[:, :-size] + piece[:, size:]
+        size *= 2
+
+
+def _from_sums(op: str, w: int, xs: list[torch.Tensor], first: int, every: int) -> torch.Tensor:
+    """Mean, sum, weighted mean, deviation, covariance or correlation of each window that ``_sliding_sum`` gives."""
+    def added(z: torch.Tensor) -> torch.Tensor:
+        return _sliding_sum(z, w, first, every)
+
+    x, y = xs[0].double(), xs[-1].double()
+    total = added(x)
     if op in ("ts_sum", "ts_mean"):
         return total if op == "ts_sum" else total / w
-    mean = total / w
-    dx = x - mean[..., None]
-    spread = dx.square().sum(-1)
-    spread = torch.where(spread > w * (1e-6 * mean).square(), spread, 0.0)        # a constant window has no spread
+    if op == "ts_decay":                         # weights 1 to w, the last session the heaviest
+        day = torch.arange(x.shape[1], device=x.device, dtype=torch.float64)
+        return (added(x * day) - (day[first::every][:total.shape[1]] - 1) * total) / (w * (w + 1) / 2)
+
+    def spread(z: torch.Tensor, total: torch.Tensor) -> torch.Tensor:
+        squares = added(z.square()) - total.square() / w
+        return torch.where(squares > w * (1e-6 * total / w).square(), squares, 0.0)      # a constant window has no spread
+
     if op == "ts_std":
-        return (spread / (w - 1)).sqrt()
-    mean = y.sum(-1) / w
-    dy = y - mean[..., None]
-    both = (dx * dy).sum(-1)
+        return (spread(x, total) / (w - 1)).sqrt()
+    other = added(y)
+    both = added(x * y) - total * other / w
     if op == "ts_cov":
         return both / (w - 1)
-    other = dy.square().sum(-1)
-    other = torch.where(other > w * (1e-6 * mean).square(), other, 0.0)
-    return (both / (spread * other).sqrt()).clamp(-1, 1)
+    size = (spread(x, total) * spread(y, other)).sqrt()
+    return torch.where(size > 0, both / size, NAN).clamp(-1, 1)        # rounding noise over 0 would become 1 or -1
 
 
 __all__ = ["Engine", "average_rank"]

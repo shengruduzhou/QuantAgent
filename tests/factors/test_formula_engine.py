@@ -99,6 +99,16 @@ def test_the_future_changes_nothing(data, text):
     torch.testing.assert_close(all_[:, :41], past, rtol=1e-5, atol=1e-5, equal_nan=True)         # a sum in another order
 
 
+def test_signal_days_have_the_values_of_all_days(data):
+    texts = ("ts_mean(turnover, {})", "ts_std(close, {})", "ts_decay(volume, {})", "ts_corr(close, volume, {})", "ts_cov(calm, turnover, {})", "ts_rank(turnover, {})")
+    for text in texts:
+        for w in (4, 5, 7, 20, 60):                              # windows of whole groups of EVERY sessions and others
+            f, e = parse(text.format(w)), engine(data)
+            few, all_ = e._value(f, False), e._value(f, True)[:, FIRST::EVERY]
+            assert few.shape == all_.shape and few.isfinite().any()
+            torch.testing.assert_close(few, all_, rtol=1e-6, atol=1e-7, equal_nan=True)
+
+
 def test_small_pieces_and_a_small_memory_give_the_same(data):
     small = engine(data, cache_bytes=1, window_cells=1)
     for text in FORMULAS:
@@ -127,6 +137,14 @@ def test_ties_share_their_average_rank_and_missing_values_have_none():
     torch.testing.assert_close(average_rank(x), want, equal_nan=True)
 
 
-def test_a_constant_window_has_no_spread(data):
-    e, f = engine(data), parse("turnover / ts_std(volume, 20)")
-    assert e.signals(f)[3, (130 - FIRST) // EVERY].isnan() and e.signals(parse("ts_corr(volume, close, 20)"))[3, (130 - FIRST) // EVERY].isnan()
+def test_a_constant_window_has_no_spread_and_a_small_one_counts(data):
+    held = slice((120 - FIRST) // EVERY + 1, (139 - FIRST) // EVERY + 1)             # windows of 20 inside sessions 100 to 139
+    steady = {**data, "volume": data["volume"].copy()}
+    steady["volume"][3:, 100:140] = np.linspace(0, 1e9 / 3, STOCKS - 3)[:, None]     # every stock at another level, the first at 0
+    e = engine(steady)
+    for text in ("turnover / ts_std(volume, 20)", "ts_corr(volume, close, 20)", "ts_corr(close, volume, 20)", "ts_corr(turnover, volume, 10)"):
+        assert e.signals(parse(text))[3:, held].isnan().all(), text
+    assert (e.signals(parse("ts_std(volume, 20)"))[3:, held] == 0).all()
+    steady["volume"][3:, 100:140] *= 1 + 1e-5 * (-1.0) ** np.arange(40)
+    few = engine(steady).signals(parse("ts_std(volume, 20) / ts_mean(volume, 20)"))[4:, held]
+    torch.testing.assert_close(few, torch.full_like(few, 1e-5 * (20 / 19) ** 0.5), rtol=0.02, atol=0)
