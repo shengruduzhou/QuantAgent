@@ -6,7 +6,7 @@ import type { ApiResponse, CouncilRoster, JobSummary } from "../../api/types";
 import { commandName, isActive, jobProgress, jobStatus } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
 import { accountBlockers, killSwitchView } from "../paper/accountState";
@@ -69,7 +69,7 @@ export function PaperCard(): JSX.Element {
           {blockers.map((blocker) => <p className="ops-body" key={blocker.text}>{blocker.text}</p>)}
         </>
       )}
-      <p className="ops-foot">{t("下单接口自己的账户，与盲测的候选组合无关。")}</p>
+      <p className="ops-foot">{[t("下单接口自己的账户，与盲测的候选组合无关。"), account && !account.marketSourceAttached ? t("接口没有接行情，委托都会被拒绝。") : null].filter(Boolean).join(gap)}</p>
     </Panel>
   );
 }

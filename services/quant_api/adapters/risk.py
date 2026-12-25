@@ -22,6 +22,6 @@ def venue_rules() -> list[dict[str, Any]]:
         ("max_daily_turnover", "当日换手", "当日成交额占权益的比例，逐笔检查，重启不清零。", limits.max_daily_turnover, "fraction"),
         ("max_order_notional", "单笔金额", "一笔委托的金额。", limits.max_order_notional, "cny"),
         ("max_price_deviation", "报价偏离", "限价偏离参考价的比例。", limits.max_price_deviation, "fraction"),
-        ("t_plus_one_and_price_limits", "交易规则", "T+1 可卖数量、涨停不买、跌停不卖、停牌不交易、ST 买入受限。", None, None),
+        ("t_plus_one_and_price_limits", "交易规则", "T+1 可卖数量、涨停不买、跌停不卖、停牌不交易、不买 ST。", None, None),
     ]
     return [dict(zip(("id", "label", "description", "threshold", "unit"), rule)) for rule in rules]

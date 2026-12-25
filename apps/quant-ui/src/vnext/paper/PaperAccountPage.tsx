@@ -49,6 +49,7 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
 /** Holds whatever the account's state is: no page places an order. */
 const ENTRY_CLOSED: Blocker = { text: t("页面上不能下单。"), next: t("这里没有下单按钮，纸面委托只能由程序通过接口提交。要开放，先在和 Claude 的对话里决定。") };
 const PROGRAMS_FREE: Blocker = { text: t("程序可以提交纸面委托。"), next: t("风险引擎已接入，熔断没有触发，账本可写。每一笔仍按下面的限额检查。") };
+const PROGRAMS_REFUSED: Blocker = { text: t("程序提交的委托也都会被拒绝。"), next: t("下单接口没有接行情。没有真实价格就不成交，也不编造价格。要接上，先在和 Claude 的对话里决定。") };
 
 function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const rules = useApi<VenueRule[]>(["risk-rules"], "/risk/rules");
@@ -61,12 +62,13 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const measure = (value: number | null, limit: number | null | undefined, reason: string | undefined): { value: string; detail: string } =>
     value === null ? { value: t("未测量"), detail: reasonText(reason) } : { value: formatPercent(value), detail: against(limit) };
   const blockers = accountBlockers(account);
+  const programs = !account.marketSourceAttached ? [PROGRAMS_REFUSED] : blockers.length ? [] : [PROGRAMS_FREE];
   return (
     <>
       <section className="atlas-surface" data-rail={!blockers.length ? undefined : risk.killSwitch.active || !risk.riskEngineAttached ? "danger" : "warning"} aria-labelledby="paper-orders-title">
         <header className="atlas-surface-header"><h2 id="paper-orders-title">{t("现在能不能下单")}</h2></header>
         <ul className="paper-blockers">
-          {[...blockers, ENTRY_CLOSED, ...(blockers.length ? [] : [PROGRAMS_FREE])].map(({ text, next }) => <li key={text}><strong>{text}</strong><span>{next}</span></li>)}
+          {[...blockers, ENTRY_CLOSED, ...programs].map(({ text, next }) => <li key={text}><strong>{text}</strong><span>{next}</span></li>)}
         </ul>
       </section>
       <WorkbenchMetricStrip metrics={[

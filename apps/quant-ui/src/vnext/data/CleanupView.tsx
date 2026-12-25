@@ -9,7 +9,7 @@ import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
 import { Fact, Path } from "../workbench/parts";
-import { t, tx } from "../../i18n";
+import { t } from "../../i18n";
 
 const CONFIRMATION = "DELETE";
 
@@ -66,7 +66,10 @@ export function CleanupView(): JSX.Element {
             <>
               <ul className="issue-list">{candidates.map((item) => (
                 <li key={item.id}>
-                  <label className="atlas-check">{tx("{0}{1}{2} 个文件，{3}", <input type="checkbox" checked={chosen.includes(item.id)} onChange={(event) => setChosen(event.target.checked ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))} />, <strong>{item.label}</strong>, formatNumber(item.fileCount, 0), formatBytes(item.sizeBytes))}</label>
+                  <label className="atlas-check">
+                    <input type="checkbox" checked={chosen.includes(item.id)} onChange={(event) => setChosen(event.target.checked ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))} />
+                    <span><strong>{item.label}</strong> {t("{0} 个文件，{1}", formatNumber(item.fileCount, 0), formatBytes(item.sizeBytes))}</span>
+                  </label>
                   <p>{item.reason}</p>
                   <p><Path>{item.directory}</Path></p>
                 </li>

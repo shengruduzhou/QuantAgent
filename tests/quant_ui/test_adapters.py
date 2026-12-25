@@ -126,6 +126,7 @@ def test_a_research_event_table_is_not_a_backtest_and_its_rows_are_not_trades(qu
 def test_risk_rules_are_the_limits_the_paper_venue_enforces() -> None:
     """Round-29 R8: the UI used to show V6RiskLimits/KillSwitchLimits (5% / 15% /
     3%), config no order path reads, while the venue enforced its own RiskLimits."""
+    from quantagent.paper.broker import BrokerConfig
     from quantagent.paper.risk import RiskLimits
 
     rules = {item["id"]: item for item in venue_rules()}
@@ -136,6 +137,8 @@ def test_risk_rules_are_the_limits_the_paper_venue_enforces() -> None:
     assert rules["max_daily_loss"]["threshold"] == enforced.max_daily_loss_fraction
     # It halts buys for one session; the page used to claim a manual unlock.
     assert "下一个交易日恢复" in rules["max_daily_loss"]["description"]
+    # The venue refuses every buy of an ST stock; "restricted" was too weak a word.
+    assert BrokerConfig().allow_st_buy is False and "不买 ST" in rules["t_plus_one_and_price_limits"]["description"]
 
 
 def test_runtime_cleanup_does_not_mark_new_qa_captures_as_stale(quant_ui_settings) -> None:

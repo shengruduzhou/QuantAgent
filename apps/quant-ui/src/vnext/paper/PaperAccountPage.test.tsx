@@ -59,6 +59,13 @@ describe("the account", () => {
     expect(within(limits).getByRole("row", { name: /单笔金额 .*逐笔检查 200,000 元 —/ })).toBeInTheDocument();
   });
 
+  test("without a price source, programs are refused too, and the page does not say that they may trade", async () => {
+    open(paperAccount({ marketSourceAttached: false }));
+    expect(await screen.findByRole("region", { name: "现在能不能下单" })).toHaveTextContent("页面上不能下单。");
+    expect(orders()).toHaveTextContent("程序提交的委托也都会被拒绝。下单接口没有接行情。");
+    expect(orders()).not.toHaveTextContent("程序可以提交纸面委托");
+  });
+
   test("a tripped switch leads with its reason, its time and how to clear it", async () => {
     open(paperAccount({}, {
       drawdownFromPeak: 0.231,

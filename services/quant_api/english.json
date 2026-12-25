@@ -32,7 +32,7 @@
  "SPA 检验 p 值 {0}，上限 {1}": "SPA test p-value {0}, limit {1}",
  "ST 名单还没有覆盖要补的交易日或股票。为避免写入错误数据，行情没有更新。": "The ST list does not yet cover the days or stocks to be caught up. Prices were not updated, to avoid writing wrong data.",
  "ST 证据": "ST evidence",
- "T+1 可卖数量、涨停不买、跌停不卖、停牌不交易、ST 买入受限。": "T+1 sellable quantity, no buying at limit up, no selling at limit down, no trading when halted, restricted buying of ST stocks.",
+ "T+1 可卖数量、涨停不买、跌停不卖、停牌不交易、不买 ST。": "T+1 sellable quantity, no buying at limit up, no selling at limit down, no trading when halted, no buying of ST stocks.",
  "acceptance_report.json 的 gates 为空": "gates in acceptance_report.json is empty",
  "runtime 里没有这个文件。": "This file is not in runtime.",
  "{0} {1} 个百分点": "{0} {1} pp",

@@ -107,6 +107,8 @@ export interface PaperAccount {
   initialCash: number;
   mode: PaperOperatingMode;
   writable: boolean;
+  /** Without a price source the interface refuses every order. */
+  marketSourceAttached: boolean;
   accountIdentity: PaperAccountIdentity;
   riskState: PaperRiskState;
 }
