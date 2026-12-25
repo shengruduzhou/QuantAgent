@@ -40,13 +40,16 @@ class Engine:
         self._cache: OrderedDict[tuple[str, bool], torch.Tensor] = OrderedDict()
         self._held = 0
 
+    def at_signals(self, x: torch.Tensor) -> torch.Tensor:
+        return x[:, self.first::self.every]
+
     def signals(self, formula: Formula) -> torch.Tensor:
         """Stocks x signals; missing outside the universe."""
         x = self._value(formula, False).expand(self.universe.shape[0], -1)
-        return torch.where(self._pick(self.universe, False), x, NAN)
+        return torch.where(self.at_signals(self.universe), x, NAN)
 
     def _pick(self, x: torch.Tensor, daily: bool) -> torch.Tensor:
-        return x if daily else x[:, self.first::self.every]
+        return x if daily else self.at_signals(x)
 
     def _value(self, f: Formula, daily: bool) -> torch.Tensor:
         if not f.args:
@@ -130,11 +133,10 @@ def _sliding_sum(x: torch.Tensor, w: int, first: int, every: int) -> torch.Tenso
     They are put together from sums of 1, 2, 4, ... neighbours, or groups of ``every``. Nothing is subtracted, so a value
     that has left the window leaves no trace.
     """
-    piece = x.double()
     if w % every:
         return _sliding_sum(x, w, 0, 1)[:, first::every]
+    piece = x[:, first:].double()
     if every > 1:
-        piece = piece[:, first:]
         piece, w = piece[:, :piece.shape[1] // every * every].unflatten(1, (-1, every)).sum(-1), w // every
     size, total, done = 1, 0.0, 0
     while True:

@@ -38,7 +38,8 @@ class Accepted:
     last: float
 
 
-def accept(searches: Sequence[Found], search: Search, judge: Judge, library: torch.Tensor, above: float) -> tuple[list[Accepted], dict[str, int]]:
+def accept(searches: Sequence[Found], search: Search, judge: Judge, library: torch.Tensor, above: float, *,
+           most: int = MOST_ACCEPTED) -> tuple[list[Accepted], dict[str, int]]:
     """The formulas that pass every rule, best first, and how many each rule has turned away.
 
     ``library`` holds centred ranks as features x stocks x signal days, 0 where missing.
@@ -51,6 +52,8 @@ def accept(searches: Sequence[Found], search: Search, judge: Judge, library: tor
     taken: list[Accepted] = []
     known = _unit(library)
     for text in sorted(score, key=lambda t: (-score[t], t)):
+        if len(taken) == most:
+            break
         if score[text] <= above:                 # sorted: all that follow are no better
             turned_away["not above the null"] = sum(1 for v in score.values() if v <= above)
             break
@@ -67,8 +70,6 @@ def accept(searches: Sequence[Found], search: Search, judge: Judge, library: tor
             continue
         taken.append(Accepted(text, direction, score[text], first, last))
         known = torch.cat([known, mine])
-        if len(taken) == MOST_ACCEPTED:
-            break
     return taken, turned_away
 
 

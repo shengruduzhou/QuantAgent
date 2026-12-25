@@ -34,10 +34,10 @@ def data():
     return out
 
 
-def engine(data, sessions=SESSIONS, **options):
+def engine(data, sessions=SESSIONS, every=EVERY, **options):
     fields = {k: torch.tensor(v[:, :sessions], dtype=torch.float32) for k, v in data.items()}
     industry = torch.arange(STOCKS)[:, None].expand(-1, sessions) % 3
-    return Engine(fields, torch.ones(STOCKS, sessions, dtype=torch.bool), industry, first=FIRST, every=EVERY, **options)
+    return Engine(fields, torch.ones(STOCKS, sessions, dtype=torch.bool), industry, first=FIRST, every=every, **options)
 
 
 class Plain(reference.Expr):
@@ -103,10 +103,11 @@ def test_signal_days_have_the_values_of_all_days(data):
     texts = ("ts_mean(turnover, {})", "ts_std(close, {})", "ts_decay(volume, {})", "ts_corr(close, volume, {})", "ts_cov(calm, turnover, {})", "ts_rank(turnover, {})")
     for text in texts:
         for w in (4, 5, 7, 20, 60):                              # windows of whole groups of EVERY sessions and others
-            f, e = parse(text.format(w)), engine(data)
-            few, all_ = e._value(f, False), e._value(f, True)[:, FIRST::EVERY]
-            assert few.shape == all_.shape and few.isfinite().any()
-            torch.testing.assert_close(few, all_, rtol=1e-6, atol=1e-7, equal_nan=True)
+            for every in (EVERY, 1):
+                f, e = parse(text.format(w)), engine(data, every=every)
+                few, all_ = e._value(f, False), e._value(f, True)[:, FIRST::every]
+                assert few.shape == all_.shape and few.isfinite().any()
+                torch.testing.assert_close(few, all_, rtol=1e-6, atol=1e-7, equal_nan=True)
 
 
 def test_small_pieces_and_a_small_memory_give_the_same(data):
