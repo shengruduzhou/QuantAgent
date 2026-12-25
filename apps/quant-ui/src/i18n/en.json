@@ -267,6 +267,7 @@
  "也可以从左侧打开别的页面。": "You can also open another page from the left.",
  "买入": "Buy",
  "买入全部被拒：没有行业归属表，算不出一个行业占多少。": "All buys are rejected: without the industry table, the share of an industry cannot be worked out.",
+ "买卖合计占净值，按工作日平均（含节假日）": "Buys and sells over NAV, average per weekday, holidays included",
  "交易": "Trading",
  "交易所给风险股票加的特别标记（风险警示）。本系统不买已知是 ST 的股票；回测里状态未知的仍可能买到。": "Special treatment: the exchange's warning mark on risky stocks. This system does not buy stocks known to be ST; a backtest may still buy those of unknown status.",
  "交易日": "Trading days",
@@ -1147,7 +1148,6 @@
  "每个智能体都是写在代码里的固定规则，只读运行留下的文件，不使用语言模型。每条裁决都写明依据的数字。": "Each agent is a fixed rule in the code. It reads only the files a run left behind and uses no language model. Every verdict names the numbers it rests on.",
  "每个都计入试验次数": "Each one counts as a trial",
  "每个问题都先登记标准再看结果。没有通过的也留在表里。": "Every question has its criteria registered before results are seen. Those that did not pass stay in the table too.",
- "每天买卖合计占净值": "Buys and sells per day over NAV",
  "每天的平均收益除以它的波动，再换算成一年。没有按试验次数校正，试得越多越容易碰出高值。": "Mean daily return divided by its volatility, annualized. Not corrected for the number of trials: the more you try, the easier it is to hit a high value.",
  "每折评估 20 个交易日。": "Each fold evaluates 20 trading days.",
  "每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。": "The mean of daily rank IC divided by its volatility; the farther from 0, the more stable.",
@@ -1606,6 +1606,7 @@
  "读取年报": "Load annual reports",
  "读数": "Readings",
  "读数时注意": "Note when reading",
+ "读数有误": "Reading is wrong",
  "财务": "Financials",
  "财务数据目录": "Financial data folder",
  "账户": "Account",
@@ -1778,5 +1779,6 @@
  "，{0}{1}": ", {0}{1}",
  "，用到 {0} 的价格": ", using prices through {0}",
  "：{0}": ": {0}",
- "；": "; "
+ "；": "; ",
+ "；† 读数要重新评估": "; † reading must be redone"
 }

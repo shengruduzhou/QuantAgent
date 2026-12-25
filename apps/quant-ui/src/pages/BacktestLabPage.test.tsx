@@ -132,7 +132,7 @@ test("the basis says what the data could not know, and how large a comparison bo
   const basis = await screen.findByRole("region", { name: "口径" });
   expect(basis).toHaveTextContent("持仓数每个信号日的名单平均 4,649 只，最少 3,571，最多 5,417");
   expect(basis).toHaveTextContent(`认证面板，ST 证据不全${gap}。`);
-  expect(screen.getByText("日均换手", { selector: ".iw-metric *" }).closest(".iw-metric")).toHaveTextContent("每天买卖合计占净值");
+  expect(screen.getByText("日均换手", { selector: ".iw-metric *" }).closest(".iw-metric")).toHaveTextContent("买卖合计占净值，按工作日平均（含节假日）");
 });
 
 test("the chart compares with the control that decides", async () => {

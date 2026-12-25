@@ -136,7 +136,7 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
           { label: t("年化收益"), value: formatPercent(run.annualReturn), detail: t("总收益 {0}", formatPercent(run.totalReturn)) },
           { label: t("最大回撤"), value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },
           { label: "Sharpe", value: formatNumber(run.sharpe), detail: t("年化，未按试验次数校正") },
-          { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || (withdrawn || run.turnover === null ? undefined : t("每天买卖合计占净值")) },
+          { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || (withdrawn || run.turnover === null ? undefined : t("买卖合计占净值，按工作日平均（含节假日）")) },
           { label: t("总成本（元）"), value: run.totalCost === null ? t("未记录") : formatNumber(run.totalCost, 0), detail: run.slippageCost === null ? undefined : t("其中滑点 {0}", formatNumber(run.slippageCost, 0)) },
         ]} />
       </div>

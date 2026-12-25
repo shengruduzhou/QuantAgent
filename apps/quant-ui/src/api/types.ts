@@ -512,7 +512,7 @@ export interface Factor {
   falls: string[];
   codeLocation: string | null;
   state: FactorState;
-  /** Why it could not be computed. */
+  /** Why it could not be computed, or what is wrong with its reading. */
   note: string | null;
   rankIc: number | null;
   icir: number | null;

@@ -511,7 +511,9 @@
   "formula": "-(low - close) * open ** 5 / ((low - high) * close ** 5)",
   "zh": "收盘价在当日振幅里的位置，乘以开盘价与收盘价之比的 5 次方，取负",
   "en": "Minus the close's position in the day's range, times open over close to the fifth power.",
-  "rises": {},
+  "rises": {
+   "open / close": ["开盘价与收盘价之比", "open over close"]
+  },
   "falls": {
    "(close - low) / (high - low)": ["收盘价在当日振幅里的位置", "close's position in the day's range"]
   }

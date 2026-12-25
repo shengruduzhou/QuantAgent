@@ -186,3 +186,13 @@ test("a run on other data is hidden until asked for", async () => {
   expect(await screen.findByRole("note")).toHaveTextContent("输入不是当前认证的面板");
   expect(screen.getByRole("region", { name: "候选因子" })).toHaveAttribute("data-withdrawn", "true");
 });
+
+test("a reading that is known to be wrong is marked in the list and explained beside it", async () => {
+  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0201, icir: 0.2, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
+  open({ library: { ...LIBRARY, factors: [...LIBRARY.factors, wrong] }, path: "/factors?factor=alpha042" });
+  const list = await screen.findByRole("region", { name: "因子列表" });
+  expect(within(list).getByText("0.0201 †")).toBeInTheDocument();
+  expect(within(list).getByText("0.0673")).toBeInTheDocument();
+  expect(within(list).getByText(/† 读数要重新评估/)).toBeInTheDocument();
+  expect(screen.getByRole("complementary", { name: "选中的因子" })).toHaveTextContent("均价没有复权，要重新评估。");
+});

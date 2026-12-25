@@ -36,8 +36,10 @@ _PLACEHOLDER = "[placeholder]"
 _CAVEATS = (
     "这是初筛，不是入选：没有扣成本，没有检验衰减和容量，也没有去掉互相重复的因子。",
     "很多因子一起比较，没有按试验次数校正，排在最前面的读数会偏高。",
-    "评估文件没有写明因子值是用哪份数据算的。",
+    "标 † 的因子用到成交均价（VWAP），读数是用算错的均价得出的（未复权的均价配复权价格），不代表这里写的定义，要重新评估。",
 )
+#: The factor files kept beside the panel r29 have an average price on the traded scale next to adjusted prices (docs/DATA.md).
+_WRONG_AVERAGE_PRICE = "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表上面的定义，要重新评估。"
 
 
 class FactorAdapter:
@@ -268,7 +270,7 @@ def _with_reading(formula: dict[str, Any], readings: dict[str, dict[str, Any]]) 
     if formula["missingInput"]:
         return {**base, "state": "not_computable", "note": "公式要用行业分类或市值，还没有接入"}
     if base["rankIc"] is not None:
-        return {**base, "state": "measured"}
+        return {**base, "state": "measured", "note": _WRONG_AVERAGE_PRICE if "vwap" in (formula["formula"] or "") else None}
     if reading:
         return {**base, "state": "not_computable", "note": "评估过，但没有一天凑够 20 只有值的股票"}
     return {**base, "state": "unmeasured"}

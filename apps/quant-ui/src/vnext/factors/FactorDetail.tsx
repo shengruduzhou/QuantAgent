@@ -74,6 +74,7 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
           {factor.formula ? <Fact label={t("公式")}><code>{factor.formula}</code></Fact> : null}
           {factor.state === "measured" ? (
             <>
+              {factor.note ? <Fact label={t("读数有误")}>{factor.note}</Fact> : null}
               <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>
               <Fact label="ICIR">{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
               <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
