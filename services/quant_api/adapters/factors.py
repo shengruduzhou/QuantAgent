@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from quantagent.research.trial_ledger import FAMILY_RDAGENT_FACTOR, LEDGER_FILENAME, TrialLedger, TrialLedgerCorruption
 from services.quant_api.adapters.certified_panel import read_certified_panel
-from services.quant_api.adapters.utils import read_csv_rows, read_json
+from services.quant_api.adapters.utils import minus, read_csv_rows, read_json
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative, safe_project_path
 from services.quant_api.language import factor_notes
 
@@ -289,7 +289,7 @@ def _candidate(row: dict[str, Any]) -> dict[str, Any]:
     for pattern, text in _REASONS:
         if match := re.search(pattern, last):
             values = [value if (number := _number(value)) is None else number for value in match.groups()]
-            reason = text.format(*values)
+            reason = minus(text.format(*values))
             break
     return {
         "name": row.get("factor_name"),

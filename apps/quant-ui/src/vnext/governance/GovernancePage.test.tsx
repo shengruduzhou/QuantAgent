@@ -66,7 +66,7 @@ test("the worst condition comes first, with its reasons in plain words", async (
   expect(rows.map((row) => row.textContent?.slice(0, 5))).toEqual(["可信的模型", "逐单风控没", "券商对账没"]);
   expect(within(rows[0]).getByText("不满足")).toBeInTheDocument();
   expect(within(rows[0]).getByText("过拟合概率（PBO）0.886，上限 0.25")).toBeInTheDocument();
-  expect(within(rows[0]).getByText("优越性检验（SPA）p 值没有记录，上限 0.05")).toBeInTheDocument();
+  expect(within(rows[0]).getByText("优越性检验（SPA）的 p 值没有记录，上限 0.05")).toBeInTheDocument();
   expect(within(rows[0]).getByText("a_rule_added_later:7")).toBeInTheDocument(); // an unknown rule is never dropped
   expect(within(rows[2]).getByText("没有证据")).toBeInTheDocument();
 });
@@ -88,7 +88,7 @@ test("every condition of the first read is listed with its value, the open ones 
     "已满足窗口里有足够的交易日有 151 个，要求 120 个",
   ]);
   expect(within(region).getAllByRole("listitem")[0]).toHaveAttribute("title", "the panel integrity of the last run is INCOMPLETE");
-  expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
+  expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所和沪市没有带日期的 ST 证据");
   cleanup();
   const conditions = EVIDENCE.blindTest.firstRead.conditions.map((condition) => ({ ...condition, state: "met" as const }));
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, conditions } } });

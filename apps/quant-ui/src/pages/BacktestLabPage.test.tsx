@@ -15,7 +15,7 @@ const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standi
 const control = backtest("control", { name: "cycle32_e1/run1/r0", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
   name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 -6.90 到 +10.63" }] },
+  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -116,13 +116,13 @@ test("the verdict leads: its words, the interval against 0 and the goal, and the
   await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10"));
   expect(verdict).toHaveTextContent(`未通过，无法判定${QUESTION}比等权对照每年 +2.26 个百分点，95% 区间 −6.90 到 +10.63。区间包含 0：数据无法判定有没有超额，不等于证明了没有。`);
   expect(within(verdict).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-    "没达到超额下限高于 0+2.26 个百分点，95% 区间 -6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);
+    "没达到超额下限高于 0+2.26 个百分点，95% 区间 −6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);
   // Above the tiles, and the excess is the first of them.
   const strip = screen.getByLabelText("决策指标");
   expect(verdict.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(strip).getAllByRole("article")[0]).toHaveTextContent("比等权对照每年多（百分点）+2.26对照 14.54%，裁决以它为准");
   expect(within(strip).getAllByRole("article")[0]).toHaveAttribute("data-lead", "true");
-  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("E1_ECON_C32runtime/reports/e1/verdict.json"); // codes are for the audit
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent(`要回答的问题${QUESTION}E1_ECON_C32 runtime/reports/e1/verdict.json`); // codes are for the audit
   expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。含当天买不到的股票");
 });
 

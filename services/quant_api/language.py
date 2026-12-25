@@ -17,6 +17,8 @@ ENGLISH = Path(__file__).with_name("english.json")
 FACTOR_NOTES = Path(__file__).with_name("factor_notes.json")
 CHINESE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")
 _HOLE = re.compile(r"\{(\d+)(?::([^|{}]*)\|([^{}]*))?\}")
+#: What stands before a value that begins a sentence, a line or a quotation.
+_BEGINS = re.compile(r"(?:^|[.!?\n]|\")\s*$")
 #: What names a thing, and what somebody typed into a form: a page sends it back as it got it, so it is never translated.
 #: What a page shows in the reader's language is called label or title.
 AS_THEY_ARE = frozenset({"id", "name", "path", "strategyName", "draft", "logTail"})
@@ -47,23 +49,29 @@ def _book() -> tuple[dict[str, str], list[tuple[str, re.Pattern[str], str, list[
 
 
 def _fill(english: str, values: dict[int, str]) -> str:
+    """The English text with its values, which are still in Chinese here."""
     def value(hole: re.Match[str]) -> str:
         found = values.get(int(hole.group(1)), "")
-        return found if hole.group(2) is None else hole.group(2) if found == "1" else hole.group(3)
+        if hole.group(2) is not None:
+            return hole.group(2) if found == "1" else hole.group(3)
+        return translate(found) if _BEGINS.search(english[:hole.start()]) else _within(found)
 
     return _HOLE.sub(value, english)
 
 
 @lru_cache(maxsize=1)
 def _names() -> frozenset[str]:
-    """Words the book writes with a capital in the middle of a sentence, and those it only starts with."""
-    return frozenset({"Shenwan", "Sina", "Tencent"}.union(*(re.findall(r"(?<=[a-z,)] )[A-Z][a-z]+", english) for english in _book()[0].values())))
+    """Words the book writes with a capital in the middle of a sentence and nowhere without one, and those it only starts with."""
+    book = "\n".join(_book()[0].values())
+    small = set(re.findall(r"\b[a-z]+", book))
+    return frozenset({"Bollinger", "Guotai", "Sharpe", "Shenwan", "Sina", "Tencent", "Wilder"} | {word for word in re.findall(r"(?<=[a-z,)] )[A-Z][a-z]+", book) if word.lower() not in small})
 
 
-def _inside(part: str) -> str:
-    """A text that goes on after a comma does not start with a capital letter."""
-    first = re.match(r"[A-Z][a-z]+", part)
-    return part if first is None or first[0] in _names() else part[0].lower() + part[1:]
+def _within(text: str) -> str:
+    """The English version for the middle of a sentence, which does not start with a capital letter."""
+    english = translate(text)
+    first = re.match(r"[A-Z][a-z]+(?![A-Za-z])|A(?= )", english)
+    return english if english == text or first is None or first[0] in _names() else english[0].lower() + english[1:]
 
 
 @lru_cache(maxsize=20_000)
@@ -76,15 +84,14 @@ def translate(text: str) -> str:
         return words[text]
     for fixed, pattern, english, holes in patterns:
         if fixed in text and (match := pattern.fullmatch(text)):
-            return _fill(english, dict(zip(holes, map(translate, match.groups()))))
+            return _fill(english, dict(zip(holes, match.groups())))
     if inner := re.fullmatch(r"(.+?)\s*（([^（）]+)）", text, re.DOTALL):
-        return f"{translate(inner[1])} ({translate(inner[2])})"
+        return f"{translate(inner[1])} ({_within(inner[2])})"
     for chinese, english in _BREAKS:
         if chinese in text.rstrip(chinese):
-            parts = [translate(part) for part in text.split(chinese) if part.strip()]
-            if english == ", ":
-                parts[1:] = map(_inside, parts[1:])
-            return english.join(parts) + (english.rstrip() if text.endswith(chinese) else "")
+            first, *others = [part for part in text.split(chinese) if part.strip()]
+            goes_on = _within if english in {", ", "; ", ": "} else translate
+            return english.join([translate(first), *map(goes_on, others)]) + (english.rstrip() if text.endswith(chinese) else "")
         if text.endswith(chinese):
             return translate(text.rstrip(chinese)) + english.rstrip()
     words_apart = " ".join(map(translate, text.split(" "))) if " " in text else text

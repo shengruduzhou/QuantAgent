@@ -68,7 +68,7 @@ function History({ jobs }: { jobs: JobSummary[] }): JSX.Element | null {
         columns={[
           { header: t("操作"), cell: ({ commandId }) => commandName(commandId) },
           { header: t("状态"), short: true, cell: (job) => <JobChip job={job} /> },
-          { header: t("时间"), short: true, cell: ({ createdAt }) => chinaTime(createdAt) ?? t("未知") },
+          { header: t("北京时间"), short: true, cell: ({ createdAt }) => chinaTime(createdAt) ?? t("未知") },
           { header: t("结果"), cell: (job) => { const path = resultPath(job); return path ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><code>{path}</code></Link> : t("没有"); } },
         ]}
       />

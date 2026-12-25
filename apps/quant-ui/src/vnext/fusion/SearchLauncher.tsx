@@ -60,7 +60,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
             <NumberField label={t("每次换仓的成本（bps）")} value={draft.costBps} min={1} max={500} hint={t("一买一卖合计。按标准费率，2023-08-28 之前约 {0}，之后约 {1}", options.roundTripCostBps, options.roundTripCostBpsNow)} onCommit={(costBps) => change({ costBps })} />
           </div>
           <label className="atlas-check">
-            {tx("{0}加上遗传算法。只在训练段拟合，耗时大约翻倍", <input type="checkbox" checked={draft.genetic} onChange={(event) => change({ genetic: event.target.checked })} />)}</label>
+            {tx("{0}加上遗传算法。只在训练段拟合，会更慢，慢多少没有测过", <input type="checkbox" checked={draft.genetic} onChange={(event) => change({ genetic: event.target.checked })} />)}</label>
         </div>
       </section>
       <aside className="atlas-stack">

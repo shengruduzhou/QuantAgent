@@ -47,13 +47,13 @@ export function StrategyForm({ draft, defaults, available, onChange }: {
         <TextField label={t("研究假设")} wide rows={2} value={draft.hypothesis} placeholder={t("为什么这个信号应该有效，在什么市场里有效")} onCommit={(hypothesis) => onChange({ hypothesis })} />
         <TextField label={t("放弃条件")} wide rows={2} value={draft.invalidationCriteria} placeholder={t("看到什么结果就停止，不再调参")} onCommit={(invalidationCriteria) => onChange({ invalidationCriteria })} />
         <SelectField
-          label={t("方案")} value={draft.researchPreset}
+          label={t("预设方案")} value={draft.researchPreset}
           hint={t("单票不超过 {0}，换手不超过 {1}，回撤超过 {2} 即不通过。", formatPercent(draft.maxWeightPerName, 0), formatPercent(draft.maxTurnover, 0), formatPercent(draft.riskLimits.maxDrawdown, 0))}
           options={[...PRESETS.map(({ id, label }) => [id, label] as const), ...(draft.researchPreset === "custom" ? [["custom", t("自定义")] as const] : [])]}
           onChange={(preset) => onChange({ ...PRESETS.find(({ id }) => id === preset)?.values, researchPreset: preset })}
         />
-        <SelectField label={t("因子")} value={draft.factorLibrary} options={FACTORS} onChange={(factorLibrary) => onChange({ factorLibrary })} />
-        <SelectField label={t("模型")} value={draft.model} options={MODELS} onChange={(model) => onChange({ model, requireGpu: model === "ft_transformer" })} />
+        <SelectField label={t("因子库")} value={draft.factorLibrary} options={FACTORS} onChange={(factorLibrary) => onChange({ factorLibrary })} />
+        <SelectField label={t("模型种类")} value={draft.model} options={MODELS} onChange={(model) => onChange({ model, requireGpu: model === "ft_transformer" })} />
         <fieldset className="atlas-field">
           <legend>{t("预测周期（交易日）")}</legend>
           <div className="atlas-row">

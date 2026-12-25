@@ -1,5 +1,5 @@
 import { describeReason, type PaperAccount, type PaperRiskState } from "../../api/paperAccount";
-import { chinaTime } from "../../utils/format";
+import { beijingTime } from "../../utils/format";
 import { t } from "../../i18n";
 
 export interface KillSwitchView {
@@ -21,7 +21,7 @@ export function killSwitchView(risk: PaperRiskState | undefined): KillSwitchView
     return {
       label: t("熔断已触发（{0}）", kill.scope === "PORTFOLIO" ? t("整个账户") : kill.scope ?? t("范围未知")),
       tone: "danger",
-      detail: t("{0}，{1} 触发。{2}", kill.reason ?? t("没有记录原因"), chinaTime(kill.triggeredAt) ?? t("时间未记录"), kill.reduceOnly ? t("只能减仓：买入被拒，卖出放行。") : t("范围内的委托全部被拒。")),
+      detail: t("{0}，{1} 触发。{2}", kill.reason ?? t("没有记录原因"), beijingTime(kill.triggeredAt) ?? t("时间未记录"), kill.reduceOnly ? t("只能减仓：买入被拒，卖出放行。") : t("范围内的委托全部被拒。")),
     };
   }
   if (!risk.riskEngineAttached) return { label: t("熔断未接入"), tone: "danger", detail: t("风险引擎没有接入，回撤和亏损从不评估。") };

@@ -44,7 +44,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
               const repair = repairFor(issue, draft, defaults);
               return (
                 <li key={`${issue.code}-${issue.title}`} data-severity={issue.severity}>
-                  <strong>{issue.severity === "blocking" ? "" : t("注意：")}{issue.title}</strong>
+                  <strong>{issue.title}</strong>{issue.severity === "blocking" ? null : <> <span className="atlas-chip" data-tone="warning">{t("只是提醒")}</span></>}
                   <p>{issue.detail}</p>
                   {repair ? <button type="button" className="atlas-action" onClick={() => onChange(repair.change)}>{repair.label}</button> : null}
                 </li>

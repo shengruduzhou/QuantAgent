@@ -122,7 +122,7 @@ test("an answer about the previous draft does not allow a launch", async () => {
     if (String(input).includes("/validate")) await new Promise<void>((resolve) => { release = resolve; });
     return answered?.(input, init) as Promise<Response>;
   });
-  fireEvent.change(screen.getByLabelText("因子"), { target: { value: "basic" } });
+  fireEvent.change(screen.getByLabelText("因子库"), { target: { value: "basic" } });
   expect(await screen.findByRole("heading", { name: "正在检查" })).toBeInTheDocument();
   expect(approval()).toBeDisabled();
   release();

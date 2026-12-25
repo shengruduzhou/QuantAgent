@@ -127,7 +127,7 @@ test("an override shows both verdicts, who decided, and stays on record", async 
   expect(await screen.findByText("人工改判：否决 → 保留意见")).toBeInTheDocument();
   const log = screen.getByRole("region", { name: "改判记录" });
   expect(log).toHaveTextContent("改判为保留意见（已失效）");
-  expect(log).toHaveTextContent("研究员甲，2026-12-06 09:00：下游回测会重新检查集中度。");
+  expect(log).toHaveTextContent("研究员甲，2026-12-06 09:00（北京时间）：下游回测会重新检查集中度。");
 });
 
 test("an override needs an author and a real reason, and posts its exact scope", async () => {

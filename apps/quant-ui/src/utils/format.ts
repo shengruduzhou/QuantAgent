@@ -1,7 +1,16 @@
 import { locale, t } from "../i18n";
+
+/** Next to a figure, a hyphen is too short to be seen as a minus sign. */
+const minus = (figure: string): string => figure.replace("-", "−");
+
+/** A difference shows its direction, and one that rounds to nothing shows none: +2.26, −6.90, 0.00. */
+export function signed(value: number, digits = 2): string {
+  return minus(new Intl.NumberFormat(locale, { signDisplay: "exceptZero", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value));
+}
+
 export function formatPercent(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return `${(value * 100).toFixed(digits)}%`;
+  return `${minus((value * 100).toFixed(digits))}%`;
 }
 
 export function formatNumber(
@@ -9,24 +18,18 @@ export function formatNumber(
   digits = 2,
 ): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat(locale, {
-    maximumFractionDigits: digits,
-    minimumFractionDigits: digits,
-  }).format(value);
+  return minus(new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value));
 }
 
 export function formatCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat(locale, {
-    notation: "compact",
-    maximumFractionDigits: 2,
-  }).format(value);
+  return minus(new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 2 }).format(value));
 }
 
 /** A large amount in a few characters, always with two decimals: 1.01T, 1.01万亿. */
 export function formatAmount(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) return t("暂无");
-  return new Intl.NumberFormat(locale, { notation: "compact", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+  return minus(new Intl.NumberFormat(locale, { notation: "compact", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value));
 }
 
 export function formatBytes(value: number | null | undefined): string {
@@ -41,10 +44,16 @@ export function formatBytes(value: number | null | undefined): string {
   return `${size.toFixed(unit > 1 ? 2 : 0)} ${units[unit]}`;
 }
 
-/** "2026-12-22 18:30" on the exchange's clock, whatever clock the browser runs on. */
-export function chinaTime(iso: string | null | undefined): string | null {
-  const date = new Date(iso ?? Number.NaN);
+/** "2026-12-22 18:30" on the exchange's clock, whatever clock the browser runs on. A column of these says 北京时间 in its header. */
+export function chinaTime(at: string | number | null | undefined): string | null {
+  const date = new Date(at ?? Number.NaN);
   return Number.isNaN(date.getTime()) ? null : date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
+}
+
+/** The same where it stands alone or in a sentence: the reader's own clock may show another hour. */
+export function beijingTime(at: string | number | null | undefined): string | null {
+  const time = chinaTime(at);
+  return time && t("{0}（北京时间）", time);
 }
 
 /** 95 → "1 分 35 秒"; 4000 → "1 小时 7 分". */

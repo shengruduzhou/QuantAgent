@@ -6,6 +6,7 @@ import { useVNextChartPalette } from "../vnext/theme";
 import { EChart } from "./EChart";
 import { tooltipLines } from "./tooltip";
 import { locale, t } from "../i18n";
+import { formatPercent, signed } from "../utils/format";
 
 interface EquityChartProps {
   points: EquityPoint[];
@@ -19,13 +20,12 @@ const compact = new Intl.NumberFormat(locale, { notation: "compact", maximumFrac
 
 /** Drawdown is stored as a negative fraction (-0.0609); read it as a percent. */
 export function formatDrawdownAxis(value: number): string {
-  if (!Number.isFinite(value)) return "";
-  return `${(value * 100).toFixed(Math.abs(value) < 0.1 && value !== 0 ? 1 : 0)}%`;
+  return Number.isFinite(value) ? formatPercent(value, Math.abs(value) < 0.1 && value !== 0 ? 1 : 0) : "";
 }
 
 const known = (value: number | null | undefined, format: (value: number) => string): string => (typeof value === "number" && Number.isFinite(value) ? format(value) : t("未测量"));
 const yuan = (value: number): string => t("{0} 元", value.toLocaleString(locale, { maximumFractionDigits: 0 }));
-const percent = (value: number): string => `${value > 0 ? "+" : ""}${(value * 100).toFixed(2)}%`;
+const percent = (value: number): string => `${signed(value * 100)}%`;
 
 /** Net value, the lead over the comparison and the drawdown, one above the other on one time axis. */
 export function EquityChart({ points, against = t("参考基准"), withdrawn = false }: EquityChartProps): JSX.Element {

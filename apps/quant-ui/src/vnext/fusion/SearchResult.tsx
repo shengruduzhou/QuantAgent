@@ -8,7 +8,7 @@ import { StateView } from "../../components/StateView";
 import { tooltipLines } from "../../components/tooltip";
 import { useApi } from "../../hooks/useApi";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
-import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, formatNumber, formatPercent } from "../../utils/format";
 import { CheckTable } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
 import { useVNextChartPalette } from "../theme";
@@ -34,7 +34,7 @@ function Verdict({ search }: { search: FusionSearchDetail }): JSX.Element {
             <Fact label={t("评估区间")}>{search.evaluation ? t("{0} 至 {1}", search.evaluation.start, search.evaluation.end) : t("没有记录")}</Fact>
             <Fact label={t("持有周期")}>{tx("{0} 个交易日{1}", count(search.horizonDays), <small>{t("每期持仓 {0} 只，每次换仓成本 {1} bps", count(search.topK), count(search.transactionCostBps))}</small>)}</Fact>
             <Fact label={t("首选标准")}>{Object.entries(search.preference).map(([key, weight]) => `${PREFERENCE[key] ?? key} ${formatPercent(weight, 0)}`).join(t("，")) || t("没有记录")}<small>{t("只在前沿方案里排序，不影响谁进入前沿")}</small></Fact>
-            <Fact label={t("生成时间")}>{chinaTime(search.generatedAt) ?? t("未知")}</Fact>
+            <Fact label={t("生成时间")}>{beijingTime(search.generatedAt) ?? t("未知")}</Fact>
           </dl>
           <Link className="ops-link" to={`/council?run=${search.id}`}>{tx("查看议事会审查 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
           <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(search.path)}`}>{tx("打开产物文件 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>

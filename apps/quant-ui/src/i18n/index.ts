@@ -21,6 +21,8 @@ function stored(): Language {
 
 export const language: Language = stored();
 export const locale = language === "en" ? "en-US" : "zh-CN";
+/** Stands between two sentences; Chinese puts nothing there. */
+export const gap = language === "en" ? " " : "";
 if (typeof document !== "undefined") document.documentElement.lang = locale;
 
 export function setLanguage(next: Language): void {

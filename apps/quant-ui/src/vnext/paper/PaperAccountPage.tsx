@@ -3,13 +3,13 @@ import { StateView } from "../../components/StateView";
 import type { PaperAccount } from "../../api/paperAccount";
 import { useApi } from "../../hooks/useApi";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
-import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, formatNumber, formatPercent } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { ExecutionEvidence } from "./ExecutionEvidence";
 import { VenueRuleTable } from "./VenueRuleTable";
 import { accountBlockers, killSwitchView, reasonText, type Blocker } from "./accountState";
-import { buildVenueRuleRows, sessionLoss, type VenueRule } from "./venueRules";
+import { buildVenueRuleRows, checkName, sessionLoss, type VenueRule } from "./venueRules";
 import { t, tx } from "../../i18n";
 
 function Unmeasured({ reason, label = t("未记录") }: { reason: string | undefined; label?: string }): JSX.Element {
@@ -25,10 +25,10 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
         <header className="atlas-surface-header"><h2>{t("账户身份")}</h2></header>
         <div className="atlas-surface-body">
           <dl className="atlas-facts">
-            <div><dt>{t("组合")}</dt><dd><code>{identity.portfolioId}</code></dd></div>
+            <div><dt>{t("账户")}</dt><dd>{tx("下单接口自己的模拟账户{0}", <small>{tx("代号 {0}", <code>{identity.portfolioId}</code>)}</small>)}</dd></div>
             <div><dt>{t("初始资金")}</dt><dd>{tx("{0} 元{1}", formatNumber(identity.initialCash, 0), <small>{identity.accountInstanceId ? t("来自账户身份文件") : t("来自进程配置")}</small>)}</dd></div>
-            <div><dt>{t("账户实例")}</dt><dd>{identity.accountInstanceId ? <code>{identity.accountInstanceId}</code> : <Unmeasured reason={identity.reasons.accountInstanceId} />}</dd></div>
-            {identity.identitySha256 ? <div><dt>{t("身份哈希")}</dt><dd><code>{identity.identitySha256}</code></dd></div> : null}
+            <div><dt>{t("账户编号")}</dt><dd>{identity.accountInstanceId ? <code>{identity.accountInstanceId}</code> : <Unmeasured reason={identity.reasons.accountInstanceId} />}</dd></div>
+            {identity.identitySha256 ? <div><dt>{t("身份文件校验码")}</dt><dd><code>{identity.identitySha256}</code></dd></div> : null}
           </dl>
         </div>
       </section>
@@ -36,8 +36,8 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
         <header className="atlas-surface-header"><h2>{t("最近一次组合检查")}</h2></header>
         <div className="atlas-surface-body">
           <dl className="atlas-facts">
-            <div><dt>{t("结果")}</dt><dd>{check ? <>{check.approved ? t("通过") : t("未通过")}<small>{chinaTime(check.decided_at)}</small></> : <Unmeasured label={t("没有运行过")} reason={risk.reasons.lastPortfolioCheck} />}</dd></div>
-            {check?.failed_checks.length ? <div><dt>{t("未过项")}</dt><dd><code>{check.failed_checks.join(t("、"))}</code></dd></div> : null}
+            <div><dt>{t("结果")}</dt><dd>{check ? <>{check.approved ? t("通过") : t("未通过")}<small>{beijingTime(check.decided_at)}</small></> : <Unmeasured label={t("没有运行过")} reason={risk.reasons.lastPortfolioCheck} />}</dd></div>
+            {check?.failed_checks.length ? <div><dt>{t("未过项")}</dt><dd>{check.failed_checks.map(checkName).join(t("、"))}</dd></div> : null}
             <div><dt>{t("估值行情")}</dt><dd>{t("{0} 只股票有价格", risk.valuationMarks.count)}</dd></div>
           </dl>
         </div>

@@ -12,7 +12,7 @@ const TASKS: Array<[string, string, string]> = [
   [t("发起一次研究"), "/strategy", t("填写参数、通过预检后提交。训练和回测在后台运行。")],
   [t("一次研究的结果"), "/runs", t("运行进度、失败原因、闸门判定和产物都在这里。")],
   [t("研究问题问到哪一步了"), "/runs", t("每个问题都先登记标准再看结果。没有通过的也留在表里。")],
-  [t("盲测什么时候能揭盲"), "/governance", t("“首次揭盲”逐条列出还差的条件，下面是登记过的偏离。")],
+  [t("盲测什么时候能揭盲"), "/governance", t("“揭盲的条件”逐条写明满足了没有。“盲测的偏离”列出与冻结时不同的地方。")],
   [t("纸面账户为什么不交易"), "/paper", t("页首写明现在能不能下单，以及拦住委托的原因和解除方法。")],
   [t("清理磁盘"), "/runtime?view=cleanup", t("看哪些目录最占空间，删除程序确认没用的文件。")],
 ];
@@ -54,7 +54,9 @@ export function HelpCenterPage(): JSX.Element {
         <dl className="atlas-facts" data-labels="wide">
           <div><dt><StandingChip result={{ standing: "withdrawn" }} /></dt><dd>{t("数据、成交时点或评估窗口有错。数字不能引用，保留只为审计。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "failed" }} /></dt><dd>{t("没有达到预先登记的标准。这是研究结论，不是程序故障。")}</dd></div>
+          <div><dt><StandingChip result={{ standing: "failed", preregistration: { inconclusive: true } }} /></dt><dd>{t("没有达到标准，而且 95% 区间包含 0：数据说不清有没有优势，不等于证明了没有。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "unverified" }} /></dt><dd>{t("没有做过预先登记的检验，不能当作有效。")}</dd></div>
+          <div><dt><StandingChip result={{ standing: "control" }} /></dt><dd>{t("实验里用来比较的组合，不是策略，所以没有结论。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "passed" }} /></dt><dd>{t("达到预先登记的标准。上线前仍需人工复核。")}</dd></div>
           <div><dt>{t("未知、未测量")}</dt><dd>{t("没有证据。不等于零，也不等于正常。")}</dd></div>
         </dl>

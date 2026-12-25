@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import type { FileIndex, FilePreview, RuntimeFile } from "../../api/data";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime, formatBytes, formatNumber } from "../../utils/format";
+import { beijingTime, chinaTime, formatBytes, formatNumber } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
@@ -28,7 +28,7 @@ function FileTable({ files, selected, onSelect }: { files: RuntimeFile[]; select
         { header: t("文件"), cell: ({ name }) => name },
         { header: t("类型"), minor: true, cell: ({ kind }) => kindLabel(kind) },
         { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) },
-        { header: t("修改于"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) ?? t("未知") },
+        { header: t("修改（北京时间）"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) ?? t("未知") },
       ]}
     />
   );
@@ -44,7 +44,7 @@ function FileDetail({ file, preview }: { file: RuntimeFile; preview: FilePreview
         <dl className="atlas-facts">
           <Fact label={t("位置")}><code>{file.path}</code></Fact>
           <Fact label={t("大小")}>{formatBytes(file.sizeBytes)}{file.fileCount > 1 ? <small>{t("{0} 个分片文件", formatNumber(file.fileCount, 0))}</small> : null}</Fact>
-          <Fact label={t("修改于")}>{chinaTime(file.modifiedAt) ?? t("未知")}</Fact>
+          <Fact label={t("修改于")}>{beijingTime(file.modifiedAt) ?? t("未知")}</Fact>
           {file.rows === null ? null : <Fact label={t("行数")}>{formatNumber(file.rows, 0)}<small>{t("清单里的数字")}</small></Fact>}
           {file.dateStart || file.dateEnd ? <Fact label={t("日期")}>{tx("{0} 至 {1}{2}", file.dateStart ?? t("未知"), file.dateEnd ?? t("未知"), <small>{t("清单里的数字")}</small>)}</Fact> : null}
           <Fact label={t("来源")}>{file.producer ?? (file.manifestPath ? t("清单没有写由哪个程序生成") : t("没有清单，不知道由哪个程序生成"))}{file.manifestPath ? <small><code>{file.manifestPath}</code></small> : null}</Fact>
@@ -117,7 +117,7 @@ export function FilesView({ query }: { query: string }): JSX.Element {
   };
   const list = (
     <section className="atlas-surface" aria-label={t("文件列表")}>
-      <header className="atlas-surface-header"><h2>{t("{0} {1} 个", needle ? t("找到") : t("共"), formatNumber(total, 0))}</h2><small>{refreshing ? t("正在更新列表") : t("列表更新于 {0}", chinaTime(indexedAt) ?? t("未知"))}</small></header>
+      <header className="atlas-surface-header"><h2>{t("{0} {1} 个", needle ? t("找到") : t("共"), formatNumber(total, 0))}</h2><small>{refreshing ? t("正在更新列表") : t("列表更新于 {0}", beijingTime(indexedAt) ?? t("未知"))}</small></header>
       <div className="atlas-surface-body">
         <div className="atlas-form">
           <Field label={t("查找")}>{(control) => <input {...control} type="search" value={text} placeholder={t("文件名或目录")} onChange={(event) => search(() => setText(event.target.value))} />}</Field>

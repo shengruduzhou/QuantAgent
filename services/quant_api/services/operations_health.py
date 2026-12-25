@@ -5,7 +5,7 @@ read is ``unknown``; no branch turns missing evidence into ``healthy``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 from pathlib import Path
@@ -34,6 +34,8 @@ RUN_JUDGED = time(17, 30)
 RUNBOOK = "docs/OPERATIONS.md"
 
 _PIPELINE = Path("paper/fresh_blind")
+_SNAPSHOTS = "data/u0/eod_snapshots/published/*/manifest.json"
+_SNAPSHOT_MISSING = re.compile(r"EOD_SNAPSHOT_MISSING (\S+):")
 #: Sessions left at which a dated deadline is shown as urgent / upcoming.
 _URGENT_SESSIONS = 10
 _SOON_SESSIONS = 40
@@ -74,7 +76,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
                 "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
                 "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
     DatasetSpec("eod_snapshot", "全市场收盘快照", "行情中断时的备用来源，连续 20 个交易日对账通过后才可用",
-                (("data/u0/eod_snapshots/published/*/manifest.json", "session"),), "daily",
+                ((_SNAPSHOTS, "session"),), "daily",
                 "没有定时任务，收盘后手工运行 scripts/u0_eod_snapshot.py capture --allow-network。漏掉的一天补不回来"),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),), "reference",
@@ -170,8 +172,8 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
     (r"AUTO_REMEDIATION_TIMEOUT \S+ after (\d+)s", "自动补数超过 {0} 秒没有完成"),
     (r"HEALTHCHECK_CRASHED (\w+)", "健康检查自己出错了（{0}），其余检查没有做"),
-    (r"EOD_SNAPSHOT_MISSING (\S+): no run left a record", "{0} 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
-    (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照没有采用，过后补不回来。拒绝理由：{1}"),
+    (r"EOD_SNAPSHOT_MISSING (\S+): no run left a record", "{0} 的全市场收盘快照没有抓到，也没有抓取过的记录"),
+    (r"EOD_SNAPSHOT_MISSING (\S+): (.+)", "{0} 的全市场收盘快照抓到了但没有采用，理由：{1}"),
     (r"EOD_SNAPSHOT_UNKNOWN (\w+)", "不知道最近几天的全市场收盘快照是否抓到（{0}）"),
     (r"SZSE_REGISTER_NOT_READ since (\S+)", "{0} 之后还没有读到深交所的 ST 登记"),
     (r"ST_BACKUP_IN_USE (\d+) of (\d+) sessions", "深市 ST 状态暂时来自限时后备，已用 {0} 个交易日，上限 {1} 个"),
@@ -189,6 +191,7 @@ _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复�
               "SSE": "沪市", "SZSE": "深市"}
 _REFUSED = "需要处理：补齐被拒绝股票的行情或停牌证据，再重跑当天。"
 _AGAIN = "先不用做什么：下一次自动运行会再试。"
+_BACKUP = "不用做什么：它只是备用来源。当天之内还能手工抓，过了当天就补不回来。"
 #: Each check of the healthcheck: its name, and what the reader has to do when it failed or only warns.
 _CHECKS: dict[str, tuple[str, str, str]] = {
     "ledger_chain": ("账本哈希链", "需要处理：先查清账本从哪一条起对不上。查清之前，每日运行会停下，不写新结果。", _AGAIN),
@@ -200,7 +203,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
     "fidelity_certificate": ("打分一致性证书", "需要处理：看证书和当日日志，不要绕过它。", _AGAIN),
     "trading_calendar": ("交易日历", "需要处理：更新交易日历，并核对两个来源。", "先不用做什么：每天早上会自动刷新。剩余不到 10 天时必须处理。"),
     "exchange_evidence": ("交易所停复牌与退市登记", "需要处理：登记超过 10 天没有读全，先看登记的读取日志。", "先不用做什么：每天早上会自动再读。"),
-    "eod_snapshot": ("全市场收盘快照", "不用做什么：漏掉的一天补不回来，它只是备用来源。", "不用做什么：漏掉的一天补不回来，它只是备用来源。"),
+    "eod_snapshot": ("全市场收盘快照", _BACKUP, _BACKUP),
     "st_register": ("深市 ST 登记", "需要处理：按原因逐条处理，步骤在运维手册第 1 节。", "先不用做什么：登记读得到以后会自动核对。"),
     "auto_remediation": ("自动补数", "需要处理：单独运行一次补数任务。", _AGAIN),
     "healthcheck": ("健康检查自身", "需要处理：先修好健康检查，否则不知道其余检查的结果。", _AGAIN),
@@ -224,7 +227,7 @@ class OperationsHealthService:
     def view(self, now: datetime | None = None) -> dict[str, Any]:
         moment = (now or datetime.now(timezone.utc)).astimezone(CHINA)
         sessions, calendar_error = read_sessions(self.settings.runtime_root)
-        check = read_healthcheck(self.health_record, moment)
+        check = self._healthcheck_since(read_healthcheck(self.health_record, moment))
         return {
             "generatedAt": moment.isoformat(),
             "pipeline": self._pipeline(moment, sessions, check),
@@ -234,6 +237,15 @@ class OperationsHealthService:
         }
 
     # -- pipeline ---------------------------------------------------------
+
+    def _healthcheck_since(self, check: Healthcheck) -> Healthcheck:
+        """The closing snapshot is taken by hand, often after the healthcheck that missed it: its own files then count."""
+        captured = {path.parent.name for path in self.settings.runtime_root.glob(_SNAPSHOTS)}
+        rows = []
+        for row in check.checks:
+            left = [text for text in row["detail"] if not (day := _SNAPSHOT_MISSING.match(text)) or day[1] not in captured]
+            rows.append(row if len(left) == len(row["detail"]) else {**row, "detail": left, "state": row["state"] if left else "ok"})
+        return replace(check, checks=tuple(rows))
 
     def _pipeline(self, moment: datetime, sessions: list[date], check: Healthcheck) -> dict[str, Any]:
         records_dir = self._relative(self.runs.records_dir)

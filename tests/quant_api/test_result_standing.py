@@ -30,7 +30,7 @@ def settings(tmp_path: Path) -> ApiSettings:
     (RUN, {"timing_canonical": True, "verdict": "FAIL"}, "failed"),
     (RUN, {"verdict": "DO_NOT_ENABLE"}, "failed"),
     (RUN, {"timing_canonical": False}, "withdrawn"),
-    (RUN, {"quarantine_overlap": ["2025-09-01..2026-05-18"]}, "withdrawn"),
+    (RUN, {"quarantine_overlap": ["2025-09-01 至 2026-05-18"]}, "withdrawn"),
     (RUN, {"config": {"dataset_path": "runtime/data/v7/gold/x.parquet"}}, "withdrawn"),
     (RUN, {"config": {"dataset_path": "runtime/data/gold/full_universe_r29/dataset.parquet"}}, "unverified"),
     # A path the config names but the run never opens is not an input.
@@ -70,7 +70,7 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
     experiment = rows["e1"]["preregistration"]
     assert experiment["sourcePath"] == "runtime/research/e1/verdict.json"
     assert [(item["label"], item["passed"], item["measured"]) for item in experiment["criteria"]] == [
-        ("超额年化的 95% 区间下限高于 0", False, "超额年化 +2.26 个百分点，95% 区间 -6.90 到 +10.63"),
+        ("超额年化的 95% 区间下限高于 0", False, "超额年化 +2.26 个百分点，95% 区间 −6.90 到 +10.63"),
         ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", False, "DSR 0.32"),
         ("6 个完整年份里至少 4 年跑赢对照", False, "跑赢的年份 3"),
         ("new_rule", True, None)]
@@ -198,12 +198,12 @@ def test_a_model_judged_on_a_quarantined_window_is_withdrawn(settings: ApiSettin
     assert {name: row["standing"] for name, row in rows.items()} == {
         "burned": "withdrawn", "clean": "failed", "never_judged": "unverified",
         "unreadable": "withdrawn", "only_an_end": "withdrawn"}
-    assert "2025-09-01..2026-05-18" in rows["burned"]["standingReasons"][0]
+    assert "2025-09-01 至 2026-05-18" in rows["burned"]["standingReasons"][0]
     assert "日期无法解析" in rows["unreadable"]["standingReasons"][0]
 
 
 def test_a_withdrawn_rejection_still_says_it_was_rejected() -> None:
-    result = standing(RUN, quarantine_overlap=["2025-09-01..2026-05-18"], verdict="DO_NOT_ENABLE")
+    result = standing(RUN, quarantine_overlap=["2025-09-01 至 2026-05-18"], verdict="DO_NOT_ENABLE")
     assert result["standingReasons"][-1] == "当时的裁决也是未通过"
 
 

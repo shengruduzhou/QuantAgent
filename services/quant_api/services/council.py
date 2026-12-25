@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from services.quant_api.adapters.fusion import EQUAL_WEIGHT, round_trip_cost_bps
+from services.quant_api.adapters.utils import minus
 
 Verdict = Literal["pass", "warn", "blocked", "unknown"]
 
@@ -207,7 +208,7 @@ def _finding(
         "roleId": role_id,
         "verdict": verdict,
         "headline": headline,
-        "detail": detail,
+        "detail": minus(detail),
         "evidence": evidence,
         "nextAction": next_action,
     }

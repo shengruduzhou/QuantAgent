@@ -800,9 +800,12 @@
 .dock-empty { margin: 0; padding: var(--vnx-space-4); color: var(--vnx-muted); font-size: var(--vnx-text-body); }
 
 @media (max-width: 760px) {
-  .dock-list { grid-template-columns: max-content minmax(0, 1fr); }
-  .dock-job { padding-bottom: var(--vnx-space-2); }
-  .dock-job-actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: var(--vnx-space-3); }
+  .dock-list { grid-template-columns: minmax(0, 1fr); }
+  .dock-job { row-gap: var(--vnx-space-2); padding-bottom: var(--vnx-space-2); }
+  .dock-job > * { grid-column: 1; }
+  .dock-job-main { gap: var(--vnx-space-1); }
+  .dock-job-actions { justify-content: flex-start; }
+  .dock-job > :is(.dock-job-actions, .job-note) { padding-left: var(--vnx-space-3); }
   .dock-logs { grid-template-columns: minmax(0, 1fr); grid-template-rows: 96px minmax(0, 1fr); }
   .dock-logs ul { border-right: 0; border-bottom: 1px solid var(--vnx-line); }
 }

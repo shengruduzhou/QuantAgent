@@ -93,7 +93,8 @@ def test_the_english_versions_are_english_and_keep_every_value():
 
 @pytest.fixture
 def book(monkeypatch, tmp_path):
-    words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown", "深市": "Shenzhen", "来自深市": "From Shenzhen"}
+    words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown", "深市": "Shenzhen", "来自深市": "From Shenzhen",
+             "有 {0} 项没有通过：{1}": "{0} {0:check|checks} failed: {1}", "写着“{0}”": 'It says "{0}"', "做T": "T trading", "一次检查没有通过": "A check failed"}
     (tmp_path / "english.json").write_text(json.dumps(words), encoding="utf-8")
     import services.quant_api.language as language
 
@@ -105,7 +106,9 @@ def book(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("chinese", "english"), [
     ("行情", "Prices"), ("已覆盖到 2026-12-24", "Covered up to 2026-12-24"), ("1 个交易日", "1 trading day"), ("3 个交易日", "3 trading days"),
-    ("行情：已覆盖到 2026-12-24；未知。", "Prices: Covered up to 2026-12-24; Unknown."), ("行情（未知）", "Prices (Unknown)"),
+    ("行情：已覆盖到 2026-12-24；未知。", "Prices: covered up to 2026-12-24; unknown."), ("行情（未知）", "Prices (unknown)"),
+    ("有 1 项没有通过：行情", "1 check failed: prices"), ("有 2 项没有通过：深市、行情", "2 checks failed: Shenzhen, prices"), ("写着“行情”", 'It says "Prices"'),
+    ("行情：做T；一次检查没有通过", "Prices: T trading; a check failed"),
     ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, prices"), ("plain", "plain"),
     ("行情，未知、深市", "Prices, unknown, Shenzhen"),
 ])

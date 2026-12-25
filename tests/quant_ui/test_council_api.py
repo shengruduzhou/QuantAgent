@@ -105,7 +105,7 @@ def test_the_council_asks_no_language_model() -> None:
     imported |= {name.name for node in ast.walk(module) if isinstance(node, ast.Import) for name in node.names}
     assert imported == {
         "__future__", "collections.abc", "dataclasses", "datetime", "hashlib", "json", "math", "pathlib", "typing",
-        "services.quant_api.adapters.fusion",
+        "services.quant_api.adapters.fusion", "services.quant_api.adapters.utils",
     }
 
 

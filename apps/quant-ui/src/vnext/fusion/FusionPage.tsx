@@ -13,7 +13,7 @@ import { SearchResult } from "./SearchResult";
 import { t } from "../../i18n";
 
 const COLUMNS: Array<Column<FusionSearch>> = [
-  { header: t("时间"), short: true, cell: ({ generatedAt }) => chinaTime(generatedAt) ?? t("未知") },
+  { header: t("北京时间"), short: true, cell: ({ generatedAt }) => chinaTime(generatedAt) ?? t("未知") },
   { header: t("持有周期"), minor: true, cell: ({ horizonDays }) => (horizonDays ? t("{0} 个交易日", horizonDays) : t("没有记录")) },
   { header: t("首选方案"), cell: ({ preferred }) => preferred?.label ?? t("没有") },
   { header: t("年化超额"), numeric: true, cell: ({ preferred }) => formatPercent(preferred?.excessReturn) },

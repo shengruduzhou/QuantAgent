@@ -4,7 +4,7 @@ import type { KlineBar } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
-import { formatAmount, formatNumber } from "../../utils/format";
+import { formatAmount, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { locale, t } from "../../i18n";
 
@@ -48,7 +48,7 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
           return tooltipLines(bar.datetime.slice(0, 10), [
             t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
             t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
-            t("涨跌 {0}", change === null ? "—" : `${change >= 0 ? "+" : ""}${(change * 100).toFixed(2)}%`),
+            t("涨跌 {0}", change === null ? "—" : `${signed(change * 100)}%`),
             t("成交量 {0}", formatNumber(bar.volume, 0)),
             t("成交额 {0}", formatAmount(bar.amount)),
             averages.map(({ name, values }) => `${name} ${values[dataIndex] === null ? "—" : formatNumber(values[dataIndex])}`).join("  "),

@@ -151,7 +151,7 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
           ))}
         </div>
         <div className="vnext-dock-summary">
-          <span>{t("不会发出真实委托")}</span>
+          <span>{open ? t("时间都是北京时间。不会发出真实委托。") : t("不会发出真实委托")}</span>
           <button type="button" onClick={toggle} aria-expanded={open} aria-label={open ? t("收起面板") : t("展开面板")}>{open ? <CaretDown size={15} /> : <CaretUp size={15} />}</button>
         </div>
       </header>

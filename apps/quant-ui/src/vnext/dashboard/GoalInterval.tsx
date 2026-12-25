@@ -1,9 +1,9 @@
 import { t } from "../../i18n";
-import { formatNumber } from "../../utils/format";
+import { signed } from "../../utils/format";
 
 export interface Excess { point: number; low: number; high: number }
 
-export const points = (value: number): string => `${value > 0 ? "+" : value < 0 ? "−" : ""}${formatNumber(Math.abs(value), Number.isInteger(value) ? 0 : 2)}`;
+export const points = (value: number): string => signed(value, Number.isInteger(value) ? 0 : 2);
 
 /** The measured yearly excess return over an equal-weight portfolio, its 95% interval, zero and the goal on one scale. */
 export function GoalInterval({ excess, goal }: { excess: Excess; goal: number | null }): JSX.Element {

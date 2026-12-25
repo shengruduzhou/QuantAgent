@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 
 from quantagent.backtest.quarantine import load_windows
-from services.quant_api.adapters.utils import read_json
+from services.quant_api.adapters.utils import minus, read_json
 
 WITHDRAWN = "withdrawn"
 FAILED = "failed"
@@ -72,14 +72,14 @@ def pipeline_inputs(run: Path) -> dict[str, Any]:
 
 
 def quarantine_overlap(start: object, end: object) -> list[str]:
-    """Every quarantined window an evaluation touches, as ``start..end``."""
+    """Every quarantined window an evaluation touches, in the words of the page."""
     if start is None and end is None:
         return []
     try:
         first = pd.Timestamp(str(start)) if start is not None else None
         last = pd.Timestamp(str(end)) if end is not None else None
         return [
-            f"{window.start.date()}..{window.end.date()}" for window in load_windows()[0]
+            f"{window.start.date()} 至 {window.end.date()}" for window in load_windows()[0]
             if (first is None or first <= window.end) and (last is None or last >= window.start)
         ]
     except (ValueError, TypeError):
@@ -187,4 +187,4 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
             value = value.get(part) if isinstance(value, dict) else None
         if isinstance(value, (int, float)):
             measured = f"{quantity} {value}" if isinstance(value, int) else f"{quantity} {value:.2f}"
-    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured}
+    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}

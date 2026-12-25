@@ -19,7 +19,7 @@ import { t } from "../i18n";
 const STATES: Record<FactorState, string> = { measured: t("已评估"), not_computable: t("无法计算"), unmeasured: t("没有评估") };
 
 const RUN_COLUMNS: Array<Column<FactorDiscovery>> = [
-  { header: t("时间"), short: true, cell: ({ finishedAt }) => chinaTime(finishedAt) ?? t("未知") },
+  { header: t("北京时间"), short: true, cell: ({ finishedAt }) => chinaTime(finishedAt) ?? t("未知") },
   { header: t("预测周期"), cell: ({ horizonDays }) => (horizonDays ? t("{0} 个交易日", horizonDays) : t("没有记录")) },
   { header: t("公式"), numeric: true, fact: true, cell: ({ candidates }) => candidates.length },
   { header: t("入选"), numeric: true, cell: ({ candidates }) => candidates.filter(({ accepted }) => accepted).length },

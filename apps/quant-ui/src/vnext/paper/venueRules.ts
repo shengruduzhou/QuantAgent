@@ -41,6 +41,17 @@ export function formatLimit(value: number | null, unit: VenueRule["unit"]): stri
   return unit === "cny" ? t("{0} 元", formatNumber(value, 0)) : formatPercent(value, Number.isInteger(Math.round(value * 10_000) / 100) ? 0 : 1);
 }
 
+/** The names of a portfolio check, in the words of the limits it checks. */
+const CHECK: Record<string, string> = {
+  book_priceable: t("持仓都有价格"), gross_exposure: t("总仓位"), concentration: t("单只股票"), industry: t("单个行业"), daily_loss: t("单日亏损"), drawdown: t("回撤"),
+};
+
+/** "concentration:600519.SH" → "单只股票 600519.SH"; an unknown name is shown as it is. */
+export function checkName(code: string): string {
+  const [name, subject = ""] = code.split(":");
+  return `${CHECK[name] ?? name} ${subject}`.trim();
+}
+
 /** The largest value the last portfolio check measured under this name. */
 function checked(account: PaperAccount, name: string): number | null {
   const values = (account.riskState.lastPortfolioCheck?.checks ?? [])

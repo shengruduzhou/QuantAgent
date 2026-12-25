@@ -79,7 +79,7 @@ export function RecentRuns(): JSX.Element {
   const jobs = query.isError ? undefined : query.data?.data;
   const shown = [...(jobs ?? [])].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 5);
   return (
-    <Panel id="jobs" title={t("最近的任务")} link={["/runs", t("全部")]}>
+    <Panel id="jobs" title={t("最近的任务")} note={t("北京时间")} link={["/runs", t("全部")]}>
       {!jobs ? <Waiting pending={query.isPending} error={query.error} what={t("任务列表")} /> : shown.length ? (
         <ul className="ops-list">
           {shown.map((job) => {

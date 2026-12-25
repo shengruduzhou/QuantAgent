@@ -5,7 +5,7 @@ import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type Sto
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { t } from "../../i18n";
-import { formatAmount, formatCompact, formatNumber } from "../../utils/format";
+import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { DataTable } from "../workbench/DataTable";
 import { Panel } from "./Panel";
@@ -16,8 +16,7 @@ const UP = t("上涨家数");
 const DOWN = t("下跌家数（向下画）");
 const VALUE = t("成交额（元）");
 
-const signed = (value: number | null, digits = 2): string =>
-  value === null ? "—" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${formatNumber(Math.abs(value) * 100, digits)}%`;
+const move = (value: number | null, digits = 2): string => (value === null ? "—" : `${signed(value * 100, digits)}%`);
 const direction = (value: number | null): "up" | "down" | "flat" => (!value ? "flat" : value > 0 ? "up" : "down");
 const known = (value: number | null): string => (value === null ? t("未知") : formatNumber(value, 0));
 
@@ -34,7 +33,7 @@ function breadthOption(sessions: MarketSession[], palette: VNextChartPalette): E
       formatter: (points: unknown) => {
         const day = sessions[(points as Array<{ dataIndex: number }>)[0]?.dataIndex ?? 0];
         return tooltipLines(day.date, [t("上涨 {0}，下跌 {1}，平盘 {2}", day.up, day.down, day.flat), t("涨停 {0}，跌停 {1}", known(day.limitUp), known(day.limitDown)),
-          t("涨跌幅中位数 {0}", signed(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))]);
+          t("涨跌幅中位数 {0}", move(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))]);
       },
     },
     xAxis: [{ ...axis, gridIndex: 0, axisLabel: { show: false } }, { ...axis, gridIndex: 1, axisLabel: { formatter: (date: string) => date.slice(5) } }],
@@ -56,8 +55,8 @@ function Figures({ day, before }: { day: MarketSession; before: MarketSession | 
     <dl className="ops-figures">
       <div><dt>{t("上涨 / 下跌")}</dt><dd><span data-market="up">{formatNumber(day.up, 0)}</span> / <span data-market="down">{formatNumber(day.down, 0)}</span></dd></div>
       <div><dt>{t("涨停 / 跌停")}</dt><dd><span data-market="up">{known(day.limitUp)}</span> / <span data-market="down">{known(day.limitDown)}</span></dd></div>
-      <div><dt>{t("涨跌幅中位数")}</dt><dd data-market={direction(day.median)}>{signed(day.median)}</dd></div>
-      <div><dt>{t("成交额（元）")}</dt><dd>{formatAmount(day.valueTraded)}{change === null ? null : <small>{t("比前一日 {0}", signed(change, 1))}</small>}</dd></div>
+      <div><dt>{t("涨跌幅中位数")}</dt><dd data-market={direction(day.median)}>{move(day.median)}</dd></div>
+      <div><dt>{t("成交额（元）")}</dt><dd>{formatAmount(day.valueTraded)}{change === null ? null : <small>{t("比前一日 {0}", move(change, 1))}</small>}</dd></div>
     </dl>
   );
 }
@@ -69,7 +68,7 @@ function StockTable({ label, rows }: { label: string; rows: StockDay[] }): JSX.E
       columns={[
         { header: t("股票"), cell: ({ name, symbol }) => <Link to={`/stock-replay?symbol=${symbol}`}>{name ?? symbol}</Link> },
         { header: t("收盘价"), numeric: true, cell: ({ close }) => formatNumber(close) },
-        { header: t("涨跌幅"), numeric: true, cell: ({ change }) => <span data-market={direction(change)}>{signed(change)}</span> },
+        { header: t("涨跌幅"), numeric: true, cell: ({ change }) => <span data-market={direction(change)}>{move(change)}</span> },
         { header: t("成交额（元）"), numeric: true, cell: ({ valueTraded }) => formatAmount(valueTraded) },
       ]}
     />
@@ -88,7 +87,7 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
           <li key={row.name}>
             <button type="button" data-market={direction(row.median)} style={{ "--heat": Math.min(Math.abs(row.median ?? 0) / FULL_HEAT, 1) } as CSSProperties} aria-expanded={open === row.name}
               title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.label, row.stocks, row.up, formatAmount(row.valueTraded))} onClick={() => setOpen(open === row.name ? null : row.name)}>
-              <span>{row.label}</span><strong>{signed(row.median)}</strong><small>{t("{0}/{1} 上涨", row.up, row.stocks)}</small>
+              <span>{row.label}</span><strong>{move(row.median)}</strong><small>{t("{0}/{1} 上涨", row.up, row.stocks)}</small>
             </button>
           </li>
         ))}

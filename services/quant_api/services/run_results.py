@@ -21,6 +21,7 @@ import re
 from typing import Any
 
 from services.quant_api.adapters.standing import pipeline_inputs, quarantine_overlap, ran_on_fixed_clock, standing
+from services.quant_api.adapters.utils import minus
 from services.quant_api.config import ApiSettings, project_relative, safe_project_path
 
 
@@ -157,8 +158,8 @@ def _read_gate(gate: dict[str, Any]) -> dict[str, Any]:
         "label": GATE_LABELS.get(name, name),
         "outcome": outcome,
         "actual": actual,
-        "measured": _measured(name, actual, absent),
-        "requirement": "没有要求" if outcome == "not_required" else _requirement(name, threshold),
+        "measured": minus(_measured(name, actual, absent)),
+        "requirement": "没有要求" if outcome == "not_required" else minus(_requirement(name, threshold)),
     }
 
 

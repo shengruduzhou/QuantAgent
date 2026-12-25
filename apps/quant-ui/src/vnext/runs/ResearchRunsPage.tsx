@@ -7,7 +7,7 @@ import { StateView } from "../../components/StateView";
 import { isActive } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobStream } from "../../hooks/useJobStream";
-import { chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
 import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
 import { CheckTable } from "../research/CheckTable";
@@ -83,7 +83,7 @@ function Verdict({ run, job, result }: { run: Run; job: JobSummary | null; resul
           <dl className="atlas-facts">
             {remediation && run.standing !== "withdrawn" ? <Fact label={t("下一步")}>{remediation}</Fact> : null}
             <Fact label={t("策略")}>{run.strategyName}<small>{t("版本 {0}", run.strategyVersion)}</small></Fact>
-            <Fact label={t("启动时间")}>{chinaTime(run.createdAt) ?? t("未知")}{run.attempts > 1 ? <small>{t("第 {0} 次尝试", run.attempts)}</small> : null}</Fact>
+            <Fact label={t("启动时间")}>{beijingTime(run.createdAt) ?? t("未知")}{run.attempts > 1 ? <small>{t("第 {0} 次尝试", run.attempts)}</small> : null}</Fact>
             <Fact label={t("耗时")}>{formatDuration(job?.elapsedSeconds)}</Fact>
             <Fact label={t("目录")}><code>{run.outputDir}</code>{result?.artifacts ? <small>{t("{0} 个文件，{1}", result.artifacts.count, formatBytes(result.artifacts.sizeBytes))}</small> : null}</Fact>
           </dl>
@@ -144,7 +144,7 @@ export function ResearchRunsPage(): JSX.Element {
 
   const columns: Array<Column<Run>> = [
     { header: t("任务"), short: true, cell: (run) => <JobChip job={run.job} /> },
-    { header: t("启动时间"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
+    { header: t("启动（北京时间）"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
     { header: t("耗时"), numeric: true, minor: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
     { header: t("运行结果"), cell: (run) => run.conclusion.headline },
     {

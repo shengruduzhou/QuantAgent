@@ -502,7 +502,7 @@ def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_se
         "benchmark", "paper_report", "no_pit_violations", "no_mock_or_synthetic", "survivorship", "label_alignment"}
 
     measured = gates({"max_drawdown": -0.2, "pit_violation_count": 0, "survivorship_status": "fail"})
-    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "-20%")
+    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "−20%")
     assert (measured["no_pit_violations"]["outcome"], measured["no_pit_violations"]["requirement"]) == ("passed", "等于 0")
     assert (measured["survivorship"]["outcome"], measured["survivorship"]["measured"]) == ("failed", "不通过")
 

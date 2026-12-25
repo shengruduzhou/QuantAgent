@@ -1,7 +1,7 @@
 import type { RunComparison } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, formatNumber, formatPercent } from "../../utils/format";
 import { OUTCOME } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
@@ -34,7 +34,7 @@ export function RunComparisonTable({ runIds, onClear }: { runIds: string[]; onCl
         columns={[
           { header: t("指标"), cell: ({ label }) => label },
           ...data.runs.map((run, index) => ({
-            header: <>{run.strategyName} <StandingChip result={run} /><small>{chinaTime(run.createdAt)}</small></>,
+            header: <>{run.strategyName} <StandingChip result={run} /><small>{beijingTime(run.createdAt)}</small></>,
             numeric: true,
             cell: ({ values, unit, bestIndex }: Metric) => (
               <span data-withdrawn={run.standing === "withdrawn"}><span className="atlas-figure">{display(values[index], unit)}</span>{bestIndex === index ? <small>{t("较好")}</small> : null}</span>

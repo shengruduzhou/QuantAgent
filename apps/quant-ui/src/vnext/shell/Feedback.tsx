@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiPost } from "../../api/client";
 import { useApi } from "../../hooks/useApi";
 import { language, t } from "../../i18n";
-import { chinaTime } from "../../utils/format";
+import { beijingTime } from "../../utils/format";
 import { useDialog } from "./useDialog";
 
 export interface FeedbackNote {
@@ -58,7 +58,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             <ul aria-label={t("以前的反馈")}>
               {notes.data.data.slice(0, 8).map((note) => (
                 <li key={note.id}>
-                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{[note.page, chinaTime(note.createdAt)].filter(Boolean).join(" · ")}</small>
+                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{[note.page, beijingTime(note.createdAt)].filter(Boolean).join(" · ")}</small>
                   <p>{note.text ?? t("这条反馈读不出来。")}</p>
                   {note.answer ? <p><strong>{t("答复")}</strong> {note.answer}</p> : null}
                 </li>

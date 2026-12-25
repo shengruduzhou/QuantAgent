@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { formatNumber, formatPercent } from "./format";
+import { beijingTime, chinaTime, formatAmount, formatNumber, formatPercent, signed } from "./format";
+
+const PAGES = import.meta.glob<string>("../**/*.tsx", { query: "?raw", import: "default", eager: true });
+
+describe("a time is read on the exchange's clock, and the page says so", () => {
+  it("converts a time from any clock and names the clock it shows", () => {
+    expect(chinaTime("2026-12-26T00:31:00+09:00")).toBe("2026-12-25 23:31");
+    expect(beijingTime(Date.parse("2026-12-25T15:31:00Z"))).toBe("2026-12-25 23:31（北京时间）");
+    expect([beijingTime(null), beijingTime("soon")]).toEqual([null, null]);
+  });
+
+  it("puts the clock into the header of every column of times", () => {
+    const headers = Object.values(PAGES).flatMap((page) => [...page.matchAll(/header: t\("([^"]+)"\)[^\n]*chinaTime\(/g)].map(([, header]) => header));
+    expect(headers.length).toBeGreaterThan(6);
+    expect(headers.filter((header) => !header.includes("北京时间"))).toEqual([]);
+  });
+});
 
 describe("missing measurements are never rendered as zero", () => {
   it("formats absent numbers as 暂无, not 0", () => {
@@ -10,5 +26,10 @@ describe("missing measurements are never rendered as zero", () => {
     expect(formatPercent(undefined)).toBe("暂无");
     // A real zero is a measurement and must still print.
     expect(formatPercent(0)).toBe("0.00%");
+  });
+
+  it("writes one minus sign everywhere, and no sign on a difference that rounds to nothing", () => {
+    expect([formatNumber(-6.9), formatPercent(-0.3525), formatAmount(-1.5e8), signed(-6.9)]).toEqual(["−6.90", "−35.25%", "−1.50亿", "−6.90"]);
+    expect([signed(2.26), signed(10, 0), signed(0), signed(-0.001)]).toEqual(["+2.26", "+10", "0.00", "0.00"]);
   });
 });

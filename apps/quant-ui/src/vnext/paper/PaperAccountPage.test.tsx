@@ -67,7 +67,7 @@ describe("the account", () => {
     expect(await screen.findByText("熔断已触发（整个账户）")).toBeInTheDocument();
     const blockers = orders();
     expect(blockers).toHaveAttribute("data-rail", "danger");
-    expect(blockers).toHaveTextContent("drawdown 23.10% exceeds 20.00%，2026-09-30 14:58 触发");
+    expect(blockers).toHaveTextContent("drawdown 23.10% exceeds 20.00%，2026-09-30 14:58（北京时间） 触发");
     expect(blockers).toHaveTextContent("只能减仓：买入被拒，卖出放行");
     expect(blockers).toHaveTextContent("paper-clear-kill-switch");
     expect(blockers).toHaveTextContent("页面上不能下单。");
@@ -108,6 +108,14 @@ describe("the account", () => {
     expect(facts).toHaveTextContent("未记录没有账户身份文件");
     expect(facts).toHaveTextContent("来自进程配置");
     expect(facts).toHaveTextContent("没有运行过");
+  });
+
+  test("the account and a failed check have names; the codes of the account come after them", async () => {
+    open(paperAccount({}, { lastPortfolioCheck: { verdict: "REJECTED", approved: false, failed_checks: ["concentration:600519.SH", "drawdown", "a_check_added_later"], decided_at: "2026-09-30T07:00:00Z", checks: [] } }));
+    const facts = await screen.findByRole("complementary", { name: "账户证据" });
+    expect(facts).toHaveTextContent("账户下单接口自己的模拟账户代号 paper_api");
+    expect(facts).toHaveTextContent("未过项单只股票 600519.SH、回撤、a_check_added_later");
+    expect(facts).toHaveTextContent("2026-09-30 15:00（北京时间）");
   });
 
   test("no industry map explains why every buy is refused", async () => {

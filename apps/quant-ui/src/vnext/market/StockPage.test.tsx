@@ -62,13 +62,13 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   open("?symbol=600519.SH", { "/market/stocks/": overview });
   const strip = await screen.findByLabelText("决策指标");
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
-  expect(within(strip).getByText("12-23 涨跌 -1.25%")).toBeInTheDocument(); // the bar is not of today
+  expect(within(strip).getByText("12-23 涨跌 −1.25%")).toBeInTheDocument(); // the bar is not of today
   expect(within(strip).getByText("近 20 日").closest(".iw-metric")).toHaveTextContent("105.26%");
   expect(within(strip).getByText("近 60 日").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
   expect(screen.getByText("前复权")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "最近交易日行情" })).toBeInTheDocument();
-  expect(screen.getByText("截至 2026-12-23 14:59")).toBeInTheDocument();
+  expect(screen.getByText("截至 2026-12-23 14:59（北京时间）")).toBeInTheDocument();
 });
 
 test("without a vendor key the page gives the reason, no numbers and the way to the key", async () => {

@@ -7,7 +7,7 @@ import { STANDING, countByStanding } from "../research/standing";
 import { QUESTION } from "../runs/ResearchQuestions";
 import { GoalInterval } from "./GoalInterval";
 import { DataTable } from "../workbench/DataTable";
-import { t, tx } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 
 const ORDER: ResultStanding[] = ["passed", "unverified", "failed", "withdrawn"];
 
@@ -54,7 +54,7 @@ export function ResearchState(): JSX.Element {
           <div>
             <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>
             <GoalInterval excess={measured.excess} goal={goal.excessPoints} />
-            <p>{measured.question} {measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
+            <p>{measured.question}{gap}{measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
           </div>
         ) : null}
         {statuses.length ? <ul className="ops-counts" aria-label={t("研究问题的状态")}>{statuses.map(([status, number]) => <li key={status}><strong>{number}</strong><span className="ops-state" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span></li>)}</ul> : null}

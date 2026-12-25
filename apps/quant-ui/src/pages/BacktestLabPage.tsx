@@ -102,7 +102,7 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
           <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
           <Fact label={t("持仓数")}>{run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
           <Fact label={t("数据可信度")}>{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
-          {run.preregistration ? <Fact label={t("预登记实验")}><code>{run.preregistration.experiment}</code><small><code>{run.preregistration.sourcePath}</code></small></Fact> : null}
+          {run.preregistration ? <Fact label={t("要回答的问题")}>{run.title ?? t("登记里没有写这个问题")}<small><code>{run.preregistration.experiment}</code> <code>{run.preregistration.sourcePath}</code></small></Fact> : null}
           <Fact label={t("产物目录")}><code>{run.path}</code></Fact>
         </dl>
       </div>

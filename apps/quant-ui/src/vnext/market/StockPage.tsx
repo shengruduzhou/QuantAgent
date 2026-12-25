@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { GlobalSearchResult, KlineBar } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime, formatCompact, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, chinaTime, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 import { buildMarketAnalytics } from "./marketAnalytics";
@@ -79,7 +79,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
           <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title={t("没有历史日线")} detail={t("数据方没有返回这只股票的日线。")} />}</div>
         </section>
         <aside className="atlas-stack" aria-label={t("行情与估值")}>
-          <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : chinaTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
+          <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
             [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
             [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量"), formatCompact(snapshot.volume)], [t("成交额"), formatCompact(snapshot.amount)],
           ]} />

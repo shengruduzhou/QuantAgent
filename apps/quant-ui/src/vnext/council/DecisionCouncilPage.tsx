@@ -4,7 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionSearch, JudgedRun, StandingFields } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime } from "../../utils/format";
+import { beijingTime, chinaTime } from "../../utils/format";
 import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import type { Column } from "../workbench/DataTable";
@@ -25,7 +25,7 @@ interface Subject extends StandingFields {
 
 const COLUMNS: Array<Column<Subject>> = [
   { header: t("类型"), minor: true, cell: ({ kind }) => (kind === "strategy_run" ? t("策略运行") : t("因子融合")) },
-  { header: t("时间"), short: true, cell: ({ at }) => chinaTime(at) ?? t("未知") },
+  { header: t("北京时间"), short: true, cell: ({ at }) => chinaTime(at) ?? t("未知") },
   { header: t("运行结果"), cell: ({ result }) => result },
 ];
 
@@ -51,7 +51,7 @@ function RoleRow({ role, finding, review }: { role: CouncilRole; finding: Counci
         <strong>{finding.headline}</strong>
         {finding.detail ? <p>{finding.detail}</p> : null}
         {finding.nextAction ? <p>{t("下一步：{0}", finding.nextAction)}</p> : null}
-        {override ? <p>{tx("{0}{1}，{2}：{3}", <strong>{t("人工改判：{0} → {1}", VERDICT[override.replacedVerdict].label, VERDICT[override.verdict].label)}</strong>, override.author, chinaTime(override.recordedAt), override.reason)}</p> : null}
+        {override ? <p>{tx("{0}{1}，{2}：{3}", <strong>{t("人工改判：{0} → {1}", VERDICT[override.replacedVerdict].label, VERDICT[override.verdict].label)}</strong>, override.author, beijingTime(override.recordedAt), override.reason)}</p> : null}
       </div>
       <button type="button" className="atlas-action" aria-expanded={open} aria-label={t("{0}{1}的依据", open ? t("收起") : "", role.label)} onClick={() => setOpen(!open)}>{open ? t("收起") : t("依据")}</button>
       {open ? (
@@ -97,7 +97,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               {[...review.overrides].reverse().map((item) => (
-                <Fact key={`${item.recordedAt}-${item.roleId}`} label={label(item.roleId)}>{tx("改判为{0}{1}{2}", VERDICT[item.verdict].label, item.effective ? "" : t("（已失效）"), <small>{t("{0}，{1}：{2}", item.author, chinaTime(item.recordedAt), item.reason)}</small>)}</Fact>
+                <Fact key={`${item.recordedAt}-${item.roleId}`} label={label(item.roleId)}>{tx("改判为{0}{1}{2}", VERDICT[item.verdict].label, item.effective ? "" : t("（已失效）"), <small>{t("{0}，{1}：{2}", item.author, beijingTime(item.recordedAt), item.reason)}</small>)}</Fact>
               ))}
             </dl>
           </div>

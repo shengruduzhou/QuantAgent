@@ -6,7 +6,7 @@ import type { BacktestSummary, JudgedRun, ModelDetail, ModelMetric, ModelSummary
 import { EChart } from "../../components/EChart";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { DataTable, type Column } from "../workbench/DataTable";
@@ -80,7 +80,7 @@ function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestS
           <Fact label={t("训练区间")}>{period(model.trainStart, model.trainEnd)}</Fact>
           <Fact label={t("评估区间")}>{period(model.evaluationStart, model.evaluationEnd)}</Fact>
           <Fact label={t("训练数据")}>{model.dataset ? <code>{model.dataset}</code> : t("没有记录")}</Fact>
-          <Fact label={t("记录于")}>{chinaTime(model.createdAt) ?? t("未知")}</Fact>
+          <Fact label={t("记录于")}>{beijingTime(model.createdAt) ?? t("未知")}</Fact>
           <Fact label={t("目录")}><code>{model.runPath}</code></Fact>
         </dl>
         {backtest ? <Link className="ops-link" to={`/backtests?run=${backtest.id}`}>{tx("打开它的回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
@@ -123,7 +123,7 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
                 columns={[
                   { header: t("路径"), cell: ({ path }) => <code>{path}</code> },
                   { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) },
-                  { header: t("写入时间"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) },
+                  { header: t("写入（北京时间）"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) },
                 ]}
               />
             </section>

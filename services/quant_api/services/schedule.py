@@ -30,7 +30,7 @@ class ScheduledJob:
 JOBS = (
     ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分", time(5), _BLIND / "catchup_supervisor.log"),
     ScheduledJob("coverage_guard", "覆盖检查", "行情还缺时再启动一次更新", time(7), _BLIND / "coverage_guard.log"),
-    ScheduledJob("blind_test", "盲测记录", "候选策略 S1 至 S3 选股，写入防篡改记录", time(15, 30), _BLIND / "daily/cron.log"),
+    ScheduledJob("blind_test", "盲测记录", "三个候选策略各自选股，写入防篡改的记录", time(15, 30), _BLIND / "daily/cron.log"),
     ScheduledJob("concepts", "概念板块", "更新概念强度", time(16, 30), Path("stage10_concept/cron.log")),
     ScheduledJob("health_check", "健康检查", "检查当天每一步并写健康记录", time(17, 30), _BLIND / "healthcheck.log"),
     ScheduledJob("day_registry", "盲测日登记", "登记当天是否算作盲测日", time(17, 45), _BLIND / "shadow_day_registry.json"),

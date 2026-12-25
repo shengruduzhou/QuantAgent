@@ -3,7 +3,7 @@ import { useRegister } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
 import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
-import { chinaTime } from "../../utils/format";
+import { beijingTime } from "../../utils/format";
 import { Panel } from "./Panel";
 
 /** Puts the question on the clipboard, so that the answer in the conversation names it. */
@@ -44,7 +44,7 @@ export function BlindTestBrief(): JSX.Element {
   const record = recordState(known?.ledgerChainValid);
   const missed = known ? whyNotCounted(known) : null;
   return (
-    <Panel id="blind" title={t("盲测")} note={known?.recordedAt ? t("截至 {0}", chinaTime(known.recordedAt)?.slice(5)) : null} link={["/governance", t("查看条件")]}>
+    <Panel id="blind" title={t("盲测")} note={known?.recordedAt ? t("截至 {0}", beijingTime(known.recordedAt)?.slice(5)) : null} link={["/governance", t("查看条件")]}>
       {known ? (
         <dl className="ops-figures" data-columns="2">
           <div><dt>{t("窗口内的交易日")}</dt><dd>{known.firstRead.sessions ?? t("未知")}{known.firstRead.requiredSessions ? <small>{t("揭盲要求 {0}，按这个数算", known.firstRead.requiredSessions)}</small> : null}</dd></div>

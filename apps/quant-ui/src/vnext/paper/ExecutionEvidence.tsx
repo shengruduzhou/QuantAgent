@@ -67,7 +67,7 @@ function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Eleme
       <p className="paper-headline" role={critical ? "alert" : "status"}>{text}</p>
       <dl className="atlas-facts">
         <Fact label={t("最近一次")}>{tx("{0} 的信号，{1} 执行{2}", summary.latestSignalDate ?? t("未知"), summary.latestExecutionDate ?? t("未知"), <small>{t("委托 {0}，成交 {1}，净值变化 {2}，会话已收盘：{3}", summary.orderCount ?? t("未记录"), summary.fillCount ?? t("未记录"), change, yesNo(summary.sessionClosed))}</small>)}</Fact>
-        <Fact label={t("执行证据")}>{yesNo(operatorTruth.paperExecutionEvidence)}<small>{t("{0}，{1} 条", journal.path, journal.recordCount)}</small></Fact>
+        <Fact label={t("执行证据")}>{yesNo(operatorTruth.paperExecutionEvidence)}<small>{tx("{0} 条记录，在 {1}", journal.recordCount, <code>{journal.path}</code>)}</small></Fact>
         <Fact label={t("账户身份已核验")}>{yesNo(operatorTruth.accountIdentityVerified)}</Fact>
         <Fact label={t("与账本一致")}>{yesNo(operatorTruth.canonicalExecutionPrefixCertified)}<small>{t("自动绑定 {0}，操作员绑定 {1}，未绑定 {2}", canonicalPrefix.boundTerminalCount, canonicalPrefix.legacyBoundTerminalCount, canonicalPrefix.legacyUnboundTerminalCount)}</small></Fact>
         <Fact label={t("交易日历已认证")}>{yesNo(operatorTruth.authoritativeCalendarCertified)}</Fact>
@@ -80,7 +80,7 @@ function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Eleme
             { header: t("执行日"), cell: ({ executionDate }) => executionDate },
             { header: t("结果"), short: true, cell: ({ status }) => STATUS[status] ?? status },
             { header: t("信号日"), short: true, cell: ({ signalDate }) => signalDate },
-            { header: t("记录时间"), short: true, cell: ({ recordedAt }) => chinaTime(recordedAt) },
+            { header: t("记录（北京时间）"), short: true, cell: ({ recordedAt }) => chinaTime(recordedAt) },
             { header: t("序号"), numeric: true, minor: true, cell: ({ sequence, recordSha256 }) => <span title={recordSha256}>{sequence}</span> },
           ]}
         />
@@ -99,7 +99,7 @@ export function ExecutionEvidence(): JSX.Element {
       <div className="atlas-surface-body atlas-stack">
         {query.isPending ? <StateView state="loading" detail={t("正在校验执行记录。")} />
           : query.isError || !evidence ? <p role="alert">{t("读不到执行记录（{0}）。执行状态未知。", query.error?.message ?? t("接口没有返回内容"))}</p>
-            : evidence.journal.state === "unavailable" ? <p role="status">{tx("从未运行，没有执行记录。{0} 运行后会写入 {1}。", <code>quantagent paper-run-loop</code>, evidence.journal.path)}</p>
+            : evidence.journal.state === "unavailable" ? <p role="status">{tx("从未运行，没有执行记录。{0} 运行后会写入 {1}。", <code>quantagent paper-run-loop</code>, <code>{evidence.journal.path}</code>)}</p>
               : <Evidence evidence={evidence} />}
       </div>
     </section>

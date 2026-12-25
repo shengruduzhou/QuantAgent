@@ -40,13 +40,13 @@ const value = (raw: string): string => (raw === "missing" ? t("没有记录") : 
 
 /** Reason codes of configs/live_model_trust.json and the certificates, in plain words. */
 const REASONS: Array<[RegExp, (...parts: string[]) => string]> = [
-  [/^status_not_live_accepted:(.+)$/, (status) => t("登记状态是 {0}，没有获准实盘", value(status))],
-  [/^trust_class_not_live_eligible:(.+)$/, (trust) => t("可信等级是 {0}", trust === "likely_overfit" ? t("很可能过拟合") : value(trust))],
+  [/^status_not_live_accepted:/, () => t("登记里没有获准实盘")],
+  [/^trust_class_not_live_eligible:(.+)$/, (trust) => (trust === "likely_overfit" ? t("登记的评价是很可能过拟合") : t("登记的可信等级是 {0}", value(trust)))],
   [/^fresh_oos_days_below_(.+):(.+)$/, (limit, days) => t("没用过的样本外交易日 {0} 天，要求 {1} 天", value(days).replace(/\.0$/, ""), limit)],
   [/^final_holdout_reads_must_equal_1:(.+)$/, (reads) => t("最终留出集读了 {0} 次，只允许 1 次", value(reads).replace(/\.0$/, ""))],
   [/^pbo_above_(.+):(.+)$/, (limit, pbo) => t("过拟合概率（PBO）{0}，上限 {1}", value(pbo), limit)],
   [/^dsr_probability_below_(.+):(.+)$/, (limit, dsr) => t("校正后的 Sharpe 概率（DSR）{0}，下限 {1}", value(dsr), limit)],
-  [/^spa_p_value_above_(.+):(.+)$/, (limit, p) => t("优越性检验（SPA）p 值{0}，上限 {1}", p === "missing" ? t("没有记录") : ` ${p}`, limit)],
+  [/^spa_p_value_above_(.+):(.+)$/, (limit, p) => (p === "missing" ? t("优越性检验（SPA）的 p 值没有记录，上限 {0}", limit) : t("优越性检验（SPA）的 p 值是 {0}，上限 {1}", p, limit))],
   [/^variant_c_not_proven$/, () => t("没有用真实可成交的口径证明过")],
   [/^benchmark_excess_not_positive$/, () => t("没有证明能跑赢基准")],
   [/^risk_capacity_gate_not_proven$/, () => t("没有证明资金容量")],

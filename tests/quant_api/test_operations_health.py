@@ -88,6 +88,12 @@ def _healthcheck(service: OperationsHealthService, *checks: dict, **fields: obje
         "checks": rows, "deadlines": [], **fields}), encoding="utf-8")
 
 
+def _snapshot(service: OperationsHealthService, day: str) -> None:
+    path = service.settings.runtime_root / f"data/u0/eod_snapshots/published/{day}/manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"session": day}))
+
+
 def _failed(service: OperationsHealthService, day: str, error: str) -> None:
     _record(service, day, order_generation_status="FAILED", fill_status="FAILED",
             weights={"status": "FAILED", "error": error})
@@ -291,9 +297,9 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("PANEL_EMPTY_EXPECTED_UNIVERSE_ON_SOME_SESSIONS", "按证券主表，有的交易日没有任何应有股票"),
     ("PANEL_ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
     ("EOD_SNAPSHOT_MISSING 2026-12-22: no run left a record",
-     "2026-12-22 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
+     "2026-12-22 的全市场收盘快照没有抓到，也没有抓取过的记录"),
     ("EOD_SNAPSHOT_MISSING 2026-12-22: completeness 93.3% < 99.5%",
-     "2026-12-22 的全市场收盘快照没有采用，过后补不回来。拒绝理由：completeness 93.3% < 99.5%"),
+     "2026-12-22 的全市场收盘快照抓到了但没有采用，理由：completeness 93.3% < 99.5%"),
     ("SOMETHING_NEW 7", "SOMETHING_NEW 7"),
 ])
 def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
@@ -303,6 +309,19 @@ def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
     _healthcheck(service, _check("exchange_evidence", "WARN", detail))
     finding = service.view(NOW)["pipeline"]["healthcheck"]["findings"][0]
     assert finding["details"] == [{"text": text, "raw": detail}]
+
+
+def test_a_snapshot_captured_after_the_healthcheck_is_no_longer_missing(service: OperationsHealthService) -> None:
+    """On 2026-12-25 one page said "cannot be recovered" above "up to date": the capture ended at 23:31, the check at 17:30."""
+    _record(service, "2026-12-22")
+    missing = [f"EOD_SNAPSHOT_MISSING {day}: no run left a record" for day in ("2026-12-21", "2026-12-22")]
+    _healthcheck(service, {**_check("eod_snapshot", "WARN"), "detail": missing})
+    _snapshot(service, "2026-12-22")
+    (finding,) = service.view(NOW)["pipeline"]["healthcheck"]["findings"]
+    assert [detail["raw"] for detail in finding["details"]] == missing[:1]
+    _snapshot(service, "2026-12-21")
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["status"] == "healthy" and pipeline["healthcheck"]["findings"] == []
 
 
 def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
@@ -598,9 +617,7 @@ def test_the_last_session_of_the_st_backup_is_a_deadline_in_words(service: Opera
 
 def test_the_newest_closing_snapshot_counts(service: OperationsHealthService) -> None:
     for day in ("2026-12-18", "2026-12-21"):
-        path = service.settings.runtime_root / f"data/u0/eod_snapshots/published/{day}/manifest.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"session": day}))
+        _snapshot(service, day)
     row = _dataset(service, "eod_snapshot")
     assert (row["coveredThrough"], row["sessionsBehind"], row["status"]) == ("2026-12-21", 1, "current")
 

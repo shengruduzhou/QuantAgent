@@ -19,8 +19,8 @@ test("drawdown axis: percent labels, two ticks, enough height not to overlap", (
   const drawdown = yAxes[2];
   expect(drawdown.splitNumber).toBe(2);
   expect(drawdown.max).toBe(0);
-  expect(drawdown.axisLabel.formatter(-0.0609)).toBe("-6.1%");
-  expect(drawdown.axisLabel.formatter(-0.2)).toBe("-20%");
+  expect(drawdown.axisLabel.formatter(-0.0609)).toBe("−6.1%");
+  expect(drawdown.axisLabel.formatter(-0.2)).toBe("−20%");
   expect(drawdown.axisLabel.hideOverlap).toBe(true);
   const grids = latest.grid as Array<Record<string, string>>;
   const ends = grids.map(({ top, height }) => parseFloat(top) + parseFloat(height));
@@ -51,7 +51,7 @@ test("the tooltip prints the date once, then every line with its unit", () => {
   render(<EquityChart points={points} against="等权对照" />);
   const { formatter } = latest.tooltip as unknown as { formatter: (params: unknown) => HTMLElement };
   const box = formatter([{ dataIndex: 39 }, { dataIndex: 39 }, { dataIndex: 39 }, { dataIndex: 39 }]);
-  expect([...box.children].map((line) => line.textContent)).toEqual(["2026-01-40", "组合：1,000,039 元", "等权对照：1,390,000 元", "组合累计多出：-28.05%", "回撤：-6.50%"]);
+  expect([...box.children].map((line) => line.textContent)).toEqual(["2026-01-40", "组合：1,000,039 元", "等权对照：1,390,000 元", "组合累计多出：−28.05%", "回撤：−6.50%"]);
 });
 
 test("series colours come from the theme palette in every theme (no dark-only literals)", () => {

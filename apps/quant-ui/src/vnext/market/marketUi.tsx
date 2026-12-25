@@ -4,7 +4,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import type { ApiResponse } from "../../api/types";
 import { StateView } from "../../components/StateView";
-import { formatCompact } from "../../utils/format";
+import { beijingTime, formatCompact, signed } from "../../utils/format";
 import { ActionableState } from "../workbench/InstitutionalWorkbench";
 import { t } from "../../i18n";
 
@@ -13,7 +13,7 @@ export function money(value: unknown): string {
 }
 
 export function percentPoints(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value) ? `${value >= 0 ? "+" : ""}${value.toFixed(2)}%` : "—";
+  return typeof value === "number" && Number.isFinite(value) ? `${signed(value)}%` : "—";
 }
 
 export function dateFromMs(value: unknown): string {
@@ -22,8 +22,7 @@ export function dateFromMs(value: unknown): string {
 }
 
 export function timeFromMs(value: unknown): string {
-  const date = new Date(typeof value === "number" && value > 0 ? value : Number.NaN);
-  return Number.isNaN(date.getTime()) ? t("时间未知") : date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short" });
+  return beijingTime(typeof value === "number" && value > 0 ? value : null) ?? t("时间未知");
 }
 
 /** A count is only a count when the source answered; otherwise it is absent. */

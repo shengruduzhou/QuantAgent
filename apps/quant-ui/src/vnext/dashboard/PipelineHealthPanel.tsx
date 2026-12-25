@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
 import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
-import { t, tx } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 import { chinaTime } from "../../utils/format";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
@@ -77,7 +77,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline ? <div className="ops-todo"><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small> <NextRuns /></p></div> : null}
+      {pipeline ? <div className="ops-todo"><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small>{gap}<NextRuns /></p></div> : null}
 
       {latestRun ? (
         <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>

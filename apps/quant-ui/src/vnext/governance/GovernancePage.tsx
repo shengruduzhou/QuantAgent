@@ -2,14 +2,14 @@ import type { ReactNode } from "react";
 import { useRegister } from "../../api/register";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime, formatNumber } from "../../utils/format";
+import { beijingTime, chinaTime, formatNumber } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
 import { StateIcon } from "../operations/StateIcon";
 import { firstReadLine, recordState, whyNotCounted, type BlindTest, type Condition, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
 import { readinessNext, readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
-import { t, tx } from "../../i18n";
+import { gap, locale, t, tx } from "../../i18n";
 
 const EXCHANGES: Record<string, string> = { SH: t("沪市"), SZ: t("深市"), BJ: t("北交所") };
 
@@ -61,9 +61,9 @@ function FirstRead({ test }: { test: BlindTest }): JSX.Element {
   const { conditions, checkedAt } = test.firstRead;
   return (
     <section className="atlas-surface" id="first-read" aria-labelledby="first-read-title">
-      <header className="atlas-surface-header"><h2 id="first-read-title">{t("揭盲的条件")}</h2><small>{checkedAt ? t("健康记录写于 {0}", chinaTime(checkedAt)) : t("没有健康记录")}</small></header>
+      <header className="atlas-surface-header"><h2 id="first-read-title">{t("揭盲的条件")}</h2><small>{checkedAt ? t("健康记录写于 {0}", beijingTime(checkedAt)) : t("没有健康记录")}</small></header>
       <div className="atlas-surface-body">
-        <p><strong>{firstReadLine(conditions)}</strong> {t("揭盲只做一次：四个候选策略封存的结果第一次打开。")}</p>
+        <p><strong>{firstReadLine(conditions)}</strong>{gap}{t("揭盲只做一次：四个候选策略封存的结果第一次打开。")}</p>
         <ul className="condition-list">
           {[...conditions].sort((left, right) => OPEN_FIRST.indexOf(left.state) - OPEN_FIRST.indexOf(right.state)).map((condition) => {
             const { label, tone } = CONDITION[condition.state];
@@ -100,7 +100,7 @@ const CANDIDATES: Array<[string, string]> = [
 
 function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
   const missed = data.status === "ready" ? whyNotCounted(data) : null;
-  const written = data.status === "ready" ? chinaTime(data.recordedAt) ?? t("未知时间") : null;
+  const written = data.status === "ready" ? beijingTime(data.recordedAt) ?? t("未知时间") : null;
   return (
     <section className="atlas-surface" aria-labelledby="blind-test-title">
       <header className="atlas-surface-header"><h2 id="blind-test-title">{t("盲测")}</h2>{data.status === "ready" ? <small>{t("登记于 {0}", written)}</small> : null}</header>
@@ -136,7 +136,7 @@ function DatasetPanel({ data }: { data: ResearchDataset | Unknown }): JSX.Elemen
         <dl className="atlas-facts">
           {data.status === "ready" ? <>
             <Fact label={t("训练")}>{data.trainingPermitted ? t("可以") : t("不可以")}<small>{data.failedChecks.length ? t("{0} 项检查中 {1} 项没有通过：{2}", data.checks, data.failedChecks.length, data.failedChecks.join(t("、"))) : t("{0} 项结构检查全部通过", data.checks)}</small></Fact>
-            <Fact label={t("正式研究结论")}>{data.researchClaimsPermitted ? t("可以") : t("不可以")}{data.stUncoveredExchanges?.length ? <small>{t("{0}没有带日期的 ST 证据", data.stUncoveredExchanges.map((code) => EXCHANGES[code] ?? code).join(t("、")))}</small> : null}</Fact>
+            <Fact label={t("正式研究结论")}>{data.researchClaimsPermitted ? t("可以") : t("不可以")}{data.stUncoveredExchanges?.length ? <small>{t("{0}没有带日期的 ST 证据", new Intl.ListFormat(locale).format(data.stUncoveredExchanges.map((code) => EXCHANGES[code] ?? code)))}</small> : null}</Fact>
             <Fact label={t("范围")}>{count(data.symbols, t("只股票"))}<small>{t("{0}，{1}", data.dateRange ? t("{0} 至 {1}", data.dateRange[0], data.dateRange[1]) : t("日期未记录"), count(data.rows, t("行")))}</small></Fact>
           </> : null}
           <Fact label={t("证书")}><code>{data.sourcePath}</code></Fact>

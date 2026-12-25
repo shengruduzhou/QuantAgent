@@ -6,7 +6,7 @@ import { apiDelete, apiPost } from "../../api/client";
 import type { JudgedRun, StrategyDefaults, StrategyDraft, StrategyLaunchResult, StrategyManifestSummary, StrategyValidation } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
-import { chinaTime } from "../../utils/format";
+import { beijingTime } from "../../utils/format";
 import { StandingChip } from "../research/standing";
 import { TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
@@ -47,7 +47,7 @@ function LastRun({ strategyId }: { strategyId: string }): JSX.Element {
   const runs = useApi<JudgedRun[]>(["strategy-runs"], "/strategies/runs");
   const run = runs.data?.data.find((item) => item.strategyId === strategyId);
   if (!run) return <>{runs.data ? t("还没有运行过") : t("正在读取")}</>;
-  return <><StandingChip result={run} /> {run.conclusion.headline}<small>{tx("{0}　{1}", chinaTime(run.createdAt), <Link className="ops-link" to={`/runs?run=${run.runId}`}>{tx("查看运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</small></>;
+  return <><StandingChip result={run} /> {run.conclusion.headline}<small>{tx("{0}　{1}", beijingTime(run.createdAt), <Link className="ops-link" to={`/runs?run=${run.runId}`}>{tx("查看运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</small></>;
 }
 
 function Editor({ saved, defaults, onSaved }: {
@@ -139,7 +139,7 @@ export function StrategyPage(): JSX.Element {
             <SelectField label={t("策略")} value={opened?.id ?? NEW} options={[[NEW, t("新策略")], ...all.map((strategy) => [strategy.id, strategy.name] as const)]} onChange={open} />
             {opened ? (
               <dl className="atlas-facts" data-columns="2" data-wide="true">
-                <Fact label={t("版本")}>{tx("{0} 个{1}", opened.versionCount, <small>{t("最近一版 {0}", chinaTime(opened.updatedAt ?? opened.createdAt))}</small>)}</Fact>
+                <Fact label={t("版本")}>{tx("{0} 个{1}", opened.versionCount, <small>{t("最近一版 {0}", beijingTime(opened.updatedAt ?? opened.createdAt))}</small>)}</Fact>
                 <Fact label={t("最近一次运行")}><LastRun strategyId={opened.id} /></Fact>
               </dl>
             ) : null}

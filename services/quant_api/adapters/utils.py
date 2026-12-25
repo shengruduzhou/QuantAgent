@@ -29,6 +29,11 @@ def in_words(text: str, wordings: Iterable[tuple[str, str]], names: Mapping[str,
     return {"text": text, "raw": text}
 
 
+def minus(text: str) -> str:
+    """A sentence with a minus sign before its negative figures, as the pages write them; dates keep their hyphens."""
+    return re.sub(r"(?<![\w.])-(?=[\d.])", "−", text)
+
+
 def read_csv_rows(path: Path) -> list[dict[str, Any]]:
     if not path.exists() or path.stat().st_size == 0:
         return []

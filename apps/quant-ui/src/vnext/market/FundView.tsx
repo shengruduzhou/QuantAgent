@@ -70,7 +70,7 @@ export function FundView(): JSX.Element {
               label={t("区间收益")} rows={PERIODS} rowKey={([key]) => key} cards={false}
               columns={[
                 { header: t("区间"), cell: ([, label]) => label },
-                { header: t("基金"), numeric: true, cell: ([key]) => <Move value={numberOf(returns[`return_${key}`])} /> },
+                { header: t("本基金"), numeric: true, cell: ([key]) => <Move value={numberOf(returns[`return_${key}`])} /> },
                 { header: t("同类平均"), numeric: true, cell: ([key]) => <Move value={numberOf(returns[`peer_average_${key}`])} /> },
                 { header: t("同类名次"), numeric: true, cell: ([key]) => { const rank = returns[`rank_${key}`]; return rank == null ? "—" : `${String(rank)} / ${text(returns[`rank_total_${key}`])}`; } },
               ]}

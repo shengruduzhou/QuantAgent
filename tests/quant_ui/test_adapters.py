@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from services.quant_api.adapters.risk import venue_rules
+from services.quant_api.adapters.utils import minus
 from services.quant_api.services.container import ServiceContainer
 
 
@@ -89,6 +90,12 @@ def test_models_carry_their_training_record(quant_ui_settings) -> None:
     assert deep["trainingCurve"][0]["validationLoss"] == 0.2
     assert next(item for item in deep["metrics"] if item["key"] == "max_drawdown")["value"] == -0.07
     assert any(item["path"].endswith("ft_transformer.pt") and item["sizeBytes"] > 0 for item in deep["files"])
+
+
+def test_a_negative_figure_gets_a_minus_sign_and_a_date_or_a_name_keeps_its_hyphens() -> None:
+    assert minus("年化超额 -3.20%，区间 -6.9 到 +1.2，要求(-0.5)") == "年化超额 −3.20%，区间 −6.9 到 +1.2，要求(−0.5)"
+    for text in ("2026-12-25 至 2026-12-26", "T-1 收盘", "PCG64-01", "列 a-b 不存在"):
+        assert minus(text) == text
 
 
 def test_empty_runtime_adapters_degrade_gracefully(empty_quant_ui_settings) -> None:
