@@ -1,6 +1,6 @@
 # ENG_PANEL33 — a new version of the certified panel (r33): PRE-REGISTRATION
 
-Status: PRE-REGISTERED 2026-12-26, before r33 or any part of it is built; revised the same day with the lead's answers (§7), still before any build. The statistician reads it before the build. No return, IC or strategy result has been
+Status: PRE-REGISTERED 2026-12-26, before r33 or any part of it is built; revised the same day with the lead's answers (§7) and the statistician's conditions C1 to C8 (§8), still before any build. No return, IC or strategy result has been
 computed. Known before this was written: counts of rows by state (all below) and step 0 (§4). Base: the statistician's report on `cycle33/second-source`, sections 2, 3 and 5.
 
 ## 1. Why
@@ -17,12 +17,12 @@ because the ST state is, and lets stocks in their delisting period be bought. Da
 4. **Delisting period**: rows on or after the first day of an announced period are no training rows and not bought, in strategy and benchmark alike. Evidence in §3, never the delisting date alone. The row tables carry
    `in_delisting_period` (true = announced by then). UNKNOWN stands only in `delisting_periods.parquet`: which stocks it concerns is known only from their later delisting, so in a table used to choose stocks it would tell the future.
 5. **The evaluator** learns of 3 and 4 from `buy_excluded` (true/false) and `buy_excluded_reason` in the execution panel. `baseline_protocol._target_weights(eligible_only=True)` drops such rows when the
-   column is there. As for ST today, the state of the signal day decides, and a stock already held is sold. Results on r29 stay bit-identical (test). Costs, impact and every other rule are untouched.
+   column is there; if the panel has `buy_excluded` and a scored row has no value for it, the evaluator stops. As for ST today, the state of the signal day decides, and a stock already held is sold. Results on r29 stay bit-identical (test). Costs, impact and every other rule are untouched.
 6. **Price limits**: 5 % without being ST for stocks that had not finished the share reform: 600182.SH (all sessions with state FALSE) and 600733.SH (to 2018-09-26; its first session after the reform is
    2018-09-27), dated by the names "S佳通", "S前锋" printed on cninfo notices. For 600182.SH from 2026-07-06, when the ST limit became 10 %, 5 % is kept and marked as not verified. On the 42 ex-dates of `factor_errata.csv` both limit flags are UNKNOWN; prices, factors and returns are not changed.
    The rule for a limit that stays UNKNOWN (blocked) is not changed, only counted.
 7. **Turnover**: `measured_turnover.parquet` fills only rows that are empty, with `amount_source`. No existing value is replaced.
-8. **Volumes** are not changed. The 2,652 rows of Shanghai and Shenzhen that differ from the second source and Beijing's 2,110 are listed with the size of the difference.
+8. **Volumes** of the bars are not changed (for the factors see 12). The 2,652 rows of Shanghai and Shenzhen that differ from the second source and Beijing's 2,110 are listed with the size of the difference.
 9. **B shares** stay out, as the builder does since round 31.
 10. **A table for scoring**, `scoring_panel.parquet`: every A-share row traded that day with the 15 base features and the state columns, nothing dropped for what is known only later. `dataset.parquet`
     drops rows for what happens at t+1 and must never be used to choose stocks. The libraries alpha101 and gtja191 are computed on the rows of this table. It holds no column that is known only later (no listing status of today, no UNKNOWN delisting period).
@@ -31,8 +31,14 @@ because the ST state is, and lets stocks in their delisting period be bought. Da
 12. **Average price** in the libraries: `amount × adjust_factor / volume` (column `adjusted_vwap`), on the scale of the other prices; gtja070 reads the amount itself and keeps it. Until now both libraries divided the traded amount
     by the volume and set it beside adjusted prices, an error of the files: the factor is above 1.01 on 90 % of traded rows, 2.8 at the median. The manifest names the factors that read the average price and says that they differ from the files
     E1_ECON_C32 used; `docs/DATA.md` says which results used the old files. Those keep their verdicts.
-13. **No return after 2025-08-29 is computed.** A label exists only where its exit lies on or before that day; before the division, later prices are taken out. Later rows keep features, states and `label_end_*`, their label cells
+    Where the turnover is missing the average price is empty, never the close (42,106 A-share rows in r29, 1,320 now). It is also empty on Beijing's rows with a wrong volume: those where it would lie more than twice outside the day's
+    range, 2,125 rows (the 2,110 known ones, and 15 of the same fault on 2022-04-12 to 14; none lies between 2 and 5 times).
+    36 factors read the average price (31 of alpha101, 5 of gtja191). A corrected factor is a new factor: every reading of it counts as a new trial, and no old IC or verdict is carried over to it.
+    **Volume**: both libraries and `volume_ratio_5_20` read `adjusted_volume = volume / adjust_factor` (a column of `scoring_panel`), so price × volume = amount and amount / volume is the adjusted average price. Raw `volume` stays unchanged
+    for execution. This is a step of its own, after the average price. The factors that read volume are named in the manifest and are new factors too.
+13. **No label or strategy return after 2025-08-29 is computed** (`ret_1d` is a feature and stays on later rows). A label exists only where its exit lies on or before that day; before the division, later prices are taken out. Later rows keep features, states and `label_end_*`, their label cells
     (and `entry_close_t1`, if the entry is later) are empty and `label_withheld` is true if at least one of the three labels is withheld.
+    `folds.json` ends on the last day whose 20-day label exits by 2025-08-29.
 14. **Source terms** of Shanghai's ST evidence ("仅供个人研究，不得再分发") stand in the manifest and in `docs/DATA.md`. Using it for the blinded period stays a separate question to the owner.
 
 ## 3. Inputs and evidence
@@ -68,11 +74,11 @@ Expected counts, A shares, traded rows (all days / to 2025-08-29):
 | rows leaving: Shenzhen period / Beijing | 1,504 / 255,889 | 1,414 / 192,651 |
 
 r29's `dataset.parquet` has 10,542,844 A-share rows. Rows can also come in (Shenzhen end days: at most 297) or leave when a limit at t+1 that was UNKNOWN becomes TRUE; both are listed by reason.
-The report's 1,035 and 1,665 delisting-period rows to 2025-08-29 are not reproduced (1,005 and 1,650 here; the totals agree); its 20,925 empty turnovers include B shares and rows without trade.
+The delisting-period rows to 2025-08-29 are 1,005 and 1,650. The report's 1,035 and 1,665 held B shares (900951.SH 30, 200152.SZ 15, 200160.SZ 30) and missed 300372.SZ (30 rows, no cached notice); its 20,925 empty turnovers include B shares and rows without trade.
 
 ## 4. Order: one change at a time
 Step 0 rebuilds r29 with r29's own rules from today's inputs and today's code. Then, each on top of the last: (1) Shenzhen's end day; (2) Shanghai's ST; (3) the 5 % limit of the two S shares and UNKNOWN limits on the 42
-ex-dates; (4) delisting periods; (5) UNKNOWN ST fails closed, `buy_excluded`; (6) turnover; (7) scoring table, average price, withheld labels, libraries. Each step is compared with the one before.
+ex-dates; (4) delisting periods; (5) UNKNOWN ST fails closed, `buy_excluded`; (6) turnover; (7) scoring table, withheld labels, average price; (8) adjusted volume. The libraries are computed after 7 and after 8. Each step is compared with the one before.
 Step 0 is done (its first half before this was first committed): after the B shares are taken out (20,440 rows of the execution panel, 18,401 of the dataset) every row and column of the execution panel,
 dataset, labels, eligibility, adjusted prices and missingness masks is identical to r29's, as are the folds; the added `label_end_*` equal the certified `label_end_dates.parquet`. **S0 holds.**
 
@@ -81,27 +87,28 @@ To 2025-08-29. For later days: counts, states and equality of columns only; no s
 | id | what | limit |
 |---|---|---|
 | S0 | step 0 against r29 | no difference but the B shares and the columns `label_end_*` (added to the builder later) |
-| R | rows of `dataset.parquet` in and out, by reason, exchange and year | every row has a reason; the counts of §3 exact, up to rows with more than one reason |
+| R | rows of `dataset.parquet` in and out, by reason, exchange and year | every row has a reason; rows with several reasons are counted per combination; the sums are exact |
 | P | prices, volume, factors, corporate-action and gap columns of the execution panel | identical |
 | L | labels on common keys with an exit on or before 2025-08-29; `label_end_*` on all common keys | identical |
 | W | labels with an exit after 2025-08-29 | none in any file |
 | T1 | Shenzhen's ST states that differ from r29 | the 376 traded rows (383 with gap rows), nothing else |
 | T2 | Shanghai's ST states against the evidence | 0 differ |
 | T3 | rows UNKNOWN in r29 and FALSE in r33 without a dated spell | 0 |
-| T4 | limit states, old against new, by exchange, state and year | table; outside Shanghai only the rows of steps 1 and 3 change |
-| C1 | high or low outside the 5 % band on ST rows before 2026-07-06, measured as C1 of ENG_ST34 | ≤ 0.005 |
-| C2 | the same for the two S shares while their state is FALSE (600182.SH: a cruder look before this was written found no move beyond 5.5 % in 2,363 rows) | ≤ 0.005 |
-| F1 | the 15 base features on common keys | only `turnover_20d` and `amihud_20d` change, only within 20 rows of a filled turnover |
-| A | average price between the day's low and high, one tick of slack, on traded rows, by exchange and year; the builder stops below the limit | Shanghai, Shenzhen ≥ 0.995 each; Beijing counted |
-| F2 | both libraries on the scoring table before and after step 6, and with the old average price (r29 has no library of its own; the existing files belong to `full_universe`) | only factors that read the turnover change; with the old average price only those that read it |
-| D | no future: scoring table and libraries recomputed on data cut 200 sessions earlier | 0 values change |
-| U | stocks per day by exchange and year, r29 and r33; bought value with unknown ST in R0 | table; the last is 0 |
-| B | `_target_weights` and one stored evaluation on r29, old and new code | identical |
-| E | R0 (the equal-weight benchmark): same signal days, same code; old, new and the paired difference with its interval | reported, no limit; last, after the lead's word |
+| T4 | limit states, old against new, by exchange, state and year (r29 has 16,051 up / 14,979 down UNKNOWN Shanghai rows to 2025-08-29) | a Shanghai or Shenzhen row with known ST state is UNKNOWN only if it has no reference price or is one of the 42 ex-dates; every other reason is listed row by row. TRUE or FALSE in r29 changes only through steps 1 to 3 |
+| C1 | high or low outside the 5 % band on ST rows before 2026-07-06, measured as C1 of ENG_ST34 (earlier: 0 of 126,542) | ≤ 0.0005 |
+| C2 | the two S shares while their state is FALSE, outside ex-dates | 0 rows beyond 5 % plus one tick |
+| F1 | the 15 base features on common keys | `turnover_20d` and `amihud_20d` change only within 20 rows of a filled turnover; `volume_ratio_5_20` changes only within 20 rows of a change of `adjust_factor` (elsewhere equal to 1e-9 relative: the division leaves the last bits different); nothing else changes |
+| A | average price between the day's low and high, one tick of slack, on traded rows, by exchange and year; the builder stops at a breach | Shanghai, Shenzhen ≥ 0.997 in 2016 and 2017, ≥ 0.999 from 2018; filled turnovers 100 % inside; more than 10 % outside: only 300657.SZ (one row, 2017). Beijing counted |
+| F2 | both libraries on the scoring table before and after step 6, with the old average price, and before and after step 8 (r29 has no library of its own; the existing files belong to `full_universe`) | only factors that read the turnover change; with the old average price only those that read it; in step 8 only those that read volume |
+| D | no future: data cut at 2020-12-31 and at 200 sessions before the end; features, libraries, ST, limits, periods and `buy_excluded` | 0 values change; labels identical where the exit is before the cut |
+| U | stocks per day by exchange and year, r29 and r33; bought value with unknown ST in R0 | table; the last is 0 and is read with E |
+| B | `_target_weights` and one stored evaluation on r29, old and new code | identical; compares hashes and prints no figure |
+| E | R0 (the equal-weight benchmark): same signal days, same code; old, new and the paired difference with its interval | reported, no limit; last, after r33 is accepted or rejected in writing |
 
 ## 6. Decision
 **r33 is rejected if** one limit above fails; if step 0 differs from r29 beyond S0; if a price, factor or common label differs without a listed cause; if an UNKNOWN became FALSE without evidence; if a return with an exit after 2025-08-29
 was computed; or if one of the choices in §2 was made after seeing R0, E1 or any factor's IC. A fault of the program may be mended and the step run again; the first result is reported beside it.
+**Order**: r33 is accepted or rejected on every other comparison, in writing, before E is run. ALPHA_C33 and FUND_C33 name their panel version before E is read. R0's change is no reason to choose, change or drop r33.
 If it passes: both reviews (statistics, code), then the lead switches readers one by one. The trust class stays "st_incomplete": Beijing has no dated register.
 
 **Files**: the names of r29, and `st_spells.parquet`, `delisting_periods.parquet`, `price_limit_exceptions.csv`, `scoring_panel.parquet`, `factors_alpha101.parquet`, `factors_gtja191.parquet`,
@@ -110,7 +117,12 @@ If it passes: both reviews (statistics, code), then the lead switches readers on
 ## 7. Answers of the lead (2026-12-26, before any build)
 - Average price: corrected (§2.12). Labels after 2025-08-29: not written (§2.13). 600182.SH: 5 %, marked. The research panel needs no new question to the owner. `_interval_mask` keeps its inclusive end for suspensions; only the ST rule changes.
 - E1 is **not** rerun here: it took features and universe from `full_universe`, not from r29, so its rerun would mix that change with r33's. Only R0 is compared.
-- **Limit A differs from the lead's wording** (0.999 for every exchange and year). Counted on r29's own rows before any build: on the traded scale the share outside is 0.0018 to 0.0025 in 2016 and 2017 (Shanghai, Shenzhen; mostly new listings sealed at
-  the limit, where our volume lacks the odd lots), at most 0.0005 from 2018 on; in Beijing 0.198 in 2020 and 0.094 in 2021 (the known wrong volumes). With 0.999 the build would stop on faults already known and listed. The fault the check is for puts
-  most rows outside. Beijing is neither trained on nor bought.
-- For the statistician: is the state of the signal day right for a delisting period, as for ST (0 of 149 stocks traded on the session before)?
+- **Limit A** is not the 0.999 for every exchange and year the lead had named: counted on r29's own rows before any build, the share outside is 0.0018 to 0.0025 in 2016 and 2017 (Shanghai, Shenzhen; mostly new listings sealed at the
+  limit, where our volume lacks the odd lots), at most 0.0005 from 2018 on; in Beijing 0.198 in 2020 and 0.094 in 2021 (the known wrong volumes). With 0.999 everywhere the build would stop on faults already known and listed.
+- The state of the signal day decides for a delisting period, as for ST (0 of 149 stocks traded on the session before): the statistician agrees.
+
+## 8. The statistician's conditions (2026-12-26, before any build; all accepted by the lead)
+C1 adjusted volume and C2 empty average price (§2.12), C3 new trials (§2.12), C4 the evaluator stops without a value (§2.5), C5 folds and wording (§2.13), C6 tighter limits C1, C2, A, T4, D and R (§5), C7 order of acceptance (§5, §6),
+C8 the two counts (§3), and the empty average price on Beijing's wrong-volume rows (§2.12).
+Measured by the statistician: on 4,256 share ex-dates with a ratio of 0.3 or more the mean volume of the 20 days after is 1.54 times that before (median), 1.006 after dividing by the ratio; 75 library functions read volume.
+Old verdicts stand for the features as filed and say nothing about the corrected factors.
