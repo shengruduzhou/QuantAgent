@@ -123,17 +123,23 @@ def test_a_rehearsal_holds_no_real_return(filled) -> None:
 
 
 def test_one_year_gives_five_models_with_a_score_in_every_cell(store, monkeypatch) -> None:
-    monkeypatch.setattr(steps, "trees", lambda x, y, test: np.full(tuple(test.shape[1:]), len(x)))
+    inputs = []
+    monkeypatch.setattr(steps, "trees", lambda x, y, test: inputs.append(len(x)) or test[0].numpy())
     null = {2019: [0.0] * 60, 2022: [9.0] * 20, 2025: [9.0] * 20}                                # what comes from later windows would let nothing through
     found, scores = steps.models(store, 2020, null, {"first_half_hour_ret": 1, "ts_mean(closing_amount / amount, 5)": 1}, SMALL, "cpu")
     w = store.windows[2020]
-    assert set(scores) == {"main", "prices", "library", "cards", "trees"} and found["above"] == 0.0
+    assert set(scores) == {"main", "prices", "library", "cards", "ridge"} and found["above"] == 0.0
     assert {s.shape for s in scores.values()} == {(STOCKS, w.test[1] - w.test[0] + 1)} and all(np.isfinite(s).all() for s in scores.values())
     texts = {m: [a["text"] for a in found[m]["accepted"]] for m in ("main", "prices", "cards")}
-    assert texts["cards"][0] == "first_half_hour_ret" and all(len(t) <= 20 for t in texts.values()) and scores["trees"][0, 0] == FEATURES + len(texts["main"])
+    assert texts["cards"][0] == "first_half_hour_ret" and all(len(t) <= 20 for t in texts.values())
+    assert inputs == [FEATURES + n for n in (0, len(texts["main"]), len(texts["prices"]), len(texts["cards"]))]
+    there = store["universe"][:, w.test[0]:w.test[1] + 1]
+    first = pd.DataFrame(np.where(there, store.library(np.arange(w.test[0], w.test[1] + 1))[0], np.nan)).rank().to_numpy()
+    first = np.nan_to_num(first / there.sum(0) - (there.sum(0) + 1) / (2 * there.sum(0)))            # what the stand-in for the trees says
+    assert np.allclose(2 * scores["main"] - scores["ridge"], first, atol=1e-5) and (scores["main"][~there] == 0).all()
     signal = store["first_half_hour_ret"][:, w.test[0]:w.test[1] + 1]
-    links = {m: np.mean([np.corrcoef(s[:, d], signal[:, d])[0, 1] for d in range(s.shape[1])]) for m, s in scores.items() if m != "trees"}
-    assert links["cards"] > 0.8 and abs(links["library"]) < 0.1                                      # the known one uses it, the other cannot
+    links = {m: np.mean([np.corrcoef(s[:, d], signal[:, d])[0, 1] for d in range(s.shape[1])]) for m, s in scores.items()}
+    assert links["cards"] > 0.55 and abs(links["library"]) < 0.1                                     # the known one uses it, the other cannot
 
 
 def _found(training: steps.Training):

@@ -56,7 +56,7 @@ DOC = REPO / "docs/research/preregistrations/ALPHA_C33_preregistration.md"
 
 RUN_ID = "ALPHA_C33:round1"
 WINDOW = {"start": "2019-01-01", "end": steps.LAST_DAY}
-MODELS = ("main", "prices", "library", "cards", "trees")       # one trial each
+MODELS = ("main", "prices", "library", "cards", "ridge")       # one trial each
 EVERYONE, PHASES = "everyone", range(steps.EVERY)               # the benchmark; the main book is phase 0
 CASH = {"book": 3e7, EVERYONE: 1e9}
 VARIANT = "C_flags_eligible_delay1"

@@ -245,19 +245,22 @@ def scoring_features(store: Store, year: int, texts: Sequence[str], device: str 
 
 
 def scores(training: Training, texts: Mapping[str, Sequence[str]]) -> dict[str, np.ndarray]:
-    """Scores of each model on every session of the test year: a ridge on the library and the model's formulas; "trees" is the
-    other blend of the inputs of "main"."""
+    """Scores of each model on every session of the test year, 0 outside the universe: the mean of the centred ranks of two
+    blends of the library and the model's formulas, a ridge and boosted trees. "ridge" is the first blend of "main" alone."""
     training.engine.forget()
     everything = list(dict.fromkeys(text for own in texts.values() for text in own))
     days = torch.ones(len(training.days), dtype=torch.bool, device=training.device)
-    test, out = scoring_features(training.store, training.window.year, everything, training.device), {}
+    test, w, out = scoring_features(training.store, training.window.year, everything, training.device), training.window, {}
+    there = torch.tensor(training.store["universe"][:, w.test[0]:w.test[1] + 1], device=training.device)
     for model, own in texts.items():
         x = training.features(own)
         weights = ridge_scores(x, training.target, days)[1]
         mine = test[[*range(len(training.library)), *(len(training.library) + everything.index(t) for t in own)]]
-        out[model] = torch.einsum("f,fsd->sd", weights.to(x.dtype), mine).cpu().numpy()
+        blends = torch.einsum("f,fsd->sd", weights.to(x.dtype), mine), torch.tensor(trees(x, training.target, mine), device=training.device)
+        line, forest = (centred_ranks(blend.float(), there)[0] for blend in blends)
+        out[model] = ((line + forest) / 2).cpu().numpy()
         if model == "main":
-            out["trees"] = trees(x, training.target, mine).astype(np.float32)
+            out["ridge"] = line.cpu().numpy()
     return out
 
 
