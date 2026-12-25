@@ -331,6 +331,8 @@ DELETE /api/connections/{provider_id}
 #### Safety
 
 - API 默认 read-only。
+- 没有登录，也不核对请求里的 Host，所以挡不住 DNS rebinding。只监听 `127.0.0.1`，别的设备经隧道打开。
+  要加 Host 白名单，先确认使用者用什么名字打开网页，否则会把他自己挡在外面。
 - Job API 只接受 allowlisted QuantAgent research commands。
 - 策略闭环只能由 `/api/strategies/launch` 原子校验、保存版本并提交；不暴露可绕过 Human Gate 的直接策略 Job 路由。
 - 任务只覆盖或删除自己留下的文件：输出位置已有内容时拒绝启动；重试和「连文件一起删」要求文件与任务结束时
