@@ -6,19 +6,28 @@ import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
 import { QUESTION } from "../runs/ResearchQuestions";
 import { GoalInterval } from "./GoalInterval";
-import { ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
 import { t, tx } from "../../i18n";
 
 const ORDER: ResultStanding[] = ["passed", "unverified", "failed", "withdrawn"];
 
-function Counts({ label, path, results, error }: { label: string; path: string; results?: StandingFields[]; error?: string }): JSX.Element {
-  const counts = results ? countByStanding(results) : null;
+interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string }
+
+/** How many results stand where. A list that could not be read has no numbers, not zeros. */
+function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
+  const counted = rows.map((row) => ({ ...row, counts: row.results ? countByStanding(row.results) : null }));
   return (
-    <tr>
-      <th scope="row"><Link to={path}>{label}</Link> {counts?.control ? <small>{t("不含 {0} 个对照组", counts.control)}</small> : null}</th>
-      {counts ? ORDER.map((standing) => <td key={standing} className="num" data-zero={counts[standing] === 0}>{counts[standing]}</td>)
-        : <td colSpan={ORDER.length}>{error ? t("读取失败：{0}", error) : t("读取中")}</td>}
-    </tr>
+    <DataTable
+      label={t("各结论的数量")} rows={counted} rowKey={({ path }) => path} cards={false}
+      note={({ counts, error }) => (counts ? (counts.control ? t("不含 {0} 个对照组", counts.control) : null) : error ? t("读取失败：{0}", error) : t("读取中"))}
+      columns={[
+        { header: t("产物"), cell: ({ label, path }) => <Link to={path}>{label}</Link> },
+        ...ORDER.map((standing) => ({
+          header: STANDING[standing].label, numeric: true,
+          cell: ({ counts }: (typeof counted)[number]) => (counts ? <span data-zero={counts[standing] === 0}>{counts[standing]}</span> : "—"),
+        })),
+      ]}
+    />
   );
 }
 
@@ -50,13 +59,10 @@ export function ResearchState(): JSX.Element {
         ) : null}
         {statuses.length ? <ul className="ops-counts" aria-label={t("研究问题的状态")}>{statuses.map(([status, number]) => <li key={status}><strong>{number}</strong><span className="ops-state" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span></li>)}</ul> : null}
         <p>{runs === undefined ? t("正在读取回测结论。") : passed ? t("{0} 个回测通过了预先登记的检验。", passed) : t("没有策略通过预先登记的检验，目前没有可以上线的策略。")}</p>
-        <ScrollTable label={t("各结论的数量")}>
-          <thead><tr><th scope="col">{t("产物")}</th>{ORDER.map((standing) => <th scope="col" key={standing} className="num">{STANDING[standing].label}</th>)}</tr></thead>
-          <tbody>
-            <Counts label={t("回测")} path="/backtests" results={runs} error={backtests.error?.message} />
-            <Counts label={t("模型")} path="/models" results={models.data?.data} error={models.error?.message} />
-          </tbody>
-        </ScrollTable>
+        <Counts rows={[
+          { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message },
+          { label: t("模型"), path: "/models", results: models.data?.data, error: models.error?.message },
+        ]} />
         <Link className="ops-link" to="/runs">{tx("查看全部研究问题 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
       </div>
     </section>

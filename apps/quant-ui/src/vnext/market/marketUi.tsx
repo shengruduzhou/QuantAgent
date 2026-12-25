@@ -52,26 +52,8 @@ export function MarketPanel({ title, note, children }: { title: string; note?: s
   );
 }
 
-export type Cell = string | { text: string; change: unknown };
-
-/** `change` cells are price returns, the only place market colours apply. */
-export function DataTable({ label, headers, rows, numeric = [] }: { label: string; headers: string[]; rows: Cell[][]; numeric?: number[] }): JSX.Element {
-  return (
-    <div className="atlas-scroll-x market-table" tabIndex={0} role="group" aria-label={label}>
-      <table className="atlas-grid">
-        <thead><tr>{headers.map((header, index) => <th scope="col" key={header} className={numeric.includes(index) ? "num" : undefined}>{header}</th>)}</tr></thead>
-        <tbody>
-          {rows.map((row, rowIndex) => (
-            <tr key={rowIndex}>
-              {row.map((cell, index) => {
-                if (typeof cell === "string") return <td key={index} className={numeric.includes(index) ? "num" : undefined}>{cell}</td>;
-                const direction = typeof cell.change === "number" && cell.change !== 0 ? (cell.change > 0 ? "up" : "down") : undefined;
-                return <td key={index} className="num" data-market={direction}>{cell.text}</td>;
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
+/** The move of a price, the only thing that takes market colours. */
+export function Move({ value }: { value: unknown }): JSX.Element {
+  const direction = typeof value === "number" && value !== 0 ? (value > 0 ? "up" : "down") : undefined;
+  return <span data-market={direction}>{percentPoints(value)}</span>;
 }

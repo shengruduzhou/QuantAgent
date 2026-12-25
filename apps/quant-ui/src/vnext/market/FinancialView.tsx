@@ -5,7 +5,8 @@ import { useApi } from "../../hooks/useApi";
 import { formatCompact } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
-import { DataTable, MarketPanel, SourceState, dateFromMs, money } from "./marketUi";
+import { DataTable } from "../workbench/DataTable";
+import { MarketPanel, SourceState, dateFromMs, money } from "./marketUi";
 import { t } from "../../i18n";
 
 type Row = Record<string, unknown>;
@@ -81,7 +82,18 @@ export function FinancialView({ initialSymbol }: { initialSymbol: string }): JSX
           ]} />
           <div className="market-columns">
             <MarketPanel title={t("收入、利润与经营现金流")} note={symbol}><EChart option={option} className="market-chart" ariaLabel={t("{0} 近五年营收、净利润和经营现金流", symbol)} /></MarketPanel>
-            <MarketPanel title={t("年报明细")} note={t("单位元；披露日之前不可用于回测")}><DataTable label={t("年报明细")} headers={[t("年度"), t("披露日"), t("营收"), t("归母净利润"), t("经营现金流"), t("总资产"), t("总负债")]} numeric={[2, 3, 4, 5, 6]} rows={rows.map((row) => [row.year, row.disclosed, money(row.revenue), money(row.profit), money(row.cash), money(row.assets), money(row.liabilities)])} /></MarketPanel>
+            <MarketPanel title={t("年报明细")} note={t("单位元；披露日之前不可用于回测")}><DataTable
+              label={t("年报明细")} rows={rows} rowKey={({ year }) => year}
+              columns={[
+                { header: t("年度"), cell: ({ year }) => year },
+                { header: t("披露日"), short: true, minor: true, cell: ({ disclosed }) => disclosed },
+                { header: t("营收"), numeric: true, cell: ({ revenue }) => money(revenue) },
+                { header: t("归母净利润"), numeric: true, cell: ({ profit }) => money(profit) },
+                { header: t("经营现金流"), numeric: true, cell: ({ cash }) => money(cash) },
+                { header: t("总资产"), numeric: true, cell: ({ assets }) => money(assets) },
+                { header: t("总负债"), numeric: true, cell: ({ liabilities }) => money(liabilities) },
+              ]}
+            /></MarketPanel>
           </div>
         </>
       ) : <SourceState query={query} empty={t("{0} 没有返回年报。", symbol)} />}

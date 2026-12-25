@@ -59,8 +59,8 @@ test("opens on a usable strategy: not a withdrawn run, not the equal-weight cont
   expect(screen.queryByText("38.60%")).toBeNull();
   expect(screen.getByRole("button", { name: "显示作废 1" })).toBeInTheDocument();
   // The control is neither passed nor open, and the row of the strategy shows the control that decides, not the wider benchmark.
-  expect(within(table).getByRole("row", { name: /^对照 可交易股票的等权组合/ })).toHaveTextContent("14.54%——");
-  expect(within(table).getByRole("row", { name: new RegExp(`^未通过，无法判定 ${QUESTION.replace("？", "")}`) })).toHaveTextContent("16.80%14.54%+2.26");
+  expect(within(table).getByRole("row", { name: /^可交易股票的等权组合 .*对照/ })).toHaveTextContent("14.54%——");
+  expect(within(table).getByRole("row", { name: new RegExp(`^${QUESTION.replace("？", "")}.*未通过，无法判定`) })).toHaveTextContent("16.80%14.54%+2.26");
   expect(table).not.toHaveTextContent("未裁决");
   expect(table).not.toHaveTextContent("12.00%");
   expect(within(table).getByText("cycle32_e1/run1/strategy").tagName).toBe("CODE"); // the code comes second
@@ -144,7 +144,7 @@ test("a cost the run did not record is not a zero", async () => {
 test("orders list what could not be filled, count every outcome, and filter by code", async () => {
   const fetchMock = open([strategy]);
   const orders = await screen.findByRole("region", { name: "委托与成交" });
-  expect(await within(orders).findByRole("row", { name: /贵州茅台 600519\.SH 买入 拒绝：现金不足 1,078\.50 100 未记录 —/ })).toBeInTheDocument();
+  expect(await within(orders).findByRole("row", { name: /贵州茅台 600519\.SH .* 买入 拒绝：现金不足 1,078\.50 100 未记录 —/ })).toBeInTheDocument();
   expect(orders).toHaveTextContent("成交 3,270，拒绝（现金不足） 12");
   fireEvent.click(within(orders).getByRole("button", { name: "下一页" }));
   fireEvent.change(await within(orders).findByLabelText("证券代码"), { target: { value: "000001.sz" } });

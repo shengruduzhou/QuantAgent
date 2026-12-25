@@ -4,7 +4,8 @@ import { EChart } from "../../components/EChart";
 import { useApi } from "../../hooks/useApi";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
-import { DataTable, MarketPanel, SourceState, dateFromMs, percentPoints } from "./marketUi";
+import { DataTable } from "../workbench/DataTable";
+import { MarketPanel, Move, SourceState, dateFromMs, percentPoints } from "./marketUi";
 import { t } from "../../i18n";
 
 type Row = Record<string, unknown>;
@@ -65,14 +66,33 @@ export function FundView(): JSX.Element {
           {query.data?.issues?.length ? <p className="market-note" role="note">{t("部分数据没有取到：{0}", query.data.issues.map((issue) => issue.message).join(t("；")))}</p> : null}
           <div className="market-columns">
             <MarketPanel title={t("净值")} note={[rows("profile")[0]?.fund_name, payload.symbol].filter(Boolean).join(" · ")}>{nav.length ? <EChart option={option} time={time} className="market-chart" ariaLabel={t("{0} 单位净值与复权净值", payload.symbol)} /> : <p>{t("没有取到净值。")}</p>}</MarketPanel>
-            <MarketPanel title={t("区间收益")} note={t("同类平均与名次由数据方给出")}>{returns ? <DataTable label={t("区间收益")} headers={[t("区间"), t("基金"), t("同类平均"), t("同类名次")]} numeric={[1, 2, 3]} rows={PERIODS.map(([key, label]) => {
-              const own = numberOf(returns[`return_${key}`]);
-              const peer = numberOf(returns[`peer_average_${key}`]);
-              const rank = returns[`rank_${key}`];
-              return [label, { text: percentPoints(own), change: own }, { text: percentPoints(peer), change: peer }, rank == null ? "—" : `${String(rank)} / ${text(returns[`rank_total_${key}`])}`];
-            })} /> : <p>{t("没有取到区间收益。")}</p>}</MarketPanel>
-            <MarketPanel title={t("披露重仓")} note={t("定期报告，不是实时持仓")}>{rows("holdings").length ? <DataTable label={t("披露重仓")} headers={[t("名称"), t("代码"), t("占净值"), t("报告期末")]} numeric={[2]} rows={rows("holdings").slice(0, 30).map((row) => [text(row.stock_name), text(row.thscode), text(row.hold_ratio, "%"), dateFromMs(numberOf(row.end_date_ms))])} /> : <p>{t("没有取到持仓。")}</p>}</MarketPanel>
-            <MarketPanel title={t("持有人结构")}>{rows("holders").length ? <DataTable label={t("持有人结构")} headers={[t("报告期末"), t("口径"), t("机构"), t("个人"), t("户数")]} numeric={[2, 3, 4]} rows={rows("holders").map((row) => [dateFromMs(numberOf(row.report_date_ms)), row.merge_scope === "merged" ? t("合并份额") : row.merge_scope === "separate" ? t("单一份额") : "—", text(row.ins_position, "%"), text(row.psnl_rate, "%"), text(row.holder_amount)])} /> : <p>{t("没有取到持有人结构。")}</p>}</MarketPanel>
+            <MarketPanel title={t("区间收益")} note={t("同类平均与名次由数据方给出")}>{returns ? <DataTable
+              label={t("区间收益")} rows={PERIODS} rowKey={([key]) => key} cards={false}
+              columns={[
+                { header: t("区间"), cell: ([, label]) => label },
+                { header: t("基金"), numeric: true, cell: ([key]) => <Move value={numberOf(returns[`return_${key}`])} /> },
+                { header: t("同类平均"), numeric: true, cell: ([key]) => <Move value={numberOf(returns[`peer_average_${key}`])} /> },
+                { header: t("同类名次"), numeric: true, cell: ([key]) => { const rank = returns[`rank_${key}`]; return rank == null ? "—" : `${String(rank)} / ${text(returns[`rank_total_${key}`])}`; } },
+              ]}
+            /> : <p>{t("没有取到区间收益。")}</p>}</MarketPanel>
+            <MarketPanel title={t("披露重仓")} note={t("定期报告，不是实时持仓")}>{rows("holdings").length ? <DataTable
+              label={t("披露重仓")} rows={rows("holdings").slice(0, 30)} rowKey={(_, index) => String(index)} note={(row) => <code>{text(row.thscode)}</code>} height="list" cards={false}
+              columns={[
+                { header: t("名称"), cell: (row) => text(row.stock_name) },
+                { header: t("占净值"), numeric: true, cell: (row) => text(row.hold_ratio, "%") },
+                { header: t("报告期末"), short: true, cell: (row) => dateFromMs(numberOf(row.end_date_ms)) },
+              ]}
+            /> : <p>{t("没有取到持仓。")}</p>}</MarketPanel>
+            <MarketPanel title={t("持有人结构")}>{rows("holders").length ? <DataTable
+              label={t("持有人结构")} rows={rows("holders")} rowKey={(_, index) => String(index)} height="list"
+              columns={[
+                { header: t("报告期末"), cell: (row) => dateFromMs(numberOf(row.report_date_ms)) },
+                { header: t("口径"), short: true, cell: (row) => (row.merge_scope === "merged" ? t("合并份额") : row.merge_scope === "separate" ? t("单一份额") : "—") },
+                { header: t("机构"), numeric: true, cell: (row) => text(row.ins_position, "%") },
+                { header: t("个人"), numeric: true, cell: (row) => text(row.psnl_rate, "%") },
+                { header: t("户数"), numeric: true, cell: (row) => text(row.holder_amount) },
+              ]}
+            /> : <p>{t("没有取到持有人结构。")}</p>}</MarketPanel>
           </div>
         </>
       ) : <SourceState query={query} empty={t("{0} 没有返回基金数据。", symbol)} />}

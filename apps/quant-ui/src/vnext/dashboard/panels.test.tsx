@@ -46,9 +46,9 @@ test("an industry opens its stocks, and closes again", async () => {
   const tile = await screen.findByRole("button", { name: /银行/ });
   expect(tile).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(tile);
-  expect(await screen.findByRole("group", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
+  expect(await screen.findByRole("table", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
   fireEvent.click(tile);
-  expect(screen.queryByRole("group", { name: "银行的股票" })).toBeNull();
+  expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
 });
 
 test("no panel on the machine is said, not drawn as a quiet market", async () => {

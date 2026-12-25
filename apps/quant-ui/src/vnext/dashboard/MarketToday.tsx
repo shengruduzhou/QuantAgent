@@ -6,6 +6,7 @@ import { EChart } from "../../components/EChart";
 import { t } from "../../i18n";
 import { formatAmount, formatCompact, formatNumber } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
+import { DataTable } from "../workbench/DataTable";
 import { Panel } from "./Panel";
 
 /** A median move of this size gets the full colour. */
@@ -62,19 +63,15 @@ function Figures({ day, before }: { day: MarketSession; before: MarketSession | 
 
 function StockTable({ label, rows }: { label: string; rows: StockDay[] }): JSX.Element {
   return (
-    <div className="atlas-scroll-x ops-stocks" tabIndex={0} role="group" aria-label={label}>
-      <table className="atlas-grid">
-        <thead><tr><th scope="col">{t("股票")}</th><th scope="col" className="num">{t("收盘价")}</th><th scope="col" className="num">{t("涨跌幅")}</th><th scope="col" className="num">{t("成交额（元）")}</th></tr></thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.symbol}>
-              <th scope="row"><Link to={`/stock-replay?symbol=${row.symbol}`}>{row.name ?? row.symbol}</Link> <code>{row.symbol}</code></th>
-              <td className="num">{formatNumber(row.close)}</td><td className="num" data-market={direction(row.change)}>{signed(row.change)}</td><td className="num">{formatAmount(row.valueTraded)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      label={label} rows={rows} rowKey={({ symbol }) => symbol} note={({ symbol }) => <code>{symbol}</code>} height="list" cards={false}
+      columns={[
+        { header: t("股票"), cell: ({ name, symbol }) => <Link to={`/stock-replay?symbol=${symbol}`}>{name ?? symbol}</Link> },
+        { header: t("收盘价"), numeric: true, cell: ({ close }) => formatNumber(close) },
+        { header: t("涨跌幅"), numeric: true, cell: ({ change }) => <span data-market={direction(change)}>{signed(change)}</span> },
+        { header: t("成交额（元）"), numeric: true, cell: ({ valueTraded }) => formatAmount(valueTraded) },
+      ]}
+    />
   );
 }
 

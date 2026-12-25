@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { StandingFields } from "../../api/types";
+import { DataTable, type Column } from "../workbench/DataTable";
 import { StandingChip } from "./standing";
 import { t } from "../../i18n";
 
@@ -56,40 +57,21 @@ export function useSubject<T extends Result>(
   };
 }
 
-export interface ResultColumn<T> {
-  header: string;
-  cell: (result: T) => ReactNode;
-  numeric?: boolean;
-  /** A fact about the run (a count, a size), not a result: never struck through. */
-  fact?: boolean;
-}
-
-/** The one list of results: verdict first, one subject at a time. */
-export function ResultTable<T extends Result>({ label, results, columns, name, subjectId, onSelect }: {
+/** The one list of results: what it is, its verdict, then its figures. */
+export function ResultTable<T extends Result>({ label, results, columns, name, note, subjectId, onSelect }: {
   label: string;
   results: T[];
-  columns: ResultColumn<T>[];
+  columns: Array<Column<T>>;
   name: (result: T) => ReactNode;
+  note?: (result: T) => ReactNode;
   subjectId: string | undefined;
   onSelect: (id: string) => void;
 }): JSX.Element {
-  const selected = useRef<HTMLTableRowElement>(null);
-  // A linked result can sit far down the list, out of sight.
-  useEffect(() => selected.current?.scrollIntoView?.({ block: "nearest" }), [subjectId]);
   return (
-    <div className="atlas-scroll-x result-table">
-      <table className="atlas-grid" aria-label={label}>
-        <thead><tr><th scope="col">{t("结论")}</th><th scope="col">{t("名称")}</th>{columns.map((column) => <th scope="col" key={column.header} className={column.numeric ? "num" : undefined}>{column.header}</th>)}</tr></thead>
-        <tbody>
-          {results.map((result) => (
-            <tr key={result.id} ref={result.id === subjectId ? selected : undefined} aria-selected={result.id === subjectId} data-withdrawn={result.standing === "withdrawn"} onClick={() => onSelect(result.id)}>
-              <td><StandingChip result={result} /></td>
-              <th scope="row"><button type="button" aria-pressed={result.id === subjectId} onClick={() => onSelect(result.id)}>{name(result)}</button></th>
-              {columns.map((column) => <td key={column.header} className={column.numeric ? "num" : undefined} data-fact={column.fact}>{column.cell(result)}</td>)}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      label={label} rows={results} rowKey={({ id }) => id} note={note} selected={subjectId} onSelect={onSelect} height="list"
+      withdrawn={({ standing }) => standing === "withdrawn"}
+      columns={[{ header: t("名称"), cell: name }, { header: t("结论"), short: true, cell: (result) => <StandingChip result={result} /> }, ...columns]}
+    />
   );
 }

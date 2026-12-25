@@ -10,7 +10,8 @@ import { chinaTime, formatBytes } from "../../utils/format";
 import { JobChip, LastJob } from "../operations/JobReport";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, NumberField, SelectField, TextField } from "../workbench/fields";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
+import { Fact } from "../workbench/parts";
 import { OPERATIONS, dataRequest, defaultDraft, obstacle, operationOf, outputOf, readSymbols, resultPath, type Draft } from "./operations";
 import { t, tx } from "../../i18n";
 
@@ -62,20 +63,15 @@ function History({ jobs }: { jobs: JobSummary[] }): JSX.Element | null {
   return (
     <section className="atlas-surface" aria-label={t("取数记录")}>
       <header className="atlas-surface-header"><h2>{t("取数记录")}</h2></header>
-      <ScrollTable label={t("取数记录")}>
-        <thead><tr><th scope="col">{t("操作")}</th><th scope="col">{t("状态")}</th><th scope="col">{t("时间")}</th><th scope="col">{t("结果")}</th></tr></thead>
-        <tbody>{jobs.map((job) => {
-          const path = resultPath(job);
-          return (
-            <tr key={job.id}>
-              <th scope="row">{commandName(job.commandId)}</th>
-              <td><JobChip job={job} /></td>
-              <td className="when">{chinaTime(job.createdAt) ?? t("未知")}</td>
-              <td>{path ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><code>{path}</code></Link> : t("没有")}</td>
-            </tr>
-          );
-        })}</tbody>
-      </ScrollTable>
+      <DataTable
+        label={t("取数记录")} rows={jobs} rowKey={({ id }) => id}
+        columns={[
+          { header: t("操作"), cell: ({ commandId }) => commandName(commandId) },
+          { header: t("状态"), short: true, cell: (job) => <JobChip job={job} /> },
+          { header: t("时间"), short: true, cell: ({ createdAt }) => chinaTime(createdAt) ?? t("未知") },
+          { header: t("结果"), cell: (job) => { const path = resultPath(job); return path ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><code>{path}</code></Link> : t("没有"); } },
+        ]}
+      />
     </section>
   );
 }

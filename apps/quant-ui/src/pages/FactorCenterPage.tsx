@@ -9,16 +9,17 @@ import { DiscoveryLauncher } from "../vnext/factors/DiscoveryLauncher";
 import { DiscoveryResult } from "../vnext/factors/DiscoveryResult";
 import { FactorDetail } from "../vnext/factors/FactorDetail";
 import { LastJob } from "../vnext/operations/JobReport";
-import { ResultTable, useSubject, type ResultColumn } from "../vnext/research/ResultTable";
+import { ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { WithdrawnToggle, countByStanding } from "../vnext/research/standing";
+import { DataTable, type Column } from "../vnext/workbench/DataTable";
 import { SegmentedTabs, TruthNotice, WorkbenchHeader } from "../vnext/workbench/InstitutionalWorkbench";
 import { Field } from "../vnext/workbench/fields";
 import { t } from "../i18n";
 
 const STATES: Record<FactorState, string> = { measured: t("已评估"), not_computable: t("无法计算"), unmeasured: t("没有评估") };
 
-const RUN_COLUMNS: ResultColumn<FactorDiscovery>[] = [
-  { header: t("时间"), cell: ({ finishedAt }) => chinaTime(finishedAt) ?? t("未知") },
+const RUN_COLUMNS: Array<Column<FactorDiscovery>> = [
+  { header: t("时间"), short: true, cell: ({ finishedAt }) => chinaTime(finishedAt) ?? t("未知") },
   { header: t("预测周期"), cell: ({ horizonDays }) => (horizonDays ? t("{0} 个交易日", horizonDays) : t("没有记录")) },
   { header: t("公式"), numeric: true, fact: true, cell: ({ candidates }) => candidates.length },
   { header: t("入选"), numeric: true, cell: ({ candidates }) => candidates.filter(({ accepted }) => accepted).length },
@@ -34,20 +35,16 @@ function FactorTable({ factors, selected, horizon, onSelect }: {
   onSelect: (name: string) => void;
 }): JSX.Element {
   return (
-    <div className="atlas-scroll-x factor-table">
-      <table className="atlas-grid" aria-label={t("因子")}>
-        <thead><tr><th scope="col">{t("因子")}</th><th scope="col">{t("说明")}</th><th scope="col" className="num">rank IC{horizon}</th><th scope="col" className="num">ICIR</th><th scope="col" className="num">{t("交易日")}</th></tr></thead>
-        <tbody>{factors.map((factor) => (
-          <tr key={factor.name} aria-selected={factor.name === selected} onClick={() => onSelect(factor.name)}>
-            <th scope="row"><button type="button" aria-pressed={factor.name === selected} onClick={() => onSelect(factor.name)}>{factor.name}</button></th>
-            <td>{factor.description ?? factor.family}</td>
-            {factor.state === "measured"
-              ? <><td className="num">{formatNumber(factor.rankIc, 4)}</td><td className="num">{formatNumber(factor.icir)}</td><td className="num">{formatNumber(factor.dates, 0)}</td></>
-              : <td className="num" colSpan={3}>{STATES[factor.state]}</td>}
-          </tr>
-        ))}</tbody>
-      </table>
-    </div>
+    <DataTable
+      label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} height="page"
+      columns={[
+        { header: t("因子"), cell: ({ name }) => name },
+        { header: t("说明"), minor: true, cell: ({ description, family }) => description ?? family },
+        { header: `rank IC${horizon}`, numeric: true, cell: ({ state, rankIc }) => (state === "measured" ? formatNumber(rankIc, 4) : STATES[state]) },
+        { header: "ICIR", numeric: true, cell: ({ state, icir }) => (state === "measured" ? formatNumber(icir) : "") },
+        { header: t("交易日"), numeric: true, cell: ({ state, dates }) => (state === "measured" ? formatNumber(dates, 0) : "") },
+      ]}
+    />
   );
 }
 

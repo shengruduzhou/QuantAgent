@@ -4,16 +4,17 @@ import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatPercent } from "../../utils/format";
 import { LastJob } from "../operations/JobReport";
-import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
+import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
+import type { Column } from "../workbench/DataTable";
 import { TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { SearchLauncher } from "./SearchLauncher";
 import { SearchResult } from "./SearchResult";
 import { t } from "../../i18n";
 
-const COLUMNS: ResultColumn<FusionSearch>[] = [
-  { header: t("时间"), cell: ({ generatedAt }) => chinaTime(generatedAt) ?? t("未知") },
-  { header: t("持有周期"), cell: ({ horizonDays }) => (horizonDays ? t("{0} 个交易日", horizonDays) : t("没有记录")) },
+const COLUMNS: Array<Column<FusionSearch>> = [
+  { header: t("时间"), short: true, cell: ({ generatedAt }) => chinaTime(generatedAt) ?? t("未知") },
+  { header: t("持有周期"), minor: true, cell: ({ horizonDays }) => (horizonDays ? t("{0} 个交易日", horizonDays) : t("没有记录")) },
   { header: t("首选方案"), cell: ({ preferred }) => preferred?.label ?? t("没有") },
   { header: t("年化超额"), numeric: true, cell: ({ preferred }) => formatPercent(preferred?.excessReturn) },
   { header: t("结果"), cell: ({ headline }) => headline },

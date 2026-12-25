@@ -3,8 +3,9 @@ import { useRegister } from "../../api/register";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { Fact } from "../workbench/parts";
 import { StateIcon } from "../operations/StateIcon";
 import { firstReadLine, recordState, whyNotCounted, type BlindTest, type Condition, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
 import { readinessNext, readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
@@ -36,23 +37,15 @@ function Reasons({ codes }: { codes: string[] }): JSX.Element | null {
 
 function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   return (
-    <ScrollTable label={t("上线条件")}>
-      <thead><tr><th scope="col">{t("条件")}</th><th scope="col">{t("状态")}</th><th scope="col">{t("依据")}</th><th scope="col">{t("怎样才能满足")}</th></tr></thead>
-      <tbody>
-        {worstFirst(cards).map((card) => {
-          const { label, tone } = readinessState(card);
-          const source = readinessSource(card);
-          return (
-            <tr key={card.key}>
-              <td><strong>{readinessName(card)}</strong></td>
-              <td><span className="atlas-chip" data-tone={tone}>{label}</span></td>
-              <td><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</td>
-              <td>{readinessNext(card)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </ScrollTable>
+    <DataTable
+      label={t("上线条件")} rows={worstFirst(cards)} rowKey={({ key }) => key}
+      columns={[
+        { header: t("条件"), cell: readinessName },
+        { header: t("状态"), short: true, cell: (card) => { const { label, tone } = readinessState(card); return <span className="atlas-chip" data-tone={tone}>{label}</span>; } },
+        { header: t("依据"), cell: (card) => { const source = readinessSource(card); return <><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</>; } },
+        { header: t("怎样才能满足"), cell: readinessNext },
+      ]}
+    />
   );
 }
 

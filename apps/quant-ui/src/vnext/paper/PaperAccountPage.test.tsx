@@ -52,8 +52,8 @@ describe("the account", () => {
     expect(metric("当日亏损")).toHaveTextContent("1.96%");
     expect(screen.getByRole("row", { name: /600519\.SH 200/ })).toBeInTheDocument();
     const limits = await screen.findByRole("table", { name: "纸面账户限额" });
-    expect(within(limits).getByRole("row", { name: /回撤熔断 20% 4\.76% 已用 24% 在限额内/ })).toBeInTheDocument();
-    expect(within(limits).getByRole("row", { name: /单笔金额 200,000 元 — 逐笔检查/ })).toBeInTheDocument();
+    expect(within(limits).getByRole("row", { name: /回撤熔断 .*在限额内 20% 4\.76% 已用 24%/ })).toBeInTheDocument();
+    expect(within(limits).getByRole("row", { name: /单笔金额 .*逐笔检查 200,000 元 —/ })).toBeInTheDocument();
   });
 
   test("a tripped switch leads with its reason, its time and how to clear it", async () => {
@@ -133,7 +133,7 @@ describe("the continuous loop's journal", () => {
     expect(await within(await screen.findByRole("region", { name: "连续纸面循环" })).findByRole("status")).toHaveTextContent("已执行");
     expect(within(panel()).getByText("执行证据").closest("div")).toHaveTextContent("是");
     expect(within(panel()).getByText("实盘风控已认证").closest("div")).toHaveTextContent("否");
-    expect(within(panel()).getByRole("row", { name: /2026-08-10 已执行 2026-08-10 15:01/ })).toBeInTheDocument();
+    expect(within(panel()).getByRole("row", { name: /^2026-08-10 已执行 .* 2026-08-10 15:01/ })).toBeInTheDocument();
   });
 
   test("an unresolved attempt outranks a newer success", async () => {

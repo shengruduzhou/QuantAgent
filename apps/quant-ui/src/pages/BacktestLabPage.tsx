@@ -13,8 +13,9 @@ import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval"
 import { StateIcon } from "../vnext/operations/StateIcon";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
-import { ResultTable, useSubject, type ResultColumn } from "../vnext/research/ResultTable";
+import { ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
+import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
 import { Fact } from "../vnext/workbench/parts";
 import { t, tx } from "../i18n";
@@ -40,8 +41,8 @@ function controlOf(run: BacktestSummary, runs: BacktestSummary[]): BacktestSumma
   return run.isReference || !folder ? undefined : runs.find((other) => other.isReference && other.path.startsWith(folder));
 }
 
-const columnsFor = (runs: BacktestSummary[]): ResultColumn<BacktestSummary>[] => [
-  { header: t("区间"), cell: period },
+const columnsFor = (runs: BacktestSummary[]): Array<Column<BacktestSummary>> => [
+  { header: t("区间"), short: true, minor: true, cell: period },
   { header: t("年化"), numeric: true, cell: (run) => formatPercent(run.annualReturn) },
   { header: t("对照年化"), numeric: true, cell: (run) => { const control = controlOf(run, runs); return control ? formatPercent(control.annualReturn) : run.isReference ? "—" : t("没有对照"); } },
   { header: t("比对照每年多（百分点）"), numeric: true, cell: (run) => (run.preregistration?.excess ? signed(run.preregistration.excess.point) : "—") },
@@ -52,10 +53,7 @@ const columnsFor = (runs: BacktestSummary[]): ResultColumn<BacktestSummary>[] =>
 /** The question a run answers names it; a run nobody registered has only its folder. */
 const titleOf = (run: BacktestSummary): string => (run.isReference ? t("可交易股票的等权组合") : run.title ?? run.name);
 
-function runName(run: BacktestSummary): JSX.Element {
-  const title = titleOf(run);
-  return <>{title}{title === run.name ? null : <small><code>{run.name}</code></small>}</>;
-}
+const folderOf = (run: BacktestSummary): JSX.Element | null => (titleOf(run) === run.name ? null : <code>{run.name}</code>);
 
 const RULE = {
   missed: { label: t("没达到"), tone: "danger" },
@@ -184,7 +182,7 @@ export function BacktestLabPage(): JSX.Element {
           ) : (
             <>
               <section className="atlas-surface" aria-label={t("回测列表")}>
-                <ResultTable label={t("回测列表")} results={listed} columns={columnsFor(runs)} name={runName} subjectId={subject.id} onSelect={select} />
+                <ResultTable label={t("回测列表")} results={listed} columns={columnsFor(runs)} name={titleOf} note={folderOf} subjectId={subject.id} onSelect={select} />
               </section>
               <WithdrawnNotice result={subject} />
               <BacktestDetail run={subject} control={controlOf(subject, runs)} />

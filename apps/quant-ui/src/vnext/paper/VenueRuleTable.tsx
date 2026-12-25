@@ -1,5 +1,5 @@
 import { formatPercent } from "../../utils/format";
-import { ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
 import type { VenueRuleRow } from "./venueRules";
 import { t } from "../../i18n";
 
@@ -14,21 +14,14 @@ function state({ enforced, reading }: VenueRuleRow): { text: string; tone?: stri
 
 export function VenueRuleTable({ rows }: { rows: VenueRuleRow[] }): JSX.Element {
   return (
-    <ScrollTable label={t("纸面账户限额")}>
-      <thead><tr><th scope="col">{t("限额")}</th><th scope="col" className="num">{t("上限")}</th><th scope="col" className="num">{t("当前")}</th><th scope="col">{t("状态")}</th></tr></thead>
-      <tbody>
-        {rows.map((row) => {
-          const { text, tone } = state(row);
-          return (
-            <tr key={row.rule.id}>
-              <td><strong>{row.rule.name}</strong><small>{row.rule.description}</small></td>
-              <td className="num">{row.limit}{row.limitFromAccount || row.rule.threshold === null ? null : <small>{t("代码默认值")}</small>}</td>
-              <td className="num">{row.reading.kind === "measured" ? <>{formatPercent(row.reading.value)}{row.reading.used === null ? null : <small>{t("已用 {0}", formatPercent(row.reading.used, 0))}</small>}</> : "—"}</td>
-              <td><span className="atlas-chip" data-tone={tone}>{text}</span>{row.reading.kind === "unmeasured" ? <small>{row.reading.reason}</small> : null}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </ScrollTable>
+    <DataTable
+      label={t("纸面账户限额")} rows={rows} rowKey={({ rule }) => rule.id} note={({ rule }) => rule.description}
+      columns={[
+        { header: t("限额"), cell: ({ rule }) => rule.name },
+        { header: t("状态"), cell: (row) => { const { text, tone } = state(row); return <><span className="atlas-chip" data-tone={tone}>{text}</span>{row.reading.kind === "unmeasured" ? <small>{row.reading.reason}</small> : null}</>; } },
+        { header: t("上限"), numeric: true, cell: ({ limit, limitFromAccount, rule }) => <>{limit}{limitFromAccount || rule.threshold === null ? null : <small>{t("代码默认值")}</small>}</> },
+        { header: t("当前"), numeric: true, cell: ({ reading }) => (reading.kind === "measured" ? <>{formatPercent(reading.value)}{reading.used === null ? null : <small>{t("已用 {0}", formatPercent(reading.used, 0))}</small>}</> : "—") },
+      ]}
+    />
   );
 }

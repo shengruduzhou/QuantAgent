@@ -11,10 +11,11 @@ import { chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } f
 import { JobControls } from "../operations/JobControls";
 import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
 import { CheckTable } from "../research/CheckTable";
-import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
+import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
+import { DataTable, type Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { Fact } from "../workbench/parts";
 import { ResearchQuestions } from "./ResearchQuestions";
 import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
 import { t, tx } from "../../i18n";
@@ -55,21 +56,17 @@ function Candidates({ candidates, withdrawn }: { candidates: NonNullable<RunResu
   return (
     <section className="atlas-surface" aria-label={t("候选组合")} data-withdrawn={withdrawn}>
       <header className="atlas-surface-header"><h2>{t("候选组合{0}", withdrawn ? t("（作废）") : "")}</h2><small>{t("只用早期数据挑选，每一组都计入试验次数")}</small></header>
-      <ScrollTable label={t("候选组合")}>
-        <thead><tr><th scope="col">{t("组合")}</th><th scope="col" className="num">{t("扣成本后收益")}</th><th scope="col" className="num">{t("年化")}</th><th scope="col" className="num">{t("最大回撤")}</th><th scope="col" className="num">Sharpe</th><th scope="col" className="num">{t("成交笔数")}</th></tr></thead>
-        <tbody>
-          {candidates.map((candidate) => (
-            <tr key={candidate.id}>
-              <th scope="row"><span className="atlas-row">{candidate.label}{candidate.selected ? <span className="atlas-chip" data-tone="primary">{t("入选")}</span> : null}</span></th>
-              <td className="num">{formatPercent(candidate.netReturnAfterCosts)}</td>
-              <td className="num">{formatPercent(candidate.annualisedReturn)}</td>
-              <td className="num">{formatPercent(candidate.maxDrawdown)}</td>
-              <td className="num">{formatNumber(candidate.sharpe)}</td>
-              <td className="num">{count(candidate.tradeCount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </ScrollTable>
+      <DataTable
+        label={t("候选组合")} rows={candidates} rowKey={({ id }) => id}
+        columns={[
+          { header: t("组合"), cell: ({ label, selected }) => <span className="atlas-row">{label}{selected ? <span className="atlas-chip" data-tone="primary">{t("入选")}</span> : null}</span> },
+          { header: t("扣成本后收益"), numeric: true, cell: ({ netReturnAfterCosts }) => formatPercent(netReturnAfterCosts) },
+          { header: t("年化"), numeric: true, cell: ({ annualisedReturn }) => formatPercent(annualisedReturn) },
+          { header: t("最大回撤"), numeric: true, cell: ({ maxDrawdown }) => formatPercent(maxDrawdown) },
+          { header: "Sharpe", numeric: true, cell: ({ sharpe }) => formatNumber(sharpe) },
+          { header: t("成交笔数"), numeric: true, minor: true, cell: ({ tradeCount }) => count(tradeCount) },
+        ]}
+      />
     </section>
   );
 }
@@ -145,10 +142,10 @@ export function ResearchRunsPage(): JSX.Element {
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run"]);
   const withdrawn = countByStanding(runs ?? []).withdrawn;
 
-  const columns: ResultColumn<Run>[] = [
-    { header: t("任务"), cell: (run) => <JobChip job={run.job} /> },
-    { header: t("启动时间"), cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
-    { header: t("耗时"), numeric: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
+  const columns: Array<Column<Run>> = [
+    { header: t("任务"), short: true, cell: (run) => <JobChip job={run.job} /> },
+    { header: t("启动时间"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
+    { header: t("耗时"), numeric: true, minor: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
     { header: t("运行结果"), cell: (run) => run.conclusion.headline },
     {
       header: t("对比"),

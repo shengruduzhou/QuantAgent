@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { DatasetHealth, DatasetStatus, Deadline } from "../../api/operations";
 import { DATASET, DEADLINE } from "../operations/labels";
+import { DataTable } from "../workbench/DataTable";
 import { t } from "../../i18n";
 
 const WORST_FIRST: DatasetStatus[] = ["stale", "late", "unknown", "current", "snapshot"];
@@ -13,24 +14,15 @@ export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHeal
   return (
     <section className="atlas-surface" aria-labelledby="ops-data-title">
       <header className="atlas-surface-header"><h2 id="ops-data-title">{t("数据新鲜度")}</h2></header>
-      <div className="atlas-scroll-x" tabIndex={0} role="group" aria-label={t("数据新鲜度表格")}>
-        <table className="atlas-grid ops-table">
-          <thead><tr><th scope="col">{t("数据")}</th><th scope="col">{t("用于")}</th><th scope="col" className="num">{t("覆盖到")}</th><th scope="col">{t("状态")}</th></tr></thead>
-          <tbody>
-            {worstFirst(datasets).map((item) => {
-              const state = DATASET[item.status];
-              return (
-                <tr key={item.id} data-selected={item.id === selected || undefined}>
-                  <th scope="row" title={item.sourcePath ?? undefined}><Link to={`/runtime?view=data&dataset=${item.id}`} aria-current={item.id === selected || undefined}>{item.label}</Link>{item.sourcePath ? null : <small>{t("没有文件")}</small>}</th>
-                  <td>{item.feeds}</td>
-                  <td className="num">{item.coveredThrough ?? t("未知")}</td>
-                  <td><span className="ops-state" data-tone={state.tone}>{state.label}</span>{item.detail ? <small>{item.detail}</small> : null}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        label={t("数据新鲜度")} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ sourcePath }) => (sourcePath ? null : t("没有文件"))} selected={selected} cards={false}
+        columns={[
+          { header: t("数据"), cell: ({ id, label, sourcePath }) => <Link to={`/runtime?view=data&dataset=${id}`} title={sourcePath ?? undefined} aria-current={id === selected || undefined}>{label}</Link> },
+          { header: t("用于"), minor: true, cell: ({ feeds }) => feeds },
+          { header: t("覆盖到"), short: true, cell: ({ coveredThrough }) => coveredThrough ?? t("未知") },
+          { header: t("状态"), cell: ({ status, detail }) => <><span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span>{detail ? <small>{detail}</small> : null}</> },
+        ]}
+      />
     </section>
   );
 }

@@ -5,6 +5,7 @@ import type { CleanupAnalysis, CleanupResult } from "../../api/data";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
@@ -25,10 +26,10 @@ function Usage({ analysis }: { analysis: CleanupAnalysis }): JSX.Element {
           <Fact label="runtime">{formatBytes(runtime)}</Fact>
         </dl>
       </div>
-      <table className="atlas-grid" aria-label={t("最大的目录")}>
-        <thead><tr><th scope="col">{t("最大的目录")}</th><th scope="col" className="num">{t("大小")}</th></tr></thead>
-        <tbody>{usage.map(({ path, sizeBytes }) => <tr key={path}><th scope="row"><code>{path}</code></th><td className="num">{formatBytes(sizeBytes)}</td></tr>)}</tbody>
-      </table>
+      <DataTable
+        label={t("最大的目录")} rows={usage} rowKey={({ path }) => path} cards={false}
+        columns={[{ header: t("最大的目录"), cell: ({ path }) => <code>{path}</code> }, { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) }]}
+      />
     </aside>
   );
 }

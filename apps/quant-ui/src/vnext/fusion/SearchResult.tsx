@@ -12,7 +12,8 @@ import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
 import { CheckTable } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
 import { useVNextChartPalette } from "../theme";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
+import { Fact } from "../workbench/parts";
 import { t, tx } from "../../i18n";
 
 const PREFERENCE: Record<string, string> = { excessReturn: t("超额"), annualReturn: t("年化"), maxDrawdown: t("回撤"), drawdownControl: t("回撤"), robustness: t("稳健") };
@@ -93,6 +94,14 @@ function Frontier({ candidates, selected, withdrawn, onSelect }: {
   );
 }
 
+const FIGURES: Array<{ header: string; value: (metrics: FusionCandidate["metrics"]) => string }> = [
+  { header: t("年化"), value: ({ annualReturn }) => formatPercent(annualReturn) },
+  { header: t("最大回撤"), value: ({ maxDrawdown }) => formatPercent(maxDrawdown) },
+  { header: "Sharpe", value: ({ sharpe }) => formatNumber(sharpe) },
+  { header: t("每次换手"), value: ({ averageTurnover }) => formatPercent(averageTurnover, 0) },
+  { header: t("稳健评分"), value: ({ robustness }) => formatNumber(robustness) },
+];
+
 function CandidateTable({ candidates, chosen, selected, onSelect }: {
   candidates: FusionCandidate[];
   chosen: string | undefined;
@@ -100,33 +109,19 @@ function CandidateTable({ candidates, chosen, selected, onSelect }: {
   onSelect: (id: string) => void;
 }): JSX.Element {
   return (
-    <ScrollTable label={t("方案")}>
-      <thead><tr><th scope="col">{t("方案")}</th><th scope="col" className="num">{t("年化超额")}</th><th scope="col" className="num">{t("年化")}</th><th scope="col" className="num">{t("最大回撤")}</th><th scope="col" className="num">Sharpe</th><th scope="col" className="num">{t("每次换手")}</th><th scope="col" className="num">{t("稳健评分")}</th></tr></thead>
-      <tbody>
-        {candidates.map(({ id, label, isControl, onFrontier, metrics }) => (
-          <tr key={id} aria-selected={id === selected} onClick={() => onSelect(id)}>
-            <th scope="row">
-              <span className="atlas-row">
-                <button type="button" aria-pressed={id === selected} onClick={() => onSelect(id)}>{label}</button>
-                {id === chosen ? <span className="atlas-chip" data-tone="primary">{t("首选")}</span> : null}
-                {onFrontier ? <span className="atlas-chip">{t("前沿")}</span> : null}
-                {isControl ? <span className="atlas-chip">{t("对照")}</span> : null}
-              </span>
-            </th>
-            {metrics.observations ? (
-              <>
-                <td className="num">{formatPercent(metrics.excessReturn)}</td>
-                <td className="num">{formatPercent(metrics.annualReturn)}</td>
-                <td className="num">{formatPercent(metrics.maxDrawdown)}</td>
-                <td className="num">{formatNumber(metrics.sharpe)}</td>
-                <td className="num">{formatPercent(metrics.averageTurnover, 0)}</td>
-                <td className="num">{formatNumber(metrics.robustness)}</td>
-              </>
-            ) : <td colSpan={6}>{t("没有样本外结果")}</td>}
-          </tr>
-        ))}
-      </tbody>
-    </ScrollTable>
+    <DataTable
+      label={t("方案")} rows={candidates} rowKey={({ id }) => id} selected={selected} onSelect={onSelect}
+      note={({ id, onFrontier, isControl }) => [
+        id === chosen ? <span key="chosen" className="atlas-chip" data-tone="primary">{t("首选")}</span> : null,
+        onFrontier ? <span key="frontier" className="atlas-chip">{t("前沿")}</span> : null,
+        isControl ? <span key="control" className="atlas-chip">{t("对照")}</span> : null,
+      ]}
+      columns={[
+        { header: t("方案"), cell: ({ label }) => label },
+        { header: t("年化超额"), numeric: true, cell: ({ metrics }) => (metrics.observations ? formatPercent(metrics.excessReturn) : t("没有样本外结果")) },
+        ...FIGURES.map(({ header, value }) => ({ header, numeric: true, cell: ({ metrics }: FusionCandidate) => (metrics.observations ? value(metrics) : "") })),
+      ]}
+    />
   );
 }
 
@@ -158,32 +153,29 @@ function Curves({ searchId, lines }: { searchId: string; lines: Line[] }): JSX.E
 function CandidateDetail({ candidate, search }: { candidate: FusionCandidate; search: FusionSearchDetail }): JSX.Element {
   const factors = [...search.factors].sort((a, b) => Math.abs(candidate.weights[b.name] ?? 0) - Math.abs(candidate.weights[a.name] ?? 0));
   const parts = candidate.robustnessBreakdown;
-  const folds = <>{candidate.folds.map((fold) => <th scope="col" className="num" key={fold.foldIndex}>{t("第 {0} 折", fold.foldIndex + 1)}</th>)}</>;
+  const foldName = (index: number): string => t("第 {0} 折", index + 1);
   return (
     <section className="atlas-surface" aria-label={t("方案详情")} data-withdrawn={search.standing === "withdrawn"}>
       <header className="atlas-surface-header"><h2>{candidate.label}</h2><small>{candidate.isControl ? t("对照方案，不读训练段") : t("每一折只用训练段重新拟合")}</small></header>
-      <ScrollTable label={t("每一折的结果")}>
-        <thead><tr><th scope="col">{t("折")}</th>{folds}</tr></thead>
-        <tbody>
-          <tr><th scope="row">{t("测试段")}</th>{candidate.folds.map((fold) => <td className="num when" data-fact key={fold.foldIndex}>{fold.testStart}<br />{fold.testEnd}</td>)}</tr>
-          <tr><th scope="row">{t("年化超额")}</th>{candidate.folds.map((fold) => <td className="num" key={fold.foldIndex}>{formatPercent(fold.metrics.excessReturn)}</td>)}</tr>
-          <tr><th scope="row">{t("最大回撤")}</th>{candidate.folds.map((fold) => <td className="num" key={fold.foldIndex}>{formatPercent(fold.metrics.maxDrawdown)}</td>)}</tr>
-        </tbody>
-      </ScrollTable>
+      <DataTable
+        label={t("每一折的结果")} rows={candidate.folds} rowKey={({ foldIndex }) => String(foldIndex)} cards={false}
+        note={({ testStart, testEnd }) => t("测试段 {0} 至 {1}", testStart, testEnd)}
+        columns={[
+          { header: t("折"), cell: ({ foldIndex }) => foldName(foldIndex) },
+          { header: t("年化超额"), numeric: true, cell: ({ metrics }) => formatPercent(metrics.excessReturn) },
+          { header: t("最大回撤"), numeric: true, cell: ({ metrics }) => formatPercent(metrics.maxDrawdown) },
+        ]}
+      />
       <details>
         <summary>{t("{0} 个因子的权重", factors.length)}</summary>
-        <ScrollTable label={t("每一折的权重")}>
-          <thead><tr><th scope="col">{t("因子")}</th><th scope="col" className="num">{t("中位数")}</th>{folds}</tr></thead>
-          <tbody>
-            {factors.map(({ name, label }) => (
-              <tr key={name}>
-                <th scope="row">{label}</th>
-                <td className="num">{formatPercent(candidate.weights[name], 1)}</td>
-                {candidate.folds.map((fold) => <td className="num" key={fold.foldIndex}>{formatPercent(fold.weights[name], 1)}</td>)}
-              </tr>
-            ))}
-          </tbody>
-        </ScrollTable>
+        <DataTable
+          label={t("每一折的权重")} rows={factors} rowKey={({ name }) => name} cards={false}
+          columns={[
+            { header: t("因子"), cell: ({ label }) => label },
+            { header: t("中位数"), numeric: true, cell: ({ name }) => formatPercent(candidate.weights[name], 1) },
+            ...candidate.folds.map(({ foldIndex, weights }) => ({ header: foldName(foldIndex), numeric: true, cell: ({ name }: (typeof factors)[number]) => formatPercent(weights[name], 1) })),
+          ]}
+        />
       </details>
       <details>
         <summary>{t("稳健评分 {0} 怎么来的", formatNumber(candidate.metrics.robustness))}</summary>

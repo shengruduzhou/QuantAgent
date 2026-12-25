@@ -128,8 +128,8 @@ describe("files", () => {
 
   test("the content shows missing values as missing and offers the check only for a table with dates and codes", async () => {
     open("/runtime?query=runtime%2Fdata%2Fx%2Fpanel.parquet", routes);
-    const content = await screen.findByRole("group", { name: "文件内容" });
-    expect(within(content).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["000001.SZ", "2026-12-21", "空"]);
+    const content = await screen.findByRole("table", { name: "文件内容" });
+    expect(within(content).getAllByRole("row")[1]).toHaveTextContent("000001.SZ2026-12-21空");
     expect(within(await detail("选中的文件")).getByRole("button", { name: "检查覆盖和重复" })).toBeInTheDocument();
     expect(keyColumns(["code", "date", "x"])).toEqual({ dateColumn: "date", symbolColumn: "code" });
     expect(keyColumns(["date", "nav"])).toBeNull();

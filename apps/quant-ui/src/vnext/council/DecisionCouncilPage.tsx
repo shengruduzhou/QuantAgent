@@ -5,8 +5,9 @@ import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionS
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime } from "../../utils/format";
-import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
+import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
+import type { Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
 import { OverrideForm } from "./OverrideForm";
@@ -21,9 +22,9 @@ interface Subject extends StandingFields {
   result: string;
 }
 
-const COLUMNS: ResultColumn<Subject>[] = [
-  { header: t("类型"), cell: ({ kind }) => (kind === "strategy_run" ? t("策略运行") : t("因子融合")) },
-  { header: t("时间"), cell: ({ at }) => chinaTime(at) ?? t("未知") },
+const COLUMNS: Array<Column<Subject>> = [
+  { header: t("类型"), minor: true, cell: ({ kind }) => (kind === "strategy_run" ? t("策略运行") : t("因子融合")) },
+  { header: t("时间"), short: true, cell: ({ at }) => chinaTime(at) ?? t("未知") },
   { header: t("运行结果"), cell: ({ result }) => result },
 ];
 

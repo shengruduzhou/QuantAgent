@@ -1,8 +1,8 @@
 import type { FactorDiscovery } from "../../api/types";
 import { formatNumber } from "../../utils/format";
 import { WithdrawnNotice } from "../research/standing";
+import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
-import { ScrollTable } from "../workbench/parts";
 import { t } from "../../i18n";
 
 const ic = (value: number | null): string => (value === null ? t("没有算出") : formatNumber(value, 4));
@@ -20,16 +20,15 @@ export function DiscoveryResult({ run }: { run: FactorDiscovery }): JSX.Element 
           <small>{run.cumulativeTrials === null ? t("累计试验没有记录") : t("同类研究累计 {0} 次", run.cumulativeTrials)}</small>
         </header>
         {accepted ? <p className="atlas-note atlas-surface-body">{t("{0}。", run.standingReasons.join(t("；")))}</p> : null}
-        <ScrollTable label={t("候选因子")}>
-          <thead><tr><th scope="col">{t("公式和结果")}</th><th scope="col" className="num">{t("训练段 rank IC")}</th><th scope="col" className="num">{t("验证段 rank IC")}</th></tr></thead>
-          <tbody>{run.candidates.map((candidate) => (
-            <tr key={candidate.name}>
-              <th scope="row"><code>{candidate.formula ?? candidate.name}</code><small>{t("{0}：{1}", candidate.accepted ? t("入选") : t("淘汰"), candidate.reason)}</small></th>
-              <td className="num">{ic(candidate.trainRankIc)}</td>
-              <td className="num">{ic(candidate.validationRankIc)}</td>
-            </tr>
-          ))}</tbody>
-        </ScrollTable>
+        <DataTable
+          label={t("候选因子")} rows={run.candidates} rowKey={({ name }) => name}
+          note={({ accepted, reason }) => t("{0}：{1}", accepted ? t("入选") : t("淘汰"), reason)}
+          columns={[
+            { header: t("公式和结果"), cell: ({ formula, name }) => <code>{formula ?? name}</code> },
+            { header: t("训练段 rank IC"), numeric: true, cell: ({ trainRankIc }) => ic(trainRankIc) },
+            { header: t("验证段 rank IC"), numeric: true, cell: ({ validationRankIc }) => ic(validationRankIc) },
+          ]}
+        />
       </section>
     </>
   );

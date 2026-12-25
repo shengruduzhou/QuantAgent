@@ -1,5 +1,5 @@
 import type { RunGate } from "../../api/types";
-import { ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
 import { t } from "../../i18n";
 
 /** A check nobody asked for, or nobody measured, has not passed. */
@@ -18,19 +18,15 @@ export function CheckTable({ title, acceptance }: {
   return (
     <section className="atlas-surface" aria-label={title}>
       <header className="atlas-surface-header"><h2>{title}</h2><small>{t("{0} / {1} 通过", acceptance.passedCount, acceptance.totalCount)}</small></header>
-      <ScrollTable label={title}>
-        <thead><tr><th scope="col">{t("检查")}</th><th scope="col">{t("实测")}</th><th scope="col">{t("要求")}</th><th scope="col">{t("结果")}</th></tr></thead>
-        <tbody>
-          {acceptance.gates.map((gate) => (
-            <tr key={gate.name}>
-              <th scope="row">{gate.label}</th>
-              <td>{gate.outcome === "not_required" ? "" : gate.measured}</td>
-              <td>{gate.requirement}</td>
-              <td><span className="atlas-chip" data-tone={OUTCOME[gate.outcome].tone}>{OUTCOME[gate.outcome].label}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </ScrollTable>
+      <DataTable
+        label={title} rows={acceptance.gates} rowKey={({ name }) => name}
+        columns={[
+          { header: t("检查"), cell: ({ label }) => label },
+          { header: t("结果"), short: true, cell: ({ outcome }) => <span className="atlas-chip" data-tone={OUTCOME[outcome].tone}>{OUTCOME[outcome].label}</span> },
+          { header: t("实测"), cell: ({ outcome, measured }) => (outcome === "not_required" ? "" : measured) },
+          { header: t("要求"), cell: ({ requirement }) => requirement },
+        ]}
+      />
     </section>
   );
 }

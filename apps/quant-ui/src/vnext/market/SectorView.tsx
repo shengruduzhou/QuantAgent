@@ -5,7 +5,8 @@ import { useApi } from "../../hooks/useApi";
 import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
-import { DataTable, MarketPanel, SourceState, money, percentPoints, timeFromMs } from "./marketUi";
+import { DataTable } from "../workbench/DataTable";
+import { MarketPanel, Move, SourceState, money, timeFromMs } from "./marketUi";
 import { t } from "../../i18n";
 
 interface Catalog { items: Array<{ thscode: string; name: string }> }
@@ -58,7 +59,14 @@ export function SectorView(): JSX.Element {
           ]} />
           <div className="market-columns">
             <MarketPanel title={t("板块指数走势")} note={t("日线收盘")}>{data.bars.length ? <EChart option={option} time={time} className="market-chart" ariaLabel={t("板块指数日线收盘走势")} /> : <p>{t("没有取到指数日线。")}</p>}</MarketPanel>
-            <MarketPanel title={t("成分涨跌")} note={t("当前成分，读取于 {0}", timeFromMs(overview.dataUpdatedAt))}>{ranked.length ? <DataTable label={t("成分涨跌")} headers={[t("股票"), t("代码"), t("涨跌幅"), t("成交额")]} numeric={[2, 3]} rows={ranked.slice(0, 40).map((row) => [row.name ?? "—", row.symbol, { text: percentPoints(row.changePercent), change: row.changePercent }, money(row.amount)])} /> : <p>{t("没有取到成分报价。")}</p>}</MarketPanel>
+            <MarketPanel title={t("成分涨跌")} note={t("当前成分，读取于 {0}", timeFromMs(overview.dataUpdatedAt))}>{ranked.length ? <DataTable
+              label={t("成分涨跌")} rows={ranked.slice(0, 40)} rowKey={({ symbol }) => symbol} note={({ symbol }) => <code>{symbol}</code>} height="list" cards={false}
+              columns={[
+                { header: t("股票"), cell: ({ name }) => name ?? "—" },
+                { header: t("涨跌幅"), numeric: true, cell: ({ changePercent }) => <Move value={changePercent} /> },
+                { header: t("成交额"), numeric: true, cell: ({ amount }) => money(amount) },
+              ]}
+            /> : <p>{t("没有取到成分报价。")}</p>}</MarketPanel>
           </div>
         </>
       ) : <SourceState query={overview} empty={t("这个板块没有返回数据。")} />}

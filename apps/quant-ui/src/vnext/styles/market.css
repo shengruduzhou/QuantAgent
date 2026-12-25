@@ -18,8 +18,6 @@
 .vnext-shell .market-columns .atlas-surface-header small { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .market-chart { width: 100%; height: 280px; }
 
-.vnext-shell .market-table { max-height: 420px; overflow: auto; }
-
 .vnext-shell .market-ranked-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-4); }
 .vnext-shell .market-ranked { margin: 0; padding: 0; list-style: none; }
 .vnext-shell .market-ranked li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: var(--vnx-space-2); padding: var(--vnx-space-1) 0; border-bottom: 1px solid var(--vnx-line-soft); font-size: var(--vnx-text-body); color: var(--vnx-text-soft); }

@@ -4,6 +4,7 @@ import type { FileIndex, FilePreview, RuntimeFile } from "../../api/data";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatBytes, formatNumber } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact } from "../workbench/parts";
@@ -21,19 +22,15 @@ const folder = (path: string): string => path.slice(0, path.lastIndexOf("/"));
 
 function FileTable({ files, selected, onSelect }: { files: RuntimeFile[]; selected: string; onSelect: (id: string) => void }): JSX.Element {
   return (
-    <div className="atlas-scroll-x factor-table">
-      <table className="atlas-grid" aria-label={t("文件")}>
-        <thead><tr><th scope="col">{t("文件")}</th><th scope="col">{t("类型")}</th><th scope="col" className="num">{t("大小")}</th><th scope="col">{t("修改于")}</th></tr></thead>
-        <tbody>{files.map((file) => (
-          <tr key={file.id} aria-selected={file.id === selected} onClick={() => onSelect(file.id)}>
-            <th scope="row"><button type="button" aria-pressed={file.id === selected} onClick={() => onSelect(file.id)}>{file.name}</button><code>{folder(file.path)}</code></th>
-            <td>{kindLabel(file.kind)}</td>
-            <td className="num">{formatBytes(file.sizeBytes)}</td>
-            <td className="when">{chinaTime(file.modifiedAt) ?? t("未知")}</td>
-          </tr>
-        ))}</tbody>
-      </table>
-    </div>
+    <DataTable
+      label={t("文件")} rows={files} rowKey={({ id }) => id} note={({ path }) => <code>{folder(path)}</code>} selected={selected} onSelect={onSelect} height="page"
+      columns={[
+        { header: t("文件"), cell: ({ name }) => name },
+        { header: t("类型"), minor: true, cell: ({ kind }) => kindLabel(kind) },
+        { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) },
+        { header: t("修改于"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) ?? t("未知") },
+      ]}
+    />
   );
 }
 
@@ -70,12 +67,10 @@ function Content({ preview }: { preview: FilePreview }): JSX.Element {
   const shown = Object.keys(preview.rows[0] ?? {});
   if (!shown.length) return <div className="atlas-surface-body"><p className="atlas-note">{t("表里没有数据。列：{0}", preview.columns.map(({ name }) => name).join(t("、")) || t("没有"))}</p></div>;
   return (
-    <div className="atlas-scroll-x orders-table" tabIndex={0} role="group" aria-label={t("文件内容")}>
-      <table className="atlas-grid file-rows">
-        <thead><tr>{preview.columns.slice(0, shown.length).map(({ name, dtype }) => <th scope="col" key={name} title={dtype ?? undefined}>{name}</th>)}</tr></thead>
-        <tbody>{preview.rows.map((row, index) => <tr key={index}>{shown.map((name) => <td key={name}>{cell(row[name])}</td>)}</tr>)}</tbody>
-      </table>
-    </div>
+    <DataTable
+      label={t("文件内容")} rows={preview.rows} rowKey={(_, index) => String(index)} height="list" cards={false}
+      columns={preview.columns.slice(0, shown.length).map(({ name, dtype }) => ({ header: <span title={dtype ?? undefined}>{name}</span>, cell: (row: Record<string, unknown>) => <span className="file-cell">{cell(row[name])}</span> }))}
+    />
   );
 }
 

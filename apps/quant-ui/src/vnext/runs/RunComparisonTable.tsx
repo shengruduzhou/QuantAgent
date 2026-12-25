@@ -4,8 +4,8 @@ import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
 import { OUTCOME } from "../research/CheckTable";
 import { StandingChip } from "../research/standing";
+import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
-import { ScrollTable } from "../workbench/parts";
 import { t } from "../../i18n";
 
 /** The API refuses more: a wider table invites picking a winner out of noise. */
@@ -29,37 +29,35 @@ export function RunComparisonTable({ runIds, onClear }: { runIds: string[]; onCl
       <header className="atlas-surface-header"><h2>{t("对比 {0} 次运行", data.runs.length)}</h2><button type="button" className="atlas-action" onClick={onClear}>{t("清空")}</button></header>
       {data.differences.length ? <TruthNotice tone="warning">{t("{0}不同，数字不能直接比较，所以不标出谁更好。", data.differences.join(t("、")))}</TruthNotice>
         : usable < 2 ? <TruthNotice tone="warning">{t("可用的运行不足两个，所以不标出谁更好。")}</TruthNotice> : null}
-      <ScrollTable label={t("运行对比")}>
-        <thead>
-          <tr><th scope="col">{t("指标")}</th>{data.runs.map((run) => <th scope="col" className="num" key={run.runId}>{run.strategyName} <StandingChip result={run} /><small>{chinaTime(run.createdAt)}</small></th>)}</tr>
-        </thead>
-        <tbody>
-          {data.metrics.map((metric) => (
-            <tr key={metric.key}>
-              <th scope="row">{metric.label}<small>{metric.group}</small></th>
-              {metric.values.map((value, index) => (
-                <td className="num" key={data.runs[index].runId} data-withdrawn={data.runs[index].standing === "withdrawn"}>
-                  <span className="atlas-figure">{display(value, metric.unit)}</span>{metric.bestIndex === index ? <small>{t("较好")}</small> : null}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </ScrollTable>
+      <DataTable
+        label={t("运行对比")} rows={data.metrics} rowKey={({ key }) => key} note={({ group }) => group} cards={false}
+        columns={[
+          { header: t("指标"), cell: ({ label }) => label },
+          ...data.runs.map((run, index) => ({
+            header: <>{run.strategyName} <StandingChip result={run} /><small>{chinaTime(run.createdAt)}</small></>,
+            numeric: true,
+            cell: ({ values, unit, bestIndex }: Metric) => (
+              <span data-withdrawn={run.standing === "withdrawn"}><span className="atlas-figure">{display(values[index], unit)}</span>{bestIndex === index ? <small>{t("较好")}</small> : null}</span>
+            ),
+          })),
+        ]}
+      />
       {data.gates.length ? (
         <details>
           <summary>{t("逐条验收检查（{0} 项）", data.gates.length)}</summary>
-          <ScrollTable label={t("逐条验收检查")}>
-            <thead><tr><th scope="col">{t("检查")}</th>{data.runs.map((run) => <th scope="col" key={run.runId}>{run.strategyName}</th>)}</tr></thead>
-            <tbody>
-              {data.gates.map((gate) => (
-                <tr key={gate.name}>
-                  <th scope="row">{gate.label}</th>
-                  {gate.values.map((value, index) => <td key={data.runs[index].runId}>{value ? OUTCOME[value.outcome].label : t("没有记录")}{value?.outcome === "failed" ? <small>{t("实测 {0}，要求{1}", value.measured, value.requirement)}</small> : null}</td>)}
-                </tr>
-              ))}
-            </tbody>
-          </ScrollTable>
+          <DataTable
+            label={t("逐条验收检查")} rows={data.gates} rowKey={({ name }) => name} cards={false}
+            columns={[
+              { header: t("检查"), cell: ({ label }) => label },
+              ...data.runs.map((run, index) => ({
+                header: run.strategyName,
+                cell: ({ values }: RunComparison["gates"][number]) => {
+                  const value = values[index];
+                  return <>{value ? OUTCOME[value.outcome].label : t("没有记录")}{value?.outcome === "failed" ? <small>{t("实测 {0}，要求{1}", value.measured, value.requirement)}</small> : null}</>;
+                },
+              })),
+            ]}
+          />
         </details>
       ) : null}
     </section>

@@ -9,8 +9,9 @@ import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact, ScrollTable } from "../workbench/parts";
-import { ResultTable, useSubject, type ResultColumn } from "./ResultTable";
+import { DataTable, type Column } from "../workbench/DataTable";
+import { Fact } from "../workbench/parts";
+import { ResultTable, useSubject } from "./ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "./standing";
 import { t, tx } from "../../i18n";
 
@@ -30,12 +31,12 @@ function period(start: string | null, end: string | null): string {
 
 const count = (value: number | null): string => (value === null ? t("未记录") : formatNumber(value, 0));
 
-const COLUMNS: ResultColumn<ModelSummary>[] = [
-  { header: t("类型"), cell: typeName },
-  { header: t("训练区间"), cell: (model) => period(model.trainStart, model.trainEnd) },
-  { header: t("评估区间"), cell: (model) => period(model.evaluationStart, model.evaluationEnd) },
-  { header: t("特征"), numeric: true, fact: true, cell: (model) => count(model.featureCount) },
-  { header: t("样本"), numeric: true, fact: true, cell: (model) => count(model.sampleCount) },
+const COLUMNS: Array<Column<ModelSummary>> = [
+  { header: t("类型"), minor: true, cell: typeName },
+  { header: t("训练区间"), short: true, cell: (model) => period(model.trainStart, model.trainEnd) },
+  { header: t("评估区间"), short: true, cell: (model) => period(model.evaluationStart, model.evaluationEnd) },
+  { header: t("特征"), numeric: true, minor: true, fact: true, cell: (model) => count(model.featureCount) },
+  { header: t("样本"), numeric: true, minor: true, fact: true, cell: (model) => count(model.sampleCount) },
 ];
 
 function metricValue(metric: ModelMetric): string {
@@ -117,10 +118,14 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
             ) : null}
             <section className="atlas-surface" aria-label={t("文件")}>
               <header className="atlas-surface-header"><h2>{t("文件")}</h2></header>
-              <ScrollTable label={t("文件")}>
-                <thead><tr><th scope="col">{t("路径")}</th><th scope="col" className="num">{t("大小")}</th><th scope="col">{t("写入时间")}</th></tr></thead>
-                <tbody>{data.files.map((file) => <tr key={file.path}><td><code>{file.path}</code></td><td className="num">{formatBytes(file.sizeBytes)}</td><td className="when">{chinaTime(file.modifiedAt)}</td></tr>)}</tbody>
-              </ScrollTable>
+              <DataTable
+                label={t("文件")} rows={data.files} rowKey={({ path }) => path}
+                columns={[
+                  { header: t("路径"), cell: ({ path }) => <code>{path}</code> },
+                  { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) },
+                  { header: t("写入时间"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) },
+                ]}
+              />
             </section>
           </>
         )}

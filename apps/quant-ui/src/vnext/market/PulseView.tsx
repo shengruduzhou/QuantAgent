@@ -4,7 +4,8 @@ import { EChart } from "../../components/EChart";
 import { useApi } from "../../hooks/useApi";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
-import { DataTable, MarketPanel, SourceState, countOf, money, timeFromMs } from "./marketUi";
+import { DataTable } from "../workbench/DataTable";
+import { MarketPanel, SourceState, countOf, money, timeFromMs } from "./marketUi";
 import { t } from "../../i18n";
 
 interface HotItem { thscode?: string; name?: string; rank?: number; rank_change?: number | null }
@@ -73,19 +74,44 @@ export function PulseView(): JSX.Element {
       {issues.length ? <p className="market-note" role="note">{t("部分数据没有取到：{0}", issues.map((issue) => issue.message).join(t("；")))}</p> : null}
       <div className="market-columns">
         <MarketPanel title={t("涨停池")} note={t("按连板数排序，封单额单位元")}>
-          {limitUps?.length ? <DataTable label={t("涨停池")} headers={[t("股票"), t("连板"), t("涨停时间"), t("封单额"), t("原因")]} numeric={[3]} rows={limitUps.slice(0, 15).map((item) => [item.name ?? item.thscode ?? "—", item.continue_day_text ?? String(item.continue_day_cnt ?? "—"), item.limit_up_time ?? "—", money(item.seal_money), item.limit_up_reason ?? "—"])} /> : <p>{t("没有取到涨停池。")}</p>}
+          {limitUps?.length ? <DataTable
+            label={t("涨停池")} rows={limitUps.slice(0, 15)} rowKey={(_, index) => String(index)} height="list"
+            columns={[
+              { header: t("股票"), cell: ({ name, thscode }) => name ?? thscode ?? "—" },
+              { header: t("连板"), short: true, cell: ({ continue_day_text: text, continue_day_cnt: days }) => text ?? String(days ?? "—") },
+              { header: t("涨停时间"), short: true, cell: ({ limit_up_time: time }) => time ?? "—" },
+              { header: t("封单额"), numeric: true, cell: ({ seal_money: value }) => money(value) },
+              { header: t("原因"), cell: ({ limit_up_reason: reason }) => reason ?? "—" },
+            ]}
+          /> : <p>{t("没有取到涨停池。")}</p>}
         </MarketPanel>
         <MarketPanel title={t("近 30 日最高连板")}>
           {ladder.length ? <EChart option={ladderOption} className="market-chart" ariaLabel={t("近 30 个交易日每日最高连板数")} /> : <p>{t("没有取到连板天梯。")}</p>}
         </MarketPanel>
         <MarketPanel title={t("龙虎榜净买入")} note={panels.dragonAll?.trade_date ? t("{0}，单位元", panels.dragonAll.trade_date) : undefined}>
-          {dragon.length ? <DataTable label={t("龙虎榜净买入")} headers={[t("股票"), t("上榜口径"), t("净买入"), t("机构"), t("游资")]} numeric={[2, 3, 4]} rows={dragon.map((item) => [item.name ?? item.thscode ?? "—", item.range_days ? t("{0} 日", item.range_days) : "—", money(item.net_value), money(item.org_net_value), money(item.hot_money_net_value)])} /> : <p>{t("没有取到龙虎榜。")}</p>}
+          {dragon.length ? <DataTable
+            label={t("龙虎榜净买入")} rows={dragon} rowKey={(_, index) => String(index)} height="list"
+            columns={[
+              { header: t("股票"), cell: ({ name, thscode }) => name ?? thscode ?? "—" },
+              { header: t("上榜口径"), short: true, cell: ({ range_days: days }) => (days ? t("{0} 日", days) : "—") },
+              { header: t("净买入"), numeric: true, cell: ({ net_value: value }) => money(value) },
+              { header: t("机构"), numeric: true, cell: ({ org_net_value: value }) => money(value) },
+              { header: t("游资"), numeric: true, cell: ({ hot_money_net_value: value }) => money(value) },
+            ]}
+          /> : <p>{t("没有取到龙虎榜。")}</p>}
         </MarketPanel>
         <MarketPanel title={t("人气榜")} note={t("{0}，变化的是名次", timeFromMs(panels.hotDay?.timestamp ?? panels.skyrocketDay?.timestamp))}>
           <div className="market-ranked-columns"><RankedList title={t("24 小时热股")} items={panels.hotDay?.item} /><RankedList title={t("当日飙升")} items={panels.skyrocketDay?.item} /></div>
         </MarketPanel>
         <MarketPanel title={t("当日异动原因")}>
-          {panels.anomalyList?.item?.length ? <DataTable label={t("当日异动原因")} headers={[t("标签"), t("股票"), t("解读")]} rows={panels.anomalyList.item.slice(0, 15).map((item) => [item.tag_name ?? "—", item.stock_name ?? item.thscode ?? "—", item.analysis_content ?? "—"])} /> : <p>{t("没有取到异动解读。")}</p>}
+          {panels.anomalyList?.item?.length ? <DataTable
+            label={t("当日异动原因")} rows={panels.anomalyList.item.slice(0, 15)} rowKey={(_, index) => String(index)} height="list"
+            columns={[
+              { header: t("股票"), cell: ({ stock_name: name, thscode }) => name ?? thscode ?? "—" },
+              { header: t("标签"), short: true, cell: ({ tag_name: tag }) => tag ?? "—" },
+              { header: t("解读"), cell: ({ analysis_content: text }) => text ?? "—" },
+            ]}
+          /> : <p>{t("没有取到异动解读。")}</p>}
         </MarketPanel>
       </div>
     </>

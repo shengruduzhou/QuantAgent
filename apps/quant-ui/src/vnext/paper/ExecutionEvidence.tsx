@@ -1,7 +1,8 @@
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { DataTable } from "../workbench/DataTable";
+import { Fact } from "../workbench/parts";
 import { t, tx } from "../../i18n";
 
 type EvidenceState = "valid" | "invalid" | "unavailable";
@@ -73,10 +74,16 @@ function Evidence({ evidence }: { evidence: PaperExecutionEvidence }): JSX.Eleme
         <Fact label={t("实盘风控已认证")}>{yesNo(operatorTruth.productionLiveCertified)}<small>{t("纸面结果再好也不等于可以实盘。")}</small></Fact>
       </dl>
       {records.length ? (
-        <ScrollTable label={t("最近的执行记录")}>
-          <thead><tr><th scope="col" className="num">{t("序号")}</th><th scope="col">{t("信号日")}</th><th scope="col">{t("执行日")}</th><th scope="col">{t("结果")}</th><th scope="col">{t("记录时间")}</th></tr></thead>
-          <tbody>{records.map((record) => <tr key={record.sequence} title={record.recordSha256}><td className="num">{record.sequence}</td><td>{record.signalDate}</td><td>{record.executionDate}</td><td>{STATUS[record.status] ?? record.status}</td><td>{chinaTime(record.recordedAt)}</td></tr>)}</tbody>
-        </ScrollTable>
+        <DataTable
+          label={t("最近的执行记录")} rows={records} rowKey={({ sequence }) => String(sequence)}
+          columns={[
+            { header: t("执行日"), cell: ({ executionDate }) => executionDate },
+            { header: t("结果"), short: true, cell: ({ status }) => STATUS[status] ?? status },
+            { header: t("信号日"), short: true, cell: ({ signalDate }) => signalDate },
+            { header: t("记录时间"), short: true, cell: ({ recordedAt }) => chinaTime(recordedAt) },
+            { header: t("序号"), numeric: true, minor: true, cell: ({ sequence, recordSha256 }) => <span title={recordSha256}>{sequence}</span> },
+          ]}
+        />
       ) : null}
     </>
   );

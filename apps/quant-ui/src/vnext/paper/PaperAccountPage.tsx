@@ -4,6 +4,7 @@ import type { PaperAccount } from "../../api/paperAccount";
 import { useApi } from "../../hooks/useApi";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { chinaTime, formatNumber, formatPercent } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { ExecutionEvidence } from "./ExecutionEvidence";
 import { VenueRuleTable } from "./VenueRuleTable";
@@ -79,7 +80,13 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
           </section>
           {positions.length ? (
             <section className="atlas-surface" aria-label={t("持仓")}>
-              <table className="atlas-grid"><thead><tr><th scope="col">{t("证券代码")}</th><th scope="col" className="num">{t("股数")}</th></tr></thead><tbody>{positions.map(([symbol, shares]) => <tr key={symbol}><td>{symbol}</td><td className="num">{typeof shares === "number" ? formatNumber(shares, 0) : t("未记录")}</td></tr>)}</tbody></table>
+              <DataTable
+                label={t("持仓")} rows={positions} rowKey={([symbol]) => symbol} cards={false}
+                columns={[
+                  { header: t("证券代码"), cell: ([symbol]) => symbol },
+                  { header: t("股数"), numeric: true, cell: ([, shares]) => (typeof shares === "number" ? formatNumber(shares, 0) : t("未记录")) },
+                ]}
+              />
             </section>
           ) : null}
           <ExecutionEvidence />
