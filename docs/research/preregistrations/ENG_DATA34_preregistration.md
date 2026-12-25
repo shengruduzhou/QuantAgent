@@ -76,3 +76,13 @@ The rehearsal runs on a private copy: add (b), attach (a), recompute the limit f
 reports counts of rows and flags only. Applying to the live panel is the owner's decision, with the same command as rehearsed.
 Limits of the design: baostock and Tushare may both derive the flag from the same name history; A3 (notices) and A5 (prices)
 are the parts independent of both. A3 with one error in 96 readable ends bounds the error rate below 5 % (one-sided 95 %).
+
+## Amendment 1 — 2026-12-25: what (a) showed first, and how (b) to (d) are computed; committed before (b) to (d) were run
+1. **A1 fails.** 42,666 of the 131,736 rows on which either source says ST differ (0.324, limit 0.02). One row is a real contradiction
+   (600255.SH, 2021-03-16); 42,665 are rows that `cry` does not have: since 2021-05-17 it leaves out names delisted since. §3 counts
+   an absent row as a difference, so by §3 **no Shanghai row is written**. No limit is changed. A2 to A6 are still computed with the
+   notices we hold, for the record; they cannot change the decision, so the company-by-company crawl for open spans is not run.
+2. B shares (900xxx) are no A shares and are left out, as §3 says.
+3. (c) A row present on one side only is counted and listed apart; the shares use traded rows present in both.
+4. (d) An ex-date on which the stock did not trade is moved to its first traded session after, in every source alike; steps that fall
+   on one session are multiplied. `inv` has a factor per bar, so it shows a step only there.
