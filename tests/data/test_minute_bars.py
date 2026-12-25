@@ -251,7 +251,7 @@ def test_a_quarantined_range_is_not_built(script, tmp_path) -> None:
 
 
 def test_only_the_pinned_file_is_kept_and_the_network_needs_a_word(script, tmp_path, monkeypatch) -> None:
-    served, asked, path = [b"other", b"good"], [], "data/stock_1m/SH/600000.parquet"
+    served, asked, path = [b"evil", b"good"], [], "data/stock_1m/SH/600000.parquet"             # of the right size, but another content
     monkeypatch.setattr(script, "_open", lambda url, timeout=0: asked.append(url) or io.BytesIO(served.pop(0)))
     monkeypatch.setattr(script.time, "sleep", lambda seconds: None)
     wanted = {"size": 4, "sha256": hashlib.sha256(b"good").hexdigest()}
@@ -261,3 +261,18 @@ def test_only_the_pinned_file_is_kept_and_the_network_needs_a_word(script, tmp_p
     with pytest.raises(SystemExit):
         script.main(["fetch", "--raw", str(tmp_path / "new")])
     assert not (tmp_path / "new").exists()
+
+
+def test_the_index_is_read_to_its_end_and_only_from_its_own_host(script, monkeypatch) -> None:
+    def answer(names, following=None):
+        body = io.BytesIO(json.dumps([{"path": f"data/stock_1m/SH/{n}.parquet", "size": 1, "lfs": {"oid": n * 2}} for n in names]).encode())
+        body.headers = {"Link": f'<{following}>; rel="next"'} if following else {}
+        return body
+
+    pages = [answer(["600000"], script.HOST + "/page2"), answer(["600004"])]
+    monkeypatch.setattr(script, "_open", lambda url: pages.pop(0))
+    assert list(script.listing("SH")) == ["data/stock_1m/SH/600000.parquet", "data/stock_1m/SH/600004.parquet"]
+    pages[:] = [answer(["600000"], "https://elsewhere.example/page2"), answer(["600004"])]
+    with pytest.raises(RuntimeError, match="another address"):
+        script.listing("SH")
+    assert len(pages) == 1                                       # the other address was not asked

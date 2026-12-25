@@ -149,3 +149,25 @@ def test_a_constant_window_has_no_spread_and_a_small_one_counts(data):
     steady["volume"][3:, 100:140] *= 1 + 1e-5 * (-1.0) ** np.arange(40)
     few = engine(steady).signals(parse("ts_std(volume, 20) / ts_mean(volume, 20)"))[4:, held]
     torch.testing.assert_close(few, torch.full_like(few, 1e-5 * (20 / 19) ** 0.5), rtol=0.02, atol=0)
+
+
+def test_a_constant_window_moves_with_nothing(data):
+    """What is left of two equal large sums is rounding noise; its sign would be a factor out of thin air."""
+    level = np.random.default_rng(8).uniform(1e8, 1e9, (STOCKS, 1)).astype(np.float32)
+    e = engine({**data, "amount": np.broadcast_to(level, (STOCKS, SESSIONS)).copy()})
+    for text in ("ts_cov(amount, turnover, 60)", "ts_cov(turnover, amount, 60)", "ts_std(amount, 60)"):
+        got = e.signals(parse(text))[3:]
+        assert (got.nan_to_num() == 0).all() and (got[:, -1] == 0).all(), text
+    assert e.signals(parse("ts_corr(amount, turnover, 60)")).isnan().all()
+
+
+def test_a_stock_without_an_industry_has_no_place_in_one_and_nothing_grows_from_zero(data):
+    e = engine(data)
+    e.industry = e.industry.clone()
+    e.industry[5] = -1
+    e._cache.clear()
+    inside = e.signals(parse("less_industry(turnover)"))
+    assert inside[5].isnan().all() and inside[8, 20:].isfinite().all()
+    grown = e.signals(parse("change(volume, 5)"))
+    from_zero = [d for d in range(grown.shape[1]) if 105 <= FIRST + EVERY * d < 145]           # stock 3 did not trade from 100 to 139
+    assert grown[3, from_zero].isnan().all() and grown[4, from_zero].isfinite().all()

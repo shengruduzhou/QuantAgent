@@ -46,6 +46,12 @@ def test_only_new_lasting_formulas_above_the_null_are_accepted(world):
     assert accept(*world, above=9.0)[0] == []                               # equal to the threshold is not above it
 
 
+def test_the_opposite_of_a_known_factor_is_no_news(world):
+    searches, search, judge, library = world
+    taken, turned_away = accept(searches, search, judge, -library, above=5.0)
+    assert [a.text for a in taken] == ["good", "turned"] and turned_away["too like another"] == 2
+
+
 def test_no_more_than_twenty_are_accepted(world):
     _, search, _, library = world
     g = torch.Generator().manual_seed(2)

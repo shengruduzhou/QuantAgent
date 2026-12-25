@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 
 from quantagent.factors.formula import parse
 from quantagent.portfolio.limited_selection import select
@@ -37,15 +36,13 @@ def betas(store: Store, device: str = "cuda") -> np.ndarray:
     return store.engine(first, last, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()
 
 
-def lists(store: Store, scores: np.ndarray, beta: np.ndarray, days: Sequence[int], within: np.ndarray | None = None, *,
-          names: int = NAMES) -> dict[int, np.ndarray]:
+def lists(store: Store, scores: np.ndarray, beta: np.ndarray, days: Sequence[int], *, names: int = NAMES) -> dict[int, np.ndarray]:
     """Positions of the stocks to hold after each day, one list after the other. ``scores`` and ``beta``: stocks x sessions
-    of the test years. ``within`` limits both the lists and the benchmark they are held against."""
+    of the test years."""
     first, held, out = store.windows[TEST_YEARS[0]].test[0], np.zeros(len(scores), bool), {}
     industry, cap = store["industry"], store["market_cap"]
     for t in days:
         there = eligible(store, t)
-        there = there if within is None else there[within[there]]
         tercile = pd.qcut(pd.Series(cap[there, t]).rank(method="first"), 3, labels=False).to_numpy()
         chosen = select(scores[there, t - first], held[there], {"industry": (industry[there, t], INDUSTRY_SLACK), "size": (tercile, SIZE_SLACK)},
                         beta[there, t - first], names=names, bonus=BONUS, beta_range=BETA_RANGE)
@@ -63,15 +60,15 @@ def as_rows(store: Store, book: dict[int, np.ndarray]) -> pd.DataFrame:
 
 def not_bought(rows: pd.DataFrame, panel: Path) -> int:
     """How many listed names the evaluator would leave out: no row that day, or a state in which it does not buy."""
-    states = [c for c in ("is_suspended", "is_st", "is_limit_up", "buy_excluded") if c in pq.read_schema(panel).names]
+    states = ["is_suspended", "is_st", "is_limit_up", "buy_excluded"]
     there = pd.read_parquet(panel, columns=["symbol", "trade_date", *states], filters=[("trade_date", "in", list(rows["trade_date"].unique()))])
     found = rows[["symbol", "trade_date"]].merge(there, on=["symbol", "trade_date"], how="left")[states]
     return int((found.isna() | found.eq(True)).any(axis=1).sum())
 
 
-def random_scores(shape: tuple[int, int], seed: int, kept: float = 0.96) -> np.ndarray:
+def random_scores(shape: tuple[int, int], seed: int) -> np.ndarray:
     """Scores that know nothing and change slowly from session to session, for a rehearsal."""
-    news, out = np.random.default_rng(seed).normal(size=shape), np.empty(shape)
+    news, out, kept = np.random.default_rng(seed).normal(size=shape), np.empty(shape), 0.96
     out[:, 0] = news[:, 0]
     for t in range(1, shape[1]):
         out[:, t] = kept * out[:, t - 1] + (1 - kept ** 2) ** 0.5 * news[:, t]

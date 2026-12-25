@@ -83,7 +83,6 @@ _DATES = {"trade_date", "notice_date", "first_trade", "last_trade", "vendor_entr
 SHANGHAI_FILE = "https://www.sse.com.cn/market/dealingdata/overview/margin/a/rzrqjygk{day}.xls"
 SHANGHAI_COLUMNS = {"标的证券代码": "symbol", "本日融资余额(元)": "loan_balance", "本日融资买入额(元)": "loan_purchases",
                     "本日融资偿还额(元)": "loan_repayments", "本日融券余量": "short_balance_shares", "本日融券卖出量": "short_sales_shares"}
-PROVENANCE = ("available_at", "source", "source_endpoint", "retrieved_at", "quality_status")
 
 
 def windows(table: Table, sessions: pd.DatetimeIndex, start: str, end: str) -> list[tuple[str, str]]:
@@ -177,4 +176,4 @@ def _consistent(frame: pd.DataFrame) -> pd.Series:
     return good & frame["direction"].isin(["增持", "减持"]) if "direction" in frame else good
 
 
-__all__ = ["PROVENANCE", "SHANGHAI_FILE", "TABLES", "Table", "fetch", "fill_gap", "normalise", "shanghai_rows", "windows"]
+__all__ = ["SHANGHAI_FILE", "TABLES", "Table", "fetch", "fill_gap", "normalise", "shanghai_rows", "windows"]

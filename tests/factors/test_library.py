@@ -45,3 +45,10 @@ def test_a_label_or_a_doubled_row_is_refused(files):
     pd.concat([rows, rows]).to_parquet(folder / "a.parquet")
     with pytest.raises(ValueError, match="two rows"):
         library_ranks({folder / "a.parquet": ["alpha001"]}, SYMBOLS, DAYS[:1], everyone)
+
+
+def test_a_file_that_lacks_a_day_is_refused(files):
+    folder, rows = files
+    rows[rows["trade_date"] != DAYS[3]].to_parquet(folder / "a.parquet")
+    with pytest.raises(ValueError, match=f"no row on {DAYS[3].date()}"):
+        library_ranks({folder / "a.parquet": ["alpha001"]}, SYMBOLS, DAYS[:5], np.ones((len(SYMBOLS), 5), dtype=bool))

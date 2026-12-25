@@ -175,10 +175,10 @@ def _from_sums(op: str, w: int, xs: list[torch.Tensor], first: int, every: int) 
         return (spread(x, total) / (w - 1)).sqrt()
     other = added(y)
     both = added(x * y) - total * other / w
+    size = (spread(x, total) * spread(y, other)).sqrt()                # 0 when one of the two is constant: what is left is rounding noise
     if op == "ts_cov":
-        return both / (w - 1)
-    size = (spread(x, total) * spread(y, other)).sqrt()
-    return torch.where(size > 0, both / size, NAN).clamp(-1, 1)        # rounding noise over 0 would become 1 or -1
+        return torch.where(size > 0, both, 0.0) / (w - 1)
+    return torch.where(size > 0, both / size, NAN).clamp(-1, 1)
 
 
 __all__ = ["Engine", "average_rank"]

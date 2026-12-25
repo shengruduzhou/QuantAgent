@@ -9,6 +9,7 @@ torch = pytest.importorskip("torch")
 from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES, parse  # noqa: E402
 from quantagent.factors.formula_engine import Engine, average_rank  # noqa: E402
 from quantagent.factors.judge import Judge  # noqa: E402
+from quantagent.factors import search as S  # noqa: E402
 from quantagent.factors.search import Search, random_signs  # noqa: E402
 
 STOCKS, SESSIONS, FIRST, EVERY = 150, 900, 150, 5
@@ -77,9 +78,11 @@ def test_turned_labels_turn_the_numbers_of_their_days(market):
     np.testing.assert_allclose(turned, plain * signs.numpy(), atol=2e-3)
 
 
-def test_a_planted_signal_is_found_and_stands_above_the_null(market):
+def test_a_planted_signal_is_found_and_stands_above_the_null(market, monkeypatch):
     engine, labels, controls = market
-    search = Search(Judge(engine, labels, controls), UNITS, limit=600, population=60, brood=60, states=STATES, min_stocks=100)
+    for name, small in (("POPULATION", 60), ("BROOD", 60), ("MIN_STOCKS", 100)):
+        monkeypatch.setattr(S, name, small)
+    search = Search(Judge(engine, labels, controls), UNITS, limit=600, states=STATES)
     days = labels.shape[1]
     real, *null = search.run([0], np.vstack([np.ones(days), random_signs(8, days, 0)]))
     text, score = real.best

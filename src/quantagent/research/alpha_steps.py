@@ -131,9 +131,9 @@ class Store:
         return Engine({name: put(name) for name in names}, put("universe"), put("industry").short(), first=first - start, every=every)
 
 
-def fill(store: Store, data: Path, flows: Path, labels: Path, library: Mapping[Path, Sequence[str]], seed: int | None = None) -> None:
+def fill(store: Store, data: Path, flows: Path, labels: Path, library: Mapping[Path, Sequence[str]], calendar: Path, seed: int | None = None) -> None:
     """Everything the searches read. With a ``seed`` the labels are artificial: noise and a little of one field."""
-    market = market_fields.load(data, flows, FIRST_DAY, LAST_DAY)
+    market = market_fields.load(data, flows, FIRST_DAY, LAST_DAY, calendar)
     store.write(market)
     returns = ["forward_return_5d", "forward_return_20d"]
     rows = read_labelled(labels, ["symbol", "trade_date", "eligible_for_training", "entry_feasible", *returns],

@@ -19,6 +19,8 @@ FIRST_PART = 0.7                                 # of the window: decides the di
 NODE_PRICE, TURNOVER_PRICE = 0.05, 2.0
 MIN_COVERAGE, MIN_STOCKS = 0.6, 300              # share with a value of those who could have one; stocks with one on every day
 SIGN_BLOCK = 4                                   # neighbouring signal days of one sign in the null
+POPULATION, BROOD, TOURNAMENT = 200, 200, 5      # formulas alive, new ones in each round, how many compete to be a parent
+FRESH, MOST_ALIKE = 0.1, 0.9                     # share of a brood that is new at random; correlation of the daily numbers of two alive
 
 
 @dataclass(frozen=True)
@@ -132,11 +134,8 @@ class Found:
 class Search:
     """Searches side by side. ``memory`` maps a formula's text to its verdict and may be kept for the next call."""
 
-    def __init__(self, judge: Callable[[Formula], Verdict], fields: Mapping[str, tuple[int, int]], *, limit: int, population: int = 200,
-                 brood: int = 200, tournament: int = 5, fresh: float = 0.1, alike: float = 0.9, states: frozenset[str] = frozenset(),
-                 min_stocks: int = MIN_STOCKS):
-        self.judge, self.fields, self.limit, self.states, self.min_stocks = judge, fields, limit, states, min_stocks
-        self.population, self.brood, self.tournament, self.fresh, self.alike = population, brood, tournament, fresh, alike
+    def __init__(self, judge: Callable[[Formula], Verdict], fields: Mapping[str, tuple[int, int]], *, limit: int, states: frozenset[str] = frozenset()):
+        self.judge, self.fields, self.limit, self.states = judge, fields, limit, states
         self.memory: dict[str, Verdict] = {}
 
     def run(self, seeds: Sequence[int], signs: np.ndarray, start: Sequence[str] = ()) -> list[Found]:
@@ -154,14 +153,14 @@ class Search:
         return searches
 
     def _brood(self, search: Found, breeder: Breeder, start: Sequence[str]) -> list[str]:
-        room, brood, pick = min(self.brood if search.judged else self.population, self.limit - len(search.judged)), {}, breeder.random
+        room, brood, pick = min(BROOD if search.judged else POPULATION, self.limit - len(search.judged)), {}, breeder.random
         if not search.judged:
             brood = dict.fromkeys(list(start)[:room])
         while len(brood) < room:
-            if not search.alive or pick.random() < self.fresh:
+            if not search.alive or pick.random() < FRESH:
                 formula = breeder.fresh()
             else:                                # ``alive`` is ordered, so the lowest place wins the tournament
-                one, other = (parse(search.alive[min(pick.randrange(len(search.alive)) for _ in range(self.tournament))]) for _ in range(2))
+                one, other = (parse(search.alive[min(pick.randrange(len(search.alive)) for _ in range(TOURNAMENT))]) for _ in range(2))
                 formula = breeder.child(one, other)
             if formula.text not in search.judged:
                 brood[formula.text] = None
@@ -171,7 +170,7 @@ class Search:
         seen = [self.memory[t] for t in texts]
         out = fitness(np.stack([v.daily for v in seen]).astype(float), np.array([sum(1 for _ in parse(t).nodes()) for t in texts]),
                       np.array([v.persistence for v in seen]), signs)
-        return np.where([v.coverage >= MIN_COVERAGE and v.fewest >= self.min_stocks for v in seen] & np.isfinite(out), out, -np.inf)
+        return np.where([v.coverage >= MIN_COVERAGE and v.fewest >= MIN_STOCKS for v in seen] & np.isfinite(out), out, -np.inf)
 
     def _select(self, search: Found, brood: list[str]) -> None:
         search.judged.update(zip(brood, self.scores(brood, search.signs[None])[0].tolist()))
@@ -180,9 +179,9 @@ class Search:
         unit = daily / np.maximum(np.linalg.norm(daily, axis=1, keepdims=True), 1e-12)
         kept: list[int] = []
         for i, text in enumerate(order):         # one of several formulas that are right and wrong on the same days
-            if np.isfinite(search.judged[text]) and (not kept or np.abs(unit[kept] @ unit[i]).max() <= self.alike):
+            if np.isfinite(search.judged[text]) and (not kept or np.abs(unit[kept] @ unit[i]).max() <= MOST_ALIKE):
                 kept.append(i)
-                if len(kept) == self.population:
+                if len(kept) == POPULATION:
                     break
         search.alive = [order[i] for i in kept]
 

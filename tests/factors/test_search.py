@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES, check
-from quantagent.factors.search import Breeder, Search, Verdict, fitness, random_signs
+from quantagent.factors import search as S
+from quantagent.factors.search import Breeder, Found, Search, Verdict, fitness, random_signs
 
 UNITS = {"close": PRICE, "volume": SHARES, "amount": MONEY, "heat": PURE, "gap": PURE, "mood": PURE}
 STATES = frozenset({"mood"})
@@ -42,9 +43,11 @@ def _numbers(formula):
     return Verdict(g.normal(0, 0.1, 120).astype(np.float32), 0.9, 0.3 if "gap" in formula.text else 1.0, 299 if "close" in formula.text else 300)
 
 
-def test_searches_side_by_side_do_what_each_does_alone():
+def test_searches_side_by_side_do_what_each_does_alone(monkeypatch):
     signs = np.vstack([np.ones(120), random_signs(2, 120, 3)])
-    how = dict(limit=230, population=40, brood=30, states=STATES)
+    monkeypatch.setattr(S, "POPULATION", 40)
+    monkeypatch.setattr(S, "BROOD", 30)
+    how = dict(limit=230, states=STATES)
     together = Search(_numbers, UNITS, **how).run([1, 2], signs)
     assert [(s.seed, s.signs is not None, len(s.judged)) for s in together] == [(k, True, 230) for _ in range(3) for k in (1, 2)]
     for row in range(3):
@@ -54,3 +57,11 @@ def test_searches_side_by_side_do_what_each_does_alone():
     assert not any("gap" in text or "close" in text for s in together for text in s.alive)       # too few stocks have a value
     given = Search(_numbers, UNITS, **how).run([1], signs[:1], start=["rank(heat)"])[0]
     assert next(iter(given.judged)) == "rank(heat)"
+
+
+def test_a_formula_and_its_opposite_do_not_both_live_on():
+    daily = np.random.default_rng(1).normal(0.02, 0.1, 120).astype(np.float32)
+    search, found = Search(_numbers, UNITS, limit=2), Found(1, np.ones(120))
+    search.memory = {"rank(heat)": Verdict(daily, 0.9, 1.0, 300), "rank(mood)": Verdict(-daily, 0.9, 1.0, 300)}
+    search._select(found, list(search.memory))
+    assert len(found.judged) == 2 and len(found.alive) == 1

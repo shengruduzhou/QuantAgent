@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import inspect
 import json
 import os
 import platform
@@ -52,7 +53,9 @@ from quantagent.research.trial_ledger import FAMILY_ALPHA_DISCOVERY, TrialLedger
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
 FLOWS, PANEL = DATA / "u0/flows/v1", DATA / fields.PANELS["2016-01-04"]
 GOLD = PANEL.parent                              # one version of the panel for prices, labels, library and evaluator
-LABELS = GOLD / "dataset.parquet"
+LABELS, CALENDAR = GOLD / "dataset.parquet", DATA / "u0/alpha_c33/trading_calendar.parquet"        # a copy: the daily job rewrites the original
+FLOW_TABLES = ("margin", "block_trades", "unusual", "institutions", "holders")
+CHECKS = {FLOWS / "checks.json": FLOW_TABLES, (DATA / fields.MINUTES).parent / "checks.json": ("minute bars",)}      # the data gates of section 2
 LIBRARY = {GOLD / "scoring_panel.parquet": BASE_FEATURES, GOLD / "factors_alpha101.parquet": ALPHA_FEATURES, GOLD / "factors_gtja191.parquet": GTJA_FEATURES}
 CARDS, MOST_CARDS = REPO / "configs/alpha_c33_cards.csv", 60
 DOC = REPO / "docs/research/preregistrations/ALPHA_C33_preregistration.md"
@@ -102,6 +105,8 @@ class Study:
         self.real = self.rehearsal is None
         self.size = steps.Size() if self.real else REHEARSAL
         self.store, self.kept = steps.Store(self.out / "store"), self.out / "sealed"
+        if args.made_from and args.command not in ("step", "book"):
+            raise guard.Refused("--made-from is for the child processes")
         if foreign := guard.foreign_modules():
             raise guard.Refused("modules from another checkout are loaded: " + ", ".join(foreign[:3]))
         if self.real:
@@ -120,33 +125,48 @@ class Study:
         return {**{f"panel from {day}": DATA / path for day, path in fields.PANELS.items()}, "labels": LABELS,
                 "base features": GOLD / "scoring_panel.parquet", "alpha101": GOLD / "factors_alpha101.parquet", "gtja191": GOLD / "factors_gtja191.parquet",
                 "share capital": pit / "share_capital/share_capital.parquet", "industry": pit / "industry_sw/industry_sw.parquet",
-                "security master": DATA / "u0/security_master.parquet", "trading calendar": pit / "trading_calendar.parquet",
-                **{name: FLOWS / f"{name}.parquet" for name in ("margin", "block_trades", "unusual", "institutions", "holders")},
+                "security master": DATA / "u0/security_master.parquet", "trading calendar": CALENDAR,
+                **{name: FLOWS / f"{name}.parquet" for name in FLOW_TABLES},
                 "minute bars": DATA / fields.MINUTES, "quarantine": REPO / "configs/quarantined_windows.json", "cards": CARDS}
+
+    def files(self) -> dict[str, list[int]]:
+        """Size and time of every input: whether one was changed since is seen without reading it again."""
+        return {name: [path.stat().st_size, path.stat().st_mtime_ns] if path.exists() else [] for name, path in self.inputs().items()}
+
+    def code(self) -> dict[str, str]:
+        files = [*sorted((REPO / "src").rglob("*.py")), *(REPO / "scripts" / f"{n}.py" for n in ("alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol"))]
+        return {str(path.relative_to(REPO)): hash_file(path) for path in files}
 
     @cached_property
     def made_from(self) -> dict:
         """Everything the results follow from. Hashing the inputs takes a minute, so the parent hands it to its children."""
         if self.args.made_from:
-            return read_json(self.args.made_from)
-        code = [*sorted((REPO / "src").rglob("*.py")), *(REPO / "scripts" / f"{n}.py" for n in ("alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol"))]
+            given = read_json(self.args.made_from)
+            if given.pop("files") != self.files() or given["code"] != self.code():
+                raise guard.Refused("an input or the code was changed since the run was started")
+            return given
         with ThreadPoolExecutor(6) as pool:
             hashes = dict(zip(self.inputs(), pool.map(lambda p: hash_file(p) if p.exists() else "", self.inputs().values())))
-        return {"inputs": hashes, "code": {str(p.relative_to(REPO)): hash_file(p) for p in code}, "size": asdict(self.size), "rehearsal": self.rehearsal,
+        return {"inputs": hashes, "code": self.code(), "size": asdict(self.size), "rehearsal": self.rehearsal,
                 "library": [name for names in LIBRARY.values() for name in names],
                 "versions": {"python": platform.python_version(), **{n: version(n) for n in ("numpy", "pandas", "scipy", "pyarrow", "torch", "lightgbm")}}}
 
     def basis(self, step: str) -> str:
-        """What must be the same for a finished step to be kept: for the searches all but the code they do not load."""
+        """What must be the same for a finished step to be kept: for the searches all but the code they do not use."""
         code = self.made_from["code"]
         if step != "lists":
-            code = {name: digest for name, digest in code.items() if str(REPO / name) in SEARCH_CODE}
+            here = [inspect.getsource(part) for part in (Study.make_store, Study.make_null, Study.make_year, cards, keep, keep_json)]
+            code = {**{name: digest for name, digest in code.items() if str(REPO / name) in SEARCH_CODE}, "of this file": here}
         return config_hash({**self.made_from, "code": code})
 
     def problems(self) -> list[str]:
         """What keeps the study from running; empty when nothing does."""
-        text = DOC.read_text()
-        found = guard.unregistered(text, self.made_from["inputs"]) + guard.ledger_continues(text, self.ledger)
+        text, given = DOC.read_text(), self.made_from["inputs"]
+        found = guard.unregistered(text, given) + guard.ledger_continues(text, self.ledger)
+        for path, names in CHECKS.items():
+            said = read_json(path) if path.exists() else {}
+            passed = (said.get("tables") or {"minute bars": said.get("table")}) if said.get("passed") is True else {}
+            found += [f"the data gates of section 2 have not passed for this file: {name}" for name in names if not given[name] or passed.get(name) != given[name]]
         if subprocess.run(["git", "status", "--porcelain", "--", str(DOC), "src", "scripts", "configs", "tests"], cwd=REPO, capture_output=True, text=True,
                           check=True).stdout:
             found.append("the text or the code has changes that are not committed")
@@ -166,14 +186,20 @@ class Study:
 
     def run(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (self.out / "running.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = self.ledger.path.with_suffix(".alpha_c33.lock")                 # one run for each ledger, whatever its --out
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("w") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise guard.Refused("the study is running already") from None
             if self.entries("verdict"):
                 raise guard.Refused("this round has its verdict in the ledger; there is no second run")
+            files = self.files()                 # before the hashes, so that no change falls between the two
             if self.real and (problems := self.problems()):
                 raise guard.Refused("the pre-registration does not allow this: " + "; ".join(problems))
             self.begin()
-            keep_json(self.out / "made_from.json", self.made_from)
+            keep_json(self.out / "made_from.json", {**self.made_from, "files": files})
             for step in self.steps():
                 self.child(step)
             self.log("verdict", *self.judge(self.price()))
@@ -182,14 +208,21 @@ class Study:
             print(json.dumps({"verdict": verdict["verdict"], **verdict["metrics"]}, indent=1, ensure_ascii=False))
 
     def begin(self) -> None:
-        """The first call reserves the trials; a later one needs the inputs, code and versions of the last, or a reason."""
-        now, before = config_hash(self.made_from), [*self.entries("start"), *self.entries("continue")]
+        """The first call reserves the trials; a later one needs the code and versions of the last, or a reason, and always the first one's text and inputs."""
+        now, before, told = config_hash(self.made_from), [*self.entries("start"), *self.entries("continue")], self.entries("rules")
         changed = bool(before) and before[-1]["config_hash"] != now
+        rules = config_hash({"text": [guard.section(DOC.read_text(), n) for n in range(1, 11)], "inputs": self.made_from["inputs"]})
+        if told and told[0]["metrics"]["sections 1 to 10 and inputs"] != rules:
+            raise guard.Refused("sections 1 to 10 of the text or an input were changed after the start; only errors of the program may be corrected")
         if not before:
             self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/alpha_c33.py run", git_hash=current_git_hash(), config_hash=now,
                                   window=WINDOW, planned_trials=len(MODELS))
-        elif changed and not self.args.because:
-            raise guard.Refused("inputs, code or versions are not those the ledger names; after a corrected error of the program give --because REASON")
+        if not told:
+            self.log("rules", {"sections 1 to 10 and inputs": rules}, "registered")
+        if not before:
+            return
+        if changed and not self.args.because:
+            raise guard.Refused("the code or the versions are not those the ledger names; after a corrected error of the program give --because REASON")
         elif changed and len(before) > CORRECTIONS:
             raise guard.Refused(f"the program was corrected {CORRECTIONS} times already")
         elif changed:
@@ -245,7 +278,7 @@ class Study:
 
     # -- the steps ------------------------------------------------------------------------
     def make_store(self) -> None:
-        steps.fill(self.store, DATA, FLOWS, LABELS, LIBRARY, self.rehearsal)
+        steps.fill(self.store, DATA, FLOWS, LABELS, LIBRARY, CALENDAR, self.rehearsal)
 
     def make_null(self, window: int, batch: int) -> None:
         keep_json(self.kept / f"null/{window}_{batch}.json", steps.Training(self.store, window).null(self.size, batch))
@@ -259,18 +292,21 @@ class Study:
         keep_json(self.kept / f"found/{year}.json", found)
         keep(self.kept / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
 
-    def make_lists(self) -> None:
-        beta, first = books.betas(self.store), self.store.windows[steps.TEST_YEARS[0]].test[0]
-        scores: dict[str, list[np.ndarray]] = {model: [] for model in MODELS}
+    def scores(self, shape: tuple[int, int]) -> dict[str, np.ndarray]:
+        """What the lists are made from. In a rehearsal random numbers: no score that a formula has part in meets a real price."""
+        parts: dict[str, list[np.ndarray]] = {model: [] for model in MODELS}
         for year in steps.TEST_YEARS:
             with np.load(self.kept / f"scores/{year}.npz") as own:
                 for model in MODELS:
-                    scores[model].append(own[model])
-        whole = {model: np.concatenate(parts, axis=1) for model, parts in scores.items()}
-        if any(s.shape != beta.shape or not np.isfinite(s).all() for s in whole.values()):
+                    parts[model].append(own[model])
+        whole = {model: np.concatenate(years, axis=1) for model, years in parts.items()}
+        if any(s.shape != shape or not np.isfinite(s).all() for s in whole.values()):
             raise ValueError("a score is missing")
-        if not self.real:                        # no score that a formula has part in meets a real price
-            whole = {model: books.random_scores(beta.shape, self.rehearsal + n) for n, model in enumerate(MODELS)}
+        return whole if self.real else {model: books.random_scores(shape, self.rehearsal + n) for n, model in enumerate(MODELS)}
+
+    def make_lists(self) -> None:
+        beta, first = books.betas(self.store), self.store.windows[steps.TEST_YEARS[0]].test[0]
+        whole = self.scores(beta.shape)
         wanted, shapes = sorted({(who, phase) for who, phase, _ in BOOKS.values()}), {}
         with ProcessPoolExecutor(6, mp_context=get_context("spawn")) as pool:
             jobs = {(who, phase): pool.submit(books.lists, self.store, whole[who], beta, books.signal_days(self.store, phase))

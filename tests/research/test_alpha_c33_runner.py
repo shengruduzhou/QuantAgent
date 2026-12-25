@@ -1,7 +1,10 @@
 """Runner of ALPHA_C33: what refuses to run, the order of the ledger, the seal, the verdict. The child processes are stand-ins."""
 from __future__ import annotations
 
+import fcntl
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,12 +33,14 @@ class Bench:
     def __init__(self, tmp_path, monkeypatch, capfd):
         self.tmp, self.out, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "ledger.jsonl", capfd
         self.real, self.extra, self.fails, self.no_list, self.calls, self.shown, self.sealed = False, 20.0, "", False, [], [], self.out / "sealed"
-        self.input = tmp_path / "input"
+        self.input, self.checks, self.dirty, self.rules = tmp_path / "input", tmp_path / "checks.json", "", "as it is"
         self.input.write_text("prices")
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"panel": self.input})
+        monkeypatch.setattr(runner, "CHECKS", {self.checks: ("panel",)})
+        monkeypatch.setattr(runner, "SEARCH_CODE", {str(runner.REPO / "src/quantagent/factors/search.py")})     # here another test may have loaded more
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner, "DOC", tmp_path / "text.md")
-        monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=""))         # nothing uncommitted
+        monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=self.dirty))
         monkeypatch.setattr(runner, "current_git_hash", lambda: "abc")
         monkeypatch.delenv("QUANTAGENT_HOME", raising=False)
         self.write_text(status="DRAFT")
@@ -43,9 +48,10 @@ class Bench:
     def write_text(self, status="REGISTERED", digest=None):
         if not self.path.exists():
             TrialLedger(self.path).record_trials([runner.TrialRecord("other", "x", "c", "g", "h", {}, {}, "not_used", trials=1)])
-        first = TrialLedger(self.path).read()[0]["record_hash"]
-        runner.DOC.write_text(TEXT.format(status=status, rules="", inputs=f"| panel | {digest or runner.hash_file(self.input)} |", ledger=self.path, entries=1,
-                                          last=first, fixes=""))
+        first, digest = TrialLedger(self.path).read()[0]["record_hash"], digest or runner.hash_file(self.input)
+        runner.keep_json(self.checks, {"passed": True, "tables": {"panel": digest}})
+        rules = "".join(f"\n## {n}. rule {n}\n\n{self.rules}\n" for n in range(1, 11))
+        runner.DOC.write_text(TEXT.format(status=status, rules=rules, inputs=f"| panel | {digest} |", ledger=self.path, entries=1, last=first, fixes=""))
 
     def child(self, command, folder):
         what, name = command[2], command[4]
@@ -69,13 +75,14 @@ class Bench:
                 runner.keep(self.sealed / f"lists/{who}_{phase}.parquet", lambda p, w=who, n=phase: pd.DataFrame({"trade_date": DAYS[:2], "symbol": [w, str(n)]}).to_parquet(p))
             runner.keep_json(self.sealed / "lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
         if what == "book":
-            who, phase, bps = runner.BOOKS[name]
-            market, own = np.random.default_rng(1).normal(0.0004, 0.01, len(DAYS)), np.random.default_rng(sum(map(ord, who)) + phase)
-            gain = 0 if who == runner.EVERYONE else self.extra / 25_200 + own.normal(0, 0.003, len(DAYS)) - (bps - 8) * 1e-5
-            cash = runner.CASH[runner.EVERYONE if who == runner.EVERYONE else "book"]
-            pd.DataFrame({"nav": cash * np.exp(np.cumsum(market + gain))}, index=DAYS).to_parquet(folder / "nav.parquet")
+            self.nav(*runner.BOOKS[name]).rename("nav").to_frame().to_parquet(folder / "nav.parquet")
             runner.keep_json(folder / "result.json", {"turnover": 0.1})
         return 0
+
+    def nav(self, who, phase, bps):
+        market, own = np.random.default_rng(1).normal(0.0004, 0.01, len(DAYS)), np.random.default_rng(sum(map(ord, who)) + phase)
+        gain = 0 if who == runner.EVERYONE else self.extra / 25_200 + own.normal(0, 0.003, len(DAYS)) - (bps - 8) * 1e-5
+        return pd.Series((1e9 if who == runner.EVERYONE else 3e7) * np.exp(np.cumsum(market + gain)), DAYS)
 
     def __call__(self, *command):
         mode = [] if self.real else ["--rehearsal", "3", "--ledger", str(self.path)]
@@ -128,13 +135,18 @@ def test_the_order_of_a_round_and_nothing_shown_before_its_verdict(bench, capfd,
     assert sum(name.startswith("null_") for name in done) * size.batch == 100 and sorted(n for w, n in bench.calls if w == "book") == sorted(runner.BOOKS)
     assert all(line.split(": ")[1].startswith("done in") for line in "".join(bench.shown).splitlines())
     said, kinds = json.loads(capfd.readouterr().out[len(""):].split("s\n")[-1]), [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.ledger()]
-    assert kinds == [("start", 5), ("books", 0), ("verdict", 0)] and said["trials"] == trials
+    assert kinds == [("start", 5), ("rules", 0), ("books", 0), ("verdict", 0)] and said["trials"] == trials
     assert said["verdict"] == bench.ledger()[-1]["verdict"] and len(said["gates"]) == 14
     assert 0 <= said["described"]["probability of overfitting, five models"] <= 1
     assert abs(said["net excess a year, pp"]["estimate"] - 20) < 6 and said["net excess a year, pp"]["low"] > 0
+    lost = {bps: runner.result.yearly_growth(np.log(bench.nav("main", 0, bps) / bench.nav("main", 0, bps).shift(1, fill_value=3e7))) for bps in (8, 15)}
+    gates = {name.split(" ", 1)[1]: gate["value"] for name, gate in said["gates"].items()}
+    assert gates["growth lost from 8 to 15 bps"] == pytest.approx(1 - lost[15] / lost[8]) and lost[15] < lost[8] - 1
+    excess = [np.log(bench.nav("main", p, 8) / 3e7).iloc[-1] - np.log(bench.nav(runner.EVERYONE, p, 8) / 1e9).iloc[-1] for p in runner.PHASES]
+    assert gates["other phases, median share of the main excess"] == pytest.approx(np.median(excess[1:]) / excess[0]) != 1
     with pytest.raises(runner.guard.Refused):
         bench("run")                                             # there is one verdict
-    assert len(bench.ledger()) == 3
+    assert len(bench.ledger()) == 4
 
 
 def test_a_stopped_round_goes_on_and_a_correction_needs_a_reason(bench, monkeypatch, capfd) -> None:
@@ -158,12 +170,12 @@ def test_a_stopped_round_goes_on_and_a_correction_needs_a_reason(bench, monkeypa
     changed("src/quantagent/research/alpha_result.py")           # comes after the searches
     with pytest.raises(runner.guard.Refused):
         bench("run")
-    assert "--because" in capfd.readouterr().out and bench.calls == [] and len(bench.ledger()) == 1
+    assert "--because" in capfd.readouterr().out and bench.calls == [] and len(bench.ledger()) == 2
     with pytest.raises(SystemExit):
         bench("run", "--because", "a gate read the wrong column")                                          # and now a book fails
     assert bench.calls[0] == ("step", "year_2021") and len(bench.calls) == 6 + len(runner.BOOKS) and before == 9
     assert "no figure was shown" in capfd.readouterr().out and bench.ledger()[-1]["verdict"] == "started"
-    noted = bench.ledger()[1]
+    noted = bench.ledger()[2]
     assert noted["trial_id"] == "ALPHA_C33:round1:continue#1" and noted["metrics"]["because"] == "a gate read the wrong column" and noted["git_hash"] == "abc"
     assert noted["metrics"]["instead of"] == bench.ledger()[0]["config_hash"] != noted["config_hash"]
     bench.fails, bench.calls = "main_0_8", []
@@ -175,7 +187,7 @@ def test_a_stopped_round_goes_on_and_a_correction_needs_a_reason(bench, monkeypa
     assert ("year_2019", "2019.json") in old and ("year_2019", "2019.npz") in old and ("lists", "shapes.json") in old and ("store", "store.json") in old
     bench.fails, bench.calls = "", []
     bench("run")                                                 # nothing changed since: no reason needed
-    assert {what for what, _ in bench.calls} == {"book"} and [r["trials"] for r in bench.ledger()] == [5, 0, 0, 0, 0, 0, 0]
+    assert {what for what, _ in bench.calls} == {"book"} and [r["trials"] for r in bench.ledger()] == [5, 0, 0, 0, 0, 0, 0, 0]
     assert (bench.sealed / "attempt3/main_0_8/nav.parquet").exists()
 
 
@@ -187,7 +199,126 @@ def test_the_program_may_be_corrected_twice(bench, monkeypatch, capfd) -> None:
         monkeypatch.setattr(runner.Study, "made_from", prop)
         with pytest.raises(SystemExit if n < 3 else runner.guard.Refused):
             bench("run", *(["--because", f"reason {n}"] if n else []))
-    assert "corrected 2 times" in capfd.readouterr().out and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["start", "continue", "continue"]
+    assert "corrected 2 times" in capfd.readouterr().out and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["start", "rules", "continue", "continue"]
+
+
+def test_after_the_start_neither_the_rules_nor_an_input_may_change(bench, capfd) -> None:
+    bench.real, bench.fails = True, "store"
+    bench.write_text()
+    with pytest.raises(SystemExit):
+        bench("run")
+    bench.rules = "easier"
+    bench.write_text()
+    with pytest.raises(runner.guard.Refused):
+        bench("run", "--because", "a rule was too hard")
+    bench.rules = "as it is"
+    bench.input.write_text("better prices")
+    bench.write_text()
+    with pytest.raises(runner.guard.Refused):
+        bench("run", "--because", "better data")
+    assert capfd.readouterr().out.count("were changed after the start") == 2 and len(bench.ledger()) == 2
+
+
+@pytest.mark.parametrize("what, says", [("uncommitted", "not committed"), ("gates", "data gates of section 2"), ("another table", "data gates of section 2"),
+                                        ("no gates", "data gates of section 2"), ("ledger", "does not begin with the 1 entries"), ("no input", "file missing")])
+def test_the_real_study_needs_everything_in_place(bench, capfd, what, says) -> None:
+    bench.real = True
+    bench.write_text()
+    bench("check")
+    assert capfd.readouterr().out == ""
+    if what == "uncommitted":
+        bench.dirty = " M src/quantagent/factors/search.py"
+    elif what == "ledger":
+        runner.DOC.write_text(runner.DOC.read_text().replace(TrialLedger(bench.path).read()[0]["record_hash"], "0" * 64))
+    elif what in ("no gates", "no input"):
+        (bench.checks if what == "no gates" else bench.input).unlink()
+    else:
+        runner.keep_json(bench.checks, {"passed": what != "gates", "tables": {"panel": "0" * 64 if what == "another table" else runner.hash_file(bench.input)}})
+    bench("check")
+    assert says in capfd.readouterr().out
+    with pytest.raises(runner.guard.Refused):
+        bench("run")
+    assert bench.calls == [] and bench.ledger() == []
+
+
+def test_one_run_for_each_ledger_and_its_hashes_are_its_own(bench, capfd) -> None:
+    with bench.path.with_suffix(".alpha_c33.lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        for out in (bench.out, bench.tmp / "elsewhere"):
+            bench.out = out
+            with pytest.raises(runner.guard.Refused):
+                bench("run")
+    assert capfd.readouterr().out.count("running already") == 2 and bench.ledger() == []
+    runner.keep_json(bench.tmp / "old.json", {})
+    for command in ("run", "check"):
+        with pytest.raises(runner.guard.Refused):
+            bench(command, "--made-from", str(bench.tmp / "old.json"))
+    assert capfd.readouterr().out.count("for the child processes") == 2
+
+
+def test_a_child_stops_when_an_input_or_the_code_is_no_longer_the_parents(bench, monkeypatch, capfd) -> None:
+    bench.fails = "store"
+    with pytest.raises(SystemExit):
+        bench("run")
+    done, handed = [], ("step", "--name", "store", "--made-from", str(bench.out / "made_from.json"))
+    monkeypatch.setattr(runner.Study, "make_store", lambda study: done.append(study.made_from["inputs"]))
+    bench(*handed)
+    assert done == [{"panel": runner.hash_file(bench.input)}]
+    code = runner.Study.code
+    monkeypatch.setattr(runner.Study, "code", lambda study: {**code(study), "src/quantagent/factors/search.py": "other"})
+    with pytest.raises(runner.guard.Refused):
+        bench(*handed)
+    monkeypatch.setattr(runner.Study, "code", code)
+    bench.input.write_text("prices, and more of them")
+    with pytest.raises(runner.guard.Refused):
+        bench(*handed)
+    assert capfd.readouterr().out.count("changed since the run was started") == 2 and len(done) == 1
+
+
+def test_a_step_needs_a_text_that_is_still_registered(bench, capfd) -> None:
+    bench.real, bench.fails = True, "store"
+    bench.write_text()
+    with pytest.raises(SystemExit):
+        bench("run")
+    bench.write_text(status="DRAFT")
+    with pytest.raises(runner.guard.NotAuthorised):
+        bench("step", "--name", "store")
+    assert "not registered" in capfd.readouterr().out
+
+
+def test_the_whole_library_and_the_four_scripts_are_part_of_the_basis(bench, monkeypatch) -> None:
+    study = runner.Study(SimpleNamespace(rehearsal=1, out=bench.out, ledger=bench.path, made_from=None, command="run"))
+    code = study.code()
+    assert {f"src/quantagent/{n}.py" for n in ("factors/formula_engine", "portfolio/limited_selection", "quant_math/performance", "backtest/engine")} < set(code)
+    assert {n for n in code if n.startswith("scripts")} == {f"scripts/{n}.py" for n in ("alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol")}
+    assert set(study.made_from["library"]) == {*runner.BASE_FEATURES, *runner.ALPHA_FEATURES, *runner.GTJA_FEATURES}
+    before = {step: study.basis(step) for step in ("year_2019", "lists")}
+    monkeypatch.setattr(runner, "cards", lambda: {})
+    assert study.basis("year_2019") != before["year_2019"] and study.basis("lists") == before["lists"]
+
+
+def test_the_code_of_the_searches_is_what_a_fresh_process_loads_for_them() -> None:
+    say = "import sys; sys.path[:0] = ['src', 'scripts']; import alpha_c33 as r; print(*sorted(r.SEARCH_CODE), sep='\\n')"
+    done = subprocess.run([sys.executable, "-c", say], cwd=runner.REPO, capture_output=True, text=True, check=True)
+    held = {str(Path(line).relative_to(runner.REPO / "src/quantagent")) for line in done.stdout.split()}
+    assert {"research/alpha_steps.py", "research/alpha_study.py", *(f"factors/{n}.py" for n in ("fields", "formula", "formula_engine", "judge", "library", "search"))} < held
+    assert not held & {"research/alpha_books.py", "research/alpha_result.py", "portfolio/limited_selection.py"}
+
+
+def test_a_rehearsal_lists_random_numbers_only(bench) -> None:
+    g, shape = np.random.default_rng(99), (6, 3 * len(steps.TEST_YEARS))
+    whole = {model: g.normal(size=shape) for model in runner.MODELS}
+    for n, year in enumerate(steps.TEST_YEARS):
+        runner.keep(bench.sealed / f"scores/{year}.npz", lambda p, at=slice(3 * n, 3 * n + 3): np.savez(p, **{m: s[:, at] for m, s in whole.items()}))
+    bench.write_text()
+    given = dict(out=bench.out, made_from=None, command="step")
+    real = runner.Study(SimpleNamespace(rehearsal=None, ledger=None, **given)).scores(shape)
+    assert all(np.array_equal(real[model], whole[model]) for model in runner.MODELS)
+    made_up = runner.Study(SimpleNamespace(rehearsal=1, ledger=bench.path, **given)).scores(shape)
+    every = np.vstack([*whole.values(), *made_up.values()])
+    assert len(np.unique(every)) == every.size                                      # neither a searched score nor the same random one twice
+    with pytest.raises(ValueError, match="a score is missing"):
+        runner.Study(SimpleNamespace(rehearsal=1, ledger=bench.path, **given)).scores((6, 1))
 
 
 def test_without_a_list_within_the_limits_the_round_ends_blocked(bench, capfd) -> None:
@@ -220,7 +351,8 @@ def test_a_book_is_priced_once_and_only_from_the_list_the_ledger_names(bench, mo
         settings["keep_results"][runner.VARIANT] = SimpleNamespace(nav=nav, trades=pd.DataFrame({"a": [1]}), metrics=SimpleNamespace(turnover=0.1))
         return {"net": 1}
     monkeypatch.setitem(sys.modules, "baseline_protocol", SimpleNamespace(evaluate=evaluate))
-    monkeypatch.setattr(runner.guard, "only_to_the_log", lambda folder: folder.mkdir(parents=True))
+    sealed = []
+    monkeypatch.setattr(runner.guard, "only_to_the_log", lambda folder: sealed.append(folder) or folder.mkdir(parents=True))
     monkeypatch.setattr(runner.books, "not_bought", lambda rows, panel: 1)
     with pytest.raises(RuntimeError, match="leave out 1"):
         bench("book", "--name", "main_0_8")
@@ -229,14 +361,21 @@ def test_a_book_is_priced_once_and_only_from_the_list_the_ledger_names(bench, mo
     monkeypatch.setattr(runner.books, "not_bought", lambda rows, panel: 0)
     bench("book", "--name", "main_0_8")
     assert (out / "nav.parquet").exists() and seen["top_k"] is None and seen["slippage_bps"] == 8 and seen["initial_cash"] == 3e7
-    assert seen["variants"] == ["C_flags_eligible_delay1"] and seen["end"] == "2025-08-29"
+    assert seen["variants"] == ["C_flags_eligible_delay1"] and seen["end"] == "2025-08-29" and sealed == [out, out]
+    shutil.rmtree(out.with_name("everyone_0_15"))
+    bench("book", "--name", "everyone_0_15")
+    assert seen["slippage_bps"] == 15 and seen["initial_cash"] == 1e9 and sealed[-1] == out.with_name("everyone_0_15")
     with pytest.raises(runner.guard.NotAuthorised):
         bench("book", "--name", "main_0_8")
     assert "was priced already" in capfd.readouterr().out
     pd.DataFrame({"trade_date": DAYS[:1], "symbol": ["another"]}).to_parquet(bench.sealed / "lists/main_1.parquet")
     with pytest.raises(runner.guard.NotAuthorised):
         bench("book", "--name", "main_1_8")
-    assert "does not name this list" in capfd.readouterr().out
+    code = runner.Study.code
+    monkeypatch.setattr(runner.Study, "code", lambda study: {**code(study), "src/quantagent/backtest/engine.py": "other"})
+    with pytest.raises(runner.guard.NotAuthorised):
+        bench("book", "--name", "main_2_8")                      # the ledger ordered it with another code
+    assert capfd.readouterr().out.count("does not name this list") == 2
 
 
 def test_the_cards_are_written_down_whole() -> None:

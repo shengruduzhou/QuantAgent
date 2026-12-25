@@ -25,6 +25,8 @@ def library_ranks(files: Mapping[Path, Sequence[str]], symbols: pd.Index, days: 
         cells = place[inside] * len(days) + day[inside]
         if len(np.unique(cells)) != len(cells):
             raise ValueError(f"{path}: two rows for one stock and day")
+        if len(lost := days[np.setdiff1d(np.arange(len(days)), day[inside])]):
+            raise ValueError(f"{path} has no row on {lost[0].date()}")
         for name in features:
             grid = np.full(len(symbols) * len(days), np.nan, dtype=np.float32)
             grid[cells] = rows[name].to_numpy(dtype=np.float32)[inside]

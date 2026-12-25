@@ -121,15 +121,15 @@ def fetch_all(names: list[str], sessions: pd.DatetimeIndex, start: str, end: str
 
 
 def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, end: str, raw: Path, out: Path) -> None:
-    table, parts, empty = TABLES[name], [], 0
+    table, parts = TABLES[name], []
     for path in paths:
         answer = json.loads(gzip.decompress(path.read_bytes()))
         if answer["report"] != table.report or answer["columns"] != list(table.columns):
             raise SystemExit(f"{path} answers another question than the program asks today")
         rows = [dict(zip(answer["columns"], row)) for row in answer["rows"]]
-        empty += not rows
-        if rows:
-            parts.append(normalise(table, rows, sessions, answer["retrieved_at"]))
+        if not rows:                             # every month and session asked for has some
+            raise SystemExit(f"{path} is an answer without rows")
+        parts.append(normalise(table, rows, sessions, answer["retrieved_at"]))
     frame = pd.concat(parts, ignore_index=True)
     filled = shanghai_days(sessions, start, end)[0] if name == "margin" else []
     for day in filled:
@@ -142,7 +142,7 @@ def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, 
     build_manifest_for_frame(
         dataset_name=f"flow_{name}", vendor="eastmoney", frame=frame, output_paths=[target], start_date=start, end_date=end,
         symbols=sorted(frame["symbol"].dropna().unique()),
-        extra={"file_sha256": hash_file(target), "answers": len(paths), "answers_without_rows": empty,
+        extra={"file_sha256": hash_file(target), "answers": len(paths),
                "first_row": f"{day.min().date()}", "last_row": f"{day.max().date()}",
                "unusable_rows": int(frame["quality_status"].ne("OK").sum()),
                "sessions_the_vendor_lacks": [f"{day.date()}" for day in filled],

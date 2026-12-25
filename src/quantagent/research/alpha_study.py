@@ -19,6 +19,7 @@ BETA = "ts_cov(ret1, market_ret1, 250) / (ts_std(market_ret1, 250) * ts_std(mark
 #: what a formula must add to, besides the industries: size, volatility, turnover, beta, margin list
 CONTROLS = ("market_cap", "ts_std(ret1, 60)", "ts_mean(turnover, 20)", BETA, "on_margin_list")
 MOST_ALIKE, MOST_ACCEPTED = 0.7, 20
+PENALTY = 1e-3                                   # of the ridge, as in E1_ECON_C32
 LASTING = 0.5                                    # the last part keeps at least this share of the first part's correlation
 
 
@@ -78,12 +79,12 @@ def _unit(x: torch.Tensor) -> torch.Tensor:
     return x / x.square().sum(1, keepdim=True).sqrt().clamp(min=1e-12)
 
 
-def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor, penalty: float = 1e-3) -> tuple[torch.Tensor, torch.Tensor]:
+def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Scores of every stock on every day from a ridge fitted on the days in ``train``, and its weights.
 
     ``x`` holds centred ranks (features x stocks x days, 0 where missing), ``y`` centred label ranks, missing where a stock
-    has no label. The penalty on a column is ``penalty`` times its sum of squares: the ridge of E1_ECON_C32, which gives
-    every column the same spread and then takes ``penalty`` times the number of rows.
+    has no label. The penalty on a column is ``PENALTY`` times its sum of squares: the ridge of E1_ECON_C32, which gives
+    every column the same spread and then takes ``PENALTY`` times the number of rows.
     """
     known = y.isfinite() & train
     if not known.any():
@@ -94,7 +95,7 @@ def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor, penalty:
         a += part @ part.T
         b += part @ y[known[:, day], day].double()
     size = a.diagonal()
-    weights = torch.linalg.solve(a + penalty * torch.diag(torch.where(size > 0, size, 1.0)), b)       # an empty column gets no weight
+    weights = torch.linalg.solve(a + PENALTY * torch.diag(torch.where(size > 0, size, 1.0)), b)       # an empty column gets no weight
     return torch.einsum("f,fsd->sd", weights.to(x.dtype), x), weights
 
 

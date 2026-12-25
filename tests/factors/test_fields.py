@@ -101,7 +101,8 @@ def test_margin_is_known_on_the_evening_of_the_next_session(built):
     assert np.isnan(_row(built, "loan_balance", "600005.SH")).all()                   # off the list: missing, not zero
     shenzhen = _row(built, "on_margin_list", "000001.SZ")
     assert np.isnan(shenzhen[71]) and (shenzhen[72:] == 0).all()                      # no Shenzhen row at all that day
-    assert _row(built, "short_balance", "000002.SZ")[[40, 60]].tolist() == [100, 50]  # adjusted shares
+    borrowed = _row(built, "short_balance", "000002.SZ")                              # adjusted shares: two for one on session 45
+    assert borrowed[[40, 45, 46, 60]].tolist() == [100, 100, 50, 50] and _row(built, "short_sales", "000002.SZ")[[45, 46]].tolist() == [10, 5]
 
 
 def test_events_are_zero_without_a_row_and_summed_on_their_own_day(built):
@@ -133,7 +134,7 @@ def test_the_universe_needs_a_trade_sixty_sessions_and_no_warning_mark(built):
     assert who["000001.SZ"].all() and who["600004.SH"][:100].all() and not who["600004.SH"][100:].any()
     assert not who["688006.SH"][:90].any() and who["688006.SH"][90:].all()
     assert who["600005.SH"][:110].all() and not who["600005.SH"][110:].any()
-    assert (built.industry[:, 2] == -1).all() and built.industries == ("a", "b") and built.industry[:, 3].tolist() == [0, 0, 1, 1, 1, 0]
+    assert (built.industry[:, 2] == -1).all() and built.industry[:, 3].tolist() == [0, 0, 1, 1, 1, 0]
 
 
 def test_a_row_that_does_not_say_whether_it_may_be_bought_stops_the_build(world):

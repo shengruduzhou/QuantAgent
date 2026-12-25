@@ -57,7 +57,6 @@ class Fields:
     values: dict[str, np.ndarray]                # float32, stocks x sessions; a state of the market is 1 x sessions
     universe: np.ndarray                         # traded, known not to be ST, not in a delisting period, listed for SEASONING sessions
     industry: np.ndarray                         # code of the Shenwan level-1 industry, -1 when unknown
-    industries: tuple[str, ...]
 
 
 class _Grid:
@@ -136,11 +135,11 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     v["limit_up"], v["limit_down"] = flag["is_limit_up"], flag["is_limit_down"]
 
     margin = _usable(flows["margin"])
-    at = grid.known_on(margin)
-    for name, column in (("loan_balance", "loan_balance"), ("loan_purchases", "loan_purchases"), ("loan_repayments", "loan_repayments"),
-                         ("short_balance", "short_balance_shares"), ("short_sales", "short_sales_shares")):
-        v[name] = grid.put(at, margin[column])
-    v["short_balance"], v["short_sales"] = v["short_balance"] / factor, v["short_sales"] / factor
+    at, own = grid.known_on(margin), grid.cells(margin["symbol"], sessions.get_indexer(margin["trade_date"]))
+    then = np.where(own >= 0, factor.flat[own], np.nan)                               # shares of a day before the ex-date, its factor
+    for name, x in (("loan_balance", margin["loan_balance"]), ("loan_purchases", margin["loan_purchases"]), ("loan_repayments", margin["loan_repayments"]),
+                    ("short_balance", margin["short_balance_shares"] / then), ("short_sales", margin["short_sales_shares"] / then)):
+        v[name] = grid.put(at, x)
     on_list = grid.total(at, pd.Series(1.0, index=margin.index)) > 0
     exchange = symbols.str[-2:].to_numpy()
     published = np.zeros(grid.shape, dtype=bool)
@@ -181,8 +180,7 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     v["market_limit_up"], v["market_limit_down"] = np.nansum(inner["limit_up"], 0) / count, np.nansum(inner["limit_down"], 0) / count
     empty = universe.sum(0) == 0
     values = {name: (v[name] if v[name].ndim == 2 else np.where(empty, np.nan, v[name])[None]).astype(np.float32) for name in UNITS}
-    codes, industries = industry_codes(membership, sessions, symbols)
-    return Fields(symbols, sessions, values, universe, codes.T.copy(), industries)
+    return Fields(symbols, sessions, values, universe, industry_codes(membership, sessions, symbols)[0].T.copy())
 
 
 def panel_rows(data: Path, first: str, last: str, columns: list[str]) -> pd.DataFrame:
@@ -200,14 +198,17 @@ def panel_rows(data: Path, first: str, last: str, columns: list[str]) -> pd.Data
     return panel[panel["symbol"].str.fullmatch(A_SHARE)]
 
 
-def load(data: Path, flows: Path, first: str, last: str) -> Fields:
-    """Fields from the certified panels and the built flow tables; refuses a range that touches a quarantined window."""
+def load(data: Path, flows: Path, first: str, last: str, calendar: Path | None = None) -> Fields:
+    """Fields from the certified panels and the built flow tables; refuses a range that touches a quarantined window.
+
+    ``calendar``: a copy of the trading calendar that no job rewrites; without one the file that grows every day.
+    """
     panel = panel_rows(data, first, last, PANEL_COLUMNS)
     pit = data / "u0/pit"
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date"]).drop_duplicates("symbol")
-    calendar = pd.read_parquet(pit / "trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
+    days = pd.read_parquet(calendar or pit / "trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     return build(panel, pd.read_parquet(pit / "share_capital/share_capital.parquet"), pd.read_parquet(pit / "industry_sw/industry_sw.parquet"),
-                 pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(calendar).sort_values().unique(),
+                 pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique(),
                  {name: pd.read_parquet(flows / f"{name}.parquet") for name in ("margin", "block_trades", "unusual", "institutions", "holders")}
                  | {"intraday": pd.read_parquet(data / MINUTES)})
 

@@ -13,7 +13,7 @@ import pytest
 
 from quantagent.data.ashare import flow_tables
 from quantagent.data.ashare.datacenter import DatacenterError, fetch_rows
-from quantagent.data.ashare.flow_tables import PROVENANCE, TABLES, normalise, windows
+from quantagent.data.ashare.flow_tables import TABLES, normalise, windows
 from quantagent.data.ashare.http import FetchOutcome
 
 SESSIONS = pd.DatetimeIndex(["2024-09-27", "2024-09-30", "2024-10-08", "2024-10-09", "2024-10-10", "2024-10-11"])
@@ -87,6 +87,12 @@ def _first_page_again(answer, asked):
     return answer
 
 
+def _a_row_too_many(answer, asked):
+    if asked == 3:
+        answer["result"]["data"] += _margin(["688999"])
+    return answer
+
+
 def _one_more(answer, asked):
     answer["result"]["count"] += asked == 2
     return answer
@@ -94,6 +100,7 @@ def _one_more(answer, asked):
 
 @pytest.mark.parametrize(("key", "serve", "says"), [
     (("DATE", "SCODE"), _without_a_row, "9201|返回数据为空|declared"), (("DATE", "SCODE"), _first_page_again, "duplicate"),
+    (("DATE", "SCODE"), _a_row_too_many, "declared 5 rows, got 6"), (("SCODE",), _a_row_too_many, "declared 5 rows, got 6"),
     (("SCODE",), _first_page_again, "declared"), (("DATE", "SCODE"), _one_more, "declared 5 rows, now 6"),
     (("SCODE",), _one_more, "declared 5 rows, now 6"),
     (("SCODE",), lambda answer, asked: {"code": 9201, "result": None, "message": "busy"} if asked == 2 else answer, "busy"),
@@ -136,7 +143,7 @@ def test_a_row_is_dated_by_when_it_was_public():
     margin = normalise(TABLES["margin"], _margin(["000001"], "2024-09-30") + _margin(["600519"], "2024-10-11"), SESSIONS, "now")
     assert margin["available_at"].tolist() == [pd.Timestamp("2024-10-08 09:00"), pd.NaT]       # the holiday lies between
     assert margin["quality_status"].tolist() == ["OK", "UNUSABLE"]                              # its next session is unknown
-    assert set(PROVENANCE) < set(margin) and not [name for name in margin if "repaid" in name]
+    assert {"available_at", "source", "source_endpoint", "retrieved_at", "quality_status"} < set(margin) and not [name for name in margin if "repaid" in name]
     notice = {"SECURITY_CODE": "600519", "NOTICE_DATE": "2024-10-05 00:00:00", "START_DATE": "2024-09-02", "END_DATE": "2024-09-27",
               "HOLDER_NAME": "a fund", "DIRECTION": "减持", "CHANGE_NUM": 12.5, "CHANGE_FREE_RATIO": 1.0, "HOLD_RATIO": 5.0,
               "MARKET": "二级市场", "EITIME": "2024-10-04 18:00:00"}
@@ -270,3 +277,10 @@ def test_a_built_folder_and_an_answer_to_another_question_are_refused(script, tm
     monkeypatch.delitem(TABLES["margin"].columns, "RQCHL")
     with pytest.raises(SystemExit, match="answers another question"):
         script.run("build", *period, "--out", str(tmp_path / "v2"))
+
+
+def test_an_answer_comes_from_the_host_that_was_asked_and_has_a_limit(script, monkeypatch):
+    asked = {}
+    monkeypatch.setattr(script, "HttpClient", lambda **how: asked.update(how) or Vendor([], lambda answer, n: {"message": "refused", "result": None}))
+    assert script.fetch_all(["holders"], pd.bdate_range("2024-09-02", "2024-10-31"), "2024-09-02", "2024-09-30", Path("/nowhere")) == 4
+    assert asked["follow_redirects"] is False and asked["max_bytes"] == 8 << 20
