@@ -103,8 +103,9 @@ def community_quarters(table: pd.DataFrame) -> pd.DataFrame:
 def our_quarters(folder: str | Path) -> pd.DataFrame:
     """Every row the closed vendor served, in the order it was stored."""
     files = sorted(Path(folder).glob("*.parquet"))
-    q = pd.concat([pd.read_parquet(p, columns=["symbol", "period_end", "announce_date", *FIGURES]) for p in files],
-                  ignore_index=True)
+    # a bank's file has no column for the gross margin
+    q = pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)[
+        ["symbol", "period_end", "announce_date", *FIGURES]]
     q["period_end"], q["announce_date"] = pd.to_datetime(q["period_end"]), pd.to_datetime(q["announce_date"])
     return q
 
