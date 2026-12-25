@@ -73,3 +73,36 @@ can only show in A5 C2, A7 and A3d. Beijing is not touched.
 ## 7. Factors (list only)
 For the 35 ex-dates on which ENG_DATA34 found our step off by more than 0.5 % while `inv` and `cry` agree, and the 7 that we lack: the terms of the
 corporate action and the step they imply, against the three steps. Nothing is corrected.
+
+## Result so far — 2026-12-25 (`runtime/data/u0/second_source/st34/check.json`): every limit but A3 and A3d holds; **these two are not read, so nothing is accepted**
+
+| Shanghai, 4,562,675 rows, 131,736 ST rows | value | limit |
+|---|---|---|
+| B1 both have the row and agree | 0.99996 (131,731) | ≥ 0.995 |
+| B2 contradictions | 3.8e-5 (5 rows; 600242, 600532, 600767, 600781 on 2023-06-01, 600255 on 2021-03-16) | ≤ 0.001 |
+| A2 UNKNOWN | 3.0e-5 (the four rows of 2023-06-01) | ≤ 0.005 |
+| A5 C1 / C2 | 0 of 126,542 / 0.0083 (29 of 3,480 months, 26 of them the "S" stocks 600182 and 600733, which have a 5 % limit without being ST) | ≤ 0.005 / 0.05 |
+| A6 | 0 of 1,966 names | 0 |
+| A7 | 0 of 15,134 rows (1,800 say ST, 13,334 say not ST; state unknown on 4 more) | ≤ 0.01 |
+
+| Shenzhen against its register | listed (2,888 stocks, 143,280 ST rows) | delisted (148 stocks, 42,177 ST rows) |
+|---|---|---|
+| V1 precision, recall; UNKNOWN | 1, 1; 0.0040 (567 rows of one stock that `bao` lacks) | 1, 1; 0 |
+| V2 `bao` alone; `jx` alone | 1, 1; 1, 1 | 1, 1; 1, 1 |
+
+Both agree and the register says otherwise: 0 rows in either group.
+
+**What these numbers do not show.** (i) V1 and V2 are blunt for dates: moving every change by one session would still give precision 0.998 and recall 0.997. Looked at afterwards,
+without a limit: all 908 Shenzhen changes fall on the register's session; of Shanghai's 615, 604 fall on the first traded session of a date read by the
+classifier in a notice, none on another, 11 have no such date. (ii) Perfect agreement can mean one common origin. The two are not copies: on sessions without trade
+they differ on 50 stock-days, and on 5 traded rows. But both may repeat the exchanges' own short names, as the register does. A3 is the test left.
+(iii) One stock-day list (A7) covers 15,134 rows, not the whole panel, and ends 2025-08-29.
+
+**Rehearsal** on a private copy with the refused table (`st_candidate_NOT_ACCEPTED`): the counts of ENG_DATA34 again: +255 rows, 70,224 rows dated, `is_st` true→false on 254
+rows of 13 stocks, `is_limit_up` −16, `is_limit_down` −19, integrity INCOMPLETE → COMPLETE.
+
+**Factors (§7):** `second_source/factor_errata.csv`, 42 rows, each with the notice. In all 42 the notice's reference price gives the step of Tushare and Baostock (within 1e-3), not ours:
+31 where treasury or other shares take no part in the distribution, 3 rights issues taken at the offered instead of the subscribed ratio, 7 restructurings whose new shares go to
+creditors or investors (one of them, 000564.SZ 2021-12-31, 3.20 instead of 2.38), 1 missing cash dividend (689009.SH 2025-10-31). **Do not simply replace them:** in the 31 cases an ordinary
+holder does receive the nominal terms, so our step is his return and only the reference price (price limits, the previous close) is wrong. The 0.5 % cut chose
+the 35: on 550 ex-dates our step differs by more than 0.1 % from both others while these agree.
