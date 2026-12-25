@@ -26,6 +26,8 @@ button, input, select, textarea { font: inherit; }
 button, select { color: inherit; }
 button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
+/* A link inside a sentence is 17 px high. The padding makes it 25 px to click and moves no line. */
+.vnext-shell :is(dt, .iw-truth-notice, p) a { padding-block: 4px; }
 
 button, a {
   -webkit-tap-highlight-color: transparent;

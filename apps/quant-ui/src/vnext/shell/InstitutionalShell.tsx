@@ -39,6 +39,11 @@ export function InstitutionalShell(): JSX.Element {
   const rail = useDialog<HTMLDivElement>(phone && drawer, () => setDrawer(false));
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
+  const pageName = workspace.activeTab?.title;
+
+  useEffect(() => {
+    document.title = pageName ? `${pageName} · QuantAgent` : "QuantAgent";
+  }, [pageName]);
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent): void => {

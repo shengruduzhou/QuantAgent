@@ -11,6 +11,7 @@ vi.mock("./components/EChart", () => ({
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   window.localStorage.clear();
   window.history.replaceState({}, "", "/");
@@ -51,6 +52,19 @@ test("the shell shows the pipeline state on every page", async () => {
   expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
   fireEvent.click(screen.getByRole("button", { name: /告警/ }));
   expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();
+});
+
+test("the browser tab says which page it is, and nothing moves the place where the first Tab starts", async () => {
+  const scrollIntoView = vi.fn(); // it scrolls the page as well, and makes Tab start at what it showed
+  Element.prototype.scrollIntoView = scrollIntoView; // jsdom has none
+  installFetchMock();
+  renderApp("/backtests");
+
+  expect(await screen.findByRole("heading", { level: 1, name: "回测" })).toBeInTheDocument();
+  expect(document.title).toBe("回测 · QuantAgent");
+  fireEvent.click(screen.getByRole("button", { name: "打开帮助中心" }));
+  await waitFor(() => expect(document.title).toBe("帮助中心 · QuantAgent"));
+  expect(scrollIntoView).not.toHaveBeenCalled();
 });
 
 test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown", async () => {

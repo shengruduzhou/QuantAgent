@@ -978,3 +978,11 @@
   .vnext-feedback-panel { top: 100%; right: 8px; left: 8px; width: auto; }
   .vnext-display-menu { top: 100%; right: 8px; }
 }
+
+/* A low window, such as 200 % zoom or a phone on its side: the bars scroll away with the page, and the dock stands at its end. */
+@media (max-height: 500px) {
+  .vnext-shell, .vnext-shell.rail-collapsed { grid-template-rows: repeat(4, max-content); align-content: start; overflow-y: auto; }
+  .vnext-workspace, .vnext-workspace-pane { overflow: visible; }
+  .vnext-module-rail { position: sticky; top: 0; height: 100vh; }
+  .vnext-operations-dock.open { position: sticky; bottom: 0; z-index: 70; }
+}

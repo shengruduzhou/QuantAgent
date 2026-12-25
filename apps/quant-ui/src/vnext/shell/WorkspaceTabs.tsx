@@ -10,6 +10,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { moduleForVNextPath } from "../workspace/modules";
+import { reveal } from "../workbench/reveal";
 import type { WorkspaceTab } from "../workspace/types";
 import { useMenu } from "./useMenu";
 import { t, tx } from "../../i18n";
@@ -39,7 +40,7 @@ export function WorkspaceTabs(props: WorkspaceTabsProps): JSX.Element {
   const menuRef = useMenu(Boolean(menuTab), () => setMenuTabId(null));
 
   // On a narrow screen the strip scrolls; the page being read must stay in it.
-  useEffect(() => activeRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }), [props.activeTabId]);
+  useEffect(() => reveal(activeRef.current?.parentElement, activeRef.current), [props.activeTabId]);
 
   const positionMenu = (tabId: string, top: number, right: number): void => {
     setMenuPosition({

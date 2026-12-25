@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { reveal } from "./reveal";
 
 /** Narrower than this is a phone, or a side column: every row is a card, a name and then its values with their labels. */
 const NARROW = 600;
@@ -74,14 +75,8 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
     for (const element of [box.current, box.current?.firstElementChild]) if (element) observer.observe(element);
     return () => observer.disconnect();
   }, [measure, stacked]);
-  // A linked row can sit far down the list. Only the list moves: scrolling the page would hide its head.
-  useLayoutEffect(() => {
-    const row = box.current?.querySelector<HTMLElement>("[data-selected]");
-    const frame = box.current;
-    if (!frame || !row) return;
-    const hidden = row.offsetTop < frame.scrollTop || row.offsetTop + row.offsetHeight > frame.scrollTop + frame.clientHeight;
-    if (hidden) frame.scrollTop = row.offsetTop - (frame.clientHeight - row.offsetHeight) / 2;
-  }, [selected, stacked]);
+  // A linked row can sit far down the list.
+  useLayoutEffect(() => reveal(box.current, box.current?.querySelector<HTMLElement>("[data-selected]")), [selected, stacked]);
 
   const nameOf = (row: Row, key: string): JSX.Element => {
     const second = note?.(row);

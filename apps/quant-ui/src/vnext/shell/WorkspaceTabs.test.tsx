@@ -71,14 +71,20 @@ test("the tab menu works from the keyboard and gives focus back", () => {
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 });
 
-test("the active tab is scrolled into view when it changes", () => {
-  const scrolled: string[] = [];
-  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this.textContent ?? ""); };
+test("the strip moves to the active tab when that is out of sight, and nothing else moves", () => {
+  // The strip shows 300 px; each tab is 200 px wide.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function box(this: HTMLElement) {
+    const [left, width] = this.classList.contains("vnext-tab-strip") ? [0, 300] : [[...this.parentElement!.children].indexOf(this) * 200, 200];
+    return { left, right: left + width, width, top: 0, bottom: 38, height: 38 } as DOMRect;
+  });
   const props = {
     tabs: [tab, { ...tab, id: "runs", path: "/runs", title: "研究运行" }], canReopen: false, activateTab: vi.fn(), closeTab: vi.fn(), togglePin: vi.fn(),
     duplicateTab: vi.fn(), closeOtherTabs: vi.fn(), reorderTabs: vi.fn(), reopenLastTab: vi.fn(), setSplit: vi.fn(), openLauncher: vi.fn(),
   };
   const view = render(<WorkspaceTabs {...props} activeTabId="strategy" />);
+  const strip = view.container.querySelector(".vnext-tab-strip") as HTMLElement;
+  expect(strip.scrollLeft).toBe(0);
   view.rerender(<WorkspaceTabs {...props} activeTabId="runs" />);
-  expect(scrolled).toEqual(["策略实验室", "研究运行"]);
+  expect(strip.scrollLeft).toBe(150);
+  vi.restoreAllMocks();
 });
