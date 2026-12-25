@@ -265,6 +265,8 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
 
 LEARNED = {"tau": 0.4, "weights": {"d1": 0.7, "quality": 0.3}, "n_days": 250}
 KNOWN = {"d1": 0.99, "sector_rs": 0.99, "quality": 0.8}
+FIGURES = {"roe": 0.8, "net_margin": 0.8, "gross_margin": 0.79}
+IN_FOLDS = {**KNOWN, **FIGURES, "new figures": 0.99}
 
 
 def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
@@ -281,10 +283,11 @@ def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
             "TRACE": tmp_path / "trace.json", "OUT": tmp_path / "certificate.json", "QUALITY": tmp_path / "quality",
             "replay": lambda cutoffs: {str(c.date()): {0: LEARNED} for c in cutoffs},
             "archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": True}, "_code_inputs": {}},
-            "fold_check": lambda: ({"F1": True, "F2": True}, {**KNOWN, "new figures": 0.99}),
+            "fold_check": lambda: ({"F1": True, "F2": True}, IN_FOLDS),
             "blinded_inputs": lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None),
             "results": dict, "made_from": lambda last: {"last_session": f"{last:%Y-%m-%d}"},
-            "coverage": lambda scored: KNOWN, "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
+            "coverage": lambda scored: KNOWN, "figures_known": lambda path, *a: FIGURES if path == tmp_path / "quality" else dict.fromkeys(FIGURES, 0.0),
+            "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
             "frozen_figures_kept": lambda: True,
             "rule_check": lambda *a: {"rows": 9, "chosen": 0, "names": ["300029.SZ"]}, **changed}.items():
         monkeypatch.setattr(s4, name, value)
@@ -313,13 +316,14 @@ def _unsteady_replay(calls=[]):                                                 
     ({"replay": lambda cutoffs: _unsteady_replay()}, "two replays differ"),
     ({"archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": False}}}, "an input is missing"),
     ({"frozen_figures_kept": lambda: False}, "the company figures of the frozen file are not kept"),
-    ({"fold_check": lambda: ({"F1": True, "F2": False}, {**KNOWN, "new figures": 0.99})}, "the positions differ"),
-    ({"fold_check": lambda: ({}, {**KNOWN, "new figures": 0.99})}, "the positions differ"),
+    ({"fold_check": lambda: ({"F1": True, "F2": False}, IN_FOLDS)}, "the positions differ"),
+    ({"fold_check": lambda: ({}, IN_FOLDS)}, "the positions differ"),
     ({"rule_check": lambda *a: {"rows": 0, "chosen": 0}}, "or none was found to try it on"),
     ({"rule_check": lambda *a: {"rows": 9, "chosen": 1}}, "a name in its delisting period is chosen"),
     ({"coverage": lambda scored: {**KNOWN, "quality": 0.75}}, "quality has values for 75.0% of the names"),
     ({"coverage": lambda scored: {**KNOWN, "sector_rs": 0.5}}, "sector_rs has values for 50.0% of the names"),
-    ({"fold_check": lambda: ({"F1": True}, {**KNOWN, "d1": 0.0, "new figures": 0.99})}, "d1 has values for 99.0% of the names"),
+    ({"fold_check": lambda: ({"F1": True}, {**IN_FOLDS, "d1": 0.0})}, "d1 has values for 99.0% of the names"),
+    ({"figures_known": lambda *a: {**FIGURES, "gross_margin": 0.75}}, "gross_margin has values for 75.0% of the names"),
     ({"new_figures": lambda *a: 0.5}, "50.0% of the values of a company figure are new"),
     ({"results": lambda: pd.read_parquet("no such file")}, "a registered result cannot be built"),
 ])

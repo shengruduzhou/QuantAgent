@@ -167,6 +167,18 @@ def coverage(scored: pd.DataFrame) -> dict[str, float]:
     return {name: round(float(lowest[name]), 4) for name in rw.COMPONENTS}
 
 
+def figures_known(path: Path, scored: pd.DataFrame) -> dict[str, float]:
+    """Share of the scored names with each company figure, on the thinnest session, one day late as the component
+    reads it. The component needs only one of the three, so its own coverage does not show that one is missing."""
+    rows = pd.read_parquet(path, columns=["symbol", "trade_date", *components.QUALITY_COLS])
+    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
+    rows = rows.sort_values(["symbol", "trade_date"])
+    rows[components.QUALITY_COLS] = rows.groupby("symbol", sort=False)[components.QUALITY_COLS].shift(1)
+    known = scored[["symbol", "trade_date"]].merge(rows, on=["symbol", "trade_date"], how="left")
+    lowest = known[components.QUALITY_COLS].notna().groupby(known["trade_date"]).mean().min()
+    return {name: round(float(share), 4) for name, share in lowest.items()}
+
+
 def new_figures(path: Path, first: pd.Timestamp, last: pd.Timestamp) -> float:
     """After each deadline for company reports from ``first`` to ``last``: the lowest share of new values since
     the quarter ended, figure by figure. Old ones that are only carried on do not look missing."""
@@ -246,7 +258,7 @@ def fold_check() -> tuple[dict[str, bool], dict[str, float]]:
                                 filters=[("trade_date", ">=", start - pd.Timedelta(days=210)), ("trade_date", "<=", end)])
         panel["trade_date"] = pd.to_datetime(panel["trade_date"])
         scored = with_components(rw.build_candidates(scores[scores["trade_date"] <= end], start)["C3_ema0.7"], panel)
-        seen.append(coverage(scored) | {"new figures": new_figures(components.FIN, start, end)})
+        seen.append(coverage(scored) | figures_known(components.FIN, scored) | {"new figures": new_figures(components.FIN, start, end)})
         same[fold] = positions(scored, panel[FLAGS], refits).equals(truth[fold])
     return same, {name: min(s[name] for s in seen) for name in seen[0]}
 
@@ -447,7 +459,7 @@ def main() -> int:
     scored, flags = blinded_inputs()
     first, last = scored["trade_date"].min(), scored["trade_date"].max()
     to_date = QUALITY if QUALITY.exists() else components.FIN
-    in_window = coverage(scored) | {"new figures": new_figures(to_date, first, last)}
+    in_window = coverage(scored) | figures_known(to_date, scored) | {"new figures": new_figures(to_date, first, last)}
     rule = rule_check(scored, flags)
     texts = {"new figures": "after a deadline for reports {:.1%} of the values of a company figure are new in the blinded window, {:.1%} in the folds"}
     thin = [texts.get(name, name + " has values for {:.1%} of the names on the thinnest day of the blinded window, "

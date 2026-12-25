@@ -59,6 +59,7 @@ def test_the_positions_are_those_of_the_frozen_code(s4, monkeypatch) -> None:
     same, seen = s4.fold_check()
     assert same == {"F1": True, "F2": True} and seen["d1"] > 0.95 and 0.8 < seen["quality"] < 0.9
     assert seen["sector_rs"] > 0.95 and seen["new figures"] == 1.0
+    assert seen["roe"] == seen["net_margin"] == seen["gross_margin"] == 0.875 >= seen["quality"]             # the component also needs a price
     assert s4.rw.OUT == frozen_output and not frozen_output.is_relative_to(s4.REPO)       # nothing of the old result is touched
     by_day = s4.monthly_refits(s4.learner())(list(DAYS[DAYS >= "2023-04-03"]))
     assert len({p["tau"] for p in by_day.values()}) > 4                                  # several refits and states
@@ -95,6 +96,17 @@ def test_old_company_figures_and_unknown_sectors_count_as_missing(s4, tmp_path) 
     assert s4.coverage(day) == {"d1": 1.0, "quality": 1.0, "sector_rs": 1.0}
     pd.DataFrame({"symbol": NAMES, "sector_level_1": [None] * 20 + ["x"] * 60}).to_parquet(tmp_path / s4.rw.bp.SECTOR)
     assert s4.coverage(day)["sector_rs"] == 0.75
+
+
+def test_each_company_figure_must_be_known_on_every_day(s4, tmp_path) -> None:
+    """The component is there while one figure is left, so the two others could be missing unseen."""
+    rows, days = pd.read_parquet(tmp_path / "fin.parquet"), DAYS[-20:]
+    scored = pd.DataFrame([(name, day) for day in days for name in NAMES], columns=["symbol", "trade_date"])
+    assert s4.figures_known(tmp_path / "fin.parquet", scored) == dict.fromkeys(s4.components.QUALITY_COLS, 70 / 80)
+    gone = (rows["trade_date"] == days[10]) & rows["symbol"].isin(NAMES[:35])
+    rows.assign(gross_margin=rows["gross_margin"].mask(gone)).sample(frac=1, random_state=1).to_parquet(tmp_path / "some.parquet")
+    assert s4.figures_known(tmp_path / "some.parquet", scored) == {"roe": 0.875, "net_margin": 0.875, "gross_margin": 35 / 80}
+    assert s4.figures_known(tmp_path / "some.parquet", scored[scored["trade_date"] <= days[10]])["gross_margin"] == 0.875    # used a day later
 
 
 def test_figures_up_to_date_are_used_for_the_window_only_and_keep_the_frozen_ones(s4, tmp_path) -> None:
