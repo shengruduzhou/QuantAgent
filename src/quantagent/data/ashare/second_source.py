@@ -68,9 +68,6 @@ ACCEPTED: dict[str, str] = {
     BARS: "59c691073b8b851d033d0bc33790b83f25938f9a98463a58311e9574dcd29e4e",
     EVIDENCE: "7fa0f9be88089e9593dc3653547fc9e098dd88f018050866d3f5408a9950070e",
 }
-#: ENG_ST34. Its card allows the owner's personal research only: never redistribute it. Four small tables are kept, not the file.
-BAOSTOCK_DB = Pinned(f"{HF}/zsm2245/quant_data/resolve/8f1cc2dd21975fb7c7aec92114026f0c5c5933ee/quant.duckdb", 4209520640,
-                     "dbfa12e32a77c3f9f65c5b3e6be4933daf474bdfaa2b71c5a86b43e418d73f5c")
 
 
 # --- files -----------------------------------------------------------------------------------------------------------

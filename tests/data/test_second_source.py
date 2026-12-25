@@ -12,6 +12,7 @@ import re
 import sys
 import tarfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +81,16 @@ def test_a_link_is_refused_and_a_folder_can_stay_packed(tmp_path) -> None:
         z.writestr("a/financial/pit.data", "2")
     assert ss.unpack(packed, tmp_path / "b", leave="a/financial/") == 1
     assert [p.name for p in (tmp_path / "b").rglob("*") if p.is_file()] == ["good.txt"]
+
+
+def test_a_link_inside_a_zip_is_refused(tmp_path) -> None:
+    info = zipfile.ZipInfo("a/link.txt")
+    info.external_attr = 0o120777 << 16                                     # unix mode of a symbolic link
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
+        z.writestr(info, "/etc/passwd")
+    with pytest.raises(ss.SecondSourceError, match="refused members"):
+        ss.unpack(tmp_path / "a.zip", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
 
 
 def test_fetch_needs_the_network_switch(command, monkeypatch, tmp_path) -> None:
@@ -417,6 +428,31 @@ def test_apply_takes_no_file_of_another_content(live, name) -> None:
     live.refused("is missing")
 
 
+def test_apply_takes_no_other_table_by_name(live, tmp_path) -> None:
+    other = tmp_path / "other.parquet"
+    pd.read_parquet(live.evidence).assign(is_st=True).to_parquet(other, index=False)
+    live.refused("--st-evidence", "--st-evidence", str(other))
+
+
+@pytest.mark.parametrize("lock", ["runtime/paper/fresh_blind/.catchup_supervisor.lock",
+                                  "runtime/data/v7/silver/market_panel/_staging_catchup/.catchup.lock"])
+def test_apply_waits_for_no_other_writer_and_changes_nothing(live, lock) -> None:
+    path, before = live.repo / lock, ss.sha256_file(live.panel)
+    path.parent.mkdir(exist_ok=True)
+    with open(path, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert live.run() == 73
+    assert ss.sha256_file(live.panel) == before and [p.name for p in live.panel.parent.glob("*.parquet")] == ["market_panel.parquet"]
+
+
+def test_a_second_apply_adds_nothing(live) -> None:
+    assert live.run() == 0
+    written = ss.sha256_file(live.panel)
+    with pytest.raises(SystemExit, match="already has"):
+        live.run()
+    assert ss.sha256_file(live.panel) == written
+
+
 def test_apply_needs_the_owners_decision(live) -> None:
     live.decision.unlink()
     live.refused("decision")
@@ -751,5 +787,78 @@ def test_evidence_counts_only_with_the_check_it_was_built_from(command, tmp_path
     path.write_bytes(b"other rows")
     assert not command.accepted_evidence(path)
     path.write_bytes(b"rows")
+    check.write_text('{"accepted": true, "checked_again": true}')          # accepted, but not the check it was built from
+    assert not command.accepted_evidence(path)
     check.write_text('{"accepted": false}')
     assert not command.accepted_evidence(path)
+
+
+def test_a_session_without_trade_across_a_change_gets_no_evidence(history, monkeypatch, tmp_path) -> None:
+    assert _build(history, monkeypatch, tmp_path, _halted_rows(), accepted=True) == 0
+    table = pd.read_parquet(tmp_path / "st35/st_evidence_sse.parquet")
+    covered = [bool(((table["start_date"] <= day) & (table["end_date"] >= day)).any()) for day in DAYS[:6]]
+    assert covered == [True, True, True, False, False, True]
+
+
+SCORE = {"ends": 100, "readable": 100, "exact": 1.0, "within_1": 1.0, "exact_of_all": 1.0, "exact_ends": 100,
+         "calm_windows_with_a_change": 0, "extra": [], "missed_ids": []}
+
+
+def _study_rows() -> pd.DataFrame:
+    """One listed and one delisted stock, each out of ST and then in it, both sources agreeing."""
+    state = ["FALSE"] * 5 + ["TRUE"] * 5
+    return pd.concat([pd.DataFrame({"symbol": s, "trade_date": DAYS, "state": state, "a": pd.array([x == "TRUE" for x in state], "boolean"),
+                                    "b": pd.array([x == "TRUE" for x in state], "boolean")}) for s in ("600001.SH", "000001.SZ", "000002.SZ")],
+                     ignore_index=True)
+
+
+def _check(history, monkeypatch, root: Path, *, score: dict = SCORE, band: bool = True, registered: bool = True) -> None:
+    """``check`` with every input made up: all limits hold unless the arguments say otherwise."""
+    base, folder = history.base, root / "st35"
+    (folder / "reader").mkdir(parents=True)
+    (root / "st34").mkdir()
+    (root / "st34/check.json").write_text(json.dumps({"limits": {"A3": {"ends": 100, "readable": 100, "exact": 1.0}}}))
+    (folder / "reader/readings.csv").write_text("id,kind,effective_date\n1,NONE,\n2,NONE,\n")
+    key = pd.DataFrame({"id": [1, 2], "again": [False, True]})
+
+    def settled(where: Path, suffix: str):
+        rows = _study_rows()
+        rows = rows[rows["symbol"].str.endswith(suffix)]
+        rows.to_parquet(where / "st35" / f"rows{suffix}.parquet", index=False)
+        return {"st_rows": 5, "st_rows_agreed": 5, "contradicting_rows": 0, "unknown_rows": 0}, rows
+
+    _study_rows().loc[lambda f: f["symbol"].str.endswith(".SH")].to_parquet(root / "registered.parquet", index=False)
+    monkeypatch.setattr(history, "TABLE", ss.sha256_file(root / "registered.parquet") if registered else "0" * 64)
+    monkeypatch.setattr(history, "settled", settled)
+    monkeypatch.setattr(history, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(history, "delisted_names", lambda: {"000002.SZ"})
+    monkeypatch.setattr(history, "draw_reading", lambda *a: key)
+    monkeypatch.setattr(history.ss, "score_readings", lambda *a: dict(score))
+    monkeypatch.setattr(base, "st_notices", lambda: (pd.DataFrame(), pd.DataFrame()))
+    monkeypatch.setattr(base, "register_truth", lambda: pd.DataFrame({
+        "symbol": ["000001.SZ", "000002.SZ"], "effective_start": DAYS[5], "effective_end": pd.NaT, "st_state": "TRUE"}))
+    monkeypatch.setattr(base, "band_limits", lambda *a: ({"A5_C1": {"pass": band}, "A5_C2": {"pass": True}}, {}))
+    monkeypatch.setattr(base, "last_day_limit", lambda *a: {"pass": True})
+    monkeypatch.setattr(history, "UNUSUAL", root / "unusual.parquet")
+    pd.DataFrame({"symbol": ["600001.SH"], "trade_date": [DAYS[0]], "reason": ["退市整理的证券"]}).to_parquet(history.UNUSUAL)
+    history.cmd_check(argparse.Namespace(root=root))
+
+
+def test_a_check_is_accepted_when_every_limit_holds(history, monkeypatch, tmp_path) -> None:
+    _check(history, monkeypatch, tmp_path)
+    record = json.loads((tmp_path / "st35/check.json").read_text())
+    assert record["accepted"] is True and all(limit["pass"] for limit in record["limits"].values())
+
+
+@pytest.mark.parametrize("name, change", [("A3", {"score": {**SCORE, "exact": 0.94}}), ("A3", {"score": {**SCORE, "within_1": 0.97}}),
+                                          ("A3", {"score": {**SCORE, "readable": 79}}), ("A5_C1", {"band": False})])
+def test_one_limit_that_fails_refuses_the_check(history, monkeypatch, tmp_path, name, change) -> None:
+    _check(history, monkeypatch, tmp_path, **change)
+    record = json.loads((tmp_path / "st35/check.json").read_text())
+    assert record["accepted"] is False and record["limits"][name]["pass"] is False
+
+
+def test_a_check_of_another_table_is_not_recorded(history, monkeypatch, tmp_path) -> None:
+    with pytest.raises(SystemExit, match="not the one whose reading was registered"):
+        _check(history, monkeypatch, tmp_path, registered=False)
+    assert not (tmp_path / "st35/check.json").exists()
