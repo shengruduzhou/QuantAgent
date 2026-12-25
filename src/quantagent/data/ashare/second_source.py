@@ -60,6 +60,9 @@ FILES: dict[str, Pinned] = {
         f"{HF}/joshuaxql/qlib_data/resolve/ee0fa6b2299cb5e927d2df491888c84f6c9c027a/cn_data.zip", 883089271,
         "50d6fbb35634eb858f0e665e4811cbcbdcaccfba1d1e0084e8b7227deae17757"),
 }
+#: ENG_ST34. Its card allows the owner's personal research only: never redistribute it. Four small tables are kept, not the file.
+BAOSTOCK_DB = Pinned(f"{HF}/zsm2245/quant_data/resolve/8f1cc2dd21975fb7c7aec92114026f0c5c5933ee/quant.duckdb", 4209520640,
+                     "dbfa12e32a77c3f9f65c5b3e6be4933daf474bdfaa2b71c5a86b43e418d73f5c")
 
 
 # --- files -----------------------------------------------------------------------------------------------------------
@@ -363,3 +366,87 @@ def on_traded_day(steps: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
     hit = pd.merge_asof(left, right, left_on="ex_date", right_on="trade_date", by="symbol", direction="forward")
     hit = hit[hit["trade_date"].notna()]
     return hit.groupby(KEYS)["step"].prod().reset_index().rename(columns={"trade_date": "ex_date"})
+
+
+# --- ENG_ST34 --------------------------------------------------------------------------------------------------------
+
+def listed_flags(keys: pd.DataFrame, marked: pd.DataFrame) -> pd.DataFrame:
+    """``symbol, trade_date, a``: True on the days ``marked`` lists, False on the other days of ``keys``."""
+    true = marked[KEYS].drop_duplicates().assign(a=True)
+    out = keys[KEYS].drop_duplicates().merge(true, on=KEYS, how="outer")
+    return out.assign(a=out["a"].eq(True).astype("boolean"))
+
+
+#: unreformed "S" shares, which the old wording "ST、*ST和S证券" also covers
+S_SHARES = ("600182.SH", "600733.SH")
+
+
+def named_state(symbol: pd.Series, wording: pd.Series) -> pd.Series:
+    """What the exchange's list of unusual trading says of the state: TRUE, FALSE or "" (nothing)."""
+    text = wording.astype(str).str.strip()
+    out = pd.Series("", index=wording.index)
+    out[text.str.startswith("ST、*ST") & ~(text.str.contains("S证券", regex=False) & symbol.isin(S_SHARES))] = STATE_TRUE
+    out[text.str.startswith("非ST、*ST和S证券") | text.eq("退市整理的证券")] = STATE_FALSE
+    return out
+
+
+def flag_quality(said: pd.Series, real: np.ndarray) -> dict:
+    """Precision and recall of the ST rows of ``said`` (TRUE/FALSE, anything else is unknown) against ``real``."""
+    said, real = said.to_numpy(), np.asarray(real, dtype=bool)
+    true, known = said == STATE_TRUE, np.isin(said, [STATE_TRUE, STATE_FALSE])
+    return {"st_rows": int(real.sum()), "precision": float(real[true].mean()) if true.any() else None,
+            "recall": float(true[real & known].mean()) if (real & known).any() else None,
+            "wrong_rows": int(((true != real) & known).sum()), "unknown_rows": int((~known).sum())}
+
+
+def reading_windows(spells: pd.DataFrame, still: pd.DataFrame, seed: int, spells_wanted: int, still_wanted: int,
+                    days: int = 60) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``(list for the reader, key)``: windows of ``days`` calendar days, the change at a random place, in random order.
+
+    ``still``: ``symbol, first, last`` = stretches in which the table has no change; one window is drawn inside each.
+    """
+    rng = np.random.default_rng(seed)
+    pick = spells.iloc[np.sort(rng.choice(len(spells), spells_wanted, replace=False))]
+    key = pd.concat([pick[["symbol", "start"]].rename(columns={"start": "day"}).assign(kind="INTO_ST"),
+                     pick[["symbol", "end"]].rename(columns={"end": "day"}).assign(kind="OUT_OF_ST")], ignore_index=True)
+    key["first"] = key["day"] - pd.to_timedelta(rng.integers(5, days - 5, len(key)), unit="D")
+    calm = still.iloc[np.sort(rng.choice(len(still), still_wanted, replace=False))].reset_index(drop=True)
+    room = (calm["last"] - calm["first"]).dt.days - days
+    calm["first"] = calm["first"] + pd.to_timedelta((rng.random(len(calm)) * (room + 1)).astype(int), unit="D")
+    key = pd.concat([key, calm[["symbol", "first"]].assign(kind="NONE")], ignore_index=True)
+    key = key.iloc[rng.permutation(len(key))].reset_index(drop=True)
+    key.insert(0, "id", np.arange(1, len(key) + 1))
+    key["last"] = key["first"] + pd.Timedelta(days=days)
+    return key[["id", "symbol", "first", "last"]], key
+
+
+def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) -> dict:
+    """A3 and A3d. ``read``: ``id, kind, effective_date`` (kind INTO_ST, OUT_OF_ST, NONE or UNREADABLE).
+
+    A date read counts as the stock's first traded session on or after it.
+    """
+    if set(read["id"]) != set(key["id"]) or not read["kind"].isin(["INTO_ST", "OUT_OF_ST", "NONE", "UNREADABLE"]).all():
+        raise SecondSourceError("the readings are not one answer or more for every window")
+    where = {s: g.sort_values().to_numpy() for s, g in traded.groupby("symbol")["trade_date"]}
+    exact, near, readable, calm_found = 0, 0, 0, 0
+    misses = []
+    for one in key.itertuples(index=False):
+        own = read[read["id"].eq(one.id)]
+        found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
+        if one.kind == "NONE":
+            calm_found += len(found) > 0
+            continue
+        if own["kind"].eq("UNREADABLE").all():
+            continue
+        readable += 1
+        days = where[one.symbol]
+        at = np.searchsorted(days, np.datetime64(one.day))
+        same = found[found["kind"].eq(one.kind)]
+        off = [abs(np.searchsorted(days, np.datetime64(d)) - at) for d in pd.to_datetime(same["effective_date"])]
+        best = min(off, default=999)
+        exact, near = exact + (best == 0), near + (best <= 1)
+        if best:
+            misses.append(int(one.id))
+    ends = int(key["kind"].ne("NONE").sum())
+    return {"ends": ends, "readable": readable, "exact": exact / max(readable, 1), "within_1": near / max(readable, 1),
+            "calm_windows": len(key) - ends, "calm_windows_with_a_change": int(calm_found), "missed_ids": misses}

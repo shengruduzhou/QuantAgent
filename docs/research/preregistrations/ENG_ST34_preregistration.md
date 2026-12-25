@@ -12,7 +12,7 @@ No return, IC or strategy result is computed. Successor of ENG_DATA34 (a), which
 | `bill` | the exchange's daily list of unusual trading, `u0/flows/v1/unusual.parquet` (Eastmoney), up to 2025-08-29 | sha256 in the report |
 
 `cry` (ENG_DATA34) is Baostock too and is replaced by `bao`; the two never count as two sources. Eastmoney's data centre was searched
-for a dated table of short names: none of 30 plausible table names exists, and the tables that do carry a name repeat today's for every past date.
+for a dated table of short names: none of 29 plausible table names exists, and the tables that do carry a name repeat today's for every past date.
 `RPT_F10_BASIC_ORGINFO.FORMERNAME` lists former names without dates. **Licence:** the card of `bao` says "source-terms", data for the
 owner's personal research, not to be redistributed. The file is not redistributed here; whether it may be used is the project owner's decision.
 

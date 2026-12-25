@@ -105,31 +105,91 @@ def _limit(value: float, bound: float, at_most: bool = True) -> dict:
 
 # --- (a) ----------------------------------------------------------------------------------------------------------------
 
-def st_rows(root: Path, suffix: str) -> pd.DataFrame:
-    """Traded A-share rows of the certified panel with the flag of ``cry`` (a) and ``jx`` (b); NA = no row there."""
+def traded_rows(suffix: str) -> pd.DataFrame:
+    """Traded A-share sessions of the certified panel."""
     rows = _bars(CERTIFIED, *ST_WINDOW)
-    rows = rows[rows["symbol"].str.endswith(suffix) & ~rows["symbol"].str.match("900|200")].reset_index(drop=True)
+    return rows[rows["symbol"].str.endswith(suffix) & ~rows["symbol"].str.match("900|200")].reset_index(drop=True)
+
+
+def jx_flags(root: Path, names: set) -> pd.DataFrame:
+    b = ss.read_qlib(root / "unpacked/jx/cn_data", *ST_WINDOW, names, fields=("close", "factor"))[ss.KEYS]
+    b = b.astype({"trade_date": "datetime64[ns]"})
+    b["b"] = pd.array(ss.in_intervals(b, ss.read_st_intervals(root / "unpacked/jx/cn_data/instruments/st.txt")), dtype="boolean")
+    return b
+
+
+def st_rows(root: Path, suffix: str) -> pd.DataFrame:
+    """Traded rows with the flag of ``cry`` (a) and ``jx`` (b); NA = no row there."""
+    rows = traded_rows(suffix)
     names = set(rows["symbol"])
     a = pq.read_table(root / "raw/cry/valuation.parquet", columns=["stock_code", "date", "is_st"],
                       filters=[("date", ">=", ST_WINDOW[0].date()), ("date", "<=", ST_WINDOW[1].date())]).to_pandas()
     a = pd.DataFrame({"symbol": a["stock_code"] + suffix, "trade_date": pd.to_datetime(a["date"]).astype("datetime64[ns]"),
                       "a": a["is_st"].astype("boolean")})
-    b = ss.read_qlib(root / "unpacked/jx/cn_data", *ST_WINDOW, names, fields=("close", "factor"))[ss.KEYS]
-    b = b.astype({"trade_date": "datetime64[ns]"})
-    b["b"] = pd.array(ss.in_intervals(b, ss.read_st_intervals(root / "unpacked/jx/cn_data/instruments/st.txt")), dtype="boolean")
     return rows.merge(a[a["symbol"].isin(names)], on=ss.KEYS, how="left", validate="one_to_one").merge(
-        b, on=ss.KEYS, how="left", validate="one_to_one")
+        jx_flags(root, names), on=ss.KEYS, how="left", validate="one_to_one")
+
+
+def st_notices() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The dated events and the dated short names of the cninfo collection."""
+    import u0_st_announcements as st30
+    from quantagent.data.ashare.st_forward import prepare_events
+
+    cache = PIT / "_st_announcements"
+    ann, events = st30.build_events(cache, fallback_sessions=1)
+    return prepare_events(events), st30._name_observations(cache, ann).rename(columns={"observed_on": "observed_at"})
+
+
+def st_spells(table: pd.DataFrame) -> pd.DataFrame:
+    """ST spells on traded rows with both ends seen: ``symbol, start, end`` (first traded session out of ST)."""
+    rows = table.sort_values(ss.KEYS)
+    new = rows["symbol"] != rows["symbol"].shift()
+    run = rows.assign(run=(new | (rows["state"] != rows["state"].shift())).cumsum(),
+                      before=rows["state"].shift().where(~new), after=rows["state"].shift(-1).where(~new.shift(-1, fill_value=True)),
+                      next_day=rows["trade_date"].shift(-1))
+    spells = run[run["state"].eq("TRUE")].groupby("run").agg(
+        symbol=("symbol", "first"), start=("trade_date", "first"), end=("next_day", "last"),
+        before=("before", "first"), after=("after", "last"))
+    return spells[spells["before"].eq("FALSE") & spells["after"].eq("FALSE")].reset_index(drop=True)
+
+
+def band_limits(sh: pd.DataFrame, truth: pd.DataFrame) -> tuple[dict, dict]:
+    """ENG_ST30's price-band checks C1 and C2 on Shanghai's main board, and on Shenzhen's register for comparison."""
+    import u0_st_announcements as st30
+    from quantagent.data.ashare import st_announcements as sa
+
+    def states_for(bars: pd.DataFrame) -> np.ndarray:
+        state = bars[ss.KEYS].astype({"trade_date": "datetime64[ns]"}).merge(sh[[*ss.KEYS, "state"]], on=ss.KEYS, how="left")
+        return state["state"].fillna("UNKNOWN").to_numpy()
+    own = st30._c_metrics(st30._band_frame(".SH", "SH_Main", states_for))
+    ref = st30._c_metrics(st30._band_frame(".SZ", "SZ_Main", lambda b: sa.row_states(b, truth)))
+    limits = {"A5_C1": _limit(own["hard_contradiction_share"], max(2 * ref["hard_contradiction_share"], 0.005)),
+              "A5_C2": _limit(own["unexplained_share"], max(2 * ref["unexplained_share"], 0.05))}
+    return limits, {"SH": own, "SZ": ref}
+
+
+def last_day_limit(sh: pd.DataFrame, events: pd.DataFrame) -> dict:
+    """A6: the last day of the window against the first day of the forward register."""
+    forward = pd.read_parquet(PIT / "st_pit_evidence.parquet")
+    forward = forward[pd.to_datetime(forward["start_date"]).eq("2026-07-27")].set_index("symbol")["is_st"]
+    last = sh[sh["trade_date"].eq(ST_WINDOW[1])].set_index("symbol")["state"]
+    joined = pd.concat([last, forward], axis=1, join="inner")
+    differ = joined[(joined["state"].eq("TRUE") != joined["is_st"]) & joined["state"].ne("UNKNOWN")]
+    moved = set(events.loc[events["effective_date"].eq("2026-07-27"), "symbol"])
+    return {**_limit(len(set(differ.index) - moved), 0), "compared": len(joined), "differ": sorted(differ.index)}
+
+
+def register_truth() -> pd.DataFrame:
+    from quantagent.data.ashare import st_announcements as sa
+    return sa.merge_contiguous(pd.read_parquet(PIT / "st_intervals.parquet")).assign(st_state="TRUE")
 
 
 def check_st(root: Path) -> None:
     import u0_st_announcements as st30
     from quantagent.data.ashare import st_announcements as sa
-    from quantagent.data.ashare.st_forward import prepare_events
 
     cache, calendar = PIT / "_st_announcements", st30._calendar()
-    ann, events = st30.build_events(cache, fallback_sessions=1)
-    events = prepare_events(events)
-    names = st30._name_observations(cache, ann).rename(columns={"observed_on": "observed_at"})
+    events, names = st_notices()
     report, settled = {}, {}
     for suffix in (".SH", ".SZ"):
         rows, spans = ss.settle(st_rows(root, suffix), events, names, calendar)
@@ -150,14 +210,7 @@ def check_st(root: Path) -> None:
 
     # A3: 60 episodes with both ends inside the window; the readings are a file made by reading the notices
     rows = settled[".SH"].sort_values(ss.KEYS)
-    new = rows["symbol"] != rows["symbol"].shift()
-    run = rows.assign(run=(new | (rows["state"] != rows["state"].shift())).cumsum(),
-                      before=rows["state"].shift().where(~new), after=rows["state"].shift(-1).where(~new.shift(-1, fill_value=True)),
-                      next_day=rows["trade_date"].shift(-1))
-    episodes = run[run["state"].eq("TRUE")].groupby("run").agg(
-        symbol=("symbol", "first"), start=("trade_date", "first"), end=("next_day", "last"),
-        before=("before", "first"), after=("after", "last"))
-    episodes = episodes[episodes["before"].eq("FALSE") & episodes["after"].eq("FALSE")].reset_index(drop=True)
+    episodes = st_spells(rows)
     ends = pd.concat([episodes[["symbol", "start"]].rename(columns={"start": "day"}).assign(end="start"),
                       episodes[["symbol", "end"]].rename(columns={"end": "day"}).assign(end="end")], ignore_index=True)
     dated = events[events["effective_basis"].str.startswith("body:")]
@@ -187,7 +240,7 @@ def check_st(root: Path) -> None:
         limits["A3"] = {"status": "NOT_RUN", "pass": False}
 
     # A4: Shenzhen against its own register
-    truth = sa.merge_contiguous(pd.read_parquet(PIT / "st_intervals.parquet")).assign(st_state="TRUE")
+    truth = register_truth()
     sz = settled[".SZ"]
     real, said = sa.row_states(sz, truth) == "TRUE", sz["state"].to_numpy()
     limits["A4"] = {"precision": float(real[said == "TRUE"].mean()),
@@ -196,24 +249,8 @@ def check_st(root: Path) -> None:
                     "wrong_rows": int((((said == "TRUE") != real) & (said != "UNKNOWN")).sum())}
     limits["A4"]["pass"] = min(limits["A4"]["precision"], limits["A4"]["recall"]) >= 0.995 and limits["A4"]["unknown"] <= 0.005
 
-    # A5: the price bands, as in ENG_ST30
-    def states_for(bars: pd.DataFrame) -> np.ndarray:
-        state = bars[ss.KEYS].astype({"trade_date": "datetime64[ns]"}).merge(settled[".SH"][[*ss.KEYS, "state"]], on=ss.KEYS, how="left")
-        return state["state"].fillna("UNKNOWN").to_numpy()
-    own = st30._c_metrics(st30._band_frame(".SH", "SH_Main", states_for))
-    ref = st30._c_metrics(st30._band_frame(".SZ", "SZ_Main", lambda b: sa.row_states(b, truth)))
-    limits["A5_C1"] = _limit(own["hard_contradiction_share"], max(2 * ref["hard_contradiction_share"], 0.005))
-    limits["A5_C2"] = _limit(own["unexplained_share"], max(2 * ref["unexplained_share"], 0.05))
-    report["bands"] = {"SH": own, "SZ": ref}
-
-    # A6: the last day here against the first day of the forward register
-    forward = pd.read_parquet(PIT / "st_pit_evidence.parquet")
-    forward = forward[pd.to_datetime(forward["start_date"]).eq("2026-07-27")].set_index("symbol")["is_st"]
-    last = settled[".SH"][settled[".SH"]["trade_date"].eq(ST_WINDOW[1])].set_index("symbol")["state"]
-    joined = pd.concat([last, forward], axis=1, join="inner")
-    differ = joined[(joined["state"].eq("TRUE") != joined["is_st"]) & joined["state"].ne("UNKNOWN")]
-    moved = set(events.loc[events["effective_date"].eq("2026-07-27"), "symbol"])
-    limits["A6"] = {**_limit(len(set(differ.index) - moved), 0), "compared": len(joined), "differ": sorted(differ.index)}
+    bands, report["bands"] = band_limits(settled[".SH"], truth)
+    limits |= {**bands, "A6": last_day_limit(settled[".SH"], events)}
 
     recon = pd.read_parquet(cache / "episodes.parquet")
     older = sa.row_states(rows, recon)
