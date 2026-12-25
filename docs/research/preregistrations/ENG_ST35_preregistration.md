@@ -49,7 +49,13 @@ the program found afterwards is reported beside the first result and does not tu
 | `reader/windows.csv` | `05e4a599b13a257536d6ce02437f67f109f72f17c6d9f3e00f134c3c35f83cab` |
 | `reader/RULES.md` | `50dfa545a75501cbd6de21e07d3263133d9da9420de8965c5a09010fcdae62e2` |
 | `key.parquet` | `eca2bd09ab25cc50765e0ddab981d271003ae724e179e444c3f55640bf509b3a` |
-| `reader/readings.csv` | (written when the answers are closed) |
+| `reader/readings.csv` | `d73a664caaba81b10ee2a0775237b4254f9286559624305dcf08a133129f31c6` |
+
+Closed on 2026-12-26 with 168 answers, one for each window; only their form was looked at before this line was committed. The reader's own remarks, made before any comparison:
+153 (600530) was hard: the notice of 2020-04-29 gives 2020-04-30, its supplement moves the new name to 2020-05-06, the day trading resumed, and 05-06 was taken; for 150 (600593)
+there is no notice of the change itself, the day comes from one of 2021-07-31 that quotes the exchange; the notices for 115 (600701) and 137 (600321) print one day with two
+different years, and 2018 was taken. Windows without a change rest on the printed names and titles, not on every notice opened. The reader's session began with the project's
+`CLAUDE.md`, an index of notes and the titles of recent commits, which speak of work on ST registers in general terms and of no single stock.
 
 ## 4. Limits (as in ENG_ST34, on the new windows)
 | id | measure | limit |
