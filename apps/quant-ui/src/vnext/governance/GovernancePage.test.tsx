@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { REGISTER } from "../../test/register";
 import type { GovernanceStatus } from "./blindTest";
 import { GovernancePage } from "./GovernancePage";
-import { readinessState, type ReadinessCard } from "./readiness";
+import { readinessReason, readinessState, type ReadinessCard } from "./readiness";
 
 afterEach(() => {
   cleanup();
@@ -69,6 +69,11 @@ test("the worst condition comes first, with its reasons in plain words", async (
   expect(within(rows[0]).getByText("优越性检验（SPA）的 p 值没有记录，上限 0.05")).toBeInTheDocument();
   expect(within(rows[0]).getByText("a_rule_added_later:7")).toBeInTheDocument(); // an unknown rule is never dropped
   expect(within(rows[2]).getByText("没有证据")).toBeInTheDocument();
+});
+
+// There is one for the paper account, and its page speaks of it.
+test("what does not exist is an order interface for live trading", () => {
+  expect(readinessReason("product_policy_live_disabled")).toBe("产品策略禁用实盘，没有实盘的下单接口");
 });
 
 test("only a certified state reads as satisfied", () => {

@@ -56,7 +56,7 @@ const REASONS: Array<[RegExp, (...parts: string[]) => string]> = [
   [/^runtime_evidence_missing:/, () => t("从来没有生成过这份证据")],
   [/^runtime_evidence_invalid:(.+)$/, (error) => t("证据读不出来（{0}）", error)],
   [/^wiring_presence_is_not_a_runtime_pass$/, () => t("代码已接入，但没有运行证据证明它拦得住")],
-  [/^product_policy_live_disabled$/, () => t("产品策略禁用实盘，没有下单接口")],
+  [/^product_policy_live_disabled$/, () => t("产品策略禁用实盘，没有实盘的下单接口")],
   [/^certificate_expired$/, () => t("证书已过期")],
 ];
 

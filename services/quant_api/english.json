@@ -867,7 +867,7 @@
  "超额年化": "Annualized excess return",
  "超额年化的 95% 区间下限高于 0": "Lower bound of the 95% interval of annualized excess return is above 0",
  "越权或实盘声明": "Overclaimed authority or live trading claims",
- "跑赢的年份": "Years beaten",
+ "跑赢的年份": "Years ahead of the control",
  "轻工制造": "Light manufacturing",
  "输入 schema 与请求的研究周期不一致": "Input schema does not match the requested research horizons",
  "输入不是当前认证的面板": "The input is not the currently certified panel",
