@@ -3,13 +3,18 @@
 
   fetch --allow-network   the four pinned collections, sha256 verified, unpacked under <u0>/second_source
   check [--part st,holes,bars,factors]   the measures and limits of the pre-registration -> check_<part>.json
-  build                   writes only what its check accepted: the missing bars, measured turnovers, later ex-dates
+  build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates, ST evidence
+  panel --output P        a new version of the FRESH panel with the missing bars, the ST evidence and the limit flags
+  panel --apply           the same on the live panel; refused unless the ST check was accepted
+
+build --candidate also writes a refused ST table, under a name that says so, for a rehearsal with --st-evidence.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import multiprocessing
+import os
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -65,7 +70,8 @@ ST_WINDOW = (pd.Timestamp("2016-01-04"), pd.Timestamp("2026-07-24"))
 BAR_WINDOWS = {"certified": (CERTIFIED, "2016-01-04", "2025-08-29"), "extension": (EXTENSION, "2012-01-04", "2016-12-30")}
 HOLES = {"symbols": ["600037.SH", "601958.SH", "603156.SH", "603366.SH", "605116.SH"],
          "start": "2026-05-19", "end": "2026-07-24", "rows": 240}
-SOURCE = "second_source:investment_data+minute_1m"
+STOPPED = {"symbols": ["600636.SH"], "start": "2026-06-01", "end": "2026-06-22", "rows": 15}      # its delisting period
+SOURCE = "u0_certified_r29:tickflow"
 ENDPOINTS = {"inv": ss.FILES["inv/qlib_bin.tar.gz"].url,
              "min": "https://huggingface.co/datasets/neigezhu/china-a-share-1min-ohlcv@ba589a11534825044fe5a6b84838f50ba8d8d188"}
 
@@ -219,19 +225,26 @@ def check_st(root: Path) -> None:
 
 # --- (b) ----------------------------------------------------------------------------------------------------------------
 
-def missing_bars(root: Path) -> tuple[pd.DataFrame, dict]:
+def missing_bars(root: Path, hole: dict) -> tuple[pd.DataFrame, dict]:
     calendar = pd.read_parquet(PIT / "trading_calendar.parquet")
     days = pd.to_datetime(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])
-    days = days[days.between(HOLES["start"], HOLES["end"])].astype("datetime64[ns]")
-    wanted = pd.MultiIndex.from_product([HOLES["symbols"], days], names=ss.KEYS).to_frame(index=False)
-    inv = _inv(root, HOLES["start"], HOLES["end"], HOLES["symbols"])
-    minute = pd.concat([_minutes((s, HOLES["start"], HOLES["end"])) for s in HOLES["symbols"]])
-    return ss.confirmed_rows(wanted, inv, minute)
+    days = days[days.between(hole["start"], hole["end"])].astype("datetime64[ns]")
+    wanted = pd.MultiIndex.from_product([hole["symbols"], days], names=ss.KEYS).to_frame(index=False)
+    inv = _inv(root, hole["start"], hole["end"], hole["symbols"])
+    minute = pd.concat([_minutes((s, hole["start"], hole["end"])) for s in hole["symbols"]])
+    good, verdict = ss.confirmed_rows(wanted, inv, minute)
+    # the certified panel (TickFlow) has these sessions too; the stored bar is its bar, the two others confirm it
+    own = _bars(CERTIFIED, hole["start"], hole["end"], [*ss.KEYS, *ss.PRICES, "volume", "amount"])
+    joined = good.merge(own, on=ss.KEYS, how="left", suffixes=("_ref", ""))
+    verdict["equal_in_certified_panel"] = int((~ss.bar_disagreements(joined).any(axis=1)).sum())
+    if verdict["equal_in_certified_panel"] != len(good):
+        raise ss.SecondSourceError("the certified panel has another bar on a confirmed session")
+    return joined[[*ss.KEYS, *ss.PRICES, "volume", "amount"]], verdict
 
 
 def check_holes(root: Path) -> None:
-    _, verdict = missing_bars(root)
-    _write(root, "holes", {"accepted": verdict["written"] == HOLES["rows"], **verdict})
+    verdict, stopped = missing_bars(root, HOLES)[1], missing_bars(root, STOPPED)[1]
+    _write(root, "holes", {"accepted": verdict["written"] == HOLES["rows"], **verdict, "600636.SH": stopped})
 
 
 # --- (c) ----------------------------------------------------------------------------------------------------------------
@@ -257,33 +270,32 @@ def check_bars(root: Path) -> None:
                             .drop(columns="_merge")])
         listed.to_parquet(root / f"bar_differences_{label}.parquet", index=False)
         m = both[measured]
-        estimated = both[~measured]
+        unmeasured = both[~measured]
         # is a volume that differs by hands or by money? the ratio says what kind of error it is
         ratio = (both["volume"] / both["volume_ref"])[bad["volume"]].round(3)
         report[label] = {
-            "rows_in_both": len(both), "absent": listed["difference"].str.startswith("absent").groupby(listed["difference"]).sum().to_dict(),
+            "rows_in_both": len(both), "absent": {k: int((listed["difference"] == k).sum()) for k in ("absent_here", "absent_in_inv")},
             "limits": {"price": _limit(float(bad["price"].mean()), 1e-4), "volume": _limit(float(bad["volume"][measured].mean()), 1e-3),
                        "amount": _limit(float(bad["amount"][measured].mean()), 1e-3)},
             "differing": {"price": int(bad["price"].sum()), "volume": int(bad["volume"].sum()), "amount_measured_rows": int((bad["amount"] & measured).sum())},
             "by_provider": {str(k): v for k, v in listed.groupby(["serving_provider", "difference"], observed=True).size().astype(int).items()},
             "by_year": {str(k): v for k, v in listed.groupby([listed["trade_date"].dt.year, "difference"]).size().astype(int).items()},
-            "volume_ratio": ratio.value_counts().head(6).to_dict(), "measured_rows": len(m), "estimated_rows": len(estimated)}
-        turnovers.append(estimated.assign(panel=label))
-    estimated = pd.concat(turnovers, ignore_index=True)
-    jobs = [(s, g["trade_date"].min(), g["trade_date"].max()) for s, g in estimated.groupby("symbol")]
+            "volume_ratio": ratio.value_counts().head(6).to_dict(), "measured_rows": len(m), "unmeasured_rows": len(unmeasured)}
+        turnovers.append(unmeasured.assign(panel=label))
+    unmeasured = pd.concat(turnovers, ignore_index=True)
+    jobs = [(s, g["trade_date"].min(), g["trade_date"].max()) for s, g in unmeasured.groupby("symbol")]
     with multiprocessing.get_context("spawn").Pool(6) as pool:
         minute = [m for m in pool.map(_minutes, jobs) if m is not None]
     minute = pd.concat(minute)[[*ss.KEYS, "volume", "amount"]].rename(columns={"volume": "volume_min", "amount": "amount_min"})
-    table = estimated.merge(minute, on=ss.KEYS, how="left")
+    table = unmeasured.merge(minute, on=ss.KEYS, how="left")
     good = ((table["amount_ref"] / table["amount_min"] - 1).abs() <= 1e-3) & ((table["volume_ref"] / table["volume"] - 1).abs() <= 1e-3) \
         & ((table["volume_min"] / table["volume"] - 1).abs() <= 1e-3) \
         & ss.units_hold(table[["volume", "low", "high"]].assign(amount=table["amount_ref"]))
     table["replaceable"] = good
-    table.to_parquet(root / "estimated_turnovers.parquet", index=False)
-    off = (table["amount"] / table["amount_ref"] - 1).abs()[good]
-    report["turnovers"] = {"estimated": table.groupby("panel").size().to_dict(), "stocks": int(table["symbol"].nunique()),
+    table.to_parquet(root / "unmeasured_turnovers.parquet", index=False)
+    report["turnovers"] = {"unmeasured": table.groupby("panel").size().to_dict(), "stocks": int(table["symbol"].nunique()),
                            "replaceable": table[good].groupby("panel").size().to_dict(), "no_minute_bars": int(table["amount_min"].isna().sum()),
-                           "estimate_off_by_median": float(off.median()), "estimate_off_by_p99": float(off.quantile(0.99)),
+                           "empty_in_our_panel": int(table["amount"].isna().sum()),
                            "not_replaceable_volume_differs": int(((table["volume_ref"] / table["volume"] - 1).abs() > 1e-3).sum())}
     accepted = all(v["pass"] for label in BAR_WINDOWS for v in report[label]["limits"].values())
     _write(root, "bars", {"accepted": accepted, **report})
@@ -347,6 +359,181 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- build --------------------------------------------------------------------------------------------------------------
+
+def _publish(root: Path, name: str, frame: pd.DataFrame, **facts) -> None:
+    path = root / f"{name}.parquet"
+    tmp = path.with_suffix(".tmp")
+    frame.to_parquet(tmp, index=False)
+    tmp.replace(path)
+    record = {"dataset": name, "generated_at": _now(), "rows": len(frame), "sha256": ss.sha256_file(path),
+              "preregistration": "docs/research/preregistrations/ENG_DATA34_preregistration.md", **facts}
+    (root / f"{name}.manifest.json").write_text(json.dumps(record, indent=1, default=str, ensure_ascii=False))
+    print(name, len(frame), record["sha256"][:16], flush=True)
+
+
+def _accepted(root: Path, part: str) -> bool:
+    path = root / f"check_{part}.json"
+    return path.exists() and bool(json.loads(path.read_text())["accepted"])
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    from quantagent.data.ashare.contracts import SourceBoundary
+    from quantagent.data.ashare.st_forward import rows_to_intervals
+    import u0_st_announcements as st30
+
+    root, retrieved = args.root, _now()
+    if _accepted(root, "holes"):
+        bars = pd.concat([missing_bars(root, hole)[0] for hole in (HOLES, STOPPED)], ignore_index=True)
+        bars = bars.assign(source=SOURCE, source_endpoint=str(CERTIFIED), retrieved_at=retrieved, quality_status="OK",
+                           available_at=bars["trade_date"] + pd.Timedelta(days=1), confirmed_by=" + ".join(ENDPOINTS.values()))
+        edges = [SourceBoundary(s, hole["start"], "akshare:sina", SOURCE, "sessions missing in the FRESH panel (ENG_DATA34 b)")
+                 for hole in (HOLES, STOPPED) for s in hole["symbols"]]
+        edges += [SourceBoundary(s, "2026-07-27", SOURCE, "tickflow_hole_repair", "the panel's own bars go on")
+                  for s in HOLES["symbols"]]
+        _publish(root, "missing_bars", bars, accepted=True, source_boundaries=[e.__dict__ for e in edges],
+                 certified_panel_sha256=ss.sha256_file(CERTIFIED))
+    if (root / "unmeasured_turnovers.parquet").exists():
+        table = pd.read_parquet(root / "unmeasured_turnovers.parquet")
+        table = table[table["replaceable"]].drop_duplicates(ss.KEYS)
+        table = table[[*ss.KEYS, "amount_ref"]].rename(columns={"amount_ref": "amount"}).assign(
+            source="investment_data (Tushare)", source_endpoint=ENDPOINTS["inv"], confirmed_by=ENDPOINTS["min"],
+            retrieved_at=retrieved, available_at=table["trade_date"] + pd.Timedelta(hours=15), quality_status="OK")
+        _publish(root, "measured_turnover", table)
+    if (root / "later_ex_dates.parquet").exists():
+        steps = pd.read_parquet(root / "later_ex_dates.parquet")
+        steps = steps[steps["status"].eq("ACCEPTED")][["symbol", "ex_date", "cry", "inv"]].rename(
+            columns={"cry": "step", "inv": "step_tushare"})
+        _publish(root, "later_factor_steps", steps.assign(
+            source="CryUshio/ashare-market-base (baostock)", source_endpoint=ss.FILES["cry/adj_factor.parquet"].url,
+            retrieved_at=retrieved, available_at=steps["ex_date"], quality_status="OK"),
+            note="ex-dates on which both sources agree; those of one source only are in later_ex_dates.parquet")
+    accepted = _accepted(root, "st")
+    if not (accepted or args.candidate):
+        print("ST evidence: the check was not accepted, nothing written")
+        return 0
+    calendar = st30._calendar()
+    rows = pd.read_parquet(root / "st_rows.SH.parquet")
+    evidence = rows_to_intervals(ss.close_gaps(rows, calendar), calendar, as_of=pd.Timestamp("2026-07-26"),
+                                 source="baostock flag (CryUshio) = Tushare stock_st (joshuaxql); differences by cninfo notice")
+    evidence = evidence.assign(evidence_id="ENG_DATA34" if accepted else "ENG_DATA34_NOT_ACCEPTED", retrieved_at=retrieved)
+    _publish(root, "st_evidence_sse" if accepted else "st_candidate_NOT_ACCEPTED", evidence, accepted=accepted,
+             unknown_rows=int(rows["state"].eq("UNKNOWN").sum()))
+    return 0
+
+
+# --- the FRESH panel ----------------------------------------------------------------------------------------------------
+
+def _catchup(root: Path | None):
+    import backfill_fresh_trailing_symbols as bf
+    import catchup_panel_chunked as cu
+    if root:
+        bf.rebind_repo(root)
+    return cu
+
+
+def _integrity(panel: Path, repo: Path) -> dict:
+    import fresh_blind_daily as daily
+    move = lambda p: repo / Path(p).relative_to(daily.REPO) if Path(p).is_relative_to(daily.REPO) else Path(p)
+    daily.CALENDAR, daily.MASTER = move(daily.CALENDAR), move(daily.MASTER)
+    daily.DELISTINGS, daily.SUSPENSION_DIRS = [move(p) for p in daily.DELISTINGS], [move(p) for p in daily.SUSPENSION_DIRS]
+    daily.PANEL = panel
+    report = daily.integrity_report()
+    return {k: report[k] for k in ("status", "problems", "interior_unexplained", "trailing_unexplained_symbols", "min_date_coverage",
+                                   "st_provenance") if k in report}
+
+
+def new_panel(tail: pd.DataFrame, bars: pd.DataFrame, evidence, holes_of, differences) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """The window with the missing bars, dated ST where the evidence covers a row without it, and the flags that follow.
+
+    Returns the new rows from the cut-off on, the changed cells (symbol, trade_date, column) and counts.
+    """
+    from quantagent.data.providers.st_pit import attach_historical_st
+    from reflag_fresh_st_provenance import DATED, coverage_mask
+
+    if tail.merge(bars[ss.KEYS], on=ss.KEYS).shape[0]:
+        raise SystemExit("the panel already has some of the missing bars")
+    new = bars.reindex(columns=tail.columns).assign(
+        available_at=bars["trade_date"] + pd.Timedelta(days=1), source=SOURCE, source_type="vendor_api", source_reliability=0.9,
+        point_in_time_valid=True, is_st=False, is_suspended=0.0, is_limit_up=0.0, is_limit_down=0.0, is_st_provenance="")
+    if not coverage_mask(new, evidence.frame).all():
+        raise SystemExit("a missing bar has no dated ST evidence; without it no value can be written")
+    out = pd.concat([tail, new.astype({k: v for k, v in tail.dtypes.items() if k != "st_evidence_sha256"})], ignore_index=True)
+    out = out.sort_values(["trade_date", "symbol"]).reset_index(drop=True)
+    old = out[["is_st", "is_limit_up", "is_limit_down"]].copy()
+
+    undated = out["is_st_provenance"].astype(str).str.contains("broadcast") | out["is_st_provenance"].eq("")
+    target = undated & coverage_mask(out[ss.KEYS], evidence.frame)
+    dated = attach_historical_st(out.loc[target, ss.KEYS], evidence)
+    out.loc[target, "is_st"] = dated["is_st"].to_numpy()
+    out.loc[target, "is_st_provenance"], out.loc[target, "st_evidence_sha256"] = DATED, evidence.source_sha256
+    moved, kept, _ = differences(out, holes_of(out))
+    keyed = out.set_index(ss.KEYS)
+    for flag, own in moved.groupby("column"):
+        keyed.loc[pd.MultiIndex.from_frame(own[ss.KEYS]), flag] = own["after"].to_numpy()
+    out = keyed.reset_index()[list(tail.columns)]
+
+    is_new = pd.MultiIndex.from_frame(out[ss.KEYS]).isin(pd.MultiIndex.from_frame(bars[ss.KEYS]))
+    cells = [out.loc[target & ~is_new, ss.KEYS].assign(column=c) for c in ("is_st_provenance", "st_evidence_sha256")]
+    counts = {"rows_added": len(new), "rows_given_dated_st": int((target & ~is_new).sum()), "rows_still_undated": int((undated & ~target).sum())}
+    for column in ("is_st", "is_limit_up", "is_limit_down"):
+        before, after = old[column].astype(float), out[column].astype(float)
+        changed = (before != after) & ~is_new
+        cells.append(out.loc[changed, ss.KEYS].assign(column=column))
+        counts[column] = {"false_to_true": int((changed & (after > before)).sum()), "true_to_false": int((changed & (after < before)).sum()),
+                          "stocks": int(out.loc[changed, "symbol"].nunique()), "true_on_added_rows": int((after[is_new] > 0).sum())}
+    kept_keys = pd.MultiIndex.from_frame(kept.loc[kept["trade_date"] <= pd.Timestamp("2026-07-27"), ss.KEYS])
+    touched = pd.MultiIndex.from_frame(out.loc[target, ss.KEYS])
+    counts["flags_kept_outside_band"] = int(touched.isin(kept_keys).sum())
+    counts["flags_changed_outside_this_step"] = int((~pd.MultiIndex.from_frame(moved[ss.KEYS]).isin(touched)
+                                                    & (moved["trade_date"] != pd.Timestamp("2026-07-27"))).sum())
+    return out, pd.concat(cells, ignore_index=True), counts
+
+
+def cmd_panel(args: argparse.Namespace) -> int:
+    from quantagent.data.ashare.panel_version import read_from, write_version
+    from quantagent.data.ashare.session_gaps import GAP_UNEXPLAINED
+    from quantagent.data.providers.st_pit import load_historical_st_evidence
+    cu = _catchup(args.repo_root)
+    from recompute_limit_flags import differences
+    import backfill_fresh_trailing_symbols as bf
+    import repair_panel_holes as rh
+
+    evidence_path = args.st_evidence or args.root / "st_evidence_sse.parquet"
+    live = cu.PANEL
+    if args.apply:
+        if args.st_evidence or not _accepted(args.root, "st"):
+            raise SystemExit("refused: the live panel takes only ST evidence whose check was accepted")
+        if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)]):
+            print("another writer of the panel is running; nothing changed")
+            return 73
+    else:
+        bf.check_output_path(args.output, live)
+    if cu.window_limit_rule() != cu.HALF_UP:
+        raise SystemExit("the window's limit flags do not follow the half-up rule yet")
+    sha, start = ss.sha256_file(live), cu.COHORT_START - pd.Timedelta(days=rh.CONTEXT_DAYS)
+    bars = pd.read_parquet(args.root / "missing_bars.parquet")
+    calendar = pd.read_parquet(cu.CALENDAR)
+
+    def holes_of(panel: pd.DataFrame) -> pd.DataFrame:
+        gaps = rh.find_holes(panel, calendar)
+        return gaps[gaps["classification"] == GAP_UNEXPLAINED]
+    tail, changed, counts = new_panel(read_from(live, start), bars, load_historical_st_evidence(evidence_path), holes_of, differences)
+    repo = args.repo_root or REPO
+    report = {"panel": str(live), "panel_sha256": sha, "st_evidence": str(evidence_path), "before": _integrity(live, repo), "counts": counts}
+    target = live if args.apply else args.output
+    if args.apply:                                                  # the old file stays under its own name
+        backup = live.with_name(f"market_panel.pre_second_source_{sha[:12]}.parquet")
+        if not backup.exists():
+            os.link(live, backup)
+        report["backup"] = str(backup)
+    report["output_sha256"] = write_version(live, target, start, tail, source_sha=sha, added=bars[ss.KEYS], changed=changed)
+    report["after"] = _integrity(target, repo)
+    (args.root / f"panel_{'apply' if args.apply else 'rehearsal'}.json").write_text(json.dumps({"at": _now(), **report}, indent=1, default=str))
+    print(json.dumps(report, indent=1, default=str))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=quant_paths().data_root / "u0/second_source")
@@ -357,6 +544,16 @@ def main() -> int:
     check = sub.add_parser("check")
     check.add_argument("--part", default=",".join(CHECKS))
     check.set_defaults(func=cmd_check)
+    build = sub.add_parser("build")
+    build.add_argument("--candidate", action="store_true", help="also write a refused ST table, for a rehearsal")
+    build.set_defaults(func=cmd_build)
+    panel = sub.add_parser("panel")
+    panel.add_argument("--repo-root", type=Path, default=None, help="the checkout whose runtime/ holds the panel")
+    panel.add_argument("--st-evidence", type=Path, default=None, help="another evidence table (rehearsal only)")
+    where = panel.add_mutually_exclusive_group(required=True)
+    where.add_argument("--output", type=Path)
+    where.add_argument("--apply", action="store_true")
+    panel.set_defaults(func=cmd_panel)
     args = parser.parse_args()
     return args.func(args)
 

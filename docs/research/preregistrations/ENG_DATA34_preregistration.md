@@ -90,3 +90,28 @@ are the parts independent of both. A3 with one error in 96 readable ends bounds 
 ## Amendment 2 — 2026-12-25, committed before the rows below were read
 The stock "that stopped without evidence" is **600636.SH**, not 601198.SH (dated 2026-10-19 already): no bar on the 19 sessions 2026-06-01..06-26,
 its delisting period (delisted 2026-06-29). The rule of (b), unchanged, is applied to these sessions too and reported apart; 240/240 stays the limit of (b).
+
+## Result — 2026-12-25 (`runtime/data/u0/second_source/check_*.json`, `panel_rehearsal.json`)
+**(a) NOT ACCEPTED; no Shanghai ST evidence is written.** 2016-01-04..2026-07-24, 4,562,675 rows.
+
+| | value | limit | |
+|---|---|---|---|
+| A1 differing share | 0.3239 (42,666 rows; 1 contradiction, 42,665 absent in `cry`) | 0.02 | fail |
+| A2 unknown share | 0.1413 (18,612 rows) | 0.005 | fail |
+| A3 exact ends, 117 of 120 readable | 0.949; the 6 misses took effect inside a suspension (117/117 on traded rows) | 0.95 | fail |
+| A4 Shenzhen against its register | precision 1.000, recall 0.99955 (77 wrong rows), unknown 0.103 | | fail (unknown) |
+| A5 C1 / C2 | 0 / 0.125 | 0.005 / 0.05 | pass / fail |
+| A6 | 0 of 1,966 names differ | 0 | pass |
+
+**(b) ACCEPTED:** 240/240; 600636.SH 15/15 (2026-06-01..06-22; it was suspended on the other four sessions). The certified panel has the
+same 255 bars, so its own bar (TickFlow) is what `missing_bars.parquet` holds, confirmed by the two others.
+**(c) ACCEPTED:** 2016-01-04..2025-08-29, 9,502,665 rows: price 1.05e-6, volume 2.8e-4, turnover 3.2e-7; 2012..2016, 2,888,096 rows: 4.5e-6,
+5.9e-4, 0. Of 3,540 volume differences the minute bars side with `inv` in 3,515 and with us in 4. 64,535 distinct empty turnovers now have a measured value apart.
+**(d) NOT ACCEPTED:** 0.9618 of 35,036 ex-dates equal in both (limit 0.995); mostly `inv`'s rounding (its factor is adjusted / raw close).
+Ours looks wrong on 35 ex-dates and lacks 7 (`factor_steps.parquet`). Later ex-dates: 749 accepted, 4 different, 2,899 in one source only.
+`cry`'s factors end 2026-11-27, not 2026-12-18 as registered: later ex-dates can only be `ONE_SOURCE_ONLY`.
+
+**Rehearsal.** Without dated ST the missing bars are refused, so nothing can be applied under (a). What-if on a private copy with the refused table
+(`st_candidate_NOT_ACCEPTED`): +255 rows, 70,224 rows dated, `is_st` true→false on 254 rows of 13 stocks (each with a notice effective on its
+first changed session), `is_limit_up` −16, `is_limit_down` −19, integrity INCOMPLETE → COMPLETE. This is no argument for the refused table:
+all but 15 of the differing rows lie before the window, but the limits were set for the whole period. Only a new registration can decide on it.

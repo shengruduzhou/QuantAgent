@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 import tarfile
 import time
 import zipfile
@@ -108,7 +109,8 @@ def unpack(archive: Path, into: Path, leave: str = "", suffixes=(".bin", ".txt",
     if into.exists():
         raise SecondSourceError(f"{into} exists already")
     part = into.with_name(into.name + ".part")
-    part.mkdir(parents=True)                      # an interrupted run leaves .part, never a half-filled folder
+    shutil.rmtree(part, ignore_errors=True)       # an interrupted run leaves .part, never a half-filled folder
+    part.mkdir(parents=True)
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as z:
             members = [m for m in z.infolist() if not m.is_dir() and not (leave and m.filename.startswith(leave))]
