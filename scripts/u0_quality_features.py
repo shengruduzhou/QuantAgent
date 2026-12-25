@@ -228,10 +228,10 @@ def load() -> dict:
     def ours(rows: pd.DataFrame) -> pd.DataFrame:
         return rows[rows["symbol"].isin(names)]
 
+    b = ours(qf.eastmoney_quarters(income[income["SECUCODE"].isin(names)], balance[balance["SECUCODE"].isin(names)]))
     return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
             "a": ours(qf.community_quarters(pd.read_parquet(RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"))),
-            "b": ours(qf.eastmoney_quarters(income[income["SECUCODE"].isin(names)], balance[balance["SECUCODE"].isin(names)])),
-            "s": qf.sina_quarters(*sina), "readings": readings,
+            "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
             "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
             "other_equity": pd.read_parquet(RAW / "other_equity_sina.parquet"),
             "filed": ours(reports.rename(columns={"ann_date": "filed", "first_revised_version_date": "revised"})),

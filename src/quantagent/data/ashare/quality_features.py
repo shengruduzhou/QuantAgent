@@ -199,6 +199,22 @@ def unproven_openings(june: pd.DataFrame, march: pd.DataFrame, first_annual: pd.
 
 # ------------------------------------------------------------------------------------------------ acceptance
 
+def in_yuan(readings: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
+    """The amounts read from filings, which print yuan, thousands, ten thousands or millions, all in yuan.
+
+    The unit is the power of ten between the closing equity of source ``b`` and the printed one: an opening equity
+    is put beside amounts of ``b``.
+    """
+    closing = readings[["symbol", "period_end"]].merge(
+        b.drop_duplicates(["symbol", "period_end"])[["symbol", "period_end", "equity_end"]], how="left")["equity_end"]
+    ratio = closing.astype(float).to_numpy() / readings["equity_end"].astype(float).to_numpy()
+    power = np.round(np.log10(np.where(ratio > 0, ratio, 1.0)))
+    if unknown := sorted(set(readings["symbol"][~np.isin(power, (0, 3, 4, 6))])):
+        raise ValueError(f"closing equity far from the filing's: {', '.join(unknown)}")
+    amounts = readings[list(AMOUNTS)].astype(float).mul(10.0 ** power, axis=0)
+    return readings.assign(**{name: amounts[name] for name in AMOUNTS})
+
+
 def publication(table: pd.DataFrame, first_filed: pd.DataFrame) -> pd.DataFrame:
     """The day of the first report (``filed``) and of its correction (``revised``) of each name with a report.
 
