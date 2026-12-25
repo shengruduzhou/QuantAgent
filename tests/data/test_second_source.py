@@ -380,11 +380,12 @@ class Live:
 
 @pytest.fixture()
 def live(command, monkeypatch, tmp_path):
-    for name in PANEL_CODE:                                   # their paths are rebound to the made-up checkout
-        sys.modules.pop(name, None)
+    # the panel step rebinds these modules' paths to the made-up checkout: it gets fresh ones, others keep theirs
+    others = {name: sys.modules.pop(name) for name in PANEL_CODE if name in sys.modules}
     yield Live(command, monkeypatch, tmp_path)
     for name in PANEL_CODE:
         sys.modules.pop(name, None)
+    sys.modules.update(others)
 
 
 def test_without_any_file_the_live_panel_is_refused(command, monkeypatch, tmp_path) -> None:
