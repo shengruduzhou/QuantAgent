@@ -266,8 +266,9 @@ def versions(u0: Path, old: Path, new: Path, start: str) -> dict:
         explain_rows(rows, report)
         explain_states(rows, errata, report)
         shanghai = rows[rows["symbol"].str.endswith(".SH")]
-        dated = gold_bridge.spell_state(shanghai, evidence, complete=())
-        report.add("T2 Shanghai's ST against the evidence", shanghai[shanghai["mask_is_st"].ne(dated)], "differs")
+        if len(shanghai):  # a block may hold no stock of Shanghai
+            dated = gold_bridge.spell_state(shanghai, evidence, complete=())
+            report.add("T2 Shanghai's ST against the evidence", shanghai[shanghai["mask_is_st"].ne(dated)], "differs")
         compare_execution(read(old, "execution_panel", symbols), new_execution, rows, report)
         new_dataset = read(new, "dataset", symbols, [*features, *[f"label_end_{h}d" for h in builder.HORIZONS]])
         old_dataset = read(old, "dataset", symbols, features)
