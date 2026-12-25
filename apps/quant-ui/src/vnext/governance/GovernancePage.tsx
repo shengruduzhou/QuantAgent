@@ -64,12 +64,14 @@ function FirstRead({ test }: { test: BlindTest }): JSX.Element {
       <header className="atlas-surface-header"><h2 id="first-read-title">{t("揭盲的条件")}</h2><small>{checkedAt ? t("健康记录写于 {0}", beijingTime(checkedAt)) : t("没有健康记录")}</small></header>
       <div className="atlas-surface-body">
         <p><strong>{firstReadLine(conditions)}</strong>{gap}{t("揭盲只做一次：四个候选策略封存的结果第一次打开。")}</p>
+        {conditions.some(({ state }) => state === "unknown") ? <p>{t("不知道的条件，由这个版本运行后的第一次健康检查核对。现在不能预告结果。")}</p> : null}
         <ul className="condition-list">
           {[...conditions].sort((left, right) => OPEN_FIRST.indexOf(left.state) - OPEN_FIRST.indexOf(right.state)).map((condition) => {
             const { label, tone } = CONDITION[condition.state];
-            return <li key={condition.id} title={condition.raw ?? undefined}><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}</span><div>{condition.label}{condition.value ? <small>{condition.value}</small> : null}</div></li>;
+            return <li key={condition.id} title={condition.raw ?? undefined}><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}</span><div>{condition.label}{condition.value ? <small>{condition.value}</small> : null}{condition.todo ? <small>{t("{0}：{1}", condition.who, condition.todo)}</small> : null}</div></li>;
           })}
         </ul>
+        <p>{t("另有条件程序不核对：候选定义自冻结后没有变化，数据集与配置的哈希，揭盲的评估脚本（还没有写）。")}</p>
       </div>
     </section>
   );

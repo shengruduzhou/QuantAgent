@@ -59,7 +59,7 @@ export function VNextDashboard(): JSX.Element {
         </section>
       ) : null}
       <PipelineHealthPanel view={operations} />
-      <KpiRow operations={operations} />
+      <KpiRow operations={operations} show={(id) => { if (layout.hidden.includes(id)) toggle(id); }} />
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (
           <div key={column} className="atlas-stack">

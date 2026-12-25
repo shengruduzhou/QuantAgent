@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { JobSummary } from "../../api/types";
@@ -10,6 +10,7 @@ import { VNextDashboard } from "./VNextDashboard";
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -130,6 +131,16 @@ describe("landing page", () => {
     }
   });
 
+  test("the tile that counts what waits for the owner leads to the questions, also when their panel was hidden", async () => {
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/register": REGISTER });
+    const tile = await screen.findByRole("link", { name: /^等你决定\s*1 项/ });
+    expect(screen.queryByRole("region", { name: "等你决定" })).toBeNull();
+    fireEvent.click(tile);
+    expect(tile).toHaveAttribute("href", "/#decisions");
+    expect(await screen.findByRole("region", { name: "等你决定" })).toHaveAttribute("id", "decisions");
+  });
+
   test.each([
     [["unmet", "unmet", "met"], "还不能揭盲：2 个条件没有满足。"],
     [["unmet", "unknown", "unknown"], "还不能揭盲：1 个条件没有满足，2 个不知道。"],
@@ -139,7 +150,7 @@ describe("landing page", () => {
     const conditions = states.map((state, index) => ({ id: String(index), label: "x", state, value: null, raw: null }));
     serve({ "/governance/status": { blindTest: { status: "ready", recordedAt: "2026-12-24T18:45:02+09:00", laterRun: "2026-12-25", lastFailedDay: { date: "2026-12-24", reason: "行情落后 2 个交易日" }, firstRead: { conditions } } } });
     expect(await screen.findByText(shown)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "查看条件" })).toHaveAttribute("href", "/governance");
+    expect(screen.getByRole("link", { name: "查看条件" })).toHaveAttribute("href", "/governance#first-read");
     const panel = screen.getByRole("region", { name: "盲测" });
     expect(panel).toHaveTextContent("盲测截至 12-24 17:45"); // the registry of the evening before is not today's state
     expect(panel).toHaveTextContent("2026-12-24 不算正常日，当时行情落后 2 个交易日。 2026-12-25 的运行在这之后，还没有登记。");

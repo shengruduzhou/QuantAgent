@@ -65,6 +65,8 @@ def test_every_deviation_in_the_ledger_has_plain_words(real) -> None:
     assert [row["id"] for row in real["deviations"]] == written and len(written) >= 9
     plain = json.loads((ROOT / REGISTER).read_text(encoding="utf-8"))["deviations"]
     assert [row["id"] for row in plain] == written
+    from services.quant_api.services.governance import CONDITIONS
+    assert {row["blocks"] for row in plain if "blocks" in row} <= {condition.id for condition in CONDITIONS}
     assert not [row for row in real["deviations"] if re.search(r"Cycle|HISTORY|\bS[1-4]\b|F\d|项目所有者", row["title"] + row["note"])]
 
 

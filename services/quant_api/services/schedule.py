@@ -64,6 +64,11 @@ class ScheduleService:
                 "tracePath": f"runtime/{job.trace.as_posix()}"}
 
 
+def next_start(job_id: str, now: datetime) -> datetime:
+    """When a job starts next, Beijing time."""
+    return _neighbour(next(job.at for job in JOBS if job.id == job_id), now.astimezone(BEIJING), 1)
+
+
 def _neighbour(at: time, now: datetime, step: int) -> datetime:
     """The last start up to now (step -1) or the next one after it (step 1), weekdays only."""
     start = datetime.combine(now.date(), at, BEIJING)

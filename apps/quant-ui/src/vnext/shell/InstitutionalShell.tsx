@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WarningCircle, X } from "@phosphor-icons/react";
 import type { JobSummary } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "../workspace/useWorkspaceStore";
 import { EntityCommandPalette } from "./EntityCommandPalette";
 import { GlobalCommandBar } from "./GlobalCommandBar";
 import { ModuleRail } from "./ModuleRail";
+import { useAnchor } from "./useAnchor";
 import { useDialog } from "./useDialog";
 import { OperationsDock } from "./OperationsDock";
 import { WorkspaceRoutes } from "./WorkspaceRoutes";
@@ -37,6 +38,8 @@ export function InstitutionalShell(): JSX.Element {
   const railExpanded = phone ? drawer : workspace.state.railExpanded;
   const toggleRail = (): void => (phone ? setDrawer(!drawer) : workspace.toggleRail());
   const rail = useDialog<HTMLDivElement>(phone && drawer, () => setDrawer(false));
+  const pane = useRef<HTMLElement>(null);
+  useAnchor(pane);
   const activeModule = moduleForVNextPath(workspace.activeTab?.path ?? "/");
   const openCommand = useCallback(() => setCommandOpen(true), []);
   const pageName = workspace.activeTab?.title;
@@ -109,7 +112,7 @@ export function InstitutionalShell(): JSX.Element {
         {jobs.isError ? (
           <div className="vnext-api-banner" role="alert"><WarningCircle size={16} /><span>{t("API 未连接，页面上的状态都是未知。先确认服务在运行（scripts/run_quant_ui.sh），再刷新。")}</span></div>
         ) : null}
-        <section id="workspace" className="vnext-workspace-pane primary" tabIndex={0} aria-label={t("{0} 主工作区", workspace.activeTab.title)}>
+        <section ref={pane} id="workspace" className="vnext-workspace-pane primary" tabIndex={0} aria-label={t("{0} 主工作区", workspace.activeTab.title)}>
           <WorkspaceRoutes location={workspace.activeTab.path} />
         </section>
         {workspace.splitTab && workspace.state.split ? (

@@ -32,7 +32,13 @@ export interface ResearchQuestion {
   backtestId: string | null;
 }
 
-export interface Deviation { id: string; title: string; note: string }
+export interface Deviation {
+  id: string;
+  title: string;
+  note: string;
+  /** The condition of the first read that cannot hold until this is settled. */
+  blocks?: string;
+}
 
 /** A part the server could not read is null; that is not "none". */
 export interface Register {

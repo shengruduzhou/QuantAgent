@@ -12,7 +12,10 @@ import pytest
 
 from services.quant_api.config import ApiSettings
 from services.quant_api.adapters.utils import in_words
-from services.quant_api.services.governance import CONDITIONS, GovernanceService, PerformanceLeakError, _failed_day
+from services.quant_api.adapters.pipeline_runs import PipelineRunReader
+from services.quant_api.services.governance import _DAY_REASONS, _DAY_TRACES, CONDITIONS, GovernanceService, PerformanceLeakError, _failed_day
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _registry(settings: ApiSettings, **changes) -> None:
@@ -145,7 +148,7 @@ def test_a_health_record_without_the_conditions_is_not_a_missing_record(quant_ui
     _health(quant_ui_settings)
     service = GovernanceService(quant_ui_settings, _Panel())
     state = {row["id"]: (row["state"], row["value"]) for row in service.status(NOW)["blindTest"]["firstRead"]["conditions"]}
-    assert state["frozen"] == ("unknown", "当前的健康记录里没有这一项")
+    assert state["frozen"] == ("unknown", "健康检查还没有核对过这一项")
     # what the service measures itself is still stated: enough days are not complete days
     assert state["sessions"] == ("met", "有 151 个，要求 120 个")
     assert state["panel"] == ("unmet", "2026-12-22 运行时还不完整")
@@ -153,6 +156,32 @@ def test_a_health_record_without_the_conditions_is_not_a_missing_record(quant_ui
     assert state["access"] == ("met", "截至 2026-12-22 登记了 0 次")
     overdue = service.status(datetime(2026, 12, 24, tzinfo=timezone.utc))["blindTest"]["firstRead"]["conditions"]
     assert {row["value"] for row in overdue if row["state"] == "unknown"} == {"健康检查没有按时更新"}
+
+
+def test_an_open_condition_says_who_goes_on_and_when_it_will_be_known(quant_ui_settings) -> None:
+    """Six conditions only said that the record does not hold them: not who looks at them, nor when."""
+    _registry(quant_ui_settings)
+    _run(quant_ui_settings, "2026-12-25", panel="INCOMPLETE")
+    _health(quant_ui_settings, generated_at="2026-12-25T18:30:00+09:00", stale_after="2026-12-28T19:00:00+09:00")
+    saturday = datetime(2026, 12, 26, 4, tzinfo=timezone.utc)
+    shown = GovernanceService(quant_ui_settings, _Panel()).status(saturday)["blindTest"]["firstRead"]
+    rows = {row["id"]: row for row in shown["conditions"]}
+    assert (rows["frozen"]["who"], rows["frozen"]["todo"]) == ("自动", "最早 2026-12-28 17:30（北京时间）核对。")
+    assert rows["panel"]["who"] == "Claude" and "由你" in rows["panel"]["todo"]
+    assert {(row["who"], row["todo"]) for row in rows.values() if row["state"] == "met"} == {(None, None)}
+    assert all(row["who"] and row["todo"] for row in rows.values() if row["state"] != "met")
+
+
+@pytest.mark.parametrize("refusals", [None, []])
+def test_what_the_register_knows_to_fail_is_not_unknown_and_not_met(quant_ui_settings, refusals) -> None:
+    """The page called S4 "unknown" and said further down that it cannot be computed."""
+    register = quant_ui_settings.project_root / "configs/register.json"
+    register.parent.mkdir(parents=True, exist_ok=True)
+    register.write_text((ROOT / "configs/register.json").read_text(encoding="utf-8"), encoding="utf-8")
+    _registry(quant_ui_settings)
+    _health(quant_ui_settings, first_read_refusals=refusals)
+    rows = {row["id"]: row for row in GovernanceService(quant_ui_settings).status(NOW)["blindTest"]["firstRead"]["conditions"]}
+    assert rows["s4_ready"]["state"] == "unmet" and rows["s4_ready"]["value"].endswith("还缺盈利能力数据（D-F9）")
 
 
 def test_the_registry_says_what_it_does_not_hold_yet(quant_ui_settings) -> None:
@@ -172,7 +201,7 @@ def test_the_registry_says_what_it_does_not_hold_yet(quant_ui_settings) -> None:
 
 
 def test_every_condition_of_the_first_read_has_words_here() -> None:
-    source = (Path(__file__).resolve().parents[2] / "scripts/fresh_blind_status.py").read_text(encoding="utf-8")
+    source = (ROOT / "scripts/fresh_blind_status.py").read_text(encoding="utf-8")
     check = next(node for node in ast.walk(ast.parse(source))
                  if isinstance(node, ast.FunctionDef) and node.name == "first_read_refusals")
     holds = next(node.value for node in ast.walk(check) if isinstance(node, ast.Assign)
@@ -199,8 +228,27 @@ def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:
     ({"trade_date": "2026-12-24", "valid_shadow_day": False,
       "invalid_reason": "data_status=FAILED;failed_job_count=2;order_status=BLOCKED_UPSTREAM;stale_panel_sessions_behind=2;missing_order_files"},
      {"date": "2026-12-24", "reason": "行情没有更新，没有下单，行情落后 2 个交易日"}),
-    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "sharpe=1.2"}, {"date": "2026-12-24", "reason": "原因没有归类"}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "failed_job_count=1"}, {"date": "2026-12-24", "reason": "有 1 步没有成功"}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": "sharpe=1.2"}, {"date": "2026-12-24", "reason": "登记的原因没有归类"}),
+    ({"trade_date": "2026-12-24", "valid_shadow_day": False, "invalid_reason": ""}, {"date": "2026-12-24", "reason": "登记没有写原因"}),
     ({"trade_date": "2026-12-24", "valid_shadow_day": True, "invalid_reason": ""}, None),
 ])
 def test_a_day_that_did_not_count_says_why(day, shown):
-    assert _failed_day([day]) == shown
+    assert _failed_day([day], []) == shown
+
+
+def test_a_day_with_one_failed_step_names_the_step(quant_ui_settings) -> None:
+    """12-25: "the cause was not classified" stood beside a card that named it."""
+    _run(quant_ui_settings, "2026-12-25", panel="INCOMPLETE")
+    runs = PipelineRunReader(quant_ui_settings.runtime_root / "paper/fresh_blind/daily").runs(datetime(2026, 12, 26, tzinfo=timezone.utc))
+    day = {"trade_date": "2026-12-25", "valid_shadow_day": False, "invalid_reason": "failed_job_count=1"}
+    assert _failed_day([day], runs) == {"date": "2026-12-25", "reason": "有 1 步没有成功：行情完整性"}
+
+
+def test_every_reason_the_registry_can_write_has_words_here() -> None:
+    source = (ROOT / "scripts/shadow_day_registry.py").read_text(encoding="utf-8")
+    written = [node.args[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute) and node.func.attr == "append" and getattr(node.func.value, "id", None) == "reasons"]
+    codes = ["".join(part.value if isinstance(part, ast.Constant) else "7" for part in getattr(node, "values", [node])) for node in written]
+    assert len(codes) >= 16
+    assert [code for code in [*codes, "schema_hash_drift(!=ab12)"] if in_words(code, (*_DAY_REASONS, *_DAY_TRACES))["text"] == code] == []

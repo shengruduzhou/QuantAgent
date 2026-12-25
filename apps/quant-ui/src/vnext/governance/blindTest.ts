@@ -3,8 +3,8 @@ import { t } from "../../i18n";
 
 export interface Unknown { status: "unknown"; reason: string; sourcePath: string }
 
-/** One registered condition of the first read, with what was measured. */
-export interface Condition { id: string; label: string; state: "met" | "unmet" | "unknown"; value: string | null; raw: string | null }
+/** One registered condition of the first read, with what was measured, and who does what next while it is open. */
+export interface Condition { id: string; label: string; state: "met" | "unmet" | "unknown"; value: string | null; who: string | null; todo: string | null; raw: string | null }
 
 export interface BlindTest {
   status: "ready";

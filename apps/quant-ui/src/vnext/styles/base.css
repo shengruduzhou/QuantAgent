@@ -34,7 +34,9 @@ button, a {
   transition: color var(--vnx-fast), background-color var(--vnx-fast), border-color var(--vnx-fast), opacity var(--vnx-fast);
 }
 
-.vnext-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+/* The last selector is the block a link has just brought the reader to (shell/useAnchor.ts). */
+.vnext-shell :is(button, a, input, select, textarea, [tabindex]):focus-visible,
+.vnext-shell section[tabindex="-1"]:focus {
   outline: 2px solid var(--vnx-primary);
   outline-offset: 1px;
 }

@@ -19,7 +19,7 @@ export function OpenDecisions(): JSX.Element {
   const register = useRegister();
   const open = register.data?.data.decisions?.open;
   return (
-    <section className="atlas-surface" aria-labelledby="decisions-title">
+    <section className="atlas-surface" id="decisions" aria-labelledby="decisions-title">
       <header className="atlas-surface-header"><h2 id="decisions-title">{t("等你决定")}</h2>{open?.length ? <small>{t("{0} 项，在和 Claude 的对话里答复", open.length)}</small> : null}</header>
       {open?.length ? (
         <ul className="ops-deadlines">
@@ -46,7 +46,7 @@ export function BlindTestBrief(): JSX.Element {
   const record = recordState(known?.ledgerChainValid);
   const missed = known ? whyNotCounted(known) : null;
   return (
-    <Panel id="blind" title={t("盲测")} note={known?.recordedAt ? t("截至 {0}", beijingTime(known.recordedAt)?.slice(5)) : null} link={["/governance", t("查看条件")]}>
+    <Panel id="blind" title={t("盲测")} note={known?.recordedAt ? t("截至 {0}", beijingTime(known.recordedAt)?.slice(5)) : null} link={["/governance#first-read", t("查看条件")]}>
       {known ? (
         <dl className="ops-figures" data-columns="2">
           <div><dt>{t("窗口内的交易日")}</dt><dd>{known.firstRead.sessions ?? t("未知")}{known.firstRead.requiredSessions ? <small>{t("揭盲要求 {0}，按这个数算", known.firstRead.requiredSessions)}</small> : null}</dd></div>

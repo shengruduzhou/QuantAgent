@@ -29,9 +29,9 @@ const EVIDENCE = {
     firstRead: {
       requiredSessions: 120, sessions: 151, since: "2026-05-19", checkedAt: "2026-12-25T13:08:58+09:00", sourcePath: "configs/preregistered_evals.json",
       conditions: [
-        { id: "sessions", label: "窗口里有足够的交易日", state: "met", value: "有 151 个，要求 120 个", raw: null },
-        { id: "frozen", label: "冻结的预测文件没有被改动", state: "unknown", value: "当前的健康记录里没有这一项", raw: null },
-        { id: "panel", label: "窗口内的行情和 ST 证据完整", state: "unmet", value: "最近一次运行时还不完整", raw: "the panel integrity of the last run is INCOMPLETE" },
+        { id: "sessions", label: "窗口里有足够的交易日", state: "met", value: "有 151 个，要求 120 个", who: null, todo: null, raw: null },
+        { id: "frozen", label: "冻结的预测文件没有被改动", state: "unknown", value: "健康检查还没有核对过这一项", who: "自动", todo: "最早 2026-12-28 17:30（北京时间）核对。", raw: null },
+        { id: "panel", label: "窗口内的行情和 ST 证据完整", state: "unmet", value: "最近一次运行时还不完整", who: "Claude", todo: "补齐行情和 ST 证据。", raw: "the panel integrity of the last run is INCOMPLETE" },
       ],
     },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
@@ -88,16 +88,19 @@ test("every condition of the first read is listed with its value, the open ones 
   const region = await screen.findByRole("region", { name: "揭盲的条件" });
   expect(region).toHaveTextContent("还不能揭盲：1 个条件没有满足，1 个不知道。");
   expect(within(region).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-    "没有满足窗口内的行情和 ST 证据完整最近一次运行时还不完整",
-    "不知道冻结的预测文件没有被改动当前的健康记录里没有这一项", // the record exists; the field does not
+    "没有满足窗口内的行情和 ST 证据完整最近一次运行时还不完整Claude：补齐行情和 ST 证据。", // who goes on, and with what
+    "不知道冻结的预测文件没有被改动健康检查还没有核对过这一项自动：最早 2026-12-28 17:30（北京时间）核对。", // the record exists; the field does not
     "已满足窗口里有足够的交易日有 151 个，要求 120 个",
   ]);
+  expect(region).toHaveTextContent("由这个版本运行后的第一次健康检查核对。现在不能预告结果。");
+  expect(region).toHaveTextContent("另有条件程序不核对：候选定义自冻结后没有变化"); // the thirteen are not all there is
   expect(within(region).getAllByRole("listitem")[0]).toHaveAttribute("title", "the panel integrity of the last run is INCOMPLETE");
   expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所和沪市没有带日期的 ST 证据");
   cleanup();
   const conditions = EVIDENCE.blindTest.firstRead.conditions.map((condition) => ({ ...condition, state: "met" as const }));
   show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, conditions } } });
   expect(await fact("揭盲")).toBe("文件能证明的条件都已满足。其余条件由人核对，揭盲之前先登记。");
+  expect(screen.queryByText(/现在不能预告结果/)).toBeNull();
 });
 
 test("deviations and settled questions are shown with their notes, or as unreadable", async () => {
