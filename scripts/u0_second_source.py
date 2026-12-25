@@ -5,7 +5,8 @@
   check [--part st,holes,bars,factors]   the measures and limits of the pre-registration -> check_<part>.json
   build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates
   panel --output P        a new version of the FRESH panel with the missing bars, the ST evidence and the limit flags
-  panel --apply           the same on the live panel; refused unless ENG_ST35 was accepted
+  panel --apply           the same on the live panel: only the two files registered in second_source.ACCEPTED, and only
+                          with the owner's decision in configs/second_source_apply.json (docs/OPERATIONS.md)
 
 The ST evidence comes from u0_st_sse_history.py (ENG_ST34, ENG_ST35); the ST check here is ENG_DATA34's, which failed.
 """
@@ -15,6 +16,7 @@ import argparse
 import json
 import multiprocessing
 import os
+import re
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -431,6 +433,28 @@ def require_accepted_files(root: Path) -> None:
             raise SystemExit(f"refused: {root / name} is not the accepted file: its sha256 is not {sha}")
 
 
+#: the owner's decision to apply the two files, in the checkout whose panel changes; written by the owner's word only
+DECISION = "configs/second_source_apply.json"
+
+
+def owner_decision(repo: Path) -> str:
+    """What the owner decided about the two accepted files, or a refusal (the pattern of D-F6 and D-F7).
+
+    The record holds ``registration``, ``enabled``, ``decision`` (who, on which date, what) and ``sha256``.
+    """
+    try:
+        record = json.loads((repo / DECISION).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = None
+    record = record if isinstance(record, dict) else {}
+    decision = record.get("decision")
+    if not (record.get("registration") == "ENG_ST35" and record.get("enabled") is True and record.get("sha256") == ss.ACCEPTED
+            and isinstance(decision, str) and re.search(r"20\d\d-\d\d-\d\d", decision)):
+        raise SystemExit(f"refused: {repo / DECISION} holds no dated decision of the project owner to apply the two accepted "
+                         "files (docs/OPERATIONS.md); without one only a rehearsal (--output) runs")
+    return decision
+
+
 def _accepted(root: Path, part: str) -> bool:
     path = root / f"check_{part}.json"
     return path.exists() and bool(json.loads(path.read_text())["accepted"])
@@ -546,13 +570,14 @@ def cmd_panel(args: argparse.Namespace) -> int:
     import repair_panel_holes as rh
 
     evidence_path = args.st_evidence or args.root / ss.EVIDENCE
-    live = cu.PANEL
+    live, repo, decided = cu.PANEL, args.repo_root or REPO, {}
     if args.apply:
         if args.st_evidence:
             raise SystemExit("refused: --st-evidence is for a rehearsal; the live panel takes only the accepted files")
         require_accepted_files(args.root)
         if not accepted_evidence(evidence_path):
             raise SystemExit("refused: the live panel takes only ST evidence whose check was accepted")
+        decided = {"decision": owner_decision(repo), "files": ss.ACCEPTED}
         if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)]):
             print("another writer of the panel is running; nothing changed")
             return 73
@@ -568,8 +593,8 @@ def cmd_panel(args: argparse.Namespace) -> int:
         gaps = rh.find_holes(panel, calendar)
         return gaps[gaps["classification"] == GAP_UNEXPLAINED]
     tail, changed, counts = new_panel(read_from(live, start), bars, load_historical_st_evidence(evidence_path), holes_of, differences)
-    repo = args.repo_root or REPO
-    report = {"panel": str(live), "panel_sha256": sha, "st_evidence": str(evidence_path), "before": _integrity(live, repo), "counts": counts}
+    report = {"panel": str(live), "panel_sha256": sha, "st_evidence": str(evidence_path), **decided, "before": _integrity(live, repo),
+              "counts": counts}
     target = live if args.apply else args.output
     if args.apply:                                                  # the old file stays under its own name
         backup = live.with_name(f"market_panel.pre_second_source_{sha[:12]}.parquet")

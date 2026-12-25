@@ -348,6 +348,33 @@ def test_apply_takes_no_file_of_another_content(live, name) -> None:
     live.refused("is missing")
 
 
+def test_apply_needs_the_owners_decision(live) -> None:
+    live.decision.unlink()
+    live.refused("decision")
+
+
+@pytest.mark.parametrize("change", [
+    {"enabled": False}, {"enabled": "true"}, {"decision": ""}, {"decision": "the owner said yes"}, {"decision": None},
+    {"registration": "D-F6"}, {"sha256": {}}, {"sha256": None},
+    {"sha256": {"missing_bars.parquet": "0" * 64, "st35/st_evidence_sse.parquet": "0" * 64}}])
+def test_a_record_that_is_no_yes_for_these_two_files_is_refused(live, change) -> None:
+    live.decide(**change)
+    live.refused("decision")
+
+
+@pytest.mark.parametrize("text", ["[]", "{", ""])
+def test_a_damaged_decision_is_refused(live, text) -> None:
+    live.decision.write_text(text)
+    live.refused("decision")
+
+
+def test_the_rehearsal_needs_no_decision_and_leaves_the_live_panel(live) -> None:
+    live.decision.unlink()
+    before = ss.sha256_file(live.panel)
+    assert live.run(apply=False) == 0
+    assert ss.sha256_file(live.panel) == before and len(pd.read_parquet(live.out)) == len(_panel()) + 1
+
+
 def test_the_registered_evidence_is_the_one_in_the_registration() -> None:
     text = (REPO / "docs/research/preregistrations/ENG_ST35_preregistration.md").read_text()
     assert ss.ACCEPTED["st35/st_evidence_sse.parquet"] in text
