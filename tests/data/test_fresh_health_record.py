@@ -389,6 +389,8 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         entry = json.dumps({"requested_window": window})
         assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
     assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
+    own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ}                 # a part of the read itself
+    assert refusals(log=harmless + json.dumps(own)) == []
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]

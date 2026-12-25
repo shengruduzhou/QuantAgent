@@ -25,9 +25,10 @@ Usage:
   AI_quant_venv/bin/python3 scripts/s4_batch_replay.py            # certify
   AI_quant_venv/bin/python3 scripts/s4_batch_replay.py --first-read NEW_FOLDER
       # S4's positions of the blinded window, for the main result and each
-      # second one. Once: refused until the guard of that period is lifted and
-      # fresh_blind_status.py has no objection, and from then on by its own
-      # record in the access log.
+      # second one, with the learned weights and what they were made from.
+      # Refused until the guard of that period is lifted and fresh_blind_status.py
+      # has no objection. Once; only a run that stopped before its positions were
+      # there may be repeated, in its folder, with the same code and inputs.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ import argparse
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -54,12 +56,16 @@ import dual_track_d1_integration as components  # noqa: E402
 import fresh_blind_daily as daily  # noqa: E402  (the inputs and rules of S1 to S3)
 import regime_weight_meta as rw  # noqa: E402  (frozen learner, imported as-is)
 
+from quantagent.data.ashare.st_sz_backup import wrong_rows  # noqa: E402
+from quantagent.data.manifest import hash_file  # noqa: E402
+
 TRACE = REPO / "runtime/reports/v89_closed_loop/wf_h008/exp023_regime_weight_meta/results.json"
 OUT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 BLIND = REPO / "runtime/paper/fresh_blind"
 #: the company figures of the frozen file, carried on to the last session (D-F9)
 QUALITY = REPO / "runtime/data/u0/quality/v1/fin_features.parquet"
 OLD_FLAGS = REPO / "runtime/archives/audits/cycle33/limit_flags/changes.csv"    # as stored before D-F5
+SUBSTITUTE_ST = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"      # every row ever published (D-F6)
 FLAGS = ["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
 REPORTS = {"03-31": "04-30", "06-30": "08-31", "09-30": "10-31"}     # end of a quarter -> last day for its reports
 MIN_COVERAGE = 0.95              # of the lowest in the folds
@@ -245,18 +251,22 @@ def current_scores() -> pd.DataFrame:
     return pd.read_parquet(daily.ROOT / "daily" / "sleeve_scores.parquet")
 
 
-def scores_before_d_f7() -> pd.DataFrame:
-    """The scores in effect on each session: the kept ones as far as they go, then the current ones. Of several
-    copies the earliest counts that is complete and carries no id of its inputs."""
+def kept_scores() -> Path:
+    """The scores before D-F7: of several copies the earliest that is complete and carries no id of its inputs."""
     for folder in sorted((daily.ROOT / "daily" / "scores_with_other_inputs").iterdir()):
         try:
             blend, kept = (pd.read_parquet(folder / name) for name in ("composite_forward.parquet", "sleeve_scores.parquet"))
         except (OSError, ValueError):
             continue
         if "inputs" not in blend and "inputs" not in kept:
-            now = current_scores()
-            return pd.concat([kept, now[now["trade_date"] > kept["trade_date"].max()]], ignore_index=True)
+            return folder / "sleeve_scores.parquet"
     raise ValueError("the scores before D-F7 are not kept")
+
+
+def scores_before_d_f7() -> pd.DataFrame:
+    """The scores in effect on each session: the kept ones as far as they go, then the current ones."""
+    kept, now = pd.read_parquet(kept_scores()), current_scores()
+    return pd.concat([kept, now[now["trade_date"] > kept["trade_date"].max()]], ignore_index=True)
 
 
 def flags_before_d_f5(flags: pd.DataFrame) -> pd.DataFrame:
@@ -305,7 +315,10 @@ def rule_check(scored: pd.DataFrame, flags: pd.DataFrame) -> dict:
 
 def results() -> dict[str, tuple]:
     """Scored names, flags and rule for the main result and for each registered second one, which changes one
-    thing (EXPERIMENT_LEDGER.md, D-F3, D-F5, D-F7). That of D-F6 needs no other positions."""
+    thing (EXPERIMENT_LEDGER.md, D-F3, D-F5, D-F7). That of D-F6 leaves out sessions and needs no other
+    positions, unless a substitute ST row was wrong: the state decides who can be chosen."""
+    if SUBSTITUTE_ST.exists() and len(wrong_rows(pd.read_parquet(SUBSTITUTE_ST))):
+        raise ValueError("a substitute ST row was wrong: the second result with the uncorrected rows (D-F6) has to be added here first")
     scored, flags = blinded_inputs()
     return {"main": (scored, flags, delisting_rule),
             "delisting_period_allowed": (scored, flags, None),
@@ -313,29 +326,50 @@ def results() -> dict[str, tuple]:
             "old_scores": (*blinded_inputs(scores_before_d_f7()), delisting_rule)}
 
 
-def first_read(out: Path) -> None:
+def made_from(last: pd.Timestamp) -> dict:
+    """The code and the inputs of the books: with one of them changed they would be other books."""
+    def git(*command: str) -> str:
+        return subprocess.run(["git", *command], cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
+    inputs = [REPO / item["path"] for name, item in archive_inventory().items() if name != "_code_inputs"]
+    return {"last_session": f"{last:%Y-%m-%d}", "commit": git("rev-parse", "HEAD"), "uncommitted": git("status", "--porcelain", "-uno"),
+            "sha256": {str(path): hash_file(path) for path in (*inputs, OLD_FLAGS, kept_scores())}}
+
+
+def first_read(folder: Path) -> None:
     """S4's positions of the blinded window, one file for each result. The learner needs returns of that period,
-    and of the used-up holdout before it, up to 11 sessions before each refit. So this runs once, at the
-    registered read: the record it leaves before it reads the first of them refuses the next run."""
+    and of the used-up holdout before it, up to 11 sessions before each refit. So this runs once, as a part of
+    the registered read, and leaves a record before it reads the first of them."""
     import fresh_blind_status as status
     from quantagent.backtest.quarantine import QuarantineWindow, check_window, log_access, violation_message
 
     wanted = results()
     end = wanted["main"][0]["trade_date"].max()
-    window = check_window(status.FRESH_START, end)
+    source, window = made_from(end), check_window(status.FRESH_START, end)
     refusals = [violation_message(status.FRESH_START, end, window)] if window else []
     refusals += status.first_read_refusals(date.today().isoformat())
+    if source["uncommitted"]:
+        refusals.append("the code has changes that are not committed")
+    tried = any(record.get("reason") == status.S4_READ for record in status.read_ledger(status.ACCESS_LOG))
+    if tried and ((folder / "positions").exists() or status._json(folder / "made_from.json") != source):
+        refusals.append("S4 has learned from this period before; only a run that stopped before its positions were there "
+                        "may be repeated, in its folder, with the same code and inputs")
     if refusals:
         raise SystemExit("REFUSED: " + "; ".join(refusals))
     for scored, flags, rule in wanted.values():
         positions(scored, flags, fixed_weights(**NO_TILT), rule)     # whatever can fail without a return fails now
-    out.mkdir(parents=True)                                          # refuses a folder that exists
-    log_access(QuarantineWindow(rw.QUAR, end, "", ""), "registered first read: S4 learns its weights", rw.QUAR.date(), end.date(),
-               status.ACCESS_LOG)
-    refits = monthly_refits(learner(end))
-    for name, (scored, flags, rule) in wanted.items():
-        positions(scored, flags, refits, rule).to_parquet(out / f"{name}.parquet")
-    print(f"positions of S4 to {end:%Y-%m-%d}: {out}")
+    if not tried:
+        folder.mkdir(parents=True)                                   # refuses a folder that exists
+        (folder / "made_from.json").write_text(json.dumps(source, indent=1))
+    log_access(QuarantineWindow(rw.QUAR, end, "", ""), status.S4_READ, rw.QUAR.date(), end.date(), status.ACCESS_LOG)
+    refits, partial = monthly_refits(learner(end)), folder / "positions.partial"
+    books = {name: positions(scored, flags, refits, rule) for name, (scored, flags, rule) in wanted.items()}
+    learned = refits(sorted(wanted["main"][0]["trade_date"].unique()))
+    partial.mkdir(exist_ok=True)
+    for name, book in books.items():
+        book.to_parquet(partial / f"{name}.parquet")
+    (partial / "weights.json").write_text(json.dumps({f"{day:%Y-%m-%d}": learned[day] for day in learned}, indent=1, default=float))
+    partial.rename(folder / "positions")
+    print(f"positions of S4 to {end:%Y-%m-%d}: {folder / 'positions'}")
 
 
 def main() -> int:

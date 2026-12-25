@@ -119,11 +119,13 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
     scored = pd.MultiIndex.from_product([window, NAMES], names=["trade_date", "symbol"]).to_frame(index=False)
     scored = scored.assign(alpha_score=np.random.default_rng(1).normal(size=len(scored)), d1=0.0, quality=0.0, sector_rs=0.0)
     wanted = {name: 9.0 - i for i, name in enumerate(names)}                            # the first four are the best of every day
-    caps, log = [], tmp_path / "access.jsonl"
+    caps, log, source = [], tmp_path / "access.jsonl", {"uncommitted": "", "panel": "a"}
 
     def learner(cap=None):
-        assert len(log.read_text().splitlines()) == 1                                  # the record comes before the first return
+        assert len(log.read_text().splitlines()) == len(caps) + 1                      # the record comes before the first return
         caps.append(cap)
+        if len(caps) == 1:
+            raise MemoryError
         dates = pd.bdate_range("2026-01-01", window[-1])
         ic = pd.DataFrame(0.05, index=dates, columns=[*s4.rw.COMPONENTS, "mom"])
         return ic, pd.Series(0, index=dates), dates.to_numpy()
@@ -133,6 +135,7 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
         return (scored.assign(alpha_score=scored["symbol"].map(best).fillna(scored["alpha_score"])),
                 scored[["symbol", "trade_date"]].assign(is_limit_up=False))
     for name, value in {"blinded_inputs": blinded_inputs, "learner": learner, "scores_before_d_f7": lambda: "old",
+                        "made_from": lambda last: {**source, "last_session": f"{last.date()}"},
                         "flags_before_d_f5": lambda flags: flags.assign(is_limit_up=flags["symbol"] == names[1]),
                         "delisting_rule": lambda rows: (rows["symbol"] == names[0]).to_numpy()}.items():
         monkeypatch.setattr(s4, name, value)
@@ -145,21 +148,68 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
     with pytest.raises(SystemExit, match="REFUSED: too early"):
         s4.first_read(tmp_path / "out")
     monkeypatch.setattr(status, "first_read_refusals", lambda today: [])
+    source["uncommitted"] = " M scripts/s4_batch_replay.py"
+    with pytest.raises(SystemExit, match="REFUSED: the code has changes"):
+        s4.first_read(tmp_path / "out")
+    source["uncommitted"] = ""
     with monkeypatch.context() as broken, pytest.raises(ValueError, match="too old"):    # no record of a read that cannot be done
         broken.setattr(s4, "delisting_rule", lambda rows: (_ for _ in ()).throw(ValueError("notices too old")))
         s4.first_read(tmp_path / "out")
     assert caps == [] and not log.exists() and not (tmp_path / "out").exists()
 
-    monkeypatch.setattr(status, "first_read_refusals", lambda today: [
-        "read before"] if any(map(status._may_touch_fresh, status.read_ledger(log) if log.exists() else [])) else [])
+    with pytest.raises(MemoryError):
+        s4.first_read(tmp_path / "out")
+    for folder, panel in (("other", "a"), ("out", "b")):                               # after a stop: its folder, the same inputs
+        source["panel"] = panel
+        with pytest.raises(SystemExit, match="REFUSED: S4 has learned from this period before"):
+            s4.first_read(tmp_path / folder)
+    source["panel"] = "a"
     s4.first_read(tmp_path / "out")
-    held = {path.stem: set(pd.read_parquet(path).columns) & set(names) for path in (tmp_path / "out").iterdir()}
+    books = tmp_path / "out" / "positions"
+    held = {path.stem: set(pd.read_parquet(path).columns) & set(names) for path in books.glob("*.parquet")}
     assert held == {"main": set(names[1:]), "delisting_period_allowed": set(names),
                     "old_limit_flags": {names[2], names[3]}, "old_scores": {names[1], names[2]}}
-    record, = map(json.loads, log.read_text().splitlines())
-    assert caps == [window[-1]] and record["requested_window"] == ["2025-09-01", "2026-06-30"]
-    with pytest.raises(SystemExit, match="REFUSED: read before"):
-        s4.first_read(tmp_path / "again")
+    weights = json.loads((books / "weights.json").read_text())
+    assert list(weights) == [f"{day:%Y-%m-%d}" for day in window] and set(weights["2026-06-30"]) >= {"tau", "weights"}
+    assert json.loads((tmp_path / "out/made_from.json").read_text()) == {**source, "last_session": "2026-06-30"}
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert caps == [window[-1]] * 2 and {(r["reason"], *r["requested_window"]) for r in records} == {(status.S4_READ, "2025-09-01", "2026-06-30")}
+    for folder in ("out", "again"):
+        with pytest.raises(SystemExit, match="REFUSED: S4 has learned from this period before"):
+            s4.first_read(tmp_path / folder)
+
+
+def test_a_wrong_substitute_row_needs_its_own_result(s4, tmp_path, monkeypatch) -> None:
+    from quantagent.data.ashare import st_sz_backup as rule
+
+    monkeypatch.setattr(s4, "SUBSTITUTE_ST", tmp_path / "journal.parquet")
+    monkeypatch.setattr(s4, "blinded_inputs", lambda scores=None: ("scored", "flags"))
+    monkeypatch.setattr(s4, "flags_before_d_f5", lambda flags: flags)
+    monkeypatch.setattr(s4, "scores_before_d_f7", lambda: "old")
+    assert len(s4.results()) == 4
+    row = {"symbol": NAMES[0], "trade_date": DAYS[0], "registration": rule.REGISTRATION}
+    for state, stops in ((rule.UNCOMPARED, False), (rule.CONTRADICTED, True)):
+        pd.DataFrame([{**row, "quality_status": state}]).to_parquet(s4.SUBSTITUTE_ST)
+        if not stops:
+            assert len(s4.results()) == 4
+            continue
+        with pytest.raises(ValueError, match="D-F6"):
+            s4.results()
+
+
+def test_the_source_of_the_books_names_code_and_inputs(s4, tmp_path, monkeypatch) -> None:
+    for name in ("panel", "flags", "scores"):
+        (tmp_path / name).write_text(name)
+    monkeypatch.setattr(s4, "archive_inventory", lambda: {"p": {"path": "panel"}, "gone": {"path": "gone"}, "_code_inputs": {}})
+    monkeypatch.setattr(s4, "OLD_FLAGS", tmp_path / "flags")
+    monkeypatch.setattr(s4, "kept_scores", lambda: tmp_path / "scores")
+    before = s4.made_from(DAYS[-1])
+    assert before["last_session"] == "2023-12-29" and len(before["commit"]) == 40
+    assert [bool(digest) for digest in before["sha256"].values()] == [True, False, True, True]
+    for name in ("panel", "flags", "scores"):
+        (tmp_path / name).write_text("other")
+        now = s4.made_from(DAYS[-1])
+        assert now["sha256"][str(tmp_path / name)] != before["sha256"][str(tmp_path / name)]
 
 
 def test_the_scores_and_flags_from_before_the_corrections(s4, tmp_path, monkeypatch) -> None:

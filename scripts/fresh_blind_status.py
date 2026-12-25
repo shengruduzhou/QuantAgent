@@ -31,6 +31,9 @@ PREREG = REPO / "configs/preregistered_evals.json"
 FRESH_START = "2026-05-19"
 FIRST_READ = "2026-11-11"       # registered on 2026-07-13; a recomputed date may only be later
 S4_CUTOFFS = 26                 # refit dates in the frozen EXP-023 trace
+#: What S4's learner logs before it reads the period (s4_batch_replay.py --first-read). That is a part of
+#: the registered read, not an access before it; the program itself allows it once.
+S4_READ = "registered first read: S4 learns its weights"
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:
@@ -113,7 +116,8 @@ def first_read_refusals(today: str) -> list[str]:
         changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
     except (AttributeError, KeyError, TypeError):
         sleeves, changed = (), []
-    looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
+    looked = sum(_may_touch_fresh(r) for r in read_ledger(ACCESS_LOG)
+                 if r.get("reason") != S4_READ) if ACCESS_LOG.exists() else "unknown"
     holds = {
         f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and FIRST_READ <= first <= today,
         f"the panel holds {sessions} of {needed} sessions since {FRESH_START}": sessions >= needed,
