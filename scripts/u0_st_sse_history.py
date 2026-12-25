@@ -272,7 +272,6 @@ def cmd_notice(args: argparse.Namespace) -> int:
     import io
     import time
 
-    import pypdf
     import requests
     import u0_st_announcements as st30
 
@@ -284,8 +283,11 @@ def cmd_notice(args: argparse.Namespace) -> int:
         time.sleep(CNINFO_GAP)
         answer = requests.get(st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
         answer.raise_for_status()
-        text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(answer.content)).pages[:6]) \
-            if answer.content[:4] == b"%PDF" else st30._html_text(answer.content)
+        if answer.content[:4] == b"%PDF":
+            import pypdf
+            text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(answer.content)).pages[:6])
+        else:
+            text = st30._html_text(answer.content)
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(re.sub(r"\s+", " ", text))
     print(cache.read_text()[:args.chars])
