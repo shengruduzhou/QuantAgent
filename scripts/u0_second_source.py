@@ -3,11 +3,11 @@
 
   fetch --allow-network   the four pinned collections, sha256 verified, unpacked under <u0>/second_source
   check [--part st,holes,bars,factors]   the measures and limits of the pre-registration -> check_<part>.json
-  build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates, ST evidence
+  build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates
   panel --output P        a new version of the FRESH panel with the missing bars, the ST evidence and the limit flags
-  panel --apply           the same on the live panel; refused unless the ST check was accepted
+  panel --apply           the same on the live panel; refused unless ENG_ST34 was accepted
 
-build --candidate also writes a refused ST table, under a name that says so, for a rehearsal with --st-evidence.
+The ST evidence comes from u0_st_sse_history.py (ENG_ST34); the ST check here is ENG_DATA34's, which failed.
 """
 from __future__ import annotations
 
@@ -398,15 +398,25 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 # --- build --------------------------------------------------------------------------------------------------------------
 
-def _publish(root: Path, name: str, frame: pd.DataFrame, **facts) -> None:
+def _publish(root: Path, name: str, frame: pd.DataFrame, study: str = "ENG_DATA34", **facts) -> None:
     path = root / f"{name}.parquet"
     tmp = path.with_suffix(".tmp")
     frame.to_parquet(tmp, index=False)
     tmp.replace(path)
     record = {"dataset": name, "generated_at": _now(), "rows": len(frame), "sha256": ss.sha256_file(path),
-              "preregistration": "docs/research/preregistrations/ENG_DATA34_preregistration.md", **facts}
+              "preregistration": f"docs/research/preregistrations/{study}_preregistration.md", **facts}
     (root / f"{name}.manifest.json").write_text(json.dumps(record, indent=1, default=str, ensure_ascii=False))
     print(name, len(frame), record["sha256"][:16], flush=True)
+
+
+def accepted_evidence(path: Path) -> bool:
+    """The file is the one that was built from an accepted ENG_ST34 check, and that check still says so."""
+    check, manifest = path.with_name("check.json"), path.with_name(f"{path.stem}.manifest.json")
+    if not (path.exists() and check.exists() and manifest.exists()):
+        return False
+    record = json.loads(manifest.read_text())
+    return (json.loads(check.read_text())["accepted"] is True and record["accepted"] is True
+            and record["check_sha256"] == ss.sha256_file(check) and record["sha256"] == ss.sha256_file(path))
 
 
 def _accepted(root: Path, part: str) -> bool:
@@ -416,8 +426,6 @@ def _accepted(root: Path, part: str) -> bool:
 
 def cmd_build(args: argparse.Namespace) -> int:
     from quantagent.data.ashare.contracts import SourceBoundary
-    from quantagent.data.ashare.st_forward import rows_to_intervals
-    import u0_st_announcements as st30
 
     root, retrieved = args.root, _now()
     if _accepted(root, "holes"):
@@ -445,17 +453,6 @@ def cmd_build(args: argparse.Namespace) -> int:
             source="CryUshio/ashare-market-base (baostock)", source_endpoint=ss.FILES["cry/adj_factor.parquet"].url,
             retrieved_at=retrieved, available_at=steps["ex_date"], quality_status="OK"),
             note="ex-dates on which both sources agree; those of one source only are in later_ex_dates.parquet")
-    accepted = _accepted(root, "st")
-    if not (accepted or args.candidate):
-        print("ST evidence: the check was not accepted, nothing written")
-        return 0
-    calendar = st30._calendar()
-    rows = pd.read_parquet(root / "st_rows.SH.parquet")
-    evidence = rows_to_intervals(ss.close_gaps(rows, calendar), calendar, as_of=pd.Timestamp("2026-07-26"),
-                                 source="baostock flag (CryUshio) = Tushare stock_st (joshuaxql); differences by cninfo notice")
-    evidence = evidence.assign(evidence_id="ENG_DATA34" if accepted else "ENG_DATA34_NOT_ACCEPTED", retrieved_at=retrieved)
-    _publish(root, "st_evidence_sse" if accepted else "st_candidate_NOT_ACCEPTED", evidence, accepted=accepted,
-             unknown_rows=int(rows["state"].eq("UNKNOWN").sum()))
     return 0
 
 
@@ -536,10 +533,10 @@ def cmd_panel(args: argparse.Namespace) -> int:
     import backfill_fresh_trailing_symbols as bf
     import repair_panel_holes as rh
 
-    evidence_path = args.st_evidence or args.root / "st_evidence_sse.parquet"
+    evidence_path = args.st_evidence or args.root / "st34/st_evidence_sse.parquet"
     live = cu.PANEL
     if args.apply:
-        if args.st_evidence or not _accepted(args.root, "st"):
+        if args.st_evidence or not accepted_evidence(evidence_path):
             raise SystemExit("refused: the live panel takes only ST evidence whose check was accepted")
         if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)]):
             print("another writer of the panel is running; nothing changed")
@@ -581,9 +578,7 @@ def main() -> int:
     check = sub.add_parser("check")
     check.add_argument("--part", default=",".join(CHECKS))
     check.set_defaults(func=cmd_check)
-    build = sub.add_parser("build")
-    build.add_argument("--candidate", action="store_true", help="also write a refused ST table, for a rehearsal")
-    build.set_defaults(func=cmd_build)
+    sub.add_parser("build").set_defaults(func=cmd_build)
     panel = sub.add_parser("panel")
     panel.add_argument("--repo-root", type=Path, default=None, help="the checkout whose runtime/ holds the panel")
     panel.add_argument("--st-evidence", type=Path, default=None, help="another evidence table (rehearsal only)")

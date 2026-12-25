@@ -423,16 +423,23 @@ def reading_windows(spells: pd.DataFrame, still: pd.DataFrame, seed: int, spells
 def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) -> dict:
     """A3 and A3d. ``read``: ``id, kind, effective_date`` (kind INTO_ST, OUT_OF_ST, NONE or UNREADABLE).
 
-    A date read counts as the stock's first traded session on or after it.
+    A date read counts as the stock's first traded session on or after it. ``traded``: the table's rows with their state;
+    ``changes_the_table_lacks`` names the windows in which the reader found a change that the table does not have.
     """
     if set(read["id"]) != set(key["id"]) or not read["kind"].isin(["INTO_ST", "OUT_OF_ST", "NONE", "UNREADABLE"]).all():
         raise SecondSourceError("the readings are not one answer or more for every window")
     where = {s: g.sort_values().to_numpy() for s, g in traded.groupby("symbol")["trade_date"]}
+    states = {s: g.sort_values("trade_date")["state"].to_numpy() for s, g in traded.groupby("symbol")}
     exact, near, readable, calm_found = 0, 0, 0, 0
-    misses = []
+    misses, lacks = [], []
     for one in key.itertuples(index=False):
         own = read[read["id"].eq(one.id)]
         found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
+        for change in found.itertuples(index=False):
+            i = np.searchsorted(where[one.symbol], np.datetime64(pd.Timestamp(change.effective_date)))
+            wanted = (STATE_FALSE, STATE_TRUE) if change.kind == "INTO_ST" else (STATE_TRUE, STATE_FALSE)
+            if not (0 < i < len(where[one.symbol]) and tuple(states[one.symbol][i - 1:i + 1]) == wanted):
+                lacks.append(int(one.id))
         if one.kind == "NONE":
             calm_found += len(found) > 0
             continue
@@ -449,4 +456,5 @@ def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) 
             misses.append(int(one.id))
     ends = int(key["kind"].ne("NONE").sum())
     return {"ends": ends, "readable": readable, "exact": exact / max(readable, 1), "within_1": near / max(readable, 1),
-            "calm_windows": len(key) - ends, "calm_windows_with_a_change": int(calm_found), "missed_ids": misses}
+            "calm_windows": len(key) - ends, "calm_windows_with_a_change": int(calm_found), "missed_ids": misses,
+            "changes_the_table_lacks": lacks}

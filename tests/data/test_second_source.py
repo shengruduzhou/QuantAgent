@@ -256,3 +256,82 @@ def test_the_live_panel_takes_no_unaccepted_evidence(command, monkeypatch, tmp_p
     monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "panel", "--apply"])
     with pytest.raises(SystemExit, match="refused"):
         command.main()
+
+
+# --- ENG_ST34 ---
+
+def test_a_day_is_not_st_only_where_the_source_has_the_stock_that_day() -> None:
+    keys = pd.DataFrame({"symbol": "600001.SH", "trade_date": DAYS[:2]})
+    flags = ss.listed_flags(keys, keys.iloc[1:]).set_index("trade_date")["a"]
+    assert flags.tolist() == [False, True] and DAYS[2] not in flags.index
+
+
+def test_the_wordings_of_the_exchanges_list() -> None:
+    old, new = "ST、*ST和S证券连续三个交易日内收盘价格涨幅偏离值累计达到15%的证券", "ST、*ST证券连续三个交易日内收盘价格跌幅偏离值累计达到12%的证券"
+    said = ss.named_state(pd.Series(["600001.SH", "600182.SH", "600182.SH"] + ["600001.SH"] * 3),
+                          pd.Series([old, old, new, "非ST、*ST和S证券连续三个交易日内收盘价格涨幅偏离值累计达到20%的证券", "退市整理的证券",
+                                     "有价格涨跌幅限制的日收盘价格涨幅偏离值达到7%的前五只证券"]))
+    assert said.tolist() == ["TRUE", "", "TRUE", "FALSE", "FALSE", ""]
+
+
+def test_unknown_rows_count_neither_for_nor_against_a_source() -> None:
+    quality = ss.flag_quality(pd.Series(["TRUE", "TRUE", "FALSE", "UNKNOWN"]), np.array([True, False, True, True]))
+    assert quality == {"st_rows": 3, "precision": 0.5, "recall": 0.5, "wrong_rows": 2, "unknown_rows": 1}
+
+
+def _reading():
+    days = pd.bdate_range("2020-01-01", periods=300)
+    states = np.where((np.arange(300) >= 100) & (np.arange(300) < 200), "TRUE", "FALSE")
+    rows = pd.concat([pd.DataFrame({"symbol": s, "trade_date": days, "state": states}) for s in ("600001.SH", "600002.SH")])
+    rows = rows[~(rows["symbol"].eq("600002.SH") & rows["trade_date"].between(days[97], days[99]))]        # halted before its warning
+    spells = pd.DataFrame({"symbol": ["600001.SH", "600002.SH"], "start": days[100], "end": days[200]})
+    still = pd.DataFrame({"symbol": ["600001.SH"], "first": days[0], "last": days[99]})
+    listed, key = ss.reading_windows(spells, still, 35, 2, 1)
+    read = key[["id", "kind", "day"]].rename(columns={"day": "effective_date"})
+    return days, rows, listed, key, read
+
+
+def test_the_readers_list_does_not_tell_what_is_in_a_window() -> None:
+    _, _, listed, key, _ = _reading()
+    assert list(listed.columns) == ["id", "symbol", "first", "last"] and len(listed) == 5
+    held = key[key["kind"].ne("NONE")]
+    assert (held["day"].between(held["first"], held["last"])).all() and (held["day"] - held["first"]).nunique() > 1
+    assert key.loc[key["kind"].eq("NONE"), "last"].item() <= pd.bdate_range("2020-01-01", periods=300)[99]
+
+
+def test_a_date_inside_a_halt_counts_as_the_first_session_with_trade() -> None:
+    days, rows, _, key, read = _reading()
+    perfect = ss.score_readings(key, read, rows)
+    assert perfect["exact"] == 1.0 and perfect["ends"] == 4 and perfect["changes_the_table_lacks"] == []
+    halted = key["symbol"].eq("600002.SH") & key["kind"].eq("INTO_ST")
+    read.loc[halted.to_numpy(), "effective_date"] = days[98]
+    assert ss.score_readings(key, read, rows)["exact"] == 1.0
+    other = key["symbol"].eq("600001.SH") & key["kind"].eq("INTO_ST")
+    read.loc[other.to_numpy(), "effective_date"] = days[98]                       # two sessions too early, and it did trade
+    late = ss.score_readings(key, read, rows)
+    assert late["exact"] == 0.75 and late["within_1"] == 0.75 and late["missed_ids"] == key.loc[other, "id"].tolist()
+
+
+def test_a_change_the_table_lacks_and_a_missing_answer_are_seen() -> None:
+    days, rows, _, key, read = _reading()
+    calm = key["kind"].eq("NONE").to_numpy()
+    read.loc[calm, ["kind", "effective_date"]] = ["INTO_ST", days[50]]
+    score = ss.score_readings(key, read, rows)
+    assert score["calm_windows_with_a_change"] == 1 and score["changes_the_table_lacks"] == key.loc[calm, "id"].tolist()
+    with pytest.raises(ss.SecondSourceError, match="every window"):
+        ss.score_readings(key, read.iloc[1:], rows)
+
+
+def test_evidence_counts_only_with_the_check_it_was_built_from(command, tmp_path) -> None:
+    import json
+    path, check = tmp_path / "st_evidence_sse.parquet", tmp_path / "check.json"
+    path.write_bytes(b"rows")
+    check.write_text('{"accepted": true}')
+    manifest = {"accepted": True, "sha256": ss.sha256_file(path), "check_sha256": ss.sha256_file(check)}
+    path.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(manifest))
+    assert command.accepted_evidence(path)
+    path.write_bytes(b"other rows")
+    assert not command.accepted_evidence(path)
+    path.write_bytes(b"rows")
+    check.write_text('{"accepted": false}')
+    assert not command.accepted_evidence(path)

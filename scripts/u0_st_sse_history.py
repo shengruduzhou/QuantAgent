@@ -3,6 +3,8 @@
 
   check    the limits of the pre-registration -> <second_source>/st34/check.json, and the reader's list when it is drawn
   build    the evidence table, only if every limit holds (A3 read included); --candidate writes a refused one under its name
+  notices  a company's notices in a window (short names as printed, titles about warnings, halts, names): for the reader
+  notice   the text of one of them
 
 Inputs: the tables extracted from the pinned Baostock collection (<second_source>/zsm), Tushare's ST intervals, cninfo's
 notices, the exchange's list of unusual trading. The live panel is changed by u0_second_source.py panel, by the owner only.
@@ -144,11 +146,109 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build(args: argparse.Namespace) -> int:
+    from quantagent.data.ashare.st_forward import rows_to_intervals
+    import u0_st_announcements as st30
+
+    folder = args.root / "st34"
+    accepted = json.loads((folder / "check.json").read_text())["accepted"] is True
+    if not (accepted or args.candidate):
+        print("the check was not accepted: nothing written")
+        return 4
+    calendar, rows = st30._calendar(), pd.read_parquet(folder / "rows.SH.parquet")
+    evidence = rows_to_intervals(ss.close_gaps(rows, calendar), calendar, as_of=pd.Timestamp("2026-07-26"),
+                                 source="Baostock isST (zsm2245) = Tushare stock_st (joshuaxql); differences by cninfo notice")
+    evidence = evidence.assign(evidence_id="ENG_ST34" if accepted else "ENG_ST34_NOT_ACCEPTED", retrieved_at=base._now())
+    base._publish(folder, "st_evidence_sse" if accepted else "st_candidate_NOT_ACCEPTED", evidence, study="ENG_ST34", accepted=accepted,
+                  check_sha256=ss.sha256_file(folder / "check.json"), rows_sha256=ss.sha256_file(folder / "rows.SH.parquet"),
+                  stocks=int(evidence["symbol"].nunique()), st_intervals=int(evidence["is_st"].sum()),
+                  unknown_traded_rows=int(rows["state"].eq("UNKNOWN").sum()))
+    return 0
+
+
+# --- the reader's two commands: cninfo only, no table of ours ------------------------------------------------------------
+
+ABOUT = "风险警示|特别处理|退市|终止上市|暂停上市|恢复上市|停牌|复牌|简称|更名|摘帽|撤销|ST"
+
+
+def _quiet_hours() -> None:
+    now = pd.Timestamp.now(tz="Asia/Tokyo")
+    if now.weekday() < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
+        raise SystemExit("cninfo is left to the daily job between 05:45 and 08:00 JST; try later")
+
+
+def cmd_notices(args: argparse.Namespace) -> int:
+    import u0_st_announcements as st30
+
+    cache = args.root / "st34/reader/cache" / f"{args.symbol}_{args.first}_{args.last}.json"
+    if not cache.exists():
+        _quiet_hours()
+        lists = (base.PIT / "_st_forward/cninfo_stock_lists").glob("*")
+        orgs = {r["code"]: r["orgId"] for p in lists for r in json.loads(p.read_text(encoding="utf-8")).get("stockList", [])}
+        rows, page, total = [], 1, None
+        while total is None or len(rows) < total:
+            answer = st30._post({"pageNum": str(page), "pageSize": str(st30.PAGE_SIZE), "column": "szse", "tabName": "fulltext",
+                                 "stock": f"{args.symbol[:6]},{orgs[args.symbol[:6]]}", "seDate": f"{args.first}~{args.last}"}, 0.4)
+            total, got = int(answer.get("totalAnnouncement") or 0), answer.get("announcements") or []
+            rows, page = rows + got, page + 1
+            if not got and len(rows) < total:
+                raise SystemExit(f"cninfo returned {len(rows)} of {total} notices; run again")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(rows, ensure_ascii=False))
+    rows = pd.DataFrame(json.loads(cache.read_text()), columns=["announcementTime", "secName", "announcementId", "announcementTitle", "adjunctUrl"])
+    rows["day"] = pd.to_datetime(rows["announcementTime"], unit="ms", utc=True).dt.tz_convert("Asia/Shanghai").dt.strftime("%Y-%m-%d")
+    rows = rows.sort_values(["day", "announcementId"]).reset_index(drop=True)
+    print(f"{args.symbol} {args.first}..{args.last}: {len(rows)} notices; short name printed on them:")
+    for _, run in rows.groupby((rows["secName"] != rows["secName"].shift()).cumsum()):
+        print(f"  {run['day'].iloc[0]}..{run['day'].iloc[-1]}  {run['secName'].iloc[0]}  ({len(run)})")
+    about = rows if args.all else rows[rows["announcementTitle"].str.contains(ABOUT)]
+    for r in about.itertuples():
+        print(f"{r.day}  {r.adjunctUrl}  {r.secName}  {r.announcementTitle[:80]}")
+    return 0
+
+
+def cmd_notice(args: argparse.Namespace) -> int:
+    import io
+    import re
+    import time
+
+    import pypdf
+    import requests
+    import u0_st_announcements as st30
+
+    if not re.fullmatch(r"finalpage/[0-9-]+/[0-9A-Za-z]+\.(PDF|pdf|html|htm|HTML|js)", args.url):
+        raise SystemExit("not the address of a notice as `notices` prints it")
+    cache = args.root / "st34/reader/cache" / (args.url.replace("/", "_") + ".txt")
+    if not cache.exists():
+        _quiet_hours()
+        time.sleep(0.4)
+        answer = requests.get(st30.STATIC_URL + args.url, headers={"User-Agent": st30.HEADERS["User-Agent"]}, timeout=60)
+        answer.raise_for_status()
+        text = "\n".join(p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(answer.content)).pages[:6]) \
+            if answer.content[:4] == b"%PDF" else st30._html_text(answer.content)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(re.sub(r"\s+", " ", text))
+    print(cache.read_text()[:args.chars])
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=base.U0 / "second_source")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check").set_defaults(func=cmd_check)
+    build = sub.add_parser("build")
+    build.add_argument("--candidate", action="store_true", help="also write a refused table, for a rehearsal")
+    build.set_defaults(func=cmd_build)
+    notices = sub.add_parser("notices")
+    for name in ("symbol", "first", "last"):
+        notices.add_argument(name)
+    notices.add_argument("--all", action="store_true", help="every title, not only those about warnings, halts and names")
+    notices.set_defaults(func=cmd_notices)
+    notice = sub.add_parser("notice")
+    notice.add_argument("url")
+    notice.add_argument("--chars", type=int, default=2500)
+    notice.set_defaults(func=cmd_notice)
     args = parser.parse_args()
     return args.func(args)
 
