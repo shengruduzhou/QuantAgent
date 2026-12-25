@@ -1,9 +1,12 @@
 """ENG_DATA34: a second source is used only where two agree and every doubt stays UNKNOWN (made-up rows)."""
 from __future__ import annotations
 
+import argparse
+import fcntl
 import hashlib
 import importlib
 import io
+import json
 import sys
 import tarfile
 import zipfile
@@ -250,16 +253,149 @@ def test_a_missing_bar_without_dated_st_is_refused(command, tmp_path) -> None:
         command.new_panel(_panel(), bars, _evidence(tmp_path, ["600001.SH"]), None, None)
 
 
-@pytest.mark.parametrize("report", [None, '{"accepted": false}'])
-def test_the_live_panel_takes_no_unaccepted_evidence(command, monkeypatch, tmp_path, report) -> None:
-    if report:
-        (tmp_path / "check_st.json").write_text(report)
+# --- panel --apply on a made-up repository ---
+
+PANEL_CODE = ("catchup_panel_chunked", "backfill_fresh_trailing_symbols", "recompute_limit_flags", "repair_panel_holes")
+
+
+class Live:
+    """A checkout with a small panel, the two files registered as accepted, and the owner's decision."""
+
+    def __init__(self, command, monkeypatch, tmp_path) -> None:
+        self.command, self.monkeypatch = command, monkeypatch
+        self.repo, self.root, self.out = tmp_path / "repo", tmp_path / "second_source", tmp_path / "out/panel.parquet"
+        self.panel = self.repo / "runtime/data/v7/silver/market_panel/market_panel.parquet"
+        self.bars = self.root / "missing_bars.parquet"
+        self.evidence = self.root / "st35/st_evidence_sse.parquet"
+        self.decision = self.repo / "configs/second_source_apply.json"
+        for folder in (self.panel.parent, self.repo / "runtime/data/u0/pit", self.repo / "runtime/paper/fresh_blind",
+                       self.root / "st35", self.decision.parent):
+            folder.mkdir(parents=True)
+        days = pd.bdate_range("2026-06-01", periods=4)
+        _panel().assign(st_evidence_sha256="").to_parquet(self.panel, index=False)
+        (self.panel.parent / "limit_rule.json").write_text('{"rule": "half_up"}')
+        pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(self.repo / "runtime/data/u0/pit/trading_calendar.parquet")
+        pd.DataFrame([_bar("600002.SH", days[2], close=10.5)]).to_parquet(self.bars, index=False)
+        Path(_evidence(self.root / "st35", ["600001.SH", "600002.SH"]).source_path).rename(self.evidence)
+        self.day = days[2]
+        self.register()
+        monkeypatch.setattr(command, "_integrity", lambda *a: {})
+
+    def register(self) -> None:
+        """The files as they are now are the accepted ones: check, manifest, registered sha256, owner's decision."""
+        check = self.root / "st35/check.json"
+        check.write_text('{"accepted": true}')
+        self.evidence.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(
+            {"accepted": True, "sha256": ss.sha256_file(self.evidence), "check_sha256": ss.sha256_file(check)}))
+        self.accepted = {"missing_bars.parquet": ss.sha256_file(self.bars), "st35/st_evidence_sse.parquet": ss.sha256_file(self.evidence)}
+        self.monkeypatch.setattr(self.command.ss, "ACCEPTED", self.accepted, raising=False)
+        self.decide()
+
+    def decide(self, **change) -> None:
+        record = {"registration": "ENG_ST35", "enabled": True, "decision": "made up for a test, 2026-12-26: yes",
+                  "sha256": self.accepted, **change}
+        self.decision.write_text(json.dumps(record))
+
+    def run(self, *extra: str, apply: bool = True) -> int:
+        where = ["--apply"] if apply else ["--output", str(self.out)]
+        self.monkeypatch.setattr(sys, "argv", ["x", "--root", str(self.root), "panel", *where, "--repo-root", str(self.repo), *extra])
+        return self.command.main()
+
+    def refused(self, why: str, *extra: str) -> None:
+        before = ss.sha256_file(self.panel)
+        with pytest.raises(SystemExit, match=why):
+            self.run(*extra)
+        assert ss.sha256_file(self.panel) == before and [p.name for p in self.panel.parent.glob("*.parquet")] == ["market_panel.parquet"]
+
+
+@pytest.fixture()
+def live(command, monkeypatch, tmp_path):
+    for name in PANEL_CODE:                                   # their paths are rebound to the made-up checkout
+        sys.modules.pop(name, None)
+    yield Live(command, monkeypatch, tmp_path)
+    for name in PANEL_CODE:
+        sys.modules.pop(name, None)
+
+
+def test_without_any_file_the_live_panel_is_refused(command, monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path), "panel", "--apply"])
     with pytest.raises(SystemExit, match="refused"):
         command.main()
 
 
+def test_apply_writes_the_accepted_files(live) -> None:
+    assert live.run() == 0
+    out = pd.read_parquet(live.panel)
+    added = out[out["symbol"].eq("600002.SH") & out["trade_date"].eq(live.day)]
+    assert added["close"].tolist() == [10.5] and not out["is_st"].any()
+
+
+@pytest.mark.parametrize("name", ["bars", "evidence"])
+def test_apply_takes_no_file_of_another_content(live, name) -> None:
+    """The review's reproductions: bars no check ever saw, and a table that carries an accepted manifest."""
+    path = getattr(live, name)
+    frame = pd.read_parquet(path)
+    if name == "bars":
+        frame = frame.assign(open=99.0, high=99.0, low=99.0, close=99.0, volume=np.nan, amount=-1.0)
+    else:
+        frame = frame.assign(is_st=True)
+    frame.to_parquet(path, index=False)
+    check = live.root / "st35/check.json"
+    live.evidence.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(     # its own manifest agrees with it
+        {"accepted": True, "sha256": ss.sha256_file(live.evidence), "check_sha256": ss.sha256_file(check)}))
+    live.refused("not the accepted file")
+    path.unlink()
+    live.refused("is missing")
+
+
+def test_the_registered_evidence_is_the_one_in_the_registration() -> None:
+    text = (REPO / "docs/research/preregistrations/ENG_ST35_preregistration.md").read_text()
+    assert ss.ACCEPTED["st35/st_evidence_sse.parquet"] in text
+    assert ss.ACCEPTED["missing_bars.parquet"].startswith("59c691073b8b851d") and len(ss.ACCEPTED) == 2
+
+
+def test_building_again_leaves_an_accepted_file_as_it_is(command, monkeypatch, tmp_path) -> None:
+    frame = pd.DataFrame({"x": [1]})
+    command._publish(tmp_path, "t", frame)
+    first = ss.sha256_file(tmp_path / "t.parquet")
+    monkeypatch.setattr(command.ss, "ACCEPTED", {"t.parquet": first})
+    command._publish(tmp_path, "t", pd.DataFrame({"x": [2]}))
+    assert ss.sha256_file(tmp_path / "t.parquet") == first
+    assert json.loads((tmp_path / "t.manifest.json").read_text())["sha256"] == first
+
+
 # --- ENG_ST34, ENG_ST35 ---
+
+@pytest.fixture()
+def history(command):
+    sys.modules.pop("u0_st_sse_history", None)
+    yield importlib.import_module("u0_st_sse_history")
+    sys.modules.pop("u0_st_sse_history", None)
+
+
+def _build(history, monkeypatch, root: Path, rows: pd.DataFrame, accepted: bool, registered: bool = True) -> int:
+    import u0_st_announcements as st30
+
+    folder = root / "st35"
+    folder.mkdir(parents=True)
+    rows.to_parquet(folder / "rows.SH.parquet", index=False)
+    (folder / "check.json").write_text(json.dumps({"accepted": accepted}))
+    monkeypatch.setattr(history, "TABLE", ss.sha256_file(folder / "rows.SH.parquet") if registered else "0" * 64)
+    monkeypatch.setattr(st30, "_calendar", lambda: CALENDAR)
+    return history.cmd_build(argparse.Namespace(root=root, candidate=False))
+
+
+def _halted_rows() -> pd.DataFrame:
+    """Out of ST until the third session, halted, in ST from the sixth."""
+    return pd.DataFrame({"symbol": "600001.SH", "trade_date": DAYS[[0, 1, 2, 5, 6]], "state": ["FALSE"] * 3 + ["TRUE"] * 2})
+
+
+@pytest.mark.parametrize("accepted, registered", [(False, True), (True, False)])
+def test_no_evidence_from_a_refused_check_or_another_table(history, monkeypatch, tmp_path, accepted, registered) -> None:
+    assert _build(history, monkeypatch, tmp_path, _halted_rows(), accepted, registered) == 4
+    assert not list((tmp_path / "st35").glob("st_evidence*"))
+
+
 
 def test_a_day_is_not_st_only_where_the_source_has_the_stock_that_day() -> None:
     keys = pd.DataFrame({"symbol": "600001.SH", "trade_date": DAYS[:2]})
@@ -412,7 +548,6 @@ def test_what_cannot_be_read_counts_against_the_whole_and_a_broken_answer_is_ref
 
 
 def test_evidence_counts_only_with_the_check_it_was_built_from(command, tmp_path) -> None:
-    import json
     path, check = tmp_path / "st_evidence_sse.parquet", tmp_path / "check.json"
     path.write_bytes(b"rows")
     check.write_text('{"accepted": true}')

@@ -400,6 +400,9 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def _publish(root: Path, name: str, frame: pd.DataFrame, study: str = "ENG_DATA34", **facts) -> None:
     path = root / f"{name}.parquet"
+    if path.exists() and ss.sha256_file(path) in ss.ACCEPTED.values():
+        print(name, "is an accepted file and stays as it is", flush=True)
+        return
     tmp = path.with_suffix(".tmp")
     frame.to_parquet(tmp, index=False)
     tmp.replace(path)
@@ -417,6 +420,15 @@ def accepted_evidence(path: Path) -> bool:
     record = json.loads(manifest.read_text())
     return (json.loads(check.read_text())["accepted"] is True and record["accepted"] is True
             and record["check_sha256"] == ss.sha256_file(check) and record["sha256"] == ss.sha256_file(path))
+
+
+def require_accepted_files(root: Path) -> None:
+    """Both files the live panel takes are there and are the registered ones; else refuse."""
+    for name, sha in ss.ACCEPTED.items():
+        if not (root / name).is_file():
+            raise SystemExit(f"refused: {root / name} is missing; the live panel takes only the accepted files")
+        if ss.sha256_file(root / name) != sha:
+            raise SystemExit(f"refused: {root / name} is not the accepted file: its sha256 is not {sha}")
 
 
 def _accepted(root: Path, part: str) -> bool:
@@ -533,10 +545,13 @@ def cmd_panel(args: argparse.Namespace) -> int:
     import backfill_fresh_trailing_symbols as bf
     import repair_panel_holes as rh
 
-    evidence_path = args.st_evidence or args.root / "st35/st_evidence_sse.parquet"
+    evidence_path = args.st_evidence or args.root / ss.EVIDENCE
     live = cu.PANEL
     if args.apply:
-        if args.st_evidence or not accepted_evidence(evidence_path):
+        if args.st_evidence:
+            raise SystemExit("refused: --st-evidence is for a rehearsal; the live panel takes only the accepted files")
+        require_accepted_files(args.root)
+        if not accepted_evidence(evidence_path):
             raise SystemExit("refused: the live panel takes only ST evidence whose check was accepted")
         if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)]):
             print("another writer of the panel is running; nothing changed")
@@ -546,7 +561,7 @@ def cmd_panel(args: argparse.Namespace) -> int:
     if cu.window_limit_rule() != cu.HALF_UP:
         raise SystemExit("the window's limit flags do not follow the half-up rule yet")
     sha, start = ss.sha256_file(live), cu.COHORT_START - pd.Timedelta(days=rh.CONTEXT_DAYS)
-    bars = pd.read_parquet(args.root / "missing_bars.parquet")
+    bars = pd.read_parquet(args.root / ss.BARS)
     calendar = pd.read_parquet(cu.CALENDAR)
 
     def holes_of(panel: pd.DataFrame) -> pd.DataFrame:

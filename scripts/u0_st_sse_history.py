@@ -197,6 +197,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     if not (accepted or args.candidate):
         print("the check was not accepted: nothing written")
         return 4
+    if ss.sha256_file(folder / "rows.SH.parquet") != TABLE:         # a `check` that stopped at its guard leaves such rows
+        print("rows.SH.parquet is not the table whose reading was registered: nothing written")
+        return 4
     calendar, rows = st30._calendar(), pd.read_parquet(folder / "rows.SH.parquet")
     evidence = rows_to_intervals(ss.close_gaps(rows, calendar), calendar, as_of=pd.Timestamp("2026-07-26"),
                                  source="Baostock isST (zsm2245) = Tushare stock_st (joshuaxql); differences by cninfo notice")

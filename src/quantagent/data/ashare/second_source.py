@@ -60,6 +60,14 @@ FILES: dict[str, Pinned] = {
         f"{HF}/joshuaxql/qlib_data/resolve/ee0fa6b2299cb5e927d2df491888c84f6c9c027a/cn_data.zip", 883089271,
         "50d6fbb35634eb858f0e665e4811cbcbdcaccfba1d1e0084e8b7227deae17757"),
 }
+#: The only files ``u0_second_source.py panel --apply`` takes, by their path below runtime/data/u0/second_source and their
+#: full sha256: the 255 bars that ENG_DATA34 (b) accepted and Shanghai's evidence that ENG_ST35 accepted. A file that is
+#: built again carries another time of retrieval, so another sha256: ``build`` leaves an accepted file as it is.
+BARS, EVIDENCE = "missing_bars.parquet", "st35/st_evidence_sse.parquet"
+ACCEPTED: dict[str, str] = {
+    BARS: "59c691073b8b851d033d0bc33790b83f25938f9a98463a58311e9574dcd29e4e",
+    EVIDENCE: "7fa0f9be88089e9593dc3653547fc9e098dd88f018050866d3f5408a9950070e",
+}
 #: ENG_ST34. Its card allows the owner's personal research only: never redistribute it. Four small tables are kept, not the file.
 BAOSTOCK_DB = Pinned(f"{HF}/zsm2245/quant_data/resolve/8f1cc2dd21975fb7c7aec92114026f0c5c5933ee/quant.duckdb", 4209520640,
                      "dbfa12e32a77c3f9f65c5b3e6be4933daf474bdfaa2b71c5a86b43e418d73f5c")
