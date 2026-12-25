@@ -225,7 +225,9 @@ def test_industries_use_the_current_classification_only(client, runtime):
     _panel(runtime, THREE_DAYS)
     path = runtime / market_day.INDUSTRY
     path.parent.mkdir(parents=True)
-    pd.DataFrame([("A.SZ", "SW2014:电子", "SW2014", pd.Timestamp("2021-07-30")), ("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT)],
+    pd.DataFrame([("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT),
+                  ("A.SZ", "SW2014:电子", "SW2014", pd.NaT), ("B.SZ", "SW2021:电子", "SW2021", pd.Timestamp("2023-07-03")),  # another system; left that industry
+                  ("C.SH", "SW2021:煤炭", "SW2021", pd.Timestamp("2024-07-01"))],
                  columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
     (path.parent / "manifest.json").write_text('{"end_date": "2025-08-29"}', encoding="utf-8")
     industries = client.get("/api/market/day").json()["data"]["industries"]

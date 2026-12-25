@@ -47,6 +47,16 @@ test("what is still wider scrolls: it fades on the right until the end, and the 
   expect(box).not.toHaveAttribute("data-more");
 });
 
+test("a closed table no longer watches its width", () => {
+  const watches = vi.spyOn(ResizeObserver.prototype, "observe");
+  const stops = vi.spyOn(ResizeObserver.prototype, "disconnect");
+  const { unmount } = show();
+  expect(watches).toHaveBeenCalled();
+  expect(stops).not.toHaveBeenCalled();
+  unmount();
+  expect(stops).toHaveBeenCalledOnce();
+});
+
 test("on a phone a row is a card, and a card can be chosen like a row", () => {
   laidOut(360);
   const onSelect = vi.fn();

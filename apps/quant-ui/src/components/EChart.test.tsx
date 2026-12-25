@@ -42,6 +42,24 @@ test("a chart without a time window is a picture: no slider, no keyboard stop, n
   expect(drawn.legend).toBeUndefined();
 });
 
+test("a chart is drawn again when a font arrives, and a closed one is not", () => {
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const stops = vi.spyOn(ResizeObserver.prototype, "disconnect");
+  try {
+    const { unmount } = render(<EChart option={{ series: [] }} ariaLabel="图" />);
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(chart.resize).toHaveBeenCalledOnce();
+    unmount();
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(chart.resize).toHaveBeenCalledOnce();
+    expect(stops).toHaveBeenCalledOnce();
+    expect(chart.dispose).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "fonts");
+  }
+});
+
 test("the window moves without rebuilding the chart, and returns after a rebuild", () => {
   const onMove = vi.fn();
   const option = { series: [] };

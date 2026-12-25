@@ -3,9 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { operationsHealth } from "../../test/operationsHealth";
+import { paperAccount } from "../../test/paperAccount";
 import { Feedback } from "../shell/Feedback";
-import { Schedule } from "./Cards";
+import { Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
 import { GoalInterval } from "./GoalInterval";
+import { KpiRow } from "./KpiRow";
 import { moved, readLayout, type PanelPlace } from "./layout";
 import { MarketToday } from "./MarketToday";
 import { VNextDashboard } from "./VNextDashboard";
@@ -90,6 +93,38 @@ test("a job that did not start is an alarm with its last run, one that started i
   expect(await state("已运行")).toHaveAttribute("data-tone", "neutral");
   expect((await state("不产生数据")).textContent).toBe("不产生数据"); // no time of a next start that would do nothing
   expect(screen.getByRole("link", { name: "等你决定是否删除" })).toHaveAttribute("href", "/#decisions");
+});
+
+test("what nobody measured is unknown on the start page, never 0 and never an empty bar", async () => {
+  const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
+  show(<><KpiRow operations={operations} show={vi.fn()} /><PaperCard /><Machine /></>, {
+    "/paper/account": paperAccount({}, { nav: null, drawdownFromPeak: null, reasons: { nav: "unpriceable_positions", drawdownFromPeak: "nav_unavailable" } }),
+    "/system/resources": { cpuPercent: null, memoryPercent: null, diskFreeBytes: null, diskTotalBytes: null, gpus: [] },
+  });
+  const paper = await screen.findByRole("region", { name: "纸面账户" });
+  await waitFor(() => expect(paper).toHaveTextContent("净值（元）未测量持仓2 只回撤 / 上限未测量 / 20%"));
+  const tiles = within(screen.getByRole("list", { name: "今天的六个数字" }));
+  expect(tiles.getByRole("link", { name: /^纸面账户净值/ })).toHaveTextContent("纸面账户净值（元）未知持仓 2 只");
+  expect(tiles.getByRole("link", { name: /^可用磁盘/ })).toHaveTextContent("可用磁盘未知没有读到显卡");
+  const machine = await screen.findByRole("region", { name: "本机负载" });
+  await waitFor(() => expect(machine).toHaveTextContent("处理器未知内存未知磁盘未知"));
+  expect(within(machine).queryByRole("meter")).toBeNull();
+});
+
+test("a measured load is a number and a bar", async () => {
+  show(<Machine />, { "/system/resources": { cpuPercent: 0, memoryPercent: 93, diskFreeBytes: 0, diskTotalBytes: null, gpus: [] } });
+  const meters = await screen.findAllByRole("meter");
+  expect(meters.map((meter) => [meter.getAttribute("aria-label"), meter.getAttribute("aria-valuenow"), meter.dataset.tone])).toEqual([["处理器", "0", undefined], ["内存", "93", "warning"]]);
+  expect(screen.getByRole("region", { name: "本机负载" })).toHaveTextContent("处理器0%内存93%磁盘剩 0");
+});
+
+test("a withdrawn run is withdrawn on the start page too, although its job succeeded", async () => {
+  const job = { id: "job_1", type: "strategy-pipeline", status: "succeeded", commandId: "run-full-real-training-v7", createdAt: "2026-06-01T00:00:00+00:00", outputPaths: [] };
+  show(<RecentRuns />, { "/jobs": [{ ...job, runId: "run_1", standing: "withdrawn" }, { ...job, id: "job_2", commandId: "search-factor-fusion" }] });
+  const row = async (name: string): Promise<HTMLElement> => (await screen.findByText(name)).closest("li") as HTMLElement;
+  expect(await row("策略全流程")).toHaveTextContent("作废");
+  expect(await row("策略全流程")).not.toHaveTextContent("完成");
+  expect(await row("因子融合搜索")).toHaveTextContent("完成");
 });
 
 test("the goal chart reads as one sentence", () => {

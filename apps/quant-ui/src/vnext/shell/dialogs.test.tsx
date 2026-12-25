@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { DisplayMenu } from "./DisplayMenu";
 import { EntityCommandPalette } from "./EntityCommandPalette";
 import { Feedback } from "./Feedback";
 
@@ -10,6 +11,7 @@ const answer = (data: unknown): void => { vi.stubGlobal("fetch", vi.fn(async () 
 beforeEach(() => answer([]));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -35,6 +37,23 @@ test("Tab stays inside an open dialog, and Escape gives the focus back to what o
   fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(opener).toHaveFocus();
+});
+
+test("a dialog or a menu listens to the keyboard and the mouse only while it is open", () => {
+  // The workstation stays open for days: one listener left behind by each opening adds up.
+  let listening = 0;
+  const { addEventListener, removeEventListener } = window;
+  const counted = (type: string): number => Number(["keydown", "pointerdown"].includes(type));
+  vi.spyOn(window, "addEventListener").mockImplementation((...given: Parameters<typeof addEventListener>) => { listening += counted(given[0]); addEventListener.apply(window, given); });
+  vi.spyOn(window, "removeEventListener").mockImplementation((...given: Parameters<typeof removeEventListener>) => { listening -= counted(given[0]); removeEventListener.apply(window, given); });
+  show(<><Feedback page="/paper" /><Palette /><DisplayMenu theme="day" density="compact" setTheme={vi.fn()} setDensity={vi.fn()} /></>);
+  const before = listening;
+  for (const name of ["写反馈", "找", "显示设置"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(listening, name).toBeGreaterThan(before);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(listening, name).toBe(before);
+  }
 });
 
 test("a search without a match says how stocks are found, and one letter is no search yet", async () => {

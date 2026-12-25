@@ -6,7 +6,7 @@ import importlib.util
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -206,22 +206,58 @@ def test_the_calendar_may_only_grow_at_its_end() -> None:
         assert why in pit.calendar_regression(old, table(*new))
 
 
-def _run_main(health, monkeypatch, integrity=()):
+def _run_main(health, monkeypatch, integrity=(), first_read=lambda today: [f"asked on {today}"], register=None):
     pd.DataFrame({"trade_date": [pd.Timestamp(date.today())]}).to_parquet(health.PANEL)
     health.CERT.write_text(json.dumps({"passes": True}))
     pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
         health.PIT / "trading_calendar.parquet")
     (health.PIT / "st_manifest_v2.json").write_text(json.dumps({"szse_register_as_of": str(date.today())}))
-    monkeypatch.setattr(health, "first_read_refusals", lambda today: [f"asked on {today}"])
+    monkeypatch.setattr(health, "first_read_refusals", first_read)
+    if register:
+        monkeypatch.setattr(health, "st_register_check", lambda: health.check("st_register", "x", **register))
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
     monkeypatch.setattr(health, "eod_snapshot_check", lambda: health.check("eod_snapshot", "x"))
     monkeypatch.setattr(health, "calendar_check", lambda today: (
-        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry"}))
+        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry", "date": "2099-12-31", "action": "x"}))
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
     code = health.main()
     return code, json.loads(health.HEALTH.read_text())
+
+
+@pytest.mark.parametrize(("said", "recorded"), [
+    ([], []), (["the first eligible date is unknown"], ["the first eligible date is unknown"]),
+    (OSError("the registry cannot be read"), None), (KeyError("first_read_eligibility"), None)])
+def test_conditions_that_could_not_be_worked_out_are_never_recorded_as_met(health, monkeypatch, said, recorded) -> None:
+    """An empty list says that nothing forbids opening the blinded test. A check that broke has not said that."""
+    from services.quant_api.adapters.pipeline_runs import read_healthcheck
+
+    def first_read(today):
+        if isinstance(said, Exception):
+            raise said
+        return said
+    _, record = _run_main(health, monkeypatch, first_read=first_read)
+    assert record["first_read_refusals"] == recorded
+    assert any(one["id"] == "daily_run_recent" for one in record["checks"]), "the other checks are recorded all the same"
+    shown = read_healthcheck(health.HEALTH, datetime.now(timezone.utc)).first_read_refusals
+    assert shown == (None if recorded is None else tuple(recorded))
+
+
+def test_a_crashed_healthcheck_records_no_condition_as_met(health, monkeypatch) -> None:
+    def collect(today):
+        raise OSError("the disk is gone")
+    monkeypatch.setattr(health, "collect", collect)
+    assert health.main() == 1
+    record = json.loads(health.HEALTH.read_text())
+    assert (record["overall"], record["first_read_refusals"]) == ("FAIL", None)
+
+
+def test_the_last_session_of_the_st_backup_is_recorded_as_a_deadline(health, monkeypatch) -> None:
+    _, record = _run_main(health, monkeypatch, register={"backup_ends": "2027-01-05"})
+    assert [(one["id"], one["date"]) for one in record["deadlines"] if one["id"] == "st_backup_ends"] == [("st_backup_ends", "2027-01-05")]
+    _, record = _run_main(health, monkeypatch, register={"last_read": "2026-12-23"})
+    assert [one["id"] for one in record["deadlines"]] == ["trading_calendar_expiry"]
 
 
 @pytest.mark.parametrize("damage", [

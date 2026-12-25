@@ -129,12 +129,13 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
   const beginResize = (event: React.PointerEvent<HTMLDivElement>): void => {
     event.currentTarget.setPointerCapture(event.pointerId);
     const move = (pointer: PointerEvent): void => setSize(window.innerHeight - pointer.clientY - 28);
+    const over = ["pointerup", "pointercancel"] as const; // a finger can also be taken away
     const end = (): void => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
+      over.forEach((type) => window.removeEventListener(type, end));
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end);
+    over.forEach((type) => window.addEventListener(type, end));
   };
 
   return (

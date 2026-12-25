@@ -116,8 +116,12 @@ export function CouncilCard(): JSX.Element {
   );
 }
 
+/** Without a reading there is no bar: an empty one is what 0 % looks like. */
 function Meter({ label, share, text }: { label: string; share: number | null; text: string }): JSX.Element {
-  return <li><span>{label}</span><i className="ops-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share * 100)} data-tone={share !== null && share > 0.9 ? "warning" : undefined}><i style={{ width: `${(share ?? 0) * 100}%` }} /></i><strong>{text}</strong></li>;
+  const bar = share === null ? <i /> : (
+    <i className="ops-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)} data-tone={share > 0.9 ? "warning" : undefined}><i style={{ width: `${share * 100}%` }} /></i>
+  );
+  return <li><span>{label}</span>{bar}<strong>{text}</strong></li>;
 }
 
 export function Machine(): JSX.Element {
