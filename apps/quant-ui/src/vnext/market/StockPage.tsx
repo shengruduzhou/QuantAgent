@@ -19,9 +19,26 @@ interface StockOverview {
   snapshot: Partial<Record<"lastPrice" | "changePercent" | "open" | "high" | "low" | "prevClose" | "volume" | "amount", number | null>>;
   valuation: Partial<Record<"peTtm" | "peMrq" | "pbMrq" | "psTtm" | "pcfTtm", number | null>>;
   bars: KlineBar[];
+  /** From the local daily panel only. Null: no dated evidence. */
+  flags?: { st: boolean | null; limit: "up" | "down" | "none" | null };
 }
 
 const ADJUSTMENT = { forward: t("前复权"), backward: t("后复权"), none: t("不复权") } as const;
+
+const LIMIT = { up: t("涨停"), down: t("跌停"), none: t("没有涨停或跌停") } as const;
+
+/** What the exchange said of the last bar this machine holds: whether it is an ST stock, and at a price limit. */
+function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Element {
+  if (!stock?.flags) return <p>{t("本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。")}</p>;
+  const { st, limit } = stock.flags;
+  return (
+    <>
+      <span className="atlas-chip" data-tone={st === false ? undefined : "warning"}>{st === null ? t("ST：没有带日期的证据") : st ? t("ST：是") : t("ST：否")}</span>
+      <span className="atlas-chip" data-market={limit === "none" ? undefined : limit}>{limit ? LIMIT[limit] : t("涨停或跌停：未知")}</span>
+      <small>{t("{0} 收盘", stock.asOf)}</small>
+    </>
+  );
+}
 
 function Facts({ title, note, rows }: { title: string; note?: string; rows: Array<[string, string]> }): JSX.Element {
   return (
@@ -36,17 +53,20 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   const path = `/market/stocks/${encodeURIComponent(symbol)}`;
   const live = useApi<StockOverview | null>(["market-overview", symbol], `${path}/overview`, { calendarDays: 420 }, { staleTime: 30_000 });
   const keyless = live.data?.issues?.some(({ code }) => code === "source_not_connected") ?? false;
-  const local = useApi<StockOverview | null>(["market-local", symbol], keyless ? `${path}/local` : null, undefined, { staleTime: 120_000 });
+  const local = useApi<StockOverview | null>(["market-local", symbol], `${path}/local`, undefined, { staleTime: 120_000 });
   const query = keyless ? local : live;
   const stock = query.data?.data;
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
   if (!stock) return <SourceState query={query} empty={t("{0} 没有返回行情。", symbol)} />;
   const { snapshot, valuation } = stock;
+  const day = chinaTime(stock.asOf)?.slice(0, 10);
+  const change = percentPoints(snapshot.changePercent);
   return (
     <>
+      <div className="stock-head"><h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>{local.isPending ? null : <Flags stock={local.data?.data} />}</div>
       {keyless ? <TruthNotice>{tx("本机的日行情，截至 {0}，不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。", stock.asOf, <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
-        { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: t("当日 {0}", percentPoints(snapshot.changePercent)) },
+        { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaTime(new Date().toISOString())?.slice(0, 10) ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
         { label: t("近 20 日"), value: formatPercent(history.return20), detail: t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20)) },
         { label: t("近 60 日"), value: formatPercent(history.return60), detail: t("最大回撤 {0}", formatPercent(history.maxDrawdown60)) },
         { label: t("近 120 日"), value: formatPercent(history.return120) },
@@ -55,11 +75,11 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
       ]} />
       <div className="atlas-split">
         <section className="atlas-surface" aria-labelledby="kline-title">
-          <header className="atlas-surface-header"><h2 id="kline-title">{t("{0}　{1}", stock.name ?? stock.symbol, stock.symbol)}</h2><small>{t("日线，{0}", ADJUSTMENT[stock.adjustment])}</small></header>
+          <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{ADJUSTMENT[stock.adjustment]}</small></header>
           <div className="atlas-surface-body">{stock.bars.length ? <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} /> : <StateView state="empty" title={t("没有历史日线")} detail={t("数据方没有返回这只股票的日线。")} />}</div>
         </section>
         <aside className="atlas-stack" aria-label={t("行情与估值")}>
-          <Facts title={t("当日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : chinaTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
+          <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : chinaTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
             [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
             [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量"), formatCompact(snapshot.volume)], [t("成交额"), formatCompact(snapshot.amount)],
           ]} />

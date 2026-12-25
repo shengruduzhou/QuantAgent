@@ -88,8 +88,6 @@
 .vnext-shell .ops-body { padding: 0 var(--vnx-space-4) var(--vnx-space-3); }
 .vnext-shell .ops-body:first-of-type { padding-top: var(--vnx-space-3); }
 .vnext-shell .ops-panel .ops-foot { padding: var(--vnx-space-2) var(--vnx-space-4) var(--vnx-space-3); color: var(--vnx-muted); font-size: var(--vnx-text-small); }
-.vnext-shell .ops-panel [data-market="up"] { color: var(--market-up); }
-.vnext-shell .ops-panel [data-market="down"] { color: var(--market-down); }
 
 .vnext-shell .ops-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--vnx-space-3); margin: 0; padding: var(--vnx-space-3) var(--vnx-space-4); }
 .vnext-shell .ops-figures[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }

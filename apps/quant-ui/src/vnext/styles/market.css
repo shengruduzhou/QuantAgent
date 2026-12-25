@@ -9,13 +9,16 @@
 .vnext-shell .market-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--vnx-space-3); }
 .vnext-shell .market-controls .atlas-field { min-width: 180px; }
 
+.vnext-shell .stock-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-3); }
+.vnext-shell .stock-head h2 { margin: 0; font-size: var(--vnx-text-title); }
+.vnext-shell .stock-head small { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; }
+.vnext-shell .stock-head h2 small { margin-left: var(--vnx-space-2); font-size: var(--vnx-text-body); font-variant-numeric: tabular-nums; }
+
 .vnext-shell .market-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-4); align-items: start; }
 .vnext-shell .market-columns .atlas-surface-header small { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .market-chart { width: 100%; height: 280px; }
 
 .vnext-shell .market-table { max-height: 420px; overflow: auto; }
-.vnext-shell .market-table td[data-market="up"] { color: var(--market-up); }
-.vnext-shell .market-table td[data-market="down"] { color: var(--market-down); }
 
 .vnext-shell .market-ranked-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-4); }
 .vnext-shell .market-ranked { margin: 0; padding: 0; list-style: none; }

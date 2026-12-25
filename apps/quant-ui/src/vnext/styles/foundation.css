@@ -152,6 +152,10 @@
   color: var(--vnx-muted);
 }
 
+/* A price or a price limit: red up, green down, nowhere else. The attribute counts twice, so that the colour of a cell gives way. */
+.vnext-shell [data-market="up"][data-market] { color: var(--market-up); }
+.vnext-shell [data-market="down"][data-market] { color: var(--market-down); }
+
 /* ------------------------------------------------------------------ grid */
 
 .vnext-shell .atlas-grid {

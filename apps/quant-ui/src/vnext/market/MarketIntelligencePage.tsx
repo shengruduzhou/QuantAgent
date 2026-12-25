@@ -25,7 +25,7 @@ export function MarketIntelligencePage(): JSX.Element {
   };
   return (
     <div className="page institutional-workbench market-page">
-      <WorkbenchHeader title={t("市场情报")} description={t("本机日行情和同花顺 Fuyao 的当日数据，只供研究，不构成交易指令。")} />
+      <WorkbenchHeader title={t("市场情报")} description={t("本机的日行情。连接同花顺之后，还有当日的榜单、板块、财务和基金。只供研究，不构成交易指令。")} />
       <SegmentedTabs label={t("市场视图")} items={[...VIEWS]} active={view} onChange={open} />
       {view === "pulse" ? <><MarketToday /><PulseView /></> : view === "sector" ? <SectorView /> : view === "financial" ? <FinancialView initialSymbol={params.get("symbol")?.toUpperCase() ?? "600519.SH"} /> : <FundView />}
     </div>

@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 import pyarrow.parquet as pq
+from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings
@@ -22,6 +23,7 @@ BARS = 320
 KNOWN_SHARE = 0.95
 _COLUMNS = ["symbol", "trade_date", "close", "amount", "is_limit_up", "is_limit_down"]
 _PRICES = ["open", "high", "low", "close", "volume", "amount"]
+_FLAGS = ["is_st", "is_st_provenance", "is_limit_up", "is_limit_down"]
 
 
 class MarketDayService:
@@ -54,9 +56,10 @@ class MarketDayService:
         return self._stocks.get(name)
 
     def stock(self, symbol: str) -> dict[str, Any] | None:
-        """One stock as the panel stores it: prices are not adjusted, so an ex-date shows as a gap."""
+        """One stock as the panel stores it: prices are not adjusted, so an ex-date shows as a gap.
+        ``flags`` is what the exchange said of the last bar; null where nothing dated says it."""
         try:
-            rows = pq.read_table(self.settings.runtime_root / PANEL, columns=["trade_date", *_PRICES],
+            rows = pq.read_table(self.settings.runtime_root / PANEL, columns=["trade_date", *_PRICES, *_FLAGS],
                                  filters=[("symbol", "==", symbol)]).to_pandas()
         except OSError:
             return None
@@ -66,7 +69,11 @@ class MarketDayService:
         bars = [{"datetime": row.trade_date.date().isoformat(), "symbol": symbol,
                  **{name: _number(getattr(row, name)) for name in _PRICES}} for row in rows.itertuples()]
         last, before = bars[-1], bars[-2]["close"] if len(bars) > 1 else None
+        said = rows.iloc[-1]
+        up, down = said["is_limit_up"], said["is_limit_down"]
         return {
+            "flags": {"st": bool(said["is_st"]) if said["is_st_provenance"] == DATED_ST_PROVENANCE else None,
+                      "limit": None if pd.isna(up) or pd.isna(down) else "up" if up else "down" if down else "none"},
             "symbol": symbol, "name": self.securities.name(symbol), "asOf": last["datetime"], "adjustment": "none",
             "snapshot": {"lastPrice": last["close"], "prevClose": before,
                          "changePercent": None if before is None else (last["close"] / before - 1) * 100,

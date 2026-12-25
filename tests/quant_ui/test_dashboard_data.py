@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from scripts import ui_feedback
+from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from services.quant_api.services import market_day, schedule
@@ -51,13 +52,14 @@ THREE_DAYS = [
 ]
 
 
-def _priced(runtime):
+def _priced(runtime, **last):
     rows = pd.DataFrame(
         [("A.SZ", "2026-05-18", 9.0), ("A.SZ", "2026-05-19", 10.0), ("A.SZ", "2026-05-20", 0.0), ("A.SZ", "2026-05-21", 11.0), ("B.SZ", "2026-05-21", 5.0)],
         columns=["symbol", "trade_date", "close"])
     rows["trade_date"] = pd.to_datetime(rows["trade_date"])
     for name in ("open", "high", "low", "volume", "amount"):
         rows[name] = rows["close"]
+    rows = rows.assign(is_st=False, is_st_provenance=DATED_ST_PROVENANCE, is_limit_up=0.0, is_limit_down=0.0).assign(**last)
     path = runtime / market_day.PANEL
     path.parent.mkdir(parents=True, exist_ok=True)
     rows.to_parquet(path, index=False)
@@ -72,6 +74,18 @@ def test_a_stock_has_a_chart_without_a_data_key(client, runtime):
     assert (stock["asOf"], stock["adjustment"], stock["snapshot"]["prevClose"]) == ("2026-05-21", "none", 10.0)
     assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
     assert client.get("/api/market/stocks/Z.SZ/local").json()["status"] == "empty"
+
+
+@pytest.mark.parametrize("last,flags", [
+    ({}, {"st": False, "limit": "none"}),
+    ({"is_st": True, "is_limit_up": 1.0}, {"st": True, "limit": "up"}),
+    ({"is_limit_down": 1.0}, {"st": False, "limit": "down"}),
+    ({"is_st": True, "is_st_provenance": "current_snapshot_broadcast"}, {"st": None, "limit": "none"}),  # today's list says nothing of that day
+    ({"is_limit_up": float("nan")}, {"st": False, "limit": None}),
+])
+def test_a_stock_carries_its_st_status_and_price_limit_only_where_dated(client, runtime, last, flags):
+    _priced(runtime, **last)
+    assert client.get("/api/market/stocks/A.SZ/local").json()["data"]["flags"] == flags
 
 
 def test_the_sessions_of_the_blinded_window_are_counted_in_the_panel(client, runtime):

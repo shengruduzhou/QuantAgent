@@ -355,7 +355,7 @@
  "已退市": "Delisted",
  "市值与换手率": "Market cap and turnover",
  "市场微观结构": "Market microstructure",
- "市场情报和个股图表的数据来源，没有它这两页是空的。": "Data source for market intelligence and stock charts; without it these two pages are empty.",
+ "市场情报和个股图表的实时数据来源。没有它，这两页只有本机的日行情，看不到实时价格、估值、板块概念、财务和基金。": "The live data behind Market intelligence and Stock chart. Without it the two pages hold only the daily prices on this machine: no live prices, valuation, sectors and concepts, financials or funds.",
  "带保留意见，交人工复核": "Has reservations; goes to manual review",
  "常见原因是可交易宇宙相对 Top-K 太小（选股压力不足或 Top-K 覆盖了整个宇宙）。扩大研究范围、降低 Top-K，或放宽单票/行业上限后重试。": "Usually the tradable universe is too small for the Top-K (too little to choose from, or the Top-K covers all of it). Widen the universe, lower the Top-K, or raise the limits per stock and industry, then run it again.",
  "年化收益": "Annualized return",

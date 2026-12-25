@@ -24,7 +24,7 @@ CONNECTIONS: tuple[ConnectionSpec, ...] = (
     ),
     ConnectionSpec(
         "hithink", "同花顺 Fuyao", ("HITHINK_FINANCE_API_KEY",),
-        "市场情报和个股图表的数据来源，没有它这两页是空的。",
+        "市场情报和个股图表的实时数据来源。没有它，这两页只有本机的日行情，看不到实时价格、估值、板块概念、财务和基金。",
     ),
     ConnectionSpec(
         "openai", "OpenAI", ("OPENAI_API_KEY",),

@@ -62,11 +62,12 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   open("?symbol=600519.SH", { "/market/stocks/": overview });
   const strip = await screen.findByLabelText("决策指标");
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
-  expect(within(strip).getByText("当日 -1.25%")).toBeInTheDocument();
+  expect(within(strip).getByText("12-23 涨跌 -1.25%")).toBeInTheDocument(); // the bar is not of today
   expect(within(strip).getByText("近 20 日").closest(".iw-metric")).toHaveTextContent("105.26%");
   expect(within(strip).getByText("近 60 日").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
-  expect(screen.getByText("日线，前复权")).toBeInTheDocument();
+  expect(screen.getByText("前复权")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "最近交易日行情" })).toBeInTheDocument();
   expect(screen.getByText("截至 2026-12-23 14:59")).toBeInTheDocument();
 });
 
@@ -88,4 +89,17 @@ test("without a vendor key the machine's own daily prices are drawn, and what th
   expect(screen.getByRole("link", { name: "填写同花顺密钥" })).toHaveAttribute("href", "/settings");
   expect(screen.queryByText("市盈率 TTM")).toBeNull();
   expect(screen.queryByText(REASON)).toBeNull();
+});
+
+test.each([
+  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘", null],
+  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘", "up"],
+  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘", "down"],
+  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘", null],
+  [undefined, "本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。", null],
+])("ST and price limit of the last local bar are said with its date, with or without a key: %#", async (flags, shown, market) => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags }, "600519.SH/overview": overview });
+  const head = (await screen.findByRole("heading", { name: "贵州茅台 600519.SH" })).parentElement!;
+  await vi.waitFor(() => expect(head).toHaveTextContent(`贵州茅台 600519.SH${shown}`));
+  expect(head.querySelector("[data-market]")?.getAttribute("data-market") ?? null).toBe(market);
 });
