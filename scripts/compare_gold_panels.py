@@ -30,6 +30,7 @@ sys.path[:0] = [str(REPO / "src"), str(REPO)]
 
 from quantagent.data.ashare import gold_bridge, panel_states  # noqa: E402
 from quantagent.data.ashare.st_announcements import merge_contiguous  # noqa: E402
+from quantagent.market_rules.ashare import half_up_cents  # noqa: E402
 from scripts import build_u0_full_universe_gold as builder  # noqa: E402
 
 KEYS = ["symbol", "trade_date"]
@@ -161,10 +162,12 @@ def explain_states(rows: pd.DataFrame, errata: set, report: Report) -> None:
     traded = rows["mask_no_trade"].eq(FALSE)
     changed = rows["mask_is_st"].ne(rows["mask_is_st_old"]) & traded
     report.add("T1-T3 ST of traded rows", rows[changed], rows["mask_is_st_old"][changed] + " to " + rows["mask_is_st"][changed])
-    # One tick, and the rounding of the reference and of the limit to whole cents.
-    move, tick = (rows["close"] / rows["reference"] - 1).abs(), 0.0206 / rows["reference"]
-    near_limit = np.logical_or.reduce([(move - band).abs() <= tick for band in (0.05, 0.10, 0.20)])
-    beyond = move > np.where(rows["mask_is_st"].eq(TRUE), 0.05, 0.10)
+    # In whole cents, as the builder counts: how far the close lies beyond each limit there is.
+    close, reference = half_up_cents(rows["close"]), half_up_cents(rows["reference"])
+    ticks = [np.maximum(close - half_up_cents(reference * (1 + band) / 100), half_up_cents(reference * (1 - band) / 100) - close)
+             for band in (0.05, 0.10, 0.20)]
+    near_limit = np.logical_or.reduce([np.abs(n) <= 1 for n in ticks])
+    beyond = np.where(rows["mask_is_st"].eq(TRUE), ticks[0], ticks[1]) > 0
     for side in ("mask_limit_up", "mask_limit_down"):
         report.add(f"T4 {side} of traded rows, old", rows[traded], rows[f"{side}_old"][traded])
         report.add(f"T4 {side} of traded rows, new", rows[traded], rows[side][traded])

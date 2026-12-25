@@ -266,3 +266,18 @@ def test_a_table_is_compared_with_its_own_shorter_version(built, store, tmp_path
     spoiled.to_parquet(tmp_path / "spoiled.parquet", index=False)
     got = compare.prefix(tmp_path / "spoiled.parquet", tmp_path / "cut/scoring_panel.parquet", "2025-03-31", [])
     assert got["differ"] == {"ret_1d": 1}
+
+
+def test_a_close_one_tick_from_the_limit_is_told_from_one_beyond_it():
+    from scripts import compare_gold_panels as compare
+
+    # 603885.SH 2024-09-26 closed a tick below its limit of 11.37, 300444.SZ 2017-08-01 two above its limit of 23.16.
+    rows = pd.DataFrame({
+        "symbol": ["603885.SH", "300444.SZ"], "trade_date": pd.to_datetime(["2024-09-26", "2017-08-01"]),
+        "close": [11.36, 23.18], "reference": [10.341, 21.054348], "ex_date": True, "sessions_since_listing": 900.0,
+        "mask_no_trade": "FALSE", **{f"mask_{s}{old}": v for old in ("", "_old") for s, v in (
+            ("is_st", "FALSE"), ("limit_up", "UNKNOWN"), ("limit_down", "UNKNOWN"))}})
+    report = compare.Report()
+    compare.explain_states(rows, set(), report)
+    assert [r["reason"] for r in report.rows["T4 mask_limit_up still unknown, listed"]] == [
+        "one tick from the limit on an ex-date", "close beyond every limit"]
