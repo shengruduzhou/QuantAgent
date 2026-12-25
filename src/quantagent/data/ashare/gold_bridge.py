@@ -960,7 +960,7 @@ def build_labels(
             "limit-up entries at t+1; pass allow_unmeasured_limit_up=True only if "
             "the limit state genuinely cannot be measured"
         )
-    result = panel.sort_values(["symbol", "trade_date"]).copy()
+    result = panel.sort_values(["symbol", "trade_date"])  # already a new frame
     grouped = result.groupby("symbol", sort=False)
 
     entry_price = grouped["close"].shift(-1)

@@ -544,10 +544,13 @@ def main() -> int:
         masked, [c for c in masked.columns if c.startswith("mask_")])
 
     print("[3/8] computing features ...", flush=True)
+    # Each table is given up as soon as the next one exists: together they pass 20 GB.
     featured = build_features(masked)
+    del masked
 
     print("[4/8] building delay-1 executable labels ...", flush=True)
     labelled, dropped = gold_bridge.build_labels(featured, horizons=HORIZONS)
+    del featured
 
     label_columns = [c for c in labelled.columns if c.startswith("forward_return_")]
     mask_columns = [c for c in labelled.columns if c.startswith("mask_")]
@@ -556,6 +559,7 @@ def main() -> int:
     # Rows with no usable features are structurally useless; dropping them here
     # keeps the dataset honest about what it can actually train on.
     dataset = labelled.dropna(subset=feature_columns, how="all").reset_index(drop=True)
+    del labelled
 
     print("[5/8] writing artifacts ...", flush=True)
     dataset.to_parquet(target / "dataset.parquet", index=False)
