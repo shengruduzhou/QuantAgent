@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from quantagent.factors.formula import parse
 from quantagent.portfolio.limited_selection import select
@@ -57,6 +59,23 @@ def as_rows(store: Store, book: dict[int, np.ndarray]) -> pd.DataFrame:
                          "symbol": store.symbols[np.concatenate(list(book.values()))], "alpha_score": 0.0})
 
 
+def not_bought(rows: pd.DataFrame, panel: Path) -> int:
+    """How many listed names the evaluator would leave out: no row that day, or a state in which it does not buy."""
+    states = [c for c in ("is_suspended", "is_st", "is_limit_up", "buy_excluded") if c in pq.read_schema(panel).names]
+    there = pd.read_parquet(panel, columns=["symbol", "trade_date", *states], filters=[("trade_date", "in", list(rows["trade_date"].unique()))])
+    found = rows[["symbol", "trade_date"]].merge(there, on=["symbol", "trade_date"], how="left")[states]
+    return int((found.isna() | found.eq(True)).any(axis=1).sum())
+
+
+def random_scores(shape: tuple[int, int], seed: int, kept: float = 0.96) -> np.ndarray:
+    """Scores that know nothing and change slowly from session to session, for a rehearsal."""
+    news, out = np.random.default_rng(seed).normal(size=shape), np.empty(shape)
+    out[:, 0] = news[:, 0]
+    for t in range(1, shape[1]):
+        out[:, t] = kept * out[:, t - 1] + (1 - kept ** 2) ** 0.5 * news[:, t]
+    return out
+
+
 def shape(store: Store, book: dict[int, np.ndarray]) -> dict[str, float]:
     """What GOVERNANCE R4 limits, at the signals: the largest industry and name, the fewest names, and the capacity: on
     each day the capital at which the least traded name takes a tenth of its mean turnover of 20 sessions; of these the
@@ -69,4 +88,4 @@ def shape(store: Store, book: dict[int, np.ndarray]) -> dict[str, float]:
     return {"industry": float(max(largest)), "name": 1 / min(sizes), "names": float(min(sizes)), "capacity": float(np.quantile(capacity, 0.1))}
 
 
-__all__ = ["NAMES", "as_rows", "betas", "eligible", "lists", "shape", "signal_days"]
+__all__ = ["NAMES", "as_rows", "betas", "eligible", "lists", "not_bought", "random_scores", "shape", "signal_days"]

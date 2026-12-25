@@ -43,6 +43,11 @@ class Engine:
     def at_signals(self, x: torch.Tensor) -> torch.Tensor:
         return x[:, self.first::self.every]
 
+    def forget(self) -> None:
+        """Give back the memory of the values kept for later formulas."""
+        self._cache.clear()
+        self._held = 0
+
     def signals(self, formula: Formula) -> torch.Tensor:
         """Stocks x signals; missing outside the universe."""
         x = self._value(formula, False).expand(self.universe.shape[0], -1)

@@ -9,6 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from quantagent.data.label_contract import GOLD_DELAY1, write_labels_parquet  # noqa: E402
 from quantagent.factors.fields import STATES, UNITS, Fields  # noqa: E402
 from quantagent.research import alpha_books as books  # noqa: E402
 from quantagent.research import alpha_steps as steps  # noqa: E402
@@ -21,9 +22,8 @@ def _sessions() -> pd.DatetimeIndex:
     return pd.DatetimeIndex(np.concatenate([pd.bdate_range(f"{y}-01-04", periods=A_YEAR) for y in range(2012, 2026)]))
 
 
-@pytest.fixture(scope="module")
-def store(tmp_path_factory) -> steps.Store:
-    g, sessions = np.random.default_rng(1), _sessions()
+def _market(g: np.random.Generator) -> Fields:
+    sessions = _sessions()
     shape = (STOCKS, len(sessions))
     values = {name: g.normal(size=(1, shape[1]) if name in STATES else shape).astype(np.float32) for name in UNITS}
     values["market_ret1"] = 0.01 * values["market_ret1"]
@@ -33,9 +33,15 @@ def store(tmp_path_factory) -> steps.Store:
     values["on_margin_list"] = np.ones(shape, np.float32)
     values["limit_up"] = (g.random(shape) < 0.01).astype(np.float32)
     symbols = pd.Index([f"{i:06d}.S{'HZ'[i % 2]}" for i in range(STOCKS)])
-    out = steps.Store(tmp_path_factory.mktemp("store"))
-    out.write(Fields(symbols, sessions, values, g.random(shape) < 0.97, np.tile(np.arange(STOCKS)[:, None] % 5, (1, shape[1])).astype(np.int16),
-                     tuple("abcde")))
+    return Fields(symbols, sessions, values, g.random(shape) < 0.97, np.tile(np.arange(STOCKS)[:, None] % 5, (1, shape[1])).astype(np.int16), tuple("abcde"))
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory) -> steps.Store:
+    g = np.random.default_rng(1)
+    market, out = _market(g), steps.Store(tmp_path_factory.mktemp("store"))
+    values, shape = market.values, market.universe.shape
+    out.write(market)
     for year in range(2016, 2026):
         np.save(out.folder / f"library_{year}.npy", g.normal(size=(FEATURES, STOCKS, A_YEAR)).astype(np.float32))
     day = np.arange(shape[1])
@@ -70,6 +76,64 @@ def test_labels_go_to_their_cells_with_the_later_exit() -> None:
     assert np.isnan(got["y20"][0, 30]) and got["y5"][0, 30] == 5                                       # its exit lies after the last session
     with pytest.raises(ValueError, match="two label rows"):
         steps.label_rows(pd.concat([rows, rows.iloc[:1]]), symbols, sessions)
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    """The store made from files: the true returns count stock and session, so that every value can be told apart."""
+    market, folder = _market(np.random.default_rng(2)), tmp_path_factory.mktemp("files")
+    days = market.sessions[market.sessions >= "2016-01-04"]
+    rows = pd.MultiIndex.from_product([market.symbols, days.append(pd.bdate_range("2025-09-01", periods=30))], names=["symbol", "trade_date"]).to_frame(index=False)
+    number = market.symbols.get_indexer(rows["symbol"]) + rows["trade_date"].dt.dayofyear / 1000
+    later = rows["trade_date"] > steps.LAST_DAY
+    table = rows.assign(eligible_for_training=True, entry_feasible=True, **{f"forward_return_{h}d": np.where(later, 1e9, number + h) for h in (5, 20)},
+                        **{f"label_end_{h}d": rows["trade_date"] + pd.offsets.BDay(h + 1) for h in (5, 20)})
+    write_labels_parquet(table, folder / "labels.parquet", convention=GOLD_DELAY1)
+    rows.assign(f1=number, f2=-number).to_parquet(folder / "library.parquet")
+    patch, seen = pytest.MonkeyPatch(), []
+    patch.setattr(steps.market_fields, "load", lambda data, flows, first, last: market)
+    keep = steps.label_rows
+    patch.setattr(steps, "label_rows", lambda rows, *a: seen.append(rows) or keep(rows, *a))
+    out = {}
+    for name, seed in (("real", None), ("made up", 3)):
+        out[name] = steps.Store(folder / name.replace(" ", "_"))
+        steps.fill(out[name], folder, folder, folder / "labels.parquet", {folder / "library.parquet": ["f1", "f2"]}, seed)
+    patch.undo()
+    return market, out, seen
+
+
+def test_the_store_holds_the_labels_up_to_the_last_day_only(filled) -> None:
+    market, stores, seen = filled
+    assert seen[0]["trade_date"].max() <= pd.Timestamp(steps.LAST_DAY) and len(seen[0]) == STOCKS * (market.sessions >= "2016-01-04").sum()
+    y5, day = stores["real"]["y5"], int(market.sessions.searchsorted(pd.Timestamp("2020-02-03")))
+    assert np.allclose(y5[:, day], np.arange(STOCKS) + market.sessions[day].dayofyear / 1000 + 5) and np.isnan(y5[:, 0]).all()
+    assert stores["real"].symbols.equals(market.symbols) and stores["real"].sessions.equals(market.sessions)
+    ranks = stores["real"].library(np.array([day]))
+    assert ranks.shape == (2, STOCKS, 1) and np.array_equal(np.argsort(ranks[0, :, 0], kind="stable")[-5:] > STOCKS // 2, [True] * 5)
+    assert (ranks[:, ~market.universe[:, day], 0] == 0).all()
+
+
+def test_a_rehearsal_holds_no_real_return(filled) -> None:
+    market, stores, seen = filled
+    assert seen[1][["forward_return_5d", "forward_return_20d"]].abs().max(axis=None) < 10           # the true ones run to 380
+    y, known = stores["made up"]["y5"], np.where(market.universe, market.values[steps.PLANTED], np.nan)
+    days = np.flatnonzero(np.isfinite(y).any(0))
+    links = [pd.Series(y[:, d]).corr(pd.Series(known[:, d])) for d in days]
+    assert 0.06 < np.mean(links) < 0.14
+
+
+def test_one_year_gives_five_models_with_a_score_in_every_cell(store, monkeypatch) -> None:
+    monkeypatch.setattr(steps, "trees", lambda x, y, test: np.full(tuple(test.shape[1:]), len(x)))
+    null = {2019: [0.0] * 60, 2022: [9.0] * 20, 2025: [9.0] * 20}                                # what comes from later windows would let nothing through
+    found, scores = steps.models(store, 2020, null, {"first_half_hour_ret": 1, "ts_mean(closing_amount / amount, 5)": 1}, SMALL, "cpu")
+    w = store.windows[2020]
+    assert set(scores) == {"main", "prices", "library", "cards", "trees"} and found["above"] == 0.0
+    assert {s.shape for s in scores.values()} == {(STOCKS, w.test[1] - w.test[0] + 1)} and all(np.isfinite(s).all() for s in scores.values())
+    texts = {m: [a["text"] for a in found[m]["accepted"]] for m in ("main", "prices", "cards")}
+    assert texts["cards"][0] == "first_half_hour_ret" and all(len(t) <= 20 for t in texts.values()) and scores["trees"][0, 0] == FEATURES + len(texts["main"])
+    signal = store["first_half_hour_ret"][:, w.test[0]:w.test[1] + 1]
+    links = {m: np.mean([np.corrcoef(s[:, d], signal[:, d])[0, 1] for d in range(s.shape[1])]) for m, s in scores.items() if m != "trees"}
+    assert links["cards"] > 0.8 and abs(links["library"]) < 0.1                                      # the known one uses it, the other cannot
 
 
 def _found(training: steps.Training):
@@ -178,5 +242,20 @@ def test_lists_keep_their_limits_and_their_shape_is_measured(store) -> None:
     assert shape["names"] == 60 and shape["name"] == 1 / 60 and shape["industry"] <= 0.26 and shape["capacity"] > 0
     north = store.symbols.str.endswith(".SZ")
     assert north[np.concatenate(list(books.lists(store, score, beta, days[:3], north, names=40).values()))].all()
+    slow = books.random_scores((400, 50), 1)
+    assert np.array_equal(slow, books.random_scores((400, 50), 1)) and 0.9 < np.corrcoef(slow[:, 20], slow[:, 21])[0, 1] < 0.99 and abs(slow.std() - 1) < 0.05
     rows = books.as_rows(store, book)
     assert len(rows) == 720 and rows["trade_date"].nunique() == 12 and list(rows.columns) == ["trade_date", "symbol", "alpha_score"]
+
+
+def test_a_name_the_evaluator_would_drop_is_counted(tmp_path) -> None:
+    days = pd.bdate_range("2024-01-01", periods=2)
+    panel = pd.DataFrame({"symbol": list("ABCDE") * 2, "trade_date": np.repeat(days, 5), "is_suspended": False, "is_st": False, "is_limit_up": False,
+                          "buy_excluded": [False, True, False, False, False] * 2})
+    panel.loc[2, "is_limit_up"], panel.loc[8, "is_st"] = True, True                       # C on the first day, D on the second
+    panel.to_parquet(tmp_path / "with.parquet")
+    panel.drop(columns="buy_excluded").to_parquet(tmp_path / "without.parquet")
+    rows = pd.DataFrame({"symbol": list("ABCDEF"), "trade_date": days[0]})
+    assert books.not_bought(rows, tmp_path / "with.parquet") == 3                          # B, C and F, which has no row
+    assert books.not_bought(rows, tmp_path / "without.parquet") == 2
+    assert books.not_bought(rows.iloc[[0, 3, 4]], tmp_path / "with.parquet") == 0

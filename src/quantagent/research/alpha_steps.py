@@ -7,7 +7,7 @@ ends with its last labelled signal: what comes later is not in its arrays. Wheth
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
 
@@ -15,10 +15,13 @@ import numpy as np
 import pandas as pd
 import torch
 
+from quantagent.data.label_contract import read_labelled
+from quantagent.factors import fields as market_fields
 from quantagent.factors.fields import ON_LIST, STATES, UNITS, Fields
 from quantagent.factors.formula import parse
 from quantagent.factors.formula_engine import Engine
 from quantagent.factors.judge import Judge, centred_ranks
+from quantagent.factors.library import library_ranks
 from quantagent.factors.search import Found, Search, random_signs
 from quantagent.research.alpha_study import CONTROLS, MOST_ACCEPTED, Accepted, accept, null_threshold, ridge_scores
 
@@ -30,6 +33,7 @@ SEEDS = (1, 2, 3)
 #: training windows whose null is computed; the place of the threshold among all repetitions up to a test year (section 5)
 NULL_YEARS, PLACES = (2019, 2022, 2025), {2019: 3, 2020: 3, 2021: 3, 2022: 4, 2023: 4, 2024: 4, 2025: 5}
 NULL_SEED = 20261226
+PLANTED = "first_half_hour_ret"                  # what the artificial labels of a rehearsal know a little about
 #: the fields every price-volume study has; the model "prices" may use only these and the states of the market
 PRICES = ("open", "high", "low", "close", "vwap", "volume", "amount", "ret1", "overnight", "turnover", "market_cap", "limit_up", "limit_down")
 
@@ -127,6 +131,27 @@ class Store:
         return Engine({name: put(name) for name in names}, put("universe"), put("industry").short(), first=first - start, every=every)
 
 
+def fill(store: Store, data: Path, flows: Path, labels: Path, library: Mapping[Path, Sequence[str]], seed: int | None = None) -> None:
+    """Everything the searches read. With a ``seed`` the labels are artificial: noise and a little of one field."""
+    market = market_fields.load(data, flows, FIRST_DAY, LAST_DAY)
+    store.write(market)
+    returns = ["forward_return_5d", "forward_return_20d"]
+    rows = read_labelled(labels, ["symbol", "trade_date", "eligible_for_training", "entry_feasible", *returns],
+                         filters=[("trade_date", "<=", pd.Timestamp(LAST_DAY))])
+    if seed is not None:                         # before anything else sees them
+        rows[returns] = np.random.default_rng(seed).normal(size=(len(rows), 2))
+    grids = label_rows(rows, market.symbols, market.sessions)
+    if seed is not None:
+        known = np.where(market.universe, market.values[PLANTED], np.nan)
+        known = 0.1 * (known - np.nanmean(known, 0)) / np.nanstd(known, 0)
+        grids |= {name: grids[name] + known for name in ("y5", "y20")}
+    for name, grid in grids.items():
+        np.save(store.folder / f"{name}.npy", grid)
+    for year in range(TRAINING_FROM.year, TEST_YEARS[-1] + 1):
+        days = np.flatnonzero(market.sessions.year == year)
+        np.save(store.folder / f"library_{year}.npy", library_ranks(library, market.symbols, market.sessions[days], market.universe[:, days]))
+
+
 class Training:
     """The training window of one test year. Labels count when both their exits lie at or before the cutoff."""
 
@@ -185,6 +210,19 @@ class Training:
         return torch.cat([self.library, formula_ranks(self.engine, texts)])
 
 
+def models(store: Store, year: int, null: Mapping[int, Sequence[float]], cards: Mapping[str, int], size: Size,
+           device: str = "cuda") -> tuple[dict, dict[str, np.ndarray]]:
+    """All models of one test year: what the searches in its training window found, and the scores for every session of the year."""
+    training, above, everything = Training(store, year, device), threshold(null, year), tuple(UNITS)
+    first, alone = training.cards(cards)
+    found, texts = {"above": above, "cards alone": alone}, {"library": []}
+    for model, names, start, before in (("main", everything, (), ()), ("prices", (*PRICES, *sorted(STATES)), (), ()),
+                                        ("cards", everything, tuple(cards), first)):
+        taken, turned_away = training.accept(*training.search(size, names, start), above, before)
+        found[model], texts[model] = {"accepted": [asdict(a) for a in taken], "turned away": turned_away}, [a.text for a in taken]
+    return found, scores(training, texts)
+
+
 def formula_ranks(engine: Engine, texts: Sequence[str]) -> torch.Tensor:
     """Centred ranks among the universe, 0 where missing, as the library has them."""
     universe = engine.at_signals(engine.universe)
@@ -206,6 +244,23 @@ def scoring_features(store: Store, year: int, texts: Sequence[str], device: str 
     return torch.cat([torch.tensor(store.library(days), device=device), formula_ranks(engine, texts)])
 
 
+def scores(training: Training, texts: Mapping[str, Sequence[str]]) -> dict[str, np.ndarray]:
+    """Scores of each model on every session of the test year: a ridge on the library and the model's formulas; "trees" is the
+    other blend of the inputs of "main"."""
+    training.engine.forget()
+    everything = list(dict.fromkeys(text for own in texts.values() for text in own))
+    days = torch.ones(len(training.days), dtype=torch.bool, device=training.device)
+    test, out = scoring_features(training.store, training.window.year, everything, training.device), {}
+    for model, own in texts.items():
+        x = training.features(own)
+        weights = ridge_scores(x, training.target, days)[1]
+        mine = test[[*range(len(training.library)), *(len(training.library) + everything.index(t) for t in own)]]
+        out[model] = torch.einsum("f,fsd->sd", weights.to(x.dtype), mine).cpu().numpy()
+        if model == "main":
+            out["trees"] = trees(x, training.target, mine).astype(np.float32)
+    return out
+
+
 def trees(x: torch.Tensor, y: torch.Tensor, x_test: torch.Tensor, threads: int = 8) -> np.ndarray:
     """The second blend: gradient-boosted trees on the same inputs, with the settings of ``model_comparison``."""
     from quantagent.research.model_comparison import ComparisonConfig, _gbm_fit_predict
@@ -216,5 +271,5 @@ def trees(x: torch.Tensor, y: torch.Tensor, x_test: torch.Tensor, threads: int =
     return _gbm_fit_predict(x[:, known].T.cpu().numpy(), y[known].cpu().numpy(), flat, settings).reshape(x_test.shape[1:])
 
 
-__all__ = ["EVERY", "FIRST_DAY", "LAST_DAY", "NULL_YEARS", "PRICES", "SEEDS", "Size", "Store", "TEST_YEARS", "Training", "Window", "formula_ranks",
-           "label_rows", "scoring_features", "threshold", "trees", "windows"]
+__all__ = ["EVERY", "FIRST_DAY", "LAST_DAY", "NULL_YEARS", "PRICES", "SEEDS", "Size", "Store", "TEST_YEARS", "Training", "Window", "fill",
+           "formula_ranks", "label_rows", "models", "scores", "scoring_features", "threshold", "trees", "windows"]
