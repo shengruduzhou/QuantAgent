@@ -173,6 +173,8 @@ def _target_weights(
             d.get("is_suspended", pd.Series(False, index=d.index)).fillna(False).astype(bool)
             | d.get("is_st", pd.Series(False, index=d.index)).fillna(False).astype(bool)
             | d.get("is_limit_up", pd.Series(False, index=d.index)).fillna(False).astype(bool)
+            # Panels from r33 on: ST state unknown, or an announced delisting period.
+            | d.get("buy_excluded", pd.Series(False, index=d.index)).fillna(False).astype(bool)
         )
         d = d[~bad]
     d = d.sort_values(["trade_date", score_col], ascending=[True, False])
@@ -189,7 +191,8 @@ def _target_weights(
 
 #: Stamped when the certified panel's ST status is UNKNOWN for names the book can
 #: buy (no dated SSE/BSE register exists): those names are treated as non-ST, so
-#: an ST name may be held. Round-29 R7-F1.
+#: an ST name may be held (round-29 R7-F1). A panel with ``buy_excluded`` keeps them
+#: out of every book; it stays incomplete all the same.
 ST_INCOMPLETE_TRUST_CLASS = "research_certified_panel_st_incomplete"
 
 
@@ -446,8 +449,9 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
             panel_meta["st_unknown_row_share"] = round(unknown_rows, 4)
             if unknown_rows > 0:
                 panel_meta["trust_class"] = ST_INCOMPLETE_TRUST_CLASS
+                treated = "never bought" if "buy_excluded" in panel.columns else "treated as non-ST"
                 print(f"[panel] ST status UNKNOWN on {unknown_rows:.1%} of rows (no dated "
-                      "SSE/BSE register): treated as non-ST; output stamped "
+                      f"register): {treated}; output stamped "
                       f"trust_class={ST_INCOMPLETE_TRUST_CLASS}", file=sys.stderr, flush=True)
     else:
         panel = pd.read_parquet(PANEL, columns=panel_cols)
@@ -463,7 +467,8 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
         print(f"[panel] WARNING {LEGACY_PANEL_NOTE}", file=sys.stderr, flush=True)
     sector = pd.read_parquet(SECTOR) if Path(SECTOR).exists() else pd.DataFrame()
 
-    flags = panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]]
+    flags = panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down",
+                   *(["buy_excluded"] if "buy_excluded" in panel.columns else [])]]
     preds = preds.merge(flags, on=["symbol", "trade_date"], how="left")
 
     if panel_path:

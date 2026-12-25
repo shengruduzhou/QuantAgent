@@ -145,12 +145,14 @@ class TestMasks:
         masked = gold_bridge.build_masks(_panel(), master=master)
         assert (masked["mask_pre_listing"] == gold_bridge.MASK_TRUE).any()
 
-    def test_eligibility_excludes_unknown_free_rows_only(self):
-        masked = gold_bridge.build_masks(
-            _panel(days=30), master=_master(), seasoning_days=5
-        )
-        # ST is UNKNOWN, which must not by itself exclude a row.
-        assert masked["eligible_for_training"].sum() == 25
+    def test_a_row_of_unknown_st_state_is_no_training_row(self):
+        kw = dict(master=_master(), seasoning_days=5)
+        # Everything but the ST state may be UNKNOWN (no suspension register here).
+        known = gold_bridge.build_masks(_panel(days=30), st_available=True, **kw)
+        assert known["eligible_for_training"].sum() == 25
+        unknown = gold_bridge.build_masks(_panel(days=30), st_available=False, **kw)
+        assert not unknown["eligible_for_training"].any()
+        assert (unknown["eligibility_status"].iloc[5:] == gold_bridge.MASK_UNKNOWN).all()
 
 
 class TestPerExchangeStCoverage:
