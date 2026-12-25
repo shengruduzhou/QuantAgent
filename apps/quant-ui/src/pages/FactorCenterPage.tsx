@@ -14,6 +14,7 @@ import { WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import { DataTable, type Column } from "../vnext/workbench/DataTable";
 import { SegmentedTabs, TruthNotice, WorkbenchHeader } from "../vnext/workbench/InstitutionalWorkbench";
 import { Field } from "../vnext/workbench/fields";
+import { Path } from "../vnext/workbench/parts";
 import { t } from "../i18n";
 
 const STATES: Record<FactorState, string> = { measured: t("已评估"), not_computable: t("无法计算"), unmeasured: t("没有评估") };
@@ -88,7 +89,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
           <header className="atlas-surface-header"><h2>{t("读数时注意")}</h2></header>
           <div className="atlas-surface-body">
             {caveats.length ? <ul className="reason-list">{caveats.map((caveat) => <li key={caveat}>{caveat}</li>)}</ul> : null}
-            {unused.length ? <details><summary>{t("没有采用的评估 {0} 份", unused.length)}</summary><ul className="issue-list">{unused.map(({ path, reason }) => <li key={path}><strong>{reason}</strong><p><code>{path}</code></p></li>)}</ul></details> : null}
+            {unused.length ? <details><summary>{t("没有采用的评估 {0} 份", unused.length)}</summary><ul className="issue-list">{unused.map(({ path, reason }) => <li key={path}><strong>{reason}</strong><p><Path>{path}</Path></p></li>)}</ul></details> : null}
           </div>
         </section>
       ) : null}

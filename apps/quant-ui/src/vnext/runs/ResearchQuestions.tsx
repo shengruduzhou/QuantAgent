@@ -3,6 +3,7 @@ import { useRegister, type QuestionStatus } from "../../api/register";
 import type { Tone } from "../operations/labels";
 import { INCONCLUSIVE } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
+import { Path } from "../workbench/parts";
 import { t } from "../../i18n";
 
 export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
@@ -29,7 +30,7 @@ export function ResearchQuestions(): JSX.Element {
           columns={[
             { header: t("问题"), cell: ({ backtestId, question }) => (backtestId ? <Link to={`/backtests?run=${backtestId}`}>{question}</Link> : question) },
             { header: t("状态"), short: true, cell: ({ status }) => <span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span> },
-            { header: t("结果"), cell: ({ result, registration }) => <>{result ?? t("还没有结果")}{registration ? <small><code>{registration}</code></small> : null}</> },
+            { header: t("结果"), cell: ({ result, registration }) => <>{result ?? t("还没有结果")}{registration ? <small><Path>{registration}</Path></small> : null}</> },
           ]}
         />
       ) : <p className="atlas-surface-body">{register.isPending ? t("正在读取。") : t("读不到研究登记。")}</p>}

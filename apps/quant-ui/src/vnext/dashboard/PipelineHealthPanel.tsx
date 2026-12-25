@@ -7,6 +7,7 @@ import { gap, t, tx } from "../../i18n";
 import { chinaTime } from "../../utils/format";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
+import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
 
 /** "Since when, how many trading days": the sentence nobody could read before. */
@@ -118,7 +119,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
             </div>
           </div>
           <footer>
-            <small>{tx("时间都是北京时间。运行记录 {0}，健康检查 {1}，处理手册 {2}", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{check.sourcePath}</code>, <code>{pipeline.runbook}</code>)}</small>
+            <small>{tx("时间都是北京时间。运行记录 {0}，健康检查 {1}，处理手册 {2}", pipeline.sourcePath ? <Path>{pipeline.sourcePath}</Path> : t("没有记录文件"), <Path>{check.sourcePath}</Path>, <Path>{pipeline.runbook}</Path>)}</small>
           </footer>
         </details>
       ) : null}

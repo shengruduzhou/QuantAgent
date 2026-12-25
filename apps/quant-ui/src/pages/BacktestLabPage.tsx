@@ -17,7 +17,7 @@ import { ResultTable, useSubject } from "../vnext/research/ResultTable";
 import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding } from "../vnext/research/standing";
 import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
-import { Fact } from "../vnext/workbench/parts";
+import { Fact, Path } from "../vnext/workbench/parts";
 import { t, tx } from "../i18n";
 
 /** What the engine recorded as cost; a run without a record is not a free run. */
@@ -53,7 +53,7 @@ const columnsFor = (runs: BacktestSummary[]): Array<Column<BacktestSummary>> => 
 /** The question a run answers names it; a run nobody registered has only its folder. */
 const titleOf = (run: BacktestSummary): string => (run.isReference ? t("可交易股票的等权组合") : run.title ?? run.name);
 
-const folderOf = (run: BacktestSummary): JSX.Element | null => (titleOf(run) === run.name ? null : <code>{run.name}</code>);
+const folderOf = (run: BacktestSummary): JSX.Element | null => (titleOf(run) === run.name ? null : <Path>{run.name}</Path>);
 
 const RULE = {
   missed: { label: t("没达到"), tone: "danger" },
@@ -102,8 +102,8 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
           <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
           <Fact label={t("持仓数")}>{run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
           <Fact label={t("数据可信度")}>{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
-          {run.preregistration ? <Fact label={t("要回答的问题")}>{run.title ?? t("登记里没有写这个问题")}<small><code>{run.preregistration.experiment}</code> <code>{run.preregistration.sourcePath}</code></small></Fact> : null}
-          <Fact label={t("产物目录")}><code>{run.path}</code></Fact>
+          {run.preregistration ? <Fact label={t("要回答的问题")}>{run.title ?? t("登记里没有写这个问题")}<small><code>{run.preregistration.experiment}</code> <Path>{run.preregistration.sourcePath}</Path></small></Fact> : null}
+          <Fact label={t("产物目录")}><Path>{run.path}</Path></Fact>
         </dl>
       </div>
     </section>

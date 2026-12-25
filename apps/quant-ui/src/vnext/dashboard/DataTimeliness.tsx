@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import type { DatasetHealth, DatasetStatus, Deadline } from "../../api/operations";
 import { DATASET, DEADLINE } from "../operations/labels";
 import { DataTable } from "../workbench/DataTable";
+import { Path } from "../workbench/parts";
 import { t } from "../../i18n";
 
 const WORST_FIRST: DatasetStatus[] = ["stale", "late", "unknown", "current", "snapshot"];
@@ -45,7 +46,7 @@ export function Deadlines({ deadlines }: { deadlines: Deadline[] }): JSX.Element
               <div><strong>{item.label}</strong><b className="atlas-figure small">{item.date ?? t("未知")}</b></div>
               <p><span className="ops-state" data-tone={state.tone}>{state.label}</span>{remaining(item)}</p>
               {item.status === "ok" ? null : <p>{item.consequence}<br />{item.action}</p>}
-              {item.sourcePath ? <code>{item.sourcePath}</code> : null}
+              {item.sourcePath ? <Path>{item.sourcePath}</Path> : null}
             </li>
           );
         })}

@@ -10,7 +10,7 @@ import { beijingTime, chinaTime, formatBytes, formatNumber, formatPercent } from
 import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { DataTable, type Column } from "../workbench/DataTable";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { ResultTable, useSubject } from "./ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnReasons, WithdrawnToggle, countByStanding } from "./standing";
 import { t, tx } from "../../i18n";
@@ -79,9 +79,9 @@ function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestS
           {model.horizons.length ? <Fact label={t("预测周期")}>{model.horizons.map((days) => t("{0} 天", days)).join(t("、"))}</Fact> : null}
           <Fact label={t("训练区间")}>{period(model.trainStart, model.trainEnd)}</Fact>
           <Fact label={t("评估区间")}>{period(model.evaluationStart, model.evaluationEnd)}</Fact>
-          <Fact label={t("训练数据")}>{model.dataset ? <code>{model.dataset}</code> : t("没有记录")}</Fact>
+          <Fact label={t("训练数据")}>{model.dataset ? <Path>{model.dataset}</Path> : t("没有记录")}</Fact>
           <Fact label={t("记录于")}>{beijingTime(model.createdAt) ?? t("未知")}</Fact>
-          <Fact label={t("目录")}><code>{model.runPath}</code></Fact>
+          <Fact label={t("目录")}><Path>{model.runPath}</Path></Fact>
         </dl>
         {backtest ? <Link className="ops-link" to={`/backtests?run=${backtest.id}`}>{tx("打开它的回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
         {run ? <Link className="ops-link" to={`/runs?run=${run}`}>{tx("打开训练它的运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
@@ -121,7 +121,7 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
               <DataTable
                 label={t("文件")} rows={data.files} rowKey={({ path }) => path}
                 columns={[
-                  { header: t("路径"), cell: ({ path }) => <code>{path}</code> },
+                  { header: t("路径"), cell: ({ path }) => <Path>{path}</Path> },
                   { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) },
                   { header: t("写入（北京时间）"), short: true, cell: ({ modifiedAt }) => chinaTime(modifiedAt) },
                 ]}
@@ -164,7 +164,7 @@ export function ModelsPage(): JSX.Element {
                 <TruthNotice tone="warning">{t("没有通过检验的模型，现在不能用任何模型做决策。共 {0} 个：{1} 个作废，{2} 个未通过，{3} 个未裁决。", models.length, counts.withdrawn, counts.failed, counts.unverified)}</TruthNotice>
               )}
               <section className="atlas-surface" aria-label={t("模型列表")}>
-                <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={typeName} note={({ name }) => <code>{name}</code>} subjectId={subject.id} onSelect={select} />
+                <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={typeName} note={({ name }) => <Path>{name}</Path>} subjectId={subject.id} onSelect={select} />
               </section>
               <WithdrawnNotice result={subject} />
               <Detail key={subject.id} model={subject} />

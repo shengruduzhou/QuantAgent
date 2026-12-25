@@ -9,7 +9,7 @@ import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import type { Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { OverrideForm } from "./OverrideForm";
 import { Roster, Thresholds } from "./Roster";
 import { DECISION, PHASES, VERDICT, contractIssue, effectiveVerdict } from "./protocol";
@@ -58,7 +58,7 @@ function RoleRow({ role, finding, review }: { role: CouncilRole; finding: Counci
         <div className="council-evidence">
           <dl className="atlas-facts" data-labels="wide">
             {Object.entries(finding.evidence).map(([key, value]) => (
-              <div key={key}><dt><code>{key}</code></dt><dd><code>{value === null || value === undefined ? t("没有记录") : typeof value === "object" ? JSON.stringify(value) : String(value)}</code></dd></div>
+              <div key={key}><dt><Path>{key}</Path></dt><dd><code>{value === null || value === undefined ? t("没有记录") : typeof value === "object" ? JSON.stringify(value) : String(value)}</code></dd></div>
             ))}
             <Fact label={t("可以否决")}>{role.vetoScope}</Fact>
           </dl>
@@ -81,7 +81,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
           <dl className="atlas-facts">
             {review.subject.candidateLabel ? <Fact label={t("审查候选")}>{review.subject.candidateLabel}</Fact> : null}
             <Fact label={t("实盘")}>{tx("禁用{0}", <small>{t("议事会没有授予实盘资格的权限。")}</small>)}</Fact>
-            <Fact label={t("产物")}><code>{review.subject.path}</code></Fact>
+            <Fact label={t("产物")}>{review.subject.path ? <Path>{review.subject.path}</Path> : t("没有记录")}</Fact>
             <Fact label={t("协议")}>{tx("第 {0} 版{1}", review.protocolVersion, <small><code>{review.policyFingerprint.slice(0, 12)}</code></small>)}</Fact>
           </dl>
           <Link className="ops-link" to={subject.kind === "strategy_run" ? `/runs?run=${subject.id}` : `/fusion?run=${subject.id}`}>{tx("打开这次运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>

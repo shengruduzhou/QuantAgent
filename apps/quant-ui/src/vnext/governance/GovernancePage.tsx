@@ -5,7 +5,7 @@ import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, formatNumber } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { StateIcon } from "../operations/StateIcon";
 import { firstReadLine, recordState, whyNotCounted, type BlindTest, type Condition, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
 import { readinessNext, readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
@@ -42,7 +42,7 @@ function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
       columns={[
         { header: t("条件"), cell: readinessName },
         { header: t("状态"), short: true, cell: (card) => { const { label, tone } = readinessState(card); return <span className="atlas-chip" data-tone={tone}>{label}</span>; } },
-        { header: t("依据"), cell: (card) => { const source = readinessSource(card); return <><Reasons codes={card.reasons} />{source ? <small><code>{source}</code></small> : null}</>; } },
+        { header: t("依据"), cell: (card) => { const source = readinessSource(card); return <><Reasons codes={card.reasons} />{source ? <small><Path>{source}</Path></small> : null}</>; } },
         { header: t("怎样才能满足"), cell: readinessNext },
       ]}
     />
@@ -116,7 +116,7 @@ function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
             <Fact label={t("打分一致性")}>{verdict(data.scoringCertificatePasses, t("证书通过"), t("证书没有通过"))}</Fact>
             <Fact label={t("登记在案的提前读取")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
           </> : null}
-          <Fact label={t("记录")}><code>{data.sourcePath}</code>{data.status === "ready" ? <><br /><code>{data.certificate.sourcePath}</code></> : null}</Fact>
+          <Fact label={t("记录")}><Path>{data.sourcePath}</Path>{data.status === "ready" ? <><br /><Path>{data.certificate.sourcePath}</Path></> : null}</Fact>
         </dl>
         <details className="blind-candidates">
           <summary>{t("四个候选策略是什么")}</summary>
@@ -139,7 +139,7 @@ function DatasetPanel({ data }: { data: ResearchDataset | Unknown }): JSX.Elemen
             <Fact label={t("正式研究结论")}>{data.researchClaimsPermitted ? t("可以") : t("不可以")}{data.stUncoveredExchanges?.length ? <small>{t("{0}没有带日期的 ST 证据", new Intl.ListFormat(locale).format(data.stUncoveredExchanges.map((code) => EXCHANGES[code] ?? code)))}</small> : null}</Fact>
             <Fact label={t("范围")}>{count(data.symbols, t("只股票"))}<small>{t("{0}，{1}", data.dateRange ? t("{0} 至 {1}", data.dateRange[0], data.dateRange[1]) : t("日期未记录"), count(data.rows, t("行")))}</small></Fact>
           </> : null}
-          <Fact label={t("证书")}><code>{data.sourcePath}</code></Fact>
+          <Fact label={t("证书")}><Path>{data.sourcePath}</Path></Fact>
         </dl>
       </div>
     </section>

@@ -11,7 +11,7 @@ import { JobChip, LastJob } from "../operations/JobReport";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, NumberField, SelectField, TextField } from "../workbench/fields";
 import { DataTable } from "../workbench/DataTable";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { OPERATIONS, dataRequest, defaultDraft, obstacle, operationOf, outputOf, readSymbols, resultPath, type Draft } from "./operations";
 import { t, tx } from "../../i18n";
 
@@ -69,7 +69,7 @@ function History({ jobs }: { jobs: JobSummary[] }): JSX.Element | null {
           { header: t("操作"), cell: ({ commandId }) => commandName(commandId) },
           { header: t("状态"), short: true, cell: (job) => <JobChip job={job} /> },
           { header: t("北京时间"), short: true, cell: ({ createdAt }) => chinaTime(createdAt) ?? t("未知") },
-          { header: t("结果"), cell: (job) => { const path = resultPath(job); return path ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><code>{path}</code></Link> : t("没有"); } },
+          { header: t("结果"), cell: (job) => { const path = resultPath(job); return path ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><Path>{path}</Path></Link> : t("没有"); } },
         ]}
       />
     </section>
@@ -106,7 +106,7 @@ export function FetchView(): JSX.Element {
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               <Fact label={t("得到什么")}>{operation.about}</Fact>
-              <Fact label={t("写到")}><code>{outputOf(draft, t("<启动时间>"))}</code></Fact>
+              <Fact label={t("写到")}><Path>{outputOf(draft, t("<启动时间>"))}</Path></Fact>
             </dl>
             {operation.network ? <label className="atlas-check">{tx("{0}允许联网，向数据源发送上面的股票代码", <input type="checkbox" checked={draft.network} onChange={(event) => change({ network: event.target.checked })} />)}</label> : null}
             <div className="atlas-row"><button type="button" className="atlas-action" data-variant="primary" disabled={Boolean(blocked) || launch.isPending} onClick={() => launch.mutate()}>{launch.isPending ? t("正在启动") : operation.label.replace(/\s*[（(].*/, "")}</button></div>

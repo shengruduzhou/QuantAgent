@@ -15,7 +15,7 @@ import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { ResearchQuestions } from "./ResearchQuestions";
 import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
 import { t, tx } from "../../i18n";
@@ -85,7 +85,7 @@ function Verdict({ run, job, result }: { run: Run; job: JobSummary | null; resul
             <Fact label={t("策略")}>{run.strategyName}<small>{t("版本 {0}", run.strategyVersion)}</small></Fact>
             <Fact label={t("启动时间")}>{beijingTime(run.createdAt) ?? t("未知")}{run.attempts > 1 ? <small>{t("第 {0} 次尝试", run.attempts)}</small> : null}</Fact>
             <Fact label={t("耗时")}>{formatDuration(job?.elapsedSeconds)}</Fact>
-            <Fact label={t("目录")}><code>{run.outputDir}</code>{result?.artifacts ? <small>{t("{0} 个文件，{1}", result.artifacts.count, formatBytes(result.artifacts.sizeBytes))}</small> : null}</Fact>
+            <Fact label={t("目录")}><Path>{run.outputDir}</Path>{result?.artifacts ? <small>{t("{0} 个文件，{1}", result.artifacts.count, formatBytes(result.artifacts.sizeBytes))}</small> : null}</Fact>
           </dl>
           {job ? <div className="atlas-row"><JobControls job={job} /></div> : null}
           <Link className="ops-link" to={`/council?run=${run.runId}`}>{tx("查看议事会审查 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>

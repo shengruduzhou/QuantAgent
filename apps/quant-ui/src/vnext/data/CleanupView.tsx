@@ -8,7 +8,7 @@ import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field } from "../workbench/fields";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { t, tx } from "../../i18n";
 
 const CONFIRMATION = "DELETE";
@@ -28,7 +28,7 @@ function Usage({ analysis }: { analysis: CleanupAnalysis }): JSX.Element {
       </div>
       <DataTable
         label={t("最大的目录")} rows={usage} rowKey={({ path }) => path} cards={false}
-        columns={[{ header: t("最大的目录"), cell: ({ path }) => <code>{path}</code> }, { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) }]}
+        columns={[{ header: t("最大的目录"), cell: ({ path }) => <Path>{path}</Path> }, { header: t("大小"), numeric: true, cell: ({ sizeBytes }) => formatBytes(sizeBytes) }]}
       />
     </aside>
   );
@@ -68,7 +68,7 @@ export function CleanupView(): JSX.Element {
                 <li key={item.id}>
                   <label className="atlas-check">{tx("{0}{1}{2} 个文件，{3}", <input type="checkbox" checked={chosen.includes(item.id)} onChange={(event) => setChosen(event.target.checked ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))} />, <strong>{item.label}</strong>, formatNumber(item.fileCount, 0), formatBytes(item.sizeBytes))}</label>
                   <p>{item.reason}</p>
-                  <p><code>{item.directory}</code></p>
+                  <p><Path>{item.directory}</Path></p>
                 </li>
               ))}</ul>
               {selected.length ? (

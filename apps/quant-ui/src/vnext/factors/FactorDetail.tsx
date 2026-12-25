@@ -8,7 +8,7 @@ import { useApi } from "../../hooks/useApi";
 import { beijingTime, formatNumber } from "../../utils/format";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { t, tx } from "../../i18n";
 
 const ACTION: Record<FactorReview["action"], string> = { approve: t("赞成使用"), revise: t("要修改"), reject: t("反对使用"), deprecate: t("建议停用") };
@@ -71,8 +71,8 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
               <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
             </>
           ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("无法计算") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}
-          {evaluation ? <Fact label={t("评估于")}>{beijingTime(evaluation.evaluatedAt)}<small><code>{evaluation.sourcePath}</code></small></Fact> : null}
-          {factor.codeLocation ? <Fact label={t("代码")}><code>{factor.codeLocation}</code></Fact> : null}
+          {evaluation ? <Fact label={t("评估于")}>{beijingTime(evaluation.evaluatedAt)}<small><Path>{evaluation.sourcePath}</Path></small></Fact> : null}
+          {factor.codeLocation ? <Fact label={t("代码")}><Path>{factor.codeLocation}</Path></Fact> : null}
           {factor.alias ? <Fact label={t("别名")}>{factor.alias}<small>{t("训练流程用这个名字，公式相同。")}</small></Fact> : null}
         </dl>
         {evaluation ? <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(evaluation.id)}`}>{tx("打开评估目录 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}

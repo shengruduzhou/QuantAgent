@@ -8,6 +8,7 @@ import { t } from "../../i18n";
 import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { DataTable } from "../workbench/DataTable";
+import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
 
 /** A median move of this size gets the full colour. */
@@ -121,7 +122,7 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
         <summary>{t("成交额最大的 {0} 只股票", day.mostTraded.length)}</summary>
         <StockTable label={t("成交额最大的股票")} rows={day.mostTraded} />
       </details>
-      <p className="ops-foot">{t("价格不复权，除权当天算作下跌。行业按申万一级分类。")} <code>{day.sourcePath}</code></p>
+      <p className="ops-foot">{t("价格不复权，除权当天算作下跌。行业按申万一级分类。")} <Path>{day.sourcePath}</Path></p>
     </Panel>
   );
 }

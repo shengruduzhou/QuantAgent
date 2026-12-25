@@ -7,7 +7,7 @@ import { beijingTime, chinaTime, formatBytes, formatNumber } from "../../utils/f
 import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
-import { Fact } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
 import { Coverage, keyColumns } from "./Coverage";
 import { t, tx } from "../../i18n";
 
@@ -23,7 +23,7 @@ const folder = (path: string): string => path.slice(0, path.lastIndexOf("/"));
 function FileTable({ files, selected, onSelect }: { files: RuntimeFile[]; selected: string; onSelect: (id: string) => void }): JSX.Element {
   return (
     <DataTable
-      label={t("文件")} rows={files} rowKey={({ id }) => id} note={({ path }) => <code>{folder(path)}</code>} selected={selected} onSelect={onSelect} height="page"
+      label={t("文件")} rows={files} rowKey={({ id }) => id} note={({ path }) => <Path>{folder(path)}</Path>} selected={selected} onSelect={onSelect} height="page"
       columns={[
         { header: t("文件"), cell: ({ name }) => name },
         { header: t("类型"), minor: true, cell: ({ kind }) => kindLabel(kind) },
@@ -42,13 +42,13 @@ function FileDetail({ file, preview }: { file: RuntimeFile; preview: FilePreview
       <div className="atlas-surface-body">
         {file.issues.map(({ code, message }) => <TruthNotice key={code} tone="warning">{message}</TruthNotice>)}
         <dl className="atlas-facts">
-          <Fact label={t("位置")}><code>{file.path}</code></Fact>
+          <Fact label={t("位置")}><Path>{file.path}</Path></Fact>
           <Fact label={t("大小")}>{formatBytes(file.sizeBytes)}{file.fileCount > 1 ? <small>{t("{0} 个分片文件", formatNumber(file.fileCount, 0))}</small> : null}</Fact>
           <Fact label={t("修改于")}>{beijingTime(file.modifiedAt) ?? t("未知")}</Fact>
           {file.rows === null ? null : <Fact label={t("行数")}>{formatNumber(file.rows, 0)}<small>{t("清单里的数字")}</small></Fact>}
           {file.dateStart || file.dateEnd ? <Fact label={t("日期")}>{tx("{0} 至 {1}{2}", file.dateStart ?? t("未知"), file.dateEnd ?? t("未知"), <small>{t("清单里的数字")}</small>)}</Fact> : null}
-          <Fact label={t("来源")}>{file.producer ?? (file.manifestPath ? t("清单没有写由哪个程序生成") : t("没有清单，不知道由哪个程序生成"))}{file.manifestPath ? <small><code>{file.manifestPath}</code></small> : null}</Fact>
-          {file.upstreamPaths.length ? <Fact label={t("用到")}>{file.upstreamPaths.map((path) => <Link key={path} className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><code>{path}</code></Link>)}</Fact> : null}
+          <Fact label={t("来源")}>{file.producer ?? (file.manifestPath ? t("清单没有写由哪个程序生成") : t("没有清单，不知道由哪个程序生成"))}{file.manifestPath ? <small><Path>{file.manifestPath}</Path></small> : null}</Fact>
+          {file.upstreamPaths.length ? <Fact label={t("用到")}>{file.upstreamPaths.map((path) => <Link key={path} className="ops-link" to={`/runtime?query=${encodeURIComponent(path)}`}><Path>{path}</Path></Link>)}</Fact> : null}
           {file.validationStatus === "verified" ? <Fact label={t("核对")}>{t("内容和清单里的校验码一致")}</Fact> : null}
         </dl>
         {keys ? <Coverage key={file.id} path={file.path} {...keys} /> : null}
