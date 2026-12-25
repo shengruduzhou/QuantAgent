@@ -3,7 +3,8 @@
 
   fetch --allow-network   the four pinned collections, sha256 verified, unpacked under <u0>/second_source
   check [--part st,holes,bars,factors]   the measures and limits of the pre-registration -> check_<part>.json
-  build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates
+  build                   the missing bars if their check accepted them; measured turnovers and later ex-dates row by row by
+                          their own rule, with the outcome of their check in the manifest
   panel --output P        a new version of the FRESH panel with the missing bars, the ST evidence and the limit flags
   panel --apply           the same on the live panel: only the two files registered in second_source.ACCEPTED, and only
                           with the owner's decision in configs/second_source_apply.json (docs/OPERATIONS.md)
@@ -178,7 +179,9 @@ def last_day_limit(sh: pd.DataFrame, events: pd.DataFrame) -> dict:
     joined = pd.concat([last, forward], axis=1, join="inner")
     differ = joined[(joined["state"].eq("TRUE") != joined["is_st"]) & joined["state"].ne("UNKNOWN")]
     moved = set(events.loc[events["effective_date"].eq("2026-07-27"), "symbol"])
-    return {**_limit(len(set(differ.index) - moved), 0), "compared": len(joined), "differ": sorted(differ.index)}
+    result = {**_limit(len(set(differ.index) - moved), 0), "compared": len(joined), "differ": sorted(differ.index)}
+    result["pass"] = result["pass"] and len(joined) > 0                      # nothing compared is not a pass
+    return result
 
 
 def register_truth() -> pd.DataFrame:
@@ -187,6 +190,7 @@ def register_truth() -> pd.DataFrame:
 
 
 def check_st(root: Path) -> None:
+    """(a) as first read, ENG_DATA34's, which failed; kept because ENG_ST35 draws from its st_sample.csv."""
     import u0_st_announcements as st30
     from quantagent.data.ashare import st_announcements as sa
 
@@ -460,6 +464,12 @@ def _accepted(root: Path, part: str) -> bool:
     return path.exists() and bool(json.loads(path.read_text())["accepted"])
 
 
+def _outcome(root: Path, part: str) -> str:
+    if not (root / f"check_{part}.json").exists():
+        return "not_run"
+    return "accepted" if _accepted(root, part) else "not_accepted"
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from quantagent.data.ashare.contracts import SourceBoundary
 
@@ -468,11 +478,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         bars = pd.concat([missing_bars(root, hole)[0] for hole in (HOLES, STOPPED)], ignore_index=True)
         bars = bars.assign(source=SOURCE, source_endpoint=str(CERTIFIED), retrieved_at=retrieved, quality_status="OK",
                            available_at=bars["trade_date"] + pd.Timedelta(days=1), confirmed_by=" + ".join(ENDPOINTS.values()))
+        # no code reads these; AGENTS.md wants a SourceBoundary wherever a symbol's history changes provider
         edges = [SourceBoundary(s, hole["start"], "akshare:sina", SOURCE, "sessions missing in the FRESH panel (ENG_DATA34 b)")
                  for hole in (HOLES, STOPPED) for s in hole["symbols"]]
         edges += [SourceBoundary(s, "2026-07-27", SOURCE, "tickflow_hole_repair", "the panel's own bars go on")
                   for s in HOLES["symbols"]]
-        _publish(root, "missing_bars", bars, accepted=True, source_boundaries=[e.__dict__ for e in edges],
+        _publish(root, "missing_bars", bars, accepted=True, check="accepted", source_boundaries=[e.__dict__ for e in edges],
                  certified_panel_sha256=ss.sha256_file(CERTIFIED))
     if (root / "unmeasured_turnovers.parquet").exists():
         table = pd.read_parquet(root / "unmeasured_turnovers.parquet")
@@ -480,14 +491,14 @@ def cmd_build(args: argparse.Namespace) -> int:
         table = table[[*ss.KEYS, "amount_ref"]].rename(columns={"amount_ref": "amount"}).assign(
             source="investment_data (Tushare)", source_endpoint=ENDPOINTS["inv"], confirmed_by=ENDPOINTS["min"],
             retrieved_at=retrieved, available_at=table["trade_date"] + pd.Timedelta(hours=15), quality_status="OK")
-        _publish(root, "measured_turnover", table)
+        _publish(root, "measured_turnover", table, check=_outcome(root, "bars"))
     if (root / "later_ex_dates.parquet").exists():
         steps = pd.read_parquet(root / "later_ex_dates.parquet")
         steps = steps[steps["status"].eq("ACCEPTED")][["symbol", "ex_date", "cry", "inv"]].rename(
             columns={"cry": "step", "inv": "step_tushare"})
         _publish(root, "later_factor_steps", steps.assign(
             source="CryUshio/ashare-market-base (baostock)", source_endpoint=ss.FILES["cry/adj_factor.parquet"].url,
-            retrieved_at=retrieved, available_at=steps["ex_date"], quality_status="OK"),
+            retrieved_at=retrieved, available_at=steps["ex_date"], quality_status="OK"), check=_outcome(root, "factors"),
             note="ex-dates on which both sources agree; those of one source only are in later_ex_dates.parquet")
     return 0
 
@@ -557,6 +568,11 @@ def new_panel(tail: pd.DataFrame, bars: pd.DataFrame, evidence, holes_of, differ
     counts["flags_kept_outside_band"] = int(touched.isin(kept_keys).sum())
     counts["flags_changed_outside_this_step"] = int((~pd.MultiIndex.from_frame(moved[ss.KEYS]).isin(touched)
                                                     & (moved["trade_date"] != pd.Timestamp("2026-07-27"))).sum())
+    # an added bar whose flags the rule does not compute keeps 0: say which
+    first = np.where(out.groupby("symbol")["close"].shift().isna(), "no_previous_close", "")
+    own = out.assign(first=first).loc[is_new, [*ss.KEYS, "first"]].merge(kept[[*ss.KEYS, "kept"]], on=ss.KEYS, how="left")
+    counts["added_rows_flags_not_computed"] = [f"{symbol} {day.date()} {why}" for symbol, day, why in zip(
+        own["symbol"], own["trade_date"], own["kept"].fillna(own["first"])) if why]
     return out, pd.concat(cells, ignore_index=True), counts
 
 
@@ -593,11 +609,16 @@ def cmd_panel(args: argparse.Namespace) -> int:
         gaps = rh.find_holes(panel, calendar)
         return gaps[gaps["classification"] == GAP_UNEXPLAINED]
     tail, changed, counts = new_panel(read_from(live, start), bars, load_historical_st_evidence(evidence_path), holes_of, differences)
+    if args.apply and counts["flags_changed_outside_this_step"]:
+        raise SystemExit(f"refused: {counts['flags_changed_outside_this_step']} limit flags would change outside this step, "
+                         "on rows it does not touch; recompute_limit_flags.py owns those")
     report = {"panel": str(live), "panel_sha256": sha, "st_evidence": str(evidence_path), **decided, "before": _integrity(live, repo),
               "counts": counts}
     target = live if args.apply else args.output
     if args.apply:                                                  # the old file stays under its own name
-        backup = live.with_name(f"market_panel.pre_second_source_{sha[:12]}.parquet")
+        # not market_panel.pre_*: coverage_guard.sh keeps the three newest of those and would remove this copy, the only
+        # full one of the panel before this step (a hard link carries the old panel's time). Undo: docs/OPERATIONS.md
+        backup = live.with_name(f"market_panel.before_second_source_{sha[:12]}.parquet")
         if not backup.exists():
             os.link(live, backup)
         report["backup"] = str(backup)
