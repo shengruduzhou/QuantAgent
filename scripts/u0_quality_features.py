@@ -45,6 +45,12 @@ COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
 COMMUNITY_URL = ("https://huggingface.co/datasets/CryUshio/ashare-market-base/resolve/"
                  f"{COMMUNITY_REVISION}/base/fundamentals.parquet")
 COMMUNITY_SHA256 = "261a3b748c8389afa280300fb77cae6b336c96cace57a7fb5e32b0516c18ca64"
+#: reports of companies already delisted: published on NEEQ under a new code, not on cninfo. Copies of the issuer's
+#: document in Eastmoney's archive: announcement id and day
+AFTER_DELISTING = {("002808", "2026-06-30"): ("AN202608281828643133", "2026-08-28"),        # now 400303
+                   ("002231", "2026-06-30"): ("AN202608311828805397", "2026-08-31"),        # now 400288
+                   ("300344", "2026-06-30"): ("AN202608281828633850", "2026-08-28"),        # now 400291
+                   ("600355", "2026-06-30"): ("AN202608311828805378", "2026-08-31")}        # now 400292
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
 SECONDS_BETWEEN_REQUESTS = 1.5
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
@@ -168,7 +174,10 @@ def filings(data: dict, which: str, also: list[str]) -> int:
                   for q, symbols in drawn.items() for s in symbols}
     table = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame()
     known = set(zip(table["symbol"], pd.to_datetime(table["period_end"]))) if len(table) else set()
-    addresses, folder, jobs = full_reports(FILED.parent / "_raw/announcements"), RAW / "filings", []
+    addresses = {key: (number, "http://static.cninfo.com.cn/" + address)
+                 for key, (number, address) in full_reports(FILED.parent / "_raw/announcements").items()}
+    addresses |= {key: (number, f"https://pdf.dfcfw.com/pdf/H2_{number}_1.pdf") for key, (number, _) in AFTER_DELISTING.items()}
+    folder, jobs = RAW / "filings", []
     folder.mkdir(parents=True, exist_ok=True)
     print(f"{len(wanted)} filings wanted, {len(set(wanted) - known)} not read yet", flush=True)
     for (symbol, quarter), why in sorted(wanted.items()):
@@ -181,8 +190,10 @@ def filings(data: dict, which: str, also: list[str]) -> int:
         path = folder / f"{number}.pdf"
         if not path.exists():
             time.sleep(1.0)
-            answer = requests.get("http://static.cninfo.com.cn/" + address, timeout=90)
+            answer = requests.get(address, timeout=90)
             answer.raise_for_status()
+            if not answer.content.startswith(b"%PDF-"):
+                raise SystemExit(f"{address} is not a PDF")
             path.write_bytes(answer.content)
         jobs.append((symbol, quarter, why, number, path))
     print(f"{utc_now()} {len(jobs)} filings on disk", flush=True)
@@ -194,7 +205,8 @@ def filings(data: dict, which: str, also: list[str]) -> int:
                 print(f"NOT READ {symbol} {quarter.date()} ({why}) {number}: {', '.join(missing)}", flush=True)
                 continue
             rows.append({"symbol": symbol, "period_end": str(quarter.date()), "why": why, "announcement_id": number,
-                         "sha256": sha256(path), **found, "read_by": "program"})
+                         "sha256": sha256(path), **found, "read_by": "program",
+                         "filed": AFTER_DELISTING.get((symbol[:6], str(quarter.date())), ("", ""))[1]})
     if rows:
         pd.concat([table, pd.DataFrame(rows)]).reindex(columns=[
             "symbol", "period_end", "why", "announcement_id", "sha256", *qf.AMOUNTS, "read_by", "filed"]).sort_values(

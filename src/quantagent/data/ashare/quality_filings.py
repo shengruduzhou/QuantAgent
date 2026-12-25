@@ -104,6 +104,8 @@ def full_reports(folder: Path) -> dict[tuple[str, str], tuple[str, str]]:
             for row in json.loads(gzip.decompress(path.read_bytes()))["announcements"]:
                 name = re.sub(r"\s|<[^>]+>", "", row["announcementTitle"]).replace("第三季度", "三季度")
                 if title in name and "2026" in name.replace("二〇二六", "2026") and not re.search("摘要|英文|更正|修订|取消|提示|说明|公告$", name):
-                    key, value = (row["secCode"], quarter), (row["announcementTime"], str(row["announcementId"]), row["adjunctUrl"])
+                    key, value = (row["secCode"], quarter), (
+                        # of two put up at once under one title the smaller is the summary (600119, June 2026)
+                        row["announcementTime"], -int(row.get("adjunctSize") or 0), str(row["announcementId"]), row["adjunctUrl"])
                     best[key] = min(best.get(key, value), value)
-    return {key: value[1:] for key, value in best.items()}
+    return {key: value[2:] for key, value in best.items()}
