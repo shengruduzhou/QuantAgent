@@ -1,6 +1,7 @@
 """S4's positions for any window: exactly the frozen construction, and nothing before the registered read."""
 from __future__ import annotations
 
+import fcntl
 import json
 from pathlib import Path
 
@@ -84,7 +85,9 @@ def test_old_company_figures_and_unknown_sectors_count_as_missing(s4, tmp_path) 
     carried[columns] = carried.groupby("symbol")[columns].ffill()
     half = late & rows["symbol"].isin(NAMES[:35])
     lost = carried.assign(roe=carried["roe"].mask(late))        # a figure that is gone is not a new one
-    for frame, share in ((rows, 1.0), (carried, 0.0), (lost, 0.0), (rows.mask(half, carried), 0.5), (rows[~late], 0.0)):
+    one = carried.assign(roe=rows["roe"])                       # one new figure does not make the two others new
+    gaps = rows.assign(roe=rows["roe"].mask(half))              # a name without a figure says nothing about the others
+    for frame, share in ((rows, 1.0), (carried, 0.0), (lost, 0.0), (one, 0.0), (gaps, 1.0), (rows.mask(half, carried), 0.5), (rows[~late], 0.0)):
         frame.to_parquet(tmp_path / "some.parquet")
         assert s4.new_figures(tmp_path / "some.parquet", first, last) == share
         assert s4.new_figures(tmp_path / "some.parquet", first, pd.Timestamp("2023-10-31")) == 1.0       # not due yet
@@ -119,13 +122,19 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
     scored = pd.MultiIndex.from_product([window, NAMES], names=["trade_date", "symbol"]).to_frame(index=False)
     scored = scored.assign(alpha_score=np.random.default_rng(1).normal(size=len(scored)), d1=0.0, quality=0.0, sector_rs=0.0)
     wanted = {name: 9.0 - i for i, name in enumerate(names)}                            # the first four are the best of every day
-    caps, log, source = [], tmp_path / "access.jsonl", {"uncommitted": "", "panel": "a"}
+    caps, log, source = [], tmp_path / "access.jsonl", {"uncommitted": "", "sha256": {"panel": "a"}}
+    certificate, out = tmp_path / "certificate.json", tmp_path / "out"
 
     def learner(cap=None):
         assert len(log.read_text().splitlines()) == len(caps) + 1                      # the record comes before the first return
         caps.append(cap)
         if len(caps) == 1:
             raise MemoryError
+        if len(caps) == 2:
+            source["sha256"] = {"panel": "b"}                                          # somebody writes it meanwhile
+        for name in locks:
+            with open(tmp_path / name, "w") as job, pytest.raises(BlockingIOError):    # no daily job can start
+                fcntl.flock(job, fcntl.LOCK_EX | fcntl.LOCK_NB)
         dates = pd.bdate_range("2026-01-01", window[-1])
         ic = pd.DataFrame(0.05, index=dates, columns=[*s4.rw.COMPONENTS, "mom"])
         return ic, pd.Series(0, index=dates), dates.to_numpy()
@@ -134,49 +143,72 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
         best = wanted if scores is None else {**wanted, names[3]: -9.0}
         return (scored.assign(alpha_score=scored["symbol"].map(best).fillna(scored["alpha_score"])),
                 scored[["symbol", "trade_date"]].assign(is_limit_up=False))
-    for name, value in {"blinded_inputs": blinded_inputs, "learner": learner, "scores_before_d_f7": lambda: "old",
+    locks = (".daily_run.lock", ".catchup_supervisor.lock")
+    for name, value in {"blinded_inputs": blinded_inputs, "learner": learner, "scores_before_d_f7": lambda: "old", "BLIND": tmp_path,
                         "made_from": lambda last: {**source, "last_session": f"{last.date()}"},
                         "flags_before_d_f5": lambda flags: flags.assign(is_limit_up=flags["symbol"] == names[1]),
                         "delisting_rule": lambda rows: (rows["symbol"] == names[0]).to_numpy()}.items():
         monkeypatch.setattr(s4, name, value)
     monkeypatch.setattr(status, "ACCESS_LOG", log)
+    monkeypatch.setattr(status, "S4_CERT", certificate)
+    monkeypatch.setattr("sys.argv", [str(REPO / "scripts/s4_batch_replay.py"), "--first-read", "out"])
+
+    def certify(**changed):
+        certificate.write_text(json.dumps({"made_from": {**s4.made_from(window[-1]), **changed}}))
+
+    def refused(reason, folder="out"):
+        with pytest.raises(SystemExit, match=f"REFUSED: {reason}"):
+            s4.first_read(tmp_path / folder)
+    certify()
     monkeypatch.setattr(status, "first_read_refusals", lambda today: [])
-    with pytest.raises(SystemExit, match="REFUSED"):                                   # the guard of the period is up
-        s4.first_read(tmp_path / "out")
+    refused("QUARANTINE VIOLATION")                                                    # the guard of the period is up
     monkeypatch.setattr(quarantine, "check_window", lambda *a: None)
     monkeypatch.setattr(status, "first_read_refusals", lambda today: ["too early"])
-    with pytest.raises(SystemExit, match="REFUSED: too early"):
-        s4.first_read(tmp_path / "out")
+    refused("too early$")
     monkeypatch.setattr(status, "first_read_refusals", lambda today: [])
     source["uncommitted"] = " M scripts/s4_batch_replay.py"
-    with pytest.raises(SystemExit, match="REFUSED: the code has changes"):
-        s4.first_read(tmp_path / "out")
-    source["uncommitted"] = ""
+    certify()
+    refused("the code has changes that are not committed$")
+    source |= {"uncommitted": "", "sha256": {"panel": ""}}
+    certify()
+    refused("an input is missing$")
+    source["sha256"] = {"panel": "a"}
+    refused("the code or an input is not the one S4's certificate was made with")      # it was there, then it was gone
+    certificate.unlink()
+    refused("the code or an input is not the one S4's certificate was made with")
+    certify()
+    for name in locks:
+        with open(tmp_path / name, "w") as job:
+            fcntl.flock(job, fcntl.LOCK_EX)
+            refused("a daily job is running")
     with monkeypatch.context() as broken, pytest.raises(ValueError, match="too old"):    # no record of a read that cannot be done
         broken.setattr(s4, "delisting_rule", lambda rows: (_ for _ in ()).throw(ValueError("notices too old")))
-        s4.first_read(tmp_path / "out")
-    assert caps == [] and not log.exists() and not (tmp_path / "out").exists()
+        s4.first_read(out)
+    assert caps == [] and not log.exists() and not out.exists()
 
     with pytest.raises(MemoryError):
-        s4.first_read(tmp_path / "out")
-    for folder, panel in (("other", "a"), ("out", "b")):                               # after a stop: its folder, the same inputs
-        source["panel"] = panel
-        with pytest.raises(SystemExit, match="REFUSED: S4 has learned from this period before"):
-            s4.first_read(tmp_path / folder)
-    source["panel"] = "a"
-    s4.first_read(tmp_path / "out")
-    books = tmp_path / "out" / "positions"
+        s4.first_read(out)
+    refused("S4 has learned from this period before", "other")                         # after a stop: only in its folder
+    with pytest.raises(SystemExit, match="STOPPED: the code or an input changed"):
+        s4.first_read(out)
+    assert (out / "positions.partial" / "main.parquet").exists() and not (out / "positions").exists()
+    certify()
+    refused("S4 has learned from this period before")                                  # and with the inputs it started with
+    source["sha256"] = {"panel": "a"}
+    certify()
+    s4.first_read(out)
+    books = out / "positions"
     held = {path.stem: set(pd.read_parquet(path).columns) & set(names) for path in books.glob("*.parquet")}
     assert held == {"main": set(names[1:]), "delisting_period_allowed": set(names),
                     "old_limit_flags": {names[2], names[3]}, "old_scores": {names[1], names[2]}}
     weights = json.loads((books / "weights.json").read_text())
     assert list(weights) == [f"{day:%Y-%m-%d}" for day in window] and set(weights["2026-06-30"]) >= {"tau", "weights"}
-    assert json.loads((tmp_path / "out/made_from.json").read_text()) == {**source, "last_session": "2026-06-30"}
+    assert json.loads((out / "made_from.json").read_text()) == {**source, "last_session": "2026-06-30"}
     records = [json.loads(line) for line in log.read_text().splitlines()]
-    assert caps == [window[-1]] * 2 and {(r["reason"], *r["requested_window"]) for r in records} == {(status.S4_READ, "2025-09-01", "2026-06-30")}
+    assert caps == [window[-1]] * 3 and {(r["reason"], *r["requested_window"], r["trust_class"]) for r in records} == {
+        (status.S4_READ, "2025-09-01", "2026-06-30", "registered_first_read")}
     for folder in ("out", "again"):
-        with pytest.raises(SystemExit, match="REFUSED: S4 has learned from this period before"):
-            s4.first_read(tmp_path / folder)
+        refused("S4 has learned from this period before", folder)
 
 
 def test_a_wrong_substitute_row_needs_its_own_result(s4, tmp_path, monkeypatch) -> None:
@@ -198,18 +230,32 @@ def test_a_wrong_substitute_row_needs_its_own_result(s4, tmp_path, monkeypatch) 
 
 
 def test_the_source_of_the_books_names_code_and_inputs(s4, tmp_path, monkeypatch) -> None:
-    for name in ("panel", "flags", "scores"):
+    files = ("panel", "flags", "scores", "calendar", "delisted", "halts/suspension_intervals.parquet")
+    (tmp_path / "halts").mkdir()
+    for name in files:
         (tmp_path / name).write_text(name)
     monkeypatch.setattr(s4, "archive_inventory", lambda: {"p": {"path": "panel"}, "gone": {"path": "gone"}, "_code_inputs": {}})
     monkeypatch.setattr(s4, "OLD_FLAGS", tmp_path / "flags")
     monkeypatch.setattr(s4, "kept_scores", lambda: tmp_path / "scores")
+    for name, value in {"CALENDAR": tmp_path / "calendar", "DELISTINGS": [tmp_path / "delisted"], "SUSPENSION_DIRS": [tmp_path / "halts"]}.items():
+        monkeypatch.setattr(s4.daily, name, value)
     before = s4.made_from(DAYS[-1])
-    assert before["last_session"] == "2023-12-29" and len(before["commit"]) == 40
-    assert [bool(digest) for digest in before["sha256"].values()] == [True, False, True, True]
-    for name in ("panel", "flags", "scores"):
+    assert before["last_session"] == "2023-12-29" and len(before["commit"]) == 40 and before["versions"]["pandas"] == pd.__version__
+    assert {path for path, digest in before["sha256"].items() if not digest} == {str(tmp_path / "gone")}
+    assert set(before["sha256"]) == {str(tmp_path / name) for name in (*files, "gone")}
+    for name in files:
         (tmp_path / name).write_text("other")
         now = s4.made_from(DAYS[-1])
         assert now["sha256"][str(tmp_path / name)] != before["sha256"][str(tmp_path / name)]
+
+
+def test_the_certificate_needs_every_file_that_the_books_are_made_of(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import s4_batch_replay as s4
+
+    needed = {REPO / item["path"] for name, item in s4.archive_inventory().items() if name != "_code_inputs"}
+    assert {s4.QUALITY, s4.components.FIN, s4.TRACE, s4.daily.PANEL, s4.daily.DELISTING_PERIOD_EVENTS,
+            s4.daily.ROOT / "daily" / "sleeve_scores.parquet", REPO / s4.rw.bp.SECTOR} <= needed
 
 
 def test_the_scores_and_flags_from_before_the_corrections(s4, tmp_path, monkeypatch) -> None:

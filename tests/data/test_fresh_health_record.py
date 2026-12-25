@@ -283,7 +283,9 @@ def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
             "archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": True}, "_code_inputs": {}},
             "fold_check": lambda: ({"F1": True, "F2": True}, {**KNOWN, "new figures": 0.99}),
             "blinded_inputs": lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None),
-            "coverage": lambda scored: KNOWN, "new_figures": lambda *a: 0.95, "frozen_figures_kept": lambda: True,
+            "results": dict, "made_from": lambda last: {"last_session": f"{last:%Y-%m-%d}"},
+            "coverage": lambda scored: KNOWN, "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
+            "frozen_figures_kept": lambda: True,
             "rule_check": lambda *a: {"rows": 9, "chosen": 0, "names": ["300029.SZ"]}, **changed}.items():
         monkeypatch.setattr(s4, name, value)
     monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py"])
@@ -318,7 +320,8 @@ def _unsteady_replay(calls=[]):                                                 
     ({"coverage": lambda scored: {**KNOWN, "quality": 0.75}}, "quality has values for 75.0% of the names"),
     ({"coverage": lambda scored: {**KNOWN, "sector_rs": 0.5}}, "sector_rs has values for 50.0% of the names"),
     ({"fold_check": lambda: ({"F1": True}, {**KNOWN, "d1": 0.0, "new figures": 0.99})}, "d1 has values for 99.0% of the names"),
-    ({"new_figures": lambda *a: 0.5}, "50.0% of the names have new company figures"),
+    ({"new_figures": lambda *a: 0.5}, "50.0% of the values of a company figure are new"),
+    ({"results": lambda: pd.read_parquet("no such file")}, "a registered result cannot be built"),
 ])
 def test_the_certificate_of_s4_needs_every_condition(tmp_path, monkeypatch, changed, reason) -> None:
     reasons = _certify_s4(tmp_path, monkeypatch, **changed)["not_ready_because"]
@@ -389,8 +392,11 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         entry = json.dumps({"requested_window": window})
         assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
     assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
-    own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ}                 # a part of the read itself
-    assert refusals(log=harmless + json.dumps(own)) == []
+    own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ, "argv": ["scripts/s4_batch_replay.py", "--first-read", "x"]}
+    assert refusals(log=harmless + json.dumps(own)) == []                                              # a part of the read itself
+    for other in ({"argv": ["scripts/baseline_protocol.py", "--allow-quarantined", status.S4_READ]}, {"argv": []}, {"argv": None},
+                  {"requested_window": ["2026-05-19", "2026-12-24"]}, {"requested_window": None}, {"reason": "forensics"}):
+        assert refusals(log=harmless + json.dumps(own | other)) == ["logged evaluations that may touch the period: 1"], other
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]

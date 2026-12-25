@@ -19,7 +19,9 @@ A certificate needs all of these; no return of the blinded period is read:
   4. on the blinded window's inputs no name is chosen in its delisting period
      (owner's decision, EXPERIMENT_LEDGER.md D-F3), whatever the tilt;
   5. each component has values for as many scored names there as in the folds,
-     the company figures are as new, and those of the frozen file unchanged.
+     the company figures are as new, and those of the frozen file unchanged;
+  6. every registered second result can be built.
+It names the code and the inputs it was made with; the first read takes no others.
 
 Usage:
   AI_quant_venv/bin/python3 scripts/s4_batch_replay.py            # certify
@@ -27,13 +29,16 @@ Usage:
       # S4's positions of the blinded window, for the main result and each
       # second one, with the learned weights and what they were made from.
       # Refused until the guard of that period is lifted and fresh_blind_status.py
-      # has no objection. Once; only a run that stopped before its positions were
-      # there may be repeated, in its folder, with the same code and inputs.
+      # has no objection, and while a daily job runs; none can start meanwhile.
+      # Once; only a run that stopped before its positions were there may be
+      # repeated, in its folder, with the same code and inputs.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
+import importlib.metadata
 import io
 import json
 import subprocess
@@ -163,8 +168,8 @@ def coverage(scored: pd.DataFrame) -> dict[str, float]:
 
 
 def new_figures(path: Path, first: pd.Timestamp, last: pd.Timestamp) -> float:
-    """After each deadline for company reports from ``first`` to ``last``: the lowest share of names whose
-    figures are new since the quarter ended. Old ones that are only carried on do not look missing."""
+    """After each deadline for company reports from ``first`` to ``last``: the lowest share of new values since
+    the quarter ended, figure by figure. Old ones that are only carried on do not look missing."""
     rows = pd.read_parquet(path, columns=["symbol", "trade_date", *components.QUALITY_COLS])
     rows["trade_date"] = pd.to_datetime(rows["trade_date"])
     rows, shares = rows.sort_values("trade_date"), []
@@ -175,9 +180,8 @@ def new_figures(path: Path, first: pd.Timestamp, last: pd.Timestamp) -> float:
             old = rows[rows["trade_date"] <= f"{year}-{quarter}"].drop_duplicates("symbol", keep="last")
             new = rows[(rows["trade_date"] > f"{year}-{deadline}") & (rows["trade_date"] <= last)].drop_duplicates("symbol")
             old, new = (x.set_index("symbol")[components.QUALITY_COLS] for x in (old, new))
-            new = new.dropna(how="all")
-            old = old.reindex(new.index)
-            shares.append(float((new.notna() & (new != old)).any(axis=1).mean()) if len(new) else 0.0)
+            renewed = (new != old.reindex(new.index)).astype(float).where(new.notna())
+            shares.append(float(renewed.mean().fillna(0.0).min()))
     return round(min(shares, default=1.0), 4)
 
 
@@ -327,14 +331,31 @@ def results() -> dict[str, tuple]:
 
 
 def made_from(last: pd.Timestamp) -> dict:
-    """The code and the inputs of the books: with one of them changed they would be other books."""
+    """The code and the inputs of the books: with one of them changed they would be other books. A missing input has an empty hash."""
     def git(*command: str) -> str:
         return subprocess.run(["git", *command], cwd=Path(__file__).parent, capture_output=True, text=True, check=True).stdout.strip()
     inputs = [REPO / item["path"] for name, item in archive_inventory().items() if name != "_code_inputs"]
+    halts = (folder / f"{name}.parquet" for folder in daily.SUSPENSION_DIRS for name in ("suspension_intervals", "covered_sessions"))
     return {"last_session": f"{last:%Y-%m-%d}", "commit": git("rev-parse", "HEAD"), "uncommitted": git("status", "--porcelain", "-uno"),
-            "sha256": {str(path): hash_file(path) for path in (*inputs, OLD_FLAGS, kept_scores())}}
+            "versions": {"python": sys.version.split()[0]} | {name: importlib.metadata.version(name) for name in ("numpy", "pandas", "pyarrow", "scipy")},
+            "sha256": {str(path): hash_file(path) for path in (
+                *inputs, OLD_FLAGS, kept_scores(), daily.CALENDAR, *daily.DELISTINGS, *filter(Path.exists, halts))}}
 
 
+@contextlib.contextmanager
+def no_daily_job():
+    """Holds the locks of the daily run and of the morning chain, which write the inputs; refuses while one of them runs."""
+    with contextlib.ExitStack() as held:
+        for name in (".daily_run.lock", ".catchup_supervisor.lock"):
+            lock = held.enter_context(open(BLIND / name, "w"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit(f"REFUSED: a daily job is running ({name})") from None
+        yield
+
+
+@no_daily_job()
 def first_read(folder: Path) -> None:
     """S4's positions of the blinded window, one file for each result. The learner needs returns of that period,
     and of the used-up holdout before it, up to 11 sessions before each refit. So this runs once, as a part of
@@ -349,7 +370,11 @@ def first_read(folder: Path) -> None:
     refusals += status.first_read_refusals(date.today().isoformat())
     if source["uncommitted"]:
         refusals.append("the code has changes that are not committed")
-    tried = any(record.get("reason") == status.S4_READ for record in status.read_ledger(status.ACCESS_LOG))
+    if not all(source["sha256"].values()):
+        refusals.append("an input is missing")
+    if status._json(status.S4_CERT).get("made_from") != source:
+        refusals.append("the code or an input is not the one S4's certificate was made with: certify again")
+    tried = any(map(status.s4_learned, status.read_ledger(status.ACCESS_LOG)))
     if tried and ((folder / "positions").exists() or status._json(folder / "made_from.json") != source):
         refusals.append("S4 has learned from this period before; only a run that stopped before its positions were there "
                         "may be repeated, in its folder, with the same code and inputs")
@@ -360,7 +385,8 @@ def first_read(folder: Path) -> None:
     if not tried:
         folder.mkdir(parents=True)                                   # refuses a folder that exists
         (folder / "made_from.json").write_text(json.dumps(source, indent=1))
-    log_access(QuarantineWindow(rw.QUAR, end, "", ""), status.S4_READ, rw.QUAR.date(), end.date(), status.ACCESS_LOG)
+    log_access(QuarantineWindow(rw.QUAR, end, "", ""), status.S4_READ, rw.QUAR.date(), end.date(), status.ACCESS_LOG,
+               trust_class="registered_first_read")
     refits, partial = monthly_refits(learner(end)), folder / "positions.partial"
     books = {name: positions(scored, flags, refits, rule) for name, (scored, flags, rule) in wanted.items()}
     learned = refits(sorted(wanted["main"][0]["trade_date"].unique()))
@@ -368,6 +394,8 @@ def first_read(folder: Path) -> None:
     for name, book in books.items():
         book.to_parquet(partial / f"{name}.parquet")
     (partial / "weights.json").write_text(json.dumps({f"{day:%Y-%m-%d}": learned[day] for day in learned}, indent=1, default=float))
+    if made_from(end) != source:
+        raise SystemExit("STOPPED: the code or an input changed while S4 learned; put it back, then repeat the run in the same folder")
     partial.rename(folder / "positions")
     print(f"positions of S4 to {end:%Y-%m-%d}: {folder / 'positions'}")
 
@@ -411,12 +439,17 @@ def main() -> int:
     archived_ok = all(v["exists"] for k, v in inv.items() if k != "_code_inputs")
     exact = not mismatches
     same_books, in_folds = fold_check()
+    try:
+        results()
+        unbuilt = []
+    except (OSError, ValueError) as error:
+        unbuilt = [f"a registered result cannot be built: {error}"]
     scored, flags = blinded_inputs()
     first, last = scored["trade_date"].min(), scored["trade_date"].max()
     to_date = QUALITY if QUALITY.exists() else components.FIN
     in_window = coverage(scored) | {"new figures": new_figures(to_date, first, last)}
     rule = rule_check(scored, flags)
-    texts = {"new figures": "{:.1%} of the names have new company figures after a deadline for reports in the blinded window, {:.1%} in the folds"}
+    texts = {"new figures": "after a deadline for reports {:.1%} of the values of a company figure are new in the blinded window, {:.1%} in the folds"}
     thin = [texts.get(name, name + " has values for {:.1%} of the names on the thinnest day of the blinded window, "
                       "{:.1%} in the folds").format(in_window[name], in_folds[name])
             for name in in_folds if not in_window[name] >= MIN_COVERAGE * in_folds[name] > 0]
@@ -428,7 +461,7 @@ def main() -> int:
         "the company figures of the frozen file are not kept": not QUALITY.exists() or frozen_figures_kept(),
         "the positions differ from the frozen code's": len(same_books) > 0 and all(same_books.values()),
         "a name in its delisting period is chosen, or none was found to try it on": excludes,
-    }.items() if not ok] + thin
+    }.items() if not ok] + thin + unbuilt
     decision = "S4_NOT_READY" if open_points else "S4_BATCH_REPLAY_READY"
 
     cert = {
@@ -451,6 +484,7 @@ def main() -> int:
         "component_coverage": {"folds": in_folds, "blinded_window": in_window,
                                "last_session": f"{last:%Y-%m-%d}"},
         "not_ready_because": open_points,
+        "made_from": made_from(last),
         "archive_inventory": inv,
         "replay_command": "scripts/s4_batch_replay.py to certify; at the first read --first-read NEW_FOLDER",
         "known_limitations": [
