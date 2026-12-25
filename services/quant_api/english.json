@@ -407,7 +407,7 @@
  "把依据里写的模块装到服务器上，再重试。名字以 services 或 quantagent 开头的是本程序自己的模块：更新代码并重启服务。": "Install the module named in the evidence on the server, then retry. A name that starts with services or quantagent is part of this program: update the code and restart the server.",
  "把持有周期改为至少 1 个交易日": "Change the holding period to at least 1 trading day",
  "折数不够": "Not enough folds",
- "折数够不够，训练段和测试段是否分开，行情不利时是否达标": "Whether there are enough folds, whether training and test periods are apart, and whether bad markets were passed",
+ "折数够不够，训练段和测试段是否分开，行情不利时是否达标": "Whether there are enough folds, whether training and test periods are apart, and whether the model met its minimum in bad markets",
  "报价偏离": "Price deviation",
  "报告声称可以实盘": "The report claims to be fit for live trading",
  "披露日期": "Disclosure dates",
