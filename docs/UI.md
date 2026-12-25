@@ -126,7 +126,7 @@
 | 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板：全市场的数字来自当天已发布的收盘快照 `eod_snapshots/published/<日期>`，走势、行业和成交额榜来自本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
 | 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
 | 市场情报 `/market-intelligence` | `/market/*` | 市场概况同首页；行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
-| 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 公式来自代码；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
+| 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 定义、公式和“越高表示什么”来自 `factor_notes.json`，由 `tests/quant_ui/test_factor_notes.py` 逐个和代码对；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
 | 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
 | 策略实验室 `/strategy` | `/strategies*`、`/jobs` | `runtime/strategies/<id>`，每次保存一个版本；预计时间取自以前跑完的任务 |
 | 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |
@@ -150,6 +150,7 @@
 - `runtime/models/**/latest.json` 可能来自测试，不能当成最新模型。没有产物的登记不列为模型。
 - 训练配置里的 `universe_market_panel_path` 默认写着旧 v7 路径，只有 `universe_filter_enabled` 时才真的读它。
 - 因子评估只记录标签来自哪份数据，没有记录因子值用哪份数据算出。
+- 因子的说明写的是代码算的，不是论文写的：alpha024 的两个分支和窗口与原文不同，alpha078、085、094 的指数在代码里不起作用。
 - 盲测证书写的是签发那天的结论；登记更新之后，以登记为准。
 - 盲测有两个天数：窗口里的交易日（行情面板从 2026-05-19 起数，揭盲要求 120 个）和流水线全部正常的日子（登记表，
   运行测试要求 7 个）。两个数不能相除。

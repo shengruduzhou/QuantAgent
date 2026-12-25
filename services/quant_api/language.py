@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 ENGLISH = Path(__file__).with_name("english.json")
-#: What each formula measures. The registry explains it in English; the pages need both languages.
+#: What each factor measures, in both languages. ``formula`` is what the code computes, and its value ``rises`` and
+#: ``falls`` with the quantities named there; `tests/quant_ui/test_factor_notes.py` holds all three against the code.
 FACTOR_NOTES = Path(__file__).with_name("factor_notes.json")
 CHINESE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")
 _HOLE = re.compile(r"\{(\d+)(?::([^|{}]*)\|([^{}]*))?\}")
@@ -29,14 +30,15 @@ _BREAKS = (("\n", "\n"), ("。", ". "), ("；", "; "), ("：", ": "), (": ", ": 
 
 
 @lru_cache(maxsize=1)
-def factor_notes() -> dict[str, str]:
+def factor_notes() -> dict[str, dict[str, Any]]:
     return json.loads(FACTOR_NOTES.read_text(encoding="utf-8"))
 
 
 @lru_cache(maxsize=1)
 def _book() -> tuple[dict[str, str], list[tuple[str, re.Pattern[str], str, list[int]]]]:
     words: dict[str, str] = json.loads(ENGLISH.read_text(encoding="utf-8"))
-    words |= {chinese: english for english, chinese in factor_notes().items()}
+    for note in factor_notes().values():
+        words |= {note["zh"]: note["en"], **dict([*note["rises"].values(), *note["falls"].values()])}
     patterns = []
     for text, english in words.items():
         holes = [int(hole.group(1)) for hole in _HOLE.finditer(text)]

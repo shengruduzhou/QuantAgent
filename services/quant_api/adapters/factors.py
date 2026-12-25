@@ -65,18 +65,18 @@ class FactorAdapter:
 
         formulas = []
         for name, meta in default_registry.metas().items():
-            description = meta.description.removeprefix(_PLACEHOLDER).strip()
+            missing = meta.description.startswith(_PLACEHOLDER)
             formulas.append({
                 "name": name,
                 "alias": ALPHA181_CICC_NAME_MAP.get(name),
                 "family": _FAMILIES.get(meta.category or "", meta.category or "其他"),
-                # A description that only repeats the name explains nothing.
-                "description": None if name.removeprefix("cicc_") in description else factor_notes().get(description, description),
+                **_explained(name),
+                **({"description": "代码里没有公式，只登记了名字"} if missing else {}),
                 "codeLocation": self._code_location(meta.compute),
-                "missingInput": meta.description.startswith(_PLACEHOLDER),
+                "missingInput": missing,
             })
         formulas.extend({
-            "name": name, "alias": None, "family": _FAMILIES["gtja191"], "description": None,
+            "name": name, "alias": None, "family": _FAMILIES["gtja191"], **_explained(name),
             "codeLocation": "src/quantagent/factors/gtja191.py", "missingInput": False,
         } for name in gtja191_names())
         return sorted(formulas, key=lambda item: item["name"])
@@ -236,6 +236,14 @@ class FactorAdapter:
         if factor is None:
             raise KeyError(name)
         return factor
+
+
+def _explained(name: str) -> dict[str, Any]:
+    """What the factor is, its formula, and which quantities a high value goes with. Nobody has explained most factors."""
+    note = factor_notes().get(name)
+    if note is None:
+        return {"description": None, "formula": None, "rises": [], "falls": []}
+    return {"description": note["zh"], "formula": note["formula"], **{way: [words[0] for words in note[way].values()] for way in ("rises", "falls")}}
 
 
 def _unusable(rows: list[dict[str, Any]], written: datetime, built: datetime | None) -> str | None:

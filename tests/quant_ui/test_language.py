@@ -68,10 +68,13 @@ def test_every_formula_explains_itself_in_both_languages(tmp_path):
     from services.quant_api.adapters.factors import FactorAdapter
     from services.quant_api.config import ApiSettings
 
-    shown = {row["description"] for row in FactorAdapter(ApiSettings(runtime_root=tmp_path)).list() if row["description"]}
-    notes = factor_notes()
-    assert shown == set(notes.values()) and len(set(notes.values())) == len(notes)
-    assert {translate(chinese) for chinese in shown} == set(notes)
+    rows = FactorAdapter(ApiSettings(runtime_root=tmp_path)).list()
+    shown = [text for row in rows for text in (row["description"], *row["rises"], *row["falls"]) if text]
+    assert len(shown) > 200 and [text for text in shown if HAN.search(translate(text))] == []
+    notes = [note[language] for note in factor_notes().values() for language in ("zh", "en")]
+    assert len(set(notes)) == len(notes)  # two factors that read alike cannot be told apart
+    book = [tuple(words) for note in factor_notes().values() for way in ("rises", "falls") for words in note[way].values()]
+    assert len({chinese for chinese, _ in book}) == len(set(book))  # one quantity has one name in each language
 
 
 def test_the_register_of_decisions_and_questions_has_an_english_version():

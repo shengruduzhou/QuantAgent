@@ -501,6 +501,11 @@ export interface Factor {
   alias: string | null;
   family: string;
   description: string | null;
+  /** What the code computes, as text. */
+  formula: string | null;
+  /** The quantities that go up and down with the value of the factor. */
+  rises: string[];
+  falls: string[];
   codeLocation: string | null;
   state: FactorState;
   /** Why it could not be computed. */

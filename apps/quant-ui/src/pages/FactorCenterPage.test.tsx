@@ -17,13 +17,14 @@ const EVALUATION = {
 };
 
 const factor = (name: string, change: Partial<Factor> = {}): Factor => ({
-  name, alias: null, family: "Alpha101", description: null, codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", note: null,
+  name, alias: null, family: "Alpha101", description: null, formula: null, rises: [], falls: [], codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", note: null,
   rankIc: null, icir: null, dates: 0, evaluation: null, ...change,
 });
 
 const LIBRARY: FactorLibrary = {
   factors: [
-    factor("alpha040", { state: "measured", rankIc: 0.0673, icir: 0.69, dates: 2333, evaluation: EVALUATION.id, description: "Negative volatility rank" }),
+    factor("alpha040", { state: "measured", rankIc: 0.0673, icir: 0.69, dates: 2333, evaluation: EVALUATION.id, description: "Negative volatility rank",
+      formula: "-rank(std(high, 10)) * corr(high, volume, 10)", rises: ["成交量与 20 日均量之比"], falls: ["最高价与成交量的 10 日相关"] }),
     factor("alpha002", { state: "measured", rankIc: -0.05, icir: -0.4, dates: 2333, evaluation: EVALUATION.id }),
     factor("alpha048", { state: "not_computable", note: "公式要用行业分类或市值，还没有接入", evaluation: EVALUATION.id }),
     factor("cicc_mmt_ret_1d", { family: "中金量价", alias: "alpha102" }),
@@ -82,6 +83,16 @@ test("measured factors come first, with their sign explained and their file name
   expect(screen.getByRole("region", { name: "读数时注意" })).toHaveTextContent("不是入选");
   fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
   expect(await detail()).toHaveTextContent("要反着用");
+});
+
+test("a factor says what a high value means, and shows its formula; one nobody explained claims nothing", async () => {
+  open();
+  const lines = within((await within(await detail()).findByText("因子值越高，表示")).nextElementSibling as HTMLElement).getAllByRole("listitem");
+  expect(lines.map((line) => line.textContent)).toEqual(["最高价与成交量的 10 日相关越低", "成交量与 20 日均量之比越高"]);
+  expect(await detail()).toHaveTextContent("-rank(std(high, 10)) * corr(high, volume, 10)");
+  fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
+  expect(await detail()).toHaveTextContent("没有文字说明，看代码");
+  expect(await detail()).not.toHaveTextContent("因子值越高，表示");
 });
 
 test("a factor without a reading shows why, never a number", async () => {

@@ -161,6 +161,7 @@
  "从一份带日期的全市场名单出发，能不能逐日登记 ST 状态？": "Starting from a dated whole-market list, can ST status be registered day by day?",
  "从历史最高权益回落超过这个比例后只能减仓，需要人工解除。": "After a fall from peak equity beyond this share, only position reductions are allowed until a person lifts it.",
  "从网页下载日行情、录制实时报价。": "Download daily prices and record live quotes from the web.",
+ "代码里没有公式，只登记了名字": "The code holds no formula, only the name",
  "任务 {0} 正在写 {1}，等它结束再试。": "Job {0} is writing {1}; try again after it ends.",
  "任务 {0} 的记录已经不在，没法确认它写出的文件有没有变过，所以不会删除。": "The record of job {0} is gone, so it cannot be confirmed whether the files it wrote have changed; they will not be deleted.",
  "任务在服务重启期间结束，退出状态未知": "The job ended during a service restart; exit status unknown",

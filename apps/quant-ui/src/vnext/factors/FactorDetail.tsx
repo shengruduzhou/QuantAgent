@@ -58,12 +58,20 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
 export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluation: FactorEvaluation | undefined }): JSX.Element {
   const days = evaluation?.horizonDays;
   const after = days ? t("之后 {0} 日", days) : t("之后");
+  const meaning = [...factor.falls.map((quantity) => t("{0}越低", quantity)), ...factor.rises.map((quantity) => t("{0}越高", quantity))];
   return (
     <aside className="atlas-surface" aria-label={t("选中的因子")}>
       <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
           <Fact label={t("定义")}>{factor.description ?? t("没有文字说明，看代码")}</Fact>
+          {meaning.length ? (
+            <Fact label={t("因子值越高，表示")}>
+              <ul className="reason-list">{meaning.map((line) => <li key={line}>{line}</li>)}</ul>
+              <small>{t("“排名”和当天全部股票比，“位置”和自己最近几日比；加权时越近的日子权重越大。")}</small>
+            </Fact>
+          ) : null}
+          {factor.formula ? <Fact label={t("公式")}><code>{factor.formula}</code></Fact> : null}
           {factor.state === "measured" ? (
             <>
               <Fact label="rank IC"><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>

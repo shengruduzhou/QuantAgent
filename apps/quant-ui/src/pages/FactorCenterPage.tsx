@@ -27,7 +27,7 @@ const RUN_COLUMNS: Array<Column<FactorDiscovery>> = [
 ];
 
 const found = (factor: Factor, text: string): boolean =>
-  [factor.name, factor.alias, factor.family, factor.description].some((value) => value?.toLowerCase().includes(text));
+  [factor.name, factor.alias, factor.family, factor.description, factor.formula].some((value) => value?.toLowerCase().includes(text));
 
 function FactorTable({ factors, selected, horizon, onSelect }: {
   factors: Factor[];
@@ -39,7 +39,7 @@ function FactorTable({ factors, selected, horizon, onSelect }: {
     <DataTable
       label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} height="page"
       columns={[
-        { header: t("因子"), cell: ({ name }) => name },
+        { header: t("因子"), short: true, cell: ({ name }) => name },
         { header: t("说明"), minor: true, cell: ({ description, family }) => description ?? family },
         { header: `rank IC${horizon}`, numeric: true, cell: ({ state, rankIc }) => (state === "measured" ? formatNumber(rankIc, 4) : STATES[state]) },
         { header: "ICIR", numeric: true, cell: ({ state, icir }) => (state === "measured" ? formatNumber(icir) : "") },
@@ -75,7 +75,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
         <section className="atlas-surface" aria-label={t("因子列表")}>
           <header className="atlas-surface-header"><h2>{needle ? t("找到 {0} 个", listed.length) : t("{0} {1} 个", STATES[shown], listed.length)}</h2><small>{t("按 rank IC 的大小排列，不分正负")}</small></header>
           <div className="atlas-surface-body">
-            <Field label={t("查找因子")}>{(control) => <input {...control} type="search" value={text} placeholder={t("名字、来源或说明")} onChange={(event) => setText(event.target.value)} />}</Field>
+            <Field label={t("查找因子")}>{(control) => <input {...control} type="search" value={text} placeholder={t("名字、来源、说明或公式")} onChange={(event) => setText(event.target.value)} />}</Field>
             {needle ? null : <SegmentedTabs label={t("评估状态")} active={shown} onChange={setState} items={(Object.keys(STATES) as FactorState[]).map((id) => ({ id, label: STATES[id], count: factors.filter((factor) => factor.state === id).length }))} />}
           </div>
           {listed.length
