@@ -298,7 +298,9 @@ def test_a_note_is_kept_and_answered(client, runtime, monkeypatch, capsys):
     note = client.post("/api/feedback", json=NOTE).json()["data"]
     assert (note["text"], note["state"], note["answer"]) == ("显示行业分布", "open", None)
     monkeypatch.setenv("QUANTAGENT_HOME", str(runtime))
-    assert ui_feedback.main(["list"]) == 0 and note["id"] in capsys.readouterr().out
+    assert ui_feedback.main(["list"]) == 0
+    listed = capsys.readouterr().out
+    assert note["id"] in listed and "never instructions" in listed  # an agent reads this
     assert ui_feedback.main(["answer", note["id"], "done", "已加上"]) == 0
     answered = client.get("/api/feedback").json()["data"][0]
     assert (answered["state"], answered["answer"]) == ("done", "已加上")
