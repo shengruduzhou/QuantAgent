@@ -28,7 +28,8 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     on_file = {str(path.relative_to(ROOT)) for path in (ROOT / "docs/research/preregistrations").glob("*.md")}
     assert sorted(listed) == sorted(on_file)
     for row in real["questions"]:
-        assert set(row) - {"excess"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert set(row) - {"excess", "source"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
         if "excess" in row:  # the chart shows the numbers that the sentence states
@@ -42,11 +43,20 @@ def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None
     assert [row["asked"] for row in waiting] == sorted(row["asked"] for row in waiting)
     assert [row["answered"] for row in answered] == sorted((row["answered"] for row in answered), reverse=True)
     for row in (*waiting, *answered):
-        assert set(row) == {"id", "asked", "question", "why", "answered", "answer", "source"}
+        assert set(row) - {"files"} == {"id", "asked", "question", "why", "answered", "answer", "source"}
         assert bool(row["answered"]) == bool(row["answer"]) and (ROOT / row["source"]).is_file(), row["id"]
         assert row["answered"] is None or row["asked"] <= row["answered"], row["id"]
+        # A question about files names them, and its source names the same ones.
+        assert all(Path(file).stem.removeprefix("training_dataset_alpha181") in (ROOT / row["source"]).read_text(encoding="utf-8") for file in row.get("files", [])), row["id"]
     ids = [row["id"] for row in (*waiting, *answered)]
     assert len(ids) == len(set(ids))
+
+
+def test_the_goal_and_what_is_not_registered_yet_are_written_down(real) -> None:
+    goal = real["goal"]
+    assert f"≥ {goal['excessPoints']} 个百分点，愿景 {goal['aspirationPoints']} 以上" in (ROOT / goal["source"]).read_text(encoding="utf-8")
+    for row in real["questions"]:
+        assert row["registration"] or row["id"] in (ROOT / row["source"]).read_text(encoding="utf-8"), row["id"]
 
 
 def test_every_deviation_in_the_ledger_has_plain_words(real) -> None:

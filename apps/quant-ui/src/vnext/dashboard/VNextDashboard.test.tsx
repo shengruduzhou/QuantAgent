@@ -111,8 +111,10 @@ describe("landing page", () => {
   });
 
   test("what waits for the owner is on the first page, and an unreadable list is not an empty one", async () => {
-    serve({ "/register": REGISTER });
+    const [question, ...others] = REGISTER.decisions!.open;
+    serve({ "/register": { ...REGISTER, decisions: { ...REGISTER.decisions, open: [{ ...question, files: ["runtime/data/old_a.parquet", "runtime/data/old_b.parquet"] }, ...others] } } });
     const waiting = await screen.findByText("是否每晚自动抓收盘快照？");
+    expect(screen.getByText("2 个文件").closest("details")).toHaveTextContent("runtime/data/old_a.parquetruntime/data/old_b.parquet"); // the answer is about these and no others
     const region = screen.getByRole("region", { name: "等你决定" });
     expect(region).toContainElement(waiting);
     expect(region).toHaveTextContent("1 项，在和 Claude 的对话里答复");

@@ -4,6 +4,7 @@ import { useApi } from "../../hooks/useApi";
 import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
 import { beijingTime } from "../../utils/format";
+import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
 
 /** Puts the question on the clipboard, so that the answer in the conversation names it. */
@@ -26,6 +27,7 @@ export function OpenDecisions(): JSX.Element {
             <li key={item.id}>
               <div><strong>{item.question}</strong><small>{t("{0} 提出", item.asked)}</small></div>
               <p>{item.why}</p>
+              {item.files ? <details><summary>{t("{0} 个文件", item.files.length)}</summary><ul className="reason-list">{item.files.map((file) => <li key={file}><Path>{file}</Path></li>)}</ul></details> : null}
               <CopyQuestion question={item.question} />
             </li>
           ))}

@@ -71,6 +71,7 @@
  "{0} 个分片文件": "{0} partition {0:file|files}",
  "{0} 个回测通过了预先登记的检验。": "{0} {0:backtest|backtests} passed the pre-registered test.",
  "{0} 个因子的权重": "Weights of {0} {0:factor|factors}",
+ "{0} 个文件": "{0} {0:file|files}",
  "{0} 个文件，{1}": "{0} {0:file|files}, {1}",
  "{0} 个方案的年化超额与最大回撤；数值见下表": "Annualized excess return and max drawdown of {0} {0:scheme|schemes}; values in the table below",
  "{0} 个没有删掉：{1}，{2}。": "{0} not deleted: {1}, {2}. ",

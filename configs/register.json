@@ -3,14 +3,22 @@
     "since": "2026-12-24",
     "excessPoints": 10,
     "aspirationPoints": 30,
-    "text": "扣除真实成本后，每年比可交易股票的等权组合多赚至少 10 个百分点，愿景 30 个百分点以上，同时回撤要低。"
+    "text": "扣除真实成本后，每年比可交易股票的等权组合多赚至少 10 个百分点，愿景 30 个百分点以上，同时回撤要低。",
+    "source": "docs/ROADMAP.md"
   },
   "decisions": [
     {
       "id": "old-datasets",
       "asked": "2026-12-22",
       "question": "是否删除 5 个旧训练集（38 GB）？",
-      "why": "它们建立在已被证伪的价格数据上，不能再用于训练。删除后腾出磁盘，已有的结果都保留，但用它们做过的旧实验不能重跑。",
+      "why": "它们建立在已被证伪的价格数据上，不能再用于训练。删除后腾出磁盘，已有的结果都保留，但用它们做过的旧实验不能重跑。名字相近的 v89_plus7clean 不在其中，盲测打分的检验要用它。",
+      "files": [
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus7clean_fund.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus8.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v88_rankfix.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
+      ],
       "answered": null,
       "answer": null,
       "source": "docs/ROADMAP.md"
@@ -28,7 +36,7 @@
       "id": "dead-schedules",
       "asked": "2026-12-23",
       "question": "是否删除两条已经没有作用的定时任务（北京时间 15:40 的资金流监控和 21:00 的历史回补）？",
-      "why": "它们每天启动，但不再产生任何数据。",
+      "why": "15:40 的一条从未运行成功，21:00 的一条每次启动都空转。两条都不产生任何数据。",
       "answered": null,
       "answer": null,
       "source": "docs/ROADMAP.md"
@@ -88,7 +96,7 @@
     {
       "id": "D-F2",
       "title": "一次 ST 状态更正，让退市整理期的股票变得可以买入",
-      "note": "当时没有登记，后来补登。"
+      "note": "影响不限于整理期：三个策略分别约有 37、54、76 个信号日（共 148 个）的目标持仓不同。当时没有登记，后来补登。"
     },
     {
       "id": "D-F3",
@@ -132,7 +140,7 @@
       "kind": "edge",
       "question": "用价量因子每周选 50 只股票，扣除成本后能不能跑赢可交易股票的等权组合？",
       "status": "inconclusive",
-      "result": "每年多赚 2.26 个百分点，95% 区间 −6.90 到 +10.63。没有达到预先登记的标准，数据也分不清有没有优势。",
+      "result": "每年多赚 2.26 个百分点，95% 区间 −6.90 到 +10.63。没有达到预先登记的标准，数据也分不清有没有优势。这次检验只看得出每年约 12 到 15 个百分点以上的优势。",
       "excess": {
         "point": 2.26,
         "low": -6.9,
@@ -146,7 +154,8 @@
       "question": "只用公开财报选股，每年能不能多赚至少 3 个百分点？",
       "status": "preparing",
       "result": "正在核对从财报里读出的数字。登记之后只运行一次。",
-      "registration": null
+      "registration": null,
+      "source": "docs/ROADMAP.md"
     },
     {
       "id": "ALPHA_C33",
@@ -154,7 +163,8 @@
       "question": "已有因子加上自动搜索出的新因子，每年能不能多赚至少 10 个百分点？",
       "status": "preparing",
       "result": "搜索程序正在用没有规律的假数据检查会不会误报。登记之前不接触任何真实收益。",
-      "registration": null
+      "registration": null,
+      "source": "docs/ROADMAP.md"
     },
     {
       "id": "ENG_RISK30",
@@ -177,7 +187,7 @@
       "kind": "engineering",
       "question": "能不能用公告重建沪市和北交所十年的 ST 状态？",
       "status": "failed",
-      "result": "逐行正确率 92.4%，要求 98%。2026-07-27 之前的沪市和北交所 ST 状态仍然未知。",
+      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。2026-07-27 之前的沪市和北交所 ST 状态仍然未知。",
       "registration": "docs/research/preregistrations/ENG_ST30_preregistration.md"
     },
     {
