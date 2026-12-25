@@ -71,6 +71,7 @@ def sound() -> dict:
             "first_annual": pd.Series(2000.0, index=NAMES), "other_equity": _other(),
             "filed": pd.DataFrame({"symbol": source["symbol"], "report_period": source["period_end"],
                                    "filed": source["notice"], "revised": pd.NaT}),
+            "corrections": pd.DataFrame(columns=["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]),
             "sessions": days[days["trade_date"] > qf.LAST_FROZEN].reset_index(drop=True)}
 
 
@@ -355,6 +356,17 @@ def test_a_build_ends_on_the_day_up_to_which_corrections_were_looked_for(sound):
     assert daily["trade_date"].max() == program.LAST_BUILT == pd.Timestamp("2026-12-24") and all(x["passed"] for x in rules.values())
 
 
+def test_a_build_takes_a_correction_from_its_day_on(sound):
+    before, data = program.check(sound)[2], _break(sound, "nothing")
+    data["corrections"] = pd.DataFrame({"symbol": NAMES[20], "period_end": pd.Timestamp("2026-09-30"), "announce_date": pd.Timestamp("2026-12-17"),
+                                        "roe": 1.0, "net_margin": 2.0, "gross_margin": 3.0, "origin": program.CORRECTION}, index=[0])
+    rules, events, daily = program.check(data)
+    differs = daily[(daily[list(qf.FIGURES)] != before[list(qf.FIGURES)]).any(axis=1) & daily["roe"].notna()]
+    assert all(x["passed"] for x in rules.values()) and (events["origin"] == program.CORRECTION).sum() == 1
+    assert set(differs["symbol"]) == {NAMES[20]} and set(differs["roe"]) == {1.0}
+    assert differs["trade_date"].dt.day.tolist() == [17, 18, 21]
+
+
 def test_nothing_is_built_over_a_folder_or_after_a_failed_rule(sound, tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit, match="never overwrites"):
         program.build(tmp_path)
@@ -556,9 +568,19 @@ def test_source_a_is_the_registered_file_when_it_arrives_and_whenever_it_is_read
 
 @pytest.mark.parametrize("title, hit", [
     ("2026年年度报告", True), ("2026年第一季度报告", True), ("2026年半年报（修订版）", True), ("关于前期会计差错更正的公告", True),
-    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于股份回购进展的公告", False)])
+    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于会计政策变更的公告", True), ("关于股份回购进展的公告", False)])
 def test_titles_that_may_touch_a_report(title, hit):
     assert bool(program.TOUCHES_A_REPORT.search(title)) is hit
+
+
+@pytest.mark.parametrize("title, bylaw", [
+    ("公司章程（2026年12月修订）", True), ("《厦门港务发展股份有限公司章程（修订稿）》", True), ("《薪酬管理制度》（2026年12月修订）", True),
+    ("董事会薪酬与考核委员会工作细则 （2026年修订）", True), ("印章管理制度(2026年12月修订）", True), ("修订后的股东会议事规则", True),
+    ("公司章程", False), ("关于修订《公司章程》的公告", False), ("重大信息内部报告制度（2026年12月修订）", False), ("财务报表编制办法（修订）", False),
+    ("年报工作制度（修订）", False), ("重大差错责任追究制度（修订）", False), ("更正后的公司章程（修订）", False), ("追溯管理办法（修订）", False),
+    ("2026年第三季度报告（修订版）", False), ("公司章程修订对照表", False), ("公司章程（草案）（修订）", False)])
+def test_which_titles_are_revised_bylaws(title, bylaw):
+    assert program.is_bylaw(title) is bylaw
 
 
 def test_any_change_in_a_table_of_eastmoney_is_listed():
@@ -612,6 +634,15 @@ def test_the_look_lists_failed_queries_titles_and_changed_tables(monkeypatch, tm
     assert got == {(NAMES[0], "other", "2026-12-15"), (NAMES[1], "hit", "2026-12-15"), (NAMES[2], "other", "2026-12-15"),
                    (NAMES[2], "hit", None), (NAMES[3], "query", None)} and len(found) == 5
     assert "later" in found.loc[(found["symbol"] == NAMES[2]) & (found["kind"] == "hit"), "what"].item()
+
+
+def test_a_revised_bylaw_is_no_hit_unless_the_amounts_of_its_company_changed(monkeypatch, tmp_path):
+    titles = dict.fromkeys(NAMES[:4], "公司章程（2026年12月修订）")
+    found = _look(monkeypatch, tmp_path, titles, changed=NAMES[2])
+    assert found[found["reference"].str.startswith("9")].set_index("symbol")["kind"].to_dict() == {
+        NAMES[0]: "by-law", NAMES[1]: "by-law", NAMES[2]: "hit", NAMES[3]: "by-law"}
+    kept, = (tmp_path / "renewal/2026-12-30").glob("found_*.csv")
+    assert len(pd.read_csv(kept)) == len(found) == 5
 
 
 @pytest.fixture
@@ -705,6 +736,46 @@ def test_a_wrong_entry_stops_the_renewal(built, entry, problem):
     with pytest.raises(SystemExit, match=problem):
         program.renew(built["base"], built["out"], DAY)
     assert not built["out"].exists()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_bylaws_are_listed_and_kept_and_stop_the_run_only_where_amounts_changed(built, monkeypatch, capsys, changed):
+    title = "公司章程（2026年12月修订）"
+    rows = [(NAMES[0], "900", "2026-12-28", title, "hit" if changed else "by-law")]
+    monkeypatch.setattr(program, "look", lambda day: pd.DataFrame(rows, columns=["symbol", "reference", "day", "what", "kind"]))
+    assert program.renew(built["base"], built["out"], DAY) == (3 if changed else 0)
+    printed = capsys.readouterr().out
+    assert title in printed and f"{0 if changed else 1} revised by-laws" in printed and built["out"].exists() is not changed
+    if not changed:
+        assert [x["what"] for x in qf.recorded(built["out"])["bylaws_not_counted"]] == [title]
+
+
+def test_a_correction_inside_the_file_is_built_in_and_changes_that_company_only(built, monkeypatch, capsys):
+    """24 December is held by the file: the build, which has the correction, is renewed instead of it."""
+    built["found"].append((NAMES[0], "900", "更正公告"))
+    listed = program.look(DAY).assign(day="2026-12-24")
+    monkeypatch.setattr(program, "look", lambda day: listed)
+    _enter(built, READ.replace("12-28", "12-24"))
+    with pytest.raises(SystemExit, match="--instead-of"):
+        program.renew(built["base"], built["out"], DAY)
+    held = pd.read_parquet(built["base"] / "fin_features.parquet")
+    correction = program.entries()[1].drop(columns="reference")
+    events = pd.concat([pd.read_parquet(built["base"] / "published_quarters.parquet"), correction])
+    for wrong in (False, True):
+        daily = qf.as_of(held, events)[held.columns]
+        if wrong:
+            daily.loc[daily["symbol"] == NAMES[1], "roe"] = 7.0
+        rebuilt, out = (built["base"].with_name(f"{name} {wrong}") for name in ("rebuilt", "new"))
+        program.write(rebuilt, daily, events, {})
+        if wrong:
+            with pytest.raises(SystemExit, match="no correction touches"):
+                program.renew(rebuilt, out, DAY, built["base"])
+            assert not out.exists()
+            continue
+        assert program.renew(rebuilt, out, DAY, built["base"]) == 0
+        manifest = qf.recorded(out)
+        assert [(x["symbol"], x["trade_date"][:10], x["gross_margin_before"], x["gross_margin"]) for x in manifest["rows_changed"]] == [
+            (NAMES[0], "2026-12-24", 2.0, 60.0)] and manifest["instead_of"] == str(built["base"])
 
 
 def test_a_bank_has_no_cost_of_sales_to_enter(built):

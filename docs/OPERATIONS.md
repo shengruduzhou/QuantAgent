@@ -129,6 +129,10 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - 退出码 3：查询失败、连续 5 次失败，或有未处理的命中；全部列出，什么都不写。命中的读原文后记入 `configs/s4_quality_notices.csv`：
   `finding` 必填；有更正的另写季度、生效日与金额（元，本年累计；银行券商的营业成本留空），三者要么齐全要么全空。季度须是已结束的季末，
   生效日不早于公告日、不晚于查询日。已写入文件的条目不得再改：改了就拒绝。
+- 只是修订制度、章程的公告不算命中，但每次列出件数与标题（输出、清单的 `bylaws_not_counted`；全部公告在 `quality/_raw/renewal/<日期>/found_*.csv`）；
+  同一只股票的金额有变化时照样算命中。
+- **更正日落在旧文件已有的日子里时**：不续写，从登记的 `build` 重新生成并计入该更正，只允许该股票自更正日起的行改变，逐行列出，旧文件保留。
+  即先记入条目，再 `build --out A`，然后 `renew --base A --out B --instead-of <旧文件夹> --allow-network`。
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
 

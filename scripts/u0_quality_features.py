@@ -8,12 +8,14 @@
                           the two samples; adds the amounts to the table of readings
   check                   every registered rule with its number; exit 3 when one fails
   build --out NEW_FOLDER  runs the check, then writes the daily file with its manifest
-  renew --base FOLDER --out NEW_FOLDER --allow-network
+  renew --base FOLDER --out NEW_FOLDER [--instead-of FOLDER] --allow-network
                           carries a built file on to the panel's last session: asks cninfo for every notice of every
                           name since the report index was taken and Eastmoney for its tables again. Stops (exit 3) and
                           lists them when a query fails, an answer is empty without a known notice to show that the
                           query works, or something touches a report. Such a hit is read by hand and entered in
-                          configs/s4_quality_notices.csv. About 70 minutes; not on weekdays 05:45-08:00 JST
+                          configs/s4_quality_notices.csv; revised by-laws are only listed. About 80 minutes; not on
+                          weekdays 05:45-08:00 JST. A correction dated inside the file: ``build`` again, which takes the
+                          entries up to its last day, and renew that with --instead-of the old file
 
 Sina's statements and cninfo's report index are read from ``runtime/data/u0/fundamentals``; figures read from the
 filings themselves from ``configs/s4_quality_filings.csv``.
@@ -57,7 +59,8 @@ INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was ta
 LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
 CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
 CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
-TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯")
+TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯|会计政策变更")
+NO_BYLAW = re.compile("报告|报表|年报|季报|差错|更正|追溯")
 RENEWED_QUARTERS = ("2025-12-31", "2026-06-30", "2026-09-30")
 
 COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
@@ -290,6 +293,7 @@ def load() -> dict:
         columns=["symbol", "period_end", "why", "filed", *qf.AMOUNTS])
     readings["period_end"], readings["filed"] = pd.to_datetime(readings["period_end"]), pd.to_datetime(readings["filed"])
     readings = pd.concat([readings, qf.figures(readings[list(qf.AMOUNTS)])], axis=1)
+    corrections = entries()[1]
     sessions = pd.read_parquet(PANEL, columns=["symbol", "trade_date"], filters=[("trade_date", ">", qf.LAST_FROZEN)])
     sina = [pd.read_parquet(FILED / f"vendor_{kind}_latest_vintage.parquet") for kind in ("income", "balance")]
     sina = [t[t["symbol"].isin(names) & (t["report_period"] >= "2024-12-31")] for t in sina]
@@ -301,6 +305,7 @@ def load() -> dict:
     return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
             "a": ours(qf.community_quarters(pd.read_parquet(source_a()))),
             "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
+            "corrections": corrections[corrections["announce_date"] <= LAST_BUILT].drop(columns="reference"),
             "first_filings": pd.read_csv(FIRST_FILINGS, parse_dates=["period_end"]),
             "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
             "other_equity": pd.read_parquet(RAW / "other_equity_sina.parquet"),
@@ -378,6 +383,8 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
         late.append(rows[missing | later])
     events += [r[["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]] for r in
                (*late, *(accepted[q] for q in qf.NEW_QUARTERS))]
+    if len(data["corrections"]):
+        events.append(data["corrections"])
     events = pd.concat(events, ignore_index=True)
 
     new = pd.concat([accepted[q] for q in qf.NEW_QUARTERS], ignore_index=True)
@@ -487,7 +494,7 @@ def free(out: Path) -> Path:
 
 def build(out: Path) -> int:
     free(out)
-    inputs = {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
+    inputs = {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, NOTICES, *(FILED / f"{n}.parquet" for n in (
         "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))}
     rules, events, daily = check(load())
     failed = [name for name, r in rules.items() if not r["passed"]]
@@ -594,11 +601,17 @@ def changed_rows(before: pd.DataFrame, now: pd.DataFrame, names: list[str]) -> d
     return out
 
 
+def is_bylaw(title: str) -> bool:
+    """A revised by-law: named as one once the closing book-title mark and one closing bracket are off, nothing of a report in it."""
+    name = re.sub(r"[（(][^（）()]*[)）]$", "", title.strip().removesuffix("》").strip()).strip().removesuffix("》").strip()
+    return "修订" in title and not NO_BYLAW.search(title) and name.endswith(("制度", "细则", "规则", "办法", "章程"))
+
+
 def look(day: pd.Timestamp) -> pd.DataFrame:
     """All that came since the report index was taken: symbol, reference, day, what, kind.
 
-    ``kind``: "query" (no answer), "hit" (a title or a change in Eastmoney's tables that may touch a figure) or
-    "other" (any other notice).
+    ``kind``: "query" (no answer), "hit" (a title or a change in Eastmoney's tables that may touch a figure),
+    "by-law" (a revised one, of a company without a change in those tables) or "other" (any other notice).
     """
     folder = RAW / "renewal" / str(day.date())
     (folder / "answers").mkdir(parents=True, exist_ok=True)
@@ -614,12 +627,16 @@ def look(day: pd.Timestamp) -> pd.DataFrame:
     for report, _, quarter in tables:
         for symbol, what in changed_rows(_raw(report, quarter), _raw(report, quarter, folder), names).items():
             rows.append((symbol, f"{report}_{quarter}_{hashlib.sha256(what.encode()).hexdigest()[:8]}", None, what, "hit"))
+    changed = {row[0] for row in rows}
     for symbol, answer in answers.items():
         if "error" in answer:
             rows.append((symbol, "query", None, answer["error"], "query"))
-        rows += [(symbol, number, when, title, "hit" if TOUCHES_A_REPORT.search(title) else "other")
+        rows += [(symbol, number, when, title, "by-law" if is_bylaw(title) and symbol not in changed else
+                  "hit" if TOUCHES_A_REPORT.search(title) else "other")
                  for number, (when, title) in answer.get("notices", {}).items()]
-    return pd.DataFrame(rows, columns=["symbol", "reference", "day", "what", "kind"])
+    found = pd.DataFrame(rows, columns=["symbol", "reference", "day", "what", "kind"])
+    keep(folder / f"found_{utc_now()[:19].replace(':', '')}.csv", found.to_csv(index=False).encode())
+    return found
 
 
 def entries() -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -657,7 +674,8 @@ def carry_on(base: Path, sessions: pd.DataFrame, corrections: pd.DataFrame) -> t
         raise SystemExit(f"{NOTICES.name} no longer says what the file was made from: {wrong[keys].astype(str).to_dict('records')}")
     new = corrections[corrections.set_index(keys).index.isin(both.loc[both["_merge"] == "left_only"].set_index(keys).index)]
     if (new["announce_date"] <= last).any():
-        raise SystemExit(f"a correction counts from a day that the file already holds: {new[keys].astype(str).to_dict('records')}")
+        raise SystemExit("a correction counts from a day that the file already holds. Build again, then renew that with --instead-of "
+                         f"this file: {new[keys].astype(str).to_dict('records')}")
     newest = before.drop_duplicates("symbol", keep="last").set_index("symbol")
     if lost := [f"{x.symbol} {f}" for x in new.itertuples() for f in qf.FIGURES
                 if pd.isna(getattr(x, f)) and pd.notna(newest.at[x.symbol, f])]:
@@ -679,12 +697,28 @@ def sessions_before(day: pd.Timestamp) -> pd.DataFrame:
     return sessions
 
 
-def renew(base: Path, out: Path, day: pd.Timestamp) -> int:
+def only_corrected(old: Path, daily: pd.DataFrame, corrections: pd.DataFrame) -> list[dict]:
+    """Each row of the file ``old`` that is different in ``daily``. Only a corrected company may change, from its correction on."""
+    qf.recorded(old)
+    before = pd.read_parquet(old / "fin_features.parquet")
+    now = daily[daily["trade_date"] <= before["trade_date"].max()].reset_index(drop=True)
+    qf.same_cells(now, before, qf.FIGURES)                                       # raises when they are not the same rows
+    differs = pd.concat([~((now[f] == before[f]) | (now[f].isna() & before[f].isna())) for f in qf.FIGURES], axis=1).any(axis=1)
+    rows = now[differs].join(before.loc[differs, list(qf.FIGURES)].add_suffix("_before"))
+    if (other := ~(rows["trade_date"] >= rows["symbol"].map(corrections.groupby("symbol")["announce_date"].min()))).any():
+        raise SystemExit(f"rows change that no correction touches: {rows.loc[other, ['symbol', 'trade_date']].astype(str).to_dict('records')[:20]}")
+    print(f"{len(rows)} rows differ from {old}:\n{rows.to_csv(index=False)}")
+    return rows.astype({"trade_date": str}).to_dict("records")
+
+
+def renew(base: Path, out: Path, day: pd.Timestamp, instead_of: Path | None = None) -> int:
     free(out)
     qf.recorded(base)
     sessions_before(day)
     entries()                                                        # what is wrong with these files is said before the long look
     found = look(day)
+    bylaws = found.loc[found["kind"] == "by-law", ["symbol", "reference", "day", "what"]]
+    print(f"{len(bylaws)} revised by-laws, not counted as hits:\n{bylaws.to_csv(index=False)}")
     inputs = {str(p): sha256(p) for p in (PANEL, NOTICES, base / "fin_features.parquet", base / "published_quarters.parquet")}
     qf.recorded(base)
     dealt, corrections = entries()
@@ -701,8 +735,10 @@ def renew(base: Path, out: Path, day: pd.Timestamp) -> int:
         raise SystemExit(f"{NOTICES.name}: names no notice that was found, or a day before that notice or after today: "
                          f"{corrections.loc[wrong, ['symbol', 'reference']].to_dict('records')}")
     daily, events = carry_on(base, sessions_before(day), corrections)
+    changes = {"instead_of": str(instead_of), "rows_changed": only_corrected(instead_of, daily, corrections)} if instead_of else {}
     write(out, daily, events, {
         "renewed_from": str(base), "looked_on": str(day.date()), "notices": len(found), "hits_dealt_with": int((found["kind"] == "hit").sum()),
+        "bylaws_not_counted": bylaws.to_dict("records"), **changes,
         "coverage": coverage(daily), "inputs": unchanged(inputs)})
     return 0
 
@@ -719,13 +755,14 @@ def main() -> int:
     again = sub.add_parser("renew")
     for name in ("--base", "--out"):
         again.add_argument(name, type=Path, required=True)
+    again.add_argument("--instead-of", type=Path, help="the file that the new one replaces, when a correction falls inside it")
     again.add_argument("--allow-network", action="store_true")
     args = ap.parse_args()
     if args.command in ("fetch", "filings", "renew"):
         if not args.allow_network:
             ap.error(f"{args.command} reads the network; pass --allow-network")
         if args.command == "renew":
-            return renew(args.base, args.out, pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize())
+            return renew(args.base, args.out, pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize(), args.instead_of)
         return fetch() if args.command == "fetch" else filings(load(), args.which, args.also)
     if args.command == "build":
         return build(args.out)
