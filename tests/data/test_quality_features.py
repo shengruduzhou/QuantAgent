@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import copy
+import gzip
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from quantagent.data.ashare import quality_features as qf
-from quantagent.data.ashare.quality_filings import read_statements
+from quantagent.data.ashare.quality_filings import full_reports, read_statements
 from scripts import u0_quality_features as program
 
 NAMES = [f"{600000 + i}.SH" for i in range(100)]
@@ -33,6 +35,25 @@ def _amounts(quarter: pd.Timestamp) -> pd.DataFrame:
     return pd.concat([rows, qf.figures(rows[list(qf.AMOUNTS)])], axis=1)
 
 
+PERPETUAL = 300.0           # other equity instruments of every name but the first ten
+WITH_THEM = NAMES[10:]
+
+
+def _other() -> pd.DataFrame:
+    days = pd.to_datetime(["2025-12-31", "2026-06-30", "2026-09-30"])
+    out = pd.MultiIndex.from_product([NAMES, days], names=["symbol", "period_end"]).to_frame(index=False)
+    return out.assign(amount=np.where(out["symbol"].isin(WITH_THEM), PERPETUAL, 0.0))
+
+
+def _as_community(source: pd.DataFrame) -> pd.DataFrame:
+    """In the new quarters the community file leaves other equity instruments out of the equity."""
+    out, less = source.copy(), np.where(source["symbol"].isin(WITH_THEM), PERPETUAL, 0.0)
+    without = qf.figures(source.assign(equity_begin=source["equity_begin"] - less, equity_end=source["equity_end"] - less)[
+        list(qf.AMOUNTS)])["roe"]
+    out["roe"] = out["roe"].where(out["period_end"] < "2026-06-30", without)
+    return out
+
+
 @pytest.fixture(scope="module")
 def sound() -> dict:
     quarters = [q for q in QUARTERS if q <= pd.Timestamp("2026-09-30")]
@@ -43,11 +64,21 @@ def sound() -> dict:
     days = pd.MultiIndex.from_product([NAMES, sessions], names=["symbol", "trade_date"]).to_frame(index=False)
     past = days[days["trade_date"] <= qf.LAST_FROZEN].reset_index(drop=True)
     frozen = qf.as_first_built(past, ours)[["symbol", "trade_date", *qf.FIGURES]]
-    return {"frozen": frozen, "names": NAMES, "quarterly": ours.reset_index(drop=True), "a": source.copy(),
-            "b": source.copy(), "s": source.copy(), "readings": source[source["period_end"] >= "2026-06-30"].copy(),
+    return {"frozen": frozen, "names": NAMES, "quarterly": ours.reset_index(drop=True), "a": _as_community(source),
+            "b": source.copy(), "s": source.copy(),
+            "readings": source[source["period_end"] >= "2026-06-30"].assign(why="sample 20261231 A", filed=pd.NaT),
+            "first_annual": pd.Series(2000.0, index=NAMES), "other_equity": _other(),
             "filed": pd.DataFrame({"symbol": source["symbol"], "report_period": source["period_end"],
                                    "filed": source["notice"], "revised": pd.NaT}),
             "sessions": days[days["trade_date"] > qf.LAST_FROZEN].reset_index(drop=True)}
+
+
+def _tables(data: dict) -> dict:
+    return program.compare(data)[0]
+
+
+def _drawn(data: dict, group: str, quarter: pd.Timestamp) -> list[str]:
+    return program.samples(data, *program.compare(data))[group][quarter]
 
 
 def _failed(data: dict) -> set[str]:
@@ -60,7 +91,8 @@ def _cells(frame: pd.DataFrame, quarter: str, names: list[str], column: str = "p
 
 def test_sound_data_passes_every_rule(sound):
     rules, events, daily = program.check(sound)
-    assert {name for name, rule in rules.items() if rule["passed"]} == {f"R{i}" for i in range(1, 9)}
+    assert {name for name, rule in rules.items() if rule["passed"]} == {f"R{i}" for i in range(1, 9)} | {"R3b"}
+    assert rules["R3b"]["names"] == 0 and rules["R2"]["only_by_the_second_definition"] == {"2026-06-30": 90, "2026-09-30": 90}
     one = daily[daily["symbol"] == NAMES[3]].set_index("trade_date")["roe"]
     june = _amounts(pd.Timestamp("2026-06-30")).set_index("symbol")["roe"][NAMES[3]]
     march = _amounts(pd.Timestamp("2026-03-31")).set_index("symbol")["roe"][NAMES[3]]
@@ -82,15 +114,24 @@ def _break(data: dict, how: str) -> dict:
         data["s"].loc[_cells(data["s"], "2026-09-30", NAMES[:4]), "roe"] = np.nan
     elif how == "another publication day":
         data["a"].loc[_cells(data["a"], "2026-06-30", NAMES[:3]), "notice"] += pd.Timedelta(days=1)
-    elif how == "not on cninfo":
-        data["filed"] = data["filed"][~_cells(data["filed"], "2026-09-30", NAMES[:1], "report_period")]
+    elif how == "delisted, and the community file has no row":
+        data["filed"] = data["filed"][~_cells(data["filed"], "2026-06-30", NAMES[:1], "report_period")]
+        data["a"] = data["a"][~_cells(data["a"], "2026-06-30", NAMES[:1])]
     elif how == "two wrong figures against the filings":
-        first, second = qf.draw_sample([qf.three_way(NAMES, q, data["a"], data["b"], data["s"]) for q in qf.NEW_QUARTERS])
-        data["readings"].loc[_cells(data["readings"], "2026-06-30", first[:1]), "roe"] += 0.06
-        data["readings"].loc[_cells(data["readings"], "2026-09-30", second[:1]), "roe"] += 0.06
+        for quarter in qf.NEW_QUARTERS:
+            data["readings"].loc[_cells(data["readings"], str(quarter.date()), _drawn(data, "A", quarter)[:1]), "net_margin"] += 0.06
+    elif how == "two wrong returns in the second sample":
+        for quarter in qf.NEW_QUARTERS:
+            data["readings"].loc[_cells(data["readings"], str(quarter.date()), _drawn(data, "B", quarter)[:1]), "roe"] += 0.06
     elif how == "one sampled filing not read":
-        first, _ = qf.draw_sample([qf.three_way(NAMES, q, data["a"], data["b"], data["s"]) for q in qf.NEW_QUARTERS])
-        data["readings"] = data["readings"][~_cells(data["readings"], "2026-06-30", first[:1])]
+        data["readings"] = data["readings"][~_cells(data["readings"], "2026-06-30", _drawn(data, "A", qf.JUNE)[:1])]
+    elif how == "two filings of the second sample not read":
+        data["readings"] = data["readings"][~_cells(data["readings"], "2026-06-30", _drawn(data, "B", qf.JUNE)[:2])]
+    elif how == "too few names for the second sample":
+        data["other_equity"].loc[data["other_equity"]["symbol"].isin(NAMES[25:]), "amount"] = 0.0
+        data["a"] = data["a"].copy()
+        plain = data["a"]["symbol"].isin(NAMES[25:])
+        data["a"].loc[plain, "roe"] = data["b"].loc[plain, "roe"]
     elif how == "reports arrive after the deadline":
         for k, column in (("a", "notice"), ("b", "notice"), ("b", "version")):
             data[k].loc[_cells(data[k], "2026-06-30", NAMES[:6]), column] = pd.Timestamp("2026-09-02")
@@ -111,8 +152,10 @@ def _break(data: dict, how: str) -> dict:
 @pytest.mark.parametrize("how,rules", [
     ("another definition", {"R1"}), ("three names far off", {"R1"}), ("two versions, too few comparable", {"R1"}),
     ("community differs in June", {"R2"}), ("sina has no figure in September", {"R2"}),
-    ("another publication day", {"R3"}), ("not on cninfo", {"R3"}),
-    ("two wrong figures against the filings", {"R4"}), ("one sampled filing not read", {"R4"}),
+    ("another publication day", {"R3"}), ("delisted, and the community file has no row", {"R3"}),
+    ("two wrong figures against the filings", {"R4"}), ("two wrong returns in the second sample", {"R4"}),
+    ("one sampled filing not read", {"R4"}), ("two filings of the second sample not read", {"R4"}),
+    ("too few names for the second sample", {"R4"}),
     ("reports arrive after the deadline", {"R5"}), ("the frozen file is another one", {"R6"}),
     ("values jump without a report", {"R7"})])
 def test_a_broken_input_fails_its_rule(sound, how, rules):
@@ -132,19 +175,20 @@ def test_where_the_sources_differ_the_filing_decides_and_without_it_the_figure_i
     data["b"].loc[differ, "roe"] += 5
     data["readings"] = data["readings"][~_cells(data["readings"], "2026-06-30", NAMES[1:2])]
     quarter = qf.NEW_QUARTERS[0]
-    table = qf.three_way(NAMES, quarter, data["a"], data["b"], data["s"])
+    table = _tables(data)[quarter]
     dates = data["filed"][data["filed"]["report_period"] == quarter].set_index("symbol")[["filed", "revised"]]
     readings = data["readings"][data["readings"]["period_end"] == quarter].set_index("symbol")[list(qf.FIGURES)]
     out = qf.accept(table, quarter, dates, readings).set_index("symbol")
     assert out.at[NAMES[0], "roe"] == readings.at[NAMES[0], "roe"]
     assert np.isnan(out.at[NAMES[1], "roe"]) and out.at[NAMES[1], "net_margin"] == data["b"].loc[differ, "net_margin"].iloc[1]
-    assert not set(NAMES[:2]) & set(qf.draw_sample([table])[0])
+    drawn = program.samples(data, *program.compare(data))
+    assert not set(NAMES[:2]) & {*drawn["A"][quarter], *drawn["B"][quarter]}
 
 
 @pytest.mark.parametrize("read,day", [("the same", "2026-08-20"), ("other figures", "2026-09-15"), ("not read", "2026-09-15")])
 def test_a_corrected_report_counts_from_its_correction_unless_the_first_one_said_the_same(sound, read, day):
     quarter, one = qf.NEW_QUARTERS[0], NAMES[5]
-    table = qf.three_way(NAMES, quarter, sound["a"], sound["b"], sound["s"])
+    table = _tables(sound)[quarter]
     table.loc[one, "version_b"] = pd.Timestamp("2026-09-15")
     dates = sound["filed"][sound["filed"]["report_period"] == quarter].set_index("symbol")[["filed", "revised"]]
     readings = sound["readings"][sound["readings"]["period_end"] == quarter].set_index("symbol")[list(qf.FIGURES)].copy()
@@ -157,16 +201,16 @@ def test_a_corrected_report_counts_from_its_correction_unless_the_first_one_said
 
 def test_one_source_alone_is_enough_to_send_a_figure_to_the_filing(sound):
     for tag in "abs":
-        three = {k: sound[k].copy() for k in "abs"}
+        three = sound | {k: sound[k].copy() for k in "abs"}
         three[tag].loc[_cells(three[tag], "2026-06-30", NAMES[:1]), "roe"] += 1
-        table = qf.three_way(NAMES, qf.NEW_QUARTERS[0], three["a"], three["b"], three["s"])
+        table = _tables(three)[qf.JUNE]
         assert not table.at[NAMES[0], "agreed_roe"] and table["agreed_roe"].sum() == len(NAMES) - 1
 
 
 @pytest.mark.parametrize("where", ["a", "b", "filed"])
 def test_the_latest_of_the_three_publication_days_counts(sound, where):
     quarter, day = qf.NEW_QUARTERS[0], pd.Timestamp("2026-08-25")
-    table = qf.three_way(NAMES, quarter, sound["a"], sound["b"], sound["s"])
+    table = _tables(sound)[quarter]
     dates = sound["filed"][sound["filed"]["report_period"] == quarter].set_index("symbol")[["filed", "revised"]]
     if where == "filed":
         dates.loc[NAMES[0], "filed"] = day
@@ -174,6 +218,110 @@ def test_the_latest_of_the_three_publication_days_counts(sound, where):
         table.loc[NAMES[0], f"notice_{where}"] = day
     out = qf.accept(table, quarter, dates, pd.DataFrame(columns=qf.FIGURES, dtype=float)).set_index("symbol")
     assert out.at[NAMES[0], "announce_date"] == day and (out["announce_date"].iloc[1:] == _filed(quarter)).all()
+
+
+def test_without_the_second_definition_the_community_file_disagrees_and_the_value_taken_is_eastmoneys(sound):
+    alone = qf.three_way(NAMES, qf.JUNE, sound["a"], sound["b"], sound["s"])
+    both = _tables(sound)[qf.JUNE]
+    assert alone["agreed_roe"].sum() == 10 and both["agreed_roe"].all() and list(both.index[both["second_only"]]) == WITH_THEM
+    data = _break(sound, "nothing")                 # sina must say the same as eastmoney, whatever the community file says
+    data["s"].loc[_cells(data["s"], "2026-06-30", WITH_THEM[:1]), "roe"] = data["a"].loc[
+        _cells(data["a"], "2026-06-30", WITH_THEM[:1]), "roe"]
+    assert not _tables(data)[qf.JUNE].at[WITH_THEM[0], "agreed_roe"]
+    accepted = program.check(sound)[1].set_index(["symbol", "period_end"])["roe"]
+    assert accepted[WITH_THEM[0], qf.JUNE] == sound["b"].set_index(["symbol", "period_end"]).at[(WITH_THEM[0], qf.JUNE), "roe"]
+
+
+def _restated_opening(sound: dict, first_annual: float | None, first_march: float, printed: float | None) -> dict:
+    """One name whose opening equity of June is another one in the source than the report of August printed."""
+    data, one = _break(sound, "nothing"), NAMES[20]
+    data["first_annual"][one] = np.nan if first_annual is None else first_annual
+    march = data["quarterly"]["symbol"].eq(one) & data["quarterly"]["period_end"].eq("2026-03-31")
+    data["quarterly"].loc[march, "roe"] += first_march
+    chosen = _cells(data["readings"], "2026-06-30", [one])
+    data["readings"].loc[chosen, "why"] = "opening equity"
+    if printed is None:
+        data["readings"] = data["readings"][~chosen]
+    else:
+        data["readings"].loc[chosen, "equity_begin"] = printed
+    return data
+
+
+@pytest.mark.parametrize("first_annual,first_march,listed", [
+    (2000.0, 0.5, False), (2001.9, 0.5, False), (2002.1, 0.5, True), (None, 0.5, True), (1500.0, 0.0, False),
+    (1500.0, 0.003, False), (1500.0, 0.004, True)])
+def test_an_opening_equity_is_proven_by_the_annual_report_or_by_our_first_march_figure(sound, first_annual, first_march, listed):
+    # March: roe 100 * 29 / 2050 = 1.4146; 0.5 % of the opening equity is worth 0.0035 of it
+    _, openings = program.compare(_restated_opening(sound, first_annual, first_march, 1800.0))
+    assert (NAMES[20] in openings) == listed
+
+
+def test_a_small_march_figure_proves_nothing(sound):
+    data = _restated_opening(sound, 1500.0, 0.0, 1800.0)
+    for rows in (data["quarterly"], data["b"]):
+        rows.loc[_cells(rows, "2026-03-31", [NAMES[20]]), "roe"] = 0.2
+    assert NAMES[20] in program.compare(data)[1]
+
+
+@pytest.mark.parametrize("printed,roe", [(1800.0, 100 * 58 / 1950), (None, np.nan)])
+def test_the_opening_equity_that_is_not_proven_comes_from_the_first_report_or_the_figure_is_empty(sound, printed, roe):
+    rules, events, _ = program.check(_restated_opening(sound, 1500.0, 0.5, printed))
+    got = events[_cells(events, "2026-06-30", [NAMES[20]])]["roe"].iloc[0]
+    assert (np.isnan(got) and np.isnan(roe)) or got == round(roe, 4)
+    assert rules["R3b"]["passed"] and rules["R3b"]["unread"] == ([] if printed else [NAMES[20]])
+    assert NAMES[20] not in {x for group in ("A", "B") for x in rules["R4"][group]["names"]["2026-06-30"]}
+
+
+def test_a_reading_in_millions_meets_amounts_in_yuan():
+    b = pd.DataFrame({"symbol": ["x", "y"], "period_end": qf.JUNE, "equity_end": [4.1636e10, 1.0e9]})
+    row = dict.fromkeys(qf.AMOUNTS, 1.0)
+    readings = pd.DataFrame([{"symbol": "x", "period_end": qf.JUNE, **row, "equity_begin": 44661.0, "equity_end": 41636.0},
+                             {"symbol": "y", "period_end": qf.JUNE, **row, "equity_begin": 9.0e8, "equity_end": 9.5e8}])
+    assert qf.in_yuan(readings, b)["equity_begin"].tolist() == [4.4661e10, 9.0e8]
+    with pytest.raises(ValueError, match="x"):
+        qf.in_yuan(readings.assign(equity_end=[416.0, 9.5e8]), b)
+
+
+@pytest.mark.parametrize("change,counts", [
+    ("nothing", True), ("a differs", False), ("no a, not read", False), ("no a, read with its day", True)])
+def test_a_report_that_cninfo_does_not_list(sound, change, counts):
+    """A delisted company: the day on which all sources agree, or the report itself."""
+    data, one = _break(sound, "nothing"), NAMES[0]
+    data["filed"] = data["filed"][~_cells(data["filed"], "2026-06-30", [one], "report_period")]
+    if change == "a differs":
+        data["a"].loc[_cells(data["a"], "2026-06-30", [one]), "notice"] += pd.Timedelta(days=1)
+        with pytest.raises(ValueError, match=one):
+            program.check(data)
+        return
+    if change != "nothing":
+        data["a"] = data["a"][~_cells(data["a"], "2026-06-30", [one])]
+    if change == "no a, not read":
+        data["readings"] = data["readings"][~_cells(data["readings"], "2026-06-30", [one])]
+    if change == "no a, read with its day":
+        data["readings"].loc[_cells(data["readings"], "2026-06-30", [one]), "filed"] = _filed(qf.JUNE)
+    rules, events, _ = program.check(data)
+    row = events[_cells(events, "2026-06-30", [one])].iloc[0]
+    assert rules["R3"]["passed"] and [x["name"] for x in rules["R3"]["not_in_cninfo_index"]] == [one]
+    assert row["announce_date"] == _filed(qf.JUNE) and pd.notna(row[list(qf.FIGURES)]).all() == counts
+
+
+def test_the_version_day_of_june_leaves_the_opening_table_out_and_that_of_september_does_not():
+    def rows(days: dict, **amounts) -> pd.DataFrame:
+        return pd.DataFrame([{"SECUCODE": "x", "REPORT_DATE": q, "NOTICE_DATE": n, "UPDATE_DATE": u, "CURRENCY": "CNY", **amounts}
+                             for q, (n, u) in days.items()])
+    reports = {"2026-06-30": ("2026-08-20", "2026-08-21"), "2026-09-30": ("2026-10-20", "2026-10-20")}
+    income = rows(reports, NETPROFIT=1.0, PARENT_NETPROFIT=1.0, OPERATE_INCOME=10.0, OPERATE_COST=5.0)
+    balance = rows(reports | {"2025-12-31": ("2026-04-20", "2026-11-05")}, TOTAL_PARENT_EQUITY=100.0)
+    got = qf.eastmoney_quarters(income, balance).set_index("period_end")["version"]
+    assert got[qf.JUNE] == pd.Timestamp("2026-08-21") and got[qf.SEPTEMBER] == pd.Timestamp("2026-11-05")
+
+
+def test_march_is_compared_in_the_same_version_only_and_the_year_end_without_that_condition(sound):
+    data = _break(sound, "nothing")
+    for day, names in (("2025-12-31", NAMES), ("2026-03-31", NAMES[:15])):
+        data["b"].loc[_cells(data["b"], day, names), "version"] = pd.Timestamp("2026-10-30")
+    cells = program.check(data)[0]["R1"]["cells"]
+    assert cells["b 2025-12-31 roe"]["same_version"] == 100 and cells["b 2026-03-31 roe"]["same_version"] == 85
 
 
 def test_figures_and_when_they_are_empty():
@@ -236,4 +384,32 @@ def test_the_filing_reader_takes_the_consolidated_statements_only():
     assert read_statements(STATEMENTS) == {"equity_end": 1100.0, "equity_begin": 900.0, "revenue": 200.0,
                                            "operating_cost": 150.0, "net_profit": -12.0, "net_profit_parent": -10.0}
     assert read_statements(STATEMENTS.split("2、")[0]) == {}         # the table that explains changes is no statement
+    # a trust company prints no revenue of its own: the row below is not that revenue
+    empty = STATEMENTS.replace("其中：营业收入 七、61 200.00 160.00", "其中：营业收入\n利息收入 七、62 30.00 40.00")
+    assert "revenue" not in read_statements(empty) and read_statements(empty)["operating_cost"] == 150.0
     assert "revenue" not in read_statements(STATEMENTS.replace("其中：营业收入 七、61 200.00 160.00\n", ""))
+
+
+def test_of_two_files_put_up_at_once_under_one_title_the_larger_is_the_report(tmp_path):
+    rows = [{"secCode": "600119", "announcementTitle": "公司2026年半年度报告" + tail, "announcementTime": when, "announcementId": i,
+             "adjunctUrl": f"{i}.PDF", "adjunctSize": size}
+            for i, when, size, tail in ((1, 5, 156, ""), (2, 5, 1027, ""), (3, 9, 5000, ""), (4, 4, 90, "摘要"))]
+    (tmp_path / "semiannual_2026-08.json.gz").write_bytes(gzip.compress(json.dumps({"announcements": rows}).encode()))
+    assert full_reports(tmp_path) == {("600119", "2026-06-30"): ("2", "2.PDF")}
+
+
+def test_the_samples_hold_nothing_read_before_and_share_no_name(sound):
+    data = _break(sound, "nothing")
+    old = NAMES[50:60]
+    data["readings"].loc[data["readings"]["symbol"].isin(old), "why"] = "sample"
+    drawn = program.samples(data, *program.compare(data))
+    for quarter in qf.NEW_QUARTERS:
+        first, second = set(drawn["A"][quarter]), set(drawn["B"][quarter])
+        assert len(first) == 60 and len(second) >= 20 and not first & second and not (first | second) & set(old)
+
+
+def test_names_that_cninfo_does_not_list_do_not_count_against_the_share_of_equal_days(sound):
+    data = _break(sound, "nothing")
+    data["filed"] = data["filed"][~_cells(data["filed"], "2026-06-30", NAMES[:3], "report_period")]
+    r3 = program.check(data)[0]["R3"]
+    assert r3["passed"] and r3["days"]["2026-06-30"]["indexed"] == 97 and len(r3["not_in_cninfo_index"]) == 3

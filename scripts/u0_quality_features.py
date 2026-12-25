@@ -51,6 +51,11 @@ AFTER_DELISTING = {("002808", "2026-06-30"): ("AN202608281828643133", "2026-08-2
                    ("002231", "2026-06-30"): ("AN202608311828805397", "2026-08-31"),        # now 400288
                    ("300344", "2026-06-30"): ("AN202608281828633850", "2026-08-28"),        # now 400291
                    ("600355", "2026-06-30"): ("AN202608311828805378", "2026-08-31")}        # now 400292
+KNOWN_DIFFERENCES = [
+    "Where a report and a restated older quarter came on one day the first program sometimes kept the older quarter "
+    "(5.5 % of its rows); after 2026-05-15 the newest quarter always counts.",
+    "The first vendor added a restated quarter as a later row; the quarters from 2026-06-30 have one row per name, "
+    "a corrected one counts from its correction."]
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
 SECONDS_BETWEEN_REQUESTS = 1.5
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
@@ -339,8 +344,9 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     rule("R3", too_early == 0 and not unconfirmed
          and all(min(d["a_equals_b"], d["b_equals_cninfo"]) >= qf.MIN_SAME_DAY for d in days.values()),
          days=days, too_early=too_early, not_in_cninfo_index=absent, unconfirmed=unconfirmed,
-         counted_from_a_later_version={str(q.date()): sorted(new[(new["period_end"] == q) & (new["announce_date"] > new["published"])]["symbol"])
-                                       for q in qf.NEW_QUARTERS})
+         counted_from_later_than_the_first_report={
+             str(q.date()): {s: str(day.date()) for s, day in held[(held["period_end"] == q) & (held["announce_date"] > held["filed"])][
+                 ["symbol", "announce_date"]].itertuples(index=False)} for q in qf.NEW_QUARTERS})
 
     june, before = tables[qf.JUNE], accepted[qf.JUNE].set_index("symbol")
     openings_read = [{"name": s, "equity_b": float(june.at[s, "equity_begin_b"]),
@@ -437,6 +443,8 @@ def build(out: Path) -> int:
     manifest = {"dataset": "s4_quality_features", "built_at": utc_now(), "rows": len(daily),
                 "names": int(daily["symbol"].nunique()),
                 "range": [str(daily["trade_date"].min().date()), str(daily["trade_date"].max().date())],
+                "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md",
+                "differs_from_the_first_file": KNOWN_DIFFERENCES,
                 "units": "percent, year to date", "quality_status": "OK", "rules": rules, "coverage": coverage(daily),
                 "files": {p.name: sha256(p) for p in sorted(out.glob("*.parquet"))},
                 "inputs": {str(p): sha256(p) for p in (
