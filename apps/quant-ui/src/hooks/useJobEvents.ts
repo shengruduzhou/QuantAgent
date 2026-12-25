@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiWebSocketUrl } from "../api/client";
-import type { ApiResponse, EventEnvelope, JobSummary } from "../api/types";
-
-export const GLOBAL_JOBS_QUERY_KEY = ["global-activity-jobs", undefined] as const;
+import type { EventEnvelope } from "../api/types";
+import { JOBS_QUERY } from "../domain/jobs";
 
 export type RealtimeStatus = "idle" | "connecting" | "live" | "reconnecting" | "stale" | "unavailable";
 
@@ -14,6 +13,8 @@ export interface JobEventStreamState {
 
 const HEARTBEAT_TIMEOUT_MS = 45_000;
 const MAX_RECONNECT_MS = 15_000;
+/** After any of these the job list is read again. The events carry no job: the list has them in the reader's language, with what a run is worth. */
+const NEWS = new Set(["system.snapshot", "job.status", "stream.gap"]);
 
 function isEnvelope(value: unknown): value is EventEnvelope {
   if (!value || typeof value !== "object") return false;
@@ -22,22 +23,6 @@ function isEnvelope(value: unknown): value is EventEnvelope {
     && typeof candidate.eventType === "string"
     && typeof candidate.sequence === "number"
     && Boolean(candidate.payload && typeof candidate.payload === "object");
-}
-
-function isJob(value: unknown): value is JobSummary {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<JobSummary>;
-  return typeof candidate.id === "string"
-    && typeof candidate.status === "string"
-    && typeof candidate.commandId === "string";
-}
-
-function jobResponse(jobs: JobSummary[]): ApiResponse<JobSummary[]> {
-  return {
-    status: jobs.length ? "ready" : "empty",
-    data: jobs,
-    issues: [],
-  };
 }
 
 export function useJobEvents(enabled: boolean): JobEventStreamState {
@@ -74,27 +59,6 @@ export function useJobEvents(enabled: boolean): JobEventStreamState {
       }, HEARTBEAT_TIMEOUT_MS);
     };
 
-    const applyEvent = (event: EventEnvelope): void => {
-      if (event.eventType === "system.snapshot") {
-        const jobs = event.payload.jobs;
-        if (Array.isArray(jobs) && jobs.every(isJob)) {
-          queryClient.setQueryData(GLOBAL_JOBS_QUERY_KEY, jobResponse(jobs));
-        }
-      } else if (event.eventType === "job.status" && isJob(event.payload.job)) {
-        queryClient.setQueryData<ApiResponse<JobSummary[]>>(
-          GLOBAL_JOBS_QUERY_KEY,
-          (current) => {
-            const jobs = current?.data ?? [];
-            const changed = event.payload.job as JobSummary;
-            const updated = [changed, ...jobs.filter((job) => job.id !== changed.id)];
-            return jobResponse(updated);
-          },
-        );
-      } else if (event.eventType === "stream.gap") {
-        void queryClient.invalidateQueries({ queryKey: GLOBAL_JOBS_QUERY_KEY });
-      }
-    };
-
     const connect = (): void => {
       if (stopped) return;
       setState((current) => ({ ...current, status: attempts ? "reconnecting" : "connecting" }));
@@ -109,11 +73,11 @@ export function useJobEvents(enabled: boolean): JobEventStreamState {
         try {
           const event: unknown = JSON.parse(String(message.data));
           if (!isEnvelope(event)) return;
-          applyEvent(event);
+          if (NEWS.has(event.eventType)) void queryClient.invalidateQueries({ queryKey: JOBS_QUERY });
           setState({ status: "live", lastEventAt: event.occurredAt });
           armHeartbeat();
         } catch {
-          // Invalid frames never replace persisted REST state.
+          // A frame nobody can read is no news.
         }
       };
       currentSocket.onerror = () => currentSocket.close();

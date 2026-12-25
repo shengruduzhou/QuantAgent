@@ -1,5 +1,5 @@
 import type { JobSummary } from "../../api/types";
-import { useApi } from "../../hooks/useApi";
+import { useJobs } from "../../hooks/useJobs";
 import { formatDuration } from "../../utils/format";
 import { t } from "../../i18n";
 import { Fact } from "../workbench/parts";
@@ -9,7 +9,7 @@ import { Fact } from "../workbench/parts";
  * `like` leaves out runs of another size, and `basis` says so. Without a finished run the time is unknown.
  */
 export function PastDuration({ command, like = () => true, basis }: { command: string; like?: (parameters: Record<string, unknown>) => boolean; basis?: string }): JSX.Element {
-  const query = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { staleTime: 2_000 });
+  const query = useJobs();
   const took = (query.data?.data ?? [])
     .filter((job) => job.commandId === command && ["succeeded", "rejected"].includes(job.status) && like(job.parameters ?? {}))
     .flatMap(({ elapsedSeconds }) => (elapsedSeconds == null ? [] : [elapsedSeconds]))

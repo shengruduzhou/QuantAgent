@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiPost } from "../../api/client";
 import type { FusionOptions, JobSummary } from "../../api/types";
+import { refreshJobs } from "../../domain/jobs";
 import { formatNumber } from "../../utils/format";
 import { PastDuration } from "../operations/PastDuration";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
@@ -20,7 +21,7 @@ export function SearchLauncher({ options, running }: { options: FusionOptions; r
   const change = (next: Partial<SearchDraft>): void => setChanges({ ...changes, ...next });
   const launch = useMutation({
     mutationFn: () => apiPost<JobSummary>("/jobs/fusion-search", searchRequest(draft, options)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["global-activity-jobs"] }),
+    onSuccess: () => refreshJobs(queryClient),
   });
   const plan = trialPlan(draft);
   const { priorTrials } = options;

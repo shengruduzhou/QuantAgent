@@ -939,7 +939,7 @@ class JobManager:
         return tail_lines(path, max(1, limit))
 
     def stream(self, job_id: str, position: int = 0) -> Iterator[str]:
-        """Server-sent events until the job ends: its log from ``position`` on, and its status.
+        """Server-sent events until the job ends: its log from ``position`` on, and the word for its state.
 
         The id of a line is the position after it. A browser that lost the connection
         sends back the last one, and gets what it missed instead of the whole log.
@@ -961,7 +961,7 @@ class JobManager:
                     position += len(line)
                     text = json.dumps({"line": line.decode("utf-8", errors="replace").rstrip()}, ensure_ascii=False)
                     yield f"id: {position}\nevent: log\ndata: {text}\n\n"
-            yield f"event: status\ndata: {json.dumps(record, ensure_ascii=False)}\n\n"
+            yield f"event: status\ndata: {json.dumps({'status': record['status']})}\n\n"
             if terminal:
                 return
             time.sleep(1.0)
@@ -1497,7 +1497,7 @@ class JobManager:
         self.events.publish(
             topic=f"jobs:{record.id}",
             event_type="job.status",
-            payload={"job": self._public(record)},
+            payload={"job": {"id": record.id, "status": record.status}},
             source="quant_api.jobs",
             correlation_id=record.id,
         )

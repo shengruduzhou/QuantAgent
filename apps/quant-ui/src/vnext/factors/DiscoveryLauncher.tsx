@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiPost } from "../../api/client";
 import type { DiscoveryInputs, JobSummary } from "../../api/types";
+import { refreshJobs } from "../../domain/jobs";
 import { formatNumber } from "../../utils/format";
 import { PastDuration } from "../operations/PastDuration";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
@@ -16,7 +17,7 @@ export function DiscoveryLauncher({ inputs, running }: { inputs: DiscoveryInputs
   const [draft, setDraft] = useState(() => defaultDiscovery(inputs));
   const launch = useMutation({
     mutationFn: () => apiPost<JobSummary>("/jobs/factor-discovery", discoveryRequest(draft, inputs)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["global-activity-jobs"] }),
+    onSuccess: () => refreshJobs(queryClient),
   });
   const { priorTrials } = inputs;
   const limit = candidateLimit(draft);

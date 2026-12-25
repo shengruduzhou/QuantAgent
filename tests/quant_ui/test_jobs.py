@@ -35,7 +35,7 @@ def test_job_stream_reads_log_incrementally_and_finishes(quant_ui_settings) -> N
 
     assert '"line": "第 1 轮"' in first
     assert '"line": "completed"' in second
-    assert status.startswith("event: status")
+    assert status == 'event: status\ndata: {"status": "succeeded"}\n\n'  # the job itself comes from /api/jobs, in the reader's language
     # A browser that lost the connection sends back the last id it saw.
     (seen,) = re.findall(r"^id: (\d+)$", first, re.MULTILINE)
     for header, expected in ((seen, [second, status]), (None, [first, second, status]), ("-1", [first, second, status])):

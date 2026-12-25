@@ -1,8 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ApiResponse, EventEnvelope, JobSummary } from "../api/types";
-import { GLOBAL_JOBS_QUERY_KEY, useJobEvents } from "./useJobEvents";
+import type { EventEnvelope } from "../api/types";
+import { useJobEvents } from "./useJobEvents";
+import { useJobs } from "./useJobs";
 
 
 class MockWebSocket {
@@ -58,18 +59,38 @@ function envelope(eventType: string, payload: Record<string, unknown>): EventEnv
 
 function Probe(): JSX.Element {
   const state = useJobEvents(true);
-  return <div data-testid="connection">{state.status}</div>;
+  const jobs = useJobs().data?.data;
+  return <><div data-testid="connection">{state.status}</div><p>{jobs?.map((job) => `${job.message} ${job.standing}`).join()}</p></>;
 }
 
 
 afterEach(() => {
+  cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   MockWebSocket.instances = [];
 });
 
 
-test("job event stream applies snapshots and reconnects after disconnect", async () => {
+test("an event makes the page read the jobs again, and never brings a job of its own", async () => {
+  vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+  const served = vi.fn(async () => new Response(JSON.stringify({ status: "ready", data: [{ id: "job_1", status: "succeeded", message: "Finished", standing: "withdrawn" }], issues: [] })));
+  vi.stubGlobal("fetch", served);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Probe /></QueryClientProvider>);
+  expect(await screen.findByText("Finished withdrawn")).toBeInTheDocument();
+  const [socket] = MockWebSocket.instances;
+  act(() => socket.open());
+  for (const [reads, event] of [["system.snapshot", { jobs: [{ id: "job_1", status: "succeeded", commandId: "x", message: "已完成" }] }], ["job.status", { job: { id: "job_1", status: "succeeded", commandId: "x", message: "已完成" } }], ["stream.gap", {}]].map((event, index) => [index + 2, event] as const)) {
+    act(() => socket.emit(envelope(event[0] as string, event[1] as Record<string, unknown>)));
+    await waitFor(() => expect(served).toHaveBeenCalledTimes(reads));
+    expect(screen.getByText("Finished withdrawn")).toBeInTheDocument(); // in the reader's language, with what the run is worth
+  }
+  act(() => socket.emit(envelope("system.heartbeat", {})));
+  expect(served).toHaveBeenCalledTimes(4);
+});
+
+
+test("the job event stream reconnects after a disconnect", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
   const queryClient = new QueryClient({
@@ -85,18 +106,6 @@ test("job event stream applies snapshots and reconnects after disconnect", async
   expect(MockWebSocket.instances[0].url).toContain("/api/events/ws?topics=jobs");
   act(() => MockWebSocket.instances[0].open());
   expect(screen.getByTestId("connection")).toHaveTextContent("live");
-
-  const job: JobSummary = {
-    id: "job_fixture",
-    type: "train",
-    status: "running",
-    commandId: "train-v8-deep",
-    createdAt: "2026-07-22T00:00:00+00:00",
-    outputPaths: [],
-  };
-  act(() => MockWebSocket.instances[0].emit(envelope("system.snapshot", { jobs: [job] })));
-  const cached = queryClient.getQueryData<ApiResponse<JobSummary[]>>(GLOBAL_JOBS_QUERY_KEY);
-  expect(cached?.data).toEqual([job]);
 
   act(() => MockWebSocket.instances[0].serverClose());
   expect(screen.getByTestId("connection")).toHaveTextContent("reconnecting");

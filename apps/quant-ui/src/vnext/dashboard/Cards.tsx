@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
 import { describeReason } from "../../api/paperAccount";
-import type { ApiResponse, CouncilRoster, JobSummary } from "../../api/types";
+import type { ApiResponse, CouncilRoster } from "../../api/types";
 import { commandName, isActive, jobProgress, jobStatus } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
+import { useJobs } from "../../hooks/useJobs";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { gap, t } from "../../i18n";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
@@ -77,7 +78,7 @@ export function PaperCard(): JSX.Element {
 }
 
 export function RecentRuns(): JSX.Element {
-  const query = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const query = useJobs();
   const jobs = query.isError ? undefined : query.data?.data;
   const shown = [...(jobs ?? [])].sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 5);
   return (

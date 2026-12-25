@@ -1,7 +1,8 @@
 import { isActive } from "../../domain/jobs";
-import type { FusionOptions, FusionSearch, FusionSearchDetail, JobSummary } from "../../api/types";
+import type { FusionOptions, FusionSearch, FusionSearchDetail } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
+import { useJobs } from "../../hooks/useJobs";
 import { chinaTime, formatPercent } from "../../utils/format";
 import { LastJob } from "../operations/JobReport";
 import { ResultTable, useSubject } from "../research/ResultTable";
@@ -27,7 +28,7 @@ function Detail({ search }: { search: FusionSearch }): JSX.Element {
 }
 
 export function FusionPage(): JSX.Element {
-  const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const jobs = useJobs();
   const job = jobs.data?.data.find((item) => item.type === "fusion-search");
   // The status is part of the key: a search that just finished is read once more.
   const searches = useApi<FusionSearch[]>(["fusion-runs", job?.id, job?.status], jobs.isPending ? null : "/fusion/runs");

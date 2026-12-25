@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WarningCircle, X } from "@phosphor-icons/react";
-import type { JobSummary } from "../../api/types";
-import { useApi } from "../../hooks/useApi";
 import { useJobEvents } from "../../hooks/useJobEvents";
+import { useJobs } from "../../hooks/useJobs";
 import { useOperationsHealth } from "../../hooks/useOperationsHealth";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { moduleForVNextPath } from "../workspace/modules";
@@ -29,7 +28,7 @@ export function InstitutionalShell(): JSX.Element {
   const [commandOpen, setCommandOpen] = useState(false);
   const workspace = useWorkspaceStore();
   const operations = useOperationsHealth();
-  const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const jobs = useJobs();
   const paperAccount = usePaperAccount();
   const realtime = useJobEvents(true);
   const jobItems = jobs.data?.data ?? [];

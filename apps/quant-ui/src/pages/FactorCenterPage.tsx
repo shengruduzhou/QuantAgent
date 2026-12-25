@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { Factor, FactorDiscovery, FactorLibrary, FactorState, JobSummary } from "../api/types";
+import type { Factor, FactorDiscovery, FactorLibrary, FactorState } from "../api/types";
 import { StateView } from "../components/StateView";
 import { isActive } from "../domain/jobs";
 import { useApi } from "../hooks/useApi";
+import { useJobs } from "../hooks/useJobs";
 import { chinaTime, formatNumber } from "../utils/format";
 import { DiscoveryLauncher } from "../vnext/factors/DiscoveryLauncher";
 import { DiscoveryResult } from "../vnext/factors/DiscoveryResult";
@@ -99,7 +100,7 @@ function Library({ library }: { library: FactorLibrary }): JSX.Element {
 
 export function FactorCenterPage(): JSX.Element {
   const library = useApi<FactorLibrary>(["factors"], "/factors");
-  const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const jobs = useJobs();
   const job = jobs.data?.data.find((item) => item.type === "factor-discovery");
   // The status is part of the key: a run that just finished is read once more.
   const discoveries = useApi<FactorDiscovery[]>(["factor-discoveries", job?.id, job?.status], jobs.isPending ? null : "/factors/discoveries");

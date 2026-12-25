@@ -113,7 +113,7 @@ function Detail({ run }: { run: Run }): JSX.Element {
   // The status is part of the key: a run that just finished is read once more.
   const detail = useApi<StrategyRunDetail>(["strategy-run", run.runId, run.job?.status], `/strategies/runs/${run.runId}`, undefined, { refetchInterval: live ? 5_000 : false });
   const stream = useJobStream(live ? run.jobId : null);
-  const job = stream.job ?? detail.data?.data.job ?? run.job ?? null;
+  const job = detail.data?.data.job ?? run.job ?? null;
   const result = detail.data?.data.result;
   const withdrawn = run.standing === "withdrawn";
   return (

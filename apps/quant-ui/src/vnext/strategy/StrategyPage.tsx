@@ -5,6 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiDelete, apiPost } from "../../api/client";
 import type { JudgedRun, StrategyDefaults, StrategyDraft, StrategyLaunchResult, StrategyManifestSummary, StrategyValidation } from "../../api/types";
 import { StateView } from "../../components/StateView";
+import { refreshJobs } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime } from "../../utils/format";
 import { StandingChip } from "../research/standing";
@@ -85,7 +86,7 @@ function Editor({ saved, defaults, onSaved }: {
       setApproved(false);
       // The next save is another version of this strategy, whatever its name becomes.
       setDraft((current) => ({ ...current, id: outcome.strategy.id }));
-      if (outcome.run) await Promise.all([["strategy-runs"], ["global-activity-jobs"]].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+      if (outcome.run) await refreshJobs(queryClient);
       await onSaved(outcome.strategy.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("请求没有完成"));

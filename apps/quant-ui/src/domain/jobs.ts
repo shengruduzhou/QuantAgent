@@ -1,5 +1,13 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { JobSummary } from "../api/types";
 import { t } from "../i18n";
+
+/** What every list of jobs reads: `/jobs`, the one source of a job, in the language of the page. */
+export const JOBS_QUERY = ["global-activity-jobs"];
+
+/** Read again everything that shows a job. */
+export const refreshJobs = (client: QueryClient): Promise<unknown> =>
+  Promise.all([JOBS_QUERY, ["strategy-runs"], ["strategy-run"]].map((queryKey) => client.invalidateQueries({ queryKey })));
 
 /** Plain names for the jobs a page can start. An unknown command keeps its id. */
 const COMMANDS: Record<string, string> = {

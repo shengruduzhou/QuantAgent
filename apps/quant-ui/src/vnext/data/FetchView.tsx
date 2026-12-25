@@ -4,8 +4,9 @@ import { Link } from "react-router-dom";
 import { apiPost } from "../../api/client";
 import type { QuarantineFile } from "../../api/data";
 import type { ConnectionStatus, JobSummary } from "../../api/types";
-import { commandName } from "../../domain/jobs";
+import { commandName, refreshJobs } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
+import { useJobs } from "../../hooks/useJobs";
 import { chinaTime, formatBytes } from "../../utils/format";
 import { JobChip, LastJob } from "../operations/JobReport";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
@@ -79,12 +80,12 @@ function History({ jobs }: { jobs: JobSummary[] }): JSX.Element | null {
 /** Bring data in, record quotes, or take a slice out. Everything runs as a job on the server. */
 export function FetchView(): JSX.Element {
   const queryClient = useQueryClient();
-  const jobs = useApi<JobSummary[]>(["global-activity-jobs"], "/jobs", undefined, { refetchInterval: 5_000, staleTime: 2_000 });
+  const jobs = useJobs();
   const connections = useApi<ConnectionStatus[]>(["connections"], "/connections");
   const [draft, setDraft] = useState(defaultDraft);
   const launch = useMutation({
     mutationFn: () => apiPost<JobSummary>("/jobs/data", dataRequest(draft)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["global-activity-jobs"] }),
+    onSuccess: () => refreshJobs(queryClient),
   });
   const change = (next: Partial<Draft>): void => {
     launch.reset();

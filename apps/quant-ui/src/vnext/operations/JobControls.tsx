@@ -1,14 +1,10 @@
-import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiPost } from "../../api/client";
 import type { JobSummary } from "../../api/types";
-import { isActive } from "../../domain/jobs";
+import { isActive, refreshJobs } from "../../domain/jobs";
 import { t } from "../../i18n";
 
 type Action = "pause" | "resume" | "cancel" | "retry";
-
-/** Reload everything that shows a job. */
-export const refreshJobs = (client: QueryClient): Promise<unknown> =>
-  Promise.all([["global-activity-jobs"], ["strategy-runs"], ["strategy-run"]].map((queryKey) => client.invalidateQueries({ queryKey })));
 
 /** Pause, resume, stop, retry: one implementation for the dock and the runs page. */
 export function JobControls({ job }: { job: JobSummary }): JSX.Element {

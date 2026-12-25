@@ -59,13 +59,12 @@ export function JobFailure({ job, logOpen = false }: { job: JobSummary; logOpen?
 
 /** The last job a page launched, for as long as there is something to watch or repair. */
 export function LastJob({ job }: { job: JobSummary | undefined }): JSX.Element | null {
-  const stream = useJobStream(job && isActive(job) ? job.id : null);
-  const current = stream.job ?? job;
-  if (!current || !(isActive(current) || recentFailures([current]).length)) return null;
+  const { lines, error } = useJobStream(job && isActive(job) ? job.id : null);
+  if (!job || !(isActive(job) || recentFailures([job]).length)) return null;
   return (
     <>
-      {isActive(current) ? <JobProgress job={current} lines={stream.lines} streamError={stream.error} /> : <JobFailure job={current} />}
-      <div className="atlas-row"><JobControls job={current} /></div>
+      {isActive(job) ? <JobProgress job={job} lines={lines} streamError={error} /> : <JobFailure job={job} />}
+      <div className="atlas-row"><JobControls job={job} /></div>
     </>
   );
 }
