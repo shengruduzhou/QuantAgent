@@ -421,6 +421,8 @@ export interface BacktestSummary extends StandingFields {
   startDate: string | null;
   endDate: string | null;
   namesHeld: number | null;
+  /** How many stocks the list of a signal day holds; only for a comparison book, whose size changes. */
+  namesPerSignal: { fewest: number; most: number; average: number } | null;
   /** The equal-weight comparison book of an experiment, not a strategy. */
   isReference: boolean;
   initialCash: number | null;
@@ -440,6 +442,8 @@ export interface BacktestSummary extends StandingFields {
   benchmark: { mode: string; source: string; annualizedReturn: number | null; caveat: string | null } | null;
   path: string;
   trustClass: string;
+  /** What the data could not know, in words. */
+  trustNote: string | null;
   validationStatus: "verified" | "unverified" | "invalid";
   manifestPath: string | null;
   capabilities: { equity: boolean; trades: boolean };

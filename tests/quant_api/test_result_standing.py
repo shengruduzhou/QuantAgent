@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
@@ -104,7 +105,9 @@ def test_a_failure_whose_interval_spans_zero_is_inconclusive(
 def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(settings: ApiSettings) -> None:
     for name, weighting in (("strategy_run", "top_k_equal"), ("control", "all_eligible_equal")):
         directory = _backtest(settings, name, execution_timing_semantics=EXECUTION_TIMING_SEMANTICS, top_k=50)
-        (directory.parent / "evaluator.json").write_text(json.dumps({"weighting": weighting}))
+        predictions = directory.parents[1] / "predictions.parquet"
+        pd.DataFrame({"trade_date": pd.to_datetime(["2024-01-02"] * 2 + ["2024-01-09"] * 5), "symbol": list("abcdefg")}).to_parquet(predictions)
+        (directory.parent / "evaluator.json").write_text(json.dumps({"weighting": weighting, "predictions": str(predictions)}))
         (directory.parent / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL"}))
     register = settings.project_root / REGISTER
     register.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +118,21 @@ def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(setting
     # "unverified" said that a verdict on the comparison book was still open.
     assert {name: row["standing"] for name, row in rows.items()} == {"strategy_run": "failed", "control": "control"}
     assert {name: row["title"] for name, row in rows.items()} == {"strategy_run": "能不能跑赢等权组合？", "control": None}
-    assert rows["strategy_run"]["namesHeld"] == 50
+    # The comparison book's own "top_k" counts every stock it ever held.
+    assert [(row["namesHeld"], row["namesPerSignal"]) for row in rows.values()] == [(50, None), (None, {"fewest": 2, "most": 5, "average": 4})]
+
+
+def test_what_the_metrics_leave_out_comes_from_the_evaluator_beside_them(settings: ApiSettings) -> None:
+    trusted = {"variant": "C", "trust_class": "research_certified_panel_st_incomplete"}
+    full, late, bare = (_backtest(settings, name, **trusted, **more) for name, more in (("full", {}), ("late", {"end_date": "2026-09-30"}), ("bare", {})))
+    (full.parent / "evaluator.json").write_text(json.dumps({"predictions": "/elsewhere/predictions.parquet", "weighting": "all_eligible_equal",
+                                                            "variants": {"C": {"turnover": 0.3188, "st_unknown_buy_value_share": 0.5389}, "A": {"turnover": 9}}}))
+    rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
+    assert [(name, rows[name]["turnover"], rows[name]["trustNote"]) for name in ("full", "late", "bare")] == [
+        ("full", 0.3188, "沪市和北交所全程没有 ST 证据；54% 的买入金额落在状态未知的股票上"),
+        ("late", None, "沪市和北交所 2026-07-27 以前没有 ST 证据"),
+        ("bare", None, "沪市和北交所全程没有 ST 证据")]
+    assert rows["full"]["namesPerSignal"] is None  # a file outside the project is not read
 
 
 def _register(settings: ApiSettings, version: str, output_dir: str | None, **extra: object) -> None:

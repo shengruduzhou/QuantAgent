@@ -91,6 +91,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
 }
 
 function Basis({ run }: { run: BacktestSummary }): JSX.Element {
+  const names = run.namesPerSignal;
   return (
     <section className="atlas-surface" aria-label={t("口径")}>
       <header className="atlas-surface-header"><h2>{t("口径")}</h2></header>
@@ -100,8 +101,8 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
           <Fact label={t("参考基准，不用于裁决")}>{benchmarkName(run)}{run.benchmark ? <small>{run.benchmark.mode.startsWith("universe_equal_weight") ? t("年化 {0}。含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。", formatPercent(run.benchmark.annualizedReturn)) : t("年化 {0}。", formatPercent(run.benchmark.annualizedReturn))}</small> : null}</Fact>
           <Fact label={t("成本")}>{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : t("没有记录成本")}</Fact>
           <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
-          <Fact label={t("持仓数")}>{run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
-          <Fact label={t("数据可信度")}>{trustLabel(run.trustClass)}<small>{validationLabel(run.validationStatus)}</small></Fact>
+          <Fact label={t("持仓数")}>{names ? t("每个信号日的名单平均 {0} 只，最少 {1}，最多 {2}", ...[names.average, names.fewest, names.most].map((count) => formatNumber(count, 0))) : run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
+          <Fact label={t("数据可信度")}>{trustLabel(run.trustClass)}{run.trustNote ? <p>{t("{0}。", run.trustNote)}</p> : null}<small>{validationLabel(run.validationStatus)}</small></Fact>
           {run.preregistration ? <Fact label={t("要回答的问题")}>{run.title ?? t("登记里没有写这个问题")}<small><code>{run.preregistration.experiment}</code> <Path>{run.preregistration.sourcePath}</Path></small></Fact> : null}
           <Fact label={t("产物目录")}><Path>{run.path}</Path></Fact>
         </dl>
@@ -135,7 +136,7 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
           { label: t("年化收益"), value: formatPercent(run.annualReturn), detail: t("总收益 {0}", formatPercent(run.totalReturn)) },
           { label: t("最大回撤"), value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },
           { label: "Sharpe", value: formatNumber(run.sharpe), detail: t("年化，未按试验次数校正") },
-          { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || undefined },
+          { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || (withdrawn || run.turnover === null ? undefined : t("每天买卖合计占净值")) },
           { label: t("总成本（元）"), value: run.totalCost === null ? t("未记录") : formatNumber(run.totalCost, 0), detail: run.slippageCost === null ? undefined : t("其中滑点 {0}", formatNumber(run.slippageCost, 0)) },
         ]} />
       </div>

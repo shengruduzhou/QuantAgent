@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import lru_cache
 import threading
 from pathlib import Path
 from typing import Any
+
+import pandas as pd
 
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered_question, standing
@@ -15,9 +18,13 @@ from services.quant_api.adapters.utils import (
     read_json,
     require_relative_path,
 )
-from services.quant_api.config import ApiSettings, safe_project_path, stable_id
+from services.quant_api.config import ApiSettings, input_path, safe_project_path, stable_id
 from services.quant_api.runtime_indexer import RuntimeIndexer
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
+from quantagent.data.ashare.st_sz_backup import FIRST_SESSION as ST_REGISTER_FROM
+
+#: The certified panel. Its ST status has gaps: Shanghai and Beijing have no evidence before the daily register began.
+ST_INCOMPLETE = "research_certified_panel_st_incomplete"
 
 
 def _is_voided(directory: Path) -> bool:
@@ -29,6 +36,25 @@ def _trust_class(artifact: dict[str, Any], metrics: dict[str, Any]) -> str:
     """The manifest's class, else the one the evaluator stamped into its metrics."""
     declared = artifact.get("trustClass") or "unclassified"
     return str(metrics.get("trust_class") or declared) if declared == "unclassified" else declared
+
+
+def _st_gap(end: str | None, bought_unknown: float | None) -> str:
+    """What a test on the certified panel could not know about ST stocks."""
+    first = ST_REGISTER_FROM.date().isoformat()
+    facts = ["沪市和北交所全程没有 ST 证据" if end and end < first else f"沪市和北交所 {first} 以前没有 ST 证据"]
+    if bought_unknown is not None:
+        facts.append(f"{bought_unknown:.0%} 的买入金额落在状态未知的股票上")
+    return "；".join(facts)
+
+
+@lru_cache(maxsize=16)
+def _names_per_signal(path: Path, _modified: int) -> dict[str, int] | None:
+    """How many stocks a run was asked to hold on its signal days."""
+    try:
+        counts = pd.read_parquet(path, columns=["trade_date"])["trade_date"].value_counts()
+    except (OSError, ValueError, KeyError):
+        return None
+    return {"fewest": int(counts.min()), "most": int(counts.max()), "average": round(counts.mean())} if len(counts) else None
 
 
 def _evaluation_caveats(metrics: dict[str, Any], start: object, end: object) -> dict[str, Any]:
@@ -161,8 +187,11 @@ class BacktestAdapter:
             for key, fallback in zip(("start_date", "end_date"), window)
         )
         # The evaluator's own summary is the only record that says a book is the
-        # equal-weight comparison and not a strategy.
-        reference = self._nearby_json(directory, "evaluator.json").get("weighting") == "all_eligible_equal"
+        # equal-weight comparison and not a strategy; it also holds what the metrics leave out.
+        evaluator = self._nearby_json(directory, "evaluator.json")
+        reference = evaluator.get("weighting") == "all_eligible_equal"
+        evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
+        trust_class = _trust_class(artifact, metrics)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
         verdict = None if reference else preregistered_verdict(directory)
         if verdict is not None:
@@ -173,7 +202,9 @@ class BacktestAdapter:
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
             "startDate": start,
             "endDate": end,
-            "namesHeld": _first(metrics, "top_k") or _first(config, "top_k"),
+            # A comparison book writes every stock it ever held as its size.
+            "namesHeld": None if reference else _first(metrics, "top_k") or _first(config, "top_k"),
+            "namesPerSignal": self._names_per_signal(evaluator.get("predictions")) if reference else None,
             "isReference": reference,
             "initialCash": _first(config, "initial_cash"),
             "totalReturn": _first(metrics, "total_return", "total"),
@@ -181,13 +212,14 @@ class BacktestAdapter:
             "maxDrawdown": _first(metrics, "max_drawdown", "maxDD"),
             "sharpe": _first(metrics, "sharpe"),
             "calmar": _first(metrics, "calmar"),
-            "turnover": _first(metrics, "turnover", "mean_daily_turnover"),
+            "turnover": _first(metrics, "turnover", "mean_daily_turnover") or _first(evaluated, "turnover"),
             "tradeCount": _first(metrics, "n_trades", "trade_count", "executed_legs"),
             "fillCount": _first(metrics, "n_fills"),
             **_cost_and_benchmark(metrics, has_benchmark_nav=_has_benchmark_nav(directory)),
             "path": relative,
             "title": None if verdict is None else registered_question(self.settings.project_root, verdict["experiment"]),
-            "trustClass": _trust_class(artifact, metrics),
+            "trustClass": trust_class,
+            "trustNote": _st_gap(end, _float(evaluated.get("st_unknown_buy_value_share"))) if trust_class == ST_INCOMPLETE else None,
             "validationStatus": artifact.get("validationStatus", "unverified"),
             "manifestPath": artifact.get("manifestPath"),
             "capabilities": has,
@@ -309,6 +341,13 @@ class BacktestAdapter:
         if backtest_id not in self._runs:
             self.list()
         return self._runs[backtest_id]
+
+    def _names_per_signal(self, predictions: object) -> dict[str, int] | None:
+        try:
+            path = input_path(self.settings, str(predictions))
+            return _names_per_signal(path, path.stat().st_mtime_ns)
+        except (OSError, ValueError):
+            return None
 
     def _nearby_json(self, directory: Path, name: str) -> dict[str, Any]:
         for candidate in (directory / name, directory.parent / name, directory.parent.parent / name):

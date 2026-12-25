@@ -126,6 +126,15 @@ test("the verdict leads: its words, the interval against 0 and the goal, and the
   expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。含当天买不到的股票");
 });
 
+test("the basis says what the data could not know, and how large a comparison book was on a signal day", async () => {
+  const gap = "沪市和北交所全程没有 ST 证据；46% 的买入金额落在状态未知的股票上";
+  open([{ ...control, namesHeld: null, namesPerSignal: { fewest: 3571, most: 5417, average: 4649 }, trustClass: "research_certified_panel_st_incomplete", trustNote: gap, tradeCount: null }]);
+  const basis = await screen.findByRole("region", { name: "口径" });
+  expect(basis).toHaveTextContent("持仓数每个信号日的名单平均 4,649 只，最少 3,571，最多 5,417");
+  expect(basis).toHaveTextContent(`认证面板，ST 证据不全${gap}。`);
+  expect(screen.getByText("日均换手", { selector: ".iw-metric *" }).closest(".iw-metric")).toHaveTextContent("每天买卖合计占净值");
+});
+
 test("the chart compares with the control that decides", async () => {
   const fetchMock = open([control, strategy]);
   expect(await screen.findByRole("img", { name: "组合与等权对照的净值、累计差距和回撤" })).toBeInTheDocument();

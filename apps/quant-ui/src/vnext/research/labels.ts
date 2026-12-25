@@ -5,7 +5,7 @@ const TRUST: Record<string, string> = {
   production_ready: t("可用于生产"),
   paper_only: t("仅限纸面"),
   research_only: t("仅限研究"),
-  research_certified_panel_st_incomplete: t("认证面板，部分日期缺少 ST 证据"),
+  research_certified_panel_st_incomplete: t("认证面板，ST 证据不全"),
   contaminated: t("已污染"),
   unclassified: t("未分级"),
 };
