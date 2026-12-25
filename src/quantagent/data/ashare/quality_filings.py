@@ -22,7 +22,7 @@ _LABELS = {
     "net_profit_parent": r"^(?:[(（]?[一二1-9][)）]?[、.．]?|其中[:：])?" + _OWNER + r"的?净(?:利润|亏损)",
     "equity": r"^" + _OWNER + r"(?:的)?(?:权益|所有者权益|股东权益)(?:[(（][^)）]*[)）])?(?:总额|总计|合计|小计)",
 }
-_BESIDE = re.compile(r"[(（][^)）]*[)）]|[-－—\d.、,，一二三四五六七八九十附注元*]")      # note numbers and remarks beside a label
+_BESIDE = re.compile(r"[(（][^)）]*[)）]|[-－—\d.、,，一二三四五六七八九十附注释元*]")      # note numbers and remarks beside a label
 _TITLE = r"(?m)^[ \t\d一二三四五六七八九十、.．()（）]*(?:{names})[ \t]*(?:[(（](?:续|未经审计)[)）])?[ \t]*(?:[(（]续[)）])?[ \t]*$"
 _BALANCE = re.compile(_TITLE.format(names="合并资产负债表|合并及(?:母)?公司资产负债表|合并财务状况表"))
 _INCOME = re.compile(_TITLE.format(names="合并(?:年初到报告期末)?利润表|合并及(?:母)?公司利润表|合并年初至报告期末利润表"))
