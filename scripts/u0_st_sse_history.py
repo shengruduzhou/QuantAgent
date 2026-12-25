@@ -174,7 +174,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         score, second = (ss.score_readings(part, read[read["id"].isin(part["id"])], sh) for part in (new, again))
         limits["A3"] = {**score, "pass": bool(score["exact"] >= 0.95 and score["within_1"] >= 0.98 and score["readable"] >= 0.8 * score["ends"])}
         limits["A3d"] = base._limit(score["calm_windows_with_a_change"], 1)
-        limits["A3e"] = {**second, "pass": second["exact_of_all"] == 1.0}
+        limits["A3e"] = {**second, "pass": bool(second["exact_of_all"] == 1.0)}
         limits["A3f"] = base._limit(len(score["extra"]) + len(second["extra"]), 0)
         before = json.loads((args.root / "st34/check.json").read_text())["limits"]["A3"]
         ends, exact = before["ends"] + score["ends"], round(before["exact"] * before["readable"]) + score["exact_ends"]

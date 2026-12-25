@@ -78,3 +78,16 @@ One fails ⇒ nothing is written and Shanghai stays blocked **on this pair of so
 of stocks delisted since. (ii) Windows without a change come only from the 315 stocks the table calls ST at some time; a stock both sources miss altogether can show only in A5 C2 and
 A7. (iii) No find in 44 windows still allows 6.6 % of such windows to hold a missed change (95 %). (iv) A3 passes with up to 6 of 120 ends wrong, 4 of them by one session, so `is_st`
 and the 5 % price limit may be wrong on single days. (v) A date anywhere inside a halt counts as exact: the test speaks for traded sessions only.
+
+## 6. Result: ACCEPTED (2026-12-26, one run of `check`)
+| id | found | limit |
+|---|---|---|
+| A3 | 120 of 120 ends read, 120 exact | ≥ 0.95 exact, ≥ 0.98 within one session, ≥ 0.80 readable |
+| A3d | 0 of 44 windows without a change | ≤ 1 |
+| A3e | 4 of 4 read and exact | 4 of 4 |
+| A3f | 0 | 0 |
+
+All other limits of ENG_ST34 hold as before, on the same table. No miss, no `UNREADABLE`, no further change. Over the 240 ends of both samples 236 are exact as first read (0.983), 240 with
+the A3e reading. By the binomial bound 0 misses in 120 still allow 2.5 % wrong ends (95 %), and §5 (i) to (v) stay true.
+`check.json` sha256 `079b2b6f038e62a41c1f553ab4e6dfbb22b5c6b44e9f0a72e7b0251fc6d613c4`; evidence `st_evidence_sse.parquet` sha256
+`7fa0f9be88089e9593dc3653547fc9e098dd88f018050866d3f5408a9950070e`, 3,029 intervals, 2016-01-04 to 2026-07-24, 4 traded rows left unknown. Nothing reads it yet.

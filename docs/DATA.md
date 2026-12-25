@@ -77,11 +77,13 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **沪市 ST 历史，第二次（ENG_ST34）未通过**：以 `bao` = zsm2245/quant_data（Baostock `isST`，含退市公司；其说明写明"仅供所有者个人研究使用，不得公开或再分发"，
   能否使用由项目所有者决定；只保留四张小表，原文件已删）替换 `cry`。两源一致 131,731/131,736 行；深市对登记 0 错行（在市、已退市分开算）；与交易所异常波动清单 0 矛盾。
   公告核读（A3）：120 个端点读对 116 个（0.967），要求 0.98。4 个都是在长期停牌中生效的风险警示，早于交给阅读人的窗口，窗口里看不到；表中的日期（复牌后第一个有成交的交易日）与公告相符。
-- **沪市 ST 历史，第三次（ENG_ST35，2026-12-26 登记）**：同一张表、同样的限值，窗口改为包住整段停牌，另抽 60 段，换一名阅读人；再不通过就不再重试。**读完之前未验收，沪市 2026-07-27 之前仍 BLOCKED**。
+- **沪市 ST 历史，第三次（ENG_ST35，2026-12-26）通过**：同一张表、同样的限值，窗口改为包住整段停牌，另抽 60 段，换一名阅读人。120 个端点全部逐日读对，44 个没有变更的窗口 0 误报，
+  先前读错的 4 个端点 4/4 相符。证据 `st35/st_evidence_sse.parquet`：3,029 个区间，2016-01-04 → 2026-07-24，另有 4 行未知。**已验收，但尚未被任何流程读取**：用于盲测窗须项目所有者同意，
+  用于认证面板须出新版本（ROADMAP P0-4）。北交所不在其中。
 - **复权因子**：逐除权日一致率 0.962 < 0.995，未通过。`factor_errata.csv` 列出 42 个除权日及公告：我们的步长不是交易所的除权参考价（多为回购股份不参与分配），
   但其中 31 个对普通持有人的收益是对的，**不可直接替换**；未更正。
 - **产物**（`runtime/data/u0/second_source/`，都不被任何流程读取）：`missing_bars`、`measured_turnover`、`later_factor_steps`（各带 manifest）、
-  `check_*.json`、差异清单。`st_candidate_NOT_ACCEPTED.parquet` 只供演练，不得当作证据。认证面板、银层面板、`st_pit_evidence` 均未改动。
+  `check_*.json`、差异清单，以及已验收的 `st35/st_evidence_sse.parquet`。`st34/` 中的 `st_candidate_NOT_ACCEPTED.parquet` 只供演练，不得当作证据。认证面板、银层面板、`st_pit_evidence` 均未改动。
 - **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35）；`panel --apply` 只接受与已验收的 ENG_ST35 检查绑定的证据文件。
 - **仍不知道**：Tushare 与 baostock 的 ST 标志是否同源；`cry` 的因子止于 2026-11-27。数值与限值见 `docs/research/preregistrations/` 的 ENG_DATA34、ENG_ST34 与 ENG_ST35。
 
@@ -494,6 +496,7 @@ AI_quant_venv/bin/python3 scripts/u0_pit_readiness.py
 |---|---|---|
 | Level-2（逐笔 / 十档） | BLOCKED | TickFlow 未授权；公开源仅五档 L1；QMT 为 Windows 客户端 |
 | 深历史分钟线 | BLOCKED | TickFlow 日内未授权；公开源仅滚动窗口 |
-| 历史 ST 区间（沪/北，2026-07-27 之前） | BLOCKED_BY_DATA | 无带日期登记；cninfo 公告重建（ENG_ST30）未通过预注册 HOLDOUT（2026-07-27 起由 ENG_ST31 覆盖）；ENG_ST34 因公告核读（A3）未通过，ENG_ST35 重新核读中，尚未验收；Fuyao/HiThink、Qlib 均无 ST 历史（2026-11-24 复核）；baostock `isST` 需 10030 端口 |
+| 历史 ST 区间（沪市，2016-01-04 → 2026-07-24） | ACCEPTED，未接入 | 两个来源加公告核读（ENG_ST35）；接入认证面板或盲测窗之前，两处仍按“未知”处理 |
+| 历史 ST 区间（北交所，2026-07-27 之前） | BLOCKED_BY_DATA | 无带日期登记；cninfo 公告重建（ENG_ST30）未通过预注册 HOLDOUT（2026-07-27 起由 ENG_ST31 覆盖）；Fuyao/HiThink、Qlib 均无 ST 历史（2026-11-24 复核）；baostock `isST` 需 10030 端口 |
 | 财务报表 / 估值（TickFlow） | UNAUTHORIZED | 需另购权限；akshare/新浪为替代路径 |
 | baostock / mootdx | BLOCKED_BY_ENVIRONMENT | 运行环境只放行 80/443 |
