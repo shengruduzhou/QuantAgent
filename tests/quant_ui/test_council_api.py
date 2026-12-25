@@ -19,6 +19,8 @@ import pytest
 from services.quant_api.app import create_app
 from services.quant_api.services.container import ServiceContainer
 from services.quant_api.services.council import (
+    _RUN_CHECKS,
+    _SEARCH_CHECKS,
     COUNCIL_PROTOCOL_VERSION,
     COUNCIL_ROLES,
     CouncilService,
@@ -96,6 +98,17 @@ def test_no_agent_claims_a_check_it_does_not_make() -> None:
     """The page prints these sentences. Nothing here reads price adjustment, fetch batches, duplicates, concentration or capacity."""
     claims = "".join(role["domain"] for role in COUNCIL_ROLES)
     assert not [word for word in ("复权", "抓取批次", "重复", "集中度", "容量") if word in claims]
+
+
+def test_an_agent_that_can_only_warn_about_a_strategy_run_says_so() -> None:
+    """The page lists what each agent can veto; what a rule can answer stands in its code."""
+    def blocks(checks) -> set[str]:
+        rules = {role: inspect.getsource(check) for role, check, _ in checks}
+        return {role for role, rule in rules.items() if '"blocked"' in rule or "_overfitting_finding(" in rule}
+
+    everyone = {role for role, _, _ in _RUN_CHECKS}
+    assert blocks(_SEARCH_CHECKS) == everyone
+    assert {role["id"] for role in COUNCIL_ROLES if "只限因子融合" in role["vetoScope"]} == everyone - blocks(_RUN_CHECKS)
 
 
 def test_the_council_asks_no_language_model() -> None:

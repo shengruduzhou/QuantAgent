@@ -39,7 +39,7 @@ COUNCIL_PROTOCOL_VERSION = 2
 COUNCIL_PROTOCOL_EFFECTIVE_AT = "2026-08-27"
 
 # Ordered: the council is read top to bottom, data first and governance last.
-# ``domain`` names what the checks below read and nothing else: the page shows it.
+# ``domain`` names what the checks below read, ``vetoScope`` what they can block, and nothing else: the page shows both.
 COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_acquisition",
@@ -63,7 +63,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
         "id": "microstructure",
         "label": "市场微观结构",
         "domain": "数据频率和交易时点，日内结论是否成立",
-        "vetoScope": "日内结论",
+        "vetoScope": "日内结论（只限因子融合）",
         "veto": True,
         "phase": "data_admission",
         "introducedInProtocol": 2,
@@ -108,7 +108,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
         "id": "execution_realism",
         "label": "执行可实现性",
         "domain": "交易成本，多少委托被 T+1、涨跌停、停牌、整手或成交量上限拦下",
-        "vetoScope": "回测收益能否实现",
+        "vetoScope": "回测收益能否实现（只限因子融合）",
         "veto": True,
         "phase": "portfolio_delivery",
         "introducedInProtocol": 1,
