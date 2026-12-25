@@ -69,6 +69,8 @@ def _break(data: dict, how: str) -> dict:
     data = {k: v.copy() if hasattr(v, "copy") else copy.copy(v) for k, v in data.items()}
     if how == "another definition":
         data["a"].loc[_cells(data["a"], "2025-06-30", NAMES[:4]), "net_margin"] += 0.06
+    elif how == "three names far off":
+        data["a"].loc[_cells(data["a"], "2025-06-30", NAMES[:3]), "net_margin"] = 1e6
     elif how == "two versions, too few comparable":
         data["b"].loc[_cells(data["b"], "2026-03-31", NAMES[:21]), "version"] = pd.Timestamp("2026-09-01")
     elif how == "community differs in June":
@@ -104,7 +106,7 @@ def _break(data: dict, how: str) -> dict:
 
 
 @pytest.mark.parametrize("how,rules", [
-    ("another definition", {"R1"}), ("two versions, too few comparable", {"R1"}),
+    ("another definition", {"R1"}), ("three names far off", {"R1"}), ("two versions, too few comparable", {"R1"}),
     ("community differs in June", {"R2"}), ("sina has no figure in September", {"R2"}),
     ("another publication day", {"R3"}), ("not on cninfo", {"R3"}),
     ("two wrong figures against the filings", {"R4"}), ("one sampled filing not read", {"R4"}),
@@ -150,6 +152,27 @@ def test_a_corrected_report_counts_from_its_correction_unless_the_first_one_said
     assert qf.accept(table, quarter, dates, readings).set_index("symbol").at[one, "announce_date"] == pd.Timestamp(day)
 
 
+def test_one_source_alone_is_enough_to_send_a_figure_to_the_filing(sound):
+    for tag in "abs":
+        three = {k: sound[k].copy() for k in "abs"}
+        three[tag].loc[_cells(three[tag], "2026-06-30", NAMES[:1]), "roe"] += 1
+        table = qf.three_way(NAMES, qf.NEW_QUARTERS[0], three["a"], three["b"], three["s"])
+        assert not table.at[NAMES[0], "agreed_roe"] and table["agreed_roe"].sum() == len(NAMES) - 1
+
+
+@pytest.mark.parametrize("where", ["a", "b", "filed"])
+def test_the_latest_of_the_three_publication_days_counts(sound, where):
+    quarter, day = qf.NEW_QUARTERS[0], pd.Timestamp("2026-08-25")
+    table = qf.three_way(NAMES, quarter, sound["a"], sound["b"], sound["s"])
+    dates = sound["filed"][sound["filed"]["report_period"] == quarter].set_index("symbol")[["filed", "revised"]]
+    if where == "filed":
+        dates.loc[NAMES[0], "filed"] = day
+    else:
+        table.loc[NAMES[0], f"notice_{where}"] = day
+    out = qf.accept(table, quarter, dates, pd.DataFrame(columns=qf.FIGURES, dtype=float)).set_index("symbol")
+    assert out.at[NAMES[0], "announce_date"] == day and (out["announce_date"].iloc[1:] == _filed(quarter)).all()
+
+
 def test_figures_and_when_they_are_empty():
     rows = pd.DataFrame([[12, 10, 200, 150, 90, 110], [12, 10, 200, np.nan, -300, 100], [1, 1, 0, 0, 1, 1]], columns=qf.AMOUNTS)
     out = qf.figures(rows)
@@ -180,7 +203,8 @@ def test_nothing_is_built_over_a_folder_or_after_a_failed_rule(sound, tmp_path, 
     assert "NOT BUILT: R2" in capsys.readouterr().out
 
 
-STATEMENTS = """合并利润表项目 本期金额 上期金额 变动比率
+STATEMENTS = """合并利润表
+项目 本期金额 上期金额 变动比率
 营业收入 900.00 800.00 12.50%
 净利润 77.00 66.00 16.67%
 2、合并资产负债表
@@ -208,4 +232,5 @@ STATEMENTS = """合并利润表项目 本期金额 上期金额 变动比率
 def test_the_filing_reader_takes_the_consolidated_statements_only():
     assert read_statements(STATEMENTS) == {"equity_end": 1100.0, "equity_begin": 900.0, "revenue": 200.0,
                                            "operating_cost": 150.0, "net_profit": -12.0, "net_profit_parent": -10.0}
+    assert read_statements(STATEMENTS.split("2、")[0]) == {}         # the table that explains changes is no statement
     assert "revenue" not in read_statements(STATEMENTS.replace("其中：营业收入 七、61 200.00 160.00\n", ""))
