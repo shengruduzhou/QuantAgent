@@ -188,7 +188,7 @@
       "kind": "engineering",
       "question": "能不能用公告重建沪市和北交所十年的 ST 状态？",
       "status": "failed",
-      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。2026-07-27 之前的沪市和北交所 ST 状态仍然未知。",
+      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。沪市后来换了来源才补上，北交所仍然未知。",
       "registration": "docs/research/preregistrations/ENG_ST30_preregistration.md"
     },
     {
@@ -206,6 +206,30 @@
       "status": "running",
       "result": "已启用，登记恢复后逐行核对。",
       "registration": "docs/research/preregistrations/ENG_ST33_preregistration.md"
+    },
+    {
+      "id": "ENG_DATA34",
+      "kind": "engineering",
+      "question": "能不能用公开数据集补上缺的日线，并得到沪市的 ST 状态？",
+      "status": "failed",
+      "result": "缺的 255 根日线在三个来源里一致，可以用。复权因子只有 96.2% 一致，要求 99.5%；沪市 ST 缺后来退市的公司。这两样不用。",
+      "registration": "docs/research/preregistrations/ENG_DATA34_preregistration.md"
+    },
+    {
+      "id": "ENG_ST34",
+      "kind": "engineering",
+      "question": "换成包含退市公司的来源，沪市十年的 ST 状态能不能逐日正确？",
+      "status": "failed",
+      "result": "按公告核对 120 个日期，对了 116 个，要求 98%。错的 4 个都在长期停牌期间生效，核对的人看不到那段时间的公告。",
+      "registration": "docs/research/preregistrations/ENG_ST34_preregistration.md"
+    },
+    {
+      "id": "ENG_ST35",
+      "kind": "engineering",
+      "question": "把停牌期间的公告也交给核对的人，沪市的 ST 状态能不能逐日正确？",
+      "status": "passed",
+      "result": "换一个人重新核对，120 个日期全部正确。2016-01-04 到 2026-07-24 的状态已知。用到盲测之前要先经你同意。",
+      "registration": "docs/research/preregistrations/ENG_ST35_preregistration.md"
     },
     {
       "id": "ENG_EOD4",
