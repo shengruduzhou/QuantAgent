@@ -201,6 +201,16 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 供应商附带的“之后 N 日涨幅”从不请求。隔离窗内的行不请求。不采集的表：股东户数、股权质押、高管交易（缺已退市股票）、北向持股（只剩最近一季）、
 研报（已退市股票几乎没有）；HiThink 的分单资金流只给近一年且不对外开放（2026-12-24 核对官方文档）。
 
+### 一分钟线与它的日统计量（ALPHA_C33，2026-12-26）
+
+- **历史**：公开合集 `neigezhu/china-a-share-1min-ohlcv`（Hugging Face，版本 `ba589a11…` 固定，5,468 个文件逐个核对 sha256），2010 → 2026-08-07，存 `runtime/data/u0/minute_1m/raw`（42.5 GB）。
+  合集没有写明供应商，**只供私人研究，不得再分发**；可信与否只看它与执行面板是否逐日相符，不看来源。
+- `scripts/u0_minute_bars.py`：`fetch --allow-network` 取合集；`build` 把每个交易日压成 27 个统计量（开收盘竞价与首尾半小时的成交、日内波动与形状、量价关系、与全市场的同步），
+  只用每分钟的最后价、量、额，写入 `minute_1m/v1/intraday.parquet`（1,177 万行，2012-01-04 → 2025-08-29）；`check` 核对。一个交易日只有在分钟齐全、且量、价、额都与执行面板相符时才算数，否则为缺失：
+  沪深每年 ≥ 98.6%，后来退市的股票 ≥ 99.8%。09:30 那一根是开盘竞价；沪市 2018-08-20 之前的收盘价是最后一分钟的均价。
+- **实时**：`capture --allow-network` 向腾讯分时接口（`web.ifzq.gtimg.cn/appstock/app/day/query`）逐只取最近五个交易日，每秒约一次请求，全市场约 90 分钟，写入 `minute_1m/live/<日期>/`，并与已发布的收盘快照逐只核对。
+  2026-12-26 首次全量：2026-12-22 至 25 四天相符 99.2–99.6%。**接口只留五个交易日，隔一周不取就永久缺**；定时任务待所有者同意。2026-08-08 → 12-18 尚缺，须由另一合集补齐并在重叠日上比对。
+
 ## 2. 训练数据集 schema
 
 `quantagent.data.dataset_builder.v7_training_dataset` 输出 `<dataset>.feature_schema.json`：
@@ -330,7 +340,7 @@ scripts/u0_audit.py / u0_bar_readiness.py / u0_pit_readiness.py
 | 复权因子 / 公司行动 | 新浪 `hfq.js` | 每个除权事件一条，含生效日；覆盖含退市股 |
 | 分红送转 | 新浪 F10 | 含公告日 / 登记日 / 除权除息日 |
 | 停牌区间 | 东财停复牌报表（按交易日快照） | 快照带停牌起始日，可折叠为区间 |
-| 分钟线 | 腾讯（5/15/30/60 分钟，滚动窗口）、东财（1 分钟趋势） | 仅滚动窗口，无深历史 |
+| 分钟线 | 腾讯分时（1 分钟，最近五个交易日）、东财（1 分钟趋势） | 供应商只有滚动窗口；2010 → 2026-08-07 的历史用固定版本的公开合集（§1） |
 | 实时行情 + 五档盘口 | 腾讯 `qt.gtimg.cn`、TickFlow `quotes` | **Level-1 聚合五档，不是 Level-2** |
 | 资金流（大单分类） | 东财 | 该 host 按 IP 限流，失败被记录而非吞掉 |
 
@@ -547,7 +557,6 @@ AI_quant_venv/bin/python3 scripts/u0_pit_readiness.py
 | 项 | 状态 | 原因 |
 |---|---|---|
 | Level-2（逐笔 / 十档） | BLOCKED | TickFlow 未授权；公开源仅五档 L1；QMT 为 Windows 客户端 |
-| 深历史分钟线 | BLOCKED | TickFlow 日内未授权；公开源仅滚动窗口 |
 | 历史 ST 区间（沪/北，2026-07-27 之前） | BLOCKED_BY_DATA | 无带日期登记；cninfo 公告重建（ENG_ST30）未通过预注册 HOLDOUT（2026-07-27 起由 ENG_ST31 覆盖）；Fuyao/HiThink、Qlib 均无 ST 历史（2026-11-24 复核）；baostock `isST` 需 10030 端口 |
 | 财务报表 / 估值（TickFlow） | UNAUTHORIZED | 需另购权限；akshare/新浪为替代路径 |
 | baostock / mootdx | BLOCKED_BY_ENVIRONMENT | 运行环境只放行 80/443 |
