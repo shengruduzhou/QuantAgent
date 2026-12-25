@@ -399,64 +399,89 @@ def flag_quality(said: pd.Series, real: np.ndarray) -> dict:
             "wrong_rows": int(((true != real) & known).sum()), "unknown_rows": int((~known).sum())}
 
 
-def reading_windows(changes: pd.DataFrame, still: pd.DataFrame, calm: int, rng: np.random.Generator,
+def reading_windows(changes: pd.DataFrame, places: pd.DataFrame, still: pd.DataFrame, calm: int, rng: np.random.Generator,
                     days: int = 60) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """``(list for the reader, key)`` in random order.
+    """``(list for the reader, key)`` in random order; every stock on the list has two windows.
 
-    ``changes``: ``symbol, kind, before, day`` = the last traded session in the old state and the first in the new one.
-    A window holds every day on which the change can have taken effect (a halt may lie between the two) and ``days``
-    more, split at random before and after. ``still``: ``symbol, first, last`` = stretches without a change; ``calm``
-    windows are drawn inside different ones, as long as windows with a change, so that the length tells nothing.
+    ``changes``: ``symbol, kind, before, day`` = the last traded session in the old state and the first in the new one, for
+    each stock both ends of one spell or one end alone. A window holds every day on which the change can have taken effect
+    (a halt may lie between the two) and ``days`` more, split at random before and after.
+    ``places``: both ends of spells of stocks that stay off the list. ``calm`` stocks without a change get the two windows
+    of one such spell each, and a stock with one end alone gets a second window as far from its first, and as long, as in
+    one of them; so number, place and length say nothing. ``still``: ``symbol, first, last`` = stretches without a change.
     """
-    early = pd.to_timedelta(rng.integers(5, days - 5, len(changes)), unit="D")
-    key = changes.assign(first=changes["before"] + pd.Timedelta(days=1) - early, last=changes["day"] + pd.Timedelta(days=days) - early)
-    room, windows = (still["last"] - still["first"]).dt.days.to_numpy().copy(), []
-    for length in rng.choice((key["last"] - key["first"]).dt.days, calm):
-        i = rng.choice(np.flatnonzero(room >= length))
-        first = still["first"].iloc[i] + pd.Timedelta(days=int(rng.integers(0, room[i] - length + 1)))
-        windows.append({"symbol": still["symbol"].iloc[i], "kind": "NONE", "first": first, "last": first + pd.Timedelta(days=int(length))})
-        room[i] = -1
-    key = pd.concat([key, pd.DataFrame(windows)], ignore_index=True)
+    def around(ends: pd.DataFrame) -> pd.DataFrame:
+        early = pd.to_timedelta(rng.integers(5, days - 5, len(ends)), unit="D")
+        return ends.assign(first=ends["before"] + pd.Timedelta(days=1) - early, last=ends["day"] + pd.Timedelta(days=days) - early)
+
+    def quiet(first: pd.Timestamp, last: pd.Timestamp) -> set:
+        return set(still.loc[(still["first"] < first) & (still["last"] >= last), "symbol"])     # its first day is a change
+
+    key, found = around(changes), []
+    lent = [{e.kind: (e.first, e.last) for e in ends.itertuples()} for _, ends in around(places).groupby("symbol", sort=False)]
+    counts = key["symbol"].value_counts()
+    for one in key[key["symbol"].map(counts).eq(1)].itertuples():
+        for place in lent:
+            other = next(v for k, v in place.items() if k != one.kind)
+            first, last = (day + (one.first - place[one.kind][0]) for day in other)
+            if one.symbol in quiet(first, last):
+                found.append((one.symbol, "NONE", first, last))
+                lent.remove(place)
+                break
+        else:
+            raise SecondSourceError(f"no second window without a change for {one.symbol}")
+    free = set(still["symbol"]) - set(key["symbol"])
+    for place in lent[:calm]:
+        name = str(rng.choice(sorted(free & set.intersection(*(quiet(*window) for window in place.values())))))
+        free.remove(name)
+        found += [(name, "NONE", *window) for window in place.values()]
+    key = pd.concat([key, pd.DataFrame(found, columns=["symbol", "kind", "first", "last"])], ignore_index=True)
+    if key["symbol"].value_counts().ne(2).any() or len(key) != len(changes) + len(found) or len(lent) < calm:
+        raise SecondSourceError("not two windows for every stock on the list")
     key = key.iloc[rng.permutation(len(key))].reset_index(drop=True)
     key.insert(0, "id", np.arange(1, len(key) + 1))
     return key[["id", "symbol", "first", "last"]], key
 
 
 def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) -> dict:
-    """A3 and A3d. ``read``: ``id, kind, effective_date`` (kind INTO_ST, OUT_OF_ST, NONE or UNREADABLE).
+    """A3, A3d and A3f. ``read``: ``id, kind, effective_date`` (kind INTO_ST, OUT_OF_ST, NONE or UNREADABLE).
 
-    A date read counts as the stock's first traded session on or after it. ``traded``: the table's rows with their state;
-    ``changes_the_table_lacks`` names the windows in which the reader found a change that the table does not have.
+    A date read counts as the stock's first traded session on or after it. ``traded``: the table's rows with their state.
+    UNREADABLE means that the reader saw a change without finding its day: in a window without a change it is a find.
+    ``extra``: windows whose own change was read exactly, once for each further change the table does not have (one that took
+    effect before the stock's first row or after its last cannot be in it).
     """
-    if set(read["id"]) != set(key["id"]) or not read["kind"].isin(["INTO_ST", "OUT_OF_ST", "NONE", "UNREADABLE"]).all():
+    changed, none = read["kind"].isin(["INTO_ST", "OUT_OF_ST"]), read["kind"].eq("NONE")
+    if set(read["id"]) != set(key["id"]) or not (changed | none | read["kind"].eq("UNREADABLE")).all():
         raise SecondSourceError("the readings are not one answer or more for every window")
-    where = {s: g.sort_values().to_numpy() for s, g in traded.groupby("symbol")["trade_date"]}
-    states = {s: g.sort_values("trade_date")["state"].to_numpy() for s, g in traded.groupby("symbol")}
+    if read.loc[none, "id"].isin(read.loc[~none, "id"]).any() or read["effective_date"].notna().ne(changed).any():
+        raise SecondSourceError("a window has both a change and none, or a change has no day")
+    rows = {s: g.sort_values("trade_date") for s, g in traded.groupby("symbol")}
     exact, near, readable, calm_found = 0, 0, 0, 0
-    misses, lacks = [], []
+    misses, extra = [], []
     for one in key.itertuples(index=False):
         own = read[read["id"].eq(one.id)]
-        found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
-        for change in found.itertuples(index=False):
-            i = np.searchsorted(where[one.symbol], np.datetime64(pd.Timestamp(change.effective_date)))
-            wanted = (STATE_FALSE, STATE_TRUE) if change.kind == "INTO_ST" else (STATE_TRUE, STATE_FALSE)
-            if not (0 < i < len(where[one.symbol]) and tuple(states[one.symbol][i - 1:i + 1]) == wanted):
-                lacks.append(int(one.id))
         if one.kind == "NONE":
-            calm_found += len(found) > 0
+            calm_found += own["kind"].ne("NONE").any()
             continue
         if own["kind"].eq("UNREADABLE").all():
             continue
         readable += 1
-        days = where[one.symbol]
-        at = np.searchsorted(days, np.datetime64(one.day))
-        same = found[found["kind"].eq(one.kind)]
-        off = [abs(np.searchsorted(days, np.datetime64(d)) - at) for d in pd.to_datetime(same["effective_date"])]
-        best = min(off, default=999)
+        days, states = rows[one.symbol]["trade_date"].to_numpy(), rows[one.symbol]["state"].to_numpy()
+        found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
+        place = np.searchsorted(days, pd.to_datetime(found["effective_date"]).to_numpy(dtype="datetime64[ns]"))
+        off = np.abs(place - np.searchsorted(days, np.datetime64(one.day)))[found["kind"].eq(one.kind).to_numpy()]
+        best = off.min(initial=999)
         exact, near = exact + (best == 0), near + (best <= 1)
         if best:
             misses.append(int(one.id))
+            continue
+        for kind, i in zip(found["kind"], place):
+            wanted = (STATE_FALSE, STATE_TRUE) if kind == "INTO_ST" else (STATE_TRUE, STATE_FALSE)
+            if 0 < i < len(days) and tuple(states[i - 1:i + 1]) != wanted:
+                extra.append(int(one.id))
+        extra += [int(one.id)] * int(own["kind"].eq("UNREADABLE").sum())
     ends = int(key["kind"].ne("NONE").sum())
     return {"ends": ends, "readable": readable, "exact": exact / max(readable, 1), "within_1": near / max(readable, 1),
-            "calm_windows": len(key) - ends, "calm_windows_with_a_change": int(calm_found), "missed_ids": misses,
-            "changes_the_table_lacks": lacks}
+            "exact_of_all": exact / max(ends, 1), "within_1_of_all": near / max(ends, 1), "exact_ends": int(exact),
+            "calm_windows": len(key) - ends, "calm_windows_with_a_change": int(calm_found), "missed_ids": misses, "extra": extra}

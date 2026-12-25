@@ -71,31 +71,38 @@ def shares(rows: pd.DataFrame, spans: pd.DataFrame) -> dict:
             "spans": [{"bao|jx": k[0], "why": k[1], "spans": int(v["size"]), "rows": int(v["sum"])} for k, v in why.iterrows()]}
 
 
-def changes_to_read(sh: pd.DataFrame, earlier: pd.DataFrame, missed: list[int], wanted: int, rng: np.random.Generator) -> pd.DataFrame:
-    """Both ends of the spells drawn from those the first reader did not have, and once more the ends missed then."""
+def changes_to_read(sh: pd.DataFrame, had: pd.DataFrame, missed: pd.DataFrame, wanted: int,
+                    rng: np.random.Generator) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """``(changes, places)``: both ends of ``wanted`` spells and the ends ``missed`` before once more; both ends of the others.
+
+    The spells are drawn one after the other from those not in ``had`` (``symbol, day`` = their first day), a stock once.
+    """
     spells = base.st_spells(sh)
-    had = pd.MultiIndex.from_frame(earlier.loc[earlier["kind"].eq("INTO_ST"), ["symbol", "day"]])
-    fresh = spells[~pd.MultiIndex.from_frame(spells[["symbol", "start"]]).isin(had)]
-    pick = fresh.iloc[np.sort(rng.choice(len(fresh), wanted, replace=False))]
-    out = pd.concat([pick[["symbol", "start"]].rename(columns={"start": "day"}).assign(kind="INTO_ST", again=False),
-                     pick[["symbol", "end"]].rename(columns={"end": "day"}).assign(kind="OUT_OF_ST", again=False),
-                     earlier.loc[earlier["id"].isin(missed), ["symbol", "day", "kind"]].assign(again=True)], ignore_index=True)
+    known = pd.MultiIndex.from_frame(spells[["symbol", "start"]]).isin(pd.MultiIndex.from_frame(had))
+    fresh = spells[~known & ~spells["symbol"].isin(missed["symbol"])]
+    drawn = fresh.iloc[rng.permutation(len(fresh))].drop_duplicates("symbol")
     rows = sh[ss.KEYS].sort_values(ss.KEYS)
     before = rows.assign(before=rows.groupby("symbol")["trade_date"].shift()).rename(columns={"trade_date": "day"})
-    return out.merge(before, on=["symbol", "day"], how="left", validate="one_to_one")
+    both = pd.concat([drawn.rename(columns={end: "day"})[["symbol", "day"]].assign(kind=kind, again=False)
+                      for end, kind in (("start", "INTO_ST"), ("end", "OUT_OF_ST"))])
+    both = both.merge(before, on=["symbol", "day"], how="left", validate="one_to_one")
+    once_more = missed.assign(again=True).merge(before, on=["symbol", "day"], how="left", validate="one_to_one")
+    first = both["symbol"].isin(drawn["symbol"].iloc[:wanted])
+    return pd.concat([both[first], once_more], ignore_index=True), both[~first]
 
 
 def draw_reading(folder: Path, sh: pd.DataFrame) -> pd.DataFrame:
     """The reader's list (drawn once from the settled table) and its key, which the reader must not see."""
     path, first, rng = folder / "key.parquet", folder.with_name("st34"), np.random.default_rng(SEED)
-    missed = json.loads((first / "check.json").read_text())["limits"]["A3"]["missed_ids"]
-    changes = changes_to_read(sh, pd.read_parquet(first / "key.parquet"), missed, SPELLS, rng)
+    earlier, sample = pd.read_parquet(first / "key.parquet"), pd.read_csv(folder.with_name("st_sample.csv"), parse_dates=["start"])
+    missed = earlier[earlier["id"].isin(json.loads((first / "check.json").read_text())["limits"]["A3"]["missed_ids"])]
+    had = pd.concat([earlier.loc[earlier["kind"].eq("INTO_ST"), ["symbol", "day"]], sample.rename(columns={"start": "day"})[["symbol", "day"]]])
+    changes, places = changes_to_read(sh, had, missed[["symbol", "day", "kind"]], SPELLS, rng)
     rows = sh[sh["symbol"].isin(sh.loc[sh["state"].eq("TRUE"), "symbol"].unique())].sort_values(ss.KEYS)
     new = (rows["symbol"] != rows["symbol"].shift()) | (rows["state"] != rows["state"].shift())
     still = rows.assign(run=new.cumsum()).groupby("run").agg(
         symbol=("symbol", "first"), state=("state", "first"), first=("trade_date", "first"), last=("trade_date", "last"))
-    still = still[still["state"].ne("UNKNOWN") & ((still["last"] - still["first"]).dt.days > 70)].reset_index(drop=True)
-    listed, key = ss.reading_windows(changes, still, CALM, rng)
+    listed, key = ss.reading_windows(changes, places, still[still["state"].ne("UNKNOWN")], CALM, rng)
     key["again"] = key["again"].eq(True)
     if path.exists() and not pd.read_parquet(path).equals(key):
         raise SystemExit(f"{path}: another list was drawn before; the table changed since")
@@ -167,9 +174,13 @@ def cmd_check(args: argparse.Namespace) -> int:
         score, second = (ss.score_readings(part, read[read["id"].isin(part["id"])], sh) for part in (new, again))
         limits["A3"] = {**score, "pass": bool(score["exact"] >= 0.95 and score["within_1"] >= 0.98 and score["readable"] >= 0.8 * score["ends"])}
         limits["A3d"] = base._limit(score["calm_windows_with_a_change"], 1)
-        limits["A3e"] = {**second, "pass": bool(second["readable"] == second["ends"] and second["exact"] == 1.0)}
+        limits["A3e"] = {**second, "pass": second["exact_of_all"] == 1.0}
+        limits["A3f"] = base._limit(len(score["extra"]) + len(second["extra"]), 0)
+        before = json.loads((args.root / "st34/check.json").read_text())["limits"]["A3"]
+        ends, exact = before["ends"] + score["ends"], round(before["exact"] * before["readable"]) + score["exact_ends"]
+        report["exact_ends_of_both_samples"] = {"ends": ends, "as_read_first": exact / ends, "with_A3e": (exact + second["exact_ends"]) / ends}
     else:
-        limits["A3"] = limits["A3d"] = limits["A3e"] = {"status": "NOT_RUN", "pass": False}
+        limits |= {name: {"status": "NOT_RUN", "pass": False} for name in ("A3", "A3d", "A3e", "A3f")}
     record = {"checked_at": base._now(), "preregistration": f"docs/research/preregistrations/{STUDY}_preregistration.md",
               "accepted": all(v["pass"] for v in limits.values()), "limits": limits, **report}
     (folder / "check.json").write_text(json.dumps(record, indent=1, default=str, ensure_ascii=False))
