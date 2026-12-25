@@ -11,7 +11,7 @@ export const REGISTER: Register = {
     { id: "E1", kind: "edge", question: "每周选 50 只能不能跑赢等权？", status: "inconclusive", result: "数据分不清。", registration: "docs/research/preregistrations/E1.md" },
     { id: "FUND", kind: "edge", question: "只用财报能不能多赚 3 个百分点？", status: "preparing", result: null, registration: null },
   ],
-  deviations: [{ id: "D-F3", title: "恢复整理期排除", note: "项目所有者决定" }],
+  deviations: [{ id: "D-F3", title: "恢复整理期排除", note: "你决定的。" }],
   sourcePath: "configs/register.json",
   deviationsPath: "docs/research/ledgers/EXPERIMENT_LEDGER.md",
 };

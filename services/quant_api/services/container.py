@@ -67,6 +67,7 @@ class ServiceContainer:
         securities = SecurityDirectory(resolved)
         backtests = BacktestAdapter(resolved, indexer, securities)
         market_day = MarketDayService(resolved, securities)
+        operations = OperationsHealthService(resolved)
         events = EventBroker()
         connections = ConnectionManager()
         factors = FactorAdapter(resolved)
@@ -103,9 +104,9 @@ class ServiceContainer:
                 connection_environment=connections.environment_for,
             ),
             cleanup=RuntimeCleanupService(resolved),
-            governance=GovernanceService(resolved, market_day),
+            governance=GovernanceService(resolved, market_day, operations.runs),
             council=CouncilService(resolved, fusion),
-            operations=OperationsHealthService(resolved),
+            operations=operations,
             register=RegisterService(resolved),
             schedule=ScheduleService(resolved),
             market_day=market_day,

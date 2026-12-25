@@ -128,18 +128,23 @@ describe("landing page", () => {
   });
 
   test.each([
-    [[{ text: "窗口不完整", raw: "x" }, { text: "S4 还没有重放", raw: "y" }], "还不能揭盲，差 2 个条件。"],
-    [[], "文件能证明的条件都已满足，等待人工裁决。"],
-    [null, "不知道还差哪些条件才能揭盲。"],
-  ])("the blinded test says how far it is from its first read: %#", async (refusals, shown) => {
-    serve({ "/governance/status": { blindTest: { status: "ready", firstRead: { refusals } } } });
+    [["unmet", "unmet", "met"], "还不能揭盲：2 个条件没有满足。"],
+    [["unmet", "unknown", "unknown"], "还不能揭盲：1 个条件没有满足，2 个不知道。"],
+    [["met", "unknown"], "不知道能不能揭盲：1 个条件不知道。"],
+    [["met", "met"], "文件能证明的条件都已满足。其余条件由人核对，揭盲之前先登记。"],
+  ])("the blinded test says how far it is from its first read: %#", async (states, shown) => {
+    const conditions = states.map((state, index) => ({ id: String(index), label: "x", state, value: null, raw: null }));
+    serve({ "/governance/status": { blindTest: { status: "ready", recordedAt: "2026-12-24T18:45:02+09:00", laterRun: "2026-12-25", lastFailedDay: { date: "2026-12-24", reason: "行情落后 2 个交易日" }, firstRead: { conditions } } } });
     expect(await screen.findByText(shown)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "查看条件" })).toHaveAttribute("href", "/governance");
+    const panel = screen.getByRole("region", { name: "盲测" });
+    expect(panel).toHaveTextContent("盲测截至 12-24 17:45"); // the registry of the evening before is not today's state
+    expect(panel).toHaveTextContent("2026-12-24 不算正常日，当时行情落后 2 个交易日。 2026-12-25 的运行在这之后，还没有登记。");
   });
 
   test("an unreadable blinded test is unknown", async () => {
     serve({ "/governance/status": { blindTest: { status: "unknown", reason: "登记缺失", sourcePath: "x" } } });
-    expect(await screen.findByText("不知道还差哪些条件才能揭盲。")).toBeInTheDocument();
+    expect(await screen.findByText("不知道能不能揭盲：读不到盲测记录。")).toBeInTheDocument();
   });
 
   test("withdrawn backtests are counted, never quoted", async () => {

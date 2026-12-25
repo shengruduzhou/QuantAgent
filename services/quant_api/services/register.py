@@ -1,8 +1,8 @@
 """What waits for the owner, what the owner decided, and what research has registered.
 
-configs/register.json is kept by hand, together with the work it describes. The deviations
-of the blinded test come from the experiment ledger itself. A part that cannot be read is
-None, never an empty list: "nothing waits for you" has to be known.
+configs/register.json is kept by hand, together with the work it describes. Which deviations
+of the blinded test exist is read from the experiment ledger; the register says them in plain
+words. A part that cannot be read is None, never an empty list: "nothing waits for you" has to be known.
 """
 from __future__ import annotations
 
@@ -34,15 +34,16 @@ class RegisterService:
                 "answered": sorted((row for row in decisions if row["answered"]),
                                    key=lambda row: row["answered"], reverse=True)},
             "questions": record.get("questions"),
-            "deviations": self._deviations(),
+            "deviations": self._deviations(record.get("deviations") or []),
             "sourcePath": REGISTER.as_posix(),
             "deviationsPath": LEDGER.as_posix(),
         }
 
-    def _deviations(self) -> list[dict[str, Any]] | None:
+    def _deviations(self, plain: list[dict[str, str]]) -> list[dict[str, Any]] | None:
+        words = {row["id"]: row for row in plain}
         try:
             text = (self.settings.project_root / LEDGER).read_text(encoding="utf-8")
         except (OSError, ValueError):
             return None
-        return [{"id": number, "title": title, "note": note}
+        return [words.get(number, {"id": number, "title": title, "note": note})
                 for number, title, note in _DEVIATION.findall(text)] or None

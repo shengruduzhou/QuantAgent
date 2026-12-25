@@ -22,11 +22,18 @@ const CARDS = [
 
 const EVIDENCE = {
   blindTest: {
-    status: "ready", recordedAt: "2026-12-22T18:45:01+09:00",
+    status: "ready", recordedAt: "2026-12-24T18:45:01+09:00", laterRun: "2026-12-25",
     certificate: { decision: "FROZEN_BLIND_PAPER_ACTIVE", reason: null, dates: ["2026-07-21", "2026-07-22", "2026-08-06"], sourcePath: "runtime/paper/fresh_blind/shadow_test_certificate.json" },
-    validDays: 8, requiredDays: 7, recordedDays: 115, lastValidDate: "2026-08-07", lastFailedDay: { date: "2026-12-24", reason: "行情没有更新，没有目标委托" },
+    validDays: 8, requiredDays: 7, recordedSessions: 111, lastValidDate: "2026-08-07", lastFailedDay: { date: "2026-12-24", reason: "行情没有更新，没有目标委托" },
     ledgerChainValid: true, ledgerRecords: 170, scoringCertificatePasses: true, nonRoutineAccesses: 0, possibleAccesses: 0,
-    firstRead: { requiredSessions: 120, sessions: 148, since: "2026-05-19", refusals: [{ text: "窗口内的数据还不完整", raw: "INCOMPLETE" }, { text: "S4 还不能重放", raw: "S4 cannot be replayed: no certificate" }], checkedAt: "2026-12-22T18:30:00+09:00", sourcePath: "configs/preregistered_evals.json" },
+    firstRead: {
+      requiredSessions: 120, sessions: 151, since: "2026-05-19", checkedAt: "2026-12-25T13:08:58+09:00", sourcePath: "configs/preregistered_evals.json",
+      conditions: [
+        { id: "sessions", label: "窗口里有足够的交易日", state: "met", value: "有 151 个，要求 120 个", raw: null },
+        { id: "frozen", label: "冻结的预测文件没有被改动", state: "unknown", value: "当前的健康记录里没有这一项", raw: null },
+        { id: "panel", label: "窗口内的行情和 ST 证据完整", state: "unmet", value: "最近一次运行时还不完整", raw: "the panel integrity of the last run is INCOMPLETE" },
+      ],
+    },
     sourcePath: "runtime/paper/fresh_blind/shadow_day_registry.json",
   },
   dataset: {
@@ -71,31 +78,26 @@ test("only a certified state reads as satisfied", () => {
   expect(readinessState(card("x", "CLEAN", [])).tone).toBe("success");
 });
 
-test("every open condition of the first read is listed, and none left does not grant it", async () => {
+test("every condition of the first read is listed with its value, the open ones first, and all met does not grant it", async () => {
   show();
-  const shown = await fact("首次揭盲");
-  expect(shown).toMatch(/^还不能.*差 2 个条件/);
-  for (const reason of ["窗口内的数据还不完整", "S4 还不能重放"]) expect(shown).toContain(reason);
-  expect(shown).toContain("要求至少 120 个交易日，且数据完整。窗口内已有 148 个。");
-  expect(screen.getByText("S4 还不能重放")).toHaveAttribute("title", "S4 cannot be replayed: no certificate");
+  const region = await screen.findByRole("region", { name: "揭盲的条件" });
+  expect(region).toHaveTextContent("还不能揭盲：1 个条件没有满足，1 个不知道。");
+  expect(within(region).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "没有满足窗口内的行情和 ST 证据完整最近一次运行时还不完整",
+    "不知道冻结的预测文件没有被改动当前的健康记录里没有这一项", // the record exists; the field does not
+    "已满足窗口里有足够的交易日有 151 个，要求 120 个",
+  ]);
+  expect(within(region).getAllByRole("listitem")[0]).toHaveAttribute("title", "the panel integrity of the last run is INCOMPLETE");
   expect(screen.getByText("正式研究结论").nextSibling?.textContent).toBe("不可以北交所、沪市没有带日期的 ST 证据");
-  const read = (refusals: unknown, ledgerChainValid = true): void => {
-    cleanup();
-    show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, ledgerChainValid, firstRead: { ...EVIDENCE.blindTest.firstRead, refusals } } });
-  };
-  read([]);
-  expect(await fact("首次揭盲")).toMatch(/^等待人工裁决.*其余条件由人核对/);
-  read(null);
-  expect(await fact("首次揭盲")).toMatch(/^未知.*不知道还差哪些条件/);
-  read([], false);
-  expect(await fact("首次揭盲")).toMatch(/^还不能.*账本哈希链断开$/);
-  read(null, false);
-  expect(await fact("首次揭盲")).toMatch(/^还不能.*其余条件未知/);
+  cleanup();
+  const conditions = EVIDENCE.blindTest.firstRead.conditions.map((condition) => ({ ...condition, state: "met" as const }));
+  show({ ...EVIDENCE, blindTest: { ...EVIDENCE.blindTest, firstRead: { ...EVIDENCE.blindTest.firstRead, conditions } } });
+  expect(await fact("揭盲")).toBe("文件能证明的条件都已满足。其余条件由人核对，揭盲之前先登记。");
 });
 
 test("deviations and settled questions are shown with their notes, or as unreadable", async () => {
   show();
-  expect(await fact("D-F3")).toBe("恢复整理期排除项目所有者决定");
+  expect(await within(await screen.findByRole("region", { name: "盲测的偏离" })).findByRole("listitem")).toHaveTextContent(/^恢复整理期排除你决定的。 D-F3$/); // the name first, the code last
   expect(screen.getByRole("region", { name: "你已经决定的事" })).toHaveTextContent("2026-12-24是否启用备用名单？启用，最多 10 个交易日。");
   cleanup();
   show(EVIDENCE, { status: 200, cards: CARDS }, { ...REGISTER, deviations: null, decisions: null });
@@ -133,11 +135,13 @@ test("what was not recorded is not shown as zero or as passed", async () => {
   expect(screen.getByText("流水线全部正常的日子").nextSibling?.textContent).toMatch(/^未记录/);
 });
 
-test("days in the window and days the pipeline worked are two counts, and the last failed day says why", async () => {
+test("days in the window and days the pipeline worked are two counts, and an old record carries its date", async () => {
   show();
+  expect(await fact("窗口内的交易日")).toMatch(/^151 天从 2026-05-19 起。揭盲要求至少 120 天，按这个数算/);
   const shown = await fact("流水线全部正常的日子");
-  expect(shown).toMatch(/^8 天运行测试要求 7 天，共登记 115 天，最近一个正常日 2026-08-07/);
-  expect(shown).toContain("2026-12-24 不算正常日：行情没有更新，没有目标委托。");
+  expect(shown).toMatch(/^8 天只用于运行测试，要求 7 天。.*共登记 111 个交易日，最近一个正常日 2026-08-07/);
+  expect(shown).toContain("2026-12-24 不算正常日，当时行情没有更新，没有目标委托。 2026-12-25 的运行在这之后，还没有登记。");
+  expect(await fact("每日记录")).toBe("没有被改动截至 2026-12-24 的 170 条记录");
   expect(screen.getByText("四个候选策略是什么").closest("details")).not.toHaveAttribute("open");
 });
 

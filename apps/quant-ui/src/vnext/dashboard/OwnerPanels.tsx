@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useRegister } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
-import { recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
+import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
+import { chinaTime } from "../../utils/format";
 import { Panel } from "./Panel";
 
 /** Puts the question on the clipboard, so that the answer in the conversation names it. */
@@ -36,14 +37,6 @@ export function OpenDecisions(): JSX.Element {
   );
 }
 
-function firstRead(status: GovernanceStatus | undefined, pending: boolean): string {
-  if (pending) return t("正在读取。");
-  const test = status?.blindTest; // the first page stays readable whatever the server answers
-  const refusals = test?.status === "ready" ? test.firstRead.refusals : null;
-  if (!refusals) return t("不知道还差哪些条件才能揭盲。");
-  return refusals.length ? t("还不能揭盲，差 {0} 个条件。", refusals.length) : t("文件能证明的条件都已满足，等待人工裁决。");
-}
-
 export function BlindTestBrief(): JSX.Element {
   const status = useApi<GovernanceStatus>(["governance"], "/governance/status");
   const test = status.data?.data?.blindTest;
@@ -51,16 +44,16 @@ export function BlindTestBrief(): JSX.Element {
   const record = recordState(known?.ledgerChainValid);
   const missed = known ? whyNotCounted(known) : null;
   return (
-    <Panel id="blind" title={t("盲测")} link={["/governance", t("查看条件")]}>
+    <Panel id="blind" title={t("盲测")} note={known?.recordedAt ? t("截至 {0}", chinaTime(known.recordedAt)?.slice(5)) : null} link={["/governance", t("查看条件")]}>
       {known ? (
         <dl className="ops-figures" data-columns="2">
-          <div><dt>{t("窗口内的交易日")}</dt><dd>{known.firstRead.sessions ?? t("未知")}{known.firstRead.requiredSessions ? <small>{t("要求 {0}", known.firstRead.requiredSessions)}</small> : null}</dd></div>
+          <div><dt>{t("窗口内的交易日")}</dt><dd>{known.firstRead.sessions ?? t("未知")}{known.firstRead.requiredSessions ? <small>{t("揭盲要求 {0}，按这个数算", known.firstRead.requiredSessions)}</small> : null}</dd></div>
           <div><dt>{t("流水线全部正常的日子")}</dt><dd>{known.validDays ?? t("未知")}{known.lastValidDate ? <small>{t("最近 {0}", known.lastValidDate)}</small> : null}</dd></div>
           <div><dt>{t("每日记录")}</dt><dd><span className="ops-state" data-tone={record.tone}>{record.label}</span></dd></div>
           <div><dt>{t("登记在案的提前读取")}</dt><dd>{known.nonRoutineAccesses === null ? t("未知") : t("{0} 次", known.nonRoutineAccesses)}</dd></div>
         </dl>
       ) : null}
-      <p className="ops-body">{firstRead(status.data?.data, status.isPending)}</p>
+      <p className="ops-body">{status.isPending ? t("正在读取。") : firstReadLine(known?.firstRead.conditions ?? [])}</p>
       {missed ? <p className="ops-body">{missed}</p> : null}
       <p className="ops-foot">{t("揭盲之前，任何页面都不显示候选策略的业绩。提前读取靠登记，0 次不能证明没人看过。")}</p>
     </Panel>

@@ -5,7 +5,8 @@ import { useApi } from "../../hooks/useApi";
 import { chinaTime, formatNumber } from "../../utils/format";
 import { WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact, ScrollTable } from "../workbench/parts";
-import { recordState, whyNotCounted, type BlindTest, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
+import { StateIcon } from "../operations/StateIcon";
+import { firstReadLine, recordState, whyNotCounted, type BlindTest, type Condition, type GovernanceStatus, type ResearchDataset, type Unknown } from "./blindTest";
 import { readinessNext, readinessName, readinessReason, readinessSource, readinessState, worstFirst, type ReadinessCard } from "./readiness";
 import { t, tx } from "../../i18n";
 
@@ -55,19 +56,30 @@ function ReadinessTable({ cards }: { cards: ReadinessCard[] }): JSX.Element {
   );
 }
 
-function firstRead({ firstRead: { refusals, requiredSessions, sessions, checkedAt }, ledgerChainValid }: BlindTest): JSX.Element {
-  const rule = t("要求至少 {0} 个交易日，且数据完整。窗口内已有 {1} 个。", requiredSessions ?? t("未记录的"), sessions ?? t("未知"));
-  // The chain is checked again after the health record, so it can be broken there and not here.
-  const chain = ledgerChainValid === false ? [{ text: t("账本哈希链断开"), raw: "ledger_chain_valid: false" }] : [];
-  const open = [...(refusals ?? []), ...chain].filter((row, index, all) => all.findIndex((other) => other.text === row.text) === index);
-  if (open.length) {
-    return (
-      <>{tx("还不能{0}", <small>{t("{0}{1}检查，{2}", rule, chinaTime(checkedAt) ?? t("未知时间"), refusals ? t("差 {0} 个条件：", open.length) : t("其余条件未知："))}</small>)}
-        <ul className="reason-list">{open.map((row) => <li key={row.raw} title={row.raw}>{row.text}</li>)}</ul></>
-    );
-  }
-  if (refusals === null) return <>{tx("未知{0}", <small>{t("{0}没有当天的健康检查记录，不知道还差哪些条件。", rule)}</small>)}</>;
-  return <>{tx("等待人工裁决{0}", <small>{t("{0}文件能证明的条件都已满足。其余条件由人核对，读取之前先登记。", rule)}</small>)}</>;
+const CONDITION = {
+  unmet: { label: t("没有满足"), tone: "danger" },
+  unknown: { label: t("不知道"), tone: "warning" },
+  met: { label: t("已满足"), tone: "success" },
+} as const;
+const OPEN_FIRST: Array<Condition["state"]> = ["unmet", "unknown", "met"];
+
+/** Every registered condition, the open ones first. None left does not grant the first read. */
+function FirstRead({ test }: { test: BlindTest }): JSX.Element {
+  const { conditions, checkedAt } = test.firstRead;
+  return (
+    <section className="atlas-surface" id="first-read" aria-labelledby="first-read-title">
+      <header className="atlas-surface-header"><h2 id="first-read-title">{t("揭盲的条件")}</h2><small>{checkedAt ? t("健康记录写于 {0}", chinaTime(checkedAt)) : t("没有健康记录")}</small></header>
+      <div className="atlas-surface-body">
+        <p><strong>{firstReadLine(conditions)}</strong> {t("揭盲只做一次：四个候选策略封存的结果第一次打开。")}</p>
+        <ul className="condition-list">
+          {[...conditions].sort((left, right) => OPEN_FIRST.indexOf(left.state) - OPEN_FIRST.indexOf(right.state)).map((condition) => {
+            const { label, tone } = CONDITION[condition.state];
+            return <li key={condition.id} title={condition.raw ?? undefined}><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}</span><div>{condition.label}{condition.value ? <small>{condition.value}</small> : null}</div></li>;
+          })}
+        </ul>
+      </div>
+    </section>
+  );
 }
 
 function operatingTest({ dates, decision, reason }: BlindTest["certificate"]): JSX.Element {
@@ -95,17 +107,19 @@ const CANDIDATES: Array<[string, string]> = [
 
 function BlindTestPanel({ data }: { data: BlindTest | Unknown }): JSX.Element {
   const missed = data.status === "ready" ? whyNotCounted(data) : null;
+  const written = data.status === "ready" ? chinaTime(data.recordedAt) ?? t("未知时间") : null;
   return (
     <section className="atlas-surface" aria-labelledby="blind-test-title">
-      <header className="atlas-surface-header"><h2 id="blind-test-title">{t("盲测")}</h2>{data.status === "ready" ? <small>{chinaTime(data.recordedAt)}</small> : null}</header>
+      <header className="atlas-surface-header"><h2 id="blind-test-title">{t("盲测")}</h2>{data.status === "ready" ? <small>{t("登记于 {0}", written)}</small> : null}</header>
       <div className="atlas-surface-body">
         {data.status === "unknown" ? <p>{t("未知：{0}。", data.reason)}</p> : null}
         <dl className="atlas-facts">
           {data.status === "ready" ? <>
             <Fact label={t("运行测试")}>{operatingTest(data.certificate)}</Fact>
-            <Fact label={t("流水线全部正常的日子")}>{count(data.validDays, t("天"))}<small>{t("运行测试要求 {0}，共登记 {1}，最近一个正常日 {2}", count(data.requiredDays, t("天")), count(data.recordedDays, t("天")), data.lastValidDate ?? t("没有"))}</small>{missed ? <small>{missed}</small> : null}</Fact>
-            <Fact label={t("首次揭盲")}>{firstRead(data)}</Fact>
-            <Fact label={t("每日记录")}>{recordState(data.ledgerChainValid).label}<small>{count(data.ledgerRecords, t("条记录"))}</small></Fact>
+            <Fact label={t("窗口内的交易日")}>{count(data.firstRead.sessions, t("天"))}<small>{t("从 {0} 起。揭盲要求至少 {1}，按这个数算；数据是否完整是另一个条件。", data.firstRead.since, count(data.firstRead.requiredSessions, t("天")))}</small></Fact>
+            <Fact label={t("流水线全部正常的日子")}>{count(data.validDays, t("天"))}<small>{t("只用于运行测试，要求 {0}。不正常的日子仍然算在上面的天数里。共登记 {1}，最近一个正常日 {2}。", count(data.requiredDays, t("天")), count(data.recordedSessions, t("个交易日")), data.lastValidDate ?? t("没有"))}</small>{missed ? <small>{missed}</small> : null}</Fact>
+            <Fact label={t("揭盲")}>{firstReadLine(data.firstRead.conditions)}</Fact>
+            <Fact label={t("每日记录")}>{recordState(data.ledgerChainValid).label}<small>{t("截至 {0} 的 {1}", written?.slice(0, 10), count(data.ledgerRecords, t("条记录")))}</small></Fact>
             <Fact label={t("打分一致性")}>{verdict(data.scoringCertificatePasses, t("证书通过"), t("证书没有通过"))}</Fact>
             <Fact label={t("登记在案的提前读取")}>{accesses(data.nonRoutineAccesses, data.possibleAccesses)}</Fact>
           </> : null}
@@ -149,7 +163,7 @@ function RegisterPanels(): JSX.Element {
       <section className="atlas-surface" aria-labelledby="deviations-title">
         <header className="atlas-surface-header"><h2 id="deviations-title">{t("盲测的偏离")}</h2><small>{t("在看到任何业绩之前登记")}</small></header>
         <div className="atlas-surface-body">
-          {data?.deviations ? <dl className="atlas-facts">{data.deviations.map((item) => <Fact key={item.id} label={item.id}>{item.title}{item.note ? <small>{item.note}</small> : null}</Fact>)}</dl> : <p>{missing}</p>}
+          {data?.deviations ? <ul className="condition-list">{data.deviations.map((item) => <li key={item.id}><div>{item.title}<small>{item.note} <code>{item.id}</code></small></div></li>)}</ul> : <p>{missing}</p>}
         </div>
       </section>
       <section className="atlas-surface" aria-labelledby="answers-title">
@@ -176,6 +190,7 @@ export function GovernancePage(): JSX.Element {
             {cards?.length ? <ReadinessTable cards={cards} />
               : <StateView state={readiness.isPending ? "loading" : "error"} title={readiness.isPending ? undefined : t("读不到上线条件")} detail={readiness.isPending ? t("正在读取上线条件。") : t("{0}。读不到不代表满足。", readiness.error?.message ?? t("接口没有返回内容"))} />}
           </section>
+          {evidence.data?.data?.blindTest.status === "ready" ? <FirstRead test={evidence.data.data.blindTest} /> : null}
           <RegisterPanels />
         </div>
         <aside className="atlas-stack" aria-label={t("支撑证据")}>

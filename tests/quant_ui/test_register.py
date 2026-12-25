@@ -47,11 +47,20 @@ def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None
     assert len(ids) == len(set(ids))
 
 
-def test_every_deviation_in_the_ledger_is_read(real) -> None:
+def test_every_deviation_in_the_ledger_has_plain_words(real) -> None:
+    """The ledger writes for auditors ("Cycle 32", "S1 至 S4", "审计 F6"); a new one needs a title in configs/register.json."""
     written = re.findall(r"^- \*\*(D-F\d+) ", (ROOT / LEDGER).read_text(encoding="utf-8"), re.MULTILINE)
     assert [row["id"] for row in real["deviations"]] == written and len(written) >= 9
-    third = real["deviations"][2]
-    assert third["title"] == "S1 至 S4 恢复冻结时的整理期排除" and third["note"].startswith("项目所有者 2026-12-23")
+    plain = json.loads((ROOT / REGISTER).read_text(encoding="utf-8"))["deviations"]
+    assert [row["id"] for row in plain] == written
+    assert not [row for row in real["deviations"] if re.search(r"Cycle|HISTORY|\bS[1-4]\b|F\d|项目所有者", row["title"] + row["note"])]
+
+
+def test_a_deviation_without_plain_words_is_still_shown(quant_ui_settings) -> None:
+    path = quant_ui_settings.project_root / LEDGER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("- **D-F10 新的偏离（刚刚登记）**：正文\n", encoding="utf-8")
+    assert RegisterService(quant_ui_settings).view()["deviations"] == [{"id": "D-F10", "title": "新的偏离", "note": "刚刚登记"}]
 
 
 def test_what_cannot_be_read_is_unknown_and_not_empty(quant_ui_settings) -> None:

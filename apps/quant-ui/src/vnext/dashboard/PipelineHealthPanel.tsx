@@ -1,19 +1,13 @@
-import { ArrowRight, CheckCircle, Question, WarningCircle, XCircle } from "@phosphor-icons/react";
+import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
 import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { t, tx } from "../../i18n";
 import { chinaTime } from "../../utils/format";
-import { PIPELINE, STAGE, type Tone } from "../operations/labels";
+import { PIPELINE, STAGE } from "../operations/labels";
+import { StateIcon } from "../operations/StateIcon";
 import { moduleForVNextPath } from "../workspace/modules";
-
-const TONE_ICON = { success: CheckCircle, warning: WarningCircle, danger: XCircle, neutral: Question };
-
-function StateIcon({ tone }: { tone: Tone }): JSX.Element {
-  const Icon = TONE_ICON[tone];
-  return <Icon size={16} weight="fill" aria-hidden="true" />;
-}
 
 /** "Since when, how many trading days": the sentence nobody could read before. */
 function sinceLine({ since, sessions }: { since: string; sessions: number | null }): string {

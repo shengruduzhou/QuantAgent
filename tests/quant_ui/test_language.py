@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from services.quant_api.services.register import _DEVIATION, LEDGER
 from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, factor_notes, translate, translate_json
 
 SERVICES = ENGLISH.parent
@@ -86,12 +85,6 @@ def test_the_verdicts_of_research_runs_have_an_english_version():
     texts = [text for call in calls for text in _texts(call)]
     assert len(texts) >= 20
     assert [text for text in texts if text not in WORDS] == []
-
-
-def test_the_registered_deviations_have_an_english_version():
-    found = _DEVIATION.findall((ROOT / LEDGER).read_text(encoding="utf-8"))
-    assert len(found) >= 9
-    assert [text for _, title, note in found for text in (title, note) if HAN.search(translate(text))] == []
 
 
 def test_the_english_versions_are_english_and_keep_every_value():

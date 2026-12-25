@@ -47,7 +47,7 @@ test("the shell shows the pipeline state on every page", async () => {
   renderApp("/help");
 
   expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: /流水线失败 · 连续 97 次/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /流水线失败 · 已 91 个交易日/ })).toBeInTheDocument();
   expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
   fireEvent.click(screen.getByRole("button", { name: /告警/ }));
   expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();

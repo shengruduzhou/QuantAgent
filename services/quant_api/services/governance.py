@@ -7,43 +7,64 @@ state. Existence- and gate-level fields only; a missing or unreadable record is
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from quantagent.safety.readiness_tiers import FULL_UNIVERSE_RESEARCH_READY
-from services.quant_api.adapters.pipeline_runs import read_healthcheck
+from services.quant_api.adapters.pipeline_runs import Healthcheck, PipelineRun, PipelineRunReader, read_healthcheck
+from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 from services.quant_api.services.market_day import MarketDayService
 
-_REGISTRY = Path("paper/fresh_blind/shadow_day_registry.json")
-_CERTIFICATE = Path("paper/fresh_blind/shadow_test_certificate.json")
-_HEALTH = Path("paper/fresh_blind/health.json")
+CHINA = ZoneInfo("Asia/Shanghai")
+_BLIND = Path("paper/fresh_blind")
+_REGISTRY = _BLIND / "shadow_day_registry.json"
+_CERTIFICATE = _BLIND / "shadow_test_certificate.json"
+_HEALTH = _BLIND / "health.json"
 _EVALS = Path("configs/preregistered_evals.json")
+_FIRST_DAY = Path("reports/h028/fresh_first_read_eligibility.json")
 #: First day of the blinded window (scripts/fresh_blind_status.py).
 BLIND_START = "2026-05-19"
 
-#: What scripts/fresh_blind_status.py::first_read_refusals may say, in the reader's words.
-_REFUSALS: tuple[tuple[str, str], ...] = (
-    (r"^the first eligible date is unknown", "不知道登记的最早可读日期"),
-    (r"^the first eligible date is (\S+)", "登记的最早可读日期是 {0}"),
-    (r"^the panel holds (\d+) of (\d+) sessions", "窗口里只有 {0} 个交易日，要求 {1} 个"),
-    (r"^the panel integrity of the last run is", "最近一次运行时，窗口内的数据还不完整"),
-    (r"^no decisions of (.+) in the last run", "最近一次运行没有 {0} 的选股结果"),
-    (r"^the last run was never", "还没有任何一次运行"),
-    (r"^the last run was (\S+)", "最近一次运行是 {0}，已经太旧"),
-    (r"^S4 was not replayed", "最近一次运行之后，S4 还没有重放"),
-    (r"^S4 cannot be replayed", "S4 还不能重放"),
-    (r"^the replay of S4 does not exclude", "S4 的重放没有排除退市整理期股票"),
-    (r"^frozen predictions missing or changed", "冻结的预测文件缺失，或者被改动过"),
-    (r"^the ledger chain is broken", "账本哈希链断开"),
-    (r"^(\d+) ledger records are not daily runs", "账本里有 {0} 条不是每日运行的记录，结果可能已经被看过"),
-    (r"^logged evaluations .* unknown$", "评估登记读不到，不知道盲测窗口有没有被看过"),
-    (r"^logged evaluations .* (\d+)$", "有 {0} 次登记在案的评估可能碰过盲测窗口"),
-    (r"^(\d+) rows of the Shenzhen ST backup", "还有 {0} 行深市 ST 后备数据没有与深交所登记核对"),
+
+@dataclass(frozen=True)
+class Condition:
+    """One registered condition of the first read."""
+
+    id: str
+    label: str
+    #: (pattern, wording) of what scripts/fresh_blind_status.py::first_read_refusals says while it does not hold.
+    refusals: tuple[tuple[str, str], ...]
+
+
+CONDITIONS: tuple[Condition, ...] = (
+    Condition("date", "到了登记的最早日期", (
+        (r"^the first eligible date is unknown", "没有登记日期"),
+        (r"^the first eligible date is (\S+)", "登记的日期是 {0}"))),
+    Condition("sessions", "窗口里有足够的交易日", ((r"^the panel holds (\d+) of (\d+) sessions", "只有 {0} 个，要求 {1} 个"),)),
+    Condition("panel", "窗口内的行情和 ST 证据完整", ((r"^the panel integrity of the last run is", "最近一次运行时还不完整"),)),
+    Condition("decisions", "每天选股的三个候选策略都有结果", ((r"^no decisions of (.+) in the last run", "最近一次运行没有 {0} 的结果"),)),
+    Condition("last_run", "最近 4 天内运行过", (
+        (r"^the last run was never", "还没有任何一次运行"),
+        (r"^the last run was (\S+)", "最近一次是 {0}，已经太旧"))),
+    # S4 is computed in one batch at the first read (H-030 Track F2); the page names it by its place in the list.
+    Condition("s4_current", "第四个候选策略在最近一次运行之后算过一遍", ((r"^S4 was not replayed", "还没有算"),)),
+    Condition("s4_ready", "第四个候选策略可以算出来", ((r"^S4 cannot be replayed", "还不能"),)),
+    Condition("s4_delisting", "计算第四个候选策略时排除了退市整理期的股票", ((r"^the replay of S4 does not exclude", "还没有排除"),)),
+    Condition("frozen", "冻结的预测文件没有被改动", ((r"^frozen predictions missing or changed", "文件缺失，或者被改动过"),)),
+    Condition("ledger", "每日记录没有被改动", ((r"^the ledger chain is broken", "记录的哈希链断开"),)),
+    Condition("access", "没有登记过提前揭盲", (
+        (r"^(\d+) ledger records are not daily runs", "有 {0} 条不是每日运行的记录，结果可能已经被看过"),)),
+    Condition("evaluations", "登记在案的评估都没有碰过盲测窗口", (
+        (r"^logged evaluations .* unknown$", "评估登记读不到"),
+        (r"^logged evaluations .* (\d+)$", "有 {0} 次可能碰过"))),
+    Condition("st_backup", "深市 ST 后备数据都已核对", ((r"^(\d+) rows of the Shenzhen ST backup", "还有 {0} 行没有与深交所登记核对"),)),
 )
 
 #: Why a day did not count (scripts/shadow_day_registry.py). A code that only repeats another is left out.
@@ -67,10 +88,12 @@ class PerformanceLeakError(RuntimeError):
 
 
 class GovernanceService:
-    def __init__(self, settings: ApiSettings, market_day: MarketDayService | None = None) -> None:
+    def __init__(self, settings: ApiSettings, market_day: MarketDayService | None = None,
+                 runs: PipelineRunReader | None = None) -> None:
         self.settings = settings
         self.market_day = market_day
         self.runtime = settings.runtime_root
+        self.runs = runs or PipelineRunReader(self.runtime / _BLIND / "daily")
 
     def status(self, now: datetime | None = None) -> dict[str, Any]:
         payload = {
@@ -88,34 +111,95 @@ class GovernanceService:
         record = _read(path)
         if record is None:
             return {"status": "unknown", "reason": "有效交易日登记缺失或读不出来", "sourcePath": source}
-        health = read_healthcheck(self.runtime / _HEALTH, now)
-        refusals = None if health.status == "unknown" else health.first_read_refusals
-        rules = (_read(self.settings.project_root / _EVALS) or {}).get("first_read_eligibility") or {}
+        recorded_at = _host_time(record.get("generated"))
         accesses = record.get("unblind_or_nonroutine_accesses")
         # A ledger line nobody can read may have been the record of an early unblinding.
         unreadable = [row for row in accesses if isinstance(row, dict) and row.get("kind") == "unreadable_ledger_line"] \
             if isinstance(accesses, list) else None
+        latest = self._latest_run(now)
+        days, (sessions, _) = record.get("days"), read_sessions(self.runtime)
         return {
             "status": "ready",
-            "recordedAt": _host_time(record.get("generated")),
+            "recordedAt": recorded_at.isoformat() if recorded_at else None,
+            # What the pipeline did after the registry was written is not in it yet.
+            "laterRun": latest.run_date.isoformat() if latest and recorded_at and latest.recorded_at > recorded_at else None,
             "certificate": self._certificate(record),
             "validDays": record.get("valid_shadow_days"),
             "requiredDays": record.get("required_days"),
-            "recordedDays": _count(record.get("days")),
+            "recordedSessions": _sessions_among(days, sessions),
             "lastValidDate": max(record.get("valid_dates") or [None], default=None),
             "ledgerChainValid": record.get("ledger_chain_valid"),
             "ledgerRecords": record.get("ledger_records_total"),
             "scoringCertificatePasses": record.get("fidelity_certificate_passes"),
             "nonRoutineAccesses": None if unreadable is None else len(accesses) - len(unreadable),
             "possibleAccesses": _count(unreadable),
-            "lastFailedDay": _failed_day(record.get("days")),
-            "firstRead": {"requiredSessions": rules.get("min_fresh_trading_days"),
-                          "sessions": self.market_day.sessions_since(BLIND_START) if self.market_day else None, "since": BLIND_START,
-                          "refusals": None if refusals is None else [in_words(text, _REFUSALS) for text in refusals],
-                          "checkedAt": health.generated_at.isoformat() if health.generated_at else None,
-                          "sourcePath": _EVALS.as_posix()},
+            "lastFailedDay": _failed_day(days),
+            "firstRead": self._first_read(record, latest, now),
             "sourcePath": source,
         }
+
+    def _latest_run(self, now: datetime) -> PipelineRun | None:
+        try:
+            return next(reversed(self.runs.runs(now.astimezone(CHINA))), None)
+        except OSError:
+            return None
+
+    def _first_read(self, registry: dict[str, Any], latest: PipelineRun | None, now: datetime) -> dict[str, Any]:
+        """Every registered condition: met, unmet or unknown, with what was measured."""
+        rules = (_read(self.settings.project_root / _EVALS) or {}).get("first_read_eligibility") or {}
+        needed = rules.get("min_fresh_trading_days")
+        sessions = self.market_day.sessions_since(BLIND_START) if self.market_day else None
+        health = read_healthcheck(self.runtime / _HEALTH, now)
+        refusals = None if health.status == "unknown" else health.first_read_refusals
+        measured = self._measured(registry, latest, health, now)
+        if needed is not None and sessions is not None:
+            measured["sessions"] = sessions >= needed, f"有 {sessions} 个，要求 {needed} 个"
+        no_answer = health.reason if health.status == "unknown" else "当前的健康记录里没有这一项"
+        rows, answered = [], set()
+        for condition in CONDITIONS:
+            refused = next((row for text in refusals or () if (row := in_words(text, condition.refusals))["text"] != text), None)
+            holds, value = measured.get(condition.id, (None, None))
+            if refused:
+                answered.add(refused["raw"])
+                state, value = "unmet", refused["text"]
+            elif holds is None and refusals is None:
+                state, value = "unknown", value or no_answer
+            else:
+                state = "unmet" if holds is False else "met"
+            rows.append({"id": condition.id, "label": condition.label, "state": state, "value": value,
+                         "raw": refused["raw"] if refused else None})
+        # A condition added to the script later has no words here yet; it still counts.
+        rows += [{"id": text, "label": text, "state": "unmet", "value": None, "raw": text}
+                 for text in refusals or () if text not in answered]
+        return {"requiredSessions": needed, "sessions": sessions, "since": BLIND_START, "conditions": rows,
+                "checkedAt": health.generated_at.isoformat() if health.generated_at else None,
+                "sourcePath": _EVALS.as_posix()}
+
+    def _measured(self, registry: dict[str, Any], latest: PipelineRun | None, health: Healthcheck,
+                  now: datetime) -> dict[str, tuple[bool | None, str | None]]:
+        """What this service can see for itself, whether or not the health record lists the conditions."""
+        found: dict[str, tuple[bool | None, str | None]] = {}
+        today = now.astimezone(CHINA).date()
+        first = (_read(self.runtime / _FIRST_DAY) or {}).get("first_eligible_unblinding_date")
+        if isinstance(first, str) and first:
+            found["date"] = first <= today.isoformat(), f"登记的日期是 {first}"
+        if latest is not None:
+            day, panel, orders = latest.run_date, latest.states["panel"], latest.states["orders"]
+            found["last_run"] = today - day <= timedelta(days=4), f"最近一次是 {day.isoformat()}"
+            if panel != "unknown":
+                found["panel"] = panel == "ok", f"{day.isoformat()} 运行时完整" if panel == "ok" else f"{day.isoformat()} 运行时还不完整"
+            if orders != "unknown":
+                found["decisions"] = orders == "ok", f"{day.isoformat()} 的运行都有" if orders == "ok" else f"{day.isoformat()} 的运行不全"
+        chain = next((row["state"] for row in health.checks if row["id"] == "ledger_chain"), None)
+        written = str(registry.get("generated"))[:10]
+        if health.status != "unknown" and chain is not None:
+            found["ledger"] = chain == "ok", f"{health.generated_at.astimezone(CHINA).date().isoformat()} 检查过"
+        elif isinstance(registry.get("ledger_chain_valid"), bool):
+            found["ledger"] = registry["ledger_chain_valid"], f"{written} 检查过"
+        accesses = registry.get("unblind_or_nonroutine_accesses")
+        if isinstance(accesses, list):
+            found["access"] = not accesses, f"截至 {written} 登记了 {len(accesses)} 次"
+        return found
 
     def _certificate(self, registry: dict[str, Any]) -> dict[str, Any]:
         """The certificate's own decision. That the file exists decides nothing."""
@@ -177,12 +261,20 @@ def _read(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _host_time(value: object) -> str | None:
+def _host_time(value: object) -> datetime | None:
     """The producer writes this host's local time without an offset; add it."""
     try:
-        return datetime.fromisoformat(str(value)).astimezone().isoformat()
+        return datetime.fromisoformat(str(value)).astimezone()
     except ValueError:
         return None
+
+
+def _sessions_among(days: object, sessions: list[date]) -> int | None:
+    """The registry has a row for every weekday; holidays are not days of the test."""
+    if not isinstance(days, list) or not sessions:
+        return None
+    trading = {day.isoformat() for day in sessions}
+    return sum(isinstance(row, dict) and row.get("trade_date") in trading for row in days)
 
 
 def _count(rows: object) -> int | None:

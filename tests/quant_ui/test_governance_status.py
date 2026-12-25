@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import ast
+from datetime import date, datetime, timezone
 import json
+import os
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from services.quant_api.config import ApiSettings
 from services.quant_api.adapters.utils import in_words
-from services.quant_api.services.governance import _REFUSALS, GovernanceService, PerformanceLeakError, _failed_day
+from services.quant_api.services.governance import CONDITIONS, GovernanceService, PerformanceLeakError, _failed_day
 
 
 def _registry(settings: ApiSettings, **changes) -> None:
@@ -94,24 +97,78 @@ def test_an_unreadable_ledger_line_is_a_possible_access(quant_ui_settings, acces
     assert (shown["nonRoutineAccesses"], shown["possibleAccesses"]) == (certain, possible)
 
 
-def test_the_first_read_lists_what_still_forbids_it(quant_ui_settings) -> None:
-    """The page knew two of the conditions and called the rest a matter for a person."""
-    from datetime import datetime, timezone
-    now = datetime(2026, 12, 23, 1, tzinfo=timezone.utc)
-    _registry(quant_ui_settings)
-    service = GovernanceService(quant_ui_settings)
-    assert service.status(now)["blindTest"]["firstRead"]["refusals"] is None
+def _health(settings: ApiSettings, **fields) -> None:
     check = {"id": "panel_integrity", "title": "Panel integrity", "status": "FAIL", "since": "2026-12-23",
              "consecutive_failures": 1, "detail": ["PANEL_VENDOR_EMPTY_NO_EVIDENCE 4"]}
-    (quant_ui_settings.runtime_root / "paper/fresh_blind/health.json").write_text(json.dumps({
+    (settings.runtime_root / "paper/fresh_blind/health.json").write_text(json.dumps({
         "schema_version": "fresh_health/1", "generated_at": "2026-12-22T18:30:00+09:00",
-        "stale_after": "2026-12-23T19:00:00+09:00", "overall": "FAIL", "checks": [check], "deadlines": [],
-        "first_read_refusals": ["the panel holds 119 of 120 sessions since 2026-05-19", "a new condition"]}))
-    shown = service.status(now)["blindTest"]["firstRead"]
-    assert [row["text"] for row in shown["refusals"]] == ["窗口里只有 119 个交易日，要求 120 个", "a new condition"]
+        "stale_after": "2026-12-23T19:00:00+09:00", "overall": "FAIL", "checks": [check], "deadlines": [], **fields}))
+
+
+def _run(settings: ApiSettings, day: str, panel: str = "COMPLETE") -> None:
+    path = settings.runtime_root / f"paper/fresh_blind/daily/{day}_health.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"run_date": day, "data_status": "OK", "prediction_status": "OK", "order_generation_status": "OK",
+                                "fill_status": "OK", "panel_integrity_status": panel}))
+    stamp = datetime.fromisoformat(f"{day}T15:31+08:00").timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+class _Panel:
+    def sessions_since(self, first: str) -> int:
+        return 151
+
+
+NOW = datetime(2026, 12, 23, 1, tzinfo=timezone.utc)
+
+
+def test_the_first_read_lists_every_condition_with_its_value(quant_ui_settings) -> None:
+    """The page knew two of the conditions and called the rest a matter for a person."""
+    _registry(quant_ui_settings)
+    _health(quant_ui_settings, first_read_refusals=["the panel holds 119 of 120 sessions since 2026-05-19", "a new condition"])
+    shown = GovernanceService(quant_ui_settings).status(NOW)["blindTest"]["firstRead"]
+    assert len(shown["conditions"]) == len(CONDITIONS) + 1
+    state = {row["id"]: (row["state"], row["value"]) for row in shown["conditions"]}
+    assert state["sessions"] == ("unmet", "只有 119 个，要求 120 个")
+    assert state["a new condition"] == ("unmet", None), "a condition nobody has worded still counts"
+    assert state["frozen"] == ("met", None), "the script checked it and did not refuse"
     assert shown["checkedAt"].startswith("2026-12-22T18:30")
-    overdue = datetime(2026, 12, 24, tzinfo=timezone.utc)
-    assert service.status(overdue)["blindTest"]["firstRead"]["refusals"] is None
+
+
+def test_a_health_record_without_the_conditions_is_not_a_missing_record(quant_ui_settings) -> None:
+    """12-25: "no health check record for that day" stood on the page while that day's record existed, without the one field."""
+    evals = quant_ui_settings.project_root / "configs/preregistered_evals.json"
+    evals.parent.mkdir(parents=True, exist_ok=True)
+    evals.write_text(json.dumps({"first_read_eligibility": {"min_fresh_trading_days": 120}}))
+    _registry(quant_ui_settings)
+    _run(quant_ui_settings, "2026-12-22", panel="INCOMPLETE")
+    _health(quant_ui_settings)
+    service = GovernanceService(quant_ui_settings, _Panel())
+    state = {row["id"]: (row["state"], row["value"]) for row in service.status(NOW)["blindTest"]["firstRead"]["conditions"]}
+    assert state["frozen"] == ("unknown", "当前的健康记录里没有这一项")
+    # what the service measures itself is still stated: enough days are not complete days
+    assert state["sessions"] == ("met", "有 151 个，要求 120 个")
+    assert state["panel"] == ("unmet", "2026-12-22 运行时还不完整")
+    assert state["last_run"] == ("met", "最近一次是 2026-12-22")
+    assert state["access"] == ("met", "截至 2026-12-22 登记了 0 次")
+    overdue = service.status(datetime(2026, 12, 24, tzinfo=timezone.utc))["blindTest"]["firstRead"]["conditions"]
+    assert {row["value"] for row in overdue if row["state"] == "unknown"} == {"健康检查没有按时更新"}
+
+
+def test_the_registry_says_what_it_does_not_hold_yet(quant_ui_settings) -> None:
+    """The registry of the evening before stood beside the run of today as if both were of the same hour."""
+    calendar = quant_ui_settings.runtime_root / "data/u0/pit/trading_calendar.parquet"
+    calendar.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"trade_date": [date(2026, 9, 30), date(2026, 10, 9)], "is_open": [True, True]}).write_parquet(calendar)
+    days = [{"trade_date": day, "valid_shadow_day": True} for day in ("2026-09-30", "2026-10-01", "2026-10-09")]
+    _registry(quant_ui_settings, days=days)
+    _run(quant_ui_settings, "2026-12-22")
+    service = GovernanceService(quant_ui_settings)
+    shown = service.status(NOW)["blindTest"]
+    assert shown["recordedSessions"] == 2, "a holiday has a row, but it is no day of the test"
+    assert shown["laterRun"] is None
+    _run(quant_ui_settings, "2026-12-23")
+    assert service.status(datetime(2026, 12, 23, 9, tzinfo=timezone.utc))["blindTest"]["laterRun"] == "2026-12-23"
 
 
 def test_every_condition_of_the_first_read_has_words_here() -> None:
@@ -120,12 +177,13 @@ def test_every_condition_of_the_first_read_has_words_here() -> None:
                  if isinstance(node, ast.FunctionDef) and node.name == "first_read_refusals")
     holds = next(node.value for node in ast.walk(check) if isinstance(node, ast.Assign)
                  and getattr(node.targets[0], "id", None) == "holds")
-    assert len(holds.keys) >= 13
+    assert len(holds.keys) == len(CONDITIONS), "one entry for each registered condition"
     lines = ["".join(part.value if isinstance(part, ast.Constant) else "7" for part in getattr(key, "values", [key]))
              for key in holds.keys]
-    lines += ["the first eligible date is unknown", "the last run was never",
-              "logged evaluations that may touch the period: unknown"]
-    assert [line for line in lines if in_words(line, _REFUSALS)["text"] == line] == []
+    matched = [[condition.id for condition in CONDITIONS if in_words(line, condition.refusals)["text"] != line] for line in lines]
+    assert sorted(matched) == sorted([condition.id] for condition in CONDITIONS)
+    for line in ("the first eligible date is unknown", "the last run was never", "logged evaluations that may touch the period: unknown"):
+        assert any(in_words(line, condition.refusals)["text"] != line for condition in CONDITIONS)
 
 
 def test_governance_refuses_to_publish_performance(quant_ui_settings) -> None:
