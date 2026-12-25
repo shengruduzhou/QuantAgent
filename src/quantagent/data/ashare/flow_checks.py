@@ -34,11 +34,13 @@ def margin_complete(margin: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict:
 
 
 def same_as_exchange(margin: pd.DataFrame, files: Mapping[pd.Timestamp, pd.DataFrame]) -> dict:
-    """The rows of Shanghai's own files of some sessions, number by number."""
+    """The A shares in Shanghai's own files of some sessions, number by number. The files also list funds, which no other
+    gate and no formula sees."""
     wrong = {}
     for day, own in files.items():
-        own, numbers = own.set_index("symbol"), own.columns.drop("symbol")
-        ours = margin[margin["trade_date"].eq(day) & margin["symbol"].str.endswith(".SH")].set_index("symbol")[numbers]
+        own, numbers = own[own["symbol"].str.fullmatch(A_SHARE)].set_index("symbol"), own.columns.drop("symbol")
+        ours = margin[margin["trade_date"].eq(day) & margin["symbol"].str.fullmatch(A_SHARE).fillna(False)
+                      & margin["symbol"].str.endswith(".SH")].set_index("symbol")[numbers]
         same = (ours.reindex(own.index.union(ours.index)) - own.reindex(own.index.union(ours.index))).abs().le(1)
         if not same.to_numpy().all():
             wrong[f"{day.date()}"] = int((~same).any(axis=1).sum())

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quantagent.data.ashare.minute_bars import STATISTICS
 from quantagent.factors import fields as F
 from quantagent.factors.formula import MONEY, PRICE, SHARES
 
@@ -29,7 +30,10 @@ def _flows():
     saturday = DAYS[DAYS.dayofweek == 4][5] + pd.Timedelta(days=1)
     holders = pd.DataFrame({"symbol": "600005.SH", "direction": ["减持", "增持"], "shares": [3e5, 1e5], "notice_date": saturday,
                             "available_at": saturday + pd.Timedelta(hours=21), "quality_status": "OK"})
-    return {"margin": margin, "block_trades": block, "unusual": unusual, "institutions": inside, "holders": holders}
+    minutes = pd.DataFrame([dict(symbol=s, trade_date=DAYS[i], available_at=at(i, 21), quality_status="OTHER_VOLUME" if i == 20 else "OK",
+                                 **{name: 10.0 + i if name == "twap" else 1e4 + i if name.endswith("_amount") else i / 100 for name in STATISTICS})
+                            for s in ("000002.SZ", "600004.SH") for i in range(120) if not (s == "000002.SZ" and HALT.start <= i < HALT.stop)])
+    return {"margin": margin, "block_trades": block, "unusual": unusual, "institutions": inside, "holders": holders, "intraday": minutes}
 
 
 def _world():
@@ -110,6 +114,17 @@ def test_events_are_zero_without_a_row_and_summed_on_their_own_day(built):
     assert DAYS[monday].dayofweek.tolist() == [0] and change[monday] == pytest.approx(-0.02)
     late = _row(built, "block_amount", "688006.SH")
     assert np.isnan(late[:30]).all() and (late[30:] == 0).all()                       # before the listing there is nothing to say
+
+
+def test_the_minutes_of_a_session_are_known_the_same_evening(built):
+    money, shape, price = (_row(built, name, "000002.SZ") for name in ("auction_amount", "intraday_skew", "twap"))
+    traded = np.r_[0:20, 21:HALT.start, HALT.stop:120]
+    assert money[traded].tolist() == [1e4 + i for i in traded] and shape[traded] == pytest.approx(traded / 100)
+    assert price[traded] == pytest.approx((10.0 + traded) * np.where(traded >= SPLIT, 2, 1))              # an adjusted price
+    assert np.isnan([money[20], shape[20], price[20]]).all()                                           # a session that is not the panel's
+    assert (money[40:44] == 0).all() and np.isnan(money[44:50]).all() and np.isnan(shape[HALT]).all()  # as "amount" does
+    assert (price[HALT] == _row(built, "close", "000002.SZ")[HALT]).all()
+    assert np.isnan(_row(built, "auction_amount", "000001.SZ")).all()                                  # no minutes: missing, not zero
 
 
 def test_the_universe_needs_a_trade_sixty_sessions_and_no_warning_mark(built):

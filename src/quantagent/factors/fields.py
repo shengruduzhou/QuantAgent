@@ -16,6 +16,7 @@ import pandas as pd
 from quantagent.backtest.quarantine import check_window, violation_message
 from quantagent.data.ashare.flow_checks import A_SHARE
 from quantagent.data.ashare.industry_sw import industry_codes
+from quantagent.data.ashare.minute_bars import STATISTICS
 from quantagent.data.ashare.share_capital import shares_asof
 from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES
 
@@ -31,6 +32,7 @@ UNITS = {
     "block_amount": MONEY, "block_discount": MONEY, "block_institutions_bought": MONEY, "block_institutions_sold": MONEY,
     "unusual_day": PURE, "unusual_bought": MONEY, "unusual_sold": MONEY, "institutions_bought": MONEY, "institutions_sold": MONEY,
     "holders_change": PURE,
+    **{name: MONEY if name.endswith("_amount") else PRICE if name == "twap" else PURE for name in STATISTICS},
     "market_ret1": PURE, "market_up": PURE, "market_spread": PURE, "market_limit_up": PURE, "market_limit_down": PURE,
     "market_amount": MONEY,
 }
@@ -40,6 +42,7 @@ ON_LIST = dict.fromkeys(("loan_balance", "loan_purchases", "loan_repayments", "s
 STATES = frozenset(name for name in UNITS if name.startswith("market_") and name != "market_cap")
 PANELS = {"2012-01-04": "gold/risk_model_v1/panel_ext_2012_2016/execution_panel.parquet",
           "2016-01-04": "gold/full_universe_r29/execution_panel.parquet"}
+MINUTES = "u0/minute_1m/v1/intraday.parquet"
 PANEL_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st",
                  "is_limit_up", "is_limit_down", "suspension_status", "delisting_writeoff"]
 
@@ -157,6 +160,12 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     signed = holders["shares"] * holders["direction"].map({"增持": 1.0, "减持": -1.0})
     v["holders_change"] = alive(grid.total(grid.known_on(holders), signed) / a_shares)
 
+    minutes = _usable(flows["intraday"])
+    at = grid.known_on(minutes)
+    for name in STATISTICS:                      # a session without a trade has no shape; its money is zero, as in "amount"
+        x = np.where(traded, grid.put(at, minutes[name]), np.nan)
+        v[name] = x if UNITS[name] == PURE else np.where(traded, x * factor, close) if UNITS[name] == PRICE else np.where(measured & ~traded, 0.0, x)
+
     age = calendar.get_indexer(sessions) - calendar.searchsorted(listed.reindex(symbols).to_numpy(dtype="datetime64[ns]"))[:, None]
     universe = traded & (flag["is_st"] == 0) & (age >= SEASONING) & listed.reindex(symbols).notna().to_numpy()[:, None]
     count = np.maximum(universe.sum(0), 1)
@@ -171,24 +180,30 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     return Fields(symbols, sessions, values, universe, codes.T.copy(), industries)
 
 
-def load(data: Path, flows: Path, first: str, last: str) -> Fields:
-    """Fields from the certified panels and the built flow tables; refuses a range that touches a quarantined window."""
+def panel_rows(data: Path, first: str, last: str, columns: list[str]) -> pd.DataFrame:
+    """Rows of the A shares from the panel that counts for each day; refuses a range that touches a quarantined window."""
     if hit := check_window(first, last):
         raise ValueError(violation_message(first, last, hit))
     parts, days = [], sorted(PANELS)
     for day, after in zip(days, [*days[1:], None]):
         until = pd.Timestamp(last) if after is None else min(pd.Timestamp(last), pd.Timestamp(after) - pd.Timedelta(days=1))
         if pd.Timestamp(max(first, day)) <= until:
-            parts.append(pd.read_parquet(data / PANELS[day], columns=PANEL_COLUMNS, filters=[
+            parts.append(pd.read_parquet(data / PANELS[day], columns=columns, filters=[
                 ("trade_date", ">=", pd.Timestamp(max(first, day))), ("trade_date", "<=", until)]))
     panel = pd.concat(parts, ignore_index=True)
-    panel = panel[panel["symbol"].str.fullmatch(A_SHARE)]
+    return panel[panel["symbol"].str.fullmatch(A_SHARE)]
+
+
+def load(data: Path, flows: Path, first: str, last: str) -> Fields:
+    """Fields from the certified panels and the built flow tables; refuses a range that touches a quarantined window."""
+    panel = panel_rows(data, first, last, PANEL_COLUMNS)
     pit = data / "u0/pit"
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date"]).drop_duplicates("symbol")
     calendar = pd.read_parquet(pit / "trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     return build(panel, pd.read_parquet(pit / "share_capital/share_capital.parquet"), pd.read_parquet(pit / "industry_sw/industry_sw.parquet"),
                  pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(calendar).sort_values().unique(),
-                 {name: pd.read_parquet(flows / f"{name}.parquet") for name in ("margin", "block_trades", "unusual", "institutions", "holders")})
+                 {name: pd.read_parquet(flows / f"{name}.parquet") for name in ("margin", "block_trades", "unusual", "institutions", "holders")}
+                 | {"intraday": pd.read_parquet(data / MINUTES)})
 
 
-__all__ = ["DECISION", "Fields", "PANEL_COLUMNS", "ON_LIST", "SEASONING", "STATES", "UNITS", "build", "load"]
+__all__ = ["DECISION", "Fields", "PANEL_COLUMNS", "ON_LIST", "SEASONING", "STATES", "UNITS", "build", "load", "panel_rows"]

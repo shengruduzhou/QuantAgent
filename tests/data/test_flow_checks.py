@@ -45,6 +45,8 @@ def test_margin_is_compared_number_by_number_with_the_exchange(margin, monkeypat
     assert C.same_as_exchange(margin[margin["symbol"] != NAMES[0]], own)["stocks_that_differ"] == {f"{d.date()}": 1 for d in DAYS[3:5]}
     changed = margin.assign(short_sales_shares=margin["short_sales_shares"].where(margin.index != margin.index[margin["trade_date"].eq(DAYS[4])][0], 9.0))
     assert C.same_as_exchange(changed, own)["stocks_that_differ"] == {f"{DAYS[4].date()}": 1}
+    fund = own[DAYS[4]].iloc[:1].assign(symbol="510710.SH")                                         # funds are neither used nor compared
+    assert C.same_as_exchange(margin, {**own, DAYS[4]: pd.concat([own[DAYS[4]], fund])})["passed"]
 
 
 @pytest.fixture(scope="module")

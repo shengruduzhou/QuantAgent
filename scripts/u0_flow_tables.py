@@ -38,12 +38,10 @@ from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  #
 from quantagent.data.ashare.flow_tables import SHANGHAI_FILE, TABLES, fetch, fill_gap, normalise, shanghai_rows, windows  # noqa: E402
 from quantagent.data.ashare.http import HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
+from quantagent.factors.fields import panel_rows  # noqa: E402
 
 RAW = REPO / "runtime/data/u0/flows/_raw"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
-#: the execution panels by first day; the later one counts where both have a day
-PANELS = {"2012-01-01": "gold/risk_model_v1/panel_ext_2012_2016/execution_panel.parquet",
-          "2016-01-04": "gold/full_universe_r29/execution_panel.parquet"}
 #: sessions drawn at random whose rows are compared with the exchange's own
 COMPARED, COMPARED_SEED = 20, 33
 #: A host that refuses is left alone: so many windows in a row may fail before the run ends.
@@ -154,11 +152,7 @@ def build(name: str, paths: list[Path], sessions: pd.DatetimeIndex, start: str, 
 
 
 def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: str, end: str) -> int:
-    second = max(PANELS)
-    parts = [pd.read_parquet(data / PANELS[day], columns=["symbol", "trade_date", "close", "amount"], filters=[
-        ("trade_date", ">=", pd.Timestamp(max(day, start))), ("trade_date", "<=", pd.Timestamp(end))]) for day in PANELS]
-    panel = pd.concat([parts[0][parts[0]["trade_date"] < second], parts[1]], ignore_index=True)
-    panel = panel[panel["symbol"].str.fullmatch(flow_checks.A_SHARE)]
+    panel = panel_rows(data, start, end, ["symbol", "trade_date", "close", "amount"])
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "delisting_date"])
     delisted = set(master.loc[master["delisting_date"].notna(), "symbol"])
     margin = pd.read_parquet(out / "margin.parquet")
