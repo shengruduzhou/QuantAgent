@@ -189,7 +189,8 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     last = quarterly.sort_values("announce_date", kind="stable").drop_duplicates(["symbol", "period_end"], keep="last")
     cells = {}
     for quarter in qf.KNOWN_QUARTERS:
-        known, latest = _of_quarter(first, quarter), _of_quarter(last, quarter)
+        known = _of_quarter(first, quarter)
+        latest = _of_quarter(last, quarter).reindex(known.index)
         rows = {tag: _of_quarter(source, quarter).reindex(known.index) for tag, source in (("a", a), ("b", b), ("s", s))}
         same_version = rows["b"]["version"] <= latest["announce_date"]
         for f in qf.FIGURES:

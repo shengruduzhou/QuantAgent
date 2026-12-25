@@ -183,19 +183,23 @@ def newest_period(events: pd.DataFrame) -> pd.DataFrame:
     return e.drop_duplicates(["symbol", "announce_date"], keep="last").drop(columns="index")
 
 
+def _dated(rows: pd.DataFrame, column: str) -> pd.DataFrame:
+    return rows.assign(**{column: rows[column].astype("datetime64[ns]")})
+
+
 def as_of(days: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
     """Per name and session the newest published quarter; a figure counts from its publication day."""
-    left = days[["symbol", "trade_date"]].sort_values(["trade_date", "symbol"])
-    right = newest_period(events).sort_values("announce_date")
+    left = _dated(days[["symbol", "trade_date"]], "trade_date").sort_values(["trade_date", "symbol"])
+    right = _dated(newest_period(events), "announce_date").sort_values("announce_date")
     out = pd.merge_asof(left, right, left_on="trade_date", right_on="announce_date", by="symbol", direction="backward")
     return out.sort_values(["symbol", "trade_date"], ignore_index=True)
 
 
 def as_first_built(days: pd.DataFrame, quarters: pd.DataFrame) -> pd.DataFrame:
     """The original builder, line for line: among rows of one day it takes whichever the sort leaves last."""
-    by_name = dict(tuple(quarters.groupby("symbol", sort=False)))
+    by_name = dict(tuple(_dated(quarters, "announce_date").groupby("symbol", sort=False)))
     frames = []
-    for symbol, own in days.groupby("symbol", sort=False):
+    for symbol, own in _dated(days, "trade_date").groupby("symbol", sort=False):
         q = by_name[symbol].reset_index(drop=True).sort_values("announce_date")
         frames.append(pd.merge_asof(own[["trade_date"]], q, left_on="trade_date", right_on="announce_date",
                                     direction="backward").assign(symbol=symbol))
