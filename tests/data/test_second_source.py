@@ -454,6 +454,11 @@ def test_a_second_apply_adds_nothing(live) -> None:
     assert ss.sha256_file(live.panel) == written
 
 
+def test_apply_refuses_evidence_whose_check_is_no_longer_accepted(live) -> None:
+    (live.root / "st35/check.json").write_text('{"accepted": false}')        # a later run of `check` refused
+    live.refused("check was accepted")
+
+
 def test_apply_needs_the_owners_decision(live) -> None:
     live.decision.unlink()
     live.refused("decision")
