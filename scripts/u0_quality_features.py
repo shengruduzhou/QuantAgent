@@ -40,6 +40,8 @@ PANEL = DATA / "v7/silver/market_panel/market_panel.parquet"
 FILED = DATA / "u0/fundamentals/v4_20261224"
 SCORES = DATA.parent / "paper/fresh_blind/daily/sleeve_scores.parquet"
 READINGS = REPO / "configs/s4_quality_filings.csv"
+#: the 192 filings read before the amendment (as committed in 3236dda): with R3b's list all that a sample leaves out
+FIRST_FILINGS = REPO / "configs/s4_quality_first_filings.csv"
 
 COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
 COMMUNITY_URL = ("https://huggingface.co/datasets/CryUshio/ashare-market-base/resolve/"
@@ -57,7 +59,8 @@ KNOWN_DIFFERENCES = [
     "The first vendor added a restated quarter as a later row; the quarters from 2026-06-30 have one row per name, "
     "a corrected one counts from its correction."]
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
-SECONDS_BETWEEN_REQUESTS = 1.5
+SECONDS_BETWEEN_REQUESTS = 1.5        # Eastmoney
+SECONDS_BETWEEN_FILINGS = 0.6         # cninfo
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
 INCOME = ("RPT_F10_FINANCE_GINCOME", (*KEYS, "OPERATE_INCOME", "OPERATE_COST", "NETPROFIT", "PARENT_NETPROFIT"))
 #: one balance table each for ordinary companies, banks, brokers and insurers
@@ -109,10 +112,6 @@ def fetch() -> int:
     return 0
 
 
-def _read_filing(path: Path) -> dict:
-    return read_statements(pdf_text(path.read_bytes()))
-
-
 def extracts() -> None:
     """Two small tables from files of ``runtime/data/u0/fundamentals`` that are too large or still growing."""
     names = sorted(pd.read_parquet(FROZEN, columns=["symbol"])["symbol"].unique())
@@ -157,8 +156,10 @@ def compare(data: dict) -> tuple[dict, pd.Index]:
 
 
 def samples(data: dict, tables: dict, openings: pd.Index) -> dict:
-    read = data["readings"][~data["readings"]["why"].str.startswith("sample 20261231")]
-    return qf.draw_samples({q: tables[q] for q in qf.NEW_QUARTERS}, set(zip(read["symbol"], read["period_end"])), set(openings))
+    """The registered draw. What has been read since the registration does not change it, whatever it was read for."""
+    first = data["first_filings"]
+    left_out = {*zip(first["symbol"], first["period_end"]), *((s, qf.JUNE) for s in openings)}
+    return qf.draw_samples({q: tables[q] for q in qf.NEW_QUARTERS}, left_out)
 
 
 def filings(data: dict, which: str, also: list[str]) -> int:
@@ -175,7 +176,7 @@ def filings(data: dict, which: str, also: list[str]) -> int:
         wanted.update({(s, qf.JUNE): "opening equity" for s in openings if (s, qf.JUNE) not in wanted})
         wanted.update({(s, qf.JUNE): "opening equity, not required" for s in also})
     else:
-        wanted = {(s, q): f"sample 20261231 {group}" for group, drawn in samples(data, tables, openings).items()
+        wanted = {(s, q): f"registered sample {group}" for group, drawn in samples(data, tables, openings).items()
                   for q, symbols in drawn.items() for s in symbols}
     table = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame()
     known = set(zip(table["symbol"], pd.to_datetime(table["period_end"]))) if len(table) else set()
@@ -194,7 +195,7 @@ def filings(data: dict, which: str, also: list[str]) -> int:
         number, address = addresses[symbol[:6], str(quarter.date())]
         path = folder / f"{number}.pdf"
         if not path.exists():
-            time.sleep(1.0)
+            time.sleep(SECONDS_BETWEEN_FILINGS)
             answer = requests.get(address, timeout=90)
             answer.raise_for_status()
             if not answer.content.startswith(b"%PDF-"):
@@ -249,6 +250,7 @@ def load() -> dict:
     return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
             "a": ours(qf.community_quarters(pd.read_parquet(RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"))),
             "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
+            "first_filings": pd.read_csv(FIRST_FILINGS, parse_dates=["period_end"]),
             "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
             "other_equity": pd.read_parquet(RAW / "other_equity_sina.parquet"),
             "filed": ours(reports.rename(columns={"ann_date": "filed", "first_revised_version_date": "revised"})),
@@ -448,7 +450,7 @@ def build(out: Path) -> int:
                 "units": "percent, year to date", "quality_status": "OK", "rules": rules, "coverage": coverage(daily),
                 "files": {p.name: sha256(p) for p in sorted(out.glob("*.parquet"))},
                 "inputs": {str(p): sha256(p) for p in (
-                    FROZEN, PANEL, READINGS, *(FILED / f"{n}.parquet" for n in (
+                    FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
                         "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))},
                 "quarterly_files": {"folder": str(QUARTERLY), "sha256_of_sha256s": hashlib.sha256(
                     "".join(sha256(p) for p in sorted(QUARTERLY.glob("*.parquet"))).encode()).hexdigest()},

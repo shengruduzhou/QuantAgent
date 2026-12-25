@@ -66,7 +66,8 @@ def sound() -> dict:
     frozen = qf.as_first_built(past, ours)[["symbol", "trade_date", *qf.FIGURES]]
     return {"frozen": frozen, "names": NAMES, "quarterly": ours.reset_index(drop=True), "a": _as_community(source),
             "b": source.copy(), "s": source.copy(),
-            "readings": source[source["period_end"] >= "2026-06-30"].assign(why="sample 20261231 A", filed=pd.NaT),
+            "readings": source[source["period_end"] >= "2026-06-30"].assign(why="read", filed=pd.NaT),
+            "first_filings": pd.DataFrame({"symbol": NAMES[:3], "period_end": pd.Timestamp("2026-06-30")}),
             "first_annual": pd.Series(2000.0, index=NAMES), "other_equity": _other(),
             "filed": pd.DataFrame({"symbol": source["symbol"], "report_period": source["period_end"],
                                    "filed": source["notice"], "revised": pd.NaT}),
@@ -398,14 +399,23 @@ def test_of_two_files_put_up_at_once_under_one_title_the_larger_is_the_report(tm
     assert full_reports(tmp_path) == {("600119", "2026-06-30"): ("2", "2.PDF")}
 
 
-def test_the_samples_hold_nothing_read_before_and_share_no_name(sound):
-    data = _break(sound, "nothing")
-    old = NAMES[50:60]
-    data["readings"].loc[data["readings"]["symbol"].isin(old), "why"] = "sample"
+def test_the_samples_hold_nothing_read_before_the_registration_and_share_no_name(sound):
+    data, old = _break(sound, "nothing"), NAMES[50:60]
+    data["first_filings"] = pd.DataFrame([(s, q) for s in old for q in qf.NEW_QUARTERS], columns=["symbol", "period_end"])
     drawn = program.samples(data, *program.compare(data))
     for quarter in qf.NEW_QUARTERS:
         first, second = set(drawn["A"][quarter]), set(drawn["B"][quarter])
         assert len(first) == 60 and len(second) >= 20 and not first & second and not (first | second) & set(old)
+
+
+@pytest.mark.parametrize("why", ["opening equity, not required", "sources differ", "sample 20261231 A", "registered sample B"])
+def test_a_filing_read_since_the_registration_does_not_change_the_draw(sound, why):
+    before = program.samples(sound, *program.compare(sound))
+    data = _break(sound, "nothing")
+    data["readings"].loc[_cells(data["readings"], "2026-06-30", NAMES[40:44]), "why"] = why
+    assert program.samples(data, *program.compare(data)) == before
+    data["readings"] = data["readings"].iloc[:0]
+    assert program.samples(data, *program.compare(data)) == before
 
 
 def test_names_that_cninfo_does_not_list_do_not_count_against_the_share_of_equal_days(sound):

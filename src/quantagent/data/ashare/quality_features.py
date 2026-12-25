@@ -165,14 +165,14 @@ def _all_agreed(table: pd.DataFrame) -> pd.Series:
     return table[[f"agreed_{f}" for f in FIGURES]].all(axis=1) & table["has_a"] & table["has_b"] & table["has_s"]
 
 
-def draw_samples(tables: dict[pd.Timestamp, pd.DataFrame], read: set, openings: set[str]) -> dict[str, dict]:
+def draw_samples(tables: dict[pd.Timestamp, pd.DataFrame], left_out: set) -> dict[str, dict]:
     """Names whose filings test the acceptance, per group and quarter.
 
-    A: names taken from B unread. B: names whose return on equity only A's other definition confirms. Out of both
-    stay filings (symbol, quarter) already ``read`` and, for June, the names whose opening equity is read (R3b).
+    A: names taken from B unread. B: names whose return on equity only A's other definition confirms. Neither
+    holds a filing (symbol, quarter) of ``left_out``.
     """
     rng, out = random.Random(SAMPLE_SEED), {"A": {}, "B": {}}
-    free = {q: {s for s in t.index[_all_agreed(t)] if (s, q) not in read and not (q == JUNE and s in openings)}
+    free = {q: {s for s in t.index[_all_agreed(t)] if (s, q) not in left_out}
             for q, t in tables.items()}
     for q in tables:
         out["A"][q] = sorted(rng.sample(sorted(free[q]), SAMPLE))
