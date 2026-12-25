@@ -71,7 +71,8 @@ def sound() -> dict:
             "first_annual": pd.Series(2000.0, index=NAMES), "other_equity": _other(),
             "filed": pd.DataFrame({"symbol": source["symbol"], "report_period": source["period_end"],
                                    "filed": source["notice"], "revised": pd.NaT}),
-            "corrections": pd.DataFrame(columns=["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]),
+            "corrections": pd.DataFrame(columns=["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]).astype(
+                {"announce_date": "datetime64[ns]"}),
             "sessions": days[days["trade_date"] > qf.LAST_FROZEN].reset_index(drop=True)}
 
 
@@ -360,6 +361,8 @@ def test_a_build_takes_a_correction_from_its_day_on(sound):
     before, data = program.check(sound)[2], _break(sound, "nothing")
     data["corrections"] = pd.DataFrame({"symbol": NAMES[20], "period_end": pd.Timestamp("2026-09-30"), "announce_date": pd.Timestamp("2026-12-17"),
                                         "roe": 1.0, "net_margin": 2.0, "gross_margin": 3.0, "origin": program.CORRECTION}, index=[0])
+    later = data["corrections"].assign(symbol=NAMES[21], announce_date=program.LAST_BUILT + pd.Timedelta(days=1))       # for ``renew``
+    data["corrections"] = pd.concat([data["corrections"], later], ignore_index=True)
     rules, events, daily = program.check(data)
     differs = daily[(daily[list(qf.FIGURES)] != before[list(qf.FIGURES)]).any(axis=1) & daily["roe"].notna()]
     assert all(x["passed"] for x in rules.values()) and (events["origin"] == program.CORRECTION).sum() == 1
@@ -776,6 +779,9 @@ def test_a_correction_inside_the_file_is_built_in_and_changes_that_company_only(
         manifest = qf.recorded(out)
         assert [(x["symbol"], x["trade_date"][:10], x["gross_margin_before"], x["gross_margin"]) for x in manifest["rows_changed"]] == [
             (NAMES[0], "2026-12-24", 2.0, 60.0)] and manifest["instead_of"] == str(built["base"])
+    (built["base"] / "manifest.json").write_text("{}")
+    with pytest.raises(ValueError, match="quality_status"):
+        program.renew(built["base"].with_name("rebuilt False"), built["base"].with_name("last"), DAY, built["base"])
 
 
 def test_a_bank_has_no_cost_of_sales_to_enter(built):

@@ -293,7 +293,6 @@ def load() -> dict:
         columns=["symbol", "period_end", "why", "filed", *qf.AMOUNTS])
     readings["period_end"], readings["filed"] = pd.to_datetime(readings["period_end"]), pd.to_datetime(readings["filed"])
     readings = pd.concat([readings, qf.figures(readings[list(qf.AMOUNTS)])], axis=1)
-    corrections = entries()[1]
     sessions = pd.read_parquet(PANEL, columns=["symbol", "trade_date"], filters=[("trade_date", ">", qf.LAST_FROZEN)])
     sina = [pd.read_parquet(FILED / f"vendor_{kind}_latest_vintage.parquet") for kind in ("income", "balance")]
     sina = [t[t["symbol"].isin(names) & (t["report_period"] >= "2024-12-31")] for t in sina]
@@ -305,7 +304,7 @@ def load() -> dict:
     return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
             "a": ours(qf.community_quarters(pd.read_parquet(source_a()))),
             "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
-            "corrections": corrections[corrections["announce_date"] <= LAST_BUILT].drop(columns="reference"),
+            "corrections": entries()[1].drop(columns="reference"),
             "first_filings": pd.read_csv(FIRST_FILINGS, parse_dates=["period_end"]),
             "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
             "other_equity": pd.read_parquet(RAW / "other_equity_sina.parquet"),
@@ -383,8 +382,8 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
         late.append(rows[missing | later])
     events += [r[["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]] for r in
                (*late, *(accepted[q] for q in qf.NEW_QUARTERS))]
-    if len(data["corrections"]):
-        events.append(data["corrections"])
+    if (known := data["corrections"]["announce_date"] <= LAST_BUILT).any():
+        events.append(data["corrections"][known])
     events = pd.concat(events, ignore_index=True)
 
     new = pd.concat([accepted[q] for q in qf.NEW_QUARTERS], ignore_index=True)
