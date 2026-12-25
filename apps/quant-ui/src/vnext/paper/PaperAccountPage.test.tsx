@@ -34,6 +34,7 @@ function open(account: PaperAccount | null, execution: unknown = NEVER_RUN): voi
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><PaperAccountPage /></MemoryRouter></QueryClientProvider>);
 }
 
+const orders = (): HTMLElement => screen.getByRole("region", { name: "现在能不能下单" });
 const metric = (label: string): HTMLElement => screen.getByText(label, { selector: ".iw-metric *" }).closest(".iw-metric") as HTMLElement;
 
 afterEach(() => {
@@ -44,9 +45,11 @@ afterEach(() => {
 describe("the account", () => {
   test("shows net value, limits and holdings, with nothing to handle when nothing blocks it", async () => {
     open(paperAccount());
-    expect(await screen.findByText("熔断待命")).toBeInTheDocument();
+    expect(await screen.findByText("熔断已就位，没有触发")).toBeInTheDocument();
     expect(screen.getByText("实盘已禁用")).toBeInTheDocument();
-    expect(screen.queryByLabelText("需要处理")).toBeNull();
+    expect(orders()).toHaveTextContent("页面上不能下单。这里没有下单按钮");
+    expect(orders()).toHaveTextContent("程序可以提交纸面委托。风险引擎已接入，熔断没有触发，账本可写。");
+    expect(orders()).not.toHaveAttribute("data-rail");
     expect(metric("回撤")).toHaveTextContent("4.76%");
     expect(metric("回撤")).toHaveTextContent("上限 20%");
     expect(metric("当日亏损")).toHaveTextContent("1.96%");
@@ -62,17 +65,19 @@ describe("the account", () => {
       killSwitch: { active: true, scope: "PORTFOLIO", reason: "drawdown 23.10% exceeds 20.00%", triggeredAt: "2026-09-30T06:58:12+00:00", reduceOnly: true, switches: [] },
     }));
     expect(await screen.findByText("熔断已触发（整个账户）")).toBeInTheDocument();
-    const blockers = screen.getByLabelText("需要处理");
+    const blockers = orders();
     expect(blockers).toHaveAttribute("data-rail", "danger");
     expect(blockers).toHaveTextContent("drawdown 23.10% exceeds 20.00%，2026-09-30 14:58 触发");
     expect(blockers).toHaveTextContent("只能减仓：买入被拒，卖出放行");
     expect(blockers).toHaveTextContent("paper-clear-kill-switch");
+    expect(blockers).toHaveTextContent("页面上不能下单。");
+    expect(blockers).not.toHaveTextContent("程序可以提交纸面委托");
   });
 
   test("a daily-loss halt is a one-session stop, not the kill switch", async () => {
     open(paperAccount({}, { dailyLossHalt: { active: true, session: "2026-09-30", limitCny: 51_000 } }));
-    expect(await screen.findByText("熔断待命")).toBeInTheDocument();
-    expect(screen.getByLabelText("需要处理")).toHaveTextContent("今天停止买入。下一个交易日自动恢复。");
+    expect(await screen.findByText("熔断已就位，没有触发")).toBeInTheDocument();
+    expect(orders()).toHaveTextContent("今天停止买入。下一个交易日自动恢复。");
   });
 
   test("without a risk engine every reading is unmeasured, never 0 or standing by", async () => {
@@ -81,7 +86,7 @@ describe("the account", () => {
       reasons: { riskEngine: "no_risk_engine_attached: no portfolio limit is applied" },
     }));
     expect(await screen.findByText("熔断未接入")).toBeInTheDocument();
-    expect(screen.queryByText("熔断待命")).toBeNull();
+    expect(screen.queryByText(/熔断已就位/)).toBeNull();
     for (const label of ["回撤", "当日亏损", "当日换手"]) {
       expect(metric(label)).toHaveTextContent("未测量");
       expect(metric(label)).toHaveTextContent("风险引擎没有接入");
@@ -97,7 +102,7 @@ describe("the account", () => {
       { accountIdentity: { portfolioId: "paper_api", initialCash: 1_000_000, accountInstanceId: null, identitySha256: null, identityPath: "x.json", reasons: { accountInstanceId: reason } } },
       { nav: null, drawdownFromPeak: null, unpriceableSymbols: ["600519.SH"], lastPortfolioCheck: null, reasons: { nav: "unpriceable_positions: 600519.SH", drawdownFromPeak: "nav_unavailable", lastPortfolioCheck: "no_portfolio_check_run_in_this_process" } },
     ));
-    expect(await screen.findByLabelText("需要处理")).toHaveTextContent("无法估值：600519.SH 没有行情。");
+    expect(await screen.findByRole("region", { name: "现在能不能下单" })).toHaveTextContent("无法估值：600519.SH 没有行情。");
     expect(metric("净值（元）")).toHaveTextContent("未测量");
     const facts = screen.getByRole("complementary", { name: "账户证据" });
     expect(facts).toHaveTextContent("未记录没有账户身份文件");
@@ -107,7 +112,7 @@ describe("the account", () => {
 
   test("no industry map explains why every buy is refused", async () => {
     open(paperAccount({}, { industryLimit: { limit: 0.3, mode: "refuse_unmeasured", mapLoaded: false, mapSymbolCount: 0, source: null, error: null } }));
-    expect(await screen.findByLabelText("需要处理")).toHaveTextContent("买入全部被拒：没有行业归属表");
+    expect(await screen.findByRole("region", { name: "现在能不能下单" })).toHaveTextContent("买入全部被拒：没有行业归属表");
   });
 
   test("an unreadable account is unknown, not clear", async () => {
@@ -115,7 +120,7 @@ describe("the account", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("不能当作没有触发");
     expect(screen.getByText("熔断未知")).toBeInTheDocument();
     expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
-    expect(screen.queryByText("熔断待命")).toBeNull();
+    expect(screen.queryByText(/熔断已就位/)).toBeNull();
   });
 });
 

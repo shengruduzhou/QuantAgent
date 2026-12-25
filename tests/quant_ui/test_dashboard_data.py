@@ -210,7 +210,7 @@ def test_free_disk_space_is_reported(client):
     assert 0 < resources["diskFreeBytes"] < resources["diskTotalBytes"]
 
 
-def test_a_finished_run_says_in_the_job_list_what_its_numbers_are_worth(client, monkeypatch):
+def test_the_job_list_names_only_registered_runs_and_what_a_finished_one_is_worth(client, monkeypatch):
     api = client.app.state.services
     folder = "runtime/reports/strategy_studio/a/runs/run_"
     jobs = [{"id": "job_1", "terminal": True, "outputPaths": ["runtime/x.json", folder + "0a1"]}, {"id": "job_2", "terminal": False, "outputPaths": [folder + "0a1"]},
@@ -218,4 +218,4 @@ def test_a_finished_run_says_in_the_job_list_what_its_numbers_are_worth(client, 
     monkeypatch.setattr(api.jobs, "list", lambda: jobs)
     monkeypatch.setattr(api.strategies, "runs", lambda: [{"runId": "run_0a1", "outputDir": "gone"}, {"outputDir": "nameless"}])
     monkeypatch.setattr(api.strategies.results, "summary", lambda _: {"standing": "withdrawn"})
-    assert [job["standing"] for job in client.get("/api/jobs").json()["data"]] == ["withdrawn", None, None, None]
+    assert [(job["runId"], job["standing"]) for job in client.get("/api/jobs").json()["data"]] == [("run_0a1", "withdrawn"), ("run_0a1", None), (None, None), (None, None)]

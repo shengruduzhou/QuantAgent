@@ -3,6 +3,7 @@ import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import type { ApiResponse, StrategyDefaults, StrategyDraft, StrategyLaunchResult, StrategyValidation } from "../../api/types";
 import { isCouncilV2 } from "../council/protocol";
+import { PastDuration } from "../operations/PastDuration";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
 import { candidateCount, repairFor, type Draft } from "./draft";
@@ -54,6 +55,12 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
         <dl className="atlas-facts">
           {result?.evaluation ? <Fact label={t("评估区间")}>{tx("{0} 至 {1}{2}", result.evaluation.start, result.evaluation.end, <small>{t("{0} 个交易日{1}", result.evaluation.days, result.evaluation.readsUntil ? t("，用到 {0} 的价格", result.evaluation.readsUntil) : "")}</small>)}</Fact> : null}
           <Fact label={t("候选组合")}>{tx("{0} 个{1}", candidateCount(draft), <small>{t("每个都计入试验次数")}</small>)}</Fact>
+          <PastDuration
+            command="run-full-real-training-v7"
+            basis={draft.universeScope === "pilot" ? t("只算用同一种模型、跑一部分股票的运行。") : t("只算用同一种模型、跑全市场的运行。")}
+            like={(parameters) => (parameters.model ?? "ridge") === draft.model && Boolean(parameters.symbols_file) === (draft.universeScope === "pilot")}
+          />
+          <Fact label="GPU">{draft.requireGpu ? t("需要。读不到 GPU 时会拒绝启动") : t("不需要")}</Fact>
           {objections.length ? <Fact label={t("反对的智能体")}>{objections.map((role) => role.label).join(t("、"))}<small>{t("议事会的 11 个智能体都能否决")}</small></Fact> : null}
         </dl>
         <label className="atlas-check">

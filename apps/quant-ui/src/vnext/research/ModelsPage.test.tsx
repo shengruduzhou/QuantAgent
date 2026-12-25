@@ -19,11 +19,12 @@ const withdrawn = model({
   metrics: [{ key: "strict_annualized", label: "年化收益", value: 1.9651, unit: "ratio" }], runPath: "runtime/models/v88_rl_overlay",
 });
 
-function open(models: ModelDetail[], search = "", backtests: BacktestSummary[] = []): void {
+function open(models: ModelDetail[], search = "", backtests: BacktestSummary[] = [], runs: string[] = []): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const { pathname } = new URL(String(input));
     const id = /\/models\/(.+)$/.exec(pathname)?.[1];
-    const data = id ? models.find((item) => item.id === id) : pathname.endsWith("/backtests") ? backtests : models;
+    const data = id ? models.find((item) => item.id === id) : pathname.endsWith("/backtests") ? backtests
+      : pathname.endsWith("/strategies/runs") ? runs.map((runId) => ({ runId })) : models;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
   }));
   render(
@@ -58,10 +59,16 @@ test("no evaluation is stated, not shown as an empty chart", async () => {
 
 test("shows the training curve and links to the model's own backtest and run", async () => {
   const run = "runtime/reports/strategy_studio/a/runs/run_abc123";
-  open([model({ trainingCurve: [{ epoch: 0, loss: 0.3, validationLoss: 0.2 }] })], "", [backtest("bt", { path: `${run}/backtest` })]);
+  open([model({ trainingCurve: [{ epoch: 0, loss: 0.3, validationLoss: 0.2 }] })], "", [backtest("bt", { path: `${run}/backtest` })], ["run_abc123"]);
   expect(await screen.findByRole("img", { name: "训练损失与验证损失随轮次变化" })).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "打开它的回测" })).toHaveAttribute("href", "/backtests?run=bt");
-  expect(screen.getByRole("link", { name: "打开训练它的运行" })).toHaveAttribute("href", "/runs?run=run_abc123");
+  expect(await screen.findByRole("link", { name: "打开训练它的运行" })).toHaveAttribute("href", "/runs?run=run_abc123");
+});
+
+test("a run whose strategy is archived has no page, so its model links to none", async () => {
+  open([model({ runPath: "runtime/reports/strategy_studio/a/runs/run_abc123" })], "", [], ["run_other"]);
+  expect(await screen.findByText("0.031")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "打开训练它的运行" })).toBeNull();
 });
 
 test("withdrawn models are listed only on request and never become the subject", async () => {

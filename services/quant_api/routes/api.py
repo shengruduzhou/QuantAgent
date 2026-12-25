@@ -702,7 +702,7 @@ def create_fusion_search_job(request: Request, body: JobRequest) -> dict:
 @router.get("/jobs")
 def list_jobs(request: Request) -> dict:
     svc = services(request)
-    data = svc.strategies.with_standing(svc.jobs.list())
+    data = svc.strategies.with_runs(svc.jobs.list())
     return response(data, status="ready" if data else "empty")
 
 

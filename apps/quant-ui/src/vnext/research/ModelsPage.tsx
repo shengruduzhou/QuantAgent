@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { ArrowRight, Brain } from "@phosphor-icons/react";
 import type { EChartsOption } from "echarts";
 import { Link, useNavigate } from "react-router-dom";
-import type { BacktestSummary, ModelDetail, ModelMetric, ModelSummary, TrainingPoint } from "../../api/types";
+import type { BacktestSummary, JudgedRun, ModelDetail, ModelMetric, ModelSummary, TrainingPoint } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
@@ -68,7 +68,8 @@ function TrainingCurve({ points, withdrawn }: { points: TrainingPoint[]; withdra
 }
 
 function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestSummary | undefined }): JSX.Element {
-  const run = /\/runs\/(run_[0-9a-f]+)/.exec(model.runPath)?.[1];
+  const runs = useApi<JudgedRun[]>(["strategy-runs"], "/strategies/runs").data?.data;
+  const run = runs?.find(({ runId }) => model.runPath.includes(`/runs/${runId}`))?.runId; // its strategy may be archived, and the run with it
   return (
     <aside className="atlas-surface" data-rail={model.standing === "withdrawn" ? "danger" : undefined} aria-label={t("结论")}>
       <header className="atlas-surface-header"><h2>{t("结论")}</h2><small>{STANDING[model.standing].label}</small></header>

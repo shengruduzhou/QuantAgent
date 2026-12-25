@@ -354,16 +354,20 @@ class StrategyService:
             judged.append({**run, **{key: summary[key] for key in ("conclusion", "standing", "standingReasons")}})
         return judged
 
-    def with_standing(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Each job with what its numbers may be used for: None unless it is a finished strategy run."""
+    def with_runs(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each job with its registered run, and once it is finished what its numbers may be used for.
+
+        A folder named like a run is not enough: the strategy may be archived, and then no page shows that run.
+        """
         folders = {run.get("runId"): run["outputDir"] for run in self.runs()}
 
-        def standing(job: dict[str, Any]) -> str | None:
-            run = _RUN_FOLDER.search(" ".join(job.get("outputPaths") or ())) if job["terminal"] else None
-            folder = folders.get(run[1]) if run else None
-            return self.results.summary(folder)["standing"] if folder else None
+        def joined(job: dict[str, Any]) -> dict[str, Any]:
+            named = _RUN_FOLDER.search(" ".join(job.get("outputPaths") or ()))
+            run_id = named[1] if named and named[1] in folders else None
+            standing = self.results.summary(folders[run_id])["standing"] if run_id and job["terminal"] else None
+            return {**job, "runId": run_id, "standing": standing}
 
-        return [{**job, "standing": standing(job)} for job in jobs]
+        return [joined(job) for job in jobs]
 
     def run_result(self, run_id: str) -> dict[str, Any] | None:
         record = self.run(run_id)

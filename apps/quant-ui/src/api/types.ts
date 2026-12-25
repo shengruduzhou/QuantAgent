@@ -83,6 +83,8 @@ export interface JobSummary {
   id: string;
   /** What a finished strategy run's numbers may be used for; null for any other job. */
   standing?: ResultStanding | null;
+  /** The research run it belongs to, where one is registered: only then is there a page to open. */
+  runId?: string | null;
   type: string;
   status: string;
   commandId: string;

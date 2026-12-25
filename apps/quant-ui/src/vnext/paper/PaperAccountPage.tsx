@@ -8,7 +8,7 @@ import { DataTable } from "../workbench/DataTable";
 import { WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { ExecutionEvidence } from "./ExecutionEvidence";
 import { VenueRuleTable } from "./VenueRuleTable";
-import { accountBlockers, killSwitchView, reasonText } from "./accountState";
+import { accountBlockers, killSwitchView, reasonText, type Blocker } from "./accountState";
 import { buildVenueRuleRows, sessionLoss, type VenueRule } from "./venueRules";
 import { t, tx } from "../../i18n";
 
@@ -46,6 +46,10 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
   );
 }
 
+/** Holds whatever the account's state is: no page places an order. */
+const ENTRY_CLOSED: Blocker = { text: t("页面上不能下单。"), next: t("这里没有下单按钮，纸面委托只能由程序通过接口提交。要开放，先在和 Claude 的对话里决定。") };
+const PROGRAMS_FREE: Blocker = { text: t("程序可以提交纸面委托。"), next: t("风险引擎已接入，熔断没有触发，账本可写。每一笔仍按下面的限额检查。") };
+
 function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const rules = useApi<VenueRule[]>(["risk-rules"], "/risk/rules");
   const { riskState: risk } = account;
@@ -59,11 +63,12 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const blockers = accountBlockers(account);
   return (
     <>
-      {blockers.length ? (
-        <section className="atlas-surface" data-rail={risk.killSwitch.active || !risk.riskEngineAttached ? "danger" : "warning"} aria-label={t("需要处理")}>
-          <ul className="paper-blockers">{blockers.map((blocker) => <li key={blocker.text}><strong>{blocker.text}</strong><span>{blocker.next}</span></li>)}</ul>
-        </section>
-      ) : null}
+      <section className="atlas-surface" data-rail={!blockers.length ? undefined : risk.killSwitch.active || !risk.riskEngineAttached ? "danger" : "warning"} aria-labelledby="paper-orders-title">
+        <header className="atlas-surface-header"><h2 id="paper-orders-title">{t("现在能不能下单")}</h2></header>
+        <ul className="paper-blockers">
+          {[...blockers, ENTRY_CLOSED, ...(blockers.length ? [] : [PROGRAMS_FREE])].map(({ text, next }) => <li key={text}><strong>{text}</strong><span>{next}</span></li>)}
+        </ul>
+      </section>
       <WorkbenchMetricStrip metrics={[
         { label: t("净值（元）"), value: risk.nav === null ? t("未测量") : formatNumber(risk.nav), detail: risk.nav === null ? reasonText(risk.reasons.nav) : t("已实现盈亏 {0}", formatNumber(account.realisedPnl)) },
         { label: t("现金（元）"), value: formatNumber(account.cash), detail: t("累计费用 {0}", formatNumber(account.totalFees)) },
@@ -109,7 +114,7 @@ export function PaperAccountPage(): JSX.Element {
     <div className="page institutional-workbench">
       <WorkbenchHeader
         title={t("纸面账户")}
-        description={t("模拟账户，没有真实资金，也没有实盘通道。目前还不能在页面上下单。")}
+        description={t("模拟账户，没有真实资金，也没有实盘通道。")}
         actions={<>
           <span className="atlas-chip" data-tone={kill.tone} title={kill.detail}>{kill.tone === "success" ? <ShieldCheck size={12} aria-hidden="true" /> : <ShieldWarning size={12} aria-hidden="true" />}{kill.label}</span>
           <span className="atlas-chip" data-tone={live === false ? "success" : live ? "danger" : "warning"}>{live === false ? <LockKey size={12} aria-hidden="true" /> : <WarningCircle size={12} aria-hidden="true" />}{live === false ? t("实盘已禁用") : live ? t("实盘可用") : t("实盘状态未知")}</span>

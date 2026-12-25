@@ -9,6 +9,7 @@ import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
 import { JobControls, refreshJobs } from "../operations/JobControls";
+import { JobFailure } from "../operations/JobReport";
 import { PIPELINE } from "../operations/labels";
 import type { WorkspaceDockTab } from "../workspace/types";
 import { t, tx } from "../../i18n";
@@ -32,12 +33,6 @@ interface OperationsDockProps {
   openPath: (path: string) => void;
 }
 
-/** The research run this job produced, when it is one. */
-function runPath(job: JobSummary): string | null {
-  const run = job.outputPaths.map((path) => /\/runs\/(run_[0-9a-f]+)/.exec(path)?.[1]).find(Boolean);
-  return run ? `/runs?run=${run}` : null;
-}
-
 function JobStatus({ job }: { job: JobSummary }): JSX.Element {
   if (job.standing === "withdrawn") return <StandingChip result={{ standing: "withdrawn" }} />;
   const { label, tone } = jobStatus(job.status);
@@ -57,8 +52,8 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       setError(failure instanceof Error ? failure.message : t("没有删除"));
     }
   };
+  const [explained, setExplained] = useState(false);
   const active = isActive(job);
-  const results = runPath(job);
   const stage = job.stages?.at(-1)?.label ?? job.stage;
   // The chip already says "done" or "stopped"; what is left to add is a reason, or how long it took.
   const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
@@ -80,11 +75,13 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       ) : (
         <div key="actions" className="dock-job-actions">
           <JobControls job={job} />
-          {results ? <button type="button" className="atlas-action" onClick={() => openPath(results)}>{t("查看结果")}</button> : null}
+          {job.failure ? <button type="button" className="atlas-action" aria-expanded={explained} onClick={() => setExplained(!explained)}>{t("原因和日志")}</button> : null}
+          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(`/runs?run=${job.runId}`)}>{t("打开这次运行")}</button> : null}
           {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>{t("删除")}</button>}
         </div>
       )}
       {error ? <p className="job-note" role="alert">{error}</p> : null}
+      {explained ? <JobFailure job={job} logOpen /> : null}
     </li>
   );
 }

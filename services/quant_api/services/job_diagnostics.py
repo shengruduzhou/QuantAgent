@@ -124,8 +124,8 @@ FAILURE_RULES: tuple[FailureRule, ...] = (
     ),
     FailureRule(
         code="dependency_missing",
-        title="缺少可选依赖",
-        remediation="在服务端安装缺失的包后重试；生产路径不允许静默降级。",
+        title="缺少一个 Python 模块",
+        remediation="把依据里写的模块装到服务器上，再重试。名字以 services 或 quantagent 开头的是本程序自己的模块：更新代码并重启服务。",
         patterns=_compile(
             r"ModuleNotFoundError",
             r"ImportError",

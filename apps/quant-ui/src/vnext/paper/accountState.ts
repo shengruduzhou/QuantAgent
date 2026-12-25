@@ -25,7 +25,7 @@ export function killSwitchView(risk: PaperRiskState | undefined): KillSwitchView
     };
   }
   if (!risk.riskEngineAttached) return { label: t("熔断未接入"), tone: "danger", detail: t("风险引擎没有接入，回撤和亏损从不评估。") };
-  return { label: t("熔断待命"), tone: "success", detail: t("风险引擎已接入，熔断没有触发。") };
+  return { label: t("熔断已就位，没有触发"), tone: "success", detail: t("风险引擎已接入，熔断没有触发。") };
 }
 
 export interface Blocker { text: string; next: string }

@@ -781,9 +781,13 @@
   list-style: none;
 }
 
+/* One set of columns for all rows, so that the longest state, in either language, sets the width of its column. */
+.dock-list { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; }
+.dock-list > li { grid-column: 1 / -1; }
+
 .dock-job {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: subgrid;
   align-items: center;
   gap: 0 var(--vnx-space-3);
   padding-right: var(--vnx-space-3);
@@ -794,10 +798,11 @@
 .dock-job[aria-current="true"] { background: var(--vnx-surface-2); }
 
 .dock-job-main {
+  grid-column: 1 / 3;
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: var(--vnx-space-2);
+  justify-items: start;
   min-height: 44px;
   padding: var(--vnx-space-1) var(--vnx-space-3);
   border: 0;
@@ -818,7 +823,8 @@
 
 .dock-job-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 
-.dock-job > .job-note { grid-column: 1 / -1; padding: 0 var(--vnx-space-3) var(--vnx-space-2) 104px; }
+.dock-job > .job-note { grid-column: 2 / -1; padding: 0 0 var(--vnx-space-2); }
+.dock-job > .atlas-surface { grid-column: 1 / -1; margin: 0 0 var(--vnx-space-3) var(--vnx-space-3); }
 
 .dock-alert {
   width: 100%;
@@ -847,9 +853,9 @@
 .dock-empty { margin: 0; padding: var(--vnx-space-4); color: var(--vnx-muted); font-size: var(--vnx-text-body); }
 
 @media (max-width: 760px) {
-  .dock-job { grid-template-columns: minmax(0, 1fr); padding-bottom: var(--vnx-space-2); }
-  .dock-job-actions { justify-content: flex-start; padding-left: var(--vnx-space-3); }
-  .dock-job > .job-note { padding-left: var(--vnx-space-3); }
+  .dock-list { grid-template-columns: max-content minmax(0, 1fr); }
+  .dock-job { padding-bottom: var(--vnx-space-2); }
+  .dock-job-actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: var(--vnx-space-3); }
   .dock-logs { grid-template-columns: minmax(0, 1fr); grid-template-rows: 96px minmax(0, 1fr); }
   .dock-logs ul { border-right: 0; border-bottom: 1px solid var(--vnx-line); }
 }
