@@ -385,6 +385,8 @@ def test_the_filing_reader_takes_the_consolidated_statements_only():
     assert read_statements(STATEMENTS) == {"equity_end": 1100.0, "equity_begin": 900.0, "revenue": 200.0,
                                            "operating_cost": 150.0, "net_profit": -12.0, "net_profit_parent": -10.0}
     assert read_statements(STATEMENTS.split("2、")[0]) == {}         # the table that explains changes is no statement
+    for note in ("注释61", "注释 61", "附注七、61"):
+        assert read_statements(STATEMENTS.replace("营业收入 七、61", f"营业收入 {note}"))["revenue"] == 200.0
     # a trust company prints no revenue of its own: the row below is not that revenue
     empty = STATEMENTS.replace("其中：营业收入 七、61 200.00 160.00", "其中：营业收入\n利息收入 七、62 30.00 40.00")
     assert "revenue" not in read_statements(empty) and read_statements(empty)["operating_cost"] == 150.0
@@ -423,3 +425,134 @@ def test_names_that_cninfo_does_not_list_do_not_count_against_the_share_of_equal
     data["filed"] = data["filed"][~_cells(data["filed"], "2026-06-30", NAMES[:3], "report_period")]
     r3 = program.check(data)[0]["R3"]
     assert r3["passed"] and r3["days"]["2026-06-30"]["indexed"] == 97 and len(r3["not_in_cninfo_index"]) == 3
+
+
+# ------------------------------------------------------------------------------------------------- carrying the file on
+
+DAY = pd.Timestamp("2026-12-30")
+COMPANY = pd.DataFrame([("600001.SH", "org1", "77", pd.Timestamp("2026-10-30"))], columns=["symbol", "orgId", "announcementId", "ann_date"])
+
+
+class _Cninfo:
+    """Serves the notices of each period, as pages of at most 30, and counts the questions."""
+
+    def __init__(self, answers: dict[str, list[tuple[str, str]]], declared: int | None = None):
+        self.answers, self.declared, self.asked = answers, declared, []
+
+    def __call__(self, url, data, **_):
+        self.asked.append(data["seDate"])
+        rows = self.answers[data["seDate"].split("~")[0]]
+        if isinstance(rows, Exception):
+            raise rows
+        page = rows[30 * (data["pageNum"] - 1):30 * data["pageNum"]]
+        body = {"totalAnnouncement": len(rows) if self.declared is None else self.declared,
+                "announcements": [{"announcementId": i, "announcementTitle": title} for i, title in page] or None}
+        return type("Answer", (), {"raise_for_status": lambda self: None, "json": lambda self: body})()
+
+
+def _ask(monkeypatch, tmp_path, answers, companies=COMPANY, **more):
+    server = _Cninfo(answers, **more)
+    monkeypatch.setattr("requests.post", server)
+    monkeypatch.setattr(program, "SECONDS_BETWEEN_FILINGS", 0)
+    return program.ask_all(companies, DAY, tmp_path), server
+
+
+def test_an_empty_answer_counts_only_when_the_known_report_shows_over_the_longer_period(monkeypatch, tmp_path):
+    answer, server = _ask(monkeypatch, tmp_path, {"2026-12-22": [], "2026-10-30": [("77", "2026年第三季度报告")]})
+    assert answer["600001.SH"]["notices"] == {} and server.asked == ["2026-12-22~2026-12-30", "2026-10-30~2026-12-30"]
+    again, server = _ask(monkeypatch, tmp_path, {})                      # the same day: the answer on disk is used
+    assert again == answer and not server.asked
+    for number, known in enumerate(([], [("78", "another notice")])):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        answer, _ = _ask(monkeypatch, folder, {"2026-12-22": [], "2026-10-30": known})
+        assert "77" in answer["600001.SH"]["error"] and not list(folder.iterdir())
+
+
+def test_a_query_that_fails_or_is_short_is_no_answer_and_five_in_a_row_end_the_run(monkeypatch, tmp_path):
+    answer, _ = _ask(monkeypatch, tmp_path, {"2026-12-22": OSError("refused")})
+    assert "refused" in answer["600001.SH"]["error"]
+    many = [(str(i), "a notice") for i in range(31)]
+    answer, server = _ask(monkeypatch, tmp_path, {"2026-12-22": many}, declared=40)
+    assert "40 notices declared, 31 received" in answer["600001.SH"]["error"] and len(server.asked) == 3
+    assert not list(tmp_path.iterdir())
+    six = pd.concat([COMPANY.assign(symbol=s) for s in NAMES[:6]])
+    with pytest.raises(SystemExit, match="five queries in a row"):
+        _ask(monkeypatch, tmp_path, {"2026-12-22": OSError("refused")}, companies=six)
+    answer, _ = _ask(monkeypatch, tmp_path, {"2026-12-22": many})
+    assert len(answer["600001.SH"]["notices"]) == 31
+
+
+@pytest.mark.parametrize("title, hit", [
+    ("2026年年度报告", True), ("2026年第一季度报告", True), ("2026年半年报（修订版）", True), ("关于前期会计差错更正的公告", True),
+    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于股份回购进展的公告", False)])
+def test_titles_that_may_touch_a_report(title, hit):
+    assert bool(program.TOUCHES_A_REPORT.search(title)) is hit
+
+
+def test_any_change_in_a_table_of_eastmoney_is_listed():
+    old = pd.DataFrame({"SECUCODE": NAMES[:5], "NOTICE_DATE": "2026-10-30", "NETPROFIT": [1.0, 2.0, None, 4.0, 5.0]})
+    new = old.drop(index=4)
+    new.loc[0, "NETPROFIT"], new.loc[1, "NOTICE_DATE"] = 1.01, "2026-12-23"
+    new = pd.concat([new, pd.DataFrame({"SECUCODE": NAMES[5:7], "NOTICE_DATE": "2026-12-23", "NETPROFIT": 6.0})])
+    changed = program.changed_rows(old, new.iloc[::-1], NAMES[:6])
+    assert changed == {NAMES[0]: "NETPROFIT 1.0 -> 1.01", NAMES[1]: "NOTICE_DATE 2026-10-30 -> 2026-12-23", NAMES[4]: "row gone",
+                       NAMES[5]: "new row"}
+
+
+@pytest.fixture
+def built(tmp_path, monkeypatch) -> dict:
+    """A built file up to 24 December, a panel up to the 28th, and nothing found by the queries."""
+    days = pd.to_datetime(["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-28"])
+    panel = pd.MultiIndex.from_product([NAMES[:3], days], names=["symbol", "trade_date"]).to_frame(index=False).drop(index=6)
+    events = pd.DataFrame({"symbol": NAMES[:2], "period_end": pd.Timestamp("2026-09-30"), "announce_date": pd.Timestamp("2026-10-30"),
+                           "roe": [5.0, 6.0], "net_margin": 1.0, "gross_margin": 2.0, "origin": "source"})
+    base = tmp_path / "base"
+    base.mkdir()
+    events.to_parquet(base / "published_quarters.parquet", index=False)
+    kept = panel[(panel["trade_date"] <= "2026-12-24") & panel["symbol"].isin(NAMES[:2])]
+    qf.as_of(kept, events)[["symbol", "trade_date", *qf.FIGURES]].to_parquet(base / "fin_features.parquet", index=False)
+    panel.to_parquet(tmp_path / "panel.parquet", index=False)
+    header = (program.REPO / "configs/s4_quality_notices.csv").read_text().splitlines()[0]
+    (tmp_path / "notices.csv").write_text(header + "\n")
+    monkeypatch.setattr(program, "PANEL", tmp_path / "panel.parquet")
+    monkeypatch.setattr(program, "NOTICES", tmp_path / "notices.csv")
+    monkeypatch.setattr(program, "coverage", lambda daily: {})
+    found: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(program, "look", lambda day: pd.DataFrame(found, columns=["symbol", "reference", "what"]))
+    return {"base": base, "out": tmp_path / "out", "found": found, "notices": tmp_path / "notices.csv", "header": header + "\n"}
+
+
+def test_the_file_is_carried_on_with_the_old_rows_as_they_are(built):
+    assert program.renew(built["base"], built["out"], DAY) == 0
+    old, new = (pd.read_parquet(built[f] / "fin_features.parquet") for f in ("base", "out"))
+    assert len(new) == 7 and new.groupby("symbol").size().tolist() == [4, 3]              # one name has no session on the 25th
+    assert qf.same_cells(new[new["trade_date"] <= "2026-12-24"].reset_index(drop=True), old, qf.FIGURES) == 0
+    assert set(new["symbol"]) == set(NAMES[:2]) and new.groupby("symbol")["roe"].unique().map(list).tolist() == [[5.0], [6.0]]
+    with pytest.raises(SystemExit, match="never overwrites"):
+        program.renew(built["base"], built["out"], DAY)
+
+
+def test_a_hit_stops_until_it_is_entered_and_a_failed_query_always_stops(built, capsys):
+    built["found"].append((NAMES[0], "900", "关于2026年第三季度报告的更正公告"))
+    assert program.renew(built["base"], built["out"], DAY) == 3 and "900" in capsys.readouterr().out and not built["out"].exists()
+    amounts = "10,10,100,40,200,200"
+    built["notices"].write_text(built["header"] + f"{NAMES[0]},900,read,2026-09-30,2026-12-28,{amounts}\n{NAMES[1]},query,no,,,,,,,,\n")
+    built["found"].append((NAMES[1], "query", "refused"))
+    assert program.renew(built["base"], built["out"], DAY) == 3 and not built["out"].exists()
+    built["found"].pop()
+    assert program.renew(built["base"], built["out"], DAY) == 0
+    new = pd.read_parquet(built["out"] / "fin_features.parquet")
+    assert new.loc[new["symbol"] == NAMES[0], "roe"].tolist() == [5.0, 5.0, 5.0, 5.0]      # 10 / 200 is the same number
+    assert new.loc[new["symbol"] == NAMES[0], "gross_margin"].tolist() == [2.0, 2.0, 2.0, 60.0]
+
+
+def test_a_correction_from_a_day_that_the_file_holds_and_a_panel_of_the_same_day_are_refused(built):
+    built["found"].append((NAMES[0], "900", "更正公告"))
+    built["notices"].write_text(built["header"] + f"{NAMES[0]},900,read,2026-09-30,2026-12-24,10,10,100,40,200,200\n")
+    with pytest.raises(SystemExit, match="already holds"):
+        program.renew(built["base"], built["out"], DAY)
+    built["notices"].write_text(built["header"] + f"{NAMES[0]},900,not about a report,,,,,,,,\n")
+    with pytest.raises(SystemExit, match="may still come"):
+        program.renew(built["base"], built["out"], pd.Timestamp("2026-12-28"))
+    assert not built["out"].exists()

@@ -298,9 +298,9 @@ def as_first_built(days: pd.DataFrame, quarters: pd.DataFrame) -> pd.DataFrame:
 
 
 def extend(frozen: pd.DataFrame, sessions: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
-    """The frozen rows unchanged, then one row per later session of each frozen name."""
+    """The rows that are there unchanged, then one row per later session of each of their names."""
     names = set(frozen["symbol"])
-    later = sessions[(sessions["trade_date"] > LAST_FROZEN) & sessions["symbol"].isin(names)]
+    later = sessions[(sessions["trade_date"] > frozen["trade_date"].max()) & sessions["symbol"].isin(names)]
     if later.duplicated(["symbol", "trade_date"]).any():
         raise ValueError("a session appears twice")
     columns = ["symbol", "trade_date", *FIGURES]

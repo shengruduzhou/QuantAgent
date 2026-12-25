@@ -8,6 +8,12 @@
                           the two samples; adds the amounts to the table of readings
   check                   every registered rule with its number; exit 3 when one fails
   build --out NEW_FOLDER  runs the check, then writes the daily file with its manifest
+  renew --base FOLDER --out NEW_FOLDER --allow-network
+                          carries a built file on to the panel's last session: asks cninfo for every notice of every
+                          name since the report index was taken and Eastmoney for its tables again. Stops (exit 3) and
+                          lists them when a query fails, an answer is empty without a known notice to show that the
+                          query works, or something touches a report. Such a hit is read by hand and entered in
+                          configs/s4_quality_notices.csv. About half an hour; not on weekdays 05:45-08:00 JST
 
 Sina's statements and cninfo's report index are read from ``runtime/data/u0/fundamentals``; figures read from the
 filings themselves from ``configs/s4_quality_filings.csv``.
@@ -18,6 +24,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import sqlite3
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -43,6 +50,13 @@ READINGS = REPO / "configs/s4_quality_filings.csv"
 #: the 192 filings read before the amendment (as committed in 3236dda): with R3b's list all that a sample leaves out
 FIRST_FILINGS = REPO / "configs/s4_quality_first_filings.csv"
 
+#: what was found in each hit of ``renew``: a row with ``period_end`` and amounts counts from ``announce_date``
+NOTICES = REPO / "configs/s4_quality_notices.csv"
+INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was taken on this day
+CNINFO_QUERY = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
+TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯")
+RENEWED_QUARTERS = ("2025-12-31", "2026-06-30", "2026-09-30")
+
 COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
 COMMUNITY_URL = ("https://huggingface.co/datasets/CryUshio/ashare-market-base/resolve/"
                  f"{COMMUNITY_REVISION}/base/fundamentals.parquet")
@@ -60,7 +74,7 @@ KNOWN_DIFFERENCES = [
     "a corrected one counts from its correction."]
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
 SECONDS_BETWEEN_REQUESTS = 1.5        # Eastmoney
-SECONDS_BETWEEN_FILINGS = 0.6         # cninfo
+SECONDS_BETWEEN_FILINGS = 0.6         # cninfo, filings and queries
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
 INCOME = ("RPT_F10_FINANCE_GINCOME", (*KEYS, "OPERATE_INCOME", "OPERATE_COST", "NETPROFIT", "PARENT_NETPROFIT"))
 #: one balance table each for ordinary companies, banks, brokers and insurers
@@ -97,9 +111,14 @@ def fetch() -> int:
             raise SystemExit("source A is not the file that was registered")
         table.write_bytes(content)
     extracts()
+    fetch_tables(wanted_tables(), RAW)
+    return 0
+
+
+def fetch_tables(tables: list[tuple[str, tuple[str, ...], str]], folder: Path) -> None:
     client = SlowClient(timeout=60, max_bytes=MAX_PAGE_BYTES)
-    for report, columns, quarter in wanted_tables():
-        path = RAW / f"{report}_{quarter}.json.gz"
+    for report, columns, quarter in tables:
+        path = folder / f"{report}_{quarter}.json.gz"
         if path.exists():
             continue
         where = f"(REPORT_DATE='{quarter}')(SECURITY_TYPE_CODE=\"058001001\")"       # A shares
@@ -109,7 +128,6 @@ def fetch() -> int:
         part.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False).encode(), 6, mtime=0))
         part.rename(path)
         print(f"{utc_now()} {path.name}: {len(rows)} rows", flush=True)
-    return 0
 
 
 def extracts() -> None:
@@ -221,8 +239,8 @@ def filings(data: dict, which: str, also: list[str]) -> int:
     return 0
 
 
-def _raw(report: str, quarter: str) -> pd.DataFrame:
-    payload = json.loads(gzip.decompress((RAW / f"{report}_{quarter}.json.gz").read_bytes()))
+def _raw(report: str, quarter: str, folder: Path = RAW) -> pd.DataFrame:
+    payload = json.loads(gzip.decompress((folder / f"{report}_{quarter}.json.gz").read_bytes()))
     return pd.DataFrame(payload["rows"], dtype=object)
 
 
@@ -433,31 +451,166 @@ def build(out: Path) -> int:
         print(json.dumps(rules, ensure_ascii=False, indent=1))
         print(f"NOT BUILT: {', '.join(failed)}")
         return 3
-    out.mkdir(parents=True)
-    daily.to_parquet(out / "fin_features.parquet", index=False)
-    events["available_at"] = events["announce_date"]
-    events.to_parquet(out / "published_quarters.parquet", index=False)
-    if qf.same_cells(pd.read_parquet(out / "fin_features.parquet"), daily, qf.FIGURES):
-        raise SystemExit("the file on disk is not the file that was checked")
     raw = {p.name: {"sha256": sha256(p)} | (
         {k: json.loads(gzip.decompress(p.read_bytes()))[k] for k in ("endpoint", "filter", "retrieved_at")}
         if p.suffix == ".gz" else {"endpoint": COMMUNITY_URL}) for p in sorted(RAW.glob("*.*")) if p.is_file()}
+    write(out, daily, events, {
+        "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md",
+        "differs_from_the_first_file": KNOWN_DIFFERENCES, "rules": rules, "coverage": coverage(daily),
+        "inputs": {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
+            "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))},
+        "quarterly_files": {"folder": str(QUARTERLY), "sha256_of_sha256s": hashlib.sha256(
+            "".join(sha256(p) for p in sorted(QUARTERLY.glob("*.parquet"))).encode()).hexdigest()},
+        "raw": raw})
+    return 0
+
+
+def write(out: Path, daily: pd.DataFrame, events: pd.DataFrame, more: dict) -> None:
+    out.mkdir(parents=True)
+    daily.to_parquet(out / "fin_features.parquet", index=False)
+    events.assign(available_at=events["announce_date"]).to_parquet(out / "published_quarters.parquet", index=False)
+    if qf.same_cells(pd.read_parquet(out / "fin_features.parquet"), daily, qf.FIGURES):
+        raise SystemExit("the file on disk is not the file that was checked")
     manifest = {"dataset": "s4_quality_features", "built_at": utc_now(), "rows": len(daily),
                 "names": int(daily["symbol"].nunique()),
                 "range": [str(daily["trade_date"].min().date()), str(daily["trade_date"].max().date())],
-                "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md",
-                "differs_from_the_first_file": KNOWN_DIFFERENCES,
-                "units": "percent, year to date", "quality_status": "OK", "rules": rules, "coverage": coverage(daily),
+                "units": "percent, year to date", "quality_status": "OK", **more,
                 "files": {p.name: sha256(p) for p in sorted(out.glob("*.parquet"))},
-                "inputs": {str(p): sha256(p) for p in (
-                    FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
-                        "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))},
-                "quarterly_files": {"folder": str(QUARTERLY), "sha256_of_sha256s": hashlib.sha256(
-                    "".join(sha256(p) for p in sorted(QUARTERLY.glob("*.parquet"))).encode()).hexdigest()},
-                "raw": raw,
                 "code": {p.name: sha256(p) for p in (Path(__file__).resolve(), Path(qf.__file__).resolve())}}
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
-    print(json.dumps({k: manifest[k] for k in ("rows", "names", "range", "coverage", "files")}, indent=1))
+    print(json.dumps({k: manifest[k] for k in ("rows", "names", "range", "files")}, indent=1))
+
+
+def notices(symbol: str, org: str, first: pd.Timestamp, last: pd.Timestamp) -> dict[str, str]:
+    """Id and title of every notice of a company from one day to another. Raises unless all that are declared arrive."""
+    import requests
+
+    found: dict[str, str] = {}
+    declared, page = None, 0
+    while declared is None or len(found) < declared:
+        page += 1
+        time.sleep(SECONDS_BETWEEN_FILINGS)
+        answer = requests.post(CNINFO_QUERY, timeout=40, headers={"User-Agent": "Mozilla/5.0"}, data={
+            "pageNum": page, "pageSize": 30, "column": "sse" if symbol.endswith("SH") else "szse", "tabName": "fulltext",
+            "stock": f"{symbol[:6]},{org}", "seDate": f"{first.date()}~{last.date()}", "isHLtitle": "false"})
+        answer.raise_for_status()
+        body = answer.json()
+        rows = body["announcements"] or []
+        if declared not in (None, body["totalAnnouncement"]) or (not rows and body["totalAnnouncement"]):
+            raise ValueError(f"{body['totalAnnouncement']} notices declared, {len(found)} received")
+        declared = body["totalAnnouncement"]
+        found |= {str(row["announcementId"]): row["announcementTitle"] for row in rows}
+    return found
+
+
+def ask_all(companies: pd.DataFrame, day: pd.Timestamp, folder: Path) -> dict[str, dict]:
+    """Per company its notices since the report index was taken; ``error`` when that is not known.
+
+    ``companies``: symbol, orgId and the last report we know of. Answers are kept in ``folder``, which belongs to
+    ``day``; a run that broke off asks only for the rest. An empty answer counts when the same query, begun on the
+    day of the known report, shows that report.
+    """
+    answers, failed = {}, 0
+    for company in companies.itertuples(index=False):
+        path = folder / f"{company.symbol}.json"
+        if not path.exists():
+            try:
+                found = notices(company.symbol, company.orgId, INDEX_DAY, day)
+                if not found and company.announcementId not in notices(company.symbol, company.orgId, company.ann_date, day):
+                    raise ValueError(f"no notice, and the known one {company.announcementId} does not show either")
+            except Exception as error:  # noqa: BLE001 - whatever it was, the answer is not known
+                answers[company.symbol] = {"error": f"{type(error).__name__}: {error}"}
+                failed += 1
+                if failed == 5:
+                    raise SystemExit(f"five queries in a row failed, the last with {error}; nothing is written") from error
+                continue
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps({"retrieved_at": utc_now(), "notices": found}, ensure_ascii=False))
+            part.rename(path)
+        failed = 0
+        answers[company.symbol] = json.loads(path.read_text())
+        if len(answers) % 200 == 0:
+            print(f"{utc_now()} {len(answers)} of {len(companies)} companies", flush=True)
+    return answers
+
+
+def changed_rows(before: pd.DataFrame, now: pd.DataFrame, names: list[str]) -> dict[str, str]:
+    """Per name what is no longer the same in a table of Eastmoney; any column counts."""
+    old, new = (rows[rows["SECUCODE"].isin(names)].set_index("SECUCODE") for rows in (before, now))
+    out = {}
+    for symbol in sorted(set(old.index) | set(new.index)):
+        if symbol not in old.index or symbol not in new.index:
+            out[symbol] = "new row" if symbol in new.index else "row gone"
+            continue
+        x, y = old.loc[symbol], new.loc[symbol]
+        if parts := [f"{c} {x[c]} -> {y[c]}" for c in old.columns if x[c] != y[c] and not (pd.isna(x[c]) and pd.isna(y[c]))]:
+            out[symbol] = "; ".join(parts)
+    return out
+
+
+def look(day: pd.Timestamp) -> pd.DataFrame:
+    """All that may change a figure since the report index was taken: symbol, reference, what."""
+    folder = RAW / "renewal" / str(day.date())
+    (folder / "notices").mkdir(parents=True, exist_ok=True)
+    names = sorted(pd.read_parquet(FROZEN, columns=["symbol"])["symbol"].unique())
+    known = pd.read_parquet(FILED / "periodic_reports.parquet", columns=["symbol", "orgId", "announcementId", "ann_date"])
+    known = known[known["symbol"].isin(names)].sort_values("ann_date").drop_duplicates("symbol", keep="last")
+    if set(known["symbol"]) != set(names):
+        raise SystemExit("not every name has a known report")
+    rows = []
+    for symbol, answer in ask_all(known.astype({"announcementId": str}).sort_values("symbol"), day, folder / "notices").items():
+        if "error" in answer:
+            rows.append((symbol, "query", answer["error"]))
+        rows += [(symbol, number, title) for number, title in answer.get("notices", {}).items() if TOUCHES_A_REPORT.search(title)]
+    tables = [table for table in wanted_tables() if table[2] in RENEWED_QUARTERS]
+    fetch_tables(tables, folder)
+    for report, _, quarter in tables:
+        for symbol, what in changed_rows(_raw(report, quarter), _raw(report, quarter, folder), names).items():
+            rows.append((symbol, f"{report}_{quarter}_{hashlib.sha256(what.encode()).hexdigest()[:8]}", what))
+    return pd.DataFrame(rows, columns=["symbol", "reference", "what"])
+
+
+def carry_on(base: Path, sessions: pd.DataFrame, corrections: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The daily file of ``base`` with every later session, and the published quarters with ``corrections``."""
+    before, events = (pd.read_parquet(base / f"{name}.parquet") for name in ("fin_features", "published_quarters"))
+    last = before["trade_date"].max()
+    if len(corrections):
+        keys = ["symbol", "period_end", "announce_date"]
+        new = corrections[~pd.MultiIndex.from_frame(corrections[keys]).isin(pd.MultiIndex.from_frame(events[keys]))]
+        if (new["announce_date"] <= last).any():
+            raise SystemExit(f"a correction counts from a day that the file already holds: {new[keys].to_dict('records')}")
+        events = pd.concat([events, new], ignore_index=True)
+    daily = qf.extend(before, sessions, events)
+    due = sessions[(sessions["trade_date"] > last) & sessions["symbol"].isin(before["symbol"])]
+    if due.empty:
+        raise SystemExit(f"no session after {last.date()}")
+    if (qf.same_cells(daily[daily["trade_date"] <= last].reset_index(drop=True), before, qf.FIGURES)
+            or daily.duplicated(["symbol", "trade_date"]).any() or len(daily) != len(before) + len(due)):
+        raise SystemExit("an old row changed, or a new session has not exactly one row per name")
+    return daily, events
+
+
+def renew(base: Path, out: Path, day: pd.Timestamp) -> int:
+    if out.exists():
+        raise SystemExit(f"{out} exists; a build never overwrites")
+    sessions = pd.read_parquet(PANEL, columns=["symbol", "trade_date"]).drop_duplicates()
+    if sessions["trade_date"].max() >= day:
+        raise SystemExit("the panel holds the day of the queries itself: a notice may still come")
+    found = look(day)
+    dealt = pd.read_csv(NOTICES, dtype={"reference": str}, parse_dates=["period_end", "announce_date"])
+    known = pd.MultiIndex.from_frame(found[["symbol", "reference"]]).isin(pd.MultiIndex.from_frame(dealt[["symbol", "reference"]]))
+    still_open = found[~known | (found["reference"] == "query")]
+    if len(still_open):
+        print(still_open.to_csv(index=False))
+        print(f"STOPPED: {len(still_open)} points; nothing is written")
+        return 3
+    read = dealt[dealt["period_end"].notna()]
+    corrections = pd.concat([read[["symbol", "period_end", "announce_date"]], qf.figures(read[list(qf.AMOUNTS)])], axis=1)
+    daily, events = carry_on(base, sessions, corrections.assign(origin="correction, filing"))
+    write(out, daily, events, {
+        "renewed_from": {"folder": str(base), "fin_features.parquet": sha256(base / "fin_features.parquet")},
+        "looked_on": str(day.date()), "hits_dealt_with": len(found), "coverage": coverage(daily),
+        "inputs": {str(p): sha256(p) for p in (PANEL, NOTICES)}})
     return 0
 
 
@@ -470,10 +623,16 @@ def main() -> int:
     sub.choices["filings"].add_argument("--also", nargs="*", default=[], help="further names whose June report is read")
     sub.add_parser("check")
     sub.add_parser("build").add_argument("--out", type=Path, required=True)
+    again = sub.add_parser("renew")
+    for name in ("--base", "--out"):
+        again.add_argument(name, type=Path, required=True)
+    again.add_argument("--allow-network", action="store_true")
     args = ap.parse_args()
-    if args.command in ("fetch", "filings"):
+    if args.command in ("fetch", "filings", "renew"):
         if not args.allow_network:
             ap.error(f"{args.command} reads the network; pass --allow-network")
+        if args.command == "renew":
+            return renew(args.base, args.out, pd.Timestamp.now(tz="Asia/Shanghai").tz_localize(None).normalize())
         return fetch() if args.command == "fetch" else filings(load(), args.which, args.also)
     if args.command == "build":
         return build(args.out)
