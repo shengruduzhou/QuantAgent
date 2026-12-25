@@ -61,11 +61,12 @@ READS_AVERAGE_PRICE = {
         81, 83, 84, 86, 94, 96, 98)),
     "gtja191": ("gtja008", "gtja012", "gtja013", "gtja016", "gtja036"),
 }
-#: alpha094 names volume too, but only in the sign of a rank, which is always 1.
+#: Volume does not change the values of alpha094, but decides where it is missing.
 READS_VOLUME = {
     "alpha101": tuple(f"alpha{i:03d}" for i in (
         2, 3, 6, 7, 11, 12, 13, 14, 15, 16, 17, 21, 22, 25, 26, 27, 28, 29, 30, 31, 35, 36, 39, 40, 43, 44, 45, 47,
-        50, 52, 55, 60, 61, 62, 64, 65, 68, 70, 71, 72, 74, 75, 77, 78, 81, 83, 85, 86, 88, 92, 95, 96, 98, 99)),
+        50, 52, 55, 60, 61, 62, 64, 65, 68, 70, 71, 72, 74, 75, 77, 78, 81, 83, 85, 86, 88, 92, 94, 95, 96, 98,
+        99)),
     "gtja191": tuple(f"gtja{i:03d}" for i in (
         1, 5, 9, 11, 16, 25, 29, 32, 36, 40, 42, 60, 62, 97, 100, 102, 111, 150, 168, 191)),
 }

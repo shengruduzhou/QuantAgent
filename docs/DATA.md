@@ -141,7 +141,8 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
 
 **旧因子文件的均价与成交量有误**（`runtime/data/gold/full_universe/factors_alpha101.parquet`、`factors_gtja191.parquet`，2026-08-19 起）：两库用未复权的成交额除以成交量得到均价，再与复权价格相比，
-得到的大半是复权历史，不是当天的交易；成交量在送转除权日也会跳变。没有用到未来数据。读均价的有 36 个（alpha101 31 个、gtja191 5 个），读成交量的有 74 个，名单见 r33 的 `price_factor_build_report.json`。
+得到的大半是复权历史，不是当天的交易；成交量在送转除权日也会跳变。没有用到未来数据。读均价的有 36 个（alpha101 31 个、gtja191 5 个），读成交量的有 75 个（alpha101 55 个、gtja191 20 个），
+名单见 r33 的 `price_factor_build_report.json`；该文件漏了 alpha094（成交量决定它在哪里缺失），更正见同目录的 `price_factor_build_report.note_20261226.json`。
 用过旧文件的结果：E1_ECON_C32（158 个特征中 36 个读均价）、因子实验室的 82 个读数（最多 31 个读均价）、两个因子族的第一次筛选（2026-08-20）。这些裁决照旧成立，但只说明当时存下的特征；
 更正后的因子是新因子，每次读数都算新的试验。
 

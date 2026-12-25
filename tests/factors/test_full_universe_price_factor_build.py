@@ -118,6 +118,8 @@ def panel():
         high, low = close * (1 + rng.uniform(0, 0.02, len(days))), close * (1 - rng.uniform(0, 0.02, len(days)))
         volume = rng.uniform(1e5, 1e6, len(days))
         factor = 1.0 + i + np.arange(len(days)) // 21  # one step a month
+        if i == 0:  # as traded, its mean volume rises every day: alpha094 then has no value
+            volume = 0.9e6 + volume / 5
         average = low + (high - low) * rng.uniform(0, 1, len(days))
         frames.append(pd.DataFrame({
             "symbol": f"60{i:04d}.SH", "trade_date": days, "open": low + (high - low) * rng.uniform(0, 1, len(days)),
