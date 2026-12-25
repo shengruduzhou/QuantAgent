@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""The figures behind S4's quality component, carried on past 2026-05-15 (ledger D-F9).
+
+  fetch --allow-network   source A at its pinned revision and Eastmoney's statements, kept as served; two extracts
+                          of files already here: opening equity as first reported, other equity instruments
+  filings needed|sample --allow-network
+                          read the filings a rule asks for (sources differ, opening equity not proven), then those of
+                          the two samples; adds the amounts to the table of readings
+  check                   every registered rule with its number; exit 3 when one fails
+  build --out NEW_FOLDER  runs the check, then writes the daily file with its manifest
+
+Sina's statements and cninfo's report index are read from ``runtime/data/u0/fundamentals``; figures read from the
+filings themselves from ``configs/s4_quality_filings.csv``.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import sqlite3
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from quantagent.data.ashare import quality_features as qf
+from quantagent.data.ashare.datacenter import ENDPOINT, MAX_PAGE_BYTES, fetch_rows
+from quantagent.data.ashare.http import HttpClient, utc_now
+from quantagent.data.ashare.quality_filings import full_reports, pdf_text, read_statements
+
+REPO = Path(__file__).resolve().parents[1]
+DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
+RAW = DATA / "u0/quality/_raw"
+FROZEN = DATA / "v7/gold/training_dataset/tickflow_fin_features.parquet"
+QUARTERLY = DATA / "v7/silver/tickflow_fin_quarterly"
+PANEL = DATA / "v7/silver/market_panel/market_panel.parquet"
+FILED = DATA / "u0/fundamentals/v4_20261224"
+SCORES = DATA.parent / "paper/fresh_blind/daily/sleeve_scores.parquet"
+READINGS = REPO / "configs/s4_quality_filings.csv"
+
+COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
+COMMUNITY_URL = ("https://huggingface.co/datasets/CryUshio/ashare-market-base/resolve/"
+                 f"{COMMUNITY_REVISION}/base/fundamentals.parquet")
+COMMUNITY_SHA256 = "261a3b748c8389afa280300fb77cae6b336c96cace57a7fb5e32b0516c18ca64"
+#: reports of companies already delisted: published on NEEQ under a new code, not on cninfo. Copies of the issuer's
+#: document in Eastmoney's archive: announcement id and day
+AFTER_DELISTING = {("002808", "2026-06-30"): ("AN202608281828643133", "2026-08-28"),        # now 400303
+                   ("002231", "2026-06-30"): ("AN202608311828805397", "2026-08-31"),        # now 400288
+                   ("300344", "2026-06-30"): ("AN202608281828633850", "2026-08-28"),        # now 400291
+                   ("600355", "2026-06-30"): ("AN202608311828805378", "2026-08-31")}        # now 400292
+KNOWN_DIFFERENCES = [
+    "Where a report and a restated older quarter came on one day the first program sometimes kept the older quarter "
+    "(5.5 % of its rows); after 2026-05-15 the newest quarter always counts.",
+    "The first vendor added a restated quarter as a later row; the quarters from 2026-06-30 have one row per name, "
+    "a corrected one counts from its correction."]
+OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
+SECONDS_BETWEEN_REQUESTS = 1.5
+KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
+INCOME = ("RPT_F10_FINANCE_GINCOME", (*KEYS, "OPERATE_INCOME", "OPERATE_COST", "NETPROFIT", "PARENT_NETPROFIT"))
+#: one balance table each for ordinary companies, banks, brokers and insurers
+BALANCES = tuple((f"RPT_F10_FINANCE_{kind}BALANCE", (*KEYS, "TOTAL_PARENT_EQUITY")) for kind in "GBSI")
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def wanted_tables() -> list[tuple[str, tuple[str, ...], str]]:
+    quarters = [str(q.date()) for q in (*qf.KNOWN_QUARTERS, *qf.NEW_QUARTERS)]
+    return ([(*INCOME, q) for q in quarters]
+            + [(*table, q) for q in ["2024-12-31", *quarters] for table in BALANCES])
+
+
+class SlowClient(HttpClient):
+    def get_json(self, *args, **kwargs):
+        time.sleep(SECONDS_BETWEEN_REQUESTS)
+        return super().get_json(*args, **kwargs)
+
+
+def fetch() -> int:
+    RAW.mkdir(parents=True, exist_ok=True)
+    table = RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"
+    if not table.exists():
+        import requests
+        content = requests.get(COMMUNITY_URL, timeout=300).content
+        if hashlib.sha256(content).hexdigest() != COMMUNITY_SHA256:
+            raise SystemExit("source A is not the file that was registered")
+        table.write_bytes(content)
+    extracts()
+    client = SlowClient(timeout=60, max_bytes=MAX_PAGE_BYTES)
+    for report, columns, quarter in wanted_tables():
+        path = RAW / f"{report}_{quarter}.json.gz"
+        if path.exists():
+            continue
+        where = f"(REPORT_DATE='{quarter}')(SECURITY_TYPE_CODE=\"058001001\")"       # A shares
+        rows = fetch_rows(client, report, columns, where, ("SECUCODE",))
+        payload = {"endpoint": ENDPOINT, "report": report, "filter": where, "retrieved_at": utc_now(), "rows": rows}
+        part = path.with_suffix(".part")
+        part.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False).encode(), 6, mtime=0))
+        part.rename(path)
+        print(f"{utc_now()} {path.name}: {len(rows)} rows", flush=True)
+    return 0
+
+
+def _read_filing(path: Path) -> dict:
+    return read_statements(pdf_text(path.read_bytes()))
+
+
+def extracts() -> None:
+    """Two small tables from files of ``runtime/data/u0/fundamentals`` that are too large or still growing."""
+    names = sorted(pd.read_parquet(FROZEN, columns=["symbol"])["symbol"].unique())
+    first = RAW / "first_annual_equity_2025.parquet"
+    if not first.exists():
+        reports = pd.read_parquet(FILED / "periodic_reports.parquet", columns=["symbol", "report_period", "announcementId"])
+        store = sqlite3.connect(f"file:{FILED.parent / '_raw/filings.sqlite'}?mode=ro", uri=True)
+        rows = []
+        for symbol, number in reports[(reports["report_period"] == "2025-12-31") & reports["symbol"].isin(names)][
+                ["symbol", "announcementId"]].astype(str).itertuples(index=False):
+            digest, parsed = store.execute("SELECT sha256, parsed FROM filings WHERE announcement_id = ?", (number,)).fetchone()
+            cell = json.loads(parsed or "{}").get("equity_parent") or {}
+            rows.append((symbol, number, digest, cell.get("blind")))
+        store.close()
+        pd.DataFrame(rows, columns=["symbol", "announcement_id", "sha256", "equity"]).astype(
+            {"equity": float}).to_parquet(first, index=False)
+    other = RAW / "other_equity_sina.parquet"
+    if not other.exists():
+        rows = []
+        for symbol in names:
+            reports = json.loads(gzip.decompress((FILED.parent / f"_raw/sina/balance/{symbol}.json.gz").read_bytes()))["report_list"]
+            for day in ("20251231", "20260630", "20260930"):
+                if day in reports:
+                    amounts = {code: value for code, _, value in reports[day]["data"]}
+                    rows.append((symbol, pd.Timestamp(day), float(amounts.get(OTHER_EQUITY) or 0)))
+        pd.DataFrame(rows, columns=["symbol", "period_end", "amount"]).to_parquet(other, index=False)
+
+
+def _read_filing(path: Path) -> dict:
+    return read_statements(pdf_text(path.read_bytes()))
+
+
+def compare(data: dict) -> tuple[dict, pd.Index]:
+    """The sources side by side per quarter, and the names whose opening equity of June is not proven (R3b)."""
+    other = data["other_equity"].set_index(["period_end", "symbol"])["amount"]
+    tables = {quarter: qf.three_way(data["names"], quarter, data["a"], data["b"], data["s"], None if quarter not in qf.NEW_QUARTERS
+                                    else pd.DataFrame({"begin": other[pd.Timestamp("2025-12-31")], "end": other[quarter]}))
+              for quarter in (*qf.COMPARED_QUARTERS, *qf.NEW_QUARTERS)}
+    march = data["quarterly"][data["quarterly"]["period_end"] == qf.SAME_VERSION_QUARTER].sort_values("announce_date", kind="stable")
+    return tables, qf.unproven_openings(tables[qf.JUNE], tables[qf.SAME_VERSION_QUARTER], data["first_annual"],
+                                        march.drop_duplicates("symbol").set_index("symbol")["roe"])
+
+
+def samples(data: dict, tables: dict, openings: pd.Index) -> dict:
+    read = data["readings"][~data["readings"]["why"].str.startswith("sample 20261231")]
+    return qf.draw_samples({q: tables[q] for q in qf.NEW_QUARTERS}, set(zip(read["symbol"], read["period_end"])), set(openings))
+
+
+def filings(data: dict, which: str, also: list[str]) -> int:
+    """Read the first version of each filing that a rule asks for. A row that is there is never replaced."""
+    import requests
+
+    tables, openings = compare(data)
+    wanted: dict[tuple[str, pd.Timestamp], str] = {}
+    if which == "needed":
+        for quarter in qf.NEW_QUARTERS:
+            t = tables[quarter][tables[quarter][["has_a", "has_b", "has_s"]].any(axis=1)]
+            differ = t.index[~t[[f"agreed_{f}" for f in qf.FIGURES]].all(axis=1)]
+            wanted.update({(s, quarter): "sources differ" for s in differ})
+        wanted.update({(s, qf.JUNE): "opening equity" for s in openings if (s, qf.JUNE) not in wanted})
+        wanted.update({(s, qf.JUNE): "opening equity, not required" for s in also})
+    else:
+        wanted = {(s, q): f"sample 20261231 {group}" for group, drawn in samples(data, tables, openings).items()
+                  for q, symbols in drawn.items() for s in symbols}
+    table = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame()
+    known = set(zip(table["symbol"], pd.to_datetime(table["period_end"]))) if len(table) else set()
+    addresses = {key: (number, "http://static.cninfo.com.cn/" + address)
+                 for key, (number, address) in full_reports(FILED.parent / "_raw/announcements").items()}
+    addresses |= {key: (number, f"https://pdf.dfcfw.com/pdf/H2_{number}_1.pdf") for key, (number, _) in AFTER_DELISTING.items()}
+    folder, jobs = RAW / "filings", []
+    folder.mkdir(parents=True, exist_ok=True)
+    print(f"{len(wanted)} filings wanted, {len(set(wanted) - known)} not read yet", flush=True)
+    for (symbol, quarter), why in sorted(wanted.items()):
+        if (symbol, quarter) in known:
+            continue
+        if (symbol[:6], str(quarter.date())) not in addresses:
+            print(f"NOT READ {symbol} {quarter.date()} ({why}): no complete report in the index")
+            continue
+        number, address = addresses[symbol[:6], str(quarter.date())]
+        path = folder / f"{number}.pdf"
+        if not path.exists():
+            time.sleep(1.0)
+            answer = requests.get(address, timeout=90)
+            answer.raise_for_status()
+            if not answer.content.startswith(b"%PDF-"):
+                raise SystemExit(f"{address} is not a PDF")
+            path.write_bytes(answer.content)
+        jobs.append((symbol, quarter, why, number, path))
+    print(f"{utc_now()} {len(jobs)} filings on disk", flush=True)
+    rows = []
+    with ProcessPoolExecutor(6) as pool:
+        for (symbol, quarter, why, number, path), found in zip(jobs, pool.map(_read_filing, [j[-1] for j in jobs])):
+            # a bank or broker prints no cost of sales; that it is not merely unread is seen by eye
+            if missing := [name for name in qf.AMOUNTS if name not in found]:
+                print(f"NOT READ {symbol} {quarter.date()} ({why}) {number}: {', '.join(missing)}", flush=True)
+                continue
+            rows.append({"symbol": symbol, "period_end": str(quarter.date()), "why": why, "announcement_id": number,
+                         "sha256": sha256(path), **found, "read_by": "program",
+                         "filed": AFTER_DELISTING.get((symbol[:6], str(quarter.date())), ("", ""))[1]})
+    if rows:
+        pd.concat([table, pd.DataFrame(rows)]).reindex(columns=[
+            "symbol", "period_end", "why", "announcement_id", "sha256", *qf.AMOUNTS, "read_by", "filed"]).sort_values(
+            ["period_end", "symbol"]).to_csv(READINGS, index=False)
+    print(f"{len(rows)} read")
+    return 0
+
+
+def _raw(report: str, quarter: str) -> pd.DataFrame:
+    payload = json.loads(gzip.decompress((RAW / f"{report}_{quarter}.json.gz").read_bytes()))
+    return pd.DataFrame(payload["rows"], dtype=object)
+
+
+def load() -> dict:
+    """Every input, on the names of the frozen file."""
+    frozen = pd.read_parquet(FROZEN, columns=["symbol", "trade_date", *qf.FIGURES])
+    names = sorted(frozen["symbol"].unique())
+    tables = [(report, quarter) for report, _, quarter in wanted_tables()]
+    income = pd.concat([_raw(r, q) for r, q in tables if r == INCOME[0]], ignore_index=True)
+    balance = pd.concat([_raw(r, q) for r, q in tables if r != INCOME[0]], ignore_index=True)
+    reports = pd.read_parquet(FILED / "periodic_reports.parquet",
+                              columns=["symbol", "report_period", "ann_date", "first_revised_version_date"])
+    readings = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame(
+        columns=["symbol", "period_end", "why", "filed", *qf.AMOUNTS])
+    readings["period_end"], readings["filed"] = pd.to_datetime(readings["period_end"]), pd.to_datetime(readings["filed"])
+    readings = pd.concat([readings, qf.figures(readings[list(qf.AMOUNTS)])], axis=1)
+    sessions = pd.read_parquet(PANEL, columns=["symbol", "trade_date"], filters=[("trade_date", ">", qf.LAST_FROZEN)])
+    sina = [pd.read_parquet(FILED / f"vendor_{kind}_latest_vintage.parquet") for kind in ("income", "balance")]
+    sina = [t[t["symbol"].isin(names) & (t["report_period"] >= "2024-12-31")] for t in sina]
+
+    def ours(rows: pd.DataFrame) -> pd.DataFrame:
+        return rows[rows["symbol"].isin(names)]
+
+    b = ours(qf.eastmoney_quarters(income[income["SECUCODE"].isin(names)], balance[balance["SECUCODE"].isin(names)]))
+    return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
+            "a": ours(qf.community_quarters(pd.read_parquet(RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"))),
+            "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
+            "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
+            "other_equity": pd.read_parquet(RAW / "other_equity_sina.parquet"),
+            "filed": ours(reports.rename(columns={"ann_date": "filed", "first_revised_version_date": "revised"})),
+            "sessions": sessions[sessions["symbol"].isin(names)].drop_duplicates().reset_index(drop=True)}
+
+
+def _of_quarter(rows: pd.DataFrame, quarter: pd.Timestamp, column: str = "period_end") -> pd.DataFrame:
+    return rows[rows[column] == quarter].drop_duplicates("symbol").set_index("symbol")
+
+
+def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+    """(verdict per rule, the published quarters, the daily file)."""
+    names, quarterly = data["names"], data["quarterly"]
+    a, b, s, filed, readings = (data[k] for k in ("a", "b", "s", "filed", "readings"))
+    rules: dict[str, dict] = {}
+
+    def rule(name: str, passed: bool, **numbers) -> None:
+        rules[name] = {"passed": bool(passed), **numbers}
+
+    # R1: the definitions, on quarters we have ourselves
+    first = quarterly.sort_values("announce_date", kind="stable").drop_duplicates(["symbol", "period_end"])
+    last = quarterly.sort_values("announce_date", kind="stable").drop_duplicates(["symbol", "period_end"], keep="last")
+    cells = {}
+    for quarter in qf.KNOWN_QUARTERS:
+        known = _of_quarter(first, quarter)
+        latest = _of_quarter(last, quarter).reindex(known.index)
+        rows = {tag: _of_quarter(source, quarter).reindex(known.index) for tag, source in (("a", a), ("b", b), ("s", s))}
+        # 2025-12-31 was printed again by every later report, which is no other version: all names are compared
+        same_version = (rows["b"]["version"] <= latest["announce_date"]) | (quarter == qf.COMPARED_QUARTERS[0])
+        for f in qf.FIGURES:
+            cells[f"a {quarter.date()} {f}"] = qf.agreement(known[f], rows["a"][f])
+            for tag in ("b", "s"):
+                cell = qf.agreement(latest[f][same_version], rows[tag][f][same_version])
+                cells[f"{tag} {quarter.date()} {f}"] = cell | {"same_version": int(same_version.sum())}
+    decisive = [c for k, c in cells.items() if k[0] == "a" or any(str(q.date()) in k for q in qf.COMPARED_QUARTERS)]
+    enough = all(c.get("same_version", len(names)) >= qf.MIN_SAME_VERSION * len(names) for c in decisive)
+    rule("R1", enough and all(c["within"] >= qf.MIN_WITHIN and c["rank_correlation"] >= qf.MIN_RANK_CORRELATION
+                              for c in decisive), cells=cells)
+
+    # R2 and R3: the new quarters
+    tables, openings = compare(data)
+    cells, days = {}, {}
+    for quarter in qf.NEW_QUARTERS:
+        t = tables[quarter]
+        for f in qf.FIGURES:
+            for tag in ("a", "s"):
+                cells[f"{tag}-b {quarter.date()} {f}"] = qf.agreement(t[f"{f}_{tag}"], t[f"{f}_b"], t[f"empty_{f}"]) | {
+                    "empty_by_definition": int(t[f"empty_{f}"].sum())}
+        t = t.join(_of_quarter(filed, quarter, "report_period")[["filed"]])
+        t = t[t["has_a"] | t["has_b"]]
+        listed = t[t["filed"].notna()]
+        days[str(quarter.date())] = {"names": len(t), "a_equals_b": float((t["notice_a"] == t["notice_b"]).mean()),
+                                     "indexed": len(listed), "b_equals_cninfo": float((listed["notice_b"] == listed["filed"]).mean())}
+    rule("R2", all(c["within"] >= qf.MIN_WITHIN for c in cells.values()), cells=cells,
+         only_by_the_second_definition={str(q.date()): int((tables[q]["second_only"] & tables[q]["agreed_roe"]).sum())
+                                        for q in qf.NEW_QUARTERS})
+
+    # the accepted quarters
+    accepted = {}
+    for quarter, t in tables.items():
+        dates = _of_quarter(filed, quarter, "report_period")[["filed", "revised"]]
+        accepted[quarter] = qf.accept(t, quarter, dates, _of_quarter(readings, quarter)[[*qf.FIGURES, "equity_begin"]],
+                                      openings if quarter == qf.JUNE else pd.Index([]))
+    events, late = [quarterly[["symbol", "period_end", "announce_date", *qf.FIGURES]].assign(origin="closed vendor")], []
+    for quarter in qf.COMPARED_QUARTERS:
+        rows, own = accepted[quarter], _of_quarter(last, quarter)
+        rows = rows.join(own[["announce_date", *qf.FIGURES]].add_suffix("_own"), on="symbol")
+        differs = ~pd.concat([qf.close(rows[f], rows[f"{f}_own"]) | (rows[f].isna() & rows[f"{f}_own"].isna())
+                              for f in qf.FIGURES], axis=1).all(axis=1)
+        missing = rows["announce_date_own"].isna()
+        later = ~missing & (rows["version"] > rows["announce_date_own"]) & differs & (quarter == qf.KNOWN_QUARTERS[-1])
+        rows.loc[later, "announce_date"] = rows["version"]
+        late.append(rows[missing | later])
+    events += [r[["symbol", "period_end", "announce_date", *qf.FIGURES, "origin"]] for r in
+               (*late, *(accepted[q] for q in qf.NEW_QUARTERS))]
+    events = pd.concat(events, ignore_index=True)
+
+    new = pd.concat([accepted[q] for q in qf.NEW_QUARTERS], ignore_index=True)
+    held = new.merge(filed.rename(columns={"report_period": "period_end"}), on=["symbol", "period_end"], how="left")
+    too_early = int((held["announce_date"] < held["filed"]).sum())
+    own = readings.set_index(["symbol", "period_end"])
+    absent, unconfirmed = [], []
+    for quarter in qf.NEW_QUARTERS:
+        rows = accepted[quarter].set_index("symbol")
+        for symbol in rows.index[~rows["indexed"]]:
+            t, seen = tables[quarter].loc[symbol], (symbol, quarter) in own.index
+            day = own.at[(symbol, quarter), "filed"] if seen else pd.NaT
+            # without A the filing itself must give the day; otherwise its figures stay empty
+            if not t["has_a"] and day != t["notice_b"] and rows.loc[symbol, list(qf.FIGURES)].notna().any():
+                unconfirmed.append(symbol)
+            absent.append({"name": symbol, "quarter": str(quarter.date()), "counts_from": str(rows.at[symbol, "announce_date"].date()),
+                           "by": "A = B = S" if t["has_a"] else "filing" if pd.notna(day) else "B = S, figures empty"})
+    rule("R3", too_early == 0 and not unconfirmed
+         and all(min(d["a_equals_b"], d["b_equals_cninfo"]) >= qf.MIN_SAME_DAY for d in days.values()),
+         days=days, too_early=too_early, not_in_cninfo_index=absent, unconfirmed=unconfirmed,
+         counted_from_later_than_the_first_report={
+             str(q.date()): {s: str(day.date()) for s, day in held[(held["period_end"] == q) & (held["announce_date"] > held["filed"])][
+                 ["symbol", "announce_date"]].itertuples(index=False)} for q in qf.NEW_QUARTERS})
+
+    june, before = tables[qf.JUNE], accepted[qf.JUNE].set_index("symbol")
+    openings_read = [{"name": s, "equity_b": float(june.at[s, "equity_begin_b"]),
+                      "equity_filing": float(own.at[(s, qf.JUNE), "equity_begin"]) if (s, qf.JUNE) in own.index else None,
+                      "roe_b": june.at[s, "roe_b"], "roe_taken": before.at[s, "roe"]} for s in openings]
+    rule("R3b", all(x["equity_filing"] is not None or pd.isna(x["roe_taken"]) for x in openings_read),
+         names=len(openings_read), unread=[x["name"] for x in openings_read if x["equity_filing"] is None], list=openings_read)
+
+    # R4: the filings of the two samples
+    result = {}
+    for group, drawn in samples(data, tables, openings).items():
+        wrong, read, checked = [], 0, qf.FIGURES if group == "A" else ("roe",)
+        for quarter, symbols in drawn.items():
+            taken = accepted[quarter].set_index("symbol")
+            for symbol in symbols:
+                here = (symbol, quarter) in own.index
+                for f in checked:
+                    x, y = taken.at[symbol, f], own.at[(symbol, quarter), f] if here else np.nan
+                    read += here
+                    if not here or not (abs(x - y) <= qf.TOLERANCE + 1e-9 or (pd.isna(x) and pd.isna(y))):
+                        wrong.append(f"{symbol} {quarter.date()} {f}: taken {x}, filing {y if here else 'not read'}")
+        result[group] = {"names": {str(q.date()): x for q, x in drawn.items()}, "figures": read, "wrong": wrong,
+                         "asked": sum(map(len, drawn.values())) * len(checked)}
+    rule("R4", all(len(x["wrong"]) <= qf.MAX_WRONG for x in result.values())
+         and result["A"]["asked"] == 2 * 3 * qf.SAMPLE and result["B"]["asked"] == 2 * qf.SECOND_SAMPLE, **result)
+
+    # R5 to R8: the daily file
+    frozen = data["frozen"]
+    daily = qf.extend(frozen, data["sessions"], events)
+    past = qf.deadline_shares(frozen, events[events["origin"] == "closed vendor"], 2018, 2025)
+    now = qf.deadline_shares(daily[daily["trade_date"] >= "2026-01-01"], events, 2026, 2026)
+    floor = qf.MIN_TIMELY * past[past["deadline"] >= "2022"]["share"].min()
+    due = now[now["deadline"] >= "2026-08"]
+    rule("R5", len(due) == 2 and (due["share"] >= floor).all(), floor=float(floor),
+         shares={r["deadline"]: round(r["share"], 4) for r in pd.concat([past, now]).to_dict("records")})
+
+    rebuilt = qf.same_cells(qf.as_first_built(frozen, quarterly), frozen, qf.FIGURES)
+    kept = daily[daily["trade_date"] <= qf.LAST_FROZEN].reset_index(drop=True)
+    changed = qf.same_cells(kept, frozen, qf.FIGURES)
+    rule("R6", rebuilt == 0 and changed == 0, rows=len(frozen), cells=len(frozen) * len(qf.FIGURES),
+         rebuilt_differently=rebuilt, changed=changed)
+
+    extra = daily[daily["trade_date"] > qf.LAST_FROZEN]
+    before, after = (rows.set_index("symbol") for rows in (kept.drop_duplicates("symbol", keep="last"),
+                                                           extra.drop_duplicates("symbol")))
+    both = before.join(after, how="inner", rsuffix="_new")
+    dated = events.merge(both[["trade_date", "trade_date_new"]], left_on="symbol", right_index=True)
+    announced = set(dated[(dated["announce_date"] > dated["trade_date"])
+                          & (dated["announce_date"] <= dated["trade_date_new"])]["symbol"])
+    quiet = both[~both.index.isin(announced)]
+    jumped = quiet.index[~pd.concat([(quiet[f] == quiet[f"{f}_new"]) | (quiet[f].isna() & quiet[f"{f}_new"].isna())
+                                     for f in qf.FIGURES], axis=1).all(axis=1)]
+    rule("R7", len(jumped) <= qf.MAX_UNEXPLAINED_JUMPS * len(quiet), names=len(quiet), jumped=sorted(jumped))
+
+    whole = extra[["symbol", "trade_date"]].merge(data["sessions"], how="outer", indicator=True)
+    without = {str(q.date()): sorted(set(names) - set(accepted[q]["symbol"])) for q in qf.NEW_QUARTERS}
+    empty = {f"{q.date()} {f}": {"names": int(accepted[q][f].isna().sum()), "by_definition": int(tables[q][f"empty_{f}"].sum()),
+                                 "unread": sorted(accepted[q][accepted[q]["origin"].str.contains(f"{f}: none")]["symbol"])}
+             for q in qf.NEW_QUARTERS for f in qf.FIGURES}
+    rule("R8", (whole["_merge"] == "both").all() and not daily.duplicated(["symbol", "trade_date"]).any(),
+         new_rows=len(extra), names=int(extra["symbol"].nunique()), last_session=str(extra["trade_date"].max().date()),
+         names_without_session=sorted(set(names) - set(extra["symbol"])), without_report=without, empty_figures=empty)
+    return rules, events, daily
+
+
+def coverage(daily: pd.DataFrame) -> dict:
+    """Share of the scored names that have each figure, on the session where it is lowest."""
+    scored = pd.read_parquet(SCORES, columns=["symbol", "trade_date"]).drop_duplicates()
+    scored["trade_date"] = pd.to_datetime(scored["trade_date"])
+    held = scored[scored["trade_date"] > qf.LAST_FROZEN].merge(daily, on=["symbol", "trade_date"], how="left")
+    share = held.groupby("trade_date")[list(qf.FIGURES)].agg(lambda x: x.notna().mean())
+    return {"sessions": len(share)} | {f: {"lowest": round(float(share[f].min()), 4), "on": str(share[f].idxmin().date()),
+                                           "median": round(float(share[f].median()), 4)} for f in qf.FIGURES}
+
+
+def build(out: Path) -> int:
+    if out.exists():
+        raise SystemExit(f"{out} exists; a build never overwrites")
+    rules, events, daily = check(load())
+    failed = [name for name, r in rules.items() if not r["passed"]]
+    if failed:
+        print(json.dumps(rules, ensure_ascii=False, indent=1))
+        print(f"NOT BUILT: {', '.join(failed)}")
+        return 3
+    out.mkdir(parents=True)
+    daily.to_parquet(out / "fin_features.parquet", index=False)
+    events["available_at"] = events["announce_date"]
+    events.to_parquet(out / "published_quarters.parquet", index=False)
+    if qf.same_cells(pd.read_parquet(out / "fin_features.parquet"), daily, qf.FIGURES):
+        raise SystemExit("the file on disk is not the file that was checked")
+    raw = {p.name: {"sha256": sha256(p)} | (
+        {k: json.loads(gzip.decompress(p.read_bytes()))[k] for k in ("endpoint", "filter", "retrieved_at")}
+        if p.suffix == ".gz" else {"endpoint": COMMUNITY_URL}) for p in sorted(RAW.glob("*.*")) if p.is_file()}
+    manifest = {"dataset": "s4_quality_features", "built_at": utc_now(), "rows": len(daily),
+                "names": int(daily["symbol"].nunique()),
+                "range": [str(daily["trade_date"].min().date()), str(daily["trade_date"].max().date())],
+                "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md",
+                "differs_from_the_first_file": KNOWN_DIFFERENCES,
+                "units": "percent, year to date", "quality_status": "OK", "rules": rules, "coverage": coverage(daily),
+                "files": {p.name: sha256(p) for p in sorted(out.glob("*.parquet"))},
+                "inputs": {str(p): sha256(p) for p in (
+                    FROZEN, PANEL, READINGS, *(FILED / f"{n}.parquet" for n in (
+                        "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))},
+                "quarterly_files": {"folder": str(QUARTERLY), "sha256_of_sha256s": hashlib.sha256(
+                    "".join(sha256(p) for p in sorted(QUARTERLY.glob("*.parquet"))).encode()).hexdigest()},
+                "raw": raw,
+                "code": {p.name: sha256(p) for p in (Path(__file__).resolve(), Path(qf.__file__).resolve())}}
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    print(json.dumps({k: manifest[k] for k in ("rows", "names", "range", "coverage", "files")}, indent=1))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    for name in ("fetch", "filings"):
+        sub.add_parser(name).add_argument("--allow-network", action="store_true")
+    sub.choices["filings"].add_argument("which", choices=("needed", "sample"))
+    sub.choices["filings"].add_argument("--also", nargs="*", default=[], help="further names whose June report is read")
+    sub.add_parser("check")
+    sub.add_parser("build").add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    if args.command in ("fetch", "filings"):
+        if not args.allow_network:
+            ap.error(f"{args.command} reads the network; pass --allow-network")
+        return fetch() if args.command == "fetch" else filings(load(), args.which, args.also)
+    if args.command == "build":
+        return build(args.out)
+    rules, _, daily = check(load())
+    print(json.dumps({"rules": rules, "coverage": coverage(daily)}, ensure_ascii=False, indent=1))
+    return 0 if all(r["passed"] for r in rules.values()) else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
