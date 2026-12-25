@@ -7,6 +7,7 @@ would remove exactly the losses.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import numpy as np
@@ -80,7 +81,7 @@ def test_a_requested_horizon_without_a_label_column_is_refused():
 
 
 def _raw_store(root):
-    """A small U0 store: raw bars of every stock, the ST register and the delisting date."""
+    """A small U0 store: every input of the panel builder, one Shanghai stock falling as ST until its delisting."""
     from tests.blinded_panel import ST_FROM
 
     bars = prices(spoil=0, start="2023-06-01", end="2025-12-31")
@@ -108,12 +109,36 @@ def _raw_store(root):
         "symbol": pd.Series(dtype=str), "effective_start": pd.Series(dtype="datetime64[ns]"),
         "effective_end": pd.Series(dtype="datetime64[ns]"),
     }).to_parquet(root / "pit/suspension_intervals.parquet")
+    notices = root / "pit/_st_announcements"
+    evidence = root / "second_source/st35"
+    notices.mkdir()
+    evidence.mkdir(parents=True)
     pd.DataFrame({
-        "symbol": [FALLEN], "effective_start": [ST_FROM], "effective_end": [pd.NaT],
+        "symbol": ["000001.SZ"], "effective_start": [ST_FROM], "effective_end": [pd.NaT],
     }).to_parquet(root / "pit/st_intervals.parquet")
-    (root / "u0_strict_pit_certificate.json").write_text(
-        json.dumps({"pit_field_availability": {"st_intervals": "AVAILABLE"}})
-    )
+    (root / "pit/st_manifest.json").write_text(json.dumps({"exchanges_with_dated_history": ["SZSE"]}))
+    (root / "u0_strict_pit_certificate.json").write_text(json.dumps({"pit_field_availability": {}}))
+    first, last, day = pd.Timestamp("2010-01-04"), pd.Timestamp("2026-12-31"), pd.Timedelta(days=1)
+    spells = [(s, first, ST_FROM - day if s == FALLEN else last, False) for s in symbols]
+    pd.DataFrame([*spells, (FALLEN, ST_FROM, last, True)], columns=["symbol", "start_date", "end_date", "is_st"]
+                 ).assign(evidence_id="fixture").to_parquet(evidence / "st_evidence_sse.parquet")
+    (evidence / "st_evidence_sse.manifest.json").write_text(json.dumps({
+        "accepted": True, "sha256": hashlib.sha256((evidence / "st_evidence_sse.parquet").read_bytes()).hexdigest()}))
+    pd.DataFrame({"code": ["000001"], "change_date": [ST_FROM], "name_before": ["甲"], "name_after": ["*ST甲"]}
+                 ).to_parquet(notices / "szse_name_history_20261225.parquet")
+    pd.DataFrame([{"symbol": "600900.SH", "event": "DELIST_PERIOD", "announcement_id": "1", "title": "退市整理期",
+                   "announcement_date": first, "effective_date": first, "effective_basis": "body:delist_period_start"}]
+                 ).to_parquet(notices / "events.parquet")
+    pd.DataFrame({"symbol": [], "trade_date": pd.DatetimeIndex([]), "classification": []}
+                 ).to_parquet(root / "panel/session_gaps.parquet")
+    pd.DataFrame({"symbol": [], "ex_date": pd.DatetimeIndex([])}).to_parquet(root / "pit/corporate_actions.parquet")
+    bars.head(1)[["symbol", "trade_date", "amount"]].assign(source="second").to_parquet(
+        root / "second_source/measured_turnover.parquet")
+    pd.DataFrame({"symbol": ["600001.SH"], "ex_date": ["2024-06-03"]}).to_csv(
+        root / "second_source/factor_errata.csv", index=False)
+    bars.head(2)[["symbol", "trade_date", "serving_provider", "volume"]].assign(
+        volume_ref=lambda f: f["volume"] + 40, volume_differs=[True, False]).to_parquet(
+        root / "second_source/bar_differences_certified.parquet")
     return root
 
 
@@ -124,7 +149,9 @@ def gold(tmp_path_factory):
     root = tmp_path_factory.mktemp("gold")
     u0 = _raw_store(root / "u0")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("sys.argv", ["x", "--u0-root", str(u0), "--output", str(root / "build"), "--phase", "dataset"])
+        # As the older versions were written: labels of every period, the blinded ones too.
+        patch.setattr(builder, "LAST_LABEL_EXIT", pd.Timestamp("2099-12-31"))
+        patch.setattr("sys.argv", ["x", "--u0-root", str(u0), "--output", str(root / "build")])
         assert builder.main() == 0
     return root
 
