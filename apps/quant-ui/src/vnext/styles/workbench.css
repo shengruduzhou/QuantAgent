@@ -214,3 +214,4 @@
 .vnext-shell .condition-list .ops-state svg { margin-top: 3px; }
 .vnext-shell .condition-list div { min-width: 0; line-height: 1.5; }
 .vnext-shell .condition-list small { display: block; }
+.vnext-shell .condition-list code { white-space: nowrap; }

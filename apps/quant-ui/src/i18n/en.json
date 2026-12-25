@@ -1052,6 +1052,7 @@
  "本机已有的数据": "Data this machine already has",
  "本机没有日行情面板，无法计算市场概况。": "This machine has no daily price panel, so there is no market overview.",
  "本机的日行情。连接同花顺之后，还有当日的榜单、板块、财务和基金。只供研究，不构成交易指令。": "Daily prices held on this machine. With Hithink (Tonghuashun) Fuyao connected, also the day's rankings, sectors, financials and funds. For research only, not a trading instruction.",
+ "本机的日行情里没有这只股票。{0}": "The daily prices on this machine do not hold this stock. {0}",
  "本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。": "The daily prices on this machine do not hold this stock: not known whether it is ST or at a price limit.",
  "本机的日行情，截至 {0}，不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。": "Daily prices on this machine up to {0}, unadjusted: ex-rights days leave a gap, which also affects period returns and drawdown. For live prices and valuation, first {1}.",
  "本机负载": "Machine load",

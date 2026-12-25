@@ -56,10 +56,11 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   const live = useApi<StockOverview | null>(["market-overview", symbol], `${path}/overview`, { calendarDays: 420 }, { staleTime: 30_000 });
   const keyless = live.data?.issues?.some(({ code }) => code === "source_not_connected") ?? false;
   const local = useApi<StockOverview | null>(["market-local", symbol], `${path}/local`, undefined, { staleTime: 120_000 });
-  const query = keyless ? local : live;
+  const unheld = keyless && local.data?.data === null; // only the key helps then, so the live source gives its reason
+  const query = keyless && !unheld ? local : live;
   const stock = query.data?.data;
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
-  if (!stock) return <SourceState query={query} empty={t("{0} 没有返回行情。", symbol)} />;
+  if (!stock) return <SourceState query={query} empty={t("{0} 没有返回行情。", symbol)} unheld={unheld} />;
   const { snapshot, valuation } = stock;
   const day = chinaTime(stock.asOf)?.slice(0, 10);
   const change = percentPoints(snapshot.changePercent);

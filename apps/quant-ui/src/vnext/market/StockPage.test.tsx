@@ -18,7 +18,8 @@ function Location(): JSX.Element {
 function open(search: string, answers: Record<string, unknown>): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const match = Object.keys(answers).find((key) => String(input).includes(key));
-    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
+    const nothing = String(input).endsWith("/local") ? { status: "empty", data: null, issues: [] } : null; // as the server says that it has no such stock
+    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : nothing ?? { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -71,9 +72,9 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   expect(screen.getByText("截至 2026-12-23 14:59（北京时间）")).toBeInTheDocument();
 });
 
-test("without a vendor key the page gives the reason, no numbers and the way to the key", async () => {
+test("a stock this machine has no prices of, and no vendor key: the reason, no numbers and the way to the key", async () => {
   open("?symbol=600519.SH", {});
-  expect(await screen.findByText(REASON)).toBeInTheDocument();
+  expect(await screen.findByText(`本机的日行情里没有这只股票。${REASON}`)).toBeInTheDocument();
   expect(screen.queryByLabelText("决策指标")).toBeNull();
   expect(screen.getByLabelText("证券代码或名称")).toHaveValue("600519.SH");
   fireEvent.click(screen.getByRole("button", { name: "填写密钥" }));

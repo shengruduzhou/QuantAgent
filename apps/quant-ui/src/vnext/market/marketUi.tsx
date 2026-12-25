@@ -30,8 +30,8 @@ export function countOf(items: unknown[] | undefined | null): string {
   return items ? String(items.length) : "—";
 }
 
-/** The API's own explanation instead of zeros when the source has no data. */
-export function SourceState({ query, empty }: { query: UseQueryResult<ApiResponse<unknown>, Error>; empty: string }): JSX.Element {
+/** The API's own explanation instead of zeros when the source has no data. `unheld`: this machine's own prices lack the stock too. */
+export function SourceState({ query, empty, unheld }: { query: UseQueryResult<ApiResponse<unknown>, Error>; empty: string; unheld?: boolean }): JSX.Element {
   const navigate = useNavigate();
   if (query.isPending) return <StateView state="loading" detail={t("正在读取行情。")} />;
   const issues = query.data?.issues ?? [];
@@ -39,7 +39,7 @@ export function SourceState({ query, empty }: { query: UseQueryResult<ApiRespons
   const next = issues.some(({ code }) => code === "source_not_connected")
     ? { label: t("填写密钥"), onClick: () => navigate("/settings") }
     : { label: t("重新读取"), onClick: () => void query.refetch() };
-  return <ActionableState icon={CloudSlash} tone="warning" title={t("没有取到数据")} detail={reason || empty} primary={next} />;
+  return <ActionableState icon={CloudSlash} tone="warning" title={t("没有取到数据")} detail={unheld ? t("本机的日行情里没有这只股票。{0}", reason) : reason || empty} primary={next} />;
 }
 
 export function MarketPanel({ title, note, children }: { title: string; note?: string; children: ReactNode }): JSX.Element {
