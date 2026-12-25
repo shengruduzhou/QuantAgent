@@ -4,7 +4,8 @@ The frozen file ``tickflow_fin_features.parquet`` holds, per stock and session, 
 published by then. It ends on 2026-05-15 and its vendor is closed to us. This module carries the same three
 figures on from three sources: a community table (A), Eastmoney's statements (B) and Sina's statements (S). A
 figure is taken only where all three agree; elsewhere it is computed from the filing itself, or left empty.
-The limits below were registered on 2026-12-25 before the two new quarters were compared.
+The limits below were registered on 2026-12-25 before the two new quarters were compared. The first check failed;
+the rules are those of the one amendment (docs/research/preregistrations/ENG_S4Q35_preregistration.md, section 6).
 """
 
 from __future__ import annotations
@@ -19,15 +20,18 @@ FIGURES = ("roe", "net_margin", "gross_margin")
 AMOUNTS = ("net_profit", "net_profit_parent", "revenue", "operating_cost", "equity_begin", "equity_end")
 LAST_FROZEN = pd.Timestamp("2026-05-15")
 KNOWN_QUARTERS = tuple(pd.to_datetime(["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"]))
-SAME_VERSION_QUARTERS = KNOWN_QUARTERS[-2:]      # of the earlier ones B keeps only the next year's comparatives
+COMPARED_QUARTERS = KNOWN_QUARTERS[-2:]          # of the earlier ones B keeps only the next year's comparatives
+SAME_VERSION_QUARTER = KNOWN_QUARTERS[-1]        # its two tables have not been printed again since
 NEW_QUARTERS = tuple(pd.to_datetime(["2026-06-30", "2026-09-30"]))
+JUNE, SEPTEMBER = NEW_QUARTERS
 
 TOLERANCE = 0.05                # percentage points
 MIN_WITHIN = 0.97
 MIN_RANK_CORRELATION = 0.998
 MIN_SAME_VERSION = 0.80         # share of the names that must be comparable in one version
 MIN_SAME_DAY = 0.98
-SAMPLE, SAMPLE_SEED, MAX_WRONG = 60, 20261225, 1
+SAMPLE, SECOND_SAMPLE, SAMPLE_SEED, MAX_WRONG = 60, 30, 20261231, 1
+SAME_OPENING, OPENING_CHANGE, SMALLEST_ROE = 0.001, 0.005, 0.3
 MIN_TIMELY = 0.95               # of the lowest share after any deadline in 2022-2025
 MAX_UNEXPLAINED_JUMPS = 0.01
 
@@ -50,7 +54,10 @@ def close(x: pd.Series, y: pd.Series) -> pd.Series:
 # --------------------------------------------------------------------------- sources, one row per name and quarter
 
 def _statement_quarters(income: pd.DataFrame, balance: pd.DataFrame) -> pd.DataFrame:
-    """Join a quarter's income with its closing equity and the equity at the end of the year before."""
+    """Join a quarter's income with its closing equity and the equity at the end of the year before.
+
+    ``version`` is the day of the newest print of the quarter's own two tables. For September the opening table
+    counts too: whether June used an opening equity that was public by then is a rule of its own (R3b)."""
     income = income.assign(opening=pd.to_datetime((income["period_end"].dt.year - 1).astype(str) + "-12-31"))
     closing = balance.rename(columns={"equity": "equity_end", "version": "version_end", "notice": "notice_end"})
     opening = balance.drop(columns="notice").rename(
@@ -74,7 +81,8 @@ def eastmoney_quarters(income: pd.DataFrame, balance: pd.DataFrame) -> pd.DataFr
         tidy(income, {"NETPROFIT": "net_profit", "PARENT_NETPROFIT": "net_profit_parent",
                       "OPERATE_INCOME": "revenue", "OPERATE_COST": "operating_cost"}),
         tidy(balance, {"TOTAL_PARENT_EQUITY": "equity"}))
-    rows["version"] = rows[["notice", "notice_end", "version", "version_end", "version_begin"]].max(axis=1)
+    opening = rows["version_begin"].where(rows["period_end"] == SEPTEMBER)
+    rows["version"] = pd.concat([rows[["notice", "notice_end", "version", "version_end"]], opening], axis=1).max(axis=1)
     rows["notice"] = rows[["notice", "notice_end"]].max(axis=1)
     return rows.drop(columns=["notice_end", "version_end", "version_begin"])
 
@@ -123,14 +131,29 @@ def agreement(x: pd.Series, y: pd.Series, expected_empty: pd.Series | None = Non
             "rank_correlation": float(x[both].corr(y[both], method="spearman")) if both.sum() > 2 else 0.0}
 
 
-def three_way(names: list[str], quarter: pd.Timestamp, a: pd.DataFrame, b: pd.DataFrame, s: pd.DataFrame) -> pd.DataFrame:
-    """One row per name: the figures of the three sources, side by side."""
+def three_way(names: list[str], quarter: pd.Timestamp, a: pd.DataFrame, b: pd.DataFrame, s: pd.DataFrame,
+              other_equity: pd.DataFrame | None = None) -> pd.DataFrame:
+    """One row per name: the figures of the three sources, side by side.
+
+    ``other_equity`` (index symbol, ``begin`` and ``end``) holds perpetual bonds and preferred shares. In the new
+    quarters A leaves them out of the equity; a return on equity that A gives in that way confirms B's, which is
+    the one taken. Such names are marked ``second_only``.
+    """
     out = pd.DataFrame(index=pd.Index(names, name="symbol"))
     for tag, source in (("a", a), ("b", b), ("s", s)):
         rows = source[source["period_end"] == quarter].set_index("symbol")
-        keep = [*FIGURES, "notice", *(["version"] if tag == "b" else [])]
+        keep = [*FIGURES, "notice", *(["version", "net_profit_parent", "equity_begin", "equity_end"] if tag == "b" else [])]
         out = out.join(rows[keep].add_suffix(f"_{tag}"), how="left")
         out[f"has_{tag}"] = out.index.isin(rows.index)
+    out["second_only"] = False
+    if other_equity is not None:
+        other = other_equity.reindex(out.index)
+        without = figures(pd.DataFrame({
+            "net_profit": np.nan, "net_profit_parent": out["net_profit_parent_b"], "revenue": np.nan, "operating_cost": np.nan,
+            "equity_begin": out["equity_begin_b"].astype(float) - other["begin"],
+            "equity_end": out["equity_end_b"].astype(float) - other["end"]}))["roe"]
+        out["second_only"] = close(out["roe_a"], without) & ~close(out["roe_a"], out["roe_b"])
+        out["roe_a"] = out["roe_a"].where(~out["second_only"], out["roe_b"])
     for f in FIGURES:
         # empty by definition: both statement sources have the report and neither gives a figure
         out[f"empty_{f}"] = out["has_b"] & out["has_s"] & out[f"{f}_b"].isna() & out[f"{f}_s"].isna()
@@ -138,38 +161,90 @@ def three_way(names: list[str], quarter: pd.Timestamp, a: pd.DataFrame, b: pd.Da
     return out
 
 
-def draw_sample(tables: list[pd.DataFrame]) -> list[list[str]]:
-    """The names to be read from the filing, per quarter: drawn among those that would be taken unread."""
-    rng = random.Random(SAMPLE_SEED)
-    return [sorted(rng.sample(sorted(t.index[t[[f"agreed_{f}" for f in FIGURES]].all(axis=1)
-                                             & t["has_a"] & t["has_b"] & t["has_s"]]), SAMPLE)) for t in tables]
+def _all_agreed(table: pd.DataFrame) -> pd.Series:
+    return table[[f"agreed_{f}" for f in FIGURES]].all(axis=1) & table["has_a"] & table["has_b"] & table["has_s"]
+
+
+def draw_samples(tables: dict[pd.Timestamp, pd.DataFrame], read: set, openings: set[str]) -> dict[str, dict]:
+    """Names whose filings test the acceptance, per group and quarter.
+
+    A: names taken from B unread. B: names whose return on equity only A's other definition confirms. Out of both
+    stay filings (symbol, quarter) already ``read`` and, for June, the names whose opening equity is read (R3b).
+    """
+    rng, out = random.Random(SAMPLE_SEED), {"A": {}, "B": {}}
+    free = {q: {s for s in t.index[_all_agreed(t)] if (s, q) not in read and not (q == JUNE and s in openings)}
+            for q, t in tables.items()}
+    for q in tables:
+        out["A"][q] = sorted(rng.sample(sorted(free[q]), SAMPLE))
+    for q, t in tables.items():
+        pool = sorted(free[q] & set(t.index[t["second_only"]]) - set(out["A"][q]))
+        out["B"][q] = sorted(rng.sample(pool, min(SECOND_SAMPLE, len(pool))))
+    return out
+
+
+def unproven_openings(june: pd.DataFrame, march: pd.DataFrame, first_annual: pd.Series, first_march: pd.Series) -> pd.Index:
+    """Names of which it is not shown that B's opening equity of June was public when the half-year report came.
+
+    It is shown when the equity equals the one first printed in the annual report of 2025 (``first_annual``), or
+    when our return on equity of March as first announced (``first_march``) allows no other opening equity.
+    """
+    begin = june["equity_begin_b"].astype(float)
+    same = (begin / first_annual.reindex(june.index) - 1).abs() <= SAME_OPENING
+    m, own = march.reindex(june.index), first_march.reindex(june.index)
+    opening, closing = m["equity_begin_b"].astype(float), m["equity_end_b"].astype(float)
+    span = m["roe_b"].abs() * OPENING_CHANGE * opening / (opening + closing)
+    implied = (own.abs() >= SMALLEST_ROE) & ((own - m["roe_b"]).abs() <= span)
+    return june.index[~same & ~implied & june["roe_b"].notna()]
 
 
 # ------------------------------------------------------------------------------------------------ acceptance
 
-def accept(table: pd.DataFrame, quarter: pd.Timestamp, first_filed: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
+def publication(table: pd.DataFrame, first_filed: pd.DataFrame) -> pd.DataFrame:
+    """The day of the first report (``filed``) and of its correction (``revised``) of each name with a report.
+
+    A name missing from cninfo's index takes the day on which all sources that have it agree (``indexed`` False).
+    """
+    t = table[table["has_a"] | table["has_b"] | table["has_s"]].join(first_filed, how="left")
+    t["indexed"] = t["filed"].notna()
+    agreed = (t["notice_b"] == t["notice_s"]) & ((t["notice_a"] == t["notice_b"]) | t["notice_a"].isna())
+    t["filed"] = t["filed"].where(t["indexed"] | ~agreed, t["notice_b"])
+    return t
+
+
+def accept(table: pd.DataFrame, quarter: pd.Timestamp, first_filed: pd.DataFrame, readings: pd.DataFrame,
+           openings: pd.Index = pd.Index([])) -> pd.DataFrame:
     """The accepted figures of a quarter and the day from which they count.
 
     ``first_filed`` (index symbol): ``filed`` and ``revised``, the days of the first report and of its first
-    correction on cninfo. ``readings`` (index symbol): figures computed from the first version of the filing.
+    correction on cninfo. ``readings`` (index symbol): figures and ``equity_begin`` from the first version of the
+    filing. ``openings``: names whose opening equity must be the one printed there.
     """
-    t = table[table["has_a"] | table["has_b"] | table["has_s"]].join(first_filed, how="left")
+    t = publication(table, first_filed)
+    if t["filed"].isna().any():
+        raise ValueError(f"no publication day: {', '.join(t.index[t['filed'].isna()])}")
     read = readings.reindex(t.index)
+    was_read = pd.Series(t.index.isin(readings.index), index=t.index)
     out = pd.DataFrame(index=t.index)
     out["period_end"] = quarter
     origin = []
     for f in FIGURES:
         agreed = t[f"agreed_{f}"]
         out[f] = t[f"{f}_b"].where(agreed, read[f])
-        origin.append(np.where(agreed, "three sources", np.where(t.index.isin(readings.index), "filing", "none")))
+        origin.append(np.where(agreed, "three sources", np.where(was_read, "filing", "none")))
+    own_opening = t.index.isin(openings) & t["agreed_roe"]
+    if own_opening.any():
+        with_it = figures(pd.DataFrame({
+            "net_profit": np.nan, "net_profit_parent": t["net_profit_parent_b"], "revenue": np.nan, "operating_cost": np.nan,
+            "equity_begin": read["equity_begin"], "equity_end": t["equity_end_b"]}))["roe"]
+        out["roe"] = out["roe"].where(~own_opening, with_it)
+        origin[0] = np.where(own_opening, np.where(was_read, "filing's opening equity", "none"), origin[0])
     out["origin"] = ["; ".join(f"{f}: {o}" for f, o in zip(FIGURES, row)) for row in zip(*origin)]
     published = t[["notice_a", "notice_b", "filed"]].max(axis=1)
     version = pd.concat([published, t["version_b"], t["revised"]], axis=1).max(axis=1)
     same = pd.concat([close(read[f], out[f]) | (read[f].isna() & out[f].isna()) for f in FIGURES], axis=1).all(axis=1)
-    unread = ~pd.Series(t.index.isin(readings.index), index=t.index)
-    out["published"], out["version"] = published, version
-    out["announce_date"] = published.where((version <= published) | (same & ~unread), version)
-    if (out["announce_date"] < t["filed"]).any() or out["announce_date"].isna().any():
+    out["published"], out["version"], out["indexed"] = published, version, t["indexed"]
+    out["announce_date"] = published.where((version <= published) | (same & was_read), version)
+    if (out["announce_date"] < t["filed"]).any():
         raise ValueError("a figure would count before its report was filed")
     return out.reset_index()
 
