@@ -479,6 +479,11 @@ def test_a_query_that_fails_or_is_short_is_no_answer_and_five_in_a_row_end_the_r
     six = pd.concat([COMPANY.assign(symbol=s) for s in NAMES[:6]])
     with pytest.raises(SystemExit, match="five queries in a row"):
         _ask(monkeypatch, tmp_path, {"2026-12-22": OSError("refused")}, companies=six)
+    ten = pd.concat([COMPANY.assign(symbol=s, ann_date=pd.Timestamp("2026-10-01") + pd.Timedelta(days=i)) for i, s in enumerate(NAMES[:10])])
+    known = {str(day.date()): [("77", "a report")] if i == 4 else [] for i, day in enumerate(ten["ann_date"])}
+    answer, _ = _ask(monkeypatch, tmp_path, {"2026-12-22": [], **known}, companies=ten.iloc[:9])          # four, one good, four
+    assert [s for s in answer if "error" not in answer[s]] == [NAMES[4]]
+    (tmp_path / f"{NAMES[4]}.json").unlink()
     answer, _ = _ask(monkeypatch, tmp_path, {"2026-12-22": many})
     assert len(answer["600001.SH"]["notices"]) == 31
 
@@ -545,6 +550,12 @@ def test_a_hit_stops_until_it_is_entered_and_a_failed_query_always_stops(built, 
     new = pd.read_parquet(built["out"] / "fin_features.parquet")
     assert new.loc[new["symbol"] == NAMES[0], "roe"].tolist() == [5.0, 5.0, 5.0, 5.0]      # 10 / 200 is the same number
     assert new.loc[new["symbol"] == NAMES[0], "gross_margin"].tolist() == [2.0, 2.0, 2.0, 60.0]
+    panel = pd.read_parquet(program.PANEL)
+    pd.concat([panel, panel.tail(3).assign(symbol=NAMES[:3], trade_date=pd.Timestamp("2026-12-29"))]).to_parquet(program.PANEL)
+    again = built["out"].with_name("again")                    # the hit is entered for good; the file is carried on from the new one
+    assert program.renew(built["out"], again, DAY) == 0
+    assert len(pd.read_parquet(again / "published_quarters.parquet")) == 3
+    assert pd.read_parquet(again / "fin_features.parquet").groupby("symbol")["gross_margin"].last().tolist() == [60.0, 2.0]
 
 
 def test_a_correction_from_a_day_that_the_file_holds_and_a_panel_of_the_same_day_are_refused(built):
