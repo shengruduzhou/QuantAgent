@@ -81,6 +81,10 @@ export interface JobVerdict {
 
 export interface JobSummary {
   id: string;
+  /** What a finished strategy run's numbers may be used for; null for any other job. */
+  standing?: ResultStanding | null;
+  /** The research run it belongs to, where one is registered: only then is there a page to open. */
+  runId?: string | null;
   type: string;
   status: string;
   commandId: string;
@@ -307,7 +311,7 @@ export interface RunResult extends StandingFields {
   } | null;
   candidates?: Array<{
     id: string;
-    name: string;
+    label: string;
     selected: boolean;
     annualisedReturn: number | null;
     netReturnAfterCosts: number | null;
@@ -390,7 +394,8 @@ export interface EventEnvelope {
 }
 
 /** What a persisted result may be used for; decided by the API, never by a page. */
-export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified";
+/** `control`: the comparison book of an experiment; no verdict is open on it. */
+export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified" | "control";
 
 export interface StandingFields {
   standing: ResultStanding;
@@ -403,15 +408,21 @@ export interface Preregistration {
   /** It failed on an interval that contains zero: the data cannot tell. */
   inconclusive: boolean;
   criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+  /** Percentage points per year over the control, with the 95% interval; null where the verdict has no such rule. */
+  excess: { point: number; low: number; high: number } | null;
   sourcePath: string;
 }
 
 export interface BacktestSummary extends StandingFields {
   id: string;
   name: string;
+  /** The registered question it answers; null for a run nobody registered, and for a control. */
+  title: string | null;
   startDate: string | null;
   endDate: string | null;
   namesHeld: number | null;
+  /** How many stocks the list of a signal day holds; only for a comparison book, whose size changes. */
+  namesPerSignal: { fewest: number; most: number; average: number } | null;
   /** The equal-weight comparison book of an experiment, not a strategy. */
   isReference: boolean;
   initialCash: number | null;
@@ -431,6 +442,8 @@ export interface BacktestSummary extends StandingFields {
   benchmark: { mode: string; source: string; annualizedReturn: number | null; caveat: string | null } | null;
   path: string;
   trustClass: string;
+  /** What the data could not know, in words. */
+  trustNote: string | null;
   validationStatus: "verified" | "unverified" | "invalid";
   manifestPath: string | null;
   capabilities: { equity: boolean; trades: boolean };
@@ -492,9 +505,14 @@ export interface Factor {
   alias: string | null;
   family: string;
   description: string | null;
+  /** What the code computes, as text. */
+  formula: string | null;
+  /** The quantities that go up and down with the value of the factor. */
+  rises: string[];
+  falls: string[];
   codeLocation: string | null;
   state: FactorState;
-  /** Why it could not be computed. */
+  /** Why it could not be computed, or what is wrong with its reading. */
   note: string | null;
   rankIc: number | null;
   icir: number | null;

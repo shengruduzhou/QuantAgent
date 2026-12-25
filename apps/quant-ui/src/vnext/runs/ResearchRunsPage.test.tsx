@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSummary, JudgedRun, RunComparison, RunResult } from "../../api/types";
+import { REGISTER } from "../../test/register";
 import { JOB, RESULT, RUN, WITHDRAWN_RUN } from "../../test/run";
 import { ResearchRunsPage } from "./ResearchRunsPage";
 
@@ -18,7 +19,7 @@ interface Scenario { runs: JudgedRun[]; result?: Partial<RunResult>; job?: JobSu
 function open({ runs, result, job, comparison, path = "/runs" }: Scenario): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/strategies/runs/compare") ? comparison
+    const data = url.includes("/register") ? REGISTER : url.includes("/strategies/runs/compare") ? comparison
       : url.includes("/strategies/runs/") ? { ...runs.find((run) => url.includes(run.runId)), job: job ?? JOB, result: { ...RESULT, ...result } }
         : runs;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
@@ -54,9 +55,9 @@ test("a failed check is a conclusion, shown with what was measured and required"
   const checks = await screen.findByRole("region", { name: "验收检查" });
   expect(checks).toHaveTextContent("1 / 2 通过");
   const row = (name: string): HTMLElement => within(checks).getByRole("row", { name: new RegExp(name) });
-  expect(row("最大单一因子占比")).toHaveTextContent("71.54%不超过 60%未通过");
+  expect(row("最大单一因子占比")).toHaveTextContent("未通过71.54%不超过 60%");
   // The producer marks a gate it never asked for as passed; the page must not.
-  expect(row("基准对照")).toHaveTextContent("没有要求未评估");
+  expect(row("基准对照")).toHaveTextContent("未评估没有要求");
   expect(row("基准对照")).not.toHaveTextContent("通过");
   expect(screen.getByText("只有 160 个评估交易日，不到一年，年化数字不稳定。")).toBeInTheDocument();
 });
@@ -111,4 +112,13 @@ test("a link that names a missing run says so instead of silently showing anothe
   open({ runs: [WITHDRAWN_RUN], path: "/runs?run=run_gone" });
   expect(await screen.findByText(/链接指定的运行 run_gone 不存在。/)).toBeInTheDocument();
   expect(screen.getByText("没有可用的运行")).toBeInTheDocument();
+});
+
+test("every registered question is listed with its answer, the open ones as open", async () => {
+  open({ runs: [] });
+  const rows = within(await screen.findByRole("table", { name: "研究问题" })).getAllByRole("row").slice(1);
+  expect(rows[0]).toHaveTextContent("每周选 50 只能不能跑赢等权？ 收益 E1未通过，无法判定数据分不清。docs/research/preregistrations/E1.md");
+  expect(within(rows[0]).getByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/backtests?run=bt_e1");
+  expect(within(rows[1]).queryByRole("link")).toBeNull(); // nothing was run
+  expect(rows[1]).toHaveTextContent("准备中还没有结果");
 });

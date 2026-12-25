@@ -56,8 +56,14 @@
 | `overall` | `FAIL` / `WARN` / `OK`，取各检查最差者 |
 | `last_without_failures` | 最近一次 `overall` 不是 FAIL 的日期；从未有过为 `null` |
 | `checks[]` | `id`、`title`、`status`、`since`（当前状态起始日）、`consecutive_failures`、`detail[]`（原因字符串）、`evidence{}`（该检查的测量值） |
-| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；目前只有 `trading_calendar_expiry` |
+| `deadlines[]` | `id`、`date`、`days_remaining`、`action`（要运行的命令）；`trading_calendar_expiry`，以及深市 ST 登记读不到且后备已启用时的 `st_backup_ends`（后备最后可用的交易日） |
+| `first_read_refusals` | 盲测首次揭盲还差的条件（`fresh_blind_status.py::first_read_refusals`）；`null` = 没能算出来，不是没有 |
 | `blinding` | 固定声明 |
+
+工作台的“等你决定”和“研究问题”读 `configs/register.json`：提出问题、得到答复、登记预注册或得出裁决时，在同一次提交里更新它。
+偏离若让某个揭盲条件无法满足，写 `"blocks": "<条件 id>"`（id 见 `services/quant_api/services/governance.py::CONDITIONS`）：
+解决并删掉这个字段之前，上线条件页一直把它列为没有满足。
+测试要求每个预注册文件都有一行，EXPERIMENT_LEDGER 里每条盲测偏离（D-F…）在 `deviations` 里都有一句大白话。
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
@@ -356,6 +362,8 @@ DELETE /api/connections/{provider_id}
 #### Safety
 
 - API 默认 read-only。
+- 没有登录，也不核对请求里的 Host，所以挡不住 DNS rebinding。只监听 `127.0.0.1`，别的设备经隧道打开。
+  要加 Host 白名单，先确认使用者用什么名字打开网页，否则会把他自己挡在外面。
 - Job API 只接受 allowlisted QuantAgent research commands。
 - 策略闭环只能由 `/api/strategies/launch` 原子校验、保存版本并提交；不暴露可绕过 Human Gate 的直接策略 Job 路由。
 - 任务只覆盖或删除自己留下的文件：输出位置已有内容时拒绝启动；重试和「连文件一起删」要求文件与任务结束时

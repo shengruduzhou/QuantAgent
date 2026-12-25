@@ -38,6 +38,7 @@ from services.quant_api.services.run_results import RunResultResolver
 
 HORIZON_COLUMN = re.compile(r"^forward_return_(\d+)d$")
 LABEL_END_COLUMN = re.compile(r"^label_end_(\d+)d$")
+_RUN_FOLDER = re.compile(r"/runs/(run_[0-9a-f]+)")
 
 # `run-full-real-training-v7` fixes the per-fold validation window at 20 trading
 # days and the web layer does not expose it, so the OOS days a run will produce
@@ -58,7 +59,7 @@ PILOT_SYMBOLS = Path("data/u0/pilot_symbols.txt")
 
 _INPUT_LABELS = {
     "marketPanelPath": "行情面板",
-    "labelsPath": "标签",
+    "labelsPath": "收益标签",
     "sectorMapPath": "行业归属",
     "synthesizedFactorsPath": "新因子",
     "fundamentalsRoot": "财务数据",
@@ -352,6 +353,21 @@ class StrategyService:
             summary = self.results.summary(run["outputDir"])
             judged.append({**run, **{key: summary[key] for key in ("conclusion", "standing", "standingReasons")}})
         return judged
+
+    def with_runs(self, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each job with its registered run, and once it is finished what its numbers may be used for.
+
+        A folder named like a run is not enough: the strategy may be archived, and then no page shows that run.
+        """
+        folders = {run.get("runId"): run["outputDir"] for run in self.runs()}
+
+        def joined(job: dict[str, Any]) -> dict[str, Any]:
+            named = _RUN_FOLDER.search(" ".join(job.get("outputPaths") or ()))
+            run_id = named[1] if named and named[1] in folders else None
+            standing = self.results.summary(folders[run_id])["standing"] if run_id and job["terminal"] else None
+            return {**job, "runId": run_id, "standing": standing}
+
+        return [joined(job) for job in jobs]
 
     def run_result(self, run_id: str) -> dict[str, Any] | None:
         record = self.run(run_id)
@@ -765,7 +781,8 @@ class StrategyService:
             baseline = "none" in draft.stock_selection_modes
             add(
                 "fundamentals_missing", "基本面预筛没有数据",
-                "没有财务数据，做预筛的方案都会失败" + ("，只剩不预筛的方案。" if baseline else "，也没有别的方案可选。"),
+                "没有财务数据，做预筛的方案都会失败，只剩不预筛的方案。" if baseline
+                else "没有财务数据，做预筛的方案都会失败，也没有别的方案可选。",
                 blocking=not baseline,
             )
 
@@ -893,7 +910,7 @@ def _horizons(draft: StrategyDraft) -> list[int]:
 
 
 def _days(horizons: Iterable[int]) -> str:
-    return "、".join(map(str, horizons)) + " 天"
+    return f"{'、'.join(map(str, horizons))} 天"
 
 
 def _council(draft: StrategyDraft, issues: list[dict[str, Any]]) -> list[dict[str, Any]]:

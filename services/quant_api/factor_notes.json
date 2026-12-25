@@ -1,0 +1,871 @@
+{
+ "alpha001": {
+  "formula": "-rank(argmax(where(returns >= 0, close, std(returns, 20)) ** 2, 5))",
+  "zh": "近 5 日里上涨日最高收盘价的新近程度（下跌日用波动率代替收盘价），排名后取负",
+  "en": "Minus the rank of how recent the highest up-day close of the last 5 days is (on down days volatility replaces the close).",
+  "rises": {},
+  "falls": {
+   "argmax(where(returns >= 0, close, std(returns, 20)) ** 2, 5)": ["近 5 日里上涨日最高收盘价的新近程度", "recency of the highest up-day close in 5 days"]
+  }
+ },
+ "alpha002": {
+  "formula": "-corr(rank(delta(log(volume), 2)), rank((close - open) / open), 6)",
+  "zh": "成交量 2 日变化的排名与当天涨幅的排名，6 日相关取负",
+  "en": "Minus the 6-day correlation between the rank of the 2-day change in volume and the rank of the day's gain from open to close.",
+  "rises": {},
+  "falls": {
+   "corr(rank(delta(log(volume), 2)), rank((close - open) / open), 6)": ["成交量 2 日变化与当天涨幅（排名）的 6 日相关", "6-day correlation between the 2-day change in volume and the day's gain (ranks)"]
+  }
+ },
+ "alpha003": {
+  "formula": "-corr(rank(open), rank(volume), 10)",
+  "zh": "开盘价排名与成交量排名的 10 日相关，取负",
+  "en": "Minus the 10-day correlation between the ranks of open and volume.",
+  "rises": {},
+  "falls": {
+   "corr(rank(open), rank(volume), 10)": ["开盘价与成交量（排名）的 10 日相关", "10-day correlation between open and volume (ranks)"]
+  }
+ },
+ "alpha004": {
+  "formula": "-ts_rank(rank(low), 9)",
+  "zh": "最低价的当日排名在近 9 日里的位置，取负",
+  "en": "Minus the position of the low's daily rank within its last 9 days.",
+  "rises": {},
+  "falls": {
+   "ts_rank(rank(low), 9)": ["最低价排名在近 9 日里的位置", "position of the low's rank within its last 9 days"]
+  }
+ },
+ "alpha005": {
+  "formula": "-rank(open - mean(vwap, 10)) * rank(abs(close - vwap))",
+  "zh": "开盘价减 10 日平均成交均价的排名，乘以收盘价偏离成交均价的距离的排名，取负",
+  "en": "Minus the rank of the open minus the 10-day mean VWAP, times the rank of the distance between close and VWAP.",
+  "rises": {},
+  "falls": {
+   "open - mean(vwap, 10)": ["开盘价相对 10 日平均成交均价的位置", "open relative to the 10-day mean VWAP"],
+   "abs(close - vwap)": ["收盘价偏离成交均价的程度", "distance between close and VWAP"]
+  }
+ },
+ "alpha006": {
+  "formula": "-corr(open, volume, 10)",
+  "zh": "开盘价与成交量的 10 日相关，取负",
+  "en": "Minus the 10-day correlation between open and volume.",
+  "rises": {},
+  "falls": {
+   "corr(open, volume, 10)": ["开盘价与成交量的 10 日相关", "10-day correlation between open and volume"]
+  }
+ },
+ "alpha007": {
+  "formula": "where(volume > mean(volume, 20), -ts_rank(abs(delta(close, 7)), 60) * sign(delta(close, 7)), -1)",
+  "zh": "成交量高于 20 日均量时：7 日涨跌的方向乘以它的幅度在近 60 日里的位置，取负；否则为 −1",
+  "en": "When volume is above its 20-day mean: minus the sign of the 7-day price change, times the position of its size within 60 days. Otherwise −1.",
+  "rises": {
+   "volume / mean(volume, 20)": ["成交量与 20 日均量之比", "volume over its 20-day mean"]
+  },
+  "falls": {
+   "where(volume > mean(volume, 20), delta(close, 7), nan)": ["放量股票的 7 日涨跌额", "7-day price change among stocks with high volume"]
+  }
+ },
+ "alpha008": {
+  "formula": "-rank(delta(sum(open, 5) * sum(returns, 5), 10))",
+  "zh": "近 5 日开盘价之和乘以近 5 日累计涨跌幅，取它的 10 日变化，排名后取负",
+  "en": "Minus the rank of the 10-day change in the 5-day sum of opens times the 5-day return.",
+  "rises": {},
+  "falls": {
+   "delta(sum(returns, 5), 10)": ["近 5 日累计涨跌幅比 10 日前的增加", "increase of the 5-day return over 10 days"]
+  }
+ },
+ "alpha009": {
+  "formula": "where((ts_min(delta(close, 1), 5) > 0) | (ts_max(delta(close, 1), 5) < 0), delta(close, 1), -delta(close, 1))",
+  "zh": "近 5 日连续上涨或连续下跌时为当天的涨跌额，否则为它的相反数",
+  "en": "The day's price change if all of the last 5 days rose or all fell, otherwise minus that change.",
+  "rises": {},
+  "falls": {
+   "delta(close, 1)": ["当天的涨跌额", "price change of the day"]
+  }
+ },
+ "alpha010": {
+  "formula": "rank(where((ts_min(delta(close, 1), 4) > 0) | (ts_max(delta(close, 1), 4) < 0), delta(close, 1), -delta(close, 1)))",
+  "zh": "同 alpha009，但只看 4 日，再排名",
+  "en": "As alpha009 over 4 days instead of 5, then ranked.",
+  "rises": {},
+  "falls": {
+   "delta(close, 1)": ["当天的涨跌额", "price change of the day"]
+  }
+ },
+ "alpha011": {
+  "formula": "(rank(ts_max(vwap - close, 3)) + rank(ts_min(vwap - close, 3))) * rank(delta(volume, 3))",
+  "zh": "成交均价减收盘价，取 3 日最大值与最小值，各自排名后相加，再乘以成交量 3 日变化的排名",
+  "en": "Ranks of the 3-day maximum and minimum of VWAP minus close, added, times the rank of the 3-day change in volume.",
+  "rises": {
+   "delta(volume, 3)": ["成交量的 3 日变化", "3-day change in volume"]
+  },
+  "falls": {
+   "mean(close - vwap, 3)": ["近 3 日收盘价相对成交均价的位置", "close relative to VWAP over 3 days"]
+  }
+ },
+ "alpha012": {
+  "formula": "-sign(delta(volume, 1)) * delta(close, 1)",
+  "zh": "放量的日子为涨跌额的相反数，缩量的日子为涨跌额",
+  "en": "Minus the day's price change when volume rose, the change itself when volume fell.",
+  "rises": {},
+  "falls": {
+   "sign(delta(volume, 1)) * delta(close, 1)": ["当天的涨跌额（缩量的日子反号）", "price change of the day (sign reversed when volume fell)"]
+  }
+ },
+ "alpha013": {
+  "formula": "-rank(cov(rank(close), rank(volume), 5))",
+  "zh": "收盘价排名与成交量排名的 5 日协方差，排名后取负",
+  "en": "Minus the rank of the 5-day covariance between the ranks of close and volume.",
+  "rises": {},
+  "falls": {
+   "cov(rank(close), rank(volume), 5)": ["收盘价与成交量（排名）的 5 日协方差", "5-day covariance of close and volume (ranks)"]
+  }
+ },
+ "alpha014": {
+  "formula": "-rank(delta(returns, 3)) * corr(open, volume, 10)",
+  "zh": "日涨跌幅 3 日变化的排名，乘以开盘价与成交量的 10 日相关，取负",
+  "en": "Minus the rank of the 3-day change in the daily return, times the 10-day correlation between open and volume.",
+  "rises": {},
+  "falls": {
+   "corr(open, volume, 10)": ["开盘价与成交量的 10 日相关", "10-day correlation between open and volume"]
+  }
+ },
+ "alpha015": {
+  "formula": "-sum(rank(corr(rank(high), rank(volume), 3)), 3)",
+  "zh": "最高价排名与成交量排名的 3 日相关，排名后累加 3 日，取负",
+  "en": "Minus the 3-day sum of the rank of the 3-day correlation between the ranks of high and volume.",
+  "rises": {},
+  "falls": {
+   "mean(corr(rank(high), rank(volume), 3), 3)": ["最高价与成交量（排名）3 日相关的 3 日平均", "3-day mean of the 3-day correlation between high and volume (ranks)"]
+  }
+ },
+ "alpha016": {
+  "formula": "-rank(cov(rank(high), rank(volume), 5))",
+  "zh": "最高价排名与成交量排名的 5 日协方差，排名后取负",
+  "en": "Minus the rank of the 5-day covariance between the ranks of high and volume.",
+  "rises": {},
+  "falls": {
+   "cov(rank(high), rank(volume), 5)": ["最高价与成交量（排名）的 5 日协方差", "5-day covariance of high and volume (ranks)"]
+  }
+ },
+ "alpha017": {
+  "formula": "-rank(ts_rank(close, 10)) * rank(delta(delta(close, 1), 1)) * rank(ts_rank(volume / mean(volume, 20), 5))",
+  "zh": "三个排名相乘后取负：收盘价在近 10 日里的位置、涨跌额比前一日的增加、放量程度在近 5 日里的位置",
+  "en": "Minus the product of three ranks: the close's position within 10 days, the increase of the price change over the day before, and the position of relative volume within 5 days.",
+  "rises": {},
+  "falls": {
+   "ts_rank(close, 10)": ["收盘价在近 10 日里的位置", "position of the close within its last 10 days"],
+   "delta(delta(close, 1), 1)": ["涨跌额比前一日的增加", "increase of the price change over the day before"],
+   "ts_rank(volume / mean(volume, 20), 5)": ["放量程度在近 5 日里的位置", "position of relative volume within its last 5 days"]
+  }
+ },
+ "alpha018": {
+  "formula": "-rank(std(abs(close - open), 5) + (close - open) + corr(close, open, 10))",
+  "zh": "三项相加，排名后取负：开收价差的 5 日波动、收盘价减开盘价、收盘价与开盘价的 10 日相关",
+  "en": "Minus the rank of a sum: the 5-day variability of the gap between open and close, close minus open, and the 10-day correlation between close and open.",
+  "rises": {},
+  "falls": {
+   "close - open": ["当天从开盘到收盘的涨跌额", "price change from open to close"],
+   "std(abs(close - open), 5)": ["开收价差的 5 日波动", "5-day variability of the gap between open and close"],
+   "corr(close, open, 10)": ["收盘价与开盘价的 10 日相关", "10-day correlation between close and open"]
+  }
+ },
+ "alpha019": {
+  "formula": "-sign(delta(close, 7)) * (1 + rank(sum(returns, 60)))",
+  "zh": "7 日涨跌的方向取负，乘以（1 加 60 日累计涨跌幅的排名）",
+  "en": "Minus the sign of the 7-day price change, times one plus the rank of the 60-day return.",
+  "rises": {},
+  "falls": {
+   "delta(close, 7)": ["7 日涨跌额", "7-day price change"]
+  }
+ },
+ "alpha020": {
+  "formula": "-rank(open - delay(high, 1)) * rank(open - delay(close, 1)) * rank(open - delay(low, 1))",
+  "zh": "开盘价分别减前一日的最高价、收盘价、最低价，三个排名相乘，取负",
+  "en": "Minus the product of three ranks: the open minus the previous day's high, close and low.",
+  "rises": {},
+  "falls": {
+   "open - delay(close, 1)": ["开盘价相对前一日收盘价的跳空", "opening gap from the previous close"],
+   "open - delay(high, 1)": ["开盘价相对前一日最高价的位置", "open relative to the previous high"],
+   "open - delay(low, 1)": ["开盘价相对前一日最低价的位置", "open relative to the previous low"]
+  }
+ },
+ "alpha021": {
+  "formula": "where(mean(close, 2) > mean(close, 8) + std(close, 8), -1, where(mean(close, 2) < mean(close, 8) - std(close, 8), 1, where(volume >= mean(volume, 20), 1, -1)))",
+  "zh": "2 日平均收盘价高出 8 日平均一个标准差以上为 −1，低于一个标准差以上为 1；在两者之间时，成交量不低于 20 日均量为 1，否则为 −1",
+  "en": "−1 when the 2-day mean close is more than one standard deviation above the 8-day mean, 1 when it is more than one below; in between, 1 if volume is at least its 20-day mean, otherwise −1.",
+  "rises": {
+   "volume / mean(volume, 20)": ["成交量与 20 日均量之比", "volume over its 20-day mean"]
+  },
+  "falls": {
+   "mean(close, 2) - mean(close, 8)": ["2 日平均收盘价相对 8 日平均的位置", "2-day mean close relative to the 8-day mean"]
+  }
+ },
+ "alpha022": {
+  "formula": "-delta(corr(high, volume, 5), 5) * rank(std(close, 20))",
+  "zh": "最高价与成交量 5 日相关的 5 日变化，乘以收盘价 20 日标准差的排名，取负",
+  "en": "Minus the 5-day change in the 5-day correlation between high and volume, times the rank of the close's 20-day standard deviation.",
+  "rises": {},
+  "falls": {
+   "delta(corr(high, volume, 5), 5)": ["最高价与成交量 5 日相关的 5 日变化", "5-day change in the 5-day correlation between high and volume"]
+  }
+ },
+ "alpha023": {
+  "formula": "where(high > mean(high, 20), -delta(high, 2), 0)",
+  "zh": "最高价高于 20 日平均时为最高价 2 日变化的相反数，否则为 0",
+  "en": "Minus the 2-day change of the high when the high is above its 20-day mean, otherwise 0.",
+  "rises": {},
+  "falls": {
+   "delta(high, 2)": ["最高价的 2 日变化", "2-day change of the high"]
+  }
+ },
+ "alpha024": {
+  "formula": "where(delta(mean(close, 20), 20) / delay(close, 20) <= 0.05, -delta(close, 3), ts_min(close, 10) - close)",
+  "zh": "20 日平均收盘价在 20 日里升幅不超过 5% 时为 3 日涨跌额的相反数，否则为 10 日最低收盘价减收盘价",
+  "en": "Minus the 3-day price change when the 20-day mean close has risen at most 5% in 20 days, otherwise the 10-day lowest close minus the close.",
+  "rises": {},
+  "falls": {
+   "delta(close, 3)": ["3 日涨跌额", "3-day price change"],
+   "close - ts_min(close, 10)": ["收盘价高出 10 日最低收盘价的幅度", "close's height above its 10-day low"]
+  }
+ },
+ "alpha025": {
+  "formula": "rank(-returns * mean(volume, 20) * vwap * (high - close))",
+  "zh": "当天跌幅 × 20 日均量 × 成交均价 × 最高价到收盘价的回落，再排名",
+  "en": "Rank of the day's loss times 20-day mean volume, VWAP and the fall from the high to the close.",
+  "rises": {},
+  "falls": {
+   "returns": ["当天涨跌幅", "return of the day"]
+  }
+ },
+ "alpha026": {
+  "formula": "-ts_max(corr(ts_rank(volume, 5), ts_rank(high, 5), 5), 3)",
+  "zh": "成交量与最高价各自在近 5 日里的位置，取 5 日相关的 3 日最大值，取负",
+  "en": "Minus the 3-day maximum of the 5-day correlation between the 5-day positions of volume and high.",
+  "rises": {},
+  "falls": {
+   "ts_max(corr(ts_rank(volume, 5), ts_rank(high, 5), 5), 3)": ["成交量与最高价（5 日里的位置）5 日相关的 3 日最大值", "3-day maximum of the 5-day correlation between volume and high (5-day positions)"]
+  }
+ },
+ "alpha027": {
+  "formula": "where(rank(mean(corr(rank(volume), rank(vwap), 6), 2)) > 0.5, -1, 1)",
+  "zh": "成交量排名与成交均价排名的 6 日相关（2 日平均），高于一半的股票时为 −1，否则为 1",
+  "en": "−1 when the 6-day correlation between the ranks of volume and VWAP (2-day mean) is higher than for half of the stocks, otherwise 1.",
+  "rises": {},
+  "falls": {
+   "mean(corr(rank(volume), rank(vwap), 6), 2)": ["成交量与成交均价（排名）6 日相关的 2 日平均", "2-day mean of the 6-day correlation between volume and VWAP (ranks)"]
+  }
+ },
+ "alpha028": {
+  "formula": "scale(corr(mean(volume, 20), low, 5) + (high + low) / 2 - close)",
+  "zh": "20 日均量与最低价的 5 日相关，加上当日高低中点减收盘价，除以全部股票的绝对值之和",
+  "en": "5-day correlation between 20-day mean volume and the low, plus the day's midpoint minus the close, divided by the sum of absolute values over all stocks.",
+  "rises": {
+   "corr(mean(volume, 20), low, 5)": ["20 日均量与最低价的 5 日相关", "5-day correlation between 20-day mean volume and the low"]
+  },
+  "falls": {
+   "close - (high + low) / 2": ["收盘价相对当日高低中点的位置", "close relative to the day's midpoint"]
+  }
+ },
+ "alpha029": {
+  "formula": "rank(-delta(close, 5)) * rank(volume / mean(volume, 20))",
+  "zh": "5 日涨跌额取负后的排名，乘以成交量与 20 日均量之比的排名",
+  "en": "Rank of the negative 5-day price change, times the rank of volume over its 20-day mean.",
+  "rises": {
+   "volume / mean(volume, 20)": ["成交量与 20 日均量之比", "volume over its 20-day mean"]
+  },
+  "falls": {
+   "delta(close, 5)": ["5 日涨跌额", "5-day price change"]
+  }
+ },
+ "alpha030": {
+  "formula": "(1 - rank(sign(delta(close, 1)) + sign(delay(delta(close, 1), 1)) + sign(delay(delta(close, 1), 2)))) * sum(volume, 5) / sum(volume, 20)",
+  "zh": "1 减去（近 3 日上涨天数减下跌天数）的排名，乘以近 5 日成交量占近 20 日的比例",
+  "en": "One minus the rank of up days minus down days in the last 3, times the share of the last 5 days in 20-day volume.",
+  "rises": {
+   "sum(volume, 5) / sum(volume, 20)": ["近 5 日成交量占近 20 日的比例", "share of the last 5 days in 20-day volume"]
+  },
+  "falls": {
+   "sign(delta(close, 1)) + sign(delay(delta(close, 1), 1)) + sign(delay(delta(close, 1), 2))": ["近 3 日上涨天数减下跌天数", "count of up days minus down days in the last 3"]
+  }
+ },
+ "alpha031": {
+  "formula": "rank(decay(-rank(delta(close, 10)), 10)) + rank(-delta(close, 3)) + sign(corr(mean(volume, 20), low, 12))",
+  "zh": "10 日涨跌额排名取负、10 日加权后的排名，加上 3 日涨跌额取负后的排名，再加上 20 日均量与最低价 12 日相关的正负号",
+  "en": "Rank of the negative rank of the 10-day price change (weighted over 10 days), plus the rank of the negative 3-day price change, plus the sign of the 12-day correlation between 20-day mean volume and the low.",
+  "rises": {
+   "corr(mean(volume, 20), low, 12)": ["20 日均量与最低价的 12 日相关", "12-day correlation between 20-day mean volume and the low"]
+  },
+  "falls": {
+   "decay(rank(delta(close, 10)), 10)": ["10 日涨跌额的排名（10 日加权）", "rank of the 10-day price change (weighted over 10 days)"],
+   "delta(close, 3)": ["3 日涨跌额", "3-day price change"]
+  }
+ },
+ "alpha032": {
+  "formula": "scale(mean(close, 7) - close) + 20 * scale(corr(vwap, delay(close, 5), 230))",
+  "zh": "7 日平均收盘价减收盘价，加上 20 倍的成交均价与 5 日前收盘价的 230 日相关；两项都先除以全部股票的绝对值之和",
+  "en": "7-day mean close minus the close, plus 20 times the 230-day correlation between VWAP and the close of 5 days before; each is first divided by the sum of absolute values over all stocks.",
+  "rises": {
+   "corr(vwap, delay(close, 5), 230)": ["成交均价与 5 日前收盘价的 230 日相关", "230-day correlation between VWAP and the close of 5 days before"]
+  },
+  "falls": {
+   "close - mean(close, 7)": ["收盘价相对 7 日平均的位置", "close relative to its 7-day mean"]
+  }
+ },
+ "alpha033": {
+  "formula": "rank(open / close - 1)",
+  "zh": "开盘价与收盘价之比减 1，再排名（当天跌得越多，值越大）",
+  "en": "Rank of open over close minus one: the more a stock fell during the day, the higher.",
+  "rises": {},
+  "falls": {
+   "close / open": ["当天从开盘到收盘的涨幅", "gain from open to close"]
+  }
+ },
+ "alpha034": {
+  "formula": "rank((1 - rank(std(returns, 2) / std(returns, 5))) + (1 - rank(delta(close, 1))))",
+  "zh": "1 减“2 日波动与 5 日波动之比”的排名，加上 1 减当天涨跌额的排名，再排名",
+  "en": "One minus the rank of 2-day over 5-day volatility, plus one minus the rank of the day's price change, ranked again.",
+  "rises": {},
+  "falls": {
+   "std(returns, 2) / std(returns, 5)": ["2 日波动与 5 日波动之比", "2-day volatility over 5-day volatility"],
+   "delta(close, 1)": ["当天的涨跌额", "price change of the day"]
+  }
+ },
+ "alpha035": {
+  "formula": "ts_rank(volume, 32) * (1 - ts_rank(close + high - low, 16)) * (1 - ts_rank(returns, 32))",
+  "zh": "成交量在近 32 日里的位置，乘以（1 减收盘价加振幅在近 16 日里的位置），乘以（1 减当天涨跌幅在近 32 日里的位置）",
+  "en": "Volume's position within 32 days, times one minus the 16-day position of the close plus the day's range, times one minus the 32-day position of the day's return.",
+  "rises": {},
+  "falls": {
+   "ts_rank(close + high - low, 16)": ["收盘价加当日振幅在近 16 日里的位置", "position of the close plus the day's range within 16 days"],
+   "ts_rank(returns, 32)": ["当天涨跌幅在近 32 日里的位置", "position of the day's return within its last 32 days"]
+  }
+ },
+ "alpha036": {
+  "formula": "2.21 * rank(corr(close - open, delay(volume, 1), 15)) + 0.7 * rank(open - close) + 0.73 * rank(ts_rank(delay(-returns, 6), 5)) + rank(abs(corr(vwap, mean(volume, 20), 6))) + 0.6 * rank((mean(close, 200) - open) * (close - open))",
+  "zh": "五个排名加权相加：当天涨跌额（开盘到收盘）与前一日成交量的 15 日相关（权重最大）、开盘价减收盘价、6 日前的跌幅在当时 5 日里的位置、成交均价与 20 日均量 6 日相关的绝对值、（200 日平均收盘价减开盘价）乘以当天涨跌额",
+  "en": "Weighted sum of five ranks: the 15-day correlation of the open-to-close move with the previous day's volume (largest weight); open minus close; the 5-day position of the loss of 6 days ago; the size of the 6-day correlation between VWAP and 20-day mean volume; and the 200-day mean close minus the open, times the open-to-close move.",
+  "rises": {
+   "corr(close - open, delay(volume, 1), 15)": ["当天涨跌额（开盘到收盘）与前一日成交量的 15 日相关", "15-day correlation between the open-to-close move and the previous day's volume"],
+   "abs(corr(vwap, mean(volume, 20), 6))": ["成交均价与 20 日均量 6 日相关的绝对值", "size of the 6-day correlation between VWAP and 20-day mean volume"]
+  },
+  "falls": {
+   "ts_rank(delay(returns, 6), 5)": ["6 日前的涨跌幅在当时 5 日里的位置", "5-day position of the return of 6 days ago"]
+  }
+ },
+ "alpha037": {
+  "formula": "rank(corr(delay(open - close, 1), close, 200)) + rank(open - close)",
+  "zh": "前一日开盘价减收盘价与收盘价的 200 日相关的排名，加上当天开盘价减收盘价的排名",
+  "en": "Rank of the 200-day correlation between the previous day's open minus close and the close, plus the rank of today's open minus close.",
+  "rises": {
+   "corr(delay(open - close, 1), close, 200)": ["前一日开盘价减收盘价与收盘价的 200 日相关", "200-day correlation between the previous day's open minus close and the close"]
+  },
+  "falls": {
+   "close - open": ["当天从开盘到收盘的涨跌额", "price change from open to close"]
+  }
+ },
+ "alpha038": {
+  "formula": "-rank(ts_rank(close, 10)) * rank(close / open)",
+  "zh": "收盘价在近 10 日里的位置的排名，乘以收盘价与开盘价之比的排名，取负",
+  "en": "Minus the rank of the close's position within 10 days, times the rank of close over open.",
+  "rises": {},
+  "falls": {
+   "ts_rank(close, 10)": ["收盘价在近 10 日里的位置", "position of the close within its last 10 days"],
+   "close / open": ["当天从开盘到收盘的涨幅", "gain from open to close"]
+  }
+ },
+ "alpha039": {
+  "formula": "-rank(delta(close, 7) * (1 - rank(decay(volume / mean(volume, 20), 9)))) * (1 + rank(sum(returns, 250)))",
+  "zh": "7 日涨跌额（近 9 日越放量打折越多）的排名，乘以（1 加 250 日累计涨跌幅的排名），取负",
+  "en": "Minus the rank of the 7-day price change (reduced where the last 9 days had high volume), times one plus the rank of the 250-day return.",
+  "rises": {},
+  "falls": {
+   "delta(close, 7)": ["7 日涨跌额", "7-day price change"],
+   "sum(returns, 250)": ["250 日累计涨跌幅", "250-day return"]
+  }
+ },
+ "alpha040": {
+  "formula": "-rank(std(high, 10)) * corr(high, volume, 10)",
+  "zh": "最高价 10 日标准差的排名，乘以最高价与成交量的 10 日相关，取负",
+  "en": "Minus the rank of the high's 10-day standard deviation, times the 10-day correlation between high and volume.",
+  "rises": {},
+  "falls": {
+   "corr(high, volume, 10)": ["最高价与成交量的 10 日相关", "10-day correlation between high and volume"]
+  }
+ },
+ "alpha041": {
+  "formula": "(high * low) ** 0.5 - vwap",
+  "zh": "最高价与最低价的几何平均，减去成交均价",
+  "en": "Geometric mean of high and low minus VWAP.",
+  "rises": {},
+  "falls": {
+   "vwap / (high * low) ** 0.5": ["成交均价相对当日高低价几何平均的位置", "VWAP relative to the geometric mean of high and low"]
+  }
+ },
+ "alpha042": {
+  "formula": "rank(vwap - close) / rank(vwap + close)",
+  "zh": "成交均价减收盘价的排名，除以成交均价加收盘价的排名",
+  "en": "Rank of VWAP minus close, divided by the rank of VWAP plus close.",
+  "rises": {},
+  "falls": {
+   "close - vwap": ["收盘价相对成交均价的位置", "close relative to VWAP"],
+   "close": ["股价", "share price"]
+  }
+ },
+ "alpha043": {
+  "formula": "ts_rank(volume / mean(volume, 20), 20) * ts_rank(-delta(close, 7), 8)",
+  "zh": "放量程度在近 20 日里的位置，乘以 7 日涨跌额取负后在近 8 日里的位置",
+  "en": "Relative volume's position within 20 days, times the 8-day position of the negative 7-day price change.",
+  "rises": {
+   "ts_rank(volume / mean(volume, 20), 20)": ["放量程度在近 20 日里的位置", "position of relative volume within its last 20 days"]
+  },
+  "falls": {
+   "ts_rank(delta(close, 7), 8)": ["7 日涨跌额在近 8 日里的位置", "position of the 7-day price change within its last 8 days"]
+  }
+ },
+ "alpha044": {
+  "formula": "-corr(high, rank(volume), 5)",
+  "zh": "最高价与成交量排名的 5 日相关，取负",
+  "en": "Minus the 5-day correlation between the high and the rank of volume.",
+  "rises": {},
+  "falls": {
+   "corr(high, rank(volume), 5)": ["最高价与成交量排名的 5 日相关", "5-day correlation between the high and the rank of volume"]
+  }
+ },
+ "alpha045": {
+  "formula": "-rank(mean(delay(close, 5), 20)) * corr(close, volume, 2) * rank(corr(sum(close, 5), sum(close, 20), 2))",
+  "zh": "三项相乘后取负：5 日前的 20 日平均收盘价的排名、收盘价与成交量的 2 日相关、5 日累计与 20 日累计收盘价的 2 日相关的排名",
+  "en": "Minus the product of three terms: the rank of the 20-day mean close of 5 days ago, the 2-day correlation between close and volume, and the rank of the 2-day correlation between the 5-day and 20-day sums of the close.",
+  "rises": {},
+  "falls": {
+   "corr(close, volume, 2)": ["收盘价与成交量的 2 日相关", "2-day correlation between close and volume"]
+  }
+ },
+ "alpha046": {
+  "formula": "where(delta(delta(close, 10), 10) / 10 > 0.25, -1, where(delta(delta(close, 10), 10) / 10 < 0, 1, -delta(close, 1)))",
+  "zh": "近 10 日的日均涨跌额减去再前 10 日的：小于 0 为 1，大于 0.25 元为 −1，其余为当天涨跌额的相反数",
+  "en": "Average daily price change of the last 10 days minus that of the 10 days before: 1 when below zero, −1 when above CNY 0.25, otherwise minus the day's price change.",
+  "rises": {},
+  "falls": {
+   "delta(delta(close, 10), 10)": ["近 10 日涨跌额比再前 10 日的增加", "increase of the 10-day price change over that of the 10 days before"]
+  }
+ },
+ "alpha047": {
+  "formula": "rank(1 / close) * volume / mean(volume, 20) * high * rank(high - close) / mean(high, 5) - rank(delta(vwap, 5))",
+  "zh": "股价倒数的排名 × 成交量与 20 日均量之比 × 最高价到收盘价回落的排名 × 最高价与其 5 日平均之比，减去成交均价 5 日变化的排名",
+  "en": "Rank of one over the close × volume over its 20-day mean × rank of the fall from the high to the close × the high over its 5-day mean, minus the rank of the 5-day change in VWAP.",
+  "rises": {},
+  "falls": {
+   "delta(vwap, 5)": ["成交均价的 5 日变化", "5-day change in VWAP"],
+   "close": ["股价", "share price"]
+  }
+ },
+ "alpha049": {
+  "formula": "where(delta(delta(close, 10), 10) / 10 < -0.1, 1, -delta(close, 1))",
+  "zh": "近 10 日的日均涨跌额比再前 10 日低 0.1 元以上时为 1，否则为当天涨跌额的相反数",
+  "en": "1 when the average daily price change of the last 10 days is more than CNY 0.10 below that of the 10 days before, otherwise minus the day's price change.",
+  "rises": {},
+  "falls": {
+   "delta(delta(close, 10), 10)": ["近 10 日涨跌额比再前 10 日的增加", "increase of the 10-day price change over that of the 10 days before"],
+   "delta(close, 1)": ["当天的涨跌额", "price change of the day"]
+  }
+ },
+ "alpha050": {
+  "formula": "-ts_max(rank(corr(rank(volume), rank(vwap), 5)), 5)",
+  "zh": "成交量排名与成交均价排名的 5 日相关，排名后取 5 日最大值，取负",
+  "en": "Minus the 5-day maximum of the rank of the 5-day correlation between the ranks of volume and VWAP.",
+  "rises": {},
+  "falls": {
+   "ts_max(corr(rank(volume), rank(vwap), 5), 5)": ["成交量与成交均价（排名）5 日相关的 5 日最大值", "5-day maximum of the 5-day correlation between volume and VWAP (ranks)"]
+  }
+ },
+ "alpha051": {
+  "formula": "where(delta(delta(close, 10), 10) / 10 < -0.05, 1, -delta(close, 1))",
+  "zh": "同 alpha049，门槛为 0.05 元",
+  "en": "As alpha049 with a threshold of CNY 0.05.",
+  "rises": {},
+  "falls": {
+   "delta(delta(close, 10), 10)": ["近 10 日涨跌额比再前 10 日的增加", "increase of the 10-day price change over that of the 10 days before"],
+   "delta(close, 1)": ["当天的涨跌额", "price change of the day"]
+  }
+ },
+ "alpha052": {
+  "formula": "-delta(ts_min(low, 5), 5) * rank((sum(returns, 240) - sum(returns, 20)) / 220) * ts_rank(volume, 5)",
+  "zh": "5 日最低价的 5 日变化取负，乘以 240 日前到 20 日前累计涨跌幅的排名，乘以成交量在近 5 日里的位置",
+  "en": "Minus the 5-day change of the 5-day low, times the rank of the return from 240 to 20 days ago, times volume's position within 5 days.",
+  "rises": {},
+  "falls": {
+   "delta(ts_min(low, 5), 5)": ["5 日最低价的 5 日变化", "5-day change of the 5-day low"]
+  }
+ },
+ "alpha053": {
+  "formula": "-delta(((close - low) - (high - close)) / (close - low), 9)",
+  "zh": "收盘价在当日振幅里的位置（收盘到最低减最高到收盘，除以收盘到最低）的 9 日变化，取负",
+  "en": "Minus the 9-day change of where the close stands in the day's range: (close − low) − (high − close), over close − low.",
+  "rises": {},
+  "falls": {
+   "delta((close - low) / (high - low), 9)": ["收盘价在当日振幅里的位置的 9 日变化", "9-day change of the close's position in the day's range"]
+  }
+ },
+ "alpha054": {
+  "formula": "-(low - close) * open ** 5 / ((low - high) * close ** 5)",
+  "zh": "收盘价在当日振幅里的位置，乘以开盘价与收盘价之比的 5 次方，取负",
+  "en": "Minus the close's position in the day's range, times open over close to the fifth power.",
+  "rises": {
+   "open / close": ["开盘价与收盘价之比", "open over close"]
+  },
+  "falls": {
+   "(close - low) / (high - low)": ["收盘价在当日振幅里的位置", "close's position in the day's range"]
+  }
+ },
+ "alpha055": {
+  "formula": "-corr(rank((close - ts_min(low, 12)) / (ts_max(high, 12) - ts_min(low, 12))), rank(volume), 6)",
+  "zh": "收盘价在 12 日区间里的位置与成交量，两者排名的 6 日相关，取负",
+  "en": "Minus the 6-day correlation between the ranks of the close's position in its 12-day range and of volume.",
+  "rises": {},
+  "falls": {
+   "corr(rank((close - ts_min(low, 12)) / (ts_max(high, 12) - ts_min(low, 12))), rank(volume), 6)": ["收盘价在 12 日区间里的位置与成交量（排名）的 6 日相关", "6-day correlation between the close's position in its 12-day range and volume (ranks)"]
+  }
+ },
+ "alpha057": {
+  "formula": "(vwap - close) / decay(rank(argmax(close, 30)), 2)",
+  "zh": "成交均价减收盘价，除以 30 日最高收盘价新近程度的排名（2 日加权）",
+  "en": "VWAP minus close, divided by the rank of how recent the 30-day highest close is (weighted over 2 days).",
+  "rises": {},
+  "falls": {
+   "close - vwap": ["收盘价相对成交均价的位置", "close relative to VWAP"]
+  }
+ },
+ "alpha060": {
+  "formula": "-2 * scale(rank(((close - low) - (high - close)) / (high - low) * volume)) + scale(rank(argmax(close, 10)))",
+  "zh": "按收盘位置加权的成交量的排名乘以 −2，加上 10 日最高收盘价新近程度的排名；两项都先除以全部股票之和",
+  "en": "−2 times the rank of volume weighted by where the close stands in the day's range, plus the rank of how recent the 10-day highest close is; each is first divided by its sum over all stocks.",
+  "rises": {
+   "argmax(close, 10)": ["10 日最高收盘价的新近程度", "recency of the 10-day highest close"]
+  },
+  "falls": {
+   "((close - low) - (high - close)) / (high - low) * volume": ["按收盘位置加权的成交量", "volume weighted by where the close stands in the day's range"]
+  }
+ },
+ "alpha061": {
+  "formula": "rank(vwap - ts_min(vwap, 16)) < rank(corr(vwap, mean(volume, 180), 18))",
+  "zh": "成交均价高出 16 日低点的幅度的排名，低于它与 180 日均量 18 日相关的排名时为 1，否则为 0",
+  "en": "1 when the rank of VWAP's height above its 16-day low is below the rank of the 18-day correlation between VWAP and 180-day mean volume, otherwise 0.",
+  "rises": {
+   "corr(vwap, mean(volume, 180), 18)": ["成交均价与 180 日均量的 18 日相关", "18-day correlation between VWAP and 180-day mean volume"]
+  },
+  "falls": {
+   "vwap - ts_min(vwap, 16)": ["成交均价高出 16 日低点的幅度", "VWAP's height above its 16-day low"]
+  }
+ },
+ "alpha062": {
+  "formula": "-1 * (rank(corr(vwap, sum(mean(volume, 20), 22), 10)) < rank(2 * rank(open) < rank((high + low) / 2) + rank(high)))",
+  "zh": "成交均价与 20 日均量（累加 22 日）10 日相关的排名，低于一个是否项的排名时为 −1，否则为 0；是否项：开盘价的排名低于高低中点与最高价排名的平均",
+  "en": "−1 when the rank of the 10-day correlation between VWAP and 20-day mean volume (summed over 22 days) is below the rank of a yes/no term, otherwise 0. The term: the open's rank is below the average of the midpoint's and the high's.",
+  "rises": {
+   "corr(vwap, sum(mean(volume, 20), 22), 10)": ["成交均价与 20 日均量（累加 22 日）的 10 日相关", "10-day correlation between VWAP and 20-day mean volume (summed over 22 days)"]
+  },
+  "falls": {
+   "rank((high + low) / 2) + rank(high) - 2 * rank(open)": ["高低中点与最高价的排名高出开盘价排名的程度", "lead of the midpoint's and high's ranks over the open's"]
+  }
+ },
+ "alpha064": {
+  "formula": "-1 * (rank(corr(sum(open * 0.178 + low * 0.822, 13), sum(mean(volume, 120), 13), 17)) < rank(delta((high + low) / 2 * 0.178 + vwap * 0.822, 4)))",
+  "zh": "开盘价与最低价加权价和 120 日均量（都累加 13 日）17 日相关的排名，低于高低中点与成交均价加权价 4 日变化的排名时为 −1，否则为 0",
+  "en": "−1 when the rank of the 17-day correlation between a weighted open/low price and 120-day mean volume (both summed over 13 days) is below the rank of the 4-day change of a weighted midpoint/VWAP price, otherwise 0.",
+  "rises": {
+   "corr(sum(open * 0.178 + low * 0.822, 13), sum(mean(volume, 120), 13), 17)": ["开盘价与最低价加权价和 120 日均量（都累加 13 日）的 17 日相关", "17-day correlation between a weighted open/low price and 120-day mean volume (both summed over 13 days)"]
+  },
+  "falls": {
+   "delta((high + low) / 2 * 0.178 + vwap * 0.822, 4)": ["高低中点与成交均价加权价的 4 日变化", "4-day change of a weighted midpoint/VWAP price"]
+  }
+ },
+ "alpha065": {
+  "formula": "-1 * (rank(corr(open * 0.0085 + vwap * 0.9915, sum(mean(volume, 60), 9), 6)) < rank(open - ts_min(open, 14)))",
+  "zh": "成交均价（含约 1% 开盘价）与 60 日均量（累加 9 日）6 日相关的排名，低于开盘价高出 14 日最低开盘价的幅度的排名时为 −1，否则为 0",
+  "en": "−1 when the rank of the 6-day correlation between VWAP (with about 1% of the open) and 60-day mean volume (summed over 9 days) is below the rank of the open's height above its 14-day low, otherwise 0.",
+  "rises": {
+   "corr(open * 0.0085 + vwap * 0.9915, sum(mean(volume, 60), 9), 6)": ["成交均价（含约 1% 开盘价）与 60 日均量（累加 9 日）的 6 日相关", "6-day correlation between VWAP (with about 1% of the open) and 60-day mean volume (summed over 9 days)"]
+  },
+  "falls": {
+   "open - ts_min(open, 14)": ["开盘价高出 14 日最低开盘价的幅度", "open's height above its 14-day low"]
+  }
+ },
+ "alpha066": {
+  "formula": "-1 * (rank(decay(delta(vwap, 4), 7)) + ts_rank(decay((low * 0.96 - vwap) / (open - (high + low) / 2), 11), 7))",
+  "zh": "两项相加后取负：成交均价 4 日变化（7 日加权）的排名；0.96 倍最低价减成交均价，除以开盘价减高低中点，11 日加权后在近 7 日里的位置",
+  "en": "Minus the sum of two terms: the rank of VWAP's 4-day change (weighted over 7 days); and 0.96 times the low minus VWAP, divided by the open minus the day's midpoint (weighted over 11 days), as a position within 7 days.",
+  "rises": {},
+  "falls": {
+   "decay(delta(vwap, 4), 7)": ["成交均价的 4 日变化（7 日加权）", "4-day change in VWAP (weighted over 7 days)"]
+  }
+ },
+ "alpha068": {
+  "formula": "-1 * (ts_rank(corr(rank(high), rank(mean(volume, 15)), 9), 14) < rank(delta(close * 0.518 + low * 0.482, 1)))",
+  "zh": "最高价与 15 日均量（排名）的 9 日相关在近 14 日里的位置，低于收盘价与最低价加权价当天变化的排名时为 −1，否则为 0",
+  "en": "−1 when the 9-day correlation between the ranks of high and 15-day mean volume, as a position within 14 days, is below the rank of the day's change of a weighted close/low price, otherwise 0.",
+  "rises": {
+   "ts_rank(corr(rank(high), rank(mean(volume, 15)), 9), 14)": ["最高价与 15 日均量（排名）的 9 日相关在近 14 日里的位置", "14-day position of the 9-day correlation between high and 15-day mean volume (ranks)"]
+  },
+  "falls": {
+   "delta(close * 0.518 + low * 0.482, 1)": ["收盘价与最低价加权价的当天变化", "day's change of a weighted close/low price"]
+  }
+ },
+ "alpha070": {
+  "formula": "-rank(delta(vwap, 1)) ** ts_rank(corr(close, mean(volume, 50), 18), 18)",
+  "zh": "成交均价当天变化的排名，以收盘价与 50 日均量 18 日相关在近 18 日里的位置为指数，取负",
+  "en": "Minus the rank of the day's change in VWAP, raised to the power of the 18-day position of the 18-day correlation between close and 50-day mean volume.",
+  "rises": {
+   "ts_rank(corr(close, mean(volume, 50), 18), 18)": ["收盘价与 50 日均量的 18 日相关在近 18 日里的位置", "18-day position of the 18-day correlation between close and 50-day mean volume"]
+  },
+  "falls": {
+   "delta(vwap, 1)": ["成交均价的当天变化", "day's change in VWAP"]
+  }
+ },
+ "alpha071": {
+  "formula": "max(ts_rank(decay(corr(ts_rank(close, 3), ts_rank(mean(volume, 180), 12), 18), 4), 16), ts_rank(decay(rank(low + open - 2 * vwap) ** 2, 16), 4))",
+  "zh": "两项取大：收盘价与 180 日均量（各自在近几日里的位置）的 18 日相关（4 日加权）在近 16 日里的位置；最低价加开盘价减两倍成交均价的排名的平方（16 日加权）在近 4 日里的位置",
+  "en": "The larger of two positions: the 18-day correlation between the recent positions of close and 180-day mean volume (weighted over 4 days) within 16 days; and the squared rank of low plus open minus twice VWAP (weighted over 16 days) within 4 days.",
+  "rises": {
+   "ts_rank(decay(corr(ts_rank(close, 3), ts_rank(mean(volume, 180), 12), 18), 4), 16)": ["收盘价与 180 日均量的 18 日相关（4 日加权）在近 16 日里的位置", "16-day position of the 18-day correlation between close and 180-day mean volume (weighted over 4 days)"],
+   "ts_rank(decay(rank(low + open - 2 * vwap) ** 2, 16), 4)": ["最低价与开盘价相对成交均价的位置（16 日加权）在近 4 日里的位置", "4-day position of low and open relative to VWAP (weighted over 16 days)"]
+  },
+  "falls": {}
+ },
+ "alpha072": {
+  "formula": "rank(decay(corr((high + low) / 2, mean(volume, 40), 9), 10)) / rank(decay(corr(ts_rank(vwap, 4), ts_rank(volume, 19), 7), 3))",
+  "zh": "高低中点与 40 日均量的 9 日相关（10 日加权）的排名，除以成交均价与成交量（各自在近几日里的位置）的 7 日相关（3 日加权）的排名",
+  "en": "Rank of the 9-day correlation between the day's midpoint and 40-day mean volume (weighted over 10 days), divided by the rank of the 7-day correlation between the recent positions of VWAP and volume (weighted over 3 days).",
+  "rises": {
+   "decay(corr((high + low) / 2, mean(volume, 40), 9), 10)": ["高低中点与 40 日均量的 9 日相关（10 日加权）", "9-day correlation between the day's midpoint and 40-day mean volume (weighted over 10 days)"]
+  },
+  "falls": {
+   "decay(corr(ts_rank(vwap, 4), ts_rank(volume, 19), 7), 3)": ["成交均价与成交量（各自在近几日里的位置）的 7 日相关（3 日加权）", "7-day correlation between the recent positions of VWAP and volume (weighted over 3 days)"]
+  }
+ },
+ "alpha073": {
+  "formula": "-max(rank(decay(delta(vwap, 5), 3)), ts_rank(decay(-delta(open * 0.147 + low * 0.853, 2) / (open * 0.147 + low * 0.853), 16), 17))",
+  "zh": "两项取大后取负：成交均价 5 日变化（3 日加权）的排名；开盘价与最低价加权价的 2 日跌幅（16 日加权）在近 17 日里的位置",
+  "en": "Minus the larger of two terms: the rank of VWAP's 5-day change (weighted over 3 days); and the 2-day fall of a weighted open/low price (weighted over 16 days), as a position within 17 days.",
+  "rises": {},
+  "falls": {
+   "ts_rank(decay(-delta(open * 0.147 + low * 0.853, 2) / (open * 0.147 + low * 0.853), 16), 17)": ["开盘价与最低价加权价的 2 日跌幅（16 日加权）在近 17 日里的位置", "17-day position of the 2-day fall of a weighted open/low price (weighted over 16 days)"]
+  }
+ },
+ "alpha074": {
+  "formula": "-1 * (rank(corr(close, sum(mean(volume, 30), 37), 15)) < rank(corr(rank(high * 0.0261 + vwap * 0.9739), rank(volume), 11)))",
+  "zh": "收盘价与 30 日均量（累加 37 日）15 日相关的排名，低于成交均价（含约 3% 最高价）与成交量（排名）11 日相关的排名时为 −1，否则为 0",
+  "en": "−1 when the rank of the 15-day correlation between close and 30-day mean volume (summed over 37 days) is below the rank of the 11-day correlation between the ranks of VWAP (with about 3% of the high) and volume, otherwise 0.",
+  "rises": {
+   "corr(close, sum(mean(volume, 30), 37), 15)": ["收盘价与 30 日均量（累加 37 日）的 15 日相关", "15-day correlation between close and 30-day mean volume (summed over 37 days)"]
+  },
+  "falls": {
+   "corr(rank(high * 0.0261 + vwap * 0.9739), rank(volume), 11)": ["成交均价（含约 3% 最高价）与成交量（排名）的 11 日相关", "11-day correlation between VWAP (with about 3% of the high) and volume (ranks)"]
+  }
+ },
+ "alpha075": {
+  "formula": "rank(corr(vwap, volume, 4)) < rank(corr(rank(low), rank(mean(volume, 50)), 12))",
+  "zh": "成交均价与成交量 4 日相关的排名，低于最低价与 50 日均量（排名）12 日相关的排名时为 1，否则为 0",
+  "en": "1 when the rank of the 4-day correlation between VWAP and volume is below the rank of the 12-day correlation between the ranks of the low and 50-day mean volume, otherwise 0.",
+  "rises": {
+   "corr(rank(low), rank(mean(volume, 50)), 12)": ["最低价与 50 日均量（排名）的 12 日相关", "12-day correlation between the low and 50-day mean volume (ranks)"]
+  },
+  "falls": {
+   "corr(vwap, volume, 4)": ["成交均价与成交量的 4 日相关", "4-day correlation between VWAP and volume"]
+  }
+ },
+ "alpha077": {
+  "formula": "min(rank(decay((high + low) / 2 - vwap, 20)), rank(decay(corr((high + low) / 2, mean(volume, 40), 3), 6)))",
+  "zh": "两项取小：高低中点减成交均价（20 日加权）的排名；高低中点与 40 日均量 3 日相关（6 日加权）的排名",
+  "en": "The smaller of two ranks: the day's midpoint minus VWAP (weighted over 20 days); and the 3-day correlation between the midpoint and 40-day mean volume (weighted over 6 days).",
+  "rises": {
+   "decay((high + low) / 2 - vwap, 20)": ["高低中点相对成交均价的位置（20 日加权）", "day's midpoint relative to VWAP (weighted over 20 days)"],
+   "decay(corr((high + low) / 2, mean(volume, 40), 3), 6)": ["高低中点与 40 日均量的 3 日相关（6 日加权）", "3-day correlation between the day's midpoint and 40-day mean volume (weighted over 6 days)"]
+  },
+  "falls": {}
+ },
+ "alpha078": {
+  "formula": "rank(corr(sum(low * 0.352 + vwap * 0.648, 20), sum(mean(volume, 40), 20), 7))",
+  "zh": "最低价与成交均价加权价和 40 日均量（都累加 20 日）的 7 日相关的排名；原公式里的乘方在代码里不起作用",
+  "en": "Rank of the 7-day correlation between a weighted low/VWAP price and 40-day mean volume (both summed over 20 days). The power of the original formula has no effect in this code.",
+  "rises": {
+   "corr(sum(low * 0.352 + vwap * 0.648, 20), sum(mean(volume, 40), 20), 7)": ["最低价与成交均价加权价和 40 日均量（都累加 20 日）的 7 日相关", "7-day correlation between a weighted low/VWAP price and 40-day mean volume (both summed over 20 days)"]
+  },
+  "falls": {}
+ },
+ "alpha081": {
+  "formula": "-1 * (rank(max(product(rank(corr(vwap, sum(mean(volume, 10), 50), 8)), 15), 1e-12)) < rank(corr(rank(vwap), rank(volume), 5)))",
+  "zh": "成交均价与 10 日均量（累加 50 日）8 日相关的排名，连乘 15 日后再排名，低于成交均价与成交量（排名）5 日相关的排名时为 −1，否则为 0",
+  "en": "−1 when the rank of the 8-day correlation between VWAP and 10-day mean volume (summed over 50 days), multiplied over 15 days and ranked again, is below the rank of the 5-day correlation between the ranks of VWAP and volume, otherwise 0.",
+  "rises": {
+   "mean(rank(corr(vwap, sum(mean(volume, 10), 50), 8)), 15)": ["成交均价与 10 日均量（累加 50 日）8 日相关的排名（15 日平均）", "15-day mean rank of the 8-day correlation between VWAP and 10-day mean volume (summed over 50 days)"]
+  },
+  "falls": {
+   "corr(rank(vwap), rank(volume), 5)": ["成交均价与成交量（排名）的 5 日相关", "5-day correlation between VWAP and volume (ranks)"]
+  }
+ },
+ "alpha083": {
+  "formula": "rank(delay((high - low) / mean(close, 5), 2)) * rank(volume) * (vwap - close) / ((high - low) / mean(close, 5))",
+  "zh": "2 日前振幅的排名 × 成交量的排名 ×（成交均价减收盘价）÷ 当天振幅；振幅都除以 5 日平均收盘价",
+  "en": "Rank of the range of 2 days ago × rank of volume × (VWAP minus close) ÷ the day's range; both ranges are over the 5-day mean close.",
+  "rises": {},
+  "falls": {
+   "close - vwap": ["收盘价相对成交均价的位置", "close relative to VWAP"]
+  }
+ },
+ "alpha084": {
+  "formula": "ts_rank(vwap - ts_max(vwap, 15), 21) ** clip(delta(close, 5), -3, 3)",
+  "zh": "成交均价减 15 日最高值，取在近 21 日里的位置，以 5 日涨跌额（限制在 ±3 元）为指数",
+  "en": "The 21-day position of VWAP minus its 15-day high, raised to the power of the 5-day price change (limited to ±3).",
+  "rises": {},
+  "falls": {
+   "delta(close, 5)": ["5 日涨跌额", "5-day price change"]
+  }
+ },
+ "alpha085": {
+  "formula": "rank(corr(high * 0.876 + close * 0.124, mean(volume, 30), 10))",
+  "zh": "最高价与收盘价加权价和 30 日均量的 10 日相关的排名；原公式里的乘方在代码里不起作用",
+  "en": "Rank of the 10-day correlation between a weighted high/close price and 30-day mean volume. The power of the original formula has no effect in this code.",
+  "rises": {
+   "corr(high * 0.876 + close * 0.124, mean(volume, 30), 10)": ["最高价与收盘价加权价和 30 日均量的 10 日相关", "10-day correlation between a weighted high/close price and 30-day mean volume"]
+  },
+  "falls": {}
+ },
+ "alpha086": {
+  "formula": "-1 * (ts_rank(corr(close, sum(mean(volume, 20), 15), 6), 20) < rank(close - vwap))",
+  "zh": "收盘价与 20 日均量（累加 15 日）6 日相关在近 20 日里的位置，低于收盘价减成交均价的排名时为 −1，否则为 0",
+  "en": "−1 when the 6-day correlation between close and 20-day mean volume (summed over 15 days), as a position within 20 days, is below the rank of close minus VWAP, otherwise 0.",
+  "rises": {
+   "ts_rank(corr(close, sum(mean(volume, 20), 15), 6), 20)": ["收盘价与 20 日均量（累加 15 日）的 6 日相关在近 20 日里的位置", "20-day position of the 6-day correlation between close and 20-day mean volume (summed over 15 days)"]
+  },
+  "falls": {
+   "close - vwap": ["收盘价相对成交均价的位置", "close relative to VWAP"]
+  }
+ },
+ "alpha088": {
+  "formula": "min(rank(decay(rank(open) + rank(low) - rank(high) - rank(close), 8)), ts_rank(decay(corr(ts_rank(close, 8), ts_rank(mean(volume, 60), 21), 8), 7), 3))",
+  "zh": "两项取小：开盘价与最低价的排名减最高价与收盘价的排名（8 日加权），再排名；收盘价与 60 日均量（各自在近几日里的位置）的 8 日相关（7 日加权）在近 3 日里的位置",
+  "en": "The smaller of two terms: the ranks of open and low minus those of high and close (weighted over 8 days), ranked again; and the 8-day correlation between the recent positions of close and 60-day mean volume (weighted over 7 days), as a position within 3 days.",
+  "rises": {
+   "decay(rank(open) + rank(low) - rank(high) - rank(close), 8)": ["开盘价与最低价的排名高出最高价与收盘价排名的程度（8 日加权）", "lead of the ranks of open and low over those of high and close (weighted over 8 days)"],
+   "ts_rank(decay(corr(ts_rank(close, 8), ts_rank(mean(volume, 60), 21), 8), 7), 3)": ["收盘价与 60 日均量的 8 日相关（7 日加权）在近 3 日里的位置", "3-day position of the 8-day correlation between close and 60-day mean volume (weighted over 7 days)"]
+  },
+  "falls": {}
+ },
+ "alpha092": {
+  "formula": "min(ts_rank(decay((high + low) / 2 + close < low + open, 15), 19), ts_rank(decay(corr(rank(low), rank(mean(volume, 30)), 8), 7), 7))",
+  "zh": "两项取小：开盘到收盘的跌幅超过半个振幅的频率（15 日加权）在近 19 日里的位置；最低价与 30 日均量（排名）的 8 日相关（7 日加权）在近 7 日里的位置",
+  "en": "The smaller of two positions: how often the fall from open to close exceeded half the day's range (weighted over 15 days) within 19 days; and the 8-day correlation between the ranks of the low and 30-day mean volume (weighted over 7 days) within 7 days.",
+  "rises": {
+   "ts_rank(decay((high + low) / 2 + close < low + open, 15), 19)": ["开盘到收盘的跌幅超过半个振幅的频率（15 日加权）在近 19 日里的位置", "19-day position of how often the fall from open to close exceeded half the day's range (weighted over 15 days)"],
+   "ts_rank(decay(corr(rank(low), rank(mean(volume, 30)), 8), 7), 7)": ["最低价与 30 日均量（排名）的 8 日相关（7 日加权）在近 7 日里的位置", "7-day position of the 8-day correlation between the low and 30-day mean volume (ranks, weighted over 7 days)"]
+  },
+  "falls": {}
+ },
+ "alpha094": {
+  "formula": "-rank(vwap - ts_min(vwap, 12))",
+  "zh": "成交均价高出 12 日低点的幅度，排名后取负；原公式里的乘方在代码里不起作用",
+  "en": "Minus the rank of VWAP's height above its 12-day low. The power of the original formula has no effect in this code.",
+  "rises": {},
+  "falls": {
+   "vwap - ts_min(vwap, 12)": ["成交均价高出 12 日低点的幅度", "VWAP's height above its 12-day low"]
+  }
+ },
+ "alpha095": {
+  "formula": "rank(open - ts_min(open, 12)) < ts_rank(rank(corr(sum((high + low) / 2, 19), sum(mean(volume, 40), 19), 13)) ** 5, 12)",
+  "zh": "开盘价高出 12 日最低开盘价的幅度的排名，低于高低中点与 40 日均量（都累加 19 日）13 日相关的排名在近 12 日里的位置时为 1，否则为 0",
+  "en": "1 when the rank of the open's height above its 12-day low is below the 12-day position of the rank of the 13-day correlation between the day's midpoint and 40-day mean volume (both summed over 19 days), otherwise 0.",
+  "rises": {
+   "ts_rank(rank(corr(sum((high + low) / 2, 19), sum(mean(volume, 40), 19), 13)), 12)": ["高低中点与 40 日均量（都累加 19 日）13 日相关的排名在近 12 日里的位置", "12-day position of the rank of the 13-day correlation between the day's midpoint and 40-day mean volume (both summed over 19 days)"]
+  },
+  "falls": {
+   "open - ts_min(open, 12)": ["开盘价高出 12 日最低开盘价的幅度", "open's height above its 12-day low"]
+  }
+ },
+ "alpha096": {
+  "formula": "-max(ts_rank(decay(corr(rank(vwap), rank(volume), 4), 4), 8), ts_rank(decay(argmax(corr(ts_rank(close, 7), ts_rank(mean(volume, 60), 4), 4), 13), 14), 13))",
+  "zh": "两项取大后取负：成交均价与成交量（排名）的 4 日相关（4 日加权）在近 8 日里的位置；收盘价与 60 日均量（各自在近几日里的位置）的 4 日相关达到 13 日最高点的新近程度（14 日加权）在近 13 日里的位置。后一项的相关常常没有定义，几乎没有股票算得出值",
+  "en": "Minus the larger of two positions: the 4-day correlation between the ranks of VWAP and volume (weighted over 4 days) within 8 days; and how recently the 4-day correlation between the recent positions of close and 60-day mean volume was at its 13-day high (weighted over 14 days) within 13 days. That correlation is often undefined, so hardly any stock has a value.",
+  "rises": {},
+  "falls": {
+   "ts_rank(decay(corr(rank(vwap), rank(volume), 4), 4), 8)": ["成交均价与成交量（排名）的 4 日相关（4 日加权）在近 8 日里的位置", "8-day position of the 4-day correlation between VWAP and volume (ranks, weighted over 4 days)"],
+   "ts_rank(decay(argmax(corr(ts_rank(close, 7), ts_rank(mean(volume, 60), 4), 4), 13), 14), 13)": ["收盘价与 60 日均量的 4 日相关达到 13 日最高点的新近程度（14 日加权）在近 13 日里的位置", "13-day position of how recently the 4-day correlation between close and 60-day mean volume was at its 13-day high (weighted over 14 days)"]
+  }
+ },
+ "alpha098": {
+  "formula": "rank(decay(corr(vwap, sum(mean(volume, 5), 26), 5), 7)) - rank(decay(ts_rank(argmin(corr(rank(open), rank(mean(volume, 15)), 21), 9), 7), 8))",
+  "zh": "成交均价与 5 日均量（累加 26 日）的 5 日相关（7 日加权）的排名，减去开盘价与 15 日均量（排名）的 21 日相关降到 9 日最低点的新近程度（在近 7 日里的位置，8 日加权）的排名",
+  "en": "Rank of the 5-day correlation between VWAP and 5-day mean volume summed over 26 days (weighted over 7 days), minus the rank of how recently the 21-day correlation between the ranks of open and 15-day mean volume was at its 9-day low (as a position within 7 days, weighted over 8 days).",
+  "rises": {
+   "decay(corr(vwap, sum(mean(volume, 5), 26), 5), 7)": ["成交均价与 5 日均量（累加 26 日）的 5 日相关（7 日加权）", "5-day correlation between VWAP and 5-day mean volume summed over 26 days (weighted over 7 days)"]
+  },
+  "falls": {
+   "decay(ts_rank(argmin(corr(rank(open), rank(mean(volume, 15)), 21), 9), 7), 8)": ["开盘价与 15 日均量（排名）的 21 日相关降到 9 日最低点的新近程度（8 日加权）", "recency of the 9-day low of the 21-day correlation between open and 15-day mean volume (ranks, weighted over 8 days)"]
+  }
+ },
+ "alpha099": {
+  "formula": "-1 * (rank(corr(sum((high + low) / 2, 20), sum(mean(volume, 60), 20), 9)) < rank(corr(low, volume, 6)))",
+  "zh": "高低中点与 60 日均量（都累加 20 日）9 日相关的排名，低于最低价与成交量 6 日相关的排名时为 −1，否则为 0",
+  "en": "−1 when the rank of the 9-day correlation between the day's midpoint and 60-day mean volume (both summed over 20 days) is below the rank of the 6-day correlation between low and volume, otherwise 0.",
+  "rises": {
+   "corr(sum((high + low) / 2, 20), sum(mean(volume, 60), 20), 9)": ["高低中点与 60 日均量（都累加 20 日）的 9 日相关", "9-day correlation between the day's midpoint and 60-day mean volume (both summed over 20 days)"]
+  },
+  "falls": {
+   "corr(low, volume, 6)": ["最低价与成交量的 6 日相关", "6-day correlation between low and volume"]
+  }
+ },
+ "alpha101": {
+  "formula": "(close - open) / (high - low + 0.001)",
+  "zh": "收盘价减开盘价，除以当日振幅",
+  "en": "Close minus open, divided by the day's range.",
+  "rises": {
+   "close - open": ["当天从开盘到收盘的涨跌额", "price change from open to close"]
+  },
+  "falls": {}
+ },
+ "boll_percent_b_20": {
+  "formula": null,
+  "zh": "布林带 %b：收盘价在 20 日 2σ 通道里的位置",
+  "en": "Bollinger %b (close position within 20d 2σ envelope)",
+  "rises": {
+   "(close - mean(close, 20)) / std(close, 20)": ["收盘价在 20 日布林带里的位置", "position of the close in the 20-day Bollinger band"]
+  },
+  "falls": {}
+ },
+ "boll_bandwidth_20": {
+  "formula": null,
+  "zh": "布林带宽：通道宽度除以均线",
+  "en": "Bollinger bandwidth (envelope width / mean)",
+  "rises": {
+   "std(close, 20) / mean(close, 20)": ["近 20 日的价格波动", "price volatility over 20 days"]
+  },
+  "falls": {}
+ },
+ "rsi_14": {
+  "formula": null,
+  "zh": "相对强弱指标 RSI（14 日，Wilder 平滑）",
+  "en": "Wilder RSI(14)",
+  "rises": {
+   "delta(close, 14) / sum(abs(delta(close, 1)), 14)": ["近 14 日上涨相对下跌的力度", "gains relative to losses over 14 days"]
+  },
+  "falls": {}
+ },
+ "macd_hist_12_26_9": {
+  "formula": null,
+  "zh": "MACD 柱（12/26/9 日指数均线）",
+  "en": "MACD histogram (12/26/9 EMA)",
+  "rises": {
+   "ema(close, 12) - ema(close, 26) - ema(ema(close, 12) - ema(close, 26), 9)": ["MACD 线高出信号线的幅度", "height of the MACD line above its signal line"]
+  },
+  "falls": {}
+ },
+ "macd_hist_norm_12_26_9": {
+  "formula": null,
+  "zh": "MACD 柱除以收盘价",
+  "en": "MACD histogram divided by close",
+  "rises": {
+   "ema(close, 12) - ema(close, 26) - ema(ema(close, 12) - ema(close, 26), 9)": ["MACD 线高出信号线的幅度", "height of the MACD line above its signal line"]
+  },
+  "falls": {}
+ }
+}

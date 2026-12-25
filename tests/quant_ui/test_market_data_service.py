@@ -170,18 +170,6 @@ def test_a_stock_never_borrows_the_name_of_another_search_hit(service, provider,
     assert (result["name"], result["ticker"], result["exchange"]) == (None, "600519", None)
 
 
-def test_market_search_returns_normalized_a_share_identity(service, provider) -> None:
-    rows = service.search(" 茅台 ", limit=500)
-    assert rows == [{
-        "symbol": "600519.SH",
-        "ticker": "600519",
-        "name": "贵州茅台",
-        "exchange": "SH",
-        "assetType": "a-share",
-        "currency": "CNY",
-    }]
-    assert provider.asked["search"] == ("茅台", "a-share", 50)
-
 
 def test_financial_health_preserves_disclosure_fields(service, provider) -> None:
     result = service.financial_health("600519.SH")

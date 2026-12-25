@@ -14,7 +14,7 @@ from quantagent.execution.cost_model import AShareCostModel
 from quantagent.research.trial_ledger import FAMILY_NONLINEAR_FUSION, LEDGER_FILENAME, TrialLedger
 from services.quant_api.adapters.certified_panel import FACTOR_LABELS, read_certified_panel
 from services.quant_api.adapters.standing import FAILED, PASSED, UNVERIFIED, quarantine_overlap, standing
-from services.quant_api.adapters.utils import read_csv_rows, read_json
+from services.quant_api.adapters.utils import minus, read_csv_rows, read_json
 from services.quant_api.config import ApiSettings, project_relative
 
 MANIFEST_ARTIFACT = "factor_fusion_search"
@@ -61,14 +61,14 @@ def _read_gate(check: dict[str, Any], benchmark: str | None) -> dict[str, Any]:
         outcome = "passed" if observed is True else "unmeasured"
         measured, requirement = ("已声明" if observed is True else "没有声明"), "有声明"
     elif name == "point_in_time":
-        measured, requirement = {True: "是", False: "否"}.get(observed, "数据里没有可见时间"), "是"
+        measured, requirement = {True: "是", False: "否"}.get(observed, "数据没有记录每个值何时可知"), "是"
     else:
         small = isinstance(observed, float) and 0 < observed < 0.001
         measured = "小于 0.001" if small else f"{observed:.3f}" if isinstance(observed, (int, float)) else "没有测量"
         requirement = f"{_BOUNDS[bound]} {limit}" if bound in _BOUNDS else str(check.get("required") or "")
     return {
         "name": name, "label": _GATES.get(name, name), "outcome": outcome,
-        "actual": observed, "measured": measured, "requirement": requirement,
+        "actual": observed, "measured": minus(measured), "requirement": requirement,
     }
 
 

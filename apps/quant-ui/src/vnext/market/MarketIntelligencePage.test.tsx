@@ -56,7 +56,7 @@ describe("MarketIntelligencePage", () => {
     });
     expect(await screen.findByText("1 / 1")).toBeInTheDocument();
     expect(screen.getByText("90 只成分中 2 只有报价")).toBeInTheDocument();
-    expect(screen.getByText("+1.50%").closest("td")).toHaveAttribute("data-market", "up");
+    expect(screen.getByText("+1.50%")).toHaveAttribute("data-market", "up");
   });
 
   it("reads the documented fund fields and leaves an undisclosed period blank", async () => {
@@ -67,7 +67,7 @@ describe("MarketIntelligencePage", () => {
       holdings: { item: [{ stock_name: "贵州茅台", thscode: "600519.SH", hold_ratio: 4.67, end_date_ms: 1767110400000 }] },
       holders: { item: [] },
     } } } });
-    const returns = await screen.findByRole("group", { name: "区间收益" });
+    const returns = await screen.findByRole("table", { name: "区间收益" });
     expect(within(returns).getByText("+19.66%")).toBeInTheDocument();
     expect(within(returns).getByText("615 / 4754")).toBeInTheDocument();
     expect(within(within(returns).getByText("近 1 周").closest("tr") as HTMLElement).getAllByText("—")).toHaveLength(3);

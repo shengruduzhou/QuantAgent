@@ -18,8 +18,11 @@ export interface HealthFinding {
   label: string;
   state: "warning" | "failed";
   since: string;
-  days: number;
+  /** Trading days since then; null where the calendar does not reach. */
+  sessions: number | null;
   details: Array<{ text: string; raw: string }>;
+  /** What the reader has to do, or that there is nothing to do. */
+  todo: string;
 }
 
 /** The daily healthcheck's own record, minus what the latest run already states. */
@@ -30,12 +33,17 @@ export interface Healthcheck {
   lastWithoutFailures: string | null;
   checks: number;
   findings: HealthFinding[];
+  /** The names of the checks without a finding: those that passed, and those that only repeat the stages of the run. */
+  passed: string[];
+  statedAbove: string[];
   sourcePath: string;
 }
 
 export interface PipelineHealth {
   status: PipelineStatus;
   reason: string;
+  /** What the reader has to do, or that there is nothing to do; null when all is well. */
+  todo: string | null;
   expectedRunDate: string | null;
   runbook: string;
   sourcePath: string | null;
@@ -45,18 +53,21 @@ export interface PipelineHealth {
     completed: boolean;
     stages: Array<{ id: string; label: string; state: StageState; raw: string | null }>;
   } | null;
-  outage: { since: string; runs: number; unreadableRuns: number; lastCompletedRun: string | null } | null;
+  outage: { since: string; sessions: number | null; unreadableRuns: number; lastCompletedRun: string | null } | null;
   cause: {
     code: string;
     stage: string;
     summary: string;
     detail: string | null;
     since: string;
-    runs: number;
+    sessions: number | null;
     blocking: BlockingSymbol[];
+    todo: string;
+    /** The steps in full, and the page where they are taken. */
+    action: string;
+    path: string | null;
   } | null;
   healthcheck: Healthcheck;
-  nextAction: { text: string; path: string | null } | null;
 }
 
 export interface DatasetHealth {

@@ -1,19 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { BacktestSummary } from "../api/types";
 import { backtest } from "../test/backtest";
+import { REGISTER } from "../test/register";
 import { BacktestLabPage } from "./BacktestLabPage";
 
 vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
 
 const CLOCK = "在执行时钟修复之前生成，成交时点有误";
+const QUESTION = "每周选 50 只股票，能不能跑赢等权组合？";
 const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standingReasons: [CLOCK], annualReturn: 0.386 });
-const control = backtest("control", { name: "r0", isReference: true, standing: "failed", standingReasons: ["没有达到预先登记的标准"] });
+const control = backtest("control", { name: "cycle32_e1/run1/r0", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
-  name: "strategy", standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 -6.90 到 +10.63" }] },
+  name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
+  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -28,7 +30,7 @@ function Location(): JSX.Element {
 function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
+    const data = url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
     return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -41,7 +43,7 @@ function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi
 }
 
 const list = (): Promise<HTMLElement> => screen.findByRole("table", { name: "回测列表" });
-const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllByRole("button", { pressed: true }).map((button) => button.textContent);
+const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllByRole("button", { pressed: true }).map((button) => button.firstChild!.textContent);
 
 afterEach(() => {
   cleanup();
@@ -51,12 +53,17 @@ afterEach(() => {
 test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {
   open([old, control, strategy]);
   const table = await list();
-  expect(chosen(table)).toEqual(["strategy"]);
+  expect(chosen(table)).toEqual([QUESTION]);
   // A withdrawn result is counted, but its number is not on the page.
   expect(within(table).queryByText("v8.9 融合")).toBeNull();
   expect(screen.queryByText("38.60%")).toBeNull();
   expect(screen.getByRole("button", { name: "显示作废 1" })).toBeInTheDocument();
-  expect(within(table).getByText("等权对照")).toBeInTheDocument();
+  // The control is neither passed nor open, and the row of the strategy shows the control that decides, not the wider benchmark.
+  expect(within(table).getByRole("row", { name: /^可交易股票的等权组合 .*对照/ })).toHaveTextContent("14.54%——");
+  expect(within(table).getByRole("row", { name: new RegExp(`^${QUESTION.replace("？", "")}.*未通过，无法判定`) })).toHaveTextContent("16.80%14.54%+2.26");
+  expect(table).not.toHaveTextContent("未裁决");
+  expect(table).not.toHaveTextContent("12.00%");
+  expect(within(table).getByText("cycle32_e1/run1/strategy").tagName).toBe("CODE"); // the code comes second
 });
 
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
@@ -65,7 +72,7 @@ test("a withdrawn result shown on request carries its reason and struck-out figu
   fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
   const table = await list();
   // Showing the list does not change the subject.
-  expect(chosen(table)).toEqual(["strategy"]);
+  expect(chosen(table)).toEqual([QUESTION]);
   fireEvent.click(within(table).getByRole("button", { name: "v8.9 融合" }));
 
   expect(screen.getByTestId("location")).toHaveTextContent("?run=old");
@@ -76,7 +83,7 @@ test("a withdrawn result shown on request carries its reason and struck-out figu
 
   // Hiding withdrawn results leaves the withdrawn subject too.
   fireEvent.click(screen.getByRole("button", { name: "隐藏作废 1" }));
-  expect(chosen(await list())).toEqual(["strategy"]);
+  expect(chosen(await list())).toEqual([QUESTION]);
   expect(screen.getByTestId("location")).toBeEmptyDOMElement();
 });
 
@@ -89,7 +96,7 @@ test.each(["?run=old", "?backtestId=old"])("a link to a withdrawn run (%s) opens
 test("a link to a run that no longer exists says so instead of showing another as if it were asked for", async () => {
   open([strategy], "?run=bt_gone");
   await list();
-  expect(screen.getByText(/链接指定的回测 bt_gone 不存在。下面是 strategy。/)).toBeInTheDocument();
+  expect(screen.getByText(`链接指定的回测 bt_gone 不存在。下面是 ${QUESTION}。`)).toBeInTheDocument();
 });
 
 test("when every run is withdrawn, the page has no result to show", async () => {
@@ -102,13 +109,36 @@ test("when every run is withdrawn, the page has no result to show", async () => 
   expect(screen.getByRole("note")).toHaveTextContent("作废");
 });
 
-test("a failed verdict shows its estimate and interval, and the benchmark its caveat", async () => {
-  open([strategy]);
-  const facts = await screen.findByRole("complementary", { name: "结论" });
-  expect(facts).toHaveTextContent("E1_ECON_C32");
-  expect(facts).toHaveTextContent("超额下限高于 0+2.26 个百分点，95% 区间 -6.90 到 +10.63");
-  expect(facts).toHaveTextContent("数据无法判定有没有超额");
-  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("含当天买不到的股票");
+test("the verdict leads: its words, the interval against 0 and the goal, and the rules it missed", async () => {
+  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, criteria: [
+    { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "跑赢的年份 4" }, { id: "dsr", label: "DSR 不低于 0.95", passed: null, measured: null }, ...strategy.preregistration!.criteria] } }]);
+  const verdict = await screen.findByRole("region", { name: "结论" });
+  await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10"));
+  expect(verdict).toHaveTextContent(`未通过，无法判定${QUESTION}比等权对照每年 +2.26 个百分点，95% 区间 −6.90 到 +10.63。区间包含 0：数据无法判定有没有超额，不等于证明了没有。`);
+  expect(within(verdict).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "没达到超额下限高于 0+2.26 个百分点，95% 区间 −6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);
+  // Above the tiles, and the excess is the first of them.
+  const strip = screen.getByLabelText("决策指标");
+  expect(verdict.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(strip).getAllByRole("article")[0]).toHaveTextContent("比等权对照每年多（百分点）+2.26对照 14.54%，裁决以它为准");
+  expect(within(strip).getAllByRole("article")[0]).toHaveAttribute("data-lead", "true");
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent(`要回答的问题${QUESTION}E1_ECON_C32 runtime/reports/e1/verdict.json`); // codes are for the audit
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。含当天买不到的股票");
+});
+
+test("the basis says what the data could not know, and how large a comparison book was on a signal day", async () => {
+  const gap = "沪市和北交所全程没有 ST 证据；46% 的买入金额落在状态未知的股票上";
+  open([{ ...control, namesHeld: null, namesPerSignal: { fewest: 3571, most: 5417, average: 4649 }, trustClass: "research_certified_panel_st_incomplete", trustNote: gap, tradeCount: null }]);
+  const basis = await screen.findByRole("region", { name: "口径" });
+  expect(basis).toHaveTextContent("持仓数每个信号日的名单平均 4,649 只，最少 3,571，最多 5,417");
+  expect(basis).toHaveTextContent(`认证面板，ST 证据不全${gap}。`);
+  expect(screen.getByText("日均换手", { selector: ".iw-metric *" }).closest(".iw-metric")).toHaveTextContent("买卖合计占净值，按工作日平均（含节假日）");
+});
+
+test("the chart compares with the control that decides", async () => {
+  const fetchMock = open([control, strategy]);
+  expect(await screen.findByRole("img", { name: "组合与等权对照的净值、累计差距和回撤" })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining("/backtests/control/equity"));
 });
 
 test("a cost the run did not record is not a zero", async () => {
@@ -123,7 +153,7 @@ test("a cost the run did not record is not a zero", async () => {
 test("orders list what could not be filled, count every outcome, and filter by code", async () => {
   const fetchMock = open([strategy]);
   const orders = await screen.findByRole("region", { name: "委托与成交" });
-  expect(await within(orders).findByRole("row", { name: /贵州茅台 600519\.SH 买入 拒绝：现金不足 1,078\.50 100 未记录 —/ })).toBeInTheDocument();
+  expect(await within(orders).findByRole("row", { name: /贵州茅台 600519\.SH .* 买入 拒绝：现金不足 1,078\.50 100 未记录 —/ })).toBeInTheDocument();
   expect(orders).toHaveTextContent("成交 3,270，拒绝（现金不足） 12");
   fireEvent.click(within(orders).getByRole("button", { name: "下一页" }));
   fireEvent.change(await within(orders).findByLabelText("证券代码"), { target: { value: "000001.sz" } });

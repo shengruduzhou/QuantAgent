@@ -15,23 +15,29 @@ from typing import Any
 import pandas as pd
 
 from quantagent.backtest.quarantine import load_windows
-from services.quant_api.adapters.utils import read_json
+from services.quant_api.adapters.utils import minus, read_json
 
 WITHDRAWN = "withdrawn"
 FAILED = "failed"
 PASSED = "passed"
 UNVERIFIED = "unverified"
+CONTROL = "control"
+
+#: Kept by hand with the work it describes: every registered question and its answer.
+REGISTER = Path("configs/register.json")
 
 REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
 REASON_INVALID_RUN = "该运行已被标记为无效"
 
-#: A registered criterion in plain words, what it measures, and the key of the
-#: measured value where that is not the usual ``point`` with ``ci95``.
-_CRITERIA: dict[str, tuple[str, str, str | None]] = {
-    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", None),
-    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR", "absolute_net.dsr"),
-    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", "positive_years"),
+#: A registered criterion in plain words, what it measures, and the key of each
+#: measured value (with what it was measured on, if there are several) where
+#: that is not the usual ``point`` with ``ci95``.
+_CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
+    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", ()),
+    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
+                     (("absolute_net.dsr", "净收益"), ("active_vs_r0.dsr", "相对等权对照"))),
+    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", (("positive_years", ""),)),
 }
 
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
@@ -68,14 +74,14 @@ def pipeline_inputs(run: Path) -> dict[str, Any]:
 
 
 def quarantine_overlap(start: object, end: object) -> list[str]:
-    """Every quarantined window an evaluation touches, as ``start..end``."""
+    """Every quarantined window an evaluation touches, in the words of the page."""
     if start is None and end is None:
         return []
     try:
         first = pd.Timestamp(str(start)) if start is not None else None
         last = pd.Timestamp(str(end)) if end is not None else None
         return [
-            f"{window.start.date()}..{window.end.date()}" for window in load_windows()[0]
+            f"{window.start.date()} 至 {window.end.date()}" for window in load_windows()[0]
             if (first is None or first <= window.end) and (last is None or last >= window.start)
         ]
     except (ValueError, TypeError):
@@ -89,11 +95,13 @@ def standing(
     quarantine_overlap: list[str] | None = None,
     config: Mapping[str, Any] | None = None,
     verdict: str | None = None,
+    control: bool = False,
 ) -> dict[str, Any]:
     """Classify a result as withdrawn, failed, passed or unverified, with reasons.
 
     ``timing_canonical`` is None where no execution clock applies. A withdrawal
     always outranks a verdict: a pass obtained on invalid data is not a pass.
+    ``control`` is the comparison book of an experiment: no verdict is open on it.
     """
     reasons: list[str] = []
     if any(part.startswith("_invalid") for part in directory.parts):
@@ -109,6 +117,8 @@ def standing(
         if rejected:
             reasons.append("当时的裁决也是未通过")
         return {"standing": WITHDRAWN, "standingReasons": reasons}
+    if control:
+        return {"standing": CONTROL, "standingReasons": ["实验的对照组合，不是策略：裁决拿策略跟它比"]}
     if rejected:
         return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
     if verdict == "BLOCKED":
@@ -116,6 +126,12 @@ def standing(
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
+
+
+def registered_question(project_root: Path, experiment: str) -> str | None:
+    """What an experiment asked, in the plain words of the register."""
+    questions = (read_json(project_root / REGISTER, None) or {}).get("questions") or []
+    return next((row["question"] for row in questions if row["id"] == experiment), None)
 
 
 def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
@@ -139,26 +155,45 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "verdict": str(payload["verdict"]),
             "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
+            "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0")),
             "path": path,
         }
     return None
+
+
+def _excess(item: dict[str, Any] | None) -> dict[str, float] | None:
+    """Yearly return over the control in percentage points, with its 95% interval."""
+    try:
+        low, high = item["ci95"]
+        return {name: round(value * 100, 4) for name, value in (("point", item["point"]), ("low", low), ("high", high))}
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _spans_zero(interval: object) -> bool:
     return isinstance(interval, list) and len(interval) == 2 and interval[0] <= 0 <= interval[1]
 
 
+def _figure(item: dict[str, Any], key: str) -> str | None:
+    value: Any = item
+    for part in key.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    if not isinstance(value, (int, float)):
+        return None
+    return str(value) if isinstance(value, int) else f"{value:.2f}"
+
+
 def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
-    label, quantity, key = _CRITERIA.get(name, (name, "估计", None))
+    label, quantity, keys = _CRITERIA.get(name, (name, "估计", ()))
     measured = None
     if isinstance(item.get("point"), (int, float)):
         measured = f"{quantity} {item['point'] * 100:+.2f} 个百分点"
         if isinstance(item.get("ci95"), list) and len(item["ci95"]) == 2:
-            measured += "，95% 区间 {:+.2f} 到 {:+.2f}".format(*(value * 100 for value in item["ci95"]))
-    elif key:
-        value: Any = item
-        for part in key.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
-        if isinstance(value, (int, float)):
-            measured = f"{quantity} {value}" if isinstance(value, int) else f"{quantity} {value:.2f}"
-    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured}
+            low, high = (value * 100 for value in item["ci95"])
+            interval = f"95% 区间 {low:+.2f} 到 {high:+.2f}"
+            measured = f"{measured}，{interval}"
+    else:
+        found = [(_figure(item, key), series) for key, series in keys]
+        if any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
+            measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)
+    return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}

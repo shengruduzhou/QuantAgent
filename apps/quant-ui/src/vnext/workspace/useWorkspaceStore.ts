@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { currentPath, moduleForVNextPath } from "./modules";
 import type {
   SavedWorkspaceState,
+  WorkspaceDensity,
   WorkspaceDockTab,
   WorkspaceSplitDirection,
   WorkspaceTab,
@@ -282,7 +283,7 @@ export function useWorkspaceStore() {
     toggleDock: () => setState((current) => ({ ...current, dockOpen: !current.dockOpen })),
     setDockTab: (dockTab: WorkspaceDockTab) => setState((current) => ({ ...current, dockTab, dockOpen: true })),
     setDockSize: (dockSize: number) => setState((current) => ({ ...current, dockSize: Math.min(420, Math.max(160, dockSize)) })),
-    toggleDensity: () => setState((current) => ({ ...current, density: current.density === "compact" ? "comfortable" : "compact" })),
+    setDensity: (density: WorkspaceDensity) => setState((current) => ({ ...current, density })),
     setTheme: (theme: WorkspaceTheme) => setState((current) => ({ ...current, theme })),
     resetWorkspace,
   };

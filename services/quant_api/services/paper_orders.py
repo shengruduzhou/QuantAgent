@@ -881,6 +881,8 @@ class PaperOrderService:
             "mode": self.mode.to_dict(),
             "writable": self.writable,
             "writerLockError": self.writer_lock_error,
+            # Without one, every submission ends as market_data_unavailable.
+            "marketSourceAttached": self.market_source is not None,
             "accountIdentity": self.account_identity(),
             "riskState": self.risk_state(),
         }

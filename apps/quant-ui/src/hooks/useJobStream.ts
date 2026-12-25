@@ -1,31 +1,25 @@
 import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiEventSourceUrl } from "../api/client";
-import type { JobSummary } from "../api/types";
+import { refreshJobs } from "../domain/jobs";
+import { t } from "../i18n";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "rejected", "blocked"]);
 const MAX_LINES = 800;
 
-export function useJobStream(jobId: string | null): {
-  job: JobSummary | null;
-  lines: string[];
-  connected: boolean;
-  error: string;
-} {
-  const [job, setJob] = useState<JobSummary | null>(null);
+/** The log of a running job, line by line. What the job is comes from `/jobs`; a new status only says to read it again. */
+export function useJobStream(jobId: string | null): { lines: string[]; error: string } {
+  const queryClient = useQueryClient();
   const [lines, setLines] = useState<string[]>([]);
-  const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    setJob(null);
     setLines([]);
     setError("");
     if (!jobId) return undefined;
+    let seen = "";
     const source = new EventSource(apiEventSourceUrl(`/jobs/${jobId}/stream`));
-    source.onopen = () => {
-      setConnected(true);
-      setError("");
-    };
+    source.onopen = () => setError("");
     source.addEventListener("log", (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent<string>).data) as { line?: string };
@@ -33,30 +27,22 @@ export function useJobStream(jobId: string | null): {
           setLines((current) => [...current, payload.line as string].slice(-MAX_LINES));
         }
       } catch {
-        setError("任务日志流格式无效");
+        setError(t("任务日志流格式无效"));
       }
     });
     source.addEventListener("status", (event) => {
       try {
-        const payload = JSON.parse((event as MessageEvent<string>).data) as JobSummary;
-        setJob(payload);
-        if (TERMINAL.has(payload.status)) {
-          setConnected(false);
-          source.close();
-        }
+        const { status } = JSON.parse((event as MessageEvent<string>).data) as { status: string };
+        if (status !== seen) void refreshJobs(queryClient);
+        seen = status;
+        if (TERMINAL.has(status)) source.close();
       } catch {
-        setError("任务状态流格式无效");
+        setError(t("任务状态流格式无效"));
       }
     });
-    source.onerror = () => {
-      setConnected(false);
-      setError("实时流暂时断开；任务仍可在任务中心查询。");
-    };
-    return () => {
-      source.close();
-      setConnected(false);
-    };
-  }, [jobId]);
+    source.onerror = () => setError(t("实时流暂时断开；任务仍可在任务中心查询。"));
+    return () => source.close();
+  }, [jobId, queryClient]);
 
-  return { job, lines, connected, error };
+  return { lines, error };
 }

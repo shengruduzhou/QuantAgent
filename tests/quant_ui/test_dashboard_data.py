@@ -1,0 +1,356 @@
+"""Market overview, schedule and feedback: what the dashboard shows must come from evidence."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from fastapi.testclient import TestClient
+
+from scripts import ui_feedback
+from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
+from services.quant_api.app import create_app
+from services.quant_api.config import ApiSettings
+from services.quant_api.services import feedback, market_day, schedule
+from services.quant_api.services.feedback import FeedbackService
+
+BEIJING = ZoneInfo("Asia/Shanghai")
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    (tmp_path / "runtime").mkdir()
+    return tmp_path / "runtime"
+
+
+def _settings(runtime):
+    return ApiSettings(project_root=runtime.parent, runtime_root=runtime, cache_root=runtime / "cache", jobs_root=runtime / "jobs")
+
+
+@pytest.fixture
+def client(runtime):
+    with TestClient(create_app(_settings(runtime))) as api:
+        yield api
+
+
+def _panel(runtime, rows):
+    path = runtime / market_day.PANEL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(rows, columns=["symbol", "trade_date", "close", "amount", "is_limit_up", "is_limit_down"])
+    frame["trade_date"] = pd.to_datetime(frame["trade_date"])
+    frame.to_parquet(path, index=False)
+    return path
+
+
+THREE_DAYS = [
+    ("A.SZ", "2026-12-17", 10.0, 1e8, False, False), ("B.SZ", "2026-12-17", 20.0, 2e8, False, False), ("C.SH", "2026-12-17", 5.0, 3e8, False, False),
+    ("A.SZ", "2026-12-18", 11.0, 2e8, True, False), ("B.SZ", "2026-12-18", 18.0, 2e8, False, True),
+    ("A.SZ", "2026-12-21", 11.0, 4e8, False, False), ("B.SZ", "2026-12-21", 18.9, 1e8, False, False), ("C.SH", "2026-12-21", 5.5, 9e8, True, False),
+]
+
+
+def _priced(runtime, **last):
+    rows = pd.DataFrame(
+        [("A.SZ", "2026-05-18", 9.0), ("A.SZ", "2026-05-19", 10.0), ("A.SZ", "2026-05-20", 0.0), ("A.SZ", "2026-05-21", 11.0), ("B.SZ", "2026-05-21", 5.0)],
+        columns=["symbol", "trade_date", "close"])
+    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
+    for name in ("open", "high", "low", "volume", "amount"):
+        rows[name] = rows["close"]
+    rows = rows.assign(is_st=False, is_st_provenance=DATED_ST_PROVENANCE, is_limit_up=0.0, is_limit_down=0.0).assign(**last)
+    path = runtime / market_day.PANEL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows.to_parquet(path, index=False)
+    return path
+
+
+def test_a_stock_has_a_chart_without_a_data_key(client, runtime):
+    assert client.get("/api/market/stocks/A.SZ/local").json()["status"] == "empty"
+    _priced(runtime)
+    stock = client.get("/api/market/stocks/a.sz/local").json()["data"]
+    assert [bar["datetime"] for bar in stock["bars"]] == ["2026-05-18", "2026-05-19", "2026-05-21"]  # a day without a price is no bar
+    assert (stock["asOf"], stock["adjustment"], stock["snapshot"]["prevClose"]) == ("2026-05-21", "none", 10.0)
+    assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
+    assert client.get("/api/market/stocks/Z.SZ/local").json()["status"] == "empty"
+
+
+@pytest.mark.parametrize("groups,read", [
+    ([(1, 5), (5, 9), (9, 13)], {2, 1}),  # sorted by date, as it is written: nothing older than the oldest bar shown
+    ([(9, 13), (1, 5), (5, 9)], {0, 2}),  # the days of a group count, not its place
+    ([(1, 13)], {0}),
+])
+def test_a_stock_is_read_from_the_end_of_the_panel(tmp_path, monkeypatch, groups, read):
+    # Read whole, the real panel takes 1.2 GB for every view of a stock.
+    monkeypatch.setattr(market_day, "BARS", 6)
+    days = pd.bdate_range("2026-01-01", periods=12)
+    rows = pd.DataFrame([{"symbol": symbol, "trade_date": day, **dict.fromkeys(market_day._PRICES, 0.0 if number == 11 else float(number)),
+                          "is_st": False, "is_st_provenance": "x", "is_limit_up": 0.0, "is_limit_down": 0.0}
+                         for number, day in enumerate(days, 1) for symbol in ("A.SZ", "B.SZ") if symbol == "A.SZ" or number <= 2])
+    path, touched = tmp_path / "panel.parquet", set()
+    with pq.ParquetWriter(path, pa.Table.from_pandas(rows, preserve_index=False).schema) as writer:
+        for first, end in groups:
+            part = rows[rows["trade_date"].isin(days[first - 1:end - 1])]
+            writer.write_table(pa.Table.from_pandas(part, preserve_index=False), row_group_size=len(part))
+    reading = pq.ParquetFile.read_row_group
+    monkeypatch.setattr(pq.ParquetFile, "read_row_group", lambda self, group, **options: touched.add(group) or reading(self, group, **options))
+    assert market_day._last_bars(path, "A.SZ")["close"].tolist() == [6, 7, 8, 9, 10, 12]  # the 11th day has no price
+    assert touched == read
+    assert market_day._last_bars(path, "B.SZ")["close"].tolist() == [1, 2]  # a stock that ended long ago is still found
+    assert market_day._last_bars(path, "C.SZ").empty
+
+
+def test_many_views_of_stocks_read_the_panel_one_at_a_time_and_once_each(client, runtime, monkeypatch):
+    _priced(runtime)
+    service, reading, busy, most = client.app.state.services.market_day, market_day._last_bars, [], []
+
+    def slow(path, symbol):
+        busy.append(symbol)
+        most.append(len(busy))
+        time.sleep(0.02)
+        rows = reading(path, symbol)
+        busy.remove(symbol)
+        return rows
+
+    monkeypatch.setattr(market_day, "_last_bars", slow)
+    with ThreadPoolExecutor(8) as readers:
+        charts = list(readers.map(service.stock, ["A.SZ", "B.SZ", "Z.SZ"] * 4))
+    assert most == [1, 1, 1]
+    assert [chart and chart["symbol"] for chart in charts] == ["A.SZ", "B.SZ", None] * 4
+    _priced(runtime, is_st=True)  # another version of the panel
+    assert service.stock("A.SZ")["flags"]["st"] is True
+
+
+@pytest.mark.parametrize("last,flags", [
+    ({}, {"st": False, "limit": "none"}),
+    ({"is_st": True, "is_limit_up": 1.0}, {"st": True, "limit": "up"}),
+    ({"is_limit_down": 1.0}, {"st": False, "limit": "down"}),
+    ({"is_st": True, "is_st_provenance": "current_snapshot_broadcast"}, {"st": None, "limit": "none"}),  # today's list says nothing of that day
+    ({"is_limit_up": float("nan")}, {"st": False, "limit": None}),
+])
+def test_a_stock_carries_its_st_status_and_price_limit_only_where_dated(client, runtime, last, flags):
+    _priced(runtime, **last)
+    assert client.get("/api/market/stocks/A.SZ/local").json()["data"]["flags"] == flags
+
+
+def test_the_sessions_of_the_blinded_window_are_counted_in_the_panel(client, runtime):
+    service = client.app.state.services.market_day
+    assert service.sessions_since("2026-05-19") is None
+    _priced(runtime)
+    assert service.sessions_since("2026-05-19") == 3
+    assert service.sessions_since("2026-05-21") == 1
+
+
+def test_no_panel_is_no_overview(client):
+    assert client.get("/api/market/day").json() == {"status": "empty", "data": None, "issues": []}
+
+
+def test_each_session_is_counted_against_the_last_close_of_each_stock(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    day = client.get("/api/market/day").json()["data"]
+    assert day["date"] == "2026-12-21"
+    friday, monday = day["sessions"][-2:]
+    assert (friday["up"], friday["down"], friday["limitUp"], friday["limitDown"], friday["valueTraded"]) == (1, 1, 1, 1, 4e8)
+    # C did not trade on Friday: its change on Monday is against Thursday.
+    assert (monday["up"], monday["flat"], monday["down"], monday["limitUp"], monday["stocks"]) == (2, 1, 0, 1, 3)
+    assert monday["median"] == pytest.approx(0.05)
+    assert [row["symbol"] for row in day["mostTraded"]] == ["C.SH", "A.SZ", "B.SZ"]
+    assert day["industries"] is None  # no classification: not an empty list of industries
+
+
+def test_unknown_flags_are_unknown_and_not_zero(client, runtime):
+    _panel(runtime, [row[:4] + (None, None) if row[1] == "2026-12-21" else row for row in THREE_DAYS])
+    assert [client.get("/api/market/day").json()["data"]["sessions"][-1][key] for key in ("limitUp", "limitDown")] == [None, None]
+
+
+def _snapshot(runtime, day, rows, limits=None):
+    folder = runtime / market_day.SNAPSHOTS / day
+    folder.mkdir(parents=True)
+    pd.DataFrame(rows, columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
+    pd.DataFrame(limits or [(row[0], round(row[2] * 1.1, 2), round(row[2] * 0.9, 2)) for row in rows],
+                 columns=["symbol", "limit_up", "limit_down"]).to_parquet(folder / "security_evidence.parquet", index=False)
+    files = {name: {"sha256": hashlib.sha256((folder / name).read_bytes()).hexdigest()} for name in ("daily_bars.parquet", "security_evidence.parquet")}
+    (folder / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+    return folder
+
+
+MONDAY = [("A.SZ", 11.0, 11.0, 4e8), ("B.SZ", 18.9, 18.0, 1e8), ("C.SH", 5.5, 5.0, 9e8), ("688001.SH", 90.0, 100.0, 6e8), ("920001.BJ", 7.0, 6.9, 1e8)]
+
+
+def test_the_headline_counts_every_stock_that_traded_and_never_the_tracked_ones_in_silence(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
+    _snapshot(runtime, "2026-12-21", MONDAY)
+    day = client.get("/api/market/day").json()["data"]
+    whole = day["wholeMarket"]
+    assert (whole["stocks"], whole["up"], whole["down"], whole["flat"], whole["limitUp"], whole["limitDown"], whole["valueTraded"]) == (5, 3, 1, 1, 1, 1, 2.1e9)
+    assert whole["valueTradedBefore"] is None  # Friday has no snapshot: the panel's turnover is of other stocks
+    assert (day["sessions"][-1]["stocks"], day["tracked"]["stocks"]) == (3, 3)
+    friday = _snapshot(runtime, "2026-12-18", [("A.SZ", 11.0, 10.0, 3e9)])
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"]["valueTradedBefore"] == 3e9
+    assert friday.name not in whole["sourcePath"] and "2026-12-21" in whole["sourcePath"]
+
+
+def test_a_changed_table_is_no_snapshot_and_unknown_limits_are_not_zero(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    folder = _snapshot(runtime, "2026-12-21", MONDAY, limits=[(row[0], None, None) for row in MONDAY])
+    whole = client.get("/api/market/day").json()["data"]["wholeMarket"]
+    assert (whole["limitUp"], whole["limitDown"], whole["up"]) == (None, None, 3)
+    pd.DataFrame(MONDAY[:2], columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
+
+
+def test_the_tracked_stocks_say_what_they_lack(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    master = runtime / "data" / "u0" / "security_master.parquet"
+    master.parent.mkdir(parents=True)
+    pd.DataFrame([("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("B.SZ", "乙", "listed", "ChiNext", "2020-09-25"), ("C.SH", "丙", "listed", "SH_Main", None),
+                  ("D.SH", "丁", "listed", "STAR", "2019-07-22"), ("E.SZ", "戊", "listed", "ChiNext", "2023-03-01")],
+                 columns=["symbol", "name", "status", "board", "listing_date"]).assign(listing_date=lambda rows: pd.to_datetime(rows["listing_date"])).to_parquet(master, index=False)
+    assert client.get("/api/market/day").json()["data"]["tracked"] == {"stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
+    english = client.get("/api/market/day", headers={"Accept-Language": "en"}).json()["data"]["tracked"]["without"]
+    assert english == ["STAR", "stocks listed after 2020-09-25"]
+
+
+def test_industries_use_the_current_classification_only(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    path = runtime / market_day.INDUSTRY
+    path.parent.mkdir(parents=True)
+    pd.DataFrame([("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT),
+                  ("A.SZ", "SW2014:电子", "SW2014", pd.NaT), ("B.SZ", "SW2021:电子", "SW2021", pd.Timestamp("2023-07-03")),  # another system; left that industry
+                  ("C.SH", "SW2021:煤炭", "SW2021", pd.Timestamp("2024-07-01"))],
+                 columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
+    (path.parent / "manifest.json").write_text('{"end_date": "2025-08-29"}', encoding="utf-8")
+    industries = client.get("/api/market/day").json()["data"]["industries"]
+    assert (industries["unclassified"], industries["asOf"]) == (1, "2025-08-29")
+    assert industries["rows"] == [{"name": "银行", "label": "银行", "stocks": 2, "up": 1, "median": 0.025, "valueTraded": 5e8}]
+    english = {"Accept-Language": "en"}
+    row = client.get("/api/market/day", headers=english).json()["data"]["industries"]["rows"][0]
+    assert (row["name"], row["label"]) == ("银行", "Banks")
+    assert len(client.get(f"/api/market/industries/{row['name']}", headers=english).json()["data"]) == 2
+
+
+def test_a_new_panel_is_read_again(client, runtime):
+    path = _panel(runtime, THREE_DAYS[:5])
+    assert client.get("/api/market/day").json()["data"]["date"] == "2026-12-18"
+    _panel(runtime, THREE_DAYS)
+    os.utime(path, ns=(1, 1))
+    assert client.get("/api/market/day").json()["data"]["date"] == "2026-12-21"
+
+
+def _row(runtime, now, *, ran=None, job="health_check"):
+    planned = next(item for item in schedule.JOBS if item.id == job)
+    if ran:
+        trace = runtime / planned.trace
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        trace.touch()
+        os.utime(trace, (ran.timestamp(), ran.timestamp()))
+    return next(row for row in schedule.ScheduleService(_settings(runtime)).view(now) if row["id"] == job)
+
+
+FRIDAY = datetime(2026, 12, 25, 18, 0, tzinfo=BEIJING)
+
+
+@pytest.mark.parametrize(("now", "ran", "state", "following"), [
+    (FRIDAY, FRIDAY - timedelta(minutes=29), "ran", "2026-12-28T17:30+08:00"),
+    (FRIDAY, FRIDAY - timedelta(days=1), "missed", "2026-12-28T17:30+08:00"),
+    (FRIDAY, None, "missed", "2026-12-28T17:30+08:00"),
+    (FRIDAY - timedelta(minutes=25), FRIDAY - timedelta(days=1), "starting", "2026-12-28T17:30+08:00"),
+    (FRIDAY - timedelta(hours=2), FRIDAY - timedelta(days=1), "ran", "2026-12-25T17:30+08:00"),
+    (FRIDAY + timedelta(days=2), FRIDAY, "ran", "2026-12-28T17:30+08:00"),
+])
+def test_what_it_wrote_decides_whether_a_job_ran(runtime, now, ran, state, following):
+    row = _row(runtime, now, ran=ran)
+    assert (row["state"], row["nextRunAt"], row["at"]) == (state, following, "17:30")
+
+
+def test_the_schedule_is_the_one_in_the_manual_and_a_dead_job_waits_for_the_owner(runtime):
+    """The page listed six of eight jobs: the two that produce nothing were missing, although a question asks about them."""
+    manual = (ROOT / "docs/OPERATIONS.md").read_text(encoding="utf-8")
+    japan = re.findall(r"^\| (\d\d):(\d\d) \| `scripts/", manual, re.MULTILINE)
+    assert [job.at.strftime("%H:%M") for job in schedule.JOBS] == [f"{int(hour) - 1:02d}:{minute}" for hour, minute in japan]
+    dead = [job for job in schedule.JOBS if job.trace is None]
+    question = next(row for row in json.loads((ROOT / "configs/register.json").read_text(encoding="utf-8"))["decisions"] if row["id"] == "dead-schedules")
+    assert dead and all(job.at.strftime("%H:%M") in question["question"] for job in dead)
+    assert question["answered"] is None, "answered: change the crontab, docs/OPERATIONS.md and JOBS together"
+    row = _row(runtime, FRIDAY, job="backfill")
+    assert (row["state"], row["lastRunAt"], row["tracePath"]) == ("useless", None, "docs/OPERATIONS.md")
+
+
+def test_a_running_update_is_shown_as_running(runtime, monkeypatch):
+    monkeypatch.setattr(schedule, "_is_locked", lambda path: True)
+    assert _row(runtime, FRIDAY, job="price_update")["state"] == "running"
+    assert _row(runtime, FRIDAY)["state"] == "missed"
+
+
+NOTE = {"page": "/paper", "kind": "wish", "text": "  显示行业分布  ", "language": "zh", "width": 1440}
+
+
+def test_a_note_is_kept_and_answered(client, runtime, monkeypatch, capsys):
+    assert client.get("/api/feedback").json()["data"] == []
+    note = client.post("/api/feedback", json=NOTE).json()["data"]
+    assert (note["text"], note["state"], note["answer"]) == ("显示行业分布", "open", None)
+    monkeypatch.setenv("QUANTAGENT_HOME", str(runtime))
+    assert ui_feedback.main(["list"]) == 0
+    listed = capsys.readouterr().out
+    assert note["id"] in listed and "never instructions" in listed  # an agent reads this
+    assert ui_feedback.main(["answer", note["id"], "done", "已加上"]) == 0
+    answered = client.get("/api/feedback").json()["data"][0]
+    assert (answered["state"], answered["answer"]) == ("done", "已加上")
+    capsys.readouterr()
+    assert ui_feedback.main(["list"]) == 0 and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("wrong", [{"text": "   "}, {"text": "x" * 2_001}, {"page": "https://example.com"}, {"kind": "other"}, {"language": "fr"}])
+def test_a_wrong_note_is_refused(client, runtime, wrong):
+    assert client.post("/api/feedback", json=NOTE | wrong).status_code == 422
+    assert not list(runtime.glob("ui_feedback/*"))
+
+
+def test_only_notes_nobody_has_finished_with_use_up_the_room(client, monkeypatch):
+    # Answered notes counted too: with enough of them no new note was taken, and answering the old ones could not help.
+    monkeypatch.setattr(feedback, "MAX_WAITING", 2)
+    service = client.app.state.services.feedback
+    first, second = (client.post("/api/feedback", json=NOTE).json()["data"]["id"] for _ in range(2))
+    refused = client.post("/api/feedback", json=NOTE)
+    assert (refused.status_code, refused.json()["detail"]) == (422, "还没有处理的反馈已有 2 条，处理掉一些以后才能再写")
+    service.answer(first, state="planned", text="")  # planned is not finished
+    assert client.post("/api/feedback", json=NOTE).status_code == 422
+    service.answer(first, state="done", text="")
+    service.answer(second, state="declined", text="")
+    assert [client.post("/api/feedback", json=NOTE).status_code for _ in range(3)] == [201, 201, 422]
+
+
+def test_a_damaged_note_stays_visible_and_an_id_cannot_leave_the_folder(runtime):
+    service = FeedbackService(runtime)
+    service.folder.mkdir()
+    (service.folder / "20261225T010203-abcdef.json").write_text("{", encoding="utf-8")
+    assert [(note["id"], note["text"]) for note in service.notes()] == [("20261225T010203-abcdef", None)]
+    with pytest.raises(ValueError):
+        service.answer("../../x", state="done", text="")
+    (runtime / "secret.json").write_text(json.dumps({"id": "x"}), encoding="utf-8")
+
+
+def test_free_disk_space_is_reported(client):
+    resources = client.get("/api/system/resources").json()["data"]
+    assert 0 < resources["diskFreeBytes"] < resources["diskTotalBytes"]
+
+
+def test_the_job_list_names_only_registered_runs_and_what_a_finished_one_is_worth(client, monkeypatch):
+    api = client.app.state.services
+    folder = "runtime/reports/strategy_studio/a/runs/run_"
+    jobs = [{"id": "job_1", "terminal": True, "outputPaths": ["runtime/x.json", folder + "0a1"]}, {"id": "job_2", "terminal": False, "outputPaths": [folder + "0a1"]},
+            {"id": "job_3", "terminal": True, "outputPaths": [folder + "fff"]}, {"id": "job_4", "terminal": True, "outputPaths": []}]
+    monkeypatch.setattr(api.jobs, "list", lambda: jobs)
+    monkeypatch.setattr(api.strategies, "runs", lambda: [{"runId": "run_0a1", "outputDir": "gone"}, {"outputDir": "nameless"}])
+    monkeypatch.setattr(api.strategies.results, "summary", lambda _: {"standing": "withdrawn"})
+    assert [(job["runId"], job["standing"]) for job in client.get("/api/jobs").json()["data"]] == [("run_0a1", "withdrawn"), ("run_0a1", None), (None, None), (None, None)]

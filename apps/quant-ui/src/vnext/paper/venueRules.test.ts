@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { paperAccount, riskState } from "../../test/paperAccount";
 import { buildVenueRuleRows, formatLimit, sessionLoss, type VenueRule } from "./venueRules";
 
-const rule = (id: string, threshold: number | null, unit: VenueRule["unit"] = "fraction"): VenueRule => ({ id, name: id, description: "", threshold, unit });
+const rule = (id: string, threshold: number | null, unit: VenueRule["unit"] = "fraction"): VenueRule => ({ id, label: id, description: "", threshold, unit });
 const RULES = [rule("max_drawdown", 0.2), rule("max_daily_loss", 0.05), rule("max_order_notional", 200_000, "cny"), rule("max_industry_weight", 0.3), rule("t_plus_one_and_price_limits", null, null)];
 const row = (id: string, account = paperAccount()) => buildVenueRuleRows(RULES, account).find((item) => item.rule.id === id);
 
@@ -20,7 +20,7 @@ test("a reading is measured, checked per order, or unmeasured with its reason; n
     .toEqual({ kind: "unmeasured", reason: "净值不可得，无法计算" });
   // Without an industry map every buy is refused, so exposure is not "0% of 30%".
   expect(row("max_industry_weight", paperAccount({}, { industryLimit: { ...riskState().industryLimit!, mode: "refuse_unmeasured" } }))?.reading)
-    .toEqual({ kind: "unmeasured", reason: "没有行业映射，买入全部被拒" });
+    .toEqual({ kind: "unmeasured", reason: "没有行业归属表，买入全部被拒" });
 });
 
 test("an unread account or a missing engine never reads as enforced", () => {

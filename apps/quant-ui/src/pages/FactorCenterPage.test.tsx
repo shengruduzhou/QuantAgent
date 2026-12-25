@@ -17,13 +17,14 @@ const EVALUATION = {
 };
 
 const factor = (name: string, change: Partial<Factor> = {}): Factor => ({
-  name, alias: null, family: "Alpha101", description: null, codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", note: null,
+  name, alias: null, family: "Alpha101", description: null, formula: null, rises: [], falls: [], codeLocation: "src/quantagent/factors/alpha101.py", state: "unmeasured", note: null,
   rankIc: null, icir: null, dates: 0, evaluation: null, ...change,
 });
 
 const LIBRARY: FactorLibrary = {
   factors: [
-    factor("alpha040", { state: "measured", rankIc: 0.0673, icir: 0.69, dates: 2333, evaluation: EVALUATION.id, description: "Negative volatility rank" }),
+    factor("alpha040", { state: "measured", rankIc: 0.0673, icir: 0.69, dates: 2333, evaluation: EVALUATION.id, description: "Negative volatility rank",
+      formula: "-rank(std(high, 10)) * corr(high, volume, 10)", rises: ["成交量与 20 日均量之比"], falls: ["最高价与成交量的 10 日相关"] }),
     factor("alpha002", { state: "measured", rankIc: -0.05, icir: -0.4, dates: 2333, evaluation: EVALUATION.id }),
     factor("alpha048", { state: "not_computable", note: "公式要用行业分类或市值，还没有接入", evaluation: EVALUATION.id }),
     factor("cicc_mmt_ret_1d", { family: "中金量价", alias: "alpha102" }),
@@ -77,17 +78,27 @@ test("measured factors come first, with their sign explained and their file name
   const panel = await detail();
   expect(listed()).toEqual(["alpha040", "alpha002"]);
   expect(panel).toHaveTextContent("0.0673");
-  expect(panel).toHaveTextContent("之后 5 日平均涨得多");
+  expect(panel).toHaveTextContent("之后 5 日的收益名次平均越靠前");
   expect(panel).toHaveTextContent(EVALUATION.sourcePath);
   expect(screen.getByRole("region", { name: "读数时注意" })).toHaveTextContent("不是入选");
   fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
   expect(await detail()).toHaveTextContent("要反着用");
 });
 
+test("a factor says what a high value means, and shows its formula; one nobody explained claims nothing", async () => {
+  open();
+  const lines = within((await within(await detail()).findByText("因子值越高，表示")).nextElementSibling as HTMLElement).getAllByRole("listitem");
+  expect(lines.map((line) => line.textContent)).toEqual(["最高价与成交量的 10 日相关越低", "成交量与 20 日均量之比越高"]);
+  expect(await detail()).toHaveTextContent("-rank(std(high, 10)) * corr(high, volume, 10)");
+  fireEvent.click(screen.getByRole("button", { name: "alpha002" }));
+  expect(await detail()).toHaveTextContent("没有文字说明，看代码");
+  expect(await detail()).not.toHaveTextContent("因子值越高，表示");
+});
+
 test("a factor without a reading shows why, never a number", async () => {
   open();
   await detail();
-  fireEvent.click(screen.getByRole("button", { name: /算不出\s*1/ }));
+  fireEvent.click(screen.getByRole("button", { name: /无法计算\s*1/ }));
   expect(listed()).toEqual(["alpha048"]);
   expect(await detail()).toHaveTextContent("还没有接入");
   fireEvent.click(screen.getByRole("button", { name: /没有评估\s*1/ }));
@@ -174,4 +185,14 @@ test("a run on other data is hidden until asked for", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "显示作废 1" }));
   expect(await screen.findByRole("note")).toHaveTextContent("输入不是当前认证的面板");
   expect(screen.getByRole("region", { name: "候选因子" })).toHaveAttribute("data-withdrawn", "true");
+});
+
+test("a reading that is known to be wrong is marked in the list and explained beside it", async () => {
+  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0201, icir: 0.2, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
+  open({ library: { ...LIBRARY, factors: [...LIBRARY.factors, wrong] }, path: "/factors?factor=alpha042" });
+  const list = await screen.findByRole("region", { name: "因子列表" });
+  expect(within(list).getByText("0.0201 †")).toBeInTheDocument();
+  expect(within(list).getByText("0.0673")).toBeInTheDocument();
+  expect(within(list).getByText(/† 读数要重新评估/)).toBeInTheDocument();
+  expect(screen.getByRole("complementary", { name: "选中的因子" })).toHaveTextContent("均价没有复权，要重新评估。");
 });

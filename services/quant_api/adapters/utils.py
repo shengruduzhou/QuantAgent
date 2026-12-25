@@ -4,7 +4,8 @@ import csv
 import json
 import math
 from pathlib import Path
-from typing import Any
+import re
+from typing import Any, Iterable, Mapping
 
 import polars as pl
 
@@ -16,6 +17,21 @@ def read_json(path: Path, default: Any = None) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return default
+
+
+def in_words(text: str, wordings: Iterable[tuple[str, str]], names: Mapping[str, str] = {}) -> dict[str, str]:
+    """A line a script wrote, in the reader's words; one nobody has worded is shown as it is."""
+    for pattern, wording in wordings:
+        match = re.search(pattern, text)
+        if match:
+            values = [f"{int(value):,}" if value.isdigit() else names.get(value, value) for value in match.groups()]
+            return {"text": wording.format(*values), "raw": text}
+    return {"text": text, "raw": text}
+
+
+def minus(text: str) -> str:
+    """A sentence with a minus sign before its negative figures, as the pages write them; dates keep their hyphens."""
+    return re.sub(r"(?<![\w.])-(?=[\d.])", "−", text)
 
 
 def read_csv_rows(path: Path) -> list[dict[str, Any]]:

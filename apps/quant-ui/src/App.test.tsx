@@ -11,6 +11,7 @@ vi.mock("./components/EChart", () => ({
 
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   window.localStorage.clear();
   window.history.replaceState({}, "", "/");
@@ -47,10 +48,23 @@ test("the shell shows the pipeline state on every page", async () => {
   renderApp("/help");
 
   expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: /流水线失败 · 连续 97 次/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /流水线失败 · 已 91 个交易日/ })).toBeInTheDocument();
   expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
   fireEvent.click(screen.getByRole("button", { name: /告警/ }));
   expect(await screen.findByText("每日纸面流水线：失败")).toBeInTheDocument();
+});
+
+test("the browser tab says which page it is, and nothing moves the place where the first Tab starts", async () => {
+  const scrollIntoView = vi.fn(); // it scrolls the page as well, and makes Tab start at what it showed
+  Element.prototype.scrollIntoView = scrollIntoView; // jsdom has none
+  installFetchMock();
+  renderApp("/backtests");
+
+  expect(await screen.findByRole("heading", { level: 1, name: "回测" })).toBeInTheDocument();
+  expect(document.title).toBe("回测 · QuantAgent");
+  fireEvent.click(screen.getByRole("button", { name: "打开帮助中心" }));
+  await waitFor(() => expect(document.title).toBe("帮助中心 · QuantAgent"));
+  expect(scrollIntoView).not.toHaveBeenCalled();
 });
 
 test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown", async () => {
@@ -98,20 +112,19 @@ test("opens QuantAgent help internally from the VNext command bar", async () => 
   expect(document.querySelector('a[href^="http"]')).toBeNull();
 });
 
-test("switches and persists the institutional workstation visual theme", async () => {
+test("theme and density are chosen in one menu and kept together", async () => {
   installFetchMock();
   renderApp("/");
 
-  const trigger = await screen.findByRole("button", { name: "切换界面主题" });
-  expect(document.querySelector(".vnext-shell")).toHaveAttribute("data-theme", "night");
-  fireEvent.click(trigger);
+  const shell = (): Element | null => document.querySelector(".vnext-shell");
+  fireEvent.click(await screen.findByRole("button", { name: "显示设置" }));
+  expect(shell()).toHaveClass("theme-night", "density-comfortable");
+  expect(within(screen.getByRole("group", { name: "密度" })).getByRole("menuitemradio", { name: /舒适/ })).toBeChecked();
   fireEvent.click(screen.getByRole("menuitemradio", { name: /日间/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /紧凑/ }));
 
-  expect(document.querySelector(".vnext-shell")).toHaveAttribute("data-theme", "day");
-  await waitFor(() => {
-    const saved = JSON.parse(window.localStorage.getItem("quantagent.workstation.vnext.v2") ?? "{}") as { theme?: string };
-    expect(saved.theme).toBe("day");
-  });
+  expect(shell()).toHaveClass("theme-day", "density-compact");
+  await waitFor(() => expect(JSON.parse(window.localStorage.getItem("quantagent.workstation.vnext.v2") ?? "{}")).toMatchObject({ theme: "day", density: "compact" }));
 });
 
 test("the module rail opens at any width and stays icons on a phone", async () => {

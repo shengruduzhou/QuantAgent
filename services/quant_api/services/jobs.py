@@ -34,7 +34,7 @@ from services.quant_api.config import (
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer.previews import tail_lines
 from services.quant_api.services.connections import holds_secret
-from services.quant_api.services.job_diagnostics import JobFailure, diagnose
+from services.quant_api.services.job_diagnostics import LOG_CODES, UNCLASSIFIED, JobFailure, diagnose
 from services.quant_api.services.process_supervisor import (
     process_is_alive,
     process_start_ticks,
@@ -59,6 +59,10 @@ _STOCK_CODE = re.compile(r"\d{6}\.(SH|SZ|BJ)")
 _SYMBOL_FILE_BYTES = 1_000_000
 POLL_SECONDS = 1.0
 RESOURCE_SAMPLE_SECONDS = 5.0
+
+
+#: scripts/catchup_supervisor.sh holds it for as long as it runs.
+_PRICE_UPDATE_LOCK = Path("paper/fresh_blind/.catchup_supervisor.lock")
 
 
 def _declared_output_path(
@@ -384,6 +388,16 @@ def _live_process(job: JobRecord) -> tuple[int, int | None]:
         if pid and process_is_alive(pid, start_ticks):
             return pid, start_ticks
     raise ValueError("任务的进程已经结束，结果马上会显示出来。")
+
+
+def _is_locked(path: Path) -> bool:
+    """Whether a process holds ``path``. Read from the kernel's table: trying the lock would
+    make the price update, which does not wait for it, give up if it started just then."""
+    try:
+        inode, table = path.stat().st_ino, Path("/proc/locks").read_text(encoding="ascii")
+    except OSError:
+        return False
+    return any(line.split()[-3].endswith(f":{inode}") for line in table.splitlines())
 
 
 def stock_codes(symbols: str | None, symbols_file: Path | None = None) -> tuple[str, ...]:
@@ -744,6 +758,8 @@ class JobManager:
             required = trigger_key is None or parameters.get(trigger_key) is True
             if required and parameters.get(control_key) is not True:
                 raise ValueError(f"{control_key} must be explicitly confirmed")
+        if "tickflow" in spec.get("credential_providers", ()) and _is_locked(self.settings.runtime_root / _PRICE_UPDATE_LOCK):
+            raise ValueError("早上的行情更新还在用 TickFlow，它每分钟只有 10 次请求。等更新结束再试。")
         normalized = self._normalize_parameters(spec, parameters)
         return spec, normalized
 
@@ -923,7 +939,7 @@ class JobManager:
         return tail_lines(path, max(1, limit))
 
     def stream(self, job_id: str, position: int = 0) -> Iterator[str]:
-        """Server-sent events until the job ends: its log from ``position`` on, and its status.
+        """Server-sent events until the job ends: its log from ``position`` on, and the word for its state.
 
         The id of a line is the position after it. A browser that lost the connection
         sends back the last one, and gets what it missed instead of the whole log.
@@ -945,7 +961,7 @@ class JobManager:
                     position += len(line)
                     text = json.dumps({"line": line.decode("utf-8", errors="replace").rstrip()}, ensure_ascii=False)
                     yield f"id: {position}\nevent: log\ndata: {text}\n\n"
-            yield f"event: status\ndata: {json.dumps(record, ensure_ascii=False)}\n\n"
+            yield f"event: status\ndata: {json.dumps({'status': record['status']})}\n\n"
             if terminal:
                 return
             time.sleep(1.0)
@@ -1481,7 +1497,7 @@ class JobManager:
         self.events.publish(
             topic=f"jobs:{record.id}",
             event_type="job.status",
-            payload={"job": self._public(record)},
+            payload={"job": {"id": record.id, "status": record.status}},
             source="quant_api.jobs",
             correlation_id=record.id,
         )
@@ -1641,6 +1657,11 @@ class JobManager:
             data.pop(private)
         data["terminal"] = record.status in TERMINAL_STATUSES
         data["elapsedSeconds"] = _elapsed_seconds(record)
+        if record.failure and record.failure.get("code") in LOG_CODES:
+            # In the words of today's rules, and a rule written since may know the cause; one known then is not lost.
+            read = diagnose(record.failure.get("logTail") or [], exit_code=record.failure.get("exitCode"))
+            if read.code != UNCLASSIFIED.code or record.failure["code"] == UNCLASSIFIED.code:
+                data["failure"] = read.to_dict()
         # A first answer for the buttons. Asking for either compares the files.
         with self._lock:
             latest = not any(_chain(job) == _chain(record) and job.attempt > record.attempt for job in self._jobs.values())

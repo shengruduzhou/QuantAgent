@@ -35,7 +35,8 @@ async def event_websocket(websocket: WebSocket) -> None:
     snapshot = services.events.create_event(
         topic="jobs",
         event_type="system.snapshot",
-        payload={"jobs": services.jobs.list()},
+        # Ids and states: what a job is, and what it says, comes from /api/jobs in the reader's language.
+        payload={"jobs": [{"id": job["id"], "status": job["status"]} for job in services.jobs.list()]},
         source="quant_api.events",
     )
     disconnect_task = asyncio.create_task(websocket.receive())

@@ -1,6 +1,9 @@
 import { Link } from "react-router-dom";
 import type { DatasetHealth, DatasetStatus, Deadline } from "../../api/operations";
 import { DATASET, DEADLINE } from "../operations/labels";
+import { DataTable } from "../workbench/DataTable";
+import { Path } from "../workbench/parts";
+import { t } from "../../i18n";
 
 const WORST_FIRST: DatasetStatus[] = ["stale", "late", "unknown", "current", "snapshot"];
 
@@ -8,51 +11,42 @@ export const worstFirst = (datasets: DatasetHealth[]): DatasetHealth[] =>
   [...datasets].sort((left, right) => WORST_FIRST.indexOf(left.status) - WORST_FIRST.indexOf(right.status));
 
 /** Each name opens the dataset on the data page; `selected` marks it there. */
-export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHealth[]; selected?: string }): JSX.Element {
+export function DatasetFreshness({ datasets, selected, title = t("数据新鲜度"), note }: { datasets: DatasetHealth[]; selected?: string; title?: string; note?: string }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="ops-data-title">
-      <header className="atlas-surface-header"><h2 id="ops-data-title">数据新鲜度</h2></header>
-      <div className="atlas-scroll-x" tabIndex={0} role="group" aria-label="数据新鲜度表格">
-        <table className="atlas-grid ops-table">
-          <thead><tr><th scope="col">数据</th><th scope="col">用于</th><th scope="col" className="num">覆盖到</th><th scope="col">状态</th></tr></thead>
-          <tbody>
-            {worstFirst(datasets).map((item) => {
-              const state = DATASET[item.status];
-              return (
-                <tr key={item.id} data-selected={item.id === selected || undefined}>
-                  <th scope="row"><Link to={`/runtime?view=data&dataset=${item.id}`} aria-current={item.id === selected || undefined}>{item.label}</Link><code title={item.sourcePath ?? undefined}>{item.sourcePath ?? "没有文件"}</code></th>
-                  <td>{item.feeds}</td>
-                  <td className="num">{item.coveredThrough ?? "未知"}</td>
-                  <td><span className="ops-state" data-tone={state.tone}>{state.label}</span>{item.detail ? <small>{item.detail}</small> : null}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <header className="atlas-surface-header"><h2 id="ops-data-title">{title}</h2>{note ? <small>{note}</small> : null}</header>
+      <DataTable
+        label={title} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ detail, sourcePath }) => [sourcePath ? "" : t("没有文件"), detail].filter(Boolean).join(" · ")} selected={selected}
+        columns={[
+          { header: t("数据"), cell: ({ id, label, sourcePath }) => <Link to={`/runtime?view=data&dataset=${id}`} title={sourcePath ?? undefined} aria-current={id === selected || undefined}>{label}</Link> },
+          { header: t("用于"), minor: true, cell: ({ feeds }) => feeds },
+          { header: t("覆盖到"), short: true, cell: ({ coveredThrough }) => coveredThrough ?? t("未知") },
+          { header: t("状态"), short: true, cell: ({ status }) => <span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span> },
+        ]}
+      />
     </section>
   );
 }
 
 function remaining(deadline: Deadline): string {
-  if (deadline.sessionsLeft === null) return "剩余时间未知";
-  if (deadline.status === "expired") return "已经过期";
-  return `还剩 ${deadline.sessionsLeft} 个交易日（${deadline.daysLeft} 天）`;
+  if (deadline.sessionsLeft === null) return t("剩余时间未知");
+  if (deadline.status === "expired") return t("已经过期");
+  return t("还剩 {0} 个交易日（{1} 天）", deadline.sessionsLeft, deadline.daysLeft);
 }
 
 export function Deadlines({ deadlines }: { deadlines: Deadline[] }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="ops-deadline-title">
-      <header className="atlas-surface-header"><h2 id="ops-deadline-title">硬性截止日</h2></header>
+      <header className="atlas-surface-header"><h2 id="ops-deadline-title">{t("硬性截止日")}</h2></header>
       <ul className="ops-deadlines">
         {deadlines.map((item) => {
           const state = DEADLINE[item.status];
           return (
             <li key={item.id}>
-              <div><strong>{item.label}</strong><b className="atlas-figure small">{item.date ?? "未知"}</b></div>
-              <p><span className="ops-state" data-tone={state.tone}>{state.label}</span>{remaining(item)}</p>
+              <div><strong>{item.label}</strong><b className="atlas-figure small">{item.date ?? t("未知")}</b></div>
+              <p><span className="ops-state" data-tone={state.tone}>{state.label}</span> {remaining(item)}</p>
               {item.status === "ok" ? null : <p>{item.consequence}<br />{item.action}</p>}
-              {item.sourcePath ? <code>{item.sourcePath}</code> : null}
+              {item.sourcePath ? <Path>{item.sourcePath}</Path> : null}
             </li>
           );
         })}

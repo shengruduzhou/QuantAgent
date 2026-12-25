@@ -1,17 +1,19 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ConnectionStatus } from "../api/types";
+import { operationsHealth } from "../test/operationsHealth";
 import { SettingsPage } from "./SettingsPage";
 
 const connection = (overrides: Partial<ConnectionStatus>): ConnectionStatus => ({
   id: "tickflow", label: "TickFlow", note: "从网页补日行情。", variables: ["TICKFLOW_API_KEY"], connected: false, source: "none", fingerprints: {}, ...overrides,
 });
 
-function open(respond: (url: string, init?: RequestInit) => Response): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => respond(String(input), init));
+function open(respond: (url: string, init?: RequestInit) => Response, health = (): Response => reply(operationsHealth())): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => (String(input).endsWith("/operations/health") ? health() : respond(String(input), init)));
   vi.stubGlobal("fetch", fetchMock);
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><SettingsPage /></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><SettingsPage /></MemoryRouter></QueryClientProvider>);
   return fetchMock;
 }
 
@@ -36,6 +38,17 @@ test("each provider says whether it is connected and where its key comes from", 
   // The page cannot remove a key it does not hold.
   expect(within(hithink).queryByRole("button", { name: "移除密钥" })).toBeNull();
   expect(within(screen.getByRole("region", { name: "OpenAI" })).getByRole("button", { name: "移除密钥" })).toBeInTheDocument();
+});
+
+test("the page says which data is there without any key, and when that is unknown", async () => {
+  open(() => reply([connection({})]));
+  const data = await screen.findByRole("region", { name: "本机已有的数据" });
+  expect(data).toHaveTextContent("不用在这里填密钥");
+  expect(within(within(data).getByRole("row", { name: /^日行情面板/ })).getByText("2026-12-21")).toBeInTheDocument();
+  cleanup();
+  open(() => reply([connection({})]), () => reply("没有回答", 500));
+  expect(await screen.findByText("读不到数据集状态")).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "本机已有的数据" })).toBeNull();
 });
 
 test("a key is sent in the request body and cleared from the form", async () => {

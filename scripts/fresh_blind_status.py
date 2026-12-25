@@ -26,6 +26,7 @@ ACCESS_LOG = REPO / "runtime/state/holdout_access_log.jsonl"
 S4_CERT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 MANIFEST = REPO / "runtime/reports/h028/frozen_candidate_manifest.json"
 PREREG = REPO / "configs/preregistered_evals.json"
+ST_BACKUP = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"
 #: First blinded session. A constant, because the guard in configs/quarantined_windows.json
 #: is lifted for the read itself.
 FRESH_START = "2026-05-19"
@@ -84,12 +85,24 @@ def _may_touch_fresh(record: dict) -> bool:
         return True
 
 
+def _uncompared_backup_rows() -> int:
+    """Rows of the Shenzhen ST backup that the exchange's register has not confirmed or refuted."""
+    if not ST_BACKUP.exists():
+        return 0
+    import pandas as pd
+
+    from quantagent.data.ashare import st_sz_backup as rule
+
+    return len(rule.with_status(pd.read_parquet(ST_BACKUP), rule.UNCOMPARED))
+
+
 def first_read_refusals(today: str) -> list[str]:
     """Registered conditions that do not hold, or that no file shows to hold.
 
     From configs/preregistered_evals.json: the date, 120 sessions in the panel,
     decisions of all candidates, frozen predictions unchanged, no earlier access;
-    from configs/quarantined_windows.json: the panel rebuilt and checked. Each daily
+    from configs/quarantined_windows.json: the panel rebuilt and checked; from D-F6: no
+    row of the ST backup left to compare. Each daily
     run rebuilds the decisions of S1 to S3 from the first day, so the last run stands
     for all dates. S4 is replayed in one batch at the first read (H-030 Track F2), so
     its certificate must be as recent as that run.
@@ -113,6 +126,7 @@ def first_read_refusals(today: str) -> list[str]:
         changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
     except (AttributeError, KeyError, TypeError):
         sleeves, changed = (), []
+    backup = _uncompared_backup_rows()
     looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
     holds = {
         f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and FIRST_READ <= first <= today,
@@ -122,9 +136,10 @@ def first_read_refusals(today: str) -> list[str]:
         f"no decisions of {', '.join(undecided)} in the last run": not undecided,
         f"the last run was {ran}": pd.Timedelta(0) <= age <= pd.Timedelta(days=4),
         "S4 was not replayed since the last run (scripts/s4_batch_replay.py)":
-            replay.get("decision") == "S4_BATCH_REPLAY_READY"
-            and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
+            replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
             and str(replay.get("generated") or "") >= str(last.get("ts") or "never"),
+        f"S4 cannot be replayed: {'; '.join(replay.get('not_ready_because') or ['no certificate'])}":
+            replay.get("decision") == "S4_BATCH_REPLAY_READY",
         "the replay of S4 does not exclude stocks in their delisting period (D-F3)":
             replay.get("excludes_delisting_period") is True,
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
@@ -132,6 +147,7 @@ def first_read_refusals(today: str) -> list[str]:
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":
             len(records) == len(runs),
         f"logged evaluations that may touch the period: {looked}": looked == 0,
+        f"{backup} rows of the Shenzhen ST backup are not compared with the register (D-F6)": backup == 0,
     }
     return [reason for reason, ok in holds.items() if not ok]
 

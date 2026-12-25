@@ -51,15 +51,16 @@ FAILURE_RULES: tuple[FailureRule, ...] = (
     ),
     FailureRule(
         code="universe_too_small_for_top_k",
-        title="可交易宇宙相对 Top-K 太小",
+        title="可选的股票太少，挑不出组合",
         remediation=(
-            "选股压力 = 可交易宇宙 / Top-K。扩大研究范围（试点宇宙改为更多标的或改用全宇宙）、"
-            "降低 Top-K，或放宽因子筛选，使每期有足够候选可选。"
+            "每期可买的股票数除以持仓数，低于要求的倍数。"
+            "扩大股票范围、减少持仓只数，或放宽因子筛选，再重新运行。"
         ),
         patterns=_compile(
             r"selection_pressure=[\d.]+ is below",
             r"top_k selection covers the eligible universe",
             r"every portfolio candidate failed",
+            r"min_selection_pressure",
         ),
     ),
     FailureRule(
@@ -123,8 +124,8 @@ FAILURE_RULES: tuple[FailureRule, ...] = (
     ),
     FailureRule(
         code="dependency_missing",
-        title="缺少可选依赖",
-        remediation="在服务端安装缺失的包后重试；生产路径不允许静默降级。",
+        title="缺少一个 Python 模块",
+        remediation="把依据里写的模块装到服务器上，再重试。名字以 services 或 quantagent 开头的是本程序自己的模块：更新代码并重启服务。",
         patterns=_compile(
             r"ModuleNotFoundError",
             r"ImportError",
@@ -163,6 +164,9 @@ UNCLASSIFIED = FailureRule(
     remediation="查看下方日志尾部；若可复现，请把日志与参数一并保留后再重试。",
     patterns=(),
 )
+
+#: The causes `diagnose` finds in a log.
+LOG_CODES = frozenset({UNCLASSIFIED.code, *(rule.code for rule in FAILURE_RULES)})
 
 _TRACEBACK_FINAL = re.compile(r"^(?P<type>[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)):\s*(?P<message>.*)$")
 _RICH_FINAL = re.compile(r"^(?P<type>[A-Za-z_][\w.]*(?:Error|Exception)):\s*(?P<message>.+)$")
@@ -296,4 +300,4 @@ def diagnose(
     )
 
 
-__all__ = ["JobFailure", "diagnose", "extract_exception", "FAILURE_RULES"]
+__all__ = ["JobFailure", "diagnose", "extract_exception", "FAILURE_RULES", "LOG_CODES"]

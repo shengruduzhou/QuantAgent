@@ -1,4 +1,5 @@
 import type { ApiResponse } from "./types";
+import { locale, t } from "../i18n";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
@@ -40,14 +41,14 @@ export function compactApiErrorPayload(text: string, status: number): { message:
   };
   if (Array.isArray(body.detail)) {
     const issues = body.detail.map(compactApiIssue).filter((item): item is string => Boolean(item));
-    if (issues.length) return { message: issues.join("；"), issues };
+    if (issues.length) return { message: issues.join(t("；")), issues };
   }
   if (body.detail && typeof body.detail === "object") {
     const detail = body.detail as { message?: unknown; errors?: unknown };
     const errors = Array.isArray(detail.errors) ? detail.errors.map(String) : [];
     const heading = typeof detail.message === "string" ? detail.message : "";
     const issues = [heading, ...errors].filter(Boolean);
-    if (issues.length) return { message: issues.join("；"), issues };
+    if (issues.length) return { message: issues.join(t("；")), issues };
   }
   if (typeof body.detail === "string") {
     return { message: body.detail, issues: [body.detail] };
@@ -55,7 +56,7 @@ export function compactApiErrorPayload(text: string, status: number): { message:
   if (typeof body.message === "string") {
     const errors = Array.isArray(body.errors) ? body.errors.map(String) : [];
     return {
-      message: [body.message, ...errors].join("；"),
+      message: [body.message, ...errors].join(t("；")),
       issues: [body.message, ...errors],
     };
   }
@@ -68,6 +69,9 @@ async function apiError(response: Response): Promise<ApiError> {
   return new ApiError(compact.message, response.status, compact.issues);
 }
 
+/** The server answers in the language of the page. */
+const inLanguage = { "Accept-Language": locale };
+
 export async function apiGet<T>(
   path: string,
   params?: Record<string, string | number | boolean | null | undefined>,
@@ -79,7 +83,7 @@ export async function apiGet<T>(
       url.searchParams.set(key, String(value));
     }
   });
-  const response = await fetch(url, { signal });
+  const response = await fetch(url, { headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }
@@ -94,7 +98,7 @@ export async function apiPost<T>(
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
   const response = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...inLanguage, "Content-Type": "application/json" },
     body: JSON.stringify(value),
     signal,
   });
@@ -109,7 +113,7 @@ export async function apiDelete<T>(
   signal?: AbortSignal,
 ): Promise<ApiResponse<T>> {
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
-  const response = await fetch(url, { method: "DELETE", signal });
+  const response = await fetch(url, { method: "DELETE", headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }

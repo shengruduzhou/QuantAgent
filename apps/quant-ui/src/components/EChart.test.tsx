@@ -27,10 +27,10 @@ test("a chart takes its axis, legend, tooltip and slider colours from the theme 
     expect(drawn.xAxis[0]).toMatchObject({ type: "category", axisLabel: { show: false, color: palette.text }, splitLine: { lineStyle: { color: palette.grid } } });
     expect(drawn.yAxis).toMatchObject({ axisLabel: { formatter, color: palette.text }, axisLine: { show: false, lineStyle: { color: palette.axis } } });
     expect(drawn.legend).toMatchObject({ top: 2, left: 0, textStyle: { color: palette.text } });
-    expect(drawn.tooltip).toMatchObject({ backgroundColor: palette.tooltip, textStyle: { color: palette.tooltipText } });
+    expect(drawn.tooltip).toMatchObject({ backgroundColor: palette.surface, textStyle: { color: palette.ink } });
     // The wheel never pans, and a finger moving up or down still scrolls the page.
     expect(drawn.dataZoom[0]).toMatchObject({ type: "inside", zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false, preventDefaultMouseMove: false });
-    expect(drawn.dataZoom[1]).toMatchObject({ type: "slider", backgroundColor: palette.slider, moveHandleSize: 0 });
+    expect(drawn.dataZoom[1]).toMatchObject({ type: "slider", backgroundColor: palette.surface, moveHandleSize: 0 });
   }
 });
 
@@ -40,6 +40,24 @@ test("a chart without a time window is a picture: no slider, no keyboard stop, n
   const [[drawn]] = chart.setOption.mock.calls;
   expect(drawn.dataZoom).toBeUndefined();
   expect(drawn.legend).toBeUndefined();
+});
+
+test("a chart is drawn again when a font arrives, and a closed one is not", () => {
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const stops = vi.spyOn(ResizeObserver.prototype, "disconnect");
+  try {
+    const { unmount } = render(<EChart option={{ series: [] }} ariaLabel="图" />);
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(chart.resize).toHaveBeenCalledOnce();
+    unmount();
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(chart.resize).toHaveBeenCalledOnce();
+    expect(stops).toHaveBeenCalledOnce();
+    expect(chart.dispose).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "fonts");
+  }
 });
 
 test("the window moves without rebuilding the chart, and returns after a rebuild", () => {

@@ -1,17 +1,20 @@
 import { ArrowRight, CheckCircle, Database, Info, WarningCircle, type Icon } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
+import { t } from "../../i18n";
 
 export interface WorkbenchMetric {
   label: string;
   value: string;
   detail?: string;
+  /** The figure the page is about: first, and larger than the rest. */
+  lead?: boolean;
 }
 
-export function WorkbenchHeader({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: ReactNode }): JSX.Element {
+/** Every page's head. */
+export function WorkbenchHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }): JSX.Element {
   return (
     <header className="iw-header">
       <div>
-        <span>{eyebrow}</span>
         <h1>{title}</h1>
         <p>{description}</p>
       </div>
@@ -25,9 +28,9 @@ const isFigure = (text: string): boolean => /\d/.test(text);
 
 export function WorkbenchMetricStrip({ metrics }: { metrics: WorkbenchMetric[] }): JSX.Element {
   return (
-    <section className="iw-metric-strip" aria-label="决策指标">
-      {metrics.map(({ label, value, detail }) => (
-        <article className="iw-metric" key={label}>
+    <section className="iw-metric-strip" aria-label={t("决策指标")}>
+      {metrics.map(({ label, value, detail, lead }) => (
+        <article className="iw-metric" data-lead={lead} key={label}>
           <span>{label}</span>
           <strong data-figure={isFigure(value)}>{value}</strong>
           {detail ? <small data-figure={isFigure(detail)}>{detail}</small> : null}

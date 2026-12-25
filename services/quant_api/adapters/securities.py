@@ -19,13 +19,18 @@ class SecurityDirectory:
         with self._lock:
             modified = self._path.stat().st_mtime_ns if self._path.exists() else None
             if modified != self._loaded_at:
-                rows = read_parquet_rows(self._path, columns=["symbol", "name", "status"]) if modified else []
+                rows = read_parquet_rows(self._path, columns=["symbol", "name", "status", "board", "listing_date"]) if modified else []
                 self._rows = {str(row["symbol"]): row for row in rows}
                 self._loaded_at = modified
             return self._rows
 
     def name(self, symbol: str) -> str | None:
         return (self._securities().get(symbol) or {}).get("name")
+
+    def listings(self) -> dict[str, dict[str, str | None]]:
+        """Board and first day of trading of every security; null where the master does not say."""
+        return {symbol: {"board": row.get("board"), "listed": (row.get("listing_date") or "")[:10] or None}
+                for symbol, row in self._securities().items()}
 
     def search(self, needle: str, limit: int) -> list[dict[str, Any]]:
         """Match on code or name; vendor names are padded, so spaces are ignored."""

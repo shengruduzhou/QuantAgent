@@ -1,15 +1,11 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 /** One fact about the subject: label on the left, value and its caveat on the right. */
 export function Fact({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-/** A table that may be wider than its column. Focusable, because Safari cannot scroll it by keyboard otherwise. */
-export function ScrollTable({ label, children }: { label: string; children: ReactNode }): JSX.Element {
-  return (
-    <div className="atlas-scroll-x" tabIndex={0} role="group" aria-label={label}>
-      <table className="atlas-grid" aria-label={label}>{children}</table>
-    </div>
-  );
+/** A path or code. A narrow column breaks it after "/" or "_" and not inside a word; copied, it is unchanged. */
+export function Path({ children }: { children: string }): JSX.Element {
+  return <code>{(children.match(/[^/_]+[/_]*|[/_]+/g) ?? []).map((part, index) => <Fragment key={index}>{index ? <wbr /> : null}{part}</Fragment>)}</code>;
 }

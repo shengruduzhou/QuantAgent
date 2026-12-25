@@ -63,6 +63,13 @@ def test_two_unnamed_strategies_never_become_versions_of_one(quant_ui_settings) 
     assert sorted(item["name"] for item in listing) == sorted(["均值回归", "低频动量", "A 股反转 OOS", "A 股动量 OOS"])
 
 
+def test_a_draft_read_in_english_is_the_draft_that_was_saved(quant_ui_settings) -> None:
+    app = create_app(quant_ui_settings)
+    saved = _save(app, name="均衡", hypothesis="小盘反转，周频", invalidationCriteria="回撤超过 15%，或者没有超额。")
+    read = request(app, "GET", "/api/strategies", headers={"Accept-Language": "en"}).json()["data"][0]
+    assert (read["name"], read["draft"]) == ("均衡", saved["draft"])
+
+
 def test_a_strategy_exposes_its_full_version_history(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
     _save(app, id="alpha-two", name="Alpha Two")
@@ -495,7 +502,7 @@ def test_every_check_the_acceptance_producer_can_write_is_understood(quant_ui_se
         "benchmark", "paper_report", "no_pit_violations", "no_mock_or_synthetic", "survivorship", "label_alignment"}
 
     measured = gates({"max_drawdown": -0.2, "pit_violation_count": 0, "survivorship_status": "fail"})
-    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "-20%")
+    assert (measured["max_drawdown"]["outcome"], measured["max_drawdown"]["measured"]) == ("failed", "−20%")
     assert (measured["no_pit_violations"]["outcome"], measured["no_pit_violations"]["requirement"]) == ("passed", "等于 0")
     assert (measured["survivorship"]["outcome"], measured["survivorship"]["measured"]) == ("failed", "不通过")
 

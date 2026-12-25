@@ -6,7 +6,7 @@ import importlib.util
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -206,21 +206,58 @@ def test_the_calendar_may_only_grow_at_its_end() -> None:
         assert why in pit.calendar_regression(old, table(*new))
 
 
-def _run_main(health, monkeypatch, integrity=()):
+def _run_main(health, monkeypatch, integrity=(), first_read=lambda today: [f"asked on {today}"], register=None):
     pd.DataFrame({"trade_date": [pd.Timestamp(date.today())]}).to_parquet(health.PANEL)
     health.CERT.write_text(json.dumps({"passes": True}))
     pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
         health.PIT / "trading_calendar.parquet")
     (health.PIT / "st_manifest_v2.json").write_text(json.dumps({"szse_register_as_of": str(date.today())}))
+    monkeypatch.setattr(health, "first_read_refusals", first_read)
+    if register:
+        monkeypatch.setattr(health, "st_register_check", lambda: health.check("st_register", "x", **register))
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
     monkeypatch.setattr(health, "eod_snapshot_check", lambda: health.check("eod_snapshot", "x"))
     monkeypatch.setattr(health, "calendar_check", lambda today: (
-        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry"}))
+        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry", "date": "2099-12-31", "action": "x"}))
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
     code = health.main()
     return code, json.loads(health.HEALTH.read_text())
+
+
+@pytest.mark.parametrize(("said", "recorded"), [
+    ([], []), (["the first eligible date is unknown"], ["the first eligible date is unknown"]),
+    (OSError("the registry cannot be read"), None), (KeyError("first_read_eligibility"), None)])
+def test_conditions_that_could_not_be_worked_out_are_never_recorded_as_met(health, monkeypatch, said, recorded) -> None:
+    """An empty list says that nothing forbids opening the blinded test. A check that broke has not said that."""
+    from services.quant_api.adapters.pipeline_runs import read_healthcheck
+
+    def first_read(today):
+        if isinstance(said, Exception):
+            raise said
+        return said
+    _, record = _run_main(health, monkeypatch, first_read=first_read)
+    assert record["first_read_refusals"] == recorded
+    assert any(one["id"] == "daily_run_recent" for one in record["checks"]), "the other checks are recorded all the same"
+    shown = read_healthcheck(health.HEALTH, datetime.now(timezone.utc)).first_read_refusals
+    assert shown == (None if recorded is None else tuple(recorded))
+
+
+def test_a_crashed_healthcheck_records_no_condition_as_met(health, monkeypatch) -> None:
+    def collect(today):
+        raise OSError("the disk is gone")
+    monkeypatch.setattr(health, "collect", collect)
+    assert health.main() == 1
+    record = json.loads(health.HEALTH.read_text())
+    assert (record["overall"], record["first_read_refusals"]) == ("FAIL", None)
+
+
+def test_the_last_session_of_the_st_backup_is_recorded_as_a_deadline(health, monkeypatch) -> None:
+    _, record = _run_main(health, monkeypatch, register={"backup_ends": "2027-01-05"})
+    assert [(one["id"], one["date"]) for one in record["deadlines"] if one["id"] == "st_backup_ends"] == [("st_backup_ends", "2027-01-05")]
+    _, record = _run_main(health, monkeypatch, register={"last_read": "2026-12-23"})
+    assert [one["id"] for one in record["deadlines"]] == ["trading_calendar_expiry"]
 
 
 @pytest.mark.parametrize("damage", [
@@ -263,7 +300,7 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
     return {k: v for k, v in record.items() if k not in ("prev_hash", "record_hash")}
 
 
-def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
+def _certify_s4(out: Path, tmp_path, monkeypatch, *args, quality=0.8, chosen=0) -> str:
     """The certificate the replay script itself writes, with a replay that reproduces the trace."""
     monkeypatch.syspath_prepend(str(SCRIPTS / "analysis"))
     import s4_batch_replay as s4
@@ -275,8 +312,13 @@ def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
     monkeypatch.setattr(s4, "OUT", out)
     monkeypatch.setattr(s4, "replay", lambda cutoffs: {str(c.date()): {} for c in cutoffs})
     monkeypatch.setattr(s4, "archive_inventory", lambda: {"panel": {"exists": True}})
+    parts = {"d1": 0.99, "sector_rs": 0.99}
+    monkeypatch.setattr(s4, "fold_check", lambda: ({"F1": True}, {**parts, "quality": 0.8}))
+    monkeypatch.setattr(s4, "blinded_inputs", lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None))
+    monkeypatch.setattr(s4, "coverage", lambda scored: {**parts, "quality": quality})
+    monkeypatch.setattr(s4, "rule_check", lambda *a: {"rows": 9, "chosen": chosen, "names": ["300029.SZ"]})
     monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py", *args])
-    assert s4.main() == 0
+    assert s4.main() == (0 if quality > 0.7 and not chosen else 2)
     return out.read_text()
 
 
@@ -285,15 +327,16 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     import hashlib
 
     import fresh_blind_status as status
+    from quantagent.data.ashare.st_sz_backup import UNCOMPARED
 
-    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST"):
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST", "ST_BACKUP"):
         monkeypatch.setattr(status, name, tmp_path / name)
     monkeypatch.setattr(status, "REPO", tmp_path)
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
     debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
-    without_rule = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)     # what the script writes today
-    certificate = json.dumps({**json.loads(without_rule), "excludes_delisting_period": True})
-    debug = json.dumps({**json.loads(debug), "excludes_delisting_period": True})
+    certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
+    no_quality = _certify_s4(tmp_path / "thin.json", tmp_path, monkeypatch, quality=0.0)
+    chosen = _certify_s4(tmp_path / "chosen.json", tmp_path, monkeypatch, chosen=1)
     old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
@@ -327,19 +370,27 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
          "the panel integrity of the last run is INCOMPLETE"),
         (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
-        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4=without_rule), rule),
-        (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
+        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4),
+        (refusals(s4=no_quality), "S4 cannot be replayed: quality has values for 0.0% of the names on the thinnest day "
+                                  "of the blinded window, 80.0% in the folds"),
         *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
             {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
         (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
     ]:
         assert changed == [reason]
-    assert refusals(s4="[]") == [s4, rule]
+    assert refusals(s4="[]") == [s4, "S4 cannot be replayed: no certificate", rule]
+    assert refusals(s4=chosen) == [
+        "S4 cannot be replayed: a name in its delisting period is chosen, or none was found to try it on", rule]
     assert "the last run was 2027-06-01" in refusals({**good, "run_date": "2027-06-01"})
     for window in (["2026-05-01", "2026-05-19"], ["2024-08-28", "None"], ["2024-08-28", "20261130"], ["2024-08-28"]):
         entry = json.dumps({"requested_window": window})
         assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
     assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
+    for rows, reason in ((["OK_SZSE_AGREES"], []), (["OK_SZSE_AGREES", UNCOMPARED], [
+            "1 rows of the Shenzhen ST backup are not compared with the register (D-F6)"])):
+        pd.DataFrame({"quality_status": rows}).to_parquet(status.ST_BACKUP)
+        assert refusals() == reason
+    status.ST_BACKUP.unlink()
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]
@@ -358,7 +409,8 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
     code, out = _run_main(health, monkeypatch)
     assert code == 0 and not health.ALERT.exists() and out["overall"] == "OK"
     assert set(out) == {"schema_version", "generated_at", "stale_after", "overall",
-                        "last_without_failures", "checks", "deadlines", "blinding"}
+                        "last_without_failures", "checks", "deadlines", "first_read_refusals", "blinding"}
+    assert out["first_read_refusals"] == [f"asked on {date.today()}"]
     assert out["schema_version"] == "fresh_health/1"
     for one in out["checks"]:
         assert set(one) == {"id", "title", "status", "since", "consecutive_failures", "detail",
@@ -376,6 +428,7 @@ def test_a_crash_is_a_failure_on_record(health, monkeypatch) -> None:
     assert health.main() == 1
     out = json.loads(health.HEALTH.read_text())
     assert [c["id"] for c in out["checks"]] == ["healthcheck"] and out["overall"] == "FAIL"
+    assert out["first_read_refusals"] is None, "unknown, not nothing"
     assert health.ALERT.exists()
 
 

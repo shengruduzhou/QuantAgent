@@ -7,19 +7,22 @@ import { StateView } from "../../components/StateView";
 import { isActive } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobStream } from "../../hooks/useJobStream";
-import { chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } from "../../utils/format";
+import { beijingTime, chinaTime, formatBytes, formatDuration, formatNumber, formatPercent } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
 import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
 import { CheckTable } from "../research/CheckTable";
-import { ResultTable, useSubject, type ResultColumn } from "../research/ResultTable";
+import { ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
+import { DataTable, type Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
-import { Fact, ScrollTable } from "../workbench/parts";
+import { Fact, Path } from "../workbench/parts";
+import { ResearchQuestions } from "./ResearchQuestions";
 import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
+import { t, tx } from "../../i18n";
 
 type Run = JudgedRun & { id: string };
 
-const count = (value: number | null): string => (value === null ? "未记录" : formatNumber(value, 0));
+const count = (value: number | null): string => (value === null ? t("未记录") : formatNumber(value, 0));
 
 function Figure({ children }: { children: ReactNode }): JSX.Element {
   return <span className="atlas-figure">{children}</span>;
@@ -29,18 +32,18 @@ function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boo
   const { training, governance, backtest } = result;
   if (!training && !governance && !backtest) return null;
   return (
-    <section className="atlas-surface" aria-label="实测结果" data-withdrawn={withdrawn}>
-      <header className="atlas-surface-header"><h2>实测结果{withdrawn ? "（作废）" : ""}</h2>{training?.dataRange.start ? <small>{training.dataRange.start} 至 {training.dataRange.end}</small> : null}</header>
+    <section className="atlas-surface" aria-label={t("实测结果")} data-withdrawn={withdrawn}>
+      <header className="atlas-surface-header"><h2>{t("实测结果{0}", withdrawn ? t("（作废）") : "")}</h2>{training?.dataRange.start ? <small>{t("{0} 至 {1}", training.dataRange.start, training.dataRange.end)}</small> : null}</header>
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
-          {backtest ? <Fact label="扣成本后收益"><Figure>{formatPercent(backtest.totalReturn)}</Figure><small>最终留出段，{backtest.navPoints} 个交易日</small></Fact> : null}
-          {backtest ? <Fact label="最大回撤"><Figure>{formatPercent(backtest.maxDrawdown)}</Figure></Fact> : null}
-          {backtest ? <Fact label="成交"><Figure>{count(backtest.orderCount)}</Figure> 笔<small>另有 {count(backtest.skippedOrderCount)} 笔被 T+1、涨跌停、停牌、整手或成交量上限拦下</small></Fact> : null}
-          {training ? <Fact label="Rank IC 均值"><Figure>{formatNumber(training.rankIcMean, 4)}</Figure><small>{training.horizons.length ? `${training.horizons.join("、")} 天周期平均，` : ""}{count(training.foldCount)} 折，{count(training.featureCount)} 个特征</small></Fact> : null}
-          {training ? <Fact label="命中率"><Figure>{formatPercent(training.hitRate)}</Figure><small>{count(training.evaluatedDays)} 个评估交易日</small></Fact> : null}
-          {governance ? <Fact label="过拟合概率（PBO）"><Figure>{formatNumber(governance.pbo, 3)}</Figure><small>累计 {count(governance.cumulativeTrials)} 次试验，{count(governance.observedDays)} 个交易日</small></Fact> : null}
-          {governance ? <Fact label="DSR"><Figure>{formatNumber(governance.dsrProbability, 3)}</Figure><small>按试验次数校正后的 Sharpe 概率</small></Fact> : null}
-          {governance ? <Fact label="SPA 检验 p 值"><Figure>{formatNumber(governance.spaPValue, 3)}</Figure></Fact> : null}
+          {backtest ? <Fact label={t("扣成本后收益")}><Figure>{formatPercent(backtest.totalReturn)}</Figure><small>{t("最终留出段，{0} 个交易日", backtest.navPoints)}</small></Fact> : null}
+          {backtest ? <Fact label={t("最大回撤")}><Figure>{formatPercent(backtest.maxDrawdown)}</Figure></Fact> : null}
+          {backtest ? <Fact label={t("成交")}>{tx("{0} 笔{1}", <Figure>{count(backtest.orderCount)}</Figure>, <small>{t("另有 {0} 笔被 T+1、涨跌停、停牌、整手或成交量上限拦下", count(backtest.skippedOrderCount))}</small>)}</Fact> : null}
+          {training ? <Fact label={t("Rank IC 均值")}><Figure>{formatNumber(training.rankIcMean, 4)}</Figure><small>{t("{0}{1} 折，{2} 个特征", training.horizons.length ? t("{0} 天周期平均，", training.horizons.join(t("、"))) : "", count(training.foldCount), count(training.featureCount))}</small></Fact> : null}
+          {training ? <Fact label={t("命中率")}><Figure>{formatPercent(training.hitRate)}</Figure><small>{t("{0} 个评估交易日", count(training.evaluatedDays))}</small></Fact> : null}
+          {governance ? <Fact label={t("过拟合概率（PBO）")}><Figure>{formatNumber(governance.pbo, 3)}</Figure><small>{t("累计 {0} 次试验，{1} 个交易日", count(governance.cumulativeTrials), count(governance.observedDays))}</small></Fact> : null}
+          {governance ? <Fact label="DSR"><Figure>{formatNumber(governance.dsrProbability, 3)}</Figure><small>{t("按试验次数校正后的 Sharpe 概率")}</small></Fact> : null}
+          {governance ? <Fact label={t("SPA 检验 p 值")}><Figure>{formatNumber(governance.spaPValue, 3)}</Figure></Fact> : null}
         </dl>
         {training?.sampleWarning ? <TruthNotice tone="warning">{training.sampleWarning}</TruthNotice> : null}
         {backtest?.nav.length ? <EquityChart points={backtest.nav} withdrawn={withdrawn} /> : null}
@@ -51,23 +54,19 @@ function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boo
 
 function Candidates({ candidates, withdrawn }: { candidates: NonNullable<RunResult["candidates"]>; withdrawn: boolean }): JSX.Element {
   return (
-    <section className="atlas-surface" aria-label="候选组合" data-withdrawn={withdrawn}>
-      <header className="atlas-surface-header"><h2>候选组合{withdrawn ? "（作废）" : ""}</h2><small>只用早期数据挑选，每一组都计入试验次数</small></header>
-      <ScrollTable label="候选组合">
-        <thead><tr><th scope="col">组合</th><th scope="col" className="num">扣成本后收益</th><th scope="col" className="num">年化</th><th scope="col" className="num">最大回撤</th><th scope="col" className="num">Sharpe</th><th scope="col" className="num">成交笔数</th></tr></thead>
-        <tbody>
-          {candidates.map((candidate) => (
-            <tr key={candidate.id}>
-              <th scope="row"><span className="atlas-row">{candidate.name}{candidate.selected ? <span className="atlas-chip" data-tone="primary">入选</span> : null}</span></th>
-              <td className="num">{formatPercent(candidate.netReturnAfterCosts)}</td>
-              <td className="num">{formatPercent(candidate.annualisedReturn)}</td>
-              <td className="num">{formatPercent(candidate.maxDrawdown)}</td>
-              <td className="num">{formatNumber(candidate.sharpe)}</td>
-              <td className="num">{count(candidate.tradeCount)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </ScrollTable>
+    <section className="atlas-surface" aria-label={t("候选组合")} data-withdrawn={withdrawn}>
+      <header className="atlas-surface-header"><h2>{t("候选组合{0}", withdrawn ? t("（作废）") : "")}</h2><small>{t("只用早期数据挑选，每一组都计入试验次数")}</small></header>
+      <DataTable
+        label={t("候选组合")} rows={candidates} rowKey={({ id }) => id}
+        columns={[
+          { header: t("组合"), cell: ({ label, selected }) => <span className="atlas-row">{label}{selected ? <span className="atlas-chip" data-tone="primary">{t("入选")}</span> : null}</span> },
+          { header: t("扣成本后收益"), numeric: true, cell: ({ netReturnAfterCosts }) => formatPercent(netReturnAfterCosts) },
+          { header: t("年化"), numeric: true, cell: ({ annualisedReturn }) => formatPercent(annualisedReturn) },
+          { header: t("最大回撤"), numeric: true, cell: ({ maxDrawdown }) => formatPercent(maxDrawdown) },
+          { header: "Sharpe", numeric: true, cell: ({ sharpe }) => formatNumber(sharpe) },
+          { header: t("成交笔数"), numeric: true, minor: true, cell: ({ tradeCount }) => count(tradeCount) },
+        ]}
+      />
     </section>
   );
 }
@@ -76,30 +75,30 @@ function Verdict({ run, job, result }: { run: Run; job: JobSummary | null; resul
   const { headline, reasons, remediation } = run.conclusion;
   return (
     <aside className="atlas-stack">
-      <section className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined} aria-label="结论">
-        <header className="atlas-surface-header"><h2>{run.standing === "withdrawn" ? "当时的结论" : "结论"}</h2><JobChip job={job} /></header>
+      <section className="atlas-surface" data-rail={run.standing === "withdrawn" ? "danger" : undefined} aria-label={t("结论")}>
+        <header className="atlas-surface-header"><h2>{run.standing === "withdrawn" ? t("当时的结论") : t("结论")}</h2><JobChip job={job} /></header>
         <div className="atlas-surface-body">
           <p><strong>{headline}</strong></p>
           {reasons.length ? <ul className="reason-list">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
           <dl className="atlas-facts">
-            {remediation && run.standing !== "withdrawn" ? <Fact label="下一步">{remediation}</Fact> : null}
-            <Fact label="策略">{run.strategyName}<small>版本 {run.strategyVersion}</small></Fact>
-            <Fact label="启动时间">{chinaTime(run.createdAt) ?? "未知"}{run.attempts > 1 ? <small>第 {run.attempts} 次尝试</small> : null}</Fact>
-            <Fact label="耗时">{formatDuration(job?.elapsedSeconds)}</Fact>
-            <Fact label="目录"><code>{run.outputDir}</code>{result?.artifacts ? <small>{result.artifacts.count} 个文件，{formatBytes(result.artifacts.sizeBytes)}</small> : null}</Fact>
+            {remediation && run.standing !== "withdrawn" ? <Fact label={t("下一步")}>{remediation}</Fact> : null}
+            <Fact label={t("策略")}>{run.strategyName}<small>{t("版本 {0}", run.strategyVersion)}</small></Fact>
+            <Fact label={t("启动时间")}>{beijingTime(run.createdAt) ?? t("未知")}{run.attempts > 1 ? <small>{t("第 {0} 次尝试", run.attempts)}</small> : null}</Fact>
+            <Fact label={t("耗时")}>{formatDuration(job?.elapsedSeconds)}</Fact>
+            <Fact label={t("目录")}><Path>{run.outputDir}</Path>{result?.artifacts ? <small>{t("{0} 个文件，{1}", result.artifacts.count, formatBytes(result.artifacts.sizeBytes))}</small> : null}</Fact>
           </dl>
           {job ? <div className="atlas-row"><JobControls job={job} /></div> : null}
-          <Link className="ops-link" to={`/council?run=${run.runId}`}>查看议事会审查 <ArrowRight size={12} aria-hidden="true" /></Link>
-          <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(run.outputDir)}`}>打开产物文件 <ArrowRight size={12} aria-hidden="true" /></Link>
+          <Link className="ops-link" to={`/council?run=${run.runId}`}>{tx("查看议事会审查 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
+          <Link className="ops-link" to={`/runtime?query=${encodeURIComponent(run.outputDir)}`}>{tx("打开产物文件 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
         </div>
       </section>
       {result?.stages.some((stage) => !stage.present) ? (
-        <section className="atlas-surface" aria-label="阶段">
-          <header className="atlas-surface-header"><h2>阶段</h2><small>以写出的文件为准</small></header>
+        <section className="atlas-surface" aria-label={t("阶段")}>
+          <header className="atlas-surface-header"><h2>{t("阶段")}</h2><small>{t("以写出的文件为准")}</small></header>
           <div className="atlas-surface-body">
             <dl className="atlas-facts">
               {result.stages.map((stage) => (
-                <Fact key={stage.id} label={stage.label}>{stage.present ? `完成，${formatBytes(stage.sizeBytes)}` : job?.stages?.some((item) => item.id === stage.id && item.status === "running") ? "进行中" : "没有产物"}</Fact>
+                <Fact key={stage.id} label={stage.label}>{stage.present ? t("完成，{0}", formatBytes(stage.sizeBytes)) : job?.stages?.some((item) => item.id === stage.id && item.status === "running") ? t("进行中") : t("没有产物")}</Fact>
               ))}
             </dl>
           </div>
@@ -114,7 +113,7 @@ function Detail({ run }: { run: Run }): JSX.Element {
   // The status is part of the key: a run that just finished is read once more.
   const detail = useApi<StrategyRunDetail>(["strategy-run", run.runId, run.job?.status], `/strategies/runs/${run.runId}`, undefined, { refetchInterval: live ? 5_000 : false });
   const stream = useJobStream(live ? run.jobId : null);
-  const job = stream.job ?? detail.data?.data.job ?? run.job ?? null;
+  const job = detail.data?.data.job ?? run.job ?? null;
   const result = detail.data?.data.result;
   const withdrawn = run.standing === "withdrawn";
   return (
@@ -123,9 +122,9 @@ function Detail({ run }: { run: Run }): JSX.Element {
       <div className="atlas-stack">
         {job && isActive(job) ? <JobProgress job={job} lines={stream.lines} streamError={stream.error} /> : null}
         {job ? <JobFailure job={job} /> : null}
-        {!result ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? "正在读取这次运行的产物。"} /> : (
+        {!result ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? t("正在读取这次运行的产物。")} /> : (
           <>
-            {result.acceptance ? <CheckTable title="验收检查" acceptance={result.acceptance} /> : null}
+            {result.acceptance ? <CheckTable title={t("验收检查")} acceptance={result.acceptance} /> : null}
             <Measurements result={result} withdrawn={withdrawn} />
             {result.candidates?.length ? <Candidates candidates={result.candidates} withdrawn={withdrawn} /> : null}
           </>
@@ -143,19 +142,19 @@ export function ResearchRunsPage(): JSX.Element {
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run"]);
   const withdrawn = countByStanding(runs ?? []).withdrawn;
 
-  const columns: ResultColumn<Run>[] = [
-    { header: "任务", cell: (run) => <JobChip job={run.job} /> },
-    { header: "启动时间", cell: (run) => chinaTime(run.createdAt) ?? "未知" },
-    { header: "耗时", numeric: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
-    { header: "运行结果", cell: (run) => run.conclusion.headline },
+  const columns: Array<Column<Run>> = [
+    { header: t("任务"), short: true, cell: (run) => <JobChip job={run.job} /> },
+    { header: t("启动（北京时间）"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
+    { header: t("耗时"), numeric: true, minor: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
+    { header: t("运行结果"), cell: (run) => run.conclusion.headline },
     {
-      header: "对比",
+      header: t("对比"),
       cell: (run) => {
         const checked = compared.includes(run.id);
         return (
           <input
             type="checkbox"
-            aria-label={`对比 ${run.strategyName}，${chinaTime(run.createdAt) ?? run.id}`}
+            aria-label={t("对比 {0}，{1}", run.strategyName, chinaTime(run.createdAt) ?? run.id)}
             checked={checked}
             disabled={!checked && compared.length >= COMPARISON_LIMIT}
             onClick={(event) => event.stopPropagation()}
@@ -169,28 +168,28 @@ export function ResearchRunsPage(): JSX.Element {
   return (
     <div className="page institutional-workbench">
       <WorkbenchHeader
-        eyebrow="研究结果"
-        title="研究运行"
-        description="每次启动策略的过程、结论和证据。结论只来自这次运行自己写出的文件。"
+        title={t("研究运行")}
+        description={t("登记过的研究问题，以及每次启动策略的过程、结论和证据。")}
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
-      {missing ? <TruthNotice tone="warning">链接指定的运行 {missing} 不存在。{subject ? `下面是 ${subject.strategyName}。` : ""}</TruthNotice> : null}
-      {query.isPending ? <StateView state="loading" detail="正在读取运行记录。" />
-        : !runs ? <StateView state="error" title="读不到运行记录" detail={query.error?.message ?? "接口没有返回内容。"} />
+      <ResearchQuestions />
+      {missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.strategyName) : "")}</TruthNotice> : null}
+      {query.isPending ? <StateView state="loading" detail={t("正在读取运行记录。")} />
+        : !runs ? <StateView state="error" title={t("读不到运行记录")} detail={query.error?.message ?? t("接口没有返回内容。")} />
           : !subject ? (
             <ActionableState
               icon={ListMagnifyingGlass}
-              title={withdrawn ? "没有可用的运行" : "还没有运行"}
-              detail={withdrawn ? `现有 ${withdrawn} 次运行全部作废，只能用于审计。` : "在策略实验室启动一次研究，它的进度和结论会出现在这里。"}
-              primary={{ label: "打开策略实验室", onClick: () => navigate("/strategy") }}
+              title={withdrawn ? t("没有可用的运行") : t("还没有运行")}
+              detail={withdrawn ? t("现有 {0} 次运行全部作废，只能用于审计。", withdrawn) : t("在策略实验室启动一次研究，它的进度和结论会出现在这里。")}
+              primary={{ label: t("打开策略实验室"), onClick: () => navigate("/strategy") }}
             />
           ) : (
             <>
-              <section className="atlas-surface" aria-label="运行列表">
-                <ResultTable label="运行列表" results={listed} columns={columns} name={(run) => run.strategyName} subjectId={subject.id} onSelect={select} />
+              <section className="atlas-surface" aria-label={t("运行列表")}>
+                <ResultTable label={t("运行列表")} results={listed} columns={columns} name={(run) => run.strategyName} subjectId={subject.id} onSelect={select} />
               </section>
               {compared.length > 1 ? <RunComparisonTable runIds={compared} onClear={() => setCompared([])} /> : null}
-              <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>用认证数据重新运行 <ArrowRight size={12} aria-hidden="true" /></Link>} />
+              <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
               <Detail key={subject.id} run={subject} />
             </>
           )}

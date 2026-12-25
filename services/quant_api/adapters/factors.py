@@ -17,8 +17,9 @@ from uuid import uuid4
 
 from quantagent.research.trial_ledger import FAMILY_RDAGENT_FACTOR, LEDGER_FILENAME, TrialLedger, TrialLedgerCorruption
 from services.quant_api.adapters.certified_panel import read_certified_panel
-from services.quant_api.adapters.utils import read_csv_rows, read_json
+from services.quant_api.adapters.utils import minus, read_csv_rows, read_json
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative, safe_project_path
+from services.quant_api.language import factor_notes
 
 _FAMILIES = {
     "alpha101": "Alpha101",
@@ -35,8 +36,10 @@ _PLACEHOLDER = "[placeholder]"
 _CAVEATS = (
     "这是初筛，不是入选：没有扣成本，没有检验衰减和容量，也没有去掉互相重复的因子。",
     "很多因子一起比较，没有按试验次数校正，排在最前面的读数会偏高。",
-    "评估文件没有写明因子值是用哪份数据算的。",
+    "标 † 的因子用到成交均价（VWAP），读数是用算错的均价得出的（未复权的均价配复权价格），不代表这里写的定义，要重新评估。",
 )
+#: The factor files kept beside the panel r29 have an average price on the traded scale next to adjusted prices (docs/DATA.md).
+_WRONG_AVERAGE_PRICE = "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表上面的定义，要重新评估。"
 
 
 class FactorAdapter:
@@ -64,18 +67,18 @@ class FactorAdapter:
 
         formulas = []
         for name, meta in default_registry.metas().items():
-            description = meta.description.removeprefix(_PLACEHOLDER).strip()
+            missing = meta.description.startswith(_PLACEHOLDER)
             formulas.append({
                 "name": name,
                 "alias": ALPHA181_CICC_NAME_MAP.get(name),
                 "family": _FAMILIES.get(meta.category or "", meta.category or "其他"),
-                # A description that only repeats the name explains nothing.
-                "description": None if name.removeprefix("cicc_") in description else description,
+                **_explained(name),
+                **({"description": "代码里没有公式，只登记了名字"} if missing else {}),
                 "codeLocation": self._code_location(meta.compute),
-                "missingInput": meta.description.startswith(_PLACEHOLDER),
+                "missingInput": missing,
             })
         formulas.extend({
-            "name": name, "alias": None, "family": _FAMILIES["gtja191"], "description": None,
+            "name": name, "alias": None, "family": _FAMILIES["gtja191"], **_explained(name),
             "codeLocation": "src/quantagent/factors/gtja191.py", "missingInput": False,
         } for name in gtja191_names())
         return sorted(formulas, key=lambda item: item["name"])
@@ -167,7 +170,7 @@ class FactorAdapter:
             rounds = read_json(directory / "rd_agent_trace.json", None) or []
             standing, reason = (
                 ("withdrawn", "输入不是当前认证的面板") if not certified
-                else ("unverified", "入选只说明过了一段验证数据的显著性门，还没有独立确认") if any(row.get("decision") is True for row in candidates)
+                else ("unverified", "入选只说明在一段验证数据上显著，还没有独立确认") if any(row.get("decision") is True for row in candidates)
                 else ("failed", "没有一个公式过了验证段的门槛")
             )
             found.append({
@@ -237,6 +240,14 @@ class FactorAdapter:
         return factor
 
 
+def _explained(name: str) -> dict[str, Any]:
+    """What the factor is, its formula, and which quantities a high value goes with. Nobody has explained most factors."""
+    note = factor_notes().get(name)
+    if note is None:
+        return {"description": None, "formula": None, "rises": [], "falls": []}
+    return {"description": note["zh"], "formula": note["formula"], **{way: [words[0] for words in note[way].values()] for way in ("rises", "falls")}}
+
+
 def _unusable(rows: list[dict[str, Any]], written: datetime, built: datetime | None) -> str | None:
     """Why an evaluation cannot be quoted, or None when it can."""
     if not rows:
@@ -259,7 +270,7 @@ def _with_reading(formula: dict[str, Any], readings: dict[str, dict[str, Any]]) 
     if formula["missingInput"]:
         return {**base, "state": "not_computable", "note": "公式要用行业分类或市值，还没有接入"}
     if base["rankIc"] is not None:
-        return {**base, "state": "measured"}
+        return {**base, "state": "measured", "note": _WRONG_AVERAGE_PRICE if "vwap" in (formula["formula"] or "") else None}
     if reading:
         return {**base, "state": "not_computable", "note": "评估过，但没有一天凑够 20 只有值的股票"}
     return {**base, "state": "unmeasured"}
@@ -288,7 +299,7 @@ def _candidate(row: dict[str, Any]) -> dict[str, Any]:
     for pattern, text in _REASONS:
         if match := re.search(pattern, last):
             values = [value if (number := _number(value)) is None else number for value in match.groups()]
-            reason = text.format(*values)
+            reason = minus(text.format(*values))
             break
     return {
         "name": row.get("factor_name"),
