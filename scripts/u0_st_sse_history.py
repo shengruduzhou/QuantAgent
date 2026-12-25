@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Shanghai's dated ST state 2016-01-04..2026-07-24 from two vendors and the notices (ENG_ST34).
+"""Shanghai's dated ST state 2016-01-04..2026-07-24 from two vendors and the notices (ENG_ST34, its reading ENG_ST35).
 
-  check    the limits of the pre-registration -> <second_source>/st34/check.json, and the reader's list when it is drawn
+  check    the limits of both registrations -> <second_source>/st35/check.json, and the reader's list when it is drawn
   build    the evidence table, only if every limit holds (A3 read included); --candidate writes a refused one under its name
   notices  a company's notices in a window (short names as printed, titles about warnings, halts, names): for the reader
   notice   the text of one of them
@@ -14,8 +14,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
@@ -25,7 +27,9 @@ sys.path.insert(0, str(REPO / "scripts"))
 import u0_second_source as base  # noqa: E402
 from quantagent.data.ashare import second_source as ss  # noqa: E402
 
-SEED, SPELLS, CALM = 35, 60, 20
+STUDY, FOLDER = "ENG_ST35", "st35"
+SEED, SPELLS, CALM = 36, 60, 20
+TABLE = "62460fb2a550e1e6a0c76ce67bcf434b611f78e10d334868c5be6e26d70fdc0e"        # rows.SH.parquet of ENG_ST34: the reading tests this table
 UNUSUAL = base.U0 / "flows/v1/unusual.parquet"
 
 
@@ -67,16 +71,32 @@ def shares(rows: pd.DataFrame, spans: pd.DataFrame) -> dict:
             "spans": [{"bao|jx": k[0], "why": k[1], "spans": int(v["size"]), "rows": int(v["sum"])} for k, v in why.iterrows()]}
 
 
+def changes_to_read(sh: pd.DataFrame, earlier: pd.DataFrame, missed: list[int], wanted: int, rng: np.random.Generator) -> pd.DataFrame:
+    """Both ends of the spells drawn from those the first reader did not have, and once more the ends missed then."""
+    spells = base.st_spells(sh)
+    had = pd.MultiIndex.from_frame(earlier.loc[earlier["kind"].eq("INTO_ST"), ["symbol", "day"]])
+    fresh = spells[~pd.MultiIndex.from_frame(spells[["symbol", "start"]]).isin(had)]
+    pick = fresh.iloc[np.sort(rng.choice(len(fresh), wanted, replace=False))]
+    out = pd.concat([pick[["symbol", "start"]].rename(columns={"start": "day"}).assign(kind="INTO_ST", again=False),
+                     pick[["symbol", "end"]].rename(columns={"end": "day"}).assign(kind="OUT_OF_ST", again=False),
+                     earlier.loc[earlier["id"].isin(missed), ["symbol", "day", "kind"]].assign(again=True)], ignore_index=True)
+    rows = sh[ss.KEYS].sort_values(ss.KEYS)
+    before = rows.assign(before=rows.groupby("symbol")["trade_date"].shift()).rename(columns={"trade_date": "day"})
+    return out.merge(before, on=["symbol", "day"], how="left", validate="one_to_one")
+
+
 def draw_reading(folder: Path, sh: pd.DataFrame) -> pd.DataFrame:
     """The reader's list (drawn once from the settled table) and its key, which the reader must not see."""
-    path = folder / "key.parquet"
-    spells = base.st_spells(sh)
+    path, first, rng = folder / "key.parquet", folder.with_name("st34"), np.random.default_rng(SEED)
+    missed = json.loads((first / "check.json").read_text())["limits"]["A3"]["missed_ids"]
+    changes = changes_to_read(sh, pd.read_parquet(first / "key.parquet"), missed, SPELLS, rng)
     rows = sh[sh["symbol"].isin(sh.loc[sh["state"].eq("TRUE"), "symbol"].unique())].sort_values(ss.KEYS)
     new = (rows["symbol"] != rows["symbol"].shift()) | (rows["state"] != rows["state"].shift())
     still = rows.assign(run=new.cumsum()).groupby("run").agg(
         symbol=("symbol", "first"), state=("state", "first"), first=("trade_date", "first"), last=("trade_date", "last"))
     still = still[still["state"].ne("UNKNOWN") & ((still["last"] - still["first"]).dt.days > 70)].reset_index(drop=True)
-    listed, key = ss.reading_windows(spells, still, SEED, SPELLS, CALM)
+    listed, key = ss.reading_windows(changes, still, CALM, rng)
+    key["again"] = key["again"].eq(True)
     if path.exists() and not pd.read_parquet(path).equals(key):
         raise SystemExit(f"{path}: another list was drawn before; the table changed since")
     (folder / "reader").mkdir(parents=True, exist_ok=True)
@@ -85,20 +105,26 @@ def draw_reading(folder: Path, sh: pd.DataFrame) -> pd.DataFrame:
     return key
 
 
+def settled(root: Path, suffix: str) -> tuple[dict, pd.DataFrame]:
+    import u0_st_announcements as st30
+
+    rows, spans = ss.settle(flag_rows(root, suffix), *base.st_notices(), st30._calendar())
+    rows.to_parquet(root / FOLDER / f"rows{suffix}.parquet", index=False)
+    spans.to_parquet(root / FOLDER / f"spans{suffix}.parquet", index=False)
+    return shares(rows, spans), rows
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     from quantagent.data.ashare import st_announcements as sa
 
-    folder = args.root / "st34"
+    folder = args.root / FOLDER
     folder.mkdir(parents=True, exist_ok=True)
-    import u0_st_announcements as st30
-    calendar = st30._calendar()
-    events, names = base.st_notices()
-    report, table = {}, {}
-    for suffix in (".SH", ".SZ"):
-        rows, spans = ss.settle(flag_rows(args.root, suffix), events, names, calendar)
-        rows.to_parquet(folder / f"rows{suffix}.parquet", index=False)
-        spans.to_parquet(folder / f"spans{suffix}.parquet", index=False)
-        report[suffix], table[suffix] = shares(rows, spans), rows
+    with ProcessPoolExecutor(2) as pool:
+        both = dict(zip((".SH", ".SZ"), pool.map(settled, [args.root] * 2, (".SH", ".SZ")), strict=True))
+    report, table = {k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()}
+    if ss.sha256_file(folder / "rows.SH.parquet") != TABLE:
+        raise SystemExit("the table is not the one whose reading was registered")
+    events = base.st_notices()[0]
     sh, st = table[".SH"], report[".SH"]["st_rows"]
     limits = {"B1": base._limit(report[".SH"]["st_rows_agreed"] / st, 0.995, at_most=False),
               "B2": base._limit(report[".SH"]["contradicting_rows"] / st, 0.001),
@@ -134,12 +160,17 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     key, answers = draw_reading(folder, sh), folder / "reader/readings.csv"
     if answers.exists():
-        score = ss.score_readings(key, pd.read_csv(answers, parse_dates=["effective_date"]), sh)
-        limits["A3"] = {**score, "pass": score["exact"] >= 0.95 and score["within_1"] >= 0.98 and score["readable"] >= 0.8 * score["ends"]}
+        read = pd.read_csv(answers, parse_dates=["effective_date"])
+        if set(read["id"]) != set(key["id"]):
+            raise SystemExit("the readings do not answer every window, or answer others")
+        new, again = (key[key["again"].eq(once)] for once in (False, True))
+        score, second = (ss.score_readings(part, read[read["id"].isin(part["id"])], sh) for part in (new, again))
+        limits["A3"] = {**score, "pass": bool(score["exact"] >= 0.95 and score["within_1"] >= 0.98 and score["readable"] >= 0.8 * score["ends"])}
         limits["A3d"] = base._limit(score["calm_windows_with_a_change"], 1)
+        limits["A3e"] = {**second, "pass": bool(second["readable"] == second["ends"] and second["exact"] == 1.0)}
     else:
-        limits["A3"] = limits["A3d"] = {"status": "NOT_RUN", "pass": False}
-    record = {"checked_at": base._now(), "preregistration": "docs/research/preregistrations/ENG_ST34_preregistration.md",
+        limits["A3"] = limits["A3d"] = limits["A3e"] = {"status": "NOT_RUN", "pass": False}
+    record = {"checked_at": base._now(), "preregistration": f"docs/research/preregistrations/{STUDY}_preregistration.md",
               "accepted": all(v["pass"] for v in limits.values()), "limits": limits, **report}
     (folder / "check.json").write_text(json.dumps(record, indent=1, default=str, ensure_ascii=False))
     print(json.dumps(record, indent=1, default=str, ensure_ascii=False))
@@ -150,7 +181,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     from quantagent.data.ashare.st_forward import rows_to_intervals
     import u0_st_announcements as st30
 
-    folder = args.root / "st34"
+    folder = args.root / FOLDER
     accepted = json.loads((folder / "check.json").read_text())["accepted"] is True
     if not (accepted or args.candidate):
         print("the check was not accepted: nothing written")
@@ -158,8 +189,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     calendar, rows = st30._calendar(), pd.read_parquet(folder / "rows.SH.parquet")
     evidence = rows_to_intervals(ss.close_gaps(rows, calendar), calendar, as_of=pd.Timestamp("2026-07-26"),
                                  source="Baostock isST (zsm2245) = Tushare stock_st (joshuaxql); differences by cninfo notice")
-    evidence = evidence.assign(evidence_id="ENG_ST34" if accepted else "ENG_ST34_NOT_ACCEPTED", retrieved_at=base._now())
-    base._publish(folder, "st_evidence_sse" if accepted else "st_candidate_NOT_ACCEPTED", evidence, study="ENG_ST34", accepted=accepted,
+    evidence = evidence.assign(evidence_id=STUDY if accepted else f"{STUDY}_NOT_ACCEPTED", retrieved_at=base._now())
+    base._publish(folder, "st_evidence_sse" if accepted else "st_candidate_NOT_ACCEPTED", evidence, study=STUDY, accepted=accepted,
                   check_sha256=ss.sha256_file(folder / "check.json"), rows_sha256=ss.sha256_file(folder / "rows.SH.parquet"),
                   stocks=int(evidence["symbol"].nunique()), st_intervals=int(evidence["is_st"].sum()),
                   unknown_traded_rows=int(rows["state"].eq("UNKNOWN").sum()))
@@ -180,7 +211,7 @@ def _quiet_hours() -> None:
 def cmd_notices(args: argparse.Namespace) -> int:
     import u0_st_announcements as st30
 
-    cache = args.root / "st34/reader/cache" / f"{args.symbol}_{args.first}_{args.last}.json"
+    cache = args.root / FOLDER / "reader/cache" / f"{args.symbol}_{args.first}_{args.last}.json"
     if not cache.exists():
         _quiet_hours()
         lists = (base.PIT / "_st_forward/cninfo_stock_lists").glob("*")
@@ -218,7 +249,7 @@ def cmd_notice(args: argparse.Namespace) -> int:
 
     if not re.fullmatch(r"finalpage/[0-9-]+/[0-9A-Za-z]+\.(PDF|pdf|html|htm|HTML|js)", args.url):
         raise SystemExit("not the address of a notice as `notices` prints it")
-    cache = args.root / "st34/reader/cache" / (args.url.replace("/", "_") + ".txt")
+    cache = args.root / FOLDER / "reader/cache" / (args.url.replace("/", "_") + ".txt")
     if not cache.exists():
         _quiet_hours()
         time.sleep(0.4)

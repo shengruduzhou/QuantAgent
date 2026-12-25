@@ -5,9 +5,9 @@
   check [--part st,holes,bars,factors]   the measures and limits of the pre-registration -> check_<part>.json
   build                   writes what its check accepted: missing bars, measured turnovers, later ex-dates
   panel --output P        a new version of the FRESH panel with the missing bars, the ST evidence and the limit flags
-  panel --apply           the same on the live panel; refused unless ENG_ST34 was accepted
+  panel --apply           the same on the live panel; refused unless ENG_ST35 was accepted
 
-The ST evidence comes from u0_st_sse_history.py (ENG_ST34); the ST check here is ENG_DATA34's, which failed.
+The ST evidence comes from u0_st_sse_history.py (ENG_ST34, ENG_ST35); the ST check here is ENG_DATA34's, which failed.
 """
 from __future__ import annotations
 
@@ -410,7 +410,7 @@ def _publish(root: Path, name: str, frame: pd.DataFrame, study: str = "ENG_DATA3
 
 
 def accepted_evidence(path: Path) -> bool:
-    """The file is the one that was built from an accepted ENG_ST34 check, and that check still says so."""
+    """The file is the one that was built from an accepted ENG_ST35 check, and that check still says so."""
     check, manifest = path.with_name("check.json"), path.with_name(f"{path.stem}.manifest.json")
     if not (path.exists() and check.exists() and manifest.exists()):
         return False
@@ -533,7 +533,7 @@ def cmd_panel(args: argparse.Namespace) -> int:
     import backfill_fresh_trailing_symbols as bf
     import repair_panel_holes as rh
 
-    evidence_path = args.st_evidence or args.root / "st34/st_evidence_sse.parquet"
+    evidence_path = args.st_evidence or args.root / "st35/st_evidence_sse.parquet"
     live = cu.PANEL
     if args.apply:
         if args.st_evidence or not accepted_evidence(evidence_path):

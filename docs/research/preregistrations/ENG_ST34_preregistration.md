@@ -74,7 +74,13 @@ can only show in A5 C2, A7 and A3d. Beijing is not touched.
 For the 35 ex-dates on which ENG_DATA34 found our step off by more than 0.5 % while `inv` and `cry` agree, and the 7 that we lack: the terms of the
 corporate action and the step they imply, against the three steps. Nothing is corrected.
 
-## Result so far — 2026-12-25 (`runtime/data/u0/second_source/st34/check.json`): every limit but A3 and A3d holds; **these two are not read, so nothing is accepted**
+## Result — 2026-12-26: **not accepted**; A3 fails (`runtime/data/u0/second_source/st34/check.json`), every other limit holds
+
+A3, read by the second reader (`st34/reader/readings.csv`, sha256 `1d4db364de2610ff…`, closed before the comparison): readable 120 of 120, exact 116 (0.967, limit 0.95),
+**within 1 session 116 (0.967, limit 0.98)**. A3d: 0 of 20. The four misses are warnings in force since a long halt before the window began, so the window could not show them;
+the notices are listed in ENG_ST35 §1. That is a fault of the windows, not evidence for the table: nothing is written, and the reading is registered anew as ENG_ST35.
+
+The other limits (2026-12-25, the same again on 2026-12-26):
 
 | Shanghai, 4,562,675 rows, 131,736 ST rows | value | limit |
 |---|---|---|

@@ -368,7 +368,7 @@ def on_traded_day(steps: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
     return hit.groupby(KEYS)["step"].prod().reset_index().rename(columns={"trade_date": "ex_date"})
 
 
-# --- ENG_ST34 --------------------------------------------------------------------------------------------------------
+# --- ENG_ST34, ENG_ST35 ----------------------------------------------------------------------------------------------
 
 def listed_flags(keys: pd.DataFrame, marked: pd.DataFrame) -> pd.DataFrame:
     """``symbol, trade_date, a``: True on the days ``marked`` lists, False on the other days of ``keys``."""
@@ -399,24 +399,26 @@ def flag_quality(said: pd.Series, real: np.ndarray) -> dict:
             "wrong_rows": int(((true != real) & known).sum()), "unknown_rows": int((~known).sum())}
 
 
-def reading_windows(spells: pd.DataFrame, still: pd.DataFrame, seed: int, spells_wanted: int, still_wanted: int,
+def reading_windows(changes: pd.DataFrame, still: pd.DataFrame, calm: int, rng: np.random.Generator,
                     days: int = 60) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """``(list for the reader, key)``: windows of ``days`` calendar days, the change at a random place, in random order.
+    """``(list for the reader, key)`` in random order.
 
-    ``still``: ``symbol, first, last`` = stretches in which the table has no change; one window is drawn inside each.
+    ``changes``: ``symbol, kind, before, day`` = the last traded session in the old state and the first in the new one.
+    A window holds every day on which the change can have taken effect (a halt may lie between the two) and ``days``
+    more, split at random before and after. ``still``: ``symbol, first, last`` = stretches without a change; ``calm``
+    windows are drawn inside different ones, as long as windows with a change, so that the length tells nothing.
     """
-    rng = np.random.default_rng(seed)
-    pick = spells.iloc[np.sort(rng.choice(len(spells), spells_wanted, replace=False))]
-    key = pd.concat([pick[["symbol", "start"]].rename(columns={"start": "day"}).assign(kind="INTO_ST"),
-                     pick[["symbol", "end"]].rename(columns={"end": "day"}).assign(kind="OUT_OF_ST")], ignore_index=True)
-    key["first"] = key["day"] - pd.to_timedelta(rng.integers(5, days - 5, len(key)), unit="D")
-    calm = still.iloc[np.sort(rng.choice(len(still), still_wanted, replace=False))].reset_index(drop=True)
-    room = (calm["last"] - calm["first"]).dt.days - days
-    calm["first"] = calm["first"] + pd.to_timedelta((rng.random(len(calm)) * (room + 1)).astype(int), unit="D")
-    key = pd.concat([key, calm[["symbol", "first"]].assign(kind="NONE")], ignore_index=True)
+    early = pd.to_timedelta(rng.integers(5, days - 5, len(changes)), unit="D")
+    key = changes.assign(first=changes["before"] + pd.Timedelta(days=1) - early, last=changes["day"] + pd.Timedelta(days=days) - early)
+    room, windows = (still["last"] - still["first"]).dt.days.to_numpy().copy(), []
+    for length in rng.choice((key["last"] - key["first"]).dt.days, calm):
+        i = rng.choice(np.flatnonzero(room >= length))
+        first = still["first"].iloc[i] + pd.Timedelta(days=int(rng.integers(0, room[i] - length + 1)))
+        windows.append({"symbol": still["symbol"].iloc[i], "kind": "NONE", "first": first, "last": first + pd.Timedelta(days=int(length))})
+        room[i] = -1
+    key = pd.concat([key, pd.DataFrame(windows)], ignore_index=True)
     key = key.iloc[rng.permutation(len(key))].reset_index(drop=True)
     key.insert(0, "id", np.arange(1, len(key) + 1))
-    key["last"] = key["first"] + pd.Timedelta(days=days)
     return key[["id", "symbol", "first", "last"]], key
 
 

@@ -258,7 +258,7 @@ def test_the_live_panel_takes_no_unaccepted_evidence(command, monkeypatch, tmp_p
         command.main()
 
 
-# --- ENG_ST34 ---
+# --- ENG_ST34, ENG_ST35 ---
 
 def test_a_day_is_not_st_only_where_the_source_has_the_stock_that_day() -> None:
     keys = pd.DataFrame({"symbol": "600001.SH", "trade_date": DAYS[:2]})
@@ -284,9 +284,11 @@ def _reading():
     states = np.where((np.arange(300) >= 100) & (np.arange(300) < 200), "TRUE", "FALSE")
     rows = pd.concat([pd.DataFrame({"symbol": s, "trade_date": days, "state": states}) for s in ("600001.SH", "600002.SH")])
     rows = rows[~(rows["symbol"].eq("600002.SH") & rows["trade_date"].between(days[97], days[99]))]        # halted before its warning
-    spells = pd.DataFrame({"symbol": ["600001.SH", "600002.SH"], "start": days[100], "end": days[200]})
+    changes = pd.DataFrame([("600001.SH", "INTO_ST", days[99], days[100]), ("600001.SH", "OUT_OF_ST", days[199], days[200]),
+                            ("600002.SH", "INTO_ST", days[96], days[100]), ("600002.SH", "OUT_OF_ST", days[199], days[200])],
+                           columns=["symbol", "kind", "before", "day"])
     still = pd.DataFrame({"symbol": ["600001.SH"], "first": days[0], "last": days[99]})
-    listed, key = ss.reading_windows(spells, still, 35, 2, 1)
+    listed, key = ss.reading_windows(changes, still, 1, np.random.default_rng(35))
     read = key[["id", "kind", "day"]].rename(columns={"day": "effective_date"})
     return days, rows, listed, key, read
 
@@ -297,6 +299,38 @@ def test_the_readers_list_does_not_tell_what_is_in_a_window() -> None:
     held = key[key["kind"].ne("NONE")]
     assert (held["day"].between(held["first"], held["last"])).all() and (held["day"] - held["first"]).nunique() > 1
     assert key.loc[key["kind"].eq("NONE"), "last"].item() <= pd.bdate_range("2020-01-01", periods=300)[99]
+
+
+def test_a_window_holds_every_day_on_which_the_change_can_have_taken_effect() -> None:
+    """ENG_ST34 drew 60 days around the first session with trade: a warning early in a long halt lay before the window."""
+    day, n = pd.Timestamp("2020-06-01"), 400
+    halt = np.r_[np.zeros(n - 100, dtype=int), np.arange(100) * 3]                                       # up to 300 days
+    changes = pd.DataFrame({"symbol": "600001.SH", "kind": "INTO_ST", "before": day - pd.to_timedelta(1 + halt, unit="D"), "day": day})
+    still = pd.DataFrame({"symbol": [f"60{i:04d}.SH" for i in range(500)], "first": day, "last": day + pd.to_timedelta(np.arange(500) + 60, unit="D")})
+    _, key = ss.reading_windows(changes, still, 300, np.random.default_rng(1))
+    calm, held = key[key["kind"].eq("NONE")], key[key["kind"].ne("NONE")]
+    early, late = (held["before"] + pd.Timedelta(days=1) - held["first"]).dt.days, (held["last"] - held["day"]).dt.days
+    assert (early.min(), early.max()) == (5, 54) and (early + late).eq(60).all()
+    lengths = [(part["last"] - part["first"]).dt.days for part in (held, calm)]
+    assert lengths[0].min() == lengths[1].min() == 60 and set(lengths[1]) <= set(lengths[0]) and abs(lengths[0].mean() - lengths[1].mean()) < 15
+    inside = calm.merge(still, on="symbol", suffixes=("", "_whole"))
+    assert calm["symbol"].is_unique and len(inside) == 300 and (inside["first"].ge(inside["first_whole"]) & inside["last"].le(inside["last_whole"])).all()
+
+
+def test_the_second_sample_leaves_out_the_first_and_repeats_what_was_missed(monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import u0_st_sse_history as history
+    days = pd.bdate_range("2020-01-01", periods=60)
+    states = np.where(np.isin(np.arange(60) // 10, [1, 3]), "TRUE", "FALSE")                             # two spells for each name
+    rows = pd.concat([pd.DataFrame({"symbol": f"60000{i}.SH", "trade_date": days, "state": states}) for i in range(4)])
+    rows = rows[~(rows["symbol"].eq("600002.SH") & rows["trade_date"].between(days[5], days[9]))]
+    first = pd.DataFrame([(1, "600002.SH", days[10], "INTO_ST"), (2, "600002.SH", days[20], "OUT_OF_ST"), (3, "600003.SH", days[30], "INTO_ST"),
+                          (4, "600003.SH", days[40], "OUT_OF_ST"), (5, "600001.SH", pd.NaT, "NONE")], columns=["id", "symbol", "day", "kind"])
+    found = history.changes_to_read(rows.sample(frac=1, random_state=0), first, [1], 6, np.random.default_rng(0))
+    new = found[~found["again"]]
+    assert len(new) == 12 and not new.merge(first, on=["symbol", "day"]).size and new["kind"].value_counts().tolist() == [6, 6]
+    assert found.loc[found["again"], ["symbol", "kind", "before", "day"]].values.tolist() == [["600002.SH", "INTO_ST", days[4], days[10]]]
+    assert (new["before"] == new["day"] - pd.offsets.BDay(1)).all()
 
 
 def test_a_date_inside_a_halt_counts_as_the_first_session_with_trade() -> None:
