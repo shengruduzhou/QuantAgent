@@ -36,7 +36,7 @@
 | 08:00 | `scripts/coverage_guard.sh` | 等 06:00 链结束；重取 6 只核对末日成交量，若是收盘前取的则删去该日并整窗重打分；健康检查 | 正常运行 |
 | 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 起连续 97 个运行日没有盲测下单（至 11-24 `BLOCKED_UPSTREAM`，11-25 → 12-22 `orders=FAILED`；原因与修复见 HISTORY Cycle 32–33）；现状看 `health.json` |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做T 资金流监控 | **从未运行**（文件无执行位）；做T 已定论无 edge，建议删除该 cron 行 |
-| 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | 运行，但数据源限流时复用缓存；health check 偶发崩溃 |
+| 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | **数据停在旧日期**：东财接口本机不可达，概念板块一直复用 2026-06-30 的文件，概念强度停在 2026-11-30，记录却仍写 `concept_board_ok: true`（ROADMAP P2） |
 | 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | FAIL 写 `ALERT.txt`，全部检查写 `health.json`（见下） |
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
@@ -67,6 +67,17 @@
 - `daily_run`、`orders`、`candidate_*` 的 `since` 与 `consecutive_failures` 来自账本：每个运行日取最后一条
   记录，连续多少个运行日不是 OK。其余检查按健康检查运行过的天数计（一天跑多次算一次），首次记录之前的
   失败不可知，从首次记录起算。WARN 也计入。
+- `fidelity_certificate`：打分程序在 2025-06-02 → 08-29 重算的分数须与训练时存下的一致（合成与三个 sleeve 的日内秩相关中位数各 ≥ 0.99），
+  102 个输入也逐项与训练时的核对。通过不等于持仓相同：这段时间每日前 10 名与存下的合成分数相同的占 79%。
+  证书列出它所适用的代码、包版本与冻结的输入；代码改变后，下一次 `fresh_blind_daily.py` 先重新检验（约 4 分钟），不通过就不打分。
+  手工检验：`scripts/forward_daily_inference.py --validate --device cuda --allow-network`；旧证书按哈希改名保留，账本逐日记下所用的证书。
+- 打分的输入：冻结的模型、公式、存下的分数登记在 `configs/fresh_scoring_inputs.json`（哈希与项目所有者的决定）；文件改变或没有决定就不打分。
+  检验还需要训练数据 `training_dataset_alpha181_exec_v89_plus7clean.parquet`（8.5 GB）；清理数据时保留，否则代码一改变就不能再打分。
+  每行分数带输入的编号，编号不同的分数不能相加，只能用 `fresh_blind_daily.py --rescore` 整窗重算；新分数算成后才替换旧的，
+  编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。
+  整窗重算没有成功时留下 `daily/rescore_due`，此后每次运行都重算整窗，成功后自动删除。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
+  由打分程序从新浪取，文件丢失会自动重建；取来的与已存的不同，或缺一个交易日，就停止打分，文件不变。
+  新浪改了旧收盘价时，先用另一个来源查明哪个对：已存的对，不要删行（删了会把新浪的错值存进去），用另一个来源补上缺的交易日并写明来源；新浪的对，先登记为协议偏离，再改文件并整窗重算。
 - `candidate_*` 的 `evidence.blocking[]`：`symbol`、`reason`、`sessions`、`first`、`last`，即模拟器拒绝的证券与日期。
   被拒绝的候选当天不写目标权重、成交或加密业绩文件。
 - `panel_freshness`：缺 ≥ 2 个已公布收盘（16:00 CST 起算）的交易日 FAIL；日历不覆盖当天 FAIL。

@@ -2166,31 +2166,17 @@ def load_definitions(path: str | Path) -> list[E.FactorDefinition]:
 
 
 def compute_synthesized_factors(frame: pd.DataFrame, definitions_path: str | Path) -> pd.DataFrame:
-    """Evaluate GA-synthesised factors against ``frame`` and return long format.
+    """Evaluate the stored factors against ``frame`` and return long format.
 
-    Returns an empty DataFrame if the definitions file is missing or empty so
-    callers can chain this safely into feature pipelines.
+    A missing file or a formula that fails is an error. Skipping it left the models of the
+    blinded test without 11 of their inputs from August to December 2026, unnoticed.
     """
-    path = Path(definitions_path)
-    if not path.exists():
-        return pd.DataFrame(columns=["trade_date", "symbol", "factor_name", "factor_value"])
-    definitions = load_definitions(path)
-    if not definitions:
-        return pd.DataFrame(columns=["trade_date", "symbol", "factor_name", "factor_value"])
-    rows: list[pd.DataFrame] = []
-    base = frame[["symbol", "trade_date"]].copy()
-    for definition in definitions:
-        try:
-            values = pd.to_numeric(definition.expr.evaluate(frame), errors="coerce")
-        except Exception:
-            continue
-        piece = base.copy()
-        piece["factor_name"] = definition.name
-        piece["factor_value"] = values.replace([np.inf, -np.inf], np.nan).to_numpy()
-        rows.append(piece)
-    if not rows:
-        return pd.DataFrame(columns=["trade_date", "symbol", "factor_name", "factor_value"])
-    return pd.concat(rows, ignore_index=True)
+    rows = [pd.DataFrame(columns=["trade_date", "symbol", "factor_name", "factor_value"])]
+    for definition in load_definitions(definitions_path):
+        values = pd.to_numeric(definition.expr.evaluate(frame), errors="coerce")
+        rows.append(frame[["symbol", "trade_date"]].assign(
+            factor_name=definition.name, factor_value=values.replace([np.inf, -np.inf], np.nan).to_numpy()))
+    return pd.concat(rows[1:] or rows, ignore_index=True)
 
 
 __all__ = [

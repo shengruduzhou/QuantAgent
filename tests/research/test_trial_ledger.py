@@ -20,9 +20,11 @@ from typer.testing import CliRunner
 from quantagent.research.trial_ledger import (
     FAMILY_NONLINEAR_FUSION,
     FAMILY_RDAGENT_FACTOR,
+    FAMILY_SLOW_FUNDAMENTALS,
     HISTORICAL_BASELINES,
     TrialLedger,
     TrialLedgerCorruption,
+    TrialLedgerWriteUnavailable,
     TrialRecord,
     config_hash,
     default_trial_ledger_path,
@@ -68,6 +70,17 @@ def test_family_count_is_declared_baseline_plus_recorded(tmp_path: Path) -> None
     # Non-finite metrics are stored as null rather than breaking canonical JSON.
     row = ledger.read(FAMILY_NONLINEAR_FUSION)[1]
     assert row["metrics"]["nan_metric"] is None and row["metrics"]["np"] == 1.5
+
+
+def test_slow_fundamentals_start_at_the_count_of_the_preregistration(tmp_path: Path) -> None:
+    """FUND_C33 section 7: the upper bounds of its table add to 77, so the test itself is trial 78."""
+    baseline = HISTORICAL_BASELINES[FAMILY_SLOW_FUNDAMENTALS]
+    assert baseline.count == (7 + 1) + 28 + (4 + 2) + 2 + 0 + 3 + 10 + (8 + 3 + 2 * 3 + 2) + 1 == 77
+    assert "FUND_C33_preregistration.md section 7" in baseline.source
+    ledger = TrialLedger(tmp_path / "ledger.jsonl")
+    ledger.begin_run(FAMILY_SLOW_FUNDAMENTALS, run_id="r", command="unit-test", git_hash="g", config_hash="c",
+                     window={}, planned_trials=1)
+    assert ledger.family_count(FAMILY_SLOW_FUNDAMENTALS) == 78
 
 
 def test_default_path_lives_under_quantagent_home_not_the_repo_runtime() -> None:
@@ -116,6 +129,8 @@ def test_concurrent_writers_never_fork_the_chain(tmp_path: Path) -> None:
     procs = [ctx.Process(target=_append_worker, args=(str(path), w, 10)) for w in range(4)]
     for proc in procs:
         proc.start()
+    while any(proc.is_alive() for proc in procs):             # a reader never sees a head without its entries
+        assert "head.json" not in TrialLedger(path).verify().get("reason", "")
     for proc in procs:
         proc.join(60)
         assert proc.exitcode == 0
@@ -142,6 +157,60 @@ def test_torn_tail_is_detected_and_blocks_further_appends(tmp_path: Path) -> Non
         ledger.record_trials([_trial(3)])
     with pytest.raises(TrialLedgerCorruption):
         ledger.family_count(FAMILY_NONLINEAR_FUSION)
+
+
+def _three(tmp_path: Path) -> TrialLedger:
+    ledger = TrialLedger(tmp_path / "ledger.jsonl")
+    for i in range(3):
+        ledger.record_trials([_trial(i)])
+    return ledger
+
+
+@pytest.mark.parametrize("keep", [0, 1, 2])
+def test_a_ledger_cut_at_a_line_end_does_not_verify(tmp_path: Path, keep: int) -> None:
+    ledger = _three(tmp_path)
+    lines = ledger.path.read_text().splitlines(keepends=True)
+    ledger.path.write_text("".join(lines[:keep]))
+    assert "ledger.head.json names 3" in ledger.verify()["reason"]
+    with pytest.raises(TrialLedgerCorruption):
+        ledger.family_count(FAMILY_NONLINEAR_FUSION)
+    with pytest.raises(TrialLedgerCorruption):
+        TrialLedger(ledger.path).record_trials([_trial(9)])
+    ledger.path.unlink()
+    assert not ledger.verify()["valid"]
+
+
+def test_a_cut_ledger_that_was_continued_does_not_verify(tmp_path: Path) -> None:
+    ledger, other = _three(tmp_path), TrialLedger(tmp_path / "other.jsonl")
+    other.path.write_text("".join(ledger.path.read_text().splitlines(keepends=True)[:2]))
+    other.record_trials([_trial(7), _trial(8)])               # a valid chain, longer than the first
+    ledger.path.write_text(other.path.read_text())
+    assert ledger.verify() == {"valid": False, "brokenAt": 3, "reason": "not the entry ledger.head.json names", "records": 2}
+
+
+def test_the_head_file_is_made_at_the_next_append_and_may_lag_but_not_be_damaged(tmp_path: Path) -> None:
+    ledger = _three(tmp_path)
+    old = ledger.head_path.read_text()
+    ledger.head_path.unlink()
+    assert ledger.verify()["valid"] and not ledger.head_path.exists()             # reading writes nothing
+    row = ledger.record_trials([_trial(4)])[0]
+    assert json.loads(ledger.head_path.read_text()) == {"entries": 4, "last_hash": row["record_hash"]}
+    ledger.head_path.write_text(old)                          # a writer died between the entry and the head
+    assert ledger.verify()["valid"]
+    ledger.head_path.write_text("{}")
+    assert not ledger.verify()["valid"]
+
+
+def test_a_failed_head_file_stops_the_writer_and_the_next_one_goes_on(tmp_path: Path, monkeypatch) -> None:
+    ledger = _three(tmp_path)
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr("quantagent.research.trial_ledger.os.replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+        with pytest.raises(TrialLedgerWriteUnavailable):
+            ledger.record_trials([_trial(4)])
+    with pytest.raises(TrialLedgerWriteUnavailable):
+        ledger.record_trials([_trial(5)])
+    TrialLedger(ledger.path).record_trials([_trial(6)])
+    assert [r["trial_id"][-1] for r in ledger.read()] == ["0", "1", "2", "4", "6"]
 
 
 @pytest.mark.parametrize("mutation", ["edit_metric", "delete_line", "swap_lines", "drop_family"])

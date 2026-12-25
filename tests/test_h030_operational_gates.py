@@ -185,6 +185,28 @@ def test_a_day_is_judged_by_the_staleness_rule_its_runner_applied(
     assert (day["valid_shadow_day"], day["invalid_reason"]) == (reason is None, reason or "")
 
 
+def test_a_day_keeps_the_certificate_it_was_scored_under(built_registry, monkeypatch) -> None:
+    day, = built_registry["days"]
+    assert day["certificate_hash"] == "37193bb82a47756b"        # July's: the days before D-F7 do not name one
+    records = [json.loads(line) for line in registry_module.LEDGER.read_text().splitlines()]
+    records[-1]["fidelity_certificate"] = "abcdef0123456789" * 4
+    monkeypatch.setattr(registry_module, "read_ledger", lambda path: records)
+    registry_module.CERT.write_text(json.dumps({"passes": True, "issued": "later"}))
+    monkeypatch.setattr(registry_module, "REQUIRED_DAYS", 1)
+    registry = registry_module.build()
+    assert registry["days"][0]["certificate_hash"] == "abcdef0123456789"
+    registry_module.write_certificate(registry)
+    written = json.loads((registry_module.ROOT / "shadow_test_certificate.json").read_text())
+    assert written["fidelity_certificates"] == ["abcdef0123456789"]
+
+    registry_module.CERT.write_text(json.dumps({"passes": False}))      # today's does not judge the past days
+    registry = registry_module.build()
+    assert registry["valid_dates"] == ["2026-07-21"] and registry["fidelity_certificate_passes"] is False
+    registry_module.write_certificate(registry)
+    written = json.loads((registry_module.ROOT / "shadow_test_certificate.json").read_text())
+    assert written["decision"] == "FROZEN_BLIND_PAPER_NOT_READY_DATA"
+
+
 def test_registry_excludes_superseded_records(built_registry):
     """The INC-P1 corrupted record must not count as its own shadow day."""
     reg = built_registry
