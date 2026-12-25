@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 
@@ -25,6 +26,8 @@ SESSIONS = 60
 MOST_TRADED = 10
 #: Sessions of one stock's chart; its yearly high and low need 250.
 BARS = 320
+#: Charts kept in memory, each about 0.1 MB.
+CHARTS = 64
 #: A flag that is missing for more names than this says nothing about the session.
 KNOWN_SHARE = 0.95
 _COLUMNS = ["symbol", "trade_date", "close", "amount", "is_limit_up", "is_limit_down"]
@@ -43,6 +46,8 @@ class MarketDayService:
         self._read: tuple[int, int] | None = None
         self._view: dict[str, Any] | None = None
         self._stocks: dict[str, list[dict[str, Any]]] = {}
+        self._charts: dict[str, dict[str, Any] | None] = {}
+        self._charts_of: tuple[int, int] | None = None
         self._sessions: dict[str, tuple[tuple[int, int], int]] = {}
         self._closings: dict[str, tuple[tuple[tuple[int, int], ...], dict[str, Any] | None]] = {}
 
@@ -69,13 +74,24 @@ class MarketDayService:
 
     def stock(self, symbol: str) -> dict[str, Any] | None:
         """One stock as the panel stores it: prices are not adjusted, so an ex-date shows as a gap.
-        ``flags`` is what the exchange said of the last bar; null where nothing dated says it."""
-        try:
-            rows = pq.read_table(self.settings.runtime_root / PANEL, columns=["trade_date", *_PRICES, *_FLAGS],
-                                 filters=[("symbol", "==", symbol)]).to_pandas()
-        except OSError:
-            return None
-        rows = rows[rows["close"] > 0].sort_values("trade_date").tail(BARS)
+        ``flags`` is what the exchange said of the last bar; null where nothing dated says it.
+        One reader at a time, and once per version of the panel: every view of a stock asks for this."""
+        path = self.settings.runtime_root / PANEL
+        with self._lock:
+            try:
+                seen = path.stat()
+                version = (seen.st_mtime_ns, seen.st_size)
+                if version != self._charts_of or len(self._charts) >= CHARTS:
+                    self._charts, self._charts_of = {}, version
+                if symbol not in self._charts:
+                    self._charts[symbol] = self._chart(symbol, _last_bars(path, symbol))
+            except OSError:
+                return None
+            chart = self._charts[symbol]
+        return chart and {**chart, "name": self.securities.name(symbol)}
+
+    @staticmethod
+    def _chart(symbol: str, rows: pd.DataFrame) -> dict[str, Any] | None:
         if rows.empty:
             return None
         bars = [{"datetime": row.trade_date.date().isoformat(), "symbol": symbol,
@@ -86,7 +102,7 @@ class MarketDayService:
         return {
             "flags": {"st": bool(said["is_st"]) if said["is_st_provenance"] == DATED_ST_PROVENANCE else None,
                       "limit": None if pd.isna(up) or pd.isna(down) else "up" if up else "down" if down else "none"},
-            "symbol": symbol, "name": self.securities.name(symbol), "asOf": last["datetime"], "adjustment": "none",
+            "symbol": symbol, "asOf": last["datetime"], "adjustment": "none",
             "snapshot": {"lastPrice": last["close"], "prevClose": before,
                          "changePercent": None if before is None else (last["close"] / before - 1) * 100,
                          **{name: last[name] for name in _PRICES if name != "close"}},
@@ -222,6 +238,28 @@ class MarketDayService:
         return {"rows": sorted(rows, key=lambda row: -(row["median"] if row["median"] is not None else float("-inf"))),
                 "unclassified": int(joined["industry"].isna().sum()),
                 "asOf": (read_json(path.with_name("manifest.json")) or {}).get("end_date")}
+
+
+def _last_bars(path: Path, symbol: str) -> pd.DataFrame:
+    """The last ``BARS`` priced rows of one stock. The panel is sorted by date, so it is read from its end, one row
+    group at a time, and only until no older one can hold a later day: the whole of it takes 1.2 GB."""
+    columns = ["trade_date", *_PRICES, *_FLAGS]
+    with pq.ParquetFile(path) as panel:
+        dates = panel.schema_arrow.names.index("trade_date")
+
+        def newest(group: int) -> pd.Timestamp:
+            said = panel.metadata.row_group(group).column(dates).statistics
+            return pd.Timestamp(said.max) if said is not None and said.has_min_max else pd.Timestamp.max
+
+        found = panel.schema_arrow.empty_table().select(columns).to_pandas()
+        for group in sorted(range(panel.num_row_groups), key=newest, reverse=True):
+            if len(found) == BARS and newest(group) < found["trade_date"].iloc[0]:
+                break
+            mine = pc.equal(panel.read_row_group(group, columns=["symbol"], use_threads=False)["symbol"], symbol)
+            if pc.any(mine).as_py():
+                rows = panel.read_row_group(group, columns=columns, use_threads=False).filter(mine).to_pandas()
+                found = pd.concat([rows[rows["close"] > 0], found]).sort_values("trade_date", kind="stable").tail(BARS)
+    return found
 
 
 def _number(value: Any) -> float | None:

@@ -1,5 +1,6 @@
 """Market overview, schedule and feedback: what the dashboard shows must come from evidence."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -8,8 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 
@@ -78,6 +82,52 @@ def test_a_stock_has_a_chart_without_a_data_key(client, runtime):
     assert (stock["asOf"], stock["adjustment"], stock["snapshot"]["prevClose"]) == ("2026-05-21", "none", 10.0)
     assert stock["snapshot"]["changePercent"] == pytest.approx(10.0)
     assert client.get("/api/market/stocks/Z.SZ/local").json()["status"] == "empty"
+
+
+@pytest.mark.parametrize("groups,read", [
+    ([(1, 5), (5, 9), (9, 13)], {2, 1}),  # sorted by date, as it is written: nothing older than the oldest bar shown
+    ([(9, 13), (1, 5), (5, 9)], {0, 2}),  # the days of a group count, not its place
+    ([(1, 13)], {0}),
+])
+def test_a_stock_is_read_from_the_end_of_the_panel(tmp_path, monkeypatch, groups, read):
+    # Read whole, the real panel takes 1.2 GB for every view of a stock.
+    monkeypatch.setattr(market_day, "BARS", 6)
+    days = pd.bdate_range("2026-01-01", periods=12)
+    rows = pd.DataFrame([{"symbol": symbol, "trade_date": day, **dict.fromkeys(market_day._PRICES, 0.0 if number == 11 else float(number)),
+                          "is_st": False, "is_st_provenance": "x", "is_limit_up": 0.0, "is_limit_down": 0.0}
+                         for number, day in enumerate(days, 1) for symbol in ("A.SZ", "B.SZ") if symbol == "A.SZ" or number <= 2])
+    path, touched = tmp_path / "panel.parquet", set()
+    with pq.ParquetWriter(path, pa.Table.from_pandas(rows, preserve_index=False).schema) as writer:
+        for first, end in groups:
+            part = rows[rows["trade_date"].isin(days[first - 1:end - 1])]
+            writer.write_table(pa.Table.from_pandas(part, preserve_index=False), row_group_size=len(part))
+    reading = pq.ParquetFile.read_row_group
+    monkeypatch.setattr(pq.ParquetFile, "read_row_group", lambda self, group, **options: touched.add(group) or reading(self, group, **options))
+    assert market_day._last_bars(path, "A.SZ")["close"].tolist() == [6, 7, 8, 9, 10, 12]  # the 11th day has no price
+    assert touched == read
+    assert market_day._last_bars(path, "B.SZ")["close"].tolist() == [1, 2]  # a stock that ended long ago is still found
+    assert market_day._last_bars(path, "C.SZ").empty
+
+
+def test_many_views_of_stocks_read_the_panel_one_at_a_time_and_once_each(client, runtime, monkeypatch):
+    _priced(runtime)
+    service, reading, busy, most = client.app.state.services.market_day, market_day._last_bars, [], []
+
+    def slow(path, symbol):
+        busy.append(symbol)
+        most.append(len(busy))
+        time.sleep(0.02)
+        rows = reading(path, symbol)
+        busy.remove(symbol)
+        return rows
+
+    monkeypatch.setattr(market_day, "_last_bars", slow)
+    with ThreadPoolExecutor(8) as readers:
+        charts = list(readers.map(service.stock, ["A.SZ", "B.SZ", "Z.SZ"] * 4))
+    assert most == [1, 1, 1]
+    assert [chart and chart["symbol"] for chart in charts] == ["A.SZ", "B.SZ", None] * 4
+    _priced(runtime, is_st=True)  # another version of the panel
+    assert service.stock("A.SZ")["flags"]["st"] is True
 
 
 @pytest.mark.parametrize("last,flags", [
