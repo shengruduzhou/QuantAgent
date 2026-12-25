@@ -152,6 +152,27 @@ flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging
 - **备份之后的每一次补齐与更正一并丢失**（06:00 链、16:30、空洞修复、部分交易日删除、涨跌停重算）：缺的交易日须重新抓取，人工更正须重做。
 - **分数须整窗重算**（`fresh_blind_daily.py --rescore`）：已有分数是在被撤回的面板上算的。重算前同样另存现有分数。
 
+**S4 的公司财务数字：续写与查更正（人工运行，联网）。** 登记与规则：`docs/research/preregistrations/ENG_S4Q35_preregistration.md` 第 9 节。
+
+```bash
+AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件夹> --out <新文件夹> --allow-network
+```
+
+- **没有查过更正的文件不能用于首读。** `s4_batch_replay.py` 的证书要求数据文件旁有 `manifest.json`：两个数据文件的 sha256 相符、`quality_status` 为 OK、
+  `looked_on`（查更正的日子）晚于最后一个打分的交易日；缺任何一项即 NOT_READY 并写明原因。`build` 生成的文件（如 `quality/v1`）没有 `looked_on`，
+  所以在做过一次没有未处理命中的 `renew` 之前一律是 NOT_READY，这是对的。没有新交易日时也可以运行，得到同样的数据和新的 `looked_on`。
+- `build` 只写到 2026-12-24；之后的交易日只能由 `renew` 续写。
+- 约 80 分钟（巨潮每秒最多一次；平日 05:45–08:00 日本时间程序自行拒绝）。中断后同一天再运行，从断处继续；换了一天全部重查。
+- 退出码 3：查询失败、连续 5 次失败，或有未处理的命中；全部列出，什么都不写。命中的读原文后记入 `configs/s4_quality_notices.csv`：
+  `finding` 必填；有更正的另写季度、生效日与金额（元，本年累计；银行券商的营业成本留空），三者要么齐全要么全空。季度须是已结束的季末，
+  生效日不早于公告日、不晚于查询日。已写入文件的条目不得再改：改了就拒绝。
+- 只是修订制度、章程的公告不算命中，但每次列出件数与标题（输出、清单的 `bylaws_not_counted`；全部公告在 `quality/_raw/renewal/<日期>/found_*.csv`）；
+  同一只股票的金额有变化时照样算命中。
+- **更正日落在旧文件已有的日子里时**：不续写，从登记的 `build` 重新生成并计入该更正，只允许该股票自更正日起的行改变，逐行列出，旧文件保留。
+  即先记入条目，再 `build --out A`，然后 `renew --base A --out B --instead-of <旧文件夹> --allow-network`。
+- 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
+- 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
+
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
 账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。

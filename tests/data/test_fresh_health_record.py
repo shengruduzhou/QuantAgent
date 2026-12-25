@@ -300,26 +300,74 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
     return {k: v for k, v in record.items() if k not in ("prev_hash", "record_hash")}
 
 
-def _certify_s4(out: Path, tmp_path, monkeypatch, *args, quality=0.8, chosen=0) -> str:
-    """The certificate the replay script itself writes, with a replay that reproduces the trace."""
-    monkeypatch.syspath_prepend(str(SCRIPTS / "analysis"))
+LEARNED = {"tau": 0.4, "weights": {"d1": 0.7, "quality": 0.3}, "n_days": 250}
+KNOWN = {"d1": 0.99, "sector_rs": 0.99, "quality": 0.8}
+FIGURES = {"roe": 0.8, "net_margin": 0.8, "gross_margin": 0.79}
+IN_FOLDS = {**KNOWN, **FIGURES, "new figures": 0.99}
+
+
+def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
+    """The certificate the replay script itself writes when everything is right but what is ``changed``."""
+    for folder in (SCRIPTS / "analysis", SCRIPTS):
+        monkeypatch.syspath_prepend(str(folder))
     import s4_batch_replay as s4
 
     days = pd.bdate_range("2023-06-14", periods=26).strftime("%Y-%m-%d")
     (tmp_path / "trace.json").write_text(json.dumps({"weight_trace": {"RW1_4state": {
-        "fold": {day: {"cutoff": day, "states": {}} for day in days}}}}))
-    monkeypatch.setattr(s4, "TRACE", tmp_path / "trace.json")
-    monkeypatch.setattr(s4, "OUT", out)
-    monkeypatch.setattr(s4, "replay", lambda cutoffs: {str(c.date()): {} for c in cutoffs})
-    monkeypatch.setattr(s4, "archive_inventory", lambda: {"panel": {"exists": True}})
-    parts = {"d1": 0.99, "sector_rs": 0.99}
-    monkeypatch.setattr(s4, "fold_check", lambda: ({"F1": True}, {**parts, "quality": 0.8}))
-    monkeypatch.setattr(s4, "blinded_inputs", lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None))
-    monkeypatch.setattr(s4, "coverage", lambda scored: {**parts, "quality": quality})
-    monkeypatch.setattr(s4, "rule_check", lambda *a: {"rows": 9, "chosen": chosen, "names": ["300029.SZ"]})
-    monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py", *args])
-    assert s4.main() == (0 if quality > 0.7 and not chosen else 2)
-    return out.read_text()
+        "fold": {day: {"cutoff": day, "states": {"0": LEARNED}} for day in days}}}}))
+    (tmp_path / "quality").touch()
+    for name, value in {
+            "TRACE": tmp_path / "trace.json", "OUT": tmp_path / "certificate.json", "QUALITY": tmp_path / "quality",
+            "replay": lambda cutoffs: {str(c.date()): {0: LEARNED} for c in cutoffs},
+            "archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": True}, "_code_inputs": {}},
+            "fold_check": lambda: ({"F1": True, "F2": True}, IN_FOLDS),
+            "blinded_inputs": lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None),
+            "results": dict, "made_from": lambda last: {"last_session": f"{last:%Y-%m-%d}"},
+            "coverage": lambda scored: KNOWN, "figures_known": lambda path, *a: FIGURES if path == tmp_path / "quality" else dict.fromkeys(FIGURES, 0.0),
+            "unchecked": lambda last: None, "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
+            "frozen_figures_kept": lambda: True,
+            "rule_check": lambda *a: {"rows": 9, "chosen": 0, "names": ["300029.SZ"]}, **changed}.items():
+        monkeypatch.setattr(s4, name, value)
+    monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py"])
+    code, certificate = s4.main(), json.loads(s4.OUT.read_text())
+    assert code == (2 if certificate["not_ready_because"] else 0)
+    assert certificate["decision"] == ("S4_NOT_READY" if code else "S4_BATCH_REPLAY_READY")
+    return certificate
+
+
+def _another_replay(**learned):
+    return lambda cutoffs: {str(c.date()): {0: {**LEARNED, **learned}} for c in cutoffs}
+
+
+def _unsteady_replay(calls=[]):                                                    # noqa: B006: remembers its calls
+    calls.append(1)
+    return {f"{day:%Y-%m-%d}": {0: {**LEARNED, "fallback": len(calls) % 2 == 0}} for day in pd.bdate_range("2023-06-14", periods=26)}
+
+
+@pytest.mark.parametrize(("changed", "reason"), [
+    ({}, None),
+    ({"replay": _another_replay(tau=0.41)}, "the learned weights differ"),
+    ({"replay": _another_replay(weights={"d1": 0.7, "quality": 0.31})}, "the learned weights differ"),
+    ({"replay": _another_replay(n_days=251)}, "the learned weights differ"),
+    ({"replay": lambda cutoffs: {str(c.date()): {1: LEARNED} for c in cutoffs}}, "the learned weights differ"),
+    ({"replay": lambda cutoffs: _unsteady_replay()}, "two replays differ"),
+    ({"archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": False}}}, "an input is missing"),
+    ({"frozen_figures_kept": lambda: False}, "the company figures of the frozen file are not kept"),
+    ({"fold_check": lambda: ({"F1": True, "F2": False}, IN_FOLDS)}, "the positions differ"),
+    ({"fold_check": lambda: ({}, IN_FOLDS)}, "the positions differ"),
+    ({"rule_check": lambda *a: {"rows": 0, "chosen": 0}}, "or none was found to try it on"),
+    ({"rule_check": lambda *a: {"rows": 9, "chosen": 1}}, "a name in its delisting period is chosen"),
+    ({"coverage": lambda scored: {**KNOWN, "quality": 0.75}}, "quality has values for 75.0% of the names"),
+    ({"coverage": lambda scored: {**KNOWN, "sector_rs": 0.5}}, "sector_rs has values for 50.0% of the names"),
+    ({"fold_check": lambda: ({"F1": True}, {**IN_FOLDS, "d1": 0.0})}, "d1 has values for 99.0% of the names"),
+    ({"figures_known": lambda *a: {**FIGURES, "gross_margin": 0.75}}, "gross_margin has values for 75.0% of the names"),
+    ({"new_figures": lambda *a: 0.5}, "50.0% of the values of a company figure are new"),
+    ({"unchecked": lambda last: f"checked before {last:%Y-%m-%d}"}, "checked before 2026-12-21"),
+    ({"results": lambda: pd.read_parquet("no such file")}, "a registered result cannot be built"),
+])
+def test_the_certificate_of_s4_needs_every_condition(tmp_path, monkeypatch, changed, reason) -> None:
+    reasons = _certify_s4(tmp_path, monkeypatch, **changed)["not_ready_because"]
+    assert reasons == [] if reason is None else len(reasons) == 1 and reason in reasons[0]
 
 
 def test_the_first_read_needs_every_registered_condition(health, tmp_path, monkeypatch, capsys) -> None:
@@ -333,11 +381,12 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         monkeypatch.setattr(status, name, tmp_path / name)
     monkeypatch.setattr(status, "REPO", tmp_path)
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
-    debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
-    certificate = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)
-    no_quality = _certify_s4(tmp_path / "thin.json", tmp_path, monkeypatch, quality=0.0)
-    chosen = _certify_s4(tmp_path / "chosen.json", tmp_path, monkeypatch, chosen=1)
-    old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
+    complete = _certify_s4(tmp_path, monkeypatch)
+    certificate = json.dumps(complete)
+    fewer = json.dumps({**complete, "refit_cutoffs_replayed": 1})
+    no_quality = json.dumps(_certify_s4(tmp_path, monkeypatch, coverage=lambda scored: {**KNOWN, "quality": 0.0}))
+    chosen = json.dumps(_certify_s4(tmp_path, monkeypatch, rule_check=lambda *a: {"rows": 9, "chosen": 1}))
+    old_certificate = json.dumps({**complete, "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
         "path": "short.parquet", "sha256": hashlib.sha256(b"frozen").hexdigest()}}}}
@@ -370,7 +419,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
          "the panel integrity of the last run is INCOMPLETE"),
         (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
-        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4),
+        (refusals(s4=old_certificate), s4), (refusals(s4=fewer), s4),
         (refusals(s4=no_quality), "S4 cannot be replayed: quality has values for 0.0% of the names on the thinnest day "
                                   "of the blinded window, 80.0% in the folds"),
         *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
@@ -391,6 +440,11 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         pd.DataFrame({"quality_status": rows}).to_parquet(status.ST_BACKUP)
         assert refusals() == reason
     status.ST_BACKUP.unlink()
+    own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ, "argv": ["scripts/s4_batch_replay.py", "--first-read", "x"]}
+    assert refusals(log=harmless + json.dumps(own)) == []                                              # a part of the read itself
+    for other in ({"argv": ["scripts/baseline_protocol.py", "--allow-quarantined", status.S4_READ]}, {"argv": []}, {"argv": None},
+                  {"requested_window": ["2026-05-19", "2026-12-24"]}, {"requested_window": None}, {"reason": "forensics"}):
+        assert refusals(log=harmless + json.dumps(own | other)) == ["logged evaluations that may touch the period: 1"], other
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]

@@ -504,8 +504,9 @@ def log_access(
     requested_start: object,
     requested_end: object | None,
     log_path: str | Path | None = None,
+    trust_class: str = FORENSICS_TRUST_CLASS,
 ) -> dict:
-    """Append a forensic-access record; returns the record for output stamping."""
+    """Append a record of the access; returns it for output stamping."""
     if log_path is None:
         _, log_path = load_windows()
     record = {
@@ -515,7 +516,7 @@ def log_access(
         "requested_window": [str(requested_start), str(requested_end)],
         "quarantine_hit": [str(window.start.date()), str(window.end.date())],
         "reason": reason,
-        "trust_class": FORENSICS_TRUST_CLASS,
+        "trust_class": trust_class,
     }
     path = _REPO_ROOT / log_path if not Path(log_path).is_absolute() else Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -32,6 +32,8 @@ ST_BACKUP = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"
 FRESH_START = "2026-05-19"
 FIRST_READ = "2026-11-11"       # registered on 2026-07-13; a recomputed date may only be later
 S4_CUTOFFS = 26                 # refit dates in the frozen EXP-023 trace
+#: What S4's learner logs before it reads the period (s4_batch_replay.py --first-read).
+S4_READ = "registered first read: S4 learns its weights"
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:
@@ -72,6 +74,14 @@ def _json(path: Path) -> dict:
 
 def _sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def s4_learned(record: dict) -> bool:
+    """Whether S4's learner left this record. That is a part of the registered read, not an access before it; the
+    program itself allows it once. The reason alone proves nothing: ``--allow-quarantined`` takes any text."""
+    program, window = record.get("argv"), record.get("requested_window")
+    return (record.get("reason") == S4_READ and isinstance(window, list) and window[:1] == ["2025-09-01"]
+            and isinstance(program, list) and Path(str(next(iter(program), ""))).name == "s4_batch_replay.py")
 
 
 def _may_touch_fresh(record: dict) -> bool:
@@ -127,7 +137,8 @@ def first_read_refusals(today: str) -> list[str]:
     except (AttributeError, KeyError, TypeError):
         sleeves, changed = (), []
     backup = _uncompared_backup_rows()
-    looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
+    looked = sum(_may_touch_fresh(r) for r in read_ledger(ACCESS_LOG)
+                 if not s4_learned(r)) if ACCESS_LOG.exists() else "unknown"
     holds = {
         f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and FIRST_READ <= first <= today,
         f"the panel holds {sessions} of {needed} sessions since {FRESH_START}": sessions >= needed,
