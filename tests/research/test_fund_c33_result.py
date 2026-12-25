@@ -85,11 +85,11 @@ def test_power_matches_the_numbers_of_the_text():
     assert [V.power(se, 1.6)[k] for k in ("pass", "fail")] == pytest.approx([0.42, 0.58], abs=0.035)
 
 
-def test_the_deflated_ratio_needs_about_four_standard_errors_at_78_trials():
+def test_the_deflated_ratio_needs_about_four_standard_errors_at_78_trials_and_more_for_the_whole_library():
     noise = np.random.default_rng(1).normal(0, 1, 115)
     noise = (noise - noise.mean()) / noise.std(ddof=1)
     at = lambda z, n: V.deflated(pd.Series(0.01 * (noise + z / 115 ** 0.5)), n)  # noqa: E731
-    assert at(3.7, 78) < 0.95 < at(4.5, 78) and at(4.5, 216) < at(4.5, 78)
+    assert at(3.7, 78) < 0.95 < at(4.5, 78) and at(4.5, V.WHOLE_LIBRARY_N) < 0.95 < at(5.0, V.WHOLE_LIBRARY_N)
 
 
 def test_the_result_uses_the_larger_n_and_says_when_multiple_testing_is_not_passed():

@@ -14,7 +14,7 @@ from quantagent.quant_math.performance import _stationary_bootstrap_indices, def
 DELTA = 3.0                                    # the owner's choice, confirmed 2026-12-24
 MAX_SE = 1.5
 BLOCK, DRAWS, SEED = 3, 10_000, 20261223
-REGISTERED_N, WHOLE_LIBRARY_N = 78, 216
+REGISTERED_N, WHOLE_LIBRARY_N = 78, 381
 Z95 = float(norm.ppf(0.95))
 
 
