@@ -25,8 +25,8 @@ def signal_days(store: Store, phase: int) -> np.ndarray:
 
 def eligible(store: Store, day: int) -> np.ndarray:
     """Positions of the benchmark's stocks: the universe without those at their upper limit, which the evaluator does not buy,
-    and without those whose turnover nobody measured in ``ADV_SESSIONS`` sessions: how much of them can be bought is not known."""
-    measured = np.isfinite(store["amount"][:, day - ADV_SESSIONS + 1:day + 1]).any(axis=1)
+    and without those that have no measured turnover in ``ADV_SESSIONS`` sessions: how much of them can be bought is not known."""
+    measured = (store["amount"][:, day - ADV_SESSIONS + 1:day + 1] > 0).any(axis=1)
     return np.flatnonzero(store["universe"][:, day] & (store["limit_up"][:, day] != 1) & measured)
 
 

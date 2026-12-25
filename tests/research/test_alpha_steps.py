@@ -316,15 +316,16 @@ def test_a_list_knows_its_own_day_only_and_prefers_what_is_held(store) -> None:
     assert np.mean(kept) > 20                                                               # without the bonus 60 of 350 meet 10 times by chance
 
 
-def test_a_stock_whose_turnover_nobody_measured_is_in_no_list(store, tmp_path) -> None:
+def test_a_stock_without_a_measured_turnover_is_in_no_list(store, tmp_path) -> None:
     other = steps.Store(shutil.copytree(store.folder, tmp_path / "other"))
     day = int(books.signal_days(other, 0)[3])
     there, amount = books.eligible(other, day), np.load(other.folder / "amount.npy")
-    never, once = there[:2]
+    never, nothing, once = there[:3]
     amount[never, day - 19:day + 1] = amount[once, day - 19:day] = np.nan
+    amount[nothing, day - 19:day + 1] = 0
     np.save(other.folder / "amount.npy", amount)
     now = books.eligible(other, day)
-    assert set(there) - set(now) == {never} and np.isfinite(books.shape(other, {day: now})["capacity"])
+    assert set(there) - set(now) == {never, nothing} and np.isfinite(books.shape(other, {day: now})["capacity"])
 
 
 def test_a_name_the_evaluator_would_drop_is_counted(tmp_path) -> None:
