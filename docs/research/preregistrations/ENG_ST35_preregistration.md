@@ -1,6 +1,6 @@
 # ENG_ST35 — the notice reading of ENG_ST34 once more, with windows that hold the whole halt: PRE-REGISTRATION
 
-Status: PRE-REGISTERED 2026-12-26, committed before any window of the new sample is read. No return, IC or strategy result is computed.
+Status: PRE-REGISTERED 2026-12-26, revised the same day after the statistician's review, before any window of the new sample was read. No return, IC or strategy result is computed.
 Tested object: the table of ENG_ST34, unchanged (`second_source/st34/rows.SH.parquet`, sha256 `62460fb2a550e1e6…`; `check` refuses any other). Sources, rules and all
 other limits (B1, B2, A2, A5, A6, A7, V1, V2) are those of ENG_ST34 and are computed again in the same run.
 
@@ -20,32 +20,53 @@ The other 116 ends were exact, and none of the 20 windows without a change held 
 it is not used to turn that result: the test is run again on other spells, by another reader, with the same limits.
 
 **This is the third form of the reading limit** (ENG_DATA34 compared calendar dates, 0.949; ENG_ST34 above). A table with 5 % wrong ends would pass one such test with
-probability 0.06, all three with at most 0.16; with 3 % wrong ends 0.30 and 0.66. One more pass is therefore weaker evidence than the first would have been;
-A3e and the pooled count of §4 are there for that reason.
+probability 0.06, at least one of three with about 0.16; with 3 % wrong ends 0.30 and 0.66. One more pass is therefore weaker evidence than the first would have been.
+A3e and the pooled count are reported for that reason; they do not make up for it.
 
 ## 2. Windows
-Seed 36. 60 spells drawn from the 178 that ENG_ST34 did not draw (238 have both ends inside 2016-01-04..2026-07-24), both ends each: 120 windows.
+Seed 36. 168 windows in random order, two for each of 84 stocks. The list says stock, first and last day, nothing else.
+- 60 spells, drawn one after the other at random, a stock only once: both ends each, 120 windows. They come from the 139 spells (of 128 stocks) that neither ENG_DATA34 nor
+  ENG_ST34 drew, of the 238 with both ends inside 2016-01-04..2026-07-24; the four stocks above are left out.
 - A window holds every day on which the change can have taken effect, from the day after the last session with trade in the old state to the first in the new one,
   and 60 days more, split at random (5 to 54 before, the rest after). Without a halt that is 60 days as before; with one it is longer.
-- 20 windows without a change, inside different stretches of unchanged state of stocks that were ST at some time; their lengths are drawn from those of the windows with a change.
-- The four ends above once more, with the new windows (**A3e**). The reader is not told.
+- The four ends above once more, with new windows (**A3e**). The reader is not told.
+- 44 windows without a change, inside stretches of unchanged state of stocks that were ST at some time: two in each of 20 stocks with no other window, one in each of the four
+  stocks above. They lie where the two windows of a further spell would lie, drawn like the 60 but not on the list (for the four stocks: as far apart and as long).
+  So neither the number of a stock's windows nor their place or length tells the reader anything.
 
-144 windows in random order. The list says stock, first and last day, nothing else.
+The first list of this registration (144 windows) gave the windows without a change away: 19 of the 21 stocks listed once were such. Nobody read it; it is replaced.
+ENG_ST34's list had the same fault (its 13 stocks with one window were all without a change), so its A3d was not blind.
 
 ## 3. Reader
 A new reader, an AI agent that took no part in ENG_ST34 or in building the table. It gets the rule sheet (`second_source/st35/reader/RULES.md`: that of ENG_ST34 with the number of
-windows and the sentence on their length changed), the list, and cninfo through the two commands of `u0_st_sse_history.py`; no table, no price, no earlier reading.
-The answers are closed when every window has one. Their sha256 is written below before `check` is run. No answer is changed afterwards.
+windows and the sentences on their number and length changed), the list, and cninfo through the two commands of `u0_st_sse_history.py`; no table, no price, no earlier reading.
+The sha256 of `windows.csv`, `RULES.md` and `key.parquet` are written here and committed before the reader starts; that of `readings.csv` is committed before `check` is run.
+If the reader breaks off, only windows without an answer are read further, before any comparison; no window is answered twice. `check` is run once on the readings; a fault of
+the program found afterwards is reported beside the first result and does not turn it.
 
-## 4. Limits (as in ENG_ST34, on the 120 and 20 new windows)
+| file | sha256 |
+|---|---|
+| `reader/windows.csv` | `05e4a599b13a257536d6ce02437f67f109f72f17c6d9f3e00f134c3c35f83cab` |
+| `reader/RULES.md` | `50dfa545a75501cbd6de21e07d3263133d9da9420de8965c5a09010fcdae62e2` |
+| `key.parquet` | `eca2bd09ab25cc50765e0ddab981d271003ae724e179e444c3f55640bf509b3a` |
+| `reader/readings.csv` | (written when the answers are closed) |
+
+## 4. Limits (as in ENG_ST34, on the new windows)
 | id | measure | limit |
 |---|---|---|
 | A3 | exact; within 1 traded session; readable (a date read counts as the first session with trade on or after it) | ≥ 0.95; ≥ 0.98; ≥ 0.80 |
-| A3d | windows without a change in which the reader finds one | ≤ 1 |
+| A3d | windows without a change in which the reader finds one; `UNREADABLE` (the name changed, the day not found) is a find | ≤ 1 of 44 |
 | A3e | the four ends missed before: read, and exact | 4 of 4 |
+| A3f | changes read that the table lacks, in windows with a change that are not misses of A3 or A3e, in force after the stock's first row of the table (2016-01-04 or later) and not after its last (2026-07-24 or earlier); a further `UNREADABLE` counts | 0 |
 
-Reported without a limit: every miss with its notice; the pooled share of exact ends over the new sample and the 116 ends of ENG_ST34 whose change lay in the window.
+Reported without a limit: every miss with its notice; exact and within one session over all 120 ends, `UNREADABLE` counted as a miss; the share of exact ends over all 240 ends
+of both samples, once with the four misses as misses and once with their A3e reading.
 
 ## 5. Decision
 Every limit of §4 and every other limit of ENG_ST34 holds ⇒ the evidence is written as ENG_ST34 §6 says, under the id ENG_ST35, and goes to both reviews; applying it is the owner's decision.
 One fails ⇒ nothing is written and Shanghai stays blocked **on this pair of sources for good: no third sample, no other window, no other reader.**
+
+**What a pass does not show.** (i) 110 of the 348 changes into ST and 29 of the 267 out of it belong to spells without both ends in the table and cannot be drawn; 30 of the 110 are
+of stocks delisted since. (ii) Windows without a change come only from the 315 stocks the table calls ST at some time; a stock both sources miss altogether can show only in A5 C2 and
+A7. (iii) No find in 44 windows still allows 6.6 % of such windows to hold a missed change (95 %). (iv) A3 passes with up to 6 of 120 ends wrong, 4 of them by one session, so `is_st`
+and the 5 % price limit may be wrong on single days. (v) A date anywhere inside a halt counts as exact: the test speaks for traded sessions only.
