@@ -124,7 +124,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
               const key = rowKey(row, index);
               return (
                 <tr key={key} {...state(row, key)} aria-selected={onSelect ? key === selected : undefined}>
-                  <th scope="row">{nameOf(row, key)}</th>
+                  <th scope="row" className={name.short ? "short" : undefined}>{nameOf(row, key)}</th>
                   {shown.map((column, at) => <td key={at} className={column.numeric ? "num" : column.short ? "short" : undefined} data-fact={column.fact}>{column.cell(row)}</td>)}
                 </tr>
               );

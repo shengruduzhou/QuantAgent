@@ -38,10 +38,26 @@ test("says plainly that no model may be used, and keeps withdrawn numbers off th
   open([withdrawn, model()]);
   expect(await screen.findByText(/现在不能用任何模型做决策/)).toHaveTextContent("共 2 个：1 个作废，0 个未通过，1 个未裁决");
   const table = screen.getByRole("table", { name: "模型列表" });
-  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("v9/ridge");
+  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("Ridge 回归");
   expect(within(table).queryByText("v88_rl_overlay")).toBeNull();
   expect(await screen.findByText("0.031")).toBeInTheDocument();
   expect(screen.queryByText("196.51%")).toBeNull();
+});
+
+test("a model is called by its kind, its code comes second, and the page says why results are void", async () => {
+  open([withdrawn, { ...withdrawn, id: "older", standingReasons: ["评估窗口与隔离窗重叠", "成交时点有误"] }, model({ sampleCount: null })]);
+  const table = await screen.findByRole("table", { name: "模型列表" });
+  const name = within(table).getByRole("rowheader");
+  expect(within(name).getByRole("button")).toHaveTextContent(/^Ridge 回归$/);
+  expect(name).toHaveTextContent("v9/ridge");
+  const reasons = within(screen.getByRole("table", { name: "作废的原因" })).getAllByRole("row").slice(1);
+  expect(reasons.map((row) => row.textContent)).toEqual(["评估窗口与隔离窗重叠2", "成交时点有误1"]);
+  expect(screen.getByText("共 2 个作废，一个可以有几条原因")).toBeInTheDocument();
+});
+
+test("a policy is trained in steps, not on samples", async () => {
+  open([model({ modelType: "ppo_policy", sampleCount: 1000 })]);
+  expect(within(await screen.findByRole("table", { name: "模型列表" })).getByText("1,000 步")).toBeInTheDocument();
 });
 
 test("a linked withdrawn model is marked before its numbers", async () => {
@@ -76,5 +92,5 @@ test("withdrawn models are listed only on request and never become the subject",
   fireEvent.click(await screen.findByRole("button", { name: "显示作废 1" }));
   const table = screen.getByRole("table", { name: "模型列表" });
   expect(within(table).getByText("v88_rl_overlay")).toBeInTheDocument();
-  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("v9/ridge");
+  expect(within(table).getByRole("button", { pressed: true })).toHaveTextContent("Ridge 回归");
 });

@@ -10,12 +10,12 @@ export const worstFirst = (datasets: DatasetHealth[]): DatasetHealth[] =>
   [...datasets].sort((left, right) => WORST_FIRST.indexOf(left.status) - WORST_FIRST.indexOf(right.status));
 
 /** Each name opens the dataset on the data page; `selected` marks it there. */
-export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHealth[]; selected?: string }): JSX.Element {
+export function DatasetFreshness({ datasets, selected, title = t("数据新鲜度"), note }: { datasets: DatasetHealth[]; selected?: string; title?: string; note?: string }): JSX.Element {
   return (
     <section className="atlas-surface" aria-labelledby="ops-data-title">
-      <header className="atlas-surface-header"><h2 id="ops-data-title">{t("数据新鲜度")}</h2></header>
+      <header className="atlas-surface-header"><h2 id="ops-data-title">{title}</h2>{note ? <small>{note}</small> : null}</header>
       <DataTable
-        label={t("数据新鲜度")} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ detail, sourcePath }) => [sourcePath ? "" : t("没有文件"), detail].filter(Boolean).join(" · ")} selected={selected}
+        label={title} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ detail, sourcePath }) => [sourcePath ? "" : t("没有文件"), detail].filter(Boolean).join(" · ")} selected={selected}
         columns={[
           { header: t("数据"), cell: ({ id, label, sourcePath }) => <Link to={`/runtime?view=data&dataset=${id}`} title={sourcePath ?? undefined} aria-current={id === selected || undefined}>{label}</Link> },
           { header: t("用于"), minor: true, cell: ({ feeds }) => feeds },

@@ -7,8 +7,11 @@ are recorded rather than silently applied.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -87,6 +90,23 @@ def test_roster_declares_every_role_with_a_veto_scope(quant_ui_settings) -> None
         "portfolio_risk", "execution_realism", "challenger",
         "compliance", "governance",
     ]
+
+
+def test_no_agent_claims_a_check_it_does_not_make() -> None:
+    """The page prints these sentences. Nothing here reads price adjustment, fetch batches, duplicates, concentration or capacity."""
+    claims = "".join(role["domain"] for role in COUNCIL_ROLES)
+    assert not [word for word in ("复权", "抓取批次", "重复", "集中度", "容量") if word in claims]
+
+
+def test_the_council_asks_no_language_model() -> None:
+    """The page says so, so whatever the module starts to use has to pass by here."""
+    module = ast.parse(Path(inspect.getfile(CouncilService)).read_text(encoding="utf-8"))
+    imported = {node.module for node in ast.walk(module) if isinstance(node, ast.ImportFrom)}
+    imported |= {name.name for node in ast.walk(module) if isinstance(node, ast.Import) for name in node.names}
+    assert imported == {
+        "__future__", "collections.abc", "dataclasses", "datetime", "hashlib", "json", "math", "pathlib", "typing",
+        "services.quant_api.adapters.fusion",
+    }
 
 
 def test_roster_exposes_the_promotion_thresholds(quant_ui_settings) -> None:

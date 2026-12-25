@@ -8,6 +8,7 @@ import { useApi } from "../../hooks/useApi";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
 import { t } from "../../i18n";
 import { chinaTime, formatBytes, formatNumber, formatPercent } from "../../utils/format";
+import { vetoes } from "../council/Roster";
 import { accountBlockers, killSwitchView } from "../paper/accountState";
 import { StandingChip } from "../research/standing";
 import { Panel } from "./Panel";
@@ -101,7 +102,7 @@ export function CouncilCard(): JSX.Element {
   const query = useApi<CouncilRoster>(["council-roster"], "/council/roster");
   const roster = (query.data as ApiResponse<CouncilRoster> | undefined)?.data;
   return (
-    <Panel id="council" title={t("决策议事会的智能体")} note={roster?.roles ? (roster.roles.every((role) => role.veto) ? t("{0} 个，都有否决权", roster.roles.length) : t("{0} 个，{1} 个有否决权", roster.roles.length, roster.roles.filter((role) => role.veto).length)) : null} link={["/council", t("打开议事会")]}>
+    <Panel id="council" title={t("决策议事会的智能体")} note={roster?.roles ? vetoes(roster.roles) : null} link={["/council", t("打开议事会")]}>
       {!roster?.roles ? <Waiting pending={query.isPending} error={query.error} what={t("决策议事会")} /> : (
         <ul className="ops-agents">
           {roster.roles.map((role) => <li key={role.id} title={role.veto ? t("可以否决：{0}", role.vetoScope) : undefined}><ShieldCheck size={15} aria-hidden="true" /><div><strong>{role.label}</strong><small>{role.domain}</small></div></li>)}

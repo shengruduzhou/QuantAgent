@@ -12,7 +12,7 @@ import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/Inst
 import { DataTable, type Column } from "../workbench/DataTable";
 import { Fact } from "../workbench/parts";
 import { ResultTable, useSubject } from "./ResultTable";
-import { STANDING, WithdrawnNotice, WithdrawnToggle, countByStanding } from "./standing";
+import { STANDING, WithdrawnNotice, WithdrawnReasons, WithdrawnToggle, countByStanding } from "./standing";
 import { t, tx } from "../../i18n";
 
 const TYPES: Record<string, string> = {
@@ -29,14 +29,13 @@ function period(start: string | null, end: string | null): string {
   return t("{0} 至 {1}", start ?? t("未知"), end ?? t("未知"));
 }
 
-const count = (value: number | null): string => (value === null ? t("未记录") : formatNumber(value, 0));
+const count = (value: number | null): string => (value === null ? t("没有记录") : formatNumber(value, 0));
 
 const COLUMNS: Array<Column<ModelSummary>> = [
-  { header: t("类型"), minor: true, cell: typeName },
   { header: t("训练区间"), short: true, cell: (model) => period(model.trainStart, model.trainEnd) },
   { header: t("评估区间"), short: true, cell: (model) => period(model.evaluationStart, model.evaluationEnd) },
   { header: t("特征"), numeric: true, minor: true, fact: true, cell: (model) => count(model.featureCount) },
-  { header: t("样本"), numeric: true, minor: true, fact: true, cell: (model) => count(model.sampleCount) },
+  { header: t("样本"), numeric: true, minor: true, fact: true, cell: (model) => (model.modelType === "ppo_policy" && model.sampleCount !== null ? t("{0} 步", count(model.sampleCount)) : count(model.sampleCount)) },
 ];
 
 function metricValue(metric: ModelMetric): string {
@@ -104,7 +103,7 @@ function Detail({ model }: { model: ModelSummary }): JSX.Element {
         {!data ? <StateView state={detail.isPending ? "loading" : "error"} detail={detail.error?.message ?? t("正在读取训练记录。")} /> : (
           <>
             <section className="atlas-surface" aria-label={t("评估指标")} data-withdrawn={withdrawn}>
-              <header className="atlas-surface-header"><h2>{t("评估指标{0}", suffix)}</h2><small>{period(model.evaluationStart, model.evaluationEnd)}</small></header>
+              <header className="atlas-surface-header"><h2>{t("评估指标{0}", suffix)}</h2><small>{t("评估区间：{0}", period(model.evaluationStart, model.evaluationEnd))}</small></header>
               <div className="atlas-surface-body">
                 {data.metrics.length
                   ? <dl className="atlas-facts" data-columns="2">{data.metrics.map((metric) => <Fact key={metric.key} label={metric.label}><span className="atlas-figure">{metricValue(metric)}</span></Fact>)}</dl>
@@ -149,7 +148,7 @@ export function ModelsPage(): JSX.Element {
         description={t("留下训练记录的模型。没有通过预先登记的检验，就不能用于决策。")}
         actions={<WithdrawnToggle count={counts.withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
-      {missing ? <TruthNotice tone="warning">{t("链接指定的模型 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.name) : "")}</TruthNotice> : null}
+      {missing ? <TruthNotice tone="warning">{t("链接指定的模型 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", typeName(subject)) : "")}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail={t("正在读取模型记录。")} />
         : !models ? <StateView state="error" title={t("读不到模型")} detail={query.error?.message ?? t("接口没有返回内容。")} />
           : !subject ? (
@@ -165,12 +164,13 @@ export function ModelsPage(): JSX.Element {
                 <TruthNotice tone="warning">{t("没有通过检验的模型，现在不能用任何模型做决策。共 {0} 个：{1} 个作废，{2} 个未通过，{3} 个未裁决。", models.length, counts.withdrawn, counts.failed, counts.unverified)}</TruthNotice>
               )}
               <section className="atlas-surface" aria-label={t("模型列表")}>
-                <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={(model) => model.name} subjectId={subject.id} onSelect={select} />
+                <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={typeName} note={({ name }) => <code>{name}</code>} subjectId={subject.id} onSelect={select} />
               </section>
               <WithdrawnNotice result={subject} />
               <Detail key={subject.id} model={subject} />
             </>
           )}
+      {models && counts.withdrawn ? <WithdrawnReasons results={models} /> : null}
     </div>
   );
 }

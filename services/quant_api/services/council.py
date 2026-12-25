@@ -38,11 +38,12 @@ COUNCIL_PROTOCOL_VERSION = 2
 COUNCIL_PROTOCOL_EFFECTIVE_AT = "2026-08-27"
 
 # Ordered: the council is read top to bottom, data first and governance last.
+# ``domain`` names what the checks below read and nothing else: the page shows it.
 COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_acquisition",
         "label": "数据采购",
-        "domain": "数据来源、抓取批次和输入文件是否完整",
+        "domain": "输入文件是否存在、有内容，声明的方案是否都有记录",
         "vetoScope": "数据来源",
         "veto": True,
         "phase": "data_admission",
@@ -51,7 +52,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_quality",
         "label": "数据质量",
-        "domain": "数据在决策时是否可见，复权和基准是否正确",
+        "domain": "数据在决策时是否可见，有没有合成数据，样本够不够，基准是不是指数",
         "vetoScope": "数据不可信时，后面的全部结论",
         "veto": True,
         "phase": "data_admission",
@@ -69,7 +70,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "factor_integrity",
         "label": "因子完整性",
-        "domain": "因子是否重复，是否靠单一因子，融合有没有增量",
+        "domain": "结论是否靠单一因子，融合有没有增量",
         "vetoScope": "因子入池",
         "veto": True,
         "phase": "research_validation",
@@ -78,7 +79,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "model_validation",
         "label": "模型验证",
-        "domain": "折的切分，训练段和测试段是否分开",
+        "domain": "折数够不够，训练段和测试段是否分开，行情不利时是否达标",
         "vetoScope": "模型与权重晋级",
         "veto": True,
         "phase": "research_validation",
@@ -96,7 +97,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "portfolio_risk",
         "label": "组合风险",
-        "domain": "回撤、换手、集中度、容量",
+        "domain": "最大回撤和换手",
         "vetoScope": "目标权重发布",
         "veto": True,
         "phase": "portfolio_delivery",
@@ -105,7 +106,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "execution_realism",
         "label": "执行可实现性",
-        "domain": "成本、T+1、涨跌停、可卖库存",
+        "domain": "交易成本，多少委托被 T+1、涨跌停、停牌、整手或成交量上限拦下",
         "vetoScope": "回测收益能否实现",
         "veto": True,
         "phase": "portfolio_delivery",
@@ -114,7 +115,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "challenger",
         "label": "独立挑战者",
-        "domain": "和基准、随机对照相比是否更好",
+        "domain": "有没有随机对照、单因子基准和落选方案，选中的是不是对照",
         "vetoScope": "没有对照的候选晋级",
         "veto": True,
         "phase": "independent_decision",

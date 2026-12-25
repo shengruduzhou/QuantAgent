@@ -174,7 +174,16 @@ test.each([
   expect(screen.queryByText("组合风险")).toBeNull();
 });
 
-test("with nothing to review it says what comes first", async () => {
-  open({ runs: [] });
+test("with nothing to review it says what comes first, who will check and by which rules", async () => {
+  const [first, second, ...others] = ROSTER.roles;
+  open({ runs: [], roster: { ...ROSTER, roles: [first, { ...second, veto: false }, ...others] } });
   expect(await screen.findByText("还没有可以审查的结果")).toBeInTheDocument();
+  const agents = await screen.findByRole("table", { name: "议事会的智能体" });
+  expect(within(agents).getAllByRole("row")).toHaveLength(12);
+  const row = (label: string): HTMLElement => within(agents).getByRole("row", { name: new RegExp(`^${label}`) });
+  expect(row("数据采购")).toHaveTextContent("数据采购的职责数据采购的否决范围");
+  expect(row("数据质量")).toHaveTextContent("没有否决权");
+  expect(screen.getByText("11 个，10 个有否决权")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "怎么裁决" })).toHaveTextContent("不使用语言模型");
+  expect(within(screen.getByRole("table", { name: "晋级标准" })).getByRole("row", { name: "过拟合概率（PBO）上限 0.25" })).toBeInTheDocument();
 });

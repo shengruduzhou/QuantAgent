@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Prohibit } from "@phosphor-icons/react";
 import type { ResultStanding, StandingFields } from "../../api/types";
+import { DataTable } from "../workbench/DataTable";
 import { t, tx } from "../../i18n";
 
 /**
@@ -47,6 +48,22 @@ export function countByStanding(results: StandingFields[]): Record<ResultStandin
   const counts = { withdrawn: 0, failed: 0, passed: 0, unverified: 0, control: 0 };
   for (const result of results) counts[result.standing] += 1;
   return counts;
+}
+
+/** Why results are void, the most frequent reason first. */
+export function WithdrawnReasons({ results }: { results: StandingFields[] }): JSX.Element {
+  const withdrawn = results.filter(({ standing }) => standing === "withdrawn");
+  const counts = new Map<string, number>();
+  for (const reason of withdrawn.flatMap(({ standingReasons }) => standingReasons)) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return (
+    <section className="atlas-surface" aria-label={t("作废的原因")}>
+      <header className="atlas-surface-header"><h2>{t("作废的原因")}</h2><small>{t("共 {0} 个作废，一个可以有几条原因", withdrawn.length)}</small></header>
+      <DataTable
+        label={t("作废的原因")} rows={[...counts].sort((left, right) => right[1] - left[1])} rowKey={([reason]) => reason} cards={false}
+        columns={[{ header: t("原因"), cell: ([reason]) => reason }, { header: t("个数"), numeric: true, cell: ([, count]) => count }]}
+      />
+    </section>
+  );
 }
 
 /** Withdrawn results stay reachable, but only when asked for. */

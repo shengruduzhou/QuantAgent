@@ -169,7 +169,8 @@
   word-break: keep-all; /* a Chinese header breaks at its punctuation, not inside a word */
 }
 /* The name needs room to be read; short of it, the minor columns give way. */
-.vnext-shell .data-table tbody th { min-width: min(18em, 45cqi); color: var(--vnx-text); font-weight: 600; }
+.vnext-shell .data-table tbody th { color: var(--vnx-text); font-weight: 600; }
+.vnext-shell .data-table tbody th:not(.short) { min-width: min(18em, 45cqi); }
 .vnext-shell .data-table :is(th, td).num { text-align: right; }
 .vnext-shell .data-table :is(td.num, .short) { white-space: nowrap; }
 
@@ -392,6 +393,7 @@
   border-top: 1px solid var(--vnx-line-soft);
 }
 
+.vnext-shell:lang(en) .atlas-facts { --facts-label: 8.8em; } /* "Evaluation period" on one line */
 .vnext-shell .atlas-facts[data-labels="wide"] { --facts-label: 14em; }
 .vnext-shell .atlas-facts[data-columns="2"] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); column-gap: var(--vnx-space-6); }
 .vnext-shell .atlas-facts[data-columns="2"] > div { align-content: start; }

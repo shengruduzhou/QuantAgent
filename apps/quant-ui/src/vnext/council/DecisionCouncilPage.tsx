@@ -11,7 +11,8 @@ import type { Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
 import { OverrideForm } from "./OverrideForm";
-import { DECISION, PHASES, THRESHOLDS, VERDICT, contractIssue, effectiveVerdict } from "./protocol";
+import { Roster, Thresholds } from "./Roster";
+import { DECISION, PHASES, VERDICT, contractIssue, effectiveVerdict } from "./protocol";
 import { t, tx } from "../../i18n";
 
 interface Subject extends StandingFields {
@@ -86,7 +87,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
           <Link className="ops-link" to={subject.kind === "strategy_run" ? `/runs?run=${subject.id}` : `/fusion?run=${subject.id}`}>{tx("打开这次运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
           <details>
             <summary>{t("晋级标准")}</summary>
-            <dl className="atlas-facts" data-labels="wide">{Object.entries(review.thresholds).map(([key, value]) => <Fact key={key} label={THRESHOLDS[key] ?? key}>{value}</Fact>)}</dl>
+            <Thresholds values={review.thresholds} />
           </details>
         </div>
       </section>
@@ -156,12 +157,15 @@ export function DecisionCouncilPage(): JSX.Element {
       {error ? <StateView state="error" title={t("读不到审查对象")} detail={error.message} />
         : !subjects ? <StateView state="loading" detail={t("正在读取运行记录。")} />
           : !subject ? (
-            <ActionableState
-              icon={Gavel}
-              title={withdrawn ? t("没有可以审查的结果") : t("还没有可以审查的结果")}
-              detail={withdrawn ? t("现有 {0} 次运行全部作废，不能晋级。", withdrawn) : t("策略运行或因子融合搜索完成后，会出现在这里。")}
-              primary={{ label: t("打开策略实验室"), onClick: () => navigate("/strategy") }}
-            />
+            <>
+              <ActionableState
+                icon={Gavel}
+                title={withdrawn ? t("没有可以审查的结果") : t("还没有可以审查的结果")}
+                detail={withdrawn ? t("现有 {0} 次运行全部作废，不能晋级。", withdrawn) : t("策略运行或因子融合搜索完成后，会出现在这里。")}
+                primary={{ label: t("打开策略实验室"), onClick: () => navigate("/strategy") }}
+              />
+              <Roster />
+            </>
           ) : (
             <>
               <section className="atlas-surface" aria-label={t("审查对象")}>
