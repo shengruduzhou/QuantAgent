@@ -3,7 +3,8 @@
 A session has 241 bars: the opening auction (labelled 09:30), 09:31 to 11:30 and 13:01 to 15:00. Only the last price,
 the volume and the turnover of a minute are used, because a live source serves these too. A minute without a trade keeps
 the price before it. "Continuous trading" is 09:31 to 14:57: Shenzhen closes with an auction, Shanghai since 2018-08-20.
-Returns inside the day start at the first trade; the step from yesterday's close is not part of them.
+Returns inside the day start at the end of the first minute with a trade, mostly the opening auction: the step from
+yesterday's close is not part of them.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ STATISTICS = {
     "rising_amount": "turnover of the minutes of continuous trading that end higher than the one before",
     "falling_amount": "the same for minutes that end lower",
     "busiest_amount": "turnover of the 24 busiest minutes of continuous trading",
-    "first_half_hour_ret": "return from the first trade to 10:00",
+    "first_half_hour_ret": "return from the first minute with a trade to 10:00",
     "last_half_hour_ret": "return 14:30-15:00",
     "intraday_vol": "square root of the sum of the squared five-minute returns",
     "downside_share": "share of the falling ones in that sum",
@@ -58,7 +59,7 @@ def place(timestamp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def sessions(bars: pd.DataFrame) -> dict[str, np.ndarray]:
-    """``bars`` (timestamp, open, close, volume, turnover) of one stock as matrices, sessions x 241.
+    """``bars`` (timestamp, close, volume, turnover) of one stock as matrices, sessions x 241.
 
     A session without any trade is left out. ``complete``: every label once, one may be absent; no impossible number.
     """
@@ -72,15 +73,36 @@ def sessions(bars: pd.DataFrame) -> dict[str, np.ndarray]:
         out = np.full(shape, empty)
         out.flat[cell] = bars[name].to_numpy(dtype=float)[inside]
         return out
-    volume, turnover, close, first = put("volume", 0.0), put("turnover", 0.0), put("close", np.nan), put("open", np.nan)
+    volume, turnover, close = put("volume", 0.0), put("turnover", 0.0), put("close", np.nan)
     traded = volume > 0
-    possible = (volume >= 0).all(1) & (turnover >= 0).all(1) & (np.where(traded, np.fmin(close, first), 1.0) > 0).all(1)
+    possible = (volume >= 0).all(1) & (turnover >= 0).all(1) & (np.where(traded, close, 1.0) > 0).all(1)
     complete = possible & (np.bincount(row[~inside], minlength=len(days)) == 0) & (seen <= 1).all(1) & ((seen == 0).sum(1) <= 1)
-    last = np.maximum.accumulate(np.where(traded, np.arange(MINUTES), -1), axis=1)
-    price = np.where(last >= 0, np.take_along_axis(close, np.maximum(last, 0), 1),
-                     np.take_along_axis(first, traded.argmax(1)[:, None], 1))
-    some = traded.any(1)
+    last = np.maximum.accumulate(np.where(traded, np.arange(MINUTES), traded.argmax(1)[:, None]), axis=1)
+    price, some = np.take_along_axis(close, last, 1), traded.any(1)
     return {"day": days[some], "price": price[some].round(3), "volume": volume[some], "turnover": turnover[some], "complete": complete[some]}
+
+
+def live_bars(days: list[dict]) -> pd.DataFrame:
+    """Tencent's sessions of one stock as the bars ``sessions`` takes.
+
+    A line is "HHMM price volume turnover", the last two since the opening; the first one is the opening auction. The
+    volume comes in lots, for STAR stocks in shares, so its unit is taken from each session's average price. 13:00 only
+    repeats 11:30, and what follows 15:00 is trading at the closing price, which the daily panel does not count either.
+    """
+    out = []
+    for one in days:
+        lines = pd.DataFrame([line.split()[:4] for line in one["data"]], columns=["label", "close", "volume", "turnover"])
+        lines = lines[lines["label"].le("1500") & lines["label"].ne("1300")]
+        close, volume, turnover = (lines[name].astype(float).to_numpy() for name in ("close", "volume", "turnover"))
+        if not len(lines) or volume[-1] <= 0:
+            continue
+        lots = turnover[-1] / volume[-1] / close[-1]
+        unit = 1 if 0.5 < lots < 2 else 100 if 50 < lots < 200 else None
+        if unit is None:
+            raise ValueError(f"{one['date']}: average price {lots:.3g} times the last price, so the unit of the volume is unknown")
+        out.append(pd.DataFrame({"timestamp": pd.to_datetime(one["date"] + lines["label"], format="%Y%m%d%H%M"), "close": close,
+                                 "volume": np.diff(volume, prepend=0.0) * unit, "turnover": np.diff(turnover, prepend=0.0)}))
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["timestamp", "close", "volume", "turnover"])
 
 
 def _corr(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -173,4 +195,4 @@ def compare(rows: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
         ["NOT_IN_PANEL", "INCOMPLETE", "OTHER_VOLUME", "OTHER_PRICE", "OTHER_TURNOVER"], "OK"), index=rows.index)
 
 
-__all__ = ["MINUTES", "STATISTICS", "comovement", "compare", "place", "sessions", "statistics", "stock_days"]
+__all__ = ["MINUTES", "STATISTICS", "comovement", "compare", "live_bars", "place", "sessions", "statistics", "stock_days"]

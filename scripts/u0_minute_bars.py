@@ -6,6 +6,8 @@ verified by its sha256, and a session counts only where its volume and prices ar
     fetch   download the pinned version (about 42 GB); goes on where it stopped; needs --allow-network
     build   one row of statistics per stock and session (quantagent.data.ashare.minute_bars), each compared with the panel
     check   the data gates of ALPHA_C33 section 2 on the built table: OUT/checks.json
+    capture the last five sessions of every stock from Tencent, which keeps no more than that, each compared with the
+            published closing prices; about 90 minutes; to live/<day of the run> beside RAW; needs --allow-network
 
     AI_quant_venv/bin/python3 scripts/u0_minute_bars.py build --start 2012-01-04 --end 2025-08-29 --out runtime/data/u0/minute_1m/v1
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import re
@@ -33,6 +36,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from quantagent.data.ashare import minute_bars  # noqa: E402
 from quantagent.data.ashare.flow_checks import A_SHARE, MIN_DELISTED_NAMES, PERIODS  # noqa: E402
+from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 from quantagent.factors.fields import panel_rows  # noqa: E402
 
@@ -41,8 +45,10 @@ REVISION = "ba589a11534825044fe5a6b84838f50ba8d8d188"
 HOST = "https://huggingface.co"
 EXCHANGES = ("SH", "SZ")                         # Beijing: a tenth of the sessions is missing, and no test uses it
 FILE = re.compile(r"data/stock_1m/(SH|SZ)/(\d{6})\.parquet")
-MINUTE = ["timestamp", "open", "close", "volume", "turnover"]
+MINUTE = ["timestamp", "close", "volume", "turnover"]
 RAW, OUT, DATA = (ROOT / "runtime/data" / part for part in ("u0/minute_1m/raw", "u0/minute_1m/v1", ""))
+LIVE = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
+MAX_FAILURES = 5                                 # in a row: the host has had enough of us
 #: share of the panel's traded stock-days with a usable row, in every year of an exchange and of the stocks delisted later in a period;
 #: share of these rows with the panel's turnover, where that was measured
 MIN_COVERED, MIN_SAME_TURNOVER = 0.98, 0.999
@@ -182,9 +188,48 @@ def check(data: Path, out: Path, start: str, end: str) -> int:
     return 0 if passed else 4
 
 
+def capture(data: Path, out: Path, client: HttpClient) -> int:
+    """Tencent's answer for every stock of the last five published sessions, saved as given, and how many of their
+    traded days it repeats. Run again, it asks only for the stocks without an answer."""
+    days = sorted((data / "u0/eod_snapshots/published").glob("*/daily_bars.parquet"))[-5:]
+    daily = pd.concat([pd.read_parquet(path, columns=["symbol", "trade_date", "low", "high", "close", "volume", "amount"]) for path in days])
+    daily, rows, failed, in_a_row = daily[daily["symbol"].str.fullmatch(A_SHARE) & daily["volume"].gt(0)], [], [], 0
+    for name in sorted(daily["symbol"].unique()):
+        path, code = out / name[-2:] / f"{name[:6]}.json.gz", name[-2:].lower() + name[:6]
+        if not path.exists():
+            answer = client.get_json(LIVE, params={"code": code})
+            held = ((answer.payload or {}).get("data") or {}).get(code) or {}
+            if not held.get("data"):
+                print(name, answer.error or "no session in the answer", flush=True)
+                failed, in_a_row = [*failed, name], in_a_row + 1
+                if in_a_row == MAX_FAILURES:
+                    break
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            text = json.dumps({"retrieved_at": answer.retrieved_at, "source_endpoint": LIVE, **held}, ensure_ascii=False)
+            path.with_suffix(".part").write_bytes(gzip.compress(text.encode(), mtime=0))
+            path.with_suffix(".part").replace(path)
+        in_a_row = 0
+        bars = minute_bars.live_bars(json.loads(gzip.decompress(path.read_bytes()))["data"])
+        if len(bars):
+            rows.append(minute_bars.stock_days(bars)[0].assign(symbol=name))
+    if failed:
+        print(f"{len(failed)} stocks without an answer: run it again")
+        return 1
+    rows = pd.concat(rows, ignore_index=True)
+    rows["quality_status"] = minute_bars.compare(rows, daily)
+    held = daily.merge(rows[["symbol", "trade_date", "quality_status"]], how="left", on=["symbol", "trade_date"])
+    covered = held["quality_status"].eq("OK").groupby(held["trade_date"]).mean()
+    report = {"passed": bool((covered >= MIN_COVERED).all()), "covered": {f"{day:%Y-%m-%d}": round(share, 4) for day, share in covered.items()},
+              "others": held.loc[held["quality_status"].ne("OK"), ["symbol", "trade_date", "quality_status"]].fillna("absent").astype(str).values.tolist()}
+    (out / "checks.json").write_text(json.dumps(report, indent=1))
+    print(json.dumps({**report, "others": len(report["others"])}))
+    return 0 if report["passed"] else 4
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["fetch", "build", "check"])
+    parser.add_argument("command", choices=["fetch", "build", "check", "capture"])
     parser.add_argument("--raw", type=Path, default=RAW)
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, default=OUT)
@@ -198,7 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     if options.command == "check":
         return check(options.data, options.out, options.start, options.end)
     if not options.allow_network:
-        parser.error("fetch uses the network: add --allow-network")
+        parser.error(f"{options.command} uses the network: add --allow-network")
+    if options.command == "capture":
+        return capture(options.data, options.raw.parent / "live" / time.strftime("%Y-%m-%d"), HttpClient())
     return fetch(options.raw, options.workers)
 
 

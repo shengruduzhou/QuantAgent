@@ -1,6 +1,7 @@
 """Minute bars: the statistics of a session by hand, sessions that do not count, and a table that is checked against the panel."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -23,16 +24,13 @@ def _bars(day="2024-03-01", seed=0, quiet=()):
     volume = g.integers(1, 90, 241) * 100.0
     for i in quiet:
         volume[i], close[i] = 0.0, close[i - 1] if i else 7.77                      # yesterday's price where the auction had no trade
-    b = pd.DataFrame({"timestamp": pd.Timestamp(day) + pd.to_timedelta(LABELS, unit="min"), "open": close, "close": close,
-                      "volume": volume, "turnover": volume * close})
-    first = int(np.flatnonzero(volume)[0])
-    b.loc[first, "open"] = close[first] + 0.05
-    return b
+    return pd.DataFrame({"timestamp": pd.Timestamp(day) + pd.to_timedelta(LABELS, unit="min"), "close": close,
+                         "volume": volume, "turnover": volume * close})
 
 
 def _by_hand(b):
     """The definitions once more, minute by minute."""
-    start = next(row.open for row in b.itertuples() if row.volume > 0)
+    start = next(row.close for row in b.itertuples() if row.volume > 0)
     price = []
     for row in b.itertuples():
         price.append(row.close if row.volume > 0 else price[-1] if price else start)
@@ -78,7 +76,7 @@ def test_the_statistics_of_a_session_by_hand(quiet) -> None:
 
 
 def test_a_session_whose_price_never_moves_has_no_shape() -> None:
-    b = _bars().assign(open=10.0, close=10.0)
+    b = _bars().assign(close=10.0)
     row = M.stock_days(b)[0].iloc[0]
     missing = {name for name in M.STATISTICS if name in row and pd.isna(row[name])}
     assert missing == {"downside_share", "intraday_skew", "intraday_kurt", "path_efficiency", "return_autocorr", "price_volume_corr", "move_volume_corr"}
@@ -100,7 +98,7 @@ def test_a_day_depends_on_its_own_bars_and_a_halted_day_is_left_out() -> None:
     (lambda b: pd.concat([b, b.iloc[[240]].assign(timestamp=pd.Timestamp("2024-03-01 15:01"))]), False),
     (lambda b: pd.concat([b, b.iloc[[240]].assign(timestamp=pd.Timestamp("2024-03-01 12:00"))]), False),
     (lambda b: b.assign(volume=b["volume"].where(b.index != 9, -100.0)), False), (lambda b: b.assign(turnover=b["turnover"].where(b.index != 9, -1.0)), False),
-    (lambda b: b.assign(close=b["close"].where(b.index != 9, 0.0)), False), (lambda b: b.assign(open=b["open"].where(b.index != 9, np.nan)), True)])
+    (lambda b: b.assign(close=b["close"].where(b.index != 9, 0.0)), False), (lambda b: b.assign(close=b["close"].where(b.index != 9, np.nan)), False)])
 def test_a_session_counts_only_when_it_is_whole(broken, whole) -> None:
     assert M.stock_days(broken(_bars()))[0]["complete"].tolist() == [whole]
 
@@ -182,6 +180,67 @@ def test_the_table_is_built_from_the_a_shares_and_checked_against_the_panel(scri
     assert script.main(["check", *options]) == 4
     with pytest.raises(FileExistsError):
         script.main(["build", *options])
+
+
+def _tencent(bars, lots):
+    """The answer for one session: running totals, 11:30 once more at 13:00, trading at the closing price after 15:00."""
+    unit, total = 100 if lots else 1, bars[["volume", "turnover"]].cumsum()
+    lines = [f"{at:%H%M} {close:.2f} {volume / unit:.0f} {turnover:.2f}" for at, close, volume, turnover in
+             zip(bars["timestamp"], bars["close"], total["volume"], total["turnover"], strict=True)]
+    lines.insert(121, "1300" + lines[120][4:])
+    price, volume, turnover = bars["close"].iloc[-1], *total.iloc[-1]
+    return {"date": f"{bars['timestamp'].iloc[0]:%Y%m%d}", "data": [*lines, f"1505 {price:.2f} {volume / unit + 7:.0f} {turnover + 7 * unit * price:.2f}"], "prec": "20.00"}
+
+
+@pytest.mark.parametrize("lots", [True, False])
+def test_the_live_answer_gives_the_same_bars(lots) -> None:
+    days = [_bars("2024-03-01", 1, quiet=(5, 6)), _bars("2024-03-04", 2)]
+    found = M.live_bars([_tencent(b, lots) for b in days] + [{"date": "20240305", "data": []}, {"date": "20240306", "data": ["0930 9.50 0 0.00"]}])
+    pd.testing.assert_frame_equal(found, pd.concat(days, ignore_index=True), check_dtype=False, rtol=1e-6)
+    assert M.live_bars([]).empty and M.stock_days(found)[0]["complete"].all()
+    odd = _tencent(days[0], lots)
+    odd["data"] = [" ".join([*line.split()[:3], f"{float(line.split()[3]) * 10:.2f}"]) for line in odd["data"]]
+    with pytest.raises(ValueError, match="20240301.*unit of the volume"):
+        M.live_bars([odd])
+
+
+def test_the_capture_keeps_every_answer_and_compares_it_with_the_closing_prices(script, tmp_path) -> None:
+    from quantagent.data.ashare.http import FetchOutcome
+    names, asked, silent = [f"60000{i}.SH" for i in range(8)], [], set()
+    bars = {name: [_bars(day, 10 * i + j) for j, day in enumerate(("2024-03-01", "2024-03-04"))] for i, name in enumerate(names)}
+    for j, day in enumerate(("2024-03-01", "2024-03-04")):
+        rows = [{"symbol": name, "trade_date": pd.Timestamp(day), "low": b["close"].min(), "high": b["close"].max(), "close": b["close"].iloc[-1],
+                 "volume": b["volume"].sum(), "amount": b["turnover"].sum()} for name, both in bars.items() for b in [both[j]]]
+        rows += [{**rows[0], "symbol": "920001.BJ"}, {**rows[0], "symbol": "600009.SH", "volume": 0.0}]           # not asked for
+        folder = tmp_path / "u0/eod_snapshots/published" / day
+        folder.mkdir(parents=True)
+        pd.DataFrame(rows).to_parquet(folder / "daily_bars.parquet")
+
+    class Client:
+        def get_json(self, url, params):
+            asked.append(params["code"])
+            name = f"{params['code'][2:]}.SH"
+            if name in silent:
+                return FetchOutcome(False, url, "RATE_LIMITED", 501, error="HTTP 501")
+            return FetchOutcome(True, url, "OK", 200, payload={"data": {params["code"]: {"data": [_tencent(b, True) for b in bars[name]]}}})
+    out = tmp_path / "live"
+    silent |= set(names[2:])
+    assert script.capture(tmp_path, out, Client()) == 1 and len(asked) == 2 + script.MAX_FAILURES                  # it does not go on asking
+    silent.clear()
+    silent.add(names[7])
+    assert script.capture(tmp_path, out, Client()) == 1 and asked[7:] == [f"sh{name[:6]}" for name in names[2:]]
+    assert not (out / "checks.json").exists() and not list(out.rglob("*.part"))
+    silent.clear()
+    assert script.capture(tmp_path, out, Client()) == 0 and asked[13:] == ["sh600007"]
+    kept = json.loads(gzip.decompress((out / "SH/600003.json.gz").read_bytes()))
+    assert kept["data"] == [_tencent(b, True) for b in bars["600003.SH"]] and kept["retrieved_at"] and kept["source_endpoint"].startswith("https://")
+    assert json.loads((out / "checks.json").read_text()) == {"passed": True, "covered": {"2024-03-01": 1.0, "2024-03-04": 1.0}, "others": []}
+    wrong = pd.read_parquet(folder / "daily_bars.parquet")
+    wrong.loc[0, "volume"] *= 2
+    wrong.to_parquet(folder / "daily_bars.parquet")
+    (out / "SH/600001.json.gz").write_bytes(gzip.compress(json.dumps({"data": [_tencent(bars["600001.SH"][0], True)]}).encode()))
+    assert script.capture(tmp_path, out, Client()) == 4 and len(asked) == 14
+    assert json.loads((out / "checks.json").read_text())["others"] == [["600000.SH", "2024-03-04", "OTHER_VOLUME"], ["600001.SH", "2024-03-04", "absent"]]
 
 
 def test_a_quarantined_range_is_not_built(script, tmp_path) -> None:
