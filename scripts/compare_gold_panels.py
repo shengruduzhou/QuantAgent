@@ -131,7 +131,11 @@ def chain(bars: pd.DataFrame, inputs: builder.Inputs, report: Report) -> pd.Data
             report.add(f"stage {name}: rows of the dataset", now[changed], np.where(now["kept"][changed], "in", "out"))
         before = now
     last = now.join(first.drop(columns=KEYS), rsuffix="_old")
-    last["prev_close"] = masked.groupby("symbol", sort=False)["close"].shift(1)
+    by_stock = masked.groupby("symbol", sort=False)
+    last["adjust_factor"] = masked["adjust_factor"]
+    last["close"] = masked["close"] / masked["adjust_factor"]
+    last["reference"] = by_stock["close"].shift(1) / masked["adjust_factor"]
+    last["ex_date"] = by_stock["adjust_factor"].shift(1).notna() & masked["adjust_factor"].ne(by_stock["adjust_factor"].shift(1))
     last["sessions_since_listing"] = masked["sessions_since_listing"]
     return last
 
@@ -157,15 +161,22 @@ def explain_states(rows: pd.DataFrame, errata: set, report: Report) -> None:
     traded = rows["mask_no_trade"].eq(FALSE)
     changed = rows["mask_is_st"].ne(rows["mask_is_st_old"]) & traded
     report.add("T1-T3 ST of traded rows", rows[changed], rows["mask_is_st_old"][changed] + " to " + rows["mask_is_st"][changed])
+    move, tick = (rows["close"] / rows["reference"] - 1).abs(), 0.0151 / rows["reference"]
+    near_limit = np.logical_or.reduce([(move - band).abs() <= tick for band in (0.05, 0.10, 0.20)])
+    beyond = move > np.where(rows["mask_is_st"].eq(TRUE), 0.05, 0.10)
     for side in ("mask_limit_up", "mask_limit_down"):
         report.add(f"T4 {side} of traded rows, old", rows[traded], rows[f"{side}_old"][traded])
         report.add(f"T4 {side} of traded rows, new", rows[traded], rows[side][traded])
         open_ = traded & rows[side].eq(UNKNOWN) & rows["mask_is_st"].ne(UNKNOWN) & ~rows["symbol"].str.endswith(".BJ")
         on_errata = pd.Series([k in errata for k in zip(rows["symbol"], rows["trade_date"])], index=rows.index, dtype=bool)
-        reason = np.select([rows["prev_close"].isna(), on_errata], ["no previous close", "wrong ex-date"], "other")
+        reason = np.select(
+            [rows["reference"].isna(), on_errata, rows["sessions_since_listing"].isna(), rows["ex_date"] & near_limit, beyond],
+            ["no previous close", "wrong ex-date", "days since listing not known", "one tick from the limit on an ex-date",
+             "close beyond every limit"], "NO REASON")
         report.add(f"T4 {side} still unknown", rows[open_], reason[open_])
-        other = open_ & (reason == "other")
-        report.name(f"T4 {side} still unknown, other", rows.loc[other, [*KEYS, "mask_is_st", "sessions_since_listing"]])
+        other = open_ & ~np.isin(reason, ["no previous close", "wrong ex-date"])
+        report.name(f"T4 {side} still unknown, listed", rows.assign(reason=reason).loc[
+            other, [*KEYS, "mask_is_st", "close", "reference", "reason"]])
 
 
 def compare_execution(old: pd.DataFrame, new: pd.DataFrame, rows: pd.DataFrame, report: Report) -> None:
@@ -184,7 +195,9 @@ def compare_execution(old: pd.DataFrame, new: pd.DataFrame, rows: pd.DataFrame, 
             differ &= ~filled.to_numpy()
         report.add("P columns that differ", both[differ], column)
     for name, frame, suffix in (("old", old, "_old"), ("new", new, "")):
-        there = rows.merge(frame[[*KEYS, "st_status", "limit_up_status", "limit_down_status"]], on=KEYS)
+        # A bar without a trade says NOT_TRADED in the file; there is no limit to compare.
+        there = rows[rows["mask_no_trade"].eq(FALSE)].merge(
+            frame[[*KEYS, "st_status", "limit_up_status", "limit_down_status"]], on=KEYS)
         report.add(f"chain against the {name} execution panel", there, "rows compared")
         for column, mask in (("st_status", "mask_is_st"), ("limit_up_status", "mask_limit_up"), ("limit_down_status", "mask_limit_down")):
             differ = there[column].ne(there[f"{mask}{suffix}"])
@@ -226,7 +239,7 @@ def outside_band(execution: pd.DataFrame, calendar: pd.DatetimeIndex, exceptions
     by_stock = rows.groupby("symbol", sort=False)
     place = pd.Series(calendar.get_indexer(rows["trade_date"]), index=rows.index)
     before = by_stock["close"].shift(1)
-    valid = (place - place.groupby(rows["symbol"], sort=False).shift(1) == 1) & rows["ca_basis"].isna() & (
+    valid = (place - place.groupby(rows["symbol"], sort=False).shift(1) == 1) & rows["ca_basis"].fillna("").eq("") & (
         rows["adjust_factor"] == by_stock["adjust_factor"].shift(1)) & rows["trade_date"].lt(ST_BAND_TEN_PERCENT)
     up, down = np.floor(before * 105 + 0.5 + 1e-7) / 100, np.floor(before * 95 + 0.5 + 1e-7) / 100
     beyond = (rows["high"] > up + 1e-6) | (rows["low"] < down - 1e-6)
@@ -259,10 +272,8 @@ def versions(u0: Path, old: Path, new: Path, start: str) -> dict:
         assert rows[KEYS].equals(source[KEYS])
         filled = source["amount_source"].ne("") & source["amount_source"].ne(source["serving_provider"])
         new_execution = read(new, "execution_panel", symbols)
-        factor = rows[KEYS].merge(new_execution[[*KEYS, "adjust_factor"]], on=KEYS, how="left")["adjust_factor"]
-        before = factor.groupby(rows["symbol"], sort=False).shift(1)
         rows["near_filled_turnover"] = within(filled, rows["symbol"], 20)
-        rows["near_factor_change"] = within(before.notna() & factor.ne(before), rows["symbol"], 20)
+        rows["near_factor_change"] = within(rows["ex_date"], rows["symbol"], 20)
         explain_rows(rows, report)
         explain_states(rows, errata, report)
         shanghai = rows[rows["symbol"].str.endswith(".SH")]
@@ -278,6 +289,11 @@ def versions(u0: Path, old: Path, new: Path, start: str) -> dict:
         outside_band(new_execution, calendar, inputs.limit_exceptions, main_board, report)
         report.add("U rows of the dataset, old", old_dataset, "rows")
         report.add("U rows of the dataset, new", new_dataset, "rows")
+    stocks = set(bars["symbol"].unique())
+    for name in ("execution_panel", "dataset"):
+        gone = ds.dataset(old / f"{name}.parquet").to_table(columns=KEYS, filter=~pc.field("symbol").isin(sorted(stocks))).to_pandas()
+        b_share = gone["symbol"].str.match(r"^(900|200)")
+        report.add(f"P stocks of the old {name} only", gone, np.where(b_share, "B share", "OTHER"))
     return report.tables()
 
 

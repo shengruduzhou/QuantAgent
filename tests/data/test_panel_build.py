@@ -219,6 +219,9 @@ def test_the_comparison_finds_each_rule_and_nothing_else(built, store):
         assert not name.startswith(("P columns", "F1", "L ", "W ", "T2")), name
     for name in ("execution panel", "dataset"):
         assert set(tables["counts"][f"chain against the new {name}"]) == {"rows compared"}
+    # The falling stock loses exactly 5 % a day; its made-up prices are not in whole cents.
+    assert (_total(tables, "C1 ST rows", "rows"), _total(tables, "C1 ST rows", "outside 5 %")) == (10, 5)
+    assert not any("NO REASON" in table for table in tables["counts"].values())
     st = tables["counts"]["stage 2 Shanghai ST: mask_is_st"]
     assert set(st) == {"UNKNOWN to TRUE", "UNKNOWN to FALSE"} and set(st["UNKNOWN to TRUE"]) == {"SH"}
     # Of the two ex-dates with a wrong factor one was unknown before: its close lies beyond every limit.
@@ -233,6 +236,8 @@ def test_the_comparison_reports_a_changed_price_and_a_label_that_should_not_be_t
         frame = _read(built, file)
         if file == "execution_panel":
             frame.loc[10, "close"] += 0.01
+            st = frame.index[frame["is_st"] & (frame["volume"] > 0)]
+            frame.loc[st, "low"] *= 0.98
         else:
             late = frame.index[frame["label_withheld"]][-1]
             early = frame.index[frame["forward_return_1d"].notna()][5]
@@ -242,6 +247,8 @@ def test_the_comparison_reports_a_changed_price_and_a_label_that_should_not_be_t
         frame.to_parquet(tmp_path / f"{file}.parquet", index=False)
     tables = _compare(store, built, tmp_path)
     assert _total(tables, "P columns that differ", "close") == 1
+    assert _total(tables, "P columns that differ", "low") == 10
+    assert _total(tables, "C1 ST rows", "outside 5 %") == 10
     assert _total(tables, "W labels after the last exit") == 1
     assert _total(tables, "L labels that differ") == 1
     assert _total(tables, "F1 features that differ elsewhere", "ret_5d") == 1
