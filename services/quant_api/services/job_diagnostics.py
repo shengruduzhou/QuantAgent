@@ -165,6 +165,9 @@ UNCLASSIFIED = FailureRule(
     patterns=(),
 )
 
+#: The causes `diagnose` finds in a log.
+LOG_CODES = frozenset({UNCLASSIFIED.code, *(rule.code for rule in FAILURE_RULES)})
+
 _TRACEBACK_FINAL = re.compile(r"^(?P<type>[A-Za-z_][\w.]*(?:Error|Exception|Interrupt)):\s*(?P<message>.*)$")
 _RICH_FINAL = re.compile(r"^(?P<type>[A-Za-z_][\w.]*(?:Error|Exception)):\s*(?P<message>.+)$")
 
@@ -297,4 +300,4 @@ def diagnose(
     )
 
 
-__all__ = ["JobFailure", "diagnose", "extract_exception", "FAILURE_RULES"]
+__all__ = ["JobFailure", "diagnose", "extract_exception", "FAILURE_RULES", "LOG_CODES"]

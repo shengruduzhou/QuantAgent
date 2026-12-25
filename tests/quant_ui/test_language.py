@@ -126,6 +126,13 @@ def test_what_a_page_sends_back_is_never_translated(book):
     assert json.loads(translate_json(json.dumps(document).encode())) == document | {"label": "Prices"}
 
 
+def test_no_text_of_ours_stands_in_a_field_that_is_never_translated():
+    """The English paper account listed its limits as 单只股票 and 回撤熔断: the field was called name."""
+    from services.quant_api.adapters.risk import venue_rules
+
+    assert _strings(json.loads(translate_json(json.dumps(venue_rules()).encode()))) == []
+
+
 @pytest.mark.parametrize("path", ["/api/jobs/job_1/logs", "/api/system/runtime-index/abc/preview", "/api/feedback", "/api/factors/ret_5d/reviews"])
 def test_what_a_file_or_a_person_says_is_shown_as_it_was_written(book, path):
     from fastapi import FastAPI

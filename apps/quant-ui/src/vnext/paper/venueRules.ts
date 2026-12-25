@@ -6,7 +6,7 @@ import { t } from "../../i18n";
 /** One limit of the paper venue, as `/api/risk/rules` lists it. */
 export interface VenueRule {
   id: string;
-  name: string;
+  label: string;
   description: string;
   /** The code default; the running account's own limit wins over it. */
   threshold: number | null;

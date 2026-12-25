@@ -9,8 +9,8 @@ import { PaperAccountPage } from "./PaperAccountPage";
 import type { VenueRule } from "./venueRules";
 
 const RULES: VenueRule[] = [
-  { id: "max_drawdown", name: "回撤熔断", description: "", threshold: 0.2, unit: "fraction" },
-  { id: "max_order_notional", name: "单笔金额", description: "", threshold: 200_000, unit: "cny" },
+  { id: "max_drawdown", label: "回撤熔断", description: "", threshold: 0.2, unit: "fraction" },
+  { id: "max_order_notional", label: "单笔金额", description: "", threshold: 200_000, unit: "cny" },
 ];
 const NEVER_RUN = { journal: { state: "unavailable", path: "runtime/paper/execution_journal.jsonl", recordCount: 0, unresolvedCount: 0 } };
 

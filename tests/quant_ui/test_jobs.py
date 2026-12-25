@@ -211,6 +211,19 @@ def test_a_job_that_has_not_ended_cannot_be_deleted(manager, status) -> None:
     assert file.exists() and manager.get(job)
 
 
+def test_an_old_failure_speaks_the_words_of_todays_rules(manager) -> None:
+    """A job of August kept its title of that day, for which the English pages have no words any more."""
+    def shown(code: str, log: list[str]) -> str:
+        manager._jobs["job_old"] = JobRecord(
+            id="job_old", type="strategy-pipeline", status="failed", commandId="run-full-real-training-v7", createdAt="2026-08-01T00:00:00+00:00",
+            failure={"code": code, "title": "旧的说法", "remediation": "旧的说法", "logTail": log, "exitCode": 1})
+        return manager.get("job_old")["failure"]["title"]
+
+    lost_module = ["ModuleNotFoundError: No module named 'lightgbm'"]
+    assert [shown(code, lost_module) for code in ("dependency_missing", "unclassified")] == ["缺少一个 Python 模块"] * 2
+    assert shown("dependency_missing", []) == "旧的说法", "a cause known then is not lost with its log"
+
+
 def test_recorded_quotes_are_shared_and_outlive_their_job(manager) -> None:
     job = manager.submit("data", "record-tickflow-quotes", {"symbols": "000001.SZ", "allow_network": True})["id"]
     snapshot = _write(manager, "runtime/data/v7/silver/tick_snapshots/2026-12-24/093000.parquet", "quotes")

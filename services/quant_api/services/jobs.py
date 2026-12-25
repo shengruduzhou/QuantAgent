@@ -34,7 +34,7 @@ from services.quant_api.config import (
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer.previews import tail_lines
 from services.quant_api.services.connections import holds_secret
-from services.quant_api.services.job_diagnostics import UNCLASSIFIED, JobFailure, diagnose
+from services.quant_api.services.job_diagnostics import LOG_CODES, UNCLASSIFIED, JobFailure, diagnose
 from services.quant_api.services.process_supervisor import (
     process_is_alive,
     process_start_ticks,
@@ -1657,8 +1657,11 @@ class JobManager:
             data.pop(private)
         data["terminal"] = record.status in TERMINAL_STATUSES
         data["elapsedSeconds"] = _elapsed_seconds(record)
-        if record.failure and record.failure.get("code") == UNCLASSIFIED.code:  # a rule written since may know it
-            data["failure"] = diagnose(record.failure.get("logTail") or [], exit_code=record.failure.get("exitCode")).to_dict()
+        if record.failure and record.failure.get("code") in LOG_CODES:
+            # In the words of today's rules, and a rule written since may know the cause; one known then is not lost.
+            read = diagnose(record.failure.get("logTail") or [], exit_code=record.failure.get("exitCode"))
+            if read.code != UNCLASSIFIED.code or record.failure["code"] == UNCLASSIFIED.code:
+                data["failure"] = read.to_dict()
         # A first answer for the buttons. Asking for either compares the files.
         with self._lock:
             latest = not any(_chain(job) == _chain(record) and job.attempt > record.attempt for job in self._jobs.values())
