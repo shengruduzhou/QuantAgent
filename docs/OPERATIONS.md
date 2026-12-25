@@ -61,7 +61,7 @@
 | `blinding` | 固定声明 |
 
 工作台的“等你决定”和“研究问题”读 `configs/register.json`：提出问题、得到答复、登记预注册或得出裁决时，在同一次提交里更新它。
-测试要求每个预注册文件都有一行；盲测的偏离直接读 EXPERIMENT_LEDGER。
+测试要求每个预注册文件都有一行，EXPERIMENT_LEDGER 里每条盲测偏离（D-F…）在 `deviations` 里都有一句大白话。
 
 检查 `id`：`ledger_chain`、`daily_run_recent`、`daily_run`、`candidate_S1` / `candidate_S2` /
 `candidate_S3`（最近一次运行没有逐候选记录时改为一条 `orders`）、`panel_freshness`、
