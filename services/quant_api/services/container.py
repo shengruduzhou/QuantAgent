@@ -107,7 +107,7 @@ class ServiceContainer:
             governance=GovernanceService(resolved, market_day, operations.runs),
             council=CouncilService(resolved, fusion),
             operations=operations,
-            register=RegisterService(resolved),
+            register=RegisterService(resolved, backtests),
             schedule=ScheduleService(resolved),
             market_day=market_day,
             feedback=FeedbackService(resolved.runtime_root),

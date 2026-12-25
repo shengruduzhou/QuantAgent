@@ -152,16 +152,25 @@ describe("landing page", () => {
       "/operations/health": operationsHealth(),
       "/backtests": [
         { id: "a", name: "retrain", totalReturn: 0.3652, ...withdrawn },
-        { id: "b", standing: "failed", standingReasons: ["研究裁决为未通过"], preregistration: { experiment: "E1", verdict: "FAIL", inconclusive: true, criteria: [{ id: "years", label: "四年为正", passed: false, measured: null }, { id: "excess", label: "超额下限高于 0", passed: false, measured: "超额年化 +1.00 个百分点，95% 区间 -10.00 到 +10.00" }], sourcePath: "runtime/research/e1/verdict.json" } },
+        { id: "b", standing: "failed", standingReasons: ["没有达到预先登记的标准"] },
+        { id: "c", isReference: true, standing: "control", standingReasons: ["实验的对照组合"] },
       ],
       "/models": [{ id: "m", ...withdrawn }],
     });
     const region = await screen.findByRole("region", { name: "研究结论" });
     await waitFor(() => expect(region).toHaveTextContent("没有策略通过预先登记的检验"));
-    expect(region).toHaveTextContent("E1未通过，数据无法判定有没有超额。超额年化 +1.00 个百分点，95% 区间 -10.00 到 +10.00。");
-    expect(within(region).getByRole("row", { name: /回测 0 0 1 1/ })).toBeInTheDocument();
+    expect(within(region).getByRole("row", { name: "回测 不含 1 个对照组 0 0 1 1" })).toBeInTheDocument(); // the control is left out aloud
     expect(document.body).not.toHaveTextContent("36.52");
   });
+});
+
+test("the measured excess says that it proves nothing, and leads to its backtest", async () => {
+  const excess = { point: 2.26, low: -6.9, high: 10.63 };
+  serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
+  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
+  expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
+  expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
 });
 
 test("only failures of the last week count as this morning's work", () => {

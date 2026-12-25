@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from services.quant_api.config import ApiSettings
 from services.quant_api.services.register import LEDGER, REGISTER, RegisterService
 
 ROOT = Path(__file__).resolve().parents[2]
+NO_BACKTESTS = SimpleNamespace(list=lambda: [])
 STATUSES = {"preparing", "registered", "running", "passed", "failed", "inconclusive", "blocked"}
 
 
@@ -18,7 +20,7 @@ STATUSES = {"preparing", "registered", "running", "passed", "failed", "inconclus
 def real(tmp_path: Path) -> dict:
     """The register as shipped, read the way the page reads it."""
     return RegisterService(ApiSettings(project_root=ROOT, runtime_root=tmp_path, cache_root=tmp_path / "cache",
-                                       jobs_root=tmp_path / "jobs")).view()
+                                       jobs_root=tmp_path / "jobs"), NO_BACKTESTS).view()
 
 
 def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> None:
@@ -26,7 +28,7 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     on_file = {str(path.relative_to(ROOT)) for path in (ROOT / "docs/research/preregistrations").glob("*.md")}
     assert sorted(listed) == sorted(on_file)
     for row in real["questions"]:
-        assert set(row) - {"excess"} == {"id", "kind", "question", "status", "result", "registration"}
+        assert set(row) - {"excess"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
         if "excess" in row:  # the chart shows the numbers that the sentence states
@@ -60,12 +62,12 @@ def test_a_deviation_without_plain_words_is_still_shown(quant_ui_settings) -> No
     path = quant_ui_settings.project_root / LEDGER
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("- **D-F10 新的偏离（刚刚登记）**：正文\n", encoding="utf-8")
-    assert RegisterService(quant_ui_settings).view()["deviations"] == [{"id": "D-F10", "title": "新的偏离", "note": "刚刚登记"}]
+    assert RegisterService(quant_ui_settings, NO_BACKTESTS).view()["deviations"] == [{"id": "D-F10", "title": "新的偏离", "note": "刚刚登记"}]
 
 
 def test_what_cannot_be_read_is_unknown_and_not_empty(quant_ui_settings) -> None:
     unknown = {"goal": None, "decisions": None, "questions": None, "deviations": None}
-    service = RegisterService(quant_ui_settings)
+    service = RegisterService(quant_ui_settings, NO_BACKTESTS)
     assert {key: service.view()[key] for key in unknown} == unknown
     for name, text in ((REGISTER, "{"), (LEDGER, "no deviation here")):
         path = quant_ui_settings.project_root / name
@@ -74,3 +76,13 @@ def test_what_cannot_be_read_is_unknown_and_not_empty(quant_ui_settings) -> None
     assert {key: service.view()[key] for key in unknown} == unknown
     (quant_ui_settings.project_root / REGISTER).write_text(json.dumps({"decisions": []}), encoding="utf-8")
     assert service.view()["decisions"] == {"open": [], "answered": []}
+
+
+def test_a_question_leads_to_the_newest_backtest_that_answered_it(quant_ui_settings) -> None:
+    path = quant_ui_settings.project_root / REGISTER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"questions": [{"id": "E1"}, {"id": "E2"}]}), encoding="utf-8")
+    judged = [{"id": "new", "preregistration": {"experiment": "E1"}}, {"id": "old", "preregistration": {"experiment": "E1"}},
+              {"id": "other", "preregistration": None}]  # newest first, as the adapter lists them
+    questions = RegisterService(quant_ui_settings, SimpleNamespace(list=lambda: judged)).view()["questions"]
+    assert {row["id"]: row["backtestId"] for row in questions} == {"E1": "new", "E2": None}

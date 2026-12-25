@@ -16,6 +16,8 @@ export interface ResearchQuestion {
   /** Percentage points per year over the benchmark, with the 95% interval, where a run measured it. */
   excess?: { point: number; low: number; high: number };
   registration: string | null;
+  /** The newest backtest on this machine that a verdict of this question judged. */
+  backtestId: string | null;
 }
 
 export interface Deviation { id: string; title: string; note: string }

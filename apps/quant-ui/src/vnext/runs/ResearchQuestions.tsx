@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useRegister, type QuestionStatus } from "../../api/register";
 import type { Tone } from "../operations/labels";
 import { INCONCLUSIVE } from "../research/standing";
@@ -27,7 +28,7 @@ export function ResearchQuestions(): JSX.Element {
           <tbody>
             {questions.map((item) => (
               <tr key={item.id}>
-                <td><strong>{item.question}</strong><small>{t("{0}，{1}", item.kind === "edge" ? t("收益") : t("工程"), item.id)}</small></td>
+                <td><strong>{item.backtestId ? <Link to={`/backtests?run=${item.backtestId}`}>{item.question}</Link> : item.question}</strong><small>{item.kind === "edge" ? t("收益") : t("工程")} <code>{item.id}</code></small></td>
                 <td><span className="atlas-chip" data-tone={QUESTION[item.status].tone}>{QUESTION[item.status].label}</span></td>
                 <td>{item.result ?? t("还没有结果")}{item.registration ? <small><code>{item.registration}</code></small> : null}</td>
               </tr>

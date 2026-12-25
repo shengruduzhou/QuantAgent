@@ -21,6 +21,10 @@ WITHDRAWN = "withdrawn"
 FAILED = "failed"
 PASSED = "passed"
 UNVERIFIED = "unverified"
+CONTROL = "control"
+
+#: Kept by hand with the work it describes: every registered question and its answer.
+REGISTER = Path("configs/register.json")
 
 REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
@@ -89,11 +93,13 @@ def standing(
     quarantine_overlap: list[str] | None = None,
     config: Mapping[str, Any] | None = None,
     verdict: str | None = None,
+    control: bool = False,
 ) -> dict[str, Any]:
     """Classify a result as withdrawn, failed, passed or unverified, with reasons.
 
     ``timing_canonical`` is None where no execution clock applies. A withdrawal
     always outranks a verdict: a pass obtained on invalid data is not a pass.
+    ``control`` is the comparison book of an experiment: no verdict is open on it.
     """
     reasons: list[str] = []
     if any(part.startswith("_invalid") for part in directory.parts):
@@ -109,6 +115,8 @@ def standing(
         if rejected:
             reasons.append("当时的裁决也是未通过")
         return {"standing": WITHDRAWN, "standingReasons": reasons}
+    if control:
+        return {"standing": CONTROL, "standingReasons": ["实验的对照组合，不是策略：裁决拿策略跟它比"]}
     if rejected:
         return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
     if verdict == "BLOCKED":
@@ -116,6 +124,12 @@ def standing(
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
+
+
+def registered_question(project_root: Path, experiment: str) -> str | None:
+    """What an experiment asked, in the plain words of the register."""
+    questions = (read_json(project_root / REGISTER, None) or {}).get("questions") or []
+    return next((row["question"] for row in questions if row["id"] == experiment), None)
 
 
 def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
@@ -139,9 +153,19 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "verdict": str(payload["verdict"]),
             "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
+            "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0")),
             "path": path,
         }
     return None
+
+
+def _excess(item: dict[str, Any] | None) -> dict[str, float] | None:
+    """Yearly return over the control in percentage points, with its 95% interval."""
+    try:
+        low, high = item["ci95"]
+        return {name: round(value * 100, 4) for name, value in (("point", item["point"]), ("low", low), ("high", high))}
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _spans_zero(interval: object) -> bool:

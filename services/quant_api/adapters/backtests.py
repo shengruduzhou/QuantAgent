@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from services.quant_api.adapters.securities import SecurityDirectory
-from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, standing
+from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered_question, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     page_slice,
@@ -114,7 +114,7 @@ class BacktestAdapter:
         self._runs_lock = threading.Lock()
 
     def list(self) -> list[dict[str, Any]]:
-        """Every directory holding a net-value series or an order blotter, newest first.
+        """Every directory holding a net-value series or an order blotter, newest first, a strategy before its control.
 
         The strict engine writes ``metrics.json``; older research scripts wrote
         ``summary.json``. A directory with both is described by its metrics.
@@ -143,7 +143,7 @@ class BacktestAdapter:
             rows.append(self._record(backtest_id, artifact, path, relative, has))
         with self._runs_lock:
             self._runs = runs
-        return sorted(rows, key=lambda row: row["endDate"] or "", reverse=True)
+        return sorted(rows, key=lambda row: (row["endDate"] or "", not row["isReference"]), reverse=True)
 
     def _record(
         self, backtest_id: str, artifact: dict[str, Any], path: Path, relative: str, has: dict[str, bool],
@@ -163,6 +163,11 @@ class BacktestAdapter:
         # The evaluator's own summary is the only record that says a book is the
         # equal-weight comparison and not a strategy.
         reference = self._nearby_json(directory, "evaluator.json").get("weighting") == "all_eligible_equal"
+        # The verdict is about the strategy; its comparison book passed or failed nothing.
+        verdict = None if reference else preregistered_verdict(directory)
+        if verdict is not None:
+            verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
+        caveats = _evaluation_caveats(metrics, start, end)
         return {
             "id": backtest_id,
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
@@ -181,11 +186,21 @@ class BacktestAdapter:
             "fillCount": _first(metrics, "n_fills"),
             **_cost_and_benchmark(metrics, has_benchmark_nav=_has_benchmark_nav(directory)),
             "path": relative,
+            "title": None if verdict is None else registered_question(self.settings.project_root, verdict["experiment"]),
             "trustClass": _trust_class(artifact, metrics),
             "validationStatus": artifact.get("validationStatus", "unverified"),
             "manifestPath": artifact.get("manifestPath"),
             "capabilities": has,
-            **self._standing(directory, _evaluation_caveats(metrics, start, end), config, reference),
+            **caveats,
+            **standing(
+                directory,
+                timing_canonical=caveats["timingCanonical"],
+                quarantine_overlap=caveats["quarantineOverlap"],
+                config=config,
+                verdict=verdict["verdict"] if verdict else None,
+                control=reference,
+            ),
+            "preregistration": verdict,
         }
 
     def equity(self, backtest_id: str) -> list[dict[str, Any]]:
@@ -313,25 +328,6 @@ class BacktestAdapter:
             if value is not None:
                 result[(row_symbol, str(row.get("sell_date") or "")[:10])].append(value)
         return result
-
-    def _standing(
-        self, directory: Path, caveats: dict[str, Any], config: dict[str, Any], reference: bool,
-    ) -> dict[str, Any]:
-        # The verdict is about the strategy; its comparison book passed or failed nothing.
-        verdict = None if reference else preregistered_verdict(directory)
-        if verdict is not None:
-            verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
-        return {
-            **caveats,
-            **standing(
-                directory,
-                timing_canonical=caveats["timingCanonical"],
-                quarantine_overlap=caveats["quarantineOverlap"],
-                config=config,
-                verdict=verdict["verdict"] if verdict else None,
-            ),
-            "preregistration": verdict,
-        }
 
 
 def _float(value: Any) -> float | None:

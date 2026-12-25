@@ -9,7 +9,7 @@ import pytest
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.models import ModelAdapter
-from services.quant_api.adapters.standing import standing
+from services.quant_api.adapters.standing import REGISTER, standing
 from services.quant_api.config import ApiSettings
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.runtime_indexer import RuntimeIndexer
@@ -74,6 +74,7 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
         ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", False, "DSR 0.32"),
         ("6 个完整年份里至少 4 年跑赢对照", False, "跑赢的年份 3"),
         ("new_rule", True, None)]
+    assert experiment["excess"] == {"point": 2.26, "low": -6.9, "high": 10.63}
     assert rows["old"]["standing"] == "withdrawn"  # no clock stamp
 
 
@@ -92,6 +93,7 @@ def test_a_failure_whose_interval_spans_zero_is_inconclusive(
         "criteria": {"excess": {"pass": passed, "point": 0.02, "ci95": interval}}}))
     row = BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()[0]
     assert row["preregistration"]["inconclusive"] is inconclusive
+    assert row["preregistration"]["excess"] is None  # another rule's number is not called the excess
 
 
 def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(settings: ApiSettings) -> None:
@@ -99,9 +101,15 @@ def test_the_equal_weight_comparison_book_is_not_presented_as_a_strategy(setting
         directory = _backtest(settings, name, execution_timing_semantics=EXECUTION_TIMING_SEMANTICS, top_k=50)
         (directory.parent / "evaluator.json").write_text(json.dumps({"weighting": weighting}))
         (directory.parent / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL"}))
+    register = settings.project_root / REGISTER
+    register.parent.mkdir(parents=True, exist_ok=True)
+    register.write_text(json.dumps({"questions": [{"id": "E1", "question": "能不能跑赢等权组合？"}]}), encoding="utf-8")
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
+    assert list(rows) == ["strategy_run", "control"]
     assert {name: row["isReference"] for name, row in rows.items()} == {"strategy_run": False, "control": True}
-    assert {name: row["standing"] for name, row in rows.items()} == {"strategy_run": "failed", "control": "unverified"}
+    # "unverified" said that a verdict on the comparison book was still open.
+    assert {name: row["standing"] for name, row in rows.items()} == {"strategy_run": "failed", "control": "control"}
+    assert {name: row["title"] for name, row in rows.items()} == {"strategy_run": "能不能跑赢等权组合？", "control": None}
     assert rows["strategy_run"]["namesHeld"] == 50
 
 

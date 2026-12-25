@@ -392,7 +392,8 @@ export interface EventEnvelope {
 }
 
 /** What a persisted result may be used for; decided by the API, never by a page. */
-export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified";
+/** `control`: the comparison book of an experiment; no verdict is open on it. */
+export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified" | "control";
 
 export interface StandingFields {
   standing: ResultStanding;
@@ -405,12 +406,16 @@ export interface Preregistration {
   /** It failed on an interval that contains zero: the data cannot tell. */
   inconclusive: boolean;
   criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
+  /** Percentage points per year over the control, with the 95% interval; null where the verdict has no such rule. */
+  excess: { point: number; low: number; high: number } | null;
   sourcePath: string;
 }
 
 export interface BacktestSummary extends StandingFields {
   id: string;
   name: string;
+  /** The registered question it answers; null for a run nobody registered, and for a control. */
+  title: string | null;
   startDate: string | null;
   endDate: string | null;
   namesHeld: number | null;

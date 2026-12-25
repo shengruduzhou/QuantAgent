@@ -9,11 +9,12 @@ import { BacktestLabPage } from "./BacktestLabPage";
 vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
 
 const CLOCK = "在执行时钟修复之前生成，成交时点有误";
+const QUESTION = "每周选 50 只股票，能不能跑赢等权组合？";
 const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standingReasons: [CLOCK], annualReturn: 0.386 });
-const control = backtest("control", { name: "r0", isReference: true, standing: "failed", standingReasons: ["没有达到预先登记的标准"] });
+const control = backtest("control", { name: "cycle32_e1/run1/r0", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
-  name: "strategy", standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 -6.90 到 +10.63" }] },
+  name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
+  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 -6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -41,7 +42,7 @@ function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi
 }
 
 const list = (): Promise<HTMLElement> => screen.findByRole("table", { name: "回测列表" });
-const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllByRole("button", { pressed: true }).map((button) => button.textContent);
+const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllByRole("button", { pressed: true }).map((button) => button.firstChild!.textContent);
 
 afterEach(() => {
   cleanup();
@@ -51,12 +52,17 @@ afterEach(() => {
 test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {
   open([old, control, strategy]);
   const table = await list();
-  expect(chosen(table)).toEqual(["strategy"]);
+  expect(chosen(table)).toEqual([QUESTION]);
   // A withdrawn result is counted, but its number is not on the page.
   expect(within(table).queryByText("v8.9 融合")).toBeNull();
   expect(screen.queryByText("38.60%")).toBeNull();
   expect(screen.getByRole("button", { name: "显示作废 1" })).toBeInTheDocument();
-  expect(within(table).getByText("等权对照")).toBeInTheDocument();
+  // The control is neither passed nor open, and the row of the strategy shows the control that decides, not the wider benchmark.
+  expect(within(table).getByRole("row", { name: /^对照 可交易股票的等权组合/ })).toHaveTextContent("14.54%——");
+  expect(within(table).getByRole("row", { name: new RegExp(`^未通过，无法判定 ${QUESTION.replace("？", "")}`) })).toHaveTextContent("16.80%14.54%+2.26");
+  expect(table).not.toHaveTextContent("未裁决");
+  expect(table).not.toHaveTextContent("12.00%");
+  expect(within(table).getByText("cycle32_e1/run1/strategy").tagName).toBe("CODE"); // the code comes second
 });
 
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
@@ -65,7 +71,7 @@ test("a withdrawn result shown on request carries its reason and struck-out figu
   fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
   const table = await list();
   // Showing the list does not change the subject.
-  expect(chosen(table)).toEqual(["strategy"]);
+  expect(chosen(table)).toEqual([QUESTION]);
   fireEvent.click(within(table).getByRole("button", { name: "v8.9 融合" }));
 
   expect(screen.getByTestId("location")).toHaveTextContent("?run=old");
@@ -76,7 +82,7 @@ test("a withdrawn result shown on request carries its reason and struck-out figu
 
   // Hiding withdrawn results leaves the withdrawn subject too.
   fireEvent.click(screen.getByRole("button", { name: "隐藏作废 1" }));
-  expect(chosen(await list())).toEqual(["strategy"]);
+  expect(chosen(await list())).toEqual([QUESTION]);
   expect(screen.getByTestId("location")).toBeEmptyDOMElement();
 });
 
@@ -89,7 +95,7 @@ test.each(["?run=old", "?backtestId=old"])("a link to a withdrawn run (%s) opens
 test("a link to a run that no longer exists says so instead of showing another as if it were asked for", async () => {
   open([strategy], "?run=bt_gone");
   await list();
-  expect(screen.getByText(/链接指定的回测 bt_gone 不存在。下面是 strategy。/)).toBeInTheDocument();
+  expect(screen.getByText(`链接指定的回测 bt_gone 不存在。下面是 ${QUESTION}。`)).toBeInTheDocument();
 });
 
 test("when every run is withdrawn, the page has no result to show", async () => {
@@ -141,11 +147,11 @@ test("an unreadable catalogue is an error, not an empty one", async () => {
 });
 
 test("a registered experiment is compared with its own equal-weight control, not with the wider benchmark", async () => {
-  const own = { ...control, annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" };
-  open([own, strategy]);
+  open([control, strategy]);
   await list();
   const strip = screen.getByLabelText("决策指标");
   expect(strip).toHaveTextContent("比等权对照每年多+2.26 个百分点对照 14.54%，裁决以它为准");
   expect(strip).not.toHaveTextContent("基准年化");
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。");
   expect(within(await list()).getAllByText("未通过，无法判定").length).toBeGreaterThan(0);
 });

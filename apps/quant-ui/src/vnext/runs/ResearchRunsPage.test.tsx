@@ -117,6 +117,8 @@ test("a link that names a missing run says so instead of silently showing anothe
 test("every registered question is listed with its answer, the open ones as open", async () => {
   open({ runs: [] });
   const rows = within(await screen.findByRole("table", { name: "研究问题" })).getAllByRole("row").slice(1);
-  expect(rows[0]).toHaveTextContent("每周选 50 只能不能跑赢等权？收益，E1未通过，无法判定数据分不清。docs/research/preregistrations/E1.md");
+  expect(rows[0]).toHaveTextContent("每周选 50 只能不能跑赢等权？收益 E1未通过，无法判定数据分不清。docs/research/preregistrations/E1.md");
+  expect(within(rows[0]).getByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/backtests?run=bt_e1");
+  expect(within(rows[1]).queryByRole("link")).toBeNull(); // nothing was run
   expect(rows[1]).toHaveTextContent("准备中还没有结果");
 });

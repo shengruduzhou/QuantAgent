@@ -1,7 +1,7 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
-import type { BacktestSummary, ModelSummary, Preregistration, ResultStanding, StandingFields } from "../../api/types";
+import type { BacktestSummary, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
 import { QUESTION } from "../runs/ResearchQuestions";
@@ -15,7 +15,7 @@ function Counts({ label, path, results, error }: { label: string; path: string; 
   const counts = results ? countByStanding(results) : null;
   return (
     <tr>
-      <th scope="row"><Link to={path}>{label}</Link></th>
+      <th scope="row"><Link to={path}>{label}</Link> {counts?.control ? <small>{t("不含 {0} 个对照组", counts.control)}</small> : null}</th>
       {counts ? ORDER.map((standing) => <td key={standing} className="num" data-zero={counts[standing] === 0}>{counts[standing]}</td>)
         : <td colSpan={ORDER.length}>{error ? t("读取失败：{0}", error) : t("读取中")}</td>}
     </tr>
@@ -27,19 +27,6 @@ function countBy(questions: ResearchQuestion[]): Array<[QuestionStatus, number]>
   return (Object.keys(QUESTION) as QuestionStatus[]).map((status): [QuestionStatus, number] => [status, questions.filter((question) => question.status === status).length]).filter(([, number]) => number > 0);
 }
 
-/** Pre-registered experiments behind the listed backtests, one row each. */
-function experiments(backtests: BacktestSummary[]): Preregistration[] {
-  const seen = new Map<string, Preregistration>();
-  for (const { preregistration } of backtests) if (preregistration) seen.set(preregistration.sourcePath, preregistration);
-  return [...seen.values()];
-}
-
-function verdictText({ verdict, criteria, inconclusive }: Preregistration): string {
-  if (verdict !== "FAIL") return verdict === "PASS" ? t("通过。") : t("{0}。", verdict);
-  const measured = criteria.find((criterion) => criterion.passed === false && criterion.measured);
-  return t("未通过{0}。{1}", inconclusive ? t("，数据无法判定有没有超额") : "", measured ? t("{0}。", measured.measured) : "");
-}
-
 export function ResearchState(): JSX.Element {
   const backtests = useApi<BacktestSummary[]>(["backtests"], "/backtests");
   const models = useApi<ModelSummary[]>(["models"], "/models");
@@ -47,8 +34,7 @@ export function ResearchState(): JSX.Element {
   const goal = register?.goal;
   const measured = register?.questions?.find((question) => question.excess);
   const statuses = countBy(register?.questions ?? []);
-  const runs = backtests.data?.data?.filter((run) => !run.isReference);
-  const judged = experiments(runs ?? []);
+  const runs = backtests.data?.data;
   const passed = runs?.filter((run) => run.standing === "passed").length;
   return (
     <section className="atlas-surface" aria-labelledby="research-state-title">
@@ -59,7 +45,7 @@ export function ResearchState(): JSX.Element {
           <div>
             <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>
             <GoalInterval excess={measured.excess} goal={goal.excessPoints} />
-            <p>{measured.question} {measured.result}</p>
+            <p>{measured.question} {measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
           </div>
         ) : null}
         {statuses.length ? <ul className="ops-counts" aria-label={t("研究问题的状态")}>{statuses.map(([status, number]) => <li key={status}><strong>{number}</strong><span className="ops-state" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span></li>)}</ul> : null}
@@ -71,9 +57,6 @@ export function ResearchState(): JSX.Element {
             <Counts label={t("模型")} path="/models" results={models.data?.data} error={models.error?.message} />
           </tbody>
         </ScrollTable>
-        {measured ? null : judged.map((item) => (
-          <p key={item.sourcePath}><strong>{item.experiment}</strong>{verdictText(item)}<code>{item.sourcePath}</code></p>
-        ))}
         <Link className="ops-link" to="/runs">{tx("查看全部研究问题 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
       </div>
     </section>

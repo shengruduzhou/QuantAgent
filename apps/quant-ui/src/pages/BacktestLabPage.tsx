@@ -30,16 +30,27 @@ function benchmarkName(run: BacktestSummary): string {
   return run.benchmark.mode === "unlabelled" ? t("基准没有标注名称") : run.benchmark.mode;
 }
 
-const COLUMNS: ResultColumn<BacktestSummary>[] = [
+/** The equal-weight portfolio of the same experiment: its verdict is measured against this one. */
+function controlOf(run: BacktestSummary, runs: BacktestSummary[]): BacktestSummary | undefined {
+  const folder = run.preregistration?.sourcePath.replace(/[^/]*$/, ""); // the verdict lies beside the runs it judged
+  return run.isReference || !folder ? undefined : runs.find((other) => other.isReference && other.path.startsWith(folder));
+}
+
+const columnsFor = (runs: BacktestSummary[]): ResultColumn<BacktestSummary>[] => [
   { header: t("区间"), cell: period },
   { header: t("年化"), numeric: true, cell: (run) => formatPercent(run.annualReturn) },
-  { header: t("基准年化"), numeric: true, cell: (run) => formatPercent(run.benchmark?.annualizedReturn) },
+  { header: t("对照年化"), numeric: true, cell: (run) => { const control = controlOf(run, runs); return control ? formatPercent(control.annualReturn) : run.isReference ? "—" : t("没有对照"); } },
+  { header: t("比对照每年多（百分点）"), numeric: true, cell: (run) => (run.preregistration?.excess ? points(run.preregistration.excess.point) : "—") },
   { header: t("最大回撤"), numeric: true, cell: drawdown },
   { header: "Sharpe", numeric: true, cell: (run) => formatNumber(run.sharpe) },
 ];
 
+/** The question a run answers names it; a run nobody registered has only its folder. */
+const titleOf = (run: BacktestSummary): string => (run.isReference ? t("可交易股票的等权组合") : run.title ?? run.name);
+
 function runName(run: BacktestSummary): JSX.Element {
-  return <>{run.name}{run.isReference ? <span className="atlas-chip" data-tone="control">{t("等权对照")}</span> : null}</>;
+  const title = titleOf(run);
+  return <>{title}{title === run.name ? null : <small><code>{run.name}</code></small>}</>;
 }
 
 /** The notice above a withdrawn result already says all there is to conclude. */
@@ -51,7 +62,6 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
       <header className="atlas-surface-header"><h2>{t("结论")}</h2><small>{judgement(run).label}</small></header>
       <div className="atlas-surface-body">
         <ul className="reason-list">
-          {run.isReference ? <li>{t("这是实验的等权对照组合，不是策略")}</li> : null}
           {run.standingReasons.map((reason) => <li key={reason}>{reason}</li>)}
           {experiment?.inconclusive ? <li>{t("区间包含 0：数据无法判定有没有超额，不等于证明了没有")}</li> : null}
         </ul>
@@ -76,7 +86,7 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
       <div className="atlas-surface-body">
         <dl className="atlas-facts" data-columns="2">
           <Fact label={t("成交时点")}>{run.timingCanonical ? t("信号日的下一个交易日成交") : t("旧的成交时点（有错）")}</Fact>
-          <Fact label={t("基准")}>{benchmarkName(run)}{run.benchmark?.mode.startsWith("universe_equal_weight") ? <small>{t("含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。")}</small> : null}</Fact>
+          <Fact label={t("参考基准，不用于裁决")}>{benchmarkName(run)}{run.benchmark ? <small>{t("年化 {0}。", formatPercent(run.benchmark.annualizedReturn))}{run.benchmark.mode.startsWith("universe_equal_weight") ? t("含当天买不到的股票，也不扣成本，跟它比出来的超额可能偏高。") : ""}</small> : null}</Fact>
           <Fact label={t("成本")}>{run.totalCostBasis ? COST_BASIS[run.totalCostBasis] ?? run.totalCostBasis : t("没有记录成本")}</Fact>
           <Fact label={t("初始资金")}>{run.initialCash === null ? t("未记录") : t("{0} 元", formatNumber(run.initialCash, 0))}</Fact>
           <Fact label={t("持仓数")}>{run.namesHeld === null ? t("未记录") : t("{0} 只", formatNumber(run.namesHeld, 0))}</Fact>
@@ -88,24 +98,19 @@ function Basis({ run }: { run: BacktestSummary }): JSX.Element {
   );
 }
 
-/** The equal-weight portfolio of the same experiment: its verdict is measured against this one. */
-function controlOf(run: BacktestSummary, runs: BacktestSummary[]): BacktestSummary | undefined {
-  const folder = run.preregistration?.sourcePath.replace(/[^/]*$/, ""); // the verdict lies beside the runs it judged
-  return run.isReference || !folder ? undefined : runs.find((other) => other.isReference && other.path.startsWith(folder));
-}
-
 function BacktestDetail({ run, control }: { run: BacktestSummary; control?: BacktestSummary }): JSX.Element {
   const equity = useApi<EquityPoint[]>(["backtest-equity", run.id], run.capabilities.equity ? `/backtests/${run.id}/equity` : null);
   const withdrawn = run.standing === "withdrawn";
+  const excess = run.preregistration?.excess;
   const orders = run.tradeCount === null ? "" : t("{0} 笔交易", formatNumber(run.tradeCount, 0));
   return (
     <>
       <div data-withdrawn={withdrawn}>
         <WorkbenchMetricStrip metrics={[
           { label: t("年化收益"), value: formatPercent(run.annualReturn), detail: t("总收益 {0}", formatPercent(run.totalReturn)) },
-          control && run.annualReturn !== null && control.annualReturn !== null
-            ? { label: t("比等权对照每年多"), value: t("{0} 个百分点", points((run.annualReturn - control.annualReturn) * 100)), detail: t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) }
-            : { label: t("基准年化"), value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
+          excess
+            ? { label: t("比等权对照每年多"), value: t("{0} 个百分点", points(excess.point)), detail: control ? t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) : undefined }
+            : { label: t("参考基准年化"), value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
           { label: t("最大回撤"), value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },
           { label: "Sharpe", value: formatNumber(run.sharpe), detail: t("年化，未按试验次数校正") },
           { label: t("日均换手"), value: run.turnover === null ? t("未记录") : formatPercent(run.turnover), detail: orders || undefined },
@@ -147,7 +152,7 @@ export function BacktestLabPage(): JSX.Element {
         description={t("默认只列出成交时点、数据和评估窗口都有效的回测。")}
         actions={<>{toggle}{subject ? <button type="button" onClick={() => downloadJson(`${subject.name.replaceAll("/", "_")}.json`, subject)}>{tx("{0}导出记录", <DownloadSimple size={14} aria-hidden="true" />)}</button> : null}</>}
       />
-      {missing ? <TruthNotice tone="warning">{t("链接指定的回测 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.name) : "")}</TruthNotice> : null}
+      {missing ? <TruthNotice tone="warning">{t("链接指定的回测 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", titleOf(subject)) : "")}</TruthNotice> : null}
       {query.isPending ? <StateView state="loading" detail={t("正在读取回测目录。")} />
         : !runs ? <StateView state="error" title={t("读不到回测")} detail={query.error?.message ?? t("接口没有返回内容。")} />
           : !subject ? (
@@ -160,7 +165,7 @@ export function BacktestLabPage(): JSX.Element {
           ) : (
             <>
               <section className="atlas-surface" aria-label={t("回测列表")}>
-                <ResultTable label={t("回测列表")} results={listed} columns={COLUMNS} name={runName} subjectId={subject.id} onSelect={select} />
+                <ResultTable label={t("回测列表")} results={listed} columns={columnsFor(runs)} name={runName} subjectId={subject.id} onSelect={select} />
               </section>
               <WithdrawnNotice result={subject} />
               <BacktestDetail run={subject} control={controlOf(subject, runs)} />

@@ -68,9 +68,9 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
             for item in matching(svc.models.list(), "id", "name", "modelType")
         ]),
         ("backtest", "回测", [
-            {"id": item["id"], "label": item.get("name") or item["id"], "detail": f"{item.get('startDate') or '未知'} 至 {item.get('endDate') or '未知'}",
+            {"id": item["id"], "label": item["title"] or item["name"], "detail": f"{item.get('startDate') or '未知'} 至 {item.get('endDate') or '未知'}",
              "path": f"/backtests?{urlencode({'run': item['id']})}", "standing": item["standing"]}
-            for item in matching(svc.backtests.list(), "id", "name", "horizon")
+            for item in matching(svc.backtests.list(), "id", "name", "title")
         ]),
         ("artifact", "产物", [
             {"id": item["id"], "label": item["name"], "detail": item["path"], "path": f"/runtime?{urlencode({'query': item['path']})}"}

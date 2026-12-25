@@ -340,6 +340,7 @@
  "完成 A 股回测": "Complete an A-share backtest",
  "实测 ": "measured ",
  "实测 {0}，要求{1}。": "Measured {0}, required {1}.",
+ "实验的对照组合，不是策略：裁决拿策略跟它比": "The control portfolio of the experiment, not a strategy: the verdict compares the strategy with it",
  "家用电器": "Home appliances",
  "对照不齐": "Controls incomplete",
  "对照方案胜出：{0}。融合没有带来增量": "The control scheme won: {0}. Fusion added nothing",

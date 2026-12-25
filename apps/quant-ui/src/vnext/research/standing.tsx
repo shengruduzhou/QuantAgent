@@ -7,11 +7,14 @@ import { t, tx } from "../../i18n";
  * The one rendering of a result's standing. Withdrawn is a danger state because
  * its numbers are wrong; a failed pre-registration is an ordinary conclusion.
  */
-export const STANDING: Record<ResultStanding, { label: string; tone: "danger" | "success" | "neutral" | "warning" }> = {
+interface Judgement { label: string; tone: "danger" | "success" | "neutral" | "warning" | "control" }
+
+export const STANDING: Record<ResultStanding, Judgement> = {
   withdrawn: { label: t("作废"), tone: "danger" },
   failed: { label: t("未通过"), tone: "neutral" },
   passed: { label: t("通过"), tone: "success" },
   unverified: { label: t("未裁决"), tone: "warning" },
+  control: { label: t("对照"), tone: "control" },
 };
 
 type Judged = Partial<StandingFields> & Pick<StandingFields, "standing"> & { preregistration?: { inconclusive?: boolean } | null };
@@ -19,7 +22,7 @@ type Judged = Partial<StandingFields> & Pick<StandingFields, "standing"> & { pre
 /** A test that missed its standard while its interval holds 0 has not shown that there is nothing. */
 export const INCONCLUSIVE = { label: t("未通过，无法判定"), tone: "warning" } as const;
 
-export function judgement(result: Judged): { label: string; tone: "danger" | "success" | "neutral" | "warning" } {
+export function judgement(result: Judged): Judgement {
   return result.standing === "failed" && result.preregistration?.inconclusive ? INCONCLUSIVE : STANDING[result.standing];
 }
 
@@ -41,7 +44,7 @@ export function WithdrawnNotice({ result, action }: { result: StandingFields | u
 }
 
 export function countByStanding(results: StandingFields[]): Record<ResultStanding, number> {
-  const counts = { withdrawn: 0, failed: 0, passed: 0, unverified: 0 };
+  const counts = { withdrawn: 0, failed: 0, passed: 0, unverified: 0, control: 0 };
   for (const result of results) counts[result.standing] += 1;
   return counts;
 }
