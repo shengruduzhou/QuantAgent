@@ -352,3 +352,12 @@ def compare_steps(ours: pd.DataFrame, others: dict[str, pd.DataFrame], tolerance
     for name in others:
         out[f"{name}_equal"] = ((out[name] / out["ours"] - 1).abs() <= tolerance).fillna(False)
     return out.sort_values(["ex_date", "symbol"]).reset_index(drop=True)
+
+
+def on_traded_day(steps: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
+    """Move each ex-date to the stock's first traded session on or after it; steps on one session multiply."""
+    left = steps.sort_values("ex_date", kind="stable").astype({"ex_date": "datetime64[ns]"})
+    right = bars[KEYS].sort_values("trade_date", kind="stable").astype({"trade_date": "datetime64[ns]"})
+    hit = pd.merge_asof(left, right, left_on="ex_date", right_on="trade_date", by="symbol", direction="forward")
+    hit = hit[hit["trade_date"].notna()]
+    return hit.groupby(KEYS)["step"].prod().reset_index().rename(columns={"trade_date": "ex_date"})
