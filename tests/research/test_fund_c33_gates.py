@@ -304,7 +304,7 @@ def test_a_sample_is_the_smallest_hashes_and_added_readings_barely_change_it():
     again = G.draw(table.sample(frac=0.98, random_state=0), 400, 1)
     assert len(set(first["row_id"]) & set(again["row_id"])) > 380
     assert len(set(first["row_id"]) & set(G.draw(table, 400, 2)["row_id"])) < 80                # another seed, another sample
-    assert G.SAMPLES == ((400, 1, 2), (800, 2, 4))
+    assert G.SAMPLES == ((400, 1, 2), (800, 2, 4)) and G.MAX_ILLEGIBLE == 0.0005
 
 
 def answer(value, **change):
