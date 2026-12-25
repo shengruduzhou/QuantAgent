@@ -328,7 +328,7 @@ class OperationsHealthService:
     @staticmethod
     def _age(spec: DatasetSpec, behind: int | None) -> dict[str, Any]:
         if spec.cadence == "snapshot":
-            return {"status": "snapshot", "detail": "固定版本，不每日更新"}
+            return {"status": "snapshot", "detail": "不每日更新"}
         if behind is None:
             return {"status": "unknown", "detail": "交易日历不覆盖今天，无法判断应到日期"}
         if spec.cadence == "reference":

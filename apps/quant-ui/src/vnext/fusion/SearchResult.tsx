@@ -64,18 +64,18 @@ function Frontier({ candidates, selected, withdrawn, onSelect }: {
         itemStyle: { color: onFrontier ? color : "transparent", borderColor: color, borderWidth: 2 },
         data: candidates.filter((item) => item.onFrontier === onFrontier && item.isControl === isControl).map((item) => ({
           id: item.id, name: item.label, value: [item.metrics.maxDrawdown, item.metrics.excessReturn],
-          ...(item.id === selected ? { symbolSize: 18, label: { show: true, formatter: "{b}", position: "right" as const, color: palette.text, fontSize: 12 } } : {}),
+          ...(item.id === selected ? { symbolSize: 18, label: { show: true, formatter: "{b}", position: "right" as const, color: palette.text } } : {}),
         })),
       };
     };
     const series = [group(t("前沿"), true, false), group(t("前沿对照"), true, true), group(t("其他方案"), false, false), group(t("其他对照"), false, true)].filter(({ data }) => data.length);
-    const axis = { type: "value" as const, scale: true, nameLocation: "middle" as const, axisLabel: { fontSize: 11, formatter: (value: number) => `${Math.round(value * 1000) / 10}%` } };
+    const axis = { type: "value" as const, scale: true, nameLocation: "middle" as const, axisLabel: { formatter: (value: number) => `${Math.round(value * 1000) / 10}%` } };
     return {
       animation: false,
       legend: { itemWidth: 12, itemHeight: 12, itemGap: 12 },
       grid: { left: 64, right: 24, top: 36, bottom: 48 },
       tooltip: {
-        trigger: "item", textStyle: { fontSize: 12 },
+        trigger: "item",
         formatter: (point) => {
           const { name, value } = point as unknown as { name: string; value: [number, number] };
           return tooltipLines(name, [t("年化超额 {0}", formatPercent(value[1])), t("最大回撤 {0}", formatPercent(value[0]))]);
@@ -135,10 +135,10 @@ function Curves({ searchId, lines }: { searchId: string; lines: Line[] }): JSX.E
   const option = useMemo<EChartsOption | null>(() => (curves?.dates.length ? {
     animation: false,
     legend: { show: true },
-    tooltip: { trigger: "axis", textStyle: { fontSize: 12 }, valueFormatter: (value) => (typeof value === "number" ? value.toFixed(3) : t("没有数据")) },
+    tooltip: { trigger: "axis", valueFormatter: (value) => (typeof value === "number" ? value.toFixed(3) : t("没有数据")) },
     grid: { left: 48, right: 40, top: 48, bottom: 56 }, // two legend rows on a phone
-    xAxis: { type: "category", boundaryGap: false, data: curves.dates, axisTick: { show: false }, axisLabel: { fontSize: 11 } },
-    yAxis: { type: "value", scale: true, axisTick: { show: false }, axisLine: { show: false }, axisLabel: { fontSize: 11 } },
+    xAxis: { type: "category", boundaryGap: false, data: curves.dates, axisTick: { show: false } },
+    yAxis: { type: "value", scale: true, axisTick: { show: false }, axisLine: { show: false } },
     series: lines.filter(({ id }) => curves.series[id]).map(({ id, name, color }) => ({
       name, type: "line" as const, data: curves.series[id], showSymbol: false, connectNulls: false,
       lineStyle: { color, width: 2 }, itemStyle: { color },
@@ -206,7 +206,7 @@ export function SearchResult({ search }: { search: FusionSearchDetail }): JSX.El
   // The chosen scheme against the two simplest alternatives; each role keeps its colour.
   const lines = useMemo(() => {
     const roles = [
-      { item: candidate, name: candidate?.label ?? "", color: palette.primary },
+      { item: candidate, name: candidate?.label ?? "", color: palette.series[0] },
       { item: equal, name: equal?.label ?? "", color: palette.series[1] },
       { item: single, name: t("最好的{0}", single?.label ?? ""), color: palette.series[2] },
     ];

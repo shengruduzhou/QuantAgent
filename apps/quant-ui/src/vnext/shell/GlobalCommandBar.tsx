@@ -1,5 +1,4 @@
 import {
-  ArrowsInLineHorizontal,
   CircleNotch,
   HardDrives,
   LockKey,
@@ -18,11 +17,11 @@ import type { JobEventStreamState } from "../../hooks/useJobEvents";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { PIPELINE } from "../operations/labels";
 import { killSwitchView } from "../paper/accountState";
-import type { WorkspaceTab, WorkspaceTheme } from "../workspace/types";
+import type { WorkspaceDensity, WorkspaceTab, WorkspaceTheme } from "../workspace/types";
 import { SEARCH_PROMPT } from "./EntityCommandPalette";
+import { DisplayMenu } from "./DisplayMenu";
 import { Feedback } from "./Feedback";
 import { LanguageSwitcher } from "./LanguageSwitcher";
-import { ThemeSwitcher } from "./ThemeSwitcher";
 import { t, tx } from "../../i18n";
 
 const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
@@ -37,13 +36,13 @@ interface GlobalCommandBarProps {
   jobs: JobSummary[];
   realtime: JobEventStreamState;
   railExpanded: boolean;
-  density: "compact" | "comfortable";
+  density: WorkspaceDensity;
   theme: WorkspaceTheme;
   onToggleRail: () => void;
   onOpenCommand: () => void;
   onOpenTasks: () => void;
-  onToggleDensity: () => void;
-  onSetTheme: (theme: WorkspaceTheme) => void;
+  setDensity: (density: WorkspaceDensity) => void;
+  setTheme: (theme: WorkspaceTheme) => void;
   openPath: (path: string) => void;
 }
 
@@ -61,8 +60,8 @@ export function GlobalCommandBar({
   onToggleRail,
   onOpenCommand,
   onOpenTasks,
-  onToggleDensity,
-  onSetTheme,
+  setDensity,
+  setTheme,
   openPath,
 }: GlobalCommandBarProps): JSX.Element {
   const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status)).length;
@@ -96,10 +95,7 @@ export function GlobalCommandBar({
         <KillSwitchChip account={paperAccount} state={paperAccountState} onOpen={() => openPath("/paper")} />
         <Feedback page={activeTab.path} />
         <LanguageSwitcher />
-        <ThemeSwitcher theme={theme} onChange={onSetTheme} />
-        <button type="button" className="vnext-icon-button vnext-density" onClick={onToggleDensity} aria-label={t("切换为{0}密度", density === "compact" ? t("舒适") : t("紧凑"))} title={density === "compact" ? t("当前为紧凑密度") : t("当前为舒适密度")}>
-          <ArrowsInLineHorizontal size={17} />
-        </button>
+        <DisplayMenu theme={theme} density={density} setTheme={setTheme} setDensity={setDensity} />
         <button type="button" className="vnext-icon-button" onClick={() => openPath("/help")} aria-label={t("打开帮助中心")} title={t("帮助中心")}><Question size={18} /></button>
       </div>
     </header>

@@ -15,12 +15,12 @@ export function DatasetFreshness({ datasets, selected }: { datasets: DatasetHeal
     <section className="atlas-surface" aria-labelledby="ops-data-title">
       <header className="atlas-surface-header"><h2 id="ops-data-title">{t("数据新鲜度")}</h2></header>
       <DataTable
-        label={t("数据新鲜度")} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ sourcePath }) => (sourcePath ? null : t("没有文件"))} selected={selected} cards={false}
+        label={t("数据新鲜度")} rows={worstFirst(datasets)} rowKey={({ id }) => id} note={({ detail, sourcePath }) => [sourcePath ? "" : t("没有文件"), detail].filter(Boolean).join(" · ")} selected={selected}
         columns={[
           { header: t("数据"), cell: ({ id, label, sourcePath }) => <Link to={`/runtime?view=data&dataset=${id}`} title={sourcePath ?? undefined} aria-current={id === selected || undefined}>{label}</Link> },
           { header: t("用于"), minor: true, cell: ({ feeds }) => feeds },
           { header: t("覆盖到"), short: true, cell: ({ coveredThrough }) => coveredThrough ?? t("未知") },
-          { header: t("状态"), cell: ({ status, detail }) => <><span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span>{detail ? <small>{detail}</small> : null}</> },
+          { header: t("状态"), short: true, cell: ({ status }) => <span className="ops-state" data-tone={DATASET[status].tone}>{DATASET[status].label}</span> },
         ]}
       />
     </section>

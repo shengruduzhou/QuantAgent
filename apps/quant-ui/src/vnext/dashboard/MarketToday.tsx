@@ -3,6 +3,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type StockDay } from "../../api/dashboard";
 import { EChart } from "../../components/EChart";
+import { tooltipLines } from "../../components/tooltip";
 import { t } from "../../i18n";
 import { formatAmount, formatCompact, formatNumber } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
@@ -32,14 +33,14 @@ function breadthOption(sessions: MarketSession[], palette: VNextChartPalette): E
       trigger: "axis", axisPointer: { type: "shadow" },
       formatter: (points: unknown) => {
         const day = sessions[(points as Array<{ dataIndex: number }>)[0]?.dataIndex ?? 0];
-        return [day.date, t("上涨 {0}，下跌 {1}，平盘 {2}", day.up, day.down, day.flat), t("涨停 {0}，跌停 {1}", known(day.limitUp), known(day.limitDown)),
-          t("涨跌幅中位数 {0}", signed(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))].join("<br>");
+        return tooltipLines(day.date, [t("上涨 {0}，下跌 {1}，平盘 {2}", day.up, day.down, day.flat), t("涨停 {0}，跌停 {1}", known(day.limitUp), known(day.limitDown)),
+          t("涨跌幅中位数 {0}", signed(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))]);
       },
     },
     xAxis: [{ ...axis, gridIndex: 0, axisLabel: { show: false } }, { ...axis, gridIndex: 1, axisLabel: { formatter: (date: string) => date.slice(5) } }],
     yAxis: [
       { type: "value", gridIndex: 0, splitNumber: 4, axisLabel: { formatter: (value: number) => formatNumber(Math.abs(value), 0) } },
-      { type: "value", gridIndex: 1, splitNumber: 1, name: VALUE, nameGap: 6, nameTextStyle: { align: "left", color: palette.muted, fontSize: 11 }, axisLabel: { formatter: (value: number) => formatCompact(value) } },
+      { type: "value", gridIndex: 1, splitNumber: 1, name: VALUE, nameGap: 6, nameTextStyle: { align: "left" }, axisLabel: { formatter: (value: number) => formatCompact(value) } },
     ],
     series: [
       { name: UP, type: "bar", stack: "breadth", barCategoryGap: "28%", itemStyle: { color: palette.positive, borderRadius: [2, 2, 0, 0] }, data: sessions.map((day) => day.up) },

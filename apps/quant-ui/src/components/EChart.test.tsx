@@ -27,10 +27,10 @@ test("a chart takes its axis, legend, tooltip and slider colours from the theme 
     expect(drawn.xAxis[0]).toMatchObject({ type: "category", axisLabel: { show: false, color: palette.text }, splitLine: { lineStyle: { color: palette.grid } } });
     expect(drawn.yAxis).toMatchObject({ axisLabel: { formatter, color: palette.text }, axisLine: { show: false, lineStyle: { color: palette.axis } } });
     expect(drawn.legend).toMatchObject({ top: 2, left: 0, textStyle: { color: palette.text } });
-    expect(drawn.tooltip).toMatchObject({ backgroundColor: palette.tooltip, textStyle: { color: palette.tooltipText } });
+    expect(drawn.tooltip).toMatchObject({ backgroundColor: palette.surface, textStyle: { color: palette.ink } });
     // The wheel never pans, and a finger moving up or down still scrolls the page.
     expect(drawn.dataZoom[0]).toMatchObject({ type: "inside", zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false, preventDefaultMouseMove: false });
-    expect(drawn.dataZoom[1]).toMatchObject({ type: "slider", backgroundColor: palette.slider, moveHandleSize: 0 });
+    expect(drawn.dataZoom[1]).toMatchObject({ type: "slider", backgroundColor: palette.surface, moveHandleSize: 0 });
   }
 });
 

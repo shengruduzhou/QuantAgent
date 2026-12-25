@@ -11,21 +11,18 @@
 
 .vnext-shell .stock-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-3); }
 .vnext-shell .stock-head h2 { margin: 0; font-size: var(--vnx-text-title); }
-.vnext-shell .stock-head small { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; }
 .vnext-shell .stock-head h2 small { margin-left: var(--vnx-space-2); font-size: var(--vnx-text-body); font-variant-numeric: tabular-nums; }
 
 .vnext-shell .market-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-4); align-items: start; }
-.vnext-shell .market-columns .atlas-surface-header small { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .market-chart { width: 100%; height: 280px; }
 
 .vnext-shell .market-ranked-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vnx-space-4); }
 .vnext-shell .market-ranked { margin: 0; padding: 0; list-style: none; }
 .vnext-shell .market-ranked li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: var(--vnx-space-2); padding: var(--vnx-space-1) 0; border-bottom: 1px solid var(--vnx-line-soft); font-size: var(--vnx-text-body); color: var(--vnx-text-soft); }
 .vnext-shell .market-ranked b { font-variant-numeric: tabular-nums; color: var(--vnx-muted); }
-.vnext-shell .market-ranked small { font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 
 .vnext-shell .kline-range { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
-.vnext-shell .kline-range small { margin-left: auto; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
+.vnext-shell .kline-range small { margin-left: auto; }
 .vnext-shell .kline-chart { width: 100%; height: 520px; }
 
 @container pane (max-width: 1000px) {

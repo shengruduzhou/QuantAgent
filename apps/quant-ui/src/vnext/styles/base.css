@@ -21,9 +21,8 @@ body {
 
 /* ------------------------------------------------------------- controls */
 
-.vnext-shell :is(button, input, select, textarea) { font: inherit; }
-
 /* Bare element rules, so that any class can override them. */
+button, input, select, textarea { font: inherit; }
 button, select { color: inherit; }
 button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
@@ -40,11 +39,13 @@ button, a {
 
 /* ----------------------------------------------------------------- text */
 
-.vnext-shell :is(code, kbd, time, .mono) { font-family: var(--vnx-font-mono); }
-.vnext-shell .mono { font-variant-numeric: tabular-nums; }
+/* Monospace is for what is typed or copied: commands, codes, file names. Figures stand in the text font, of equal width. */
+.vnext-shell :is(code, kbd, .mono) { font-family: var(--vnx-font-mono); }
+.vnext-shell code { font-size: max(12px, .93em); overflow-wrap: anywhere; }
+.vnext-shell :is(td, dd, time, .mono) { font-variant-numeric: tabular-nums; }
 
-/* 100% zoom readability floor for dense institutional metadata. */
-.vnext-shell small { font-size: var(--vnx-text-micro) !important; line-height: 1.4; }
+/* What explains the text beside it. */
+.vnext-shell small { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; line-height: 1.5; }
 
 /* Read aloud, not shown. */
 .sr-only {
@@ -83,7 +84,7 @@ button, a {
 
 /* --------------------------------------------------------------- charts */
 
-.chart { width: 100%; height: 260px; }
+.vnext-shell .chart { width: 100%; height: 260px; font-size: var(--vnx-text-micro); } /* EChart draws its labels in this size */
 
 /* ----------------------------------------------------------- scrollbars */
 

@@ -81,8 +81,8 @@ export function InstitutionalShell(): JSX.Element {
         onToggleRail={toggleRail}
         onOpenCommand={openCommand}
         onOpenTasks={() => workspace.setDockTab("tasks")}
-        onToggleDensity={workspace.toggleDensity}
-        onSetTheme={workspace.setTheme}
+        setDensity={workspace.setDensity}
+        setTheme={workspace.setTheme}
         openPath={workspace.openPath}
       />
       <WorkspaceTabs

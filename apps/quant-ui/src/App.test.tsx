@@ -98,20 +98,19 @@ test("opens QuantAgent help internally from the VNext command bar", async () => 
   expect(document.querySelector('a[href^="http"]')).toBeNull();
 });
 
-test("switches and persists the institutional workstation visual theme", async () => {
+test("theme and density are chosen in one menu and kept together", async () => {
   installFetchMock();
   renderApp("/");
 
-  const trigger = await screen.findByRole("button", { name: "切换界面主题" });
-  expect(document.querySelector(".vnext-shell")).toHaveAttribute("data-theme", "night");
-  fireEvent.click(trigger);
+  const shell = (): Element | null => document.querySelector(".vnext-shell");
+  fireEvent.click(await screen.findByRole("button", { name: "显示设置" }));
+  expect(shell()).toHaveClass("theme-night", "density-comfortable");
+  expect(within(screen.getByRole("group", { name: "密度" })).getByRole("menuitemradio", { name: /舒适/ })).toBeChecked();
   fireEvent.click(screen.getByRole("menuitemradio", { name: /日间/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /紧凑/ }));
 
-  expect(document.querySelector(".vnext-shell")).toHaveAttribute("data-theme", "day");
-  await waitFor(() => {
-    const saved = JSON.parse(window.localStorage.getItem("quantagent.workstation.vnext.v2") ?? "{}") as { theme?: string };
-    expect(saved.theme).toBe("day");
-  });
+  expect(shell()).toHaveClass("theme-day", "density-compact");
+  await waitFor(() => expect(JSON.parse(window.localStorage.getItem("quantagent.workstation.vnext.v2") ?? "{}")).toMatchObject({ theme: "day", density: "compact" }));
 });
 
 test("the module rail opens at any width and stays icons on a phone", async () => {

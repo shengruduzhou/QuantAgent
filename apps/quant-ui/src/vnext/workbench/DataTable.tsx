@@ -62,6 +62,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
   const [name, ...others] = columns;
   const folded = !stacked && (narrow || fit.needs > fit.width) ? others.filter(({ minor }) => minor) : [];
   const shown = others.filter((column) => !folded.includes(column));
+  const compared = shown.filter(({ numeric }) => numeric).length > 1; // on a card, figures stand side by side; a single one is a line like the others
 
   const measure = useCallback(() => {
     const frame = box.current;
@@ -113,7 +114,7 @@ export function DataTable<Row>({ label, rows, rowKey, columns, note, selected, o
                   {shown.map((column, at) => {
                     const value = column.cell(row);
                     return value === "" || value === null || value === undefined ? null
-                      : <div key={at}><dt>{column.header}</dt><dd className={column.numeric ? "num" : undefined} data-fact={column.fact}>{value}</dd></div>;
+                      : <div key={at}><dt>{column.header}</dt><dd className={column.numeric && compared ? "num" : undefined} data-fact={column.fact}>{value}</dd></div>;
                   })}
                 </dl>
               </li>

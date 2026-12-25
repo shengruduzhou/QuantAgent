@@ -3,7 +3,7 @@ import type { EChartsOption } from "echarts";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { KlineBar } from "../../api/types";
 import type { TimeControl } from "../../components/EChart";
-import { VNextThemeContext } from "../theme";
+import { VNextThemeContext, chartPalettes } from "../theme";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 
 /**
@@ -100,6 +100,21 @@ describe("MarketCandlestickChart", () => {
     expect(time).toMatchObject({ start: 0, end: 299 });
     for (let index = 0; index < 20; index += 1) press("+");
     expect(time.end - time.start + 1).toBe(20);
+  });
+
+  test("rise and fall, and the averages, can be told apart without colour", () => {
+    render(<MarketCandlestickChart bars={createBars(130)} symbol="000001.SZ" />);
+    const [candles, ...lines] = latestOption.series as Array<{ name: string; itemStyle: Record<string, string>; lineStyle: { type: string }; endLabel?: { show: boolean } }>;
+    const { surface, positive, negative } = chartPalettes.night;
+    expect(candles.itemStyle).toEqual({ color: surface, borderColor: positive, color0: negative, borderColor0: negative }); // hollow, filled
+    expect(lines.slice(0, 3).map(({ name, lineStyle, endLabel }) => [name, lineStyle.type, endLabel?.show])).toEqual([["MA20", "solid", true], ["MA60", "dashed", true], ["MA120", "dotted", true]]);
+    const { formatter } = latestOption.tooltip as { formatter: (points: unknown) => HTMLElement };
+    expect(formatter([{ dataIndex: 60 }]).lastElementChild).toHaveTextContent("MA20 10.51 MA60 10.31 MA120 —");
+  });
+
+  test("the date stands in the tooltip and nowhere else at the crosshair", () => {
+    render(<MarketCandlestickChart bars={createBars(30)} symbol="000001.SZ" />);
+    expect((latestOption.xAxis as Array<{ axisPointer: unknown }>).map(({ axisPointer }) => axisPointer)).toEqual([{ label: { show: false } }, { label: { show: false } }]);
   });
 
   test("an unrecorded volume is a gap, and the volume bars start at zero", () => {
