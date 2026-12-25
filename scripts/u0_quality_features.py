@@ -13,7 +13,7 @@
                           name since the report index was taken and Eastmoney for its tables again. Stops (exit 3) and
                           lists them when a query fails, an answer is empty without a known notice to show that the
                           query works, or something touches a report. Such a hit is read by hand and entered in
-                          configs/s4_quality_notices.csv. About half an hour; not on weekdays 05:45-08:00 JST
+                          configs/s4_quality_notices.csv. About 70 minutes; not on weekdays 05:45-08:00 JST
 
 Sina's statements and cninfo's report index are read from ``runtime/data/u0/fundamentals``; figures read from the
 filings themselves from ``configs/s4_quality_filings.csv``.
@@ -482,7 +482,7 @@ def write(out: Path, daily: pd.DataFrame, events: pd.DataFrame, more: dict) -> N
 
 
 def notices(symbol: str, org: str, first: pd.Timestamp, last: pd.Timestamp) -> dict[str, str]:
-    """Id and title of every notice of a company from one day to another. Raises unless all that are declared arrive."""
+    """Id, and day with title, of every notice of a company from one day to another. Raises unless all that are declared arrive."""
     import requests
 
     found: dict[str, str] = {}
@@ -499,7 +499,8 @@ def notices(symbol: str, org: str, first: pd.Timestamp, last: pd.Timestamp) -> d
         if declared not in (None, body["totalAnnouncement"]) or (not rows and body["totalAnnouncement"]):
             raise ValueError(f"{body['totalAnnouncement']} notices declared, {len(found)} received")
         declared = body["totalAnnouncement"]
-        found |= {str(row["announcementId"]): row["announcementTitle"] for row in rows}
+        found |= {str(row["announcementId"]): f"{pd.Timestamp(row['announcementTime'] + 8 * 3600_000, unit='ms').date()} "
+                                              f"{row['announcementTitle']}" for row in rows}
     return found
 
 

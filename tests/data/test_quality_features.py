@@ -446,7 +446,7 @@ class _Cninfo:
             raise rows
         page = rows[30 * (data["pageNum"] - 1):30 * data["pageNum"]]
         body = {"totalAnnouncement": len(rows) if self.declared is None else self.declared,
-                "announcements": [{"announcementId": i, "announcementTitle": title} for i, title in page] or None}
+                "announcements": [{"announcementId": i, "announcementTitle": title, "announcementTime": 1797264000000} for i, title in page] or None}
         return type("Answer", (), {"raise_for_status": lambda self: None, "json": lambda self: body})()
 
 
@@ -485,7 +485,7 @@ def test_a_query_that_fails_or_is_short_is_no_answer_and_five_in_a_row_end_the_r
     assert [s for s in answer if "error" not in answer[s]] == [NAMES[4]]
     (tmp_path / f"{NAMES[4]}.json").unlink()
     answer, _ = _ask(monkeypatch, tmp_path, {"2026-12-22": many})
-    assert len(answer["600001.SH"]["notices"]) == 31
+    assert len(answer["600001.SH"]["notices"]) == 31 and answer["600001.SH"]["notices"]["30"] == "2026-12-15 a notice"
 
 
 @pytest.mark.parametrize("title, hit", [
