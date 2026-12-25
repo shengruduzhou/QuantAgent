@@ -50,3 +50,20 @@ def vwap_or_unknown(
     # turnover is simply unpublished stay NaN and propagate as unknown.
     no_trading = volume.fillna(0.0) <= 0.0
     return vwap.mask(no_trading, close)
+
+
+#: Average price on the scale of the frame's other prices. A panel whose prices are
+#: adjusted carries it; the traded amount and volume alone give the traded scale.
+ADJUSTED_VWAP = "adjusted_vwap"
+
+
+def average_price(data: pd.DataFrame) -> pd.Series:
+    """The bar's average price: :data:`ADJUSTED_VWAP` where the frame has it, else amount / volume.
+
+    Beside adjusted open, high, low and close the plain quotient is off by the adjustment
+    factor: ``close - vwap`` then measures the stock's dividend history, not the day
+    (ENG_PANEL33; the factor files of ``gold/full_universe`` have this fault).
+    """
+    if ADJUSTED_VWAP in data.columns:
+        return pd.to_numeric(data[ADJUSTED_VWAP], errors="coerce")
+    return data["amount"] / data["volume"].replace(0.0, np.nan)

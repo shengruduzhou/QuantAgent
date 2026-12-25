@@ -25,7 +25,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
+
+from scripts import build_full_universe_price_factors as build
 
 SCRIPT = Path("scripts/build_full_universe_price_factors.py")
 GOLD = Path("runtime/data/gold/full_universe")
@@ -101,3 +105,58 @@ def test_factor_artifacts_align_row_for_row_with_the_panel() -> None:
         assert pq.ParquetFile(artifact).metadata.num_rows == expected, (
             f"{family} row count diverged from the panel it must join to"
         )
+
+
+# ---- the average price (ENG_PANEL33) ----------------------------------------
+@pytest.fixture(scope="module")
+def panel():
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2023-01-02", periods=320)
+    frames = []
+    for i in range(12):
+        close = (5 + i) * np.cumprod(1 + rng.normal(0, 0.02, len(days)))
+        high, low = close * (1 + rng.uniform(0, 0.02, len(days))), close * (1 - rng.uniform(0, 0.02, len(days)))
+        volume = rng.uniform(1e5, 1e6, len(days))
+        average = low + (high - low) * rng.uniform(0, 1, len(days))
+        frames.append(pd.DataFrame({
+            "symbol": f"60{i:04d}.SH", "trade_date": days, "open": low + (high - low) * rng.uniform(0, 1, len(days)),
+            "high": high, "low": low, "close": close, "volume": volume,
+            # adjusted by 1 + i, and by one more step a month; the amount is as traded
+            "amount": average * volume / (1 + i + np.arange(len(days)) // 21), "adjusted_vwap": average}))
+    return pd.concat(frames, ignore_index=True)
+
+
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+def test_exactly_the_named_factors_read_the_average_price(panel, family):
+    compute, names = build.FAMILIES[family]
+    right = compute(panel, names=list(names), wide=True)
+    traded_scale = compute(panel.drop(columns="adjusted_vwap"), names=list(names), wide=True)
+    changed = [n for n in names if not right[n].equals(traded_scale[n])]
+    assert changed == list(build.READS_AVERAGE_PRICE[family])
+
+
+def test_alpha042_is_its_formula_on_one_scale(panel):
+    got = build.compute_alpha101(panel, names=["alpha042"], wide=True)["alpha042"]
+    by_day = panel.assign(a=panel["adjusted_vwap"] - panel["close"], b=panel["adjusted_vwap"] + panel["close"])
+    rank = by_day.groupby("trade_date")[["a", "b"]].rank(pct=True)
+    pd.testing.assert_series_equal(got, rank["a"] / rank["b"], check_names=False)
+
+
+def test_the_libraries_are_the_same_in_groups_and_in_one_piece(panel, tmp_path, monkeypatch):
+    panel.to_parquet(tmp_path / "scoring_panel.parquet", index=False)
+    monkeypatch.setattr(build, "ROW_GROUP", 1000)
+    monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "scoring_panel.parquet")])
+    assert build.main() == 0
+    for family, (compute, names) in build.FAMILIES.items():
+        written = pd.read_parquet(tmp_path / f"factors_{family}.parquet")
+        pd.testing.assert_frame_equal(written, compute(panel, wide=True))
+        assert list(written.columns) == ["trade_date", "symbol", *names]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "factors_alpha101.parquet", "factors_gtja191.parquet", "price_factor_build_report.json", "scoring_panel.parquet"]
+
+
+def test_a_table_without_the_adjusted_average_price_is_refused(panel, tmp_path, monkeypatch, capsys):
+    panel.drop(columns="adjusted_vwap").to_parquet(tmp_path / "dataset.parquet", index=False)
+    monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "dataset.parquet")])
+    assert build.main() == 2
+    assert "adjusted_vwap" in capsys.readouterr().err
