@@ -1,6 +1,7 @@
 """S4's positions for any window: exactly the frozen construction, and nothing before the registered read."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -29,20 +30,23 @@ def s4(tmp_path, monkeypatch):
     grid = pd.MultiIndex.from_product([DAYS, NAMES], names=["trade_date", "symbol"]).to_frame(index=False)
     flag = {name: g.random(len(grid)) < share for name, share in {
         "is_suspended": 0.01, "is_st": 0.02, "is_limit_up": 0.03, "is_limit_down": 0.03}.items()}
+    published = [pd.Timestamp(f"{year}-{day}") for year in (2022, 2023) for day in ("04-20", "08-20", "10-20")]
+    figures = good[:70] + 0.05 * g.normal(size=(7, 70))[np.searchsorted(published, DAYS, side="right")]
     price = close.ravel()
     panel = grid.assign(open=price, high=price, low=price, close=price, volume=1e6, amount=price * 1e6,
                         available_at=grid["trade_date"], **flag)
     for name, frame in {s4.rw.bp.PANEL: panel[g.random(len(panel)) > 0.005],
                         s4.rw.bp.SECTOR: pd.DataFrame({"symbol": NAMES, "sector_level_1": [f"s{i % 5}" for i in range(80)]}),
                         "fin.parquet": grid[grid["symbol"].isin(NAMES[:70])].assign(
-                            **dict.fromkeys(d1.QUALITY_COLS, np.tile(good[:70], len(DAYS))))}.items():
+                            **dict.fromkeys(d1.QUALITY_COLS, figures.ravel()))}.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         frame.to_parquet(tmp_path / name)
     scores = grid[grid["trade_date"] >= "2023-03-01"].copy()
     for sleeve in ("short_5d", "mid_5d_30d", "long_30d_120d"):
         scores[f"{sleeve}_score"] = g.normal(size=len(scores))
     for module, name, value in [(s4, "REPO", tmp_path), (s4.rw, "REPO", tmp_path), (d1, "REPO", tmp_path),
-                                (d1, "FIN", tmp_path / "fin.parquet"), (s4.rw, "TRAIL_START", pd.Timestamp("2022-07-01")),
+                                (d1, "FIN", tmp_path / "fin.parquet"), (s4, "QUALITY", tmp_path / "to_date.parquet"),
+                                (s4.rw, "TRAIL_START", pd.Timestamp("2022-07-01")),
                                 (s4.rw, "FOLDS", {"F1": {"oos": ("2023-04-03", "2023-07-31")}, "F2": {"oos": ("2023-08-01", "2023-12-29")}}),
                                 (s4.rw, "sleeve_frame", lambda fold: scores)]:
         monkeypatch.setattr(module, name, value)
@@ -53,6 +57,7 @@ def test_the_positions_are_those_of_the_frozen_code(s4, monkeypatch) -> None:
     frozen_output = s4.rw.OUT
     same, seen = s4.fold_check()
     assert same == {"F1": True, "F2": True} and seen["d1"] > 0.95 and 0.8 < seen["quality"] < 0.9
+    assert seen["sector_rs"] > 0.95 and seen["new figures"] == 1.0
     assert s4.rw.OUT == frozen_output and not frozen_output.is_relative_to(s4.REPO)       # nothing of the old result is touched
     by_day = s4.monthly_refits(s4.learner())(list(DAYS[DAYS >= "2023-04-03"]))
     assert len({p["tau"] for p in by_day.values()}) > 4                                  # several refits and states
@@ -70,35 +75,116 @@ def test_the_learner_reads_no_price_after_its_cap(s4) -> None:
         s4.monthly_refits((ic, states.iloc[:-1], sessions))(list(DAYS[(DAYS >= "2023-10-02") & (DAYS <= "2023-10-31")]))
 
 
+def test_old_company_figures_and_unknown_sectors_count_as_missing(s4, tmp_path) -> None:
+    fin, first, last = tmp_path / "fin.parquet", pd.Timestamp("2023-08-01"), DAYS[-1]
+    rows = pd.read_parquet(fin)
+    late, columns = rows["trade_date"] > "2023-10-10", s4.components.QUALITY_COLS
+    carried = rows.copy()                                      # what the last report before said, for half of the names
+    carried.loc[late, columns] = np.nan
+    carried[columns] = carried.groupby("symbol")[columns].ffill()
+    half = late & rows["symbol"].isin(NAMES[:35])
+    lost = carried.assign(roe=carried["roe"].mask(late))        # a figure that is gone is not a new one
+    for frame, share in ((rows, 1.0), (carried, 0.0), (lost, 0.0), (rows.mask(half, carried), 0.5), (rows[~late], 0.0)):
+        frame.to_parquet(tmp_path / "some.parquet")
+        assert s4.new_figures(tmp_path / "some.parquet", first, last) == share
+        assert s4.new_figures(tmp_path / "some.parquet", first, pd.Timestamp("2023-10-31")) == 1.0       # not due yet
+    day = pd.DataFrame({"trade_date": last, "symbol": NAMES, **dict.fromkeys(s4.rw.COMPONENTS, 1.0)})
+    assert s4.coverage(day) == {"d1": 1.0, "quality": 1.0, "sector_rs": 1.0}
+    pd.DataFrame({"symbol": NAMES, "sector_level_1": [None] * 20 + ["x"] * 60}).to_parquet(tmp_path / s4.rw.bp.SECTOR)
+    assert s4.coverage(day)["sector_rs"] == 0.75
+
+
+def test_figures_up_to_date_are_used_for_the_window_only_and_keep_the_frozen_ones(s4, tmp_path) -> None:
+    frozen, cap = pd.read_parquet(tmp_path / "fin.parquet"), DAYS[-1]
+    before = s4.learner()[0]
+    pd.testing.assert_frame_equal(s4.learner(cap)[0], before)
+    other = frozen.assign(**{name: -frozen[name] for name in s4.components.QUALITY_COLS})
+    other.to_parquet(s4.QUALITY)
+    pd.testing.assert_frame_equal(s4.learner()[0], before)                             # the frozen trace is replayed as it was
+    pd.testing.assert_series_equal(s4.learner(cap)[0]["quality"], -before["quality"])
+    more = pd.concat([frozen, frozen.tail(70).assign(trade_date=cap + pd.Timedelta(days=3))])
+    changed = more.reset_index(drop=True)
+    changed.loc[5, "roe"] += 1e-9
+    for rows, kept in ((more.sample(frac=1, random_state=1), True), (changed, False), (more.iloc[1:], False)):
+        rows.to_parquet(s4.QUALITY)
+        assert s4.frozen_figures_kept() is kept
+
+
 def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, monkeypatch) -> None:
     import fresh_blind_status as status
 
     from quantagent.backtest import quarantine
 
-    window = pd.bdate_range("2026-05-19", "2026-06-30")
+    window, names = pd.bdate_range("2026-05-19", "2026-06-30"), NAMES[:4]
     scored = pd.MultiIndex.from_product([window, NAMES], names=["trade_date", "symbol"]).to_frame(index=False)
     scored = scored.assign(alpha_score=np.random.default_rng(1).normal(size=len(scored)), d1=0.0, quality=0.0, sector_rs=0.0)
-    caps, out = [], tmp_path / "s4.parquet"
+    wanted = {name: 9.0 - i for i, name in enumerate(names)}                            # the first four are the best of every day
+    caps, log = [], tmp_path / "access.jsonl"
 
     def learner(cap=None):
+        assert len(log.read_text().splitlines()) == 1                                  # the record comes before the first return
         caps.append(cap)
         dates = pd.bdate_range("2026-01-01", window[-1])
         ic = pd.DataFrame(0.05, index=dates, columns=[*s4.rw.COMPONENTS, "mom"])
         return ic, pd.Series(0, index=dates), dates.to_numpy()
-    for name, value in {"blinded_inputs": lambda: (scored, scored[["symbol", "trade_date"]]), "learner": learner,
-                        "delisting_rule": lambda rows: (rows["symbol"] == NAMES[0]).to_numpy()}.items():
+
+    def blinded_inputs(scores=None):
+        best = wanted if scores is None else {**wanted, names[3]: -9.0}
+        return (scored.assign(alpha_score=scored["symbol"].map(best).fillna(scored["alpha_score"])),
+                scored[["symbol", "trade_date"]].assign(is_limit_up=False))
+    for name, value in {"blinded_inputs": blinded_inputs, "learner": learner, "scores_before_d_f7": lambda: "old",
+                        "flags_before_d_f5": lambda flags: flags.assign(is_limit_up=flags["symbol"] == names[1]),
+                        "delisting_rule": lambda rows: (rows["symbol"] == names[0]).to_numpy()}.items():
         monkeypatch.setattr(s4, name, value)
+    monkeypatch.setattr(status, "ACCESS_LOG", log)
     monkeypatch.setattr(status, "first_read_refusals", lambda today: [])
     with pytest.raises(SystemExit, match="REFUSED"):                                   # the guard of the period is up
-        s4.first_read(out)
+        s4.first_read(tmp_path / "out")
     monkeypatch.setattr(quarantine, "check_window", lambda *a: None)
     monkeypatch.setattr(status, "first_read_refusals", lambda today: ["too early"])
     with pytest.raises(SystemExit, match="REFUSED: too early"):
-        s4.first_read(out)
-    assert caps == [] and not out.exists()
+        s4.first_read(tmp_path / "out")
     monkeypatch.setattr(status, "first_read_refusals", lambda today: [])
-    s4.first_read(out)
-    book = pd.read_parquet(out)
-    assert caps == [window[-1]] and len(book) == len(window) and NAMES[0] not in book.columns
-    with pytest.raises(SystemExit, match="exists"):
-        s4.first_read(out)
+    with monkeypatch.context() as broken, pytest.raises(ValueError, match="too old"):    # no record of a read that cannot be done
+        broken.setattr(s4, "delisting_rule", lambda rows: (_ for _ in ()).throw(ValueError("notices too old")))
+        s4.first_read(tmp_path / "out")
+    assert caps == [] and not log.exists() and not (tmp_path / "out").exists()
+
+    monkeypatch.setattr(status, "first_read_refusals", lambda today: [
+        "read before"] if any(map(status._may_touch_fresh, status.read_ledger(log) if log.exists() else [])) else [])
+    s4.first_read(tmp_path / "out")
+    held = {path.stem: set(pd.read_parquet(path).columns) & set(names) for path in (tmp_path / "out").iterdir()}
+    assert held == {"main": set(names[1:]), "delisting_period_allowed": set(names),
+                    "old_limit_flags": {names[2], names[3]}, "old_scores": {names[1], names[2]}}
+    record, = map(json.loads, log.read_text().splitlines())
+    assert caps == [window[-1]] and record["requested_window"] == ["2025-09-01", "2026-06-30"]
+    with pytest.raises(SystemExit, match="REFUSED: read before"):
+        s4.first_read(tmp_path / "again")
+
+
+def test_the_scores_and_flags_from_before_the_corrections(s4, tmp_path, monkeypatch) -> None:
+    root, days = tmp_path / "blind", pd.bdate_range("2026-12-17", "2026-12-23")
+    now = pd.DataFrame({"trade_date": days, "symbol": NAMES[0], "score_short_5d": 1.0, "inputs": "x"})
+    kept = now.iloc[:3].drop(columns="inputs")
+    copies = {"3": (kept, kept.assign(score_short_5d=3.0)), "2": (kept, kept.assign(score_short_5d=2.0)),
+              "1": (kept, now), "0": (kept, None)}                                     # 0 is torn, 1 has the new inputs already
+    for folder, (blend, sleeves) in copies.items():
+        (root / "daily/scores_with_other_inputs" / folder).mkdir(parents=True)
+        blend.to_parquet(root / "daily/scores_with_other_inputs" / folder / "composite_forward.parquet")
+        path = root / "daily/scores_with_other_inputs" / folder / "sleeve_scores.parquet"
+        path.write_bytes(b"PAR1") if sleeves is None else sleeves.to_parquet(path)
+    now.to_parquet(root / "daily/sleeve_scores.parquet")
+    monkeypatch.setattr(s4.daily, "ROOT", root)
+    assert list(s4.scores_before_d_f7()["score_short_5d"]) == [2.0, 2.0, 2.0, 1.0, 1.0]
+
+    flags = pd.DataFrame({"symbol": NAMES[:2] * 2, "trade_date": [days[0]] * 2 + [days[1]] * 2, "is_suspended": 0.0,
+                          "is_limit_up": [True, False, False, False], "is_limit_down": [0.0, 0.0, 1.0, np.nan]})
+    monkeypatch.setattr(s4, "OLD_FLAGS", tmp_path / "changes.csv")
+    was = "symbol,trade_date,column,before,after\n" + "".join(f"{NAMES[i]},{day:%Y-%m-%d},{column},{before},{1 - before}\n" for i, day, column, before in (
+        (0, days[0], "is_limit_up", 0.0), (1, days[0], "is_limit_down", 1.0), (0, days[1], "is_limit_down", 0.0)))
+    s4.OLD_FLAGS.write_text(was)
+    old = s4.flags_before_d_f5(flags)
+    assert list(old["is_limit_up"]) == [False] * 4 and list(old["is_limit_down"].fillna(0).astype(bool)) == [False, True, False, False]
+    s4.OLD_FLAGS.write_text(was + f"{NAMES[2]},{days[0]:%Y-%m-%d},is_limit_up,1.0,0.0\n")
+    with pytest.raises(ValueError, match="no row"):
+        s4.flags_before_d_f5(flags)

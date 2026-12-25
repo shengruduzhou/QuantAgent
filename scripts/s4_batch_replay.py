@@ -18,14 +18,16 @@ A certificate needs all of these; no return of the blinded period is read:
   3. ``positions`` gives the books of the frozen main() on its own four folds;
   4. on the blinded window's inputs no name is chosen in its delisting period
      (owner's decision, EXPERIMENT_LEDGER.md D-F3), whatever the tilt;
-  5. each component has values for as many scored names there as in the folds.
+  5. each component has values for as many scored names there as in the folds,
+     the company figures are as new, and those of the frozen file unchanged.
 
 Usage:
   AI_quant_venv/bin/python3 scripts/s4_batch_replay.py            # certify
-  AI_quant_venv/bin/python3 scripts/s4_batch_replay.py --cutoff 2023-06-14
-  AI_quant_venv/bin/python3 scripts/s4_batch_replay.py --first-read OUT.parquet
-      # S4's positions of the blinded window: refused until the guard of that
-      # period is lifted and fresh_blind_status.py has no objection
+  AI_quant_venv/bin/python3 scripts/s4_batch_replay.py --first-read NEW_FOLDER
+      # S4's positions of the blinded window, for the main result and each
+      # second one. Once: refused until the guard of that period is lifted and
+      # fresh_blind_status.py has no objection, and from then on by its own
+      # record in the access log.
 """
 from __future__ import annotations
 
@@ -55,8 +57,13 @@ import regime_weight_meta as rw  # noqa: E402  (frozen learner, imported as-is)
 TRACE = REPO / "runtime/reports/v89_closed_loop/wf_h008/exp023_regime_weight_meta/results.json"
 OUT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 BLIND = REPO / "runtime/paper/fresh_blind"
+#: the company figures of the frozen file, carried on to the last session (D-F9)
+QUALITY = REPO / "runtime/data/u0/quality/v1/fin_features.parquet"
+OLD_FLAGS = REPO / "runtime/archives/audits/cycle33/limit_flags/changes.csv"    # as stored before D-F5
 FLAGS = ["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
-MIN_COVERAGE = 0.95              # of the thinnest day in the folds
+REPORTS = {"03-31": "04-30", "06-30": "08-31", "09-30": "10-31"}     # end of a quarter -> last day for its reports
+MIN_COVERAGE = 0.95              # of the lowest in the folds
+NO_TILT = {"tau": 0.0, "weights": {}}
 Refits = Callable[[list[pd.Timestamp]], dict[pd.Timestamp, dict]]     # sessions -> tau and weights of each
 
 
@@ -72,6 +79,7 @@ def archive_inventory() -> dict:
         "frozen_sleeve_predictions_long": REPO / "runtime/reports/v89_closed_loop/retrain_plus7_20260620_0300/long_30d_120d/predictions.parquet",
         "exp023_frozen_trace": TRACE,
         "quality_component": components.FIN,
+        "quality_component_to_date": QUALITY,
         "delisting_period_notices": daily.DELISTING_PERIOD_EVENTS,
     }
     out = {}
@@ -91,12 +99,19 @@ def archive_inventory() -> dict:
     return out
 
 
+def figures_to_date() -> contextlib.AbstractContextManager:
+    """The quality component reads the company figures up to the last session, if there are any."""
+    return patch.object(components, "FIN", QUALITY if QUALITY.exists() else components.FIN)
+
+
 def learner(cap: pd.Timestamp | None = None) -> tuple[pd.DataFrame, pd.Series, np.ndarray]:
     """Daily ICs, the four market states and all sessions. ``cap`` moves the last session whose prices
     are read past the frozen one: at the first read only."""
-    moved = {"PANEL_CAP": cap, "QUAR": cap + pd.Timedelta(days=1)} if cap is not None else {}
-    with patch.multiple(rw, **moved) if moved else contextlib.nullcontext():
+    if cap is None:
         ic, regime, sessions = rw.build_ic_and_regimes()
+    else:
+        with patch.multiple(rw, PANEL_CAP=cap, QUAR=cap + pd.Timedelta(days=1)), figures_to_date():
+            ic, regime, sessions = rw.build_ic_and_regimes()
     return ic, regime["crash"].astype(int) * 2 + regime["vol_hi"].astype(int), sessions
 
 
@@ -132,9 +147,41 @@ def with_components(carrier: pd.DataFrame, panel: pd.DataFrame) -> pd.DataFrame:
 
 
 def coverage(scored: pd.DataFrame) -> dict[str, float]:
-    """Share of the scored names with a value of each component, on the thinnest session."""
-    known = scored[list(rw.COMPONENTS)].notna().groupby(scored["trade_date"]).mean()
-    return {name: round(float(known[name].min()), 4) for name in rw.COMPONENTS}
+    """Share of the scored names with a value of each component, on the thinnest session. ``sector_rs`` has
+    one for every name; there it is the share whose sector is known."""
+    sectors = pd.read_parquet(REPO / rw.bp.SECTOR, columns=["symbol", "sector_level_1"]).dropna()
+    known = scored[list(rw.COMPONENTS)].notna()
+    known["sector_rs"] &= scored["symbol"].isin(sectors["symbol"])
+    lowest = known.groupby(scored["trade_date"]).mean().min()
+    return {name: round(float(lowest[name]), 4) for name in rw.COMPONENTS}
+
+
+def new_figures(path: Path, first: pd.Timestamp, last: pd.Timestamp) -> float:
+    """After each deadline for company reports from ``first`` to ``last``: the lowest share of names whose
+    figures are new since the quarter ended. Old ones that are only carried on do not look missing."""
+    rows = pd.read_parquet(path, columns=["symbol", "trade_date", *components.QUALITY_COLS])
+    rows["trade_date"] = pd.to_datetime(rows["trade_date"])
+    rows, shares = rows.sort_values("trade_date"), []
+    for year in range(first.year, last.year + 1):
+        for quarter, deadline in REPORTS.items():
+            if not first <= pd.Timestamp(f"{year}-{deadline}") < last:
+                continue
+            old = rows[rows["trade_date"] <= f"{year}-{quarter}"].drop_duplicates("symbol", keep="last")
+            new = rows[(rows["trade_date"] > f"{year}-{deadline}") & (rows["trade_date"] <= last)].drop_duplicates("symbol")
+            old, new = (x.set_index("symbol")[components.QUALITY_COLS] for x in (old, new))
+            new = new.dropna(how="all")
+            old = old.reindex(new.index)
+            shares.append(float((new.notna() & (new != old)).any(axis=1).mean()) if len(new) else 0.0)
+    return round(min(shares, default=1.0), 4)
+
+
+def frozen_figures_kept() -> bool:
+    """Whether the figures up to date hold exactly the frozen file's rows as far as it goes."""
+    columns = ["symbol", "trade_date", *components.QUALITY_COLS]
+    frozen, now = (pd.read_parquet(path, columns=columns) for path in (components.FIN, QUALITY))
+    now = now[now["trade_date"] <= frozen["trade_date"].max()]
+    frozen, now = (x.sort_values(columns[:2]).reset_index(drop=True) for x in (frozen, now))
+    return frozen.equals(now)
 
 
 def positions(scored: pd.DataFrame, flags: pd.DataFrame, refits: Refits,
@@ -180,7 +227,7 @@ def frozen_books() -> dict[str, pd.DataFrame]:
 
 
 def fold_check() -> tuple[dict[str, bool], dict[str, float]]:
-    """Whether ``positions`` gives the frozen books, and the components' lowest coverage in the folds."""
+    """Whether ``positions`` gives the frozen books, and the lowest coverage and renewal in the folds."""
     truth, refits, same, seen = frozen_books(), monthly_refits(learner()), {}, []
     for fold, spec in rw.FOLDS.items():
         start, end = map(pd.Timestamp, spec["oos"])
@@ -189,62 +236,111 @@ def fold_check() -> tuple[dict[str, bool], dict[str, float]]:
                                 filters=[("trade_date", ">=", start - pd.Timedelta(days=210)), ("trade_date", "<=", end)])
         panel["trade_date"] = pd.to_datetime(panel["trade_date"])
         scored = with_components(rw.build_candidates(scores[scores["trade_date"] <= end], start)["C3_ema0.7"], panel)
-        seen.append(coverage(scored))
+        seen.append(coverage(scored) | {"new figures": new_figures(components.FIN, start, end)})
         same[fold] = positions(scored, panel[FLAGS], refits).equals(truth[fold])
-    return same, {name: min(s[name] for s in seen) for name in rw.COMPONENTS}
+    return same, {name: min(s[name] for s in seen) for name in seen[0]}
 
 
-def blinded_inputs() -> tuple[pd.DataFrame, pd.DataFrame]:
+def current_scores() -> pd.DataFrame:
+    return pd.read_parquet(daily.ROOT / "daily" / "sleeve_scores.parquet")
+
+
+def scores_before_d_f7() -> pd.DataFrame:
+    """The scores in effect on each session: the kept ones as far as they go, then the current ones. Of several
+    copies the earliest counts that is complete and carries no id of its inputs."""
+    for folder in sorted((daily.ROOT / "daily" / "scores_with_other_inputs").iterdir()):
+        try:
+            blend, kept = (pd.read_parquet(folder / name) for name in ("composite_forward.parquet", "sleeve_scores.parquet"))
+        except (OSError, ValueError):
+            continue
+        if "inputs" not in blend and "inputs" not in kept:
+            now = current_scores()
+            return pd.concat([kept, now[now["trade_date"] > kept["trade_date"].max()]], ignore_index=True)
+    raise ValueError("the scores before D-F7 are not kept")
+
+
+def flags_before_d_f5(flags: pd.DataFrame) -> pd.DataFrame:
+    """``flags`` with the price-limit flags as they were stored before their correction."""
+    old = pd.read_csv(OLD_FLAGS, parse_dates=["trade_date"]).pivot(
+        index=["symbol", "trade_date"], columns="column", values="before")
+    was = old.reindex(pd.MultiIndex.from_frame(flags[["symbol", "trade_date"]]))
+    if was.notna().to_numpy().sum() != old.notna().to_numpy().sum():
+        raise ValueError("a corrected flag has no row in the panel")
+    return flags.assign(**{name: flags[name].where(was[name].isna().to_numpy(), was[name].eq(1).to_numpy()) for name in old})
+
+
+def blinded_inputs(scores: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The scored names with their components, and their tradability, from the runner of S1 to S3."""
-    scores = pd.read_parquet(daily.ROOT / "daily" / "sleeve_scores.parquet")
+    scores = (current_scores() if scores is None else scores).copy()
     scores["trade_date"] = pd.to_datetime(scores["trade_date"])
     scores, panel, _, market, _ = daily.decision_inputs(scores[scores["trade_date"] >= pd.Timestamp("2026-05-19")].copy())
     carrier = scores[["trade_date", "symbol"]].assign(alpha_score=scores["c3_ema"])
-    return with_components(carrier, panel), market[FLAGS]
+    with figures_to_date():
+        return with_components(carrier, panel), market[FLAGS]
 
 
 def delisting_rule(rows: pd.DataFrame) -> np.ndarray:
-    """The rows S4 may not choose; none if the rule is off for it (the second result, D-F3)."""
+    """The rows S4 may not choose; none if the rule is off for it."""
     return daily.delisting_period_rows(rows)[0] & ("S4" in daily.EXCLUDE_DELISTING_PERIOD)
+
+
+def fixed_weights(tau: float, weights: dict[str, float]) -> Refits:
+    """The same weights on every session, for books that need no return."""
+    return lambda sessions: dict.fromkeys(sessions, {"tau": tau, "weights": weights})
 
 
 def rule_check(scored: pd.DataFrame, flags: pd.DataFrame) -> dict:
     """The books of the blinded window under fixed weights (no return is read): without a tilt, and with
-    the largest one on each component. None may hold a name in its delisting period on a signal session."""
+    the largest one on each component. None may hold a name in its delisting period on a signal session;
+    how many of these rows would be chosen without the rule shows that it has something to do."""
     inside, detail = daily.delisting_period_rows(scored)
     closed = scored.loc[inside, ["trade_date", "symbol"]]
-    chosen = 0
+    chosen = {"chosen": 0, "chosen_without_the_rule": 0}
     for weights in ({}, *({name: 1.0} for name in rw.COMPONENTS)):
-        fixed = {"tau": rw.TAU_CAP if weights else 0.0, "weights": weights}
-        book = positions(scored, flags, lambda sessions, fixed=fixed: dict.fromkeys(sessions, fixed), delisting_rule)
-        held = book.stack()
-        chosen += len(closed.merge(held[held > 0].rename("w").rename_axis(["trade_date", "symbol"]).reset_index()))
-    return {"rows": int(inside.sum()), "chosen": int(chosen), **detail}
+        for kind, rule in (("chosen", delisting_rule), ("chosen_without_the_rule", None)):
+            held = positions(scored, flags, fixed_weights(rw.TAU_CAP if weights else 0.0, weights), rule).stack()
+            chosen[kind] += len(closed.merge(held[held > 0].rename("w").rename_axis(["trade_date", "symbol"]).reset_index()))
+    return {"rows": int(inside.sum()), **chosen, **detail}
+
+
+def results() -> dict[str, tuple]:
+    """Scored names, flags and rule for the main result and for each registered second one, which changes one
+    thing (EXPERIMENT_LEDGER.md, D-F3, D-F5, D-F7). That of D-F6 needs no other positions."""
+    scored, flags = blinded_inputs()
+    return {"main": (scored, flags, delisting_rule),
+            "delisting_period_allowed": (scored, flags, None),
+            "old_limit_flags": (scored, flags_before_d_f5(flags), delisting_rule),
+            "old_scores": (*blinded_inputs(scores_before_d_f7()), delisting_rule)}
 
 
 def first_read(out: Path) -> None:
-    """S4's positions of the blinded window. The learner needs returns of that period up to 11 sessions
-    before each refit, so this runs once, at the registered read."""
-    import fresh_blind_status
-    from quantagent.backtest.quarantine import check_window, violation_message
+    """S4's positions of the blinded window, one file for each result. The learner needs returns of that period,
+    and of the used-up holdout before it, up to 11 sessions before each refit. So this runs once, at the
+    registered read: the record it leaves before it reads the first of them refuses the next run."""
+    import fresh_blind_status as status
+    from quantagent.backtest.quarantine import QuarantineWindow, check_window, log_access, violation_message
 
-    scored, flags = blinded_inputs()
-    end = scored["trade_date"].max()
-    window = check_window(fresh_blind_status.FRESH_START, end)
-    refusals = [violation_message(fresh_blind_status.FRESH_START, end, window)] if window else []
-    refusals += fresh_blind_status.first_read_refusals(date.today().isoformat())
+    wanted = results()
+    end = wanted["main"][0]["trade_date"].max()
+    window = check_window(status.FRESH_START, end)
+    refusals = [violation_message(status.FRESH_START, end, window)] if window else []
+    refusals += status.first_read_refusals(date.today().isoformat())
     if refusals:
         raise SystemExit("REFUSED: " + "; ".join(refusals))
-    if out.exists():
-        raise SystemExit(f"{out} exists")
-    positions(scored, flags, monthly_refits(learner(end)), delisting_rule).to_parquet(out)
+    for scored, flags, rule in wanted.values():
+        positions(scored, flags, fixed_weights(**NO_TILT), rule)     # whatever can fail without a return fails now
+    out.mkdir(parents=True)                                          # refuses a folder that exists
+    log_access(QuarantineWindow(rw.QUAR, end, "", ""), "registered first read: S4 learns its weights", rw.QUAR.date(), end.date(),
+               status.ACCESS_LOG)
+    refits = monthly_refits(learner(end))
+    for name, (scored, flags, rule) in wanted.items():
+        positions(scored, flags, refits, rule).to_parquet(out / f"{name}.parquet")
     print(f"positions of S4 to {end:%Y-%m-%d}: {out}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--cutoff", default=None, help="single cutoff to replay (debug)")
-    ap.add_argument("--first-read", type=Path, metavar="OUT", help="write S4's positions of the blinded window")
+    ap.add_argument("--first-read", type=Path, metavar="NEW_FOLDER", help="write S4's positions of the blinded window")
     args = ap.parse_args()
     if args.first_read:
         first_read(args.first_read)
@@ -256,8 +352,7 @@ def main() -> int:
     for fold, refits in trace.items():
         for _, rec in refits.items():
             stored[rec["cutoff"]] = rec["states"]
-    cutoffs = [pd.Timestamp(args.cutoff)] if args.cutoff else \
-        [pd.Timestamp(c) for c in sorted(stored)]
+    cutoffs = [pd.Timestamp(c) for c in sorted(stored)]
     print(f"replaying {len(cutoffs)} frozen refit cutoffs "
           f"({min(cutoffs).date()}..{max(cutoffs).date()})", flush=True)
 
@@ -267,11 +362,8 @@ def main() -> int:
 
     mismatches = []
     for c, states in run1.items():
-        exp = stored.get(c)
-        if exp is None:
-            continue
         for st, got in states.items():
-            want = exp.get(str(st))
+            want = stored[c].get(str(st))
             if want is None:
                 mismatches.append({"cutoff": c, "state": st, "issue": "missing in stored trace"})
                 continue
@@ -286,15 +378,20 @@ def main() -> int:
     exact = not mismatches
     same_books, in_folds = fold_check()
     scored, flags = blinded_inputs()
-    in_window, rule = coverage(scored), rule_check(scored, flags)
-    thin = [f"{name} has values for {in_window[name]:.1%} of the names on the thinnest day of the blinded window, "
-            f"{in_folds[name]:.1%} in the folds" for name in rw.COMPONENTS
-            if not in_window[name] >= MIN_COVERAGE * in_folds[name] > 0]
+    first, last = scored["trade_date"].min(), scored["trade_date"].max()
+    to_date = QUALITY if QUALITY.exists() else components.FIN
+    in_window = coverage(scored) | {"new figures": new_figures(to_date, first, last)}
+    rule = rule_check(scored, flags)
+    texts = {"new figures": "{:.1%} of the names have new company figures after a deadline for reports in the blinded window, {:.1%} in the folds"}
+    thin = [texts.get(name, name + " has values for {:.1%} of the names on the thinnest day of the blinded window, "
+                      "{:.1%} in the folds").format(in_window[name], in_folds[name])
+            for name in in_folds if not in_window[name] >= MIN_COVERAGE * in_folds[name] > 0]
     excludes = rule["rows"] > 0 == rule["chosen"]
     open_points = [text for text, ok in {
         "the learned weights differ from the frozen trace": exact,
         "two replays differ": deterministic,
         "an input is missing": archived_ok,
+        "the company figures of the frozen file are not kept": not QUALITY.exists() or frozen_figures_kept(),
         "the positions differ from the frozen code's": len(same_books) > 0 and all(same_books.values()),
         "a name in its delisting period is chosen, or none was found to try it on": excludes,
     }.items() if not ok] + thin
@@ -318,10 +415,10 @@ def main() -> int:
         "excludes_delisting_period": excludes,
         "delisting_period": rule,
         "component_coverage": {"folds": in_folds, "blinded_window": in_window,
-                               "last_session": f"{scored['trade_date'].max():%Y-%m-%d}"},
+                               "last_session": f"{last:%Y-%m-%d}"},
         "not_ready_because": open_points,
         "archive_inventory": inv,
-        "replay_command": "scripts/s4_batch_replay.py to certify; at the first read --first-read OUT.parquet",
+        "replay_command": "scripts/s4_batch_replay.py to certify; at the first read --first-read NEW_FOLDER",
         "known_limitations": [
             "S4 books are constructed in batch at read time, not daily — decisions are "
             "reproducible but not incrementally logged like S1-S3",
