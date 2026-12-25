@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EntityCommandPalette } from "./EntityCommandPalette";
 import { Feedback } from "./Feedback";
 
-beforeEach(() => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "ready", data: [], issues: [] }), { headers: { "Content-Type": "application/json" } }))));
+const answer = (data: unknown): void => { vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } }))); };
+beforeEach(() => answer([]));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
@@ -34,6 +35,16 @@ test("Tab stays inside an open dialog, and Escape gives the focus back to what o
   fireEvent.keyDown(document.body, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(opener).toHaveFocus();
+});
+
+test("a search without a match says how stocks are found, and one letter is no search yet", async () => {
+  answer({ groups: [] });
+  show(<Palette />);
+  fireEvent.click(screen.getByRole("button", { name: "找" }));
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "gzmt" } });
+  expect(await screen.findByText("没有匹配的结果。股票用代码或中文名称搜索。")).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "茅" } });
+  expect(await screen.findByText("再输入一个字。")).toBeInTheDocument();
 });
 
 test("a search starts empty after it was closed", () => {

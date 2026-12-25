@@ -59,7 +59,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             <ul aria-label={t("以前的反馈")}>
               {notes.data.data.slice(0, 8).map((note) => (
                 <li key={note.id}>
-                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{[note.page && moduleForVNextPath(note.page).label, beijingTime(note.createdAt)].filter(Boolean).join(" · ")}</small>
+                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{["", note.page && t("写在“{0}”", moduleForVNextPath(note.page).label), beijingTime(note.createdAt)].filter((part) => part !== null).join(" · ")}</small>
                   <p>{note.text ?? t("这条反馈读不出来。")}</p>
                   {note.answer ? <p><strong>{t("答复")}</strong> {note.answer}</p> : null}
                 </li>

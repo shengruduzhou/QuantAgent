@@ -61,7 +61,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
             like={(parameters) => (parameters.model ?? "ridge") === draft.model && Boolean(parameters.symbols_file) === (draft.universeScope === "pilot")}
           />
           <Fact label="GPU">{draft.requireGpu ? t("需要。读不到 GPU 时会拒绝启动") : t("不需要")}</Fact>
-          {objections.length ? <Fact label={t("反对的智能体")}>{objections.map((role) => role.label).join(t("、"))}<small>{t("有一个反对就不能启动")}</small></Fact> : null}
+          {objections.length ? <Fact label={t("反对的智能体")}>{objections.map((role) => <div key={role.id}>{t("{0}：{1}", role.label, role.finding)}</div>)}<small>{t("有一个反对就不能启动")}</small></Fact> : null}
         </dl>
         <label className="atlas-check">
           {tx("{0}我核对过以上内容，批准这一次研究运行", <input type="checkbox" checked={approved} disabled={!ready} onChange={(event) => onApprove(event.target.checked)} />)}</label>
@@ -70,6 +70,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
           <button type="button" className="atlas-action" data-variant="primary" disabled={!ready || !approved || busy !== null} onClick={onLaunch}>{busy === "launch" ? t("正在启动") : t("启动")}</button>
           <button type="button" className="atlas-action" disabled={busy !== null} onClick={onSave}>{busy === "save" ? t("正在保存") : t("保存")}</button>
         </div>
+        <p className="atlas-note">{tx("启动后到{0}看进度，完成后结果也在那里。“回测”不列这类运行。", <Link to="/runs">{t("研究运行")}</Link>)}</p>
         {error ? <TruthNotice tone="warning">{error}</TruthNotice> : null}
         {saved ? <p role="status">{t("已保存为新版本。")}</p> : null}
         {launched ? <p role="status">{tx("运行已经开始。{0}", <Link className="ops-link" to={`/runs?run=${launched.runId}`}>{tx("查看进度 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</p> : null}

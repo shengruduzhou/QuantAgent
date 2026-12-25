@@ -149,7 +149,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
           ))}
         </div>
         {remote.isError ? <p className="vnext-command-empty" role="alert">{t("搜索失败：{0}", remote.error.message)}</p>
-          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? t("正在搜索。") : t("没有匹配的结果。")}</p>}
+          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? t("正在搜索。") : deferredQuery.length < 2 ? t("再输入一个字。") : t("没有匹配的结果。股票用代码或中文名称搜索。")}</p>}
         <div className="vnext-command-keys"><span>{t("↑↓ 选择")}</span><span>{t("Enter 打开")}</span><span>{t("Esc 关闭")}</span></div>
       </section>
     </div>
