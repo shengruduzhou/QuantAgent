@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -12,7 +12,10 @@ import { VNextDashboard } from "./VNextDashboard";
 
 vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
 beforeEach(() => localStorage.clear());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
   const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -27,9 +30,11 @@ function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType
 const session = { date: "2026-12-18", stocks: 3, up: 1, down: 2, flat: 0, limitUp: 0, limitDown: 0, median: -0.01, valueTraded: 1e12 };
 const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
-  industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0 },
+  industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
+  tracked: { stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
 };
+const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
 
 test("the market panel says what was measured and calls the rest unknown", async () => {
   show(<MarketToday />, { "/market/day": DAY });
@@ -37,8 +42,28 @@ test("the market panel says what was measured and calls the rest unknown", async
   await waitFor(() => expect(panel).toHaveTextContent("涨停 / 跌停未知 / 1"));
   expect(panel).toHaveTextContent("涨跌幅中位数+1.23%");
   expect(panel).toHaveTextContent("比前一日 +10.0%");
+  expect(within(panel).getByRole("heading", { level: 3 })).toHaveTextContent("本机跟踪的 3 只：没有科创板、2020-09-25 以后上市的股票");
+  expect(panel).toHaveTextContent("没有可用的全市场收盘快照，下面的数字不代表全市场");
   expect(within(panel).getByRole("list", { name: "各行业涨跌幅中位数" })).toHaveTextContent("银行−2.00%1/2 上涨综合—0/1 上涨");
   expect(within(panel).getByRole("link", { name: "贵州茅台" })).toHaveAttribute("href", "/stock-replay?symbol=600519.SH");
+});
+
+test("the headline is the whole market's where the day has a snapshot, and each part says whom it describes", async () => {
+  show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: WHOLE } });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(within(panel).getAllByRole("heading", { level: 3 }).map((title) => title.textContent)).toEqual(["全市场 5,573 只", "本机跟踪的 3 只：没有科创板、2020-09-25 以后上市的股票"]));
+  expect(panel.querySelectorAll(".ops-figures")).toHaveLength(1);
+  expect(panel).toHaveTextContent("上涨 / 下跌2,943 / 2,383");
+  expect(panel).toHaveTextContent("比前一日 −25.0%");
+  expect(panel).toHaveTextContent("runtime/eod/daily_bars.parquet");
+  expect(panel).toHaveTextContent("行业按截至 2025-08-29 的申万一级分类");
+});
+
+test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
+  show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: { ...WHOLE, valueTradedBefore: null } } });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(panel).toHaveTextContent("全市场 5,573 只"));
+  expect(panel).not.toHaveTextContent("比前一日");
 });
 
 test("an industry opens its stocks, and closes again", async () => {

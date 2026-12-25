@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import hashlib
 import json
 import os
 
@@ -118,14 +119,64 @@ def test_unknown_flags_are_unknown_and_not_zero(client, runtime):
     assert [client.get("/api/market/day").json()["data"]["sessions"][-1][key] for key in ("limitUp", "limitDown")] == [None, None]
 
 
+def _snapshot(runtime, day, rows, limits=None):
+    folder = runtime / market_day.SNAPSHOTS / day
+    folder.mkdir(parents=True)
+    pd.DataFrame(rows, columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
+    pd.DataFrame(limits or [(row[0], round(row[2] * 1.1, 2), round(row[2] * 0.9, 2)) for row in rows],
+                 columns=["symbol", "limit_up", "limit_down"]).to_parquet(folder / "security_evidence.parquet", index=False)
+    files = {name: {"sha256": hashlib.sha256((folder / name).read_bytes()).hexdigest()} for name in ("daily_bars.parquet", "security_evidence.parquet")}
+    (folder / "manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+    return folder
+
+
+MONDAY = [("A.SZ", 11.0, 11.0, 4e8), ("B.SZ", 18.9, 18.0, 1e8), ("C.SH", 5.5, 5.0, 9e8), ("688001.SH", 90.0, 100.0, 6e8), ("920001.BJ", 7.0, 6.9, 1e8)]
+
+
+def test_the_headline_counts_every_stock_that_traded_and_never_the_tracked_ones_in_silence(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
+    _snapshot(runtime, "2026-12-21", MONDAY)
+    day = client.get("/api/market/day").json()["data"]
+    whole = day["wholeMarket"]
+    assert (whole["stocks"], whole["up"], whole["down"], whole["flat"], whole["limitUp"], whole["limitDown"], whole["valueTraded"]) == (5, 3, 1, 1, 1, 1, 2.1e9)
+    assert whole["valueTradedBefore"] is None  # Friday has no snapshot: the panel's turnover is of other stocks
+    assert (day["sessions"][-1]["stocks"], day["tracked"]["stocks"]) == (3, 3)
+    friday = _snapshot(runtime, "2026-12-18", [("A.SZ", 11.0, 10.0, 3e9)])
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"]["valueTradedBefore"] == 3e9
+    assert friday.name not in whole["sourcePath"] and "2026-12-21" in whole["sourcePath"]
+
+
+def test_a_changed_table_is_no_snapshot_and_unknown_limits_are_not_zero(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    folder = _snapshot(runtime, "2026-12-21", MONDAY, limits=[(row[0], None, None) for row in MONDAY])
+    whole = client.get("/api/market/day").json()["data"]["wholeMarket"]
+    assert (whole["limitUp"], whole["limitDown"], whole["up"]) == (None, None, 3)
+    pd.DataFrame(MONDAY[:2], columns=["symbol", "close", "prev_close", "amount"]).to_parquet(folder / "daily_bars.parquet", index=False)
+    assert client.get("/api/market/day").json()["data"]["wholeMarket"] is None
+
+
+def test_the_tracked_stocks_say_what_they_lack(client, runtime):
+    _panel(runtime, THREE_DAYS)
+    master = runtime / "data" / "u0" / "security_master.parquet"
+    master.parent.mkdir(parents=True)
+    pd.DataFrame([("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("B.SZ", "乙", "listed", "ChiNext", "2020-09-25"), ("C.SH", "丙", "listed", "SH_Main", None),
+                  ("D.SH", "丁", "listed", "STAR", "2019-07-22"), ("E.SZ", "戊", "listed", "ChiNext", "2023-03-01")],
+                 columns=["symbol", "name", "status", "board", "listing_date"]).assign(listing_date=lambda rows: pd.to_datetime(rows["listing_date"])).to_parquet(master, index=False)
+    assert client.get("/api/market/day").json()["data"]["tracked"] == {"stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
+    english = client.get("/api/market/day", headers={"Accept-Language": "en"}).json()["data"]["tracked"]["without"]
+    assert english == ["STAR", "stocks listed after 2020-09-25"]
+
+
 def test_industries_use_the_current_classification_only(client, runtime):
     _panel(runtime, THREE_DAYS)
     path = runtime / market_day.INDUSTRY
     path.parent.mkdir(parents=True)
     pd.DataFrame([("A.SZ", "SW2014:电子", "SW2014", pd.Timestamp("2021-07-30")), ("A.SZ", "SW2021:银行", "SW2021", pd.NaT), ("B.SZ", "SW2021:银行", "SW2021", pd.NaT)],
                  columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
+    (path.parent / "manifest.json").write_text('{"end_date": "2025-08-29"}', encoding="utf-8")
     industries = client.get("/api/market/day").json()["data"]["industries"]
-    assert industries["unclassified"] == 1
+    assert (industries["unclassified"], industries["asOf"]) == (1, "2025-08-29")
     assert industries["rows"] == [{"name": "银行", "label": "银行", "stocks": 2, "up": 1, "median": 0.025, "valueTraded": 5e8}]
     english = {"Accept-Language": "en"}
     row = client.get("/api/market/day", headers=english).json()["data"]["industries"]["rows"][0]

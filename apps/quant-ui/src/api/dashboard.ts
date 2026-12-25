@@ -2,7 +2,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useApi } from "../hooks/useApi";
 import type { ApiResponse } from "./types";
 
-/** One session over all stocks of the daily panel. A flag nobody measured is null, not 0. */
+/** One session, of the stocks tracked here or of the whole market. A flag nobody measured is null, not 0. */
 export interface MarketSession {
   date: string; stocks: number; up: number; down: number; flat: number;
   limitUp: number | null; limitDown: number | null; median: number | null; valueTraded: number | null;
@@ -12,9 +12,13 @@ export interface StockDay { symbol: string; name: string | null; close: number; 
 
 export interface MarketDay {
   date: string;
+  /** Every stock that traded on `date`; null without a closing snapshot of that day. */
+  wholeMarket: (MarketSession & { /** null when the day before has no snapshot. */ valueTradedBefore: number | null; sourcePath: string }) | null;
+  /** Whom everything below describes, and what is missing from the market there, in words. */
+  tracked: { stocks: number; without: string[] };
   sessions: MarketSession[];
   /** null when the classification cannot be read. `name` is what a request needs, `label` is the same in the reader's language. */
-  industries: { rows: Array<{ name: string; label: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number } | null;
+  industries: { rows: Array<{ name: string; label: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number; asOf: string | null } | null;
   mostTraded: StockDay[];
   sourcePath: string;
 }

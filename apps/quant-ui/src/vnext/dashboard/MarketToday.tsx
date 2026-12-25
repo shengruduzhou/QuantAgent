@@ -50,8 +50,8 @@ function breadthOption(sessions: MarketSession[], palette: VNextChartPalette): E
   };
 }
 
-function Figures({ day, before }: { day: MarketSession; before: MarketSession | undefined }): JSX.Element {
-  const change = day.valueTraded !== null && before?.valueTraded ? day.valueTraded / before.valueTraded - 1 : null;
+function Figures({ day, valueBefore }: { day: MarketSession; valueBefore: number | null | undefined }): JSX.Element {
+  const change = day.valueTraded !== null && valueBefore ? day.valueTraded / valueBefore - 1 : null;
   return (
     <dl className="ops-figures">
       <div><dt>{t("上涨 / 下跌")}</dt><dd><span data-market="up">{formatNumber(day.up, 0)}</span> / <span data-market="down">{formatNumber(day.down, 0)}</span></dd></div>
@@ -98,7 +98,8 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
   );
 }
 
-/** What all tracked stocks did. It says nothing about any strategy, so the blinded test stays blind. */
+/** What the market did: the figures of the whole market where the day has a closing snapshot, and below them the stocks tracked here.
+ *  Each part names its population. It says nothing about any strategy, so the blinded test stays blind. */
 export function MarketToday({ link }: { link?: [string, string] }): JSX.Element {
   const query = useMarketDay();
   const palette = useVNextChartPalette();
@@ -108,21 +109,33 @@ export function MarketToday({ link }: { link?: [string, string] }): JSX.Element 
   if (!day || !latest) {
     return <Panel id="market" title={t("市场")}><p className="ops-body">{query.isPending ? t("正在读取。") : query.error ? t("读不到市场概况：{0}", query.error.message) : t("本机没有日行情面板，无法计算市场概况。")}</p></Panel>;
   }
+  const { wholeMarket, tracked } = day;
+  const stocks = formatNumber(tracked.stocks, 0);
   return (
-    <Panel id="market" title={t("市场")} note={t("{0} · 每日跟踪的 {1} 只股票", day.date, formatNumber(latest.stocks, 0))} link={link}>
-      <Figures day={latest} before={day.sessions.at(-2)} />
+    <Panel id="market" title={t("市场")} note={day.date} link={link}>
+      {wholeMarket ? (
+        <>
+          <h3 className="ops-whom">{t("全市场 {0} 只", formatNumber(wholeMarket.stocks, 0))}</h3>
+          <Figures day={wholeMarket} valueBefore={wholeMarket.valueTradedBefore} />
+          <p className="ops-foot">{t("腾讯收盘快照里当天有成交的全部股票，涨跌按交易所公布的前收盘价。")} <Path>{wholeMarket.sourcePath}</Path></p>
+        </>
+      ) : null}
+      <h3 className="ops-whom">{tracked.without.length ? t("本机跟踪的 {0} 只：没有{1}", stocks, tracked.without.join(t("、"))) : t("本机跟踪的 {0} 只", stocks)}</h3>
+      {wholeMarket ? null : <><p className="ops-body">{t("这一天没有可用的全市场收盘快照，下面的数字不代表全市场。")}</p><Figures day={latest} valueBefore={day.sessions.at(-2)?.valueTraded} /></>}
       <div className="ops-market">
-        <EChart option={option} className="ops-breadth" ariaLabel={t("最近 {0} 个交易日每天的上涨家数、下跌家数和成交额", day.sessions.length)} />
+        <EChart option={option} className="ops-breadth" ariaLabel={t("跟踪的股票最近 {0} 个交易日每天的上涨家数、下跌家数和成交额", day.sessions.length)} />
         <div>
-          <h3>{t("行业涨跌幅中位数，点开看股票")}</h3>
+          <h4>{t("行业涨跌幅中位数，点开看股票")}</h4>
           <Industries industries={day.industries} />
         </div>
       </div>
       <details className="ops-more">
-        <summary>{t("成交额最大的 {0} 只股票", day.mostTraded.length)}</summary>
-        <StockTable label={t("成交额最大的股票")} rows={day.mostTraded} />
+        <summary>{t("其中成交额最大的 {0} 只", day.mostTraded.length)}</summary>
+        <StockTable label={t("跟踪的股票里成交额最大的")} rows={day.mostTraded} />
       </details>
-      <p className="ops-foot">{t("价格不复权，除权当天算作下跌。行业按申万一级分类。")} <Path>{day.sourcePath}</Path></p>
+      <p className="ops-foot">
+        {day.industries ? t("价格不复权，除权当天算作下跌。行业按截至 {0} 的申万一级分类。", day.industries.asOf ?? "—") : t("价格不复权，除权当天算作下跌。")} <Path>{day.sourcePath}</Path>
+      </p>
     </Panel>
   );
 }

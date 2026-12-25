@@ -123,9 +123,9 @@
 
 | 页面 | 接口（省略 `/api`） | 来源 |
 |---|---|---|
-| 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板读本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
+| 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板：全市场的数字来自当天已发布的收盘快照 `eod_snapshots/published/<日期>`，走势、行业和成交额榜来自本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
 | 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
-| 市场情报 `/market-intelligence` | `/market/*` | 市场概况和行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
+| 市场情报 `/market-intelligence` | `/market/*` | 市场概况同首页；行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
 | 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 公式来自代码；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
 | 因子融合 `/fusion` | `/fusion/*`、`/jobs/fusion-search` | `runtime/reports/fusion/<id>` |
 | 策略实验室 `/strategy` | `/strategies*`、`/jobs` | `runtime/strategies/<id>`，每次保存一个版本；预计时间取自以前跑完的任务 |
@@ -155,6 +155,8 @@
   运行测试要求 7 个）。两个数不能相除。
 - 健康记录是 17:30 写的，说当天没有收盘快照时，快照可能晚些才抓到：以 `published/<日期>/manifest.json` 为准。
 - 本机日行情面板不复权，也没有前收盘价：个股图在除权当天有缺口，页面必须写明。
+- 本机日行情面板不是全市场：没有科创板、北交所和 2020-09-25 以后上市的股票，涨跌家数可能和全市场方向相反（2026-12-24 就是）。
+  每一组数字写明说的是谁；全市场的数字只来自收盘快照，没有快照就写没有，不用面板顶替，两种口径不进同一条序列。
 - 读取密文或密钥不会自动留下记录，所以「登记了 0 次」不能证明没人看过。
 - 部分旧 JSON 存着绝对路径：项目内的换成相对路径，项目外的从不读取。
 - Checkpoint 只读旁边的 metadata，从不反序列化。

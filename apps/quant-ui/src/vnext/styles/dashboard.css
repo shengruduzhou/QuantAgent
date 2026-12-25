@@ -92,13 +92,15 @@
 .vnext-shell .ops-body:first-of-type { padding-top: var(--vnx-space-3); }
 .vnext-shell .ops-panel .ops-foot { padding: var(--vnx-space-2) var(--vnx-space-4) var(--vnx-space-3); color: var(--vnx-muted); font-size: var(--vnx-text-small); }
 
+.vnext-shell .ops-panel .ops-whom { margin: 0; padding: var(--vnx-space-3) var(--vnx-space-4) 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
+.vnext-shell .ops-whom + .ops-market { margin-top: var(--vnx-space-3); }
 .vnext-shell .ops-figures { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--vnx-space-3); margin: 0; padding: var(--vnx-space-3) var(--vnx-space-4); }
 .vnext-shell .ops-figures[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .vnext-shell .ops-figures dt { color: var(--vnx-muted); font-size: var(--vnx-text-small); }
 .vnext-shell .ops-figures dd { margin: 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-lead); font-weight: 600; }
 .vnext-shell .ops-figures dd small { display: block; }
 .vnext-shell .ops-market { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vnx-space-3); padding: 0 var(--vnx-space-4); }
-.vnext-shell .ops-market h3, .vnext-shell .ops-research h3 { margin: 0 0 var(--vnx-space-2); color: var(--vnx-text-soft); font-size: var(--vnx-text-small); font-weight: 600; }
+.vnext-shell .ops-market h4, .vnext-shell .ops-research h3 { margin: 0 0 var(--vnx-space-2); color: var(--vnx-text-soft); font-size: var(--vnx-text-small); font-weight: 600; }
 .vnext-shell .ops-breadth { height: 300px; min-height: 300px; }
 .vnext-shell .ops-heat { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.6em, 1fr)); gap: 2px; margin: 0; padding: 0; list-style: none; }
 .vnext-shell .ops-heat button { --tint: var(--vnx-surface-3); display: flex; flex-direction: column; width: 100%; min-width: 0; padding: 4px 7px; border: 0; border-radius: 4px; text-align: left; cursor: pointer; background: color-mix(in srgb, var(--tint) calc(8% + var(--heat) * 34%), var(--vnx-surface-1)); }

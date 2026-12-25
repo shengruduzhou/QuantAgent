@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -11,10 +14,13 @@ import pyarrow.parquet as pq
 from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 
 from services.quant_api.adapters.securities import SecurityDirectory
+from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import ApiSettings
 
 PANEL = Path("data/v7/silver/market_panel/market_panel.parquet")
 INDUSTRY = Path("data/u0/pit/industry_sw/industry_sw.parquet")
+#: Every stock after the close, one folder for a session; the manifest holds the hash of each table.
+SNAPSHOTS = Path("data/u0/eod_snapshots/published")
 SESSIONS = 60
 MOST_TRADED = 10
 #: Sessions of one stock's chart; its yearly high and low need 250.
@@ -24,6 +30,9 @@ KNOWN_SHARE = 0.95
 _COLUMNS = ["symbol", "trade_date", "close", "amount", "is_limit_up", "is_limit_down"]
 _PRICES = ["open", "high", "low", "close", "volume", "amount"]
 _FLAGS = ["is_st", "is_st_provenance", "is_limit_up", "is_limit_down"]
+_BOARDS = {"SH_Main": "沪市主板", "SZ_Main": "深市主板", "ChiNext": "创业板", "STAR": "科创板", "BSE": "北交所"}
+#: A close this near to the limit price is at the limit: prices move in steps of 0.01.
+_HALF_TICK = 0.005
 
 
 class MarketDayService:
@@ -35,9 +44,11 @@ class MarketDayService:
         self._view: dict[str, Any] | None = None
         self._stocks: dict[str, list[dict[str, Any]]] = {}
         self._sessions: dict[str, tuple[tuple[int, int], int]] = {}
+        self._closings: dict[str, tuple[tuple[tuple[int, int], ...], dict[str, Any] | None]] = {}
 
     def view(self) -> dict[str, Any] | None:
-        """None when there is no panel; computed once per version of the panel."""
+        """None when there is no panel; computed once per version of the panel. The panel holds the stocks tracked
+        here and not the whole market: that is ``wholeMarket``, null where the last session has no closing snapshot."""
         path = self.settings.runtime_root / PANEL
         with self._lock:
             try:
@@ -48,7 +59,8 @@ class MarketDayService:
             if version != self._read:
                 self._view = self._compute(path)
                 self._read = version
-            return self._view
+            view = self._view
+        return view and {**view, "wholeMarket": self._whole_market(*(session["date"] for session in view["sessions"][-2:]))}
 
     def industry(self, name: str) -> list[dict[str, Any]] | None:
         """Every stock of one industry on the last session, the best day first."""
@@ -113,12 +125,63 @@ class MarketDayService:
         latest = rows[rows["trade_date"] == dates[-1]]
         return {
             "date": pd.Timestamp(dates[-1]).date().isoformat(),
+            "tracked": {"stocks": len(latest), "without": self._left_out(set(latest["symbol"]))},
             "sessions": [self._session(date, day) for date, day in rows.groupby("trade_date", sort=True)],
             "industries": self._industries(latest),
             "mostTraded": [
                 self._listed(row) for row in latest.dropna(subset=["amount"]).nlargest(MOST_TRADED, "amount").itertuples()],
             "sourcePath": f"runtime/{PANEL.as_posix()}",
         }
+
+    def _left_out(self, tracked: set[str]) -> list[str]:
+        """What the panel lacks, in words: whole boards, and on its own boards every stock listed after its newest one."""
+        known = self.securities.listings()
+        held = [row for symbol, row in known.items() if symbol in tracked]
+        boards = {row["board"] for row in held}
+        others = [row for symbol, row in known.items() if symbol not in tracked]
+        newest = max((row["listed"] for row in held if row["listed"]), default=None)
+        words = [name for board, name in _BOARDS.items() if held and board not in boards and any(row["board"] == board for row in others)]
+        if newest and any(row["board"] in boards and row["listed"] and row["listed"] > newest for row in others):
+            words.append(f"{newest} 以后上市的股票")
+        return words
+
+    def _whole_market(self, before: str, day: str) -> dict[str, Any] | None:
+        """Every stock that traded that day. A day without a snapshot is no zero, and nothing is compared with it."""
+        today, previous = self._closing(day), self._closing(before)
+        return today and {**today, "valueTradedBefore": previous and previous["valueTraded"]}
+
+    def _closing(self, day: str) -> dict[str, Any] | None:
+        """One session of the closing snapshots, read once per version of its files."""
+        folder = self.settings.runtime_root / SNAPSHOTS / day
+        files = [folder / name for name in ("manifest.json", "daily_bars.parquet", "security_evidence.parquet")]
+        try:
+            version = tuple((seen.st_mtime_ns, seen.st_size) for seen in map(Path.stat, files))
+            known = self._closings.get(day)
+            if known is None or known[0] != version:
+                known = self._closings[day] = (version, self._count(day, *files))
+            return known[1]
+        except OSError:
+            return None
+
+    def _count(self, day: str, manifest: Path, bars: Path, evidence: Path) -> dict[str, Any] | None:
+        """None when a table is not the one its manifest recorded. The changes are against the previous close of the
+        exchange, which already allows for dividends, and the limits are the prices the exchange set for that day."""
+        try:
+            recorded = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+            tables = []
+            for path, columns in ((bars, ["symbol", "close", "prev_close", "amount"]), (evidence, ["symbol", "limit_up", "limit_down"])):
+                content = path.read_bytes()
+                if hashlib.sha256(content).hexdigest() != recorded[path.name]["sha256"]:
+                    return None
+                tables.append(pd.read_parquet(io.BytesIO(content), columns=columns))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        rows = tables[0].merge(tables[1], on="symbol", how="left")
+        rows = rows[rows["close"] > 0].copy()
+        rows["change"] = rows["close"] / rows["prev_close"].where(rows["prev_close"] > 0) - 1
+        rows["is_limit_up"] = (rows["close"] > rows["limit_up"] - _HALF_TICK).where(rows["limit_up"].notna())
+        rows["is_limit_down"] = (rows["close"] < rows["limit_down"] + _HALF_TICK).where(rows["limit_down"].notna())
+        return {**self._session(day, rows), "sourcePath": f"runtime/{(SNAPSHOTS / day / bars.name).as_posix()}"}
 
     def _listed(self, row: Any) -> dict[str, Any]:
         return {"symbol": row.symbol, "name": self.securities.name(row.symbol), "close": float(row.close),
@@ -140,9 +203,10 @@ class MarketDayService:
         }
 
     def _industries(self, latest: pd.DataFrame) -> dict[str, Any] | None:
-        """Shenwan level-one industries as last classified; the map is a fixed snapshot."""
+        """Shenwan level-one industries as last classified; ``asOf`` is the day the classification ends."""
+        path = self.settings.runtime_root / INDUSTRY
         try:
-            known = pd.read_parquet(self.settings.runtime_root / INDUSTRY, columns=["symbol", "industry", "system", "end_date"])
+            known = pd.read_parquet(path, columns=["symbol", "industry", "system", "end_date"])
         except (OSError, ValueError, KeyError):
             return None
         known = known[(known["system"] == "SW2021") & known["end_date"].isna()].drop_duplicates("symbol", keep="last")
@@ -156,7 +220,8 @@ class MarketDayService:
              "valueTraded": _number(group["amount"].sum(min_count=1))}
             for name, group in joined.groupby("industry")]
         return {"rows": sorted(rows, key=lambda row: -(row["median"] if row["median"] is not None else float("-inf"))),
-                "unclassified": int(joined["industry"].isna().sum())}
+                "unclassified": int(joined["industry"].isna().sum()),
+                "asOf": (read_json(path.with_name("manifest.json")) or {}).get("end_date")}
 
 
 def _number(value: Any) -> float | None:

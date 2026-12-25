@@ -22,14 +22,15 @@ function show(page: ReactNode, routes: Record<string, unknown>): ReturnType<type
 }
 
 const DAY = {
-  date: "2026-12-24", mostTraded: [], sourcePath: "runtime/panel.parquet",
+  date: "2026-12-24", mostTraded: [], sourcePath: "runtime/panel.parquet", wholeMarket: null, tracked: { stocks: 3, without: ["STAR", "Beijing"] },
   sessions: [{ date: "2026-12-24", stocks: 3, up: 1, down: 2, flat: 0, limitUp: 0, limitDown: 0, median: -0.01, valueTraded: 1e12 }],
-  industries: { rows: [{ name: "汽车", label: "Automobiles", stocks: 2, up: 1, median: 0.01, valueTraded: 1e9 }], unclassified: 0 },
+  industries: { rows: [{ name: "汽车", label: "Automobiles", stocks: 2, up: 1, median: 0.01, valueTraded: 1e9 }], unclassified: 0, asOf: "2025-08-29" },
 };
 
 test("an industry is asked for by its own name and shown in English", async () => {
   const fetch = show(<MarketToday />, { [`/market/industries/${encodeURIComponent("汽车")}`]: [{ symbol: "600104.SH", name: "上汽集团", close: 18, change: 0.01, valueTraded: 1e8 }], "/market/day": DAY });
   fireEvent.click(await screen.findByRole("button", { name: /Automobiles/ }));
   expect(await screen.findByRole("link", { name: "上汽集团" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("The 3 stocks tracked here (not included: STAR, Beijing)");
   expect(fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("industries"))).toEqual([expect.stringContaining(encodeURIComponent("汽车"))]);
 });
