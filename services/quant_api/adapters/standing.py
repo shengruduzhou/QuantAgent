@@ -30,12 +30,14 @@ REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
 REASON_INVALID_RUN = "该运行已被标记为无效"
 
-#: A registered criterion in plain words, what it measures, and the key of the
-#: measured value where that is not the usual ``point`` with ``ci95``.
-_CRITERIA: dict[str, tuple[str, str, str | None]] = {
-    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", None),
-    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR", "absolute_net.dsr"),
-    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", "positive_years"),
+#: A registered criterion in plain words, what it measures, and the key of each
+#: measured value (with what it was measured on, if there are several) where
+#: that is not the usual ``point`` with ``ci95``.
+_CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
+    "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", ()),
+    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
+                     (("absolute_net.dsr", "净收益"), ("active_vs_r0.dsr", "相对等权对照"))),
+    "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", (("positive_years", ""),)),
 }
 
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
@@ -172,8 +174,17 @@ def _spans_zero(interval: object) -> bool:
     return isinstance(interval, list) and len(interval) == 2 and interval[0] <= 0 <= interval[1]
 
 
+def _figure(item: dict[str, Any], key: str) -> str | None:
+    value: Any = item
+    for part in key.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    if not isinstance(value, (int, float)):
+        return None
+    return str(value) if isinstance(value, int) else f"{value:.2f}"
+
+
 def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
-    label, quantity, key = _CRITERIA.get(name, (name, "估计", None))
+    label, quantity, keys = _CRITERIA.get(name, (name, "估计", ()))
     measured = None
     if isinstance(item.get("point"), (int, float)):
         measured = f"{quantity} {item['point'] * 100:+.2f} 个百分点"
@@ -181,10 +192,8 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
             low, high = (value * 100 for value in item["ci95"])
             interval = f"95% 区间 {low:+.2f} 到 {high:+.2f}"
             measured = f"{measured}，{interval}"
-    elif key:
-        value: Any = item
-        for part in key.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
-        if isinstance(value, (int, float)):
-            measured = f"{quantity} {value}" if isinstance(value, int) else f"{quantity} {value:.2f}"
+    else:
+        found = [(_figure(item, key), series) for key, series in keys]
+        if any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
+            measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)
     return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}

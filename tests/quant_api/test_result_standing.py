@@ -9,7 +9,7 @@ import pytest
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.models import ModelAdapter
-from services.quant_api.adapters.standing import REGISTER, standing
+from services.quant_api.adapters.standing import REGISTER, _criterion, standing
 from services.quant_api.config import ApiSettings
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.runtime_indexer import RuntimeIndexer
@@ -61,7 +61,7 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
                        trust_class="research_certified_panel_st_incomplete")
     (judged.parents[1] / "verdict.json").write_text(json.dumps({"experiment": "E1", "verdict": "FAIL", "criteria": {
         "a_excess_cagr_ci_lower_gt_0": {"pass": False, "point": 0.0226, "ci95": [-0.069, 0.1063]},
-        "b_dsr_ge_095": {"pass": False, "absolute_net": {"dsr": 0.3158}},
+        "b_dsr_ge_095": {"pass": False, "absolute_net": {"dsr": 0.3158}, "active_vs_r0": {"dsr": 0.0099}},
         "c_ge4_of_6_years_positive": {"pass": False, "positive_years": 3}, "new_rule": {"pass": True}}}))
     _backtest(settings, "old")
     rows = {row["path"].split("/")[2]: row for row in BacktestAdapter(settings, RuntimeIndexer(settings), SecurityDirectory(settings)).list()}
@@ -71,11 +71,16 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
     assert experiment["sourcePath"] == "runtime/research/e1/verdict.json"
     assert [(item["label"], item["passed"], item["measured"]) for item in experiment["criteria"]] == [
         ("超额年化的 95% 区间下限高于 0", False, "超额年化 +2.26 个百分点，95% 区间 −6.90 到 +10.63"),
-        ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", False, "DSR 0.32"),
+        ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", False, "DSR 0.32（净收益），0.01（相对等权对照）"),
         ("6 个完整年份里至少 4 年跑赢对照", False, "跑赢的年份 3"),
         ("new_rule", True, None)]
     assert experiment["excess"] == {"point": 2.26, "low": -6.9, "high": 10.63}
     assert rows["old"]["standing"] == "withdrawn"  # no clock stamp
+
+
+def test_a_criterion_on_two_series_never_shows_only_the_better_one() -> None:
+    assert _criterion("b_dsr_ge_095", {"pass": False, "absolute_net": {"dsr": 0.3158}})["measured"] == "DSR 0.32（净收益），没有记录（相对等权对照）"
+    assert _criterion("b_dsr_ge_095", {"pass": False})["measured"] is None
 
 
 @pytest.mark.parametrize(("interval", "passed", "inconclusive"), [
