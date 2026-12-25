@@ -1,7 +1,7 @@
 # ENG_PANEL33 — a new version of the certified panel (r33): PRE-REGISTRATION
 
 Status: PRE-REGISTERED 2026-12-26, before r33 or any part of it is built. It goes to the statistician first; §7 lists what is still open. No return, IC or strategy result has been
-computed. Known before this was written: counts of rows by state (all below) and step 0's first half (§4). Base: the statistician's report on `cycle33/second-source`, sections 2, 3 and 5.
+computed. Known before this was written: counts of rows by state (all below) and step 0 (§4). Base: the statistician's report on `cycle33/second-source`, sections 2, 3 and 5.
 
 ## 1. Why
 r29 (`runtime/data/gold/full_universe_r29/`) takes Shanghai's unknown ST state for "not ST", keeps Shenzhen stocks ST one day too long, blocks stocks whose price limit is unknown only
@@ -65,7 +65,8 @@ The report's 1,035 and 1,665 delisting-period rows to 2025-08-29 are not reprodu
 ## 4. Order: one change at a time
 Step 0 rebuilds r29 with r29's own rules from today's inputs and today's code. Then, each on top of the last: (1) Shenzhen's end day; (2) Shanghai's ST; (3) the 5 % limit of the two S shares and UNKNOWN limits on the 42
 ex-dates; (4) delisting periods; (5) UNKNOWN ST fails closed, `buy_excluded`; (6) turnover; (7) scoring table and libraries. Each step is compared with the one before.
-Step 0, first half (started before this was committed): the execution panel equals r29's in all 26 columns on all 11,060,819 rows left after the 20,440 of B shares are taken out.
+Step 0 is done (its first half before this was first committed): after the B shares are taken out (20,440 rows of the execution panel, 18,401 of the dataset) every row and column of the execution panel,
+dataset, labels, eligibility, adjusted prices and missingness masks is identical to r29's, as are the folds; the added `label_end_*` equal the certified `label_end_dates.parquet`. **S0 holds.**
 
 ## 5. Comparisons and limits
 To 2025-08-29. For later days: counts, states and equality of columns only; no statistic of a return is printed or used. "Identical" means bit for bit.
