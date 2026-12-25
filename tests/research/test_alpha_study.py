@@ -12,6 +12,7 @@ from quantagent.factors.fields import UNITS  # noqa: E402
 from quantagent.factors.formula import parse, units_of  # noqa: E402
 from quantagent.factors.formula_engine import Engine  # noqa: E402
 from quantagent.factors.search import Verdict  # noqa: E402
+from quantagent.research.model_comparison import _ridge_fit_predict  # noqa: E402
 from quantagent.research.alpha_study import BETA, CONTROLS, accept, null_threshold, ridge_scores  # noqa: E402
 
 STOCKS, DAYS = 400, 100
@@ -65,18 +66,19 @@ def test_the_threshold_is_the_kth_largest_and_needs_enough_repetitions():
         null_threshold([*best[:59], -np.inf], 3)
 
 
-def test_the_ridge_is_the_textbook_one_and_sees_the_training_days_only():
+def test_the_ridge_is_the_one_of_e1_and_sees_the_training_days_only():
     g = torch.Generator().manual_seed(4)
-    x = torch.randn(6, 80, 30, generator=g)
-    y = torch.einsum("f,fsd->sd", torch.tensor([1.0, -0.5, 0, 0, 0.2, 0]), x) + torch.randn(80, 30, generator=g)
+    x = torch.randn(7, 80, 30, generator=g) * torch.tensor([1, 0.3, 1, 1, 0.02, 1, 0])[:, None, None]        # the last column is empty
+    y = torch.einsum("f,fsd->sd", torch.tensor([1.0, -0.5, 0, 0, 5, 0, 1]), x) + torch.randn(80, 30, generator=g)
     y[torch.rand(80, 30, generator=g) < 0.1] = float("nan")
     train = torch.arange(30) < 20
+    keep = y.isfinite() & train
+    x = x - x[:, keep].mean(1)[:, None, None]                                # E1 takes the mean out, centred ranks have none
     scores, weights = ridge_scores(x, y, train)
-    keep = (y.isfinite() & train).numpy()
-    rows, target = x.numpy()[:, keep].T.astype(float), y.numpy()[keep].astype(float)
-    want = np.linalg.solve(rows.T @ rows + 1e-3 * len(rows) * np.eye(6), rows.T @ target)
-    np.testing.assert_allclose(weights.numpy(), want, rtol=1e-6)
-    np.testing.assert_allclose(scores.numpy(), np.einsum("f,fsd->sd", want, x.numpy()), atol=1e-5)
+    rows, target = x[:, keep].numpy().T.astype(float), y[keep].numpy().astype(float)
+    want = _ridge_fit_predict(rows, target, x.flatten(1).numpy().T.astype(float), 1e-3 * len(rows)) - target.mean()
+    np.testing.assert_allclose(scores.numpy().ravel(), want, atol=2e-5)
+    assert weights[-1] == 0
     y[:, 20:] = 1e6                                                          # labels after the cutoff change nothing
     assert torch.equal(ridge_scores(x, y, train)[1], weights)
     with pytest.raises(ValueError, match="no labelled row"):

@@ -169,11 +169,13 @@ class Training:
         universe = self.engine.at_signals(self.engine.universe)
         y5, y20 = (torch.tensor(y[:, :len(self.days)], dtype=torch.float32, device=device) for y in (y5, y20))
         both = universe & y5.isfinite() & y20.isfinite()
-        target = (centred_ranks(y5, both)[0] + centred_ranks(y20, both)[0]) / 2
-        self.target = torch.where(both, target, float("nan"))
+        short, long = (centred_ranks(y, both)[0] for y in (y5, y20))
+        self.target, short = (torch.where(both, y, float("nan")) for y in ((short + long) / 2, short))
         self.library = torch.tensor(store.library(self.days), device=device)
-        self.known, _ = ridge_scores(self.library, self.target, torch.ones(len(self.days), dtype=torch.bool, device=device))
-        self.judge = Judge(self.engine, y5, [*(self.engine.signals(parse(c)) for c in CONTROLS), self.known], ON_LIST)
+        # formulas are judged on 5 days: without a blend fitted to them, a new mixture of library factors would look like news
+        every = torch.ones(len(self.days), dtype=torch.bool, device=device)
+        self.known = [ridge_scores(self.library, y, every)[0] for y in (self.target, short)]
+        self.judge = Judge(self.engine, y5, [*(self.engine.signals(parse(c)) for c in CONTROLS), *self.known], ON_LIST)
 
     def null(self, size: Size, batch: int) -> list[float]:
         """Best fitness of whole searches, all seeds together, on labels whose days are turned round at random."""

@@ -25,8 +25,10 @@ def signal_days(store: Store, phase: int) -> np.ndarray:
 
 
 def eligible(store: Store, day: int) -> np.ndarray:
-    """Positions of the benchmark's stocks: the universe without those at their upper limit, which the evaluator does not buy."""
-    return np.flatnonzero(store["universe"][:, day] & (store["limit_up"][:, day] != 1))
+    """Positions of the benchmark's stocks: the universe without those at their upper limit, which the evaluator does not buy,
+    and without those whose turnover nobody measured in ``ADV_SESSIONS`` sessions: how much of them can be bought is not known."""
+    measured = np.isfinite(store["amount"][:, day - ADV_SESSIONS + 1:day + 1]).any(axis=1)
+    return np.flatnonzero(store["universe"][:, day] & (store["limit_up"][:, day] != 1) & measured)
 
 
 def betas(store: Store, device: str = "cuda") -> np.ndarray:
@@ -78,8 +80,8 @@ def random_scores(shape: tuple[int, int], seed: int, kept: float = 0.96) -> np.n
 
 def shape(store: Store, book: dict[int, np.ndarray]) -> dict[str, float]:
     """What GOVERNANCE R4 limits, at the signals: the largest industry and name, the fewest names, and the capacity: on
-    each day the capital at which the least traded name takes a tenth of its mean turnover of 20 sessions; of these the
-    tenth percentile."""
+    each day the capital at which the least traded name takes a tenth of its mean measured turnover of 20 sessions; of these
+    the tenth percentile."""
     industry, amount, largest, capacity = store["industry"], store["amount"], [], []
     for t, at in book.items():
         largest.append(np.unique(industry[at, t], return_counts=True)[1].max() / len(at))

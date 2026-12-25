@@ -42,7 +42,7 @@ def _world():
     i, k = np.tile(np.arange(len(DAYS)), len(NAMES)), np.repeat(np.arange(len(NAMES)), len(DAYS))
     close = 10 * np.exp(np.cumsum(g.normal(0, .01, (len(NAMES), len(DAYS))), 1)).ravel()
     p = p.assign(open=close * 1.01, high=close * 1.02, low=close * .98, close=close, volume=1e5 + 1e3 * i, adjust_factor=1.0, is_st=False,
-                 is_limit_up=False, is_limit_down=False, suspension_status="FALSE", delisting_writeoff=False)
+                 is_limit_up=False, is_limit_down=False, suspension_status="FALSE", delisting_writeoff=False, buy_excluded=False)
     two = k == 1
     p.loc[two & (i >= SPLIT), "adjust_factor"] = 2.0
     p.loc[two & (i >= HALT.stop), ["open", "high", "low", "close"]] /= 2
@@ -52,6 +52,7 @@ def _world():
     p.loc[halted, "suspension_status"] = np.where(i[halted] < 44, "TRUE", "UNKNOWN")
     p["amount"] = p["volume"] * p["close"]
     p.loc[(k == 3) & (i >= 100), "is_st"] = True
+    p.loc[(k == 4) & (i >= 110), "buy_excluded"] = True                               # 600005.SH is in its delisting period
     p = p[~((k == 5) & (i < 30))]                                                     # 688006.SH is listed on session 30
     shares = pd.DataFrame({"symbol": NAMES + ["000002.SZ"], "effective_date": [DAYS[0]] * 6 + [DAYS[SPLIT]], "notice_date": DAYS[0],
                            "total_shares": [2e7] * 6 + [4e7], "listed_a_shares": [1e7] * 6 + [2e7], "available_at": [DAYS[0]] * 6 + [DAYS[SPLIT]], "quality_status": "OK"})
@@ -131,7 +132,29 @@ def test_the_universe_needs_a_trade_sixty_sessions_and_no_warning_mark(built):
     who = dict(zip(built.symbols, built.universe))
     assert who["000001.SZ"].all() and who["600004.SH"][:100].all() and not who["600004.SH"][100:].any()
     assert not who["688006.SH"][:90].any() and who["688006.SH"][90:].all()
+    assert who["600005.SH"][:110].all() and not who["600005.SH"][110:].any()
     assert (built.industry[:, 2] == -1).all() and built.industries == ("a", "b") and built.industry[:, 3].tolist() == [0, 0, 1, 1, 1, 0]
+
+
+def test_a_row_that_does_not_say_whether_it_may_be_bought_stops_the_build(world):
+    panel = world["panel"].astype({"buy_excluded": object})
+    panel.iloc[7, panel.columns.get_loc("buy_excluded")] = None
+    with pytest.raises(ValueError, match="may be bought"):
+        F.build(**{**world, "panel": panel})
+
+
+def test_only_the_early_panel_may_lack_the_mark(tmp_path, monkeypatch):
+    monkeypatch.setattr(F, "PANELS", {"2015-01-05": "early.parquet", "2016-01-04": "late.parquet"})
+    row = {"symbol": "600004.SH", "close": 1.0}
+    pd.DataFrame([row | {"trade_date": pd.Timestamp("2015-12-31")}]).to_parquet(tmp_path / "early.parquet")
+    pd.DataFrame([row | {"trade_date": pd.Timestamp("2016-01-04"), "buy_excluded": True}]).to_parquet(tmp_path / "late.parquet")
+    columns = ["symbol", "trade_date", "buy_excluded", "close"]
+    rows = F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", columns)
+    assert list(rows) == columns and rows["buy_excluded"].tolist() == [False, True]
+    assert list(F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", ["symbol", "trade_date", "close"])) == ["symbol", "trade_date", "close"]
+    pd.DataFrame([row | {"trade_date": pd.Timestamp("2016-01-04")}]).to_parquet(tmp_path / "late.parquet")
+    with pytest.raises(Exception, match="buy_excluded"):
+        F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", columns)
 
 
 def test_the_state_of_the_market_counts_the_universe_only(built):

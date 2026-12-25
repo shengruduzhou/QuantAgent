@@ -161,7 +161,18 @@ def test_nothing_after_the_cutoff_touches_the_training(store, tmp_path) -> None:
     for year in range(2020, 2026):
         np.save(later.folder / f"library_{year}.npy", np.full((FEATURES, STOCKS, A_YEAR), 9, np.float32))
     got = _found(steps.Training(later, 2020, "cpu"))
-    assert got[0] == want[0] and torch.equal(got[1], want[1]) and torch.equal(got[2].nan_to_num(9), want[2].nan_to_num(9))
+    assert got[0] == want[0] and all(map(torch.equal, got[1], want[1])) and torch.equal(got[2].nan_to_num(9), want[2].nan_to_num(9))
+
+
+def test_a_mixture_of_library_factors_is_no_news(store) -> None:
+    """Formulas are judged on 5 days: what the library says of 5 days, and of both horizons together, is taken out first."""
+    training = steps.Training(store, 2019, "cpu")
+    judge, (both, short) = training.judge, training.known
+    for blend in (both, short):
+        ranks = steps.centred_ranks(blend, judge.scored)[0]
+        left = ranks - torch.einsum("dsk,dk->sd", judge.base, torch.einsum("dsk,sd->dk", judge.base, ranks))
+        assert ranks.abs().max() > 0.4 and left.abs().max() < 1e-3
+    assert not torch.allclose(both, short, rtol=0.05)
 
 
 def test_the_target_needs_both_labels_and_the_days_end_with_the_first(store) -> None:
@@ -252,6 +263,17 @@ def test_lists_keep_their_limits_and_their_shape_is_measured(store) -> None:
     assert np.array_equal(slow, books.random_scores((400, 50), 1)) and 0.9 < np.corrcoef(slow[:, 20], slow[:, 21])[0, 1] < 0.99 and abs(slow.std() - 1) < 0.05
     rows = books.as_rows(store, book)
     assert len(rows) == 720 and rows["trade_date"].nunique() == 12 and list(rows.columns) == ["trade_date", "symbol", "alpha_score"]
+
+
+def test_a_stock_whose_turnover_nobody_measured_is_in_no_list(store, tmp_path) -> None:
+    other = steps.Store(shutil.copytree(store.folder, tmp_path / "other"))
+    day = int(books.signal_days(other, 0)[3])
+    there, amount = books.eligible(other, day), np.load(other.folder / "amount.npy")
+    never, once = there[:2]
+    amount[never, day - 19:day + 1] = amount[once, day - 19:day] = np.nan
+    np.save(other.folder / "amount.npy", amount)
+    now = books.eligible(other, day)
+    assert set(there) - set(now) == {never} and np.isfinite(books.shape(other, {day: now})["capacity"])
 
 
 def test_a_name_the_evaluator_would_drop_is_counted(tmp_path) -> None:

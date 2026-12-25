@@ -3,7 +3,9 @@
 
   check   say what keeps the study from running
   run     all steps in order, each in a process of its own: inputs, null, searches, lists, books, verdict. A finished step
-          is kept, so an interrupted run goes on where it stopped. No figure is shown before the verdict is in the ledger
+          is kept, so an interrupted run goes on where it stopped. After a corrected error of the program it goes on only with
+          --because REASON, which the ledger keeps; twice at most. No figure is shown before the verdict is in the ledger, and
+          nobody opens sealed/ before that: what the searches found in one training window tells of earlier test years
 
 Until the pre-registration is REGISTERED with the hash of every input, only ``--rehearsal SEED --ledger FILE`` runs: labels
 are artificial, searches small, and the books hold random lists, so that no formula meets a real return.
@@ -42,15 +44,16 @@ from e1_econ_test import ALPHA_FEATURES, BASE_FEATURES, GTJA_FEATURES  # noqa: E
 from quantagent.data.manifest import hash_file  # noqa: E402
 from quantagent.factors import fields  # noqa: E402
 from quantagent.factors.formula import parse  # noqa: E402
+from quantagent.portfolio.limited_selection import NoList  # noqa: E402
 from quantagent.research import alpha_books as books  # noqa: E402
 from quantagent.research import alpha_result as result  # noqa: E402
 from quantagent.research.trial_ledger import FAMILY_ALPHA_DISCOVERY, TrialLedger, TrialRecord, config_hash, current_git_hash  # noqa: E402
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
-FLOWS, GOLD = DATA / "u0/flows/v1", DATA / "gold/full_universe"
-LABELS = DATA / "gold/full_universe_r29/dataset.parquet"
-PANEL = DATA / fields.PANELS["2016-01-04"]
-LIBRARY = {GOLD / "dataset.parquet": BASE_FEATURES, GOLD / "factors_alpha101.parquet": ALPHA_FEATURES, GOLD / "factors_gtja191.parquet": GTJA_FEATURES}
+FLOWS, PANEL = DATA / "u0/flows/v1", DATA / fields.PANELS["2016-01-04"]
+GOLD = PANEL.parent                              # one version of the panel for prices, labels, library and evaluator
+LABELS = GOLD / "dataset.parquet"
+LIBRARY = {GOLD / "scoring_panel.parquet": BASE_FEATURES, GOLD / "factors_alpha101.parquet": ALPHA_FEATURES, GOLD / "factors_gtja191.parquet": GTJA_FEATURES}
 CARDS, MOST_CARDS = REPO / "configs/alpha_c33_cards.csv", 60
 DOC = REPO / "docs/research/preregistrations/ALPHA_C33_preregistration.md"
 
@@ -59,6 +62,7 @@ WINDOW = {"start": "2019-01-01", "end": steps.LAST_DAY}
 MODELS = ("main", "prices", "library", "cards", "ridge")       # one trial each
 EVERYONE, PHASES = "everyone", range(steps.EVERY)               # the benchmark; the main book is phase 0
 CASH = {"book": 3e7, EVERYONE: 1e9}
+CORRECTIONS = 2                                  # of the program, after the start
 VARIANT = "C_flags_eligible_delay1"
 #: name -> (whose list, rebalancing phase, slippage in bps)
 BOOKS = {f"{who}_{phase}_{bps}": (who, phase, bps) for who, phase, bps in [
@@ -97,7 +101,7 @@ class Study:
         self.args, self.rehearsal, self.out = args, args.rehearsal, args.out.resolve()
         self.real = self.rehearsal is None
         self.size = steps.Size() if self.real else REHEARSAL
-        self.store = steps.Store(self.out / "store")
+        self.store, self.kept = steps.Store(self.out / "store"), self.out / "sealed"
         if foreign := guard.foreign_modules():
             raise guard.Refused("modules from another checkout are loaded: " + ", ".join(foreign[:3]))
         if self.real:
@@ -113,8 +117,8 @@ class Study:
     # -- what the study rests on ------------------------------------------------------
     def inputs(self) -> dict[str, Path]:
         pit = DATA / "u0/pit"
-        return {**{f"panel from {day}": DATA / path for day, path in fields.PANELS.items()}, "labels": LABELS, "label ends": LABELS.parent / "label_end_dates.parquet",
-                "base features": GOLD / "dataset.parquet", "alpha101": GOLD / "factors_alpha101.parquet", "gtja191": GOLD / "factors_gtja191.parquet",
+        return {**{f"panel from {day}": DATA / path for day, path in fields.PANELS.items()}, "labels": LABELS,
+                "base features": GOLD / "scoring_panel.parquet", "alpha101": GOLD / "factors_alpha101.parquet", "gtja191": GOLD / "factors_gtja191.parquet",
                 "share capital": pit / "share_capital/share_capital.parquet", "industry": pit / "industry_sw/industry_sw.parquet",
                 "security master": DATA / "u0/security_master.parquet", "trading calendar": pit / "trading_calendar.parquet",
                 **{name: FLOWS / f"{name}.parquet" for name in ("margin", "block_trades", "unusual", "institutions", "holders")},
@@ -168,16 +172,30 @@ class Study:
                 raise guard.Refused("this round has its verdict in the ledger; there is no second run")
             if self.real and (problems := self.problems()):
                 raise guard.Refused("the pre-registration does not allow this: " + "; ".join(problems))
+            self.begin()
             keep_json(self.out / "made_from.json", self.made_from)
-            if not self.entries("start"):
-                self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/alpha_c33.py run", git_hash=current_git_hash(),
-                                      config_hash=config_hash(self.made_from), window=WINDOW, planned_trials=len(MODELS))
             for step in self.steps():
                 self.child(step)
             self.log("verdict", *self.judge(self.price()))
             verdict = self.entries("verdict")[-1]
             keep_json(self.out / "verdict.json", verdict)
             print(json.dumps({"verdict": verdict["verdict"], **verdict["metrics"]}, indent=1, ensure_ascii=False))
+
+    def begin(self) -> None:
+        """The first call reserves the trials; a later one needs the inputs, code and versions of the last, or a reason."""
+        now, before = config_hash(self.made_from), [*self.entries("start"), *self.entries("continue")]
+        changed = bool(before) and before[-1]["config_hash"] != now
+        if not before:
+            self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/alpha_c33.py run", git_hash=current_git_hash(), config_hash=now,
+                                  window=WINDOW, planned_trials=len(MODELS))
+        elif changed and not self.args.because:
+            raise guard.Refused("inputs, code or versions are not those the ledger names; after a corrected error of the program give --because REASON")
+        elif changed and len(before) > CORRECTIONS:
+            raise guard.Refused(f"the program was corrected {CORRECTIONS} times already")
+        elif changed:
+            self.log("continue", {"because": self.args.because, "instead of": before[-1]["config_hash"]}, "corrected")
+        elif self.args.because:
+            raise guard.Refused("nothing has changed since the last start")
 
     def steps(self) -> Iterator[str]:
         yield "store"
@@ -195,15 +213,29 @@ class Study:
         """One step in its own process, which gives the graphics card back when it ends."""
         done = self.out / f"done/{step}.json"
         if done.exists():
-            if read_json(done)["basis"] != self.basis(step):
-                raise guard.Refused(f"{step} was made with other code or inputs; use a new --out")
-            return
+            if read_json(done)["basis"] == self.basis(step):
+                return
+            self.set_aside(step, done)           # made before a correction: once more, and the old result stays
         began, number = time.time(), len(list((self.out / "logs").glob(f"{step}_*"))) + 1
         if code := guard.sealed(self.command("step", step), self.out / f"logs/{step}_{number}"):
+            if (why := self.kept / "no_list.json").exists():
+                self.log("verdict", read_json(why), "BLOCKED")
+                print("BLOCKED: no list meets the limits of section 6; this round has no verdict and its trials count")
+                raise SystemExit(3)
             print(f"{step}: exit code {code}; see logs/{step}_{number}/log.txt", flush=True)
             raise SystemExit(4)
         keep_json(done, {"basis": self.basis(step), "seconds": round(time.time() - began)})
         print(f"{time.strftime('%m-%d %H:%M')} {step}: done in {time.time() - began:.0f} s", flush=True)
+
+    def set_aside(self, step: str, done: Path) -> None:
+        """What a step made before a correction, into a folder of its own: nothing is overwritten or lost."""
+        what, _, number = step.partition("_")
+        made = {"store": [], "null": [self.kept / f"null/{number}.json"], "year": [self.kept / f"found/{number}.json", self.kept / f"scores/{number}.npz"],
+                "lists": sorted((self.kept / "lists").glob("*"))}[what]                   # the store follows from its inputs
+        to = self.kept / "superseded" / read_json(done)["basis"][:12] / step
+        to.mkdir(parents=True, exist_ok=True)
+        for path in (*filter(Path.exists, made), done):
+            path.replace(to / path.name)
 
     def step(self) -> None:
         if self.real and (not self.entries("start") or guard.unregistered(DOC.read_text(), self.made_from["inputs"])):
@@ -216,22 +248,22 @@ class Study:
         steps.fill(self.store, DATA, FLOWS, LABELS, LIBRARY, self.rehearsal)
 
     def make_null(self, window: int, batch: int) -> None:
-        keep_json(self.out / f"null/{window}_{batch}.json", steps.Training(self.store, window).null(self.size, batch))
+        keep_json(self.kept / f"null/{window}_{batch}.json", steps.Training(self.store, window).null(self.size, batch))
 
     def make_year(self, year: int) -> None:
         null: dict[int, list[float]] = {w: [] for w in steps.NULL_YEARS}
         for window, repetitions in zip(steps.NULL_YEARS, self.size.repetitions):
             for batch in range(repetitions // self.size.batch):
-                null[window] += json.loads((self.out / f"null/{window}_{batch}.json").read_text())
+                null[window] += json.loads((self.kept / f"null/{window}_{batch}.json").read_text())
         found, scores = steps.models(self.store, year, null, cards(), self.size)
-        keep_json(self.out / f"found/{year}.json", found)
-        keep(self.out / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
+        keep_json(self.kept / f"found/{year}.json", found)
+        keep(self.kept / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
 
     def make_lists(self) -> None:
         beta, first = books.betas(self.store), self.store.windows[steps.TEST_YEARS[0]].test[0]
         scores: dict[str, list[np.ndarray]] = {model: [] for model in MODELS}
         for year in steps.TEST_YEARS:
-            with np.load(self.out / f"scores/{year}.npz") as own:
+            with np.load(self.kept / f"scores/{year}.npz") as own:
                 for model in MODELS:
                     scores[model].append(own[model])
         whole = {model: np.concatenate(parts, axis=1) for model, parts in scores.items()}
@@ -244,16 +276,20 @@ class Study:
             jobs = {(who, phase): pool.submit(books.lists, self.store, whole[who], beta, books.signal_days(self.store, phase))
                     for who, phase in wanted if who != EVERYONE}
             for who, phase in wanted:
-                book = {int(t): books.eligible(self.store, t) for t in books.signal_days(self.store, phase)} if who == EVERYONE else jobs[who, phase].result()
-                keep(self.out / f"lists/{who}_{phase}.parquet", lambda p, b=book: books.as_rows(self.store, b).to_parquet(p, index=False))
+                try:
+                    book = {int(t): books.eligible(self.store, t) for t in books.signal_days(self.store, phase)} if who == EVERYONE else jobs[who, phase].result()
+                except NoList as impossible:
+                    keep_json(self.kept / "no_list.json", {"book": f"{who}_{phase}", "why": str(impossible)})
+                    raise
+                keep(self.kept / f"lists/{who}_{phase}.parquet", lambda p, b=book: books.as_rows(self.store, b).to_parquet(p, index=False))
                 shapes[f"{who}_{phase}"] = books.shape(self.store, book)
-        keep_json(self.out / "lists/shapes.json", {"first session": str(self.store.sessions[first].date()), **shapes})
+        keep_json(self.kept / "lists/shapes.json", {"first session": str(self.store.sessions[first].date()), **shapes})
 
     # -- pricing: a ledger entry first, then the child processes ------------------------------
     def price(self) -> Path:
-        folder = self.out / f"sealed/attempt{len(self.entries('books')) + 1}"
+        folder = self.kept / f"attempt{len(self.entries('books')) + 1}"
         folder.mkdir(parents=True, mode=0o700)
-        self.log("books", {"folder": str(folder), "lists": {p.stem: hash_file(p) for p in sorted((self.out / "lists").glob("*.parquet"))}}, "started")
+        self.log("books", {"folder": str(folder), "lists": {p.stem: hash_file(p) for p in sorted((self.kept / "lists").glob("*.parquet"))}}, "started")
         codes = {}
         for everyone, at_a_time in ((False, 4), (True, 2)):                    # a list takes 11 GB of memory, the benchmark 21
             names = [name for name, (who, _, _) in BOOKS.items() if (who == EVERYONE) is everyone]
@@ -267,7 +303,7 @@ class Study:
     def book(self) -> None:
         """Child process: one list through the canonical evaluator, variant C; everything goes to the sealed folder."""
         (who, phase, bps), order = BOOKS[self.args.name], self.entries("books")
-        names = self.out / f"lists/{who}_{phase}.parquet"
+        names = self.kept / f"lists/{who}_{phase}.parquet"
         if not order or order[-1]["config_hash"] != config_hash(self.made_from) or order[-1]["metrics"]["lists"].get(names.stem) != hash_file(names):
             raise guard.NotAuthorised("the last ledger entry does not name this list with these inputs and this code")
         if self.real and guard.unregistered(DOC.read_text(), self.made_from["inputs"]):
@@ -295,16 +331,16 @@ class Study:
         strategy, everyone, trials = log["main_0_8"], log[f"{EVERYONE}_0_8"], self.ledger.family_count(self.family)
         models = {model: result.difference(log[f"{model}_0_8"], everyone) for model in MODELS}
         found = result.interval(models["main"])
-        gates = result.gates(strategy, everyone, dear=(log["main_0_15"], log[f"{EVERYONE}_0_15"]), models=models, trials=trials, capital=CASH["book"],
+        gates = result.gates(strategy, everyone, dear=(log["main_0_15"], log[f"{EVERYONE}_0_15"]), trials=trials, capital=CASH["book"],
                              phases={p: result.difference(log[f"main_{p}_8"], log[f"{EVERYONE}_{p}_8"]) for p in PHASES[1:]},
-                             turnover=read_json(folder / "main_0_8/result.json")["turnover"], lists=read_json(self.out / "lists/shapes.json")["main_0"])
+                             turnover=read_json(folder / "main_0_8/result.json")["turnover"], lists=read_json(self.kept / "lists/shapes.json")["main_0"])
         growth_gap = result.yearly_growth(strategy) - result.yearly_growth(everyone)
         verdict = result.verdict(found["low"], found["high"], growth_gap, all(g["pass"] for g in gates.values()))
         sources = result.interval(result.difference(strategy, log["prices_0_8"]))
-        formulas = {year: read_json(self.out / f"found/{year}.json") for year in steps.TEST_YEARS}
+        formulas = {year: read_json(self.kept / f"found/{year}.json") for year in steps.TEST_YEARS}
         return {"net excess a year, pp": found, "difference of yearly growth, pp": growth_gap, "trials": trials, "gates": gates,
                 "with the new sources less without, pp": {**sources, "useful": sources["low"] > 0},
-                "described": {"main": result.describe(strategy, everyone), "other models": {m: result.interval(models[m]) for m in MODELS[1:]},
+                "described": {"main": result.describe(strategy, everyone), "probability of overfitting, five models": result.overfitting(models), "other models": {m: result.interval(models[m]) for m in MODELS[1:]},
                               "formulas accepted": {year: {m: len(f[m]["accepted"]) for m in ("main", "prices", "cards")} for year, f in formulas.items()}}}, verdict
 
 
@@ -314,6 +350,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--rehearsal", type=int, metavar="SEED")
     parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--because", help="what error of the program was corrected since the start (section 10)")
     parser.add_argument("--name", help="step or book, for the child processes")
     parser.add_argument("--made-from", type=Path, help="hashes the parent has computed, for the child processes")
     args = parser.parse_args(argv)

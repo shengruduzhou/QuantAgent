@@ -45,6 +45,11 @@ def interval(daily: pd.Series) -> dict[str, float]:
             "sessions": n}
 
 
+def fall(log: pd.Series) -> float:
+    """Largest fall from an earlier high in per cent; the value before the first session is a high too."""
+    return abs(max_drawdown(pd.Series(np.exp(np.concatenate([[0.0], log.cumsum()]))))) * 100
+
+
 def yearly_growth(log: pd.Series) -> float:
     """Compound growth a year by the calendar, in per cent."""
     years = ((log.index[-1] - log.index[0]).days + 1) / 365.25
@@ -67,20 +72,18 @@ def verdict(low: float, high: float, growth_gap: float, gates_hold: bool) -> str
 
 
 def gates(strategy: pd.Series, benchmark: pd.Series, *, dear: tuple[pd.Series, pd.Series], phases: Mapping[int, pd.Series],
-          models: Mapping[str, pd.Series], trials: int, turnover: float, lists: Mapping[str, float], capital: float) -> dict[str, dict]:
+          trials: int, turnover: float, lists: Mapping[str, float], capital: float) -> dict[str, dict]:
     """GOVERNANCE R2 to R4 as section 7 spells them out. Every daily series is ``ln(1 + net return)``.
 
-    ``dear``: both books at 15 bps. ``phases``: excess of the other rebalancing phases. ``models``: excess of every model of
-    the study. ``lists``: largest industry and name, fewest names, capacity in CNY.
+    ``dear``: both books at 15 bps. ``phases``: excess of the other rebalancing phases. ``lists``: largest industry and name,
+    fewest names, capacity in CNY. The probability of overfitting is no gate here: see ``overfitting``.
     """
     excess = difference(strategy, benchmark)
     by_year = excess.groupby(excess.index.year).sum()
     halves = [float(part.mean() * SESSIONS * 100) for part in (excess[excess.index.year <= 2021], excess[excess.index.year >= 2022])]
-    table = pd.DataFrame(dict(models)).dropna()
-    pbo = probability_of_backtest_overfitting(table, n_partitions=PBO_PARTS)
     near = float(np.median([s.mean() for s in phases.values()]) / excess.mean())
     decay = 1 - yearly_growth(dear[0]) / yearly_growth(strategy)
-    falls = [abs(max_drawdown(np.exp(part.cumsum()))) * 100 for _, part in strategy.groupby(strategy.index.year)]
+    falls = [fall(part) for _, part in strategy.groupby(strategy.index.year)]
     dsr = deflated(excess, trials)
     dear_gap = yearly_growth(dear[0]) - yearly_growth(dear[1])
 
@@ -89,7 +92,6 @@ def gates(strategy: pd.Series, benchmark: pd.Series, *, dear: tuple[pd.Series, p
 
     return {
         "R2 deflated Sharpe ratio of the excess": held(dsr, dsr >= 0.95, f">= 0.95 at N = {trials}"),
-        "R2 probability of overfitting": held(float(pbo), pbo <= 0.25, f"<= 0.25 over {table.shape[1]} models"),
         "R2 share of losing years": held(float((by_year < 0).mean()), (by_year < 0).mean() <= 0.4, "<= 0.40"),
         "R2 other phases, median share of the main excess": held(near, excess.mean() > 0 and near >= 0.6, ">= 0.60"),
         "R2 weaker of 2019-2021 and 2022-2025": held(min(halves), min(halves) > 0, "> 0"),
@@ -106,6 +108,12 @@ def gates(strategy: pd.Series, benchmark: pd.Series, *, dear: tuple[pd.Series, p
     }
 
 
+def overfitting(models: Mapping[str, pd.Series]) -> float:
+    """Probability of overfitting (CSCV) if the best of the models were chosen by its excess. Reported only: the main model is
+    named beforehand, and among models that are equally good this number is near one half whatever they earn."""
+    return float(probability_of_backtest_overfitting(pd.DataFrame(dict(models)).dropna(), n_partitions=PBO_PARTS))
+
+
 def describe(strategy: pd.Series, benchmark: pd.Series) -> dict:
     """What the verdict does not use: beta, alpha beside it, falls, years."""
     simple = pd.DataFrame({"strategy": np.expm1(strategy), "benchmark": np.expm1(benchmark)})
@@ -115,11 +123,11 @@ def describe(strategy: pd.Series, benchmark: pd.Series) -> dict:
     return {"yearly_growth_pct": growth, "beta": beta,
             "alpha_beside_beta_pp": float((simple["strategy"] - beta * simple["benchmark"]).mean() * SESSIONS * 100),
             "tracking_error_pct": float(excess.std(ddof=1) * SESSIONS ** 0.5 * 100),
-            "largest_fall_pct": {name: abs(max_drawdown(np.exp(s.cumsum()))) * 100 for name, s in (("strategy", strategy), ("benchmark", benchmark))},
-            "largest_fall_of_the_excess_pct": abs(max_drawdown(np.exp(excess.cumsum()))) * 100,
+            "largest_fall_pct": {name: fall(s) for name, s in (("strategy", strategy), ("benchmark", benchmark))},
+            "largest_fall_of_the_excess_pct": fall(excess),
             "by_year_pct": {int(y): {"strategy": float(np.expm1(strategy[strategy.index.year == y].sum()) * 100),
                                      "benchmark": float(np.expm1(benchmark[benchmark.index.year == y].sum()) * 100)}
                             for y in sorted(set(strategy.index.year))}}
 
 
-__all__ = ["GOAL", "LEAST", "daily_log", "deflated", "describe", "difference", "gates", "interval", "verdict", "yearly_growth"]
+__all__ = ["GOAL", "LEAST", "daily_log", "deflated", "describe", "difference", "fall", "gates", "interval", "overfitting", "verdict", "yearly_growth"]

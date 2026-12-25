@@ -54,7 +54,6 @@ def test_growth_a_year_follows_the_calendar() -> None:
 def _gates(**changes) -> dict[str, dict]:
     market = _book(0.0002, 7, 0.008)
     given = dict(dear=(market + 0.0006, market + 0.0001), phases={k: _book(0.0006, 20 + k) for k in range(1, 5)},
-                 models={name: _book(mean, k) for k, (name, mean) in enumerate({"main": 0.0008, "a": 0.0002, "b": 0.0, "c": 0.0001}.items())},
                  trials=400, turnover=0.05, lists={"industry": 0.2, "name": 0.004, "names": 250, "capacity": 9e7}, capital=3e7)
     strategy = market + _book(0.0008, 9)
     return ar.gates(changes.pop("strategy", strategy), market, **given | changes)
@@ -64,11 +63,9 @@ def test_a_good_book_holds_every_gate_and_each_gate_can_fail() -> None:
     assert all(g["pass"] for g in _gates().values()), {k: v for k, v in _gates().items() if not v["pass"]}
     market = _book(0.0002, 7, 0.008)
     late = pd.Series(np.where(DAYS.year <= 2021, -0.0004, 0.002), index=DAYS)
-    noise = {str(k): _book(0.0, 50 + k) for k in range(8)}
     crash = _book(0.0008, 9).where(DAYS != DAYS[400], -0.4)
     cases = {
         "R2 deflated Sharpe ratio of the excess": dict(strategy=market + _book(0.0001, 9)),
-        "R2 probability of overfitting": dict(models=noise),
         "R2 share of losing years": dict(strategy=market + late),
         "R2 other phases, median share of the main excess": dict(phases={k: _book(0.0002, k) for k in range(1, 5)}),
         "R2 weaker of 2019-2021 and 2022-2025": dict(strategy=market + late),
@@ -85,6 +82,23 @@ def test_a_good_book_holds_every_gate_and_each_gate_can_fail() -> None:
     assert set(cases) == set(_gates())
     for name, change in cases.items():
         assert not _gates(**change)[name]["pass"], name
+
+
+def test_a_fall_starts_before_the_first_session_of_a_year() -> None:
+    log = pd.Series(np.log([0.80, 1.10, 0.95]), index=DAYS[:3])
+    assert ar.fall(log) == pytest.approx(20) and ar.fall(log.abs()) == 0
+    strategy = pd.Series(0.0004, index=DAYS)
+    strategy[strategy.index[strategy.index.year == 2022][0]] = np.log(0.69)
+    market = _book(0.0002, 7, 0.008)
+    worst = _gates(strategy=strategy + 0 * market)["R4 worst fall within a year, %"]
+    assert worst["value"] == pytest.approx(31) and not worst["pass"]
+    assert ar.describe(strategy, market)["largest_fall_pct"]["strategy"] == pytest.approx(31)
+
+
+def test_overfitting_says_how_often_the_best_model_would_disappoint() -> None:
+    one_is_better = {"main": _book(0.002, 0), **{str(k): _book(0.0, k) for k in range(1, 5)}}
+    assert ar.overfitting(one_is_better) == 0
+    assert ar.overfitting({str(k): _book(0.001, 60 + k) for k in range(5)}) > 0.25      # equally good: a coin, whatever they earn
 
 
 def test_a_losing_book_passes_nothing_that_needs_a_gain() -> None:

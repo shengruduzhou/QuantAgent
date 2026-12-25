@@ -82,18 +82,19 @@ def ridge_scores(x: torch.Tensor, y: torch.Tensor, train: torch.Tensor, penalty:
     """Scores of every stock on every day from a ridge fitted on the days in ``train``, and its weights.
 
     ``x`` holds centred ranks (features x stocks x days, 0 where missing), ``y`` centred label ranks, missing where a stock
-    has no label. The penalty is ``penalty`` times the number of training rows, as in E1_ECON_C32.
+    has no label. The penalty on a column is ``penalty`` times its sum of squares: the ridge of E1_ECON_C32, which gives
+    every column the same spread and then takes ``penalty`` times the number of rows.
     """
     known = y.isfinite() & train
-    rows = int(known.sum())
-    if not rows:
+    if not known.any():
         raise ValueError("no labelled row on the training days")
     a, b = torch.zeros((len(x), len(x)), dtype=torch.float64, device=x.device), torch.zeros(len(x), dtype=torch.float64, device=x.device)
     for day in known.any(0).nonzero()[:, 0].tolist():
         part = x[:, known[:, day], day].double()
         a += part @ part.T
         b += part @ y[known[:, day], day].double()
-    weights = torch.linalg.solve(a + penalty * rows * torch.eye(len(x), dtype=torch.float64, device=x.device), b)
+    size = a.diagonal()
+    weights = torch.linalg.solve(a + penalty * torch.diag(torch.where(size > 0, size, 1.0)), b)       # an empty column gets no weight
     return torch.einsum("f,fsd->sd", weights.to(x.dtype), x), weights
 
 

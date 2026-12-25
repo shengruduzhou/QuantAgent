@@ -10,6 +10,10 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array
 
 
+class NoList(ValueError):
+    """No list meets the limits, or none was found in time."""
+
+
 def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarray, float]], beta: np.ndarray, *, names: int,
            bonus: float, beta_range: tuple[float, float], seconds: float = 60.0) -> np.ndarray:
     """Which of the eligible stocks to hold.
@@ -21,7 +25,7 @@ def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarr
     """
     usable = np.isfinite(score) & np.isfinite(beta)
     if usable.sum() < names:
-        raise ValueError(f"{int(usable.sum())} stocks with a score and a beta, {names} wanted")
+        raise NoList(f"{int(usable.sum())} stocks with a score and a beta, {names} wanted")
     order = np.where(usable, score, -np.inf)
     _, place, ties = np.unique(order[usable], return_inverse=True, return_counts=True)
     percentile = np.zeros(len(score))
@@ -40,8 +44,8 @@ def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarr
     found = milp(-(percentile + bonus * held), integrality=np.ones(len(score)), bounds=Bounds(0, usable.astype(float)),
                  constraints=LinearConstraint(csr_array(np.stack(rows)), low, high), options={"time_limit": seconds, "mip_rel_gap": 0.0})
     if found.status != 0:
-        raise ValueError(f"no list of {names} stocks within the limits: {found.message}")
+        raise NoList(f"no list of {names} stocks within the limits: {found.message}")
     return found.x > 0.5
 
 
-__all__ = ["select"]
+__all__ = ["NoList", "select"]

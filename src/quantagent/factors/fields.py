@@ -41,10 +41,13 @@ ON_LIST = dict.fromkeys(("loan_balance", "loan_purchases", "loan_repayments", "s
 #: the same number for every stock: useful only together with another field
 STATES = frozenset(name for name in UNITS if name.startswith("market_") and name != "market_cap")
 PANELS = {"2012-01-04": "gold/risk_model_v1/panel_ext_2012_2016/execution_panel.parquet",
-          "2016-01-04": "gold/full_universe_r29/execution_panel.parquet"}
+          "2016-01-04": "gold/full_universe_r33/execution_panel.parquet"}
+#: what the panel of 2012 to 2015 does not have: unknown ST states and delisting periods are not marked there. Its days
+#: hold no training row and no signal of the study; they are only the history that later days look back on
+NOT_IN_EARLY_PANEL = {"buy_excluded": False}
 MINUTES = "u0/minute_1m/v1/intraday.parquet"
 PANEL_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st",
-                 "is_limit_up", "is_limit_down", "suspension_status", "delisting_writeoff"]
+                 "is_limit_up", "is_limit_down", "suspension_status", "delisting_writeoff", "buy_excluded"]
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class Fields:
     symbols: pd.Index
     sessions: pd.DatetimeIndex
     values: dict[str, np.ndarray]                # float32, stocks x sessions; a state of the market is 1 x sessions
-    universe: np.ndarray                         # traded, not ST, listed for SEASONING sessions
+    universe: np.ndarray                         # traded, known not to be ST, not in a delisting period, listed for SEASONING sessions
     industry: np.ndarray                         # code of the Shenwan level-1 industry, -1 when unknown
     industries: tuple[str, ...]
 
@@ -105,11 +108,13 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
           flows: Mapping[str, pd.DataFrame]) -> Fields:
     """``listed`` holds listing dates by symbol, ``calendar`` every session of the market since before the first of them."""
     panel = panel[~panel["delisting_writeoff"].fillna(False).astype(bool)]
+    if panel["buy_excluded"].isna().any():       # the evaluator would stop on such a row too
+        raise ValueError("a row of the panel does not say whether its stock may be bought")
     sessions, symbols = pd.DatetimeIndex(np.sort(panel["trade_date"].unique())), pd.Index(np.sort(panel["symbol"].unique()))
     grid = _Grid(symbols, sessions)
     cells = grid.cells(panel["symbol"], sessions.get_indexer(panel["trade_date"]))
     raw = {name: grid.put(cells, panel[name]) for name in ("open", "high", "low", "close", "volume", "amount", "adjust_factor")}
-    flag = {name: grid.put(cells, panel[name].astype(float)) for name in ("is_st", "is_limit_up", "is_limit_down")}
+    flag = {name: grid.put(cells, panel[name].astype(float)) for name in ("is_st", "is_limit_up", "is_limit_down", "buy_excluded")}
     unexplained = grid.put(cells, panel["suspension_status"].eq("UNKNOWN").astype(float)) == 1
     there, traded, factor = np.isfinite(raw["close"]), raw["volume"] > 0, raw["adjust_factor"]
 
@@ -167,7 +172,7 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
         v[name] = x if UNITS[name] == PURE else np.where(traded, x * factor, close) if UNITS[name] == PRICE else np.where(measured & ~traded, 0.0, x)
 
     age = calendar.get_indexer(sessions) - calendar.searchsorted(listed.reindex(symbols).to_numpy(dtype="datetime64[ns]"))[:, None]
-    universe = traded & (flag["is_st"] == 0) & (age >= SEASONING) & listed.reindex(symbols).notna().to_numpy()[:, None]
+    universe = traded & (flag["is_st"] == 0) & (flag["buy_excluded"] == 0) & (age >= SEASONING) & listed.reindex(symbols).notna().to_numpy()[:, None]
     count = np.maximum(universe.sum(0), 1)
     inner = {name: np.where(universe, v[name], np.nan) for name in ("ret1", "amount", "limit_up", "limit_down")}
     mean = np.nansum(inner["ret1"], 0) / np.maximum(np.isfinite(inner["ret1"]).sum(0), 1)
@@ -188,8 +193,9 @@ def panel_rows(data: Path, first: str, last: str, columns: list[str]) -> pd.Data
     for day, after in zip(days, [*days[1:], None]):
         until = pd.Timestamp(last) if after is None else min(pd.Timestamp(last), pd.Timestamp(after) - pd.Timedelta(days=1))
         if pd.Timestamp(max(first, day)) <= until:
-            parts.append(pd.read_parquet(data / PANELS[day], columns=columns, filters=[
-                ("trade_date", ">=", pd.Timestamp(max(first, day))), ("trade_date", "<=", until)]))
+            absent = {} if after is None else {k: v for k, v in NOT_IN_EARLY_PANEL.items() if k in columns}
+            parts.append(pd.read_parquet(data / PANELS[day], columns=[c for c in columns if c not in absent], filters=[
+                ("trade_date", ">=", pd.Timestamp(max(first, day))), ("trade_date", "<=", until)]).assign(**absent)[columns])
     panel = pd.concat(parts, ignore_index=True)
     return panel[panel["symbol"].str.fullmatch(A_SHARE)]
 
