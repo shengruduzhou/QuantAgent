@@ -8,6 +8,8 @@ export interface WorkbenchMetric {
   label: string;
   value: string;
   detail?: string;
+  /** The figure the page is about: first, and larger than the rest. */
+  lead?: boolean;
 }
 
 /** Every page's head. The line above the title is the page's group in the module bar. */
@@ -31,8 +33,8 @@ const isFigure = (text: string): boolean => /\d/.test(text);
 export function WorkbenchMetricStrip({ metrics }: { metrics: WorkbenchMetric[] }): JSX.Element {
   return (
     <section className="iw-metric-strip" aria-label={t("决策指标")}>
-      {metrics.map(({ label, value, detail }) => (
-        <article className="iw-metric" key={label}>
+      {metrics.map(({ label, value, detail, lead }) => (
+        <article className="iw-metric" data-lead={lead} key={label}>
           <span>{label}</span>
           <strong data-figure={isFigure(value)}>{value}</strong>
           {detail ? <small data-figure={isFigure(detail)}>{detail}</small> : null}

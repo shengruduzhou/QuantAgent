@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { BacktestSummary } from "../api/types";
 import { backtest } from "../test/backtest";
+import { REGISTER } from "../test/register";
 import { BacktestLabPage } from "./BacktestLabPage";
 
 vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: string }) => <div role="img" aria-label={ariaLabel} /> }));
@@ -29,7 +30,7 @@ function Location(): JSX.Element {
 function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
+    const data = url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
     return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -108,13 +109,27 @@ test("when every run is withdrawn, the page has no result to show", async () => 
   expect(screen.getByRole("note")).toHaveTextContent("作废");
 });
 
-test("a failed verdict shows its estimate and interval, and the benchmark its caveat", async () => {
-  open([strategy]);
-  const facts = await screen.findByRole("complementary", { name: "结论" });
-  expect(facts).toHaveTextContent("E1_ECON_C32");
-  expect(facts).toHaveTextContent("超额下限高于 0+2.26 个百分点，95% 区间 -6.90 到 +10.63");
-  expect(facts).toHaveTextContent("数据无法判定有没有超额");
-  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("含当天买不到的股票");
+test("the verdict leads: its words, the interval against 0 and the goal, and the rules it missed", async () => {
+  open([control, { ...strategy, preregistration: { ...strategy.preregistration!, criteria: [
+    { id: "years", label: "至少 4 年跑赢对照", passed: true, measured: "跑赢的年份 4" }, { id: "dsr", label: "DSR 不低于 0.95", passed: null, measured: null }, ...strategy.preregistration!.criteria] } }]);
+  const verdict = await screen.findByRole("region", { name: "结论" });
+  await waitFor(() => expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10"));
+  expect(verdict).toHaveTextContent(`未通过，无法判定${QUESTION}比等权对照每年 +2.26 个百分点，95% 区间 −6.90 到 +10.63。区间包含 0：数据无法判定有没有超额，不等于证明了没有。`);
+  expect(within(verdict).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "没达到超额下限高于 0+2.26 个百分点，95% 区间 -6.90 到 +10.63", "未评估DSR 不低于 0.95", "达到至少 4 年跑赢对照跑赢的年份 4"]);
+  // Above the tiles, and the excess is the first of them.
+  const strip = screen.getByLabelText("决策指标");
+  expect(verdict.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(strip).getAllByRole("article")[0]).toHaveTextContent("比等权对照每年多（百分点）+2.26对照 14.54%，裁决以它为准");
+  expect(within(strip).getAllByRole("article")[0]).toHaveAttribute("data-lead", "true");
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("E1_ECON_C32runtime/reports/e1/verdict.json"); // codes are for the audit
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。含当天买不到的股票");
+});
+
+test("the chart compares with the control that decides", async () => {
+  const fetchMock = open([control, strategy]);
+  expect(await screen.findByRole("img", { name: "组合与等权对照的净值、累计差距和回撤" })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining("/backtests/control/equity"));
 });
 
 test("a cost the run did not record is not a zero", async () => {
@@ -144,14 +159,4 @@ test("an unreadable catalogue is an error, not an empty one", async () => {
   open(null);
   expect(await screen.findByText("读不到回测")).toBeInTheDocument();
   expect(screen.queryByText("还没有回测")).toBeNull();
-});
-
-test("a registered experiment is compared with its own equal-weight control, not with the wider benchmark", async () => {
-  open([control, strategy]);
-  await list();
-  const strip = screen.getByLabelText("决策指标");
-  expect(strip).toHaveTextContent("比等权对照每年多+2.26 个百分点对照 14.54%，裁决以它为准");
-  expect(strip).not.toHaveTextContent("基准年化");
-  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。");
-  expect(within(await list()).getAllByText("未通过，无法判定").length).toBeGreaterThan(0);
 });
