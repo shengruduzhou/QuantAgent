@@ -36,6 +36,7 @@ import pandas as pd
 from quantagent.data.ashare import quality_features as qf
 from quantagent.data.ashare.datacenter import ENDPOINT, MAX_PAGE_BYTES, fetch_rows
 from quantagent.data.ashare.http import HttpClient, utc_now
+from quantagent.data.ashare.quality_features import sha256
 from quantagent.data.ashare.quality_filings import full_reports, pdf_text, read_statements
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,7 +54,9 @@ FIRST_FILINGS = REPO / "configs/s4_quality_first_filings.csv"
 #: what was found in each hit of ``renew``: a row with ``period_end`` and amounts counts from ``announce_date``
 NOTICES = REPO / "configs/s4_quality_notices.csv"
 INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was taken on this day
-CNINFO_QUERY = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
+LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
+CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
+CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
 TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯")
 RENEWED_QUARTERS = ("2025-12-31", "2026-06-30", "2026-09-30")
 
@@ -74,19 +77,43 @@ KNOWN_DIFFERENCES = [
     "a corrected one counts from its correction."]
 OTHER_EQUITY = "OTHEQUIN"             # Sina's code for perpetual bonds and preferred shares in the balance sheet
 SECONDS_BETWEEN_REQUESTS = 1.5        # Eastmoney
-SECONDS_BETWEEN_FILINGS = 0.6         # cninfo, filings and queries
+SECONDS_BETWEEN_FILINGS = 1.0         # cninfo, filings and queries
+_last_request = 0.0
 KEYS = ("SECUCODE", "REPORT_DATE", "NOTICE_DATE", "UPDATE_DATE", "CURRENCY")
 INCOME = ("RPT_F10_FINANCE_GINCOME", (*KEYS, "OPERATE_INCOME", "OPERATE_COST", "NETPROFIT", "PARENT_NETPROFIT"))
 #: one balance table each for ordinary companies, banks, brokers and insurers
 BALANCES = tuple((f"RPT_F10_FINANCE_{kind}BALANCE", (*KEYS, "TOTAL_PARENT_EQUITY")) for kind in "GBSI")
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while block := handle.read(1 << 20):
-            digest.update(block)
-    return digest.hexdigest()
+def unchanged(before: dict[str, str]) -> dict[str, str]:
+    """The hashes taken before the inputs were read; raises when an input is no longer that file."""
+    if changed := [path for path, digest in before.items() if sha256(Path(path)) != digest]:
+        raise SystemExit(f"changed while the program ran, start again: {', '.join(changed)}")
+    return before
+
+
+def source_a() -> Path:
+    path = RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"
+    if sha256(path) != COMMUNITY_SHA256:
+        raise SystemExit(f"{path} is not the file that was registered as source A")
+    return path
+
+
+def cninfo(call, *args, **kwargs):
+    """One request to cninfo: at most one a second, none on weekdays from 05:45 to 08:00, when the daily jobs ask it."""
+    global _last_request
+    now = tokyo_time()
+    if now.dayofweek < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
+        raise SystemExit("cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later")
+    time.sleep(max(0.0, _last_request + SECONDS_BETWEEN_FILINGS - time.monotonic()))
+    _last_request = time.monotonic()
+    answer = call(*args, **kwargs)
+    answer.raise_for_status()
+    return answer
+
+
+def tokyo_time() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="Asia/Tokyo")
 
 
 def wanted_tables() -> list[tuple[str, tuple[str, ...], str]]:
@@ -101,6 +128,13 @@ class SlowClient(HttpClient):
         return super().get_json(*args, **kwargs)
 
 
+def keep(path: Path, content: bytes) -> None:
+    """Write a file whole or not at all: one that is there is never asked for again."""
+    part = path.with_suffix(".part")
+    part.write_bytes(content)
+    part.rename(path)
+
+
 def fetch() -> int:
     RAW.mkdir(parents=True, exist_ok=True)
     table = RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"
@@ -108,8 +142,9 @@ def fetch() -> int:
         import requests
         content = requests.get(COMMUNITY_URL, timeout=300).content
         if hashlib.sha256(content).hexdigest() != COMMUNITY_SHA256:
-            raise SystemExit("source A is not the file that was registered")
-        table.write_bytes(content)
+            raise SystemExit("what was downloaded is not the file that was registered as source A")
+        keep(table, content)
+    source_a()
     extracts()
     fetch_tables(wanted_tables(), RAW)
     return 0
@@ -124,9 +159,7 @@ def fetch_tables(tables: list[tuple[str, tuple[str, ...], str]], folder: Path) -
         where = f"(REPORT_DATE='{quarter}')(SECURITY_TYPE_CODE=\"058001001\")"       # A shares
         rows = fetch_rows(client, report, columns, where, ("SECUCODE",))
         payload = {"endpoint": ENDPOINT, "report": report, "filter": where, "retrieved_at": utc_now(), "rows": rows}
-        part = path.with_suffix(".part")
-        part.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False).encode(), 6, mtime=0))
-        part.rename(path)
+        keep(path, gzip.compress(json.dumps(payload, ensure_ascii=False).encode(), 6, mtime=0))
         print(f"{utc_now()} {path.name}: {len(rows)} rows", flush=True)
 
 
@@ -198,7 +231,7 @@ def filings(data: dict, which: str, also: list[str]) -> int:
                   for q, symbols in drawn.items() for s in symbols}
     table = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame()
     known = set(zip(table["symbol"], pd.to_datetime(table["period_end"]))) if len(table) else set()
-    addresses = {key: (number, "http://static.cninfo.com.cn/" + address)
+    addresses = {key: (number, "https://static.cninfo.com.cn/" + address)
                  for key, (number, address) in full_reports(FILED.parent / "_raw/announcements").items()}
     addresses |= {key: (number, f"https://pdf.dfcfw.com/pdf/H2_{number}_1.pdf") for key, (number, _) in AFTER_DELISTING.items()}
     folder, jobs = RAW / "filings", []
@@ -211,14 +244,14 @@ def filings(data: dict, which: str, also: list[str]) -> int:
             print(f"NOT READ {symbol} {quarter.date()} ({why}): no complete report in the index")
             continue
         number, address = addresses[symbol[:6], str(quarter.date())]
+        if not re.fullmatch(r"(AN)?[0-9]+", number):
+            raise SystemExit(f"{number!r} is no announcement id")
         path = folder / f"{number}.pdf"
         if not path.exists():
-            time.sleep(SECONDS_BETWEEN_FILINGS)
-            answer = requests.get(address, timeout=90)
-            answer.raise_for_status()
-            if not answer.content.startswith(b"%PDF-"):
+            content = cninfo(requests.get, address, timeout=90).content
+            if not content.startswith(b"%PDF-"):
                 raise SystemExit(f"{address} is not a PDF")
-            path.write_bytes(answer.content)
+            keep(path, content)
         jobs.append((symbol, quarter, why, number, path))
     print(f"{utc_now()} {len(jobs)} filings on disk", flush=True)
     rows = []
@@ -239,8 +272,8 @@ def filings(data: dict, which: str, also: list[str]) -> int:
     return 0
 
 
-def _raw(report: str, quarter: str, folder: Path = RAW) -> pd.DataFrame:
-    payload = json.loads(gzip.decompress((folder / f"{report}_{quarter}.json.gz").read_bytes()))
+def _raw(report: str, quarter: str, folder: Path | None = None) -> pd.DataFrame:
+    payload = json.loads(gzip.decompress(((folder or RAW) / f"{report}_{quarter}.json.gz").read_bytes()))
     return pd.DataFrame(payload["rows"], dtype=object)
 
 
@@ -266,7 +299,7 @@ def load() -> dict:
 
     b = ours(qf.eastmoney_quarters(income[income["SECUCODE"].isin(names)], balance[balance["SECUCODE"].isin(names)]))
     return {"frozen": frozen, "names": names, "quarterly": ours(qf.our_quarters(QUARTERLY)),
-            "a": ours(qf.community_quarters(pd.read_parquet(RAW / f"community_{COMMUNITY_REVISION[:8]}.parquet"))),
+            "a": ours(qf.community_quarters(pd.read_parquet(source_a()))),
             "b": b, "s": qf.sina_quarters(*sina), "readings": qf.in_yuan(readings, b),
             "first_filings": pd.read_csv(FIRST_FILINGS, parse_dates=["period_end"]),
             "first_annual": pd.read_parquet(RAW / "first_annual_equity_2025.parquet").set_index("symbol")["equity"],
@@ -283,6 +316,7 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     """(verdict per rule, the published quarters, the daily file)."""
     names, quarterly = data["names"], data["quarterly"]
     a, b, s, filed, readings = (data[k] for k in ("a", "b", "s", "filed", "readings"))
+    sessions = data["sessions"][data["sessions"]["trade_date"] <= LAST_BUILT]         # from there on only ``renew`` goes further
     rules: dict[str, dict] = {}
 
     def rule(name: str, passed: bool, **numbers) -> None:
@@ -395,7 +429,7 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
 
     # R5 to R8: the daily file
     frozen = data["frozen"]
-    daily = qf.extend(frozen, data["sessions"], events)
+    daily = qf.extend(frozen, sessions, events)
     past = qf.deadline_shares(frozen, events[events["origin"] == "closed vendor"], 2018, 2025)
     now = qf.deadline_shares(daily[daily["trade_date"] >= "2026-01-01"], events, 2026, 2026)
     floor = qf.MIN_TIMELY * past[past["deadline"] >= "2022"]["share"].min()
@@ -421,7 +455,7 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
                                      for f in qf.FIGURES], axis=1).all(axis=1)]
     rule("R7", len(jumped) <= qf.MAX_UNEXPLAINED_JUMPS * len(quiet), names=len(quiet), jumped=sorted(jumped))
 
-    whole = extra[["symbol", "trade_date"]].merge(data["sessions"], how="outer", indicator=True)
+    whole = extra[["symbol", "trade_date"]].merge(sessions, how="outer", indicator=True)
     without = {str(q.date()): sorted(set(names) - set(accepted[q]["symbol"])) for q in qf.NEW_QUARTERS}
     empty = {f"{q.date()} {f}": {"names": int(accepted[q][f].isna().sum()), "by_definition": int(tables[q][f"empty_{f}"].sum()),
                                  "unread": sorted(accepted[q][accepted[q]["origin"].str.contains(f"{f}: none")]["symbol"])}
@@ -442,9 +476,19 @@ def coverage(daily: pd.DataFrame) -> dict:
                                            "median": round(float(share[f].median()), 4)} for f in qf.FIGURES}
 
 
+def free(out: Path) -> Path:
+    """The folder that is filled before it gets its name ``out``; raises when either is there."""
+    part = out.with_name(f"{out.name}.partial")
+    for folder in (out, part):
+        if folder.exists():
+            raise SystemExit(f"{folder} exists; a build never overwrites")
+    return part
+
+
 def build(out: Path) -> int:
-    if out.exists():
-        raise SystemExit(f"{out} exists; a build never overwrites")
+    free(out)
+    inputs = {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
+        "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))}
     rules, events, daily = check(load())
     failed = [name for name, r in rules.items() if not r["passed"]]
     if failed:
@@ -457,8 +501,7 @@ def build(out: Path) -> int:
     write(out, daily, events, {
         "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md",
         "differs_from_the_first_file": KNOWN_DIFFERENCES, "rules": rules, "coverage": coverage(daily),
-        "inputs": {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, *(FILED / f"{n}.parquet" for n in (
-            "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))},
+        "inputs": unchanged(inputs),
         "quarterly_files": {"folder": str(QUARTERLY), "sha256_of_sha256s": hashlib.sha256(
             "".join(sha256(p) for p in sorted(QUARTERLY.glob("*.parquet"))).encode()).hexdigest()},
         "raw": raw})
@@ -466,41 +509,44 @@ def build(out: Path) -> int:
 
 
 def write(out: Path, daily: pd.DataFrame, events: pd.DataFrame, more: dict) -> None:
-    out.mkdir(parents=True)
-    daily.to_parquet(out / "fin_features.parquet", index=False)
-    events.assign(available_at=events["announce_date"]).to_parquet(out / "published_quarters.parquet", index=False)
-    if qf.same_cells(pd.read_parquet(out / "fin_features.parquet"), daily, qf.FIGURES):
+    """Fill ``out``: it gets its name when all is there, the manifest last."""
+    part = free(out)
+    part.mkdir(parents=True)
+    daily.to_parquet(part / "fin_features.parquet", index=False)
+    events.assign(available_at=events["announce_date"]).to_parquet(part / "published_quarters.parquet", index=False)
+    if qf.same_cells(pd.read_parquet(part / "fin_features.parquet"), daily, qf.FIGURES):
         raise SystemExit("the file on disk is not the file that was checked")
     manifest = {"dataset": "s4_quality_features", "built_at": utc_now(), "rows": len(daily),
                 "names": int(daily["symbol"].nunique()),
                 "range": [str(daily["trade_date"].min().date()), str(daily["trade_date"].max().date())],
                 "units": "percent, year to date", "quality_status": "OK", **more,
-                "files": {p.name: sha256(p) for p in sorted(out.glob("*.parquet"))},
+                "files": {p.name: sha256(p) for p in sorted(part.glob("*.parquet"))},
                 "code": {p.name: sha256(p) for p in (Path(__file__).resolve(), Path(qf.__file__).resolve())}}
-    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    (part / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+    qf.recorded(part)
+    part.rename(out)
     print(json.dumps({k: manifest[k] for k in ("rows", "names", "range", "files")}, indent=1))
 
 
-def notices(symbol: str, org: str, first: pd.Timestamp, last: pd.Timestamp) -> dict[str, str]:
-    """Id, and day with title, of every notice of a company from one day to another. Raises unless all that are declared arrive."""
+def notices(symbol: str, org: str, first: pd.Timestamp, last: pd.Timestamp) -> dict[str, list[str]]:
+    """Id -> day and title of every notice of a company from one day to another. Raises unless all that are declared arrive."""
     import requests
 
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     declared, page = None, 0
     while declared is None or len(found) < declared:
         page += 1
-        time.sleep(SECONDS_BETWEEN_FILINGS)
-        answer = requests.post(CNINFO_QUERY, timeout=40, headers={"User-Agent": "Mozilla/5.0"}, data={
+        body = cninfo(requests.post, CNINFO_QUERY, timeout=40, headers={"User-Agent": "Mozilla/5.0"}, data={
             "pageNum": page, "pageSize": 30, "column": "sse" if symbol.endswith("SH") else "szse", "tabName": "fulltext",
-            "stock": f"{symbol[:6]},{org}", "seDate": f"{first.date()}~{last.date()}", "isHLtitle": "false"})
-        answer.raise_for_status()
-        body = answer.json()
-        rows = body["announcements"] or []
-        if declared not in (None, body["totalAnnouncement"]) or (not rows and body["totalAnnouncement"]):
+            "stock": f"{symbol[:6]},{org}", "seDate": f"{first.date()}~{last.date()}", "isHLtitle": "false"}).json()
+        rows, before = body["announcements"] or [], len(found)
+        if other := {row["secCode"] for row in rows} - {symbol[:6]}:
+            raise ValueError(f"notices of {', '.join(sorted(other))} came for {symbol}")
+        found |= {str(row["announcementId"]): [str(pd.Timestamp(row["announcementTime"] + 8 * 3600_000, unit="ms").date()),
+                                               row["announcementTitle"]] for row in rows}
+        if declared not in (None, body["totalAnnouncement"]) or len(found) == before < body["totalAnnouncement"]:
             raise ValueError(f"{body['totalAnnouncement']} notices declared, {len(found)} received")
         declared = body["totalAnnouncement"]
-        found |= {str(row["announcementId"]): f"{pd.Timestamp(row['announcementTime'] + 8 * 3600_000, unit='ms').date()} "
-                                              f"{row['announcementTitle']}" for row in rows}
     return found
 
 
@@ -523,11 +569,10 @@ def ask_all(companies: pd.DataFrame, day: pd.Timestamp, folder: Path) -> dict[st
                 answers[company.symbol] = {"error": f"{type(error).__name__}: {error}"}
                 failed += 1
                 if failed == 5:
-                    raise SystemExit(f"five queries in a row failed, the last with {error}; nothing is written") from error
+                    print(f"STOPPED: five queries in a row failed, the last with {error}; nothing is written")
+                    raise SystemExit(3) from error
                 continue
-            part = path.with_suffix(".part")
-            part.write_text(json.dumps({"retrieved_at": utc_now(), "notices": found}, ensure_ascii=False))
-            part.rename(path)
+            keep(path, json.dumps({"retrieved_at": utc_now(), "notices": found}, ensure_ascii=False).encode())
         failed = 0
         answers[company.symbol] = json.loads(path.read_text())
         if len(answers) % 200 == 0:
@@ -550,68 +595,115 @@ def changed_rows(before: pd.DataFrame, now: pd.DataFrame, names: list[str]) -> d
 
 
 def look(day: pd.Timestamp) -> pd.DataFrame:
-    """All that may change a figure since the report index was taken: symbol, reference, what."""
+    """All that came since the report index was taken: symbol, reference, day, what, kind.
+
+    ``kind``: "query" (no answer), "hit" (a title or a change in Eastmoney's tables that may touch a figure) or
+    "other" (any other notice).
+    """
     folder = RAW / "renewal" / str(day.date())
-    (folder / "notices").mkdir(parents=True, exist_ok=True)
+    (folder / "answers").mkdir(parents=True, exist_ok=True)
     names = sorted(pd.read_parquet(FROZEN, columns=["symbol"])["symbol"].unique())
     known = pd.read_parquet(FILED / "periodic_reports.parquet", columns=["symbol", "orgId", "announcementId", "ann_date"])
     known = known[known["symbol"].isin(names)].sort_values("ann_date").drop_duplicates("symbol", keep="last")
     if set(known["symbol"]) != set(names):
         raise SystemExit("not every name has a known report")
-    rows = []
-    for symbol, answer in ask_all(known.astype({"announcementId": str}).sort_values("symbol"), day, folder / "notices").items():
-        if "error" in answer:
-            rows.append((symbol, "query", answer["error"]))
-        rows += [(symbol, number, title) for number, title in answer.get("notices", {}).items() if TOUCHES_A_REPORT.search(title)]
+    answers = ask_all(known.astype({"announcementId": str}).sort_values("symbol"), day, folder / "answers")
     tables = [table for table in wanted_tables() if table[2] in RENEWED_QUARTERS]
     fetch_tables(tables, folder)
+    rows = []
     for report, _, quarter in tables:
         for symbol, what in changed_rows(_raw(report, quarter), _raw(report, quarter, folder), names).items():
-            rows.append((symbol, f"{report}_{quarter}_{hashlib.sha256(what.encode()).hexdigest()[:8]}", what))
-    return pd.DataFrame(rows, columns=["symbol", "reference", "what"])
+            rows.append((symbol, f"{report}_{quarter}_{hashlib.sha256(what.encode()).hexdigest()[:8]}", None, what, "hit"))
+    for symbol, answer in answers.items():
+        if "error" in answer:
+            rows.append((symbol, "query", None, answer["error"], "query"))
+        rows += [(symbol, number, when, title, "hit" if TOUCHES_A_REPORT.search(title) else "other")
+                 for number, (when, title) in answer.get("notices", {}).items()]
+    return pd.DataFrame(rows, columns=["symbol", "reference", "day", "what", "kind"])
+
+
+def entries() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """What was entered by hand: all rows, and the corrections among them with their figures."""
+    table = pd.read_csv(NOTICES, dtype={"symbol": str, "reference": str, "finding": str})
+    for column in ("period_end", "announce_date"):
+        table[column] = pd.to_datetime(table[column], format="%Y-%m-%d")
+    # a bank has no cost of sales; that an amount is missing by mistake shows in ``carry_on``
+    needed = ["period_end", "announce_date", "net_profit_parent", "equity_begin", "equity_end"]
+    some, all_of_them = table[["period_end", "announce_date", *qf.AMOUNTS]].notna().any(axis=1), table[needed].notna().all(axis=1)
+    keys = ["symbol", "period_end", "announce_date"]
+    for problem, rows in {
+            "has no finding": table["finding"].fillna("").str.strip() == "",
+            "has only a part of quarter, day and amounts": some & ~all_of_them,
+            "names no quarter that had ended by its day": some & all_of_them & ~(
+                table["period_end"].dt.is_quarter_end & (table["period_end"] < table["announce_date"])),
+            "gives one quarter of one day twice": some & table.duplicated(keys, keep=False)}.items():
+        if rows.any():
+            raise SystemExit(f"{NOTICES.name}: {problem}: {table.loc[rows, ['symbol', 'reference']].to_dict('records')}")
+    read = table[some]
+    return table, pd.concat([read[[*keys, "reference"]], qf.figures(read[list(qf.AMOUNTS)])], axis=1).assign(origin=CORRECTION)
 
 
 def carry_on(base: Path, sessions: pd.DataFrame, corrections: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The daily file of ``base`` with every later session, and the published quarters with ``corrections``."""
+    keys = ["symbol", "period_end", "announce_date"]
     before, events = (pd.read_parquet(base / f"{name}.parquet") for name in ("fin_features", "published_quarters"))
     last = before["trade_date"].max()
-    if len(corrections):
-        keys = ["symbol", "period_end", "announce_date"]
-        new = corrections[~pd.MultiIndex.from_frame(corrections[keys]).isin(pd.MultiIndex.from_frame(events[keys]))]
-        if (new["announce_date"] <= last).any():
-            raise SystemExit(f"a correction counts from a day that the file already holds: {new[keys].to_dict('records')}")
-        events = pd.concat([events, new], ignore_index=True)
+    if sessions["trade_date"].max() < last:
+        raise SystemExit(f"the panel ends before the file, which goes to {last.date()}")
+    both = corrections.merge(events, on=keys, how="outer", suffixes=("", "_held"), indicator=True)
+    both = both[(both["_merge"] != "right_only") | (both["origin_held"] == CORRECTION)]
+    same = pd.concat([(both[f] == both[f"{f}_held"]) | (both[f].isna() & both[f"{f}_held"].isna()) for f in qf.FIGURES], axis=1).all(axis=1)
+    if len(wrong := both[(both["_merge"] == "right_only") | ((both["_merge"] == "both") & ~same)]):
+        raise SystemExit(f"{NOTICES.name} no longer says what the file was made from: {wrong[keys].astype(str).to_dict('records')}")
+    new = corrections[corrections.set_index(keys).index.isin(both.loc[both["_merge"] == "left_only"].set_index(keys).index)]
+    if (new["announce_date"] <= last).any():
+        raise SystemExit(f"a correction counts from a day that the file already holds: {new[keys].astype(str).to_dict('records')}")
+    newest = before.drop_duplicates("symbol", keep="last").set_index("symbol")
+    if lost := [f"{x.symbol} {f}" for x in new.itertuples() for f in qf.FIGURES
+                if pd.isna(getattr(x, f)) and pd.notna(newest.at[x.symbol, f])]:
+        raise SystemExit(f"a figure would be lost, an amount is missing or not positive: {', '.join(lost)}")
+    if len(new):
+        events = pd.concat([events, new.drop(columns="reference")], ignore_index=True)
     daily = qf.extend(before, sessions, events)
     due = sessions[(sessions["trade_date"] > last) & sessions["symbol"].isin(before["symbol"])]
-    if due.empty:
-        raise SystemExit(f"no session after {last.date()}")
     if (qf.same_cells(daily[daily["trade_date"] <= last].reset_index(drop=True), before, qf.FIGURES)
             or daily.duplicated(["symbol", "trade_date"]).any() or len(daily) != len(before) + len(due)):
         raise SystemExit("an old row changed, or a new session has not exactly one row per name")
     return daily, events
 
 
-def renew(base: Path, out: Path, day: pd.Timestamp) -> int:
-    if out.exists():
-        raise SystemExit(f"{out} exists; a build never overwrites")
+def sessions_before(day: pd.Timestamp) -> pd.DataFrame:
     sessions = pd.read_parquet(PANEL, columns=["symbol", "trade_date"]).drop_duplicates()
     if sessions["trade_date"].max() >= day:
         raise SystemExit("the panel holds the day of the queries itself: a notice may still come")
+    return sessions
+
+
+def renew(base: Path, out: Path, day: pd.Timestamp) -> int:
+    free(out)
+    qf.recorded(base)
+    sessions_before(day)
+    entries()                                                        # what is wrong with these files is said before the long look
     found = look(day)
-    dealt = pd.read_csv(NOTICES, dtype={"reference": str}, parse_dates=["period_end", "announce_date"])
-    known = pd.MultiIndex.from_frame(found[["symbol", "reference"]]).isin(pd.MultiIndex.from_frame(dealt[["symbol", "reference"]]))
-    still_open = found[~known | (found["reference"] == "query")]
+    inputs = {str(p): sha256(p) for p in (PANEL, NOTICES, base / "fin_features.parquet", base / "published_quarters.parquet")}
+    qf.recorded(base)
+    dealt, corrections = entries()
+    entered = pd.MultiIndex.from_frame(found[["symbol", "reference"]]).isin(pd.MultiIndex.from_frame(dealt[["symbol", "reference"]]))
+    still_open = found[(found["kind"] == "query") | ((found["kind"] == "hit") & ~entered)]
     if len(still_open):
         print(still_open.to_csv(index=False))
         print(f"STOPPED: {len(still_open)} points; nothing is written")
         return 3
-    read = dealt[dealt["period_end"].notna()]
-    corrections = pd.concat([read[["symbol", "period_end", "announce_date"]], qf.figures(read[list(qf.AMOUNTS)])], axis=1)
-    daily, events = carry_on(base, sessions, corrections.assign(origin="correction, filing"))
+    days = pd.to_datetime(found.dropna(subset="day").drop_duplicates(["symbol", "reference"]).set_index(["symbol", "reference"])["day"])
+    own = pd.Series([days.get(key, pd.NaT) for key in zip(corrections["symbol"], corrections["reference"])],
+                    index=corrections.index, dtype="datetime64[ns]")
+    if (wrong := ~((corrections["announce_date"] >= own) & (corrections["announce_date"] <= day))).any():
+        raise SystemExit(f"{NOTICES.name}: names no notice that was found, or a day before that notice or after today: "
+                         f"{corrections.loc[wrong, ['symbol', 'reference']].to_dict('records')}")
+    daily, events = carry_on(base, sessions_before(day), corrections)
     write(out, daily, events, {
-        "renewed_from": {"folder": str(base), "fin_features.parquet": sha256(base / "fin_features.parquet")},
-        "looked_on": str(day.date()), "hits_dealt_with": len(found), "coverage": coverage(daily),
-        "inputs": {str(p): sha256(p) for p in (PANEL, NOTICES)}})
+        "renewed_from": str(base), "looked_on": str(day.date()), "notices": len(found), "hits_dealt_with": int((found["kind"] == "hit").sum()),
+        "coverage": coverage(daily), "inputs": unchanged(inputs)})
     return 0
 
 

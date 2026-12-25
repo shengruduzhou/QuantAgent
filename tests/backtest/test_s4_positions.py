@@ -125,6 +125,26 @@ def test_figures_up_to_date_are_used_for_the_window_only_and_keep_the_frozen_one
         assert s4.frozen_figures_kept() is kept
 
 
+def test_figures_that_no_one_checked_after_the_last_session_are_not_ready(s4, tmp_path, monkeypatch) -> None:
+    folder, last = tmp_path / "figures", pd.Timestamp("2026-12-24")
+    folder.mkdir()
+    monkeypatch.setattr(s4, "QUALITY", folder / "fin_features.parquet")
+    assert "no sound record" in s4.unchecked(last)                                       # no file at all
+    for name in ("fin_features.parquet", "published_quarters.parquet"):
+        (folder / name).write_bytes(name.encode())
+    assert "no sound record" in s4.unchecked(last)                                       # no manifest
+    good = {"quality_status": "OK", "looked_on": "2026-12-25", "files": {
+        name: s4.hash_file(folder / name) for name in ("fin_features.parquet", "published_quarters.parquet")}}
+    for changed, reason in (({}, None), ({"looked_on": "2026-12-24"}, "2026-12-24, not after the last session"), ({"looked_on": None}, "not after"),
+                            ({"looked_on": "soon"}, "no sound record"), ({"quality_status": "SUSPECT"}, "SUSPECT"), ({"files": {}}, "not the one"),
+                            ({"files": {**good["files"], "fin_features.parquet": "0" * 64}}, "not the one")):
+        (folder / "manifest.json").write_text(json.dumps({**good, **changed}))
+        found = s4.unchecked(last)
+        assert found is None if reason is None else reason in found
+    (folder / "manifest.json").write_text(json.dumps({k: v for k, v in good.items() if k != "looked_on"}))
+    assert "looked_on" in s4.unchecked(last)                                             # as v1 is
+
+
 def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, monkeypatch) -> None:
     import fresh_blind_status as status
 
@@ -266,7 +286,7 @@ def test_the_certificate_needs_every_file_that_the_books_are_made_of(monkeypatch
     import s4_batch_replay as s4
 
     needed = {REPO / item["path"] for name, item in s4.archive_inventory().items() if name != "_code_inputs"}
-    assert {s4.QUALITY, s4.components.FIN, s4.TRACE, s4.daily.PANEL, s4.daily.DELISTING_PERIOD_EVENTS,
+    assert {s4.QUALITY, s4.QUALITY.with_name("manifest.json"), s4.components.FIN, s4.TRACE, s4.daily.PANEL, s4.daily.DELISTING_PERIOD_EVENTS,
             s4.daily.ROOT / "daily" / "sleeve_scores.parquet", REPO / s4.rw.bp.SECTOR} <= needed
 
 

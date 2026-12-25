@@ -10,6 +10,8 @@ the rules are those of the one amendment (docs/research/preregistrations/ENG_S4Q
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 from pathlib import Path
 
@@ -34,6 +36,24 @@ SAMPLE, SECOND_SAMPLE, SAMPLE_SEED, MAX_WRONG = 60, 30, 20261231, 1
 SAME_OPENING, OPENING_CHANGE, SMALLEST_ROE = 0.001, 0.005, 0.3
 MIN_TIMELY = 0.95               # of the lowest share after any deadline in 2022-2025
 MAX_UNEXPLAINED_JUMPS = 0.01
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def recorded(folder: Path) -> dict:
+    """The manifest of a built folder. Raises unless it is there, says OK and names exactly the two files as they are."""
+    manifest = json.loads((folder / "manifest.json").read_text())
+    if manifest.get("quality_status") != "OK":
+        raise ValueError(f"{folder}: quality_status is {manifest.get('quality_status')}")
+    if manifest.get("files") != {name: sha256(folder / name) for name in ("fin_features.parquet", "published_quarters.parquet")}:
+        raise ValueError(f"{folder}: a file is not the one its manifest names")
+    return manifest
 
 
 def figures(amounts: pd.DataFrame) -> pd.DataFrame:

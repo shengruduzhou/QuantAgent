@@ -61,6 +61,7 @@ import dual_track_d1_integration as components  # noqa: E402
 import fresh_blind_daily as daily  # noqa: E402  (the inputs and rules of S1 to S3)
 import regime_weight_meta as rw  # noqa: E402  (frozen learner, imported as-is)
 
+from quantagent.data.ashare.quality_features import recorded  # noqa: E402
 from quantagent.data.ashare.st_sz_backup import wrong_rows  # noqa: E402
 from quantagent.data.manifest import hash_file  # noqa: E402
 
@@ -91,6 +92,7 @@ def archive_inventory() -> dict:
         "exp023_frozen_trace": TRACE,
         "quality_component": components.FIN,
         "quality_component_to_date": QUALITY,
+        "quality_component_record": QUALITY.with_name("manifest.json"),
         "delisting_period_notices": daily.DELISTING_PERIOD_EVENTS,
     }
     out = {}
@@ -204,6 +206,15 @@ def frozen_figures_kept() -> bool:
     now = now[now["trade_date"] <= frozen["trade_date"].max()]
     frozen, now = (x.sort_values(columns[:2]).reset_index(drop=True) for x in (frozen, now))
     return frozen.equals(now)
+
+
+def unchecked(last: pd.Timestamp) -> str | None:
+    """Why the figures up to date may not be relied on: a correction that no one looked for does not show in them."""
+    try:
+        looked = pd.Timestamp(recorded(QUALITY.parent)["looked_on"])
+    except (OSError, ValueError, KeyError) as error:
+        return f"the company figures have no sound record of who checked them ({type(error).__name__}: {error})"
+    return None if looked > last else f"the company figures were checked for corrections on {looked!s:.10}, not after the last session"
 
 
 def positions(scored: pd.DataFrame, flags: pd.DataFrame, refits: Refits,
@@ -474,6 +485,7 @@ def main() -> int:
         "the positions differ from the frozen code's": len(same_books) > 0 and all(same_books.values()),
         "a name in its delisting period is chosen, or none was found to try it on": excludes,
     }.items() if not ok] + thin + unbuilt
+    open_points += filter(None, [unchecked(last)])
     decision = "S4_NOT_READY" if open_points else "S4_BATCH_REPLAY_READY"
 
     cert = {

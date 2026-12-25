@@ -287,7 +287,7 @@ def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
             "blinded_inputs": lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None),
             "results": dict, "made_from": lambda last: {"last_session": f"{last:%Y-%m-%d}"},
             "coverage": lambda scored: KNOWN, "figures_known": lambda path, *a: FIGURES if path == tmp_path / "quality" else dict.fromkeys(FIGURES, 0.0),
-            "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
+            "unchecked": lambda last: None, "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
             "frozen_figures_kept": lambda: True,
             "rule_check": lambda *a: {"rows": 9, "chosen": 0, "names": ["300029.SZ"]}, **changed}.items():
         monkeypatch.setattr(s4, name, value)
@@ -325,6 +325,7 @@ def _unsteady_replay(calls=[]):                                                 
     ({"fold_check": lambda: ({"F1": True}, {**IN_FOLDS, "d1": 0.0})}, "d1 has values for 99.0% of the names"),
     ({"figures_known": lambda *a: {**FIGURES, "gross_margin": 0.75}}, "gross_margin has values for 75.0% of the names"),
     ({"new_figures": lambda *a: 0.5}, "50.0% of the values of a company figure are new"),
+    ({"unchecked": lambda last: f"checked before {last:%Y-%m-%d}"}, "checked before 2026-12-21"),
     ({"results": lambda: pd.read_parquet("no such file")}, "a registered result cannot be built"),
 ])
 def test_the_certificate_of_s4_needs_every_condition(tmp_path, monkeypatch, changed, reason) -> None:
