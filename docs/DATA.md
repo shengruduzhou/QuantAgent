@@ -88,7 +88,11 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   但其中 31 个对普通持有人的收益是对的，**不可直接替换**；未更正。
 - **产物**（`runtime/data/u0/second_source/`，都不被任何流程读取）：`missing_bars`、`measured_turnover`、`later_factor_steps`（各带 manifest）、
   `check_*.json`、差异清单，以及已验收的 `st35/st_evidence_sse.parquet`。`st34/` 中的 `st_candidate_NOT_ACCEPTED.parquet` 只供演练，不得当作证据。认证面板、银层面板、`st_pit_evidence` 均未改动。
-- **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35）；`panel --apply` 只接受与已验收的 ENG_ST35 检查绑定的证据文件。
+- **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35）。
+  `panel --apply` 只接受两个按 sha256 登记的文件（`missing_bars.parquet` 59c69107…、`st35/st_evidence_sse.parquet` 7fa0f9be…），且须
+  `configs/second_source_apply.json` 记有项目所有者的决定（目前没有此文件）。`build` 不覆盖这两个文件。
+- **撤回 `panel --apply`**（步骤见 OPERATIONS.md）：把 `market_panel.before_second_source_<旧 sha256 前 12 位>.parquet` 放回 `market_panel.parquet`；
+  备份之后的每一次补齐与更正一并丢失；盲测窗的分数须整窗重算。
 - **仍不知道**：Tushare 与 baostock 的 ST 标志是否同源；`cry` 的因子止于 2026-11-27。数值与限值见 `docs/research/preregistrations/` 的 ENG_DATA34、ENG_ST34 与 ENG_ST35。
 
 ### 带日期的申万一级行业（ENG_RISK33 修订 A3，2026-12-22）
