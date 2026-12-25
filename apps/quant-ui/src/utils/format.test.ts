@@ -28,8 +28,9 @@ describe("missing measurements are never rendered as zero", () => {
     expect(formatPercent(0)).toBe("0.00%");
   });
 
-  it("writes one minus sign everywhere, and no sign on a difference that rounds to nothing", () => {
+  it("writes one minus sign everywhere, and none on a figure that rounds to nothing", () => {
     expect([formatNumber(-6.9), formatPercent(-0.3525), formatAmount(-1.5e8), signed(-6.9)]).toEqual(["−6.90", "−35.25%", "−1.50亿", "−6.90"]);
     expect([signed(2.26), signed(10, 0), signed(0), signed(-0.001)]).toEqual(["+2.26", "+10", "0.00", "0.00"]);
+    expect([formatNumber(-0.003), formatPercent(-0.00001), formatNumber(-0.05, 1)]).toEqual(["0.00", "0.00%", "−0.1"]);
   });
 });

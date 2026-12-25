@@ -34,7 +34,7 @@ function breadthOption(sessions: MarketSession[], palette: VNextChartPalette): E
       formatter: (points: unknown) => {
         const day = sessions[(points as Array<{ dataIndex: number }>)[0]?.dataIndex ?? 0];
         return tooltipLines(day.date, [t("上涨 {0}，下跌 {1}，平盘 {2}", day.up, day.down, day.flat), t("涨停 {0}，跌停 {1}", known(day.limitUp), known(day.limitDown)),
-          t("涨跌幅中位数 {0}", move(day.median)), t("成交额 {0}", formatAmount(day.valueTraded))]);
+          t("涨跌幅中位数 {0}", move(day.median)), t("成交额 {0}元", formatAmount(day.valueTraded))]);
       },
     },
     xAxis: [{ ...axis, gridIndex: 0, axisLabel: { show: false } }, { ...axis, gridIndex: 1, axisLabel: { formatter: (date: string) => date.slice(5) } }],

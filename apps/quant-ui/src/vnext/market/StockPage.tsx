@@ -49,6 +49,8 @@ function Facts({ title, note, rows }: { title: string; note?: string; rows: Arra
   );
 }
 
+const move = (fraction: number | null): string => (fraction === null ? t("暂无") : percentPoints(fraction * 100));
+
 function StockView({ symbol }: { symbol: string }): JSX.Element {
   const path = `/market/stocks/${encodeURIComponent(symbol)}`;
   const live = useApi<StockOverview | null>(["market-overview", symbol], `${path}/overview`, { calendarDays: 420 }, { staleTime: 30_000 });
@@ -67,11 +69,11 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
       {keyless ? <TruthNotice>{tx("本机的日行情，截至 {0}，不复权：除权当天出现缺口，区间收益和回撤也受影响。实时价格和估值要先{1}。", stock.asOf, <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
         { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaTime(new Date().toISOString())?.slice(0, 10) ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
-        { label: t("近 20 日"), value: formatPercent(history.return20), detail: t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20)) },
-        { label: t("近 60 日"), value: formatPercent(history.return60), detail: t("最大回撤 {0}", formatPercent(history.maxDrawdown60)) },
-        { label: t("近 120 日"), value: formatPercent(history.return120) },
+        { label: t("近 20 日涨跌"), value: move(history.return20), detail: t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20)) },
+        { label: t("近 60 日涨跌"), value: move(history.return60), detail: t("最大回撤 {0}", formatPercent(history.maxDrawdown60)) },
+        { label: t("近 120 日涨跌"), value: move(history.return120) },
         { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: t("最低 {0}", formatNumber(history.low250)) },
-        { label: t("20 日均成交额"), value: formatCompact(history.averageAmount20), detail: t("元") },
+        { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20) },
       ]} />
       <div className="atlas-split">
         <section className="atlas-surface" aria-labelledby="kline-title">
@@ -81,7 +83,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
         <aside className="atlas-stack" aria-label={t("行情与估值")}>
           <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
             [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
-            [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量"), formatCompact(snapshot.volume)], [t("成交额"), formatCompact(snapshot.amount)],
+            [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
           ]} />
           {keyless ? null : <Facts title={t("估值")} rows={[
             [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],

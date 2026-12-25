@@ -17,7 +17,7 @@ export function PastDuration({ command, like = () => true, basis }: { command: s
   const median = (took[Math.floor((took.length - 1) / 2)] + took[Math.ceil((took.length - 1) / 2)]) / 2;
   return (
     <Fact label={t("要多久")}>
-      {took.length ? <>{t("约 {0}", formatDuration(median))}<small>{t("{0} 次跑完的运行的中位数，最短 {1}，最长 {2}。", took.length, formatDuration(took[0]), formatDuration(took[took.length - 1]))}</small>{basis ? <small>{basis}</small> : null}</>
+      {took.length ? <>{t("约 {0}", formatDuration(median))}<small>{t("跑完的 {0} 次运行的中位数，最短 {1}，最长 {2}。", took.length, formatDuration(took[0]), formatDuration(took[took.length - 1]))}</small>{basis ? <small>{basis}</small> : null}</>
         : query.isPending ? t("正在读取") : query.error ? t("读不到过去的任务，时间未知") : t("没有可参照的运行，时间未知")}
     </Fact>
   );

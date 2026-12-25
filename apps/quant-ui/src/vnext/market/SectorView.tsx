@@ -64,7 +64,7 @@ export function SectorView(): JSX.Element {
               columns={[
                 { header: t("股票"), cell: ({ name }) => name ?? "—" },
                 { header: t("涨跌幅"), numeric: true, cell: ({ changePercent }) => <Move value={changePercent} /> },
-                { header: t("成交额"), numeric: true, cell: ({ amount }) => money(amount) },
+                { header: t("成交额（元）"), numeric: true, cell: ({ amount }) => money(amount) },
               ]}
             /> : <p>{t("没有取到成分报价。")}</p>}</MarketPanel>
           </div>

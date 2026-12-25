@@ -1,9 +1,9 @@
 import { locale, t } from "../i18n";
 
-/** Next to a figure, a hyphen is too short to be seen as a minus sign. */
-const minus = (figure: string): string => figure.replace("-", "−");
+/** Next to a figure, a hyphen is too short to be seen as a minus sign. A value that rounds to nothing has no sign: 0.00, not −0.00. */
+const minus = (figure: string): string => figure.replace("-", /[1-9]/.test(figure) ? "−" : "");
 
-/** A difference shows its direction, and one that rounds to nothing shows none: +2.26, −6.90, 0.00. */
+/** A difference shows its direction: +2.26, −6.90, 0.00. */
 export function signed(value: number, digits = 2): string {
   return minus(new Intl.NumberFormat(locale, { signDisplay: "exceptZero", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value));
 }

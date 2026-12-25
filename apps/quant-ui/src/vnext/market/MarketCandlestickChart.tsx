@@ -49,8 +49,8 @@ export function MarketCandlestickChart({ bars, symbol }: { bars: KlineBar[]; sym
             t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
             t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
             t("涨跌 {0}", change === null ? "—" : `${signed(change * 100)}%`),
-            t("成交量 {0}", formatNumber(bar.volume, 0)),
-            t("成交额 {0}", formatAmount(bar.amount)),
+            t("成交量 {0} 股", formatNumber(bar.volume, 0)),
+            t("成交额 {0}元", formatAmount(bar.amount)),
             averages.map(({ name, values }) => `${name} ${values[dataIndex] === null ? "—" : formatNumber(values[dataIndex])}`).join("  "),
           ]);
         },
