@@ -69,7 +69,7 @@ TRACE = REPO / "runtime/reports/v89_closed_loop/wf_h008/exp023_regime_weight_met
 OUT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 BLIND = REPO / "runtime/paper/fresh_blind"
 #: the company figures of the frozen file, carried on to the last session (D-F9)
-QUALITY = REPO / "runtime/data/u0/quality/v1/fin_features.parquet"
+QUALITY = REPO / "runtime/data/u0/quality/looked_2026-12-26/fin_features.parquet"
 OLD_FLAGS = REPO / "runtime/archives/audits/cycle33/limit_flags/changes.csv"    # as stored before D-F5
 SUBSTITUTE_ST = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"      # every row ever published (D-F6)
 FLAGS = ["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]
