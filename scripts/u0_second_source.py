@@ -168,9 +168,14 @@ def check_st(root: Path) -> None:
     if readings.exists():
         read = pd.read_csv(readings, parse_dates=["day", "read"])
         found = read["read"].notna()
-        off = np.array([abs(calendar.distance(d, r)) for d, r in read.loc[found, ["day", "read"]].itertuples(index=False)])
+        pairs = read.loc[found, ["symbol", "day", "read"]]
+        off = np.array([abs(calendar.distance(r.day, r.read)) for r in pairs.itertuples()])
+        # a warning that began while the stock was suspended shows on its first traded row
+        moved = ss.on_traded_day(pairs.rename(columns={"read": "ex_date"}).assign(step=1.0), rows)
+        on_rows = set(zip(moved["symbol"], moved["ex_date"]))
         limits["A3"] = {"ends": len(read), "readable": int(found.sum()), "exact": float((off == 0).mean()),
-                        "within_1": float((off <= 1).mean()), "pass": bool(
+                        "within_1": float((off <= 1).mean()), "exact_on_traded_rows":
+                            float(np.mean([(r.symbol, r.day) in on_rows for r in pairs.itertuples()])), "pass": bool(
                             len(read) == 120 and found.mean() >= 0.8 and (off == 0).mean() >= 0.95 and (off <= 1).mean() >= 0.98)}
     else:
         limits["A3"] = {"status": "NOT_RUN", "pass": False}
