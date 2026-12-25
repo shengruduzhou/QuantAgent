@@ -18,6 +18,9 @@
 - 只有一个外壳（`vnext/shell`）：命令栏、分组模块栏、带上下文的标签页、任务栏；同一个动作不放两处。
   禁止恢复旧外壳、第二套路由、第二套后端或 schema，回滚走 Git 历史。
 - 当前对象写在 URL 里，链接、后退和刷新都回到同一个对象。浏览器标题是「页面 · QuantAgent」。
+  链接也可以指到页面里的一块（`/governance#first-read`、`/#decisions`）：`vnext/shell/useAnchor.ts` 滚过去、把焦点放上去，
+  内容晚到也重新对准，直到读者自己动。
+- 任务只有一个来源：`/jobs`（`hooks/useJobs.ts`）。事件流和日志流只说有变化，不带任务内容，页面收到后再读一次。
 - 列表和表格只有一种：`vnext/workbench/DataTable.tsx`。它按自己所在的宽度排版：放不下时 `minor` 列收进名称下面一行，
   再放不下就横向滚动、右缘渐隐；600px 以下每行变成一张卡片。
 - 没有生产者的页面删除，不装饰。下线的路径登记在 `RETIRED_PATHS`（`vnext/workspace/modules.ts`），
@@ -26,7 +29,8 @@
 - 回测页先写裁决：结论、比对照每年多几个百分点和它的 95% 区间（画在 0 和目标旁边）、没达到的标准，然后才是数字。
   登记过的实验和它自己的等权对照比，别的基准只写「参考」。没达到标准、区间又含 0 的结果处处写「未通过，无法判定」。
   对照组合标「对照」，不算「未裁决」。
-- 揭盲的条件逐条写满足、没满足或不知道，带数值；健康记录里没有的一项写「当前的健康记录里没有这一项」。
+- 揭盲的条件逐条写满足、没满足或不知道，带数值；没满足和不知道的写明由谁处理、最早什么时候核对。没核对出来就是不知道，
+  不算满足。登记里已知的偏离（`blocks`）先于核对算没满足。
 - 先写大白话的名字，代号和文件路径写在它后面或下一行（`<small><code>`）。对使用者说「你决定」。
 - 记录写明是哪一天的。单独的时间和句子里的时间用 `beijingTime()`，带「（北京时间）」；一列时间用 `chinaTime()`，列名写北京时间。
   行情不是今天的，就写「12-24 涨跌」，不写「当日」。
@@ -41,8 +45,8 @@
 - 页面文字在源码里写中文，放在 `t("…{0}…", 值)` 或 `tx(…)` 里；英文写进 `src/i18n/en.json`。
   服务端返回的中文在 `services/quant_api/english.json` 里有英文，由 `language.py` 在响应出门时替换，文件本身不变。
   删掉的文字也要从词表删掉。`words.test.ts` 与 `tests/quant_ui/test_language.py` 会找出漏译和多余的词条。
-- 页面会送回服务端的值不翻译：服务端的 `id`、`name`、`path`（全部见 `language.py` 的 `AS_THEY_ARE`）原样返回，
-  给人看的文字放在 `label` 或 `title`。
+- 名字、路径和使用者自己写的话不翻译，标点也不动：`id`、`name`、`path`、`parameters`、`override` 等字段，以及名字以
+  `Id`、`Path`、`Dir`、`File` 结尾的字段原样返回（`language.py` 的 `as_it_is`）。服务自己的文字放在 `label` 或 `title`。
 - 英文模式下保持中文的只有公司名、文件名、使用者自己起的策略名和原始日志。
 - 帮助里带引号的名字必须是页面上真有的文字（`HelpCenterPage.test.tsx` 核对）。
 - 数字和日期用 `utils/format.ts`，两种语言用同一个单位。负数写减号「−」：页面用 `signed()` 等函数，服务端的句子用 `minus()`。字体随工作站一起发布（Noto Sans SC），不依赖本机。
@@ -117,7 +121,7 @@
 | 共享部件 | `vnext/workbench`（页头、指标、表单、唯一的表格 `DataTable`、在斜杠和下划线后换行的路径 `Path`）、`vnext/research`（结论、作废标记、检查表）、`vnext/operations`（任务进度与控制、失败原因、以前用时） |
 | 图表 | `components/EChart.tsx`、`components/EquityChart.tsx`、`vnext/market/MarketCandlestickChart.tsx` |
 | 样式 | `vnext/styles`，加载顺序见 `main.tsx` |
-| API 客户端与类型 | `api`；任务状态与名称 `domain/jobs.ts` |
+| API 客户端与类型 | `api`；任务 `hooks/useJobs.ts`，状态与名称 `domain/jobs.ts` |
 | 路由 / 服务 / 产物适配 | `routes`、`services`、`adapters` |
 | 产物索引与预览 | `runtime_indexer` |
 | 任务白名单 | `services/jobs.py` `COMMANDS` |
@@ -126,7 +130,7 @@
 
 | 页面 | 接口（省略 `/api`） | 来源 |
 |---|---|---|
-| 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板：全市场的数字来自当天已发布的收盘快照 `eod_snapshots/published/<日期>`，走势、行业和成交额榜来自本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件 |
+| 今日总览 `/` | `/operations/health`、`/register`、`/operations/schedule`、`/governance/status`、`/market/day`、`/paper/account`、`/backtests`、`/models`、`/jobs`、`/council/roster`、`/system/resources` | `runtime/paper/fresh_blind/health.json` 与 `daily/*_health.json`、U0 manifest、交易日历；`configs/register.json`；市场面板：全市场的数字来自当天已发布的收盘快照 `eod_snapshots/published/<日期>`，走势、行业和成交额榜来自本机日行情面板，不含任何策略业绩；定时任务的状态取自各任务写出的文件，不产生数据的两个也列出 |
 | 每一页的反馈 | `/feedback` | `runtime/ui_feedback/<id>.json` |
 | 市场情报 `/market-intelligence` | `/market/*` | 市场概况同首页；行业股票读本机日行情面板；其余是同花顺 Fuyao 实时接口，不落盘，没有密钥就没有内容 |
 | 因子实验室 `/factors` | `/factors`、`/factors/discoveries`、`/jobs/factor-discovery` | 定义、公式和“越高表示什么”来自 `factor_notes.json`，由 `tests/quant_ui/test_factor_notes.py` 逐个和代码对；读数来自 `runtime/reports/factor_evaluation`，只认当前认证面板的评估 |
@@ -134,12 +138,12 @@
 | 策略实验室 `/strategy` | `/strategies*`、`/jobs` | `runtime/strategies/<id>`，每次保存一个版本；预计时间取自以前跑完的任务 |
 | 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |
 | 模型 `/models` | `/models*` | 留有训练记录的模型目录与登记 |
-| 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json` |
+| 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json`；换手和每次持有多少只取自这次评估的 `evaluator.json` 和它用的预测文件 |
 | 个股图表 `/stock-replay` | `/market/stocks/*`、`/search` | Fuyao；没有密钥时读本机日行情面板（不复权）。ST 和涨跌停始终取这个面板的最后一行，带日期。名称取 U0 证券主表（含退市） |
 | 纸面账户 `/paper` | `/paper/account`、`/paper/execution-evidence`、`/risk/rules` | 纸面账本与当前生效的限额 |
 | 决策议事会 `/council` | `/council/*` | 智能体的名单、职责和标准来自 `services/council.py`；被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
 | 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
-| 上线条件 `/governance` | `/governance/status`、`/governance/production-readiness`、`/register` | 盲测登记与证书、`health.json`（揭盲的条件）、`configs/register.json`（偏离与决定）、认证面板证书、`configs/live_model_trust.json` |
+| 上线条件 `/governance` | `/governance/status`、`/governance/production-readiness`、`/register` | 盲测登记与证书、`health.json`（揭盲的条件）、`configs/register.json`（偏离、它挡住的条件与决定）、认证面板证书、`configs/live_model_trust.json` |
 | 数据源密钥 `/settings` | `/connections`、`/operations/health` | 进程内存或环境变量，不落盘、不回显；本机已有数据的日期和首页同一来源 |
 
 帮助 `/help` 不调用接口。`/api/paper/orders*` 与 `/api/paper/policy` 没有页面，是提交纸面委托的唯一入口。
@@ -172,5 +176,6 @@
 - 可以推导，但要说明来源：回撤由 NAV 的历史最高点算出；证券名称按标准代码从 U0 证券主表取得。
 - 不可推导：没有 reason 不从盈亏猜信号原因；没有因子贡献不拿模型的特征重要性顶替；没有分钟成交不从日 K 线猜
   做 T 的点；没有止损事件不把亏损卖出标成止损；没有现金账本不显示现金余额。
-- 路径参数不得逃出项目根目录。大 Parquet 只做投影、过滤、限行，不整表加载。
+- 路径参数不得逃出项目根目录。大 Parquet 只做投影、过滤、限行，不整表加载；同一个大文件一次只让一个请求读
+  （`services/market_day.py`：一只股票从面板末尾按行组读，峰值约 0.25 GB，整表要 1.2 GB）。
 - 实盘开关不由网页打开，`LIVE_DISABLED` 是终态。
