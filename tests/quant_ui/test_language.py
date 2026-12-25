@@ -91,6 +91,12 @@ def test_the_english_versions_are_english_and_keep_every_value():
     assert [text for text, english in WORDS.items() if CHINESE.search(english) or _holes(text) != _holes(english)] == []
 
 
+def test_a_word_reads_the_same_whoever_sends_it():
+    """The form said "Stop conditions" while the check beside it asked for a "Stop condition". Only the first letter follows the place."""
+    pages = json.loads((ROOT / "apps/quant-ui/src/i18n/en.json").read_text(encoding="utf-8"))
+    assert {text: (pages[text], WORDS[text]) for text in pages.keys() & WORDS.keys() if pages[text].lower() != WORDS[text].lower()} == {}
+
+
 @pytest.fixture
 def book(monkeypatch, tmp_path):
     words = {"行情": "Prices", "已覆盖到 {0}": "Covered up to {0}", "{0} 个交易日": "{0} trading {0:day|days}", "未知": "Unknown", "深市": "Shenzhen", "来自深市": "From Shenzhen",
