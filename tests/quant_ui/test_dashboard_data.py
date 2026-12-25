@@ -21,7 +21,7 @@ from scripts import ui_feedback
 from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
-from services.quant_api.services import market_day, schedule
+from services.quant_api.services import feedback, market_day, schedule
 from services.quant_api.services.feedback import FeedbackService
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -310,6 +310,20 @@ def test_a_note_is_kept_and_answered(client, runtime, monkeypatch, capsys):
 def test_a_wrong_note_is_refused(client, runtime, wrong):
     assert client.post("/api/feedback", json=NOTE | wrong).status_code == 422
     assert not list(runtime.glob("ui_feedback/*"))
+
+
+def test_only_notes_nobody_has_finished_with_use_up_the_room(client, monkeypatch):
+    # Answered notes counted too: with enough of them no new note was taken, and answering the old ones could not help.
+    monkeypatch.setattr(feedback, "MAX_WAITING", 2)
+    service = client.app.state.services.feedback
+    first, second = (client.post("/api/feedback", json=NOTE).json()["data"]["id"] for _ in range(2))
+    refused = client.post("/api/feedback", json=NOTE)
+    assert (refused.status_code, refused.json()["detail"]) == (422, "还没有处理的反馈已有 2 条，处理掉一些以后才能再写")
+    service.answer(first, state="planned", text="")  # planned is not finished
+    assert client.post("/api/feedback", json=NOTE).status_code == 422
+    service.answer(first, state="done", text="")
+    service.answer(second, state="declined", text="")
+    assert [client.post("/api/feedback", json=NOTE).status_code for _ in range(3)] == [201, 201, 422]
 
 
 def test_a_damaged_note_stays_visible_and_an_id_cannot_leave_the_folder(runtime):

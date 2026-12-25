@@ -22,11 +22,18 @@ _HOLE = re.compile(r"\{(\d+)(?::([^|{}]*)\|([^{}]*))?\}")
 _BEGINS = re.compile(r"(?:^|[.!?\n]|\")\s*$")
 #: What names a thing, and what somebody typed into a form: a page sends it back as it got it, so it is never translated.
 #: What a page shows in the reader's language is called label or title.
-AS_THEY_ARE = frozenset({"id", "name", "path", "strategyName", "draft", "logTail"})
+AS_THEY_ARE = frozenset({"id", "name", "path", "strategyName", "draft", "parameters", "override", "overrides", "logTail"})
+#: The same by the end of a field name: runId, outputDir, sourcePath.
+_THINGS = ("Id", "Ids", "Path", "Paths", "Dir", "File", "Files", "Root")
 #: Answers whose data is the content of a file or a log, or what somebody wrote down.
-_VERBATIM = re.compile(r"/api/(?:jobs/[^/]+/logs|system/runtime-index/[^/]+/preview|feedback|factors/[^/]+/reviews)")
+_VERBATIM = re.compile(r"/api/(?:jobs/[^/]+/logs|system/runtime-index/[^/]+/preview|feedback|factors/[^/]+/reviews|council/overrides)")
 #: Where a text made of several texts is taken apart, the strongest break first.
 _BREAKS = (("\n", "\n"), ("。", ". "), ("；", "; "), ("：", ": "), (": ", ": "), ("，", ", "), ("、", ", "), (" · ", " · "))
+
+
+def as_it_is(field: str) -> bool:
+    """Whether a field holds a name, a place, or somebody's own words."""
+    return field in AS_THEY_ARE or field.endswith(_THINGS)
 
 
 @lru_cache(maxsize=1)
@@ -100,8 +107,8 @@ def translate(text: str) -> str:
     return text if CHINESE.search(words_apart) else words_apart  # "跑赢的年份 3"; half a sentence is no help
 
 
-def translate_json(body: bytes, keep: frozenset[str] = AS_THEY_ARE) -> bytes:
-    """Translates the texts of a JSON document, but no field name and no field to keep."""
+def translate_json(body: bytes, keep: frozenset[str] = frozenset()) -> bytes:
+    """Translates the texts of a JSON document, but no field name, nothing that stays as it is, and no field to keep."""
     if body.isascii() and rb"\u" not in body:
         return body
     return json.dumps(_translated(json.loads(body), keep), ensure_ascii=False, separators=(",", ":")).encode()
@@ -113,7 +120,7 @@ def _translated(value: Any, keep: frozenset[str]) -> Any:
     if isinstance(value, list):
         return [_translated(item, keep) for item in value]
     if isinstance(value, dict):
-        return {name: item if name in keep else _translated(item, keep) for name, item in value.items()}
+        return {name: item if name in keep or as_it_is(name) else _translated(item, keep) for name, item in value.items()}
     return value
 
 
@@ -128,7 +135,7 @@ class EnglishAnswers:
         if scope["type"] != "http" or not asked.strip().lower().startswith(b"en"):
             await self.app(scope, receive, send)
             return
-        keep = AS_THEY_ARE | {"data"} if _VERBATIM.fullmatch(scope["path"]) else AS_THEY_ARE
+        keep = frozenset({"data"} if _VERBATIM.fullmatch(scope["path"]) else ())
         start: dict | None = None
         parts: list[bytes] = []
 

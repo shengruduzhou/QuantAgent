@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from services.quant_api.services.feedback import STATES, FeedbackService  # noqa: E402
+from services.quant_api.services.feedback import STATES, WAITING, FeedbackService  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
         print(service.answer(args.id, state=args.state, text=args.text)["state"])
         return 0
     for note in service.notes():
-        if args.all or note["state"] in ("open", "planned"):
+        if args.all or note["state"] in WAITING:
             print(f"{note['id']}  {note['state']}  {note['kind']}  {note['page']}\n    {note['text']}")
     return 0
 

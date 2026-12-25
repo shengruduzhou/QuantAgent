@@ -16,7 +16,9 @@ FOLDER = Path("ui_feedback")
 KINDS = ("problem", "wish")
 #: open -> planned -> done, or declined with a reason.
 STATES = ("open", "planned", "done", "declined")
-MAX_NOTES = 500
+#: Nobody has finished with these yet.
+WAITING = STATES[:2]
+MAX_WAITING = 500
 MAX_TEXT = 2_000
 _ID = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{6}")
 
@@ -39,8 +41,8 @@ class FeedbackService:
         text = text.strip()
         if not text or len(text) > MAX_TEXT:
             raise ValueError(f"反馈要写 1 到 {MAX_TEXT} 个字")
-        if len(list(self.folder.glob("*.json"))) >= MAX_NOTES:
-            raise ValueError("反馈太多了，先处理旧的")
+        if sum(note["state"] in WAITING for note in self.notes()) >= MAX_WAITING:
+            raise ValueError(f"还没有处理的反馈已有 {MAX_WAITING} 条，处理掉一些以后才能再写")
         now = datetime.now(UTC)
         note = {"id": f"{now:%Y%m%dT%H%M%S}-{secrets.token_hex(3)}", "createdAt": now.isoformat(timespec="seconds"), "page": page,
                 "kind": kind, "text": text, "language": language, "width": width, "state": "open", "answer": None, "answeredAt": None}

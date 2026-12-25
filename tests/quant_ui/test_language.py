@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, factor_notes, translate, translate_json
+from services.quant_api.app import create_app
+from services.quant_api.language import CHINESE, ENGLISH, EnglishAnswers, as_it_is, factor_notes, translate, translate_json
+from tests.quant_ui.test_api import request
+from tests.quant_ui.test_council_api import _override_payload, _run_id
+from tests.quant_ui.test_strategy_lifecycle import _finished_run, _save
 
 SERVICES = ENGLISH.parent
 ROOT = SERVICES.parents[1]
@@ -134,8 +138,35 @@ def test_only_values_of_a_json_document_change(book):
 
 def test_what_a_page_sends_back_is_never_translated(book):
     """The page asked for the industry "Automobiles", which the API does not know; and it saved a hypothesis with English commas."""
-    document = {"id": "行情", "name": "行情", "path": "runtime/行情", "label": "行情", "draft": {"hypothesis": "行情，未知", "name": "行情"}, "logTail": ["行情，未知"]}
+    document = {"id": "行情", "name": "行情", "path": "行情，未知", "sourcePath": "行情，未知", "upstreamPaths": ["行情，未知"], "label": "行情", "draft": {"hypothesis": "行情，未知", "name": "行情"}, "logTail": ["行情，未知"]}
     assert json.loads(translate_json(json.dumps(document).encode())) == document | {"label": "Prices"}
+
+
+#: What the owner typed: a name, a statement, a reason, who signs it, and folders with Chinese names.
+TYPED = "回撤太大，先不发布。动量、反转 3 天"
+
+
+def _typed_words(settings) -> list[tuple[str, dict, dict]]:
+    """Each route that sends back something the owner typed, answered in Chinese and in English."""
+    app = create_app(settings)
+    saved = _save(app, id="alpha-mine", name=TYPED, hypothesis=TYPED, invalidationCriteria=TYPED)
+    _finished_run(app, "alpha-mine", TYPED)
+    app.state.services.jobs._jobs[f"job_{TYPED}"].parameters["hypothesis"] = TYPED
+    app.state.services.strategies.register_run(strategy_id="alpha-mine", version=saved["version"], job_id="job_x", output_dir=f"runtime/reports/{TYPED}/run_1", name=TYPED)
+    fusion = _run_id(app)
+    review = request(app, "GET", f"/api/council/review/fusion/{fusion}").json()["data"]
+    override = _override_payload(review, review["findings"][0]["roleId"], reason=TYPED, author=TYPED)
+    answers = [("POST /api/council/overrides", override, request(app, "POST", "/api/council/overrides", json=override, headers={"Accept-Language": "en"}).json()["data"])]
+    routes = ["/api/strategies", "/api/strategies/alpha-mine", "/api/strategies/runs", "/api/strategies/runs/run_1", f"/api/strategies/runs/run_{TYPED}", "/api/jobs",
+              "/api/council/overrides", f"/api/council/review/fusion/{fusion}"]
+    return answers + [(route, *(request(app, "GET", route, headers={"Accept-Language": language}).json() for language in ("zh", "en"))) for route in routes]
+
+
+def test_what_the_owner_typed_comes_back_as_typed(quant_ui_settings):
+    """An English page showed a reason with English commas, and a link to ".../3 days" for a folder called ".../3 天"."""
+    for route, chinese, english in _typed_words(quant_ui_settings):
+        typed = [text for text in _strings(chinese) if TYPED in text]
+        assert typed and [text for text in _strings(english) if TYPED in text] == typed, route
 
 
 def test_no_text_of_ours_stands_in_a_field_that_is_never_translated():
@@ -143,6 +174,11 @@ def test_no_text_of_ours_stands_in_a_field_that_is_never_translated():
     from services.quant_api.adapters.risk import venue_rules
 
     assert _strings(json.loads(translate_json(json.dumps(venue_rules()).encode()))) == []
+    answers = [node for path in SERVICES.rglob("*.py") for part in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+               if isinstance(part, ast.FunctionDef) for node in ast.walk(part) if isinstance(node, ast.Dict)]
+    assert len(answers) > 100
+    fields = [(key.value, value) for node in answers for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant) and isinstance(key.value, str)]
+    assert [(name, *_texts(value)) for name, value in fields if as_it_is(name) and _texts(value)] == []
 
 
 @pytest.mark.parametrize("path", ["/api/jobs/job_1/logs", "/api/system/runtime-index/abc/preview", "/api/feedback", "/api/factors/ret_5d/reviews"])
