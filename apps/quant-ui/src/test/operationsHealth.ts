@@ -2,7 +2,7 @@ import type { Healthcheck, OperationsHealth, PipelineHealth } from "../api/opera
 
 export const cleanHealthcheck: Healthcheck = {
   status: "ok", reason: null, generatedAt: "2026-12-22T18:30:00+09:00", lastWithoutFailures: "2026-12-22",
-  checks: 9, findings: [], sourcePath: "runtime/paper/fresh_blind/health.json",
+  checks: 2, findings: [], passed: ["账本哈希链", "当日是否运行"], statedAbove: [], sourcePath: "runtime/paper/fresh_blind/health.json",
 };
 
 /** The shape `/api/operations/health` returns for the outage found on 2026-12-22. */
@@ -31,7 +31,7 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
         since: "2026-11-26", sessions: 19, todo: "不用做什么。下一次自动更新会再试。", action: "补齐这些股票的 K 线。", path: "/runtime?view=data",
         blocking: [{ symbol: "600000.SH", reason: "没有停牌证据", sessions: 3, first: "2026-12-18", last: "2026-12-22" }],
       },
-      healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, findings: [
+      healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, checks: 4, statedAbove: ["当日各步骤"], findings: [
         { id: "panel_integrity", label: "行情完整性", state: "failed", since: "2026-12-18", sessions: 3, todo: "你不用做什么：选股照常进行。", details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
       ] },
       ...pipeline,

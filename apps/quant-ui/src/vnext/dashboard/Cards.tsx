@@ -1,5 +1,6 @@
-import { CheckCircle, CircleNotch, Clock, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { CheckCircle, CircleNotch, Clock, MinusCircle, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
 import { describeReason } from "../../api/paperAccount";
 import type { ApiResponse, CouncilRoster, JobSummary } from "../../api/types";
@@ -18,9 +19,10 @@ const Waiting = ({ pending, error, what }: { pending: boolean; error: Error | nu
 
 const JOB_STATE: Record<ScheduledJob["state"], { label: string; tone: string; icon: ReactNode }> = {
   running: { label: t("运行中"), tone: "primary", icon: <CircleNotch size={14} className="spin" aria-hidden="true" /> },
-  ran: { label: t("已运行"), tone: "success", icon: <CheckCircle size={14} weight="fill" aria-hidden="true" /> },
+  ran: { label: t("已运行"), tone: "neutral", icon: <CheckCircle size={14} aria-hidden="true" /> }, // that it started is no success
   starting: { label: t("正在启动"), tone: "neutral", icon: <Clock size={14} aria-hidden="true" /> },
   missed: { label: t("没有运行"), tone: "danger", icon: <WarningCircle size={14} weight="fill" aria-hidden="true" /> },
+  useless: { label: t("不产生数据"), tone: "neutral", icon: <MinusCircle size={14} aria-hidden="true" /> },
 };
 
 const moment = (iso: string): string => iso.slice(5, 16).replace("T", " ");
@@ -38,8 +40,8 @@ export function Schedule(): JSX.Element {
             return (
               <li key={job.id} title={t("依据 {0}", job.tracePath)}>
                 <time>{job.at}</time>
-                <div><strong>{job.title}</strong><small>{job.purpose}</small></div>
-                <span className="ops-state" data-tone={state.tone}>{state.icon}{state.label}<small>{t("上次写入 {0}", job.lastRunAt ? moment(job.lastRunAt) : t("从未"))}</small><small>{t("下次启动 {0}", moment(job.nextRunAt))}</small></span>
+                <div><strong>{job.title}</strong><small>{job.purpose}</small>{job.state === "useless" ? <Link className="ops-link" to="/#decisions">{t("等你决定是否删除")}</Link> : null}</div>
+                <span className="ops-state" data-tone={state.tone}>{state.icon}{state.label}{job.state === "useless" ? null : <><small>{t("上次写入 {0}", job.lastRunAt ? moment(job.lastRunAt) : t("从未"))}</small><small>{t("下次启动 {0}", moment(job.nextRunAt))}</small></>}</span>
               </li>
             );
           })}

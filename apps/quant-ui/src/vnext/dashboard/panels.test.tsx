@@ -81,11 +81,15 @@ test("no panel on the machine is said, not drawn as a quiet market", async () =>
   expect(await screen.findByText("本机没有日行情面板，无法计算市场概况。")).toBeInTheDocument();
 });
 
-test("a job that did not start is an alarm with its last run", async () => {
-  show(<Schedule />, { "/operations/schedule": [{ id: "health_check", title: "健康检查", purpose: "", at: "17:30", state: "missed", lastRunAt: "2026-12-23T17:30+08:00", nextRunAt: "", tracePath: "runtime/x.log" }] });
-  const state = (await screen.findByText("没有运行")).closest(".ops-state");
-  expect(state).toHaveAttribute("data-tone", "danger");
-  expect(state).toHaveTextContent("12-23 17:30");
+test("a job that did not start is an alarm with its last run, one that started is no success, and a dead one waits for the owner", async () => {
+  const job = { id: "health_check", title: "健康检查", purpose: "", at: "17:30", state: "missed", lastRunAt: "2026-12-23T17:30+08:00", nextRunAt: "", tracePath: "runtime/x.log" };
+  show(<Schedule />, { "/operations/schedule": [job, { ...job, id: "concepts", state: "ran" }, { ...job, id: "backfill", state: "useless", lastRunAt: null }] });
+  const state = async (label: string): Promise<HTMLElement> => (await screen.findByText(label)).closest(".ops-state") as HTMLElement;
+  expect(await state("没有运行")).toHaveAttribute("data-tone", "danger");
+  expect(await state("没有运行")).toHaveTextContent("12-23 17:30");
+  expect(await state("已运行")).toHaveAttribute("data-tone", "neutral");
+  expect((await state("不产生数据")).textContent).toBe("不产生数据"); // no time of a next start that would do nothing
+  expect(screen.getByRole("link", { name: "等你决定是否删除" })).toHaveAttribute("href", "/#decisions");
 });
 
 test("the goal chart reads as one sentence", () => {

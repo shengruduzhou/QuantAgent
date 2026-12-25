@@ -18,7 +18,7 @@ function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
   const counted = rows.map((row) => ({ ...row, counts: row.results ? countByStanding(row.results) : null }));
   return (
     <DataTable
-      label={t("各结论的数量")} rows={counted} rowKey={({ path }) => path} cards={false}
+      label={t("各结论的数量")} rows={counted} rowKey={({ path }) => path}
       note={({ counts, error }) => (counts ? (counts.control ? t("不含 {0} 个对照组", counts.control) : null) : error ? t("读取失败：{0}", error) : t("读取中"))}
       columns={[
         { header: t("产物"), cell: ({ label, path }) => <Link to={path}>{label}</Link> },
@@ -31,9 +31,15 @@ function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
   );
 }
 
-/** How many research questions stand where, in the order of their life. */
-function countBy(questions: ResearchQuestion[]): Array<[QuestionStatus, number]> {
-  return (Object.keys(QUESTION) as QuestionStatus[]).map((status): [QuestionStatus, number] => [status, questions.filter((question) => question.status === status).length]).filter(([, number]) => number > 0);
+/** How many questions of one kind stand where, in the order of their life. */
+function Questions({ title, questions }: { title: string; questions: ResearchQuestion[] }): JSX.Element | null {
+  const counts = (Object.keys(QUESTION) as QuestionStatus[]).map((status) => [status, questions.filter((question) => question.status === status).length] as const).filter(([, number]) => number > 0);
+  return counts.length ? (
+    <div>
+      <h3>{title}</h3>
+      <ul className="ops-counts" aria-label={title}>{counts.map(([status, number]) => <li key={status}><strong>{number}</strong><span className="ops-state" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span></li>)}</ul>
+    </div>
+  ) : null;
 }
 
 export function ResearchState(): JSX.Element {
@@ -42,7 +48,7 @@ export function ResearchState(): JSX.Element {
   const register = useRegister().data?.data;
   const goal = register?.goal;
   const measured = register?.questions?.find((question) => question.excess);
-  const statuses = countBy(register?.questions ?? []);
+  const questions = register?.questions ?? [];
   const runs = backtests.data?.data;
   const passed = runs?.filter((run) => run.standing === "passed").length;
   return (
@@ -57,8 +63,9 @@ export function ResearchState(): JSX.Element {
             <p>{measured.question}{gap}{measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
           </div>
         ) : null}
-        {statuses.length ? <ul className="ops-counts" aria-label={t("研究问题的状态")}>{statuses.map(([status, number]) => <li key={status}><strong>{number}</strong><span className="ops-state" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span></li>)}</ul> : null}
+        <Questions title={t("收益检验：能不能比等权组合多赚")} questions={questions.filter(({ kind }) => kind === "edge")} />
         <p>{runs === undefined ? t("正在读取回测结论。") : passed ? t("{0} 个回测通过了预先登记的检验。", passed) : t("没有策略通过预先登记的检验，目前没有可以上线的策略。")}</p>
+        <Questions title={t("数据和工程检验：通过不代表赚钱")} questions={questions.filter(({ kind }) => kind === "engineering")} />
         <Counts rows={[
           { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message },
           { label: t("模型"), path: "/models", results: models.data?.data, error: models.error?.message },

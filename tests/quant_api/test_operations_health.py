@@ -267,11 +267,13 @@ def test_a_new_run_supersedes_findings_about_the_previous_one(service: Operation
 
 def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHealthService) -> None:
     findings = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"),
-                _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SSE")]
+                _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SSE"), _check("candidate_S1", "OK")]
     _failed(service, "2026-12-22", "boom")
     _healthcheck(service, *findings)
-    shown = service.view(NOW)["pipeline"]["healthcheck"]["findings"]
-    assert [row["id"] for row in shown] == ["exchange_evidence"]  # stages and outage already say the run failed
+    shown = service.view(NOW)["pipeline"]["healthcheck"]
+    assert [row["id"] for row in shown["findings"]] == ["exchange_evidence"]  # stages and outage already say the run failed
+    assert (shown["statedAbove"], shown["passed"]) == (["当日各步骤"], ["账本哈希链", "候选 S1 下单与成交"])
+    assert shown["checks"] == len(shown["findings"]) + len(shown["statedAbove"]) + len(shown["passed"]), "every check is accounted for"
     _record(service, "2026-12-22")
     _healthcheck(service, *findings)  # judged after the run, and it disagrees with a clean-looking record
     pipeline = service.view(NOW)["pipeline"]

@@ -23,7 +23,8 @@ class ScheduledJob:
     title: str
     purpose: str
     at: time
-    trace: Path  # the file every run writes: its log, or its result where the job is silent
+    #: The file every run writes: its log, or its result where the job is silent. None: the job produces nothing.
+    trace: Path | None = None
 
 
 #: Weekdays, Beijing time; `crontab -l` holds the same times one hour later (Japan). See docs/OPERATIONS.md.
@@ -31,9 +32,11 @@ JOBS = (
     ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分", time(5), _BLIND / "catchup_supervisor.log"),
     ScheduledJob("coverage_guard", "覆盖检查", "行情还缺时再启动一次更新", time(7), _BLIND / "coverage_guard.log"),
     ScheduledJob("blind_test", "盲测记录", "三个候选策略各自选股，写入防篡改的记录", time(15, 30), _BLIND / "daily/cron.log"),
+    ScheduledJob("money_flow", "资金流监控", "为日内做 T 读资金流，从未运行成功", time(15, 40)),
     ScheduledJob("concepts", "概念板块", "更新概念强度", time(16, 30), Path("stage10_concept/cron.log")),
     ScheduledJob("health_check", "健康检查", "检查当天每一步并写健康记录", time(17, 30), _BLIND / "healthcheck.log"),
     ScheduledJob("day_registry", "盲测日登记", "登记当天是否算作盲测日", time(17, 45), _BLIND / "shadow_day_registry.json"),
+    ScheduledJob("backfill", "历史回补", "补抓缺失股票的历史，已由别的程序接手", time(21)),
 )
 
 
@@ -47,6 +50,10 @@ class ScheduleService:
         return [self._row(job, now, running=updating is True and job.id == "price_update") for job in JOBS]
 
     def _row(self, job: ScheduledJob, now: datetime, *, running: bool) -> dict[str, Any]:
+        row = {"id": job.id, "title": job.title, "purpose": job.purpose, "at": job.at.strftime("%H:%M"),
+               "nextRunAt": _neighbour(job.at, now, 1).isoformat(timespec="minutes")}
+        if job.trace is None:
+            return {**row, "state": "useless", "lastRunAt": None, "tracePath": "docs/OPERATIONS.md"}
         due = _neighbour(job.at, now, -1)
         try:
             ran = datetime.fromtimestamp((self.settings.runtime_root / job.trace).stat().st_mtime, BEIJING)
@@ -58,9 +65,7 @@ class ScheduleService:
             state = "ran"
         else:
             state = "starting" if now - due < GRACE else "missed"
-        return {"id": job.id, "title": job.title, "purpose": job.purpose, "at": job.at.strftime("%H:%M"), "state": state,
-                "lastRunAt": ran.isoformat(timespec="minutes") if ran else None,
-                "nextRunAt": _neighbour(job.at, now, 1).isoformat(timespec="minutes"),
+        return {**row, "state": state, "lastRunAt": ran.isoformat(timespec="minutes") if ran else None,
                 "tracePath": f"runtime/{job.trace.as_posix()}"}
 
 

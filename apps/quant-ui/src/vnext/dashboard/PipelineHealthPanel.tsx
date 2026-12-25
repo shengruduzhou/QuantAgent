@@ -116,6 +116,12 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
               {check.status === "unknown" ? <p>{t("{0}。没有这份记录，运行完成也不算正常。", check.reason)}</p>
                 : check.findings.length ? <ul>{check.findings.map((finding) => <Finding key={finding.id} finding={finding} />)}</ul>
                   : <p>{t("没有发现运行之外的问题。")}</p>}
+              {check.status === "unknown" ? null : (
+                <>
+                  {check.statedAbove.length ? <p>{t("{0} 项没有通过，说的是运行本身，见上面各阶段：{1}。", check.statedAbove.length, check.statedAbove.join(t("、")))}</p> : null}
+                  {check.passed.length ? <p>{t("{0} 项通过：{1}。", check.passed.length, check.passed.join(t("、")))}</p> : null}
+                </>
+              )}
             </div>
           </div>
           <footer>

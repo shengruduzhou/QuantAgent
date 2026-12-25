@@ -33,6 +33,9 @@ export interface Healthcheck {
   lastWithoutFailures: string | null;
   checks: number;
   findings: HealthFinding[];
+  /** The names of the checks without a finding: those that passed, and those that only repeat the stages of the run. */
+  passed: string[];
+  statedAbove: string[];
   sourcePath: string;
 }
 

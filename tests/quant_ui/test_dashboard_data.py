@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 
 import pandas as pd
 import pytest
@@ -19,6 +21,7 @@ from services.quant_api.services import market_day, schedule
 from services.quant_api.services.feedback import FeedbackService
 
 BEIJING = ZoneInfo("Asia/Shanghai")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -216,6 +219,19 @@ FRIDAY = datetime(2026, 12, 25, 18, 0, tzinfo=BEIJING)
 def test_what_it_wrote_decides_whether_a_job_ran(runtime, now, ran, state, following):
     row = _row(runtime, now, ran=ran)
     assert (row["state"], row["nextRunAt"], row["at"]) == (state, following, "17:30")
+
+
+def test_the_schedule_is_the_one_in_the_manual_and_a_dead_job_waits_for_the_owner(runtime):
+    """The page listed six of eight jobs: the two that produce nothing were missing, although a question asks about them."""
+    manual = (ROOT / "docs/OPERATIONS.md").read_text(encoding="utf-8")
+    japan = re.findall(r"^\| (\d\d):(\d\d) \| `scripts/", manual, re.MULTILINE)
+    assert [job.at.strftime("%H:%M") for job in schedule.JOBS] == [f"{int(hour) - 1:02d}:{minute}" for hour, minute in japan]
+    dead = [job for job in schedule.JOBS if job.trace is None]
+    question = next(row for row in json.loads((ROOT / "configs/register.json").read_text(encoding="utf-8"))["decisions"] if row["id"] == "dead-schedules")
+    assert dead and all(job.at.strftime("%H:%M") in question["question"] for job in dead)
+    assert question["answered"] is None, "answered: change the crontab, docs/OPERATIONS.md and JOBS together"
+    row = _row(runtime, FRIDAY, job="backfill")
+    assert (row["state"], row["lastRunAt"], row["tracePath"]) == ("useless", None, "docs/OPERATIONS.md")
 
 
 def test_a_running_update_is_shown_as_running(runtime, monkeypatch):

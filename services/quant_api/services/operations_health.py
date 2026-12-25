@@ -288,6 +288,7 @@ class OperationsHealthService:
         }
 
     def _healthcheck(self, check: Healthcheck, findings: list[dict[str, Any]]) -> dict[str, Any]:
+        listed = {row["id"] for row in findings}
         return {
             "status": check.status,
             "reason": check.reason,
@@ -295,6 +296,9 @@ class OperationsHealthService:
             "lastWithoutFailures": check.last_without_failures,
             "checks": len(check.checks),
             "findings": findings,
+            # Every check is accounted for: the passed ones, and those that repeat what the run's stages already say.
+            "passed": [_check_words(row)[0] for row in check.checks if row["state"] == "ok"],
+            "statedAbove": [_check_words(row)[0] for row in check.checks if row["state"] != "ok" and row["id"] not in listed],
             "sourcePath": self._relative(self.health_record),
         }
 
@@ -412,6 +416,13 @@ def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
     return status, reason, todo
 
 
+def _check_words(row: dict[str, Any]) -> tuple[str, str, str]:
+    """A check's name, and what the reader has to do when it failed or only warns."""
+    if row["id"].startswith("candidate_"):
+        return f"候选 {row['id'].removeprefix('candidate_')} 下单与成交", _REFUSED, _AGAIN
+    return _CHECKS.get(row["id"], (row["title"], "需要处理：在当日日志里找到原因。", _AGAIN))
+
+
 def _findings(check: Healthcheck, latest: PipelineRun | None, sessions: list[date]) -> list[dict[str, Any]]:
     """What the healthcheck adds to the latest run's own record."""
     superseded = latest is not None and check.generated_at is not None and check.generated_at < latest.recorded_at
@@ -429,9 +440,7 @@ def _findings(check: Healthcheck, latest: PipelineRun | None, sessions: list[dat
                 details = [{"text": text, "raw": " ".join(row["detail"])} for text in latest.other_failures]
             elif any(state != "ok" for state in latest.states.values()):
                 continue  # the step that failed has a stage, and mostly a check of its own
-        label, when_failed, when_warned = _CHECKS.get(check_id, (row["title"], "需要处理：在当日日志里找到原因。", _AGAIN))
-        if candidate:
-            label, when_failed = f"候选 {check_id.removeprefix('candidate_')} 下单与成交", _REFUSED
+        label, when_failed, when_warned = _check_words(row)
         rows.append({
             "id": check_id, "label": label, "state": state, "details": details,
             "todo": when_failed if state == "failed" else when_warned,

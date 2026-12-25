@@ -27,8 +27,8 @@ export interface ScheduledJob {
   id: string; title: string; purpose: string;
   /** Beijing time. */
   at: string;
-  /** ran = the file the job writes is newer than its last start; it says nothing about the result. */
-  state: "running" | "ran" | "starting" | "missed";
+  /** ran = the file the job writes is newer than its last start; it says nothing about the result. useless = it starts, but produces nothing. */
+  state: "running" | "ran" | "starting" | "missed" | "useless";
   lastRunAt: string | null; nextRunAt: string; tracePath: string;
 }
 

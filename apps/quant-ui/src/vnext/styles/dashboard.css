@@ -62,6 +62,7 @@
 .vnext-shell .ops-cause h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2); margin: 0 0 var(--vnx-space-1); font-size: var(--vnx-text-body); color: var(--vnx-text-bright); }
 .vnext-shell .ops-findings { grid-column: 1 / -1; }
 .vnext-shell .ops-findings > ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-3) var(--vnx-space-6); margin: 0; padding: 0; list-style: none; }
+.vnext-shell .ops-findings > ul ~ p { margin-top: var(--vnx-space-3); }
 .vnext-shell .ops-findings h4 { margin: 0; font-size: var(--vnx-text-body); }
 .vnext-shell :is(.ops-findings li ul, .ops-blocking, .ops-reasons) { margin: var(--vnx-space-1) 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text-soft); }
 .vnext-shell .ops-blocking li span { margin-left: var(--vnx-space-2); }

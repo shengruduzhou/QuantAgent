@@ -70,9 +70,14 @@ describe("landing page", () => {
     const region = await pipelineRegion();
     expect(within(region).getByRole("heading", { level: 4 })).toHaveTextContent("行情完整性 从 2026-12-18 起有记录，共 3 个交易日");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
+    // "all results" are all of them: 1 finding, 1 that repeats the stages, 2 passed
+    expect(region).toHaveTextContent("共 4 项检查");
+    expect(region).toHaveTextContent("1 项没有通过，说的是运行本身，见上面各阶段：当日各步骤。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
     serve({ "/operations/health": operationsHealth({ healthcheck: { ...cleanHealthcheck, status: "unknown", reason: "健康检查没有写出记录", generatedAt: null } }) });
-    expect(await pipelineRegion()).toHaveTextContent("健康检查没有写出记录。没有这份记录，运行完成也不算正常。");
+    const unknown = await pipelineRegion();
+    expect(unknown).toHaveTextContent("健康检查没有写出记录。没有这份记录，运行完成也不算正常。");
+    expect(unknown).not.toHaveTextContent("项通过"); // what passed before says nothing about today
   });
 
   test("an unreachable health endpoint is unknown, never healthy", async () => {
@@ -174,8 +179,17 @@ describe("landing page", () => {
     const region = await screen.findByRole("region", { name: "研究结论" });
     await waitFor(() => expect(region).toHaveTextContent("没有策略通过预先登记的检验"));
     expect(within(region).getByRole("row", { name: "回测 不含 1 个对照组 0 0 1 1" })).toBeInTheDocument(); // the control is left out aloud
+    expect(within(region).queryByRole("list")).toBeNull(); // no register, no counts of questions
     expect(document.body).not.toHaveTextContent("36.52");
   });
+});
+
+test("a method that passed is not counted among the tests of return", async () => {
+  const engineering = { ...REGISTER.questions![0], id: "ST", kind: "engineering", status: "passed" };
+  serve({ "/register": { ...REGISTER, questions: [...REGISTER.questions!, engineering] } });
+  const region = await screen.findByRole("region", { name: "研究结论" });
+  expect(await within(region).findByRole("list", { name: "收益检验：能不能比等权组合多赚" })).toHaveTextContent("1准备中1未通过，无法判定");
+  expect(within(region).getByRole("list", { name: "数据和工程检验：通过不代表赚钱" })).toHaveTextContent("1通过");
 });
 
 test("the measured excess says that it proves nothing, and leads to its backtest", async () => {
