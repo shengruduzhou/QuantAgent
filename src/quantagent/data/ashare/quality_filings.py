@@ -83,7 +83,11 @@ def read_statements(text: str) -> dict[str, float]:
 
 
 def pdf_text(content: bytes) -> str:
+    import logging
+
     import pypdf
+
+    logging.getLogger("pypdf").setLevel(logging.ERROR)          # it reports every oddity of every page
     return "\n\f".join(page.extract_text() or "" for page in pypdf.PdfReader(io.BytesIO(content)).pages)
 
 

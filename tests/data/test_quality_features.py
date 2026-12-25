@@ -28,6 +28,8 @@ def _amounts(quarter: pd.Timestamp) -> pd.DataFrame:
                          "net_profit_parent": (quarter.month / 3) * (9 + i), "revenue": revenue,
                          "operating_cost": revenue * (0.3 + i / 200 + quarter.month / 1000),
                          "equity_begin": 2000.0, "equity_end": 2100.0})
+    if quarter == pd.Timestamp("2026-03-31"):          # two names whose last figure in the frozen file is empty
+        rows.loc[8:9, "equity_end"] = -9000.0
     return pd.concat([rows, qf.figures(rows[list(qf.AMOUNTS)])], axis=1)
 
 
@@ -62,6 +64,7 @@ def test_sound_data_passes_every_rule(sound):
     one = daily[daily["symbol"] == NAMES[3]].set_index("trade_date")["roe"]
     june = _amounts(pd.Timestamp("2026-06-30")).set_index("symbol")["roe"][NAMES[3]]
     march = _amounts(pd.Timestamp("2026-03-31")).set_index("symbol")["roe"][NAMES[3]]
+    assert rules["R7"]["jumped"] == [] and daily[daily["trade_date"] == "2026-08-19"]["roe"].isna().sum() == 2
     assert one["2026-08-19"] == march and one["2026-08-20"] == june      # from its publication day, not before
 
 

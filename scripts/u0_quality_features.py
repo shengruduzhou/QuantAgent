@@ -2,8 +2,8 @@
 """The figures behind S4's quality component, carried on past 2026-05-15 (ledger D-F9).
 
   fetch --allow-network   source A at its pinned revision and Eastmoney's statements, kept as served
-  filings --allow-network read the filings of the sample, of every name on which the sources differ and of every
-                          name whose figures have a later version; adds the amounts to the table of readings
+  filings --allow-network read the filings of the sample, of the names on which the sources differ and of those that
+                          cninfo shows corrected; adds the amounts to the table of readings
   check                   every registered rule with its number; exit 3 when one fails
   build --out NEW_FOLDER  runs the check, then writes the daily file with its manifest
 
@@ -16,7 +16,9 @@ import argparse
 import gzip
 import hashlib
 import json
+import random
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -92,23 +94,27 @@ def fetch() -> int:
     return 0
 
 
-def filings(data: dict) -> int:
+def _read_filing(path: Path) -> dict:
+    return read_statements(pdf_text(path.read_bytes()))
+
+
+def filings(data: dict, differing: int | None) -> int:
     """Read the first version of each filing that a rule asks for. A row read by eye is never replaced."""
     import requests
 
-    tables = {q: qf.three_way(data["names"], q, data["a"], data["b"], data["s"])
-              for q in (*qf.SAME_VERSION_QUARTERS, *qf.NEW_QUARTERS)}
+    tables = {q: qf.three_way(data["names"], q, data["a"], data["b"], data["s"]) for q in qf.NEW_QUARTERS}
     wanted: dict[tuple[str, pd.Timestamp], str] = {}
-    for quarter, sample in zip(qf.NEW_QUARTERS, qf.draw_sample([tables[q] for q in qf.NEW_QUARTERS])):
-        t = tables[quarter].join(_of_quarter(data["filed"], quarter, "report_period")[["filed", "revised"]])
+    for (quarter, t), sample in zip(tables.items(), qf.draw_sample(list(tables.values()))):
+        t = t.join(_of_quarter(data["filed"], quarter, "report_period")[["revised"]])
         t = t[t["has_a"] | t["has_b"] | t["has_s"]]
-        later = (t["version_b"] > t["filed"]) | (t["revised"] > t["filed"])
-        differ = ~t[[f"agreed_{f}" for f in qf.FIGURES]].all(axis=1)
-        for symbols, why in ((t.index[later], "later version"), (t.index[differ], "sources differ"), (sample, "sample")):
+        differ = sorted(t.index[~t[[f"agreed_{f}" for f in qf.FIGURES]].all(axis=1)])
+        if differing is not None:
+            differ = random.Random(qf.SAMPLE_SEED).sample(differ, min(differing, len(differ)))
+        for symbols, why in ((t.index[t["revised"].notna()], "corrected later"), (differ, "sources differ"), (sample, "sample")):
             wanted.update({(s, quarter): why for s in symbols})
     table = pd.read_csv(READINGS, dtype={"announcement_id": str}) if READINGS.exists() else pd.DataFrame()
     known = set(zip(table["symbol"], pd.to_datetime(table["period_end"]))) if len(table) else set()
-    addresses, folder, rows = full_reports(FILED.parent / "_raw/announcements"), RAW / "filings", []
+    addresses, folder, jobs = full_reports(FILED.parent / "_raw/announcements"), RAW / "filings", []
     folder.mkdir(parents=True, exist_ok=True)
     print(f"{len(wanted)} filings wanted, {len(set(wanted) - known)} not read yet", flush=True)
     for (symbol, quarter), why in sorted(wanted.items()):
@@ -124,13 +130,17 @@ def filings(data: dict) -> int:
             answer = requests.get("http://static.cninfo.com.cn/" + address, timeout=90)
             answer.raise_for_status()
             path.write_bytes(answer.content)
-        found = read_statements(pdf_text(path.read_bytes()))
-        # a bank or broker prints no cost of sales; that it is not merely unread is seen by eye
-        if missing := [name for name in qf.AMOUNTS if name not in found]:
-            print(f"NOT READ {symbol} {quarter.date()} ({why}) {number}: {', '.join(missing)}", flush=True)
-            continue
-        rows.append({"symbol": symbol, "period_end": str(quarter.date()), "why": why, "announcement_id": number,
-                     "sha256": sha256(path), **found, "read_by": "program"})
+        jobs.append((symbol, quarter, why, number, path))
+    print(f"{utc_now()} {len(jobs)} filings on disk", flush=True)
+    rows = []
+    with ProcessPoolExecutor(6) as pool:
+        for (symbol, quarter, why, number, path), found in zip(jobs, pool.map(_read_filing, [j[-1] for j in jobs])):
+            # a bank or broker prints no cost of sales; that it is not merely unread is seen by eye
+            if missing := [name for name in qf.AMOUNTS if name not in found]:
+                print(f"NOT READ {symbol} {quarter.date()} ({why}) {number}: {', '.join(missing)}", flush=True)
+                continue
+            rows.append({"symbol": symbol, "period_end": str(quarter.date()), "why": why, "announcement_id": number,
+                         "sha256": sha256(path), **found, "read_by": "program"})
     if rows:
         columns = ["symbol", "period_end", "why", "announcement_id", "sha256", *qf.AMOUNTS, "read_by"]
         pd.concat([table, pd.DataFrame(rows)])[columns].sort_values(["period_end", "symbol"]).to_csv(READINGS, index=False)
@@ -275,7 +285,9 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     rule("R6", rebuilt == 0 and changed == 0, rows=len(frozen), cells=len(frozen) * len(qf.FIGURES),
          rebuilt_differently=rebuilt, changed=changed)
 
-    before, after = kept.groupby("symbol").last(), daily[daily["trade_date"] > qf.LAST_FROZEN].groupby("symbol").first()
+    extra = daily[daily["trade_date"] > qf.LAST_FROZEN]
+    before, after = (rows.set_index("symbol") for rows in (kept.drop_duplicates("symbol", keep="last"),
+                                                           extra.drop_duplicates("symbol")))
     both = before.join(after, how="inner", rsuffix="_new")
     dated = events.merge(both[["trade_date", "trade_date_new"]], left_on="symbol", right_index=True)
     announced = set(dated[(dated["announce_date"] > dated["trade_date"])
@@ -285,7 +297,6 @@ def check(data: dict) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
                                      for f in qf.FIGURES], axis=1).all(axis=1)]
     rule("R7", len(jumped) <= qf.MAX_UNEXPLAINED_JUMPS * len(quiet), names=len(quiet), jumped=sorted(jumped))
 
-    extra = daily[daily["trade_date"] > qf.LAST_FROZEN]
     whole = extra[["symbol", "trade_date"]].merge(data["sessions"], how="outer", indicator=True)
     without = {str(q.date()): sorted(set(names) - set(accepted[q]["symbol"])) for q in qf.NEW_QUARTERS}
     empty = {f"{q.date()} {f}": {"names": int(accepted[q][f].isna().sum()), "by_definition": int(tables[q][f"empty_{f}"].sum()),
@@ -347,13 +358,14 @@ def main() -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     for name in ("fetch", "filings"):
         sub.add_parser(name).add_argument("--allow-network", action="store_true")
+    sub.choices["filings"].add_argument("--differing", type=int, help="read only so many of the names that differ")
     sub.add_parser("check")
     sub.add_parser("build").add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if args.command in ("fetch", "filings"):
         if not args.allow_network:
             ap.error(f"{args.command} reads the network; pass --allow-network")
-        return fetch() if args.command == "fetch" else filings(load())
+        return fetch() if args.command == "fetch" else filings(load(), args.differing)
     if args.command == "build":
         return build(args.out)
     rules, _, daily = check(load())
