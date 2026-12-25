@@ -100,6 +100,7 @@ test("feedback is sent with its page and language, and answers are shown", async
   const fetch = show(<Feedback page="/market-intelligence?view=heat" />, { "/feedback": [note] });
   fireEvent.click(screen.getByRole("button", { name: "写反馈" }));
   expect(await screen.findByText(/已加上/)).toBeInTheDocument();
+  expect(screen.getByRole("dialog")).toHaveTextContent(/对“市场情报”的反馈.*已完成 纸面账户 · 2026-12-25 09:00（北京时间）/); // pages by name, not by address
   expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
   fireEvent.change(screen.getByRole("textbox", { name: "内容" }), { target: { value: " 图太小 " } });
   fireEvent.click(screen.getByRole("button", { name: "保存" }));

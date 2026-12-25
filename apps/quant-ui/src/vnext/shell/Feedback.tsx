@@ -5,6 +5,7 @@ import { apiPost } from "../../api/client";
 import { useApi } from "../../hooks/useApi";
 import { language, t } from "../../i18n";
 import { beijingTime } from "../../utils/format";
+import { moduleForVNextPath } from "../workspace/modules";
 import { useDialog } from "./useDialog";
 
 export interface FeedbackNote {
@@ -45,7 +46,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
       {open ? (
         <div ref={dialog} className="vnext-feedback-panel" role="dialog" aria-label={t("反馈")}>
           <form onSubmit={submit}>
-            <strong>{t("对这一页的反馈")}</strong> <code>{page}</code>
+            <strong>{t("对“{0}”的反馈", moduleForVNextPath(page).label)}</strong>
             <div role="radiogroup" aria-label={t("类型")}>
               {KINDS.map(([id, label]) => <label key={id}><input type="radio" name="feedback-kind" checked={kind === id} onChange={() => setKind(id)} />{label}</label>)}
             </div>
@@ -58,7 +59,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             <ul aria-label={t("以前的反馈")}>
               {notes.data.data.slice(0, 8).map((note) => (
                 <li key={note.id}>
-                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{[note.page, beijingTime(note.createdAt)].filter(Boolean).join(" · ")}</small>
+                  <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{[note.page && moduleForVNextPath(note.page).label, beijingTime(note.createdAt)].filter(Boolean).join(" · ")}</small>
                   <p>{note.text ?? t("这条反馈读不出来。")}</p>
                   {note.answer ? <p><strong>{t("答复")}</strong> {note.answer}</p> : null}
                 </li>

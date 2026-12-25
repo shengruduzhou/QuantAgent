@@ -3,6 +3,7 @@ import { ArrowRight, MagnifyingGlass, X } from "@phosphor-icons/react";
 import type { GlobalSearchResult, ResultStanding } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { StandingChip } from "../research/standing";
+import { reveal } from "../workbench/reveal";
 import { vnextModules } from "../workspace/modules";
 import { t } from "../../i18n";
 import { useDialog } from "./useDialog";
@@ -77,7 +78,7 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   const flatResults = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 
   useEffect(() => setSelectedIndex(0), [deferredQuery, open]);
-  useEffect(() => document.getElementById(`command-${selectedIndex}`)?.scrollIntoView?.({ block: "nearest" }), [selectedIndex]);
+  useEffect(() => reveal(document.getElementById("command-results"), document.getElementById(`command-${selectedIndex}`)), [selectedIndex]);
 
   if (!open) return null;
 
