@@ -380,6 +380,22 @@ def test_a_change_the_table_lacks_is_seen_in_every_window(kind, day) -> None:
     assert score["exact"] == 1.0 and score["calm_windows_with_a_change"] == 0 and score["extra"] == key.loc[held, "id"].tolist()
 
 
+def test_changes_within_one_halt_are_taken_together() -> None:
+    rows, _, key, read = _reading()
+    held = key["symbol"].eq("600002.SH") & key["kind"].eq("INTO_ST")                                       # halted on sessions 97 to 99
+    more = pd.concat([read, *(read[held.to_numpy()].assign(kind=k, effective_date=LONG[at]) for k, at in (("INTO_ST", 97), ("OUT_OF_ST", 98)))])
+    assert ss.score_readings(key, more, rows)["extra"] == []                                               # in, out and in again: the table shows in
+    first = ss.score_readings(key, more[~(more["kind"].eq("INTO_ST") & more["effective_date"].eq(LONG[97]))], rows)
+    assert first["extra"] == key.loc[held, "id"].tolist()                                                  # out of ST first: it was not in
+    calm = key[key["kind"].eq("NONE") & key["symbol"].ne("600003.SH")].iloc[0]
+    quiet = rows[~(rows["symbol"].eq(calm["symbol"]) & rows["trade_date"].between(calm["first"], calm["first"] + pd.Timedelta(days=20)))]
+    into, out = ("INTO_ST", "OUT_OF_ST") if calm["symbol"] == "600008.SH" else ("OUT_OF_ST", "INTO_ST")
+    passing = pd.concat([read[read["id"].ne(calm["id"])], pd.DataFrame({"id": calm["id"], "kind": [into, out], "effective_date": [
+        calm["first"] + pd.Timedelta(days=d) for d in (5, 10)]})])
+    assert ss.score_readings(key, passing, quiet)["calm_windows_with_a_change"] == 0
+    assert ss.score_readings(key, passing, rows)["calm_windows_with_a_change"] == 1
+
+
 def test_what_cannot_be_read_counts_against_the_whole_and_a_broken_answer_is_refused() -> None:
     rows, _, key, read = _reading()
     held = key["symbol"].eq("600001.SH").to_numpy() & key["kind"].eq("INTO_ST").to_numpy()

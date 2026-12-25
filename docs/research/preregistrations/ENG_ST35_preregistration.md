@@ -59,6 +59,8 @@ the program found afterwards is reported beside the first result and does not tu
 | A3e | the four ends missed before: read, and exact | 4 of 4 |
 | A3f | changes read that the table lacks, in windows with a change that are not misses of A3 or A3e, in force after the stock's first row of the table (2016-01-04 or later) and not after its last (2026-07-24 or earlier); a further `UNREADABLE` counts | 0 |
 
+For A3d and A3f changes within one halt are taken together: the table can only show the states before and after it, so a stock that enters and leaves ST while halted is no fault of it.
+
 Reported without a limit: every miss with its notice; exact and within one session over all 120 ends, `UNREADABLE` counted as a miss; the share of exact ends over all 240 ends
 of both samples, once with the four misses as misses and once with their A3e reading.
 

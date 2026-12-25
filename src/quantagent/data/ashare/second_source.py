@@ -448,8 +448,9 @@ def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) 
 
     A date read counts as the stock's first traded session on or after it. ``traded``: the table's rows with their state.
     UNREADABLE means that the reader saw a change without finding its day: in a window without a change it is a find.
-    ``extra``: windows whose own change was read exactly, once for each further change the table does not have (one that took
-    effect before the stock's first row or after its last cannot be in it).
+    ``extra``: windows whose own change was read exactly, once for each further change the table does not have. It can only
+    show the states before and after a halt, so changes within one halt are taken together, and none before its first row
+    of the stock or after its last.
     """
     changed, none = read["kind"].isin(["INTO_ST", "OUT_OF_ST"]), read["kind"].eq("NONE")
     if set(read["id"]) != set(key["id"]) or not (changed | none | read["kind"].eq("UNREADABLE")).all():
@@ -460,27 +461,28 @@ def score_readings(key: pd.DataFrame, read: pd.DataFrame, traded: pd.DataFrame) 
     exact, near, readable, calm_found = 0, 0, 0, 0
     misses, extra = [], []
     for one in key.itertuples(index=False):
-        own = read[read["id"].eq(one.id)]
+        own = read[read["id"].eq(one.id)].sort_values("effective_date")
+        days, states = rows[one.symbol]["trade_date"].to_numpy(), rows[one.symbol]["state"].to_numpy()
+        found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
+        place = np.searchsorted(days, pd.to_datetime(found["effective_date"]).to_numpy(dtype="datetime64[ns]"))
+        lacking = int(own["kind"].eq("UNREADABLE").sum())
+        for i in np.unique(place):
+            kinds = found["kind"].to_numpy()[place == i]
+            wanted = (STATE_FALSE if kinds[0] == "INTO_ST" else STATE_TRUE, STATE_TRUE if kinds[-1] == "INTO_ST" else STATE_FALSE)
+            lacking += 0 < i < len(days) and tuple(states[i - 1:i + 1]) != wanted
         if one.kind == "NONE":
-            calm_found += own["kind"].ne("NONE").any()
+            calm_found += lacking > 0
             continue
         if own["kind"].eq("UNREADABLE").all():
             continue
         readable += 1
-        days, states = rows[one.symbol]["trade_date"].to_numpy(), rows[one.symbol]["state"].to_numpy()
-        found = own[own["kind"].isin(["INTO_ST", "OUT_OF_ST"])]
-        place = np.searchsorted(days, pd.to_datetime(found["effective_date"]).to_numpy(dtype="datetime64[ns]"))
         off = np.abs(place - np.searchsorted(days, np.datetime64(one.day)))[found["kind"].eq(one.kind).to_numpy()]
         best = off.min(initial=999)
         exact, near = exact + (best == 0), near + (best <= 1)
         if best:
             misses.append(int(one.id))
-            continue
-        for kind, i in zip(found["kind"], place):
-            wanted = (STATE_FALSE, STATE_TRUE) if kind == "INTO_ST" else (STATE_TRUE, STATE_FALSE)
-            if 0 < i < len(days) and tuple(states[i - 1:i + 1]) != wanted:
-                extra.append(int(one.id))
-        extra += [int(one.id)] * int(own["kind"].eq("UNREADABLE").sum())
+        else:
+            extra += [int(one.id)] * lacking
     ends = int(key["kind"].ne("NONE").sum())
     return {"ends": ends, "readable": readable, "exact": exact / max(readable, 1), "within_1": near / max(readable, 1),
             "exact_of_all": exact / max(ends, 1), "within_1_of_all": near / max(ends, 1), "exact_ends": int(exact),
