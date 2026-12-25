@@ -36,6 +36,8 @@ because the ST state is, and lets stocks in their delisting period be bought. Da
     36 factors read the average price (31 of alpha101, 5 of gtja191). A corrected factor is a new factor: every reading of it counts as a new trial, and no old IC or verdict is carried over to it.
     **Volume**: both libraries and `volume_ratio_5_20` read `adjusted_volume = volume / adjust_factor` (a column of `scoring_panel`), so price × volume = amount and amount / volume is the adjusted average price. Raw `volume` stays unchanged
     for execution. This is a step of its own, after the average price. The 74 factors that read volume (alpha094 names it, but only in a sign that is always 1) are named in the manifest and are new factors too.
+    *Corrected 2026-12-26, after the build:* **75** factors read volume (55 of alpha101, 20 of gtja191). alpha094 was left out of the list by mistake: its volume rank does not change its values, but decides where it is missing.
+    alpha094 on r33 is a new factor too, and every reading of it counts as a new trial.
 13. **No label or strategy return after 2025-08-29 is computed** (`ret_1d` is a feature and stays on later rows). A label exists only where its exit lies on or before that day; before the division, later prices are taken out. Later rows keep features, states and `label_end_*`, their label cells
     (and `entry_close_t1`, if the entry is later) are empty and `label_withheld` is true if at least one of the three labels is withheld.
     `folds.json` ends on the last day whose 20-day label exits by 2025-08-29.
@@ -99,7 +101,7 @@ To 2025-08-29. For later days: counts, states and equality of columns only; no s
 | C2 | the two S shares while their state is FALSE, outside ex-dates | 0 rows beyond 5 % plus one tick |
 | F1 | the 15 base features on common keys | `turnover_20d` and `amihud_20d` change only within 20 rows of a filled turnover; `volume_ratio_5_20` changes only within 20 rows of a change of `adjust_factor` ; these three are equal to 1e-9 relative elsewhere (a division and running sums leave the last bits different), nothing else changes |
 | A | average price between the day's low and high, one tick of slack, on traded rows, by exchange and year; the builder stops at a breach | Shanghai, Shenzhen ≥ 0.997 in 2016 and 2017, ≥ 0.999 from 2018; filled turnovers 100 % inside; more than 10 % outside: only 300657.SZ (one row, 2017). Beijing counted |
-| F2 | both libraries on the scoring table before and after step 6, with the old average price, and before and after step 8 (r29 has no library of its own; the existing files belong to `full_universe`) | only factors that read the turnover change; with the old average price only those that read it; in step 8 only those that read volume |
+| F2 | both libraries on the scoring table before and after step 6, with the old average price, and before and after step 8 (r29 has no library of its own; the existing files belong to `full_universe`) | only factors that read the turnover change; with the old average price only those that read it; in step 8 only those that read volume. *2026-12-26: FAILED with the registered list of 74 (alpha094 changed as well); holds with the corrected list of 75. The rule is the same, the files were not rebuilt (§9)* |
 | D | no future: data cut at 2020-12-31 and at 200 sessions before the end; features, libraries, ST, limits, periods and `buy_excluded` | 0 values change; labels identical where the exit is before the cut |
 | U | stocks per day by exchange and year, r29 and r33; bought value with unknown ST in R0 | table; the last is 0 and is read with E |
 | B | `_target_weights` and one stored evaluation on r29, old and new code | identical; compares hashes and prints no figure |
@@ -126,3 +128,16 @@ C1 adjusted volume and C2 empty average price (§2.12), C3 new trials (§2.12), 
 C8 the two counts (§3), and the empty average price on Beijing's wrong-volume rows (§2.12).
 Measured by the statistician: on 4,256 share ex-dates with a ratio of 0.3 or more the mean volume of the 20 days after is 1.54 times that before (median), 1.006 after dividing by the ratio; 75 library functions read volume.
 Old verdicts stand for the features as filed and say nothing about the corrected factors.
+
+## 9. After the build (2026-12-26)
+Built at `6c4cd7ab`. Every limit but F2 held in the first full comparison; the numbers are in `comparison.json`.
+- **F2 failed as registered.** In step 8, 55 factors of alpha101 changed and the list named 54. The 55th is alpha094: 59,369 of 10,879,227 cells, 26,747 values gone and 32,622 new; where both exist none differs. The formula takes a correlation
+  with the four-day rank of the mean volume; where that rank stands still for 18 days the correlation is not defined and the factor is missing. The sentence of §2.12 on "a sign that is always 1" was wrong about this.
+- **Judgement.** The statistician, independent of the engineer, ran all 165 functions on made-up data and recomputed alpha094 on all 10.88 million rows (as reported by the lead). The project lead then **accepted r33 as built**, in writing, before E was run:
+  the list is corrected to 75, the rule stays, no file of the panel or the libraries is rebuilt, and the failure with the list of 74 stays on record.
+- **T4, labels of the rows listed one by one.** No limit state is touched by any of this: all rows below are UNKNOWN in r33, so they are blocked. The comparison program first gave four of them "NO REASON" (001323.SZ 2026-06-08, 002056.SZ 2017-04-26,
+  600191.SH 2020-07-16, 603885.SH 2024-09-26): it compared unrounded prices within 0.0151. `3b3b77be`, written after that result was seen, widened this to 0.0206 (one tick 0.01, and the rounding of the limit 0.005 and of the reference 0.0055
+  at 10 %). The four became "one tick from the limit on an ex-date", which is true: in whole cents each is exactly one tick inside its limit. But 300444.SZ 2017-08-01 changed its label as well, from "close beyond every limit", and that was wrong:
+  it closed at 23.18, two ticks above its limit of 23.16. A width is the wrong tool; the program now counts in whole cents, as the builder does. `comparison.json` keeps the labels of all three runs.
+- **Faults of the comparison program mended on the way** (no rule and no limit changed): it stopped at a block of stocks without Shanghai; C1 and C2 at first compared no row, because an empty text was taken for a missing value; bars without a trade
+  were compared with a limit state they do not have. The output file of the first complete run, the one without C1 and C2, was overwritten by the next run; its other tables were the same but for the wording of T4.
