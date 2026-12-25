@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
+import { minus } from "../../utils/format";
 
 /** Label, one control and an optional hint. The control receives the id it must carry. */
 export function Field({ label, hint, wide, children }: {
@@ -81,7 +82,7 @@ export function NumberField({ label, hint, value, min, max, percent, onCommit }:
   onCommit: (value: number) => void;
 }): JSX.Element {
   const scale = percent ? 100 : 1;
-  const range = t("{0} 到 {1}", short(min * scale), short(max * scale));
+  const range = t("{0} 到 {1}", minus(short(min * scale)), minus(short(max * scale)));
   return (
     <TextField
       label={percent ? t("{0}（%）", label) : label} hint={hint ?? range} inputMode="decimal" value={short(value * scale)}

@@ -44,7 +44,7 @@ export function Deadlines({ deadlines }: { deadlines: Deadline[] }): JSX.Element
           return (
             <li key={item.id}>
               <div><strong>{item.label}</strong><b className="atlas-figure small">{item.date ?? t("未知")}</b></div>
-              <p><span className="ops-state" data-tone={state.tone}>{state.label}</span>{remaining(item)}</p>
+              <p><span className="ops-state" data-tone={state.tone}>{state.label}</span> {remaining(item)}</p>
               {item.status === "ok" ? null : <p>{item.consequence}<br />{item.action}</p>}
               {item.sourcePath ? <Path>{item.sourcePath}</Path> : null}
             </li>

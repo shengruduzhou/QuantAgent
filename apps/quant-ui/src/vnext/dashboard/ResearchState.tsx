@@ -49,7 +49,7 @@ export function ResearchState(): JSX.Element {
     <section className="atlas-surface" aria-labelledby="research-state-title">
       <header className="atlas-surface-header"><h2 id="research-state-title">{t("研究结论")}</h2></header>
       <div className="ops-research">
-        {goal ? <p><strong>{t("目标")}</strong>{goal.text}</p> : null}
+        {goal ? <p><strong>{t("目标")}</strong> {goal.text}</p> : null}
         {goal && measured?.excess ? (
           <div>
             <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>

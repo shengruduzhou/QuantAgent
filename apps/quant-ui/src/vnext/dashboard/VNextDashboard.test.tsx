@@ -107,7 +107,7 @@ describe("landing page", () => {
     expect(rows[2]).toHaveTextContent(/最新$/);
     const deadline = screen.getByRole("region", { name: "硬性截止日" });
     expect(deadline).toHaveTextContent("2026-12-31");
-    expect(deadline).toHaveTextContent("还剩 7 个交易日");
+    expect(deadline).toHaveTextContent(/ 还剩 7 个交易日/); // the state before it is a word of its own
   });
 
   test("what waits for the owner is on the first page, and an unreadable list is not an empty one", async () => {
@@ -117,7 +117,7 @@ describe("landing page", () => {
     expect(region).toContainElement(waiting);
     expect(region).toHaveTextContent("1 项，在和 Claude 的对话里答复");
     expect(region).not.toHaveTextContent("是否启用备用名单？"); // answered already
-    expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标每年比等权组合多赚至少 10 个百分点。");
+    expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标 每年比等权组合多赚至少 10 个百分点。");
     cleanup();
     serve({ "/register": { ...REGISTER, decisions: { open: [], answered: [] } } });
     expect(await screen.findByText("目前没有等你决定的事。")).toBeInTheDocument();

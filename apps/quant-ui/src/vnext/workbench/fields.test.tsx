@@ -1,11 +1,22 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { TextField } from "./fields";
+import { NumberField, TextField } from "./fields";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+test("a range below zero shows a minus sign, and a hyphen is still what one types", () => {
+  const commit = vi.fn();
+  render(<NumberField label="最低 Sharpe" value={-1} min={-5} max={10} onCommit={commit} />);
+  const field = screen.getByRole("textbox", { name: "最低 Sharpe" });
+  expect(field).toHaveValue("-1");
+  expect(field).toHaveAccessibleDescription("−5 到 10");
+  fireEvent.change(field, { target: { value: "-2.5" } });
+  fireEvent.blur(field);
+  expect(commit).toHaveBeenCalledWith(-2.5);
 });
 
 test("a long text counts half a second after the last key; a path only when it is finished", () => {

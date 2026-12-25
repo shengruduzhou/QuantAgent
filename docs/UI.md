@@ -111,7 +111,7 @@
 | 首页面板 | `vnext/dashboard`：`VNextDashboard.tsx` 列出全部面板 |
 | 两种语言 | `i18n`；服务端 `language.py`、`english.json` |
 | 主题与疏密 | `vnext/styles/tokens.css`、`vnext/theme.ts`、`vnext/shell/DisplayMenu.tsx` |
-| 共享部件 | `vnext/workbench`（页头、指标、表单、唯一的表格 `DataTable`）、`vnext/research`（结论、作废标记、检查表）、`vnext/operations`（任务进度与控制、失败原因、以前用时） |
+| 共享部件 | `vnext/workbench`（页头、指标、表单、唯一的表格 `DataTable`、在斜杠和下划线后换行的路径 `Path`）、`vnext/research`（结论、作废标记、检查表）、`vnext/operations`（任务进度与控制、失败原因、以前用时） |
 | 图表 | `components/EChart.tsx`、`components/EquityChart.tsx`、`vnext/market/MarketCandlestickChart.tsx` |
 | 样式 | `vnext/styles`，加载顺序见 `main.tsx` |
 | API 客户端与类型 | `api`；任务状态与名称 `domain/jobs.ts` |
@@ -140,6 +140,7 @@
 | 数据源密钥 `/settings` | `/connections`、`/operations/health` | 进程内存或环境变量，不落盘、不回显；本机已有数据的日期和首页同一来源 |
 
 帮助 `/help` 不调用接口。`/api/paper/orders*` 与 `/api/paper/policy` 没有页面，是提交纸面委托的唯一入口。
+它现在没有接行情（`/paper/account` 的 `marketSourceAttached` 为 false），委托一律被拒，页面照实写明。
 
 ## 4. 容易读错的产物 / Artifacts that mislead
 

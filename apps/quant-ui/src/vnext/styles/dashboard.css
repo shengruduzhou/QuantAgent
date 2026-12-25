@@ -164,10 +164,10 @@
 .vnext-shell .ops-deadlines li:first-child { border-top: 0; }
 .vnext-shell .ops-deadlines li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--vnx-space-2); color: var(--vnx-text); }
 .vnext-shell .ops-deadlines .atlas-action { align-self: flex-start; }
-.vnext-shell .ops-deadlines .ops-state { margin-right: var(--vnx-space-2); }
+.vnext-shell .ops-deadlines .ops-state { margin-right: var(--vnx-space-1); }
 
 .vnext-shell .ops-research { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
-.vnext-shell .ops-research p strong { margin-right: var(--vnx-space-2); color: var(--vnx-text-bright); }
+.vnext-shell .ops-research p strong { margin-right: var(--vnx-space-1); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research p code { display: block; }
 .vnext-shell .ops-research td.num { font-size: var(--vnx-text-lead); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research [data-zero="true"] { color: var(--vnx-muted); }
