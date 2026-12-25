@@ -166,8 +166,9 @@
   font-size: var(--vnx-text-small);
   font-weight: 600;
   vertical-align: bottom;
-  word-break: keep-all; /* a Chinese header breaks at its punctuation, not inside a word */
 }
+/* A Chinese label breaks at its punctuation, not inside a word, and into lines of one length. */
+.vnext-shell .data-table :is(thead th, dt) { word-break: keep-all; overflow-wrap: break-word; text-wrap: balance; }
 /* The name needs room to be read; short of it, the minor columns give way. */
 .vnext-shell .data-table tbody th { color: var(--vnx-text); font-weight: 600; }
 .vnext-shell .data-table tbody th:not(.short) { min-width: min(18em, 45cqi); }
