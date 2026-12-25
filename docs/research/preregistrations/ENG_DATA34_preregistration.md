@@ -86,3 +86,7 @@ are the parts independent of both. A3 with one error in 96 readable ends bounds 
 3. (c) A row present on one side only is counted and listed apart; the shares use traded rows present in both.
 4. (d) An ex-date on which the stock did not trade is moved to its first traded session after, in every source alike; steps that fall
    on one session are multiplied. `inv` has a factor per bar, so it shows a step only there.
+
+## Amendment 2 — 2026-12-25, committed before the rows below were read
+The stock "that stopped without evidence" is **600636.SH**, not 601198.SH (dated 2026-10-19 already): no bar on the 19 sessions 2026-06-01..06-26,
+its delisting period (delisted 2026-06-29). The rule of (b), unchanged, is applied to these sessions too and reported apart; 240/240 stays the limit of (b).
