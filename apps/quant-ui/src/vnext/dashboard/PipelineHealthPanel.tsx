@@ -1,12 +1,12 @@
-import { ArrowRight, CaretDown, CheckCircle, Question, WarningCircle, XCircle } from "@phosphor-icons/react";
+import { ArrowRight, CheckCircle, Question, WarningCircle, XCircle } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
-import type { Healthcheck, PipelineHealth } from "../../api/operations";
+import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
+import { t, tx } from "../../i18n";
 import { chinaTime } from "../../utils/format";
 import { PIPELINE, STAGE, type Tone } from "../operations/labels";
 import { moduleForVNextPath } from "../workspace/modules";
-import { t, tx } from "../../i18n";
 
 const TONE_ICON = { success: CheckCircle, warning: WarningCircle, danger: XCircle, neutral: Question };
 
@@ -15,48 +15,54 @@ function StateIcon({ tone }: { tone: Tone }): JSX.Element {
   return <Icon size={16} weight="fill" aria-hidden="true" />;
 }
 
-/** "Since when, how many runs in a row" — the sentence nobody could read before. */
-function outageLine(pipeline: PipelineHealth): string {
-  const { outage, latestRun } = pipeline;
-  if (!outage) return latestRun ? t("最近一次运行 {0} 已完成。", latestRun.runDate) : t("没有任何运行记录。");
-  const last = outage.lastCompletedRun ? t("最后一次全部完成是 {0}。", outage.lastCompletedRun) : t("没有任何一次全部完成的记录。");
-  const unread = outage.unreadableRuns ? t("其中 {0} 份记录无法读取。", outage.unreadableRuns) : "";
-  return t("自 {0} 起连续 {1} 次运行没有全部完成，{2}{3}", outage.since, outage.runs, last, unread);
+/** "Since when, how many trading days": the sentence nobody could read before. */
+function sinceLine({ since, sessions }: { since: string; sessions: number | null }): string {
+  return sessions === null ? t("从 {0} 起有记录", since) : t("从 {0} 起有记录，共 {1} 个交易日", since, sessions);
 }
 
-function HealthcheckFindings({ check }: { check: Healthcheck }): JSX.Element {
-  const at = chinaTime(check.generatedAt);
-  if (check.status === "unknown") {
-    return (
-      <div>
-        <h3>{tx("健康检查{0}", <span className="ops-state" data-tone="warning">{tx("{0}状态未知", <StateIcon tone="warning" />)}</span>)}</h3>
-        <p>{t("{0}{1}。没有这份记录，运行完成也不算正常。", check.reason, at ? t("，最后一次是 {0}", at) : "")}</p>
-        <p><code>{check.sourcePath}</code></p>
-      </div>
-    );
-  }
-  if (!check.findings.length) return <div><h3>{tx("健康检查{0}", <small>{at}</small>)}</h3><p>{t("没有发现运行之外的问题。")}</p></div>;
+function runLine({ outage, latestRun }: PipelineHealth): string {
+  if (!latestRun) return t("没有任何运行记录。");
+  const recorded = chinaTime(latestRun.recordedAt) ?? t("时间未知");
+  const latest = t("最近一次运行是 {0}，{1} 记录。", latestRun.runDate, recorded.startsWith(latestRun.runDate) ? recorded.slice(11) : recorded);
+  if (!outage) return latest;
+  const length = outage.sessions === null ? t("从 {0} 起没有一次全部完成。", outage.since) : t("从 {0} 起 {1} 个交易日没有一次全部完成。", outage.since, outage.sessions);
+  const last = outage.lastCompletedRun ? t("最后一次全部完成是 {0}。", outage.lastCompletedRun) : t("没有任何一次全部完成的记录。");
+  return [latest, length, last, outage.unreadableRuns ? t("其中 {0} 份记录无法读取。", outage.unreadableRuns) : ""].filter(Boolean).join(" ");
+}
+
+/** The two jobs whose result this panel shows, in the order they start. */
+function NextRuns(): JSX.Element | null {
+  const jobs = useSchedule().data?.data;
+  const names: Record<string, string> = { price_update: t("行情补数"), blind_test: t("打分记账") };
+  const today = chinaTime(new Date().toISOString())?.slice(0, 10);
+  const runs = (jobs ?? []).filter((job) => names[job.id]).sort((a, b) => a.nextRunAt.localeCompare(b.nextRunAt))
+    .map((job) => `${job.nextRunAt.startsWith(today ?? "-") ? t("今天") : job.nextRunAt.slice(5, 10)} ${job.nextRunAt.slice(11, 16)} ${names[job.id]}`);
+  return runs.length ? <small>{t("接下来自动运行：{0}（北京时间）。", runs.join(t("，")))}</small> : null;
+}
+
+/** "需要处理：…", with the part that matters at first sight in bold. */
+function Todo({ text }: { text: string | null }): JSX.Element | null {
+  const [, short, more] = /^(.*?[：:。.])(.*)$/.exec(text ?? "") ?? [null, text, ""];
+  return short ? <p><strong>{short}</strong>{more}</p> : null;
+}
+
+function Finding({ finding }: { finding: HealthFinding }): JSX.Element {
+  const tone = finding.state === "failed" ? "danger" : "warning";
   return (
-    <div className="ops-findings">
-      <h3>{tx("健康检查还发现{0}", <small>{at}</small>)}</h3>
-      {check.findings.map((finding) => {
-        const tone = finding.state === "failed" ? "danger" : "warning";
-        return (
-          <details key={finding.id}>
-            <summary><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{finding.label}</span><small>{t("{0}，{1} 起记录，{2} 天", finding.state === "failed" ? t("未通过") : t("提醒"), finding.since, finding.days)}</small><CaretDown size={12} aria-hidden="true" /></summary>
-            <ul>{finding.details.map((detail) => <li key={detail.raw} title={detail.raw}>{detail.text}</li>)}</ul>
-          </details>
-        );
-      })}
-    </div>
+    <li>
+      <h4><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{finding.label}</span> <small>{sinceLine(finding)}</small></h4>
+      <ul>{finding.details.map((detail) => <li key={detail.text} title={detail.raw}>{detail.text}</li>)}</ul>
+      <Todo text={finding.todo} />
+    </li>
   );
 }
 
 export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): JSX.Element {
   const { label, tone } = PIPELINE[view.status];
   const pipeline = view.health?.pipeline;
-  const recorded = chinaTime(pipeline?.latestRun?.recordedAt);
-  const next = useSchedule().data?.data?.find((job) => job.id === "price_update")?.nextRunAt;
+  const { cause = null, healthcheck: check, latestRun } = pipeline ?? {};
+  const checkedAt = chinaTime(check?.generatedAt);
+  const failed = check && check.status !== "unknown" ? check.findings.filter((finding) => finding.state === "failed") : [];
   return (
     <section className="atlas-surface ops-pipeline" data-rail={tone === "neutral" ? undefined : tone} aria-labelledby="ops-pipeline-title" aria-busy={view.status === "loading"}>
       <header>
@@ -66,49 +72,59 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
             <span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{label}</span>
             {pipeline && pipeline.status !== "healthy" ? <span>{pipeline.reason}</span> : null}
           </h2>
-          {pipeline?.cause ? <p>{pipeline.cause.summary} <strong>{pipeline.cause.todo}</strong></p> : null}
-          {pipeline ? <p><small>{outageLine(pipeline)}</small> {next ? <small>{t("下一次自动更新 {0}。", next.slice(5, 16).replace("T", " "))}</small> : null}</p> : null}
+          {cause ? <p>{cause.summary}</p> : failed.length ? (
+            <ul className="ops-reasons" aria-label={t("没有通过的原因")}>
+              {failed.flatMap((finding) => finding.details.map((detail) => <li key={`${finding.id} ${detail.text}`} title={detail.raw}>{failed.length > 1 ? t("{0}：{1}", finding.label, detail.text) : detail.text}</li>))}
+            </ul>
+          ) : null}
           {view.status === "loading" ? <p role="status">{t("正在读取运行记录。")}</p> : null}
           {view.error ? <p role="alert">{t("读不到运行状态（{0}）。不要当作正常处理：先确认 API 在运行，再查看 runtime/paper/fresh_blind/health.json。", view.error)}</p> : null}
         </div>
         {view.error ? <button type="button" className="atlas-action" onClick={view.retry}>{t("重新读取")}</button> : null}
       </header>
 
-      {pipeline?.latestRun ? (
-        <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", pipeline.latestRun.runDate)}>
-          {pipeline.latestRun.stages.map((stage) => {
+      {pipeline ? <div className="ops-todo"><Todo text={pipeline.todo} /><p><small>{runLine(pipeline)}</small> <NextRuns /></p></div> : null}
+
+      {latestRun ? (
+        <ol className="ops-stages" aria-label={t("{0} 运行的各阶段", latestRun.runDate)}>
+          {latestRun.stages.map((stage) => {
             const state = STAGE[stage.state];
             return <li key={stage.id} data-tone={state.tone} title={stage.raw ? t("记录原文：{0}", stage.raw) : undefined}><StateIcon tone={state.tone} /><span><strong>{stage.label}</strong><small>{state.label}</small></span></li>;
           })}
         </ol>
       ) : null}
 
-      {pipeline ? (
+      {pipeline && check ? (
         <details className="ops-detail">
-          <summary>{t("原因、步骤和健康检查")}</summary>
+          <summary>{cause ? t("原因、步骤和健康检查") : t("健康检查的全部结果")}</summary>
           <div className="ops-cause">
-            {pipeline.cause ? (
-              <div>
-                <h3>{tx("当前原因{0}", <small>{t("自 {0}，{1} 次运行", pipeline.cause.since, pipeline.cause.runs)}</small>)}</h3>
-                <p>{pipeline.cause.summary}</p>
-                {pipeline.cause.code === "unclassified" ? <p><code>{pipeline.cause.detail}</code></p> : null}
-                {pipeline.cause.blocking.length ? (
-                  <ul className="ops-blocking" aria-label={t("阻塞下单的股票")}>
-                    {pipeline.cause.blocking.map((item) => <li key={item.symbol}><code>{item.symbol}</code><span>{item.reason ?? t("没有记录原因")}{item.first ? t("，{0}{1}", item.first, item.last && item.last !== item.first ? t(" 至 {0}", item.last) : "") : ""}</span></li>)}
-                  </ul>
-                ) : null}
-              </div>
+            {cause ? (
+              <>
+                <div>
+                  <h3>{tx("当前原因{0}", <small>{sinceLine(cause)}</small>)}</h3>
+                  <p>{cause.summary}</p>
+                  {cause.code === "unclassified" ? <p><code>{cause.detail}</code></p> : null}
+                  {cause.blocking.length ? (
+                    <ul className="ops-blocking" aria-label={t("阻塞下单的股票")}>
+                      {cause.blocking.map((item) => <li key={item.symbol}><code>{item.symbol}</code><span>{item.reason ?? t("没有记录原因")}{item.first ? t("，{0}{1}", item.first, item.last && item.last !== item.first ? t(" 至 {0}", item.last) : "") : ""}</span></li>)}
+                    </ul>
+                  ) : null}
+                </div>
+                <div>
+                  <h3>{t("下一步")}</h3>
+                  <p>{cause.action}{cause.path ? <Link className="ops-link" to={cause.path}>{tx("打开{0} {1}", moduleForVNextPath(cause.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
+                </div>
+              </>
             ) : null}
-            {pipeline.nextAction ? (
-              <div>
-                <h3>{t("下一步")}</h3>
-                <p>{pipeline.nextAction.text}{pipeline.nextAction.path ? <Link className="ops-link" to={pipeline.nextAction.path}>{tx("打开{0} {1}", moduleForVNextPath(pipeline.nextAction.path).label, <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
-              </div>
-            ) : null}
-            <HealthcheckFindings check={pipeline.healthcheck} />
+            <div className="ops-findings">
+              <h3>{tx("健康检查{0}", <small>{checkedAt ? t("{0}，共 {1} 项检查", checkedAt, check.checks) : t("没有时间记录")}</small>)}</h3>
+              {check.status === "unknown" ? <p>{t("{0}。没有这份记录，运行完成也不算正常。", check.reason)}</p>
+                : check.findings.length ? <ul>{check.findings.map((finding) => <Finding key={finding.id} finding={finding} />)}</ul>
+                  : <p>{t("没有发现运行之外的问题。")}</p>}
+            </div>
           </div>
           <footer>
-            <small>{tx("{0}{1} · 处理手册 {2}", recorded ? t("记录于 {0}（北京时间） · ", recorded) : "", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{pipeline.runbook}</code>)}</small>
+            <small>{tx("时间都是北京时间。运行记录 {0}，健康检查 {1}，处理手册 {2}", pipeline.sourcePath ? <code>{pipeline.sourcePath}</code> : t("没有记录文件"), <code>{check.sourcePath}</code>, <code>{pipeline.runbook}</code>)}</small>
           </footer>
         </details>
       ) : null}

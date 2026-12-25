@@ -43,7 +43,10 @@ _STATES = {
     "BLOCKED_UPSTREAM": "blocked",
     "NO_SLEEVE_SCORES": "blocked",
     "NO_FRESH_SCORES": "blocked",
+    "STALE": "failed",
 }
+#: Steps a run counts as failed although no stage shows them.
+_OTHER_STEPS = {"suspension_evidence": "停牌证据没有刷新完", "freshness": "行情没有跟上最近的交易日"}
 _FILE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_health\.json$")
 #: A record may be written while the page is being answered.
 _CLOCK_SLACK = timedelta(minutes=1)
@@ -62,6 +65,8 @@ class PipelineRun:
     error: str | None = None
     #: Names the strict simulator refused, merged over candidates.
     blocking: tuple[dict[str, Any], ...] = ()
+    #: What else went wrong, in words: a step without a stage of its own.
+    other_failures: tuple[str, ...] = ()
     #: Why the record could not be read; None when it was.
     unreadable: str | None = None
 
@@ -154,7 +159,7 @@ def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
                   else "健康检查没有按时更新" if now > datetime.fromisoformat(record["stale_after"]) else None)
         checks = tuple({
             "id": str(row["id"]), "title": str(row["title"]), "state": _CHECK_STATES[row["status"]],
-            "since": row["since"], "days": row["consecutive_failures"], "detail": [str(text) for text in row["detail"]],
+            "since": date.fromisoformat(row["since"]), "detail": [str(text) for text in row["detail"]],
         } for row in record["checks"])
         deadlines = tuple({"id": row["id"], "date": date.fromisoformat(row["date"]), "action": row["action"]}
                           for row in record["deadlines"])
@@ -191,6 +196,8 @@ def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
         error_stage=error_stage,
         error=error,
         blocking=_blocking(steps),
+        other_failures=tuple(text for step, text in _OTHER_STEPS.items()
+                             if stage_state(_mapping(steps.get(step)).get("status")) in {"failed", "partial"}),
     )
 
 

@@ -125,7 +125,7 @@ _CAUSES: tuple[tuple[str, str, str, str, str, str | None], ...] = (
      "打分缺一项输入，或者有输入与登记的不同，所以不打分，也不下单。",
      "需要处理：先看清缺了哪一项。",
      "看下面的错误原文：缺沪深300收盘价时，下一次运行会自动再取；冻结的模型、公式文件（登记在 configs/fresh_scoring_inputs.json）"
-     "变了就恢复原文件，不要改登记；写着 not decided 时，等项目所有者决定是否用补全的输入重新打分。", None),
+     "变了就恢复原文件，不要改登记；写着 not decided 时，要由你决定是否用补全的输入重新打分。", None),
     (r"FIDELITY_CERT_FAILED|no new fidelity certificate", "scoring_certificate",
      "打分程序没有通过一致性检验，所以不打分，也不下单。",
      "需要处理：看证书和当日日志，不要绕过它。",
@@ -187,26 +187,29 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
 
 _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复牌登记", "delistings": "退市登记",
               "SSE": "沪市", "SZSE": "深市"}
-_CHECK_LABELS = {
-    "ledger_chain": "账本哈希链",
-    "daily_run_recent": "当日是否运行",
-    "daily_run": "运行有失败步骤",
-    "orders": "下单",
-    "panel_freshness": "行情新鲜度",
-    "panel_integrity": "行情完整性",
-    "fidelity_certificate": "打分一致性证书",
-    "trading_calendar": "交易日历",
-    "exchange_evidence": "交易所停复牌与退市登记",
-    "eod_snapshot": "全市场收盘快照",
-    "st_register": "深市 ST 登记",
-    "auto_remediation": "自动补数",
-    "healthcheck": "健康检查自身",
+_REFUSED = "需要处理：补齐被拒绝股票的行情或停牌证据，再重跑当天。"
+_AGAIN = "先不用做什么：下一次自动运行会再试。"
+#: Each check of the healthcheck: its name, and what the reader has to do when it failed or only warns.
+_CHECKS: dict[str, tuple[str, str, str]] = {
+    "ledger_chain": ("账本哈希链", "需要处理：先查清账本从哪一条起对不上。查清之前，每日运行会停下，不写新结果。", _AGAIN),
+    "daily_run_recent": ("当日是否运行", "需要处理：查看定时任务有没有启动，再手工运行一次。", _AGAIN),
+    "daily_run": ("当日各步骤", "需要处理：在当日日志里找到失败的步骤，修好后重跑。", _AGAIN),
+    "orders": ("下单", _REFUSED, _AGAIN),
+    "panel_freshness": ("行情新鲜度", "先不用做什么：下一次行情补数会再试。到时仍没有跟上，再看补数日志。", _AGAIN),
+    "panel_integrity": ("行情完整性", "你不用做什么：选股和模拟成交照常进行。缺的证据由数据工作补；补不齐时，揭盲之前要由你决定是否登记例外。", _AGAIN),
+    "fidelity_certificate": ("打分一致性证书", "需要处理：看证书和当日日志，不要绕过它。", _AGAIN),
+    "trading_calendar": ("交易日历", "需要处理：更新交易日历，并核对两个来源。", "先不用做什么：每天早上会自动刷新。剩余不到 10 天时必须处理。"),
+    "exchange_evidence": ("交易所停复牌与退市登记", "需要处理：登记超过 10 天没有读全，先看登记的读取日志。", "先不用做什么：每天早上会自动再读。"),
+    "eod_snapshot": ("全市场收盘快照", "不用做什么：漏掉的一天补不回来，它只是备用来源。", "不用做什么：漏掉的一天补不回来，它只是备用来源。"),
+    "st_register": ("深市 ST 登记", "需要处理：按原因逐条处理，步骤在运维手册第 1 节。", "先不用做什么：登记读得到以后会自动核对。"),
+    "auto_remediation": ("自动补数", "需要处理：单独运行一次补数任务。", _AGAIN),
+    "healthcheck": ("健康检查自身", "需要处理：先修好健康检查，否则不知道其余检查的结果。", _AGAIN),
 }
 #: Deadlines only the healthcheck knows: label, what happens afterwards, what to do.
 _DEADLINES: dict[str, tuple[str, str, str]] = {
     "st_backup_ends": ("深市 ST 限时后备的最后一个交易日",
                        "之后仍读不到深交所登记，三市都没有新行情，也没有盲测下单。",
-                       "在这之前恢复读取深交所登记；恢复不了，由项目所有者决定怎样继续。"),
+                       "在这之前恢复读取深交所登记；恢复不了，就要由你决定怎样继续。"),
 }
 #: Findings about one run, which the run's own record already states.
 _RUN_CHECKS = {"daily_run_recent", "daily_run", "orders"}
@@ -244,23 +247,21 @@ class OperationsHealthService:
         base = {
             "expectedRunDate": expected.isoformat(), "runbook": RUNBOOK, "sourcePath": records_dir,
             "latestRun": None, "outage": None, "cause": None,
-            "healthcheck": self._healthcheck(check, _findings(check, None)),
+            "healthcheck": self._healthcheck(check, _findings(check, None, sessions)),
         }
         if not runs:
             return {**base, "status": "unknown", "reason": reason,
-                    "nextAction": _action("确认定时任务是否运行，并检查运行记录目录。", None)}
+                    "todo": "需要处理：确认定时任务是否启动，并检查运行记录目录。"}
 
         latest = runs[-1]
-        findings = _findings(check, latest)
-        status, reason = _judge(latest, expected, check, findings)
-        cause = _cause(runs)
-        action = _action(cause["action"], cause["path"]) if cause else None
-        if action is None and status != "healthy":
-            action = _action("按运维手册第 1 节检查定时任务与日志。", None)
+        findings = _findings(check, latest, sessions)
+        cause = _cause(runs, sessions)
+        status, reason, todo = _judge(latest, expected, check, findings)
         return {
             **base,
             "status": status,
             "reason": reason,
+            "todo": cause["todo"] if cause else todo,
             "sourcePath": self._relative(latest.path),
             "latestRun": {
                 "runDate": latest.run_date.isoformat(),
@@ -269,11 +270,9 @@ class OperationsHealthService:
                 "stages": [{"id": stage, "label": label, "state": latest.states[stage], "raw": latest.raw[stage]}
                            for stage, label in STAGES],
             },
-            "outage": _outage(runs),
-            "cause": None if cause is None else {key: cause[key] for key in
-                                                 ("code", "stage", "summary", "detail", "since", "runs", "blocking", "todo")},
+            "outage": _outage(runs, sessions),
+            "cause": cause,
             "healthcheck": self._healthcheck(check, findings),
-            "nextAction": action,
         }
 
     def _healthcheck(self, check: Healthcheck, findings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -381,69 +380,81 @@ class OperationsHealthService:
 
 
 def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
-           findings: list[dict[str, Any]]) -> tuple[str, str]:
-    """Healthy needs two proofs: a complete latest run and a current, clean healthcheck."""
-    status, reason = _judge_run(latest, expected)
+           findings: list[dict[str, Any]]) -> tuple[str, str, str | None]:
+    """Status, headline and what to do. Healthy needs two proofs: a complete latest run and a current, clean healthcheck."""
+    status, reason, todo = _judge_run(latest, expected)
     if status == "failed":
-        return status, reason
-    if check.status != "unknown":
-        failed = [row["label"] for row in findings if row["state"] == "failed"]
-        if failed:
-            return "failed", f"健康检查未通过：{'、'.join(failed)}"
+        return status, reason, todo
+    failed = [row for row in findings if row["state"] == "failed"] if check.status != "unknown" else []
+    if failed:
+        names, number = "、".join(row["label"] for row in failed), len(failed)
+        return "failed", (f"运行跑完了，但 {number} 项检查失败：{names}" if status != "unknown"
+                          else f"{reason}，而且 {number} 项检查失败：{names}"), failed[0]["todo"]
     if status == "unknown":
-        return status, reason
+        return status, reason, todo
     if check.status == "unknown":
-        return "unknown", check.reason or "健康检查状态未知"
+        return "unknown", check.reason or "健康检查状态未知", "需要处理：确认 17:30 的健康检查有没有启动。没有它的记录，跑完也不算正常。"
     if status == "healthy" and findings:
-        return "degraded", f"健康检查有提醒：{'、'.join(row['label'] for row in findings)}"
-    return status, reason
+        return ("degraded", f"运行跑完了，有 {len(findings)} 项提醒：{'、'.join(row['label'] for row in findings)}",
+                findings[0]["todo"])
+    return status, reason, todo
 
 
-def _findings(check: Healthcheck, latest: PipelineRun | None) -> list[dict[str, Any]]:
+def _findings(check: Healthcheck, latest: PipelineRun | None, sessions: list[date]) -> list[dict[str, Any]]:
     """What the healthcheck adds to the latest run's own record."""
     superseded = latest is not None and check.generated_at is not None and check.generated_at < latest.recorded_at
     rows = []
     for row in check.checks:
-        about_run, candidate = row["id"] in _RUN_CHECKS, row["id"].startswith("candidate_")
-        if row["state"] == "ok" or (superseded and (about_run or candidate)):
+        check_id, state = row["id"], row["state"]
+        about_run, candidate = check_id in _RUN_CHECKS, check_id.startswith("candidate_")
+        if state == "ok" or (superseded and (about_run or candidate)):
             continue
         if about_run and latest is not None and not latest.completed:
             continue  # the stages and the outage already say it
+        details = [in_words(text, _FINDINGS, _REGISTERS) for text in row["detail"]]
+        if check_id == "daily_run" and latest is not None:
+            if latest.other_failures:
+                details = [{"text": text, "raw": " ".join(row["detail"])} for text in latest.other_failures]
+            elif any(state != "ok" for state in latest.states.values()):
+                continue  # the step that failed has a stage, and mostly a check of its own
+        label, when_failed, when_warned = _CHECKS.get(check_id, (row["title"], "需要处理：在当日日志里找到原因。", _AGAIN))
+        if candidate:
+            label, when_failed = f"候选 {check_id.removeprefix('candidate_')} 下单与成交", _REFUSED
         rows.append({
-            "id": row["id"],
-            "label": f"候选 {row['id'].removeprefix('candidate_')} 下单与成交" if candidate
-            else _CHECK_LABELS.get(row["id"], row["title"]),
-            "state": row["state"], "since": row["since"], "days": row["days"],
-            "details": [in_words(text, _FINDINGS, _REGISTERS) for text in row["detail"]],
+            "id": check_id, "label": label, "state": state, "details": details,
+            "todo": when_failed if state == "failed" else when_warned,
+            "since": row["since"].isoformat(),
+            "sessions": _sessions_between(row["since"], check.generated_at, sessions),
         })
     return rows
 
 
-def _judge_run(latest: PipelineRun, expected: date) -> tuple[str, str]:
+def _judge_run(latest: PipelineRun, expected: date) -> tuple[str, str, str | None]:
     """failed > unknown > degraded > healthy, so nothing unmeasured reads as healthy."""
     if latest.run_date < expected:
-        return "unknown", f"{expected.isoformat()} 没有运行记录，最后一次记录是 {latest.run_date.isoformat()}"
+        return ("unknown", f"{expected.isoformat()} 没有运行记录，最后一次记录是 {latest.run_date.isoformat()}",
+                "需要处理：确认 15:30 的定时任务有没有启动。")
+    read_the_log = "需要处理：在当日日志里找到原因。"
     if latest.unreadable:
-        return "unknown", f"最新运行记录不可读（{latest.unreadable}）"
-    labels = dict(STAGES)
-    states = latest.states
+        return "unknown", f"最新运行记录不可读（{latest.unreadable}）", read_the_log
+    labels, states, day = dict(STAGES), latest.states, latest.run_date.isoformat()
     # Partly staged data that still produced orders and fills is a degradation;
     # anything short of ok in the producing stages is a failed run.
     producing = ("scoring", "orders", "fills")
     broken = [stage for stage, state in states.items()
               if state in {"failed", "blocked"} or (stage in producing and state == "partial")]
     if broken:
-        return "failed", f"{'、'.join(labels[stage] for stage in broken)}未完成"
+        return "failed", f"{day} 的运行有 {len(broken)} 步没有完成：{'、'.join(labels[stage] for stage in broken)}", read_the_log
     unknown = [stage for stage, state in states.items() if state == "unknown"]
     if unknown:
-        return "unknown", f"{'、'.join(labels[stage] for stage in unknown)}没有可识别的状态"
+        return "unknown", f"{day} 的运行有 {len(unknown)} 步读不出状态：{'、'.join(labels[stage] for stage in unknown)}", read_the_log
     degraded = [stage for stage, state in states.items() if state != "ok"]
     if degraded:
-        return "degraded", f"{'、'.join(labels[stage] for stage in degraded)}不完整"
-    return "healthy", "所有阶段都已完成"
+        return "degraded", f"运行跑完了，但 {len(degraded)} 步有缺口：{'、'.join(labels[stage] for stage in degraded)}", _AGAIN
+    return "healthy", "所有阶段都已完成", None
 
 
-def _outage(runs: list[PipelineRun]) -> dict[str, Any] | None:
+def _outage(runs: list[PipelineRun], sessions: list[date]) -> dict[str, Any] | None:
     """The unbroken tail of runs that did not produce both orders and fills."""
     tail: list[PipelineRun] = []
     for run in reversed(runs):
@@ -454,7 +465,7 @@ def _outage(runs: list[PipelineRun]) -> dict[str, Any] | None:
         return None
     return {
         "since": tail[-1].run_date.isoformat(),
-        "runs": len(tail),
+        "sessions": _sessions_between(tail[-1].run_date, tail[0].run_date, sessions),
         "unreadableRuns": sum(run.unreadable is not None for run in tail),
         "lastCompletedRun": runs[-len(tail) - 1].run_date.isoformat() if len(tail) < len(runs) else None,
     }
@@ -466,29 +477,25 @@ def _signature(run: PipelineRun) -> tuple[str, str] | None:
     return run.error_stage, re.sub(r"\d+", "#", run.error or "")[:160]
 
 
-def _cause(runs: list[PipelineRun]) -> dict[str, Any] | None:
+def _cause(runs: list[PipelineRun], sessions: list[date]) -> dict[str, Any] | None:
     latest = runs[-1]
     signature = _signature(latest)
     if signature is None:
         return None
-    first, count = latest, 0
+    first = latest
     for run in reversed(runs):
         if _signature(run) != signature:
             break
-        first, count = run, count + 1
+        first = run
     known = next((entry for entry in _CAUSES if re.search(entry[0], latest.error or "")), None)
     code, summary, todo, action, path = known[1:] if known else (
         "unclassified", "原因没有归类，请看下面的原始错误。", "需要处理：先找到原因。", "查看当日日志并定位原因。", None)
     return {
         "code": code, "stage": latest.error_stage, "summary": summary,
         "detail": latest.error,
-        "since": first.run_date.isoformat(), "runs": count,
+        "since": first.run_date.isoformat(), "sessions": _sessions_between(first.run_date, latest.run_date, sessions),
         "blocking": list(latest.blocking), "todo": todo, "action": action, "path": path,
     }
-
-
-def _action(text: str, path: str | None) -> dict[str, Any]:
-    return {"text": text, "path": path}
 
 
 def _expected_run(moment: datetime, sessions: list[date]) -> date:
@@ -517,6 +524,14 @@ def _sessions_behind(covered: date, moment: datetime, sessions: list[date]) -> i
         return None
     through = published_through(moment).date()
     return sum(covered < day <= through for day in sessions)
+
+
+def _sessions_between(first: date, last: date, sessions: list[date]) -> int | None:
+    """Trading days from the first day to the last, both counted; None where the calendar does not reach."""
+    last = _as_date(last)
+    if not sessions or first < sessions[0] or last > sessions[-1]:
+        return None
+    return sum(first <= day <= last for day in sessions)
 
 
 def _ends(path: Path, date_field: str) -> list[date]:

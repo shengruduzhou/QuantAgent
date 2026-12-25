@@ -34,11 +34,11 @@ describe("landing page", () => {
   test("a failing pipeline states what failed, since when, how often and what to do", async () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
-    expect(region).toHaveTextContent("失败目标委托、模拟成交未完成");
+    expect(region).toHaveTextContent("失败2026-12-22 的运行有 2 步没有完成：目标委托、模拟成交");
     expect(region).toHaveTextContent("不用做什么。下一次自动更新会再试。"); // the reader's own part comes first
     expect(within(region).getByText("原因、步骤和健康检查").closest("details")).not.toHaveAttribute("open");
-    expect(region).toHaveTextContent("自 2026-08-10 起连续 97 次运行没有全部完成，最后一次全部完成是 2026-08-07");
-    expect(region).toHaveTextContent("自 2026-11-26，19 次运行");
+    expect(region).toHaveTextContent("从 2026-08-10 起 91 个交易日没有一次全部完成。 最后一次全部完成是 2026-08-07");
+    expect(region).toHaveTextContent("当前原因从 2026-11-26 起有记录，共 19 个交易日");
     expect(within(region).getByText("600000.SH")).toBeInTheDocument();
     expect(within(region).getByText("补齐这些股票的 K 线。")).toBeInTheDocument();
     expect(within(region).getByRole("link", { name: /打开数据与产物/ })).toHaveAttribute("href", "/runtime?view=data");
@@ -46,19 +46,32 @@ describe("landing page", () => {
   });
 
   test("an error nobody has classified yet is shown as it was written", async () => {
-    const cause = { code: "unclassified", stage: "data", summary: "原因没有归类，请看下面的原始错误。", detail: "KeyError: 'close'", since: "2026-12-22", runs: 1, blocking: [], todo: "把原始错误交给工程处理。" };
+    const cause = { code: "unclassified", stage: "data", summary: "原因没有归类，请看下面的原始错误。", detail: "KeyError: 'close'", since: "2026-12-22", sessions: 1, blocking: [], todo: "把原始错误交给工程处理。", action: "查看当日日志。", path: null };
     serve({ "/operations/health": operationsHealth({ cause }) });
     expect(within(await pipelineRegion()).getByText("KeyError: 'close'")).toBeInTheDocument();
+  });
+
+  test("a run that finished with a failed check says so in one sentence, with the numbers and what to do", async () => {
+    // "The latest run completed" stood beside "Failed", and the reasons were two folds deep
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, reason: "运行跑完了，但 1 项检查失败：行情完整性", todo: "你不用做什么：选股照常进行。" }),
+      "/operations/schedule": [["price_update", "2099-12-28T05:00+08:00"], ["blind_test", "2099-12-25T15:30+08:00"], ["concepts", "2099-12-25T16:30+08:00"]].map(([id, nextRunAt]) => ({ id, title: id, purpose: "", at: "05:00", state: "ran", lastRunAt: null, nextRunAt, tracePath: "x" })) });
+    const region = await pipelineRegion();
+    const header = within(region.querySelector("header") as HTMLElement);
+    expect(header.getByRole("heading", { level: 2 })).toHaveTextContent("失败运行跑完了，但 1 项检查失败：行情完整性");
+    expect(within(header.getByRole("list", { name: "没有通过的原因" })).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
+    expect(await within(region).findByText("接下来自动运行：12-25 15:30 打分记账，12-28 05:00 行情补数（北京时间）。")).toBeInTheDocument();
+    expect(region.querySelector(".ops-todo")).toHaveTextContent(/^你不用做什么：选股照常进行。最近一次运行是 2026-12-22，15:30 记录。/);
+    expect(region).not.toHaveTextContent("已完成");
   });
 
   test("other healthcheck findings are listed with their age, and a missing record is not silence", async () => {
     serve({ "/operations/health": operationsHealth() });
     const region = await pipelineRegion();
-    expect(region).toHaveTextContent("行情完整性未通过，2026-12-20 起记录，3 天");
+    expect(within(region).getByRole("heading", { level: 4 })).toHaveTextContent("行情完整性 从 2026-12-18 起有记录，共 3 个交易日");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
     cleanup();
     serve({ "/operations/health": operationsHealth({ healthcheck: { ...cleanHealthcheck, status: "unknown", reason: "健康检查没有写出记录", generatedAt: null } }) });
-    expect(await pipelineRegion()).toHaveTextContent("健康检查状态未知健康检查没有写出记录。没有这份记录，运行完成也不算正常。");
+    expect(await pipelineRegion()).toHaveTextContent("健康检查没有写出记录。没有这份记录，运行完成也不算正常。");
   });
 
   test("an unreachable health endpoint is unknown, never healthy", async () => {

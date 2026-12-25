@@ -32,13 +32,16 @@
 /* ------------------------------------------------------- pipeline health */
 
 .vnext-shell .ops-pipeline { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
-.vnext-shell .ops-pipeline > header,
-.vnext-shell .ops-pipeline > ol { padding: var(--vnx-space-3) var(--vnx-space-4); border-bottom: 1px solid var(--vnx-line-soft); }
-.vnext-shell .ops-pipeline > header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--vnx-space-4); }
-.vnext-shell .ops-pipeline > header:not(:has(+ ol)), .vnext-shell .ops-pipeline > .ops-detail { grid-column: 1 / -1; }
+/* What failed on the left; how far the run came and what to do on the right. */
+.vnext-shell .ops-pipeline > :is(header, ol, .ops-todo) { padding: var(--vnx-space-3) var(--vnx-space-4); }
+.vnext-shell .ops-pipeline > header { display: flex; grid-row: 1 / 3; align-items: flex-start; justify-content: space-between; gap: var(--vnx-space-4); }
+.vnext-shell .ops-pipeline > ol { grid-area: 1 / 2; }
+.vnext-shell .ops-pipeline > .ops-todo { grid-area: 2 / 2; }
+.vnext-shell .ops-pipeline > :is(header:last-child, .ops-detail) { grid-column: 1 / -1; }
+.vnext-shell .ops-pipeline > .ops-detail { border-top: 1px solid var(--vnx-line-soft); background: var(--vnx-surface-1); }
 .vnext-shell .ops-detail > summary { padding: var(--vnx-space-2) var(--vnx-space-4); color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
-.vnext-shell .ops-pipeline[data-rail="danger"] > :is(header, ol) { background: color-mix(in srgb, var(--vnx-danger) 8%, var(--vnx-surface-1)); }
-.vnext-shell .ops-pipeline[data-rail="warning"] > :is(header, ol) { background: color-mix(in srgb, var(--vnx-warning) 8%, var(--vnx-surface-1)); }
+.vnext-shell .ops-pipeline[data-rail="danger"] { background: color-mix(in srgb, var(--vnx-danger) 8%, var(--vnx-surface-1)); }
+.vnext-shell .ops-pipeline[data-rail="warning"] { background: color-mix(in srgb, var(--vnx-warning) 8%, var(--vnx-surface-1)); }
 .vnext-shell .ops-pipeline h2 { display: flex; flex-wrap: wrap; gap: var(--vnx-space-1) var(--vnx-space-3); margin: var(--vnx-space-1) 0; font-size: var(--vnx-text-lead); font-weight: 650; color: var(--vnx-text-bright); }
 
 /* Five steps in a line: each hangs on the one before. */
@@ -53,13 +56,11 @@
 
 .vnext-shell .ops-cause { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--vnx-space-3) var(--vnx-space-6); padding: var(--vnx-space-4) var(--vnx-space-5) var(--vnx-space-2); }
 .vnext-shell .ops-cause h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vnx-space-2); margin: 0 0 var(--vnx-space-1); font-size: var(--vnx-text-body); color: var(--vnx-text-bright); }
-.vnext-shell .ops-cause > :only-child, .vnext-shell .ops-findings { grid-column: 1 / -1; }
-.vnext-shell .ops-findings { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--vnx-space-5); padding-top: var(--vnx-space-2); border-top: 1px solid var(--vnx-line-soft); }
-.vnext-shell .ops-findings details[open] { flex-basis: 100%; }
-.vnext-shell .ops-cause .ops-findings summary { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-2); min-height: 28px; font-size: var(--vnx-text-body); color: var(--vnx-text); cursor: pointer; padding: 0 20px 0 0; }
-.vnext-shell .ops-cause summary > svg { position: absolute; top: 8px; right: 0; }
-.vnext-shell .ops-cause details[open] summary > svg { transform: rotate(180deg); }
-.vnext-shell .ops-cause ul { margin: var(--vnx-space-2) 0 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text-soft); }
+.vnext-shell .ops-findings { grid-column: 1 / -1; }
+.vnext-shell .ops-findings > ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-3) var(--vnx-space-6); margin: 0; padding: 0; list-style: none; }
+.vnext-shell .ops-findings h4 { margin: 0; font-size: var(--vnx-text-body); }
+.vnext-shell .ops-findings li small { font-weight: 400; }
+.vnext-shell :is(.ops-findings li ul, .ops-blocking, .ops-reasons) { margin: var(--vnx-space-1) 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-body); line-height: 1.7; color: var(--vnx-text-soft); }
 .vnext-shell .ops-blocking li span { margin-left: var(--vnx-space-2); }
 .vnext-shell .ops-pipeline .ops-link { margin-left: var(--vnx-space-2); }
 .vnext-shell .ops-pipeline footer { padding: 0 var(--vnx-space-5) var(--vnx-space-3); }
@@ -184,6 +185,7 @@
   .vnext-shell .ops-columns,
   .vnext-shell .ops-pipeline,
   .vnext-shell .ops-cause { grid-template-columns: minmax(0, 1fr); }
+  .vnext-shell .ops-pipeline > :is(header, ol, .ops-todo) { grid-area: auto; }
 }
 
 @container pane (max-width: 640px) {

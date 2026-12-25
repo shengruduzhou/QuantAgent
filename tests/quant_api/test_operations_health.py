@@ -24,7 +24,7 @@ from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, session
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
-from services.quant_api.services.operations_health import _CHECK_LABELS, _FINDINGS, OperationsHealthService
+from services.quant_api.services.operations_health import _CHECKS, _FINDINGS, OperationsHealthService
 from tests.data.test_fresh_health_record import _record_of_a_good_run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -174,7 +174,7 @@ def test_missing_or_unreadable_evidence_is_unknown(service: OperationsHealthServ
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == "unknown"
     assert pipeline["reason"]
-    assert pipeline["nextAction"]["text"]
+    assert pipeline["todo"].startswith("需要处理")
 
 
 @pytest.mark.parametrize("name", ["2027-01-04", "2026-12-23", "2026-13-99"])
@@ -198,12 +198,37 @@ def test_anything_short_of_every_candidate_is_a_failed_run(service: OperationsHe
     _record(service, "2026-12-22", order_generation_status=status, fill_status=status)
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == "failed"
-    assert pipeline["outage"]["runs"] == 1
+    assert (pipeline["outage"]["since"], pipeline["outage"]["sessions"]) == ("2026-12-22", 1)
 
 
 def test_an_incomplete_panel_is_not_a_healthy_run(service: OperationsHealthService) -> None:
     _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
     assert service.view(NOW)["pipeline"]["status"] == "degraded"
+
+
+def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service: OperationsHealthService) -> None:
+    """2026-12-25: "completed" beside "failed: a step of the run failed", and nobody could say which step."""
+    _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
+    _healthcheck(service, _check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES (2026-12-22: data=OK pred=OK orders=OK)", since="2026-08-10", days=97),
+                 _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)", since="2026-12-18", days=9))
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["reason"]) == ("failed", "运行跑完了，但 1 项检查失败：行情完整性")
+    assert pipeline["todo"].startswith("你不用做什么")
+    (finding,) = pipeline["healthcheck"]["findings"]
+    assert finding["details"][0]["text"] == "5 只股票共有 240 个无法解释的缺失交易日"
+    assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day
+
+
+def test_a_failed_step_without_a_stage_is_named(service: OperationsHealthService) -> None:
+    path = _record(service, "2026-12-22")
+    record = json.loads(path.read_text())
+    record["steps"]["suspension_evidence"] = {"status": "PARTIAL"}
+    path.write_text(json.dumps(record))
+    _written_at(path, "2026-12-22")
+    _healthcheck(service, _check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES (2026-12-22: data=OK pred=OK orders=OK)"))
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["reason"] == "运行跑完了，但 1 项检查失败：当日各步骤"
+    assert [row["text"] for row in pipeline["healthcheck"]["findings"][0]["details"]] == ["停牌证据没有刷新完"]
 
 
 @pytest.mark.parametrize(("state", "status"), [("FAIL", "failed"), ("WARN", "degraded")])
@@ -217,7 +242,7 @@ def test_a_complete_run_is_judged_by_the_healthcheck_too(
     assert pipeline["status"] == status
     assert "行情完整性" in pipeline["reason"]
     (finding,) = pipeline["healthcheck"]["findings"]
-    assert (finding["since"], finding["days"]) == ("2026-12-20", 3)
+    assert (finding["since"], finding["sessions"]) == ("2026-12-20", 2)  # a Sunday: two trading days since
     assert "42" in finding["details"][0]["text"] and "946" in finding["details"][0]["text"]
     assert finding["details"][1]["text"] == "SOMETHING_NEW 3"  # an unmapped code is shown, not dropped
 
@@ -289,7 +314,7 @@ def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
             ids |= {arg.value for arg in node.args[:1] if isinstance(arg, ast.Constant)}
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             codes |= set(re.findall(r"^[A-Z]+(?:_[A-Z]+)+(?=[ :]|$)", node.value))
-    assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECK_LABELS)
+    assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECKS)
     # a pattern has to name the whole code; READ_INCOMPLETE is written behind the prefix ST_BACKUP_
     known = {code for code in codes for pattern, _ in _FINDINGS if re.search(rf"{code}(?![A-Z_])", pattern)}
     assert {"EOD_SNAPSHOT_MISSING", "READ_INCOMPLETE"} <= codes
@@ -339,8 +364,8 @@ def test_the_reader_knows_every_status_the_runner_writes(monkeypatch: pytest.Mon
     """A word it does not know shows as unknown, for good: 'COMPLETE' did, so no run could look healthy."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     runner = importlib.import_module("fresh_blind_daily")
-    words = _status_words(runner.step_update_data, runner.step_score, runner.step_books_and_fills,
-                          runner.combined_status, runner.main, panel_integrity)
+    words = _status_words(runner.step_update_data, runner.step_suspension_refresh, runner.step_freshness, runner.step_score,
+                          runner.step_books_and_fills, runner.combined_status, runner.main, panel_integrity)
     assert {"OK", "COMPLETE", "INCOMPLETE", "BLOCKED_UPSTREAM", "PARTIAL"} <= words
     unknown = {word for word in words if stage_state(word) == "unknown"}
     assert unknown == {"SKIPPED_DRY_RUN"}, "teach services/quant_api/adapters/pipeline_runs.py the new words"
@@ -401,9 +426,9 @@ def test_outage_and_cause_are_counted_separately(service: OperationsHealthServic
     for day, holes in (("2026-12-17", 9), ("2026-12-18", 8), ("2026-12-21", 7), ("2026-12-22", 6)):
         _failed(service, day, f"execution_trace_error:missing_execution_bar {holes}")
     pipeline = service.view(NOW)["pipeline"]
-    assert pipeline["outage"] == {"since": "2026-12-16", "runs": 5, "unreadableRuns": 0,
+    assert pipeline["outage"] == {"since": "2026-12-16", "sessions": 5, "unreadableRuns": 0,
                                   "lastCompletedRun": "2026-12-15"}
-    assert (pipeline["cause"]["code"], pipeline["cause"]["since"], pipeline["cause"]["runs"]) == (
+    assert (pipeline["cause"]["code"], pipeline["cause"]["since"], pipeline["cause"]["sessions"]) == (
         "missing_execution_bar", "2026-12-17", 4)
 
 
@@ -412,7 +437,7 @@ def test_an_unreadable_run_does_not_end_an_outage(service: OperationsHealthServi
     _record(service, "2026-12-21").write_text("not json", encoding="utf-8")
     _failed(service, "2026-12-22", "boom")
     pipeline = service.view(NOW)["pipeline"]
-    assert (pipeline["outage"]["runs"], pipeline["outage"]["unreadableRuns"]) == (2, 1)
+    assert (pipeline["outage"]["sessions"], pipeline["outage"]["unreadableRuns"]) == (2, 1)
     assert pipeline["cause"]["code"] == "unclassified"
     assert pipeline["cause"]["detail"] == "boom"
 
@@ -425,12 +450,12 @@ def test_orders_from_a_run_with_a_failed_stage_do_not_end_an_outage(service: Ope
         '{"seed": 3639}\nhistorical ST evidence does not cover the catch-up window: historical ST evidence '
         "does not fully cover requested market rows; sample=['600000.SH@2026-12-22']")})
     pipeline = service.view(NOW)["pipeline"]
-    assert (pipeline["status"], pipeline["reason"]) == ("failed", "行情数据未完成")
+    assert (pipeline["status"], pipeline["reason"]) == ("failed", "2026-12-22 的运行有 1 步没有完成：行情数据")
     assert pipeline["latestRun"]["completed"] is False
-    assert pipeline["outage"] == {"since": "2026-12-21", "runs": 2, "unreadableRuns": 0,
+    assert pipeline["outage"] == {"since": "2026-12-21", "sessions": 2, "unreadableRuns": 0,
                                   "lastCompletedRun": "2026-12-18"}
     assert (pipeline["cause"]["code"], pipeline["cause"]["stage"]) == ("st_evidence_behind", "data")
-    advice = pipeline["nextAction"]["text"]
+    advice = pipeline["cause"]["action"]
     assert "scripts/catchup_supervisor.sh" in advice and "configs/st_sz_backup.json" in advice
 
 

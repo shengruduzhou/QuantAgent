@@ -118,7 +118,7 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
     ...(operations.status === "healthy" || operations.status === "loading" ? [] : [{
       id: "pipeline",
       title: t("每日纸面流水线：{0}", PIPELINE[operations.status].label),
-      detail: operations.error ?? operations.health?.pipeline.nextAction?.text ?? operations.health?.pipeline.reason ?? "",
+      detail: operations.error ?? [operations.health?.pipeline.reason, operations.health?.pipeline.todo].filter(Boolean).join(" "),
       open: () => openPath("/"),
     }]),
     ...recentFailures(jobs).map((job) => ({
