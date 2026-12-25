@@ -1,10 +1,10 @@
 """Compute the Alpha101 + GTJA-191 price-volume families on the certified panel.
 
 The input is the ``scoring_panel.parquet`` of a certified panel (r33 and later): every
-A-share row traded that day, adjusted prices, and the average price on the same scale.
+A-share row traded that day, adjusted prices, and average price and volume on the same scale.
 ``dataset.parquet`` is refused: it lacks the rows that were sealed at limit-up a day
 later, so a rank computed on it already knows a little of tomorrow, and its average
-price would sit on the traded scale beside adjusted prices (ENG_PANEL33).
+price and volume are on the traded scale beside adjusted prices (ENG_PANEL33).
 
 Two things this script must not do, both of which are measured repository
 defects rather than hypotheticals
@@ -43,22 +43,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from quantagent.factors.alpha101 import compute_alpha101  # noqa: E402
 from quantagent.factors.gtja191 import compute_gtja191_factors, gtja191_names  # noqa: E402
-from quantagent.factors.vwap import ADJUSTED_VWAP  # noqa: E402
+from quantagent.factors.vwap import ADJUSTED_VOLUME, ADJUSTED_VWAP  # noqa: E402
 
-BASE_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", ADJUSTED_VWAP]
+BASE_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount",
+                ADJUSTED_VWAP, ADJUSTED_VOLUME]
 FAMILIES = {
     "alpha101": (compute_alpha101, tuple(f"alpha{i:03d}" for i in range(1, 102))),
     "gtja191": (compute_gtja191_factors, gtja191_names()),
 }
 #: Factors computed at once. GTJA computes all of its factors whatever is asked for.
 FACTORS_AT_ONCE = {"alpha101": 26, "gtja191": 1000}
-#: Factors that read the average price: under the same names they differ from the files of
-#: ``gold/full_universe``, whose average price was not adjusted.
+#: Factors that read the average price or the volume: under the same names they differ from
+#: the files of ``gold/full_universe``, where neither was adjusted. A corrected factor is a new one.
 READS_AVERAGE_PRICE = {
     "alpha101": tuple(f"alpha{i:03d}" for i in (
         5, 11, 25, 27, 32, 36, 41, 42, 47, 50, 57, 61, 62, 64, 65, 66, 70, 71, 72, 73, 74, 75, 77, 78,
         81, 83, 84, 86, 94, 96, 98)),
     "gtja191": ("gtja008", "gtja012", "gtja013", "gtja016", "gtja036"),
+}
+#: alpha094 names volume too, but only in the sign of a rank, which is always 1.
+READS_VOLUME = {
+    "alpha101": tuple(f"alpha{i:03d}" for i in (
+        2, 3, 6, 7, 11, 12, 13, 14, 15, 16, 17, 21, 22, 25, 26, 27, 28, 29, 30, 31, 35, 36, 39, 40, 43, 44, 45, 47,
+        50, 52, 55, 60, 61, 62, 64, 65, 68, 70, 71, 72, 74, 75, 77, 78, 81, 83, 85, 86, 88, 92, 95, 96, 98, 99)),
+    "gtja191": tuple(f"gtja{i:03d}" for i in (
+        1, 5, 9, 11, 16, 25, 29, 32, 36, 40, 42, 60, 62, 97, 100, 102, 111, 150, 168, 191)),
 }
 ROW_GROUP = 1 << 20
 
@@ -113,8 +122,11 @@ def write_family(panel: pd.DataFrame, family: str, path: Path) -> dict:
         "finite_rate": round(sum(share.values()) / len(share), 6),
         "all_nan_columns": [c for c in names if share[c] == 0.0],
         "weakest": {c: round(share[c], 6) for c in weakest[:5]},
-        "average_price": f"{ADJUSTED_VWAP} of the panel (amount x adjust_factor / volume)",
         "reads_average_price": list(READS_AVERAGE_PRICE[family]),
+        "reads_volume": list(READS_VOLUME[family]),
+        "corrected_factors": "average price and volume are on the scale of the adjusted prices: the factors that "
+                             "read them differ from the files E1_ECON_C32 used, every reading of them is a new trial, "
+                             "and no old reading or verdict is carried over",
     }
 
 
@@ -134,8 +146,8 @@ def main() -> int:
     if not args.panel.exists():
         print(f"BLOCKED_BY_DATA: panel not found at {args.panel}", file=sys.stderr)
         return 2
-    if ADJUSTED_VWAP not in pq.ParquetFile(args.panel).schema_arrow.names:
-        print(f"{args.panel} has no {ADJUSTED_VWAP}: give the scoring_panel.parquet of r33 or later", file=sys.stderr)
+    if missing := {ADJUSTED_VWAP, ADJUSTED_VOLUME} - set(pq.ParquetFile(args.panel).schema_arrow.names):
+        print(f"{args.panel} has no {sorted(missing)}: give the scoring_panel.parquet of r33 or later", file=sys.stderr)
         return 2
     output_dir = args.output_dir or args.panel.parent
 

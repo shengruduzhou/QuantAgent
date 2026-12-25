@@ -42,6 +42,8 @@ def store(tmp_path_factory):
     factors = pd.read_parquet(u0 / "pit/adjust_factors.parquet")
     step = pd.DataFrame({"symbol": ["600001.SH"], "effective_date": [pd.Timestamp("2024-06-03")], "hfq_factor": 3.0})
     pd.concat([factors, step], ignore_index=True).to_parquet(u0 / "pit/adjust_factors.parquet")
+    pd.DataFrame({"symbol": ["600001.SH", "600006.SH"], "ex_date": ["2024-06-03", "2024-06-05"]}).to_csv(
+        u0 / "second_source/factor_errata.csv", index=False)
     return u0
 
 
@@ -109,19 +111,60 @@ def test_turnover_is_filled_only_where_it_was_empty_and_says_from_where(built):
     assert filled["amount_measured"].all()
 
 
-def test_the_average_price_is_on_the_scale_of_the_other_prices(built):
+def test_average_price_and_volume_are_on_the_scale_of_the_other_prices(built):
     scoring = _read(built, "scoring_panel")
     after = scoring.query("symbol == '600001.SH' and trade_date >= '2024-06-03'")
     assert (after["adjust_factor"] == 3.0).all()
     assert np.allclose(after["adjusted_vwap"], after["close"])
+    assert np.allclose(after["adjusted_volume"], after["volume"] / 3)
+    known = scoring["adjusted_vwap"].notna()
+    assert np.allclose((scoring["adjusted_vwap"] * scoring["adjusted_volume"])[known], scoring["amount"][known])
 
 
-def test_an_average_price_on_the_traded_scale_stops_the_build(built):
-    scoring = _read(built, "scoring_panel")
-    builder.check_average_price(builder.average_price_counts(scoring))
-    adjusted = scoring.assign(adjust_factor=3.0, low=scoring["low"] * 3, high=scoring["high"] * 3)
-    with pytest.raises(SystemExit, match="average price"):
-        builder.check_average_price(builder.average_price_counts(adjusted))
+def test_the_volume_ratio_does_not_jump_at_a_share_ex_date():
+    days = pd.bdate_range("2024-01-02", periods=60)
+    factor = np.where(np.arange(60) < 40, 1.0, 2.0)
+    bars = pd.DataFrame({"symbol": "600001.SH", "trade_date": days, **dict.fromkeys(("open", "high", "low", "close"), 10.0),
+                         "volume": 1e6 * factor, "amount": 1e7, "adjust_factor": factor})
+    assert np.allclose(builder.build_features(bars)["volume_ratio_5_20"].dropna(), 1.0)
+
+
+@pytest.mark.parametrize("change,raises", [
+    ({}, False), ({"adjust_factor": 3.0, "low": 30.0, "high": 30.0}, True),   # an average price on the traded scale
+    ({"symbol": "920001.BJ", "low": 30.0, "high": 30.0}, False),              # Beijing is only counted
+    ({"symbol": "300657.SZ", "far": 1}, False), ({"far": 1}, True), ({"filled": 1}, True)])
+def test_an_average_price_off_its_scale_stops_the_build(change, raises):
+    rows = pd.DataFrame({"symbol": "600001.SH", "trade_date": pd.Timestamp("2017-05-26"), "low": 10.0, "high": 10.0,
+                         "adjusted_vwap": 10.0, "adjust_factor": 1.0, "amount_source": "a", "serving_provider": "a"},
+                        index=range(1000))
+    if change.pop("far", 0):
+        rows.loc[0, "adjusted_vwap"] = 12.0
+    if change.pop("filled", 0):
+        rows.loc[0, ["adjusted_vwap", "amount_source"]] = [10.02, "second"]
+    counts = builder.average_price_rows(rows.assign(**change))
+    if raises:
+        with pytest.raises(SystemExit, match="average price"):
+            builder.check_average_price(counts)
+    else:
+        builder.check_average_price(counts)
+
+
+def test_beijings_wrong_volumes_leave_the_average_price_empty(built, store, tmp_path, monkeypatch):
+    path = store / "panel/daily_bars_raw.parquet"
+    bars = pd.read_parquet(path)
+    wrong = bars["symbol"].isin(["920001.BJ", "600002.SH"]) & (bars["trade_date"] == "2024-03-04")
+    scoring = builder.scoring_rows(builder.build_features(builder.masked_block(
+        bars.assign(volume=bars["volume"].where(~wrong, bars["volume"] * 100), amount_source="a"),
+        builder.load_inputs(store, start="2023-07-03", end=""))))
+    rows = scoring[scoring["trade_date"] == "2024-03-04"].set_index("symbol")["adjusted_vwap"]
+    assert np.isnan(rows["920001.BJ"]) and rows["600002.SH"] > 0 and rows.isna().sum() == 1
+
+
+def test_the_folds_end_on_the_last_day_whose_label_may_be_read(built):
+    dataset = _read(built, "dataset")
+    last = dataset.loc[dataset["forward_return_20d"].notna(), "trade_date"].max()
+    assert builder.days_with_labels(dataset["trade_date"]).max() == last
+    assert json.loads((built / "folds.json").read_text())["folds"][-1]["test_end"] == str(last.date())
 
 
 def test_a_wrong_reference_day_and_the_volumes_that_differ_are_recorded(built):
@@ -154,3 +197,65 @@ def test_a_built_panel_is_never_overwritten_and_unaccepted_evidence_is_refused(b
             _build(store, tmp_path / "x", monkeypatch)
     finally:
         manifest.write_text(before)
+
+
+# ---- the comparison of two versions ------------------------------------------
+def _compare(store, old, new):
+    from scripts import compare_gold_panels as compare
+
+    return compare.versions(store, old, new, "2023-07-03")
+
+
+def _total(tables, name, what=None):
+    table = tables["counts"].get(name, {})
+    cells = [c for key, by_exchange in table.items() if what in (None, key) for c in by_exchange.values()]
+    return sum(c["to_2025_08"] + c["later"] for c in cells)
+
+
+def test_the_comparison_finds_each_rule_and_nothing_else(built, store):
+    # The "old" file is the new one here: every difference it reports is one between the rules.
+    tables = _compare(store, built, built)
+    for name in tables["counts"]:
+        assert not name.startswith(("P columns", "F1", "L ", "W ", "T2")), name
+    for name in ("execution panel", "dataset"):
+        assert set(tables["counts"][f"chain against the new {name}"]) == {"rows compared"}
+    st = tables["counts"]["stage 2 Shanghai ST: mask_is_st"]
+    assert set(st) == {"UNKNOWN to TRUE", "UNKNOWN to FALSE"} and set(st["UNKNOWN to TRUE"]) == {"SH"}
+    # Of the two ex-dates with a wrong factor one was unknown before: its close lies beyond every limit.
+    assert _total(tables, "stage 3 price limits: mask_limit_up", "FALSE to UNKNOWN") == 1
+    assert set(tables["counts"]["R rows out"]) == {"ST; ", "ST unknown; "}
+    assert "R rows in" not in tables["counts"]
+    assert _total(tables, "R rows out", "ST unknown; ") == _total(tables, "stage 5 unknown ST closed: rows of the dataset", "out")
+
+
+def test_the_comparison_reports_a_changed_price_and_a_label_that_should_not_be_there(built, store, tmp_path):
+    for file in ("execution_panel", "dataset"):
+        frame = _read(built, file)
+        if file == "execution_panel":
+            frame.loc[10, "close"] += 0.01
+        else:
+            late = frame.index[frame["label_withheld"]][-1]
+            early = frame.index[frame["forward_return_1d"].notna()][5]
+            frame.loc[late, "forward_return_1d"] = 0.0
+            frame.loc[early, "forward_return_1d"] += 1e-12
+            frame.loc[early, "ret_5d"] = 7.0
+        frame.to_parquet(tmp_path / f"{file}.parquet", index=False)
+    tables = _compare(store, built, tmp_path)
+    assert _total(tables, "P columns that differ", "close") == 1
+    assert _total(tables, "W labels after the last exit") == 1
+    assert _total(tables, "L labels that differ") == 1
+    assert _total(tables, "F1 features that differ elsewhere", "ret_5d") == 1
+
+
+def test_a_table_is_compared_with_its_own_shorter_version(built, store, tmp_path, monkeypatch):
+    from scripts import compare_gold_panels as compare
+
+    assert _build(store, tmp_path / "cut", monkeypatch, "--end-date", "2025-03-31") in (0, 2)
+    columns = [*builder.FEATURE_COLUMNS, "mask_is_st", "mask_limit_up", "forward_return_5d"]
+    got = compare.prefix(built / "dataset.parquet", tmp_path / "cut/dataset.parquet", "2025-03-28", columns)
+    assert got["differ"] == {} and got["rows_compared"] > 1000
+    spoiled = _read(built, "scoring_panel")
+    spoiled.loc[3, "ret_1d"] = 9.0
+    spoiled.to_parquet(tmp_path / "spoiled.parquet", index=False)
+    got = compare.prefix(tmp_path / "spoiled.parquet", tmp_path / "cut/scoring_panel.parquet", "2025-03-31", [])
+    assert got["differ"] == {"ret_1d": 1}

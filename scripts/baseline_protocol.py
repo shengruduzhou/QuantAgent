@@ -169,6 +169,10 @@ def _target_weights(
     """
     d = preds.copy()
     if eligible_only:
+        if "buy_excluded" in d.columns and d["buy_excluded"].isna().any():
+            missing = d.loc[d["buy_excluded"].isna(), ["symbol", "trade_date"]]
+            raise ValueError(f"{len(missing)} scored rows have no buy_excluded value in the panel, "
+                             f"e.g. {missing.head(3).astype(str).values.tolist()}")
         bad = (
             d.get("is_suspended", pd.Series(False, index=d.index)).fillna(False).astype(bool)
             | d.get("is_st", pd.Series(False, index=d.index)).fillna(False).astype(bool)
@@ -469,7 +473,8 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
 
     flags = panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down",
                    *(["buy_excluded"] if "buy_excluded" in panel.columns else [])]]
-    preds = preds.merge(flags, on=["symbol", "trade_date"], how="left")
+    # A score file may carry the column of its scoring table; the panel's own value counts.
+    preds = preds.drop(columns="buy_excluded", errors="ignore").merge(flags, on=["symbol", "trade_date"], how="left")
 
     if panel_path:
         last = pd.Timestamp(end) if end else preds["trade_date"].max()

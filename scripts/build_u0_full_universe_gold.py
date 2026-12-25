@@ -74,9 +74,14 @@ HORIZONS = (1, 5, 20)
 LIMIT_LOOKBACK_DAYS = 45
 #: No label may end later: what follows is blinded (configs/quarantined_windows.json).
 LAST_LABEL_EXIT = pd.Timestamp("2025-08-29")
-#: Share of traded rows whose average price must lie between the day's low and high, by
-#: year (ENG_PANEL33, limit A). Beijing is counted only: its known wrong volumes break it.
-AVERAGE_PRICE_INSIDE_MIN = 0.995
+#: Average price of Shanghai's and Shenzhen's traded rows against the day's range (ENG_PANEL33,
+#: limit A): the share between low and high up to 2017 and later, and the one row known to
+#: lie more than 10 % outside. Beijing is counted only.
+AVERAGE_PRICE_INSIDE_MIN = {"to_2017": 0.997, "from_2018": 0.999}
+KNOWN_AVERAGE_PRICE_OUTLIERS = {("300657.SZ", "2017-05-26")}
+#: Beijing's volumes are wrong by 10 times and more on some rows. Their average price is
+#: left empty; none lies between 2 and 5 times outside the day's range.
+WRONG_VOLUME_RATIO = 2.0
 #: Symbols handled at once. Every rule up to the labels looks at one stock alone, so
 #: the blocks change memory, not results.
 SYMBOLS_PER_BLOCK = 600
@@ -157,9 +162,11 @@ def build_features(panel: pd.DataFrame) -> pd.DataFrame:
     frame["turnover_20d"] = grouped["amount"].transform(
         lambda s: s.rolling(20, min_periods=20).mean()
     )
+    # Shares on the scale of the prices: the traded volume jumps at every share ex-date.
+    shares = (frame["volume"] / frame["adjust_factor"]).groupby(frame["symbol"], sort=False)
     frame["volume_ratio_5_20"] = (
-        grouped["volume"].transform(lambda s: s.rolling(5, min_periods=5).mean())
-        / grouped["volume"].transform(lambda s: s.rolling(20, min_periods=20).mean())
+        shares.transform(lambda s: s.rolling(5, min_periods=5).mean())
+        / shares.transform(lambda s: s.rolling(20, min_periods=20).mean())
     )
     # Amihud illiquidity: |return| per unit turnover. Computed via a precomputed
     # column plus transform rather than groupby.apply -- apply materialises a
@@ -221,6 +228,15 @@ def build_folds(dates: pd.Series, *, n_folds: int, embargo: int) -> list[dict]:
             "test_end": str(unique[test_end_idx])[:10],
         })
     return folds
+
+
+def days_with_labels(dates: pd.Series) -> pd.Series:
+    """``dates`` up to the last session whose longest label ends by :data:`LAST_LABEL_EXIT`."""
+    sessions = np.sort(dates.unique())
+    if sessions[-1] <= LAST_LABEL_EXIT:
+        return dates
+    readable = sessions[sessions <= LAST_LABEL_EXIT]
+    return dates[dates <= readable[-2 - max(HORIZONS)]]  # entry one session after the signal
 
 
 # ---------------------------------------------------------------------------
@@ -546,36 +562,50 @@ EXECUTION_INPUT_COLUMNS = [
 #: (labels, entry at t+1, today's listing status, a delisting period nobody announced).
 SCORING_COLUMNS = [
     "symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "amount_source",
-    "adjust_factor", "adjusted_vwap", *FEATURE_COLUMNS, "mask_is_suspended", "mask_is_st", "mask_seasoning",
+    "serving_provider", "adjust_factor", "adjusted_vwap", "adjusted_volume", *FEATURE_COLUMNS, "mask_is_suspended", "mask_is_st", "mask_seasoning",
     "mask_limit_up", "mask_limit_down", "in_delisting_period", "buy_excluded", "buy_excluded_reason"]
 
 
 def scoring_rows(featured: pd.DataFrame) -> pd.DataFrame:
-    """Every row traded that day, with its features, states and adjusted average price."""
+    """Every row traded that day, with its features, states, adjusted average price and volume."""
     rows = featured[featured["mask_no_trade"] == gold_bridge.MASK_FALSE].reset_index(drop=True)
-    # The traded amount per share is on the traded scale; the other prices are adjusted.
-    rows["adjusted_vwap"] = rows["amount"] * rows["adjust_factor"] / rows["volume"]
+    # Price x volume = amount, on the scale of the adjusted prices.
+    rows["adjusted_volume"] = rows["volume"] / rows["adjust_factor"]
+    rows["adjusted_vwap"] = rows["amount"] / rows["adjusted_volume"]
+    wrong_volume = rows["symbol"].str.endswith(".BJ") & (
+        (rows["adjusted_vwap"] > WRONG_VOLUME_RATIO * rows["high"])
+        | (rows["adjusted_vwap"] < rows["low"] / WRONG_VOLUME_RATIO))
+    rows["adjusted_vwap"] = rows["adjusted_vwap"].mask(wrong_volume)
     excluded = panel_states.buy_exclusion(rows["mask_is_st"], rows["in_delisting_period"])
     return pd.concat([rows, excluded], axis=1)[SCORING_COLUMNS]
 
 
-def average_price_counts(rows: pd.DataFrame) -> pd.DataFrame:
-    """Rows with a measured average price, and those where it lies between low and high."""
+def average_price_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    """Counts by exchange and year: rows with an average price, inside the day's range, and the faults."""
     tick = 0.01 * rows["adjust_factor"] * (1 + 1e-6)
     price = rows["adjusted_vwap"]
     inside = (price >= rows["low"] - tick) & (price <= rows["high"] + tick)
+    known = pd.Series(False, index=rows.index)
+    for symbol, day in KNOWN_AVERAGE_PRICE_OUTLIERS:
+        known |= rows["symbol"].eq(symbol) & rows["trade_date"].eq(day)
     return pd.DataFrame({
-        "exchange": gold_bridge.exchange_suffix(rows["symbol"]), "year": pd.to_datetime(rows["trade_date"]).dt.year,
-        "rows": price.notna(), "inside": inside}).groupby(["exchange", "year"])[["rows", "inside"]].sum()
+        "exchange": gold_bridge.exchange_suffix(rows["symbol"]), "year": rows["trade_date"].dt.year,
+        "rows": price.notna(), "inside": inside, "empty": price.isna(),
+        "far_outside": ((price > 1.1 * rows["high"]) | (price < 0.9 * rows["low"])) & ~known,
+        "filled_outside": price.notna() & ~inside & rows["amount_source"].ne(rows["serving_provider"]),
+    }).groupby(["exchange", "year"]).sum()
 
 
 def check_average_price(counts: pd.DataFrame) -> dict:
-    """Shares by exchange and year; stops the build where an average price is off its scale."""
-    share = (counts["inside"] / counts["rows"].where(counts["rows"] > 0)).dropna()
-    low = share[(share < AVERAGE_PRICE_INSIDE_MIN) & (share.index.get_level_values(0) != "BJ")]
-    if len(low):
-        raise SystemExit(f"the average price lies outside the day's range too often: {low.round(5).to_dict()}")
-    return {f"{exchange} {year}": round(float(v), 6) for (exchange, year), v in share.items()}
+    """The counts for the manifest; stops the build where an average price is off its scale."""
+    ours = counts[counts.index.get_level_values("exchange") != "BJ"]
+    early = ours.index.get_level_values("year") <= 2017
+    least = np.where(early, AVERAGE_PRICE_INSIDE_MIN["to_2017"], AVERAGE_PRICE_INSIDE_MIN["from_2018"])
+    bad = ours[(ours["inside"] < least * ours["rows"]) | (ours["far_outside"] > 0) | (ours["filled_outside"] > 0)]
+    if len(bad):
+        raise SystemExit(f"the average price is off the day's range:\n{bad}")
+    return {f"{exchange} {year}": {k: int(v) for k, v in row.items()}
+            for (exchange, year), row in counts.to_dict("index").items()}
 
 
 def _add_counts(total: dict, more: dict) -> dict:
@@ -685,7 +715,7 @@ def build(inputs: Inputs, target: Path, *, hashes: dict, rebuild_command: str, n
             masked, [c for c in masked.columns if c.startswith("mask_")]))
         featured = build_features(masked)
         scoring = scoring_rows(featured)
-        price_counts.append(average_price_counts(scoring))
+        price_counts.append(average_price_rows(scoring))
         table = pa.Table.from_pandas(scoring, preserve_index=False)
         writer = writer or pq.ParquetWriter(target / "scoring_panel.parquet", table.schema)
         writer.write_table(table.cast(writer.schema))
@@ -748,7 +778,7 @@ def build(inputs: Inputs, target: Path, *, hashes: dict, rebuild_command: str, n
     coverage.to_parquet(target / "feature_coverage.parquet", index=False)
 
     print("[6/8] building purged walk-forward folds ...", flush=True)
-    folds = build_folds(dataset["trade_date"], n_folds=n_folds, embargo=EMBARGO_DAYS)
+    folds = build_folds(days_with_labels(dataset["trade_date"]), n_folds=n_folds, embargo=EMBARGO_DAYS)
     (target / "folds.json").write_text(json.dumps({
         "scheme": "purged expanding walk-forward",
         "embargo_days": EMBARGO_DAYS,
@@ -820,7 +850,7 @@ def build(inputs: Inputs, target: Path, *, hashes: dict, rebuild_command: str, n
         "source_terms": {"st_evidence_sse": "Baostock isST by zsm2245/quant_data: 仅供个人研究，不得再分发"},
         "last_label_exit": str(LAST_LABEL_EXIT.date()),
         "label_withheld_rows": int(dataset["label_withheld"].sum()),
-        "average_price_inside_day_range": average_price,
+        "average_price_against_day_range": average_price,
         "delisting_period_unknown": {
             "stocks": int((inputs.delisting_periods["state"] == gold_bridge.MASK_UNKNOWN).sum()),
             "note": "delisted Shanghai stocks without a notice in the cache; their last 30 rows are not excluded, "

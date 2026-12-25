@@ -7,7 +7,7 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 from quantagent.factors.registry import FactorMeta, default_registry
-from quantagent.factors.vwap import average_price
+from quantagent.factors.vwap import on_one_scale
 
 BASE_COLUMNS = ("open", "high", "low", "close", "volume", "amount")
 
@@ -757,7 +757,8 @@ def _base(frame: pd.DataFrame) -> pd.DataFrame:
     data["trade_date"] = pd.to_datetime(data["trade_date"])
     data = data.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
     data["returns"] = data.groupby("symbol", sort=False)["close"].pct_change()
-    data["vwap"] = average_price(data).fillna(data["close"])
+    data = on_one_scale(data)
+    data["vwap"] = data["vwap"].mask(data["volume"] <= 0, data["close"])  # no trade, no average price
     data["log_volume"] = np.log(data["volume"].clip(lower=1.0))
     return data
 

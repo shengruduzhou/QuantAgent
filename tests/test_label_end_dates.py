@@ -92,6 +92,7 @@ def _raw_store(root):
         tail[column] = 10.0 * 0.95 ** np.arange(1, len(tail) + 1)
     bars = pd.concat([bars, tail], ignore_index=True).sort_values(["symbol", "trade_date"])
     bars["serving_provider"] = "fixture"
+    bars["amount"] = bars["close"] * bars["volume"]
     symbols = sorted(bars["symbol"].unique())
     (root / "panel").mkdir(parents=True)
     (root / "pit").mkdir()

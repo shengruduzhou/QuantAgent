@@ -52,18 +52,25 @@ def vwap_or_unknown(
     return vwap.mask(no_trading, close)
 
 
-#: Average price on the scale of the frame's other prices. A panel whose prices are
-#: adjusted carries it; the traded amount and volume alone give the traded scale.
+#: Average price and volume on the scale of the frame's other prices. A panel whose
+#: prices are adjusted carries both; the traded amount and volume are on the traded scale.
 ADJUSTED_VWAP = "adjusted_vwap"
+ADJUSTED_VOLUME = "adjusted_volume"
 
 
-def average_price(data: pd.DataFrame) -> pd.Series:
-    """The bar's average price: :data:`ADJUSTED_VWAP` where the frame has it, else amount / volume.
+def on_one_scale(data: pd.DataFrame) -> pd.DataFrame:
+    """Set ``vwap`` and ``volume`` of ``data`` to the scale of its prices.
 
-    Beside adjusted open, high, low and close the plain quotient is off by the adjustment
-    factor: ``close - vwap`` then measures the stock's dividend history, not the day
-    (ENG_PANEL33; the factor files of ``gold/full_universe`` have this fault).
+    Uses :data:`ADJUSTED_VWAP` and :data:`ADJUSTED_VOLUME` where the frame has them, else
+    amount / volume and the volume itself. Beside adjusted prices those two are off by the
+    adjustment factor: ``close - vwap`` then measures the stock's dividend history, and the
+    volume jumps at every share ex-date (ENG_PANEL33; the factor files of
+    ``gold/full_universe`` have both faults). A missing turnover leaves ``vwap`` missing.
     """
     if ADJUSTED_VWAP in data.columns:
-        return pd.to_numeric(data[ADJUSTED_VWAP], errors="coerce")
-    return data["amount"] / data["volume"].replace(0.0, np.nan)
+        data["vwap"] = pd.to_numeric(data[ADJUSTED_VWAP], errors="coerce")
+    else:
+        data["vwap"] = data["amount"] / data["volume"].replace(0.0, np.nan)
+    if ADJUSTED_VOLUME in data.columns:
+        data["volume"] = pd.to_numeric(data[ADJUSTED_VOLUME], errors="coerce")
+    return data

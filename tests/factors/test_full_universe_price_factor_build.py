@@ -117,22 +117,25 @@ def panel():
         close = (5 + i) * np.cumprod(1 + rng.normal(0, 0.02, len(days)))
         high, low = close * (1 + rng.uniform(0, 0.02, len(days))), close * (1 - rng.uniform(0, 0.02, len(days)))
         volume = rng.uniform(1e5, 1e6, len(days))
+        factor = 1.0 + i + np.arange(len(days)) // 21  # one step a month
         average = low + (high - low) * rng.uniform(0, 1, len(days))
         frames.append(pd.DataFrame({
             "symbol": f"60{i:04d}.SH", "trade_date": days, "open": low + (high - low) * rng.uniform(0, 1, len(days)),
-            "high": high, "low": low, "close": close, "volume": volume,
-            # adjusted by 1 + i, and by one more step a month; the amount is as traded
-            "amount": average * volume / (1 + i + np.arange(len(days)) // 21), "adjusted_vwap": average}))
+            "high": high, "low": low, "close": close,
+            # prices are adjusted, shares and amount are as traded
+            "volume": volume * factor, "amount": average * volume,
+            "adjusted_vwap": average, "adjusted_volume": volume}))
     return pd.concat(frames, ignore_index=True)
 
 
 @pytest.mark.parametrize("family", ["alpha101", "gtja191"])
-def test_exactly_the_named_factors_read_the_average_price(panel, family):
+@pytest.mark.parametrize("column,named", [("adjusted_vwap", build.READS_AVERAGE_PRICE), ("adjusted_volume", build.READS_VOLUME)])
+def test_exactly_the_named_factors_read_average_price_and_volume(panel, family, column, named):
     compute, names = build.FAMILIES[family]
     right = compute(panel, names=list(names), wide=True)
-    traded_scale = compute(panel.drop(columns="adjusted_vwap"), names=list(names), wide=True)
+    traded_scale = compute(panel.drop(columns=column), names=list(names), wide=True)
     changed = [n for n in names if not right[n].equals(traded_scale[n])]
-    assert changed == list(build.READS_AVERAGE_PRICE[family])
+    assert changed == list(named[family])
 
 
 def test_alpha042_is_its_formula_on_one_scale(panel):
@@ -155,8 +158,19 @@ def test_the_libraries_are_the_same_in_groups_and_in_one_piece(panel, tmp_path, 
         "factors_alpha101.parquet", "factors_gtja191.parquet", "price_factor_build_report.json", "scoring_panel.parquet"]
 
 
-def test_a_table_without_the_adjusted_average_price_is_refused(panel, tmp_path, monkeypatch, capsys):
-    panel.drop(columns="adjusted_vwap").to_parquet(tmp_path / "dataset.parquet", index=False)
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+def test_a_missing_turnover_is_never_replaced_by_the_close(panel, family):
+    from quantagent.factors import alpha101, gtja191
+
+    base = {"alpha101": alpha101._base, "gtja191": gtja191._base}[family]
+    holes = panel.assign(amount=panel["amount"].where(panel.index % 7 != 0), adjusted_vwap=panel["adjusted_vwap"].where(panel.index % 7 != 0))
+    for frame in (holes, holes.drop(columns=["adjusted_vwap", "adjusted_volume"])):
+        assert (base(frame)["vwap"].isna() == (panel.index % 7 == 0)).all()
+
+
+@pytest.mark.parametrize("column", ["adjusted_vwap", "adjusted_volume"])
+def test_a_table_on_the_traded_scale_is_refused(panel, column, tmp_path, monkeypatch, capsys):
+    panel.drop(columns=column).to_parquet(tmp_path / "dataset.parquet", index=False)
     monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "dataset.parquet")])
     assert build.main() == 2
-    assert "adjusted_vwap" in capsys.readouterr().err
+    assert column in capsys.readouterr().err

@@ -213,3 +213,45 @@ def test_no_book_targets_an_excluded_stock_and_a_panel_without_the_column_is_as_
     allowed = protocol._target_weights(preds.assign(buy_excluded=False), "alpha_score", top_k, eligible_only=True)
     pd.testing.assert_frame_equal(old, allowed)
     assert (old["920001.BJ"] > 0).any()
+
+
+def _evaluate(protocol, tmp_path, panel, monkeypatch, **score_columns):
+    """The whole evaluation: score file, panel file, targets, simulated orders."""
+    monkeypatch.chdir(tmp_path)  # the simulator's audit log goes to the working folder
+    scores = {"920001.BJ": 3.0, "000001.SZ": 2.0, "600001.SH": 1.0}
+    preds = panel.loc[panel["volume"] > 0, ["symbol", "trade_date"]]
+    preds.assign(alpha_score=preds["symbol"].map(scores), **score_columns).to_parquet(tmp_path / "preds.parquet")
+    panel.to_parquet(tmp_path / "execution_panel.parquet", index=False)
+    results: dict = {}
+    out = protocol.evaluate(
+        str(tmp_path / "preds.parquet"), top_k=2, start=str(DAYS[0].date()), end=str(DAYS[-1].date()), slippage_bps=8.0,
+        variants=["B_flags_eligible"], panel_path=str(tmp_path / "execution_panel.parquet"), keep_results=results,
+        initial_cash=100_900.0)  # leaves room for the costs of a full book
+    trades = results["B_flags_eligible"].trades
+    return out, trades[trades["filled_quantity"] > 0]
+
+
+def _executed():
+    return _execution()[0]
+
+
+def test_a_full_evaluation_never_buys_an_excluded_stock_and_sells_one_that_becomes_so(protocol, tmp_path, monkeypatch):
+    # The score file's own column says every stock may be bought; the panel decides.
+    out, fills = _evaluate(protocol, tmp_path, _executed(), monkeypatch, buy_excluded=False)
+    buys, sells = fills[fills["side"] == "buy"], fills[fills["side"] == "sell"]
+    assert set(buys.loc[buys["symbol"] == "000001.SZ", "trade_date"].astype("datetime64[ns]")) <= set(DAYS[1:6])
+    assert "000001.SZ" in set(buys["symbol"]) and "920001.BJ" not in set(buys["symbol"])
+    # On day 5 no stock is allowed and the book stands still; the signal of day 6 sells.
+    assert sells.loc[sells["symbol"] == "000001.SZ", "trade_date"].astype("datetime64[ns]").tolist() == [DAYS[7]]
+    assert out["variants"]["B_flags_eligible"]["st_unknown_buy_value_share"] == 0
+    # A panel without the column, as r29: the stock of unknown state is bought.
+    _, before = _evaluate(protocol, tmp_path, _executed().drop(columns=["buy_excluded", "buy_excluded_reason"]), monkeypatch)
+    assert "920001.BJ" in set(before.loc[before["side"] == "buy", "symbol"])
+
+
+def test_a_full_evaluation_stops_where_a_scored_row_has_no_value(protocol, tmp_path, monkeypatch):
+    panel = _executed()
+    panel["buy_excluded"] = panel["buy_excluded"].astype("boolean").mask(
+        (panel["symbol"] == "600001.SH") & (panel["trade_date"] == DAYS[2]))
+    with pytest.raises(ValueError, match="1 scored rows have no buy_excluded value"):
+        _evaluate(protocol, tmp_path, panel, monkeypatch)
