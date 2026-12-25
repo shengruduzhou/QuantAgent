@@ -296,8 +296,9 @@ def _second_build(command, monkeypatch, root: Path, holes: bool | None, bars: bo
     return {p.name.removesuffix(".manifest.json"): json.loads(p.read_text()) for p in root.glob("*.manifest.json")}
 
 
-def test_the_bars_of_a_refused_check_are_not_built(command, monkeypatch, tmp_path) -> None:
-    assert "missing_bars" not in _second_build(command, monkeypatch, tmp_path, False, True, True)
+@pytest.mark.parametrize("outcome", [False, "False"])                       # text is no yes
+def test_the_bars_of_a_refused_check_are_not_built(command, monkeypatch, tmp_path, outcome) -> None:
+    assert "missing_bars" not in _second_build(command, monkeypatch, tmp_path, outcome, True, True)
     assert not (tmp_path / "missing_bars.parquet").exists()
 
 
@@ -399,6 +400,7 @@ def test_apply_writes_the_accepted_files(live) -> None:
     out = pd.read_parquet(live.panel)
     added = out[out["symbol"].eq("600002.SH") & out["trade_date"].eq(live.day)]
     assert added["close"].tolist() == [10.5] and not out["is_st"].any()
+    assert json.loads((live.root / "panel_apply.json").read_text())["decision"] == "made up for a test, 2026-12-26: yes"
 
 
 def test_the_old_panel_stays_under_a_name_the_0800_guard_does_not_prune(live) -> None:
@@ -454,9 +456,12 @@ def test_a_second_apply_adds_nothing(live) -> None:
     assert ss.sha256_file(live.panel) == written
 
 
-def test_apply_refuses_evidence_whose_check_is_no_longer_accepted(live) -> None:
-    (live.root / "st35/check.json").write_text('{"accepted": false}')        # a later run of `check` refused
+def test_a_second_check_blocks_apply_only_when_it_refuses(live) -> None:
+    check = live.root / "st35/check.json"                                  # written anew by each run of `check`
+    check.write_text('{"accepted": false, "checked_at": "later"}')
     live.refused("check was accepted")
+    check.write_text('{"accepted": true, "checked_at": "later still"}')
+    assert live.run() == 0
 
 
 def test_apply_needs_the_owners_decision(live) -> None:
@@ -470,6 +475,12 @@ def test_apply_needs_the_owners_decision(live) -> None:
     {"sha256": {"missing_bars.parquet": "0" * 64, "st35/st_evidence_sse.parquet": "0" * 64}}])
 def test_a_record_that_is_no_yes_for_these_two_files_is_refused(live, change) -> None:
     live.decide(**change)
+    live.refused("decision")
+
+
+@pytest.mark.parametrize("name", ["missing_bars.parquet", "st35/st_evidence_sse.parquet"])
+def test_one_wrong_sha256_in_the_decision_is_enough_to_refuse(live, name) -> None:
+    live.decide(sha256={**live.accepted, name: "0" * 64})
     live.refused("decision")
 
 
@@ -783,7 +794,7 @@ def test_what_cannot_be_read_counts_against_the_whole_and_a_broken_answer_is_ref
         ss.score_readings(key, pd.concat([read, read[held].assign(kind="NONE", effective_date=pd.NaT)]), rows)
 
 
-def test_evidence_counts_only_with_the_check_it_was_built_from(command, tmp_path) -> None:
+def test_evidence_counts_only_while_its_check_accepts(command, tmp_path) -> None:
     path, check = tmp_path / "st_evidence_sse.parquet", tmp_path / "check.json"
     path.write_bytes(b"rows")
     check.write_text('{"accepted": true}')
@@ -793,8 +804,8 @@ def test_evidence_counts_only_with_the_check_it_was_built_from(command, tmp_path
     path.write_bytes(b"other rows")
     assert not command.accepted_evidence(path)
     path.write_bytes(b"rows")
-    check.write_text('{"accepted": true, "checked_again": true}')          # accepted, but not the check it was built from
-    assert not command.accepted_evidence(path)
+    check.write_text('{"accepted": true, "checked_again": true}')          # run again, the same outcome
+    assert command.accepted_evidence(path)
     check.write_text('{"accepted": false}')
     assert not command.accepted_evidence(path)
 

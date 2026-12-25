@@ -419,13 +419,16 @@ def _publish(root: Path, name: str, frame: pd.DataFrame, study: str = "ENG_DATA3
 
 
 def accepted_evidence(path: Path) -> bool:
-    """The file is the one that was built from an accepted ENG_ST35 check, and that check still says so."""
+    """The file is what its manifest says was built from an accepted ENG_ST35 check, and the check beside it accepts.
+
+    Not bound to the sha256 of check.json, which every run writes anew; the file itself is bound by ``ss.ACCEPTED``.
+    """
     check, manifest = path.with_name("check.json"), path.with_name(f"{path.stem}.manifest.json")
     if not (path.exists() and check.exists() and manifest.exists()):
         return False
     record = json.loads(manifest.read_text())
     return (json.loads(check.read_text())["accepted"] is True and record["accepted"] is True
-            and record["check_sha256"] == ss.sha256_file(check) and record["sha256"] == ss.sha256_file(path))
+            and record["sha256"] == ss.sha256_file(path))
 
 
 def require_accepted_files(root: Path) -> None:
@@ -461,7 +464,7 @@ def owner_decision(repo: Path) -> str:
 
 def _accepted(root: Path, part: str) -> bool:
     path = root / f"check_{part}.json"
-    return path.exists() and bool(json.loads(path.read_text())["accepted"])
+    return path.exists() and json.loads(path.read_text())["accepted"] is True
 
 
 def _outcome(root: Path, part: str) -> str:
