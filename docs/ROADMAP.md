@@ -69,6 +69,9 @@
      `run_walk_forward_deep_training`（没有命令调用）用它要报告的那一折做早停，启用前须另切验证段。
    - 待用户决定是否删除：`intraday_dot_ev_fundflow_monitor.py` 与 `eval_fundflow_daily_factor.py` 的数据源只有最近的日期，
      全在 FRESH 窗，现在每次都拒绝运行；`intraday_dot_ev_backtest.py` 的默认持仓从 2026-01-05 开始，默认日期同样拒绝。
+6. **认证面板 r33（ENG_PANEL33，2026-12-26）：已构建并与 r29 逐条对照，等待负责人书面验收。** 改正深市 ST 结束日、沪市 ST、涨跌停例外、退市整理期、
+   均价与成交量的价格尺度（内容与仍未知之处见 `docs/DATA.md`）。验收之后：R0 对照（E）、统计与代码两方审计，然后逐个切换读者；目前没有任何流程读取它，默认仍是 r29。
+   用于盲测窗的沪市 ST 证据须另经项目所有者同意。
 
 ## P1 — 研究有效性 / Research validity
 

@@ -161,7 +161,8 @@ def explain_states(rows: pd.DataFrame, errata: set, report: Report) -> None:
     traded = rows["mask_no_trade"].eq(FALSE)
     changed = rows["mask_is_st"].ne(rows["mask_is_st_old"]) & traded
     report.add("T1-T3 ST of traded rows", rows[changed], rows["mask_is_st_old"][changed] + " to " + rows["mask_is_st"][changed])
-    move, tick = (rows["close"] / rows["reference"] - 1).abs(), 0.0151 / rows["reference"]
+    # One tick, and the rounding of the reference and of the limit to whole cents.
+    move, tick = (rows["close"] / rows["reference"] - 1).abs(), 0.0206 / rows["reference"]
     near_limit = np.logical_or.reduce([(move - band).abs() <= tick for band in (0.05, 0.10, 0.20)])
     beyond = move > np.where(rows["mask_is_st"].eq(TRUE), 0.05, 0.10)
     for side in ("mask_limit_up", "mask_limit_down"):
