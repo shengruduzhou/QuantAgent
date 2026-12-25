@@ -112,7 +112,11 @@ def test_industries_use_the_current_classification_only(client, runtime):
                  columns=["symbol", "industry", "system", "end_date"]).to_parquet(path)
     industries = client.get("/api/market/day").json()["data"]["industries"]
     assert industries["unclassified"] == 1
-    assert industries["rows"] == [{"name": "银行", "stocks": 2, "up": 1, "median": 0.025, "valueTraded": 5e8}]
+    assert industries["rows"] == [{"name": "银行", "label": "银行", "stocks": 2, "up": 1, "median": 0.025, "valueTraded": 5e8}]
+    english = {"Accept-Language": "en"}
+    row = client.get("/api/market/day", headers=english).json()["data"]["industries"]["rows"][0]
+    assert (row["name"], row["label"]) == ("银行", "Banks")
+    assert len(client.get(f"/api/market/industries/{row['name']}", headers=english).json()["data"]) == 2
 
 
 def test_a_new_panel_is_read_again(client, runtime):

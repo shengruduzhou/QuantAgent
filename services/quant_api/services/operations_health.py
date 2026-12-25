@@ -389,13 +389,13 @@ def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
     if check.status != "unknown":
         failed = [row["label"] for row in findings if row["state"] == "failed"]
         if failed:
-            return "failed", "健康检查未通过：" + "、".join(failed)
+            return "failed", f"健康检查未通过：{'、'.join(failed)}"
     if status == "unknown":
         return status, reason
     if check.status == "unknown":
         return "unknown", check.reason or "健康检查状态未知"
     if status == "healthy" and findings:
-        return "degraded", "健康检查有提醒：" + "、".join(row["label"] for row in findings)
+        return "degraded", f"健康检查有提醒：{'、'.join(row['label'] for row in findings)}"
     return status, reason
 
 
@@ -436,10 +436,10 @@ def _judge_run(latest: PipelineRun, expected: date) -> tuple[str, str]:
         return "failed", f"{'、'.join(labels[stage] for stage in broken)}未完成"
     unknown = [stage for stage, state in states.items() if state == "unknown"]
     if unknown:
-        return "unknown", "、".join(labels[stage] for stage in unknown) + "没有可识别的状态"
+        return "unknown", f"{'、'.join(labels[stage] for stage in unknown)}没有可识别的状态"
     degraded = [stage for stage, state in states.items() if state != "ok"]
     if degraded:
-        return "degraded", "、".join(labels[stage] for stage in degraded) + "不完整"
+        return "degraded", f"{'、'.join(labels[stage] for stage in degraded)}不完整"
     return "healthy", "所有阶段都已完成"
 
 
@@ -554,7 +554,7 @@ def _ends_by_exchange(path: Path, date_field: str) -> list[date]:
                 .group_by(pl.col("symbol").str.slice(-2)).agg(pl.col(date_field).max()).iter_rows())
     absent = [name for code, name in (("SH", "沪市"), ("SZ", "深市"), ("BJ", "北交所")) if last.get(code) is None]
     if absent:
-        raise _NotCovered("、".join(absent) + "没有带日期的证据")
+        raise _NotCovered(f"{'、'.join(absent)}没有带日期的证据")
     return [_as_date(day) for day in last.values()]
 
 

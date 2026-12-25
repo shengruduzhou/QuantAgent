@@ -309,7 +309,7 @@ export interface RunResult extends StandingFields {
   } | null;
   candidates?: Array<{
     id: string;
-    name: string;
+    label: string;
     selected: boolean;
     annualisedReturn: number | null;
     netReturnAfterCosts: number | null;

@@ -82,19 +82,20 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
   const [open, setOpen] = useState<string | null>(null);
   const stocks = useIndustry(open);
   if (!industries) return <p>{t("读不到行业分类，不显示行业涨跌。")}</p>;
+  const label = industries.rows.find(({ name }) => name === open)?.label;
   return (
     <>
       <ul className="ops-heat" aria-label={t("各行业涨跌幅中位数")}>
         {industries.rows.map((row) => (
           <li key={row.name}>
             <button type="button" data-market={direction(row.median)} style={{ "--heat": Math.min(Math.abs(row.median ?? 0) / FULL_HEAT, 1) } as CSSProperties} aria-expanded={open === row.name}
-              title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.name, row.stocks, row.up, formatAmount(row.valueTraded))} onClick={() => setOpen(open === row.name ? null : row.name)}>
-              <span>{row.name}</span><strong>{signed(row.median)}</strong><small>{t("{0}/{1} 上涨", row.up, row.stocks)}</small>
+              title={t("{0}：{1} 只里 {2} 只上涨，成交额 {3}", row.label, row.stocks, row.up, formatAmount(row.valueTraded))} onClick={() => setOpen(open === row.name ? null : row.name)}>
+              <span>{row.label}</span><strong>{signed(row.median)}</strong><small>{t("{0}/{1} 上涨", row.up, row.stocks)}</small>
             </button>
           </li>
         ))}
       </ul>
-      {open ? (stocks.data?.data ? <StockTable label={t("{0}的股票", open)} rows={stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", open, stocks.error?.message ?? t("没有股票"))}</p>) : null}
+      {open ? (stocks.data?.data ? <StockTable label={t("{0}的股票", label)} rows={stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>) : null}
     </>
   );
 }

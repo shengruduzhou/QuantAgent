@@ -60,7 +60,7 @@ function Candidates({ candidates, withdrawn }: { candidates: NonNullable<RunResu
         <tbody>
           {candidates.map((candidate) => (
             <tr key={candidate.id}>
-              <th scope="row"><span className="atlas-row">{candidate.name}{candidate.selected ? <span className="atlas-chip" data-tone="primary">{t("入选")}</span> : null}</span></th>
+              <th scope="row"><span className="atlas-row">{candidate.label}{candidate.selected ? <span className="atlas-chip" data-tone="primary">{t("入选")}</span> : null}</span></th>
               <td className="num">{formatPercent(candidate.netReturnAfterCosts)}</td>
               <td className="num">{formatPercent(candidate.annualisedReturn)}</td>
               <td className="num">{formatPercent(candidate.maxDrawdown)}</td>

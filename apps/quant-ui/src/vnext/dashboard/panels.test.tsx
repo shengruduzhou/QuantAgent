@@ -27,7 +27,7 @@ function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType
 const session = { date: "2026-12-18", stocks: 3, up: 1, down: 2, flat: 0, limitUp: 0, limitDown: 0, median: -0.01, valueTraded: 1e12 };
 const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
-  industries: { rows: [{ name: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0 },
+  industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0 },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
 };
 

@@ -518,7 +518,7 @@ class RunResultResolver:
             summary = summary if isinstance(summary, dict) else {}
             candidates.append({
                 "id": directory.name,
-                "name": _candidate_name(directory.name),
+                "label": _candidate_name(directory.name),
                 "selected": directory.name == selected,
                 "annualisedReturn": _finite(summary.get("annualized_return")),
                 "netReturnAfterCosts": _finite(summary.get("net_return_after_estimated_costs")),

@@ -777,7 +777,8 @@ class StrategyService:
             baseline = "none" in draft.stock_selection_modes
             add(
                 "fundamentals_missing", "基本面预筛没有数据",
-                "没有财务数据，做预筛的方案都会失败" + ("，只剩不预筛的方案。" if baseline else "，也没有别的方案可选。"),
+                "没有财务数据，做预筛的方案都会失败，只剩不预筛的方案。" if baseline
+                else "没有财务数据，做预筛的方案都会失败，也没有别的方案可选。",
                 blocking=not baseline,
             )
 
@@ -905,7 +906,7 @@ def _horizons(draft: StrategyDraft) -> list[int]:
 
 
 def _days(horizons: Iterable[int]) -> str:
-    return "、".join(map(str, horizons)) + " 天"
+    return f"{'、'.join(map(str, horizons))} 天"
 
 
 def _council(draft: StrategyDraft, issues: list[dict[str, Any]]) -> list[dict[str, Any]]:

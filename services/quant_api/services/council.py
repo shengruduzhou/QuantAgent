@@ -1107,7 +1107,7 @@ def _run_search_statistics(result: dict[str, Any], thresholds: CouncilThresholds
     if governance.get("accepted") is False:
         return _finding(
             "fusion_search", "blocked", "没有通过过拟合检验",
-            "；".join(governance.get("rejectionReasons") or ["检验没有写明原因"]) + "。",
+            f"{'；'.join(governance.get('rejectionReasons') or ['检验没有写明原因'])}。",
             evidence, "减少候选数量或延长观测区间，再重新预登记",
         )
     complete = governance.get("accepted") is True and bool(governance.get("sourcePath"))

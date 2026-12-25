@@ -36,7 +36,7 @@ export const RESULT: RunResult = {
     dataRange: { start: "2016-07-29", end: "2017-03-28" }, sampleWarning: "只有 160 个评估交易日，不到一年，年化数字不稳定。", sourcePath: "x/metrics.json",
   },
   backtest: { navPoints: 48, nav: [{ datetime: "2017-01-03", nav: 1_000_000, drawdown: 0, benchmarkNav: null }], totalReturn: 0.0196, maxDrawdown: -0.0117, orderCount: 28, skippedOrderCount: 644, sourcePath: "x/walk_forward_backtest.json" },
-  candidates: [{ id: "none_top_10", name: "持仓 10 只", selected: true, annualisedReturn: 0.3087, netReturnAfterCosts: 0.11, maxDrawdown: -0.0535, sharpe: 2.77, tradeCount: 169, sourcePath: "x/paper_report.json" }],
+  candidates: [{ id: "none_top_10", label: "持仓 10 只", selected: true, annualisedReturn: 0.3087, netReturnAfterCosts: 0.11, maxDrawdown: -0.0535, sharpe: 2.77, tradeCount: 169, sourcePath: "x/paper_report.json" }],
   artifacts: { count: 114, sizeBytes: 45_000_000 },
 };
 

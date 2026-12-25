@@ -13,8 +13,8 @@ export interface StockDay { symbol: string; name: string | null; close: number; 
 export interface MarketDay {
   date: string;
   sessions: MarketSession[];
-  /** null when the classification cannot be read. */
-  industries: { rows: Array<{ name: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number } | null;
+  /** null when the classification cannot be read. `name` is what a request needs, `label` is the same in the reader's language. */
+  industries: { rows: Array<{ name: string; label: string; stocks: number; up: number; median: number | null; valueTraded: number | null }>; unclassified: number } | null;
   mostTraded: StockDay[];
   sourcePath: string;
 }

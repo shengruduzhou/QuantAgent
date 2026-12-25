@@ -143,9 +143,10 @@ class MarketDayService:
         self._stocks = {
             str(name).split(":", 1)[-1]: [self._listed(row) for row in group.sort_values("change", ascending=False).itertuples()]
             for name, group in joined.groupby("industry")}
-        rows = [
-            {"name": str(name).split(":", 1)[-1], "stocks": len(group), "up": int((group["change"] > 0).sum()),
-             "median": _number(group["change"].median()), "valueTraded": _number(group["amount"].sum(min_count=1))}
+        rows = [  # a page asks for an industry by its name and shows the label, which is translated
+            {"name": str(name).split(":", 1)[-1], "label": str(name).split(":", 1)[-1], "stocks": len(group),
+             "up": int((group["change"] > 0).sum()), "median": _number(group["change"].median()),
+             "valueTraded": _number(group["amount"].sum(min_count=1))}
             for name, group in joined.groupby("industry")]
         return {"rows": sorted(rows, key=lambda row: -(row["median"] if row["median"] is not None else float("-inf"))),
                 "unclassified": int(joined["industry"].isna().sum())}

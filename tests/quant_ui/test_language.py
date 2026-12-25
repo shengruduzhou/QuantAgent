@@ -57,6 +57,14 @@ def test_every_text_of_the_services_has_an_english_version():
     assert missing == {}
 
 
+def test_a_sentence_is_one_text_and_not_glued_together():
+    """"健康检查未通过：" + "行情完整性" looked for the first part without its colon and stayed Chinese."""
+    glued = [f"{path.name}:{node.lineno}" for path in SERVICES.rglob("*.py") for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+             and any(isinstance(side, ast.Constant | ast.JoinedStr | ast.IfExp) and _texts(side) for side in (node.left, node.right))]
+    assert glued == []
+
+
 def test_every_formula_explains_itself_in_both_languages(tmp_path):
     from services.quant_api.adapters.factors import FactorAdapter
     from services.quant_api.config import ApiSettings
@@ -117,6 +125,23 @@ def test_only_values_of_a_json_document_change(book):
     for ascii_only in (False, True):
         answer = json.loads(translate_json(json.dumps(document, ensure_ascii=ascii_only).encode()))
         assert answer == {"行情": ["Prices", 1.5, None], "note": 'Unknown "quoted"', "path": "a\\b", "escaped": "Prices"}
+
+
+def test_what_a_page_sends_back_is_never_translated(book):
+    """The page asked for the industry "Automobiles", which the API does not know; and it saved a hypothesis with English commas."""
+    document = {"id": "行情", "name": "行情", "path": "runtime/行情", "label": "行情", "draft": {"hypothesis": "行情，未知", "name": "行情"}, "logTail": ["行情，未知"]}
+    assert json.loads(translate_json(json.dumps(document).encode())) == document | {"label": "Prices"}
+
+
+@pytest.mark.parametrize("path", ["/api/jobs/job_1/logs", "/api/system/runtime-index/abc/preview", "/api/feedback", "/api/factors/ret_5d/reviews"])
+def test_what_a_file_or_a_person_says_is_shown_as_it_was_written(book, path):
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.add_middleware(EnglishAnswers)
+    app.get(path)(lambda: {"data": {"text": "行情，未知"}, "issues": [{"message": "行情"}]})
+    answer = TestClient(app).get(path, headers={"Accept-Language": "en"}).json()
+    assert answer == {"data": {"text": "行情，未知"}, "issues": [{"message": "Prices"}]}
 
 
 def test_the_first_language_of_the_request_decides(book):

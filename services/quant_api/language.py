@@ -1,9 +1,8 @@
 """English answers for whoever asks for them (`Accept-Language: en`).
 
 The services write Chinese. `english.json` maps each of their texts, with {0} for a value, to its English version,
-and a JSON answer is translated on its way out: nothing else in the API knows about languages. Names of companies,
-raw log lines and texts without an entry stay as they are. `tests/quant_ui/test_language.py` fails when an entry is
-missing."""
+and a JSON answer is translated on its way out: nothing else in the API knows about languages. Names, raw log lines
+and texts without an entry stay as they are. `tests/quant_ui/test_language.py` fails when an entry is missing."""
 
 from __future__ import annotations
 
@@ -11,13 +10,18 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 ENGLISH = Path(__file__).with_name("english.json")
 #: What each formula measures. The registry explains it in English; the pages need both languages.
 FACTOR_NOTES = Path(__file__).with_name("factor_notes.json")
 CHINESE = re.compile(r"[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]")
 _HOLE = re.compile(r"\{(\d+)(?::([^|{}]*)\|([^{}]*))?\}")
-_JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"(\s*:)?')
+#: What names a thing, and what somebody typed into a form: a page sends it back as it got it, so it is never translated.
+#: What a page shows in the reader's language is called label or title.
+AS_THEY_ARE = frozenset({"id", "name", "path", "strategyName", "draft", "logTail"})
+#: Answers whose data is the content of a file or a log, or what somebody wrote down.
+_VERBATIM = re.compile(r"/api/(?:jobs/[^/]+/logs|system/runtime-index/[^/]+/preview|feedback|factors/[^/]+/reviews)")
 #: Where a text made of several texts is taken apart, the strongest break first.
 _BREAKS = (("\n", "\n"), ("。", ". "), ("；", "; "), ("：", ": "), (": ", ": "), ("，", ", "), ("、", ", "), (" · ", " · "))
 
@@ -87,18 +91,21 @@ def translate(text: str) -> str:
     return text if CHINESE.search(words_apart) else words_apart  # "跑赢的年份 3"; half a sentence is no help
 
 
-def translate_json(body: bytes) -> bytes:
-    """Translates the values of a JSON document; keys are names of fields and stay."""
+def translate_json(body: bytes, keep: frozenset[str] = AS_THEY_ARE) -> bytes:
+    """Translates the texts of a JSON document, but no field name and no field to keep."""
     if body.isascii() and rb"\u" not in body:
         return body
+    return json.dumps(_translated(json.loads(body), keep), ensure_ascii=False, separators=(",", ":")).encode()
 
-    def value(found: re.Match[bytes]) -> bytes:
-        raw = found.group(0)
-        if found.group(1) is not None or (raw.isascii() and rb"\u" not in raw):
-            return raw
-        return json.dumps(translate(json.loads(raw)), ensure_ascii=False).encode()
 
-    return _JSON_STRING.sub(value, body)
+def _translated(value: Any, keep: frozenset[str]) -> Any:
+    if isinstance(value, str):
+        return translate(value)
+    if isinstance(value, list):
+        return [_translated(item, keep) for item in value]
+    if isinstance(value, dict):
+        return {name: item if name in keep else _translated(item, keep) for name, item in value.items()}
+    return value
 
 
 class EnglishAnswers:
@@ -112,6 +119,7 @@ class EnglishAnswers:
         if scope["type"] != "http" or not asked.strip().lower().startswith(b"en"):
             await self.app(scope, receive, send)
             return
+        keep = AS_THEY_ARE | {"data"} if _VERBATIM.fullmatch(scope["path"]) else AS_THEY_ARE
         start: dict | None = None
         parts: list[bytes] = []
 
@@ -129,7 +137,7 @@ class EnglishAnswers:
                 parts.append(message.get("body", b""))
                 if message.get("more_body"):
                     return
-                body = translate_json(b"".join(parts))
+                body = translate_json(b"".join(parts), keep)
                 headers = [(name, value) for name, value in start["headers"] if name.lower() != b"content-length"]
                 headers += [(b"content-length", str(len(body)).encode()), (b"content-language", b"en"), (b"vary", b"Accept-Language")]
                 await send({**start, "headers": headers})
