@@ -66,6 +66,35 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **登记自身的时点**：05:00 的读取从不含当天生效的变更（2026-11-25 起 6/6 次都在次日的读取里才出现），
   所以 05:00 的读取只能证明前一交易日；证据表里读取当天那一行尚未定论。
 
+### 第二来源对照 / Second source（ENG_DATA34，2026-12-25）
+
+- **来源**（文件按 sha256 固定在 `quantagent.data.ashare.second_source.FILES`；许可以各仓库自己的声明为准，未经法律核实）：
+  `inv` = chenditc/investment_data（Tushare，Apache-2.0）；`cry` = CryUshio/ashare-market-base（baostock，标为 "other"）；
+  `jx` = joshuaxql 的 Qlib 包（Tushare `stock_st`，MIT）；另有本机 1 分钟线（Apache-2.0，未写明供应商）。`inv` 与 `jx` 同出 Tushare，只算一个来源。
+- **已核实**：前向窗口缺的 240 根日线，另加 600636.SH 退市整理期的 15 根，认证面板、`inv`、分钟线三处一致；2016→2025-08-29 共 950 万行，
+  价格差异 1e-6、成交额 3e-7、成交量 2.8e-4（分钟线支持 `inv`：我们的部分成交量少了零股）；64,535 个空成交额有了实测值。
+- **沪市 ST 历史，第一次（ENG_DATA34）未通过**：两源同时有值的行只有 1 行矛盾，但 `cry` 自 2021-05-17 起不含后来退市的公司，缺 42,665 行。
+- **沪市 ST 历史，第二次（ENG_ST34）未通过**：以 `bao` = zsm2245/quant_data（Baostock `isST`，含退市公司；其说明写明"仅供所有者个人研究使用，不得公开或再分发"，
+  能否使用由项目所有者决定；只保留四张小表，原文件已删）替换 `cry`。两源一致 131,731/131,736 行；深市对登记 0 错行（在市、已退市分开算）；与交易所异常波动清单 0 矛盾。
+  公告核读（A3）：120 个端点读对 116 个（0.967），要求 0.98。4 个都是在长期停牌中生效的风险警示，早于交给阅读人的窗口，窗口里看不到；表中的日期（复牌后第一个有成交的交易日）与公告相符。
+- **沪市 ST 历史，第三次（ENG_ST35，2026-12-26）通过**：同一张表、同样的限值，窗口改为包住整段停牌，另抽 60 段，换一名阅读人。120 个端点全部逐日读对（停牌中生效的 4 个按首个有成交的交易日计），44 个没有变更的窗口 0 误报，
+  先前读错的 4 个端点 4/4 相符。证据 `st35/st_evidence_sse.parquet`：3,029 个区间，2016-01-04 → 2026-07-24，另有 4 行未知。**已验收，但尚未被任何流程读取**：用于盲测窗须项目所有者同意，
+  用于认证面板须出新版本（ROADMAP P0-4）。北交所不在其中。使用时注意：(a) 退市整理期内的 FALSE 不等于“可以买入”；(b) 已退市股票的最后一个区间一直写到 2026-07-26，不能当作仍在上市的证据；
+  (c) 600182.SH 与 2016 年的 600733.SH 状态为 FALSE，涨跌幅限制却是 5 %；(d) 科创板的 ST 股仍是 20 %；(e) 本表区间的结束日是仍为 ST 的最后一天，深市登记
+  `pit/st_intervals.parquet` 的 `effective_end` 则是**已不是 ST 的第一天**，合并前必须换算。
+- **认证面板 r29 的深市 ST 多算一天**（2026-12-26 查明，未改动 r29）：`gold_bridge.py` 的 `_interval_mask` 把登记的结束日算作仍为 ST，387 行（其中 325 行在 2025-08-29 及以前）因此误标为 ST。
+  每日盲测流程用的是正确的规则。新版本认证面板须改正。
+- **复权因子**：逐除权日一致率 0.962 < 0.995，未通过。`factor_errata.csv` 列出 42 个除权日及公告：我们的步长不是交易所的除权参考价（多为回购股份不参与分配），
+  但其中 31 个对普通持有人的收益是对的，**不可直接替换**；未更正。
+- **产物**（`runtime/data/u0/second_source/`，都不被任何流程读取）：`missing_bars`、`measured_turnover`、`later_factor_steps`（各带 manifest）、
+  `check_*.json`、差异清单，以及已验收的 `st35/st_evidence_sse.parquet`。`st34/` 中的 `st_candidate_NOT_ACCEPTED.parquet` 只供演练，不得当作证据。认证面板、银层面板、`st_pit_evidence` 均未改动。
+- **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35）。
+  `panel --apply` 只接受两个按 sha256 登记的文件（`missing_bars.parquet` 59c69107…、`st35/st_evidence_sse.parquet` 7fa0f9be…），且须
+  `configs/second_source_apply.json` 记有项目所有者的决定（目前没有此文件）。`build` 不覆盖这两个文件。
+- **撤回 `panel --apply`**（步骤见 OPERATIONS.md）：把 `market_panel.before_second_source_<旧 sha256 前 12 位>.parquet` 放回 `market_panel.parquet`；
+  备份之后的每一次补齐与更正一并丢失；盲测窗的分数须整窗重算。
+- **仍不知道**：Tushare 与 baostock 的 ST 标志是否同源；`cry` 的因子止于 2026-11-27。数值与限值见 `docs/research/preregistrations/` 的 ENG_DATA34、ENG_ST34 与 ENG_ST35。
+
 ### 带日期的申万一级行业（ENG_RISK33 修订 A3，2026-12-22）
 
 - **来源**：`swsresearch.com` 的 `StockClassifyUse_stock.xls`（即 `akshare.stock_industry_clf_hist_sw`）与 2014 / 2021 两张代码表；
@@ -475,6 +504,7 @@ AI_quant_venv/bin/python3 scripts/u0_pit_readiness.py
 |---|---|---|
 | Level-2（逐笔 / 十档） | BLOCKED | TickFlow 未授权；公开源仅五档 L1；QMT 为 Windows 客户端 |
 | 深历史分钟线 | BLOCKED | TickFlow 日内未授权；公开源仅滚动窗口 |
-| 历史 ST 区间（沪/北，2026-07-27 之前） | BLOCKED_BY_DATA | 无带日期登记；cninfo 公告重建（ENG_ST30）未通过预注册 HOLDOUT（2026-07-27 起由 ENG_ST31 覆盖）；Fuyao/HiThink、Qlib 均无 ST 历史（2026-11-24 复核）；baostock `isST` 需 10030 端口 |
+| 历史 ST 区间（沪市，2016-01-04 → 2026-07-24） | ACCEPTED，未接入 | 两个来源加公告核读（ENG_ST35）；接入认证面板或盲测窗之前，两处仍按“未知”处理 |
+| 历史 ST 区间（北交所，2026-07-27 之前） | BLOCKED_BY_DATA | 无带日期登记；cninfo 公告重建（ENG_ST30）未通过预注册 HOLDOUT（2026-07-27 起由 ENG_ST31 覆盖）；Fuyao/HiThink、Qlib 均无 ST 历史（2026-11-24 复核）；baostock `isST` 需 10030 端口 |
 | 财务报表 / 估值（TickFlow） | UNAUTHORIZED | 需另购权限；akshare/新浪为替代路径 |
 | baostock / mootdx | BLOCKED_BY_ENVIRONMENT | 运行环境只放行 80/443 |

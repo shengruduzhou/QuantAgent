@@ -115,6 +115,37 @@ runner 记 STALE、健康检查 FAIL。影子日登记按当天 runner 所用的
 AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目录> --apply rounding,band
 ```
 
+**第二来源写入盲测面板（`u0_second_source.py panel --apply`）与撤回。** 写入内容：ENG_DATA34 (b) 的 255 根日线、ENG_ST35 的沪市 ST 证据及随之改变的涨跌停标志。2026-12-26：尚未写入。
+
+- `--apply` 只接受 `second_source.ACCEPTED` 按路径与 sha256 登记的两个文件，另要求 `configs/second_source_apply.json` 记有项目所有者的决定
+  （做法同 D-F6 / D-F7）。该文件在所有者同意之前不得建立；缺少任一项时命令拒绝，只能演练（`panel --output <新文件>`）。格式（尖括号处须填实际内容，
+  `decision` 须含日期）：
+
+```json
+{"registration": "ENG_ST35", "enabled": true,
+ "decision": "project owner, <YYYY-MM-DD>, asked <问题>: <回答>",
+ "sha256": {"missing_bars.parquet": "<64 位>", "st35/st_evidence_sse.parquet": "<64 位>"}}
+```
+
+- 审阅另列、命令**不**检查的前提：先在副本上整窗重打分演练，登记第二结果，保留旧面板、改动的旧单元格与旧分数；写入后整窗重打分并重跑 S4 replay。
+- 写入前另存 `runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet` 并记 sha256：打分输入不变时 `--rescore` **不会**替你留档旧分数。
+- 写入后运行 `AI_quant_venv/bin/python3 scripts/fresh_blind_daily.py --rescore`。
+- 旧面板留在同目录的 `market_panel.before_second_source_<旧 sha256 前 12 位>.parquet`（路径见输出的 `backup` 与
+  `second_source/panel_apply.json`）。名字故意不匹配 `coverage_guard.sh` 只留三份的 `market_panel.pre_*`，须人工删除。
+
+**撤回**：把这份备份放回 `market_panel.parquet`。同时取 06:00 链与补齐任务的两把锁（取不到即什么都不做），先复制再改名；不要用硬链接，备份保持原样。
+
+```bash
+cd /home/shanhefu/QuantAgent
+d=runtime/data/v7/silver/market_panel
+flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging_catchup/.catchup.lock \
+  sh -c "cp $d/market_panel.before_second_source_<12 位>.parquet $d/.undo.tmp && mv $d/.undo.tmp $d/market_panel.parquet" \
+  && echo restored || echo "nothing changed: a lock is held or the copy failed"
+```
+
+- **备份之后的每一次补齐与更正一并丢失**（06:00 链、16:30、空洞修复、部分交易日删除、涨跌停重算）：缺的交易日须重新抓取，人工更正须重做。
+- **分数须整窗重算**（`fresh_blind_daily.py --rescore`）：已有分数是在被撤回的面板上算的。重算前同样另存现有分数。
+
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
 账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。
