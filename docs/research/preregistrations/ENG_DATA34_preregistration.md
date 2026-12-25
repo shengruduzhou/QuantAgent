@@ -106,7 +106,8 @@ its delisting period (delisted 2026-06-29). The rule of (b), unchanged, is appli
 **(b) ACCEPTED:** 240/240; 600636.SH 15/15 (2026-06-01..06-22; it was suspended on the other four sessions). The certified panel has the
 same 255 bars, so its own bar (TickFlow) is what `missing_bars.parquet` holds, confirmed by the two others.
 **(c) ACCEPTED:** 2016-01-04..2025-08-29, 9,502,665 rows: price 1.05e-6, volume 2.8e-4, turnover 3.2e-7; 2012..2016, 2,888,096 rows: 4.5e-6,
-5.9e-4, 0. Of 3,540 volume differences the minute bars side with `inv` in 3,515 and with us in 4. 64,535 distinct empty turnovers now have a measured value apart.
+5.9e-4, 0. Of the 3,544 distinct rows with another volume, 3,543 have minute bars; these equal `inv` in 3,517 and only us in 1 (within 1.5 shares; recounted 2026-12-26, the first
+count was not kept). 64,535 distinct empty turnovers now have a measured value apart.
 **(d) NOT ACCEPTED:** 0.9618 of 35,036 ex-dates equal in both (limit 0.995); mostly `inv`'s rounding (its factor is adjusted / raw close).
 Ours looks wrong on 35 ex-dates and lacks 7 (`factor_steps.parquet`). Later ex-dates: 749 accepted, 4 different, 2,899 in one source only.
 `cry`'s factors end 2026-11-27, not 2026-12-18 as registered: later ex-dates can only be `ONE_SOURCE_ONLY`.

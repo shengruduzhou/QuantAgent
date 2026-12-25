@@ -88,6 +88,8 @@ and the 5 % price limit may be wrong on single days. (v) A date anywhere inside 
 | A3f | 0 | 0 |
 
 All other limits of ENG_ST34 hold as before, on the same table. No miss, no `UNREADABLE`, no further change. Over the 240 ends of both samples 236 are exact as first read (0.983), 240 with
-the A3e reading. By the binomial bound 0 misses in 120 still allow 2.5 % wrong ends (95 %), and §5 (i) to (v) stay true.
+the A3e reading. By the binomial bound 0 misses in 120 still allow 2.5 % wrong ends (95 %); the 120 ends belong to 60 spells, and counted by spell 0 of 60 still allows 4.9 %. §5 (i)
+to (v) stay true. 4 of the 120 dates lie inside a halt: "exact" there means the first session with a trade. `check` ran with one uncommitted edit, `bool(...)` around the verdict of A3e
+so that it is stored as true and not as the text "True"; it changes no number and is in the commit of this result.
 `check.json` sha256 `079b2b6f038e62a41c1f553ab4e6dfbb22b5c6b44e9f0a72e7b0251fc6d613c4`; evidence `st_evidence_sse.parquet` sha256
 `7fa0f9be88089e9593dc3653547fc9e098dd88f018050866d3f5408a9950070e`, 3,029 intervals, 2016-01-04 to 2026-07-24, 4 traded rows left unknown. Nothing reads it yet.
