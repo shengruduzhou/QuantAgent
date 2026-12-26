@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 import polars as pl
 import pytest
@@ -517,7 +518,7 @@ def test_a_new_run_of_the_dividends_gets_a_folder_of_its_own(shown, calendar) ->
         # One line for both tables: copied one by one around midnight, two commands would have made two folders.
         start, *programs = [part.split() for part in step["command"].split(" && ")]
         assert start[0] == "cd" and [words[1:4] for words in programs] == [["scripts/u0_pit_intervals.py", kind, "--allow-network"] for kind in ("factors", "dividends")]
-        assert {words[0] for words in programs} == {programs[0][0]} and programs[0][0].endswith("python3")
+        assert {words[0] for words in programs} == {sys.executable}
         return [part.split()[0] for part in step["command"].split("--out-dir ")[1:]]
     assert folders({}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26"] * 2
     assert folders({**whole("2026-12-25_fund_forward"), **whole("2026-12-26")}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26b"] * 2
@@ -608,7 +609,7 @@ def test_one_known_day_of_one_index_only_limits_the_table_and_any_other_fails_it
 def test_index_levels_that_were_missed_stay_due_and_are_never_lost(shown, calendar, now, last, next_day) -> None:
     source = shown(_levels("v1" if last == "2026-12-25" else last, last), datetime.fromisoformat(now).replace(tzinfo=CHINA), **LEVELS)
     assert (source["byHand"]["next"], source["byHand"]["until"], source["byHand"]["through"], source["lost"]) == (next_day, None, last, [])
-    assert [step["command"].split("python3 ")[-1] for step in source["byHand"]["steps"]] == ["scripts/u0_index_levels.py --allow-network"] and source["byHand"]["canWait"]
+    assert [step["command"].split(f"{sys.executable} ")[-1] for step in source["byHand"]["steps"]] == ["scripts/u0_index_levels.py --allow-network"] and source["byHand"]["canWait"]
 
 
 @pytest.mark.parametrize("held", [True, False, None])
@@ -618,7 +619,7 @@ def test_the_dividend_pages_belong_to_the_evening_only_while_stocks_are_held(sho
     service = DataSourcesService(empty_quant_ui_settings, holding=lambda session: asked.append(session) or held)
     steps = service.view(datetime(2026, 12, 26, 12, tzinfo=CHINA))["sources"][0]["byHand"]["steps"]
     assert asked == ["2026-12-28"]  # of the session whose evening it is
-    first, *second = [step["command"].split("python3 ")[-1] for step in steps]
+    first, *second = [step["command"].split(f"{sys.executable} ")[-1] for step in steps]
     # Where nobody can tell, the step stays: its words say when it is needed.
     assert first == "scripts/u0_eod_snapshot.py capture --allow-network" and second == ([] if held is False else ["scripts/u0_pit_intervals.py dividends --held --allow-network"])
     assert held is False or steps[1]["does"].startswith("纸面账户持有股票时")
