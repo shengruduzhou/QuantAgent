@@ -11,7 +11,9 @@ from quantagent.data.ashare import notice_classes as nc
 from quantagent.data.ashare import notice_vendor_check as vc
 from quantagent.data.ashare.notice_classes import Rules
 
-RULES = Rules(Path(__file__).resolve().parents[1] / "configs/notice_classes.json")
+CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+RULES = Rules(CONFIGS / "notice_classes.json")
+SCOPE = vc.Scope(CONFIGS / "notice_vendor_scope.json")
 
 
 @pytest.mark.parametrize("title, classes", [
@@ -121,17 +123,17 @@ def test_vendor_check_counts_what_we_lack(tmp_path):
     master = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ"], "listing_date": pd.to_datetime(["1991-01-01"] * 2),
                            "delisting_date": pd.to_datetime([None, None])})
     table = pd.DataFrame({"master_symbol": ["000001.SZ"], "name": ["甲公司"], "title": ["甲公司:董事会决议公告"],
-                          "dated": pd.to_datetime(["2019-01-10"])})
+                          "dated": pd.to_datetime(["2019-01-10"]), "tab": ["notices"]})
     built = {("sz", "201901")}
     good = Session({"000001": [("2019-01-09", "董事会决议公告")]})
-    got = vc.run(table, master, built, tmp_path, session=good, sleep=lambda _: None)
+    got = vc.run(table, master, built, tmp_path, SCOPE, session=good, sleep=lambda _: None)
     assert (got["status"], got["silent_company_months"], got["other_company_months"], got["found"]) == ("PASS", 1, 1, 1)
-    again = vc.run(table, master, built, tmp_path, session=Session({}), sleep=lambda _: None)
+    again = vc.run(table, master, built, tmp_path, SCOPE, session=Session({}), sleep=lambda _: None)
     assert again["requests"] == 0 and again["status"] == "PASS"
 
     (tmp_path / "other").mkdir()
     bad = Session({"000002": [("2019-01-15", "重大合同公告")], "000001": [("2019-01-20", "另一公告")]})
-    got = vc.run(table, master, built, tmp_path / "other", session=bad, sleep=lambda _: None)
+    got = vc.run(table, master, built, tmp_path / "other", SCOPE, session=bad, sleep=lambda _: None)
     assert (got["status"], got["silent_with_a_notice_we_lack"], got["found_share"]) == ("FAIL", 1, 0.0)
 
 
@@ -174,3 +176,34 @@ def test_the_reading_is_scored_against_titles_both_readers_agree_on():
     same = {i: rules[i] for i in rules}
     assert nc.score(rules, same, same)["status"] == "PASS"
     assert nc.score(rules, {}, {})["status"] == "NOT_RUN"
+
+
+@pytest.mark.parametrize("vendor, ours", [
+    ("600444:甲公司:董事会决议公告(2019/01/05)", "董事会决议公告"),
+    ("600444：甲公司关于变更的公告", "关于变更的公告"),
+    ("甲公司:600444甲公司投资者关系管理制度20190130", "投资者关系管理制度"),
+    ("甲公司投资者活动记录表20190314", "甲公司投资者活动记录表"),
+])
+def test_bare_title_takes_off_codes_and_date_stamps(vendor, ours):
+    assert vc.bare_title(vendor, ["甲公司"]) == vc.bare_title(ours, ["甲公司"])
+
+
+def test_bare_title_keeps_a_year_in_the_title():
+    assert vc.bare_title("2018年年度报告(2018)", []) == "2018年年度报告2018"
+
+
+def test_scope_is_the_vendors_category_not_the_match():
+    letter = {"title": "甲公司关注函", "categories": ["001002011004", "010001004"]}
+    reply = {"title": "关于深圳证券交易所关注函回复的公告", "categories": ["001002011004"]}
+    record = {"title": "投资者调研报告", "categories": ["050003"]}
+    hong_kong = {"title": "甲公司:於其他市场发布的公告", "categories": ["001"]}
+    assert [SCOPE.out(letter, "SZ"), SCOPE.out(reply, "SZ"), SCOPE.out(hong_kong, "SH")] == [True, False, True]
+    assert [SCOPE.out(record, "SH"), SCOPE.out(record, "SZ")] == [True, False]
+
+
+def test_a_record_found_on_the_second_tab_is_counted_apart():
+    mine = pd.DataFrame({"title": ["投资者关系活动记录表"], "name": ["甲公司"],
+                         "dated": pd.to_datetime(["2019-01-10"]), "tab": ["relation"]})
+    got = vc.compare([{"date": "2019-01-10", "title": "甲公司:投资者关系活动记录表", "name": "甲公司", "codes": 1}],
+                     mine, "201901", {"201901"})
+    assert (got["found"], got["found_only_on_relation_tab"]) == (1, 1)

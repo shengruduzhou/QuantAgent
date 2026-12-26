@@ -38,6 +38,7 @@ FILINGS = DATA / "fundamentals/v6_20261226a"
 REPO = Path(__file__).resolve().parents[1]
 NAMES = REPO / "configs/notice_categories.json"
 CLASSES = REPO / "configs/notice_classes.json"
+SCOPE = REPO / "configs/notice_vendor_scope.json"
 
 
 def code_state() -> dict:
@@ -195,12 +196,9 @@ def cmd_vendor_check(args) -> None:
     master = pd.read_parquet(args.master)
     for column in ("listing_date", "delisting_date"):
         master[column] = pd.to_datetime(master[column])
-    table = pd.read_parquet(out / "notices.parquet", columns=["master_symbol", "name", "title", "dated"])
-    records = ni.finished_windows(args.root / "raw")
-    manifest = json.loads((out / "notices.manifest.json").read_text())
-    built = ni.built_months({n: records[n] for n in manifest["raw_sha256"]})
+    table, built, manifest = vendor_inputs(args.root, args.tag, args.exclude_tag)
     try:
-        result = vendor_check.run(table, master, built, out)
+        result = vendor_check.run(table, master, built, out, vendor_check.Scope(args.scope))
     except vendor_check.Stopped as exc:
         raise SystemExit(f"the vendor stopped us: {exc}; not retried") from exc
     result = {**code, "table_sha256": manifest["content_sha256"],
@@ -208,6 +206,28 @@ def cmd_vendor_check(args) -> None:
     target.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     write_verdict(out, result["status"])
     print(json.dumps({k: v for k, v in result.items() if k != "company_months"}, indent=1))
+
+
+def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFrame, set, dict]:
+    """Rows of both tabs, and the windows the comparison may draw from.
+
+    A window is drawn from when the second tab's month is in the build too, and when no
+    build named in ``exclude`` had it.
+    """
+    out = root / tag
+    manifest = json.loads((out / "notices.manifest.json").read_text())
+    if not manifest.get("relation_tab"):
+        raise SystemExit("the build has no second tab: fetch --tab relation, then build a new tag")
+    columns = ["master_symbol", "name", "title", "dated"]
+    table = pd.concat([pd.read_parquet(out / f"{name}.parquet", columns=columns).assign(tab=name)
+                       for name in ("notices", "relation")], ignore_index=True)
+    records = ni.finished_windows(root / "raw")
+    built = ni.built_months({n: records[n] for n in manifest["raw_sha256"]})
+    relation = {month for _, month in ni.built_months(dict.fromkeys(manifest["relation_tab"]["windows"]))}
+    used = set()
+    for other in exclude:
+        used |= ni.built_months(json.loads((root / other / "notices.manifest.json").read_text())["raw_sha256"])
+    return table, {(p, m) for p, m in built - used if m in relation}, manifest
 
 
 def write_verdict(out: Path, vendor_status: str) -> str:
@@ -292,6 +312,8 @@ def main(argv=None) -> int:
             p.add_argument("--classes", type=Path, default=CLASSES)
         if name == "vendor-check":
             p.add_argument("--allow-network", action="store_true")
+            p.add_argument("--scope", type=Path, default=SCOPE)
+            p.add_argument("--exclude-tag", action="append", default=[], help="do not draw from its windows")
             p.add_argument("--master", type=Path, default=MASTER)
         if name == "categories":
             p.add_argument("--names", type=Path, default=NAMES)

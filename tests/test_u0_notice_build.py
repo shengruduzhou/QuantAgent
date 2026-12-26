@@ -205,3 +205,24 @@ def test_the_second_tab_becomes_its_own_table_with_its_own_counts(tmp_path):
     table = pd.read_parquet(out / "relation.parquet")
     assert set(table["raw_file"]) == {"raw_relation/all_201901.jsonl.gz"} and entry["rows"] == 2
     assert set(table["classes"]) == {"investor_meeting_record"}
+
+
+def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used(tmp_path):
+    build = builder()
+    raw = tmp_path / "raw"
+    for month, day in (("201901", "2019-01-09"), ("201902", "2019-02-11"), ("201903", "2019-03-11")):
+        window(raw, f"sz_{month}", [row(1, "000001", f"{day} 00:00:00")], day[:8] + "01", day[:8] + "28")
+    columns = {"master_symbol": ["000001.SZ"], "name": ["甲"], "title": ["公告"], "dated": pd.to_datetime(["2019-01-09"])}
+    for tag, windows, relation in (("old", ["sz_201901"], {}),
+                                   ("new", ["sz_201901", "sz_201902", "sz_201903"],
+                                    {"windows": ["all_201901", "all_201902"]})):
+        out = tmp_path / tag
+        out.mkdir()
+        for name in ("notices", "relation"):
+            pd.DataFrame(columns).to_parquet(out / f"{name}.parquet")
+        (out / "notices.manifest.json").write_text(json.dumps(
+            {"raw_sha256": dict.fromkeys(windows, "x"), "relation_tab": relation}))
+    table, built, _ = build.vendor_inputs(tmp_path, "new", ["old"])
+    assert built == {("sz", "201902")} and sorted(table["tab"]) == ["notices", "relation"]
+    with pytest.raises(SystemExit, match="second tab"):
+        build.vendor_inputs(tmp_path, "old", [])

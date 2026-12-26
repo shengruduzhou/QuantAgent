@@ -3,7 +3,12 @@
 Listed company-months are drawn with a fixed seed: as many without any notice in the
 table as with some, spread over the years of the finished windows. For each the vendor
 is asked for that company and month. A private check: nothing of the vendor's enters
-the table. The limits below were fixed before the first look-up.
+the table. The limits below were fixed before the first look-up and have not changed.
+
+The first draw (seed 20261227, trial) failed: 2.5 % and 88.1 %. After it, the scope was
+defined by the vendor's own category of an item (``configs/notice_vendor_scope.json``),
+the title matcher was repaired and the official site's second tab was added; the next
+draw has a new seed and windows not used before.
 """
 from __future__ import annotations
 
@@ -25,7 +30,7 @@ MIN_INTERVAL = 1.0
 
 # Limits (fixed before the first look-up).
 SAMPLE = 200                       # company-months drawn of each of the two sorts
-SEED = 20261227
+SEED = 20270103                    # the trial used 20261227
 MAX_SILENT_WITH_UNSEEN = 0.01      # silent company-months with a vendor notice the table lacks
 MIN_VENDOR_FOUND = 0.99            # vendor notices of the other company-months found in the table
 DAYS_APART = 1
@@ -33,6 +38,23 @@ DAYS_APART = 1
 
 class Stopped(RuntimeError):
     """The vendor refused (403/429) or five requests failed in a row."""
+
+
+class Scope:
+    """Which vendor items are judged (``configs/notice_vendor_scope.json``)."""
+
+    def __init__(self, path: Path):
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.categories = [(c["prefix"], frozenset(c["exchanges"])) for c in doc["out_of_scope_categories"]]
+        self.headings = [re.compile(w) for w in doc["out_of_scope_headings"]["words"]]
+
+    def out(self, item: dict, exchange: str) -> bool:
+        """``item`` as ``company_month`` returns it; ``exchange``: SH, SZ or BJ of the company."""
+        if any(exchange in where and str(code).startswith(prefix)
+               for code in item.get("categories", []) for prefix, where in self.categories):
+            return True
+        title = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(item.get("title") or "")))
+        return any(w.search(title) for w in self.headings)
 
 
 def company_months(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]]) -> pd.DataFrame:
@@ -76,14 +98,27 @@ def name_forms(names) -> list[str]:
     return sorted((f for f in forms if len(f) > 1), key=len, reverse=True)
 
 
+#: a date or a stock code a vendor or a company put after a title
+_STAMP = re.compile(r"(\((19|20)\d\d[-/.]?(0[1-9]|1[0-2])[-/.]?(0[1-9]|[12]\d|3[01])\)"
+                    r"|(?<!\d)20\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])|\(\d{6}\))$")
+_PREFIX = re.compile(r"^(\d{6}[:_\-]?|[:_\-]+)")
+
+
 def bare_title(title: str, names: list[str]) -> str:
-    """The title without blanks, brackets and the company's name (NFKC; a leading ``name:`` goes too)."""
+    """The title without blanks, brackets and the company's name.
+
+    NFKC (so either colon is one); a leading code, ``name:`` or ``code:name:`` and a
+    trailing date or code stamp go too.
+    """
     text = re.sub(r"<[^<>]{0,40}>|\s+", "", unicodedata.normalize("NFKC", str(title or "")))
+    text = _PREFIX.sub("", text)
     head, colon, tail = text.partition(":")
     if colon and len(head) <= 20 and "关于" not in head:
         text = tail
     for name in names:
         text = text.replace(name, "")
+    while (less := _STAMP.sub("", _PREFIX.sub("", text))) != text:
+        text = less
     return re.sub(r"[()\[\]{}【】《》〈〉「」『』〔〕]", "", text)
 
 
@@ -132,35 +167,39 @@ class Vendor:
                 name = next((c.get("short_name") for c in item.get("codes") or [] if c.get("stock_code") == code), None)
                 if code in codes:
                     rows.append({"id": item.get("art_code"), "date": str(item.get("notice_date"))[:10],
-                                 "title": item.get("title"), "name": name, "codes": len(codes)})
+                                 "title": item.get("title"), "name": name, "codes": len(codes),
+                                 "categories": [str(c.get("column_code")) for c in item.get("columns") or []]})
             if page * PAGE_SIZE >= int(data["total_hits"]) or not data["list"]:
                 return rows
             page += 1
 
 
 def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) -> dict:
-    """``mine``: the table's rows of the company (title, name, dated). Vendor notices not found are listed.
+    """``mine``: the company's rows of both tables (title, name, dated, tab). Notices not found are listed.
 
     A notice on the first or last day of the month that is not found while the month next to
     it is not downloaded cannot be judged (``edge``).
     """
     names = name_forms(list(mine["name"].unique()) + [r["name"] for r in found])
     have: dict[str, list] = {}
-    for title, day in zip(mine["title"], mine["dated"]):
-        have.setdefault(bare_title(title, names), []).append(day)
+    for title, day, tab in zip(mine["title"], mine["dated"], mine["tab"]):
+        have.setdefault(bare_title(title, names), []).append((day, tab))
     first = pd.Timestamp(f"{month}01")
     last = first + pd.offsets.MonthEnd(0)
-    matched, unseen, edge = 0, [], 0
+    matched, on_relation, unseen, edge = 0, 0, [], 0
     for row in found:
         day = pd.Timestamp(row["date"])
-        if any(abs((day - d).days) <= DAYS_APART for d in have.get(bare_title(row["title"], names), [])):
+        near = [tab for d, tab in have.get(bare_title(row["title"], names), []) if abs((day - d).days) <= DAYS_APART]
+        if near:
             matched += 1
+            on_relation += "notices" not in near
         elif ((day == first and f"{first - pd.Timedelta(days=1):%Y%m}" not in built)
               or (day == last and f"{last + pd.Timedelta(days=1):%Y%m}" not in built)):
             edge += 1
         else:
             unseen.append({"date": row["date"], "title": row["title"], "codes": row["codes"]})
-    return {"vendor": len(found), "found": matched, "edge": edge, "unseen": unseen}
+    return {"vendor": len(found), "found": matched, "found_only_on_relation_tab": on_relation, "edge": edge,
+            "unseen": unseen}
 
 
 def verdict(results: list[dict]) -> dict:
@@ -180,12 +219,17 @@ def verdict(results: list[dict]) -> dict:
             "silent_vendor_notices_found_in_neighbouring_day": sum(r["found"] for r in silent),
             "other_company_months": len(other), "vendor_notices_judged": judged, "found": found,
             "found_share": found_share, "at_an_edge": sum(r["edge"] for r in results),
+            "found_only_on_relation_tab": sum(r["found_only_on_relation_tab"] for r in results),
+            "out_of_scope": sum(r["out_of_scope"] for r in results),
             "unseen_with_several_companies": sum(u["codes"] > 1 for r in other for u in r["unseen"])}
 
 
-def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], folder: Path,
+def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], folder: Path, scope: Scope,
         session=None, **how) -> dict:
-    """Draw, ask, compare; answers are kept in ``folder`` so that a second run asks only what is missing."""
+    """Draw, ask, compare; answers are kept in ``folder`` so that a second run asks only what is missing.
+
+    ``table``: rows of both tabs, marked in a column ``tab``.
+    """
     sample = draw(company_months(table, master, built))
     store = folder / "vendor_answers.jsonl.gz"
     held = {}
@@ -209,6 +253,7 @@ def run(table: pd.DataFrame, master: pd.DataFrame, built: set[tuple[str, str]], 
             mine = mine[(mine["dated"] >= first - pd.Timedelta(days=1))
                         & (mine["dated"] <= first + pd.offsets.MonthEnd(0) + pd.Timedelta(days=1))]
             months = {m for p, m in built if p == row.plate}
+            judged = [v for v in held[key] if not scope.out(v, row.symbol[-2:])]
             results.append({"symbol": row.symbol, "month": row.month, "silent": bool(row.silent),
-                            **compare(held[key], mine, row.month, months)})
+                            "out_of_scope": len(held[key]) - len(judged), **compare(judged, mine, row.month, months)})
     return {**verdict(results), "seed": SEED, "requests": vendor.requests, "source": URL, "company_months": results}
