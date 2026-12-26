@@ -351,6 +351,39 @@
       ]
     },
     {
+      "id": "top-shareholders",
+      "subject": "公司",
+      "label": "前十名股东",
+      "row": "一份报告里的一名股东",
+      "holds": "每份定期报告第一次公布时印的前十名股东：名称、股数、比例、质押和冻结，退市的公司也在里面。",
+      "supplier": "巨潮资讯网的公告原文；东方财富的名单只用来核对",
+      "limits": [
+        "上一版没有通过照着原文重读的检验；这一版没有重读过，不得用于研究。",
+        "要用于研究，先另行登记，再按路线图里写好的条件重新检验。",
+        "没有写质押、只写冻结的，质押是空的，不是零。",
+        "股东的类别由规则判断，不是报告里印的，有判断错的。",
+        "可以拿来看报告里印了什么，要紧的数请对照原文。"
+      ],
+      "used_by": [],
+      "renewal": "暂不更新，不用你处理",
+      "folder": "data/u0/fundamentals/top_holders_v7",
+      "tables": [
+        {"label": "每名股东一行", "table": "holders.parquet", "manifest": "holders.manifest.json", "checked": {"at": ["table_sha256", "holders.parquet"]}},
+        {"label": "每份报告一行", "table": "summary.parquet", "manifest": "summary.manifest.json", "checked": {"at": ["table_sha256", "summary.parquet"]}}
+      ],
+      "check_file": "checks.json",
+      "checks": [
+        {"label": "上一版：不看表格、照着原文重读，读数都对", "file": "data/u0/fundamentals/top_holders_v6/checks.json", "at": ["gates", "G5_blind_reading_of_chosen_lists", "status"], "figure": "股数或比例错 {0:,} 行，名称错 {1:,} 行，质押或冻结错 {2:,} 行", "values": [["gates", "G5_blind_reading_of_chosen_lists", "wrong", "numbers"], ["gates", "G5_blind_reading_of_chosen_lists", "wrong", "names"], ["gates", "G5_blind_reading_of_chosen_lists", "wrong", "states"]]},
+        {"label": "这一版：不看表格、照着原文重读，读数都对", "at": ["gates", "G5_blind_reading_of_chosen_lists", "status"]},
+        {"label": "每份首次公布的报告都有一行", "at": ["gates", "G1_every_first_report_has_one_row", "status"], "figure": "缺 {0:,} 份", "values": [["gates", "G1_every_first_report_has_one_row", "without_a_row"]]},
+        {"label": "已上市公司的报告几乎都读全了十名股东", "at": ["gates", "G2_complete_lists_by_year_and_type", "status"], "figure": "{0:.1%} 读全", "values": [["gates", "G2_complete_lists_by_year_and_type", "complete_overall"]]},
+        {"label": "股数和比例互相对得上", "at": ["gates", "G3_arithmetic", "status"], "figure": "算过 {0:,} 行", "values": [["gates", "G3_arithmetic", "rows"]]},
+        {"label": "抽查的报告和东方财富的名单相同", "at": ["gates", "G4_second_source", "status"], "figure": "{0:.2%} 的股数相同，{1:.2%} 的名称相同", "values": [["gates", "G4_second_source", "all_shares_equal"], ["gates", "G4_second_source", "all_names_equal"]]},
+        {"label": "只用当时已有的公告重建，结果相同", "at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows_that_differ"], "passes": 0, "needs": {"at": ["gates", "G6_no_look_ahead", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"},
+        {"label": "缺的报告不集中在某一类公司", "at": ["gates", "G7_missing_is_not_concentrated", "status"]}
+      ]
+    },
+    {
       "id": "profit-previews",
       "subject": "公司",
       "label": "业绩预告和业绩快报",
