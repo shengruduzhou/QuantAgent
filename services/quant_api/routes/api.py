@@ -530,6 +530,13 @@ def list_factors(request: Request) -> dict:
     return response(services(request).factors.overview())
 
 
+@router.get("/factors/model-inputs")
+def model_inputs(request: Request) -> dict:
+    """What goes into the hybrid model, item by item, and how far the data tables are."""
+    data, issues = services(request).model_inputs.view()
+    return response(data, issues=issues, status="partial" if issues else "ready")
+
+
 @router.get("/factors/discoveries")
 def factor_discoveries(request: Request) -> dict:
     svc = services(request)
