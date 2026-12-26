@@ -227,7 +227,7 @@ def test_every_condition_of_the_first_read_has_words_here() -> None:
              for key in holds.keys]
     matched = [[condition.id for condition in CONDITIONS if in_words(line, condition.refusals)["text"] != line] for line in lines]
     assert sorted(matched) == sorted([condition.id] for condition in CONDITIONS)
-    for line in ("the first eligible date is unknown", "the last run was never", "logged evaluations that may touch the period: unknown"):
+    for line in ("unknown sessions have no scores made by segments", "the first eligible date is unknown", "the last run was never", "logged evaluations that may touch the period: unknown"):
         assert any(in_words(line, condition.refusals)["text"] != line for condition in CONDITIONS)
 
 
