@@ -374,7 +374,7 @@ def test_the_closing_snapshots_of_all_days_count_together(closings) -> None:
 
 def test_a_day_that_failed_stays_failed_and_a_full_pass_replaces_one_that_was_not_full(closings) -> None:
     half = {"register": {"SH": ["600180.SH"]}}
-    prices, shenzhen = "开高低收四个价格相同到分", "停牌的股票和深交所的登记相同"
+    prices, shenzhen = "开高低收四个价格相同到分", "停牌的股票和深交所的停牌名单相同"
     source = closings((MONDAY, TUESDAY), _entry(MONDAY, price_mismatch=["600519.SH"]), _entry(TUESDAY, **half), _entry(MONDAY), _entry(TUESDAY))
     assert _found(source)[prices] == ("failed", [("failed", [[MONDAY, MONDAY]])]) and _found(source)[shenzhen] == ("passed", [])
     source = closings((MONDAY, TUESDAY), _entry(MONDAY), _entry(MONDAY, **half), _entry(TUESDAY), _entry(TUESDAY, price_mismatch=["600519.SH"]))
@@ -401,7 +401,7 @@ def test_a_year_that_failed_is_left_out_but_a_day_that_failed_fails_the_check(sh
 
 
 def test_what_the_registers_of_the_exchanges_say_is_told_apart(closings) -> None:
-    shanghai, shenzhen = "停牌的股票和上交所的登记相同", "停牌的股票和深交所的登记相同"
+    shanghai, shenzhen = "停牌的股票和上交所的登记相同", "停牌的股票和深交所的停牌名单相同"
     found = _found(closings((MONDAY, TUESDAY), *(_entry(day, register={"SH": ["600180.SH"]}) for day in (MONDAY, TUESDAY))))
     assert (found[shanghai], found[shenzhen]) == (("passed", []), ("unmeasured", [("unmeasured", [[MONDAY, TUESDAY]])]))
     found = _found(closings((MONDAY,), _entry(MONDAY, register={"SH": [], "SZ": ["000656.SZ"]})))

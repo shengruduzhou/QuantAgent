@@ -33,6 +33,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 | 续到前向期的同两张表 `u0/pit_2026-12-26b/` | 2026-12-25；已公告的除权日至 2027-01-06 | 续接执行面板与网页纸面账户读（`paper_market.py`，每个完整的 `u0/pit*/`）；盲测评估未接入 |
 | ST 区间 `pit/st_pit_evidence.parquet` | 每日 06:00 | 深市 2016 起；沪/北 2026-07-27 起 |
 | 退市 `pit/delisting_fresh/`，停复牌 `pit/suspension_exchange/` | 每日 06:00 | 退市 371 条（冻结表 `pit/delisting_intervals.parquet` 361 只、367 行）；深市停牌登记没有完整读过（§5） |
+| 巨潮停复牌名单 `pit/halts_cninfo/` | 对账前按需 `u0_cninfo_halts.py read` | 按日的新停牌与复牌，由报表 1798 的 2026-04 至 06 逐日接起；深市登记读不到时供 ENG_EOD4 用（2026-12-27 修订），不进面板；过去日子是事后读的 |
 | 交易日历 `pit/trading_calendar.parquet` | 2027-12-31 | 2027 年的 243 日由上交所通知推导，待新浪核对（§5） |
 | 股本 `pit/share_capital/`、申万行业 `pit/industry_sw/` | 2025-08-29 | 按需运行 `u0_share_capital.py`、`u0_industry_sw.py` |
 | 旧行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证证券；当期快照 = 前视，只可用于归因 |
@@ -169,7 +170,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **漏采与未结清**：`missing_live` 中的证券没有得到 TickFlow 及时答复（`missing_not_fetched`），或答复中没有该日 K 线、而它更早出现过且没有退市日期（`missing_unsettled`），当日不算全量；上市日为该日而未取 K 线的也一样。
 - **上市首日**：次日 05:00–09:00 CST 的 TickFlow 清单注明当日上市、此前无成交、采集没有问过的，列入 `first_day_only_in_tickflow`，不算不通过；其余只有 TickFlow 有的一律不通过。
 - **何时取数**：某日的 K 线须在下一交易日 05:00 CST 之后取得（工作日实为 13:10 JST 起）；更早取得的等同未取，且续跑不会重取。取数未完成（`remaining` 不为 0）时拒绝对账。约 12 小时一次，期间已采集的各日共用。
-- **起算日**：最早为 2026-12-23，还要求深交所停牌登记读到该日（现在没有，§5）。
+- **起算日**：最早为 2026-12-23，还要求深交所停牌登记读到该日（现在没有，§5）。2026-12-28 起，读不到时可用巨潮停复牌名单接出深市停牌集合（ENG_EOD4 修订）。
 
 ### U0 续接与续接日线 / Forward extension
 
