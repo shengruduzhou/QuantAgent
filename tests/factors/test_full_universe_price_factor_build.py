@@ -176,3 +176,59 @@ def test_a_table_on_the_traded_scale_is_refused(panel, column, tmp_path, monkeyp
     monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "dataset.parquet")])
     assert build.main() == 2
     assert column in capsys.readouterr().err
+
+
+def _run(monkeypatch, *arguments):
+    monkeypatch.setattr("sys.argv", ["x", *map(str, arguments)])
+    return build.main()
+
+
+@pytest.fixture
+def quick(panel, tmp_path, monkeypatch):
+    """A folder with a scoring table, and families that take no time."""
+    def compute(frame, names, wide):
+        return frame[["trade_date", "symbol"]].assign(**dict.fromkeys(names, 1.0))
+
+    monkeypatch.setattr(build, "FAMILIES", {f: (compute, names) for f, (_, names) in build.FAMILIES.items()})
+    panel.to_parquet(tmp_path / "scoring_panel.parquet", index=False)
+    return tmp_path
+
+
+@pytest.mark.parametrize("there", ["factors_alpha101.parquet", "factors_gtja191.parquet", "price_factor_build_report.json"])
+def test_no_file_is_ever_replaced(quick, there, monkeypatch, capsys):
+    (quick / there).write_text("certified")
+    assert _run(monkeypatch, "--panel", quick / "scoring_panel.parquet") == 2
+    assert there in capsys.readouterr().err and (quick / there).read_text() == "certified"
+    assert sorted(p.name for p in quick.iterdir()) == sorted([there, "scoring_panel.parquet"])
+
+
+def test_a_build_that_breaks_off_leaves_no_file_behind(quick, panel, monkeypatch):
+    whole, calls = build.FAMILIES["alpha101"][0], []
+
+    def breaks_off(frame, names, wide):
+        calls.append(names)
+        if len(calls) == 3:
+            raise MemoryError
+        return whole(frame, names, wide)
+
+    monkeypatch.setitem(build.FAMILIES, "alpha101", (breaks_off, build.FAMILIES["alpha101"][1]))
+    with pytest.raises(MemoryError):
+        _run(monkeypatch, "--panel", quick / "scoring_panel.parquet")
+    monkeypatch.setattr(build.pq.ParquetWriter, "write_table", lambda *a, **k: 1 / 0)
+    calls[:] = [0] * 3
+    with pytest.raises(ZeroDivisionError):
+        build.write_family(panel, "alpha101", quick / "factors_alpha101.parquet")
+    assert [p.name for p in quick.iterdir()] == ["scoring_panel.parquet"]
+
+
+def test_a_probe_never_writes_a_production_file(quick, monkeypatch):
+    assert _run(monkeypatch, "--panel", quick / "scoring_panel.parquet", "--symbol-limit", 3) == 0
+    assert sorted(p.name for p in quick.iterdir()) == [
+        "factors_alpha101_probe.parquet", "factors_gtja191_probe.parquet", "price_factor_build_report_probe.json", "scoring_panel.parquet"]
+
+
+def test_rows_in_another_order_stop_the_build(quick, panel, monkeypatch):
+    compute, names = build.FAMILIES["gtja191"]
+    monkeypatch.setitem(build.FAMILIES, "gtja191", (lambda *a, **k: compute(*a, **k).iloc[::-1].reset_index(drop=True), names))
+    with pytest.raises(RuntimeError, match="diverged"):
+        build.write_family(panel, "gtja191", quick / "factors_gtja191.parquet")

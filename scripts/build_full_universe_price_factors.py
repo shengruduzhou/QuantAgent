@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import resource
 import sys
 import time
@@ -91,10 +92,15 @@ def _load_panel(path: Path, symbol_limit: int | None) -> pd.DataFrame:
 
 
 def write_family(panel: pd.DataFrame, family: str, path: Path) -> dict:
-    """Compute one family some factors at a time and write one file, in the row order of ``panel``."""
+    """Compute one family some factors at a time and write one file, in the row order of ``panel``.
+
+    ``path`` appears only when it is complete, and an existing file is refused.
+    """
+    if path.exists():
+        raise SystemExit(f"{path} exists already; a new version goes into a new folder")
     compute, names = FAMILIES[family]
     size = FACTORS_AT_ONCE[family]
-    parts, share = [], {}
+    parts, share, unfinished = [], {}, path.with_suffix(".unfinished")
     try:
         for i in range(0, len(names), size):
             out = compute(panel, names=list(names[i:i + size]), wide=True)
@@ -110,12 +116,13 @@ def write_family(panel: pd.DataFrame, family: str, path: Path) -> dict:
             gc.collect()
         files = [pq.ParquetFile(p) for p in parts]
         schema = pa.schema([f for file in files for f in file.schema_arrow])
-        with pq.ParquetWriter(path, schema) as writer:
+        with pq.ParquetWriter(unfinished, schema) as writer:
             for group in range(files[0].num_row_groups):
                 columns = [c for file in files for c in file.read_row_group(group).columns]
                 writer.write_table(pa.table(columns, schema=schema))
+        os.link(unfinished, path)  # like a rename, but it never replaces a file
     finally:
-        for part in parts:
+        for part in (*parts, unfinished):
             part.unlink(missing_ok=True)
     weakest = sorted(share, key=share.get)
     return {
@@ -134,7 +141,6 @@ def write_family(panel: pd.DataFrame, family: str, path: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--panel", type=Path, required=True, help="the scoring_panel.parquet of a certified panel")
-    parser.add_argument("--output-dir", type=Path, default=None, help="default: the folder of --panel")
     parser.add_argument(
         "--symbol-limit", type=int, default=None,
         help="SCALE PROBE ONLY. Whole histories of the first N symbols. Cross-sectional "
@@ -150,13 +156,17 @@ def main() -> int:
     if missing := {ADJUSTED_VWAP, ADJUSTED_VOLUME} - set(pq.ParquetFile(args.panel).schema_arrow.names):
         print(f"{args.panel} has no {sorted(missing)}: give the scoring_panel.parquet of r33 or later", file=sys.stderr)
         return 2
-    output_dir = args.output_dir or args.panel.parent
-
     probe = args.symbol_limit is not None
     suffix = "_probe" if probe else ""
     families = [f.strip() for f in args.families.split(",") if f.strip()]
     if unknown := sorted(set(families) - set(FAMILIES)):
         print(f"unknown families {unknown}", file=sys.stderr)
+        return 2
+    # Beside the panel and nowhere else; what is there already stays.
+    paths = {family: args.panel.parent / f"factors_{family}{suffix}.parquet" for family in families}
+    report_path = args.panel.parent / f"price_factor_build_report{suffix}.json"
+    if there := [str(p) for p in (*paths.values(), report_path) if p.exists()]:
+        print(f"{there} exist already; a new version goes into a new folder", file=sys.stderr)
         return 2
 
     t0 = time.time()
@@ -181,7 +191,7 @@ def main() -> int:
 
     for family in families:
         t = time.time()
-        path = output_dir / f"factors_{family}{suffix}.parquet"
+        path = paths[family]
         stats = write_family(panel, family, path)
         wall = time.time() - t
         stats.update(
@@ -194,7 +204,6 @@ def main() -> int:
 
     report["total_wall_seconds"] = round(time.time() - t0, 1)
     report["peak_rss_gb"] = round(_peak_rss_gb(), 2)
-    report_path = output_dir / f"price_factor_build_report{suffix}.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[done] {report_path} total={report['total_wall_seconds']}s "
           f"peak_rss={report['peak_rss_gb']}GB", flush=True)
