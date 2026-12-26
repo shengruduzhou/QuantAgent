@@ -40,7 +40,7 @@ function Estimate({ preview }: { preview: PaperPreview }): JSX.Element {
           <Fact label={t("成交后的现金")}>{t("{0} 元", formatNumber(estimate.cashAfter))}<small>{t("没有计入其他等待中的委托")}</small></Fact>
         </> : null}
       </dl>
-      {announced ? <p className="paper-warning" role="status">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变。这里的估计和检查仍按最近的收盘价。", formatNumber(announced.cash, 3), formatNumber(announced.newShares, 3))}</p> : null}
+      {announced ? <p className="paper-warning" role="status">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变，限价可能因此被拒绝。这里的估计和检查仍按最近的收盘价。", formatNumber(announced.cash, 3), formatNumber(announced.newShares, 3))}</p> : null}
       {refusals.length ? <p className="paper-warning" role="status">{sendable ? t("按最近的收盘价，这笔委托会被拒绝：{0}。没有计入其他等待中的委托。", refusals.map(({ text }) => text).join(t("；"))) : t("不能提交：{0}。", refusals.map(({ text }) => text).join(t("；")))}</p>
         : limitPrice && estimate && (preview.side === "BUY" ? estimate.price > limitPrice : estimate.price < limitPrice)
           ? <p className="paper-warning" role="status">{t("按最近的收盘价，估计成交价达不到限价。当天仍达不到就不成交。")}</p> : null}

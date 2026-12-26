@@ -281,7 +281,7 @@ def cmd_dividends(args: argparse.Namespace) -> int:
     symbols = PaperOrderService(account, market_source=PaperMarket(runtime), acquire_writer_lock=False).dividends_to_read() \
         if (account / "canonical.jsonl").exists() else []
     if not symbols:
-        print("nothing to read: no stock in the paper account went ex without a record of it")
+        print("nothing to read: no stock in the paper account went ex without a record that explains it")
         return 0
     args.out_dir = runtime / HELD_DIVIDENDS
     _per_symbol(args, "corporate_actions", symbols)
@@ -877,7 +877,7 @@ def main() -> int:
                              "artifact here instead of the live tables")
     parser.add_argument("--held", action="store_true",
                         help="dividends: only the stocks the paper account holds that went ex on a captured session "
-                             "with no record of it; exit 4 when a page could not be read")
+                             "with no record that explains it; exit 4 when a page could not be read")
     args = parser.parse_args()
     if args.accept_change:
         if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():

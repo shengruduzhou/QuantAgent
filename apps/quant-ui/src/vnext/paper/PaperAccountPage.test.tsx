@@ -269,7 +269,7 @@ describe("an order", () => {
     cleanup();
     open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, announced: { cash: 0.25, newShares: 0.4 } });
     await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("那天除权除息，公告为每股现金 0.250 元、送转 0.400 股，参考价会变。"));
+    await waitFor(() => expect(form()).toHaveTextContent("那天除权除息，公告为每股现金 0.250 元、送转 0.400 股，参考价会变，限价可能因此被拒绝。"));
   });
 
   test("a waiting order can be cancelled; a finished one shows price, costs, cash and reason", async () => {

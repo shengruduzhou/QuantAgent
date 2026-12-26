@@ -462,8 +462,8 @@ def test_an_ex_date_is_no_loss(world, evidence, factor, record, close, shares, c
             world.tables(made=WED, folder="pit_new", factors={(A, TUE): factor}, **known)
         else:
             world.tables(made=MON, folder="pit_new", **known)
-            if record is None:
-                world.tables(made=TUE, folder="dividends_held")
+            if record in (None, (0.0, 0.0, 1.2)):  # nothing that explains the step: only a page read since says so
+                world.tables(made=TUE, folder="dividends_held", **known)
             world.snapshot(TUE, {A: 10 / factor})
         world.day(TUE, {A: close})
         service.advance()
@@ -565,6 +565,57 @@ def test_new_shares_are_not_taken_for_a_dividend_while_nobody_has_read_the_page(
         after = service.account()
         assert after["progress"]["blocked"] is None and after["positions"] == {A: 1_400}
         assert after["cash"] == before["cash"] and after["latentDividendTax"] == 0 and service.dividends_to_read() == []
+
+
+def test_a_record_that_does_not_explain_the_step_is_read_again_and_the_newest_read_counts(world):
+    """10 for 3 was announced and became 10 for 4: the old record booked 2,857 CNY, even beside the new one."""
+    with _holding(world) as service:
+        world.tables(made=MON, records={(A, TUE): (0.0, 0.0, 0.3)})
+        world.day(TUE, {A: 7.14})
+        world.snapshot(TUE, {A: 7.14})
+        service.advance()
+        assert service.account()["progress"]["blocked"] == {"session": TUE, "symbols": [A], "unread": [A]} and service.dividends_to_read() == [A]
+        world.tables(made=TUE, folder="dividends_held", records={(A, TUE): (0.0, 0.0, 0.4)})
+        service.advance()
+        assert service.account()["positions"] == {A: 1_400} and service.account()["corporateActions"][0]["cash"] == 0
+
+
+@pytest.mark.parametrize("published", [9.88, 9.87])
+def test_half_a_cent_of_rounding_is_no_ex_date(world, published):
+    """A stock suspended on its ex-date stands at 9.875; the exchange can only publish whole cents."""
+    with world.service() as service:
+        service.submit(order("hold"))
+        world.day(MON, {A: 9.99})
+        world.tables(made=MON, records={(A, TUE): (0.115, 0.0, 0.0)})
+        service.advance()
+        world.day(TUE, {B: 20.0})
+        world.snapshot(TUE, {A: 9.875})
+        world.day(WED, {A: 9.9})
+        world.snapshot(WED, {A: published})
+        service.advance()
+        after = service.account()
+        assert after["progress"]["closedSession"] == WED and after["progress"]["blocked"] is None
+        assert [row["cash"] for row in after["corporateActions"]] == [pytest.approx(115.0)]
+
+
+def test_orders_can_be_taken_back_while_the_account_stands_still(world):
+    """But not one whose closing auction is over: it still fills at that close once the account goes on."""
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        service.submit(order("tuesday", B, quantity=100))
+        world.day(TUE, {A: 7.14, B: 20.0})
+        world.snapshot(TUE, {A: 7.14, B: 20.0})
+        world.clock = f"{TUE} 20:00"
+        service.submit(order("wednesday", B, quantity=100))
+        service.advance()
+        assert service.account()["progress"]["blocked"]["unread"] == [A]
+        assert [row["cancellable"] for row in service.submissions()[:2]] == [True, False]
+        assert service.cancel("wednesday", "web")["state"] == "cancelled"
+        with pytest.raises(SubmissionRejected) as refused:
+            service.cancel("tuesday", "web")
+        assert refused.value.reason == "too_late_to_cancel"
+        service.advance()
+        assert [row["state"] for row in service.submissions()[:2]] == ["cancelled", "waiting"]
 
 
 def test_a_real_share_issue_is_booked_as_the_certified_panel_has_it(world):

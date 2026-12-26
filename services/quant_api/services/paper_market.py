@@ -40,7 +40,8 @@ CLOSE = "15:00:00"
 HELD_DIVIDENDS = Path("data/u0/dividends_held")
 #: A stock without a bar for this long is not offered for an order.
 LISTED_DAYS = 60
-HALF_TICK = 0.005
+#: Prices are whole cents, and a price an ex-date leaves can end in half a cent.
+HALF_TICK = 0.005 + 1e-6
 #: The exchanges' dated lists of delistings and the companies' notices of a delisting period: what the forward evaluation reads.
 DELISTINGS = (Path("data/u0/pit/delisting_intervals.parquet"), Path("data/u0/pit/delisting_fresh/delisting_intervals.parquet"))
 DELISTING_NOTICES = Path("data/u0/pit/_st_announcements/events.parquet")
@@ -174,7 +175,7 @@ class PaperMarket:
             return 0.0, 0.0, CA_BASIS_NONE
         record, read = self.announced(symbol, session)
         cash, shares, matched = credit_of_step(previous_close, step, *(record or (0.0, 0.0)), recorded=record is not None)
-        if record is None and (read is None or read < datetime.fromisoformat(f"{before}T{CLOSE}+08:00")):
+        if not matched and (read is None or read < datetime.fromisoformat(f"{before}T{CLOSE}+08:00")):
             return None  # new shares would be taken for cash: a step says how much it is worth, not what it was
         return float(cash), float(shares), CA_BASIS_CORPORATE_ACTION if matched else CA_BASIS_FACTOR_VALUE
 
@@ -228,7 +229,7 @@ class PaperMarket:
         said = [] if rows is None else rows.loc[rows["symbol"] == symbol, "prev_close"].dropna().tolist()
         if not said or not said[0] > 0:
             return None
-        return 1.0 if abs(said[0] - previous_close) < HALF_TICK else previous_close / said[0]
+        return 1.0 if abs(said[0] - previous_close) <= HALF_TICK else previous_close / said[0]
 
     # -- leaving the market -------------------------------------------------
     def _leavers(self) -> tuple[dict[str, str], pd.DataFrame, str | None]:
@@ -289,23 +290,23 @@ class PaperMarket:
 
     def announced(self, symbol: str, session: str) -> tuple[tuple[float, float] | None, datetime | None]:
         """Cash and new shares per share announced for that ex-date (``rights_ratio`` is the 转增 column: free shares),
-        and when the dividend page of this stock was last read."""
+        as the dividend page of this stock had it when it was last read, and when that was."""
         record, read = None, None
         with self._lock:
-            for manifest in sorted((self.root / "data/u0").glob("*/corporate_actions_manifest.json"), key=lambda path: (path.parent.name != "pit", path)):
+            for manifest in (self.root / "data/u0").glob("*/corporate_actions_manifest.json"):
                 try:
                     pages = self._table(manifest.with_name("corporate_actions_ledger.csv"))
                     times = pd.to_datetime(pages.loc[pages["symbol"].eq(symbol) & pages["retry_class"].isin(["OK", "EMPTY"]), "recorded_at"])
                     said = json.loads(manifest.read_text(encoding="utf-8"))
                     times = times[times <= pd.Timestamp(said["generated"])]  # a run that goes on has not written its table
-                    if times.empty:
+                    if times.empty or (read is not None and times.max() <= read):
                         continue
                     rows = self._table(manifest.with_name("corporate_actions.parquet")) if said["rows"] else pages[:0].assign(ex_date=None)
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
-                read = max(filter(None, (read, times.max().to_pydatetime())))
+                read, record = times.max().to_pydatetime(), None
                 rows = rows[(rows["symbol"] == symbol) & (rows["ex_date"] == pd.Timestamp(session))]
-                if record is None and len(rows):
+                if len(rows):
                     said = rows[["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]].fillna(0.0).sum()
                     record = float(said.iloc[0]), float(said.iloc[1] + said.iloc[2])
         return record, read
