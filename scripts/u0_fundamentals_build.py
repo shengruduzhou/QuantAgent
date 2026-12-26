@@ -1379,16 +1379,25 @@ def holder_excerpt(text: str, code: str) -> str:
         near = text[max(0, place.start() - 40):place.end() + 80]
         score = bool(re.search(r"报\s*告\s*期\s*末|截\s*[至止]", near)) * 2 + bool(re.search(r"\d{1,3},\d{3}|\d\s*户", near))
         places.append((-score, place.start(), place.end()))
+    budget = HOLDER_EXCERPT
+    while True:
+        excerpt = _excerpt(text, sorted(places), budget, code)
+        if len(excerpt) <= HOLDER_EXCERPT:      # separators and page marks count too
+            return excerpt
+        budget -= len(excerpt) - HOLDER_EXCERPT
+
+
+def _excerpt(text: str, places: list, budget: int, code: str) -> str:
     spans: list[list[int]] = []
     used = 0
-    for _, begin, stop in sorted(places):
+    for _, begin, stop in places:
         start, end = max(0, begin - HOLDER_WINDOW[0]), min(len(text), stop + HOLDER_WINDOW[1])
         for a, b in spans:                      # only what is not shown yet
             if a <= start <= b:
                 start = b
             if a <= end <= b:
                 end = a
-        end = min(end, start + HOLDER_EXCERPT - used)
+        end = min(end, start + budget - used)
         if end - start < 40:
             continue
         spans.append([start, end])

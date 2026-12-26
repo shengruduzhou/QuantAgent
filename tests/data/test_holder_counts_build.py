@@ -165,4 +165,7 @@ def test_an_excerpt_is_short_and_shows_the_table_of_the_period_end_first():
     filler = "股东大会审议通过了利润分配方案。" * 100
     text = "股东数量说明。" + filler + "二、报告期末股东总数 单位:股 " + "x" * 30 + " 12,345 " + filler
     excerpt = build.holder_excerpt(text, "600001")
-    assert len(excerpt) <= build.HOLDER_EXCERPT + 20 and "12,345" in excerpt
+    assert len(excerpt) <= build.HOLDER_EXCERPT and "12,345" in excerpt
+    # many places over page breaks: the separators and page marks count towards the limit
+    many = ("股东总数\f" + "无" * 600) * 9
+    assert len(build.holder_excerpt(many, "600001")) <= build.HOLDER_EXCERPT
