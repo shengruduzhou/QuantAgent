@@ -19,8 +19,11 @@ const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" 
 
 /** When a waiting order comes to its end, and whether it can still be taken back. */
 function waitLine({ state, session, sessionOver, resultOn, cancellable }: PaperSubmission): string | null {
-  if (sessionOver) return resultOn ? t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn)
-    : t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。", session);
+  if (sessionOver) {
+    if (!resultOn) return t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。", session);
+    return (chinaTime(Date.now()) ?? "").slice(0, 10) > resultOn ? t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn)
+      : t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn);
+  }
   if (state !== "waiting") return null;
   return [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), resultOn ? t("结果在 {0} 中午前后（北京时间）能看到。", resultOn) : ""].filter(Boolean).join(gap);
 }

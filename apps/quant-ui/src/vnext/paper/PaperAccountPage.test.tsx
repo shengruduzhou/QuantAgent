@@ -524,16 +524,17 @@ describe("an order", () => {
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
     const against = { ...WAITING, idempotencyKey: "c", expected: [{ code: "cash_available", text: "现金不够" }] };
     const over = { ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30" };
-    open(paperAccount(), NEVER_RUN, [against, { ...over, resultOn: "2026-10-09" }, { ...over, idempotencyKey: "f", resultOn: null }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null, resultOn: null }]);
-    const [, refused, dated, undated, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
+    open(paperAccount(), NEVER_RUN, [against, { ...over, resultOn: "2099-10-09" }, { ...over, idempotencyKey: "f", resultOn: null }, { ...over, idempotencyKey: "g", resultOn: "2026-10-09" }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null, resultOn: null }]);
+    const [, refused, dated, undated, late, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     expect(refused).toHaveTextContent("按最近的收盘价会被拒绝：现金不够。");
     expect(unknown).toHaveTextContent("要用的数据现在读不出来，不知道会不会被拒绝。");
     expect(refused).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。");
     expect(unknown).not.toHaveTextContent("结果在");
-    expect(dated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般在 2026-10-09 中午（北京时间 12 点，日本时间 13 点左右）。");
+    expect(dated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般在 2099-10-09 中午（北京时间 12 点，日本时间 13 点左右）。");
+    expect(late).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。本该在 2026-10-09 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。"); // a day that has passed is no promise
     expect(undated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。");
     expect(auction).toHaveTextContent("收盘集合竞价已经开始，不能再撤回。");
-    expect([refused, dated, undated, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 0, 1]);
+    expect([refused, dated, undated, late, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 0, 0, 1]);
   });
 
   test("the finished orders come twenty at a time", async () => {

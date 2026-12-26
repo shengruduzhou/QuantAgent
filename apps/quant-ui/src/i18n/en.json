@@ -104,6 +104,7 @@
  "{0} 已入账，不用再查": "{0} is booked; nothing left to check",
  "{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。": "{0} has closed, so it can no longer be canceled. It is booked when that day's prices arrive, normally around noon on {1} (about 12:00 Beijing time, 13:00 Japan).",
  "{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。": "{0} has closed, so it can no longer be canceled. It is booked when that day's prices arrive, normally around noon on the next working day (about 12:00 Beijing time, 13:00 Japan).",
+ "{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。": "{0} has closed, so it can no longer be canceled. It was due to be booked around noon on {1} and has not been: that day's prices have not arrived, or the account has stopped at an earlier day.",
  "{0} 提出": "Raised on {0}",
  "{0} 收盘": "close of {0}",
  "{0} 收盘，元": "Close of {0}, CNY",
