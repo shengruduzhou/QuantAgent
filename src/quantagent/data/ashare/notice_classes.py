@@ -70,6 +70,7 @@ class Rules:
         build = lambda words: [re.compile(w) for w in words]
         self.kinds = [(k["kind"], build(k["any"]), build(k.get("none", []))) for k in doc["kinds"]]
         self.default = doc["default_kind"]["kind"]
+        self.reading_rule = doc["reading_rule"]
         self.stages = [(s["stage"], re.compile(s["any"])) for s in doc["stages"]]
         self.subsidiary = re.compile(doc["about_subsidiary"])
         self.classes = [

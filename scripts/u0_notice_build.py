@@ -218,6 +218,8 @@ def cmd_titles(args) -> None:
     sample[["item", "year", "name", "title"]].to_csv(folder / "titles.csv", index=False)
     (folder / "classes.csv").write_text("class,zh,en\n" + "".join(
         f'{n},"{rules.meanings[n][0]}","{rules.meanings[n][1]}"\n' for n in rules.names), encoding="utf-8")
+    (folder / "how_to_read.txt").write_text(rules.reading_rule["zh"] + "\n" + rules.reading_rule["en"] + "\n",
+                                            encoding="utf-8")
     sample[["item", "announcement_id", "drawn_for", "kind", "classes", "stage"]].to_csv(key / "answers.csv", index=False)
     print(f"{folder}/titles.csv rows={len(sample)} without_class={int((sample['classes'] == '').sum())}; "
           f"answers in {key}")
