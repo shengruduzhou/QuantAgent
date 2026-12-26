@@ -81,7 +81,8 @@ SECOND_SHEET_SEED, SECOND_SHEET_REPORTS = 20261230, 20
 SECOND_MAX_WRONG = {"numbers": 1, "names": 4, "states": 4}
 #: G8  the largest changes between two reports, read by an auditor in the printed lines: so many of each kind, and how many of
 #: them may be faults of the table and not of the company's holders
-LARGEST, MAX_FAULTS, LARGEST_YEARS, LARGEST_SEED = 30, 3, (2016, 2025), 20261231
+LARGEST, MAX_FAULTS, LARGEST_YEARS, LARGEST_SEED = 30, 3, (2016, 2025), 20270104
+LARGEST_PUBLISHED = "2025-08-31"
 INSTITUTIONS = ("mutual_fund", "social_security", "insurer", "foreign_institution")
 VENDOR = {"all": "RPT_F10_EH_HOLDERS", "free": "RPT_F10_EH_FREEHOLDERS"}
 VENDOR_RATIO = {"all": "HOLD_NUM_RATIO", "free": "FREE_HOLDNUM_RATIO"}
@@ -134,6 +135,11 @@ def pledge_says(row) -> str:
     return "other_state" if {"frozen", "marked", "other"} & set(words) else "not_said"
 
 
+def frozen_only(row) -> bool:
+    """A freeze (冻结, 标记, 司法冻结) and no pledged number: the pledged part is 0 or empty, but this is not "nothing pledged"."""
+    return not row.pledged and bool({"frozen", "marked"} & set((row.state or "").split("+")))
+
+
 def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
     """(rows for ``holders``, the columns of ``summary`` that come from this report alone)."""
     rows, out = [], {}
@@ -157,7 +163,8 @@ def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
     if first is not None and first.shares is not None:
         out |= {"first_name": first.name, "first_name_sure": first.name_sure,
                 "first_shares": first.shares, "first_percent": first.percent, "first_state": first.state,
-                "first_pledge_says": pledge_says(first), "first_pledged_percent_of_stake": held_in(first, "pledged"),
+                "first_pledge_says": pledge_says(first),
+                "first_frozen_without_pledged_number": frozen_only(first), "first_pledged_percent_of_stake": held_in(first, "pledged"),
                 "first_frozen_percent_of_stake": held_in(first, "frozen")}
         # who holds for clients in Hong Kong is no holder of its own; a row that could not be read may be the real first
         for r in read["all"].rows:
@@ -165,7 +172,8 @@ def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
                 break
             if classify(r.name, r.nature)[0] not in HONG_KONG:
                 out |= {"first_real_rank": r.rank, "first_real_name": r.name, "first_real_percent": r.percent,
-                        "first_real_state": r.state, "first_real_pledge_says": pledge_says(r), "first_real_pledged_percent_of_stake": held_in(r, "pledged")}
+                        "first_real_state": r.state, "first_real_pledge_says": pledge_says(r), "first_real_frozen_without_pledged_number": frozen_only(r),
+                        "first_real_pledged_percent_of_stake": held_in(r, "pledged")}
                 break
     return rows, out
 
@@ -202,10 +210,10 @@ def _job(item: tuple) -> tuple[pd.DataFrame, list[dict]]:
 
 COUNTS = [f"{kind}_n_{name}" for kind in LISTS for name in KINDS]
 PERCENTS = [f"{kind}_percent_{name}" for kind in LISTS for name in KINDS]
-FROM_THE_LIST = [*COUNTS, *PERCENTS, *(f"{kind}_ten_percent" for kind in LISTS)]
-FIRST = ["first_name", "first_name_sure", "first_class", "first_shares", "first_percent", "first_state", "first_pledge_says",
+FROM_THE_LIST = [*COUNTS, *PERCENTS, *(f"{kind}_{c}" for kind in LISTS for c in ("ten_percent", "has_account"))]
+FIRST = ["first_name", "first_name_sure", "first_class", "first_shares", "first_percent", "first_state", "first_pledge_says", "first_frozen_without_pledged_number",
          "first_pledged_percent_of_stake", "first_frozen_percent_of_stake",
-         *(f"first_real_{c}" for c in ("rank", "name", "class", "percent", "state", "pledge_says", "pledged_percent_of_stake"))]
+         *(f"first_real_{c}" for c in ("rank", "name", "class", "percent", "state", "pledge_says", "frozen_without_pledged_number", "pledged_percent_of_stake"))]
 READ = [f"{kind}_{c}" for kind in LISTS for c in ("quality", "note", "rows_read", "rows_printed", "lines_repeated", "tie_at_tenth",
                                                   "order_kept", "names_unsure")]
 HISTORY = [*(f"{kind}_{c}" for kind in LISTS for c in ("previous_period", "days_since_previous", "total_shares_ratio", "names_new", "names_gone")),
@@ -241,6 +249,10 @@ def add_classes(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
             columns[f"{kind}_percent_{name}"] = sums[name].where(complete & ~out.index.isin(lost) & ~(unclear & (name in HONG_KONG[:2])))
         columns[f"{kind}_ten_percent"] = mine.groupby("aid")["held"].sum().reindex(out.index).round(4).where(complete & ~out.index.isin(lost))
     all_rows = rows[rows["list"].eq("all")]
+    accounts = rows[rows["kind"].eq("account")]
+    for kind in LISTS:
+        columns[f"{kind}_has_account"] = pd.Series(out.index.isin(accounts.loc[accounts["list"].eq(kind), "aid"]), index=out.index, dtype=object).where(
+            out[f"{kind}_rows_read"].fillna(0).gt(0), None)
     columns["first_class"] = all_rows[all_rows["rank"].eq(1)].set_index("aid")["kind"].reindex(out.index).where(out["first_shares"].notna())
     real = all_rows.merge(out["first_real_rank"].dropna().astype(int).rename("rank").rename_axis("aid").reset_index(), on=["aid", "rank"])
     columns["first_real_class"] = real.set_index("aid")["kind"].reindex(out.index)
@@ -274,7 +286,7 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
     empty where the end of a name in either list is not certain. ``days_since_previous`` is the time between the two
     periods, and ``total_shares_ratio`` the total of shares of this list over that of the earlier one: percentages also
     move when new shares are issued. The change of a class is empty where neither list has a holder of it. A holder that is
-    in both lists has the class of the later one on both sides, so no change is a change of class. The changes of the
+    in both lists has the class of the earlier one on both sides, so no change is a change of class. The changes of the
     institutions are empty where one of the lists has an account of holders that are not confirmed.
     """
     summary = summary.sort_values(["symbol", "report_period"]).reset_index(drop=True)
@@ -307,14 +319,14 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
         before[f"{kind}_previous_period"][now] = period[then]
         found[f"{kind}_days_since_previous"][now] = (period[now] - period[then]) / np.timedelta64(1, "D")
         found[f"{kind}_total_shares_ratio"][now] = np.round(totals[now] / totals[then], 6)
-        earlier = values[then]
+        later = values[now]
         for n, (i, j) in enumerate(zip(now, then)):
-            for name, (is_now, _) in moved.get((aid[i], kind), {}).items():
-                was, percent = moved.get((aid[j], kind), {}).get(name, (is_now, 0.0))
+            for name, (is_now, percent) in moved.get((aid[i], kind), {}).items():
+                was = moved.get((aid[j], kind), {}).get(name, (is_now, 0.0))[0]
                 if was != is_now:
-                    earlier[n, was] -= percent
-                    earlier[n, is_now] += percent
-        change = np.round(values[now] - earlier, 4)
+                    later[n, is_now] -= percent
+                    later[n, was] += percent
+        change = np.round(later - values[then], 4)
         accounts = held[:, KINDS.index("account")]
         change[np.ix_(accounts[now] | accounts[then], [KINDS.index(k) for k in INSTITUTIONS])] = np.nan
         change[:, :len(KINDS)][~(held[now] | held[then])] = np.nan
@@ -381,7 +393,7 @@ def tables(args) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     summary["quality_status"] = np.select(
         [summary["all_quality"].eq("complete"), summary["all_rows_read"].fillna(0).gt(0)], ["OK", "PARTLY"], "NO_VALUE")
     summary = summary[[*KEY, "document_sha256", "listed_at_period_end", *READ, "read_from", *FIRST, "implied_total_shares",
-                       "all_ten_percent", "free_ten_percent", *COUNTS, *PERCENTS, *HISTORY,
+                       "all_ten_percent", "free_ten_percent", "all_has_account", "free_has_account", *COUNTS, *PERCENTS, *HISTORY,
                        "source", "source_endpoint", "retrieved_at", "quality_status"]]
     rows = summary[[*KEY, "retrieved_at"]].merge(rows, on="announcement_id", validate="one_to_many")
     rows["source"], rows["source_endpoint"] = "cninfo", "static finalpage document"
@@ -612,18 +624,20 @@ WHAT_CHANGED = ("institutions", "northbound", "first_pledge")
 def largest_changes(rows: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
     """The LARGEST changes of each kind between two reports, for an auditor: ids, numbers and which lines to look at.
 
-    Of the first holder's pledge it is a draw among the moves between nothing and more than half of the stake.
+    Only of reports published by LARGEST_PUBLISHED and not of Beijing; equal changes in the order of symbol and period. Of the
+    first holder's pledge it is a draw among the moves between nothing and more than half of the stake.
     """
     pairs = summary.merge(summary[["symbol", "report_period", "announcement_id", "first_name", "first_pledged_percent_of_stake", *(
         f"all_percent_{k}" for k in (*INSTITUTIONS, "northbound"))]], left_on=["symbol", "all_previous_period"], right_on=["symbol", "report_period"],
         suffixes=("", "_before"))
-    pairs = pairs[pairs["report_period"].dt.year.between(*LARGEST_YEARS)]
+    pairs = pairs[pairs["report_period"].dt.year.between(*LARGEST_YEARS) & pairs["ann_date"].le(LARGEST_PUBLISHED) & ~pairs["symbol"].str.endswith(".BJ")]
+    pairs = pairs.sort_values(["symbol", "report_period"]).reset_index(drop=True)
     institutions = pairs[[f"change_all_percent_{k}" for k in INSTITUTIONS]].sum(axis=1, min_count=1)
     pledge, before = pairs["first_pledged_percent_of_stake"].astype(float), pairs["first_pledged_percent_of_stake_before"].astype(float)
     moves = pairs[(pledge.eq(0) & before.gt(50)) | (pledge.gt(50) & before.eq(0))]
-    chosen = {"institutions": institutions.abs().nlargest(LARGEST).index,
-              "northbound": pairs["change_all_percent_northbound"].abs().nlargest(LARGEST).index,
-              "first_pledge": moves.sort_values(["symbol", "report_period"]).sample(min(LARGEST, len(moves)), random_state=LARGEST_SEED).index}
+    largest = lambda change: change.abs().dropna().round(4).sort_values(ascending=False, kind="stable").index[:LARGEST]  # noqa: E731
+    chosen = {"institutions": largest(institutions), "northbound": largest(pairs["change_all_percent_northbound"]),
+              "first_pledge": moves.sample(min(LARGEST, len(moves)), random_state=LARGEST_SEED).index}
     out = []
     for item in WHAT_CHANGED:
         mine = pairs.loc[chosen[item]]
@@ -693,8 +707,10 @@ def cmd_largest(args) -> int:
     faults = said.eq("yes").groupby(level="item").sum().astype(int).to_dict()
     enough = all((asked.index.get_level_values("item") == item).sum() == LARGEST for item in WHAT_CHANGED)
     status = "FAIL" if max(faults.values()) > MAX_FAULTS else "PASS" if enough else "NOT_RUN"
-    return record(out, "G8_largest_changes", {"faults_of_the_table": faults, "faults_allowed_of_each": MAX_FAULTS, "changes_of_each": LARGEST, "status": status,
-                                              "answers_sha256": hash_file(args.answers[0]), "asked_sha256": hash_file(out / "largest_changes.csv")})
+    record(out, "G8_largest_changes", {"faults_of_the_table": faults, "faults_allowed_of_each": MAX_FAULTS, "changes_of_each": LARGEST, "status": status,
+                                       "answers_sha256": hash_file(args.answers[0]), "asked_sha256": hash_file(out / "largest_changes.csv")})
+    print(json.dumps({"faults_of_the_table": faults, "status": status}))
+    return 4 if status == "FAIL" else 0
 
 
 # ------------------------------------------------------------------ commands
@@ -942,6 +958,18 @@ READERS_MORE = """Where the same holder is printed again on another line only be
 holder: write it in one row, once, with both states joined by "+", and go on with the next holder in the next row.
 Where 无 or 不适用 stands with a number that is neither 0 nor the whole holding, the state is contradictory and pledged stays empty.
 A pledged number larger than the holding is written as it is printed.
+Names: the characters as printed (traditional ones stay), Chinese and English parts both, a leading # may stay or go. A single
+digit or mark of a note glued to the end or the start of a name (财政部2, 1深圳市…) is no part of it, nor are words of the cells
+beside it (境内自然人, 国有法人, a half such as 有法人). A name that goes on behind a page end is written whole.
+States: 司法冻结, 轮候冻结 and 司法再冻结 are frozen, 司法标记 is marked. One number behind two words (质押、冻结 17,000,000) says both
+states, and pledged stays empty. A word with a dash or nothing behind it (质押 -) says the state, and pledged stays empty; a
+word with a printed 0 (冻结 0) says none, and beside another state nothing. A number that stands alone in a column called only
+质押股份数量 is a pledge; in a column 质押或冻结的股份数量 it is blank, for nobody can say which of the two it is.
+无, 未知, 增 or 减 in the column of the change (报告期内增减) says nothing about the state.
+Numbers: a blank or a line break inside a number does not divide it (质押 1 14,452,900 is 114,452,900). In a table in 万股 the
+pledge may be printed in shares all the same: the reading that is not larger than the holding is the right one.
+The table asked for is the company's own at the end of the period: not that of a subsidiary, of the year before, or the one of
+holders who lend shares (参与转融通). Of more than ten rows take the first ten.
 """
 _NOT_TO_BE_SEEN = ("nature", "class of the holder", "whether the name is sure")
 
@@ -1119,7 +1147,7 @@ def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, af
     """The rows of two versions that differ, one line and one cause each; ``before`` and ``after`` are the summaries."""
     key, columns = ["announcement_id", "list", "rank"], ["name", "name_sure", "nature", "holder_class", "shares", "percent", "restricted_shares",
                                                        "state", "pledged_shares", "frozen_shares", "marked_shares", "state_shares"]
-    both = old[key + columns].merge(new[key + columns], on=key, how="outer", suffixes=("_old", "_new"), indicator=True)
+    both = old[key + columns].merge(new[key + columns + ["class_basis"] * ("class_basis" in new)].rename(columns={"class_basis": "class_basis_new"}), on=key, how="outer", suffixes=("_old", "_new"), indicator=True)
     differ = {c: ~(both[f"{c}_old"].eq(both[f"{c}_new"]) | (both[f"{c}_old"].isna() & both[f"{c}_new"].isna())).fillna(False).astype(bool)
               for c in columns}
     both = both[np.logical_or.reduce(list(differ.values())) | both["_merge"].ne("both")]
@@ -1136,14 +1164,20 @@ def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, af
     states = np.logical_or.reduce([differ[c] for c in columns if c.startswith("state") or c.split("_")[0] in ("pledged", "frozen", "marked")])
     inside = np.array([isinstance(a, str) and isinstance(b, str) and b != "" and b in a for a, b in zip(both["name_old"], both["name_new"])])
     was, now = both["state_old"].fillna("").to_numpy(), both["state_new"].fillna("").to_numpy()
-    cause = np.select([quality[0] != quality[1], repeated, numbers & beijing, numbers, differ["name"] & inside, differ["name"],
+    inside |= np.array([isinstance(a, str) and isinstance(b, str) and b != "" and name_key(b) in name_key(a) for a, b in zip(both["name_old"], both["name_new"])])
+    restricted = differ["restricted_shares"] & ~differ["shares"] & ~differ["percent"] & both["_merge"].eq("both").to_numpy()
+    basis = both["class_basis_new"].fillna("").to_numpy() if "class_basis_new" in both else np.full(len(both), "")
+    house = both["holder_class_new"].isin(HONG_KONG).to_numpy() & both["holder_class_old"].isin(HONG_KONG).to_numpy()
+    cause = np.select([quality[0] != quality[1], repeated, numbers & beijing, restricted, numbers, differ["name"] & inside, differ["name"],
                        states & (now == "contradictory"), states & (was == "blank"), states & beijing, states & ~differ["state"], states,
-                       differ["name_sure"], differ["nature"]],
+                       differ["name_sure"], differ["nature"], house, basis == "earlier_report"],
                       ["the list is read otherwise: " + pd.Series(quality[0]).astype(str) + " -> " + pd.Series(quality[1]).astype(str),
                        "a holder on several lines counts once", "Beijing: numbers of the start of the period or of the next row",
+                       "restricted shares: a word in the column of the change, or the column of the pledge",
                        "other rows or numbers in a list of the same quality", "marks beside the name taken off", "another name",
                        "none printed with a number", "a state behind a mark, or broken in two", "Beijing: the number of the next row was a pledge",
-                       "number of the state", "state of the pledge", "whether the name is sure", "nature"], "class of the holder")
+                       "number of the state", "state of the pledge", "whether the name is sure", "nature", "class: the clearing house in Hong Kong",
+                       "class: as in the report before"], "class: the name decides")
     return both.drop(columns="_merge").assign(cause=cause)
 
 

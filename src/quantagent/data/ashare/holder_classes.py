@@ -3,9 +3,8 @@
 Written rules on the printed name and the printed nature, tried in order; the first that applies decides. A name
 says more than a nature (a mutual fund is printed as 其他, 未知 or even 境内非国有法人, depending on the company), so
 the rules on names come first and the nature decides only what no name rule knows. ``basis`` says which of the
-two it was; ``form`` that only the form of the name did ("...有限公司") while the nature said nothing. ``classify`` looks
-at one line. ``settle_classes`` then looks at the reports of the company that were public by then: a holder keeps the
-class it had, and the lines of Hong Kong's clearing house are told apart.
+two it was. ``classify`` looks at one line. ``settle_classes`` then looks at the company's earlier reports that were public
+by then: a holder keeps the class it had, and the lines of Hong Kong's clearing house are told apart.
 """
 from __future__ import annotations
 
@@ -63,7 +62,7 @@ _LATIN_ORGANISATION = (r"\b(?:LTD|LIMITED|BANK|FUNDS?|PLC|INC|CORP|CORPORATION|A
 _NAME_RULES = tuple((kind, re.compile(pattern)) for kind, pattern in (
     ("h_share_nominee", r"香港\(?中央结算.{0,8}代理|中央结算\(?代理|(?:HKSCC?|HONGKONGSECURITIESCLEARINGCOMPANY)\(?NOMI|香港中央结算.{0,6}代理人|香港.{0,4}结算代理人"),
     ("northbound", r"香港\(?中央结算|HONGKONGSECURITIESCLEARING|HKSCC"),
-    ("account", r"未确认持有人"),
+    ("account", r"未确认持有人|未明确持有人|未确权"),
     ("treasury", r"回购专用(?!.*约定购回)|回购专户|库存股"),
     ("employee_plan", r"员工持股|职工持股|员工激励|股权激励|员工.{0,6}持股计划|事业合伙人持股"),
     ("social_security", r"社保基金|社会保障基金|基本养老保险|企业年金|职业年金|养老金(?:产品|计划)|年金计划"),
@@ -142,11 +141,11 @@ def classify(name: str | None, nature: str | None = None) -> tuple[str, str | No
     elif re.search(r"\(?(?:香港|BVI|澳门|台湾)\)?.*(?:公司|企业)$|有限公司\((?:香港|BVI)\)|國|灣", text) and nature not in _COMPANY_NATURE:
         return "foreign_institution", "name"
     if kind == "exchangeable" or _COMPANY_NAME.search(text):
-        return "other_company", "name" if nature in _COMPANY_NATURE else "form"
+        return "other_company", "name"
     if nature in _COMPANY_NATURE:
         return "other_company", "nature"
     if re.fullmatch(r"[*#☆]*[\u4e00-\u9fff]{2,3}(?:[·.]?[\u4e00-\u9fff]{1,8})?", text) and len(text.strip("*#☆")) <= (12 if "·" in text else 4):
-        return "natural_person", "form"
+        return "natural_person", "name"
     return "unknown", None
 
 
@@ -255,14 +254,20 @@ def _classified(name: str | None, nature: str | None) -> tuple[str, str | None, 
     return (*classify(name, nature), fold_name(name))
 
 
-def settle_classes(rows: pd.DataFrame, reports: pd.DataFrame, capital: pd.DataFrame) -> pd.DataFrame:
-    """``holder_class``, ``class_basis`` and ``folded`` of ``rows``, in the order of their reports' publication.
+def _last_public(history: list[tuple], day) -> object | None:
+    """The newest entry of ``history`` ((available, value), by period) that was public by ``day``."""
+    return next((value for available, value in reversed(history) if available <= day), None)
 
-    A holder keeps the class of the company's last report that named it, unless only the form of its name decided there and
-    a printed nature decides now. No report published later than a row's own has a part in its class.
+
+def settle_classes(rows: pd.DataFrame, reports: pd.DataFrame, capital: pd.DataFrame) -> pd.DataFrame:
+    """``holder_class`` and ``class_basis`` of ``rows``.
+
+    A holder has the class it had most recently in a list of the company for an earlier period that was public by then,
+    and only if there is none the class of what is printed now. No report published later than a row's own has a part in it.
+    What is text of the table and no name is ``unknown`` and hands nothing on.
     """
     text = lambda column: [None if v is None or v is pd.NA or v != v else v for v in column]  # noqa: E731
-    order = reports.sort_values(["symbol", "available_at", "report_period"])
+    order = reports.sort_values(["symbol", "report_period", "available_at"])
     place = pd.Series(np.arange(len(order)), index=order["announcement_id"])
     first = np.lexsort((rows["rank"].to_numpy(), rows["list"].ne("all").to_numpy(), rows["announcement_id"].map(place).to_numpy()))
     aids, lists = rows["announcement_id"].to_numpy(), rows["list"].to_numpy()
@@ -270,45 +275,46 @@ def settle_classes(rows: pd.DataFrame, reports: pd.DataFrame, capital: pd.DataFr
     shares, printed = text(rows["shares"]), text(rows["share_classes"])
     known = capital_by_then(order, capital)
     known = dict(zip(known.index, known.to_numpy().tolist()))
-    symbol_of = dict(zip(order["announcement_id"], order["symbol"]))
-    kinds, bases, folded = [None] * len(rows), [None] * len(rows), [""] * len(rows)
-    symbol, before, custody = None, {}, {}
+    of_report = dict(zip(order["announcement_id"], zip(order["symbol"], order["available_at"])))
+    kinds, bases = [None] * len(rows), [None] * len(rows)
+    symbol, classes, custody = None, {}, []
     start = 0
     while start < len(first):
         end, aid = start, aids[first[start]]
         while end < len(first) and aids[first[end]] == aid:
             end += 1
-        if symbol_of[aid] != symbol:
-            symbol, before, custody = symbol_of[aid], {}, {}
-        here, waiting = {}, []
+        if of_report[aid][0] != symbol:
+            symbol, classes, custody = of_report[aid][0], {}, []
+        day = of_report[aid][1]
+        printed_natures, now, waiting = {}, {}, []
         for i in first[start:end]:
-            nature = natures[i] or here.get(name_key(names[i] or ""))
+            key = name_key(names[i] or "")
+            nature = natures[i] or printed_natures.get(key)
             if natures[i]:
-                here.setdefault(name_key(names[i] or ""), natures[i])
+                printed_natures.setdefault(key, natures[i])
             kind, basis, fold = _classified(names[i], nature)
-            folded[i] = fold
             if kind in HONG_KONG:
                 waiting.append((i, kind, nature))
                 continue
-            if not sure[i] and names[i] and table_text(names[i]):
-                kind, basis = "unknown", None
-            elif fold:
-                old = before.get(fold)
-                if old and old[0] != "unknown" and not (old[1] == "form" and basis == "nature"):
-                    if old[0] != kind:
-                        kind, basis = old[0], "earlier_report"
-                    elif old[1] != "form":
-                        basis = basis if basis != "form" else "earlier_report"
-                before[fold] = (kind, basis)
-            kinds[i], bases[i] = kind, basis
+            if not fold or not sure[i] and table_text(names[i]):
+                kinds[i] = "unknown"
+                continue
+            if fold not in now:
+                old = _last_public(classes.get(fold, []), day)
+                now[fold] = (old, "earlier_report") if old and old != kind else (kind, basis)
+            kinds[i], bases[i] = now[fold]
+        for fold, (kind, _) in now.items():
+            classes.setdefault(fold, []).append((day, kind))
         if waiting:
+            before = dict(_last_public(custody, day) or {})
             lines = [{"word": kind == "h_share_nominee", "shares": shares[i], "list": lists[i],
                       "printed": _printed_class(printed[i]) or (_printed_class(nature) if re.search(r"上市|股", nature or "") else None)}
                      for i, kind, nature in waiting]
-            for (i, *_), (kind, basis) in zip(waiting, clearing_house(lines, *known[aid], custody)):
+            for (i, *_), (kind, basis) in zip(waiting, clearing_house(lines, *known[aid], before)):
                 kinds[i], bases[i] = kind, basis
+            custody.append((day, before))
         start = end
-    return pd.DataFrame({"holder_class": kinds, "class_basis": bases, "folded": folded}, index=rows.index)
+    return pd.DataFrame({"holder_class": kinds, "class_basis": bases}, index=rows.index)
 
 
 __all__ = ["CLASSES", "HONG_KONG", "by_size", "capital_by_then", "classify", "clearing_house", "fold_name", "settle_classes"]

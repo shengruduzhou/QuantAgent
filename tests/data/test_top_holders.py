@@ -721,6 +721,8 @@ def test_text_of_the_table_in_a_name(printed, name, doubt) -> None:
 
 @pytest.mark.parametrize("name, nature, wanted", [
     ("HKSC NOMINEES LIMITED", "境外法人", "h_share_nominee"), ("某某股份有限公司未确认持有人证券专用账户", "境内非国有法人", "account"),
+    ("未明确持有人", "其他", "account"), ("某某股份有限公司未确权股份托管账户", "其他", "account"),
+    ("某某特殊钢股份有限公司破产企业财产处置专用账户", "其他", "other_company"),
     ("富士通（中国）有限公司", "境外法人", "other_company"), ("上海世茂企业发展有限公司", "境外法人", "other_company"), ("李峰", "国有法人", "natural_person"),
     ("上海某某有限公司（香港）", "境外法人", "foreign_institution"),
 ])
@@ -741,16 +743,16 @@ def settled(rows: list[tuple], capital: pd.DataFrame = H_SHARES, reports: pd.Dat
 
 
 def test_a_holder_keeps_its_class_from_report_to_report() -> None:
-    """002636: the nature of one company changes four times, the company does not; 000028: "其他" said nothing, 国有法人 does."""
+    """002636: the nature of one company changes four times, the company does not."""
     one = [(r, "all", 1, name, nature, 9_000_000, None) for r, name, nature in (
         ("r1", "金安某某科技集團有限公司", "境外法人"), ("r2", "金安某某科技集团有限公司", "境内非国有法人"), ("r3", "#金安某某科技集团有限公司", "国有法人"))]
     assert settled(one) == ["foreign_institution"] * 3
     two = [(r, "all", 1, "某某有限公司", nature, 9_000_000, None) for r, nature in (("r1", "其他"), ("r2", "国有法人"), ("r3", "境内非国有法人"))]
-    assert settled(two) == ["other_company", "state", "state"]
-    # the last report came out first: what it says is no news from the future for the others, and the other way round
+    assert settled(two) == ["other_company"] * 3
+    # the first period came out last: it has no part in the others, and they are no earlier lists for it
     late = REPORTS.assign(available_at=pd.to_datetime(["2021-05-01", "2020-08-31", "2020-10-31"]))
-    assert settled(two, reports=late) == ["state"] * 3
-    assert settled(one, reports=late) == ["other_company"] * 3
+    assert settled(two, reports=late) == ["other_company", "state", "state"]
+    assert settled(one, reports=late) == ["foreign_institution", "other_company", "other_company"]
 
 
 def test_the_clearing_house_with_and_without_its_word() -> None:

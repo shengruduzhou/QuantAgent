@@ -468,7 +468,7 @@ def _again(rows, summary):
 
 
 def test_no_change_is_a_change_of_class(root):
-    """A nature that is printed for the first time moves the holder on both sides of the change."""
+    """The class of the earlier list holds in both, whatever nature is printed now."""
     build.cmd_build(_args(root))
     rows, summary = _rows(root), _summary(root).reset_index()
     second = rows["rank"].eq(3)
@@ -476,9 +476,12 @@ def test_no_change_is_a_change_of_class(root):
     rows.loc[second & rows["announcement_id"].eq("a1"), "nature"] = "其他"
     rows.loc[second & rows["announcement_id"].eq("a2"), "nature"] = "国有法人"
     rows, table = _again(rows, summary)
-    assert rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "holder_class"].tolist() == ["other_company", "state"]
-    assert table.loc["a2", "all_percent_state"] - table.loc["a1", "all_percent_state"] == 4.0
-    assert table.loc["a2", ["change_all_percent_state", "change_all_percent_other_company"]].tolist() == [0.0, -2.0]
+    assert rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "holder_class"].tolist() == ["other_company"] * 2
+    # and where two versions of a class are in the table all the same, the change does not count the difference
+    rows.loc[second & rows["announcement_id"].eq("a2"), "holder_class"] = "state"
+    table = build.add_history(build.add_classes(summary[[c for c in summary if c not in {*build.HISTORY, *build.FROM_THE_LIST, *build.CLASS_OF_THE_FIRST}]], rows),
+                              rows).set_index("announcement_id")
+    assert table.loc["a2", "all_percent_state"] == 4.0 and table.loc["a2", "change_all_percent_other_company"] == -2.0
 
 
 def test_an_account_of_unconfirmed_holders_empties_the_changes_of_the_institutions(root):
@@ -487,6 +490,7 @@ def test_an_account_of_unconfirmed_holders_empties_the_changes_of_the_institutio
     assert _again(rows, summary)[1].loc["a2", "change_all_percent_social_security"] == 0
     rows.loc[rows["announcement_id"].eq("a1") & rows["rank"].eq(5), "name"] = "某某股份有限公司未确认持有人证券专用账户"
     _, table = _again(rows, summary)
+    assert table["all_has_account"].to_dict() == {"a1": True, "a2": False, "a3": None, "b0": False, "b1": False, "b2": False}
     assert table.loc["a1", "all_n_account"] == 1 and table.loc["a2", [f"change_all_percent_{k}" for k in build.INSTITUTIONS]].isna().all()
     assert table.loc["a2", "change_all_percent_northbound"] == 1.0
 
@@ -521,6 +525,9 @@ def test_what_an_empty_pledge_stands_for():
     says = lambda state, pledged=None: build.pledge_says(build.top_holders.Holder(1, "某某", state=state, pledged=pledged))  # noqa: E731
     assert [says("pledged+frozen", 5), says("pledged"), says("none"), says("frozen"), says("blank"), says(None), says("contradictory")] == [
         "a_number", "pledged_without_a_number", "none", "other_state", "not_said", "not_said", "not_said"]
+    only = lambda state, pledged=None: build.frozen_only(build.top_holders.Holder(1, "某某", state=state, pledged=pledged))  # noqa: E731
+    assert [only("frozen"), only("pledged+frozen"), only("marked"), only("pledged+frozen", 5), only("none"), only("pledged"), only("blank")] == [
+        True, True, True, False, False, False, False]
 
 
 def test_the_auditor_of_the_largest_changes(root, monkeypatch):
@@ -532,7 +539,7 @@ def test_the_auditor_of_the_largest_changes(root, monkeypatch):
     assert "香港中央结算有限公司" in north["printed_before"].iloc[0] and "6,000,000" in north["printed"].iloc[0]
     assert asked["fault_of_the_table"].isna().all()
     status = lambda: json.loads((out / "checks.json").read_text())["gates"]["G8_largest_changes"]["status"]  # noqa: E731
-    assert status() == "NOT_RUN" and (build.LARGEST, build.MAX_FAULTS) == (30, 3)
+    assert status() == "NOT_RUN" and (build.LARGEST, build.MAX_FAULTS, build.LARGEST_SEED, build.LARGEST_PUBLISHED) == (30, 3, 20270104, "2025-08-31")
     filled = root / "filled.csv"
     asked.to_csv(filled, index=False)
     with pytest.raises(SystemExit, match="yes or no"):
