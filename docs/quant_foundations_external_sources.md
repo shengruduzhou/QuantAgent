@@ -29,7 +29,8 @@ Credential contract:
 
 Re-read 2026-12-25 (commit `cb34999d40` of 2026-12-23): money flow by order size (`/api/a-share/capital-flow/*`) is still
 reserved for the vendor's own client; the credential leak fixed on 2026-12-18 was in its Python `marketdb` package, which
-QuantAgent does not use.
+QuantAgent does not use. Re-read 2026-12-27 (commit `cb8ea21d0a` of 2026-12-25; `llms.txt` `702b6a8f…`, `llms-full.txt`
+`734c288e…`): only the vendor's command-line tool and its plug-in changed.
 
 Data responsibility in QuantAgent:
 
@@ -62,7 +63,9 @@ streaming the file and never persist or log it.
 - https://qlib.org.cn/en/latest/reference/api.html
 
 Re-read 2026-12-25 (0.9.8, commit `8a16503731`): changes since October concern loading artifacts and executing code named in a
-config. QuantAgent loads no Qlib artifacts or configs.
+config. QuantAgent loads no Qlib artifacts or configs. Re-read 2026-12-27: unchanged. ALPHA_C37's GRU takes its settings from
+the public example at that commit (`examples/benchmarks/GRU/workflow_config_gru_Alpha360.yaml`, last changed 2023-07-14, MIT
+licence): written down one by one in the program, no Qlib code is run.
 
 QuantAgent rules derived from the Qlib workflow:
 
