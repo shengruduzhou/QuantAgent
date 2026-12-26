@@ -10,7 +10,7 @@ import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Field, SelectField } from "../workbench/fields";
 import { Fact, Path } from "../workbench/parts";
 import { Term } from "../workbench/Term";
-import { t, tx } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 
 const ACTION: Record<FactorReview["action"], string> = { approve: t("赞成使用"), revise: t("要修改"), reject: t("反对使用"), deprecate: t("建议停用") };
 const SHORTEST_NOTE = 3;
@@ -29,22 +29,27 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
     },
   });
   // Approving needs evidence; the server refuses it without a valid reading too.
-  const offered = (Object.entries(ACTION) as [FactorReview["action"], string][]).filter(([id]) => id !== "approve" || (factor.state === "measured" && !factor.fault));
+  const noGround = factor.state !== "measured" ? t("现在不能选“赞成使用”：这个因子没有读数。") : factor.fault === "average_price" ? t("现在不能选“赞成使用”：这个因子的读数作废，不能引用。")
+    : factor.fault ? t("现在不能选“赞成使用”：这个因子的读数存疑，不能引用。") : "";
+  const offered = (Object.entries(ACTION) as [FactorReview["action"], string][]).filter(([id]) => id !== "approve" || !noGround);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     save.mutate();
   };
   return (
+    <>
+    <p>{[noGround, t("意见只存档，本身不改变因子的使用。因子要用于选股，须先通过登记过的收益检验：只用当时已知的数据选因子，扣除成本后比等权组合多赚出登记的幅度。")].filter(Boolean).join(gap)}{gap}
+      <Link className="ops-link" to="/runs#questions">{t("看登记过的检验")}</Link></p>
     <details>
       <summary>{t("人工意见 {0}", reviews.data?.data.length ?? "")}</summary>
       <div className="atlas-stack">
         {reviews.error ? <TruthNotice tone="warning">{t("读不到意见：{0}", reviews.error.message)}</TruthNotice> : null}
         {reviews.data?.data.length ? (
-          <ul className="issue-list">{reviews.data.data.map((review) => <li key={review.id}><strong>{ACTION[review.action]}</strong><p>{review.note}</p><p>{beijingTime(review.createdAt)}</p></li>)}</ul>
+          <ul className="issue-list">{reviews.data.data.map((review) => <li key={review.id}><strong>{ACTION[review.action]}</strong><p>{review.note}</p><p>{beijingTime(review.createdAt)}</p>{review.action === "approve" && noGround ? <p>{t("这个因子现在没有可以引用的读数，这条赞成没有依据。")}</p> : null}</li>)}</ul>
         ) : null}
         <form className="atlas-stack" onSubmit={submit}>
           <SelectField label={t("意见")} value={action} options={offered} onChange={setAction} />
-          <Field label={t("理由")} hint={t("意见只存档，提交后不能删除，也不改变因子的使用。")}>
+          <Field label={t("理由")} hint={t("提交后不能删除。")}>
             {(control) => <textarea {...control} rows={3} maxLength={2_000} value={note} onChange={(event) => setNote(event.target.value)} />}
           </Field>
           <div className="atlas-row"><button type="submit" className="atlas-action" disabled={note.trim().length < SHORTEST_NOTE || save.isPending}>{t("记录意见")}</button></div>
@@ -52,6 +57,7 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
         </form>
       </div>
     </details>
+    </>
   );
 }
 

@@ -159,8 +159,25 @@ test("an opinion can only approve a factor that was measured", async () => {
   fireEvent.change(within(panel).getByRole("textbox", { name: "理由" }), { target: { value: "先看衰减" } });
   fireEvent.click(within(panel).getByRole("button", { name: "记录意见" }));
   await waitFor(() => expect(posted(fetchMock)).toEqual({ action: "revise", note: "先看衰减" }));
+  const says = "意见只存档，本身不改变因子的使用。因子要用于选股，须先通过登记过的收益检验：";
+  expect(panel).toHaveTextContent(says);
+  expect(within(panel).getByRole("link", { name: "看登记过的检验" })).toHaveAttribute("href", "/runs#questions");
+  expect(panel).not.toHaveTextContent("现在不能选");
   fireEvent.click(screen.getByRole("button", { name: /没有评估/ }));
   expect(within(await detail()).queryByRole("option", { name: "赞成使用" })).toBeNull();
+  expect(await detail()).toHaveTextContent(`现在不能选“赞成使用”：这个因子没有读数。${says}`);
+});
+
+test("an approval from before stands with the remark that its reading is no ground any more; other opinions need none", async () => {
+  const reviews = [{ id: "r1", action: "approve" as const, note: "IC 稳定", createdAt: "2026-12-01T00:00:00+00:00" }, { id: "r2", action: "reject" as const, note: "太拥挤", createdAt: "2026-12-02T00:00:00+00:00" }];
+  const remark = "这个因子现在没有可以引用的读数，这条赞成没有依据。";
+  open({ library: MIXED, path: `/factors?factor=${VOID.name}`, reviews });
+  const [approved, rejected] = [(await screen.findByText("IC 稳定")).closest("li"), screen.getByText("太拥挤").closest("li")];
+  expect(approved).toHaveTextContent(remark);
+  expect(rejected).not.toHaveTextContent(remark);
+  cleanup();
+  open({ reviews });
+  expect((await screen.findByText("IC 稳定")).closest("li")).not.toHaveTextContent(remark);
 });
 
 test("the language model and the network need separate consent, and trials are counted", async () => {
@@ -243,6 +260,7 @@ test.each([[VOID, "读数作废", "作废，等重新评估", 2], [DOUBTFUL, "�
     expect(panel.querySelectorAll('[data-withdrawn="true"] :is(.atlas-figure, [data-figure="true"])')).toHaveLength(struck);
     const answers = (): string[] => within(screen.getByRole("combobox", { name: "意见", hidden: true })).getAllByRole("option", { hidden: true }).map((option) => option.textContent ?? "");
     expect(answers()).toEqual(["要修改", "反对使用", "建议停用"]);
+    expect(panel).toHaveTextContent(`现在不能选“赞成使用”：这个因子的${label}，不能引用。`);
     fireEvent.click(screen.getByRole("button", { name: /读数可用/ }));
     fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
     expect(await detail()).toHaveTextContent("之后 5 日的收益名次平均越靠前");
