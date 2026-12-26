@@ -330,7 +330,7 @@
       "kind": "edge",
       "question": "因子研究第二轮：再加上三个公司财报数字，选股能不能多赚？",
       "status": "running",
-      "result": "正在运行。设计和程序在第一轮出结果之前就写定了；第一轮的结论是“有效”，所以跑事先写好的那一种设计：第一轮的主模型，再加上盈利收益率、净资产收益率和资产收益率变化三项。裁决写入台账之前，谁也不看中间结果。用的是同样的年份，所以即使再次“有效”，也不是独立的证实。",
+      "result": "计算已经结束，裁决已写入台账。独立的统计审计正在用另写的程序重算，核对之后公布数字。用的是同样的年份，所以即使再次“有效”，也不是独立的证实。",
       "registration": "docs/research/preregistrations/ALPHA_C34_preregistration.md",
       "expected": "2026-12-27"
     },
@@ -338,10 +338,10 @@
       "id": "ALPHA_C35",
       "kind": "edge",
       "question": "因子研究：信号出来的第二天上午就成交，而不是等到收盘，能不能多赚？",
-      "status": "preparing",
-      "result": "时段（10:00 到 11:00）、数据的合格标准，以及每种结论之后跑不跑，都在因子研究第一轮出结果之前写定。时段只按成交量和买卖价差选。还没有算过任何收益。",
-      "registration": null,
-      "source": "docs/research/preregistrations/ALPHA_C35_preregistration.md"
+      "status": "running",
+      "result": "正在运行第一个问题：第一轮的同一份名单，改在信号次日上午 10:00 到 11:00 成交，比次日收盘成交多赚多少。时段、数据的合格标准，以及每种结论之后跑不跑第二个问题，都在第一轮出结果之前写定；时段只按成交量和买卖价差选。",
+      "registration": "docs/research/preregistrations/ALPHA_C35_preregistration.md",
+      "expected": "2026-12-27"
     },
     {
       "id": "ALPHA_C36",
