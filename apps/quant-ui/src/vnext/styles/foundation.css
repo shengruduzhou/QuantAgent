@@ -64,6 +64,7 @@
 
 .vnext-shell .atlas-surface-body > * { min-width: 0; }
 .vnext-shell .atlas-surface-body > p { margin: 0; font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .atlas-surface-body > h3 { margin: var(--vnx-space-2) 0 0; color: var(--vnx-text-bright); font-size: var(--vnx-text-body); font-weight: 600; }
 
 /* --------------------------------------------------------------- figures */
 

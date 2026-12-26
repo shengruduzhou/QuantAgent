@@ -11,6 +11,7 @@ import { useApi } from "../hooks/useApi";
 import { formatNumber, formatPercent } from "../utils/format";
 import { GoalInterval, points as signed } from "../vnext/dashboard/GoalInterval";
 import { StateIcon } from "../vnext/operations/StateIcon";
+import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
 import { ResultTable, useSubject } from "../vnext/research/ResultTable";
@@ -152,6 +153,7 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
                 : <StateView state="error" title={t("读不到净值")} detail={equity.error?.message ?? t("净值文件是空的。")} />}
         </div>
       </section>
+      <AgainstIndexes run={run} />
       <Basis run={run} />
       {run.capabilities.trades ? <BacktestOrders key={run.id} backtestId={run.id} /> : null}
     </>

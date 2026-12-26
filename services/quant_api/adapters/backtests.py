@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 
 from services.quant_api.adapters.securities import SecurityDirectory
-from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered, standing
+from services.quant_api.adapters.standing import described_beside_indexes, preregistered_verdict, quarantine_overlap, registered, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     page_slice,
@@ -198,6 +198,7 @@ class BacktestAdapter:
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
         asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
+        beside = None if reference or verdict is None else described_beside_indexes(verdict["path"].parent, directory.parent.name)
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
         # A verdict and the books it judged stand or fall together: one changed file, or a verdict better than a failure without its
@@ -245,6 +246,7 @@ class BacktestAdapter:
                 changed=altered,
             ),
             "preregistration": verdict,
+            "againstIndexes": beside,
         }
 
     def equity(self, backtest_id: str) -> list[dict[str, Any]]:
