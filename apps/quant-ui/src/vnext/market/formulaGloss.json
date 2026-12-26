@@ -98,11 +98,11 @@
    "side": "sell"
   },
   "回测买点": {
-   "en": "buy signal (formula's own position)",
+   "en": "buy point (the formula's own)",
    "side": "buy"
   },
   "回测卖点": {
-   "en": "sell signal (formula's own position)",
+   "en": "sell point (the formula's own)",
    "side": "sell"
   },
   "回踩加仓点": {
@@ -270,10 +270,10 @@
    "en": "volume score"
   },
   "回测量买": {
-   "en": "volume buy (formula's own position)"
+   "en": "volume buy (the formula's own)"
   },
   "回测量卖": {
-   "en": "volume sell (formula's own position)"
+   "en": "volume sell (the formula's own)"
   },
   "MAVOL1": {
    "en": "volume average 1 x 1.2"

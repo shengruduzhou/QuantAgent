@@ -21,7 +21,7 @@ from services.quant_api.services.stock_history import History, StockHistories
 #: What the numbers of these two are: an estimate from daily bars, whatever their names say.
 ESTIMATES = frozenset({"主力资金流入", "主力吸筹"})
 ESTIMATE = "由日K线的价和量估算的 0–100 指数，不是真实的资金流"
-NO_BACKTEST = "名字里带“回测”的是公式自己的输出（它记着自己的持仓）：这里没有运行过任何回测"
+NO_BACKTEST = "名字里带“回测”的是公式自己的标记，不是回测结果：这里没有运行过任何回测"
 
 FOLDER = "metric"
 #: Tables of index levels: the newest complete folder of a last session (a letter after it: a later build), else the first one.

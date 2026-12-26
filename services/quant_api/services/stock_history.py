@@ -37,6 +37,8 @@ PRICES = ["open", "high", "low", "close"]
 COLUMNS = ["trade_date", *PRICES, "volume", "amount"]
 #: A day whose amount over volume lies this far outside the day's prices has a wrong volume.
 VWAP_ROOM = 0.1
+#: Days set aside that a note names; the newest ones when there are more.
+NAMED_DAYS = 3
 KEPT = 64
 
 
@@ -104,19 +106,19 @@ class StockHistories:
 
     def _closing(self, day: str) -> tuple[pd.DataFrame, pd.Series, frozenset[str], frozenset[str], frozenset[str]] | None:
         """One session's snapshot: the stocks that traded with prices that hold together, the exchange's previous close
-        of every stock, the stocks its evidence names, those whose traded record contradicts itself, and those marked
-        as doubtful."""
+        of every stock, the stocks its evidence marks as halted, those whose traded record contradicts itself, and those
+        marked as doubtful."""
         folder = self.root / SNAPSHOTS / day
 
         def read(manifest: Path):
             bars = read_published(manifest, folder / "daily_bars.parquet", ["symbol", *COLUMNS[1:], "quality_status"])
-            said = read_published(manifest, folder / "security_evidence.parquet", ["symbol", "prev_close"])
+            said = read_published(manifest, folder / "security_evidence.parquet", ["symbol", "prev_close", "trading_status"])
             if bars is None or said is None:
                 return None
             traded = bars[(bars["close"] > 0) & (bars["volume"] > 0)].set_index("symbol")
             low, high = traded["low"] - HALF_TICK, traded["high"] + HALF_TICK
             holds = (traded["low"] > 0) & traded["open"].between(low, high) & traded["close"].between(low, high)
-            return (traded[holds], said.set_index("symbol")["prev_close"].dropna(), frozenset(said["symbol"]),
+            return (traded[holds], said.set_index("symbol")["prev_close"].dropna(), frozenset(said.loc[said["trading_status"] == "HALTED", "symbol"]),
                     frozenset(traded.index[~holds]), frozenset(traded.index[holds & (traded["quality_status"] != "OK")]))
 
         return self._once(folder / "manifest.json", read)
@@ -152,16 +154,16 @@ class StockHistories:
 
     def _extended(self, symbol: str, rows: pd.DataFrame, end: str, days: list[str]) -> tuple[pd.DataFrame, dict[str, float], set[str], tuple[str, ...], list[str]]:
         """The panel's rows and after them a snapshot a session; where both have a day, they must agree to the cent.
-        Also the exchange's previous close of every captured session, the sessions that are accounted for (the evidence
-        names the stock, and it did not trade or its bar is here), the days drawn from a doubtful record, and what is
-        to be said."""
+        Also the exchange's previous close of every captured session, the sessions that are accounted for (its bar is
+        here, or without one the evidence says it was halted), the days drawn from a doubtful record, and what is to be
+        said."""
         added, said, differ, one_sided, unreadable, broken, doubtful, covered = [], {}, [], [], [], [], [], set()
         held = rows.set_index(rows["trade_date"].dt.strftime("%Y-%m-%d"))
         for day in reversed(days):  # the oldest first
             if (closing := self._closing(day)) is None:
                 unreadable.append(day)
                 continue
-            bars, previous, named, contradicts, marked = closing
+            bars, previous, halted, contradicts, marked = closing
             if symbol in previous.index:
                 said[day] = float(previous[symbol])
             here = bars.loc[symbol] if symbol in bars.index else None
@@ -175,8 +177,9 @@ class StockHistories:
                 one_sided.append(day)
             elif here is not None and any(abs(float(here[name]) - float(held.loc[day, name])) >= 0.005 for name in PRICES):
                 differ.append(day)
-            traded = here is not None or symbol in contradicts
-            if symbol in named and (not traded or day in held.index or (day > end and here is not None)):
+            drawn = day in held.index or (day > end and here is not None)
+            # a bar the capture refused is no halt: that day's own change would be taken for an ex-date
+            if drawn or (symbol in halted and here is None and symbol not in contradicts):
                 covered.add(day)
         notes = [f"{day} 的收盘快照与清单不符，没有用它" for day in unreadable]
         notes += [f"{day} 的收盘快照里这只股票的价格自相矛盾，没有用它" for day in broken]
@@ -197,9 +200,11 @@ class StockHistories:
             notes.append("续接日线与认证面板对不上，认证面板之后的部分没有接上")
         if count := manifest.get("unexplained_sessions_by_name", {}).get(symbol):
             notes.append(f"有 {count} 个交易日缺记录，原因不明")
-        quarantined = self._once(folder / "quarantine.parquet", lambda p: pd.read_parquet(p, columns=["symbol"])["symbol"].value_counts())
-        if quarantined is not None and (count := int(quarantined.get(symbol, 0))):
-            notes.append(f"有 {count} 天的记录自相矛盾，没有采用")
+        quarantined = self._once(folder / "quarantine.parquet", _quarantined)
+        if quarantined is not None and (days := quarantined.get(symbol)):
+            named = "、".join(days[-NAMED_DAYS:])
+            notes.append(f"有 {len(days)} 天的记录自相矛盾，没有采用（{named}）" if len(days) <= NAMED_DAYS else
+                         f"有 {len(days)} 天的记录自相矛盾，没有采用（最近的是 {named}）")
         return notes
 
     def _factors(self, symbol: str, rows: pd.DataFrame) -> tuple[pd.DataFrame | None, str | None]:
@@ -304,6 +309,12 @@ class StockHistories:
                 if abs(step_on(row.ex_date) - row.step_ours) < 1e-6:  # a later table may have put it right
                     notes.append(f"{row.ex_date:%Y-%m-%d} 除权：复权因子与交易所的除权参考价相差 {row.step_ours / row.step_notice - 1:.2%}")
         return notes
+
+
+def _quarantined(path: Path) -> dict[str, list[str]]:
+    """The days of each stock that the panel set aside."""
+    table = pd.read_parquet(path, columns=["symbol", "trade_date"]).sort_values("trade_date")
+    return table.assign(day=pd.to_datetime(table["trade_date"]).dt.strftime("%Y-%m-%d")).groupby("symbol")["day"].agg(list).to_dict()
 
 
 def _volume_by_value(rows: pd.DataFrame) -> tuple[pd.DataFrame, int]:
