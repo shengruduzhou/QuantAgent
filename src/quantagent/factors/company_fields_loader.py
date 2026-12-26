@@ -12,8 +12,8 @@ from quantagent.data.manifest import hash_file
 from quantagent.factors.company_fields import COLUMNS, arrays
 from quantagent.factors.fields import PANELS
 
-FOLDER = "u0/fundamentals/daily_v2"              # under runtime/data
-SHA256 = "ea056b8500f6e503c39f9b667b6f8f9258a072c0f875babd18f2c6861db236c4"      # of company_fields.parquet
+FOLDER = "u0/fundamentals/daily_v3"              # under runtime/data
+SHA256 = "0" * 64                                # of company_fields.parquet; set when the table was built
 
 
 def load(data: Path, symbols: pd.Index, sessions: pd.DatetimeIndex, asked: np.ndarray, panels: Mapping[str, str],

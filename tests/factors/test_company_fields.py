@@ -144,7 +144,7 @@ def test_a_quarter_in_which_the_assets_double_or_halve_has_no_return_on_capital(
     assert np.isclose(first / 1300, times)
     table = C.build(close, shares, reports, readings)
     row = _row(table, "2017-05-02")
-    assert np.isnan(row["roe_q"]) == np.isnan(row["roa_change_4q"]) == blank and row["earnings_yield_q"] > 0
+    assert [bool(np.isnan(row[name])) for name in ITEMS] == [blank] * 3
     assert _row(table, "2017-08-30")[list(ITEMS)].notna().all() and _row(table, "2017-05-02", "600002.SH")[list(ITEMS)].notna().all()
 
 
@@ -152,7 +152,7 @@ def test_the_change_of_return_also_needs_a_whole_quarter_a_year_ago():
     close, shares, reports, readings = _world()
     readings["total_assets"] = readings["total_assets"].mask(readings["report_period"].le("2015-12-31"), 100.0)     # 2016-03-31 is ten times it
     table = C.build(close, shares, reports, readings)
-    assert np.isfinite(_row(table, "2017-05-02")["roe_q"]) and np.isnan(_row(table, "2017-05-02")["roa_change_4q"])
+    assert np.isfinite(_row(table, "2017-05-02")[["earnings_yield_q", "roe_q"]].astype(float)).all() and np.isnan(_row(table, "2017-05-02")["roa_change_4q"])
     assert np.isnan(_row(table, "2016-04-29")["roe_q"]) and np.isfinite(_row(table, "2017-08-30")["roa_change_4q"])
     unread = readings.assign(total_assets=np.nan)
     assert np.isfinite(_row(C.build(close, shares, reports, unread), "2017-05-02")["roe_q"])                       # not known is no change
@@ -314,6 +314,44 @@ def test_the_changes_are_counted_by_their_cause():
     assert found["cells_blanked"]["roe_q"]["asset_jump"] == 0
 
 
+def _mended():
+    """The equity of 000001.SZ at 2017-03-31 with the cents that its filing prints on the next line."""
+    return pd.DataFrame([{"announcementId": "000001.SZ5", "field": "equity_parent", "printed": 140.0, "value": 140.82, "how": "after the dot"},
+                         {"announcementId": "600002.SH5", "field": "equity_parent", "printed": 280.0, "value": None, "how": "left"}])
+
+
+def test_the_rest_of_a_figure_replaces_exactly_the_figure_it_was_read_from():
+    readings = _world()[3]
+    found = G.with_rests(readings, _mended())
+    changed = found["equity_parent"].ne(readings["equity_parent"])
+    assert found.loc[changed, "announcementId"].tolist() == ["000001.SZ5"] and found.loc[changed, "equity_parent"].tolist() == [140.82]
+    assert found.drop(columns="equity_parent").equals(readings.drop(columns="equity_parent"))
+    for wrong in (_mended().assign(printed=141.0), pd.concat([_mended()] * 2), _mended().assign(announcementId="x")):
+        with pytest.raises(ValueError, match="rests"):
+            G.with_rests(readings, wrong)
+
+
+def test_only_the_two_corrections_may_separate_the_table_from_the_one_before():
+    close, shares, reports, readings = _world()
+    change = readings["report_period"].ge("2017-03-31") & readings["symbol"].eq("600002.SH")
+    readings["total_assets"] = readings["total_assets"].mask(change, readings["total_assets"] * 2)
+    mended = G.with_rests(readings, _mended())
+    new, plain = (C.build(close, shares, reports, r) for r in (mended, readings))
+    items = C.registered_items(C.market_values(close, shares), reports, readings)
+    jump = new["symbol"].eq("600002.SH") & new["report_period"].eq("2017-03-31") & new[C.OVERDUE].eq(0)
+    before = plain.assign(earnings_yield_q=plain["earnings_yield_q"].mask(jump, items["earnings_yield_q"]))     # as daily_v2: two items blank
+    found = G.gate_previous(new, before, mended, _mended(), {"earnings_yield_q"})
+    cells = int((new["symbol"].eq("000001.SZ") & new["report_period"].eq("2017-06-30") & new[C.OVERDUE].eq(0)).sum())
+    assert found["passed"] and found["cells"]["roe_q"] == {"decimals": cells, "third item": 0, "unexplained": 0, "largest_relative_change": pytest.approx(0.82 / 140.82)}
+    assert found["cells"]["earnings_yield_q"]["third item"] == jump.sum() > 0 and found["cells"]["earnings_yield_q"]["unexplained"] == 0
+    assert found["cells"]["roa_change_4q"]["decimals"] == 0 and found["other_columns"] == 0
+    for column, by in (("roe_q", 1.0001), ("roa_change_4q", np.nan), (C.AGE, 2.0)):
+        other = new.assign(**{column: new[column].mask(new["trade_date"].eq("2017-05-15"), new[column] * by)})
+        assert not G.gate_previous(other, before, mended, _mended(), {"earnings_yield_q"})["passed"]
+    far = new.assign(roe_q=new["roe_q"].mask(new["symbol"].eq("000001.SZ") & new["report_period"].eq("2017-06-30"), 5.0))
+    assert not G.gate_previous(far, before, mended, _mended(), {"earnings_yield_q"})["passed"]        # cents do not move an item that far
+
+
 def test_the_largest_cells_come_with_their_readings():
     readings = _world()[3]
     top = G.described(C.build(*_world()), readings)["roe_q"]["largest"][0]
@@ -335,24 +373,38 @@ def _sheet(monkeypatch, rows=3):
 def test_the_sheet_holds_distant_readings_that_nobody_has_read(monkeypatch):
     draw = _sheet(monkeypatch)
     sheet, candidates = draw()
-    assert candidates == 14 and len(sheet) == 3 and set(sheet["item"]) == {"net_profit_parent"} and draw()[0].equals(sheet)
-    assert sheet[G.ANSWERS].eq("").all(axis=None) and draw(sheet["row_id"])[1] == 11 and not set(draw(sheet["row_id"])[0]["row_id"]) & set(sheet["row_id"])
+    assert candidates == 14 and len(sheet) == 6 and set(sheet["item"]) == {"net_profit_parent"} and draw()[0].equals(sheet)
+    assert sheet["row_id"].is_unique and sheet.groupby("draw").size().to_dict() == {33: 3, 34: 3}
+    assert sheet[G.ANSWERS].eq("").all(axis=None) and draw(sheet["row_id"])[1] == 8 and not set(draw(sheet["row_id"])[0]["row_id"]) & set(sheet["row_id"])
+    monkeypatch.setattr(G, "SHEET_SEEDS", (33,))
+    assert set(draw()[0]["row_id"]) == set(sheet.loc[sheet["draw"].eq(33), "row_id"])                # a second draw leaves the first as it was
 
 
-def test_the_readings_pass_only_when_another_person_read_them_all(monkeypatch):
+def test_the_readings_pass_only_when_two_other_people_read_them_all_and_agree(monkeypatch):
     sheet = _sheet(monkeypatch)()[0]
     full = sheet.assign(filing_value=sheet["our_value"].astype(str))
-    assert G.gate_readings(sheet, full, "reader", "builder")["status"] == "PASS"
-    for part in (full.iloc[1:], sheet, full.assign(filing_value=[*full["filing_value"][:2], "illegible"])):
-        assert G.gate_readings(sheet, part, "reader", "builder")["status"] == "PARTLY READ"
-    wrong = G.gate_readings(sheet, full.assign(filing_value=[*full["filing_value"][:2], "7000"]), "reader", "builder")
-    assert wrong["status"] == "FAIL" and len(wrong["wrong"]) == 1
-    for reader in ("", " ", "builder"):
-        with pytest.raises(ValueError, match="reader"):
-            G.gate_readings(sheet, full, reader, "builder")
-    for other in (pd.concat([full, full.head(1)]), full.assign(row_id=["x", *full["row_id"][1:]])):
+    last = [*full["filing_value"][:-1]]
+
+    def gate(one, two, names=("a", "b")):
+        return G.gate_readings(sheet, dict(zip(names, (one, two))), "builder")
+
+    assert gate(full, full)["status"] == "PASS"
+    for part in (full.iloc[1:], sheet, full.assign(filing_value=[*last, "illegible"])):
+        assert gate(part, full)["status"] == gate(full, part)["status"] == "PARTLY READ"
+    other = full.assign(filing_value=[*last, "7000"])
+    for one, two, wrong, apart in ((other, full, 1, 1), (full, other, 1, 1), (other, other, 1, 0)):
+        found = gate(one, two)
+        assert found["status"] == "FAIL" and len(found["unlike_the_table"]) == wrong and len(found["readers_differ"]) == apart
+    near = full.assign(filing_value=(full["our_value"] + 0.4).astype(str)), full.assign(filing_value=(full["our_value"] - 0.4).astype(str))
+    assert gate(*near)["status"] == "FAIL" and gate(*near)["unlike_the_table"] == [] and gate(near[0], full)["status"] == "PASS"
+    for names in (("", "b"), ("a", " "), ("a", "builder"), ("a", " a ")):
+        with pytest.raises(ValueError, match="two readers"):
+            gate(full, full, names)
+    with pytest.raises(ValueError, match="two readers"):
+        G.gate_readings(sheet, {"a": full}, "builder")
+    for bad in (pd.concat([full, full.head(1)]), full.assign(row_id=["x", *full["row_id"][1:]])):
         with pytest.raises(ValueError, match="not those of the sheet"):
-            G.gate_readings(sheet, other, "reader", "builder")
+            gate(full, bad)
 
 
 # -- the loader ----------------------------------------------------------------------
@@ -423,7 +475,7 @@ def command(tmp_path, monkeypatch):
     """``daily`` on small files; only the coverage gate is replaced, because its markets are whole panels."""
     close, shares, reports, readings = _world()
     data, root = tmp_path / "data/u0", tmp_path / "data/u0/fundamentals"
-    readings = readings.assign(report_type="q1", document_url="u")
+    readings = readings.assign(report_type="q1", document_url="u", retrieved_at="r")
     added = readings["report_period"].eq("2016-06-30") & readings["symbol"].eq("000001.SZ")
     keys = C.market_values(close, shares)
     monthly = C.registered_items(keys, reports[~added], readings[~added])
@@ -431,7 +483,8 @@ def command(tmp_path, monkeypatch):
     files = {f"{script.VERSION}/periodic_reports": reports[~added], f"{script.VERSION}/first_reported_values": readings[~added],
              f"{script.VERSION}/{script.PANEL}": monthly[monthly["trade_date"].eq("2017-05-31")], f"{script.VERSION}/vendor_income_latest_vintage": vendor,
              f"{script.VERSION}/vendor_balance_latest_vintage": vendor, f"{script.ADDENDUM}/periodic_reports": reports[added],
-             f"{script.ADDENDUM}/first_reported_values": readings[added], "../pit/share_capital/share_capital": shares,
+             f"{script.ADDENDUM}/first_reported_values": readings[added], f"{script.RESTS}/figures": _mended(),
+             f"{script.PREVIOUS}/company_fields": C.build(close, shares, reports, readings), "../pit/share_capital/share_capital": shares,
              "../pit/industry_sw/industry_sw": shares, "../security_master": pd.DataFrame({"symbol": ["000001.SZ", "600002.SH"], "name": "n"}),
              **{f"../../{p[:-8]}": shares for p in {*PANELS.values(), script.fund_c33.MAIN.panel, script.fund_c33.EARLY.panel}},
              f"../../{script.STUDY_PANEL[:-8]}": close.assign(mask_is_suspended="FALSE", mask_is_st="FALSE", mask_seasoning="FALSE", buy_excluded=False)}
@@ -454,14 +507,17 @@ def command(tmp_path, monkeypatch):
 def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_path):
     script.cmd_daily(command.args)
     table = pd.read_parquet(command.out / "company_fields.parquet")
-    pd.testing.assert_frame_equal(table, C.build(*_world()))                              # with the report of the addendum
+    close, shares, reports, readings = _world()
+    pd.testing.assert_frame_equal(table, C.build(close, shares, reports, G.with_rests(readings, _mended())))        # the addendum and the rests of figures
+    assert _row(table, "2017-08-30")["roe_q"] == 25 / 140.82
     manifest = json.loads((command.out / "company_fields.manifest.json").read_text())
     assert manifest["pit_violation_count"] == 0 and manifest["extra"]["G5"]["status"] == "PARTLY READ" and manifest["extra"]["commit"] == "c"
     assert manifest["extra"]["changes_against_daily_v1"]["addendum"][str(2016)] > 0
     sheet = pd.read_csv(command.out / "reading/sheet.csv", dtype=str, keep_default_na=False)
     assert len(sheet) == 14 and all(Path(p).read_text() == "text" for p in sheet["filing_text"]) and not list(command.out.glob(".*"))
-    command.args.reader, command.args.answers = "someone else", tmp_path / "answers.csv"
-    sheet.assign(filing_value=sheet["our_value"]).to_csv(command.args.answers, index=False)
+    command.args.reader, command.args.answers = ["one", "two"], [tmp_path / "one.csv", tmp_path / "two.csv"]
+    for path in command.args.answers:
+        sheet.assign(filing_value=sheet["our_value"]).to_csv(path, index=False)
     script.cmd_daily_read(command.args)
     said = json.loads((command.out / "g5_reading.json").read_text())
     assert said["status"] == "PASS" and said["table_sha256"] == next(iter(manifest["content_hashes"].values()))
@@ -470,7 +526,7 @@ def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_pa
             again(command.args)
 
 
-@pytest.mark.parametrize("gate", ["gate_monthly", "gate_cuts", "gate_coverage", "gate_changes", "early_cells"])
+@pytest.mark.parametrize("gate", ["gate_monthly", "gate_cuts", "gate_coverage", "gate_changes", "gate_previous", "early_cells"])
 def test_a_failed_gate_writes_nothing(command, monkeypatch, gate):
     monkeypatch.setattr(script.checks, gate, lambda *a, **k: {"passed": False} if gate != "early_cells" else {"roe_q": 1})
     with pytest.raises(SystemExit, match="failed; nothing was written"):
@@ -503,6 +559,19 @@ def test_changed_files_or_a_package_from_elsewhere_build_nothing(monkeypatch, tm
     monkeypatch.setattr(script.quantagent, "__file__", str(tmp_path / "quantagent/__init__.py"))
     with pytest.raises(SystemExit, match="was imported from"):
         script.code_state()
+
+
+def test_the_command_that_joins_broken_figures_writes_what_it_found_and_what_it_left(command, monkeypatch, tmp_path):
+    text = {"000001.SZ5": ("equity_parent", 140.0, 140.82), "600002.SH5": ("equity_parent", 280.0, None), "000001.SZ3": ("total_assets", 99.0, 99.5)}
+    monkeypatch.setattr(script, "RESTS", "rests_test")
+    monkeypatch.setattr(script, "read_rests", lambda store, kinds, workers: [
+        (a, {f: {"printed": old, "value": new, "how": "h"}}) for a, (f, old, new) in text.items() if a in kinds])
+    command.args.workers = 1
+    script.cmd_rests(command.args)
+    found = pd.read_parquet(command.args.root / "rests_test/figures.parquet")
+    assert found[["announcementId", "field", "printed"]].values.tolist() == [["000001.SZ5", "equity_parent", 140.0], ["600002.SH5", "equity_parent", 280.0]]
+    assert found["value"].tolist()[0] == 140.82 and np.isnan(found["value"].iloc[1])      # the third reading is not the one in the table: it was set by hand
+    assert {"source", "source_endpoint", "retrieved_at", "available_at", "quality_status"} <= set(found)
 
 
 def test_a_table_is_renamed_when_it_is_whole_and_its_manifest_comes_last(monkeypatch, tmp_path):

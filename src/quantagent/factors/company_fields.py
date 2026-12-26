@@ -5,7 +5,7 @@ day but no hour, so it counts from the first session after the day it was publis
 later than "known at 22:00" could claim. The market value is the raw close of the day x the total shares known that day.
 
 Two rules are added here: a company whose newest report is overdue has no items, and a quarter in which the company
-became another one has no return on capital. The gates are in ``research.company_fields_gates``.
+became another one has no items either. The gates are in ``research.company_fields_gates``.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ COLUMNS = ["symbol", "trade_date", "report_period", *UNITS]
 #: The annual report is due with the one of the first quarter
 DUE = (((4, 30), 0), ((8, 31), 1), ((10, 31), 2))
 #: total assets that at least double or halve within a quarter: mostly a backdoor listing, whose year to date less that of
-#: the shell is no quarter of either company, or an acquisition or a listing whose capital is not that of the profit
+#: the shell is no quarter of either company, but also an acquisition, or a listing that has just raised its capital
 ASSET_JUMP = 2.0
 
 
@@ -88,7 +88,7 @@ def not_one_quarter(table: pd.DataFrame, readings: pd.DataFrame) -> dict[str, np
     known, changed = table["report_period"].notna(), changed_companies(readings)
     quarter = quarter_number(table.loc[known, "report_period"]).reindex(table.index, fill_value=-9)
     now, year_ago = (pd.MultiIndex.from_arrays([table["symbol"], quarter - k]).isin(changed) for k in (0, 4))
-    return {"roe_q": now, "roa_change_4q": now | year_ago}
+    return {"earnings_yield_q": now, "roe_q": now, "roa_change_4q": now | year_ago}
 
 
 def with_rules(table: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:

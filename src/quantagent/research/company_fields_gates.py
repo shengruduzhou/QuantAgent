@@ -1,6 +1,6 @@
 """Gates of the daily table of the company items (``factors.company_fields``).
 
-Written, with their limits, cut-off days and seed, before the first full ``daily_v2`` was built. Each function returns
+Written, with their limits, cut-off days and seeds, before the first full table they judged was built. Each function returns
 ``{"passed": ..., ...}`` with what it measured. None of them sees a return or a later price.
 """
 from __future__ import annotations
@@ -22,7 +22,11 @@ CUTS = tuple(map(pd.Timestamp, ("2015-04-30", "2016-08-31", "2017-06-30", "2019-
 SAME = 1e-9                                      # G4: a profit that went through a multiplication and a division
 QUANTILES, EXTREMES = (0, 0.001, 0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999, 1), 20
 #: G5: a reading is distant from the vendor's present value when one is more than this many times the other, or the signs differ
-DISTANT, SHEET_ROWS, SHEET_SEED = 5.0, 60, 33
+DISTANT, SHEET_ROWS, SHEET_SEEDS = 5.0, 60, (33, 34)
+#: two printed figures are the same when they differ by no more yuan than this
+TOLERANCE = 0.5
+#: G6: the cents of a figure cannot move an item by more than this part of it
+REST_MOVES = 0.01
 ANSWERS = ANSWER_COLUMNS[1:]                     # what the reader fills in
 
 
@@ -135,18 +139,63 @@ def early_cells(table: pd.DataFrame, reports: pd.DataFrame, readings: pd.DataFra
     out = {"report_period": int((newest["report_period"].notna() & ~(newest["ann_date"] < newest["trade_date"])).sum())}
     out["after_the_last_day"] = int((table["trade_date"] > LAST_DAY).sum())
     day = readings.assign(quarter=quarter_number(readings["report_period"])).set_index(["symbol", "quarter"])
-    known = table["report_period"].notna()
-    quarter = quarter_number(table.loc[known, "report_period"])
     for name in ITEMS:
-        count, filled = 0, table.loc[known, name].notna()
-        for number in range(4):                  # first to fourth quarter have different legs
-            rows = quarter.index[filled & (quarter % 4 == number)]
-            for field, back in ((f, 4 * 9999 + number - q) for f, q in item_readings(4 * 9999 + number)[name]):
-                at = pd.MultiIndex.from_arrays([table.loc[rows, "symbol"], quarter[rows] - back])
-                published = day["ann_date"].where(day[field].notna()).reindex(at).to_numpy()
-                count += int((~(published < table.loc[rows, "trade_date"].to_numpy())).sum())
-        out[name] = count
+        out[name] = 0
+        for rows, field, at in _legs(table, name):
+            published = day["ann_date"].where(day[field].notna()).reindex(at).to_numpy()
+            out[name] += int((~(published < table.loc[rows, "trade_date"].to_numpy())).sum())
     return out
+
+
+def _legs(table: pd.DataFrame, name: str):
+    """(rows, field, (symbol, quarter) of each) for every reading behind the filled cells of an item."""
+    known = table["report_period"].notna()
+    quarter, filled = quarter_number(table.loc[known, "report_period"]), table.loc[known, name].notna()
+    for number in range(4):                      # first to fourth quarter have different legs
+        rows, any_year = quarter.index[filled & (quarter % 4 == number)], 4 * 9999 + number
+        for field, q in item_readings(any_year)[name]:
+            yield rows, field, pd.MultiIndex.from_arrays([table.loc[rows, "symbol"], quarter[rows] - (any_year - q)])
+
+
+def with_rests(readings: pd.DataFrame, rests: pd.DataFrame) -> pd.DataFrame:
+    """The readings with the figures that ``broken_figures`` completed; each must replace exactly the figure it was read from."""
+    out, place = readings.copy(), pd.Index(readings["announcementId"].astype(str))
+    if rests.duplicated(["announcementId", "field"]).any() or not place.is_unique:
+        raise ValueError("two rests of figures for one reading")
+    for field, r in rests[rests["value"].notna()].groupby("field"):
+        row = place.get_indexer(r["announcementId"].astype(str))
+        if (row < 0).any() or (readings[field].to_numpy()[row] != r["printed"].to_numpy()).any():
+            raise ValueError("rests of figures that are not those of the readings")
+        values = readings[field].to_numpy(copy=True)
+        values[row] = r["value"].to_numpy()
+        out[field] = values
+    return out
+
+
+def gate_previous(table: pd.DataFrame, previous: pd.DataFrame, readings: pd.DataFrame, rests: pd.DataFrame, now_blank: set[str]) -> dict:
+    """G6: a cell differs from the table before only because a figure behind it got its cents, or because the item is one of
+    ``now_blank`` and its quarter mixes two companies."""
+    if not (table["symbol"].equals(previous["symbol"]) and table["trade_date"].equals(previous["trade_date"])):
+        return {"passed": False, "reason": "other rows"}
+    place = readings.assign(id=readings["announcementId"].astype(str), quarter=quarter_number(readings["report_period"])).set_index("id")[["symbol", "quarter"]]
+    mended = {field: pd.MultiIndex.from_frame(place.loc[r["announcementId"].astype(str)]) for field, r in rests[rests["value"].notna()].groupby("field")}
+    masks, late, cells = not_one_quarter(table, readings), table[OVERDUE].eq(1).to_numpy(), {}
+    for name in ITEMS:
+        new, old = table[name].to_numpy(), previous[name].to_numpy()
+        differs = (new != old) & ~(np.isnan(new) & np.isnan(old))
+        third = differs & np.isnan(new) & masks[name] & ~late & (name in now_blank)
+        touched = np.zeros(len(table), dtype=bool)
+        for rows, field, at in _legs(table, name):
+            if field in mended:
+                touched[rows] |= at.isin(mended[field])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            moved = np.abs(new / old - 1)
+        cents = differs & touched & (moved <= REST_MOVES)
+        cells[name] = {"decimals": int(cents.sum()), "third item": int(third.sum()), "unexplained": int((differs & ~third & ~cents).sum()),
+                       "largest_relative_change": float(moved[cents].max()) if cents.any() else 0.0}
+    others = [c for c in table if c not in ITEMS]
+    other = sum(int((~(table[c].eq(previous[c]) | table[c].isna() & previous[c].isna())).sum()) for c in others)
+    return {"passed": other == 0 and all(c["unexplained"] == 0 for c in cells.values()), "cells": cells, "other_columns": other}
 
 
 def changes_by_rule(old: pd.DataFrame, new: pd.DataFrame, readings: pd.DataFrame) -> dict:
@@ -160,11 +209,12 @@ def changes_by_rule(old: pd.DataFrame, new: pd.DataFrame, readings: pd.DataFrame
     late, held = overdue(new).eq(1), new[list(ITEMS)].notna()
     masks = not_one_quarter(new, readings)
     now = pd.Series(masks["roe_q"], new.index)
+    blank = pd.concat([pd.Series(masks[name], new.index) & held[name] for name in ITEMS], axis=1).any(axis=1)
     out = {"rows": by_year(pd.Series(True, new.index)), "addendum": by_year(changed.any(axis=1)),
            "overdue": by_year(late), "overdue_blanked": by_year(late & held.any(axis=1)),
-           "asset_jump_blanked": by_year(~late & (now & held["roe_q"] | masks["roa_change_4q"] & held["roa_change_4q"])),
+           "asset_jump_blanked": by_year(~late & blank),
            "of_them_only_the_quarter_a_year_ago": by_year(~late & ~now & masks["roa_change_4q"] & held["roa_change_4q"])}
-    return out | {"cells_blanked": {name: {"overdue": int((late & held[name]).sum()), "asset_jump": int((~late & masks[name] & held[name]).sum()) if name in masks else 0}
+    return out | {"cells_blanked": {name: {"overdue": int((late & held[name]).sum()), "asset_jump": int((~late & masks[name] & held[name]).sum())}
                                     for name in ITEMS}}
 
 
@@ -187,28 +237,38 @@ def described(table: pd.DataFrame, readings: pd.DataFrame) -> dict:
 
 
 def reading_sheet(readings: pd.DataFrame, income: pd.DataFrame, balance: pd.DataFrame, already_read: set[str]) -> tuple[pd.DataFrame, int]:
-    """(60 rows drawn with a fixed seed, how many they were drawn from): readings distant from the vendor's value that nobody
-    has compared with the filing. The empty columns are the reader's."""
+    """(60 rows for each fixed seed, how many there were to draw from): readings distant from the vendor's value that nobody had
+    compared with the filing before the first draw. A later draw takes none of the rows of an earlier one. The empty columns are the reader's."""
     table = readings_table(readings, income, balance)
     far = table[_far(table["value"], table["vendor_value"], DISTANT) & ~table["row_id"].isin(already_read)]
-    sheet = draw(far, SHEET_ROWS, SHEET_SEED).rename(columns={"field": "item", "value": "our_value"}).sort_values(["symbol", "report_period", "item"])
-    columns = ["row_id", "symbol", "report_period", "report_type", "item", "our_value", "vendor_value", "announcement_id", "document_url"]
+    parts: list[pd.DataFrame] = []
+    for seed in SHEET_SEEDS:
+        rest = far[~far["row_id"].isin([i for part in parts for i in part["row_id"]])]
+        parts.append(draw(rest, SHEET_ROWS, seed).assign(draw=seed))
+    sheet = pd.concat(parts).rename(columns={"field": "item", "value": "our_value"}).sort_values(["symbol", "report_period", "item"])
+    columns = ["row_id", "draw", "symbol", "report_period", "report_type", "item", "our_value", "vendor_value", "announcement_id", "document_url"]
     return sheet[columns].assign(**dict.fromkeys(ANSWERS, "")).reset_index(drop=True), len(far)
 
 
-def gate_readings(sheet: pd.DataFrame, answers: pd.DataFrame, reader: str, builder: str) -> dict:
-    """G5: somebody who did not build the table read every row of the sheet in the filing, and all are equal to a printed unit."""
-    if not reader.strip() or reader.strip() == builder.strip():
-        raise ValueError("the reader must be named, and must not be who built the table")
-    if answers["row_id"].duplicated().any() or set(answers["row_id"]) - set(sheet["row_id"]):
-        raise ValueError("the answers are not those of the sheet")
-    f = sheet[["row_id", "symbol", "report_period", "item", "our_value"]].merge(answers[["row_id", *ANSWERS]], how="left")
-    read = pd.to_numeric(f["filing_value"], errors="coerce")
-    wrong = f[read.notna() & ((read - f["our_value"].astype(float)).abs() > 0.5)]
-    status = "FAIL" if len(wrong) else "PARTLY READ" if read.isna().any() or f.empty else "PASS"
-    return {"status": status, "reader": reader, "builder": builder, "rows": len(f), "read": int(read.notna().sum()),
-            "wrong": wrong[["row_id", "symbol", "report_period", "item", "our_value", "filing_value"]].astype(str).to_dict("records")}
+def gate_readings(sheet: pd.DataFrame, answers: Mapping[str, pd.DataFrame], builder: str) -> dict:
+    """G5: two people who did not build the table read every row of the sheet in the filings, without each other's answers.
+    They must agree with each other, and each with the table, within ``TOLERANCE``."""
+    names = [name.strip() for name in answers]
+    if len(set(names)) != 2 or "" in names or builder.strip() in names:
+        raise ValueError("two readers must be named, and neither may be who built the table")
+    f = sheet[["row_id", "symbol", "report_period", "item", "our_value"]].astype({"our_value": float}).set_index("row_id")
+    for name, given in zip(names, answers.values()):
+        if given["row_id"].duplicated().any() or set(given["row_id"]) - set(f.index):
+            raise ValueError("the answers are not those of the sheet")
+        f[name] = pd.to_numeric(given.set_index("row_id")["filing_value"], errors="coerce").reindex(f.index)
+    one, two = (f[name] for name in names)
+    unlike = f[((one - f["our_value"]).abs() > TOLERANCE) | ((two - f["our_value"]).abs() > TOLERANCE)]
+    apart = f[(one - two).abs() > TOLERANCE]
+    whole = len(f) > 0 and one.notna().all() and two.notna().all()
+    return {"status": "FAIL" if len(unlike) or len(apart) else "PASS" if whole else "PARTLY READ", "readers": names, "builder": builder, "rows": len(f),
+            "tolerance_yuan": TOLERANCE, "read": {name: int(f[name].notna().sum()) for name in names},
+            **{key: g.reset_index().astype(str).to_dict("records") for key, g in (("unlike_the_table", unlike), ("readers_differ", apart))}}
 
 
 __all__ = ["ANSWERS", "CUTS", "changes_by_rule", "described", "differences", "early_cells", "gate_changes", "gate_coverage", "gate_cuts", "gate_monthly",
-           "gate_readings", "reading_sheet", "study_universe"]
+           "gate_previous", "gate_readings", "reading_sheet", "study_universe", "with_rests"]
