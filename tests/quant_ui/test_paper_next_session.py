@@ -1044,6 +1044,15 @@ def test_a_limit_is_held_against_the_price_an_ex_date_leaves(world, service):
     assert last(service)["state"] == "filled"
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_folder_named_later_counts_when_two_tables_were_read_at_the_same_moment(world, monkeypatch, backwards):
+    """The order in which the disk lists its folders decided it, and GitHub's lists them the other way round."""
+    world.tables(made=FRI, folder="pit_new", records={(A, MON): (0.0, 0.0, 0.4)})
+    listed = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda path, pattern: iter(sorted(listed(path, pattern), reverse=backwards)))
+    assert world.market().announced(A, MON)[0] == (0.0, 0.4)
+
+
 def test_the_costs_count_when_the_estimate_looks_at_the_cash(world):
     limits = RiskLimits(max_participation=1.0, max_single_name_weight=1.0, max_industry_weight=1.0, max_gross_exposure=1.0)
     with world.service(initial_cash=10_010.0, risk_limits=limits) as service:

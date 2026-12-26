@@ -363,16 +363,17 @@ class PaperMarket:
 
     def announced(self, symbol: str, session: str) -> tuple[tuple[float, float] | None, datetime | None]:
         """Cash and new shares per share announced for that ex-date (``rights_ratio`` is the 转增 column: free shares),
-        as the dividend page of this stock had it when it was last read, and when that was."""
+        as the dividend page of this stock had it when it was last read, and when that was; read at the same moment, the
+        folder named later counts."""
         record, read = None, None
         with self._lock:
-            for manifest in (self.root / "data/u0").glob("*/corporate_actions_manifest.json"):
+            for manifest in sorted((self.root / "data/u0").glob("*/corporate_actions_manifest.json")):
                 try:
                     pages = self._table(manifest.with_name("corporate_actions_ledger.csv"))
                     times = pd.to_datetime(pages.loc[pages["symbol"].eq(symbol) & pages["retry_class"].isin(["OK", "EMPTY"]), "recorded_at"])
                     said = json.loads(manifest.read_text(encoding="utf-8"))
                     times = times[times <= pd.Timestamp(said["generated"])]  # a run that goes on has not written its table
-                    if times.empty or (read is not None and times.max() <= read):
+                    if times.empty or (read is not None and times.max() < read):
                         continue
                     rows = self._table(manifest.with_name("corporate_actions.parquet")) if said["rows"] else pages[:0].assign(ex_date=None)
                 except (OSError, ValueError, KeyError, TypeError):
