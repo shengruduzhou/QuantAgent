@@ -103,6 +103,11 @@ function Name({ source, selected, pressed }: { source: DataSource; selected: str
   return <Link to={`/runtime?view=sources&source=${source.id}`} aria-current={source.id === selected || undefined} onClick={(event) => pressed(source.id, event.currentTarget)}>{source.label}</Link>;
 }
 
+function Next({ day }: { day: string | null }): JSX.Element {
+  if (day !== null && day > chinaToday()) return <span>{t("下一次 {0}", withWeekday(day))}</span>;
+  return <em>{day === null ? t("读不到交易日历，算不出下一次") : day === chinaToday() ? t("今天要做") : t("原定 {0}，还没做", day)}</em>;
+}
+
 /** What no job does: how often, when it was last done, when it is due, and the commands. */
 function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
   const work = sources.flatMap(({ id, label, byHand }) => (byHand ? [{ id, label, ...byHand }] : [])).sort((left, right) => (left.next ?? "").localeCompare(right.next ?? ""));
@@ -115,7 +120,7 @@ function ByHand({ sources }: { sources: DataSource[] }): JSX.Element | null {
           <details key={id} open={!index}>
             <summary>
               <strong>{label}</strong>
-              {next === null ? <em>{t("读不到交易日历，算不出下一次")}</em> : next <= chinaToday() ? <em>{t("现在要做")}</em> : <span>{t("下一次 {0}", withWeekday(next))}</span>}
+              <Next day={next} />
               <span>{done ? t("上一次 {0}", done) : t("还没有做过")}</span>
               <span>{often}{until ? <> <small>{t("最迟 {0}开盘前", withWeekday(until))}</small></> : null}</span>
             </summary>

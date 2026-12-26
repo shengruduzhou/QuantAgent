@@ -468,7 +468,7 @@ describe("sources", () => {
     const [panel, snapshots, ...others] = within(box).getAllByRole("group");
     expect(others).toEqual([]);
     // Due on the 26th, which is today in Beijing: it stands first and open.
-    expect(panel.querySelector("summary")).toHaveTextContent("之后的行情面板现在要做上一次 2026-12-26每月一次 最迟 2026-12-29（周二）开盘前");
+    expect(panel.querySelector("summary")).toHaveTextContent("之后的行情面板今天要做上一次 2026-12-26每月一次 最迟 2026-12-29（周二）开盘前");
     expect(snapshots.querySelector("summary")?.textContent).toBe("收盘快照下一次 2026-12-28（周一）上一次 2026-12-25每个交易日，北京时间 16:20 到 24 点");
     expect([panel, snapshots].map((group) => (group as HTMLDetailsElement).open)).toEqual([true, false]);
     expect(panel).toHaveTextContent("两步依次做。现在的数据到 2026-12-25。取日线。cd /srv/quant && python3 scripts/panel.py fetch复制接成一张表。cd /srv/quant && python3 scripts/panel.py assemble复制");
@@ -478,8 +478,11 @@ describe("sources", () => {
     expect(within(panel).getAllByRole("status")[0]).toBeEmptyDOMElement();
   });
 
-  test("a day that nobody can compute is not made up, and without work by hand there is no box", async () => {
+  test("work that is late says since when, a day that nobody can compute is not made up, and without work by hand there is no box", async () => {
     const sources = SOURCES.sources!;
+    await show("/runtime?view=sources", { ...SOURCES, sources: sources.map((source) => (source.byHand ? { ...source, byHand: { ...source.byHand, next: "2026-12-25", until: null } } : source)) });
+    expect(screen.getByRole("region", { name: "要你做的" })).toHaveTextContent("收盘快照原定 2026-12-25，还没做上一次 2026-12-25");
+    cleanup();
     await show("/runtime?view=sources", { ...SOURCES, sources: sources.map((source) => (source.byHand ? { ...source, byHand: { ...source.byHand, next: null, until: null, done: null, through: null } } : source)) });
     expect(screen.getByRole("region", { name: "要你做的" })).toHaveTextContent("收盘快照读不到交易日历，算不出下一次还没有做过");
     cleanup();
