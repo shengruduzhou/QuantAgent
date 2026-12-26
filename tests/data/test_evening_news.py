@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -16,7 +17,7 @@ from scripts import u0_evening_news as news
 
 DAY = pd.Timestamp("2016-03-01")
 DAYS = pd.DatetimeIndex([DAY])
-OLD = """<html><title>[视频]国务院公布《决定》</title><script>var fdate='{}';</script>
+OLD = """<html><title>[视频]国务院公布《决定》</title><script src="http://js.player.cntv.cn/creator.js"></script><script>var fdate='{}';</script>
 <div class="content_area" id="x"><p><strong>央视网消息</strong>(新闻联播)：国务院公布&ldquo;决定&rdquo;。</p>
 <p>　　自公布之日起施行。</p></div><div>其他</div></html>
 """
@@ -35,7 +36,10 @@ class Archive:
         self.pages, self.asked = pages, []
 
     def get(self, url, params=None, encoding=None):
-        url = f"{url}?{params['url']}" if params else url
+        if params:
+            of_a_day = re.search(r"/day/(\d{8})\.shtml$", params["url"])
+            assert (params["filter"], params["limit"], params["from"]) == ("statuscode:200", news.MAX_COPIES, of_a_day and of_a_day[1] + "160000")
+            url = f"{url}?{params['url']}"
         self.asked.append(url)
         return self.pages[url]
 
@@ -62,9 +66,12 @@ def archive(day: pd.Timestamp = DAY, names: str = "abcdef", **changed: FetchOutc
     return Archive(pages | {f"https://{link(name, day)}": answer for name, answer in changed.items()})
 
 
-def copied(url: str, *pages: FetchOutcome) -> dict[str, FetchOutcome]:
-    """What the Internet Archive answers for an address of which it holds these pages, the first one copied on the next day."""
-    times = [f"201603{i + 2:02}110023" for i in range(len(pages))]
+NOTICE = served("<html>Please slow down: tv.cctv.com was asked for too often. info@archive.org</html>")
+
+
+def copied(url: str, *pages: FetchOutcome, first: int = 2) -> dict[str, FetchOutcome]:
+    """What the Internet Archive answers for an address of which it holds these pages, one a day from this day of March on."""
+    times = [f"201603{i + first:02}110023" for i in range(len(pages))]
     kept = {news.COPY.format(at, url): page for at, page in zip(times, pages)}
     return {f"{news.COPIES}?{url}": served(json.dumps([["timestamp"], *([at] for at in times)] if times else [])), **kept}
 
@@ -109,36 +116,61 @@ def test_of_a_page_that_is_gone_the_title_stays_and_it_is_never_known(tmp_path, 
     assert pd.isna(lost["published_at"]) and pd.isna(lost["available_at"])
 
 
+EMPTY = OLD.replace(OLD[OLD.index("<p><strong>"):OLD.index("</div>")], "")
+
+
 def test_a_lost_page_has_the_text_and_the_time_of_its_oldest_whole_copy(tmp_path):
     source, address = archive(c=refused(404)), f"https://{link('c')}"
     copy, later = OLD.format("2016/03/01 19:12:00"), OLD.format("2016/03/05 10:00:00").replace("自公布之日起施行。", "已经修改。")
-    source.pages |= copied(address, served(LOST), served(OLD.format(AT_SEVEN)[:-20]), served(copy), served(later))
+    good = FetchOutcome(True, "", RETRY_OK, 200, text=copy, retrieved_at="2026-12-26T12:00:00+00:00")
+    source.pages |= copied(address, served(LOST), served(EMPTY.format(AT_SEVEN)), served(OLD.format(AT_SEVEN)[:-20]), good, served(later))
     before = rows_of(tmp_path, source)
     assert news.fetch_copies(tmp_path, DAYS, source) == 0
     rows = news.table(tmp_path, DAYS)
     row = rows.loc[2]
     assert (row["quality_status"], row["title"], row["text"], row["confidence"]) == ("OK", "国务院公布《决定》", "国务院公布“决定”。\n自公布之日起施行。", 1.0)
     assert (row["published_at"], row["available_at"]) == (pd.Timestamp("2016-03-01 19:12:00"), pd.Timestamp("2016-03-01 21:00"))
-    assert (row["source"], row["source_endpoint"]) == ("CCTV evening news, copy in web.archive.org of 20160304110023", address)
-    assert row["raw_hash"] == sha256(copy.encode()).hexdigest()
+    assert (row["source"], row["source_endpoint"]) == ("CCTV evening news, copy in web.archive.org of 20160305110023", address)
+    assert (row["raw_hash"], row["retrieved_at"]) == (sha256(copy.encode()).hexdigest(), "2026-12-26T12:00:00+00:00")
     pd.testing.assert_frame_equal(rows.drop(index=2), before.drop(index=2))
     assert set(before["source"]) == {"CCTV evening news"}
     assert news.build(tmp_path, tmp_path / "out", DAYS, []) == 0
     assert json.loads((tmp_path / "out/checks.json").read_text())["years"]["2016"]["texts of copies"] == 1
 
 
-@pytest.mark.parametrize("pages", [[], [served(LOST)], [served(OLD.format(AT_SEVEN).replace("《决定》", "《办法》"))], [served(OLD.format(AT_SEVEN)[:-20])]])
-def test_a_page_without_a_copy_that_fits_stays_a_title_and_is_not_asked_for_again(tmp_path, pages):
-    source = archive(c=refused(404))
-    source.pages |= copied(f"https://{link('c')}", *pages)
+def test_a_copy_that_the_internet_archive_cannot_show_leaves_the_next_one(tmp_path):
+    source, address = archive(c=refused(404)), f"https://{link('c')}"
+    source.pages |= copied(address, refused(302), refused(404), served(OLD.format(AT_SEVEN)))
+    rows_of(tmp_path, source)
+    assert news.fetch_copies(tmp_path, DAYS, source) == 0
+    assert news.table(tmp_path, DAYS).loc[2, "source"].endswith("20160304110023")
+
+
+@pytest.mark.parametrize("pages, tried", [([], {}), ([served(LOST)], {"20160302110023": 200}), ([served(EMPTY.format(AT_SEVEN))], {"20160302110023": 200}),
+                                          ([served(OLD.format(AT_SEVEN).replace("《决定》", "《办法》"))], {"20160302110023": 200}),
+                                          ([refused(302), refused(404)], {"20160302110023": 302, "20160303110023": 404})])
+def test_a_page_without_a_copy_that_fits_stays_a_title_and_is_not_asked_for_again(tmp_path, pages, tried):
+    source, address = archive(c=refused(404)), f"https://{link('c')}"
+    source.pages |= copied(address, *pages)
     before = rows_of(tmp_path, source)
     assert news.fetch_copies(tmp_path, DAYS, source) == 0
+    assert news.read(news.file_of(tmp_path, DAY, ".copies"))["copies"] == {address: {"tried": tried}}
     pd.testing.assert_frame_equal(news.table(tmp_path, DAYS), before)
     source.asked.clear()
     assert news.fetch_copies(tmp_path, DAYS, source) == 0 and source.asked == []
 
 
-@pytest.mark.parametrize("answers", [{"list": SILENT}, {"list": refused(429)}, {"list": served("<html>Too many requests</html>")}, {"page": SILENT}, {"page": refused(302)}])
+def test_of_one_page_only_a_few_copies_are_asked_for(tmp_path):
+    source, address = archive(c=refused(404)), f"https://{link('c')}"
+    source.pages |= copied(address, *[served(LOST)] * 20)
+    rows_of(tmp_path, source)
+    source.asked.clear()
+    assert news.fetch_copies(tmp_path, DAYS, source) == 0 and len(source.asked) == 1 + news.MAX_COPIES
+
+
+@pytest.mark.parametrize("answers", [{"list": SILENT}, {"list": refused(429)}, {"list": served("")}, {"list": NOTICE}, {"page": SILENT}, {"page": refused(429)},
+                                     {"page": served("")}, {"page": NOTICE}, {"page": served("<html>Too many requests</html>")},
+                                     {"page": served(OLD.format(AT_SEVEN).replace("其他", "the frame of web.archive.org"))}])
 def test_a_copy_that_did_not_come_is_asked_for_again(tmp_path, answers):
     source, address = archive(c=refused(404)), f"https://{link('c')}"
     good = copied(address, served(OLD.format(AT_SEVEN)))
@@ -146,22 +178,55 @@ def test_a_copy_that_did_not_come_is_asked_for_again(tmp_path, answers):
     rows_of(tmp_path, source)
     assert news.fetch_copies(tmp_path, DAYS, source) == 1
     assert news.table(tmp_path, DAYS).loc[2, "quality_status"] == "TITLE_ONLY"
+    assert [path.name for path in tmp_path.rglob("*.failed")] == ["20160301.copies.json.failed"]
     source.pages |= good
-    assert news.fetch_copies(tmp_path, DAYS, source) == 0
+    assert news.fetch_copies(tmp_path, DAYS, source) == 0 and not list(tmp_path.rglob("*.failed"))
     assert news.table(tmp_path, DAYS).loc[2, "quality_status"] == "OK"
+
+
+def test_a_day_whose_copies_did_not_come_waits_behind_the_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(news, "SIDE_BY_SIDE", 1)
+    monkeypatch.setattr(news, "MAX_FAILURES", 1)
+    days, source = pd.date_range(DAY, periods=2), Archive({})
+    for day in days:
+        source.pages |= archive(day, c=refused(404)).pages | copied(f"https://{link('c', day)}", served(OLD.format(f"{day:%Y/%m/%d} 19:09:13")))
+    source.pages[f"{news.COPIES}?https://{link('c')}"] = SILENT
+    assert news.fetch(tmp_path, days, source) == 0
+    assert [news.fetch_copies(tmp_path, days, source) for _ in days] == [1, 1]                               # each start gets as far as the first failure
+    assert [news.file_of(tmp_path, day, ".copies").exists() for day in days] == [False, True]
 
 
 def test_a_day_whose_list_is_lost_has_the_list_of_a_copy_and_the_pages_of_the_broadcaster(tmp_path):
     source, index = archive(b=refused(404)), news.INDEX.format(DAY)
     names, source.pages[index] = source.pages[index], refused(404)
+    half = served(names.text[:names.text.index(link("c"))])
     assert news.fetch(tmp_path, DAYS, source) == 1
-    source.pages |= copied(index)
-    assert news.fetch_copies(tmp_path, DAYS, source) == 1 and not list(tmp_path.rglob("*.gz"))             # no copy of the list: the day stays missing
-    source.pages |= copied(index, served("<html>a page without a list</html>"), names) | copied(f"https://{link('b')}", served(OLD.format(AT_SEVEN)))
+    for nothing in (copied(index), copied(index, half, first=1)):                                             # none, or one of the same evening
+        source.pages |= nothing
+        assert news.fetch_copies(tmp_path, DAYS, source) == 1 and not list(tmp_path.rglob("*.gz"))
+    source.pages |= copied(index, half, served(LOST), names, first=1) | copied(f"https://{link('b')}", served(OLD.format(AT_SEVEN)))
     assert news.fetch_copies(tmp_path, DAYS, source) == 0
     rows = news.table(tmp_path, DAYS)
     assert rows["quality_status"].tolist() == ["OK"] * 6 and rows["source"].str.contains("web.archive.org").tolist() == [False, True, *[False] * 4]
     assert news.read(news.file_of(tmp_path, DAY))["list"]["url"] == news.COPY.format("20160303110023", index)
+
+
+@pytest.mark.parametrize("answer", [None, SILENT, refused(429)])
+def test_a_list_that_the_broadcaster_still_has_is_not_taken_from_a_copy(tmp_path, answer):
+    source, index = archive(), news.INDEX.format(DAY)
+    source.pages |= copied(index, source.pages[index])
+    source.pages[index] = answer or source.pages[index]
+    assert news.fetch_copies(tmp_path, DAYS, source) == 1
+    assert source.asked == [index] and not list(tmp_path.rglob("*.gz"))
+
+
+def test_an_internet_archive_that_refuses_is_asked_nothing_more(tmp_path, monkeypatch):
+    monkeypatch.setattr(news, "SIDE_BY_SIDE", 1)
+    rows_of(tmp_path, archive(c=refused(404)))
+    days = pd.date_range(DAY, periods=20)
+    source = Archive({news.INDEX.format(day): refused(404) for day in days} | {f"{news.COPIES}?{news.INDEX.format(day)}": refused(429) for day in days})
+    assert news.fetch_copies(tmp_path, days, source) == 1
+    assert len(source.asked) == 2 * news.MAX_FAILURES
 
 
 def test_an_item_that_speaks_of_the_error_page_is_not_gone(tmp_path):
