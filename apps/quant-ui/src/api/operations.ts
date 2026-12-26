@@ -31,6 +31,7 @@ export interface Healthcheck {
   reason: string | null;
   generatedAt: string | null;
   lastWithoutFailures: string | null;
+  /** Without the ones that only repeat what the stages of the run say. */
   checks: number;
   findings: HealthFinding[];
   /** The names of the checks without a finding: passed, or repeating the stages of the run, or out of date. */
