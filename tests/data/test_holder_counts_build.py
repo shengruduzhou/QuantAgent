@@ -159,7 +159,8 @@ def test_the_readers_sheet_holds_no_answer_and_no_stock_code(root):
     folder = root / "holders_v1_for_readers"
     assert sorted(p.name for p in folder.iterdir()) == ["README.txt", "sheet_1.csv"]
     sheet = pd.read_csv(folder / "sheet_1.csv", dtype=str, encoding="utf-8-sig")
-    assert len(sheet) == 3 and sheet["holders_at_period_end"].isna().all()   # only rows with a number are drawn
+    assert len(sheet) == 3                                                   # only rows with a number are drawn
+    assert sheet.loc[:, "holders_at_period_end":"note"].isna().all(axis=None)
     assert not sheet["excerpt"].str.contains("600001").any() and sheet["excerpt"].str.contains("XXXXXX").any()
     assert list(sheet.columns) == ["row_id", "report_type", "report_period", "excerpt", "holders_at_period_end",
                                    "of_which_a_shares", "holders_at_a_later_date", "which_later_date", "note"]
@@ -433,3 +434,28 @@ def test_a_crashed_build_leaves_no_folder_that_looks_finished(root, monkeypatch)
     assert not (root / "holders_v1").exists()
     with pytest.raises(SystemExit, match="partial"):
         build.cmd_holders(_args(root))
+
+
+def test_another_companys_document_keeps_no_number(root):
+    path = root / "v0" / "first_reported_values.parquet"
+    first = pd.read_parquet(path)
+    first.loc[first["announcementId"].astype(str) == "a2", "quality_status"] = "OTHER_COMPANY"
+    first.to_parquet(path, index=False)
+    build.cmd_holders(_args(root))
+    row = _table(root).loc["a2"]
+    assert row["quality"] == "other_company" and len(row["other_values"]) == 0
+    assert row[["holders", "holders_a", "holders_later", "later_date_kind", "label", "snippet"]].isna().all()
+
+
+def test_listed_means_from_the_listing_date_to_before_the_delisting_date():
+    table = pd.DataFrame({"symbol": "600001.SH", "report_period": pd.to_datetime(
+        ["2013-12-31", "2014-03-31", "2015-03-31", "2015-06-30", "2015-09-30"])})
+    master = pd.DataFrame({"symbol": ["600001.SH"], "listing_date": ["2014-03-31"], "delisting_date": ["2015-06-30"]})
+    assert build.listed_at_period_end(table, master).tolist() == [False, True, True, False, False]
+
+
+def test_jumps_are_listed_downwards_as_well_as_upwards():
+    table, _ = _listed(3)
+    table["symbol"], table["holders"] = "600001.SH", pd.array([6000, 1000, 6000], dtype="Int64")
+    table["report_period"] = pd.to_datetime(["2014-03-31", "2014-06-30", "2014-09-30"])
+    assert build.holder_jumps(table)["ratio"].tolist() == [0.167, 6.0]
