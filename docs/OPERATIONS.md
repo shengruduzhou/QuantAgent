@@ -143,12 +143,12 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 - 旧面板留在同目录的 `market_panel.before_second_source_<旧 sha256 前 12 位>.parquet`（路径见输出的 `backup` 与
   `second_source/panel_apply.json`）。名字故意不匹配 `coverage_guard.sh` 只留三份的 `market_panel.pre_*`，须人工删除。
 
-**撤回**：把这份备份放回 `market_panel.parquet`。同时取 06:00 链与补齐任务的两把锁（取不到即什么都不做），先复制再改名；不要用硬链接，备份保持原样。
+**撤回**：把这份备份放回 `market_panel.parquet`。同时取 06:00 链、补齐任务与每日运行的三把锁（取不到即什么都不做），先复制再改名；不要用硬链接，备份保持原样。
 
 ```bash
 cd /home/shanhefu/QuantAgent
 d=runtime/data/v7/silver/market_panel
-flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging_catchup/.catchup.lock \
+flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging_catchup/.catchup.lock flock -n runtime/paper/fresh_blind/.daily_run.lock \
   sh -c "cp $d/market_panel.before_second_source_<12 位>.parquet $d/.undo.tmp && mv $d/.undo.tmp $d/market_panel.parquet" \
   && echo restored || echo "nothing changed: a lock is held or the copy failed"
 ```

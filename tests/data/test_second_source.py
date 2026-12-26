@@ -465,7 +465,7 @@ def test_apply_takes_no_other_table_by_name(live, tmp_path) -> None:
     live.refused("--st-evidence", "--st-evidence", str(other))
 
 
-@pytest.mark.parametrize("lock", ["runtime/paper/fresh_blind/.catchup_supervisor.lock",
+@pytest.mark.parametrize("lock", ["runtime/paper/fresh_blind/.catchup_supervisor.lock", "runtime/paper/fresh_blind/.daily_run.lock",
                                   "runtime/data/v7/silver/market_panel/_staging_catchup/.catchup.lock"])
 def test_apply_waits_for_no_other_writer_and_changes_nothing(live, lock) -> None:
     path, before = live.repo / lock, ss.sha256_file(live.panel)
