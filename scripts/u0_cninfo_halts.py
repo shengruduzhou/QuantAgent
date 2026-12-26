@@ -193,15 +193,15 @@ def shanghai_check(store: halts.Store, chosen: dict[str, dict], sessions: list[p
     table = table[table["source"].eq(eh.SOURCE["SSE"])]
     spans = [(r.symbol, pd.Timestamp(r.effective_start), pd.Timestamp(r.effective_end)) for r in table.itertuples()]
     events = [(a + halts.SESSION_OPEN, True, s) for s, a, b in spans if a < CHECK_START <= b]
-    single, pairs, run = [], [], []
+    single, pauses, pairs, run = [], [], [], []
     for day in sessions:
         record = chosen.get(str(day.date()))
         if record is None or held is None or day > pd.Timestamp(held):
             break                                            # one unread session ends the replay
-        more, one = halts.events_of(store.rows(record), "SSE")
-        events, single = events + more, single + one
+        more, one, seen = halts.events_of(store.rows(record), "SSE")
+        events, single, pauses = events + more, single + one, pauses + seen
         run.append(day)
-    spans_here, _ = halts.intervals(events, single, {d: names for d, (names, _) in captures.items()})
+    spans_here, _ = halts.intervals(events, single, pauses + halts.traded_names(captures))
     for day in run:
         delisted = {s for s, when in gone.items() if when <= day}
         pairs.append((day, halts.halted_on(spans, day) - delisted, halts.halted_on(spans_here, day) - delisted))
@@ -215,22 +215,22 @@ def quarter_check(store: halts.Store, chosen: dict[str, dict], sessions: list[pd
     if not months or any(str(d.date()) not in chosen for d in months):
         return _compare([])
     register, _ = halts.intervals(halts.base_events(store.base_records()[0]))
-    events, single = [], []
+    events, single, pauses = [], [], []
     for day in months:
-        more, one = halts.events_of(store.rows(chosen[str(day.date())]), "SZSE")
-        events, single = events + more, single + one
-    here, _ = halts.intervals(events, single)
+        more, one, seen = halts.events_of(store.rows(chosen[str(day.date())]), "SZSE")
+        events, single, pauses = events + more, single + one, pauses + seen
+    here, _ = halts.intervals(events, single, pauses)
     return _compare([(d, halts.halted_on(register, d), halts.halted_on(here, d)) for d in months])
 
 
 def capture_check(store: halts.Store, chosen: dict[str, dict], captures: dict, gone: dict) -> tuple[dict, dict]:
     """(Shenzhen: the capture's HALTED names against the replay; Beijing: both lists, nothing asked of them)."""
     pairs, beijing, not_read = [], {}, []
-    events, single = [], []
-    bse = {day: halts.events_of(store.rows(record), "BSE") for day, record in sorted(chosen.items())}
-    for more, one in bse.values():
-        events, single = events + more, single + one
-    bse_spans, _ = halts.intervals(events, single)
+    events, single, pauses = [], [], []
+    for _, record in sorted(chosen.items()):
+        more, one, seen = halts.events_of(store.rows(record), "BSE")
+        events, single, pauses = events + more, single + one, pauses + seen
+    bse_spans, _ = halts.intervals(events, single, pauses)
     for day in eod_program.published_sessions():
         evidence = eod_program.load_published(day)[1]
         halted = set(evidence.loc[evidence["trading_status"].eq(HALTED), "symbol"])

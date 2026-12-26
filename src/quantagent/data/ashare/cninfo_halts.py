@@ -13,6 +13,9 @@ Three rules keep a missing record from passing as "nothing halted":
   Shenzhen part is empty while others are filled counts only when two readings
   at least twelve hours apart both show it;
 * a delisting ends a halt (the list never says so);
+* a pause inside a session shows that the share traded that day and ends an
+  older halt: the list leaves out some resumptions, among them those into the
+  delisting period;
 * a capture that shows real trading ends a halt for the days after it, and says
   so. The day itself keeps the name, so that the comparison of that day fails.
 
@@ -30,6 +33,7 @@ from typing import Any, Iterable, Mapping
 import pandas as pd
 
 from quantagent.data.ashare import exchange_halts as eh
+from quantagent.data.ashare.symbols import BOARD_OTHER, SymbolError, identify
 
 URL = "https://www.cninfo.com.cn/new/information/getSuspensionResumptions"
 SOURCE = "cninfo.getSuspensionResumptions"
@@ -110,21 +114,36 @@ def rows_of(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
-def events_of(rows: Iterable[Mapping[str, Any]], exchange: str) -> tuple[list[tuple], list[tuple]]:
-    """(halt and resumption events, halts of one stated day without a resumption) of one exchange's shares."""
-    events, single = [], []
+def _share(code: str, exchange: str) -> str | None:
+    """The symbol of an A share of that exchange; None for funds, bonds, B shares and other exchanges."""
+    if exchange != "BSE":
+        return eh._equity(code, exchange)
+    try:
+        inst = identify(code)
+    except SymbolError:
+        return None
+    return inst.symbol if inst.board != BOARD_OTHER and inst.symbol.endswith(".BJ") else None
+
+
+def events_of(rows: Iterable[Mapping[str, Any]], exchange: str) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    """Of one exchange's shares: (halt and resumption events, halts of one stated day without a
+    resumption, ``(symbol, day)`` of the pauses inside a session)."""
+    events, single, pauses = [], [], []
     for row in rows:
-        symbol = eh._equity(row["code"], exchange)
+        symbol = _share(row["code"], exchange)
         if symbol is None:
             continue
         label, start, end = row["label"], row["halt_start"], row["resumption"]
         if label not in LABELS:
             raise UnknownShape(f"unknown label {label!r} for {symbol}")
-        if label in NOT_A_HALTED_DAY:
+        if label in NOT_A_HALTED_DAY:      # an hour or half a day: the share traded the rest of it
+            if start is not None:
+                pauses.append((symbol, start.normalize()))
             continue
         if label is None:                  # seen only on the pauses inside a session
             if start is None or end is None or start.date() != end.date():
                 raise UnknownShape(f"a row without a label that is not a pause inside one session: {symbol}")
+            pauses.append((symbol, start.normalize()))
             continue
         if (row["list"] == "halt" and start is None) or (row["list"] == "resume" and end is None):
             raise UnknownShape(f"a {row['list']} row of {symbol} without its own time")
@@ -136,7 +155,7 @@ def events_of(rows: Iterable[Mapping[str, Any]], exchange: str) -> tuple[list[tu
             events.append((start, True, symbol))
         if end is not None:
             events.append((end, False, symbol))
-    return events, single
+    return events, single, pauses
 
 
 def base_events(records: Iterable[Mapping[str, Any]]) -> list[tuple]:
@@ -154,15 +173,14 @@ def base_events(records: Iterable[Mapping[str, Any]]) -> list[tuple]:
 
 
 def intervals(events: Iterable[tuple], single: Iterable[tuple] = (),
-              traded: Mapping[pd.Timestamp, Iterable[str]] | None = None) -> tuple[list[tuple], list[tuple]]:
-    """(``(symbol, first, last)`` full halted days, halts a capture ended as ``(symbol, day)``).
+              traded: Iterable[tuple] = ()) -> tuple[list[tuple], list[tuple]]:
+    """(``(symbol, first, last)`` full halted days, halts ended by trading as ``(symbol, day)``).
 
-    ``traded`` maps a session to the names with real trading on it: a halt in
-    force at its open ends there. A halt that begins later that day stands.
+    ``traded`` holds ``(symbol, session)`` of real trading: a halt in force at
+    that open ends there. A halt that begins later that day stands.
     """
     ordered = [(when, is_halt, symbol, False) for when, is_halt, symbol in events]
-    for session, names in (traded or {}).items():
-        ordered += [(pd.Timestamp(session) + AFTER_OPEN, False, symbol, True) for symbol in names]
+    ordered += [(pd.Timestamp(day) + AFTER_OPEN, False, symbol, True) for symbol, day in traded]
     halted: dict[str, pd.Timestamp] = {}
     out, ended = [], []
     # at the same instant a resumption precedes the next halt
@@ -181,6 +199,10 @@ def intervals(events: Iterable[tuple], single: Iterable[tuple] = (),
     out += [(symbol, start, STILL_OPEN) for symbol, start in halted.items()]
     out += [(symbol, day, day) for symbol, day in single]
     return [row for row in out if row[2] >= row[1]], ended
+
+
+def traded_names(captures: Mapping[Any, tuple[set[str], str]]) -> list[tuple]:
+    return [(symbol, day) for day, (names, _) in captures.items() for symbol in names]
 
 
 def halted_on(rows: Iterable[tuple], session: Any) -> set[str]:
@@ -281,12 +303,12 @@ def shenzhen(store: Store, session: Any, sessions: Iterable[Any], *,
     if missing:
         raise NotRead(f"{len(missing)} of {len(needed)} sessions not read, the first {missing[0]}")
     base, hashes = store.base_records()
-    events, single = base_events(base), []
+    events, single, pauses = base_events(base), [], []
     for record in chosen.values():
-        more, one = events_of(store.rows(record), "SZSE")
-        events, single = events + more, single + one
+        more, one, seen = events_of(store.rows(record), "SZSE")
+        events, single, pauses = events + more, single + one, pauses + seen
     earlier = {pd.Timestamp(d): held for d, held in (captures or {}).items() if CHAIN_START <= pd.Timestamp(d) < session}
-    spans, ended = intervals(events, single, {d: names for d, (names, _) in earlier.items()})
+    spans, ended = intervals(events, single, pauses + traded_names(earlier))
     gone = {s for s, day in (delisted or {}).items() if pd.Timestamp(day) <= session}
     used = [("base", name, digest) for name, digest in hashes]
     used += [("day", str(d.date()), record["sha256"]) for d, record in chosen.items()]
