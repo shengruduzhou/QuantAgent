@@ -11,6 +11,7 @@
   notice-sample    random notices for the readers, and the program's own readings in a file of its own
   features         single-quarter characteristics on the signal days of FUND_C33
   truncation       rebuild every table from data cut at several dates and compare
+  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v1/
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
@@ -43,12 +44,15 @@ from quantagent.data.ashare.http import HOST_MIN_INTERVAL
 from quantagent.data.ashare.guidance_values import notice_period, read_preview
 from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
+from quantagent.factors import company_fields
+from quantagent.factors.fields import PANELS
 from quantagent.research import fund_c33
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
+DAILY = "daily_v1"
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 #: documents read by a person: whose report each is. ``document_of`` = ``symbol`` clears a false alarm
 OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
@@ -696,6 +700,36 @@ def cmd_features(args) -> None:
                                                   for k, row in coverage.to_dict("index").items()}})
 
 
+def cmd_daily(args) -> None:
+    """The company items on every session. The gates come first: a table that fails one is not written."""
+    repo = Path(__file__).resolve().parents[1]
+    if subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout:
+        raise SystemExit("commit first: the manifest names the commit that built the table")
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    tables, pit = args.root / args.version, DATA / "pit"
+    paths = [tables / f"{n}.parquet" for n in ("periodic_reports", "first_reported_values", PANEL)] + [
+        pit / "share_capital/share_capital.parquet", pit / "industry_sw/industry_sw.parquet", DATA / "security_master.parquet"] + [
+        DATA.parent / p for p in sorted({*PANELS.values(), fund_c33.MAIN.panel, fund_c33.EARLY.panel})]
+    hashes = {str(p.relative_to(DATA.parent)): hash_file(p) for p in paths}
+    close, shares, inputs = company_fields.closes(DATA.parent), pd.read_parquet(paths[3]), feature_inputs(args)
+    table = company_fields.build(close, shares, **inputs)
+    markets = {name: fund_c33.load_market(DATA.parent, s) for name, s in (("2014-2015", fund_c33.EARLY), ("main", fund_c33.MAIN))}
+    gates = {"G1": company_fields.gate_monthly(table, pd.read_parquet(paths[2])),
+             "G2": company_fields.gate_cuts(table, close, shares, **inputs),
+             "G3": company_fields.gate_coverage(table, markets, load_master()),
+             "G4": company_fields.gate_changes(table, inputs["reports"]),
+             "G5": company_fields.values_to_read(table, inputs["readings"])}
+    gates = json.loads(json.dumps(gates, default=lambda x: x.item()))
+    print(json.dumps(gates, indent=1))
+    if failed := [name for name, gate in gates.items() if not gate["passed"]]:
+        raise SystemExit(f"{failed} failed; nothing was written")
+    if hashes != {str(p.relative_to(DATA.parent)): hash_file(p) for p in paths}:
+        raise SystemExit("an input changed during the build; nothing was written")
+    save(table, args.root / DAILY / "company_fields.parquet", vendor="derived", pit_violations=0,
+         warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered",), raw=tuple(paths),
+         extra={"commit": commit, "inputs_sha256": hashes, "units": company_fields.UNITS, "gates": gates})
+
+
 #: columns of periodic_reports that describe documents published after the first one
 LATER_DOCUMENTS = ("first_revised_version_date", "n_versions")
 
@@ -815,7 +849,8 @@ def cmd_build(args) -> None:
 
 COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
-            "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features, "truncation": cmd_truncation}
+             "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
+             "truncation": cmd_truncation, "daily": cmd_daily}
 
 
 def main() -> int:
