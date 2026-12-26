@@ -60,6 +60,7 @@ GOAL, EFFECTIVE, UNSEEN, CLOSED = "GOAL REACHED IN DEVELOPMENT", "EFFECTIVE", "C
 BETTER, WORSE = "THE MORNING IS BETTER", "THE MORNING IS WORSE"
 #: section 5: verdict of the last round that has run -> outcomes of question 1 after which question 2 runs
 RUNS = {GOAL: (), EFFECTIVE: (BETTER, UNSEEN), UNSEEN: (BETTER, UNSEEN), CLOSED: (BETTER,)}
+DISK_GB = 25                                     # both questions write about 18: every book keeps a record of each of its trades
 SAME_LABELS = 0.9999                             # share of the training cells in which the label code gives the first round's again
 
 
@@ -78,6 +79,25 @@ def instead(module: object, **values: object) -> Iterator[None]:
 
 class TooEarly(Exception):
     """The earlier rounds are not where a question of this one can start."""
+
+
+class Stopped(SystemExit):
+    """A control of section 10 does not hold: no answer. Exit code 4, as for the controls inside a step."""
+
+    def __init__(self, why: str):
+        print(f"STOPPED: {why}", flush=True)
+        super().__init__(4)
+
+
+def still_running(out: Path) -> list[int]:
+    """Steps and books of this folder that a killed parent has left behind: they go on by themselves, with their memory."""
+    found = []
+    for place in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            words = (place / "cmdline").read_bytes().split(b"\0")
+            if str(out).encode() in words and b"--made-from" in words:
+                found.append(int(place.name))
+    return sorted(found)
 
 
 def outcome(low: float, high: float) -> str:
@@ -193,6 +213,10 @@ class Study(earlier.Study):
     def run(self) -> None:
         if why := self.not_yet():                # before anything is written
             raise guard.Refused(why)
+        if left := still_running(self.out):
+            raise guard.Refused(f"processes of an earlier start are still at work in this folder: {left}; stop their whole group first (section 9)")
+        if (free := shutil.disk_usage(self.first).free / 1e9) < DISK_GB:
+            raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
         first.Study.run(self)
 
     def command(self, what: str, name: str) -> list[str]:
@@ -210,7 +234,7 @@ class Study(earlier.Study):
         for name, (run, theirs) in self.again.items():
             now, then = (pd.read_parquet(path)["nav"] for path in (folder / name / "nav.parquet", self.left_by(run, "book", theirs)))
             if not now.index.equals(then.index) or (n := int((now != then).sum())):
-                raise ValueError(f"the evaluator is not that of {run}: {theirs} has another net value" + (f" on {n} days" if now.index.equals(then.index) else ", and other days"))
+                raise Stopped(f"the evaluator is not that of {run}: {theirs} has another net value" + (f" on {n} days" if now.index.equals(then.index) else ", and other days"))
         return folder
 
     def book(self) -> None:

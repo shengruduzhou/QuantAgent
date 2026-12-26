@@ -5,6 +5,8 @@ made-up market with and without an advantage of the morning, is the rehearsal of
 """
 from __future__ import annotations
 
+import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,10 +19,16 @@ pytest.importorskip("torch")
 
 from quantagent.data.ashare.execution_panel import GAP_NO_TRADE, GAP_TRADED  # noqa: E402
 from quantagent.research.trial_ledger import FAMILY_ALPHA_DISCOVERY, TrialLedger, TrialRecord  # noqa: E402
+from quantagent.research import alpha_steps as steps  # noqa: E402
 from tests.research.fund_c33_bench import TEXT  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import alpha_c35 as runner  # noqa: E402
+
+from tests.research import alpha_c35_world as world  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+REAL = REPO / "docs/research/preregistrations/ALPHA_C35_preregistration.md"
 
 DAYS = pd.bdate_range("2019-01-09", "2025-08-29")
 FAMILY = FAMILY_ALPHA_DISCOVERY + "_rehearsal"
@@ -32,10 +40,18 @@ class Bench:
 
     def __init__(self, tmp_path, monkeypatch, capfd):
         self.tmp, self.out, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "ledger.jsonl", capfd
-        self.gain, self.unlike, self.calls = 6.0, False, []
+        self.gain, self.gain_at_15, self.unlike, self.other_benchmark, self.calls, self.said = 6.0, None, False, 0.0, [], None
         monkeypatch.setattr(runner, "DOC", tmp_path / "text.md")
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner.first, "current_git_hash", lambda: "abc")
+        log = runner.Study.log
+
+        def looked_at(study, kind, metrics, said):
+            """What was on the screen until the verdict went into the ledger."""
+            if kind == "verdict":
+                self.said = capfd.readouterr().out
+            log(study, kind, metrics, said)
+        monkeypatch.setattr(runner.Study, "log", looked_at)
         monkeypatch.delenv("QUANTAGENT_HOME", raising=False)
         for name in ("close", "morning"):
             runner.keep(tmp_path / f"world/{name}.parquet", lambda p, n=name: p.write_text(n))
@@ -81,22 +97,28 @@ class Bench:
         return pd.Series(runner.first.CASH[runner.EVERYONE if who == runner.EVERYONE else "book"] * np.exp(np.cumsum(daily - (bps - 8) * 1e-6)), DAYS, name="nav").to_frame()
 
     def child(self, command, folder):
-        what, name = command[2], command[4]
+        what, name, question = command[2], command[4], command[command.index("--question") + 1]
         self.calls.append(name)
-        assert Path(command[1]).name == "alpha_c35.py" and command[command.index("--question") + 1] == "one" and command[command.index("--world") + 1] == str(self.tmp / "world")
+        assert Path(command[1]).name == "alpha_c35.py" and command[command.index("--world") + 1] == str(self.tmp / "world")
         folder.mkdir(parents=True)
-        if what == "step":
-            self.study(name=name, made_from=self.out / "made_from.json", command="step").step()
-        else:
-            who, phase, bps = runner.ONE[name]
-            nav = self.nav(who, phase, bps, self.gain if who == "main" else 0.0)
-            nav.iloc[500] += self.unlike * (who == "first")
+        out = Path(command[command.index("--out") + 1])
+        if what == "step" and question == "one":
+            self.study(name=name, made_from=out / "made_from.json", command="step").step()
+        elif name == "lists":                    # of question 2; its steps have tests of their own
+            for who, phase, _ in self.study("two").wanted.values():
+                runner.keep(out / f"sealed/lists/{who}_{phase}.parquet", lambda p, w=who: pd.DataFrame({"symbol": [w]}).to_parquet(p))
+            runner.keep_json(out / "sealed/lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
+        elif what == "book":
+            who, phase, bps = (runner.ONE if question == "one" else self.study("two").wanted)[name]
+            gain = self.gain if bps == 8 or self.gain_at_15 is None else self.gain_at_15
+            nav = self.nav(who, phase, bps, {"main": gain, "flags": gain - 2}.get(who, 0.0))
+            nav.iloc[500] += self.unlike * (who == "first") + self.other_benchmark * (question == "two" and name == "everyone_0_8")
             nav.to_parquet(folder / "nav.parquet")
             runner.keep_json(folder / "result.json", {"turnover": 0.1})
         return 0
 
     def study(self, question="one", **more):
-        given = {"rehearsal": 3, "ledger": self.path, "out": self.out, "first": self.tmp / "first", "world": self.tmp / "world", "device": "cpu", "made_from": None,
+        given = {"rehearsal": 3, "ledger": self.path, "out": self.out if question == "one" else self.tmp / "two", "first": self.tmp / "first", "world": self.tmp / "world", "device": "cpu", "made_from": None,
                  "command": question, "because": None, "name": None}
         return {"one": runner.One, "two": runner.Two}[question](SimpleNamespace(**{**given, **more}))
 
@@ -132,7 +154,7 @@ def test_the_last_round_that_has_run(bench, one, two, note, base) -> None:
 
 
 def test_the_table_of_section_5_is_the_one_of_the_program() -> None:
-    text = (Path(__file__).resolve().parents[2] / "docs/research/preregistrations/ALPHA_C35_preregistration.md").read_text()
+    text = REAL.read_text()
     table = {row[0]: [cell.strip("*") == "运行" for cell in row[1:]] for row in runner.guard.rows(runner.guard.section(text, 5)) if len(row) == 4}
     for said, verdict in (("达到目标（开发期）", runner.GOAL), ("有效", runner.EFFECTIVE), ("无法判定", runner.UNSEEN), ("关闭", runner.CLOSED)):
         assert table[said] == [answer in runner.RUNS[verdict] for answer in (runner.BETTER, runner.UNSEEN, runner.WORSE)]
@@ -173,7 +195,7 @@ def test_the_count_of_trials_is_the_one_of_the_text(bench, one, two, note, more)
     bench.text(note).study().run()
     question_two = bench.study("two")
     assert question_two.not_yet() == "" and TrialLedger(bench.path).family_count(FAMILY) + len(question_two.models) - after_the_first == more
-    assert str(317 + more) in (Path(__file__).resolve().parents[2] / "docs/research/preregistrations/ALPHA_C35_preregistration.md").read_text()
+    assert str(317 + more) in REAL.read_text()
 
 
 def test_a_blocked_question_one_keeps_question_two_from_running(bench) -> None:
@@ -199,9 +221,143 @@ def test_question_one_from_the_lists_to_its_answer(bench, gain, says) -> None:
 
 def test_another_evaluator_stops_question_one_before_an_answer(bench) -> None:
     bench.rounds().unlike = True
-    with pytest.raises(ValueError, match="not that of ALPHA_C33:round1: main_0_8 has another net value on 1 days"):
+    with pytest.raises(runner.Stopped) as stop:
         bench.study().run()
+    assert stop.value.code == 4 and "not that of ALPHA_C33:round1: main_0_8 has another net value on 1 days" in bench.capfd.readouterr().out
     assert bench.study().of(runner.One.run_id, "verdict") is None
+
+
+def test_the_books_at_8_bps_decide(bench) -> None:
+    bench.rounds().gain_at_15 = -6.0
+    bench.study().run()
+    entry = bench.study().of(runner.One.run_id, "verdict")
+    assert entry["verdict"] == runner.BETTER and entry["metrics"]["described"]["D at 15 bps"]["high"] < 0
+
+
+ONLY_STEPS = re.compile(r"(\d\d-\d\d \d\d:\d\d \w+: done in \d+ s\n)*")
+
+
+@pytest.mark.parametrize("two, more", [(runner.EFFECTIVE, 7), ("BLOCKED", 6)])
+def test_question_two_from_its_steps_to_its_verdict(bench, two, more) -> None:
+    bench.rounds(runner.UNSEEN, two).study().run()
+    assert bench.said and ONLY_STEPS.fullmatch(bench.said)                       # nothing of a result before it stands in the ledger
+    bench.capfd.readouterr()                     # and the verdict after it
+    trials, bench.gain, bench.calls, bench.said = TrialLedger(bench.path).family_count(FAMILY), 12.0, [], None
+    bench.study("two").run()
+    assert bench.said and ONLY_STEPS.fullmatch(bench.said) and '"verdict"' in bench.capfd.readouterr().out
+    entry, wanted = bench.study("two").of(runner.Two.run_id, "verdict"), bench.study("two").wanted
+    said = entry["metrics"]
+    assert TrialLedger(bench.path).family_count(FAMILY) == trials + more == said["trials"] and "N = " + str(trials + more) in str(said["gates"])
+    assert bench.calls[:9] == ["store", *(f"year_{y}" for y in steps.TEST_YEARS), "lists"] and sorted(bench.calls[9:]) == sorted(wanted) == sorted(said["net values"])
+    log = {name: runner.result.daily_log(pd.read_parquet(Path(said["folder"]) / name / "nav.parquet")["nav"], runner.first.CASH[runner.EVERYONE if name.startswith(runner.EVERYONE) else "book"])
+           for name in ("main_0_8", "everyone_0_8")}
+    assert said["net excess a year in the morning, pp"] == runner.result.interval(log["main_0_8"] - log["everyone_0_8"])
+    assert said["after"] == [SECOND if two == runner.EFFECTIVE else FIRST, two if two == runner.EFFECTIVE else runner.UNSEEN, runner.BETTER]
+    items = said.get("contribution of the items: less the model with their missing flags alone, pp (decides nothing)")
+    assert (items is not None) == (more == 7) and (items is None or items["low"] < 2 < items["high"])
+    with pytest.raises(runner.guard.Refused):
+        bench.study("two").run()
+
+
+def test_another_benchmark_than_that_of_question_one_stops_question_two(bench) -> None:
+    bench.rounds(runner.UNSEEN, runner.EFFECTIVE).study().run()
+    bench.other_benchmark = 1.0
+    with pytest.raises(runner.Stopped):
+        bench.study("two").run()
+    assert "not that of ALPHA_C35:one: everyone_0_8" in bench.capfd.readouterr().out and bench.study("two").of(runner.Two.run_id, "verdict") is None
+
+
+@pytest.fixture
+def market(bench, monkeypatch):
+    """Twelve made-up stocks with both panels and the first round's store, for the steps of question 2."""
+    bench.rounds(runner.UNSEEN, "BLOCKED").answered(runner.BETTER)
+    symbols, knows, prices = world.panels(bench.tmp / "world", 12, 0.0, 1)
+    monkeypatch.setattr(world, "FEATURES", 2)
+    world.store(bench.tmp / "first/store", bench.tmp / "world", symbols, knows, prices, 1)
+    return bench
+
+
+def test_the_labels_of_question_two_are_those_of_the_morning_panel(market) -> None:
+    study = market.study("two")
+    study.make_store()
+    bars = pd.read_parquet(market.tmp / "world/morning.parquet").query("trade_date >= @steps.TRAINING_FROM").reset_index(drop=True)
+    want = runner.label_grids(bars, (bars["is_suspended"] | bars["is_limit_up"]).to_numpy(), study.store, (5, 20))
+    for name in ("y5", "exit5", "y20", "exit20"):
+        assert np.array_equal(np.array(study.store[name]), want[name], equal_nan=True)
+    assert not np.array_equal(np.array(study.store["y5"]), np.array(study.closes["y5"]), equal_nan=True)
+    assert min(runner.read_json(study.out / "store.json")["labels at the close that come out again"].values()) == 1
+
+
+@pytest.mark.parametrize("name", ["y5", "exit20"])
+def test_labels_at_the_close_that_do_not_come_out_again_stop_question_two(market, name) -> None:
+    path = market.tmp / f"first/store/{name}.npy"
+    grid = np.load(path)
+    grid[:, 2000:2100] += 1                      # about one row in twenty
+    np.save(path, grid)
+    with pytest.raises(ValueError, match="does not give the labels of the earlier round"):
+        market.study("two").make_store()
+    assert not (market.tmp / "two/store").exists()
+
+
+@pytest.mark.parametrize("off", [0.0, 0.02])
+def test_scores_of_the_last_round_that_do_not_come_out_again_stop_question_two(bench, monkeypatch, off) -> None:
+    study, own = bench.rounds(runner.UNSEEN, "BLOCKED").answered(runner.BETTER).study("two"), np.random.default_rng(0).normal(size=(4, 9))
+    runner.keep_json(bench.tmp / "first/sealed/found/2019.json", {"main": {"accepted": [{"text": "ret1"}]}})
+    runner.keep(bench.tmp / "first/sealed/scores/2019.npz", lambda p: np.savez(p, main=own, ridge=own))
+    monkeypatch.setattr(runner, "Training", lambda store, year, device, horizons=None: "the close" if store is study.closes else "the morning")
+    monkeypatch.setattr(runner, "scores", lambda training, wanted: {m: own + off if training == "the close" else own + 1 for m in wanted})
+    if off:
+        with pytest.raises(ValueError, match="do not come out again for 2019"):
+            study.make_year(2019)
+        assert not (study.kept / "scores/2019.npz").exists()
+    else:
+        study.make_year(2019)
+        assert np.array_equal(np.load(study.kept / "scores/2019.npz")["main"], own + 1)
+
+
+@pytest.mark.parametrize("again", ["main", "another"])
+def test_a_list_of_the_last_round_that_does_not_come_out_again_stops_question_two(bench, monkeypatch, again) -> None:
+    study = bench.rounds(runner.UNSEEN, "BLOCKED").answered(runner.BETTER).study("two")
+    monkeypatch.setattr(runner.earlier.Study, "make_lists",
+                        lambda study: runner.keep(study.kept / "lists/base_0.parquet", lambda p: pd.DataFrame({"symbol": [again]}).to_parquet(p)))
+    if again == "main":
+        study.make_lists()
+        assert len(list((study.kept / "lists").glob("everyone_*.parquet"))) == 5
+    else:
+        with pytest.raises(ValueError, match="does not come out again"):
+            study.make_lists()
+
+
+def test_the_real_text_can_be_registered() -> None:
+    """Only the status, the ledger's last hash and its length are open: the program then finds each input once and nothing it does not know."""
+    text = REAL.read_text()
+    given = runner.guard.registered(text)
+    names = ["panel from 2012-01-04", "panel from 2016-01-04", "morning execution", "quarantine"]
+    assert [*given] == [*names, "path"] and all(re.fullmatch("[0-9a-f]{64}", given[n][0]) for n in names)
+    status = re.search(r"^状态：\*\*草案，未登记\*\*.*$", text, re.M)[0]
+    filled = text.replace(status, "**状态：REGISTERED**").replace("| path |", f"| entries | 7 |\n| last hash | {'0' * 64} |\n| path |")
+    assert runner.guard.unregistered(filled, {n: given[n][0] for n in names}) == []
+    assert runner.guard.unregistered(text, {n: given[n][0] for n in names}) == ["its status is not REGISTERED"]
+    assert given["quarantine"] == [runner.hash_file(REPO / "configs/quarantined_windows.json")]
+
+
+def test_a_start_beside_what_an_earlier_one_has_left_running_is_refused(bench) -> None:
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--out", str(bench.out), "--made-from", "x"])
+    try:
+        with pytest.raises(runner.guard.Refused):
+            bench.rounds().study().run()
+        assert f"still at work in this folder: [{left.pid}]" in bench.capfd.readouterr().out and not bench.calls
+    finally:
+        left.kill()
+        left.wait()
+    bench.study().run()
+
+
+def test_a_start_without_room_on_the_disk_is_refused(bench, monkeypatch) -> None:
+    monkeypatch.setattr(runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=24.6e9))
+    with pytest.raises(runner.guard.Refused):
+        bench.rounds().study().run()
+    assert "24.6 GB of disk are free, 25 are needed" in bench.capfd.readouterr().out and not bench.calls
 
 
 @pytest.mark.parametrize("what", ["sealed/lists/main_0.parquet", "sealed/attempt1/everyone_0_8/nav.parquet"])
