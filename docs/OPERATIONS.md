@@ -187,20 +187,41 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
 
-**FUND_F33 的月末名单（人工运行；登记之前只能做练习名单）。** 规则：`docs/research/preregistrations/FUND_F33_preregistration.md`。时间均为日本时间，用时为 2026-12-26 实测。
+**FUND_F33 的月末名单（人工运行）。** 规则：`docs/research/preregistrations/FUND_F33_preregistration.md`。时间均为日本时间，用时为 2026-12-26 实测。一律在 `/home/shanhefu/QuantAgent` 运行。
 
 ```bash
-AI_quant_venv/bin/python3 scripts/u0_eod_snapshot.py capture --allow-network                    # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
-AI_quant_venv/bin/python3 scripts/fund_forward.py inputs --signal 2026-12-31 --allow-network    # 月末当晚，约 13 分钟（股本 12 分钟），联网
-AI_quant_venv/bin/python3 scripts/fund_forward.py list --signal 2026-12-31                      # 约 30 秒，不联网
-AI_quant_venv/bin/python3 scripts/fund_forward.py status                                        # 约 1 秒；最后提交并推送末条哈希
+PY=AI_quant_venv/bin/python3
+$PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
+$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
+$PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
+$PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
 ```
 
-- **信号日当晚的快照不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝。
-- 2026-12-31 需要 12-28、12-29、12-30、12-31 四晚的快照（12-22 → 12-25 已有）；名单截止 2027-01-04 10:15。
-- `inputs` 中断或某个来源不应答时重跑同一命令，做完的部分保留；行业与股本表失败时可用 35 天内的旧表，财报读不全则不出名单。
-- 计数的名单要求：文件已登记且写有三个程序文件的 sha256、改动已提交、`prove` 已对同一份代码通过（24 个月约 4 分钟，不联网）。改了代码或库版本，先重跑 `prove`。
-- 没有定时任务。若项目所有者同意，应为：交易日 17:30 取快照、20:30 重试；月末最后一个交易日 21:00 依次运行 `inputs`、`list`、`status`。
+月末当晚的次序：快照 → `month-end` → 把输出的 `record_hash` 写入 EXPERIMENT_LEDGER，提交并推送（下一交易日 10:15 之前）→ `pushed`。
+
+| 时候 | 要做的事 |
+|---|---|
+| 首个月末之前（12-30 为止） | 把登记好的分支并入 main，在主文件夹运行 `status`，“would stop it now” 须为空。之后直到名单推送：不改 main 的六个程序文件（`fund_forward.py` 两个、`fund_c33.py`、`slow_characteristics.py`、`share_capital.py`、`industry_sw.py`），不动 venv，`docs/research`、`src`、`scripts`、`configs` 下不留未提交的文件（一个多余的文件就够拒绝） |
+| 每个月末前几个交易日 | `fund_forward.py inputs --signal <当天> --only listing statements --allow-network`：把新报告提前读掉，也提前看到障碍。4、8、10 月必做：2026 年 4 月有 8,318 份报告、8 月有 5,016 份 |
+| 信号日当晚 | 快照须在次日 01:00 之前取到。**不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝 |
+
+2026-12-31 需要 12-28、12-29、12-30、12-31 四晚的快照（12-22 → 12-25 已有）；名单截止 2027-01-04 10:15。
+
+出错时：
+
+- **`inputs` 停在某一项**：重跑同一命令，做完的项目保留。股本表中断后从头开始（约 12 分钟）。只缺行业或股本表时，可直接运行 `list --signal <日>`，它会用 35 天内的旧表。
+- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。
+- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。看过原因、停止其他下载、隔一段时间之后，人工删去 `status` 指出的那个文件再重跑。
+- **退出码 73**：另一个 `fund_forward` 正在运行。等它结束，不要删锁文件；锁随进程结束而消失。
+- **“was changed after it was written”**：那个输入文件夹与清单不符。改名移开（不删），重跑 `inputs`。
+- **“the network belongs to the morning job”**：平日 05:45 起到 06:00 链用完巨潮为止不联网。17:00 以后只看它是否还占着锁，早上中途停下的链不再挡住当晚。
+- **账本坏了（torn tail：末行没写完）**：先复制 `runtime/paper/fund_forward/ledger.jsonl` 留档，再删去最后那半行（其他行一字不动），运行 `status`。`ledger.head.json` 指的是半行之前的条目，不用改。其他种类的损坏不要自行修改，先查明。磁盘不足 5 GB 时程序事先拒绝。
+- **改了代码、库版本**：先提交，`prove`（24 个月约 4 分钟，不联网），再更新登记文件 §10 的 sha256。
+- **更正读数**：重建为新版本，改 `scripts/fund_forward.py` 的 `BASE_TABLES` 与 `BASE_COVERED`（不改 `fund_c33.py`），提交、`prove`；下一份名单自动从新版本重新续接。
+
+400 行读数的核对：`scripts/fund_forward_check.py`（`draw` → `fetch` → `folders` → 两名核对者 → `merge` → 第三名 → `finish` → `count`），在第一份计数的名单之前通过一次。
+
+没有定时任务。若项目所有者同意，应为：交易日 17:30 取快照、20:30 重试；每个交易日 21:00 运行 `month-end --allow-network`（只在月末做事），23:00 再运行一次。
 
 **第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见上面“第二来源写入盲测面板与撤回”一段）。
 在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少三小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，退出码与下表不同就停下：
