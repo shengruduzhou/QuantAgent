@@ -89,6 +89,9 @@ def _fill_to_dict(fill: Fill) -> dict[str, Any]:
         "transferFee": fill.transfer_fee,
         "filledAt": fill.filled_at,
         "lineage": fill.lineage.as_dict(),
+        # Only where charged: a chain written before they existed keeps its hashes.
+        **({"impactCost": fill.impact_cost} if fill.impact_cost else {}),
+        **({"dividendTax": fill.dividend_tax} if fill.dividend_tax else {}),
     }
 
 
@@ -108,6 +111,8 @@ def _fill_from_dict(payload: Mapping[str, Any] | None) -> Fill | None:
         transfer_fee=float(payload.get("transferFee") or 0.0),
         filled_at=payload.get("filledAt") or "",
         lineage=Lineage.from_mapping(payload.get("lineage")),
+        impact_cost=float(payload.get("impactCost") or 0.0),
+        dividend_tax=float(payload.get("dividendTax") or 0.0),
     )
 
 

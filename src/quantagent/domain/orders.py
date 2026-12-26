@@ -303,6 +303,9 @@ class Fill:
     transfer_fee: float = 0.0
     filled_at: str = field(default_factory=_now)
     lineage: Lineage = field(default_factory=Lineage)
+    #: Market impact and holding-period dividend tax, where the venue charges them in cash.
+    impact_cost: float = 0.0
+    dividend_tax: float = 0.0
 
     @property
     def gross(self) -> float:
@@ -310,7 +313,9 @@ class Fill:
 
     @property
     def fees(self) -> float:
-        return self.commission + self.stamp_duty + self.transfer_fee
+        """Impact and dividend tax are zero except under the evaluator's cost law (`BrokerConfig.cost_model`)."""
+        return (self.commission + self.stamp_duty + self.transfer_fee
+                + self.impact_cost + self.dividend_tax)
 
     @property
     def slippage(self) -> float:
@@ -549,6 +554,9 @@ class CorporateAction:
     date. `cash_per_share` is income and *does* move realised PnL, because the mark
     drops by the dividend on the ex date: without booking it as income the
     accounting identity would fail by exactly the amount received.
+
+    `written_off` ends the position instead, at nothing, as the evaluator's `delisting_writeoff` does. It
+    says why and what is lost (`basis`, `delistedOn`, `shares`, `close`), and is in the record only when it applies.
     """
 
     corporate_action_id: str
@@ -557,6 +565,7 @@ class CorporateAction:
     share_ratio: float = 1.0
     cash_per_share: float = 0.0
     lineage: Lineage = field(default_factory=Lineage)
+    written_off: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.share_ratio <= 0:
@@ -579,6 +588,7 @@ class CorporateAction:
         lineage: Lineage,
         share_ratio: float = 1.0,
         cash_per_share: float = 0.0,
+        written_off: Mapping[str, Any] | None = None,
     ) -> "CorporateAction":
         action_id = content_id(
             "ca",
@@ -587,16 +597,17 @@ class CorporateAction:
             share_ratio=round(float(share_ratio), 9),
             cash_per_share=round(float(cash_per_share), 9),
             run_id=lineage.run_id,
+            **({"written_off": dict(written_off)} if written_off else {}),
         )
         return cls(
             corporate_action_id=action_id, symbol=symbol, ex_date=ex_date,
             share_ratio=float(share_ratio), cash_per_share=float(cash_per_share),
-            lineage=lineage,
+            lineage=lineage, written_off=written_off,
         )
 
     @property
     def moves_money(self) -> bool:
-        return self.share_ratio != 1.0 or self.cash_per_share != 0.0
+        return self.share_ratio != 1.0 or self.cash_per_share != 0.0 or bool(self.written_off)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -606,7 +617,7 @@ class CorporateAction:
             "shareRatio": self.share_ratio,
             "cashPerShare": self.cash_per_share,
             "lineage": self.lineage.as_dict(),
-        }
+        } | ({"writtenOff": dict(self.written_off)} if self.written_off else {})
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "CorporateAction":
@@ -617,6 +628,7 @@ class CorporateAction:
             share_ratio=float(payload.get("shareRatio", 1.0)),
             cash_per_share=float(payload.get("cashPerShare", 0.0)),
             lineage=Lineage.from_mapping(payload.get("lineage")),
+            written_off=payload.get("writtenOff"),
         )
 
 

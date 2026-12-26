@@ -7,3 +7,13 @@
 
 .vnext-shell .paper-headline { margin: 0; font-size: var(--vnx-text-lead); font-weight: 600; color: var(--vnx-text-bright); }
 .vnext-shell .paper-headline[role="alert"] { color: var(--vnx-danger); }
+
+.vnext-shell .paper-form { display: flex; flex-direction: column; gap: var(--vnx-space-4); }
+.vnext-shell .paper-form > form:last-child { display: flex; flex-direction: column; align-items: flex-start; gap: var(--vnx-space-3); }
+.vnext-shell .paper-form :is(.atlas-form, .atlas-facts) { width: 100%; }
+.vnext-shell .paper-form :is(p, h3) { margin: 0; }
+.vnext-shell .paper-form h3 { font-size: var(--vnx-text-body); color: var(--vnx-text-bright); }
+.vnext-shell .paper-warning { margin: 0; padding: var(--vnx-space-2) var(--vnx-space-3); border-left: 2px solid var(--vnx-warning); color: var(--vnx-text-soft); }
+.vnext-shell .paper-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); min-width: 210px; }
+.vnext-shell .paper-outcome small { flex-basis: 100%; }
+.vnext-shell .paper-line { white-space: nowrap; }

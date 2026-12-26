@@ -140,14 +140,23 @@
 | 模型 `/models` | `/models*` | 留有训练记录的模型目录与登记 |
 | 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json`；换手和每次持有多少只取自这次评估的 `evaluator.json` 和它用的预测文件 |
 | 个股图表 `/stock-replay` | `/market/stocks/*`、`/search` | Fuyao；没有密钥时读本机日行情面板（不复权）。ST 和涨跌停始终取这个面板的最后一行，带日期。名称取 U0 证券主表（含退市） |
-| 纸面账户 `/paper` | `/paper/account`、`/paper/execution-evidence`、`/risk/rules` | 纸面账本与当前生效的限额 |
+| 纸面账户 `/paper` | `/paper/account`、`/paper/orders*`、`/paper/submissions`、`/paper/execution-evidence`、`/risk/rules`、`/market/day` | 纸面账本与当前生效的限额；价格只取本机日行情面板的原始收盘价，行业取带日期的申万一级表（`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先） |
 | 决策议事会 `/council` | `/council/*` | 智能体的名单、职责和标准来自 `services/council.py`；被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
 | 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
 | 上线条件 `/governance` | `/governance/status`、`/governance/production-readiness`、`/register` | 盲测登记与证书、`health.json`（揭盲的条件）、`configs/register.json`（偏离、它挡住的条件与决定）、认证面板证书、`configs/live_model_trust.json` |
 | 数据源密钥 `/settings` | `/connections`、`/operations/health` | 进程内存或环境变量，不落盘、不回显；本机已有数据的日期和首页同一来源 |
 
-帮助 `/help` 不调用接口。`/api/paper/orders*` 与 `/api/paper/policy` 没有页面，是提交纸面委托的唯一入口。
-它现在没有接行情（`/paper/account` 的 `marketSourceAttached` 为 false），委托一律被拒，页面照实写明。
+帮助 `/help` 不调用接口。`/api/paper/orders*` 是提交纸面委托的唯一入口，`/api/paper/policy` 没有页面。
+
+**纸面委托的规则**（`services/paper_market.py`、`services/paper_orders.py`）：
+
+- 成交日由服务端按交易日历和北京时间决定：9:15 之前提交的算当天，之后的算下一个交易日；客户端给出别的日期就拒绝。只在那一天成交，不顺延；当天 14:57 之前可以撤回。
+- 面板有了那天的行情后，服务里的一个线程（启动时和每分钟一次）逐日处理：除权除息、估值、当天的委托、收盘。GET 不写任何东西。
+- 按那天的原始收盘价成交，滑点、佣金、印花税、过户费、冲击成本、红利税和成交量上限与规范评估器的 variant C 相同（`tests/paper/test_evaluator_costs.py`）；其他纸面路径的成本不变。
+- 限价可以不填；填了，含滑点的成交价也不能越过它。没有带日期的 ST 证据就拒绝。收盘快照（ENG_EOD4 未验收）不用来定价，只用来判断有没有除权除息。
+- 持有股票时，账户依靠每个交易日的收盘快照或更晚取得的复权因子；两者都没有，就停在前一天并写明，不显示亏损。运行方法和持仓退市时的处理见 [OPERATIONS.md](OPERATIONS.md) §3。
+- 一个信号编号（`signalId`）只能下一笔；估计按委托所在交易日开盘时的状态判断，前一天的停止买入和已用换手不算在内。
+- 每个拒绝原因的文字在 `services/paper_reasons.py` 一处。
 
 ## 4. 容易读错的产物 / Artifacts that mislead
 

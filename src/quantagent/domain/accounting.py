@@ -245,6 +245,13 @@ class AccountState:
             return self
 
         held = total_quantity(lots)
+        if action.written_off:  # everything the position cost is a realised loss
+            return replace(
+                self,
+                realised_pnl=self.realised_pnl - held * self.cost_basis.get(action.symbol, 0.0),
+                lots={symbol: rest for symbol, rest in self.lots.items() if symbol != action.symbol},
+                cost_basis={symbol: cost for symbol, cost in self.cost_basis.items() if symbol != action.symbol},
+            )
         cash_received = held * action.cash_per_share
         adjusted: list[PositionLot] = []
         for lot in lots:

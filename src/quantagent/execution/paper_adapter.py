@@ -21,6 +21,7 @@ the market data the run was given.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Callable, Mapping
 
 from quantagent.execution.broker_base import (
@@ -107,7 +108,7 @@ class PaperBrokerAdapter(BrokerBase):
             symbol=order.symbol,
             side=po.BUY if order.side is OrderSide.BUY else po.SELL,
             quantity=float(order.quantity),
-            order_type=po.LIMIT,
+            order_type=po.LIMIT if order.price or not self._simulator else po.MARKETABLE_LIMIT,
             limit_price=self._price_bound(order, market),
             board=market.board,
             strategy_id=order.strategy_version or None,
@@ -148,8 +149,11 @@ class PaperBrokerAdapter(BrokerBase):
         self._trade_callbacks.append(callback)
 
     # -- translation ---------------------------------------------------------
-    @staticmethod
-    def _price_bound(order: Order, market: MarketSnapshot) -> float:
+    @property
+    def _simulator(self):
+        return self.broker.config.fill_simulator
+
+    def _price_bound(self, order: Order, market: MarketSnapshot) -> float:
         """Every paper order carries a worst price; there is no market order.
 
         A missing OMS price becomes a bound derived from the snapshot rather than
@@ -158,6 +162,8 @@ class PaperBrokerAdapter(BrokerBase):
         """
         if order.price:
             return float(order.price)
+        if self._simulator:
+            return self._simulator.simulate(replace(order, price=market.last_price)).price
         limits = market.limits()
         if order.side is OrderSide.BUY:
             ceiling = limits.limit_up or market.last_price * 1.1

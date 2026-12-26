@@ -1,4 +1,4 @@
-import { apiGet } from "./client";
+import { apiGet, apiPost } from "./client";
 import type { ApiResponse } from "./types";
 import { t } from "../i18n";
 
@@ -51,6 +51,8 @@ export interface PaperIndustryLimit {
   mapLoaded: boolean;
   mapSymbolCount: number;
   source: string | null;
+  /** The day a dated table ends. */
+  asOf?: string | null;
   error: string | null;
 }
 
@@ -98,6 +100,97 @@ export interface PaperOperatingMode {
   banner?: string;
 }
 
+/** A holding at the last price the account has gone through. */
+export interface PaperHolding {
+  symbol: string;
+  name: string | null;
+  industry: string | null;
+  shares: number;
+  sellable: number;
+  averageCost: number;
+  price: number | null;
+  priceDate: string | null;
+  value: number | null;
+  profit: number | null;
+  weight: number | null;
+  /** The day its trading ended, from the exchanges' dated list. */
+  delisted: string | null;
+  /** It had a delisting period: the next session writes it off. */
+  writeOffDue: boolean;
+}
+
+/** A holding that a delisting ended, at nothing, as the evaluator ends it. */
+export interface PaperWriteOff { symbol: string; name: string | null; session: string; delistedOn: string; shares: number; close: number | null }
+
+/** How far the account has come through the sessions, and what stops it. */
+export interface PaperProgress {
+  /** The session an order entered now is for. */
+  nextSession: string | null;
+  calendarError: string | null;
+  panelSession: string | null;
+  closedSession: string | null;
+  /** How many stocks an order can be entered for. */
+  stocks: number;
+  waiting: number;
+  /** Nothing says whether these holdings went ex on that session. */
+  blocked: { session: string; symbols: string[] } | null;
+  workerError: string | null;
+}
+
+export type PaperSide = "BUY" | "SELL";
+export interface PaperReason { code: string; text: string }
+export type PaperCostKind = "slippage" | "commission" | "stampDuty" | "transferFee" | "impact" | "dividendTax";
+
+interface PaperEconomics {
+  price: number;
+  notional: number;
+  costs: Record<PaperCostKind, number>;
+  cash: number;
+}
+
+/** `GET /api/paper/orders/preview`: what an order would cost at the last close. */
+export interface PaperPreview {
+  symbol: string;
+  name: string | null;
+  side: PaperSide;
+  quantity: number;
+  limitPrice: number | null;
+  session: string;
+  sendable: boolean;
+  /** What would refuse the order at that price. */
+  refusals: PaperReason[];
+  last: { close: number; date: string } | null;
+  estimate: (PaperEconomics & { quantity: number; cashAfter: number }) | null;
+  industry: string | null;
+}
+
+/** `GET /api/paper/submissions`: an order entered here and what became of it. */
+export interface PaperSubmission {
+  idempotencyKey: string;
+  runId: string;
+  enteredAt: string;
+  symbol: string;
+  name: string | null;
+  side: PaperSide;
+  quantity: number;
+  limitPrice: number | null;
+  session: string;
+  state: "waiting" | "filled" | "partly_filled" | "not_filled" | "refused" | "cancelled" | "interrupted";
+  filledQuantity: number;
+  why: PaperReason | null;
+  cancellable: boolean;
+  fill: PaperEconomics | null;
+}
+
+export interface PaperOrderDraft {
+  /** Belongs to what was typed: sending the same draft twice is one order. */
+  key: string;
+  symbol: string;
+  side: PaperSide;
+  quantity: number;
+  limitPrice: number | null;
+}
+
 export interface PaperAccount {
   cash: number;
   realisedPnl: number;
@@ -107,8 +200,9 @@ export interface PaperAccount {
   initialCash: number;
   mode: PaperOperatingMode;
   writable: boolean;
-  /** Without a price source the interface refuses every order. */
-  marketSourceAttached: boolean;
+  holdings: PaperHolding[];
+  writtenOff: PaperWriteOff[];
+  progress: PaperProgress;
   accountIdentity: PaperAccountIdentity;
   riskState: PaperRiskState;
 }
@@ -117,6 +211,15 @@ export const PAPER_ACCOUNT_PATH = "/paper/account";
 
 export function fetchPaperAccount(signal?: AbortSignal): Promise<ApiResponse<PaperAccount>> {
   return apiGet<PaperAccount>(PAPER_ACCOUNT_PATH, undefined, signal);
+}
+
+/** The server names the session; the run "web" marks what a person entered here. */
+export function sendPaperOrder({ key, ...order }: PaperOrderDraft): Promise<ApiResponse<{ request: { tradeDate: string } }>> {
+  return apiPost("/paper/orders", { ...order, idempotencyKey: key, signalId: `web-${key}`, runId: "web" });
+}
+
+export function cancelPaperOrder({ idempotencyKey, runId }: PaperSubmission): Promise<ApiResponse<unknown>> {
+  return apiPost(`/paper/orders/${encodeURIComponent(idempotencyKey)}/cancel`, { idempotencyKey, runId });
 }
 
 /**

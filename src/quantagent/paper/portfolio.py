@@ -201,6 +201,11 @@ class Portfolio:
             "cash_received": cash_received,
         }
 
+    def write_off(self, symbol: str) -> None:
+        """End a position at nothing: what it cost is a realised loss."""
+        position = self.positions.pop(symbol)
+        self.realised_pnl -= position.total * position.average_cost
+
     def to_dict(self, prices: Mapping[str, float] | None = None) -> dict[str, Any]:
         """Snapshot. Valuation fields are None when a holding cannot be marked."""
         prices = prices or {}
