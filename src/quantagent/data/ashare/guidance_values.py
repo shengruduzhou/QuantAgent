@@ -45,9 +45,11 @@ _EARLIER = re.compile(r"(?:前次|前期|上次|原|此前|原先|已披露的?)
 _LATER = re.compile(r"实际(?:经营)?(?:业绩|完成)情况|(?:修正|更正|调整|变更)(?:后|为|如下)|现(?:将|预计|对|更正)|本次(?:业绩)?(?:预计|修正|预告)|(?<!次)(?<!期)业绩预告情况表|预计的(?:本期|本报告期)?(?:经营)?业绩")
 _TWO_COLUMNS = re.compile(r"(?:修正|更正|变更|原预告|原业绩预告)(前|后)?(?:的)?[^。;:,\d业项增幅]{0,10}?(?:修正|更正|调整|变更)(前|后)(?!的预计|的业绩)")
 
+# A repeat inside a repeat must read any text in one way only (possessive ``++`` or ``*+``): notices hold
+# long runs of digits and dots, and every second way of reading a run doubles the time.
 _NUMBER = re.compile(r"(?P<open>\()?(?P<sign>[-－])?(?P<open2>\()?(?P<num>\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+|,\d\d(?!\d))?|\d{1,3}(?:,\d{3})*,(?:\d\d|\d{4,5})(?:\.\d+|(?=万元))|\d{1,3}(?:,\d{3})+(?:\.\d+|,\d\d(?!\d))?|\d+(?:\.\d+)?)(?P<close>\))?"
                      rf"(?P<unit>{_UNIT})?(?P<pct>%)?")
-_GLUE = re.compile(r"^(?:\((?:含|不含)\)|人民币|约为?|左右|亏损|盈利|净亏损|同比|增长|下降|上升|减少|增加|下滑|降低|增幅|降幅|:|为|负|亏|增|降|减|之?间)*$")
+_GLUE = re.compile(r"^(?:\((?:含|不含)\)|人民币|约为?|左右|亏损|盈利|净亏损|同比|增长|下降|上升|减少|增加|下滑|降低|增幅|降幅|:|为|负|亏|增|降|减|之?间)*+$")
 _LOSS = re.compile(r"亏损|净亏|负|亏(?!为)")
 _GAIN = re.compile(r"盈利|净赚|盈余")
 _DOWN = re.compile(r"下降|减少|降低|下滑|降幅|减幅|下跌|下调|降")
@@ -73,7 +75,7 @@ def normalise(text: str) -> str:
     """One line without blanks; ``|`` stands between two numbers that were separate cells."""
     text = text.translate(str.maketrans("－−–﹣‐‑﹣，：（）％﹪～〜∼．０１２３４５６７８９ＯO；[]【】﹐",
                                         "-------,:()%%~~~.0123456789〇〇;()()," ))
-    text = re.sub(r"(?<=[\d.,%~-])_+|_+(?=[\d.,%~-])", "", text)
+    text = re.sub(r"(?<=[\d.,%~-])_+|(?<!_)_+(?=[\d.,%~-])", "", text)
     text = re.sub(r"%\s*%+", "%", text)
     text = re.sub(r"(?<=\d)[ \t\xa0]+(?=[.,]\d)|(?<=\d[.,])[ \t\xa0]+(?=\d)", "", text)
     text = re.sub(r"(?<=\d)[ \t\n\r\xa0]+(?=-?\d)", "|", text)
@@ -151,7 +153,7 @@ def items_of(text: str, unit: str | None = None) -> list[Item]:
             in_cents = n["unit"] == "元" and a["unit"] not in (None, "元") and _value(n) >= 1e5
             if (n in in_yuan and a["unit"] or in_cents) and dash:
                 dash, gap = False, "|"
-            joint = re.search(r"~|至|到|-(?=\D*$)", gap)
+            joint = re.search(r"~|至|到|-(?=\D*$)", gap) if len(gap) <= 80 else None
             rest = gap if dash else gap[: joint.start()] + gap[joint.end():].lstrip("~") if joint else None
             alike = bool(a["pct"]) <= bool(n["pct"]) and not (a["unit"] and n["pct"]) and (a["pct"] or n["pct"] or (a["unit"] or n["unit"] or unit))
             if rest is not None and alike and _GLUE.match(rest) and not re.search(r"(?:亏损|盈利):(?:约为?)?$", rest if dash else ""):
@@ -213,7 +215,7 @@ def items_of(text: str, unit: str | None = None) -> list[Item]:
                 spans = bool(gained and b and _value(b) > _value(g))       # 盈利:-300万元-700万元 reaches from loss to profit
                 loss = bool(lost and negative) or bool(minus and b and not spans and re.search(r"~~|^$", text[a.end(): b.start()]))
                 signed = bool(lost or gained or minus)
-        change = bool(re.search(r"(?:增加|减少|增长|下降|上升|降低|增亏|减亏|增利|减利|变动)(?:了|额|金额|盈利|利润|范围|幅度|区间)*(?:约?为?|人民币|:|额|约|在)*$", cell))
+        change = bool(re.search(r"(?:增加|减少|增长|下降|上升|降低|增亏|减亏|增利|减利|变动)(?:了|额|金额|盈利|利润|范围|幅度|区间)*(?:约为?|为|人民币|:|额|在)*+$", cell))
         if change and _DOWN.search(cell[-10:]) and not re.search("减亏", cell[-10:]) or change and "增亏" in cell[-10:]:
             values = [-abs(v) for v in values]
         elif change:
@@ -642,7 +644,7 @@ _FLASH_CELL = re.compile(r"(?P<word>(?:增加|增长|上升|提高|减少|下降
                          r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<pct>%)?(?P<close>\))?(?P<unit>百万元|万元|千元|亿元|元)?(?:个?百分点)?"
                          r"|(?P<gap>不适用|扭亏(?:为盈)?|~|/|-(?!\d))")
 _CELL_GLUE = re.compile(r"(?:\||:|个?百分点|%|\(注\d?\)|注\d?|□|√)*")
-_SPLIT_ROW = re.compile(rf"(归?属于(?:上市公司|母公司|本公司|公司|本行)(?:普通股)?(?:股东|所有者|股)?(?:的)?)((?:-?[\d,.]+%?\|?){{2,7}})"
+_SPLIT_ROW = re.compile(rf"(归?属于(?:上市公司|母公司|本公司|公司|本行)(?:普通股)?(?:股东|所有者|股)?(?:的)?)((?:-?[\d,.]++%?\|?){{1,7}})"
                         r"((?:普通股)?(?:股东|东|所有者)?的?(?:净利润|所有者权益|股东权益|净资产))")
 _REVISED_COLUMN = re.compile(r"(?:修正|更正|变更|修改)(前|后)(?!与|同比|的?增减|的?变动|较|比|的?幅度|后|前|财务|的主要|的?差异)")
 

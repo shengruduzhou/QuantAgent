@@ -1,6 +1,8 @@
 """Reading earnings previews and flash results from the notice: short made-up texts, one for each form."""
 from __future__ import annotations
 
+import signal
+
 import pandas as pd
 import pytest
 
@@ -193,3 +195,23 @@ def test_only_figures_far_from_another_source_are_listed_for_checking():
     reported = pd.Series({("000001.SZ", pd.Timestamp("2018-12-31")): 1.6e7})
     got = events.outliers(table, vendor, reported).set_index("document_id")
     assert got.index.tolist() == ["0", "1", "2"] and got["far_from_vendor"].tolist() == [False, True, False]
+
+
+_INTRO = "本公司及董事会全体成员保证信息披露的内容真实、准确、完整，没有虚假记载、误导性陈述或重大遗漏。"
+
+
+@pytest.mark.parametrize("run", ["1", ".", "1,", "1,111", "1 ", "-", "- ", "_", "~", "%", "约为", "亏损", "1万元", "归属于母公司股东的", "净利润1", "修正前修正后1"])
+@pytest.mark.parametrize("label", ["归属于母公司股东的", "预计2016年度归属于上市公司股东的净利润为1万元", "营业总收入"])
+@pytest.mark.parametrize("title", [T, "2016年度业绩快报"])
+def test_no_run_of_characters_stops_the_reader(title, label, run):
+    """A long run after a label is read in linear time; one more way to split it would take hours."""
+    def too_long(*_):
+        raise TimeoutError(f"{title} {label} {run}")
+
+    before = signal.signal(signal.SIGALRM, too_long)
+    signal.alarm(5)
+    try:
+        events.read_notice(title, _INTRO + label + run * (6000 // len(run)) + "甲1万元，净利润为500万元。", "2017-01-20", lambda period: 1e7)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
