@@ -150,7 +150,8 @@ def fetch(client, store: halts.Store, days: list[str], *, gate=lambda: quiet_rea
         if state == "FOREIGN":                  # kept, and no success: a block page answers 200 too
             keep(day, answer, body)
             return failed(day, 200, why)
-        failures = 0
+        if state != "EMPTY":                    # an empty answer shows nothing until its control is read
+            failures = 0
         control = None
         try:
             if state == "EMPTY" and (other := neighbour_read(store, day)):
@@ -160,9 +161,11 @@ def fetch(client, store: halts.Store, days: list[str], *, gate=lambda: quiet_rea
                 second_body = (second.text or "").encode("utf-8")
                 second_state, _, second_why = halts.classify(second_body, other)
                 control = keep(other, second, second_body)
-                if second_state == "FOREIGN":
+                if second_state == "READ":
+                    failures = 0
+                else:                           # the day was read before
                     control = None
-                    failed(other, 200, second_why)
+                    failed(other, 200, second_why or f"a day already read comes back {second_state}")
         finally:
             keep(day, answer, body, control)
 

@@ -416,6 +416,23 @@ def test_an_open_halt_that_gets_its_end_later_leaves_the_register_as_it_was(prog
     assert used[suffix]["sha256"] == rec.register_sha256([symbol])
 
 
+def test_the_program_takes_an_empty_day_only_where_shanghai_was_quiet(programs, tmp_path, capsys) -> None:
+    eod, _, u0 = programs
+    session, answers = pd.Timestamp("2026-12-29"), chain("2026-12-29")
+    del answers["2026-12-28"]
+    store = stored(tmp_path, answers)
+    empty_reading(store, "2026-12-28", 0, "a")
+    empty_reading(store, "2026-12-28", 13, "b")
+    store.root.rename(u0 / "pit/halts_cninfo")
+    old = ("600000.SH", "2026-12-01", "2026-12-31", "sse.GW_PL_JYTS_TFPXX")
+    official(u0, {"SSE": "2026-12-29"}, (old,))
+    register, used = eod.register_for(session, set())
+    assert register["SZ"] == set() and used["SZ"]["days_taken_empty"] == ["2026-12-28"]
+    for read_to, halted in (("2026-12-29", (old, ("600001.SH", "2026-12-28", "2026-12-28", "sse.GW_PL_JYTS_TFPXX"))), ("2026-12-25", (old,))):
+        official(u0, {"SSE": read_to}, halted)
+        assert "SZ" not in eod.register_for(session, set())[0] and "Shanghai" in capsys.readouterr().err
+
+
 def test_trading_ends_a_halt_only_where_the_capture_and_tickflow_both_show_it(programs, tmp_path) -> None:
     eod, _, u0 = programs
     store = stored(tmp_path, chain("2026-12-29", d20261228=[row("000001", "2026-12-28 09:30")]))
@@ -605,6 +622,20 @@ def test_an_empty_answer_stays_when_its_control_fails_and_without_a_day_already_
     with pytest.raises(halts.NotRead):
         read(mine, store, Client(empty, (False, 403, None)), ["2026-12-30"])
     assert store.records()[-1]["day"] == "2026-12-30"
+
+
+@pytest.mark.parametrize("control", [(False, 500, None), (True, 200, EMPTY.decode()), (True, 200, "<html>请稍后再试</html>")])
+def test_empty_answers_whose_controls_fail_stop_the_program_too(programs, control) -> None:
+    _, mine, u0 = programs
+    store = halts.Store(u0 / "pit/halts_cninfo")
+    marker, empty = u0 / "fundamentals/_raw/HOST_REFUSED.json", (True, 200, EMPTY.decode())
+    client = Client(good(DAYS[0]), *[empty, control] * 4, empty, good(DAYS[0]), *[empty, control] * 4)
+    read(mine, store, client, DAYS[:10])
+    assert len(client.asked) == 19 and not marker.exists()                              # a control that is read starts the count again
+    client = Client(*[empty, control] * 6)
+    with pytest.raises(halts.NotRead):
+        read(mine, store, client, DAYS[1:7])
+    assert len(client.asked) == 10 and marker.exists()
 
 
 def test_quiet_hours() -> None:
