@@ -10,7 +10,7 @@ import { chinaTime, chinaToday } from "../../utils/format";
 import { Findings, Todo, sinceLine } from "../operations/Finding";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
-import { evidenceDue, evidenceLine } from "../paper/accountState";
+import { BY_HAND, evidenceDue, evidenceLine } from "../paper/accountState";
 import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
 import { answerBy } from "./OwnerPanels";
@@ -49,7 +49,7 @@ function HeldStocks(): JSX.Element | null {
   const { data, isError } = usePaperAccount();
   const account = isError ? undefined : data?.data;
   const due = account && evidenceDue(account);
-  return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to="/paper">{t("看要运行的命令")}</Link></p> : null;
+  return account && due?.tone ? <p><strong>{t("纸面账户：{0}。", due.words)}</strong>{gap}{evidenceLine(account)}{gap}<Link className="ops-link" to={`/paper#${BY_HAND}`}>{t("看要运行的命令")}</Link></p> : null;
 }
 
 /** What only the reader can do while something is wrong: how many answers are missing, and the first day one is needed by. */

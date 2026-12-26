@@ -8,10 +8,10 @@ import { commandName, isActive, jobLine, jobStatus } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { useJobs } from "../../hooks/useJobs";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
-import { accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
+import { BY_HAND, accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
 import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
 import { Panel } from "./Panel";
@@ -60,6 +60,7 @@ export function PaperCard(): JSX.Element {
   const risk = account?.riskState;
   const kill = killSwitchView(risk);
   const blockers = account && risk ? accountBlockers(account) : [];
+  const evidence = account && evidenceLine(account);
   return (
     <Panel id="paper" title={t("纸面账户")} rail={risk && !blockers.length ? undefined : "warning"} link={["/paper", t("打开")]}>
       {!risk ? <Waiting pending={query.isPending} error={query.error} what={t("纸面账户")} /> : (
@@ -71,7 +72,7 @@ export function PaperCard(): JSX.Element {
             <div><dt>{t("风控")}</dt><dd><span className="ops-state" data-tone={kill.tone}>{kill.label}</span></dd></div>
           </dl>
           {blockers.map((blocker) => <p className="ops-body" key={blocker.text}>{blocker.text}</p>)}
-          {account && evidenceLine(account) ? <p className="ops-body">{evidenceLine(account)}</p> : null}
+          {evidence ? <p className="ops-body">{evidence}{account.progress.snapshotByHand ? <>{gap}<Link className="ops-link" to={`/paper#${BY_HAND}`}>{t("看要运行的命令")}</Link></> : null}</p> : null}
         </>
       )}
       <p className="ops-foot">{t("你在网页上下单的模拟账户，与盲测的候选组合无关。")}</p>

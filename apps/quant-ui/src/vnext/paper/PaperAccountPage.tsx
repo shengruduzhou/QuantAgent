@@ -11,7 +11,7 @@ import { ExecutionEvidence } from "./ExecutionEvidence";
 import { OrderForm } from "./OrderForm";
 import { CorporateActions, DoneOrders, Holdings, WaitingOrders } from "./OrdersAndHoldings";
 import { VenueRuleTable } from "./VenueRuleTable";
-import { accountBlockers, killSwitchView, reasonText } from "./accountState";
+import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, accountBlockers, killSwitchView, reasonText } from "./accountState";
 import { buildVenueRuleRows, checkName, type VenueRule } from "./venueRules";
 import { gap, t, tx } from "../../i18n";
 
@@ -69,6 +69,23 @@ function Figures({ account }: { account: PaperAccount }): JSX.Element {
   );
 }
 
+/** What the promised day hangs on while no schedule takes the closing snapshots. An account that has stopped has its own commands. */
+function ByHand({ account: { shell, progress: { blocked, evidence, snapshotByHand } } }: { account: PaperAccount }): JSX.Element | null {
+  if (!snapshotByHand || blocked) return null;
+  return (
+    <div id={BY_HAND} className={evidence ? "paper-by-hand paper-notice" : "paper-by-hand"}>
+      <p><strong>{evidence ? t("前提是你手工采了收盘快照。") : t("买入成交以后，要靠你手工采收盘快照。")}</strong>{gap}
+        {evidence?.nextSnapshot ? t("持有股票时，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 {0}。", evidence.nextSnapshot)
+          : t("从成交后的下一个交易日起，只要还持有股票，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）都要先后运行下面两条命令。")}{gap}
+        {t("漏了一天不能补采：账户停在前一个交易日，后面的委托也不处理，直到重新取得全市场的复权因子，那要几个小时。")}</p>
+      <ol>
+        <li>{t("采当天的收盘快照：")}<Command>{`${shell} ${SNAPSHOT_COMMAND}`}</Command></li>
+        <li>{t("读除权除息的持仓的分红页面，多数日子没有，马上结束：")}<Command>{`${shell} ${DIVIDENDS_COMMAND}`}</Command></li>
+      </ol>
+    </div>
+  );
+}
+
 function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const rules = useApi<VenueRule[]>(["risk-rules"], "/risk/rules");
   const tracked = useMarketDay().data?.data?.tracked;
@@ -85,13 +102,14 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
             {blockers.map(({ text, next, commands }) => <li key={text}><strong>{text}</strong><span>{next}</span>{commands?.map((command) => <Command key={command}>{`${account.shell} ${command}`}</Command>)}</li>)}
             {possible ? <li><span>{possible}</span></li> : null}
           </ul>
+          <ByHand account={account} />
         </section>
-      ) : <section className="paper-status" aria-label={t("现在能不能下单")}>{possible}</section>}
+      ) : <section className="paper-status" aria-label={t("现在能不能下单")}><p>{possible}</p><ByHand account={account} /></section>}
       <Figures account={account} />
       <div className="atlas-split">
         <div className="atlas-stack">
           <OrderForm progress={progress} writable={account.writable} without={tracked?.without} />
-          <WaitingOrders />
+          <WaitingOrders byHand={progress.snapshotByHand && progress.evidence !== null} />
           {account.holdings.length ? <Holdings account={account} /> : null}
           <DoneOrders />
           {account.corporateActions.length ? <CorporateActions rows={account.corporateActions} /> : null}

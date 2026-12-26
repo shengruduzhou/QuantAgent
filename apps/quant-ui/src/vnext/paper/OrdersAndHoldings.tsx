@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { cancelPaperOrder, inWords, refuses, standsAgainst, stockWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
 import { StateView } from "../../components/StateView";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
@@ -7,7 +8,7 @@ import { chinaTime, chinaToday, formatNumber, formatPercent, signed } from "../.
 import { gap, t } from "../../i18n";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { Command, Fact } from "../workbench/parts";
-import { DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, evidenceDue, evidenceLine } from "./accountState";
+import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, evidenceDue, evidenceLine } from "./accountState";
 import { paid, paidKinds } from "./costs";
 import { Notice, orderWords } from "./OrderForm";
 
@@ -17,18 +18,20 @@ const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" 
   interrupted: { label: t("处理中断"), tone: "danger" },
 };
 
-/** When a waiting order comes to its end, and whether it can still be taken back. */
-function waitLine({ session, sessionOver, resultOn, cancellable }: PaperSubmission): string | null {
+/** When a waiting order comes to its end, and whether it can still be taken back. `byHand`: stocks are held and no schedule takes the
+ *  closing snapshots, without which the account does not get to that session. */
+function waitLine({ session, sessionOver, resultOn, cancellable }: PaperSubmission, byHand: boolean): string | null {
   if (!resultOn) return null;
-  if (sessionOver) {
-    return chinaToday() > resultOn ? t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn)
-      : t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn);
-  }
-  return [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), t("结果在 {0} 中午前后（北京时间）能看到。", resultOn)].filter(Boolean).join(gap);
+  if (sessionOver && chinaToday() > resultOn) return t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn);
+  return [
+    sessionOver ? t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn)
+      : [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), t("结果在 {0} 中午前后（北京时间）能看到。", resultOn)].filter(Boolean).join(gap),
+    byHand ? t("前提是 {0} 的收盘快照当晚手工采好了。", session) : "",
+  ].filter(Boolean).join(gap);
 }
 
-function Outcome({ row, children }: { row: PaperSubmission; children?: ReactNode }): JSX.Element {
-  const wait = waitLine(row);
+function Outcome({ row, byHand = false, children }: { row: PaperSubmission; byHand?: boolean; children?: ReactNode }): JSX.Element {
+  const wait = waitLine(row, byHand);
   return (
     <span className="paper-outcome">
       <span className="atlas-chip" data-tone={row.expected && refuses(row.expected) ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
@@ -51,7 +54,7 @@ const WHAT: Array<Column<PaperSubmission>> = [
 ];
 
 /** What still waits, with what stands against it; and the answer to a cancellation, whose row moves on to the finished ones. */
-export function WaitingOrders(): JSX.Element {
+export function WaitingOrders({ byHand }: { byHand: boolean }): JSX.Element {
   const queryClient = useQueryClient();
   const query = usePaperSubmissions();
   const [answer, busy] = [useRef<HTMLParagraphElement>(null), useRef(false)];
@@ -79,7 +82,7 @@ export function WaitingOrders(): JSX.Element {
         : !rows.length ? <div className="atlas-surface-body"><p>{t("没有等待中的委托。")}</p></div>
           : <DataTable label={t("等待中的委托")} rows={rows} rowKey={rowKey} note={enteredAt} columns={[...WHAT, {
             header: t("状态"), cell: (row) => (
-              <Outcome row={row}>{row.cancellable ? <button type="button" className="atlas-action" disabled={cancel.isPending} aria-label={t("撤回：{0}，委托日期 {1}", orderWords(row), row.session)} onClick={() => take(row)}>{t("撤回")}</button> : null}</Outcome>),
+              <Outcome row={row} byHand={byHand}>{row.cancellable ? <button type="button" className="atlas-action" disabled={cancel.isPending} aria-label={t("撤回：{0}，委托日期 {1}", orderWords(row), row.session)} onClick={() => take(row)}>{t("撤回")}</button> : null}</Outcome>),
           }]} />}
     </section>
   );
@@ -105,13 +108,13 @@ export function DoneOrders(): JSX.Element | null {
 
 /** Whether the last session that ended can be booked, what follows if not, and the two commands that see to it. */
 function TonightsData({ account }: { account: PaperAccount }): JSX.Element {
-  const { holdings, shell, progress: { evidence, closedSession } } = account;
+  const { holdings, shell, progress: { blocked, evidence, closedSession, snapshotByHand } } = account;
   const { session, booked, snapshot, exDatesKnown, unread = [], today } = evidence ?? {};
   const due = evidenceDue(account);
   const names = unread.map((symbol) => stockWords({ symbol, name: holdings.find((row) => row.symbol === symbol)?.name ?? null })).join(t("、"));
   return (
     <>
-      <p><strong>{due?.tone ? t("需要处理：{0}。", due.words) : t("现在没有要做的。")}</strong>{gap}{evidenceLine(account)}</p>
+      <p><strong>{due?.tone ? t("需要处理：{0}。", due.words) : due && snapshotByHand ? t("{0}。", due.words) : t("现在没有要做的。")}</strong>{gap}{evidenceLine(account)}</p>
       <p>{t("分红和送转在除权除息日入账，这需要当天收盘后更新两份数据；做完之前，账户停在前一天。")}</p>
       {evidence ? (
         <dl className="atlas-facts">
@@ -121,13 +124,15 @@ function TonightsData({ account }: { account: PaperAccount }): JSX.Element {
             <small>{booked || exDatesKnown ? null : names ? t("它们那天除权除息。读过之前，账户停在 {0}。", closedSession) : t("先要有前面各个交易日的数据和当天的快照，才知道哪只股票除权除息。")}</small></Fact>
         </dl>
       ) : null}
-      <details key={due?.tone} open={Boolean(due?.tone)}>
-        <summary>{t("要运行的命令")}</summary>
-        <ol>
-          <li>{t("收盘后、北京时间 24 点（日本时间次日 1 点）之前：")}<Command>{`${shell} ${SNAPSHOT_COMMAND}`}</Command></li>
-          <li>{t("接着运行下面这条。多数日子没有要读的，它会马上结束：")}<Command>{`${shell} ${DIVIDENDS_COMMAND}`}</Command></li>
-        </ol>
-      </details>
+      {snapshotByHand && !blocked ? <p><Link className="ops-link" to={`#${BY_HAND}`}>{t("看要运行的命令")}</Link></p> : (
+        <details key={due?.tone} open={Boolean(due?.tone)}>
+          <summary>{t("要运行的命令")}</summary>
+          <ol>
+            <li>{t("收盘后、北京时间 24 点（日本时间次日 1 点）之前：")}<Command>{`${shell} ${SNAPSHOT_COMMAND}`}</Command></li>
+            <li>{t("接着运行下面这条。多数日子没有要读的，它会马上结束：")}<Command>{`${shell} ${DIVIDENDS_COMMAND}`}</Command></li>
+          </ol>
+        </details>
+      )}
     </>
   );
 }

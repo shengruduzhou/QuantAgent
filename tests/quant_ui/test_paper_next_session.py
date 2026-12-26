@@ -6,7 +6,7 @@ tables, closing snapshots and a dated industry table. The clock is set by the te
 from __future__ import annotations
 
 from argparse import Namespace
-from datetime import datetime
+from datetime import datetime, time
 import fcntl
 import hashlib
 import importlib.util
@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from quantagent.data.ashare.eod_snapshot import EARLIEST_CAPTURE_CST
 from quantagent.data.ashare.session_gaps import delisting_execution_rows
 from quantagent.domain.ledger import CanonicalLedger, LedgerWriteUnavailable
 from quantagent.domain.lineage import Lineage
@@ -29,6 +30,7 @@ from quantagent.domain.orders import CorporateAction
 from quantagent.paper.risk import RiskLimits
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
+from services.quant_api.services import schedule
 from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS
 from services.quant_api.services.operations_health import DATASETS
@@ -552,6 +554,15 @@ def _holding(world, symbol: str = A, quantity: int = 1_000, limits: RiskLimits |
     service.advance()
     assert last(service)["state"] == "filled"
     return service
+
+
+def test_the_account_says_that_nobody_takes_the_closing_snapshot_until_a_schedule_does(service, monkeypatch):
+    """The pages name the hours: from 16:20 on, which the capture itself keeps to."""
+    by_hand = lambda: service.account()["progress"]["snapshotByHand"]
+    assert by_hand() is True and EARLIEST_CAPTURE_CST == pd.Timedelta("16:20:00")
+    job = schedule.ScheduledJob(schedule.CLOSING_SNAPSHOT, "收盘快照", "采全市场的收盘快照", time(16, 40))
+    monkeypatch.setattr(schedule, "JOBS", (*schedule.JOBS, job))
+    assert by_hand() is False
 
 
 @pytest.mark.parametrize(("factor", "record", "close", "shares", "cash"), [

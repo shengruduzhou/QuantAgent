@@ -57,7 +57,7 @@ describe("the account", () => {
     open(paperAccount());
     expect(await screen.findByText("纸面熔断：未触发")).toBeInTheDocument();
     expect(screen.getByText("实盘已禁用")).toBeInTheDocument();
-    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。结果在 2026-10-12 中午前后（北京时间）能看到。");
+    expect(orders()).toHaveTextContent(/^现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。结果在 2026-10-12 中午前后（北京时间）能看到。前提是你手工采了收盘快照。/);
     await waitFor(() => expect(screen.getByRole("region", { name: "下一笔纸面委托" })).toHaveTextContent("能下单的股票有 3,639 只，其中 7 只在 2026-09-30 没有成交。还不能下单：科创板、北交所。"));
     expect(orders()).not.toHaveAttribute("data-rail");
     expect(await limit(/^当日亏损/)).toHaveTextContent("5%1.96%已用 39%2026-09-30");
@@ -65,7 +65,6 @@ describe("the account", () => {
     const holding = screen.getByRole("row", { name: /贵州茅台 600519\.SH · 食品饮料/ });
     expect(holding).toHaveTextContent("1,530.00 没有新价格，按最后收盘价（2026-09-29）306,000.00+6,000.0030.6%"); // suspended on the last day
     expect(within(holding).getByText("+6,000.00")).toHaveAttribute("data-market", "up");
-    expect(screen.getByRole("region", { name: "持仓" })).toHaveTextContent("u0_eod_snapshot.py capture --allow-network");
     const limits = await screen.findByRole("table", { name: "纸面账户限额" });
     expect(within(limits).getByRole("row", { name: /回撤熔断 .*在限额内 20% 4\.76% 已用 24% 2026-09-30 收盘/ })).toBeInTheDocument();
     expect(within(limits).getByRole("row", { name: /单笔金额 .*逐笔检查 200,000 元 —/ })).toBeInTheDocument();
@@ -571,6 +570,37 @@ describe("an order", () => {
     }
   });
 
+  test("the promised day says what it hangs on while no schedule takes the closing snapshots, before anything is held too", async () => {
+    // "Result on 12-29 around noon": without a snapshot that somebody takes on the evening of 12-28 the account does not get there.
+    open(paperAccount(), NEVER_RUN, [WAITING]);
+    await screen.findByText("纸面熔断：未触发");
+    const commands = (): Array<string | null> => [...orders().querySelectorAll("code")].map((each) => each.textContent);
+    const both = ["u0_eod_snapshot.py capture --allow-network", "u0_pit_intervals.py dividends --held --allow-network"].map((script) => `cd /srv/quant && venv/bin/python3 scripts/${script}`);
+    expect(orders()).toHaveTextContent("每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 2026-10-09。漏了一天不能补采：账户停在前一个交易日");
+    expect(commands()).toEqual(both);
+    expect(orders().querySelector("details")).toBeNull(); // in sight, not behind a press
+    expect(await screen.findByRole("row", { name: /等待成交/ })).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。前提是 2026-10-09 的收盘快照当晚手工采好了。");
+    const held = screen.getByRole("region", { name: "持仓" });
+    expect(held).toHaveTextContent("下次快照 2026-10-09，要手工采。");
+    expect(within(held).getByRole("link", { name: "看要运行的命令" })).toHaveAttribute("href", "/#by-hand");
+    expect(orders().querySelector("#by-hand")).not.toBeNull();
+    cleanup();
+
+    const { progress } = paperAccount();
+    open(paperAccount({ holdings: [], positions: {}, progress: { ...progress, evidence: null } }), NEVER_RUN, [WAITING]);
+    await screen.findByText("纸面熔断：未触发");
+    expect(orders()).toHaveTextContent("买入成交以后，要靠你手工采收盘快照。从成交后的下一个交易日起");
+    expect(commands()).toEqual(both);
+    expect(await screen.findByRole("row", { name: /等待成交/ })).not.toHaveTextContent("前提是"); // this one needs none yet
+    cleanup();
+
+    open(paperAccount({ progress: { ...progress, snapshotByHand: false } }), NEVER_RUN, [WAITING]);
+    await screen.findByText("纸面熔断：未触发");
+    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。结果在 2026-10-12 中午前后（北京时间）能看到。");
+    expect(await screen.findByRole("region", { name: "持仓" })).toHaveTextContent("现在没有要做的。收盘快照采到 2026-09-30。每个交易日自动采，下一次是 2026-10-09。");
+    expect(document.body).not.toHaveTextContent("手工");
+  });
+
   test("the finished orders come twenty at a time", async () => {
     open(paperAccount(), NEVER_RUN, Array.from({ length: 23 }, (_, index) => ({ ...FILLED, idempotencyKey: `n${index}` })));
     const table = await screen.findByRole("table", { name: "已结束的委托" });
@@ -580,18 +610,22 @@ describe("an order", () => {
   });
 
   test.each([
-    [{ snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "需要处理：今晚要采收盘快照。", "2026-09-30 的还没有采北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在 2026-09-30"],
+    [{ snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "需要处理：今晚要手工采收盘快照。", "2026-09-30 的还没有采北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在 2026-09-30"],
     [{ snapshot: false, exDatesKnown: false }, "需要处理：漏了收盘快照，停在 2026-09-30。", "2026-09-30 的错过了不能补采。账户停在 2026-09-30"],
     [{ exDatesKnown: false, unread: ["600519.SH"] }, "需要处理：还要读分红页面。", "还没有读：贵州茅台（600519.SH）它们那天除权除息。读过之前，账户停在 2026-09-30。"],
-    [{}, "现在没有要做的。", "2026-09-30 的已保存分红检查2026-09-30 的已完成，没有要读的"],
+    [{}, "下次快照 2026-10-09，要手工采。", "2026-09-30 的已保存分红检查2026-09-30 的已完成，没有要读的"],
   ])("the holdings say first what has to be done, and what the last session still needs", async (part, first, text) => {
     const { progress } = paperAccount();
     open(paperAccount({ progress: { ...progress, evidence: { ...progress.evidence!, booked: false, ...part } } }));
     const said = await screen.findByRole("region", { name: "持仓" });
     expect(said).toHaveTextContent(first);
     expect(said).toHaveTextContent(text);
-    expect(said.querySelector("details")?.open).toBe(first !== "现在没有要做的。"); // the commands are in sight when they are needed
-    expect(said.querySelector("code")).toHaveTextContent("cd /srv/quant && venv/bin/python3 scripts/u0_eod_snapshot.py capture --allow-network");
+    expect(said.querySelector("code")).toBeNull(); // the commands stand once, beside the promised day
+    cleanup();
+    open(paperAccount({ progress: { ...progress, snapshotByHand: false, evidence: { ...progress.evidence!, booked: false, ...part } } }));
+    const scheduled = await screen.findByRole("region", { name: "持仓" });
+    expect(scheduled.querySelector("details")?.open).toBe(first.startsWith("需要处理")); // in sight when they are needed
+    expect(scheduled.querySelector("code")).toHaveTextContent("cd /srv/quant && venv/bin/python3 scripts/u0_eod_snapshot.py capture --allow-network");
   });
 });
 

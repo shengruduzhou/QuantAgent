@@ -97,7 +97,7 @@ from quantagent.safety.operating_mode import (
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
 from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, recorded, short_of_limit
-from services.quant_api.services.schedule import prices_on
+from services.quant_api.services.schedule import CLOSING_SNAPSHOT, prices_on, scheduled
 
 logger = logging.getLogger(__name__)
 
@@ -1371,7 +1371,7 @@ class PaperOrderService:
             "nextSession": following, "resultOn": following and prices_on(following),
             "calendarError": error, "panelSession": self.market.last_session(),
             "closedSession": self.closed, "stocks": stocks, "stocksQuiet": quiet, "waiting": len(self._waiting()),
-            "evidence": self._evidence(), "costRates": self._cost_rates(following),
+            "evidence": self._evidence(), "snapshotByHand": not scheduled(CLOSING_SNAPSHOT), "costRates": self._cost_rates(following),
             "blocked": self.blocked, "delistingNoticesError": self.market.notices(), "workerError": self.worker_error}
 
     def _evidence(self) -> dict[str, Any] | None:

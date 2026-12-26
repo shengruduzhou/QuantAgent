@@ -8,8 +8,14 @@
 .vnext-shell .paper-headline { margin: 0; font-size: var(--vnx-text-lead); font-weight: 600; color: var(--vnx-text-bright); }
 .vnext-shell .paper-headline[role="alert"] { color: var(--vnx-danger); }
 
-/* Nothing blocks: one line, then what the account is worth. */
+/* Nothing blocks: one line, what it hangs on, then what the account is worth. */
 .vnext-shell .paper-status { color: var(--vnx-text-soft); font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .paper-status p { margin: 0; }
+.vnext-shell .paper-by-hand { font-size: var(--vnx-text-body); line-height: 1.6; }
+.vnext-shell .paper-by-hand p { margin: 0; }
+.vnext-shell .paper-by-hand ol { margin: var(--vnx-space-2) 0 0; padding-left: 1.4em; }
+.vnext-shell .paper-status > .paper-by-hand { margin: var(--vnx-space-2) 0 0; }
+.vnext-shell .atlas-surface > .paper-by-hand:not(.paper-notice) { padding: 0 var(--vnx-space-4) var(--vnx-space-3); }
 .vnext-shell .paper-figures .iw-metric-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
 @container pane (max-width: 560px) { /* the figure beside its name, so that the form is not pushed off a phone's screen */
   .vnext-shell .paper-figures .iw-metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: var(--vnx-space-3); padding-block: var(--vnx-space-2); }

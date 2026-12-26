@@ -169,6 +169,8 @@ export interface PaperProgress {
   waiting: number;
   /** Null while nothing is held. */
   evidence: PaperEvidence | null;
+  /** No schedule takes the closing snapshots: every evening that something is held somebody has to, or the account stops. */
+  snapshotByHand: boolean;
   costRates: PaperCostRates;
   /** Nothing says whether these holdings went ex on that session; of the ``unread`` ones only how remains to be read. */
   blocked: { session: string; symbols: string[]; unread: string[] } | null;
