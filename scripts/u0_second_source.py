@@ -625,6 +625,10 @@ def cmd_panel(args: argparse.Namespace) -> int:
         if not backup.exists():
             os.link(live, backup)
         report["backup"] = str(backup)
+        # before the panel changes: from here on no run may add new scores to the old ones, also if this one stops half-way
+        import fresh_blind_daily as daily
+        daily.ROOT = repo / daily.ROOT.relative_to(daily.REPO)
+        daily.ask_for_rescore()
     report["output_sha256"] = write_version(live, target, start, tail, source_sha=sha, added=bars[ss.KEYS], changed=changed)
     report["after"] = _integrity(target, repo)
     (args.root / f"panel_{'apply' if args.apply else 'rehearsal'}.json").write_text(json.dumps({"at": _now(), **report}, indent=1, default=str))

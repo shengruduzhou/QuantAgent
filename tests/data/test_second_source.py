@@ -326,7 +326,8 @@ def test_the_certified_panel_must_have_the_very_bar(command, monkeypatch, tmp_pa
 
 # --- panel --apply on a made-up repository ---
 
-PANEL_CODE = ("catchup_panel_chunked", "backfill_fresh_trailing_symbols", "recompute_limit_flags", "repair_panel_holes")
+PANEL_CODE = ("catchup_panel_chunked", "backfill_fresh_trailing_symbols", "recompute_limit_flags", "repair_panel_holes",
+              "fresh_blind_daily")
 
 
 class Live:
@@ -377,6 +378,7 @@ class Live:
         with pytest.raises(SystemExit, match=why):
             self.run(*extra)
         assert ss.sha256_file(self.panel) == before and [p.name for p in self.panel.parent.glob("*.parquet")] == ["market_panel.parquet"]
+        assert not list(self.repo.rglob("rescore_due"))
 
 
 @pytest.fixture()
@@ -411,6 +413,32 @@ def test_the_old_panel_stays_under_a_name_the_0800_guard_does_not_prune(live) ->
     pruned = re.search(r"ls -1t \S+/(\S+)", (REPO / "scripts/coverage_guard.sh").read_text())[1]      # it keeps three of these
     assert pruned.startswith("market_panel.") and not fnmatch.fnmatch(backup.name, pruned)
     assert json.loads((live.root / "panel_apply.json").read_text())["backup"] == str(backup)
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_from_the_change_of_the_panel_on_every_run_scores_the_whole_window(live, monkeypatch, stops) -> None:
+    """Whoever stopped after --apply got new scores beside old ones on the repaired panel, and orders from them."""
+    from quantagent.data.ashare import panel_version
+
+    write, due, seen = panel_version.write_version, live.repo / "runtime/paper/fresh_blind/daily/rescore_due", []
+
+    def writes(*args, **kwargs):
+        seen.append(due.exists())
+        if stops:
+            raise OSError("no space left")
+        return write(*args, **kwargs)
+    monkeypatch.setattr(panel_version, "write_version", writes)
+    if not stops:
+        assert live.run(apply=False) == 0 and seen == [False] and not due.exists()          # a rehearsal asks for nothing
+    seen.clear()
+    if stops:
+        with pytest.raises(OSError, match="no space left"):
+            live.run()
+    else:
+        assert live.run() == 0
+    assert seen == [True] and due.read_text().startswith("asked for ")
+    import fresh_blind_daily as daily
+    assert daily.rescore_due() == due                                                       # the very file that the daily run looks for
 
 
 @pytest.mark.parametrize("name", ["bars", "evidence"])
