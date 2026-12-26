@@ -76,6 +76,32 @@ def test_nothing_that_comes_later_changes_an_earlier_day() -> None:
     pd.testing.assert_frame_equal(before.loc[:cut], after.loc[:cut])
 
 
+def test_the_number_sold_at_a_close_does_not_know_that_day() -> None:
+    index, contracts = market(discount=0.05)
+    nav, day = book(index, extra=1e-4, times=0.8), DAYS[300]
+    assert hedge.beta(nav.pct_change(), index["close"].pct_change())[DAYS[299]] == pytest.approx(0.8, abs=0.01)
+    own = nav.where(nav.index != day, nav * 1.3)                                         # beta, open interest and every price of the day itself
+    that_day = contracts["trade_date"] == day
+    other = contracts.assign(close=contracts["close"].mask(that_day, contracts["close"] * 1.2), open_interest=contracts["open_interest"].mask(that_day, contracts["sessions_left"]))
+    levels = index.mul(np.where(index.index == day, 1.2, 1), axis=0)
+    before, after = (hedge.hedged(of, CASH, months, {"IC": level}, ["IC"])["contracts"] for of, months, level in ((nav, contracts, index), (own, other, levels)))
+    assert before[DAYS[301]] == after[DAYS[301]] > 0                                     # sold at the close of the day, held on the next
+
+
+def test_futures_are_sold_and_never_bought() -> None:
+    index, contracts = market()
+    days = hedge.hedged(book(index, times=-0.5), CASH, contracts, {"IC": index}, ["IC"])
+    assert (days["contracts"] >= 0).all() and (days["fees"] <= 0).all() and days["contracts"].iloc[-200:].max() == 0
+
+
+def test_the_sessions_before_a_book_buys_do_not_count_for_its_beta() -> None:
+    index, contracts = market()
+    gains = index["close"].pct_change().fillna(0).where(DAYS > DAYS[200], 0.0)
+    gains[DAYS[200]] = -1e-9
+    days = hedge.hedged(CASH * (1 + gains).cumprod(), CASH, contracts, {"IC": index}, ["IC"])
+    assert days["contracts"].iloc[:201].max() == 0 and days["contracts"].iloc[201:].min() >= 0.75 * days["contracts"].iloc[201:].max() > 0
+
+
 def test_a_contract_is_left_in_time_and_no_earlier_month_comes_back() -> None:
     _, contracts = market()
     held = hedge.months_held(contracts, DAYS)
@@ -102,6 +128,10 @@ def test_a_missing_price_stops_it() -> None:
         hedge.hedged(book(index), CASH, contracts.assign(close=contracts["close"].mask(hole)), {"IC": index}, ["IC"])
     with pytest.raises(ValueError, match=f"no level of an index on {DAYS[50].date()}"):
         hedge.hedged(book(index), CASH, contracts, {"IC": index[index.index != DAYS[50]]}, ["IC"])
+    with pytest.raises(ValueError, match=f"no level of an index on {DAYS[50].date()}"):                          # the price level alone
+        hedge.hedged(book(index), CASH, contracts, {"IC": index.assign(close=index["close"].where(index.index != DAYS[50]))}, ["IC"])
+    with pytest.raises(ValueError, match=f"no contract to sell on {DAYS[1].date()}"):
+        hedge.hedged(book(index), CASH, contracts[:0], {"IC": index}, ["IC"])
 
 
 def test_beside_an_index_with_its_dividends() -> None:

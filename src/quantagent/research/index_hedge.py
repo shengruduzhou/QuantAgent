@@ -24,7 +24,9 @@ LEFT_BEFORE = 2                 # sessions before its last day by which a contra
 
 
 def beta(book: pd.Series, index: pd.Series) -> pd.Series:
-    """Slope of the book's daily returns on the index's over the last WINDOW sessions, the day itself included."""
+    """Slope of the book's daily returns on the index's over the last WINDOW sessions, the day itself included. Sessions on which the
+    book held nothing yet are missing in ``book`` and do not count."""
+    index = index.where(book.notna())
     slope = book.rolling(WINDOW, min_periods=LEAST).cov(index) / index.rolling(WINDOW, min_periods=LEAST).var()
     return slope.fillna(1.0)
 
@@ -51,7 +53,8 @@ def hedged(nav: pd.Series, cash: float, contracts: pd.DataFrame, indexes: Mappin
     points, product_of = (contracts.groupby("contract")[name].first() for name in ("multiplier", "product"))
     held = {product: months_held(contracts[contracts["product"] == product], sessions) for product in products}
     moves = {product: indexes[product].pct_change(fill_method=None).reindex(sessions) for product in products}
-    slopes = {product: beta(gains, moves[product]["close"]) for product in products}
+    holds = pd.Series((nav != cash).cummax().to_numpy(), sessions)       # from the first close at which it buys; that list is known since the evening before
+    slopes = {product: beta(gains.where(holds), moves[product]["close"]) for product in products}
 
     def price(day: pd.Timestamp, contract: str) -> float:
         if not (found := close.at[day, contract]) > 0:
@@ -69,8 +72,10 @@ def hedged(nav: pd.Series, cash: float, contracts: pd.DataFrame, indexes: Mappin
             reserve -= sold * moved
         stocks_before, stocks = stocks, stocks * (1 + gains.iloc[i])
         new, target = next((held[product][day] for product in products if day in held[product].index), None), 0
-        if new is not None and nav.iloc[i] != cash:                                      # the book has begun to buy
-            target = round(slopes[product_of[new]].iloc[i - 1] * stocks_before / (price(before, new) * points[new]))
+        if i and holds.iloc[i]:
+            if new is None:
+                raise ValueError(f"no contract to sell on {day.date()}")
+            target = max(0, round(slopes[product_of[new]].iloc[i - 1] * stocks_before / (price(before, new) * points[new])))       # sold, never bought
         traded = {now: abs(target - count)} if new == now else {now: count, new: target}
         row["fees"] = -FEE * sum((number * points[name] * price(day, name) for name, number in traded.items() if number), 0.0)
         reserve += row["fees"]
@@ -81,7 +86,7 @@ def hedged(nav: pd.Series, cash: float, contracts: pd.DataFrame, indexes: Mappin
             stocks, reserve = stocks + move, reserve - move + row["stock_trades"]
         rows.append({**{name: value / value_before if isinstance(value, float) else value for name, value in row.items()}, "value": stocks + reserve})
     days = pd.DataFrame(rows, sessions)
-    if len(unknown := days.index[~np.isfinite(days["discount"])]):
+    if len(unknown := days.index[~np.isfinite(days[["index", "dividends", "discount"]]).all(axis=1)]):
         raise ValueError(f"no level of an index on {unknown[0].date()}")
     return days
 

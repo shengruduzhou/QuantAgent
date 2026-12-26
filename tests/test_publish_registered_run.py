@@ -352,6 +352,22 @@ def test_the_factor_study_is_described_beside_three_indexes_and_with_its_market_
     # The levels grow from 100 to 132 and the dividends add a hundredth twice; both are bought at the first close.
     assert index["yearly_growth_pct"]["benchmark"] == pytest.approx((1.32 * 1.01 ** 2) ** (365.25 / ((days[1] - days[0]).days + 1)) * 100 - 100)
     assert main["hedged"]["IC"]["points_a_year"]["index"] < 0 and said["tables"]["futures"] == hash_file(home / "data/u0/index_futures/v1/futures.parquet")
+    rows = page(home)
+    shown, parts = rows["main_0_8"]["againstIndexes"], main["hedged"]["IM_then"]["points_a_year"]
+    assert rows["everyone_0_8"]["againstIndexes"] is None and [row["code"] for row in shown["beside"]] == publish.BESIDE and shown["reserve"] == 0.25
+    assert shown["beside"][0]["excess"] == {"point": index["excess_a_year_pp"]["estimate"], "low": index["excess_a_year_pp"]["low"], "high": index["excess_a_year_pp"]["high"]}
+    assert shown["beside"][0]["annualReturn"] == pytest.approx(index["yearly_growth_pct"]["benchmark"] / 100) and shown["beside"][0]["behind"] >= 0
+    assert (shown["hedged"][1]["id"], shown["hedged"][1]["discount"], shown["hedged"][1]["fees"]) == ("IM_then", parts["discount"], parts["fees"] + parts["stock_trades"])
+
+
+def test_a_description_that_was_changed_afterwards_withdraws_the_run(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    path = home / "research/ALPHA_C33/against_indexes.json"
+    path.write_text(path.read_text(encoding="utf-8").replace('"beta"', '"Beta"'), encoding="utf-8")
+    changed = page(home)["main_0_8"]
+    assert (changed["standing"], changed["validationStatus"], changed["againstIndexes"]) == ("withdrawn", "invalid", None)
 
 
 def no_table(folder: Path) -> None:
@@ -367,17 +383,35 @@ def gate_failed(folder: Path) -> None:
     path.write_text(path.read_text().replace('"2021": {"verdict": "PASS"}', '"2021": {"verdict": "FAIL"}', 1))
 
 
+def price_not_there(folder: Path) -> None:
+    rows = pd.read_parquet(folder / "futures.parquet")
+    rows.assign(close=rows["close"].where(rows["trade_date"] != "2022-01-04")).to_parquet(folder / "futures.parquet", index=False)
+    path = folder / "futures.manifest.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "content_hashes": {"x": hash_file(folder / "futures.parquet")}}))
+
+
 def year_not_there(folder: Path) -> None:
     path = folder / "futures.manifest.json"
     path.write_text(path.read_text().replace('"2020": {"verdict": "PASS"}, ', "", 1))
 
 
 @pytest.mark.parametrize("change, why", [(no_table, "futures.parquet is missing"), (other_table, "is not the table its manifest describes"),
-                                         (gate_failed, "the gates of indexes did not pass for 000300 2021"), (year_not_there, "the gates of futures did not pass for IC 2020")])
+                                         (gate_failed, "the gates of indexes did not pass for 000300 2021"), (year_not_there, "the gates of futures did not pass for IC 2020"),
+                                         (price_not_there, "no comparison with the indexes: no price of IC2512 on 2022-01-04")])
 def test_the_description_uses_only_tables_whose_gates_passed(home: Path, capsys, change, why: str) -> None:
     searched(home, "EFFECTIVE")
     entry(home, lambda row: None)
     change(home / "data/u0/index_futures/v1")
     with pytest.raises(SystemExit) as stopped:
         publish.main(["ALPHA_C33"])
-    assert stopped.value.code == 3 and why in capsys.readouterr().err and not (home / "research/ALPHA_C33").exists()
+    assert stopped.value.code == 3 and why in capsys.readouterr().err
+    assert page(home) == {} and not list((home / "research").glob("*"))                  # and no half of it that the page would list
+
+
+def test_a_run_that_breaks_off_while_it_is_written_leaves_nothing(home: Path, monkeypatch) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    monkeypatch.setattr(publish.shutil, "copyfile", lambda *paths: (_ for _ in ()).throw(OSError("no space left")))
+    with pytest.raises(OSError, match="no space left"):
+        publish.main(["ALPHA_C33"])
+    assert not list((home / "research").glob("*"))

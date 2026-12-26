@@ -7,12 +7,15 @@
 
     AI_quant_venv/bin/python3 scripts/u0_index_futures.py fetch --allow-network --end 2026-12-25
 
-Both publishers allow private use only: the files are not to be passed on. The exchange's tables come out after the settlement of
-the day: a row counts as known from 18:00 in Beijing. Exit codes: 1 files that failed, 2 refused, 4 a gate that did not pass.
+Both publishers allow private use only: the files are not to be passed on. A publisher that refuses is not asked again in the same run.
+The exchange answers over plain http only; every contract's last settlement is therefore held against the index company's own level. Its
+tables come out after the settlement of the day: a row counts as known from 18:00 in Beijing. Exit codes: 1 files that failed, 2
+refused, 4 a gate that did not pass.
 """
 from __future__ import annotations
 
 import argparse
+from collections.abc import Collection
 from hashlib import sha256
 import io
 import json
@@ -26,16 +29,16 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quantagent.data.ashare.http import HttpClient  # noqa: E402
+from quantagent.data.ashare.http import RETRY_ENTITLEMENT, RETRY_RATE_LIMITED, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame  # noqa: E402
 
 U0 = ROOT / "runtime/data/u0"
 RAW, OUT = U0 / "index_futures/raw", U0 / "index_futures/v1"
 ARCHIVE = "http://www.cffex.com.cn/sj/historysj/{0}/zip/{0}.zip"
 LEVELS = "https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode={}&startDate=20100101&endDate={:%Y%m%d}"
-FIRST = pd.Timestamp("2010-04-16")                  # the first session of the first index future
-#: Yuan a point, and the index a contract settles against.
-PRODUCTS = {"IF": (300, "000300"), "IH": (300, "000016"), "IC": (200, "000905"), "IM": (200, "000852")}
+#: Yuan a point, the index a contract settles against, and the first session it was traded.
+PRODUCTS = {"IF": (300, "000300", "2010-04-16"), "IH": (300, "000016", "2015-04-16"), "IC": (200, "000905", "2015-04-16"), "IM": (200, "000852", "2022-07-22")}
+FIRST = pd.Timestamp(PRODUCTS["IF"][2])
 #: Its total-return twin has an H for the first digit.
 INDEXES = {"000300": "沪深300", "000016": "上证50", "000905": "中证500", "000852": "中证1000", "000985": "中证全指"}
 #: The codes under which another vendor's copy, made in May 2026, names them.
@@ -46,6 +49,8 @@ KNOWN_FROM = pd.Timedelta(hours=18)
 LARGEST = 20 << 20                                  # bytes of an answer, and of a table inside an archive
 #: Dividends of a year as a share of the index: a total-return level that adds less or more is not one.
 DIVIDENDS = (0.002, 0.06)
+#: The last settlement is the mean level of the index in its last two hours: at most 3.0 % from the close in 533 contracts (June 2015).
+FROM_INDEX = 0.05
 
 
 def months(end: pd.Timestamp) -> pd.DatetimeIndex:
@@ -60,36 +65,47 @@ def wanted(end: pd.Timestamp) -> dict[str, tuple[str, pd.Timestamp]]:
 
 def tables(body: bytes, month: str) -> dict[pd.Timestamp, bytes]:
     """The table of every session in an archive; anything else in it makes the archive wrong."""
-    found = {}
+    found: dict[pd.Timestamp, bytes] = {}
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         for info in archive.infolist():
             name = re.fullmatch(rf"({month}\d\d)_1\.csv", info.filename)
-            if not name or info.file_size > LARGEST:
-                raise ValueError(f"unexpected file {info.filename!r} of {info.file_size} bytes")
-            found[pd.Timestamp(name[1])] = archive.read(info)
+            if not name or pd.Timestamp(name[1]) in found:
+                raise ValueError(f"unexpected file {info.filename!r}")
+            with archive.open(info) as file:                    # what the archive says of its size need not be true
+                found[pd.Timestamp(name[1])] = content = file.read(LARGEST + 1)
+            if len(content) > LARGEST:
+                raise ValueError(f"{info.filename} holds more than {LARGEST} bytes")
     return found
 
 
-def levels(body: bytes) -> dict[pd.Timestamp, float]:
+def levels(body: bytes, code: str) -> dict[pd.Timestamp, float]:
     answer = json.loads(body)
     if answer.get("code") != "200" or not answer.get("data"):
         raise ValueError(f"the index company answers {answer.get('code')} without levels")
+    if other := {row["indexCode"] for row in answer["data"]} - {code}:
+        raise ValueError(f"levels of {', '.join(sorted(other))} instead of {code}")
     return {pd.Timestamp(row["tradeDate"]): float(row["close"]) for row in answer["data"]}
 
 
 def held(name: str, body: bytes) -> dict:
-    return tables(body, Path(name).stem) if name.startswith("cffex/") else levels(body)
+    return (tables if name.startswith("cffex/") else levels)(body, Path(name).stem)
 
 
-def fetch(raw: Path, end: pd.Timestamp, client: HttpClient, calendar: pd.DatetimeIndex) -> int:
-    """Files that are whole are kept; the archive of a month that is not over is asked for again."""
+def fetch(raw: Path, end: pd.Timestamp, client: HttpClient, calendar: pd.DatetimeIndex, again: Collection[str] = ()) -> int:
+    """Files that are whole are kept; the archive of a month that is not over is asked for again, and so are those named in ``again``."""
     book, failed = raw / "files.json", 0
     kept = json.loads(book.read_text()) if book.exists() else {}
+    if unknown := set(again) - set(wanted(end)):
+        print(f"no such file: {', '.join(sorted(unknown))}")
+        return 2
     for name, (url, through) in wanted(end).items():
         through = calendar[calendar <= through][-1]
-        if name in kept and pd.Timestamp(kept[name]["through"]) >= through:
+        if name in kept and name not in again and pd.Timestamp(kept[name]["through"]) >= through:
             continue
         answer = client.get(url, encoding="latin-1")            # one byte, one character: the body as it came
+        if answer.retry_class in (RETRY_ENTITLEMENT, RETRY_RATE_LIMITED):
+            print(f"{name}: {answer.error}. The site refuses: nothing more is asked, {len(kept)} files are here")
+            return 1
         body, error = (answer.text or "").encode("latin-1"), answer.error
         if answer.ok:
             try:
@@ -126,8 +142,10 @@ def read(raw: Path) -> dict[str, tuple[dict, dict]]:
 
 
 def last_day(contract: str, calendar: pd.DatetimeIndex) -> pd.Timestamp:
-    """The third Friday of its month, or the first session after it; the calendar reaches further than any contract."""
+    """The third Friday of its month, or the first session after it."""
     friday = pd.date_range(f"20{contract[2:4]}-{contract[4:]}-01", periods=3, freq="W-FRI")[2]
+    if friday > calendar[-1]:
+        raise SystemExit(f"the trading calendar ends on {calendar[-1].date()}, before {contract} does")
     return calendar[calendar >= friday][0]
 
 
@@ -143,7 +161,7 @@ def futures_of(files: dict[str, tuple[dict, dict]], end: pd.Timestamp, calendar:
                                       "source_endpoint": note["url"], "retrieved_at": note["retrieved_at"], "raw_hash": note["sha256"]}))
     rows = pd.concat(rows, ignore_index=True).query("trade_date <= @end").sort_values(["trade_date", "contract"], ignore_index=True)
     rows["amount"] *= 1e4                                       # the exchange counts in ten thousand yuan
-    rows["multiplier"] = rows["product"].map({product: points for product, (points, _) in PRODUCTS.items()})
+    rows["multiplier"] = rows["product"].map({product: points for product, (points, *_) in PRODUCTS.items()})
     rows["last_day"] = rows["contract"].map({contract: last_day(contract, calendar) for contract in rows["contract"].unique()})
     rows["sessions_left"] = calendar.searchsorted(rows["last_day"]) - calendar.searchsorted(rows["trade_date"])
     return finished(rows, "China Financial Futures Exchange")
@@ -164,20 +182,27 @@ def finished(rows: pd.DataFrame, source: str) -> pd.DataFrame:
     return rows.assign(source=source, available_at=rows["trade_date"] + KNOWN_FROM, quality_status="OK")
 
 
-def check_futures(rows: pd.DataFrame, sessions: pd.DatetimeIndex) -> dict:
-    """The gates of every product and year: no session is missing, four contracts each day, yesterday's settlement is today's
-    previous one, prices in order with the average price between them, and contracts that end on their day."""
+def check_futures(rows: pd.DataFrame, sessions: pd.DatetimeIndex, indexes: pd.DataFrame) -> dict:
+    """The gates of every product and year since it was first traded, whether there are rows or not: no session is missing, four contracts
+    each day and every figure of them, yesterday's settlement is today's previous one, prices in order with the average price between
+    them, and contracts that end on their day, close to the level the index company gives."""
     rows = rows.assign(settled_before=rows.groupby("contract")["settle"].shift(), average=rows["amount"] / rows["volume"].where(rows["volume"] > 0) / rows["multiplier"])
     ended = rows.groupby("contract")["trade_date"].max()
+    level = indexes.set_index(["index_code", "trade_date"])["close"]
     report: dict = {}
-    for (product, year), mine in rows.groupby(["product", rows["trade_date"].dt.year]):
-        first = rows.loc[rows["product"] == product, "trade_date"].min()
-        due = sessions[(sessions.year == year) & (sessions >= first)]
+    for product, year in ((product, year) for product, (*_, first) in PRODUCTS.items() for year in sorted(set(sessions[sessions >= first].year))):
+        _, index, first = PRODUCTS[product]
+        due, of = sessions[(sessions.year == year) & (sessions >= first)], rows["trade_date"].dt.year
+        mine = rows[(rows["product"] == product) & ((of == year) | ((of < year) & (rows["trade_date"] < first)))]
         count = mine.groupby("trade_date").size().reindex(due, fill_value=0)
         traded, known = mine[mine["volume"] > 0], mine[mine["settled_before"].notna()]
         room, prices = 1e-6 * traded["high"], traded[["open", "close", "average"]]
         over = mine[(mine["last_day"].dt.year == year) & (mine["last_day"] <= sessions[-1])].drop_duplicates("contract")
+        final = mine[mine["trade_date"] == mine["last_day"]]
+        beside = level.reindex(pd.MultiIndex.from_product([[index], final["trade_date"]])).to_numpy()
         wrong = {
+            "a figure is missing": mine.loc[mine[["close", "volume", "amount", "open_interest"]].isna().any(axis=1) | traded[["open", "high", "low"]].isna().any(axis=1).reindex(mine.index, fill_value=False), "contract"],
+            "settled away from the index": final.loc[~((final["settle"] / beside - 1).abs() <= FROM_INDEX), "contract"],
             "sessions without a table": due[(count == 0).to_numpy()].strftime("%Y-%m-%d"),
             "tables on days without a session": mine.loc[~mine["trade_date"].isin(due), "trade_date"].dt.strftime("%Y-%m-%d"),
             "sessions without four contracts": due[(count != 4).to_numpy()].strftime("%Y-%m-%d"),
@@ -216,9 +241,12 @@ def check_indexes(rows: pd.DataFrame, sessions: pd.DatetimeIndex, copy: pd.DataF
 
 def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex, copy: pd.DataFrame | None) -> int:
     files = read(raw)
+    if missing := sorted(set(wanted(end)) - set(files)):
+        print(f"not fetched: {', '.join(missing)}")
+        return 2
     sessions = calendar[(calendar >= "2010-01-01") & (calendar <= end)]
     futures, indexes = futures_of(files, end, calendar), indexes_of(files, sessions)
-    report = {"futures": check_futures(futures, sessions), "indexes": check_indexes(indexes, sessions, copy)}
+    report = {"futures": check_futures(futures, sessions, indexes), "indexes": check_indexes(indexes, sessions, copy)}
     failed = [f"{name} {year}: {', '.join(found['wrong'])}" for part in report.values() for name, years in part.items() for year, found in years.items() if found["wrong"]]
     out.mkdir(parents=True, exist_ok=True)
     for name, rows, gates in (("futures", futures, report["futures"]), ("indexes", indexes, report["indexes"])):
@@ -245,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--end", type=pd.Timestamp, required=True, help="last session; one that is over, tables come out in the evening")
     parser.add_argument("--calendar", type=Path, default=U0 / "pit/trading_calendar.parquet")
     parser.add_argument("--copy", type=Path, default=ROOT / "runtime/data/v7/raw/akshare/index/equity_index.parquet", help="build: another vendor's index levels")
+    parser.add_argument("--again", nargs="+", default=(), metavar="FILE", help="fetch: ask for these files again although they are here, such as cffex/202508.zip")
     parser.add_argument("--allow-network", action="store_true")
     args = parser.parse_args(argv)
     calendar = pd.read_parquet(args.calendar)
@@ -258,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.allow_network:
         print("fetch asks www.cffex.com.cn and www.csindex.com.cn: pass --allow-network")
         return 2
-    return fetch(args.raw, args.end, HttpClient(timeout=60, max_bytes=LARGEST, follow_redirects=False), calendar)
+    return fetch(args.raw, args.end, HttpClient(timeout=60, max_bytes=LARGEST, follow_redirects=False), calendar, args.again)
 
 
 if __name__ == "__main__":

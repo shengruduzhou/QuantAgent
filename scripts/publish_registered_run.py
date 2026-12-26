@@ -174,8 +174,12 @@ def described(home: Path, judged: dict[str, tuple[dict, pd.Series]]) -> dict:
     navs, cash = {name: nav for name, (_, nav) in judged.items()}, {name: record["initial_cash"] for name, (record, _) in judged.items()}
     first, last = min(nav.index.min() for nav in navs.values()), max(nav.index.max() for nav in navs.values())
     found, hashes = tables(home, range(first.year, last.year + 1))
+    try:
+        books = index_hedge.against_indexes(navs, cash, found["indexes"], found["futures"], FOLLOWS, BESIDE, HEDGES)
+    except ValueError as why:
+        raise Refused(f"no comparison with the indexes: {why}") from why
     return {"decides": "nothing", "tables": hashes, "rules": {"reserve": index_hedge.RESERVE, "fee": index_hedge.FEE, "beta_sessions": index_hedge.WINDOW, "left_before": index_hedge.LEFT_BEFORE},
-            "books": index_hedge.against_indexes(navs, cash, found["indexes"], found["futures"], FOLLOWS, BESIDE, HEDGES)}
+            "books": books}
 
 
 def publish(record: dict, nav: pd.Series, new: Path, names: Path, judged_names: str, trust: str) -> None:
@@ -220,17 +224,21 @@ def main(argv: list[str] | None = None) -> None:
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
     judged = {name: checked(folder / name, book) for name, book in books.items()}
+    beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
     new = out.with_name(f".new_{experiment}")
     shutil.rmtree(new, ignore_errors=True)
-    for name, (record, nav) in judged.items():
-        publish(record, nav, new / name, out / name / "names.parquet", books[name]["names"], verdict["trust_class"].split(";")[0])
-        seal(new / name / "backtest", f"{experiment}/{name}", verdict["window"])
-        seal(new / name, f"{experiment}/{name}", verdict["window"])
-    write(new / "verdict.json", {"experiment": experiment, **verdict})
-    if experiment in DESCRIBED:
-        write(new / "against_indexes.json", described(ledger.path.parent.parent, judged))
-    seal(new, experiment, verdict["window"])
-    new.rename(out)
+    try:
+        for name, (record, nav) in judged.items():
+            publish(record, nav, new / name, out / name / "names.parquet", books[name]["names"], verdict["trust_class"].split(";")[0])
+            seal(new / name / "backtest", f"{experiment}/{name}", verdict["window"])
+            seal(new / name, f"{experiment}/{name}", verdict["window"])
+        write(new / "verdict.json", {"experiment": experiment, **verdict})
+        if beside:
+            write(new / "against_indexes.json", beside)
+        seal(new, experiment, verdict["window"])
+        new.rename(out)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)                         # the page would list half a run
     print(f"published: {out}")
 
 
