@@ -46,6 +46,7 @@
 | 时点股本 / 市值 | `data/ashare/share_capital.shares_asof` | `security_master` 的 `total_shares`/`float_shares` 是当期快照，用于历史即前视 |
 | 时点申万一级行业 | `data/ashare/industry_sw.industry_codes`（表 `pit/industry_sw/`） | 当期快照行业图用于历史即前视；现有消费方尚未切换（ROADMAP） |
 | 存储路径 | `config/paths.quant_paths()`（`QUANTAGENT_HOME`） | — |
+| 通达信/同花顺日线公式（`metric/`，所有者的指标） | `factors/chart_formula`（解释器与筹码分布近似；复权委托 `gold_bridge.apply_adjustment`） | 分时公式不计算；`factors/technical_indicators` 是研究用特征，语义不同（起始值、缺失值） |
 | 多重检验试验数 N（DSR 输入） | `research/trial_ledger.TrialLedger.family_count` | Stage-4 `research/experiment_governance.ExperimentLedger`（仅 Stage-4 路径，无 CLI 调用方） |
 | 标签口径戳与混用拒绝 | `data/label_contract`（`write_labels_file` / `require_label_convention`） | `factors/executable_labels` 的 `forward_executable_return_*` 用 schema 字段而非文件戳 |
 
