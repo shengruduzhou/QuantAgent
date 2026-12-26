@@ -104,6 +104,10 @@ def test_names_and_new_stocks_come_from_the_closing_snapshots(quant_ui_settings)
     found = lambda needle: [(row["symbol"], row["status"], row["former"]) for row in directory.search(needle, 5)]  # noqa: E731
     assert found("平安") == [("000001.SZ", "listed", None)] and found("平安银行") == [("000001.SZ", "listed", "平安银行")]
     assert found("金田a") == [("000003.SZ", "delisted", None)] and found("半导体-u") == [("301660.SZ", "listed", None)]
+    # the shortened name of an ex-date or of the first day is no earlier name
+    master = pd.read_parquet(runtime / "data/u0/security_master.parquet").assign(name=["XD平安控", "PT金田Ａ", "N贵州"])
+    master.to_parquet(runtime / "data/u0/security_master.parquet")
+    assert found("XD") == [("920002.BJ", "listed", None)] and found("N贵州") == [] and found("平安控股") == [("000001.SZ", "listed", None)] and directory.name("600519.SH") == "贵州茅台"
     # a stock that has left the exchange since the master was made
     gone = runtime / "data/u0/pit/delisting_fresh/delisting_intervals.parquet"
     gone.parent.mkdir(parents=True)
@@ -113,7 +117,7 @@ def test_names_and_new_stocks_come_from_the_closing_snapshots(quant_ui_settings)
     # a table that is not the one its manifest names says nothing
     (runtime / "data/u0/eod_snapshots/published/2026-12-25/security_evidence.parquet").write_bytes(b"another")
     (runtime / "data/u0/eod_snapshots/published/2026-12-25/manifest.json").write_text(json.dumps({"files": {"security_evidence.parquet": {"sha256": "0" * 64}}, "changed": True}))
-    assert directory.name("000001.SZ") == "平安银行"
+    assert directory.name("000001.SZ") == "平安银行" and found("平安控") == []
 
 
 def test_models_carry_their_training_record(quant_ui_settings) -> None:

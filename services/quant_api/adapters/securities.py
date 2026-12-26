@@ -18,6 +18,8 @@ from services.quant_api.config import ApiSettings
 _PADDING = re.compile(r"(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])")
 #: On its ex-date a stock carries a mark, and the name loses its end: "XD贵州茅".
 _EX_DATE = re.compile(r"X[DR]|DR")
+#: That mark, or the one of a stock's first days on the market: "N长鹰", "C优邦科技".
+_MARK = re.compile(r"^(?:X[DR]|DR|[NC](?=[\u3400-\u9fff]))")
 #: Closing snapshots looked through for a name without that mark.
 _LOOKED_BACK = 5
 
@@ -92,8 +94,10 @@ class SecurityDirectory:
             except SymbolError:
                 return
             rows[symbol] = {"symbol": symbol, "name": name, "former": None, "status": "listed", "board": board, "listing_date": None, "delisting_date": None}
-        elif _letters(row["name"] or "") != _letters(name):
-            row["name"], row["former"] = name, row["name"]
+        else:
+            # A name of one day ("XD白云机", "N长鹰") or a shortened one ("华润新能") is no earlier name.
+            old = row["name"] or ""
+            row["name"], row["former"] = name, None if _MARK.match(old) or _letters(name).startswith(_letters(old)) else old
 
     def name(self, symbol: str) -> str | None:
         return (self._securities().get(symbol) or {}).get("name")
