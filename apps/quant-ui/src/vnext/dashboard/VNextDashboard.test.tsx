@@ -71,12 +71,13 @@ describe("landing page", () => {
     const region = await pipelineRegion();
     expect(within(region).getByRole("heading", { level: 4 })).toHaveTextContent("行情完整性 从 2026-12-18 起有记录，共 3 个交易日");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
-    // "all results" are all of them: 1 finding, 1 that repeats the stages, 2 passed
-    expect(region).toHaveTextContent("共 4 项检查");
-    expect(region).toHaveTextContent("另有 1 项没通过：“当日各步骤”。原因见上方流水线。2 项通过：账本哈希链、当日是否运行。");
+    // "all results" are all of them; the one that repeats the stages is named, and not counted
+    expect(region).toHaveTextContent("健康检查2026-12-22 17:30，共 3 项检查：1 项失败，2 项通过");
+    expect(region).toHaveTextContent("“当日各步骤”也没有通过。说的是上面已经写出的问题，不另算一项。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
     serve({ "/operations/health": operationsHealth({ ...healthyPipeline, healthcheck: { ...cleanHealthcheck, checks: 3, passed: ["账本哈希链"], runAgainSince: ["当日各步骤", "候选 S1 下单与成交"] } }) });
     const overtaken = await pipelineRegion();
+    expect(overtaken).toHaveTextContent("共 3 项检查：2 项等下次检查，1 项通过");
     expect(overtaken).toHaveTextContent("2 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：当日各步骤、候选 S1 下单与成交。1 项通过：账本哈希链。");
     expect(overtaken).not.toHaveTextContent("见上面各阶段");
     cleanup();
@@ -84,6 +85,20 @@ describe("landing page", () => {
     const unknown = await pipelineRegion();
     expect(unknown).toHaveTextContent("健康检查没有写出记录。没有这份记录，运行完成也不算正常。");
     expect(unknown).not.toHaveTextContent("项通过"); // what passed before says nothing about today
+  });
+
+  test("a reminder beside a failed check is named with what it asks of the reader: nothing", async () => {
+    const failed = operationsHealth().pipeline.healthcheck.findings[0];
+    const reminder = { ...failed, id: "exchange_evidence", label: "交易所停复牌与退市登记", state: "warning" as const, todo: "不用你处理：每个工作日早上自动重读。", details: [{ text: "深市停复牌登记读取超时", raw: "x" }] };
+    const healthcheck = { ...cleanHealthcheck, status: "failed" as const, checks: 12, passed: Array.from({ length: 10 }, (_, at) => `检查 ${at}`), statedAbove: ["当日各步骤"], findings: [failed, reminder] };
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, reason: "运行跑完了，但 1 项检查失败：行情完整性；1 项提醒：交易所停复牌与退市登记", todo: failed.todo, healthcheck }) });
+    const region = await pipelineRegion();
+    expect(region.querySelector(".ops-todo")).toHaveTextContent("你不用做什么：选股照常进行。提醒：交易所停复牌与退市登记。不用你处理：每个工作日早上自动重读。");
+    expect(within(region).getByRole("list", { name: "没有通过的原因" })).not.toHaveTextContent("深市"); // the reasons are those of the failure
+    expect(region).toHaveTextContent("共 12 项检查：1 项失败，1 项提醒，10 项通过");
+    cleanup();
+    serve({ "/operations/health": operationsHealth({ ...healthyPipeline, status: "degraded", reason: "运行跑完了，有 1 项提醒：交易所停复牌与退市登记", todo: reminder.todo, healthcheck: { ...healthcheck, status: "warning", findings: [reminder] } }) });
+    expect((await pipelineRegion()).querySelector(".ops-todo")).toHaveTextContent(/^不用你处理：每个工作日早上自动重读。最近一次/); // said once
   });
 
   test("an unreachable health endpoint is unknown, never healthy", async () => {

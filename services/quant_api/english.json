@@ -1094,6 +1094,7 @@
  "运行记录目录不可读：{0}": "Run record folder unreadable: {0}",
  "运行跑完了，但 {0} 步有缺口：{1}": "The run finished, but {0} {0:step has|steps have} gaps: {1}",
  "运行跑完了，但 {0} 项检查失败：{1}": "The run finished, but {0} {0:check|checks} failed: {1}",
+ "运行跑完了，但 {0} 项检查失败：{1}；{2} 项提醒：{3}": "The run finished, but {0} {0:check|checks} failed: {1}; {2} {2:warning|warnings}: {3}",
  "运行跑完了，有 {0} 项提醒：{1}": "The run finished with {0} {0:warning|warnings}: {1}",
  "还不能": "not possible yet",
  "还不能下结论：{0}。": "No conclusion can be drawn yet: {0}.",

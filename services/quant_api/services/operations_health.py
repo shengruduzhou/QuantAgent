@@ -303,17 +303,18 @@ class OperationsHealthService:
     def _healthcheck(self, check: Healthcheck, latest: PipelineRun | None, findings: list[dict[str, Any]]) -> dict[str, Any]:
         listed, older = {row["id"] for row in findings}, _about_an_older_run(check, latest)
         unlisted = [row for row in check.checks if row["state"] != "ok" and row["id"] not in listed]
+        repeats = [row for row in unlisted if row["id"] not in older]
         return {
             "status": check.status,
             "reason": check.reason,
             "generatedAt": check.generated_at.isoformat() if check.generated_at else None,
             "lastWithoutFailures": check.last_without_failures,
-            "checks": len(check.checks),
+            # Every check is accounted for: the findings, the passed ones and those about a run that is no longer the latest.
+            # One that repeats what the run's stages already say is named, but it is no check of its own.
+            "checks": len(check.checks) - len(repeats),
             "findings": findings,
-            # Every check is accounted for: the passed ones, those that repeat what the run's stages already say,
-            # and those about a run that is no longer the latest.
             "passed": [_check_words(row)[0] for row in check.checks if row["state"] == "ok"],
-            "statedAbove": [_check_words(row)[0] for row in unlisted if row["id"] not in older],
+            "statedAbove": [_check_words(row)[0] for row in repeats],
             "runAgainSince": [_check_words(row)[0] for row in unlisted if row["id"] in older],
             "sourcePath": self._relative(self.health_record),
         }
@@ -420,18 +421,27 @@ def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
     if status == "failed":
         return status, reason, todo
     failed = [row for row in findings if row["state"] == "failed"] if check.status != "unknown" else []
+    warned = [row for row in findings if row["state"] != "failed"]
     if failed:
-        names, number = "、".join(row["label"] for row in failed), len(failed)
-        return "failed", (f"运行跑完了，但 {number} 项检查失败：{names}" if status != "unknown"
-                          else f"{reason}，而且 {number} 项检查失败：{names}"), failed[0]["todo"]
+        number, names = len(failed), _labels(failed)
+        if status == "unknown":
+            said = f"{reason}，而且 {number} 项检查失败：{names}"
+        elif warned:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}；{len(warned)} 项提醒：{_labels(warned)}"
+        else:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}"
+        return "failed", said, failed[0]["todo"]
     if status == "unknown":
         return status, reason, todo
     if check.status == "unknown":
         return "unknown", check.reason or "健康检查状态未知", "需要处理：确认 17:30 的健康检查有没有启动。没有它的记录，跑完也不算正常。"
-    if status == "healthy" and findings:
-        return ("degraded", f"运行跑完了，有 {len(findings)} 项提醒：{'、'.join(row['label'] for row in findings)}",
-                findings[0]["todo"])
+    if status == "healthy" and warned:
+        return "degraded", f"运行跑完了，有 {len(warned)} 项提醒：{_labels(warned)}", warned[0]["todo"]
     return status, reason, todo
+
+
+def _labels(findings: list[dict[str, Any]]) -> str:
+    return "、".join(row["label"] for row in findings)
 
 
 def _check_words(row: dict[str, Any]) -> tuple[str, str, str]:

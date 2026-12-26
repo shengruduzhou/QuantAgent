@@ -24,6 +24,7 @@ from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, session
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
+from services.quant_api.language import translate
 from scripts import score_segments
 from services.quant_api.services.operations_health import _CHECKS, _FINDINGS, DATASETS, OperationsHealthService
 from tests.data.test_fresh_health_record import _record_of_a_good_run
@@ -226,6 +227,19 @@ def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service:
     assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day
 
 
+def test_a_reminder_beside_a_failure_is_counted_and_named_and_a_repetition_is_not(service: OperationsHealthService) -> None:
+    """A tester read "1 check failed" over a list of 13 checks of which 10 had passed."""
+    _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
+    _healthcheck(service, _check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES (2026-12-22: data=OK pred=OK orders=OK)"), _check("trading_calendar", "OK", days=0),
+                 _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)"), _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SZSE"))
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["reason"] == "运行跑完了，但 1 项检查失败：行情完整性；1 项提醒：交易所停复牌与退市登记"
+    assert translate(pipeline["reason"]) == "The run finished, but 1 check failed: price completeness; 1 warning: exchange halt, resumption and delisting registers"
+    shown = pipeline["healthcheck"]
+    assert [(row["label"], row["state"]) for row in shown["findings"]] == [("行情完整性", "failed"), ("交易所停复牌与退市登记", "warning")]
+    assert (shown["checks"], shown["statedAbove"], len(shown["passed"])) == (4, ["当日各步骤"], 2)
+
+
 def test_a_failed_step_without_a_stage_is_named(service: OperationsHealthService) -> None:
     path = _record(service, "2026-12-22")
     record = json.loads(path.read_text())
@@ -278,7 +292,7 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     shown = service.view(NOW)["pipeline"]["healthcheck"]
     assert [row["id"] for row in shown["findings"]] == ["exchange_evidence"]  # stages and outage already say the run failed
     assert (shown["statedAbove"], shown["passed"]) == (["当日各步骤"], ["账本哈希链", "候选 S1 下单与成交"])
-    assert shown["checks"] == sum(len(shown[key]) for key in ("findings", "statedAbove", "runAgainSince", "passed")), "every check is accounted for"
+    assert shown["checks"] == sum(len(shown[key]) for key in ("findings", "runAgainSince", "passed")) == 3, "every check is accounted for, and one that repeats the stages is none"
     _record(service, "2026-12-22")
     _healthcheck(service, *findings)  # judged after the run, and it disagrees with a clean-looking record
     pipeline = service.view(NOW)["pipeline"]
