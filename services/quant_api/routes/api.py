@@ -897,7 +897,10 @@ def preview_paper_order(
 @router.get("/paper/submissions")
 def list_paper_submissions(request: Request) -> dict:
     """Every order entered here with its session and outcome, the newest first."""
-    data = services(request).paper_orders.submissions()
+    try:
+        data = services(request).paper_orders.submissions()
+    except WriterLockUnavailable as exc:
+        raise HTTPException(409, str(exc))
     return response(data, status="ready" if data else "empty")
 
 
@@ -925,4 +928,7 @@ def cancel_paper_order(
 @router.get("/paper/account")
 def paper_account(request: Request) -> dict:
     """Cash, positions, PnL and NAV — replayed from the ledger, never from memory."""
-    return response(services(request).paper_orders.account())
+    try:
+        return response(services(request).paper_orders.account())
+    except WriterLockUnavailable as exc:
+        raise HTTPException(409, str(exc))

@@ -17,7 +17,12 @@ import pandas as pd
 import pyarrow.parquet as pq
 from quantagent.data.ashare.execution_panel import credit_of_step
 from quantagent.data.ashare.industry_sw import industry_codes
-from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
+from quantagent.data.ashare.session_gaps import (
+    DATED_ST_PROVENANCE,
+    SessionGapError,
+    load_delisting_evidence,
+    load_delisting_periods,
+)
 from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
@@ -33,6 +38,9 @@ CLOSE = "15:00:00"
 #: A stock without a bar for this long is not offered for an order.
 LISTED_DAYS = 60
 HALF_TICK = 0.005
+#: The exchanges' dated lists of delistings and the companies' notices of a delisting period: what the forward evaluation reads.
+DELISTINGS = (Path("data/u0/pit/delisting_intervals.parquet"), Path("data/u0/pit/delisting_fresh/delisting_intervals.parquet"))
+DELISTING_NOTICES = Path("data/u0/pit/_st_announcements/events.parquet")
 
 
 class CalendarUnreadable(RuntimeError):
@@ -50,6 +58,7 @@ class PaperMarket:
         self._stocks: frozenset[str] | None = None
         self._bars: dict[str, pd.DataFrame] = {}
         self._frames: dict[Path, tuple[int, pd.DataFrame]] = {}
+        self._left: tuple[tuple[int, ...], dict[str, str], dict[str, str]] | None = None
 
     # -- time ---------------------------------------------------------------
     def now(self) -> datetime:
@@ -154,10 +163,11 @@ class PaperMarket:
     # -- ex-dates -----------------------------------------------------------
     def credit(self, symbol: str, session: str, *, before: str, previous_close: float) -> tuple[float, float] | None:
         """Cash and new shares one share held since ``before`` gets on this session: (0, 0) when evidence says the
-        stock did not go ex, None when nothing says anything. The rule is the certified panel's (`credit_of_step`)."""
+        stock did not go ex, None when nothing says anything. The rule is the certified panel's (`credit_of_step`).
+        A stock that left the market has no ex-dates any more."""
         step = self._factor_step(symbol, session, before) or self._exchange_step(symbol, session, previous_close)
         if step is None or step < 1 - 1e-9:
-            return None
+            return (0.0, 0.0) if self._gone(symbol, session) else None
         if step <= 1 + 1e-9:
             return 0.0, 0.0
         record = self._record(symbol, session)
@@ -201,12 +211,51 @@ class PaperMarket:
 
     def _exchange_step(self, symbol: str, session: str, previous_close: float) -> float | None:
         """The same from the previous close the exchange published for that session."""
-        folder = self.root / SNAPSHOTS / session
-        rows = read_published(folder / "manifest.json", folder / "security_evidence.parquet", ["symbol", "prev_close"])
+        rows = self._captured(session)
         said = [] if rows is None else rows.loc[rows["symbol"] == symbol, "prev_close"].dropna().tolist()
         if not said or not said[0] > 0:
             return None
         return 1.0 if abs(said[0] - previous_close) < HALF_TICK else previous_close / said[0]
+
+    # -- leaving the market -------------------------------------------------
+    def _leavers(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Symbol to the day it was delisted, for all with a dated one and for those that had a delisting period."""
+        with self._lock:
+            paths = [self.root / path for path in (*DELISTINGS, DELISTING_NOTICES)]
+            seen = tuple(path.stat().st_mtime_ns if path.exists() else 0 for path in paths)
+            if self._left is None or self._left[0] != seen:
+                dates = load_delisting_evidence(paths[:-1]).set_index("symbol")["effective_start"].sort_values()
+                try:
+                    periods = load_delisting_periods(paths[-1], dates).dropna(subset=["effective_end"])
+                except (FileNotFoundError, SessionGapError):
+                    periods = pd.DataFrame({"symbol": [], "effective_end": []})
+                self._left = (seen, *({symbol: day.date().isoformat() for symbol, day in zip(symbols, days)} for symbols, days in (
+                    (dates.index, dates), (periods["symbol"], periods["effective_end"]))))
+            return self._left[1:]
+
+    def delisted(self, symbol: str, session: str) -> str | None:
+        """The dated delisting that has ended the trading of a stock by this session."""
+        day = self._leavers()[0].get(symbol)
+        traded = self.close_before(symbol, session)
+        return day if day and day <= session and self.close_on(symbol, session) is None and (traded is None or traded[1] < day) else None
+
+    def written_off(self, symbol: str, session: str) -> str | None:
+        """The same day where the evaluation writes the holding off: from the first session after it, and only after a
+        delisting period. Who merges, or falls below one yuan, has none, and nothing here says what its holders got
+        (`fresh_blind_daily.with_delisting_rows`, `session_gaps.delisting_execution_rows`)."""
+        day = self.delisted(symbol, session)
+        return day if day and day < session and self._leavers()[1].get(symbol) == day else None
+
+    def _gone(self, symbol: str, session: str) -> bool:
+        """No bar on this session, and the exchange's list says why, or its published capture does not know the stock."""
+        if self.close_on(symbol, session) is not None:
+            return False
+        rows = self._captured(session)
+        return self.delisted(symbol, session) is not None or (rows is not None and not rows["symbol"].eq(symbol).any())
+
+    def _captured(self, session: str) -> pd.DataFrame | None:
+        folder = self.root / SNAPSHOTS / session
+        return read_published(folder / "manifest.json", folder / "security_evidence.parquet", ["symbol", "prev_close"])
 
     def _record(self, symbol: str, session: str) -> tuple[float, float] | None:
         """Cash and new shares per share as announced (``rights_ratio`` is the 转增 column: free shares)."""

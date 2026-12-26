@@ -9,9 +9,12 @@ REASONS: dict[str, str] = {
     # Before it is accepted
     "not_in_panel": "本机日行情里没有这只股票，不能下单",
     "invalid_lot": "股数不合规：买入按 100 股一手，只有一次卖出全部持仓时才能带零股",
+    "delisted": "这只股票已经退市，不能下单",
+    "signal_reused": "这个信号编号已经用在另一笔委托上；同一个信号只能下一笔",
     "session_mismatch": "委托只能针对下一个交易日",
     "calendar_unreadable": "交易日历读不出来，或没有覆盖到下一个交易日，无法确定委托是哪一天的",
     "too_late_to_cancel": "收盘集合竞价已经开始，不能再撤",
+    "read_only": "另一个进程持有这个账户的写锁。本服务只知道自己启动时的持仓和限额，所以不显示账户",
     "not_cancellable": "委托已经处理完，不能再撤",
     # On its session
     "market_data_unavailable": "那天没有这只股票的行情：停牌，或数据缺失",
@@ -46,6 +49,8 @@ REASONS: dict[str, str] = {
     # How it ended otherwise
     "operator_cancel": "你撤回了这笔委托",
     "interrupted": "处理到一半时程序中断，没有成交。需要的话请重新下单",
+    "rest_interrupted": "处理到一半时程序中断，没有成交的部分作废",
+    "order_failed": "处理这一笔时出错，没有成交的部分作废；其他委托照常处理",
 }
 
 #: What the venue and the order manager say, by a part of it; the first match counts.
@@ -66,6 +71,7 @@ _SAID: tuple[tuple[str, str], ...] = (
     ("quantity", "invalid_lot"),
     ("is available", "cash_available"),
     ("nothing was executed", "interrupted"),
+    ("order_failed", "order_failed"),
 )
 _RISK = "portfolio risk rejected: "
 

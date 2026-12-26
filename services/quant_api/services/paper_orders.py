@@ -55,11 +55,12 @@ from threading import Event, RLock, Thread
 from typing import Any, Callable, Mapping
 
 import pandas as pd
+from pyarrow import ArrowException
 
-from quantagent.domain.idempotency import IdempotencyStore
-from quantagent.domain.ledger import CanonicalLedger
+from quantagent.domain.idempotency import IdempotencyStore, IdempotencyStoreCorruption
+from quantagent.domain.ledger import CanonicalLedger, LedgerCorruption, LedgerWriteUnavailable, mirror_event
 from quantagent.domain.lineage import Lineage, content_id
-from quantagent.domain.orders import Signal
+from quantagent.domain.orders import OrderEventType, OrderStatus as OrderStage, Signal
 from quantagent.execution.broker_base import (
     Order as WireOrder,
     OrderSide,
@@ -69,7 +70,6 @@ from quantagent.execution.broker_base import (
 )
 from quantagent.execution.order_manager import (
     IdempotencyConflict,
-    MissingIdempotencyLineage,
     OrderManager,
     OrderManagerConfig,
 )
@@ -100,7 +100,7 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import reason_of
+from services.quant_api.services.paper_reasons import REASONS, reason_of
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +176,11 @@ class WriterLockUnavailable(RuntimeError):
     distinct ones over-committing the same money. Refusing to start is the honest
     response; the alternative is a second writer that looks fine until it isn't.
     """
+
+
+#: What is wrong with a file, the calendar or the ledger is wrong for every order: the account stops and the page says so.
+STOPS = (OSError, ArrowException, MemoryError, LedgerCorruption, LedgerWriteUnavailable, paper_ledger.LedgerError,
+         IdempotencyStoreCorruption, CalendarUnreadable, WriterLockUnavailable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,6 +592,7 @@ class PaperOrderService:
         portfolio.cash = account.cash
         portfolio.realised_pnl = account.realised_pnl
         portfolio.fees_paid = account.total_fees
+        portfolio.positions.clear()
         for symbol in account.lots:
             position = portfolio.position(symbol)
             position.total = float(account.position(symbol))
@@ -648,6 +654,9 @@ class PaperOrderService:
         key = request.request_key()
         fingerprint = request.fingerprint()
         with self._lock:
+            if self.market and self.claims.get(key) is None and self._signal_taken(request, key):
+                self._record_arrival({"outcome": "refused", "reason": "signal_reused", "request": request.to_dict()})
+                raise SubmissionRejected("signal_reused", f"signal {request.signal_id!r} already belongs to another order")
             claim = self.claims.claim(
                 key,
                 payload={
@@ -698,6 +707,8 @@ class PaperOrderService:
 
     def _never_possible(self, request: PaperOrderRequest) -> tuple[str, str] | None:
         """A refusal that no price can change."""
+        if self.market.delisted(request.symbol, self.market.next_session()):
+            return "delisted", f"{request.symbol} has left the exchange"
         if request.symbol not in self.market.stocks() and not self._held().get(request.symbol):
             return "not_in_panel", f"the local panel has no prices of {request.symbol}"
         sell = request.normalised_side == "SELL"
@@ -715,10 +726,14 @@ class PaperOrderService:
             except CalendarUnreadable as exc:
                 raise SubmissionRejected("calendar_unreadable", str(exc)) from exc
             never = self._never_possible(request)
-            bar = self.market.as_if(symbol, session)
+            try:
+                bar, broken = self.market.as_if(symbol, session), False
+            except InvalidMarketSnapshot:  # the last bar cannot price anything
+                bar, broken = None, True
             answer: dict[str, Any] = {
                 "symbol": symbol, "name": self.market.name(symbol), "side": request.normalised_side, "quantity": int(quantity),
-                "limitPrice": limit_price, "session": session, "sendable": never is None, "refusals": [reason_of(never[0])] if never else [],
+                "limitPrice": limit_price, "session": session, "sendable": never is None,
+                "refusals": [reason_of(never[0])] if never else [reason_of(MARKET_DATA_INVALID)] if broken else [],
                 "last": None, "estimate": None, "industry": None}
             if bar is None or (never and never[0] == "not_in_panel"):
                 return answer
@@ -810,7 +825,8 @@ class PaperOrderService:
         return first if first is not None and first <= last else None
 
     def _work_off(self, session: str) -> list[dict[str, Any]] | None:
-        """One session: ex-dates, marks, its orders, the valuation, the close. None when the account must stop before it."""
+        """One session: ex-dates, marks, delisted holdings, its orders, the valuation, the close. None when the account
+        must stop before it."""
         # Held since the last close: what this session bought before an interruption has no claim on its ex-date.
         closing = self._closing
         credits = {symbol: self.market.credit(symbol, session, before=self.closed, previous_close=price)
@@ -829,6 +845,11 @@ class PaperOrderService:
         self._classify([*self._held(), *ordered], session)
         closes = {symbol: close for symbol in self._held() if (close := self.market.close_on(symbol, session)) is not None}
         self.broker.observe_marks(closes, trade_date=session, clock=CLOSE)
+        for symbol in self._held():
+            if day := self.market.written_off(symbol, session):
+                self.broker.write_off(symbol, session=session, delisted_on=day)
+        for symbol in ordered:
+            self.market.bars(symbol)  # a panel that cannot be read stops the account, not an order
         results = [self._execute(key) for key in keys]
         self.broker.mark_to_market(dict(self.broker.marks), market_time=session)
         self.broker.close_session(session)
@@ -907,7 +928,7 @@ class PaperOrderService:
         in M1-10; this method inherits it rather than reimplementing it.
         """
         self._require_writer()
-        if self.market:
+        if self.market:  # whole sessions only: ``limit`` is for a caller that states each session itself
             return self.advance()
         results: list[dict[str, Any]] = []
         for key in self.pending()[: limit if limit is not None else None]:
@@ -919,7 +940,36 @@ class PaperOrderService:
         if record is None or record.payload.get("state") != QUEUED:
             return self._status_of(key, (record.payload if record else {}), duplicate=True)
         request = PaperOrderRequest.from_dict(record.payload.get("request") or {})
+        if not self.market:
+            return self._trade(key, request)
+        if self._signal_taken(request, key):
+            return self._refuse(key, "signal_reused")
+        try:
+            return self._trade(key, request)
+        except STOPS:
+            raise
+        except Exception as exc:  # whatever is wrong with this order ends this order, and the account goes on
+            logger.exception("a paper order failed and is ended")
+            _, booked = self.ledger.replay(initial_cash=self.initial_cash)
+            if abs(booked.cash - self.broker.portfolio.cash) > 1e-6:
+                self._restore_portfolio()  # a fill that did not reach the chain did not happen
+            return self._resolve_from_ledger(key, request, why=f"order_failed: {type(exc).__name__}: {exc}")
 
+    def _signal_taken(self, request: PaperOrderRequest, key: str) -> bool:
+        """Whether an order entered before this one has its signal: the chain could not tell the two apart."""
+        for record in self.claims:
+            if record.key == key:
+                return False
+            if record.key.startswith("req_") and (record.payload.get("request") or {}).get("signalId") == request.signal_id:
+                return True
+        return False
+
+    def _refuse(self, key: str, reason: str) -> dict[str, Any]:
+        resolved = self.claims.resolve(
+            key, outcome=reason, payload={"state": EXECUTED, "venueStatus": "REFUSED", "reason": reason})
+        return self._status_of(key, resolved.payload, duplicate=False)
+
+    def _trade(self, key: str, request: PaperOrderRequest) -> dict[str, Any]:
         wire = WireOrder(
             client_order_id=key,
             symbol=request.symbol,
@@ -946,14 +996,7 @@ class PaperOrderService:
         except SubmissionRejected as exc:
             # No market data: nothing economic happened, and saying so is more
             # useful than a generic failure.
-            resolved = self.claims.resolve(
-                key,
-                outcome=exc.reason,
-                payload={"state": EXECUTED, "venueStatus": "REFUSED", "reason": exc.reason},
-            )
-            return self._status_of(key, resolved.payload, duplicate=False)
-        except (MissingIdempotencyLineage, IdempotencyConflict):
-            raise
+            return self._refuse(key, exc.reason)
 
         if not states:
             # The OMS's durable guard already handled this intent. Whether an
@@ -983,7 +1026,7 @@ class PaperOrderService:
         )
         return self._status_of(key, resolved.payload, duplicate=False)
 
-    def _resolve_from_ledger(self, key: str, request: PaperOrderRequest) -> dict[str, Any]:
+    def _resolve_from_ledger(self, key: str, request: PaperOrderRequest, *, why: str | None = None) -> dict[str, Any]:
         """Decide a queued request's fate from the record of account.
 
         A claim proves a worker *intended* to act; only the ledger says whether it
@@ -1003,6 +1046,9 @@ class PaperOrderService:
             ),
             None,
         )
+        if match is not None and self.market and not match.is_terminal:
+            # Its session is over and nobody works on it any more: what is left of it ends on the chain too.
+            match = self._end(match, why or ("rest_interrupted" if match.fills else "interrupted"))
         if match is None:
             resolved = self.claims.resolve(
                 key,
@@ -1010,7 +1056,7 @@ class PaperOrderService:
                 payload={
                     "state": INTERRUPTED,
                     "venueStatus": "NONE",
-                    "reason": (
+                    "reason": why or (
                         "the economic intent was claimed but no order reached the "
                         "ledger; nothing was executed. Resubmit under a new "
                         "idempotency key — retrying past a claim is how duplicates "
@@ -1026,11 +1072,21 @@ class PaperOrderService:
                 "state": EXECUTED,
                 "venueStatus": match.status.value,
                 "filledQuantity": int(match.cumulative_quantity),
+                "averagePrice": match.average_fill_price,
                 "canonicalOrderId": match.order_id,
                 "reason": match.reason,
             },
         )
         return self._status_of(key, resolved.payload, duplicate=False)
+
+    def _end(self, order: Any, why: str) -> Any:
+        """Cancel what is left of an order on the chain, whatever step it had reached."""
+        steps = {OrderStage.PENDING_RISK: (OrderEventType.REJECTED,), OrderStage.APPROVED: (OrderEventType.CANCELLED,),
+                 OrderStage.CANCEL_REQUESTED: (OrderEventType.CANCELLED,)}
+        for step in steps.get(order.status, (OrderEventType.CANCEL_REQUESTED, OrderEventType.CANCELLED)):
+            order = mirror_event(self.broker.book, self.ledger, order.order_id, step, trade_date=order.trade_date,
+                                 reason=None if step is OrderEventType.CANCEL_REQUESTED else why)
+        return order
 
     def _expected_signal_id(self, request: PaperOrderRequest) -> str:
         """The signal id the OMS would derive for this request.
@@ -1139,6 +1195,7 @@ class PaperOrderService:
         """Every order entered here, the newest first: its session, where it stands, and what it did to the account.
 
         Whether money moved is read from the chain; the claim only says that an order was entered."""
+        self._require_current()
         with self._lock:
             chain = CanonicalLedger(self.ledger_path)
             of_signal = {order.lineage.signal_id: order.order_id for order in chain.replay_book().orders()}
@@ -1183,11 +1240,19 @@ class PaperOrderService:
             rows.append({
                 "symbol": symbol, "name": self.market.name(symbol), "industry": industries.get(symbol),
                 "shares": position.total, "sellable": position.sellable, "averageCost": position.average_cost,
+                "delisted": self.market.delisted(symbol, self.closed or ""),
                 "price": price, "priceDate": observed.date().isoformat() if observed and price is not None else None,
                 "value": None if price is None else position.market_value(price),
                 "profit": None if price is None else position.unrealised_pnl(price),
                 "weight": None if price is None or not nav else position.market_value(price) / nav})
         return rows
+
+    def _written_off(self, chain: CanonicalLedger) -> list[dict[str, Any]]:
+        """The holdings that a delisting ended, as the chain has them, the newest first."""
+        return [
+            {"symbol": action.symbol, "name": self.market.name(action.symbol), "session": action.ex_date,
+             "delistedOn": action.written_off["delistedOn"], "shares": action.written_off["shares"], "close": action.written_off["close"]}
+            for _, action in reversed(chain.corporate_actions()) if action.written_off]
 
     def _progress(self) -> dict[str, Any]:
         """How far the account has come, what it waits for, and what stops it."""
@@ -1210,16 +1275,21 @@ class PaperOrderService:
         10,005.10 loss that had not happened. With a panel the holdings are valued
         at the prices of the last session the account went through (``progress``).
         """
+        self._require_current()
         with self._lock:
             return self._account(prices)
 
+    def _require_current(self) -> None:
+        """A second, read-only process knows holdings and limits only from its own start: it does not show them."""
+        if self.market and not self.writable:
+            raise WriterLockUnavailable(REASONS["read_only"])
+
     def _account(self, prices: Mapping[str, float] | None) -> dict[str, Any]:
-        _, state = CanonicalLedger(self.ledger_path).replay(
-            initial_cash=self.initial_cash
-        )
+        chain = CanonicalLedger(self.ledger_path)
+        _, state = chain.replay(initial_cash=self.initial_cash)
         known = self.broker.marks if self.market and prices is None else prices
         return state.to_dict() | state.valuation(dict(known or {})) | ({
-            "holdings": self._holdings(), "progress": self._progress()} if self.market else {}) | {
+            "holdings": self._holdings(), "writtenOff": self._written_off(chain), "progress": self._progress()} if self.market else {}) | {
             "initialCash": self.initial_cash,
             "mode": self.mode.to_dict(),
             "writable": self.writable,

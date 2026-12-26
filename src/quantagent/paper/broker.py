@@ -501,7 +501,7 @@ class PaperBroker:
                 quote_age_seconds=self.quote_age_seconds(market),
                 industry=self.industry_map.get(order.symbol),
                 industry_weights=self.industry_weights(prices),
-                record=record,
+                record=record, session=None if record else str(market.trade_date)[:10],
             )
             if record:
                 self.last_order_decision = decision
@@ -511,7 +511,7 @@ class PaperBroker:
         return None
 
     def would_refuse(self, order: Order, market: MarketSnapshot) -> str | None:
-        """What `submit` would refuse this order with on this bar; nothing is recorded."""
+        """What `submit` would refuse this order with at the opening of this bar's session; nothing is recorded."""
         return self._validate(order, market, record=False)
 
     # -- marks and sessions ------------------------------------------------
@@ -711,6 +711,9 @@ class PaperBroker:
         for record in self.canonical.read():
             action = record.corporate_action
             if action and action.get("symbol") == symbol:
+                if action.get("writtenOff"):
+                    lots.write_off(symbol)
+                    continue
                 lots.dividend(symbol, float(action.get("cashPerShare") or 0.0))
                 lots.bonus(symbol, float(action.get("shareRatio") or 1.0) - 1.0)
             fill = record.event.fill if record.event else None
@@ -866,6 +869,17 @@ class PaperBroker:
             symbol, share_ratio=share_ratio, cash_per_share=cash_per_share
         )
         return result | {"corporateActionId": action.corporate_action_id}
+
+    def write_off(self, symbol: str, *, session: str, delisted_on: str) -> None:
+        """End a delisted holding as the evaluator does (``delisting_writeoff``): the shares go, at nothing.
+
+        The chain first, as in `apply_corporate_action`. The loss counts in this session's limits."""
+        self.canonical.append_corporate_action(CanonicalCorporateAction.create(
+            symbol=symbol, ex_date=session, lineage=self.lineage, written_off={
+                "basis": "delisting_writeoff", "delistedOn": delisted_on,
+                "shares": self.portfolio.position(symbol).total, "close": self.marks.get(symbol)}), trade_date=session)
+        self.portfolio.write_off(symbol)
+        self.check_portfolio()
 
     def close_session(self, trade_date: str) -> dict[str, Any]:
         """Settle T+1 purchases and close the session."""

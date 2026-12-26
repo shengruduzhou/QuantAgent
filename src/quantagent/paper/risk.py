@@ -448,6 +448,7 @@ class RiskEngine:
         model_approved: bool | None = None,
         dataset_approved: bool | None = None,
         record: bool = True,
+        session: str | None = None,
     ) -> RiskDecision:
         """Pre-trade decision. Never raises for a book it cannot value.
 
@@ -461,8 +462,12 @@ class RiskEngine:
         as None mean "not measured by this caller": the check is omitted from
         the decision record rather than recorded as passed.
 
-        ``record=False`` answers what the decision would be and changes nothing.
+        ``record=False`` answers what the decision would be and changes nothing. With ``session`` it answers for the
+        opening of that session, on which neither the turnover nor the daily-loss halt of the current one counts.
         """
+        session = session or self.session_date
+        session_turnover = self.session_turnover if session == self.session_date else \
+            self._turnover_by_session.get(session, 0.0)
         checks: list[RiskCheck] = []
         prices = dict(prices or {})
         prices.setdefault(order.symbol, reference_price)
@@ -479,9 +484,7 @@ class RiskEngine:
                 for r in blocking
             ] or None))
         if order.side == BUY:
-            halted = self.loss_halted_session is not None and (
-                self.loss_halted_session == self.session_date
-            )
+            halted = self.loss_halted_session is not None and self.loss_halted_session == session
             checks.append(RiskCheck(
                 "daily_loss_halt", not halted,
                 "no daily-loss halt on this session (buys resume next session)",
@@ -566,7 +569,7 @@ class RiskEngine:
                 portfolio.sellable(order.symbol), order.quantity))
 
         if equity is not None:
-            turnover = (self.session_turnover + notional) / equity
+            turnover = (session_turnover + notional) / equity
             checks.append(RiskCheck(
                 "daily_turnover", turnover <= self.limits.max_daily_turnover,
                 "daily turnover within limit", self.limits.max_daily_turnover, turnover))

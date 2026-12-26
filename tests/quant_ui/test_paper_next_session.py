@@ -16,7 +16,8 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from quantagent.domain.ledger import CanonicalLedger
+from quantagent.data.ashare.session_gaps import delisting_execution_rows
+from quantagent.domain.ledger import CanonicalLedger, LedgerWriteUnavailable
 from quantagent.paper.risk import RiskLimits
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
@@ -78,6 +79,15 @@ class World:
         pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())}).to_parquet(folder / "security_evidence.parquet")
         files = {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in folder.glob("*.parquet")}
         (folder / "manifest.json").write_text(json.dumps({"files": files}))
+
+    def delisted(self, days: dict[str, str], periods: dict[str, str] = {}) -> None:
+        """The exchanges' dated list, and the first day of a delisting period where the company gave notice of one."""
+        (self.pit / "delisting_fresh").mkdir(exist_ok=True)
+        (self.pit / "_st_announcements").mkdir(exist_ok=True)
+        pd.DataFrame({"symbol": list(days), "effective_start": list(days.values())}).to_parquet(self.pit / "delisting_fresh/delisting_intervals.parquet")
+        pd.DataFrame([(symbol, "DELIST_PERIOD", pd.Timestamp(day), pd.Timestamp(day), f"n{symbol}", "关于公司股票进入退市整理期交易的公告")
+                      for symbol, day in ({C: THU} | periods).items()],
+                     columns=["symbol", "event", "announcement_date", "effective_date", "announcement_id", "title"]).to_parquet(self.pit / "_st_announcements/events.parquet")
 
     def market(self) -> PaperMarket:
         return PaperMarket(self.root, names={A: "甲银行"}.get, now=lambda: datetime.fromisoformat(self.clock).replace(tzinfo=BEIJING))
@@ -270,6 +280,106 @@ def test_an_interruption_between_two_orders_repeats_neither(world, monkeypatch):
     CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()
 
 
+def _killed(world, stop) -> dict:
+    """The service dies at the point where ``stop`` breaks it, and another one takes over."""
+    with world.service() as service:
+        service.submit(order("k"))
+        stop(service)
+        with pytest.raises(KeyboardInterrupt):
+            service.advance()
+    with world.service() as service:
+        service.advance()
+        assert service.pending() == [] and service.account()["progress"]["closedSession"] == MON
+        assert [row["leavesQuantity"] for row in service.orders()] == [0]
+        assert service.broker.book.orders()[0].is_terminal
+        done = last(service)
+        service.advance()
+        assert last(service) == done
+    assert CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()["valid"]
+    return done
+
+
+def _die(*_args, **_kwargs):
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(("stop", "volume", "state", "filled", "code"), [
+    (lambda service: setattr(service.broker, "quote", _die), 1e7, "not_filled", 0, "interrupted"),
+    (lambda service: setattr(service.broker, "cancel", _die), 4_000.0, "partly_filled", 400, "rest_interrupted"),
+    (lambda service: setattr(service.claims, "resolve", lambda key, **said: _die() if key.startswith("req_") else type(service.claims).resolve(service.claims, key, **said)),
+     1e7, "filled", 1_000, None),
+], ids=["accepted", "partly filled", "filled, not yet said"])
+def test_a_crash_inside_an_order_leaves_nothing_open_and_nothing_unsaid(world, stop, volume, state, filled, code):
+    world.day(MON, {A: 10.0}, volume={A: volume})
+    done = _killed(world, stop)
+    assert (done["state"], done["filledQuantity"], done["why"] and done["why"]["code"]) == (state, filled, code)
+    assert (done["fill"] and done["fill"]["price"]) == (pytest.approx(10.008) if filled else None)
+
+
+# -- one order and the account ----------------------------------------------------
+def test_a_signal_is_good_for_one_order(world, service):
+    """Two orders with one signal stopped the account for good: the order manager refused the second, every minute."""
+    service.submit(order("a"))
+    for sent in (order("b", limit=10.5, signalId="web-a"), order("c", quantity=500, signalId="web-a")):
+        with pytest.raises(SubmissionRejected) as refused:
+            service.submit(sent)
+        assert refused.value.reason == "signal_reused"
+    assert service.submit(order("a"))["duplicate"]
+    assert len(service.submissions()) == 1
+
+
+def test_an_order_that_goes_wrong_ends_alone(world, monkeypatch):
+    with world.service() as service:
+        service.submit(order("a"))
+        with monkeypatch.context() as before:  # entered when the signal was not looked at yet
+            before.setattr(service, "_signal_taken", lambda *_: False)
+            service.submit(order("b", limit=10.5, signalId="web-a"))
+        for key, symbol in (("broken", C), ("fine", B)):
+            service.submit(order(key, symbol, quantity=100))
+        whole = service.broker.quote
+        monkeypatch.setattr(service.broker, "quote", lambda order, market: 1 / 0 if order.symbol == C else whole(order, market))
+        world.day(MON, {A: 10.0, B: 20.0, C: 50.0})
+        service.advance()
+        assert [(row["state"], row["why"] and row["why"]["code"]) for row in service.submissions()] == [
+            ("filled", None), ("not_filled", "order_failed"), ("refused", "signal_reused"), ("filled", None)]
+        assert service.account()["positions"] == {A: 1_000, B: 100} and service.account()["progress"]["closedSession"] == MON
+        assert all(row["leavesQuantity"] == 0 for row in service.orders())
+
+
+def test_a_fill_that_did_not_reach_the_chain_did_not_happen(world, service, monkeypatch):
+    service.submit(order("a"))
+    service.submit(order("b", B, quantity=100))
+    whole = service.broker._canonical_fill
+    monkeypatch.setattr(service.broker, "_canonical_fill", lambda order, fill, **more: 1 / 0 if order.symbol == A else whole(order, fill, **more))
+    world.day(MON, {A: 10.0, B: 20.0})
+    service.advance()
+    account = service.account()
+    assert account["positions"] == {B: 100} == {symbol: position.total for symbol, position in service.broker.portfolio.positions.items() if position.total}
+    assert service.broker.portfolio.cash == account["cash"]
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), LedgerWriteUnavailable("no more writes")])
+def test_what_is_wrong_with_more_than_one_order_still_stops_the_account(world, service, monkeypatch, error):
+    service.submit(order("a"))
+    world.day(MON, {A: 10.0})
+
+    def fail(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(service.ledger, "append", fail)
+    with pytest.raises(type(error)):
+        service.advance()
+    assert last(service)["state"] == "waiting" and service.closed is None
+
+
+def test_a_second_process_shows_nothing_it_only_knows_from_its_own_start(world, client):
+    client.app.state.services.paper_orders.close()  # the lock goes to the other one
+    with _holding(world):
+        for path in ("account", "submissions"):
+            seen = client.get(f"/api/paper/{path}")
+            assert (seen.status_code, seen.json()["detail"]) == (409, REASONS["read_only"])
+
+
 def test_nothing_that_reads_writes(world, service):
     service.submit(order("k"))
     world.day(MON, {A: 10.0})
@@ -407,7 +517,116 @@ def test_the_first_complete_table_that_covers_the_day_counts_and_pit_comes_first
     assert market.credit(A, FRI, before=THU, previous_close=10.0) is None
 
 
+# -- leaving the market ------------------------------------------------------------
+def _through(world, service, days, held: str = A) -> None:
+    """Sessions without a bar of the held stock, each with a capture that does not list it."""
+    for day in days:
+        world.day(day, {B: 20.0})
+        world.snapshot(day, {B: 20.0})
+        world.clock = f"{day} 20:00"
+        service.advance()
+
+
+def test_a_delisted_holding_is_written_off_when_the_evaluator_writes_it_off(world):
+    world.delisted({A: TUE}, periods={A: THU})
+    with _holding(world) as service:
+        before = service.account()
+        _through(world, service, [TUE])
+        during = service.account()  # on the day itself: at the carried close
+        assert (during["nav"], during["writtenOff"]) == (before["nav"], [])
+        assert during["holdings"][0] | {"delisted": TUE, "price": 10.0, "priceDate": MON} == during["holdings"][0]
+        world.clock = f"{TUE} 20:00"
+        with pytest.raises(SubmissionRejected) as refused:
+            service.submit(order("sell", side="SELL"))
+        assert refused.value.reason == "delisted"
+        service.submit(order("other", B, quantity=100))
+        _through(world, service, [WED])
+        after = service.account()
+        bars = pd.DataFrame(world.rows)
+        rows = delisting_execution_rows(bars.assign(is_suspended=False), [MON, TUE, WED, "2026-12-31"], pd.Series({A: pd.Timestamp(TUE)}))
+        assert rows.loc[rows["delisting_writeoff"], "trade_date"].dt.date.astype(str).tolist() == [WED]
+        assert after["writtenOff"] == [{"symbol": A, "name": "甲银行", "session": WED, "delistedOn": TUE, "shares": 1_000, "close": 10.0}]
+        assert after["positions"] == {B: 100} and last(service)["state"] == "filled"
+        assert after["cash"] == pytest.approx(before["cash"] + last(service)["fill"]["cash"])  # at nothing
+        assert after["realisedPnl"] == pytest.approx(-10_013.20016) and after["identityResidual"] == pytest.approx(0, abs=1e-6)
+        assert service.broker.portfolio.realised_pnl == pytest.approx(after["realisedPnl"])
+        assert after["riskState"]["sessionStartEquity"] == pytest.approx(before["nav"])  # the loss counts in that day's limit
+    with world.service() as service:
+        again = service.account()
+        assert all(again[part] == after[part] for part in ("cash", "nav", "positions", "writtenOff", "realisedPnl"))
+    assert CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()["valid"]
+
+
+@pytest.mark.parametrize("dated", [True, False], ids=["delisted without a delisting period", "not listed any more"])
+def test_a_holding_nobody_says_the_worth_of_keeps_its_last_price_and_stops_nothing(world, dated):
+    """It stopped the account for good, and what the page said to run could not help."""
+    if dated:
+        world.delisted({A: TUE})
+    with _holding(world) as service:
+        before = service.account()
+        world.clock = f"{MON} 20:00"
+        service.submit(order("other", B, quantity=100))
+        _through(world, service, [TUE, WED])
+        after = service.account()
+        assert after["progress"]["blocked"] is None and after["progress"]["closedSession"] == WED and after["writtenOff"] == []
+        held = next(row for row in after["holdings"] if row["symbol"] == A)
+        assert held | {"price": 10.0, "priceDate": MON, "delisted": TUE if dated else None, "value": 10_000.0} == held
+        assert last(service)["state"] == "filled" and after["nav"] == pytest.approx(before["nav"], abs=10)
+
+
+def test_an_interruption_after_a_write_off_does_not_repeat_it(world, monkeypatch):
+    world.delisted({A: TUE}, periods={A: THU})
+    with _holding(world) as service:
+        _through(world, service, [TUE])
+        monkeypatch.setattr(service.broker, "close_session", lambda session: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _through(world, service, [WED])
+    with world.service() as service:
+        service.advance()
+        account = service.account()
+        assert len(account["writtenOff"]) == 1 and account["nav"] == account["cash"]
+
+
+def test_a_stock_that_trades_again_after_its_date_is_not_a_delisted_one(world):
+    world.delisted({A: FRI}, periods={A: THU})
+    with _holding(world) as service:
+        world.day(TUE, {A: 10.0})
+        world.snapshot(TUE, {A: 10.0})
+        service.advance()
+        assert service.account()["positions"] == {A: 1_000} and service.account()["holdings"][0]["delisted"] is None
+
+
 # -- the limits -------------------------------------------------------------------
+def test_the_estimate_is_judged_by_the_session_it_is_for(world):
+    """Yesterday's halt and turnover refused, in the estimate only, an order that then was filled."""
+    limits = RiskLimits(max_participation=1.0, max_daily_loss=100.0, max_daily_turnover=0.015)
+    with _holding(world, limits=limits) as service:
+        world.day(TUE, {A: 9.5, B: 20.0})
+        world.snapshot(TUE, {A: 10.0})
+        world.clock = f"{MON} 20:00"
+        service.submit(order("sell", side="SELL"))
+        service.submit(order("halted", B, quantity=100))
+        service.advance()
+        assert [(row["state"], row["why"] and row["why"]["code"]) for row in service.submissions()[:2]] == [
+            ("refused", "daily_loss_halt"), ("filled", None)]
+        world.clock = f"{TUE} 20:00"
+        assert service.risk_state()["dailyLossHalt"]["active"]
+        assert service.preview(B, "BUY", 500)["refusals"] == []
+        service.submit(order("next", B, quantity=500))
+        world.day(WED, {A: 9.5, B: 20.0})
+        service.advance()
+        assert last(service)["state"] == "filled"
+        service.broker.trigger_kill_switch("drawdown 21% exceeds 20%", scope="PORTFOLIO")
+        assert service.preview(B, "BUY", 100)["refusals"][0]["code"] == "kill_switch"  # that one does carry over
+
+
+def test_a_last_bar_that_prices_nothing_is_said_in_words(world, service):
+    world.day(MON, {A: 10.0}, volume={A: float("nan")})
+    world.clock = f"{MON} 20:00"
+    seen = service.preview(A, "BUY", 100)
+    assert (seen["refusals"][0]["code"], seen["estimate"], seen["last"], seen["sendable"]) == ("market_data_invalid", None, None, True)
+
+
 def test_the_industry_is_the_dated_one_and_a_table_the_owner_names_wins(world, tmp_path):
     limits = RiskLimits(max_participation=1.0, max_industry_weight=0.05, max_single_name_weight=0.04)
     with _holding(world, quantity=3_000, limits=limits) as service:
