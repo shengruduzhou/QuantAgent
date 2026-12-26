@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import random
@@ -1160,10 +1161,51 @@ def holder_documents(args) -> list[tuple[Path, pd.DataFrame]]:
             for folder, store in zip((args.version, ADDENDUM), text_stores(args.root))]
 
 
+def store_digest(store: Path, ids: list[str]) -> dict:
+    """What was read of one text store, too large to hash as a file: a digest over its documents."""
+    db, total, ids = sqlite3.connect(read_only(store), uri=True), hashlib.sha256(), sorted(ids)
+    for start in range(0, len(ids), 900):
+        part = ids[start:start + 900]
+        for aid, sha, text_z in sorted(db.execute("SELECT announcement_id, sha256, text_z FROM filings WHERE "
+                                                  f"announcement_id IN ({','.join('?' * len(part))})", part)):
+            total.update(f"{aid} {sha} {hashlib.sha256(text_z or b'').hexdigest()}\n".encode())
+    db.close()
+    return {"documents": len(ids), "sha256": total.hexdigest()}
+
+
+def pages_digest(store: Path) -> dict:
+    """The same for the store of pages fetched again: every document's state and every page."""
+    db, total = sqlite3.connect(read_only(store), uri=True), hashlib.sha256()
+    documents = db.execute("SELECT announcement_id, sha256, status FROM documents ORDER BY announcement_id").fetchall()
+    for row in documents:
+        total.update(f"{row[0]} {row[1]} {row[2]}\n".encode())
+    for aid, sha, page, text_z, layout_z in db.execute(
+            "SELECT announcement_id, sha256, page, text_z, layout_z FROM pages ORDER BY announcement_id, page"):
+        total.update(f"{aid} {sha} {page} {hashlib.sha256(text_z).hexdigest()} "
+                     f"{hashlib.sha256(layout_z).hexdigest()}\n".encode())
+    db.close()
+    return {"documents": len(documents), "sha256": total.hexdigest()}
+
+
+def holder_inputs(args) -> dict:
+    """The sha256 of everything the table is built from."""
+    pages_store = args.root / "_raw" / HOLDERS_PAGES
+    files = [*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
+             DATA / "security_master.parquet"]
+    return {"files": {str(path): hash_file(path) for path in files},
+            "text_stores": {str(store): store_digest(store, list(first["announcement_id"]))
+                            for store, first in holder_documents(args)},
+            "page_store": {str(pages_store): pages_digest(pages_store)} if pages_store.exists() else None,
+            "digest_of_a_store": "sha256 over one line per document: id, document sha256, sha256 of the stored "
+                                 "compressed text (pages: and of each page's text and layout)"}
+
+
 def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(one row per first report, the first reports)."""
     listing = load_master().set_index("symbol")["listing_date"]
     pages_store, jobs, firsts = args.root / "_raw" / HOLDERS_PAGES, [], []
+    if not pages_store.exists() and not args.without_pages:
+        raise SystemExit(f"{pages_store} is missing; --without-pages builds the table that says what to fetch")
     for store, first in holder_documents(args):
         listed = ~(first["report_period"] < pd.to_datetime(first["symbol"].map(listing)))
         work = [(a, p.date(), bool(x)) for a, p, x in zip(first["announcement_id"], first["report_period"], listed)]
@@ -1174,15 +1216,17 @@ def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
         read = pd.DataFrame([row for rows in pool.map(_holders_job, jobs) for row in rows])
     table = first.rename(columns={"quality_status": "report_status"}).merge(
         read, on="announcement_id", how="left", validate="one_to_one")
-    if changed := int((table["stored_sha256"].notna() & table["stored_sha256"].ne(table["document_sha256"])).sum()):
+    if absent := table.loc[table["stored_sha256"].isna(), "announcement_id"].tolist():
+        raise SystemExit(f"{len(absent)} documents named by the report table are not in the text store, "
+                         f"e.g. {absent[:3]}")
+    if changed := int(table["stored_sha256"].ne(table["document_sha256"]).sum()):
         raise SystemExit(f"{changed} stored documents are not the ones the report table names")
     other = table["report_status"].eq("OTHER_COMPANY")
     numbers = ["holders", "holders_a", "holders_before_listing", "holders_later"]
     table.loc[other, [*numbers, "later_date_kind", "label", "snippet"]] = None
     table.loc[other, "quality"] = "other_company"
     table["other_values"] = [v if isinstance(v, list) and not o else [] for v, o in zip(table["other_values"], other)]
-    table["quality"] = table["quality"].fillna("no_text")
-    table["split_label"] = table["split_label"].fillna(False).astype(bool)
+    table["split_label"] = table["split_label"].astype(bool)
     table = table.astype({c: "Int64" for c in numbers})
     table["source"], table["source_endpoint"] = "cninfo", "static finalpage document"
     table["quality_status"] = np.where(table["holders"].notna(), "OK", "NO_VALUE")
@@ -1258,12 +1302,13 @@ def cmd_holders(args) -> None:
         raise SystemExit(f"refusing to write into {out}; use a new --tag")
     table, first = holder_table(args)
     gates = holder_gates(table, first, load_master())
+    inputs = holder_inputs(args)
     pages_store = args.root / "_raw" / HOLDERS_PAGES
     save(table, out / "holders.parquet", vendor="cninfo",
          pit_violations=int((table["available_at"] <= table["ann_date"]).sum()),
          raw=(*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
               *([pages_store] if pages_store.exists() else [])),
-         extra={**code, "built_by": BUILDER, "quality": table["quality"].value_counts().to_dict(),
+         extra={**code, "built_by": BUILDER, "inputs": inputs, "quality": table["quality"].value_counts().to_dict(),
                 "reader_sha256": hash_file(Path(holder_counts.__file__))})
     (out / "checks.json").write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "gates": gates},
                                                 ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1575,6 +1620,8 @@ def main() -> int:
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
     parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
                         help="fetch-notices, notice-values: previews and flash results of all names in this time")
+    parser.add_argument("--without-pages", action="store_true",
+                        help="holders: build although no pages have been fetched again yet")
     parser.add_argument("--allow-network", action="store_true", help="holders-second-source, holders-pages: allow the requests")
     parser.add_argument("--answers", type=Path, nargs="*", help="daily-read: the filled sheet of each reader")
     parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")

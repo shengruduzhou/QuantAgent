@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import sqlite3
 import zlib
 from argparse import Namespace
 from datetime import time
@@ -54,7 +55,7 @@ def root(tmp_path, monkeypatch):
 
 
 def _args(root, **changes) -> Namespace:
-    return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 2, "allow_network": False, **changes})
+    return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 2, "allow_network": False, "without_pages": True, **changes})
 
 
 def _pages(root, aid: str, text: str, layout: str, sha: str | None = None):
@@ -256,3 +257,24 @@ def test_a_comparison_in_which_nothing_differs_or_nothing_can_be_compared(vendor
                            "HOLD_NOTICE_DATE": ["2014-04-30", "2014-08-30"][:len(vendor_counts)]})
     found, differ = build.compare_holders(table, vendor, set())
     assert found["G3_equal_to_the_second_source"]["status"] == status and differ.empty
+
+
+def test_a_named_document_that_is_not_stored_stops_the_build(root):
+    store = build.text_stores(root)[0]
+    with sqlite3.connect(store) as db:
+        db.execute("DELETE FROM filings WHERE announcement_id = 'a2'")
+    with pytest.raises(SystemExit, match="not in the text store.*a2"):
+        build.cmd_holders(_args(root))
+    assert not (root / "holders_v1").exists()
+
+
+def test_an_absent_page_store_stops_the_build_and_every_input_is_hashed(root):
+    with pytest.raises(SystemExit, match="--without-pages"):
+        build.cmd_holders(_args(root, without_pages=False))
+    build.cmd_holders(_args(root))
+    inputs = json.loads((root / "holders_v1" / "holders.manifest.json").read_text())["extra"]["inputs"]
+    assert inputs["page_store"] is None and len(inputs["files"]) == 3 and len(inputs["text_stores"]) == 2
+    before = build.store_digest(build.text_stores(root)[0], ["a1", "a2", "a3"])
+    with sqlite3.connect(build.text_stores(root)[0]) as db:
+        db.execute("UPDATE filings SET text_z = ? WHERE announcement_id = 'a1'", (zlib.compress(b"other"),))
+    assert build.store_digest(build.text_stores(root)[0], ["a1", "a2", "a3"]) != before
