@@ -343,11 +343,11 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 - `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
 - 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
   这是 v6 及以前 `guidance_events` 所用的旧读法；这些表保持原样，但今后再运行 `events` 一步会用新读法，数值会略有不同。
-- 业绩预告与快报的首次公布值（`runtime/data/u0/earnings_events/`）：目录所列每份公告一行，由 `guidance_values.py` 与 `earnings_events.py`（冻结于提交 33424486，
+- 业绩预告与快报的首次公布值（`runtime/data/u0/earnings_events/`）：目录所列每份公告一行，由 `guidance_values.py` 与 `earnings_events.py`（冻结于提交 b3500337，
   校验值写在命令里，不同即拒绝）从原文读出，命令 `notice-values`；修正公告另成一行，不改旧行。没有取到原文的一行标 `NOT_FETCHED` 或 `FETCH_ERROR`，没有数但占序号；
   要用首次公告须看 `is_first`；`earlier_unclear` 是此前可能同期而说不清的公告数。`is_revision` 只按当时已知：标题自己的话（`says_revision`）或更早列出的同期公告。
   只用 2018-09 以前的公告开发；2018-10 以后的正确率尚未检验，由 `notice-sample`
-  抽 300 份交独立读者检查（读者只拿 `<tag>_for_readers/`，答案留在表旁）。`growth_*` 照录公告印的变动幅度，亏损公司常指"亏损额的增减"，符号不可直接当作利润增减。
+  抽 300 份交独立读者检查（只抽一次，只从全窗的表 v1 抽；读者只拿 `v1_for_readers/`，答案留在表旁）。`growth_*` 照录公告印的变动幅度，亏损公司常指"亏损额的增减"，符号不可直接当作利润增减。
   `prior_profit` 优先取公告自印的上年数，否则取首次报告值（后者自 2013 年报起才有）。`title_mark` 是巨潮后来加在标题上的字，当天看不到，不得作为特征（`title` 已去掉它）；标“更新后”的原文可能是换过的版本，换在哪天不知道。
   `outliers_to_check` 含日后的数，只供核对。标记为 rehearsal / development 的目录是演练，不得用于研究。
 

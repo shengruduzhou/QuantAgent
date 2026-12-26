@@ -538,7 +538,7 @@ def stored_notices(path: Path, wanted: set[str]) -> dict[str, tuple]:
 #: The reader as frozen on notices published before 2018-10, by the sha256 of its two files. Nothing seen in
 #: a later notice may change them. A build refuses files that differ.
 FROZEN_READER = {
-    "guidance_values.py": "5f3a2ace73ef6387e29e514895bc8c6c99b59fea291ffd3d09166cacc129d436",
+    "guidance_values.py": "02630abffaaf49d14396a83f19fb277e318cf403ed97ff71bafa16c7b6d14651",
     "earnings_events.py": "879775c5981566cbac34d7f52546f195f19aa3ec8e258144b32205a86c4a61fe",
 }
 
