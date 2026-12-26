@@ -232,3 +232,29 @@ def test_rows_in_another_order_stop_the_build(quick, panel, monkeypatch):
     monkeypatch.setitem(build.FAMILIES, "gtja191", (lambda *a, **k: compute(*a, **k).iloc[::-1].reset_index(drop=True), names))
     with pytest.raises(RuntimeError, match="diverged"):
         build.write_family(panel, "gtja191", quick / "factors_gtja191.parquet")
+
+
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+def test_an_adjusted_frame_without_the_adjusted_columns_is_refused(panel, family):
+    from quantagent.factors import alpha101, gtja191
+
+    base, frame = {"alpha101": alpha101._base, "gtja191": gtja191._base}[family], panel.head(320)
+    for column in ("adjusted_vwap", "adjusted_volume"):
+        less = frame.drop(columns=column)
+        base(less)  # it does not say that its prices are adjusted
+        for says_so in ({"adjustment_method": "hfq"}, {"adjust_factor": 2.0}, {"hfq_factor": 2.0}):
+            with pytest.raises(ValueError, match=f"{column}.* is missing"):
+                base(less.assign(**says_so))
+        # Traded prices beside their factor, and prices whose factor is one, are on one scale.
+        base(less.assign(adjustment_method="none", adjust_factor=2.0))
+        base(less.assign(adjust_factor=1.0))
+    base(frame.assign(adjustment_method="hfq"))
+
+
+def test_the_average_price_of_a_day_without_trade_is_the_close(panel):
+    from quantagent.factors.alpha101 import _base
+
+    halted = panel.head(320).assign(adjusted_volume=lambda f: f["adjusted_volume"].where(f.index != 5, 0.0),
+                                    adjusted_vwap=lambda f: f["adjusted_vwap"].where(f.index != 5))
+    got = _base(halted)
+    assert got.loc[5, "vwap"] == got.loc[5, "close"] and got["vwap"].drop(5).equals(halted["adjusted_vwap"].drop(5))
