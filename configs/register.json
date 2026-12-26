@@ -328,10 +328,10 @@
       "id": "ALPHA_C34",
       "kind": "edge",
       "question": "因子研究第二轮：再加上三个公司财报数字，选股能不能多赚？",
-      "status": "preparing",
-      "result": "设计和程序在第一轮出结果之前就写定了：第一轮的结论是“有效”或“无法判定”时，各跑哪一种设计已经写死，是其他结论就不跑。还没有算过任何收益。",
-      "registration": null,
-      "source": "docs/research/preregistrations/ALPHA_C34_preregistration.md"
+      "status": "running",
+      "result": "正在运行。设计和程序在第一轮出结果之前就写定了；第一轮的结论是“有效”，所以跑事先写好的那一种设计：第一轮的主模型，再加上盈利收益率、净资产收益率和资产收益率变化三项。裁决写入台账之前，谁也不看中间结果。用的是同样的年份，所以即使再次“有效”，也不是独立的证实。",
+      "registration": "docs/research/preregistrations/ALPHA_C34_preregistration.md",
+      "expected": "2026-12-27"
     },
     {
       "id": "ALPHA_C35",
