@@ -19,6 +19,7 @@ from services.quant_api.runtime_indexer.previews import preview_file
 from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, FeedbackNote, JobRequest
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
+from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
 from services.quant_api.services.paper_reasons import REASONS
 from quantagent.execution.order_manager import IdempotencyConflict
@@ -931,6 +932,6 @@ def cancel_paper_order(
 def paper_account(request: Request) -> dict:
     """Cash, positions, PnL and NAV — replayed from the ledger, never from memory."""
     try:
-        return response(services(request).paper_orders.account())
+        return response(services(request).paper_orders.account() | {"shell": shell_prefix(services(request).settings.project_root)})
     except WriterLockUnavailable as exc:
         raise HTTPException(409, str(exc))

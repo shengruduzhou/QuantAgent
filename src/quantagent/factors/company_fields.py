@@ -4,8 +4,8 @@
 day but no hour, so it counts from the first session after the day it was published (``available_at``): one session
 later than "known at 22:00" could claim. The market value is the raw close of the day x the total shares known that day.
 
-Two rules are added here: a company whose newest report is overdue has no items, and a quarter in which the company
-became another one has no items either. The gates are in ``research.company_fields_gates``.
+Two rules are added here: a company whose newest report is overdue has no items, and neither has a quarter in which the
+company became another one, or for which its total assets do not show that it did not. The gates are in ``research.company_fields_gates``.
 """
 from __future__ import annotations
 
@@ -71,29 +71,37 @@ def overdue(table: pd.DataFrame) -> pd.Series:
     return (quarter < last_due(table["trade_date"])).astype(float).where(known)
 
 
-def changed_companies(readings: pd.DataFrame) -> pd.MultiIndex:
-    """(symbol, quarter) whose total assets are at least ``ASSET_JUMP`` times, or at most a part of, those of the quarter before."""
-    assets = readings.assign(quarter=quarter_number(readings["report_period"])).set_index(["symbol", "quarter"])["total_assets"]
-    assets = assets[assets > 0]
-    before = pd.Series(assets.to_numpy(), pd.MultiIndex.from_arrays([assets.index.get_level_values(0), assets.index.get_level_values(1) + 1]))
-    ratio = assets / before.reindex(assets.index)
-    return ratio.index[(ratio >= ASSET_JUMP) | (ratio <= 1 / ASSET_JUMP)]
+def asset_steps(readings: pd.DataFrame) -> pd.DataFrame:
+    """By (symbol, quarter): ``ratio`` of the total assets to those of the quarter before, and ``known``, the first session after
+    both were published. A quarter without two positive readings has no row."""
+    f = readings.assign(quarter=quarter_number(readings["report_period"]))
+    f = f.loc[f["total_assets"] > 0, ["symbol", "quarter", "total_assets", "available_at"]]
+    both = f.merge(f.assign(quarter=f["quarter"] + 1), on=["symbol", "quarter"], suffixes=("", "_before"), validate="one_to_one")
+    return both.assign(ratio=both["total_assets"] / both["total_assets_before"],
+                       known=both[["available_at", "available_at_before"]].max(axis=1)).set_index(["symbol", "quarter"])[["ratio", "known"]]
 
 
-def not_one_quarter(table: pd.DataFrame, readings: pd.DataFrame) -> dict[str, np.ndarray]:
-    """The rows in which each item takes a profit or a capital from both sides of such a quarter.
+def company_changes(table: pd.DataFrame, readings: pd.DataFrame) -> dict[str, dict[str, np.ndarray]]:
+    """The rows in which an item may take a profit or a capital from two companies, by the reason, which exclude each other.
 
-    Both assets were known whenever the item is there, because it needs a reading of each of the two reports.
+    ``asset_jump``: the assets of the quarter changed by ``ASSET_JUMP``. ``assets_not_known``: on that day nobody could tell, because
+    one of the two was not read, is not positive or not yet published. ``roa_change_4q`` also needs the quarter a year before.
     """
-    known, changed = table["report_period"].notna(), changed_companies(readings)
-    quarter = quarter_number(table.loc[known, "report_period"]).reindex(table.index, fill_value=-9)
-    now, year_ago = (pd.MultiIndex.from_arrays([table["symbol"], quarter - k]).isin(changed) for k in (0, 4))
-    return {"earnings_yield_q": now, "roe_q": now, "roa_change_4q": now | year_ago}
+    has, steps = table["report_period"].notna(), asset_steps(readings)
+    quarter, jump, unknown = quarter_number(table.loc[has, "report_period"]).reindex(table.index, fill_value=-9), {}, {}
+    for ago in (0, 4):
+        step = steps.reindex(pd.MultiIndex.from_arrays([table["symbol"], quarter - ago]))
+        ratio, known = step["ratio"].to_numpy(), step["known"].to_numpy() <= table["trade_date"].to_numpy()
+        jump[ago] = known & ((ratio >= ASSET_JUMP) | (ratio <= 1 / ASSET_JUMP))
+        unknown[ago] = has.to_numpy() & ~known
+    changed = jump[0] | jump[4]
+    return {"asset_jump": {"earnings_yield_q": jump[0], "roe_q": jump[0], "roa_change_4q": changed},
+            "assets_not_known": {"earnings_yield_q": unknown[0], "roe_q": unknown[0], "roa_change_4q": (unknown[0] | unknown[4]) & ~changed}}
 
 
 def with_rules(table: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
-    late = overdue(table)
-    out = table.assign(**{OVERDUE: late}, **{name: table[name].mask(mask) for name, mask in not_one_quarter(table, readings).items()})
+    late, masks = overdue(table), company_changes(table, readings)
+    out = table.assign(**{OVERDUE: late}, **{name: table[name].mask(np.logical_or.reduce([m[name] for m in masks.values()])) for name in ITEMS})
     out[list(ITEMS)] = out[list(ITEMS)].mask(late.eq(1))
     return out[COLUMNS]
 
@@ -115,5 +123,5 @@ def arrays(table: pd.DataFrame, symbols: pd.Index, sessions: pd.DatetimeIndex) -
     return out
 
 
-__all__ = ["AGE", "ASSET_JUMP", "COLUMNS", "FIRST_DAY", "LAST_DAY", "OVERDUE", "UNITS", "arrays", "build", "changed_companies", "closes", "last_due",
-           "market_values", "not_one_quarter", "overdue", "registered_items", "with_rules"]
+__all__ = ["AGE", "ASSET_JUMP", "COLUMNS", "FIRST_DAY", "LAST_DAY", "OVERDUE", "UNITS", "arrays", "asset_steps", "build", "closes",
+           "company_changes", "last_due", "market_values", "overdue", "registered_items", "with_rules"]

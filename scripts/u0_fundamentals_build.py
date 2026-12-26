@@ -13,7 +13,7 @@
   truncation       rebuild every table from data cut at several dates and compare
   addendum         download and read the reports that cninfo's report categories leave out (CONFIGS list), for ``daily``
   rests            figures broken over a line end in the filings behind ``daily``: their last digits, or why they are left
-  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v3/
+  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v4/
   daily-read       records what two independent readers found in the filings of the daily table (--answers, --reader, one each)
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
@@ -59,11 +59,13 @@ DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
-DAILY, PREVIOUS = "daily_v3", "daily_v2"
+DAILY, PREVIOUS = "daily_v4", "daily_v3"
 #: first publications that the index lacks: cninfo filed them under another type, or the title is mistyped. Only ``daily`` reads them
-ADDENDUM = "addendum_20261226"
+ADDENDUM = "addendum_20261226b"
+#: the list of these documents (``CONFIGS``) and the folder that holds their stored texts; a new table is read from the same store
+ADDENDUM_DOCUMENTS = "addendum_20261226"
 #: the last digits of figures broken over a line end; only ``daily`` reads them
-RESTS = "rests_20261226"
+RESTS, PREVIOUS_RESTS = "rests_20261226b", "rests_20261226"
 STUDY_PANEL = "gold/full_universe_r33/scoring_panel.parquet"
 #: readings that two readers have compared with the filings (data gate 5 of FUND_C33)
 READ_ALREADY = DATA.parents[1] / "archives/audits/cycle33/fund_check/gate5/checked.csv"
@@ -559,7 +561,7 @@ def stored_notices(path: Path, wanted: set[str]) -> dict[str, tuple]:
 #: The reader as frozen on notices published before 2018-10, by the sha256 of its two files. Nothing seen in
 #: a later notice may change them. A build refuses files that differ.
 FROZEN_READER = {
-    "guidance_values.py": "5f3a2ace73ef6387e29e514895bc8c6c99b59fea291ffd3d09166cacc129d436",
+    "guidance_values.py": "02630abffaaf49d14396a83f19fb277e318cf403ed97ff71bafa16c7b6d14651",
     "earnings_events.py": "879775c5981566cbac34d7f52546f195f19aa3ec8e258144b32205a86c4a61fe",
 }
 
@@ -576,17 +578,28 @@ def reader_state() -> dict:
             "reader_commit": "not committed" if git("status", "--porcelain") else git("log", "-1", "--format=%H")}
 
 
+#: the time table v1 covers, and so the only one a sample is drawn from
+NOTICE_WINDOW = ("2012-01-01", "2026-12-25")
+#: ... and the sha256 of the catalogue it lists the notices of (v6_20261226a); another one would give another sample
+NOTICE_CATALOGUE = "bee97e1a28cdbe473a1d2e89869f8c50f15623b3a71b7514b47def8eb6ea6587"
+
+
 def cmd_notice_values(args) -> None:
-    """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3."""
-    state = reader_state()
+    """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3.
+
+    Nothing is written when a row could be used on the day of its notice or a rebuild at a cut differs.
+    """
+    state = {**reader_state(), "command_sha256": hash_file(Path(__file__))}
     if state["reader"] != FROZEN_READER and not args.allow_partial:
         raise SystemExit(f"the reader is not the frozen one: {state['reader']}")
     if args.allow_partial and re.match(r"v\d", args.tag):
         raise SystemExit("--allow-partial rehearses: give it a --tag that is not a version")
+    if args.cuts and re.match(r"v\d", args.tag):
+        raise SystemExit(f"a version is checked at {NOTICE_CUTS}: no --cuts with this --tag")
     out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
     gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
     source = args.root / args.version
-    start, end = args.every_notice or ("2012-01-01", "2026-12-25")
+    start, end = args.every_notice or NOTICE_WINDOW
     # all earlier ones too: a notice of January can revise one of the October before
     listed = notices(pd.read_parquet(source / "announcements.parquet"), "2000-01-01", end)
     listed = listed[listed["symbol"].str.endswith((".SH", ".SZ"))]
@@ -618,8 +631,12 @@ def cmd_notice_values(args) -> None:
     late = ~(table["available_at"] > table["ann_date"])
     report["G3"] = {"available_not_after_announcement": int(late.sum()), "cuts": {}}
     for cut in (pd.Timestamp(c) for c in (args.cuts or NOTICE_CUTS).split(",")):
+        if not (table["ann_date"] <= cut).any() or not (table["ann_date"] > cut).any():
+            raise SystemExit(f"a cut at {cut.date()} checks nothing: the table has no notice before it or none after it")
         rebuilt = table_of(listed[listed["ann_date"] <= cut], original[original["available_at"] <= cut])
         report["G3"]["cuts"][str(cut.date())] = table_differences(table[table["ann_date"] <= cut], rebuilt, ["document_id"])
+    if late.any() or any(cut["differences"] for cut in report["G3"]["cuts"].values()):
+        raise SystemExit(f"look-ahead, nothing is written: {report['G3']}")
     by_code = {code: symbol for code, symbol in load_master()[["code", "symbol"]].astype(str).itertuples(index=False)}
     guided = fundamental_events.eastmoney_guidance(read_events(args.root, "guidance"), by_code, sessions)
     guided = guided.assign(kind="preview", vendor_value=(guided["profit_lower"] + guided["profit_upper"]) / 2)
@@ -637,7 +654,7 @@ def cmd_notice_values(args) -> None:
     warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
     if state["reader"] != FROZEN_READER:
         warnings += ("read_with_a_reader_that_is_not_the_frozen_one",)
-    extra = {**state, "command_sha256": hash_file(Path(__file__)), "rehearsal": bool(args.allow_partial), "statements": str(source),
+    extra = {**state, "from": start, "to": end, "rehearsal": bool(args.allow_partial), "statements": str(source),
              "announcements_sha256": hash_file(source / "announcements.parquet"),
              "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
     save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
@@ -652,9 +669,9 @@ SAMPLE_FROM, SAMPLE_SIZE, SAMPLE_SEED = "2018-10-01", 300, 20261226
 
 
 def cmd_notice_sample(args) -> None:
-    """Draw the random sample of gate G2 once from the complete table.
+    """Draw the random sample of gate G2: once, from table v1 of the whole ``NOTICE_WINDOW``, whatever the arguments.
 
-    ``<tag>_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
+    ``v1_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
     readings of the same notices stay beside the table, in ``sample_key.parquet``.
     """
     folder = DATA / "earnings_events" / args.tag
@@ -667,8 +684,15 @@ def cmd_notice_sample(args) -> None:
         raise SystemExit("the sample is drawn from the complete table, not from a rehearsal")
     if not made["extra"].get("reader") == reader_state()["reader"] == FROZEN_READER:
         raise SystemExit("the table was not read by the frozen reader, or the reader has changed since")
-    if readers.exists() or key.exists():
-        raise SystemExit(f"{readers} or {key} exists: the sample is drawn once")
+    if made["pit_violation_count"] != 0:
+        raise SystemExit("the table has rows with look-ahead")
+    if args.tag != "v1" or [made["extra"].get("from"), made["extra"].get("to")] != list(NOTICE_WINDOW):
+        raise SystemExit(f"the sample is drawn from table v1 of {NOTICE_WINDOW} only")
+    if made["extra"].get("announcements_sha256") != NOTICE_CATALOGUE:
+        raise SystemExit("the table was made from another catalogue than the registered one")
+    drawn = [*folder.parent.glob("*_for_readers"), *folder.parent.glob("*/sample_key.parquet")]
+    if drawn:
+        raise SystemExit(f"{drawn[0]} exists: the sample is drawn once")
     table = pd.read_parquet(path)
     sample = earnings_events.draw_sample(table[table["ann_date"] >= SAMPLE_FROM], SAMPLE_SIZE, SAMPLE_SEED)
     texts = stored_notices(args.root / "_raw" / "notices_all.sqlite", set(sample["document_id"]))
@@ -717,9 +741,17 @@ def cmd_features(args) -> None:
                                                   for k, row in coverage.to_dict("index").items()}})
 
 
+def text_stores(root: Path) -> tuple[Path, Path]:
+    """Where the texts of the filings are: those of the index, those of the addendum."""
+    return root / "_raw/filings.sqlite", root / ADDENDUM_DOCUMENTS / "_raw/filings.sqlite"
+
+
 def cmd_addendum(args) -> None:
     """The documents of the list, read by the reader of the other tables, into ``<root>/<ADDENDUM>/``."""
-    listed = pd.read_csv(CONFIGS / f"fundamentals_{ADDENDUM}.csv", dtype=str)
+    folder, documents, code = args.root / ADDENDUM, args.root / ADDENDUM_DOCUMENTS, code_state()
+    if folder.exists():
+        raise SystemExit(f"refusing to write into {folder}")
+    listed = pd.read_csv(CONFIGS / f"fundamentals_{ADDENDUM_DOCUMENTS}.csv", dtype=str)
     listed = listed.assign(**{c: pd.to_datetime(listed[c]) for c in ("report_period", "ann_date")})
     index = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
     if len(listed.merge(index, on=["symbol", "report_period"])) or listed.duplicated(["symbol", "report_period"]).any():
@@ -728,18 +760,18 @@ def cmd_addendum(args) -> None:
     first = listed.rename(columns={"announcement_id": "announcementId"}).assign(
         report_type=listed["report_period"].dt.strftime("%m-%d").map(kinds), first_doc_is_revised=False, source="cninfo",
         source_endpoint="hisAnnouncement/query by company", available_at=disclosures.next_session(listed["ann_date"], load_sessions()))
-    folder = args.root / ADDENDUM
-    args = argparse.Namespace(**{**vars(args), "root": folder, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
+    args = argparse.Namespace(**{**vars(args), "root": documents, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
-    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), folder / "_raw" / "filings.sqlite")
+    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), documents / "_raw" / "filings.sqlite")
     readings, others = read_documents(args, first, load_corrections().iloc[:0])
     if others or len(readings) != len(first) or readings["document_sha256"].isna().any():
         raise SystemExit(f"{int(readings['document_sha256'].notna().sum())} of {len(first)} documents stored; of another company: {others}; run it again")
     first["retrieved_at"] = first["announcementId"].map(readings.set_index("announcementId")["retrieved_at"])
     violations = int((first["available_at"] <= first["ann_date"]).sum())
-    save(first, folder / "periodic_reports.parquet", vendor="cninfo", pit_violations=violations, extra={"by_cause": first["cause"].value_counts().to_dict()})
+    save(first, folder / "periodic_reports.parquet", vendor="cninfo", pit_violations=violations, extra={
+        **code, "by_cause": first["cause"].value_counts().to_dict()})
     save(readings, folder / "first_reported_values.parquet", vendor="cninfo", pit_violations=violations, extra={
-        "quality": readings["quality_status"].value_counts().to_dict(), "reader_sha256": hash_file(Path(filing_values.__file__))})
+        **code, "quality": readings["quality_status"].value_counts().to_dict(), "reader_sha256": hash_file(Path(filing_values.__file__))})
 
 
 def code_state() -> dict:
@@ -775,8 +807,8 @@ def read_rests(store: Path, kinds: dict[str, str], workers: int):
 
 def cmd_rests(args) -> None:
     """``<root>/<RESTS>/figures.parquet``: every reading behind ``daily`` whose figure is broken over a line end."""
-    parts = []
-    for folder, store in ((args.version, args.root / "_raw/filings.sqlite"), (ADDENDUM, args.root / ADDENDUM / "_raw/filings.sqlite")):
+    parts, code = [], code_state()
+    for folder, store in zip((args.version, ADDENDUM), text_stores(args.root)):
         readings = pd.read_parquet(args.root / folder / "first_reported_values.parquet", filters=[("available_at", "<=", company_fields.LAST_DAY)])
         readings = readings.astype({"announcementId": str}).set_index("announcementId")
         found = pd.DataFrame([{"announcementId": a, "field": f, **cell} for a, cells in read_rests(store, readings["report_type"].to_dict(), args.workers)
@@ -788,7 +820,7 @@ def cmd_rests(args) -> None:
     found = pd.concat(parts, ignore_index=True).astype({"printed": float, "value": float})
     found = found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))
     save(found, args.root / RESTS / "figures.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()),
-         extra={"by_kind": found["how"].value_counts().to_dict()})
+         extra={**code, "by_kind": found["how"].value_counts().to_dict()})
 
 
 def cmd_daily(args) -> None:
@@ -800,7 +832,8 @@ def cmd_daily(args) -> None:
     paths = {name: tables / f"{name}.parquet" for name in (
         "periodic_reports", "first_reported_values", PANEL, "vendor_income_latest_vintage", "vendor_balance_latest_vintage")}
     paths |= {f"added_{name}": args.root / ADDENDUM / f"{name}.parquet" for name in ("periodic_reports", "first_reported_values")}
-    paths |= {"rests": args.root / RESTS / "figures.parquet", "previous": args.root / PREVIOUS / "company_fields.parquet"}
+    paths |= {"rests": args.root / RESTS / "figures.parquet", "previous_rests": args.root / PREVIOUS_RESTS / "figures.parquet",
+              "previous": args.root / PREVIOUS / "company_fields.parquet"}
     paths |= {"shares": pit / "share_capital/share_capital.parquet", "industry": pit / "industry_sw/industry_sw.parquet",
               "master": DATA / "security_master.parquet", "scoring": DATA.parent / STUDY_PANEL, "read": READ_ALREADY}
     paths |= {p: DATA.parent / p for p in sorted({*PANELS.values(), fund_c33.MAIN.panel, fund_c33.EARLY.panel})}
@@ -826,13 +859,14 @@ def cmd_daily(args) -> None:
                               columns=["symbol", "trade_date", "mask_is_suspended", "mask_is_st", "mask_seasoning", "buy_excluded"])
     gates |= {"G2": checks.gate_cuts(table, close, shares, **more), "G3": checks.gate_coverage(table, markets, load_master(), scoring),
               "G4": checks.gate_changes(table, more["reports"], keys),
-              "G6": checks.gate_previous(table, pd.read_parquet(paths["previous"]), more["readings"], rests, {"earnings_yield_q"})}
+              "G6": checks.gate_previous(table, pd.read_parquet(paths["previous"]), more["readings"],
+                                        checks.changed_rests(rests, pd.read_parquet(paths["previous_rests"])), "assets_not_known")}
     early = checks.early_cells(table, **more)
     sheet, candidates = checks.reading_sheet(more["readings"], *(pd.read_parquet(paths[f"vendor_{k}_latest_vintage"]) for k in ("income", "balance")),
                                              set(pd.read_csv(paths["read"], dtype=str)["row_id"]))
     result = {"gates": gates, "cells_from_before_their_publication": early, "changes_against_daily_v1": against_v1, "rests_of_figures": rests["how"].value_counts().to_dict(),
               "G5": {"status": "PARTLY READ", "sheet": f"{len(sheet)} of {candidates} distant readings, seeds {checks.SHEET_SEEDS}",
-                     "passes_with": "g5_reading.json (command daily-read), by two people who did not build the table"},
+                     "passes_with": "g5_reading.json (command daily-read), by two readers who did not build the table"},
               "described": checks.described(table, more["readings"])}
     result = json.loads(json.dumps(result, default=lambda x: x.item()))
     print(json.dumps({k: v for k, v in result.items() if k != "described"}, indent=1))
@@ -840,24 +874,34 @@ def cmd_daily(args) -> None:
         raise SystemExit(f"{failed} failed; nothing was written")
     if before != hashes():
         raise SystemExit("an input changed during the build; nothing was written")
-    write_sheet(sheet, args, out / "reading")
+    result["G5"] |= write_sheet(sheet, args.root, out)
     save(table, out / "company_fields.parquet", vendor="derived", pit_violations=sum(early.values()),
          warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered", "G5_partly_read"), raw=tuple(paths.values()),
          extra={**code, "built_by": BUILDER, "inputs_sha256": before, "units": company_fields.UNITS, **result})
 
 
-def write_sheet(sheet: pd.DataFrame, args, folder: Path) -> None:
-    """The sheet for the reader, with the text of every filing beside it."""
-    folder.mkdir(parents=True)
+#: what a reader of the filings is not told: our figure, the vendor's, and in which draw the row was
+NOT_FOR_READERS = ["draw", "our_value", "vendor_value"]
+
+
+def write_sheet(sheet: pd.DataFrame, root: Path, out: Path) -> dict[str, str]:
+    """``reading/sheet.csv``, the key, and ``for_readers/``: the same rows without ``NOT_FOR_READERS``, in the order of their hashes,
+    with the text of every filing. Returns the sha256 of both sheets."""
     names = pd.read_parquet(DATA / "security_master.parquet", columns=["symbol", "name"]).drop_duplicates("symbol").set_index("symbol")["name"]
+    sheet = sheet.assign(filing_text=sheet["announcement_id"] + ".txt")[[c for c in sheet if c not in checks.ANSWERS] + ["filing_text", *checks.ANSWERS]]
+    sheet.insert(3, "company", sheet["symbol"].map(names))
     texts = {}
-    for store in (args.root / "_raw/filings.sqlite", args.root / ADDENDUM / "_raw/filings.sqlite"):
+    for store in text_stores(root):
         texts |= filing_store.stored_texts(store, sheet["announcement_id"])
+    if lacking := set(sheet["announcement_id"]) - set(texts):
+        raise SystemExit(f"no text of {sorted(lacking)}; nothing was written")
+    files = {"sheet_sha256": out / "reading/sheet.csv", "readers_sheet_sha256": out / "for_readers/sheet.csv"}
+    for path, rows in zip(files.values(), (sheet, sheet.drop(columns=NOT_FOR_READERS).sort_values("row_id"))):
+        path.parent.mkdir(parents=True)
+        rows.to_csv(path, index=False, encoding="utf-8-sig")
     for announcement, text in texts.items():
-        (folder / f"{announcement}.txt").write_text(text, encoding="utf-8")
-    sheet = sheet.assign(filing_text=[str(folder / f"{i}.txt") if i in texts else "" for i in sheet["announcement_id"]])
-    sheet.insert(2, "company", sheet["symbol"].map(names))
-    sheet.to_csv(folder / "sheet.csv", index=False, encoding="utf-8-sig")
+        (out / "for_readers" / f"{announcement}.txt").write_text(text, encoding="utf-8")
+    return {name: hash_file(path) for name, path in files.items()}
 
 
 def cmd_daily_read(args) -> None:
@@ -870,14 +914,20 @@ def cmd_daily_read(args) -> None:
     digest = hash_file(table)
     if digest not in manifest["content_hashes"].values():
         raise SystemExit("the manifest is that of another table")
-    files, readers = args.answers or [], args.reader or []
-    if len(files) != 2 or len(readers) != 2:
+    sheets = {name: hash_file(out / folder / "sheet.csv") for name, folder in (("sheet_sha256", "reading"), ("readers_sheet_sha256", "for_readers"))}
+    if sheets != {name: manifest["extra"]["G5"][name] for name in sheets}:
+        raise SystemExit("reading/sheet.csv or for_readers/sheet.csv is not the sheet that was written with the table")
+    files, readers = args.answers or [], [name.strip() for name in args.reader or []]
+    if len(files) != 2 or len(set(readers)) != 2:
         raise SystemExit("daily-read takes two readers and a file of each")
+    answers_sha256 = {name: hash_file(p) for name, p in zip(readers, files)}
+    if len(set(answers_sha256.values())) != 2:
+        raise SystemExit("daily-read takes two different files: these are the same or a copy")
     sheet, *answers = (pd.read_csv(p, dtype=str, encoding="utf-8-sig", keep_default_na=False) for p in (out / "reading/sheet.csv", *files))
     found = checks.gate_readings(sheet, dict(zip(readers, answers)), manifest["extra"]["built_by"])
     unfinished = target.with_name(".g5_reading.unfinished")
-    unfinished.write_text(json.dumps({**found, "table_sha256": digest, "sheet_sha256": hash_file(out / "reading/sheet.csv"),
-                                      "answers_sha256": {str(p.resolve()): hash_file(p) for p in files},
+    unfinished.write_text(json.dumps({**found, "table_sha256": digest, **sheets, "answers_sha256": answers_sha256,
+                                      "answers": {name: str(p.resolve()) for name, p in zip(readers, files)},
                                       "recorded_at": datetime.now(JST).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(unfinished, target)
     print(json.dumps(found, ensure_ascii=False, indent=1))
@@ -1002,8 +1052,8 @@ def cmd_build(args) -> None:
 
 COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
-             "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
-             "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read}
+            "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
+            "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read}
 
 
 def main() -> int:

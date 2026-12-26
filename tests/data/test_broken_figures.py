@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from quantagent.data.ashare import broken_figures
 from quantagent.data.ashare.broken_figures import completed
 from quantagent.data.ashare.filing_values import parse_main_table
 
@@ -46,6 +47,26 @@ def test_a_rest_that_is_not_certain_is_left_alone_and_named(printed):
 def test_a_whole_figure_stays_as_it_is(printed):
     now, found = _found(printed)
     assert now is not None and found == {}
+
+
+@pytest.mark.parametrize("printed", ["701,436,038.\n12月31日 657,622,401.17", "701,436,038.\n10、其他 657,622,401.17", "701,436,038.\n10 、其他 657,622,401.17",
+                                     "701,436,038.8\n3 注 657,622,401.17", "701,436,038.\n82\u3000元 657,622,401.17"])
+def test_the_beginning_of_a_line_of_words_is_not_the_rest_of_a_figure(printed):
+    now, found = _found(printed)
+    assert now in (701436038.0, 701436038.8) and all(cell["value"] is None for cell in found.values())
+
+
+def test_a_rest_before_a_line_of_words_is_taken():
+    assert _found("701,436,038.\n82\n归属于 657,622,401.17")[1]["equity_parent"]["value"] == 701436038.82
+
+
+@pytest.mark.parametrize("old, new, unit, taken", [
+    (100.0, 100.82, 1.0, True), (-100.0, -100.82, 1.0, True), (100.0, -100.82, 1.0, False),                      # another sign
+    (100.0, 101.0, 1.0, False), (100.0, 199.0, 1.0, False), (100.0, 100.0, 1.0, False), (100.82, 100.0, 1.0, False)])  # more than decimals, nothing, or less
+def test_only_the_old_figure_with_more_decimals_is_taken(monkeypatch, old, new, unit, taken):
+    read = iter([old, new, new, new])
+    monkeypatch.setattr(broken_figures, "_read", lambda *a: {"equity_parent": {"blind": next(read), "unit": unit, "snippet": "x"}})
+    assert ("equity_parent" in completed("701,436,038.\n82", "annual")) == taken
 
 
 def test_digits_before_the_dot_are_never_changed():

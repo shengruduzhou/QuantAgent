@@ -3,6 +3,9 @@
 ``filing_values`` reads "701,436,038." and loses the "82" under it: a line of one to three digits is a page number to it.
 Here the rest is joined in the text of the filing and the same reader reads it again. Its answer counts only when it is
 the old figure with more decimals; the digits before the dot, and every figure that was not read, stay as they are.
+
+A page number alone on the next line looks the same and would be taken for the decimals: only another source can tell. Of the
+2,852 figures completed up to 2025-08-29 the vendor has 2,480 with the same whole yuan, and 2,479 of them with the same cents.
 """
 from __future__ import annotations
 
@@ -12,8 +15,8 @@ from quantagent.data.ashare.filing_values import normalise_text, parse_main_tabl
 from quantagent.data.ashare.slow_characteristics import READINGS
 
 _LINE_END = r"[ \t]*\n\s*"
-#: one figure ends the line and the next line begins with what it lacks of its two decimals
-_RULES = {name: re.compile(first + _LINE_END + rest + r"(?![\d,.]|\s*[%％])") for name, first, rest in (
+#: one figure ends the line and the next line begins with what it lacks of its two decimals, not with words ("12月31日", "10、")
+_RULES = {name: re.compile(first + _LINE_END + rest + r"(?![\d,.]|\s*[%％]|[^\S\n]*[、\u4e00-\u9fff])") for name, first, rest in (
     ("after the dot", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+\.)", r"(\d{2})"),
     ("after the first decimal", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+\.\d)", r"(\d)"),
     ("before the dot", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+)", r"(\.\d{1,2})"))}

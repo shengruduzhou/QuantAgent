@@ -3,6 +3,8 @@ import type { GlobalSearchResult } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { t } from "../../i18n";
 
+const MOST = 12;
+
 /** Finds one stock by its code or its name. A full code is taken as it is, anything else is looked up; the only match is
  *  taken too when it is exactly what was asked for. */
 export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick: (symbol: string) => void; onType?: (text: string) => void }): JSX.Element {
@@ -15,10 +17,11 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
     setInput(symbol);
     setTerm("");
   }
-  const matches = useApi<GlobalSearchResult>(["stock-search", term], term.length > 1 ? "/search" : null, { q: term, limit: 12 }, { staleTime: 60_000 });
+  const matches = useApi<GlobalSearchResult>(["stock-search", term], term.length > 1 ? "/search" : null, { q: term, limit: MOST + 1 }, { staleTime: 60_000 });
   const found = (term && matches.data?.data?.groups?.find((group) => group.type === "stock")?.items) || [];
   const [only] = found;
   const exact = found.length === 1 && [only.id, only.id.slice(0, 6), only.label.slice(0, -only.id.length)].some((name) => name.replace(/\s/g, "") === term.replace(/\s/g, "").toUpperCase()) ? only : undefined;
+  const more = t("只显示前 {0} 只，请输入更完整的名称或代码。", MOST);
   const open = (next: string, label = next): void => {
     setTerm("");
     setInput(next);
@@ -35,12 +38,12 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
   return (
     <>
       <form className="market-controls" onSubmit={submit}>
-        <label className="atlas-field"><span>{t("证券代码或名称")}</span><input value={input} onChange={(event) => { setInput(event.target.value); onType?.(event.target.value); }} placeholder={t("600519.SH 或 贵州茅台")} autoComplete="off" /></label>
+        <label className="atlas-field"><span>{t("证券代码或名称")}</span><input value={input} onChange={(event) => { setInput(event.target.value); onType?.(event.target.value); }} placeholder={t("600519 或 贵州茅台")} autoComplete="off" /></label>
         <button type="submit" className="atlas-action" data-variant="primary">{t("查询")}</button>
       </form>
-      <p className="sr-only" role="status">{found.length ? t("找到 {0} 只股票。", found.length) : !term && chosen ? t("已选择 {0}。", chosen) : ""}</p>
+      <p className="sr-only" role="status">{found.length > MOST ? more : found.length ? t("找到 {0} 只股票。", found.length) : !term && chosen ? t("已选择 {0}。", chosen) : ""}</p>
       {!term ? null : found.length
-        ? <div className="atlas-row" role="group" aria-label={t("匹配的股票")}>{found.map((item) => <button type="button" className="atlas-action" key={item.id} onClick={() => open(item.id, item.label)}>{item.label}{item.delisted ? <small>{t("已退市")}</small> : null}</button>)}</div>
+        ? <div className="atlas-row" role="group" aria-label={t("匹配的股票")}>{found.slice(0, MOST).map((item) => <button type="button" className="atlas-action" key={item.id} onClick={() => open(item.id, item.label)}>{item.label}{item.delisted ? <small>{t("已退市")}</small> : null}</button>)}{found.length > MOST ? <small>{more}</small> : null}</div>
         : <p role={matches.error ? "alert" : "status"}>{matches.error?.message ?? (matches.isFetching ? t("正在搜索。") : t("没有找到「{0}」。", term))}</p>}
     </>
   );
