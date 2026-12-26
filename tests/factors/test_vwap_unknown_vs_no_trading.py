@@ -72,6 +72,21 @@ class TestAveragePrice:
         assert vwap.iloc[1] == pytest.approx(9.5)  # no trading
 
 
+@pytest.mark.parametrize("volume,price", [("Int64", "Float64"), ("Float64", "Float64")])
+def test_a_missing_volume_of_a_nullable_column_does_not_earn_the_close(volume, price):
+    frame = _bars(amount=[1000.0, 0.0, 1000.0], volume=[100.0, 0.0, None], close=9.5).astype(
+        {"volume": volume, "amount": price, "close": price})
+    got = _vwap(frame)
+    assert got[0] == 10.0 and got[1] == 9.5 and pd.isna(got[2])
+
+
+def test_an_adjustment_method_that_is_empty_in_every_row_leaves_the_word_to_the_factor():
+    frame = _bars(amount=[1000.0] * 2, volume=[100.0] * 2).assign(adjustment_method=None)
+    on_one_scale(frame.assign(adjust_factor=1.0))
+    with pytest.raises(ValueError, match="is missing"):
+        on_one_scale(frame.assign(adjust_factor=[1.0, 2.0]))
+
+
 class TestDownstreamFactorDoesNotReportZero:
     def test_unpublished_turnover_yields_nan_not_a_zero_factor(self):
         """close/vwap - 1 must be NaN, never a confident 0.0.

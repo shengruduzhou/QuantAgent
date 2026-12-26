@@ -33,7 +33,7 @@ ADJUSTED_VOLUME = "adjusted_volume"
 
 def _prices_are_adjusted(data: pd.DataFrame) -> bool:
     """What the frame itself says; one that names neither method nor factor says nothing."""
-    if "adjustment_method" in data.columns:
+    if "adjustment_method" in data.columns and data["adjustment_method"].notna().any():
         return bool(data["adjustment_method"].dropna().astype(str).ne("none").any())
     return any(data[c].dropna().ne(1.0).any() for c in ("adjust_factor", "hfq_factor") if c in data.columns)
 
@@ -60,5 +60,5 @@ def on_one_scale(data: pd.DataFrame, *, close_if_no_trade: bool = False) -> pd.D
     if ADJUSTED_VOLUME in data.columns:
         data["volume"] = pd.to_numeric(data[ADJUSTED_VOLUME], errors="coerce")
     if close_if_no_trade:
-        data["vwap"] = data["vwap"].mask(pd.to_numeric(data["volume"], errors="coerce").eq(0.0), data["close"])
+        data["vwap"] = data["vwap"].mask(pd.to_numeric(data["volume"], errors="coerce").eq(0.0).fillna(False), data["close"])
     return data
