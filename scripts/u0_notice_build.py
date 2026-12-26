@@ -188,7 +188,19 @@ def cmd_vendor_check(args) -> None:
     result = {**code, "table_sha256": manifest["content_sha256"],
               "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **result}
     target.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    write_verdict(out, result["status"])
     print(json.dumps({k: v for k, v in result.items() if k != "company_months"}, indent=1))
+
+
+def write_verdict(out: Path, vendor_status: str) -> str:
+    """The build's gates with gate 2c filled in from the comparison; gates.json itself stays as built."""
+    built = json.loads((out / "gates.json").read_text())["gates"]
+    status = {name: entry["status"] for name, entry in built.items()} | {"2c_vendor": vendor_status}
+    verdict = "PASS" if all(v == ni.PASS for v in status.values()) else "BLOCKED"
+    (out / "verdict.json").write_text(json.dumps(
+        {"verdict": verdict, "status": status, "gates_sha256": ni.file_sha256(out / "gates.json"),
+         "vendor_check_sha256": ni.file_sha256(out / "vendor_check.json")}, indent=1))
+    return verdict
 
 
 def cmd_titles(args) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
 import gzip
 import json
 
@@ -168,3 +169,15 @@ def test_catalogue_keeps_the_names_and_measures_the_rest():
     assert (out["010112"]["name"], out["010112"]["parent"], out["010112"]["title_years"]) == (
         "Shenzhen", "0101", [2012, 2019, 2020])
     assert out["010112"]["lowest_year_similarity"] == 0.0 and out["012327"]["name"] is None
+
+
+def test_the_verdict_takes_gate_2c_from_the_comparison(tmp_path):
+    spec = importlib.util.spec_from_file_location("u0_notice_build", REPO / "scripts/u0_notice_build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    (tmp_path / "gates.json").write_text(json.dumps({"gates": {"1_windows": {"status": "PASS"},
+                                                               "2c_vendor": {"status": "NOT_RUN"}}}))
+    (tmp_path / "vendor_check.json").write_text("{}")
+    assert build.write_verdict(tmp_path, "FAIL") == "BLOCKED"
+    assert build.write_verdict(tmp_path, "PASS") == "PASS"
+    assert json.loads((tmp_path / "gates.json").read_text())["gates"]["2c_vendor"]["status"] == "NOT_RUN"
