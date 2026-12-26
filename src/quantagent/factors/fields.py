@@ -48,7 +48,7 @@ PANELS = {"2012-01-04": "gold/risk_model_v1/panel_ext_2012_2016/execution_panel.
 NOT_IN_EARLY_PANEL = {"buy_excluded": False}
 MINUTES = "u0/minute_1m/v1/intraday.parquet"
 PANEL_COLUMNS = ["symbol", "trade_date", "open", "high", "low", "close", "volume", "amount", "adjust_factor", "is_st",
-                 "is_limit_up", "is_limit_down", "suspension_status", "delisting_writeoff", "buy_excluded"]
+                 "is_limit_up", "is_limit_down", "is_suspended", "suspension_status", "delisting_writeoff", "buy_excluded"]
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,7 @@ class Fields:
     symbols: pd.Index
     sessions: pd.DatetimeIndex
     values: dict[str, np.ndarray]                # float32, stocks x sessions; a state of the market is 1 x sessions
-    universe: np.ndarray                         # traded, known not to be ST, not in a delisting period, listed for SEASONING sessions
+    universe: np.ndarray                         # traded and not marked as suspended, known not to be ST, not in a delisting period, listed for SEASONING sessions
     industry: np.ndarray                         # code of the Shenwan level-1 industry, -1 when unknown
 
 
@@ -114,7 +114,7 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     grid = _Grid(symbols, sessions)
     cells = grid.cells(panel["symbol"], sessions.get_indexer(panel["trade_date"]))
     raw = {name: grid.put(cells, panel[name]) for name in ("open", "high", "low", "close", "volume", "amount", "adjust_factor")}
-    flag = {name: grid.put(cells, panel[name].astype(float)) for name in ("is_st", "is_limit_up", "is_limit_down", "buy_excluded")}
+    flag = {name: grid.put(cells, panel[name].astype(float)) for name in ("is_st", "is_limit_up", "is_limit_down", "is_suspended", "buy_excluded")}
     unexplained = grid.put(cells, panel["suspension_status"].eq("UNKNOWN").astype(float)) == 1
     there, traded, factor = np.isfinite(raw["close"]), raw["volume"] > 0, raw["adjust_factor"]
 
@@ -172,7 +172,8 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
         v[name] = x if UNITS[name] == PURE else np.where(traded, x * factor, close) if UNITS[name] == PRICE else np.where(measured & ~traded, 0.0, x)
 
     age = calendar.get_indexer(sessions) - calendar.searchsorted(listed.reindex(symbols).to_numpy(dtype="datetime64[ns]"))[:, None]
-    universe = traded & (flag["is_st"] == 0) & (flag["buy_excluded"] == 0) & (age >= SEASONING) & listed.reindex(symbols).notna().to_numpy()[:, None]
+    may_be_bought = (flag["is_suspended"] == 0) & (flag["is_st"] == 0) & (flag["buy_excluded"] == 0)      # as in the evaluator: a stock halted after some trades is not
+    universe = traded & may_be_bought & (age >= SEASONING) & listed.reindex(symbols).notna().to_numpy()[:, None]
     count = np.maximum(universe.sum(0), 1)
     inner = {name: np.where(universe, v[name], np.nan) for name in ("ret1", "amount", "limit_up", "limit_down")}
     mean = np.nansum(inner["ret1"], 0) / np.maximum(np.isfinite(inner["ret1"]).sum(0), 1)

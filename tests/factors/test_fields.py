@@ -13,6 +13,7 @@ CALENDAR = pd.bdate_range("2019-01-01", "2020-12-31")
 DAYS = CALENDAR[CALENDAR >= "2020-01-01"][:120]
 NAMES = ["000001.SZ", "000002.SZ", "300003.SZ", "600004.SH", "600005.SH", "688006.SH"]
 HALT, SPLIT = slice(40, 50), 45                  # 000002.SZ is halted on ten sessions and splits two for one inside them
+PART_DAY = 75                                    # 000001.SZ is halted after some trades
 
 
 def _flows():
@@ -50,6 +51,8 @@ def _world():
     price = close[two][HALT.start - 1]
     p.loc[halted, ["open", "high", "low", "close"]], p.loc[halted, "volume"] = price, 0.0
     p.loc[halted, "suspension_status"] = np.where(i[halted] < 44, "TRUE", "UNKNOWN")
+    p.loc[(k == 0) & (i == PART_DAY), "suspension_status"] = "TRUE"
+    p["is_suspended"] = p["suspension_status"] != "FALSE"
     p["amount"] = p["volume"] * p["close"]
     p.loc[(k == 3) & (i >= 100), "is_st"] = True
     p.loc[(k == 4) & (i >= 110), "buy_excluded"] = True                               # 600005.SH is in its delisting period
@@ -131,7 +134,7 @@ def test_the_minutes_of_a_session_are_known_the_same_evening(built):
 
 def test_the_universe_needs_a_trade_sixty_sessions_and_no_warning_mark(built):
     who = dict(zip(built.symbols, built.universe))
-    assert who["000001.SZ"].all() and who["600004.SH"][:100].all() and not who["600004.SH"][100:].any()
+    assert np.flatnonzero(~who["000001.SZ"]).tolist() == [PART_DAY] and who["600004.SH"][:100].all() and not who["600004.SH"][100:].any()
     assert not who["688006.SH"][:90].any() and who["688006.SH"][90:].all()
     assert who["600005.SH"][:110].all() and not who["600005.SH"][110:].any()
     assert (built.industry[:, 2] == -1).all() and built.industry[:, 3].tolist() == [0, 0, 1, 1, 1, 0]
