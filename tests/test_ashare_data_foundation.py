@@ -174,6 +174,22 @@ def test_tencent_vendor_error_code_is_a_permanent_failure():
     assert "bad param" in (result.error or "")
 
 
+@pytest.mark.parametrize(("page", "retry_class", "rows"), [
+    ("", "TRANSIENT", 0), (" \r\n", "TRANSIENT", 0),                    # on 2026-12-26 such a page ended the download
+    ("<html>busy</html>", RETRY_PERMANENT, 0),
+    ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权除息日</th><th>股权登记日</th></tr>"
+     "<tr><td>2026-06-20</td><td>0</td><td>4</td><td>2.5</td><td>2026-06-29</td><td>2026-06-26</td></tr></table>", "OK", 1)])
+def test_a_page_without_text_says_nothing_about_dividends(page, retry_class, rows):
+    from quantagent.data.ashare.sources import SinaSource
+
+    outcome = _FakeOutcome(None)
+    outcome.text = page
+    result = SinaSource(_FakeClient([outcome])).dividends("000929.SZ")
+    assert (result.retry_class, result.rows) == (retry_class, rows)
+    if rows:
+        assert result.frame.iloc[0][["cash_dividend_per_share", "rights_ratio"]].tolist() == [0.25, 0.4]
+
+
 def test_tickflow_entitlement_error_is_classified_not_swallowed():
     class _Refused(Exception):
         status_code = 403               # what every SDK APIError carries
