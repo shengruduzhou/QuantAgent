@@ -155,6 +155,11 @@ def test_every_file_that_fits_or_scores_is_guarded_or_has_a_reason():
     assert not stale, f"no longer needed here: {sorted(stale)}"
 
 
+def test_the_forward_panel_is_exempt_for_the_name_of_its_module_only():
+    text = (ROOT / "scripts/u0_extend_panel.py").read_text(encoding="utf-8")
+    assert not _FITS.search(text) and {m.group(0).lower() for m in _READS_RETURNS.finditer(text)} == {"forward_exec"}
+
+
 @pytest.mark.parametrize("name", [n for n, reason in NO_GUARD_NEEDED.items() if reason is HARD_CAP])
 def test_a_hard_cap_is_still_in_the_script(name):
     assert 'pd.Timestamp("2025-09-01")' in (ROOT / name).read_text(encoding="utf-8")

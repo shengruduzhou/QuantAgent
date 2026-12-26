@@ -47,7 +47,10 @@ def load_delisting_outcomes(path: str | Path = TABLE) -> pd.DataFrame:
         "no ratio or acquirer": rows["kind"].isin([ABSORBED, CONVERTED])
         & ~(pd.to_numeric(rows["ratio"]).gt(0) & rows["acquirer"].notna()),
         "no price": rows["kind"].eq(CASH_EXIT) & ~(pd.to_numeric(rows["price"]).gt(0) & rows["currency"].notna()),
-        "no document": rows["kind"].isin([ABSORBED, CASH_EXIT, CONVERTED]) & ~rows["sources"].map(_documented),
+        "no document": rows["kind"].isin([ABSORBED, CASH_EXIT, CONVERTED]) & ~rows["sources"].map(documented),
+        "a ratio or a price on the wrong kind": (rows["ratio"].notna() & ~rows["kind"].isin([ABSORBED, CONVERTED]))
+        | (rows["price"].notna() & rows["kind"].ne(CASH_EXIT)),
+        "before the register begins": rows["delisting_day"] < pd.Timestamp(said["register"]["from"]),
         "no reason": rows["kind"].eq(UNKNOWN) & rows["note"].fillna("").eq(""),
     }
     bad = {what: rows.loc[found, "symbol"].tolist() for what, found in problems.items() if found.any()}
@@ -58,9 +61,18 @@ def load_delisting_outcomes(path: str | Path = TABLE) -> pd.DataFrame:
     return rows.sort_values(["delisting_day", "symbol"]).reset_index(drop=True)
 
 
-def _documented(sources: object) -> bool:
+def documented(sources: object) -> bool:
+    """Every source names its title, date, URL, the sha256 of the file and the sentence it was read from."""
     return isinstance(sources, list) and bool(sources) and all(
         s.get("title") and s.get("date") and s.get("url") and s.get("quote") and _SHA256.fullmatch(s.get("sha256", "")) for s in sources)
+
+
+def against_register(outcomes: pd.DataFrame, delisted: pd.Series) -> dict[str, list[str]]:
+    """Where the table and the dated register (symbol -> delisting day) differ: names only one of them has, other days."""
+    ours = outcomes.set_index("symbol")["delisting_day"]
+    both = ours.index.intersection(delisted.index)
+    return {"never_delisted": sorted(ours.index.difference(delisted.index)), "not_in_the_table": sorted(delisted.index.difference(ours.index)),
+            "other_day": sorted(both[(ours[both] != delisted[both]).to_numpy()])}
 
 
 def exit_values(outcomes: pd.DataFrame, written_off: pd.DataFrame, closes: pd.DataFrame) -> dict[str, dict]:
@@ -93,4 +105,4 @@ def exit_values(outcomes: pd.DataFrame, written_off: pd.DataFrame, closes: pd.Da
     return found
 
 
-__all__ = ["ABSORBED", "CASH_EXIT", "CONVERTED", "KINDS", "TABLE", "UNKNOWN", "WORTHLESS", "exit_values", "load_delisting_outcomes"]
+__all__ = ["ABSORBED", "CASH_EXIT", "CONVERTED", "KINDS", "TABLE", "UNKNOWN", "WORTHLESS", "against_register", "documented", "exit_values", "load_delisting_outcomes"]

@@ -2,16 +2,21 @@
  "schema": "delisting_outcomes/1",
  "as_of": "2026-12-26",
  "register": {
-  "path": "runtime/data/u0/pit/delisting_fresh/delisting_intervals.parquet",
+  "path": "u0/delisting_outcomes/register_2026-12-26.parquet",
+  "copy_of": "u0/pit/delisting_fresh/delisting_intervals.parquet",
+  "scope": "the delistings of this register, not every delisting: Shanghai names a company once, so a B share that left with its A share may be missing (see known_missing)",
   "sha256": "efb4a7b836459bc893b160c5fad13a7d8b5438ffe292c7ff9e1a967eb2010859",
   "from": "2012-01-01",
   "delistings": 295
  },
+ "known_missing": [
+  {"symbol": "900930.SH", "kind": "cash_exit", "price": 0.416, "currency": "USD", "offer_from": "2019-04-17", "offer_to": "2019-04-19", "note": "B 股，与 600680.SH 同一公告、同一要约，同日摘牌（公告写 2019-05-23，登记表写 600680.SH 为 05-24）；登记表没有它，故不计入 295。"}
+ ],
  "kinds": {
   "absorbed": "every share became `ratio` shares of `acquirer`",
-  "cash_exit": "every holder was offered `price` as part of leaving the exchange",
+  "cash_exit": "every holder was offered `price` as part of leaving the exchange; it was paid only to those who declared inside offer_from..offer_to, whoever did not kept a share without a listing",
   "converted_to_h": "a B share became one H share of the same company",
-  "worthless_rule": "removed by the exchange, or by own decision without an offer; classified by rule, no document per name",
+  "worthless_rule": "removed by the exchange, or by own decision without an offer; classified by rule, no document per name. Zero is the lowest it can be, not a price: some went on in the over-the-counter board",
   "unknown": "nobody has read what happened"
  },
  "how": "Titles of the notices of every name searched for a cash option or a tender offer; quotes come from the text of the notice with white space removed, a leading … marks a sentence cut at its start. value_over_last_close: ratio x the acquirer's close (or the cash price) over the target's last close.",

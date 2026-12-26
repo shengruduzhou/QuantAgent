@@ -30,7 +30,7 @@ Usage:
   AI_quant_venv/bin/python3 scripts/u0_extend_panel.py assemble --through 2026-12-22
   AI_quant_venv/bin/python3 scripts/u0_extend_panel.py execution
 
-Exit codes: 0 done; 2 network not allowed; 4 assembled but INCOMPLETE; 73 another
+Exit codes: 0 done; 2 network not allowed; 4 written but INCOMPLETE; 73 another
 worker holds the quota; 75 names left to fetch.
 """
 from __future__ import annotations
@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import sys
 import time
 from dataclasses import asdict, replace
@@ -59,6 +60,7 @@ from quantagent.config.paths import quant_paths  # noqa: E402
 # Resolved before any credential file is loaded (it may set QUANTAGENT_DATA_ROOT).
 U0 = quant_paths().data_root / "u0"
 
+from quantagent.data.ashare import forward_execution as forward  # noqa: E402
 from quantagent.data.ashare.acquire import (  # noqa: E402
     BarAcquisition,
     ProviderSpec,
@@ -84,7 +86,6 @@ FIRST_NEW_SESSION = CERTIFIED_LAST
 FORWARD_START = pd.Timestamp("2026-05-19")   # frozen FRESH window
 OVERLAP_START = pd.Timestamp("2026-07-20")   # five certified sessions re-fetched on purpose
 PANEL_FILE = "forward_holdout_bars_raw.parquet"
-EXECUTION_FILE = "forward_holdout_execution.parquet"
 #: Daily volume includes after-hours trades until 15:30, and the final quotes measured
 #: on 2026-12-22 were stamped 16:14-16:15; the certified panel's 15:00 is too early.
 AVAILABLE_AT_CST = "16:30:00"
@@ -698,10 +699,7 @@ def execution_sources(bars: Path) -> dict[str, Path]:
         return found[-1]
 
     factors = last("pit_????-??-??*/adjust_factors.parquet")            # a letter after the day: a later one of that day
-    for name in ("adjust_factors", "corporate_actions"):
-        manifest = factors.with_name(f"{name}_manifest.json")
-        if not manifest.exists() or json.loads(manifest.read_text())["failed"]:
-            raise SystemExit(f"{manifest} does not say that every page was read; finish `u0_pit_intervals.py factors|dividends` there")
+    _require_every_page(factors.parent, U0 / INPUT_FILES["adjust_factors"])
     certified = ("security_master", "st_evidence_sse", "measured_turnover", "factor_errata", "delisting_notices")
     halts = [U0 / folder / "suspension_intervals.parquet" for folder in HALT_SOURCES]
     return {
@@ -718,6 +716,23 @@ def execution_sources(bars: Path) -> dict[str, Path]:
         "halt_sessions": U0 / "pit/suspension_exchange/covered_sessions.parquet",
         "halt_register": U0 / "pit/suspension_exchange/suspension_manifest.json",
     }
+
+
+def _require_every_page(folder: Path, certified: Path) -> None:
+    """Both page reads finished, asked for the same stocks, and left out none the certified factors have."""
+    asked = set()
+    for name in ("adjust_factors", "corporate_actions"):
+        manifest = folder / f"{name}_manifest.json"
+        said = json.loads(manifest.read_text()) if manifest.exists() else {}
+        if said.get("failed") != 0 or said.get("symbols_with_data", -1) + said.get("empty", 0) != said.get("universe"):
+            raise SystemExit(f"{manifest} does not say that every page was read; finish `u0_pit_intervals.py factors|dividends` there")
+        asked.add(said["universe"])
+    ledger = folder / "adjust_factors_ledger.csv"
+    empty = pd.read_csv(ledger, dtype=str).query("retry_class == 'EMPTY'")["symbol"] if ledger.exists() else []
+    known = set(pd.read_parquet(folder / "adjust_factors.parquet", columns=["symbol"])["symbol"]) | set(empty)
+    left_out = sorted(set(pd.read_parquet(certified, columns=["symbol"])["symbol"]) - known)
+    if left_out or len(asked) != 1:
+        raise SystemExit(f"{folder} was not read for the whole market: universes {sorted(asked)}, {len(left_out)} certified stocks missing {left_out[:5]}")
 
 
 def stocks_since(start: pd.Timestamp, through: pd.Timestamp, instruments: pd.DataFrame) -> pd.DataFrame:
@@ -762,14 +777,23 @@ def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.T
     Every ST spell comes with its state, so a day outside all spells is unknown on every exchange.
     """
     import build_u0_full_universe_gold as gold
-    from quantagent.data.ashare import forward_execution as forward, panel_states
+    from quantagent.data.ashare import notice_distributions, panel_states
     from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps, load_suspension_evidence
 
     table = {name: pd.read_parquet(path) for name, path in source.items()
              if path.suffix == ".parquet" and name not in ("bars", "st_evidence_sse")}
     stocks = stocks_since(start, through, table["instruments"])
     rows = gold.fill_measured_turnover(rows_since(source["bars"], stocks, start, through), table["measured_turnover"])
-    factors, moved = forward.continue_factors(table["certified_factors"], table["adjust_factors"], start)
+    factors, moved, doubtful = forward.continue_factors(table["certified_factors"], table["adjust_factors"], start)
+    # A stock whose factor page is empty: its dividends come from its own notices, or nothing is known of them.
+    dividends, searched = notice_distributions.load_notice_distributions()
+    searched = searched[~searched.index.isin(factors["symbol"])]
+    pages = notice_distributions.factor_pages(dividends, searched, rows.loc[rows["volume"] > 0, ["symbol", "trade_date", "close"]])
+    factors = pd.concat([factors, pages], ignore_index=True) if len(pages) else factors
+    records = forward.valued_records(table["certified_corporate_actions"], table["corporate_actions"], start)
+    by_hand = dividends[dividends["symbol"].isin(pages["symbol"])]
+    records = pd.concat([records[~records["symbol"].isin(pages["symbol"])], by_hand[["symbol", "ex_date", "cash_dividend_per_share"]].assign(
+        stock_dividend_ratio=0.0, rights_ratio=0.0)], ignore_index=True) if len(pages) else records
     halts, covered = load_suspension_evidence([U0 / folder for folder in HALT_SOURCES])
     gaps = classify_session_gaps(find_session_gaps(rows, sessions[sessions <= through]),
                                  suspension_intervals=halts, snapshot_dates=covered)
@@ -779,7 +803,7 @@ def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.T
     errata = pd.read_csv(source["factor_errata"])
     inputs = gold.Inputs(
         panel=rows, master=stocks, start=str(start.date()), end=str(through.date()), factors=factors,
-        corporate_actions=forward.valued_records(table["certified_corporate_actions"], table["corporate_actions"], start),
+        corporate_actions=records,
         session_gaps=gaps, suspension=halts,
         st=panel_states.st_spells(st.iloc[:0].rename(columns={"start_date": "effective_start", "end_date": "effective_end"}), st),
         st_complete=frozenset(),
@@ -787,9 +811,15 @@ def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.T
             table["szse_short_names"], source["delisting_notices"], delisted.dropna(), rows[rows["volume"] > 0]),
         limit_exceptions=panel_states.LIMIT_EXCEPTIONS, limits_inside_band=("BSE",),
         unknown_reference=pd.DataFrame({"symbol": errata["symbol"], "trade_date": pd.to_datetime(errata["ex_date"])}),
-        notes={"halts_read_for": f"{len(covered)} sessions to {max(covered, default=pd.NaT).date()}"})
-    known = forward.known_until(table["certified_factors"], table["adjust_factors"])
-    return inputs, known, moved
+        notes={"halts_read_for": f"{len(covered)} sessions to {max(covered, default=pd.NaT).date()}",
+               "factor_level_rescaled": {str(s): float(v) for s, v in moved.items()}, "factors_not_joined": doubtful.sort_index().to_dict(),
+               "distributions_from_notices": {
+                   "table": notice_distributions.TABLE.name, "table_sha256": _sha256(notice_distributions.TABLE),
+                   "searched_at": {s: searched[s] for s in sorted(set(pages["symbol"]))},
+                   "ex_days": {str(s): [str(d.date()) for d in days if start < d <= through] for s, days in by_hand.groupby("symbol")["ex_date"]}}})
+    known = forward.known_until(table["certified_factors"], table["adjust_factors"], pages)
+    known[known.index.isin(doubtful.index)] = start
+    return inputs, known
 
 
 def one_vendor_seams(panel: pd.DataFrame) -> pd.DataFrame:
@@ -806,7 +836,7 @@ def one_vendor_seams(panel: pd.DataFrame) -> pd.DataFrame:
 def cmd_execution(args: argparse.Namespace) -> int:
     import build_u0_full_universe_gold as gold
     import u0_eod_snapshot as eod_script
-    from quantagent.data.ashare import delisting_outcomes, execution_panel, forward_execution as forward
+    from quantagent.data.ashare import delisting_outcomes, execution_panel
 
     outcomes, outcomes_sha256 = delisting_outcomes.load_delisting_outcomes(), _sha256(delisting_outcomes.TABLE)
     bars = U0 / "panel/extended" / args.bars if args.bars else newest_bars()
@@ -822,7 +852,7 @@ def cmd_execution(args: argparse.Namespace) -> int:
         raise SystemExit(f"{source['bars']} is not the file its manifest describes")
     calendar = pd.read_parquet(source["trading_calendar"])
     sessions = pd.DatetimeIndex(pd.to_datetime(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])).sort_values()
-    inputs, known, moved = execution_inputs(source, start, through, sessions)
+    inputs, known = execution_inputs(source, start, through, sessions)
     boundaries = pd.concat([pd.read_parquet(source["bars_boundaries"]), one_vendor_seams(inputs.panel)], ignore_index=True)
     columns = [*gold.EXECUTION_INPUT_COLUMNS, "available_at"]
     traded = pd.concat([gold.masked_block(block, inputs)[columns] for block in gold.symbol_blocks(inputs.panel)], ignore_index=True)
@@ -850,27 +880,31 @@ def cmd_execution(args: argparse.Namespace) -> int:
         differences.append(found)
     differences = (pd.concat(differences, ignore_index=True) if differences
                    else pd.DataFrame(columns=["symbol", "trade_date", "check", "ours", "published"]))
-    changed = [name for name, path in source.items() if name != "bars" and _sha256(path) != hashes[name]]
+    changed = [name for name, path in source.items() if _sha256(path) != hashes[name]]
     if changed:
         raise SystemExit(f"{changed} changed while the panel was built; run again")
 
-    blocking = missing[missing["what"].ne("limit_undecided")]
+    delisted_now = delisted[delisted.between(start, through)]
+    if other := delisting_outcomes.against_register(outcomes[outcomes["symbol"].isin(delisted_now.index)], delisted_now)["other_day"]:
+        raise SystemExit(f"{delisting_outcomes.TABLE.name} and the register give different delisting days: {other}")
     bars_status = json.loads(source["bars_manifest"].read_text())["status"]
-    status = "COMPLETE" if blocking.empty and not undated and bars_status == "COMPLETE" else "INCOMPLETE"
+    # Every difference from what was published counts as a gap, however small; a session nobody could compare is only listed.
+    gaps = forward.gaps(missing, differences, {"bars_status": bars_status, "without_listing_date": undated})
+    status = "INCOMPLETE" if gaps else "COMPLETE"
     if args.out:
         target = Path(args.out)
     else:
-        target = bars / f"execution_v{1 + len(list(bars.glob('execution_v*')))}"
+        target = bars / f"execution_v{1 + max((int(p.name.removeprefix('execution_v')) for p in bars.glob('execution_v*')), default=0)}"
     if target.exists():
         raise SystemExit(f"{target} exists; versions are immutable")
     tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
     tmp.mkdir(parents=True)
-    panel.to_parquet(tmp / EXECUTION_FILE, index=False)
-    missing.to_parquet(tmp / "missing_evidence.parquet", index=False)
-    differences.to_parquet(tmp / "published_differences.parquet", index=False)
+    panel.to_parquet(tmp / forward.PANEL_FILE, index=False)
+    missing.to_parquet(tmp / forward.MISSING_FILE, index=False)
+    differences.to_parquet(tmp / forward.DIFFERENCES_FILE, index=False)
     boundaries.to_parquet(tmp / "source_boundaries.parquet", index=False)
     manifest = {
-        "dataset": "u0_forward_execution_panel", "status": status, "schema": execution_panel.EXECUTION_PANEL_SCHEMA,
+        "dataset": forward.DATASET, "status": status, "gaps": {kind: len(names) for kind, names in gaps.items()}, "schema": execution_panel.EXECUTION_PANEL_SCHEMA,
         "content_hash": gold._frame_hash(panel), "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "source_commit": gold._source_commit(), "window": [str(start.date()), str(through.date())], "sessions": len(window),
         "holdout_note": "2026-05-19 onward is the frozen FRESH window: no study may open this file",
@@ -878,10 +912,12 @@ def cmd_execution(args: argparse.Namespace) -> int:
         "inputs": {name: {"path": str(path.relative_to(U0)), "sha256": hashes[name]} for name, path in source.items()},
         "bars_status": bars_status, **inputs.notes,
         "missing": {str(what): _by_name(rows) for what, rows in missing.groupby("what")}, "without_listing_date": undated,
-        "factor_level_rescaled": {str(s): float(v) for s, v in moved.items()},
-        "against_published": checked,
+        "large_steps_without_record": [
+            {"symbol": r.symbol, "ex_day": str(r.trade_date.date()), "step": round(float(r.step), 6)}
+            for r in forward.large_steps_without_record(forward.factor_steps(panel)).itertuples()],
+        "against_published": checked, "not_compared": [str(day.date()) for day in window if str(day.date()) not in checked],
         "published_differences": {str(check): _by_name(rows) for check, rows in differences.groupby("check")},
-        "delisted_in_window": {s: str(d.date()) for s, d in delisted[delisted.between(start, through)].sort_index().items()},
+        "delisted_in_window": {s: str(d.date()) for s, d in delisted_now.sort_index().items()},
         # The panel closes a delisted position at zero, as the certified one does; this says what a share was really worth.
         "written_off": {"table": delisting_outcomes.TABLE.name, "table_sha256": outcomes_sha256, "by_name": delisting_outcomes.exit_values(
             outcomes, panel[panel["delisting_writeoff"]], panel.loc[~panel["delisting_writeoff"], ["symbol", "trade_date", "close"]])},
@@ -889,8 +925,12 @@ def cmd_execution(args: argparse.Namespace) -> int:
         **{k: v for k, v in stats.items() if k not in ("schema", "symbols", "rows")}, "rows": len(panel), "symbols": int(panel["symbol"].nunique()),
         "files": {p.name: _sha256(p) for p in sorted(tmp.iterdir())},
     }
-    write_run_manifest(tmp / "execution_panel_manifest.json", manifest)
-    os.rename(tmp, target)
+    write_run_manifest(tmp / forward.MANIFEST_FILE, manifest)
+    try:
+        os.rename(tmp, target)
+    except OSError:
+        shutil.rmtree(tmp)
+        raise SystemExit(f"{target} was written by another build meanwhile; run again") from None
     print(json.dumps({**{k: v for k, v in manifest.items() if k not in ("inputs", "columns", "flag_policy")}, "written": str(target)},
                      indent=1, ensure_ascii=False, default=str))
     return 4 if status == "INCOMPLETE" else 0
