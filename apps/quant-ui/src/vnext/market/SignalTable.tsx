@@ -12,13 +12,16 @@ const SIDES: Record<Side, string> = { buy: t("买"), sell: t("卖"), state: t("�
 const when = ({ first, last, days }: SignalRow): string =>
   days === 1 ? last : t("{0} → {1}，{2} 天", first, first.slice(0, 4) === last.slice(0, 4) ? last.slice(5) : last, days);
 
-export function SignalTable({ results }: { results: FormulaResult[] }): JSX.Element {
+export function SignalTable({ results, onPick }: { results: FormulaResult[]; onPick?: (date: string) => void }): JSX.Element {
+  const [year, setYear] = useState("");
   const [formula, setFormula] = useState("");
   const [side, setSide] = useState("");
   const [shown, setShown] = useState(PAGE);
   const all = signalRows(results);
   const chosen = results.some(({ name }) => name === formula) ? formula : "";
-  const rows = all.filter((row) => (!chosen || row.formula === chosen) && (!side || row.sides.includes(side as Side)));
+  const years = [...new Set(all.map(({ first }) => first.slice(0, 4)))].sort().reverse();
+  const inYear = years.includes(year) ? year : "";
+  const rows = all.filter((row) => (!chosen || row.formula === chosen) && (!side || row.sides.includes(side as Side)) && (!inYear || row.first.startsWith(inYear)));
   return (
     <section className="atlas-surface signal-table" aria-labelledby="signals-title">
       <header className="atlas-surface-header"><h2 id="signals-title">{t("最近的信号")}</h2><small>{t("按公式自己的标记，新的在前")}</small></header>
@@ -37,10 +40,17 @@ export function SignalTable({ results }: { results: FormulaResult[] }): JSX.Elem
               {Object.entries(SIDES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
+          <label className="atlas-field">{t("年份")}
+            <select value={inYear} onChange={(event) => { setYear(event.target.value); setShown(PAGE); }}>
+              <option value="">{t("全部年份")}</option>
+              {years.map((one) => <option key={one} value={one}>{one}</option>)}
+            </select>
+          </label>
         </div>
         {rows.length ? (
           <DataTable
             label={t("最近的信号")} rows={rows.slice(0, shown)} rowKey={(row) => `${row.formula}|${row.first}|${row.last}`}
+            onSelect={onPick ? (key) => onPick(key.split("|")[1]) : undefined}
             columns={[
               { header: t("日期"), cell: when, short: true },
               { header: t("方向"), cell: (row) => row.sides.map((one) => <span key={one} className="signal-side" data-side={one}>{SIDES[one]}</span>), short: true },

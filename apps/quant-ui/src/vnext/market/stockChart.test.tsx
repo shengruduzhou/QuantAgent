@@ -348,3 +348,27 @@ test("on a wide touch screen the two buttons stand on the day that is shown", ()
   fireEvent.click(screen.getByRole("button", { name: "前一天" }));
   expect(step).toHaveTextContent(days(300)[199]);
 });
+
+test("a day can be asked for by its date, typed or from outside, and the window goes there", () => {
+  const { rerender } = render(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" />);
+  const field = screen.getByLabelText("跳到某一天");
+  fireEvent.change(field, { target: { value: "0002-01-01" } }); // a year half typed is no day
+  expect(crosshair).toBeNull();
+  fireEvent.change(field, { target: { value: days(600)[100] } });
+  expect(crosshair).toBe(100);
+  expect(time).toMatchObject({ start: 0, end: 249 });
+  rerender(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" jump={{ date: days(600)[300], at: 1 }} />);
+  expect(crosshair).toBe(300);
+  expect(time).toMatchObject({ start: 176, end: 425 });
+});
+
+test("the box beside the crosshair says only what the rows do not, and stands beside its day", () => {
+  render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" exDates={[{ date: days(30)[2], cash: 2.58, bonus: 0.3, transfer: null }]} />);
+  const tooltip = drawn.tooltip as { formatter: (points: unknown) => HTMLElement; position: (point: number[], a: unknown, b: unknown, c: unknown, size: unknown) => number[] };
+  const said = tooltip.formatter([{ dataIndex: 2 }]).textContent;
+  expect(said).toContain("除权除息：每 10 股派 25.80 元、送 3.00 股"); // as the notices state it, per ten shares
+  expect(said).not.toMatch(/开 |成交/);
+  const size = { contentSize: [200, 100], viewSize: [1000, 600] };
+  expect(tooltip.position([300, 50], null, null, null, size)[0]).toBe(320); // right of the day
+  expect(tooltip.position([900, 50], null, null, null, size)[0]).toBe(680); // or left of it
+});

@@ -252,7 +252,7 @@
    "en": "top score"
   },
   "资金流入率值": {
-   "en": "money inflow rate"
+   "en": "inflow rate"
   },
   "风险信号": {
    "en": "risk signal"
@@ -354,19 +354,19 @@
    "en": "entry protection"
   },
   "前低支撑": {
-   "en": "support at the previous low"
+   "en": "previous-low support"
   },
   "波段底线": {
    "en": "swing floor"
   },
   "前高压力": {
-   "en": "resistance at the previous high"
+   "en": "previous-high resistance"
   },
   "波段压力": {
    "en": "swing resistance"
   },
   "筹码中位线": {
-   "en": "median holding cost"
+   "en": "median cost"
   },
   "蓄力评分": {
    "en": "build-up score"

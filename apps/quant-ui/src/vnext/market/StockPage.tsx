@@ -9,7 +9,7 @@ import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { FormulaCautions, FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
-import { MarketCandlestickChart, type ExDate } from "./MarketCandlestickChart";
+import { amounts, MarketCandlestickChart, type ExDate } from "./MarketCandlestickChart";
 import { SignalTable } from "./SignalTable";
 import { StockSearch } from "./StockSearch";
 import { buildMarketAnalytics } from "./marketAnalytics";
@@ -96,6 +96,7 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
   const stock = useMemo(() => (answered && held ? { ...answered, bars: held.bars, adjustment: held.adjustment, factorsThrough: held.factorsThrough,
     priceNotes: held.priceNotes, barsThrough: held.barsThrough, exDates: held.exDates, doubtfulDays: held.doubtfulDays } : answered), [answered, held]);
   const formulas = useFormulas(symbol, held !== null);
+  const [jump, setJump] = useState<{ date: string; at: number } | null>(null);
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
   const nowhere = local.data?.issues?.find(({ code }) => code === "unknown_symbol")?.message; // no key would help
   if (!stock && nowhere && !query.isPending) return <ActionableState icon={MagnifyingGlass} title={t("没有找到这个代码")} detail={nowhere} />;
@@ -112,6 +113,12 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
   const priceName = trading ? t("最后收盘价") : t("最新价");
   const moved = day === chinaToday() ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change);
   const sign = Math.sign(snapshot.changePercent ?? 0);
+  const exDate = stock.exDates?.reduce<ExDate | null>((newest, one) => (!newest || one.date > newest.date ? one : newest), null);
+  // figures computed on the adjusted bars say that they are
+  const onAdjusted = (label: string): string => (stock.adjustment === "forward" ? t("{0}（前复权）", label) : label);
+  const top = history.highClose;
+  const topName = !top ? t("近 250 日最高收盘") : top.sessions >= 250 ? t("近 250 日最高收盘")
+    : stock.factorsThrough !== undefined ? t("上市以来最高收盘（{0} 日）", top.sessions) : t("近 {0} 日最高收盘", top.sessions);
   return (
     <>
       {head ? createPortal(<>
@@ -128,7 +135,7 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
           {stock.bars.length ? (
             <>
               <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} tools={<FormulaPicker {...formulas} held={held !== null} />}
-                exDates={stock.exDates} doubtfulDays={stock.doubtfulDays} through={stock.factorsThrough} basis={ADJUSTMENT[stock.adjustment]} />
+                exDates={stock.exDates} doubtfulDays={stock.doubtfulDays} through={stock.factorsThrough} basis={ADJUSTMENT[stock.adjustment]} jump={jump} />
               <FormulaCautions files={formulas.files} />
             </>
           ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
@@ -141,21 +148,22 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
             [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
             [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
           ]}>
-            {keyless ? <p className="formula-hint"><span>{priceAndKey(stock.adjustment === "none",
+            {exDate ? <p className="formula-hint">{amounts(exDate) ? t("最近除权除息 {0}：每 10 股{1}", exDate.date, amounts(exDate)) : t("最近除权除息 {0}：本机没有公告金额", exDate.date)}</p> : null}
+          {keyless ? <p className="formula-hint"><span>{priceAndKey(stock.adjustment === "none",
               !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
               <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</span></p> : held ? <p className="formula-hint">{t("图里的日线是本机保存的历史；实时价格在这里，来自同花顺。")}</p> : null}
           </Facts>
           <WorkbenchMetricStrip metrics={[
             { label: priceName, value: price, detail: moved },
             // a volatility of days long past would be read as the present one
-            { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(trading || history.annualizedVolatility20 === null ? undefined : t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
-            { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
-            { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },
-            { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: ended(t("最低 {0}", formatNumber(history.low250))) },
+            { label: onAdjusted(t("近 20 日涨跌")), value: move(history.return20), detail: ended(trading || history.annualizedVolatility20 === null ? undefined : t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
+            { label: onAdjusted(t("近 60 日涨跌")), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
+            { label: onAdjusted(t("近 120 日涨跌")), value: move(history.return120), detail: ended() },
+            { label: onAdjusted(topName), value: formatNumber(top?.value ?? null), detail: ended(top ? t("{0}；最新收盘距它 {1}", top.date, percentPoints(top.fromLast * 100)) : undefined) },
             { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
           ]} />
         </div>
-        {formulas.results.length ? <SignalTable results={formulas.results} /> : null}
+        {formulas.results.length ? <SignalTable results={formulas.results} onPick={(date) => setJump((last) => ({ date, at: (last?.at ?? 0) + 1 }))} /> : null}
         {keyless ? null : <Facts title={t("估值")} rows={[
           [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],
           [t("市销率 TTM"), formatNumber(valuation.psTtm)], [t("市现率 TTM"), formatNumber(valuation.pcfTtm)],

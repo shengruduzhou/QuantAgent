@@ -100,7 +100,7 @@ test("the tooltip names the day's marks and says that the volume is adjusted", a
   const { formatter } = drawn.tooltip as { formatter: (points: unknown) => HTMLElement };
   const tooltip = formatter([{ axisValue: DATES[2], dataIndex: 0 }]); // the date counts, not the index of a series with gaps
   expect(tooltip.firstElementChild).toHaveTextContent(DATES[2]);
-  expect(tooltip.textContent).toContain("成交量 100 股（复权后）");
+  expect(screen.getByRole("group", { name: "2026-12-23 的成交量" })).toHaveTextContent("成交量（股，复权后） 100.00");
   expect(tooltip.textContent).toContain("试验：波段（状态） · 启动（买）");
 });
 
