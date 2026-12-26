@@ -30,6 +30,9 @@
 /* The title line of a pane: the values of the pointed day, inside the chart. */
 .vnext-shell .kline-title { position: absolute; left: 0; right: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: var(--vnx-space-3); overflow: auto; font-size: var(--vnx-text-small); line-height: 24px; color: var(--vnx-text-soft); font-variant-numeric: tabular-nums; }
 .vnext-shell .kline-title .kline-of { display: contents; }
+/* a pane has one line, moved sideways when it is longer than the chart */
+.vnext-shell .kline-title[data-pane="under"] { flex-wrap: nowrap; }
+.vnext-shell .kline-title[data-pane="under"] > * { white-space: nowrap; }
 .vnext-shell .kline-title b { font-weight: 600; color: var(--vnx-text); }
 .vnext-shell .kline-title button { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 24px; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
 .vnext-shell .kline-title button[aria-pressed="false"] { text-decoration: line-through; color: var(--vnx-muted); }
@@ -58,6 +61,7 @@
 /* The owner's chart formulas: the picker, the values of the pointed day, and what each one cannot say. */
 .vnext-shell .formula-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .formula-picker p { flex-basis: 100%; margin: 0; }
+.vnext-shell .market-page .formula-cautions p { font-size: var(--vnx-text-small); }
 .vnext-shell .formula-hint { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .formula-said { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .formula-about { font-size: var(--vnx-text-small); color: var(--vnx-text); }

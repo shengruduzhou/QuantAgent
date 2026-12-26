@@ -78,6 +78,12 @@ test("the icon says the side, and a text without one is read from the table; an 
     .toEqual([[true, false], [true, false]]); // crowded marks lose their words, not their arrows
 });
 
+test("a word repeated on successive days is written once, and every day keeps its arrow", () => {
+  const marks = [2, 3, 4, 6].map((index) => ({ index, price: 9, ownerWord: "卖压", kind: "text" as const, icon: 8, color: null, above: true }));
+  const [points] = formulaSeries(placed(formula(8, { marks }), days(8)), bars(8), night, 2, { words: true }) as unknown as Series[];
+  expect(points.data.map((point) => (point.label as { show: boolean }).show)).toEqual([true, false, false, true]);
+});
+
 test("lines lie under the candles, two pixels at most, and each can be switched off and is remembered", () => {
   const names = ["M5线", "M10线", "M20线", "M30线", "M60线", "操盘线", "生命线", "前高压力", "前低支撑", "筹码中位线"];
   const result = formula(30, { lines: names.map((name, index) => line(name, 30, index ? 3 : 1)), ownerCaptions: ["K线: 红阳/绿阴"] });

@@ -37,8 +37,6 @@ export function useFormulas(symbol: string, held: boolean): Computed & { files: 
 
 export function FormulaPicker({ files, chosen, toggle, held, waiting, failed }: ReturnType<typeof useFormulas> & { held: boolean }): JSX.Element | null {
   if (!files.length) return null;
-  const refused = new Map<string, string[]>();
-  for (const { name, computable, reason } of files) if (!computable) refused.set(reason ?? "", [...(refused.get(reason ?? "") ?? []), name]);
   return (
     <div className="formula-picker" role="group" aria-label={t("我的指标")}>
       <b>{t("我的指标")}</b>
@@ -46,9 +44,20 @@ export function FormulaPicker({ files, chosen, toggle, held, waiting, failed }: 
         <button key={name} type="button" className="atlas-action" aria-pressed={chosen.includes(name)} disabled={!held} title={ownerTitle ?? undefined} onClick={() => toggle(name)}>{glossed(name)}</button>
       ))}
       <span aria-live="polite">{waiting ? t("正在计算 {0} 个指标", waiting) : failed ? t("{0} 个指标没有算出来", failed) : null}</span>
+      {held ? null : <p>{t("本机没有这只股票的历史日线，指标算不了。")}</p>}
+    </div>
+  );
+}
+
+/** What has to be known before the marks are read, and which files are not computed. */
+export function FormulaCautions({ files }: { files: FormulaInfo[] }): JSX.Element | null {
+  if (!files.length) return null;
+  const refused = new Map<string, string[]>();
+  for (const { name, computable, reason } of files) if (!computable) refused.set(reason ?? "", [...(refused.get(reason ?? "") ?? []), name]);
+  return (
+    <div className="formula-cautions">
       <p>{t("信号要到当天收盘后才知道。这些信号能不能赚钱，还没有人检验过。")}</p>
       <p>{t("2026-05-19 以后的标记落在盲测期内：在这里看过，以后检验这些信号时这段日子就不能当作没看过的数据。")}</p>
-      {held ? null : <p>{t("本机没有这只股票的历史日线，指标算不了。")}</p>}
       {[...refused].map(([reason, names]) => <p key={reason}>{t("{0}：{1}", names.map(glossed).join(t("、")), reason)}</p>)}
     </div>
   );

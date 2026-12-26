@@ -121,6 +121,8 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
       place.price = above ? Math.max(place.price, price) : Math.min(place.price, price);
     } else places.set(key, { at, side, above, price, words: [mark.ownerWord] });
   }
+  // A word repeated on successive days is written on the first of them; each day keeps its arrow.
+  const before = new Set([...places.values()].flatMap(({ at, side, words: said }) => said.map((word) => `${at + 1}|${side}|${word}`)));
   const colors: Record<Side, string> = { buy: palette.positive, sell: palette.negative, state: palette.text };
   return {
     type: "scatter" as const,
@@ -136,7 +138,10 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
       // the tip of an arrow touches the price
       symbolOffset: side === "state" ? [0, 0] : [0, side === "buy" ? "60%" : "-60%"],
       itemStyle: { color: colors[side] },
-      label: { show: words, position: above ? "top" as const : "bottom" as const, formatter: said.join("\n"), color: colors[side], lineHeight: 15 },
+      label: {
+        show: words && said.some((word) => !before.has(`${at}|${side}|${word}`)), position: above ? "top" as const : "bottom" as const,
+        formatter: said.filter((word) => !before.has(`${at}|${side}|${word}`)).join("\n"), color: colors[side], lineHeight: 15,
+      },
     })),
   };
 }

@@ -7,7 +7,7 @@ import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
-import { FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
+import { FormulaCautions, FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
 import { SignalTable } from "./SignalTable";
 import { StockSearch } from "./StockSearch";
@@ -132,6 +132,7 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
             <>
               <FormulaPicker {...formulas} held={held !== null} />
               <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} />
+              <FormulaCautions files={formulas.files} />
             </>
           ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
         </div>

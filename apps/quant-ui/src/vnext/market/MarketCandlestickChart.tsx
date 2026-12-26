@@ -50,6 +50,9 @@ function traded(bars: KlineBar[]): KlineBar[] {
   });
 }
 
+/** What the pane of the workstation shows at once; the window where the chart stands in none. */
+const visibleHeight = (element: HTMLElement): number => element.closest(".vnext-workspace-pane")?.clientHeight || window.innerHeight;
+
 const matches = (media: string): boolean => typeof window.matchMedia === "function" && window.matchMedia(media).matches;
 
 export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE }: { bars: KlineBar[]; symbol: string; formulas?: FormulaResult[] }): JSX.Element {
@@ -84,14 +87,14 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const shown = useMemo(() => under.slice(-places), [under, places]);
   const left = under.slice(0, under.length - shown.length);
 
-  // The chart takes what the window has left below what stands above it in its panel.
+  // The chart and its own controls fit what is visible of the window once they are scrolled into place.
   const box = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ room: 640, width: 0 });
   const measure = useCallback(() => {
     const element = box.current;
     if (!element) return;
-    const panel = element.closest(".atlas-surface") ?? element.parentElement ?? element;
-    const next = { room: window.innerHeight - (element.getBoundingClientRect().top - panel.getBoundingClientRect().top) - 24, width: element.clientWidth };
+    const above = element.getBoundingClientRect().top - (element.parentElement ?? element).getBoundingClientRect().top;
+    const next = { room: visibleHeight(element) - above - 12, width: element.clientWidth };
     setFrame((last) => (Math.abs(last.room - next.room) < 2 && last.width === next.width ? last : next));
   }, []);
   useLayoutEffect(measure);
@@ -102,7 +105,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const narrow = frame.width > 0 && frame.width < 600;
   const row = matches("(pointer: coarse)") ? 44 : 24;
   const entries = drawnOnPrice.reduce((sum, { result }) => sum + result.lines.filter((line) => line.drawn && line.name).length, 0);
-  const head = entries > 6 && row === 24 ? 2 * row : row;
+  // three lines of a long legend; on a touch screen one, moved sideways
+  const head = row === 24 ? row * Math.min(3, Math.max(1, Math.ceil(entries / 9))) : row;
   const panes = (volume ? 1 : 0) + shown.length;
   const layout = useMemo(() => chartLayout(frame.room, panes, head, row), [frame.room, head, panes, row]);
 
@@ -167,7 +171,11 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
               axisLabel: { formatter: (value: number) => formatNumber(value) }, splitArea: { show: false } }
           : { scale: true, splitArea: { show: false } },
         ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compact } }] : []),
-        ...shown.map((_, index) => ({ gridIndex: index + first, splitNumber: 2, axisLabel: { formatter: compact, showMaxLabel: false } })),
+        // room above the values for the arrows and words of the marks
+        ...shown.map(({ result }, index) => ({
+          gridIndex: index + first, splitNumber: 2, axisLabel: { formatter: compact, showMaxLabel: false },
+          ...(result.marks.length ? { max: ({ min, max }: { min: number; max: number }) => max + (max - Math.min(0, min)) * 0.4 } : {}),
+        })),
       ],
       series: [
         {
@@ -231,7 +239,9 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const entry = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode => {
     const name = line.name ?? "";
     const off = hidden[one.result.name] ?? [];
-    const value = <>{glossed(name)} <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
+    // a long legend keeps the owner's names; the meaning is on the name itself and in the formula's card
+    const long = one.result.onPrice && entries > MANY;
+    const value = <><span title={long ? glossed(name) : undefined}>{long ? name : glossed(name)}</span> <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
     // a value that is not drawn, or the bars of a pane, have nothing to switch off
     if (!line.drawn || isBars(line)) return <span key={name}>{value}</span>;
     return (
@@ -246,7 +256,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     return [...mine].map(([word, side]) => <strong key={word} data-side={side}>{glossed(word)}</strong>);
   };
   const title = (place: Pane, height: number, label: string, children: ReactNode): JSX.Element => (
-    <div className="kline-title" role="group" aria-label={label} style={{ top: place.title, height }}>{children}</div>
+    <div className="kline-title" data-pane={place.title ? "under" : "price"} role="group" aria-label={label} style={{ top: place.title, height }}>{children}</div>
   );
   const bar = bars[day];
 
@@ -310,7 +320,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         {bar ? title(layout.main, head, t("{0} 的主图数值", dates[day]), (
           <>
             <span>{dates[day]}</span>
-            <span>{t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high))}{gap}{t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close))}</span>
+            <span>{t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high))}</span>
+            <span>{t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close))}</span>
             {averages.map(({ name, values }) => <span key={name}>{name} <b>{figure(values[day])}</b></span>)}
             {drawnOnPrice.map((one) => (
               <span key={one.result.name} className="kline-of">{wordsOf(one)}{one.result.lines.filter((line) => line.name).map((line) => entry(one, line))}</span>
