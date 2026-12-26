@@ -499,8 +499,11 @@ class TestBuildAndCertify:
         assert manifest.adjustment_method == contracts.ADJUST_HFQ
 
     def test_manifest_warns_when_st_is_unavailable(self):
-        _, manifest = self._build(st_available=False)
-        assert any("NOT point-in-time complete" in w for w in manifest.warnings)
+        # The warning says what happens to the rows: they are left out.
+        for available in (False, {"SH"}):
+            dataset, manifest = self._build(st_available=available)
+            assert dataset[dataset["mask_is_st"] == "UNKNOWN"].empty
+            assert any("left out" in w and "NOT point-in-time complete" in w for w in manifest.warnings)
 
     def test_empty_panel_is_refused(self):
         with pytest.raises(gold_bridge.GoldBridgeError, match="empty panel"):

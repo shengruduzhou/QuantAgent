@@ -1137,15 +1137,15 @@ def build_gold_dataset(
     warnings: list[str] = []
     if not st_coverage:
         warnings.append(
-            "ST intervals were not available as a complete dated register, so "
-            "mask_is_st is UNKNOWN and no row can be excluded on ST grounds; "
-            "any dataset built this way is NOT point-in-time complete"
+            "ST intervals were not available as a complete dated register: every row "
+            "whose mask_is_st is UNKNOWN is left out of the dataset, which is NOT "
+            "point-in-time complete"
         )
     elif uncovered:
         warnings.append(
-            f"ST register covers only {sorted(st_coverage)}; mask_is_st is UNKNOWN for "
-            f"{uncovered}, so ST rows there cannot be excluded; any dataset built "
-            "this way is NOT point-in-time complete"
+            f"ST register covers only {sorted(st_coverage)}; the rows of "
+            f"{uncovered} whose mask_is_st is UNKNOWN are left out of the dataset, "
+            "which is NOT point-in-time complete"
         )
     if adjustment_method == contracts.ADJUST_NONE:
         warnings.append(
