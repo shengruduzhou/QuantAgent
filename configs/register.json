@@ -163,8 +163,9 @@
     {
       "id": "D-F10",
       "title": "沪市 6 只股票缺日线，沪市的 ST 状态没有带日期的证据",
-      "note": "更正已经备好并逐项核对，要你同意才应用。应用之后，最终裁决取更正前后两次中较差的一个。",
-      "blocks": "panel"
+      "note": "更正已经备好并逐项核对，要你同意才应用。应用之后，用原来和更正后的 ST 状态各算一次，最终裁决取较差的一个；补上的日线没有这样的对照。",
+      "blocks": "panel",
+      "decision": "second-source-repair"
     }
   ],
   "questions": [
@@ -220,7 +221,7 @@
       "kind": "engineering",
       "question": "能不能用公告重建沪市和北交所十年的 ST 状态？",
       "status": "failed",
-      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。沪市后来换了来源才补上，北交所仍然未知。",
+      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。沪市后来换了来源才补上；北交所 2026-07-27 之前的状态仍然未知。",
       "registration": "docs/research/preregistrations/ENG_ST30_preregistration.md"
     },
     {

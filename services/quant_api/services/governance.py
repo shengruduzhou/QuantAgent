@@ -85,6 +85,9 @@ CONDITIONS: tuple[Condition, ...] = (
               AUTOMATIC, "深交所的登记恢复后逐行核对。"),
 )
 
+#: The work is done and waits for the answer to a question of configs/register.json.
+_ASKED = "更正已经备好。在和 Claude 的对话里回答首页“等你决定”中的这个问题之后，才会应用。"
+
 #: Why a day did not count (scripts/shadow_day_registry.py).
 _DAY_REASONS: tuple[tuple[str, str], ...] = (
     (r"^data_status=", "行情没有更新"),
@@ -186,16 +189,18 @@ class GovernanceService:
         no_answer = health.reason if health.status == "unknown" else "健康检查还没有核对过这一项"
         next_check = f"最早 {next_start('health_check', now):%Y-%m-%d %H:%M}（北京时间）核对。"
         # What is known to keep a condition from holding stands in the register before any program finds it.
-        deviations = (_read(self.settings.project_root / REGISTER) or {}).get("deviations") or []
-        blocked = {row["blocks"]: f"{row['title']}（{row['id']}）" for row in deviations if row.get("blocks")}
+        register = _read(self.settings.project_root / REGISTER) or {}
+        blocked = {row["blocks"]: row for row in register.get("deviations") or [] if row.get("blocks")}
+        asked = {row["id"] for row in register.get("decisions") or [] if not row.get("answered")}
         rows, answered = [], set()
         for condition in CONDITIONS:
             refused = next((row for text in refusals or () if (row := in_words(text, condition.refusals))["text"] != text), None)
             holds, value = measured.get(condition.id, (None, None))
+            known = blocked.get(condition.id)
             if refused:
                 answered.add(refused["raw"])
-            if condition.id in blocked:
-                state, value = "unmet", blocked[condition.id]
+            if known:
+                state, value = "unmet", f"{known['title']}（{known['id']}）"
             elif refused:
                 state, value = "unmet", refused["text"]
             elif holds is None and refusals is None:
@@ -203,6 +208,8 @@ class GovernanceService:
             else:
                 state = "unmet" if holds is False else "met"
             who, todo = {"unmet": (condition.who, condition.todo), "unknown": (AUTOMATIC, next_check), "met": (None, None)}[state]
+            if known and known.get("decision") in asked:
+                who, todo = OWNER, _ASKED
             rows.append({"id": condition.id, "label": condition.label, "state": state, "value": value,
                          "who": who, "todo": todo, "raw": refused["raw"] if refused else None})
         # A condition added to the script later has no words here yet; it still counts.

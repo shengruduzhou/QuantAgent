@@ -38,6 +38,8 @@ export interface Deviation {
   note: string;
   /** The condition of the first read that cannot hold until this is settled. */
   blocks?: string;
+  /** The decision of the owner it waits for. */
+  decision?: string;
 }
 
 /** A part the server could not read is null; that is not "none". */

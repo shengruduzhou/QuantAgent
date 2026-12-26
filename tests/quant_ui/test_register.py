@@ -67,6 +67,7 @@ def test_every_deviation_in_the_ledger_has_plain_words(real) -> None:
     assert [row["id"] for row in plain] == written
     from services.quant_api.services.governance import CONDITIONS
     assert {row["blocks"] for row in plain if "blocks" in row} <= {condition.id for condition in CONDITIONS}
+    assert {row["decision"] for row in plain if "decision" in row} <= {row["id"] for row in (*real["decisions"]["open"], *real["decisions"]["answered"])}
     assert not [row for row in real["deviations"] if re.search(r"Cycle|HISTORY|\bS[1-4]\b|F\d|项目所有者", row["title"] + row["note"])]
 
 

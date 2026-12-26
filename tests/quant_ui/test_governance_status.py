@@ -183,7 +183,21 @@ def test_what_the_register_knows_to_fail_is_not_unknown_and_not_met(quant_ui_set
     _registry(quant_ui_settings)
     _health(quant_ui_settings, first_read_refusals=refusals)
     rows = {row["id"]: row for row in GovernanceService(quant_ui_settings).status(NOW)["blindTest"]["firstRead"]["conditions"]}
-    assert (rows["s4_ready"]["state"], rows["s4_ready"]["value"]) == ("unmet", "还缺盈利能力数据（D-F9）")
+    assert (rows["s4_ready"]["state"], rows["s4_ready"]["value"], rows["s4_ready"]["who"]) == ("unmet", "还缺盈利能力数据（D-F9）", "Claude")
+
+
+@pytest.mark.parametrize(("answered", "who"), [(None, "你"), ("2026-12-27", "Claude")])
+def test_work_that_waits_for_an_answer_says_so(quant_ui_settings, answered, who) -> None:
+    """The page asked Claude to fill gaps whose corrections were ready and waited for the owner."""
+    path = quant_ui_settings.project_root / "configs/register.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"deviations": [{"id": "D-F10", "title": "缺日线", "note": "", "blocks": "panel", "decision": "repair"}],
+                                "decisions": [{"id": "repair", "answered": answered}]}, ensure_ascii=False), encoding="utf-8")
+    _registry(quant_ui_settings)
+    _health(quant_ui_settings, first_read_refusals=None)
+    panel = next(row for row in GovernanceService(quant_ui_settings).status(NOW)["blindTest"]["firstRead"]["conditions"] if row["id"] == "panel")
+    assert (panel["state"], panel["value"], panel["who"]) == ("unmet", "缺日线（D-F10）", who)
+    assert ("更正已经备好" in panel["todo"]) == (who == "你")
 
 
 def test_the_registry_says_what_it_does_not_hold_yet(quant_ui_settings) -> None:
