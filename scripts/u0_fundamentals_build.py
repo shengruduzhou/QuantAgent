@@ -557,6 +557,8 @@ def reader_state() -> dict:
 
 #: the time table v1 covers, and so the only one a sample is drawn from
 NOTICE_WINDOW = ("2012-01-01", "2026-12-25")
+#: ... and the sha256 of the catalogue it lists the notices of (v6_20261226a); another one would give another sample
+NOTICE_CATALOGUE = "bee97e1a28cdbe473a1d2e89869f8c50f15623b3a71b7514b47def8eb6ea6587"
 
 
 def cmd_notice_values(args) -> None:
@@ -569,6 +571,8 @@ def cmd_notice_values(args) -> None:
         raise SystemExit(f"the reader is not the frozen one: {state['reader']}")
     if args.allow_partial and re.match(r"v\d", args.tag):
         raise SystemExit("--allow-partial rehearses: give it a --tag that is not a version")
+    if args.cuts and re.match(r"v\d", args.tag):
+        raise SystemExit(f"a version is checked at {NOTICE_CUTS}: no --cuts with this --tag")
     out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
     gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
     source = args.root / args.version
@@ -604,6 +608,8 @@ def cmd_notice_values(args) -> None:
     late = ~(table["available_at"] > table["ann_date"])
     report["G3"] = {"available_not_after_announcement": int(late.sum()), "cuts": {}}
     for cut in (pd.Timestamp(c) for c in (args.cuts or NOTICE_CUTS).split(",")):
+        if not (table["ann_date"] <= cut).any() or not (table["ann_date"] > cut).any():
+            raise SystemExit(f"a cut at {cut.date()} checks nothing: the table has no notice before it or none after it")
         rebuilt = table_of(listed[listed["ann_date"] <= cut], original[original["available_at"] <= cut])
         report["G3"]["cuts"][str(cut.date())] = table_differences(table[table["ann_date"] <= cut], rebuilt, ["document_id"])
     if late.any() or any(cut["differences"] for cut in report["G3"]["cuts"].values()):
@@ -628,7 +634,7 @@ def cmd_notice_values(args) -> None:
     extra = {**state, "from": start, "to": end, "rehearsal": bool(args.allow_partial), "statements": str(source),
              "announcements_sha256": hash_file(source / "announcements.parquet"),
              "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
-    save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=0, warnings=warnings, extra=extra)
+    save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
     save(to_check.assign(retrieved_at=table["retrieved_at"].dropna().max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney",
          pit_violations=None, warnings=(*warnings, "holds_later_values_only_to_check_the_reader_never_a_feature"))
     (out / "gates.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
@@ -659,6 +665,8 @@ def cmd_notice_sample(args) -> None:
         raise SystemExit("the table has rows with look-ahead")
     if args.tag != "v1" or [made["extra"].get("from"), made["extra"].get("to")] != list(NOTICE_WINDOW):
         raise SystemExit(f"the sample is drawn from table v1 of {NOTICE_WINDOW} only")
+    if made["extra"].get("announcements_sha256") != NOTICE_CATALOGUE:
+        raise SystemExit("the table was made from another catalogue than the registered one")
     drawn = [*folder.parent.glob("*_for_readers"), *folder.parent.glob("*/sample_key.parquet")]
     if drawn:
         raise SystemExit(f"{drawn[0]} exists: the sample is drawn once")
