@@ -12,6 +12,19 @@ Every row comes from one raw answer and three fixed reference tables (security m
 the site's company list, the filing index for company ids), so the table of a window
 never depends on another window.
 
+Company-months. The first limit, "99.5 % of the companies listed a whole month have a
+notice in it", was set at 99.5 %; the result on the trial was 87.7 %; the premise was
+wrong: the official site itself has none for such a company-month. It was replaced before
+the first full build by two gates on what matters, whether notices are missing: no
+company-month below the documents already held (here), and a comparison with a second
+vendor (``notice_vendor_check``).
+
+Notice numbers do not rise strictly with the time of release (2012: 87 %, 2019: 92 % of
+neighbouring timed notices in order), so no time is derived from them.
+
+``kind``, ``classes``, ``stage`` and ``about_subsidiary`` are read from the title alone by
+``notice_classes`` and ``configs/notice_classes.json``.
+
 The limits of the gates are the constants below, written before the first full build.
 The site's text is untrusted data: it is stored, never interpreted.
 """
@@ -34,6 +47,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from quantagent.data.ashare.notice_classes import Rules
+
 PLATES = ("sh", "sz", "bj")
 SPAN = (dt.date(2012, 1, 1), dt.date(2026, 12, 25))
 STATIC_URL = "https://static.cninfo.com.cn/"
@@ -43,7 +58,7 @@ END_OF_DAY = pd.Timedelta("23:59:59")
 # Limits of the gates (fixed before the first full build).
 MAX_MISSING_SHARE = 0.001          # 1: ids the site stated and did not show, all windows together
 MIN_KNOWN_FOUND = 0.999            # 2: known notices in the index with the same date
-MIN_COMPANY_MONTHS = 0.995         # 2b: companies listed a whole month that have a notice in it
+MAX_BELOW_HELD = 0                 # 2b: company-months with fewer notices than documents already held
 MIN_DELISTED_COVERED = 0.99        # 3: delisted companies with a notice in their last 31 days
 MIN_WITHIN_LISTING = 0.95          # 4: rows of a master company between listing and delisting
 MAX_UNEXPLAINED_CODE = 0.005       # 4: rows whose code is neither in the master nor a B share
@@ -51,11 +66,17 @@ MAX_DATE_DISAGREEMENT = 0.001      # 5: stamp day differs from the filter day or
 HEAP_SHARE, HEAP_ROWS = 0.01, 100  # 5: a time of day this frequent in an exchange-year must be listed above
 CODE_NAMED_FROM = 200              # 8: every category code on this many notices has a name
 
+#: limits that were replaced, with their result; written into every manifest
+REPLACED = [{"gate": "2b_company_months", "limit": "at least 99.5 % of listed company-months have a notice",
+             "result_on_trial": "87.7 %", "why_replaced": "premise wrong: the official site itself has none",
+             "replaced_by": ["2b_company_months: none below the documents held", "2c_vendor"]}]
+
 PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT_RUN"
 
 SCHEMA = pa.schema([
     ("announcement_id", pa.string()), ("symbol", pa.string()), ("master_symbol", pa.string()),
     ("sec_code", pa.string()), ("name", pa.string()), ("org_id", pa.string()), ("title", pa.string()),
+    ("kind", pa.string()), ("classes", pa.string()), ("stage", pa.string()), ("about_subsidiary", pa.bool_()),
     ("published_at", pa.timestamp("ms")), ("dated", pa.timestamp("ms")), ("time_known", pa.bool_()),
     ("available_at", pa.timestamp("ms")), ("category_codes", pa.string()), ("column_codes", pa.string()),
     ("page_column", pa.string()), ("url", pa.string()), ("size_kb", pa.int64()), ("plate", pa.string()),
@@ -140,17 +161,22 @@ def symbol_maps(master: pd.DataFrame, companies: list[tuple[str, str]]) -> tuple
     return by_code, {org: next(iter(s)) for org, s in orgs.items() if len(s) == 1}
 
 
-def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_code: dict, by_org: dict) -> pd.DataFrame:
+def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_code: dict, by_org: dict,
+             rules: Rules) -> pd.DataFrame:
     """The rows of one window in the table's columns. Row by row: no row depends on another."""
     plate = name.split("_")[0]
     published = (pd.to_datetime(rows["ms"].astype("int64"), unit="ms", utc=True)
                  .dt.tz_convert("Asia/Shanghai").dt.tz_localize(None))
     known = time_known(published)
     master = rows["sec_code"].map(by_code).fillna(rows["org_id"].map(by_org))
+    titles = rows["title"].map(clean_title)
+    read = [rules.read(t) for t in titles]
     table = pd.DataFrame({
         "announcement_id": rows["announcement_id"], "symbol": rows["sec_code"] + "." + plate.upper(),
         "master_symbol": master, "sec_code": rows["sec_code"], "name": rows["name"], "org_id": rows["org_id"],
-        "title": rows["title"].map(clean_title), "published_at": published, "dated": published.dt.normalize(),
+        "title": titles, "kind": [r[0] for r in read], "classes": [r[1] for r in read],
+        "stage": [r[2] for r in read], "about_subsidiary": [r[3] for r in read],
+        "published_at": published, "dated": published.dt.normalize(),
         "time_known": known, "available_at": published.where(known, published.dt.normalize() + END_OF_DAY),
         "category_codes": rows["category_codes"].fillna(""), "column_codes": rows["column_codes"].fillna(""),
         "page_column": rows["page_column"],
@@ -171,7 +197,7 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict]) -> dict:
+def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dict, dict], rules: Rules) -> dict:
     """Write the table window by window (by month), to ``path``. Returns what the raw files showed."""
     stats = {"rows_outside_filter_day": 0, "hash_mismatch": [], "uploaded_before_session": Counter()}
     order = sorted(records, key=lambda n: (n[-6:], n[:2]))
@@ -185,7 +211,8 @@ def write_table(raw: Path, records: dict[str, dict], path: Path, maps: tuple[dic
             stats["rows_outside_filter_day"] += outside
             if not len(rows):
                 continue
-            table = table_of(rows, name=name, record=records[name], digest=digest, by_code=maps[0], by_org=maps[1])
+            table = table_of(rows, name=name, record=records[name], digest=digest, by_code=maps[0], by_org=maps[1],
+                             rules=rules)
             stats["uploaded_before_session"].update(upload_order(table))
             writer.write_table(pa.Table.from_pandas(table, schema=SCHEMA, preserve_index=False))
     os.replace(part, path)
@@ -311,9 +338,10 @@ def month_counts(index: pd.DataFrame, held: pd.DataFrame, vendor: pd.DataFrame, 
             "vendor_events_with_a_notice_that_day": int(sum(k in on_day for k in
                                                             zip(other["master_symbol"], other["date"])))}
     share = 1 - silent_total / listed_total if listed_total else None
-    status = NOT_RUN if share is None else PASS if share >= MIN_COMPANY_MONTHS else FAIL
-    return gate(status, company_months=listed_total, without_notice=silent_total, share_with_notice=share,
-                months=months)
+    below = sum(m["companies_with_fewer_notices_than_held"] for m in months.values())
+    status = NOT_RUN if not len(holds) else PASS if below <= MAX_BELOW_HELD else FAIL
+    return gate(status, below_documents_held=below, company_months=listed_total, without_notice=silent_total,
+                share_with_notice=share, replaced=REPLACED, months=months)
 
 
 def gate_delisted(index: pd.DataFrame, delisted: pd.DataFrame, records: dict) -> dict:
@@ -394,6 +422,17 @@ def gate_times(index: pd.DataFrame, stats: dict) -> dict:
                 stamp_0000_uploaded_before_own_session=order, by_year_and_exchange=by_year)
 
 
+def number_order(index: pd.DataFrame) -> dict:
+    """Among notices with a time of day, neighbours by notice number whose times run backwards, by year."""
+    timed = index[index["time_known"]].copy()
+    timed["number"] = pd.to_numeric(timed["announcement_id"], errors="coerce")
+    timed = timed.dropna(subset=["number"]).sort_values("number")
+    step = timed["published_at"].diff().dt.total_seconds().iloc[1:]
+    year = timed["published_at"].dt.year.iloc[1:]
+    return {int(y): {"pairs": int(len(g)), "inversions": int((g < 0).sum()),
+                     "in_order_share": float(1 - (g < 0).mean())} for y, g in step.groupby(year)}
+
+
 def gate_duplicates(index: pd.DataFrame) -> dict:
     double = int(index.duplicated(["announcement_id", "sec_code"]).sum())
     shared = int(index.drop_duplicates(["announcement_id", "sec_code"])["announcement_id"].duplicated().sum())
@@ -408,7 +447,7 @@ def cut_dates(records: dict, count: int = 6) -> list[str]:
     return [f"{m[:4]}-{m[4:]}-15" for m in picked]
 
 
-def gate_cut(raw: Path, records: dict, table: Path, maps: tuple[dict, dict], cuts: list[str]) -> dict:
+def gate_cut(raw: Path, records: dict, table: Path, maps: tuple[dict, dict], rules: Rules, cuts: list[str]) -> dict:
     """Building from only what was stamped up to a date must give the same rows up to that date."""
     checked, different = 0, []
     for cut in cuts:
@@ -426,7 +465,7 @@ def gate_cut(raw: Path, records: dict, table: Path, maps: tuple[dict, dict], cut
                     different.append({"cut": cut, "window": name, "rows_stored": stored.num_rows, "rows_rebuilt": 0})
                 continue
             again = pa.Table.from_pandas(table_of(rows, name=name, record=records[name], by_code=maps[0],
-                                                  by_org=maps[1], digest=records[name]["raw_sha256"]),
+                                                  by_org=maps[1], digest=records[name]["raw_sha256"], rules=rules),
                                          schema=SCHEMA, preserve_index=False)
             checked += stored.num_rows
             if not again.equals(stored.cast(SCHEMA)):
@@ -453,13 +492,14 @@ def gate_names(table: Path, names: dict) -> dict:
 
 
 def run_gates(raw: Path, table: Path, records: dict, stats: dict, refs: dict, maps: tuple[dict, dict],
-              names: dict, expected: list[str]) -> dict:
+              rules: Rules, names: dict, expected: list[str]) -> dict:
     """``refs``: master, delisted, known {name: frame}, held, vendor."""
     def read(*columns):
         return pq.read_table(table, columns=list(columns)).to_pandas(types_mapper={pa.string(): pd.StringDtype("pyarrow")}.get)
 
     gates = {"1_windows": gate_windows(records, expected, stats), "7_cut": gate_cut(
-        raw, records, table, maps, cut_dates(records)), "8_code_names": gate_names(table, names)}
+        raw, records, table, maps, rules, cut_dates(records)), "8_code_names": gate_names(table, names),
+        "2c_vendor": gate(NOT_RUN, note="run vendor-check on this table")}
     index = read("announcement_id", "sec_code", "master_symbol", "dated")
     index = index.astype({c: object for c in ("announcement_id", "sec_code", "master_symbol")})
     gates["2_known_notices"] = gate_known(index, refs["known"], records)
@@ -469,6 +509,7 @@ def run_gates(raw: Path, table: Path, records: dict, stats: dict, refs: dict, ma
     gates["6_duplicates"] = gate_duplicates(index)
     del index
     gates["5_times"] = gate_times(read("plate", "published_at", "dated", "time_known", "available_at", "url"), stats)
+    gates["5_times"]["notice_number_order"] = number_order(read("announcement_id", "published_at", "time_known"))
     return dict(sorted(gates.items()))
 
 

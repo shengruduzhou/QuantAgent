@@ -3,11 +3,14 @@
     build --tag v1            all windows of 2012-01-01 .. 2026-12-25; refuses while some are missing
     build --tag t1 --partial  what is finished now (a trial; the gates that need more say NOT_RUN)
     codes --tag v1            title forms per category code, the input for naming the codes
+    vendor-check --tag v1 --allow-network
+                              gate 2c: drawn company-months against Eastmoney's notice list (1 request a second)
+    titles --tag v1           600 titles for two blind readers, and the rules' answers kept apart
     categories --tag v1       rewrite configs/notice_categories.json: the names read by hand stay, the counts
                               and years per code are measured from that tag's profile
 
 Kept apart from the download program, which must stay as the running process loaded it.
-No network. No price or return is read. Nothing is ever overwritten.
+Only vendor-check uses the network. No price or return is read. Nothing is ever overwritten.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ import pandas as pd
 
 import quantagent
 from quantagent.data.ashare import notice_index as ni
+from quantagent.data.ashare import notice_vendor_check as vendor_check
+from quantagent.data.ashare.notice_classes import Rules
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 ROOT = DATA / "notice_index"
@@ -31,6 +36,7 @@ DELISTED = DATA / "pit/delisting_intervals.parquet"
 FILINGS = DATA / "fundamentals/v6_20261226a"
 REPO = Path(__file__).resolve().parents[1]
 NAMES = REPO / "configs/notice_categories.json"
+CLASSES = REPO / "configs/notice_classes.json"
 
 
 def code_state() -> dict:
@@ -108,9 +114,9 @@ def cmd_build(args) -> None:
                          "--partial builds a trial table")
     refs, maps, hashes = references(args)
     out.mkdir(parents=True)
-    table = out / "notices.parquet"
-    stats = ni.write_table(raw, records, table, maps)
-    gates = ni.run_gates(raw, table, records, stats, refs, maps, names_of(args.names), expected)
+    table, rules = out / "notices.parquet", Rules(args.classes)
+    stats = ni.write_table(raw, records, table, maps, rules)
+    gates = ni.run_gates(raw, table, records, stats, refs, maps, rules, names_of(args.names), expected)
     status = {name: g["status"] for name, g in gates.items()}
     verdict = "PASS" if set(status.values()) == {ni.PASS} else "BLOCKED"
     (out / "gates.json").write_text(json.dumps({"verdict": verdict, "status": status, "gates": gates},
@@ -120,7 +126,8 @@ def cmd_build(args) -> None:
                 "built_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "rows": rows,
                 "partial": bool(missing), "windows": len(records), "windows_missing": len(missing),
                 "content_sha256": ni.file_sha256(table), "verdict": verdict, "gate_status": status,
-                "reference_sha256": hashes,
+                "reference_sha256": hashes, "classes_sha256": ni.file_sha256(args.classes),
+                "replaced_limits": ni.REPLACED,
                 "names_sha256": ni.file_sha256(args.names) if args.names.exists() else None,
                 "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())},
                 "warnings": ["index of notices only, no documents",
@@ -159,10 +166,86 @@ def cmd_categories(args) -> None:
           f"titles_of_3_years={sum(max(len(e['title_years']), len(e.get('stored_title_years', []))) >= 3 for e in large)}")
 
 
+def cmd_vendor_check(args) -> None:
+    if not args.allow_network:
+        raise SystemExit("vendor-check uses the network: pass --allow-network")
+    code = code_state()
+    out = args.root / args.tag
+    target = out / "vendor_check.json"
+    if target.exists():
+        raise SystemExit(f"refusing to overwrite {target}")
+    master = pd.read_parquet(args.master)
+    for column in ("listing_date", "delisting_date"):
+        master[column] = pd.to_datetime(master[column])
+    table = pd.read_parquet(out / "notices.parquet", columns=["master_symbol", "name", "title", "dated"])
+    records = ni.finished_windows(args.root / "raw")
+    manifest = json.loads((out / "notices.manifest.json").read_text())
+    built = ni.built_months({n: records[n] for n in manifest["raw_sha256"]})
+    try:
+        result = vendor_check.run(table, master, built, out)
+    except vendor_check.Stopped as exc:
+        raise SystemExit(f"the vendor stopped us: {exc}; not retried") from exc
+    result = {**code, "table_sha256": manifest["content_sha256"],
+              "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **result}
+    target.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    print(json.dumps({k: v for k, v in result.items() if k != "company_months"}, indent=1))
+
+
+def cmd_titles(args) -> None:
+    """Titles without answers in one folder; the rules' answers in another."""
+    folder, key = args.root / f"titles_{args.tag}", args.root / f"titles_{args.tag}_key"
+    if folder.exists() or key.exists():
+        raise SystemExit(f"refusing to write into {folder} or {key}")
+    table = pd.read_parquet(args.root / args.tag / "notices.parquet",
+                            columns=["announcement_id", "name", "title", "dated", "kind", "classes", "stage"])
+    rules = Rules(args.classes)
+    sample = title_sample(table, rules.names)
+    folder.mkdir(parents=True)
+    key.mkdir()
+    sample[["item", "year", "name", "title"]].to_csv(folder / "titles.csv", index=False)
+    (folder / "classes.csv").write_text("class,zh,en\n" + "".join(
+        f'{n},"{rules.meanings[n][0]}","{rules.meanings[n][1]}"\n' for n in rules.names), encoding="utf-8")
+    sample[["item", "announcement_id", "drawn_for", "kind", "classes", "stage"]].to_csv(key / "answers.csv", index=False)
+    print(f"{folder}/titles.csv rows={len(sample)} without_class={int((sample['classes'] == '').sum())}; "
+          f"answers in {key}")
+
+
+def title_sample(table: pd.DataFrame, names: list[str], *, total: int = 600, without: int = 150,
+                        seed: int = 20261227) -> pd.DataFrame:
+    """``total - without`` titles spread evenly over (year, class), ``without`` titles without a class over years."""
+    table = table.assign(year=table["dated"].dt.year, classes=table["classes"].fillna(""))
+    shuffled = table.sample(frac=1.0, random_state=seed)
+    pools = {}
+    for name in names:
+        has = shuffled[shuffled["classes"].str.split("||", regex=False).map(lambda c: name in c)]
+        pools.update({(year, name): group.index.tolist() for year, group in has.groupby("year")})
+    none = {year: group.index.tolist() for year, group in shuffled[shuffled["classes"] == ""].groupby("year")}
+
+    def spread(pools: dict, count: int, taken: dict) -> None:
+        while count and any(pools.values()):
+            for cell in sorted(pools):
+                while pools[cell] and pools[cell][-1] in taken:
+                    pools[cell].pop()
+                if count and pools[cell]:
+                    taken[pools[cell].pop()] = cell
+                    count -= 1
+
+    with_class: dict = {}
+    spread(pools, total - without, with_class)
+    drawn = {i: f"{cell[0]} {cell[1]}" for i, cell in with_class.items()}
+    others: dict = {}
+    spread(none, without, others)
+    drawn.update({i: f"{year} none" for i, year in others.items()})
+    sample = table.loc[list(drawn)].assign(drawn_for=list(drawn.values()))
+    sample = sample.sample(frac=1.0, random_state=seed + 1).reset_index(drop=True)
+    sample.insert(0, "item", range(1, len(sample) + 1))
+    return sample
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("build", "codes", "categories"):
+    for name in ("build", "codes", "categories", "vendor-check", "titles"):
         p = sub.add_parser(name)
         p.add_argument("--tag", required=True)
         p.add_argument("--root", type=Path, default=ROOT)
@@ -172,11 +255,17 @@ def main(argv=None) -> int:
             p.add_argument("--delisted", type=Path, default=DELISTED)
             p.add_argument("--filings", type=Path, default=FILINGS)
             p.add_argument("--names", type=Path, default=NAMES)
+        if name in ("build", "titles"):
+            p.add_argument("--classes", type=Path, default=CLASSES)
+        if name == "vendor-check":
+            p.add_argument("--allow-network", action="store_true")
+            p.add_argument("--master", type=Path, default=MASTER)
         if name == "categories":
             p.add_argument("--names", type=Path, default=NAMES)
             p.add_argument("--site-answers", type=Path, default=FILINGS.parent / "_raw/announcements")
     args = parser.parse_args(argv)
-    {"build": cmd_build, "codes": cmd_codes, "categories": cmd_categories}[args.command](args)
+    {"build": cmd_build, "codes": cmd_codes, "categories": cmd_categories, "vendor-check": cmd_vendor_check,
+     "titles": cmd_titles}[args.command](args)
     return 0
 
 

@@ -5,13 +5,19 @@ import datetime as dt
 import gzip
 import json
 
+from pathlib import Path
+
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
 from quantagent.data.ashare import notice_index as ni
+from quantagent.data.ashare import notice_vendor_check as vc
+from quantagent.data.ashare.notice_classes import Rules
 
 BEIJING = dt.timezone(dt.timedelta(hours=8))
+REPO = Path(__file__).resolve().parents[1]
+RULES = Rules(REPO / "configs/notice_classes.json")
 
 
 def row(ident, code, when, title="公告", codes="01010503||010112", folder=None, org="o1", name="甲公司"):
@@ -47,7 +53,7 @@ def built(tmp_path):
     maps = ni.symbol_maps(master, [("000001", "o1")])
     records = ni.finished_windows(raw)
     table = tmp_path / "notices.parquet"
-    stats = ni.write_table(raw, records, table, maps)
+    stats = ni.write_table(raw, records, table, maps, RULES)
     return raw, records, table, maps, stats, master
 
 
@@ -84,7 +90,7 @@ def test_gates(built, tmp_path):
     raw, records, table, maps, stats, master = built
     refs = refs_of(master, [("101", "000001", "2019-01-09"), ("102", "000001", "2019-01-09")])
     expected = ["sz_201901"]
-    got = ni.run_gates(raw, table, records, stats, refs, maps, {}, expected)
+    got = ni.run_gates(raw, table, records, stats, refs, maps, RULES, {}, expected)
     assert {k: got[k]["status"] for k in ("1_windows", "2_known_notices", "2b_company_months", "6_duplicates",
                                           "7_cut")} == dict.fromkeys(
         ("1_windows", "2_known_notices", "2b_company_months", "6_duplicates", "7_cut"), "PASS")
@@ -94,15 +100,20 @@ def test_gates(built, tmp_path):
     month = got["2b_company_months"]["months"]["201901"]
     assert (month["documents_held"], month["companies_with_fewer_notices_than_held"],
             month["vendor_events_with_a_notice_that_day"]) == (2, 0, 1)
-    assert ni.run_gates(raw, table, records, stats, refs, maps, {}, ["sz_201901", "sh_201901"])[
+    assert ni.run_gates(raw, table, records, stats, refs, maps, RULES, {}, ["sz_201901", "sh_201901"])[
         "1_windows"]["status"] == "NOT_RUN"
 
     wrong = refs_of(master, [("101", "000001", "2019-01-08"), ("999", "000001", "2019-01-09"),
                              ("998", "000001", "2019-01-09")])
-    got = ni.run_gates(raw, table, records, stats, wrong, maps, {}, expected)
+    got = ni.run_gates(raw, table, records, stats, wrong, maps, RULES, {}, expected)
     assert got["2_known_notices"]["status"] == "FAIL"
     assert got["2_known_notices"]["filing_index"]["same_date"] == 0
     assert got["2b_company_months"]["months"]["201901"]["companies_with_fewer_notices_than_held"] == 0
+    assert got["2c_vendor"]["status"] == "NOT_RUN"
+
+    many = refs_of(master, [(str(i), "000001", "2019-01-09") for i in range(900, 910)])
+    got = ni.run_gates(raw, table, records, stats, many, maps, RULES, {}, expected)
+    assert (got["2b_company_months"]["status"], got["2b_company_months"]["below_documents_held"]) == ("FAIL", 1)
 
 
 def test_cut_gate_sees_a_row_that_a_shorter_history_would_not_give(built):
@@ -111,7 +122,7 @@ def test_cut_gate_sees_a_row_that_a_shorter_history_would_not_give(built):
     changed.loc[changed["announcement_id"] == "101", "title"] = "later text"
     other = table.with_name("changed.parquet")
     changed.to_parquet(other)
-    assert ni.gate_cut(raw, records, other, maps, ["2019-01-15"])["status"] == "FAIL"
+    assert ni.gate_cut(raw, records, other, maps, RULES, ["2019-01-15"])["status"] == "FAIL"
 
 
 def test_a_known_time_after_the_documents_date_and_an_unlisted_filler_fail(tmp_path):
