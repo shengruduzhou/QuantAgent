@@ -291,6 +291,17 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 公开副本只用来核对：`DuckBurnIncense/xin-wen-lian-bo`、`yuekcc/cctv_news`（MIT 许可，2022 年起）。文字属于广播方：只供私人研究，不得转发。
 - **任何由新闻构造的特征，在登记之前不得与收益配对**；检验只有草案（[POLICY_C33](research/preregistrations/POLICY_C33_preregistration.md)）。
 
+### 公告索引（巨潮，2012 年起；2026-12-26）
+
+`scripts/u0_notice_index.py fetch` 取目录（不取公告正文），`scripts/u0_notice_build.py build` 建表、过闸门 → `u0/notice_index/<tag>/`（`notices.parquet`、`gates.json`、`notices.manifest.json`；不覆盖旧版本）。**全量建表在下载结束后进行；试建 `trial_*` 只是部分窗口，结论 BLOCKED。**
+
+- **一个窗口** = 一个交易所 × 一个自然月，超过 3,000 条改为逐日、再按公司分组；原始应答在 `raw/`。网站实测上限：只能翻到第 100 页（3,000 条），之后重复第 1 页；公司名单超过 50 个被静默忽略。
+- **列**：公告号、代码、当时印出的简称、标题、时间、类别码、链接、来源与原件哈希；另有 `kind`（公司公告、中介文件、独立意见、会议资料、章程制度、定期报告、英文版）、`classes`、`stage`、`about_subsidiary`（只读标题，规则在 `configs/notice_classes.json`，各年同一套；**准确率待两名盲读者核对**）。
+- **时间**：00:00:00、06:00–07:00（早间批次）、23:59:59 不算时刻（`time_known`=否）；`available_at` = 有时刻用时刻，否则公告日当天 23:59:59。公告号大体按上传次序，但有时刻的相邻两条只有 87%（2012）、92%（2019）次序一致，所以不从公告号推时间。
+- **类别码**（`configs/notice_categories.json`）：网站没有公开名称，名称由标题归纳；细分码在 2021–2023 年间停用，跨年研究请用 `classes`。
+- **闸门**（限值写在 `notice_index.py` 与 `notice_vendor_check.py`，先于结果提交）：窗口齐全；手中已有的定期报告、预告、快报同日在表内 ≥99.9%；任何公司月不少于手中已有的文件；对照东方财富公告列表（抽 200 个无公告、200 个有公告的公司月：无公告者中至多 1% 有我们缺的公告，有公告者中其公告至少 99% 找得到）；退市公司、代码与上市区间、时间、重复、截断、代码命名。
+- **换过的限值**：原定“整月在市的公司至少 99.5% 当月有公告”，试建结果 87.7%；前提错了：官网自己就没有。不是放宽，换成上面两条查漏的闸门。
+
 ## 2. 训练数据集 schema
 
 `quantagent.data.dataset_builder.v7_training_dataset` 输出 `<dataset>.feature_schema.json`：`feature_version`、`schema_hash`（sha256）、`feature_columns`、`label_columns`、`forbidden_columns`、
