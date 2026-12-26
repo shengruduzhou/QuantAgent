@@ -12,6 +12,53 @@ from functools import lru_cache
 from pathlib import Path
 
 
+# Limits of the reading of the full build's title sample by two blind readers. The values
+# are those set for the task before any reading.
+READING_SEED = 20270102          # the full build's sample; the trial used 20261227
+TITLES_PER_CLASS = 20            # drawn for each class, spread over the years
+TITLES_WITHOUT_CLASS = 150
+MIN_CLASS_TITLES = 15            # a class is judged from this many agreed titles on
+MIN_CLASS_PRECISION = 0.95
+MIN_CLASS_RECALL = 0.95
+MIN_OVERALL_PRECISION = 0.97     # pooled over every (title, class)
+MIN_OVERALL_RECALL = 0.97
+
+
+def score(rules: dict, first: dict, second: dict) -> dict:
+    """The rules against the titles on which both readers give the same set of classes.
+
+    Each argument maps a title's item number to its set of classes. A class is judged when
+    the rules or the readers give it to at least ``MIN_CLASS_TITLES`` agreed titles. The
+    sample over-draws titles the rules class, so recall here is no estimate for all
+    notices; ``unclassed_with_a_class`` counts the misses among the titles without one.
+    """
+    agreed = [i for i in rules if i in first and i in second and set(first[i]) == set(second[i])]
+    share = lambda hit, of: hit / of if of else None
+    names = sorted({c for i in agreed for c in set(rules[i]) | set(first[i])})
+    classes, hits, by_rules, by_readers = {}, 0, 0, 0
+    for name in names:
+        ruled = {i for i in agreed if name in rules[i]}
+        read = {i for i in agreed if name in first[i]}
+        both = len(ruled & read)
+        hits, by_rules, by_readers = hits + both, by_rules + len(ruled), by_readers + len(read)
+        entry = {"titles": len(ruled | read), "precision": share(both, len(ruled)), "recall": share(both, len(read))}
+        if entry["titles"] >= MIN_CLASS_TITLES:
+            entry["passes"] = ((entry["precision"] or 0) >= MIN_CLASS_PRECISION
+                               and (entry["recall"] or 0) >= MIN_CLASS_RECALL)
+        classes[name] = entry
+    precision, recall = share(hits, by_rules), share(hits, by_readers)
+    failed = sorted(n for n, e in classes.items() if e.get("passes") is False)
+    status = ("NOT_RUN" if precision is None or recall is None else
+              "PASS" if not failed and precision >= MIN_OVERALL_PRECISION and recall >= MIN_OVERALL_RECALL
+              else "FAIL")
+    bare = [i for i in agreed if not rules[i]]
+    return {"status": status, "titles": len(rules), "agreed": len(agreed), "precision": precision,
+            "recall": recall, "classes_failed": failed,
+            "classes_not_judged": sorted(n for n, e in classes.items() if "passes" not in e),
+            "unclassed_agreed": len(bare), "unclassed_with_a_class": sum(bool(first[i]) for i in bare),
+            "classes": classes}
+
+
 def fold(title: str) -> str:
     """NFKC with blanks removed: what the rules are matched against."""
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(title or "")))

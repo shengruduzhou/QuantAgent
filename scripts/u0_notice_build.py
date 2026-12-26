@@ -5,7 +5,7 @@
     codes --tag v1            title forms per category code, the input for naming the codes
     vendor-check --tag v1 --allow-network
                               gate 2c: drawn company-months against Eastmoney's notice list (1 request a second)
-    titles --tag v1           600 titles for two blind readers, and the rules' answers kept apart
+    titles --tag v1           titles for two blind readers, and the rules' answers kept apart
     categories --tag v1       rewrite configs/notice_categories.json: the names read by hand stay, the counts
                               and years per code are measured from that tag's profile
 
@@ -27,6 +27,7 @@ import pandas as pd
 import quantagent
 from quantagent.data.ashare import notice_index as ni
 from quantagent.data.ashare import notice_vendor_check as vendor_check
+from quantagent.data.ashare import notice_classes as nc
 from quantagent.data.ashare.notice_classes import Rules
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
@@ -222,15 +223,12 @@ def cmd_titles(args) -> None:
           f"answers in {key}")
 
 
-def title_sample(table: pd.DataFrame, names: list[str], *, total: int = 600, without: int = 150,
-                        seed: int = 20261227) -> pd.DataFrame:
-    """``total - without`` titles spread evenly over (year, class), ``without`` titles without a class over years."""
+def title_sample(table: pd.DataFrame, names: list[str], *, per_class: int = nc.TITLES_PER_CLASS,
+                 without: int = nc.TITLES_WITHOUT_CLASS, seed: int = nc.READING_SEED) -> pd.DataFrame:
+    """``per_class`` titles of each class spread over the years, ``without`` titles without a class."""
     table = table.assign(year=table["dated"].dt.year, classes=table["classes"].fillna(""))
     shuffled = table.sample(frac=1.0, random_state=seed)
-    pools = {}
-    for name in names:
-        has = shuffled[shuffled["classes"].str.split("||", regex=False).map(lambda c: name in c)]
-        pools.update({(year, name): group.index.tolist() for year, group in has.groupby("year")})
+    of = shuffled["classes"].str.split("||", regex=False)
     none = {year: group.index.tolist() for year, group in shuffled[shuffled["classes"] == ""].groupby("year")}
 
     def spread(pools: dict, count: int, taken: dict) -> None:
@@ -242,9 +240,13 @@ def title_sample(table: pd.DataFrame, names: list[str], *, total: int = 600, wit
                     taken[pools[cell].pop()] = cell
                     count -= 1
 
-    with_class: dict = {}
-    spread(pools, total - without, with_class)
-    drawn = {i: f"{cell[0]} {cell[1]}" for i, cell in with_class.items()}
+    drawn: dict = {}
+    for name in names:
+        pools = {year: group.index.tolist()
+                 for year, group in shuffled[of.map(lambda c: name in c)].groupby("year")}
+        taken = dict.fromkeys(drawn)
+        spread(pools, per_class, taken)
+        drawn.update({i: f"{year} {name}" for i, year in taken.items() if i not in drawn})
     others: dict = {}
     spread(none, without, others)
     drawn.update({i: f"{year} none" for i, year in others.items()})

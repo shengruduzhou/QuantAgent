@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 import requests
 
+from quantagent.data.ashare import notice_classes as nc
 from quantagent.data.ashare import notice_vendor_check as vc
 from quantagent.data.ashare.notice_classes import Rules
 
@@ -138,3 +139,16 @@ def test_draw_is_fixed_and_spread_over_years():
     one, two = vc.draw(months), vc.draw(months)
     assert one.equals(two) and len(one) == 400
     assert one.groupby(["silent", one["month"].str[:4]]).size().tolist() == [100] * 4
+
+
+def test_the_reading_is_scored_against_titles_both_readers_agree_on():
+    rules = {i: {"halt"} for i in range(20)} | {20: set(), 21: {"pledge"}}
+    one = {i: {"halt"} for i in range(19)} | {19: set(), 20: {"halt"}, 21: {"pledge"}}
+    two = dict(one) | {21: set()}                                  # disagreed: left out
+    got = nc.score(rules, one, two)
+    assert (got["status"], got["agreed"], got["unclassed_with_a_class"]) == ("FAIL", 21, 1)
+    assert got["classes"]["halt"] == {"titles": 21, "precision": 0.95, "recall": 0.95, "passes": True}
+    assert got["precision"] == 0.95 and got["classes_failed"] == []          # pooled below 0.97
+    same = {i: rules[i] for i in rules}
+    assert nc.score(rules, same, same)["status"] == "PASS"
+    assert nc.score(rules, {}, {})["status"] == "NOT_RUN"
