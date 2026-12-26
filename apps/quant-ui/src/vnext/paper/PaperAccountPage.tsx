@@ -89,7 +89,7 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
         <div className="atlas-stack">
           <OrderForm progress={progress} writable={account.writable} />
           <Submissions />
-          {holdings.length ? <Holdings account={account} /> : null}
+          {holdings.length || account.writtenOff.length ? <Holdings account={account} /> : null}
           <section className="atlas-surface" aria-label={t("限额")}>
             {rules.data?.data.length ? <VenueRuleTable rows={buildVenueRuleRows(rules.data.data, account)} />
               : <StateView state={rules.isPending ? "loading" : "error"} title={rules.isPending ? undefined : t("读不到限额")} detail={rules.error?.message ?? t("正在读取限额。")} />}

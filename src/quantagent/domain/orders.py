@@ -313,6 +313,7 @@ class Fill:
 
     @property
     def fees(self) -> float:
+        """Impact and dividend tax are zero except under the evaluator's cost law (`BrokerConfig.cost_model`)."""
         return (self.commission + self.stamp_duty + self.transfer_fee
                 + self.impact_cost + self.dividend_tax)
 

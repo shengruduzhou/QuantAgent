@@ -832,7 +832,8 @@ class PaperBroker:
 
     # -- session -----------------------------------------------------------
     def mark_to_market(self, prices: Mapping[str, float], *, market_time: str | None = None) -> dict[str, Any]:
-        # Each held price with the time it was observed, so a restart knows what the book was valued at.
+        # Each held price with the time it was observed, so a restart knows what the book was valued at. Every caller's
+        # event has them, the continuous loop's too, which reads nothing from them.
         snapshot = self.portfolio.to_dict(prices) | {"marks": {
             symbol: [float(prices[symbol]), stamp.isoformat() if (stamp := self._mark_times.get(symbol)) else None]
             for symbol, position in self.portfolio.positions.items()
@@ -877,7 +878,7 @@ class PaperBroker:
         self.canonical.append_corporate_action(CanonicalCorporateAction.create(
             symbol=symbol, ex_date=session, lineage=self.lineage, written_off={
                 "basis": "delisting_writeoff", "delistedOn": delisted_on,
-                "shares": self.portfolio.position(symbol).total, "close": self.marks.get(symbol)}), trade_date=session)
+                "shares": int(round(self.portfolio.position(symbol).total)), "close": self.marks.get(symbol)}), trade_date=session)
         self.portfolio.write_off(symbol)
         self.check_portfolio()
 

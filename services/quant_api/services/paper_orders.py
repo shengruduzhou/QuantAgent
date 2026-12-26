@@ -1236,11 +1236,11 @@ class PaperOrderService:
         rows = []
         for symbol in sorted(self._held()):
             position, price = self.broker.portfolio.position(symbol), self.broker.marks.get(symbol)
-            observed = self.broker.mark_time(symbol)
+            observed, delisted = self.broker.mark_time(symbol), self.market.delisted(symbol, self.closed or "")
             rows.append({
                 "symbol": symbol, "name": self.market.name(symbol), "industry": industries.get(symbol),
                 "shares": position.total, "sellable": position.sellable, "averageCost": position.average_cost,
-                "delisted": self.market.delisted(symbol, self.closed or ""),
+                "delisted": delisted, "writeOffDue": delisted is not None and self.market.had_period(symbol, delisted),
                 "price": price, "priceDate": observed.date().isoformat() if observed and price is not None else None,
                 "value": None if price is None else position.market_value(price),
                 "profit": None if price is None else position.unrealised_pnl(price),

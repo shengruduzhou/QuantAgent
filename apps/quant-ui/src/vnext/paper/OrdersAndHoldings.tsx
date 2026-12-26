@@ -61,24 +61,34 @@ export function Submissions(): JSX.Element {
 
 const direction = (value: number): "up" | "down" | undefined => (value > 0 ? "up" : value < 0 ? "down" : undefined);
 
-export function Holdings({ account: { holdings, progress } }: { account: PaperAccount }): JSX.Element {
+/** A holding whose trading has ended: what becomes of it, and whether there is anything to do. */
+function delistedText(row: PaperHolding): string {
+  return row.writeOffDue ? t("{0} 已于 {1} 退市，下一个交易日按 0 核销。", row.name ?? row.symbol, row.delisted)
+    : t("{0} 已于 {1} 退市，没有退市整理期的公告。持有人得到了什么（换股、现金，还是转到退市板块）本机没有记录，所以不核销，一直按最后收盘价计值，可能偏高。它不影响其他委托，你在这里没有要做的事。", row.name ?? row.symbol, row.delisted);
+}
+
+export function Holdings({ account: { holdings, writtenOff, progress } }: { account: PaperAccount }): JSX.Element {
   const old = (row: PaperHolding): boolean => row.priceDate !== progress.closedSession;
   return (
     <section className="atlas-surface" aria-labelledby="paper-holdings-title">
       <header className="atlas-surface-header"><h2 id="paper-holdings-title">{t("持仓")}</h2>{progress.closedSession ? <small>{t("{0} 收盘，元", progress.closedSession)}</small> : null}</header>
-      <DataTable
+      {holdings.length ? <DataTable
         label={t("持仓")} rows={holdings} rowKey={(row) => row.symbol} note={(row) => [row.symbol, row.industry].filter(Boolean).join(" · ")}
         columns={[
           { header: t("证券"), cell: (row) => row.name ?? row.symbol },
           { header: t("股数"), numeric: true, cell: (row) => formatNumber(row.shares, 0) },
           { header: t("成本价"), numeric: true, minor: true, cell: (row) => formatNumber(row.averageCost, 3) },
-          { header: t("收盘价"), numeric: true, cell: (row) => (row.price === null ? t("没有行情") : <>{formatNumber(row.price)}{old(row) ? <>{" "}<small>{t("{0} 的价格", row.priceDate)}</small></> : null}</>) },
+          { header: t("收盘价"), numeric: true, cell: (row) => (row.price === null ? t("没有行情") : <>{formatNumber(row.price)}{old(row) ? <>{" "}<small>{t("没有新价格，按最后收盘价（{0}）", row.priceDate)}</small></> : null}</>) },
           { header: t("市值"), numeric: true, cell: (row) => (row.value === null ? t("未测量") : formatNumber(row.value)) },
           { header: t("浮动盈亏"), numeric: true, cell: (row) => (row.profit === null ? t("未测量") : <span data-market={direction(row.profit)}>{signed(row.profit)}</span>) },
           { header: t("占净值"), numeric: true, cell: (row) => (row.weight === null ? t("未测量") : formatPercent(row.weight, 1)) },
         ]}
-      />
-      <div className="atlas-surface-body"><p>{t("分红和送转在除权除息日入账。要知道那天有没有，当天收盘后须手工运行 scripts/u0_eod_snapshot.py capture --allow-network；没有运行，账户就停在前一天。")}</p></div>
+      /> : null}
+      <div className="atlas-surface-body">
+        {holdings.filter((row) => row.delisted).map((row) => <p key={row.symbol}>{delistedText(row)}</p>)}
+        {writtenOff.map((row) => <p key={`${row.symbol}/${row.session}`}>{t("{0} 已于 {1} 退市，{2} 按 0 核销 {3} 股，按最后收盘价值 {4} 元。退市整理期结束时还持有的股票一律按 0 计，与评估器的规则相同。", row.name ?? row.symbol, row.delistedOn, row.session, formatNumber(row.shares, 0), row.close === null ? t("未测量") : formatNumber(row.shares * row.close))}</p>)}
+        <p>{t("分红和送转在除权除息日入账。要知道那天有没有，当天收盘后须手工运行 scripts/u0_eod_snapshot.py capture --allow-network；没有运行，账户就停在前一天。")}</p>
+      </div>
     </section>
   );
 }

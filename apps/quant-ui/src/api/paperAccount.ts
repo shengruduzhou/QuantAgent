@@ -113,7 +113,14 @@ export interface PaperHolding {
   value: number | null;
   profit: number | null;
   weight: number | null;
+  /** The day its trading ended, from the exchanges' dated list. */
+  delisted: string | null;
+  /** It had a delisting period: the next session writes it off. */
+  writeOffDue: boolean;
 }
+
+/** A holding that a delisting ended, at nothing, as the evaluator ends it. */
+export interface PaperWriteOff { symbol: string; name: string | null; session: string; delistedOn: string; shares: number; close: number | null }
 
 /** How far the account has come through the sessions, and what stops it. */
 export interface PaperProgress {
@@ -194,6 +201,7 @@ export interface PaperAccount {
   mode: PaperOperatingMode;
   writable: boolean;
   holdings: PaperHolding[];
+  writtenOff: PaperWriteOff[];
   progress: PaperProgress;
   accountIdentity: PaperAccountIdentity;
   riskState: PaperRiskState;

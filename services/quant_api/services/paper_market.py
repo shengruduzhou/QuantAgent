@@ -244,7 +244,11 @@ class PaperMarket:
         delisting period. Who merges, or falls below one yuan, has none, and nothing here says what its holders got
         (`fresh_blind_daily.with_delisting_rows`, `session_gaps.delisting_execution_rows`)."""
         day = self.delisted(symbol, session)
-        return day if day and day < session and self._leavers()[1].get(symbol) == day else None
+        return day if day and day < session and self.had_period(symbol, day) else None
+
+    def had_period(self, symbol: str, day: str) -> bool:
+        """Whether that delisting ended a delisting period the company gave notice of."""
+        return self._leavers()[1].get(symbol) == day
 
     def _gone(self, symbol: str, session: str) -> bool:
         """No bar on this session, and the exchange's list says why, or its published capture does not know the stock."""

@@ -59,7 +59,7 @@ describe("the account", () => {
     expect(metric("回撤")).toHaveTextContent("上限 20%");
     expect(metric("当日亏损")).toHaveTextContent("1.96%");
     const holding = screen.getByRole("row", { name: /贵州茅台 600519\.SH · 食品饮料/ });
-    expect(holding).toHaveTextContent("1,530.00 2026-09-29 的价格306,000.00+6,000.0030.6%"); // suspended on the last day
+    expect(holding).toHaveTextContent("1,530.00 没有新价格，按最后收盘价（2026-09-29）306,000.00+6,000.0030.6%"); // suspended on the last day
     expect(within(holding).getByText("+6,000.00")).toHaveAttribute("data-market", "up");
     expect(screen.getByRole("region", { name: "持仓" })).toHaveTextContent("u0_eod_snapshot.py capture --allow-network");
     const limits = await screen.findByRole("table", { name: "纸面账户限额" });
@@ -73,9 +73,26 @@ describe("the account", () => {
     const said = await screen.findByRole("region", { name: "现在能不能下单" });
     expect(said).toHaveTextContent("账户停在 2026-10-09 之前：查不到 600519.SH 那天有没有除权除息");
     expect(said).toHaveTextContent("u0_eod_snapshot.py capture --allow-network");
+    expect(said).toHaveTextContent("u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>");
     expect(said).toHaveTextContent("处理委托时出错：OSError: disk full");
     expect(said).toHaveTextContent("不能下单：交易日历不可读：OSError");
     expect(said).not.toHaveTextContent("现在提交的委托");
+  });
+
+  test("a holding that left the market says what becomes of it, and what became of the last one", async () => {
+    const { holdings } = paperAccount();
+    open(paperAccount({
+      holdings: [{ ...holdings[0], name: "东兴证券", delisted: "2026-09-29" }, { ...holdings[1], name: "萃华退", delisted: "2026-09-30", writeOffDue: true }],
+      writtenOff: [{ symbol: "000004.SZ", name: "国华退", session: "2026-07-15", delistedOn: "2026-07-14", shares: 1_000, close: 0.51 }],
+    }));
+    const said = await screen.findByRole("region", { name: "持仓" });
+    expect(said).toHaveTextContent("东兴证券 已于 2026-09-29 退市，没有退市整理期的公告。");
+    expect(said).toHaveTextContent("它不影响其他委托，你在这里没有要做的事。");
+    expect(said).toHaveTextContent("萃华退 已于 2026-09-30 退市，下一个交易日按 0 核销。");
+    expect(said).toHaveTextContent("国华退 已于 2026-07-14 退市，2026-07-15 按 0 核销 1,000 股，按最后收盘价值 510.00 元。");
+    cleanup();
+    open(paperAccount({ holdings: [], writtenOff: [{ symbol: "000004.SZ", name: null, session: "2026-07-15", delistedOn: "2026-07-14", shares: 1_000, close: 0.51 }] }));
+    expect(await screen.findByRole("region", { name: "持仓" })).toHaveTextContent("000004.SZ 已于 2026-07-14 退市");
   });
 
   test("a tripped switch leads with its reason, its time and how to clear it", async () => {
@@ -88,7 +105,7 @@ describe("the account", () => {
     expect(blockers).toHaveAttribute("data-rail", "danger");
     expect(blockers).toHaveTextContent("drawdown 23.10% exceeds 20.00%，2026-09-30 14:58（北京时间） 触发");
     expect(blockers).toHaveTextContent("只能减仓：买入被拒，卖出放行");
-    expect(blockers).toHaveTextContent("paper-clear-kill-switch");
+    expect(blockers).toHaveTextContent("先停掉网页服务，再运行 quantagent paper-clear-kill-switch --ledger runtime/paper_orders/operational.jsonl --confirm --author");
     expect(blockers.querySelector("li")).toHaveTextContent("熔断已触发");
   });
 
