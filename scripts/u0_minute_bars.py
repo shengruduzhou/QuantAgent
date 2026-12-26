@@ -191,7 +191,8 @@ def check(data: Path, out: Path, start: str, end: str) -> int:
 
 def capture(data: Path, out: Path, client: HttpClient) -> int:
     """Tencent's answer for every stock of the last five published sessions, saved as given, and how many of their
-    traded days it repeats. Run again, it asks only for the stocks without an answer."""
+    traded days it repeats. A session in the answers without a published close is named as not compared. Run again, it
+    asks only for the stocks without an answer."""
     days = sorted((data / "u0/eod_snapshots/published").glob("*/daily_bars.parquet"))[-5:]
     daily = pd.concat([pd.read_parquet(path, columns=["symbol", "trade_date", "low", "high", "close", "volume", "amount"]) for path in days])
     daily, rows, failed, in_a_row = daily[daily["symbol"].str.fullmatch(A_SHARE) & daily["volume"].gt(0)], [], [], 0
@@ -222,6 +223,7 @@ def capture(data: Path, out: Path, client: HttpClient) -> int:
     held = daily.merge(rows[["symbol", "trade_date", "quality_status"]], how="left", on=["symbol", "trade_date"])
     covered = held["quality_status"].eq("OK").groupby(held["trade_date"]).mean()
     report = {"passed": bool((covered >= MIN_COVERED).all()), "covered": {f"{day:%Y-%m-%d}": round(share, 4) for day, share in covered.items()},
+              "not_compared": sorted(f"{day:%Y-%m-%d}" for day in set(rows["trade_date"]) - set(daily["trade_date"])),
               "others": held.loc[held["quality_status"].ne("OK"), ["symbol", "trade_date", "quality_status"]].fillna("absent").astype(str).values.tolist()}
     (out / "checks.json").write_text(json.dumps(report, indent=1))
     print(json.dumps({**report, "others": len(report["others"])}))

@@ -237,13 +237,17 @@ def test_the_capture_keeps_every_answer_and_compares_it_with_the_closing_prices(
     assert script.capture(tmp_path, out, Client()) == 0 and asked[13:] == ["sh600007"]
     kept = json.loads(gzip.decompress((out / "SH/600003.json.gz").read_bytes()))
     assert kept["data"] == [_tencent(b, True) for b in bars["600003.SH"]] and kept["retrieved_at"] and kept["source_endpoint"].startswith("https://")
-    assert json.loads((out / "checks.json").read_text()) == {"passed": True, "covered": {"2024-03-01": 1.0, "2024-03-04": 1.0}, "others": []}
+    assert json.loads((out / "checks.json").read_text()) == {"passed": True, "covered": {"2024-03-01": 1.0, "2024-03-04": 1.0}, "not_compared": [], "others": []}
     wrong = pd.read_parquet(folder / "daily_bars.parquet")
     wrong.loc[0, "volume"] *= 2
     wrong.to_parquet(folder / "daily_bars.parquet")
     (out / "SH/600001.json.gz").write_bytes(gzip.compress(json.dumps({"data": [_tencent(bars["600001.SH"][0], True)]}).encode()))
     assert script.capture(tmp_path, out, Client()) == 4 and len(asked) == 14
     assert json.loads((out / "checks.json").read_text())["others"] == [["600000.SH", "2024-03-04", "OTHER_VOLUME"], ["600001.SH", "2024-03-04", "absent"]]
+    (tmp_path / "u0/eod_snapshots/published/2024-03-01/daily_bars.parquet").unlink()                              # nobody saved that day's closing prices
+    script.capture(tmp_path, out, Client())
+    said = json.loads((out / "checks.json").read_text())
+    assert list(said["covered"]) == ["2024-03-04"] and said["not_compared"] == ["2024-03-01"]
 
 
 def test_a_quarantined_range_is_not_built(script, tmp_path) -> None:
