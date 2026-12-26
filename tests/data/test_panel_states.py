@@ -16,6 +16,7 @@ from quantagent.data.ashare import panel_states as ps
 
 REPO = Path(__file__).resolve().parents[2]
 DAYS = pd.bdate_range("2024-03-04", periods=8)
+NEW_COLUMNS = ["buy_excluded", "buy_excluded_reason", "amount_source"]  # not in r29's execution panel
 
 
 def _rows(*symbols, days=DAYS):
@@ -267,7 +268,7 @@ def test_a_full_evaluation_never_buys_an_excluded_stock_and_sells_one_that_becom
     assert sells.loc[sells["symbol"] == "000001.SZ", "trade_date"].astype("datetime64[ns]").tolist() == [DAYS[7]]
     assert out["variants"]["B_flags_eligible"]["st_unknown_buy_value_share"] == 0
     # A panel without the column, as r29: the stock of unknown state is bought.
-    _, before = _evaluate(protocol, tmp_path, _executed().drop(columns=["buy_excluded", "buy_excluded_reason"]), monkeypatch)
+    _, before = _evaluate(protocol, tmp_path, _executed().drop(columns=NEW_COLUMNS), monkeypatch)
     assert "920001.BJ" in set(before.loc[before["side"] == "buy", "symbol"])
 
 
@@ -277,3 +278,18 @@ def test_a_full_evaluation_stops_where_a_scored_row_has_no_value(protocol, tmp_p
         (panel["symbol"] == "600001.SH") & (panel["trade_date"] == DAYS[2]))
     with pytest.raises(ValueError, match="1 scored rows have no buy_excluded value"):
         _evaluate(protocol, tmp_path, panel, monkeypatch)
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda p: p.rename(columns={"buy_excluded": "excluded"}), lambda p: p.drop(columns="buy_excluded"),
+    lambda p: p.drop(columns=["buy_excluded", "buy_excluded_reason"])])
+def test_a_panel_of_the_new_kind_without_its_column_is_refused(protocol, tmp_path, monkeypatch, spoil):
+    with pytest.raises(ValueError, match="without its column buy_excluded"):
+        _evaluate(protocol, tmp_path, spoil(_executed()), monkeypatch)
+
+
+def test_the_manifest_alone_tells_the_kind_of_a_panel(protocol, tmp_path, monkeypatch):
+    bare = _executed().drop(columns=NEW_COLUMNS)
+    (tmp_path / "execution_panel_manifest.json").write_text('{"schema": "s", "columns": ["symbol", "buy_excluded"]}')
+    with pytest.raises(ValueError, match="without its column buy_excluded"):
+        _evaluate(protocol, tmp_path, bare, monkeypatch)

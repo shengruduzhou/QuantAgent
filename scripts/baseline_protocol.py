@@ -110,8 +110,13 @@ def _load_verified_panel(panel_path: str, p_start, p_end) -> tuple[pd.DataFrame,
     verification = verify_execution_panel(panel, source_boundaries=boundaries)
     meta: dict = {"path": str(path), "verified": True, **verification}
     manifest_path = path.parent / "execution_panel_manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    # Panels from r33 on say what may not be bought. Without that column one would be read
+    # like r29, and stocks of unknown ST state would be bought.
+    since_r33 = {"buy_excluded", "buy_excluded_reason", "amount_source"} & {*panel.columns, *manifest.get("columns", [])}
+    if since_r33 and "buy_excluded" not in panel.columns:
+        raise ValueError(f"{path} is a panel of the r33 kind ({sorted(since_r33)}) without its column buy_excluded")
+    if manifest:
         meta["schema"] = manifest.get("schema")
         meta["content_hash"] = manifest.get("content_hash")
     return panel, meta
