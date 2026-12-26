@@ -206,8 +206,9 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 **首读第 ③ 步之前必须满足：分红送转。** 盲测面板没有分红、送转或复权的列（2026-12-26 核对列名），模拟器只在面板有 `ca_cash_per_share` / `ca_share_ratio` 时才记入现金与红股，
 所以持有的股票除权除息那天，候选与 S0 都记成亏损。须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。
 
-- 现有的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，2026-07-26 取自新浪（`scripts/u0_pit_intervals.py dividends`）。它是认证面板的输入，不得覆盖。
-- 该命令现在固定写入 `pit/`，已取过的股票不再重取，`--out-dir` 对它不起作用：先给它加上写入新文件夹的选项，再取数。
+- 认证面板用的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，不得覆盖。续到 2026-12-25 的因子与分红送转在 `runtime/data/u0/pit_2026-12-26/`（DATA.md §1），评估程序还没有读它。
+- 再续时重取全市场，写入新的文件夹：`$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样；
+  中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。

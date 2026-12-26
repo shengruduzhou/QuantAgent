@@ -27,7 +27,7 @@ Outputs land in runtime/data/u0/pit/.
 
 Usage:
   AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py calendar --allow-network
-  AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors --allow-network --max-minutes 120
+  AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors --allow-network --max-minutes 120 --out-dir runtime/data/u0/pit_<date>
   AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py suspension --allow-network \\
       --start 2015-01-01 --max-minutes 90
 """
@@ -204,13 +204,19 @@ def cmd_calendar(args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------------------
 def _per_symbol(args: argparse.Namespace, kind: str) -> int:
+    out = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
+    if out.resolve() == OUT.resolve() and (OUT / f"{kind}.parquet").exists():
+        # A second run would skip every stock already there and write a table of mixed dates over the panels' input.
+        print(f"refused: the certified panels were built from {OUT / kind}.parquet; "
+              "fetch the whole market into a new folder with --out-dir runtime/data/u0/pit_<date>")
+        return 2
     master = _load_master()
     symbols = sorted(master["symbol"].astype(str).unique())
     if args.limit:
         symbols = symbols[:args.limit]
-    staging = OUT / f"_{kind}"
+    staging = out / f"_{kind}"
     staging.mkdir(parents=True, exist_ok=True)
-    ledger_path = OUT / f"{kind}_ledger.csv"
+    ledger_path = out / f"{kind}_ledger.csv"
     done = {p.stem.replace("sym_", "").replace("_", ".") for p in staging.glob("sym_*.parquet")}
     source = SinaSource(HttpClient(timeout=20, max_attempts=3))
     fetch = source.adjust_factors if kind == "adjust_factors" else source.dividends
@@ -249,13 +255,13 @@ def _per_symbol(args: argparse.Namespace, kind: str) -> int:
     if files:
         frames = [pd.read_parquet(p) for p in files]
         combined = pd.concat(frames, ignore_index=True)
-        combined.to_parquet(OUT / f"{kind}.parquet", index=False)
+        combined.to_parquet(out / f"{kind}.parquet", index=False)
     else:
         combined = pd.DataFrame()
     payload = {"dataset": kind, "symbols_with_data": len(files), "rows": int(len(combined)),
                "universe": len(symbols), "written_this_run": written, "empty": empty,
                "failed": failed, "source": "sina", "generated": _now()}
-    (OUT / f"{kind}_manifest.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+    (out / f"{kind}_manifest.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0
 
@@ -853,7 +859,7 @@ def main() -> int:
     parser.add_argument("--calendar", default=None,
                         help="trading calendar parquet to read (default runtime/data/u0/pit)")
     parser.add_argument("--out-dir", default=None,
-                        help="calendar/suspension/halts/delistings: write a new versioned "
+                        help="calendar/factors/dividends/suspension/halts/delistings: write a new versioned "
                              "artifact here instead of the live tables")
     args = parser.parse_args()
     if args.accept_change:

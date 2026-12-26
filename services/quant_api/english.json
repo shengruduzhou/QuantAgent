@@ -647,7 +647,7 @@
  "没有完整的研究结论": "No complete research conclusion",
  "没有完整的结论": "No complete conclusion",
  "没有完整的风险数据": "Risk data incomplete",
- "没有定时任务，手工运行 scripts/u0_pit_intervals.py dividends --allow-network": "No scheduled job; run scripts/u0_pit_intervals.py dividends --allow-network by hand",
+ "没有定时任务，手工运行 scripts/u0_pit_intervals.py dividends --allow-network --out-dir runtime/data/u0/pit_<日期>，约 2.5 小时": "No scheduled job; run scripts/u0_pit_intervals.py dividends --allow-network --out-dir runtime/data/u0/pit_<date> by hand, about 2.5 hours",
  "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network": "No scheduled job; run scripts/u0_security_master.py --allow-network by hand",
  "没有定时任务，收盘后手工运行 scripts/u0_eod_snapshot.py capture --allow-network。漏掉的一天补不回来": "No scheduled job; run scripts/u0_eod_snapshot.py capture --allow-network by hand after the close. A missed day cannot be recovered",
  "没有对照的候选晋级": "Promotion of candidates without a control",

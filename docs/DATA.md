@@ -555,7 +555,7 @@ AI_quant_venv/bin/python3 scripts/u0_acquire_bars.py --allow-network \
 
 # 3) PIT 区间表
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py calendar   --allow-network
-AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors    --allow-network --max-minutes 120
+AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py factors    --allow-network --max-minutes 120 # 只在 pit/ 还没有这张表时；续取写入新文件夹（--out-dir）
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py dividends  --allow-network --max-minutes 150
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py suspension --allow-network --start 2012-01-01 --max-minutes 240
 AI_quant_venv/bin/python3 scripts/u0_pit_intervals.py st
