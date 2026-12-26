@@ -7,7 +7,8 @@ import pandas as pd
 import pytest
 
 from quantagent.data.ashare import earnings_events as events
-from quantagent.data.ashare.guidance_values import notice_kind, notice_period, read_flash, read_preview, title_mark
+from quantagent.data.ashare.guidance_values import (notice_kind, notice_period, read_flash, read_preview, title_mark,
+                                                     title_on_the_day)
 
 T = "2016年度业绩预告"
 FIX = "2016年度业绩预告修正公告"
@@ -101,7 +102,13 @@ def test_the_kind_of_a_notice():
     assert notice_kind("2016年度业绩快报修正公告") == ("flash", True)
     assert notice_kind("股票可能被实施退市风险警示的提示性公告")[0] == "unnamed"
     assert title_mark("2016年度业绩预告（已取消）") == "cancelled" and title_mark("2016年度业绩预告（更新后）") == "updated"
-    assert title_mark("2016年度业绩预告") == ""
+    assert title_mark("2016年度业绩预告") == "" and title_mark("2016年度业绩预告（更新前）") == "replaced"
+
+
+@pytest.mark.parametrize("mark", ["（更新后）", "（已取消）", "（更新前）", "(更新后)"])
+def test_what_cninfo_adds_to_a_title_later_is_not_a_word_of_the_notice(mark):
+    assert title_on_the_day(T + mark) == T and notice_kind(T + mark) == ("preview", False)
+    assert notice_kind(FIX + mark) == ("preview", True) and notice_kind("2016年度业绩预告（更正后）") == ("preview", True)
 
 
 FLASH = ("一、2016年度主要财务数据和指标 单位：{unit} 项目 本报告期 上年同期 增减变动幅度（%） 营业总收入 {rev} 归属于上市公司股东的净利润 {net} "
@@ -133,11 +140,17 @@ def test_a_revised_flash_result_gives_the_revised_column():
 LONG = "本公司及董事会全体成员保证信息披露的内容真实、准确、完整，没有虚假记载、误导性陈述或重大遗漏，敬请广大投资者注意投资风险。"
 
 
+OWN = "预计2016年度实现归属于上市公司股东的净利润为500万元至700万元。"
+
+
 def _table(rows):
-    notices = pd.DataFrame([{"symbol": s, "ann_date": pd.Timestamp(day), "title": title, "document_id": str(k), "document_url": "u", "sha256": "h",
-                             "retrieved_at": "t", "source": "cninfo"} for k, (s, day, title, _) in enumerate(rows, 1)])
-    read = [events.read_notice(title, LONG + text, day, lambda period: None) for _, day, title, text in rows]
-    return events.build(notices, read, pd.bdate_range("2016-01-01", "2017-12-31"))
+    """``rows``: (symbol, day, title, text); a text of None was never fetched, an exception's text is a failed fetch."""
+    listed = pd.DataFrame([{"symbol": s, "ann_date": pd.Timestamp(day), "title": title, "announcementId": str(k), "adjunctUrl": "u"}
+                           for k, (s, day, title, _) in enumerate(rows, 1)])
+    texts = {str(k): ("u", "h", None if isinstance(text, Exception) else LONG + text, "t", str(text) if isinstance(text, Exception) else None)
+             for k, (*_, text) in enumerate(rows, 1) if text is not None}
+    original = pd.DataFrame(columns=["symbol", "report_period", "available_at", "net_profit_parent"])
+    return events.notice_table(listed, texts, original, pd.bdate_range("2016-01-01", "2017-12-31"))
 
 
 def test_a_revision_is_a_row_of_its_own_and_every_row_is_usable_only_later():
@@ -148,6 +161,37 @@ def test_a_revision_is_a_row_of_its_own_and_every_row_is_usable_only_later():
     assert both["notice_number"].tolist() == [1, 2] and both["is_revision"].tolist() == [False, True]
     assert both["middle"].tolist() == [6e6, -1.05e7]
     assert (both["available_at"] > both["ann_date"]).all() and both["available_at"].iloc[1] == pd.Timestamp("2017-04-03")
+
+
+@pytest.mark.parametrize("missing, status", [(None, "NOT_FETCHED"), (OSError("HTTP 503"), "FETCH_ERROR")])
+def test_a_listed_notice_without_a_text_keeps_its_place(missing, status):
+    """What comes after a notice that could not be read is never taken for the first one."""
+    table = _table([("000001.SZ", "2017-01-20", T, missing), ("000001.SZ", "2017-02-20", T, OWN), ("000002.SZ", "2017-02-20", T, OWN)])
+    assert table["quality_status"].tolist() == [status, "OK", "OK"] and table["notice_number"].tolist() == [1, 2, 1]
+    assert table["is_first"].tolist() == [True, False, True] and table["is_revision"].tolist() == [False, True, False]
+    assert table.loc[0, "available_at"] == pd.Timestamp("2017-01-23") and table.loc[0, ["lower", "upper", "middle"]].isna().all()
+    assert table.loc[0, "report_period"] == pd.Timestamp("2016-12-31") and table.loc[0, "document_url"] == "u"
+
+
+@pytest.mark.parametrize("title", ["业绩预告公告", "股票可能被暂停上市的风险提示公告"])
+def test_a_missing_notice_that_may_be_about_the_same_period_makes_the_next_one_no_first(title):
+    table = _table([("000001.SZ", "2017-01-20", title, None), ("000001.SZ", "2017-02-20", T, OWN), ("000001.SZ", "2017-02-21", T, OWN)])
+    assert table["is_first"].tolist() == [False] * 3 and table["earlier_unclear"].tolist() == [0, 1, 1]
+    assert table["notice_number"].tolist() == [pd.NA, 2, 3] and table["is_revision"].tolist() == [False, False, True]
+    known = _table([("000001.SZ", "2017-01-20", title, "公司股票可能被暂停上市。"), ("000001.SZ", "2015-01-20", title, None),
+                    ("000001.SZ", "2017-02-20", "2016年度业绩快报", OWN)])
+    assert known["notice_number"].iloc[-1] == 1                # nothing about 2016 can have been said in January 2015
+
+
+def test_a_mark_added_later_changes_nothing_but_the_column_that_holds_it():
+    """The first version, marked cancelled, and the second, marked updated, are the first and the second notice."""
+    def pair(a, b):
+        return _table([("000001.SZ", "2017-01-20", T + a, OWN), ("000001.SZ", "2017-01-20", T + b, OWN), ("000002.SZ", "2017-01-20", T + b, OWN)])
+
+    marked, plain = pair("（已取消）", "（更新后）"), pair("", "")
+    assert marked["title_mark"].tolist() == ["cancelled", "updated", "updated"]
+    pd.testing.assert_frame_equal(marked.drop(columns="title_mark"), plain.drop(columns="title_mark"))
+    assert marked["is_first"].tolist() == [True, False, True] and marked["is_revision"].tolist() == [False, True, False]
 
 
 def test_what_cannot_be_read_stays_empty_and_says_so():
@@ -181,12 +225,11 @@ def test_the_sample_is_the_same_every_time_and_covers_every_year_and_kind():
 
 
 def test_completeness_counts_what_is_missing_and_what_is_not_readable():
-    wanted = pd.DataFrame({"announcementId": range(4), "symbol": ["000001.SZ", "000001.SZ", "600001.SH", "600001.SH"],
-                           "ann_date": pd.Timestamp("2019-01-20")})
-    table = _made_up(4).iloc[:3].assign(quality_status=["OK", "TEXT_ONLY", "OK"])
-    got = events.completeness(wanted, table, {"600001.SH"}).set_index("later_delisted")
-    assert got.loc[False, ["notices", "fetched", "first", "first_read"]].tolist() == [2, 2, 2, 1]
-    assert got.loc[True, ["notices", "fetched", "first", "first_read"]].tolist() == [2, 1, 1, 1]
+    table = _table([("000001.SZ", "2017-01-20", T, OWN), ("000002.SZ", "2017-01-20", T, "预计公司净利润将发生大幅度变动。"),
+                    ("600001.SH", "2017-01-20", T, None), ("600001.SH", "2017-02-20", FIX, OWN), ("600001.SH", "2017-01-20", "业绩预告公告", None)])
+    got = events.completeness(table, {"600001.SH"}).set_index("later_delisted")
+    columns = ["notices", "fetched", "first", "first_no_text", "first_read"]
+    assert got.loc[False, columns].tolist() == [2, 2, 2, 0, 1] and got.loc[True, columns].tolist() == [3, 1, 2, 2, 0]
 
 
 def test_only_figures_far_from_another_source_are_listed_for_checking():

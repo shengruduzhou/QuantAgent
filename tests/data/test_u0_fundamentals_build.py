@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import json
 import shutil
+import sqlite3
 import zlib
 from argparse import Namespace
 from pathlib import Path
@@ -295,3 +296,62 @@ def test_every_notice_of_every_name_goes_into_a_store_of_its_own(tmp_path, monke
     build.cmd_fetch_notices(_args(tmp_path, every_notice=["2018-10-01", "2025-08-29"]))
     assert [job[0] for job in asked["jobs"]] == ["3", "2"]
     assert asked["store"] == tmp_path / "_raw" / "notices_all.sqlite"
+
+
+LONG = "本公司及董事会全体成员保证信息披露的内容真实、准确、完整，没有虚假记载、误导性陈述或重大遗漏，敬请广大投资者注意投资风险。"
+
+
+@pytest.fixture
+def notice_store(tmp_path, monkeypatch):
+    """Twelve notices of 2019 of twelve names, a second one of the first name, all stored; no vendor holds any."""
+    text = LONG + "预计2018年度实现归属于上市公司股东的净利润为500万元至700万元。"
+    rows = [(str(k), f"{k:06d}.SZ", "2019-01-21") for k in range(1, 13)] + [("13", "000001.SZ", "2019-02-20")]
+    ann = pd.DataFrame(rows, columns=["announcementId", "symbol", "ann_date"]).assign(
+        category="guidance", doc_kind="", title="2018年度业绩预告", adjunctUrl="u")
+    ann["ann_date"] = pd.to_datetime(ann["ann_date"])
+    root = tmp_path / "fundamentals"
+    (root / "v0").mkdir(parents=True)
+    (root / "_raw").mkdir()
+    ann.to_parquet(root / "v0" / "announcements.parquet")
+    pd.DataFrame({"symbol": ["000001.SZ"], "report_period": pd.Timestamp("2017-12-31"), "available_at": pd.Timestamp("2018-04-30"),
+                  "net_profit_parent": 1e6}).to_parquet(root / "v0" / "first_reported_values.parquet")
+    filing_store.open_store(root / "_raw" / "notices.sqlite").close()
+    db = filing_store.open_store(root / "_raw" / "notices_all.sqlite")
+    db.executemany("INSERT INTO filings (announcement_id, url, sha256, text_z, retrieved_at) VALUES (?, 'u', ?, ?, 't')",
+                   [(aid, "sha" + aid, zlib.compress(text.encode())) for aid, *_ in rows])
+    db.commit()
+    db.close()
+    monkeypatch.setattr(build, "DATA", tmp_path)
+    monkeypatch.setattr(build, "load_sessions", lambda: pd.Series(pd.bdate_range("2018-01-01", "2020-12-31")))
+    monkeypatch.setattr(build, "load_master", lambda: pd.DataFrame({"code": [s[:6] for _, s, _ in rows], "symbol": [s for _, s, _ in rows],
+                                                                   "delisting_date": pd.NaT}).drop_duplicates())
+    flash = {"SECURITY_CODE": "999999", "REPORT_DATE": "2018-12-31", "NOTICE_DATE": "2019-01-20", "PARENT_NETPROFIT": 1.0}
+    monkeypatch.setattr(build, "read_events", lambda root, name: [flash])
+    monkeypatch.setattr(build.fundamental_events, "eastmoney_guidance", lambda *a: pd.DataFrame(
+        {"symbol": ["999999.SZ"], "report_period": pd.NaT, "ann_date": pd.NaT, "profit_lower": 1.0, "profit_upper": 1.0}))
+    return root
+
+
+def _notices(root: Path, **changes) -> Namespace:
+    return _args(root, **{"every_notice": None, "cuts": "2019-01-31", **changes})
+
+
+def _change(root: Path, statement: str) -> None:
+    db = sqlite3.connect(root / "_raw" / "notices_all.sqlite")
+    db.execute(statement)
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("damage, status", [("DELETE FROM filings WHERE announcement_id = '1'", "NOT_FETCHED"),
+                                            ("UPDATE filings SET error = 'HTTP 503', text_z = NULL WHERE announcement_id = '1'", "FETCH_ERROR")])
+def test_a_notice_that_is_not_stored_has_a_row_and_no_later_one_counts_as_the_first(notice_store, damage, status):
+    _change(notice_store, damage)
+    build.cmd_notice_values(_notices(notice_store, tag="rehearsal", allow_partial=True))
+    table = pd.read_parquet(build.DATA / "earnings_events" / "rehearsal" / "earnings_notices.parquet").set_index("document_id")
+    assert len(table) == 13 and table.loc["1", "quality_status"] == status and pd.notna(table.loc["1", "available_at"])
+    assert table.loc["13", "notice_number"] == 2 and pd.isna(table.loc["1", "middle"])
+    gates = json.loads((build.DATA / "earnings_events" / "rehearsal" / "gates.json").read_text())
+    assert gates["stored_share"] == round(12 / 13, 4) and gates["G3"]["cuts"]["2019-01-31"]["differences"] == 0
+    with pytest.raises(SystemExit, match="only 92.31%"):
+        build.cmd_notice_values(_notices(notice_store))

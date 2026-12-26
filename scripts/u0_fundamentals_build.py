@@ -525,38 +525,14 @@ def cmd_events(args) -> None:
              "received_more_than_1_day_late": int(((ratings["ann_date"] - ratings["publish_date"]).dt.days > 1).sum())})
 
 
-def stored_notices(path: Path, wanted: set[str]):
-    """(id, url, sha256, text, retrieved_at) of the stored notices; the store is only read, it may be growing."""
+def stored_notices(path: Path, wanted: set[str]) -> dict[str, tuple]:
+    """id -> (url, sha256, text, retrieved_at, error) of the ``wanted`` notices; the store is only read, it may be growing."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
-    for aid, url, sha, text_z, when in db.execute(
-            "SELECT announcement_id, url, sha256, text_z, retrieved_at FROM filings WHERE error IS NULL"):
-        if aid in wanted:
-            yield aid, url, sha, zlib.decompress(text_z).decode(), when
+    rows = db.execute("SELECT announcement_id, url, sha256, text_z, retrieved_at, error FROM filings")
+    found = {aid: (url, sha, None if error is not None or text_z is None else zlib.decompress(text_z).decode(), when, error)
+             for aid, url, sha, text_z, when, error in rows if aid in wanted}
     db.close()
-
-
-def _read_notice(job: tuple) -> dict:
-    title, text, day, known = job
-    return earnings_events.read_notice(title, text, day, lambda period: known.get(
-        str((pd.Timestamp(period) - pd.DateOffset(years=1)).date())))
-
-
-def notice_table(args, wanted: pd.DataFrame, texts: dict[str, tuple], original: pd.DataFrame, sessions) -> pd.DataFrame:
-    """The table of the ``wanted`` notices among ``texts``; ``original`` holds the first-reported profits."""
-    info = wanted.assign(announcementId=wanted["announcementId"].astype(str)).drop_duplicates("announcementId").set_index("announcementId")
-    profits = {symbol: g for symbol, g in original[["symbol", "report_period", "available_at", "net_profit_parent"]].dropna().groupby("symbol")}
-    rows, jobs = [], []
-    for aid, (url, sha, text, when) in sorted(((k, v) for k, v in texts.items() if k in info.index), key=lambda t: int(t[0])):
-        note = info.loc[aid]
-        known = profits.get(note["symbol"])
-        known = {} if known is None else {str(p.date()): v for p, v in known.loc[
-            known["available_at"] <= note["ann_date"], ["report_period", "net_profit_parent"]].itertuples(index=False)}
-        rows.append({"symbol": note["symbol"], "ann_date": note["ann_date"], "title": note["title"], "document_id": aid,
-                     "document_url": url, "sha256": sha, "retrieved_at": when, "source": "cninfo"})
-        jobs.append((note["title"], text, note["ann_date"], known))
-    with ProcessPoolExecutor(args.workers) as pool:
-        read = list(pool.map(_read_notice, jobs, chunksize=200))
-    return earnings_events.build(pd.DataFrame(rows), read, sessions)
+    return found
 
 
 def cmd_notice_values(args) -> None:
@@ -564,30 +540,39 @@ def cmd_notice_values(args) -> None:
     out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
     gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
     source = args.root / args.version
-    ann = pd.read_parquet(source / "announcements.parquet")
-    wanted = notices(ann, *(args.every_notice or ("2012-01-01", "2026-12-25")))
-    wanted = wanted[wanted["symbol"].str.endswith((".SH", ".SZ"))]
+    start, end = args.every_notice or ("2012-01-01", "2026-12-25")
+    # all earlier ones too: a notice of January can revise one of the October before
+    listed = notices(pd.read_parquet(source / "announcements.parquet"), "2000-01-01", end)
+    listed = listed[listed["symbol"].str.endswith((".SH", ".SZ"))]
     original = pd.read_parquet(source / "first_reported_values.parquet")
-    stores = [args.root / "_raw" / name for name in ("notices_all.sqlite", *(("notices.sqlite",) if args.allow_partial else ()))]
     texts: dict[str, tuple] = {}                                # read once: the store may be growing
+    stores = [args.root / "_raw" / name for name in ("notices_all.sqlite", *(("notices.sqlite",) if args.allow_partial else ()))]
     for store in stores:
-        for aid, *rest in stored_notices(store, set(wanted["announcementId"].astype(str)) - set(texts)):
-            texts[aid] = tuple(rest)
-    table = notice_table(args, wanted, texts, original, sessions)
-    fetched = wanted["announcementId"].astype(str).isin(table["document_id"]).mean()
+        have = {aid for aid, row in texts.items() if row[2] is not None}
+        for aid, row in stored_notices(store, set(listed["announcementId"].astype(str)) - have).items():
+            if row[2] is not None or aid not in texts:
+                texts[aid] = row
+
+    def table_of(notes: pd.DataFrame, reported: pd.DataFrame) -> pd.DataFrame:
+        whole = earnings_events.notice_table(notes, texts, reported, sessions, args.workers)
+        return whole[whole["ann_date"] >= start].reset_index(drop=True)
+
+    table = table_of(listed, original)
+    fetched = float((~table["quality_status"].isin(earnings_events.NO_TEXT)).mean())
     if fetched < 0.99 and not args.allow_partial:
         raise SystemExit(f"only {fetched:.2%} of the notices are stored; --allow-partial rehearses on them")
 
-    report: dict = {"stores": [str(s) for s in stores], "notices": len(wanted), "stored": len(table), "stored_share": round(float(fetched), 4),
+    report: dict = {"stores": [str(s) for s in stores], "from": start, "to": end, "notices": len(table), "stored_share": round(fetched, 4),
                     "status": table.groupby(["kind", "quality_status"]).size().rename("n").reset_index().to_dict("records")}
-    coverage = earnings_events.completeness(wanted, table, gone)
-    totals = coverage.groupby("later_delisted")[["notices", "fetched", "first", "first_read"]].sum()
-    report["G1"] = {"by_group": coverage.to_dict("records"), "read_of_first": {
-        ("later_delisted" if k else "listed"): round(float(r["first_read"] / max(r["first"], 1)), 4) for k, r in totals.iterrows()}}
-    late = table["available_at"] <= table["ann_date"]
+    coverage = earnings_events.completeness(table, gone)
+    totals = coverage.groupby("later_delisted")[["notices", "fetched", "first", "first_no_text", "first_read"]].sum()
+    report["G1"] = {"by_group": coverage.to_dict("records"), "totals": {
+        ("later_delisted" if k else "listed"): {**{c: int(v) for c, v in r.items()}, "read_of_first": round(float(r["first_read"] / max(r["first"], 1)), 4)}
+        for k, r in totals.iterrows()}}
+    late = ~(table["available_at"] > table["ann_date"])
     report["G3"] = {"available_not_after_announcement": int(late.sum()), "cuts": {}}
     for cut in (pd.Timestamp(c) for c in (args.cuts or NOTICE_CUTS).split(",")):
-        rebuilt = notice_table(args, wanted[wanted["ann_date"] <= cut], texts, original[original["available_at"] <= cut], sessions)
+        rebuilt = table_of(listed[listed["ann_date"] <= cut], original[original["available_at"] <= cut])
         report["G3"]["cuts"][str(cut.date())] = table_differences(table[table["ann_date"] <= cut], rebuilt, ["document_id"])
     by_code = {code: symbol for code, symbol in load_master()[["code", "symbol"]].astype(str).itertuples(index=False)}
     guided = fundamental_events.eastmoney_guidance(read_events(args.root, "guidance"), by_code, sessions)
@@ -599,22 +584,22 @@ def cmd_notice_values(args) -> None:
     vendor = pd.concat([guided[[*keys, "vendor_value"]], flash]).dropna().drop_duplicates(keys)
     reported = original.dropna(subset=["net_profit_parent"]).drop_duplicates(["symbol", "report_period"]).set_index(
         ["symbol", "report_period"])["net_profit_parent"]
-    listed = earnings_events.outliers(table, vendor, reported)
-    report["G2b"] = {"to_check": len(listed), "far_from_vendor": int(listed["far_from_vendor"].sum()),
-                     "far_from_report": int(listed["far_from_report"].sum()), "compared_with_vendor": int(table.merge(vendor, on=keys).shape[0])}
+    to_check = earnings_events.outliers(table, vendor, reported)
+    report["G2b"] = {"to_check": len(to_check), "far_from_vendor": int(to_check["far_from_vendor"].sum()),
+                     "far_from_report": int(to_check["far_from_report"].sum()), "compared_with_vendor": len(table[table["middle"].notna()].merge(vendor, on=keys))}
 
+    warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
     reader = Path(earnings_events.__file__).with_name("guidance_values.py")
     commit = subprocess.run(["git", "log", "-1", "--format=%H", "--", str(reader)], cwd=reader.parent,
                             capture_output=True, text=True, check=True).stdout.strip()
-    warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
     extra = {"reader_commit": commit, "reader_sha256": hash_file(reader), "table_code_sha256": hash_file(Path(earnings_events.__file__)),
              "statements": str(source), "announcements_sha256": hash_file(source / "announcements.parquet"),
              "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
     save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
-    save(listed.assign(retrieved_at=table["retrieved_at"].max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney", pit_violations=None,
-         warnings=(*warnings, "holds_later_values_only_to_check_the_reader_never_a_feature"))
+    save(to_check.assign(retrieved_at=table["retrieved_at"].dropna().max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney",
+         pit_violations=None, warnings=(*warnings, "holds_later_values_only_to_check_the_reader_never_a_feature"))
     (out / "gates.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
-    print(json.dumps({k: v for k, v in report.items() if k != "G1"} | {"G1": report["G1"]["read_of_first"]}, ensure_ascii=False, indent=1, default=str))
+    print(json.dumps({k: v for k, v in report.items() if k != "G1"} | {"G1": report["G1"]["totals"]}, ensure_ascii=False, indent=1, default=str))
 
 
 #: gate G2: notices since the reader was frozen on earlier ones, and the draw
@@ -633,8 +618,8 @@ def cmd_notice_sample(args) -> None:
         raise SystemExit(f"{path} exists: the sample is drawn once")
     texts = {}
     for name in ("notices_all.sqlite", "notices.sqlite"):
-        for aid, _, _, text, _ in stored_notices(args.root / "_raw" / name, set(sample["document_id"]) - set(texts)):
-            texts[aid] = text
+        found = stored_notices(args.root / "_raw" / name, set(sample["document_id"]) - set(texts))
+        texts |= {aid: text for aid, (_, _, text, _, error) in found.items() if text is not None}
     with path.open("w") as f:
         for n, row in enumerate(sample.itertuples(index=False), 1):
             f.write(json.dumps({"number": n, "document_id": row.document_id, "document_url": row.document_url, "symbol": row.symbol,

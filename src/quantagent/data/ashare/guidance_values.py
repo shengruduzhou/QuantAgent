@@ -333,20 +333,20 @@ _PERIOD_WORDS = ((6, re.compile(r"半年|中期|1-6月")), (3, re.compile(r"[一
 _PERIOD_LINE = re.compile(r"(?:预告|报告|预计|预测)的?(?:会计)?(?:期间|时间|期限|期)(?:为)?:?(.{8,60})")
 
 
+def possible_period(period: str, ann_date: object, kind: str) -> bool:
+    """Can a notice of this kind and day be about this report period? A flash result is about one that has ended."""
+    days = (date.fromisoformat(str(period)[:10]) - date.fromisoformat(str(ann_date)[:10])).days
+    return -300 <= days <= (0 if kind == "flash" else 190)
+
+
 def notice_period(title: str, text: str = "", ann_date: object = None) -> str | None:
     """Report period (ISO date) a preview or flash notice is about: from the title, else from the text.
 
     A period that cannot be the one of a notice of ``ann_date`` (a wrong year in the title) is passed over;
     a flash result is about a period that has ended.
     """
-    ahead = 0 if notice_kind(title)[0] == "flash" else 190
-
-    def possible(period: str) -> bool:
-        if ann_date is None:
-            return True
-        days = (date.fromisoformat(period) - date.fromisoformat(str(ann_date)[:10])).days
-        return -300 <= days <= ahead
-
+    title = title_on_the_day(title)
+    kind = notice_kind(title)[0]
     clean = normalise(text)
     line = _PERIOD_LINE.search(clean)
     body = clean[: 6000]
@@ -358,20 +358,30 @@ def notice_period(title: str, text: str = "", ann_date: object = None) -> str | 
             if hits:
                 found.append((year.start(), f"{year[1]}-{_LAST_DAY[min(hits)[1]]}"))
         for _, period in sorted(found):
-            if possible(period):
+            if ann_date is None or possible_period(period, ann_date, kind):
                 return period
     return None
 
 
+#: cninfo writes these behind a title when a later document replaces the notice; the document itself does not say them
+_LATER_MARK = re.compile(r"[(（](已取消|取消|更新后|更新前)[)）]")
+
+
 def title_mark(title: str) -> str:
-    """What cninfo wrote behind a title afterwards: ``cancelled`` or ``updated``; nobody saw it on the first day."""
-    return "cancelled" if re.search(r"[(（]已?取消[)）]", title) else "updated" if re.search(r"[(（]更新后[)）]", title) else ""
+    """What cninfo wrote behind a title afterwards: ``cancelled``, ``updated`` or ``replaced``; nobody saw it on the day."""
+    mark = _LATER_MARK.search(title)
+    return {"更新后": "updated", "更新前": "replaced"}.get(mark[1], "cancelled") if mark else ""
+
+
+def title_on_the_day(title: str) -> str:
+    """The title without what cninfo added to it later."""
+    return _LATER_MARK.sub("", title)
 
 
 def notice_kind(title: str) -> tuple[str, bool]:
-    """(preview | flash | unnamed | other, is it a revision or a withdrawal of an earlier notice?)"""
-    name = re.sub(r"\s+", "", title)
-    revision = bool(re.search(r"修正|更正|补充|更新后|变更|撤回|撤销|差异", name))
+    """(preview | flash | unnamed | other, does it call itself a revision or withdrawal of an earlier notice?)"""
+    name = re.sub(r"\s+", "", title_on_the_day(title))
+    revision = bool(re.search(r"修正|更正|补充|更新|变更|撤回|撤销|差异", name))
     if re.search(r"说明会|问询函|关注函|工作函|监管函|审核报告|审计报告|专项说明|鉴证|核查|意见|报表$|产销", name) or (
             "业绩" not in name and re.search("简报|经营数据|运营数据|销售情况|收入公告", name)):
         return "other", revision
