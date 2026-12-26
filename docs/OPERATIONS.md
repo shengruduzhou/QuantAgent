@@ -160,6 +160,12 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 - **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
   `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
 
+**首读第 ③ 步之前必须满足：分红送转。** 盲测面板没有分红、送转或复权的列（2026-12-26 核对列名），模拟器只在面板有 `ca_cash_per_share` / `ca_share_ratio` 时才记入现金与红股，
+所以持有的股票除权除息那天，候选与 S0 都记成亏损。须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。
+
+- 现有的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，2026-07-26 取自新浪（`scripts/u0_pit_intervals.py dividends`）。它是认证面板的输入，不得覆盖。
+- 该命令现在固定写入 `pit/`，已取过的股票不再重取，`--out-dir` 对它不起作用：先给它加上写入新文件夹的选项，再取数。
+
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
 账本末行残缺时，运行在发布任何文件之前就停止，健康检查报 `LEDGER_CHAIN_BROKEN`。
