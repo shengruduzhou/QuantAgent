@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from quantagent.data.ashare.holder_classes import CLASSES, classify
-from quantagent.data.ashare.top_holders import join_name, read_top_holders
+from quantagent.data.ashare.top_holders import Holder, clean_name, join_name, name_doubt, read_top_holders
 
 
 def table(rows: str, header: str = "股东名称 股东性质 持股比例 持股数量 持有有限售条件的股份数量 质押、标记或冻结情况 股份状态 数量",
@@ -239,3 +239,62 @@ def test_a_state_with_the_number_zero_behind_a_page_end() -> None:
     read = read_top_holders(table(rows))["all"]
     assert read.quality == "complete"
     assert [(r.name, r.state) for r in read.rows[:2]] == [("香港中央结算有限公司", "none"), ("赵一鸣", "none")]
+
+
+def test_custody_is_a_state_of_its_own() -> None:
+    rows = ("某某控股有限公司 30,000,000 30.00 0 托管 30,000,000 国有法人\n"
+            "某某二号有限公司 20,000,000 20.00 0 质押（为“某某转债”\n提供担保） 5,000,000 国有法人\n临时保管 1,000,000\n"
+            + people(0, 8, lambda n, s: f"{n} {s:,} {s / 1e6:.2f} 0 无 0 境内自然人"))
+    read = read_top_holders(table(rows, "股东名称 期末持股数量 比例(%) 持有有限售条件股份数量 质押、标记或冻结情况 股东性质 股份状态 数量"))["all"]
+    assert (read.quality, len(read.rows)) == ("complete", 10)
+    assert [(r.state, r.pledged, r.state_shares) for r in read.rows[:2]] == [("other", None, 30_000_000), ("pledged+other", 5_000_000, 1_000_000)]
+
+
+def test_names_with_words_that_end_a_table() -> None:
+    rows = ("某某（部分参与融资融券） 境内自然人 30.00% 30,000,000 0 无 0\n"
+            "某信托－某某股份控股股东及其关联企业第一期员工持股单一资金信托 其他 20.00% 20,000,000 0 无 0\n" + people(0, 8, shenzhen))
+    read = read_top_holders(table(rows))["all"]
+    assert (read.quality, len(read.rows)) == ("complete", 10)
+
+
+@pytest.mark.parametrize("title", ["前十名普通股股东和前十名无限售条件普通股股东如下：", "前十名普通股股东（前十名无限售条件普通股股东）持股情况"])
+def test_one_table_for_both_lists(title) -> None:
+    line = lambda n, s: f"{n} 境内自然人 {s:,} {s / 1e6:.2f}% - - 人民币普通股"  # noqa: E731
+    read = read_top_holders(table(people(0, 10, line), "股东名称 股东性质 期末持股数量（股） 持股比例 持有有限售条件股份数量（股） 质押、标记或冻结情况 股份种类", title))
+    assert read["all"].quality == "complete"
+
+
+def test_the_change_between_the_percentage_and_the_shares() -> None:
+    rows = ("某某投资公司 国家 57.03 - 57,030,000（H股） 无\n0.08 - 80,000（A股） 无\n"
+            + people(0, 9, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f} +1,234,000 {s:,}（A股） 无"))
+    read = read_top_holders(table(rows, "股东名称 股东性质 持股比例(%) 报告期内增减 持股总数 质押或冻结的股份数量"))["all"]
+    assert (read.quality, len(read.rows)) == ("complete", 10)
+    assert (read.rows[0].shares, read.rows[0].percent, read.rows[0].state) == (57_110_000, 57.11, "none")
+
+
+def test_the_number_of_a_note_behind_a_number() -> None:
+    rows = people(0, 10, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,}.00① 0.00 质押 1,000.00")
+    read = read_top_holders(table(rows))["all"]
+    assert read.quality == "complete" and {(r.restricted, r.pledged) for r in read.rows} == {(0, 1000)}
+
+
+@pytest.mark.parametrize("printed, name, nature", [
+    ("质浙江省能源集团有限公司", "浙江省能源集团有限公司", None), ("香港中央结算有限公司（注1）", "香港中央结算有限公司", None),
+    ("中国石油化工集团公司A股", "中国石油化工集团公司", None), ("全国社保基金一一一组合1", "全国社保基金一一一组合", None),
+    ("某某6号资产管理计划其他", "某某6号资产管理计划", "其他"), ("某某基金证券投资基金证券投资基金", "某某基金证券投资基金", None),
+    ("林汝捷1", "林汝捷1", None), ("无锡某某有限公司", "无锡某某有限公司", None), ("某某投资中心（有限合伙）", "某某投资中心（有限合伙）", None),
+    ("某某员工持股计划", "某某员工持股计划", None), ("质子投资", "质子投资", None), ("UBS AG", "UBS AG", None),
+])
+def test_what_the_cells_beside_a_name_leave_is_taken_off(printed, name, nature) -> None:
+    row = Holder(1, printed)
+    clean_name(row)
+    assert (row.name, row.nature) == (name, nature)
+
+
+@pytest.mark.parametrize("name, doubt", [
+    ("证券投资基金中国工商银行股份有限公司", True), ("中国工商银行股", True), ("博时基金－农业银行－博", True), ("中国工商银行股份有限公司－中欧潜力价值灵", True),
+    ("博时基金管理有限公司－社保基金四一九组合", False), ("广发基金－建设银行－中国人寿委托广发基金公司混合型组合", False), ("泰康人寿保险股份有限公司－分红－个人分红", False),
+    ("王小明", False), ("UBS AG", False), ("香港中央结算有限公司", False),
+])
+def test_names_that_are_cut_are_doubted(name, doubt) -> None:
+    assert name_doubt(name) is doubt

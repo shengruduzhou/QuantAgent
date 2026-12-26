@@ -4,6 +4,7 @@
   second-source  a random sample against Eastmoney's lists of holders (asks for them only with --allow-network)
   sheet          60 random reports for readers who do not see the table, and the program's answers in another folder
   read           compares the readers' answers (--answers) with the table (gate 5)
+  differences    every row that differs from an earlier version (--against), by cause
 
 ``holders.parquet`` has one row per report, list (``all``: the ten largest holders, ``free``: the ten largest holders of
 freely tradable shares) and rank; ``summary.parquet`` one row per first report. Nothing is overwritten, and no price
@@ -99,7 +100,7 @@ def held_in(row, state: str) -> float | None:
     if number:
         return share_of(number, row.shares)
     named = (row.state or "").split("+")
-    return 0.0 if state not in named and named[0] in ("none", "pledged", "frozen", "marked") else None
+    return 0.0 if state not in named and named[0] in ("none", "pledged", "frozen", "marked", "other") else None
 
 
 def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
@@ -268,8 +269,8 @@ def tables(args) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     rows = summary[[*KEY, "retrieved_at"]].merge(rows, on="announcement_id", validate="one_to_many")
     rows["source"], rows["source_endpoint"] = "cninfo", "static finalpage document"
     rows["quality_status"] = np.where(rows["shares"].isna(), "NO_VALUE", np.where(rows["name_sure"], "OK", "NAME_NOT_SURE"))
-    rows["list"] = pd.Categorical(rows["list"], LISTS)
-    rows = rows.sort_values(["symbol", "report_period", "list", "rank"]).reset_index(drop=True).astype({"list": str})
+    order = rows[["symbol", "report_period", "rank"]].assign(list=rows["list"].map(LISTS.index))
+    rows = rows.iloc[order.sort_values(["symbol", "report_period", "list", "rank"]).index].reset_index(drop=True)
     return rows, summary, first
 
 
@@ -383,6 +384,8 @@ def gate_missing(summary: pd.DataFrame) -> dict:
 
 
 def gates_of(rows: pd.DataFrame, summary: pd.DataFrame, first: pd.DataFrame) -> dict:
+    rows = rows[["announcement_id", "list", "rank", "name", "name_sure", "shares", "percent", "restricted_shares",
+                 "pledged_shares", "frozen_shares"]]        # the whole table several times over would not fit
     key = ["symbol", "report_period"]
     lacking = first[key].merge(summary[key], on=key, how="left", indicator=True)["_merge"].ne("both")
     twice = int(summary.duplicated(key).sum()) + int(rows.duplicated(["announcement_id", "list", "rank"]).sum())
@@ -547,10 +550,10 @@ def compare_vendor(rows: pd.DataFrame, summary: pd.DataFrame, answers: pd.DataFr
     return found, bad
 
 
-def vendor_sample(summary: pd.DataFrame, count: int) -> list[tuple[str, str, str]]:
+def vendor_sample(summary: pd.DataFrame, count: int, seed: int = SAMPLE_SEED) -> list[tuple[str, str, str]]:
     """The questions for ``count`` random reports of listed companies; the second list where the report should have one."""
     listed = summary[summary["listed_at_period_end"]].sort_values(["symbol", "report_period"])
-    picked = listed.sample(min(count, len(listed)), random_state=SAMPLE_SEED)
+    picked = listed.sample(min(count, len(listed)), random_state=seed)
     return [(VENDOR[kind], row.symbol, str(row.report_period.date())) for row in picked.itertuples()
             for kind in LISTS if kind == "all" or row.free_rows_read > 0]
 
@@ -558,10 +561,11 @@ def vendor_sample(summary: pd.DataFrame, count: int) -> list[tuple[str, str, str
 def cmd_second_source(args) -> int:
     """The table against Eastmoney, which is compared with and never copied into it."""
     out, checks, rows, summary = finished(args)
-    result = out / "second_source.json"
+    end = "" if args.sample_seed == SAMPLE_SEED else f"_seed_{args.sample_seed}"
+    result, differences = out / f"second_source{end}.json", out / f"second_source_differences{end}.csv"
     if result.exists():
         raise SystemExit(f"refusing to overwrite {result}")
-    wanted = vendor_sample(summary, args.sample)
+    wanted = vendor_sample(summary, args.sample, args.sample_seed)
     store = args.root / "top_holders_second_source" / "answers.sqlite" if not args.out else args.out / "answers.sqlite"
     if not store.exists() and not args.allow_network:
         raise SystemExit(f"{store} is missing: --allow-network asks Eastmoney")
@@ -574,11 +578,11 @@ def cmd_second_source(args) -> int:
     if len(answers) < len(wanted):
         raise SystemExit(f"{len(wanted) - len(answers)} of {len(wanted)} questions are not answered; give --allow-network")
     found, differ = compare_vendor(rows, summary, answers)
-    differ.to_csv(out / "second_source_differences.csv", index=False, encoding="utf-8-sig")
+    differ.to_csv(differences, index=False, encoding="utf-8-sig")
     gate = {**found, "limits": SECOND_SOURCE, "status": judged(found, SECOND_SOURCE)}
-    record(out, checks, "G4_second_source", gate)
-    write_json(result, {"table_sha256": checks["table_sha256"], "sample": args.sample, "seed": SAMPLE_SEED, "store": str(store),
-                        "store_sha256": hash_file(store), "differences_sha256": hash_file(out / "second_source_differences.csv"), **gate})
+    record(out, checks, "G4_second_source" if not end else f"G4_second_source{end}", gate)
+    write_json(result, {"table_sha256": checks["table_sha256"], "sample": args.sample, "seed": args.sample_seed, "store": str(store),
+                        "store_sha256": hash_file(store), "differences_sha256": hash_file(differences), **gate})
     print(json.dumps(gate, ensure_ascii=False))
     return 0 if gate["status"] == "PASS" else 4
 
@@ -602,9 +606,10 @@ def pages_for_readers(text: str, symbol: str) -> str:
 
 READERS = """Each file R##.txt holds the pages of one periodic report of a Chinese listed company on which its ten largest
 shareholders are printed (前10名股东持股情况), as text: a table cell may be broken over several lines and over a page end.
-Fill answers.csv from these files alone, ten rows for each report in the order of the list:
+Fill answers.csv from these files alone, the first ten rows of each list in their order:
   name      the whole name as printed, its lines joined
   shares    the number of shares held at the end of the period, digits only
+            (a table in 万股: multiplied by 10,000)
   percent   the percentage as printed
   state     pledged, frozen, marked, several joined with "+", none (无 or 不适用), unknown (未知), or blank (nothing printed)
   pledged   the pledged number, digits only, if one is printed; several pledges of one holder: their sum
@@ -690,7 +695,44 @@ def cmd_read(args) -> int:
     return 0 if gate["status"] == "PASS" else 4
 
 
-COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read}
+def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, after: pd.DataFrame) -> pd.DataFrame:
+    """The rows of two versions that differ, one line and one cause each; ``before`` and ``after`` are the summaries."""
+    key, columns = ["announcement_id", "list", "rank"], ["name", "name_sure", "nature", "holder_class", "shares", "percent", "restricted_shares",
+                                                       "state", "pledged_shares", "frozen_shares", "marked_shares", "state_shares"]
+    both = old[key + columns].merge(new[key + columns], on=key, how="outer", suffixes=("_old", "_new"), indicator=True)
+    differ = {c: ~(both[f"{c}_old"].eq(both[f"{c}_new"]) | (both[f"{c}_old"].isna() & both[f"{c}_new"].isna())).fillna(False).astype(bool)
+              for c in columns}
+    both = both[np.logical_or.reduce(list(differ.values())) | both["_merge"].ne("both")]
+    differ = {c: mask.loc[both.index].to_numpy() for c, mask in differ.items()}
+    quality = []
+    for summary in (before, after):
+        long = pd.concat([summary[["announcement_id", f"{k}_quality"]].set_axis(["announcement_id", "quality"], axis=1).assign(list=k) for k in LISTS])
+        quality.append(both[["announcement_id", "list"]].merge(long, on=["announcement_id", "list"], how="left")["quality"].to_numpy())
+    numbers = np.logical_or.reduce([differ[c] for c in ("shares", "percent", "restricted_shares")])
+    states = np.logical_or.reduce([differ[c] for c in columns if c.startswith("state") or c.split("_")[0] in ("pledged", "frozen", "marked")])
+    inside = np.array([isinstance(a, str) and isinstance(b, str) and b != "" and b in a for a, b in zip(both["name_old"], both["name_new"])])
+    cause = np.select([quality[0] != quality[1], both["_merge"].ne("both").to_numpy() | numbers, differ["name"] & inside, differ["name"], states,
+                       differ["name_sure"]],
+                      ["the list is read otherwise: " + pd.Series(quality[0]).astype(str) + " -> " + pd.Series(quality[1]).astype(str),
+                       "other rows or numbers in a list of the same quality", "marks beside the name taken off", "another name",
+                       "state of the pledge", "whether the name is sure"], "nature or class")
+    return both.drop(columns="_merge").assign(cause=cause)
+
+
+def cmd_differences(args) -> int:
+    out, _, rows, summary = finished(args)
+    earlier = args.root / f"top_holders_{args.against}"
+    found = why_different(pd.read_parquet(earlier / "holders.parquet"), rows, pd.read_parquet(earlier / "summary.parquet"), summary)
+    path = out / f"changes_against_{args.against}.csv"
+    if path.exists():
+        raise SystemExit(f"refusing to overwrite {path}")
+    found.to_csv(path, index=False, encoding="utf-8-sig")
+    print(json.dumps({"rows_that_differ": len(found), "by_cause": found["cause"].value_counts().to_dict(), "sha256": hash_file(path)},
+                     ensure_ascii=False, indent=1))
+    return 0
+
+
+COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read, "differences": cmd_differences}
 
 
 def main() -> int:
@@ -704,7 +746,9 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0, help="build --rehearse: which random reports")
     parser.add_argument("--out", type=Path, help="write a rehearsal here instead of into the root")
     parser.add_argument("--sample", type=int, default=SAMPLE_REPORTS, help="second-source: reports to compare")
+    parser.add_argument("--sample-seed", type=int, default=SAMPLE_SEED, help="second-source: another sample than the gate's")
     parser.add_argument("--allow-network", action="store_true", help="second-source: allow the requests")
+    parser.add_argument("--against", help="differences: the tag of the earlier version")
     parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of each reader")
     args = parser.parse_args()
     return COMMANDS[args.command](args) or 0

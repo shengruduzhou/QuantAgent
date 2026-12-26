@@ -74,7 +74,7 @@ def root(tmp_path, monkeypatch):
 
 def _args(root, **changes) -> Namespace:
     return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 1, "allow_network": False, "rehearse": None,
-                        "seed": 0, "out": None, "sample": 2000, "answers": None, **changes})
+                        "seed": 0, "out": None, "sample": 2000, "sample_seed": build.SAMPLE_SEED, "answers": None, **changes})
 
 
 def _summary(root) -> pd.DataFrame:
@@ -257,3 +257,17 @@ def test_the_readers_do_not_get_the_answers_or_the_company(root):
 ])
 def test_a_share_that_was_not_measured_does_not_pass(found, limits, status):
     assert build.judged(found, limits) == status
+
+
+def test_every_row_that_differs_from_an_earlier_version_has_a_cause(root):
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    old = rows.copy()
+    first = old["announcement_id"].eq("a1") & old["rank"].eq(1)
+    old.loc[first, "name"] += "（注1）"
+    old.loc[old["announcement_id"].eq("a1") & old["rank"].eq(2), "state"] = "pledged"
+    before = summary.assign(all_quality=summary["all_quality"].where(summary["announcement_id"].ne("b1"), "unreadable"))
+    old = old[old["announcement_id"].ne("b1")]
+    found = build.why_different(old, rows, before, summary)
+    assert found["cause"].value_counts().to_dict() == {
+        "the list is read otherwise: unreadable -> complete": 10, "marks beside the name taken off": 1, "state of the pledge": 1}
