@@ -415,6 +415,7 @@ def test_an_unread_figure_takes_away_what_needs_it_and_nothing_else(world):
     assert _missing(world, net_profit_parent={"2018-09-30": NONE}) >= of_profit and "sp_ttm" not in _missing(world, net_profit_parent={"2018-09-30": NONE})
     assert _missing(world, equity_parent={"2019-06-30": NONE}) == {"bp", "bp_ia", "market_leverage", "equity_growth", "leverage_change_4q", "book_leverage", "liability_growth",
                                                                                     "profit_to_liabilities"}
+    assert _missing(world, equity_parent={"2019-06-30": 1e9}) == {"profit_to_liabilities"}                 # more equity than assets, as 000035.SZ printed for 2013
     assert _missing(world, equity_parent={"2019-03-31": -5.0}) == {"roe_q", "roe_change_4q"}
     assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cash_roa_ttm", "accruals_ttm", "percent_accruals", "cash_roa_volatility", "cfp_q", "cfp_ia", "absolute_accruals",
                                                                                           "accrual_volatility", "cash_flow_volatility"}
