@@ -281,6 +281,26 @@ def test_a_discovery_on_other_data_is_withdrawn_and_an_unfinished_one_is_absent(
     assert (run["standing"], run["candidates"][0]["accepted"], run["candidates"][0]["reason"]) == ("withdrawn", True, "过了全部门槛")
 
 
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+def test_a_service_first_asked_while_the_notes_are_written_has_the_formulas_afterwards(quant_ui_settings, monkeypatch, tmp_path, language) -> None:
+    """The answer made without the notes was kept: no factor had a formula until the service was started again."""
+    import services.quant_api.language as words
+
+    whole, file = words.FACTOR_NOTES.read_text(encoding="utf-8"), tmp_path / "factor_notes.json"
+    file.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    monkeypatch.setattr(words, "FACTOR_NOTES", file)
+    monkeypatch.setattr(words, "_notes", {})
+    app = create_app(quant_ui_settings)
+
+    def formulas() -> dict:
+        answer = request(app, "GET", "/api/factors", headers={"Accept-Language": language})
+        return {item["name"]: item["formula"] for item in answer.json()["data"]["factors"] if item["formula"]}
+
+    assert formulas() == {}
+    file.write_text(whole, encoding="utf-8")
+    assert formulas() == {name: note["formula"] for name, note in json.loads(whole).items() if note["formula"]} != {}
+
+
 # --------------------------------------------------------------------------- #
 # Reviews                                                                     #
 # --------------------------------------------------------------------------- #
