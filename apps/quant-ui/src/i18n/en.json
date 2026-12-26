@@ -1865,6 +1865,7 @@
  "自动绑定 {0}，操作员绑定 {1}，未绑定 {2}": "Linked automatically {0}, linked by operator {1}, not linked {2}",
  "自定义": "Custom",
  "至少 {0} 次": "At least {0} {0:time|times}",
+ "至少输入两个字符再查。": "Type at least two characters to search.",
  "至少选 {0} 个因子。": "Select at least {0} {0:factor|factors}.",
  "舒适": "Comfortable",
  "范围": "Coverage",

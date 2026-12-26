@@ -119,7 +119,7 @@ test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");
 
-  expect(await screen.findByRole("heading", { name: "今日总览" }, { timeout: 3_000 })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "今日总览" })).toBeInTheDocument();
 });
 
 test("opens QuantAgent help internally from the VNext command bar", async () => {

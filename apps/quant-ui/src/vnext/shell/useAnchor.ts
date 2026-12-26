@@ -27,8 +27,8 @@ export function useAnchor(pane: RefObject<HTMLElement | null>): void {
     const stop = left ? bring(box, () => linksTo(box, left.href)[left.nth] ?? null, { at: left.at, mark: true })
       : hash.length < 2 ? undefined
         : bring(box, () => {
-          const block = document.getElementById(hash.slice(1));
-          return box.contains(block) ? block : null;
+          // Within this pane: the other one may show the same page, with the same ids.
+          return box.querySelector<HTMLElement>(`[id="${hash.slice(1).replace(/["\\]/g, "\\$&")}"]`);
         }, { mark: true });
     return () => {
       box.removeEventListener("click", remember, true);
