@@ -335,7 +335,7 @@
       "kind": "edge",
       "question": "因子研究：再加上谁持有这家公司、公司公告了什么，选股能不能多赚？",
       "status": "preparing",
-      "result": "只写了设计，还没有程序。十项特征、数据的合格标准，以及前几轮的每种结论之后跑不跑，都在因子研究第一轮出结果之前写定。还没有算过任何收益。",
+      "result": "只写了设计，还没有程序。十三项特征（含业绩预告和快报）、数据的合格标准，以及前几轮的每种结论之后跑不跑，都在因子研究第一轮出结果之前写定。还没有算过任何收益。",
       "registration": null,
       "source": "docs/research/preregistrations/ALPHA_C36_preregistration.md"
     },
