@@ -8,7 +8,7 @@ export function Fact({ label, children }: { label: ReactNode; children: ReactNod
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-/** A command as it is typed into a terminal, with a button that copies it. Where the browser does not let us, it is selected instead. */
+/** A command as it is typed into a terminal, with a button that copies it. Where the browser does not let us, it is selected instead. No line breaks inside an option. */
 export function Command({ children }: { children: string }): JSX.Element {
   const text = useRef<HTMLElement>(null);
   const [copied, copy] = useCopy();
@@ -17,7 +17,7 @@ export function Command({ children }: { children: string }): JSX.Element {
   };
   return (
     <span className="atlas-command">
-      <code ref={text}>{children}</code>
+      <code ref={text}>{children.split(/(--\S+)/).map((part, index) => (index % 2 ? <span key={index}>{part}</span> : part))}</code>
       <button type="button" className="atlas-action" onClick={() => void press()}><Copy size={14} aria-hidden="true" />{t("复制")}</button>
       <small role="status">{!copied ? null : copied.done ? t("已复制") : t("浏览器不让复制。命令已经选中，请按 Ctrl+C。")}</small>
     </span>

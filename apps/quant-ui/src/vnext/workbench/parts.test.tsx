@@ -17,7 +17,8 @@ test("a path may break after a slash or an underscore, and its text stays as it 
 describe("a command", () => {
   const COMMAND = "cd /srv/quant && python3 scripts/snapshot.py --allow-network";
   const press = async (said: string): Promise<void> => {
-    render(<Command>{COMMAND}</Command>);
+    const { container } = render(<Command>{COMMAND}</Command>);
+    expect(container.querySelector("code")).toHaveTextContent(COMMAND);
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
     fireEvent.click(screen.getByRole("button", { name: "复制" }));
     expect(await screen.findByText(said)).toBe(screen.getByRole("status"));

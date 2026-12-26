@@ -302,12 +302,12 @@
 }
 
 /* A row of the table has two lines: the result and its reason get the room. */
-@container pane (min-width: 1040px) { .vnext-shell .atlas-split:has(> .source-list) { grid-template-columns: minmax(0, 1fr) 340px; } }
+@container pane (min-width: 1040px) { .vnext-shell .atlas-split:has(> .source-list) { grid-template-columns: minmax(0, 1fr) 336px; } }
 .vnext-shell .source-list .period { white-space: nowrap; }
 .vnext-shell .source-list table :is(th:first-child, td:nth-child(2)) { width: 1%; }
 .vnext-shell .source-list .data-table tbody th:not(.short) { min-width: 14em; }
 .vnext-shell:lang(en) .source-list .data-table tbody th:not(.short) { min-width: 15em; }
-.vnext-shell .source-list td:last-child { font-size: var(--vnx-text-small); }
+.vnext-shell .source-list td:last-child { padding-right: var(--vnx-space-1); font-size: var(--vnx-text-small); }
 .vnext-shell .version { color: var(--vnx-muted); font-size: var(--vnx-text-small); font-weight: 400; }
 
 /* The checks of a source, and the questions that use it: one entry per line, its state with a word. */
