@@ -474,9 +474,13 @@ def test_the_command_for_the_fingerprint_can_be_run_as_it_is(shown, empty_quant_
 
 
 def test_a_time_without_its_zone_is_no_time(shown) -> None:
+    def built(written: object) -> tuple[str | None, str]:
+        source = shown({"data/2026-12-24/table.parquet": "", "data/2026-12-24/manifest.json": {**MANIFEST, "fetch_time": written}}, by_hand=CLOSINGS["by_hand"], folder="data/{date}")
+        return source["tables"][0]["builtAt"], source["byHand"]["done"]
+
+    assert built("2026-12-25T18:50:57Z") == ("2026-12-25T18:50:57Z", "2026-12-26")  # in Beijing it was past midnight
     for written in ("2026-12-25T18:50:57", "yesterday", 5):
-        source = shown({**TABLE, "data/x/manifest.json": {**MANIFEST, "fetch_time": written}}, by_hand={**CLOSINGS["by_hand"]}, folder="data/{date}")
-        assert source["tables"][0]["builtAt"] is None
+        assert built(written) == (None, "2026-12-24")  # the day in the name of the folder is left
 
 
 def test_the_newest_finished_folder_is_found(shown) -> None:
