@@ -5,6 +5,7 @@ Not a command: what the evaluator prints would be the value of the book, so noth
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import platform
 import re
 import resource
 import shutil
+import signal
 import sys
 import traceback
 from importlib.metadata import version
@@ -22,6 +24,7 @@ import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
 VARIANT, SLIPPAGE_BPS = "C_flags_eligible_delay1", 8.0
+PR_SET_PDEATHSIG = 1                           # <linux/prctl.h>
 MEMORY_GB = 30                                 # the benchmark book of ten years stays below
 
 
@@ -47,8 +50,17 @@ def fingerprint() -> dict:
             "versions": {"python": platform.python_version(), **{n: version(n) for n in ("numpy", "pandas", "scipy", "pyarrow")}}}
 
 
-def one_book(folder: str, which: str, cash: str, start: str, end: str, reason: str = "") -> None:
+def tied_to(parent: int) -> None:
+    """The kernel ends this process when ``parent`` ends, however that ends."""
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL):
+        raise OSError(ctypes.get_errno(), "prctl")
+    if os.getppid() != parent:                 # it was gone before the kernel was asked
+        os._exit(4)
+
+
+def one_book(folder: str, which: str, cash: str, start: str, end: str, parent: str, reason: str = "") -> None:
     """One list through the canonical evaluator, variant C. What it prints, and its errors, reach nobody unblotted."""
+    tied_to(int(parent))
     out = Path(folder).resolve() / which
     silence = os.open(os.devnull, os.O_WRONLY)
     for stream in (1, 2):

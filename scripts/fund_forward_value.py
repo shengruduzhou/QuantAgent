@@ -19,6 +19,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from importlib.metadata import version
@@ -31,7 +32,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import fund_forward as book  # noqa: E402
-from fund_forward import Refused, hash_file, uncommitted, write_new  # noqa: E402
+from fund_forward import Refused, hash_file, write_new  # noqa: E402
 from quantagent.data.ashare import delisting_outcomes  # noqa: E402
 from quantagent.data.ashare import forward_execution as panels  # noqa: E402
 from quantagent.research import fund_c33 as rules  # noqa: E402
@@ -39,7 +40,7 @@ from quantagent.research import fund_c33_result as result  # noqa: E402
 from quantagent.research import fund_forward as forward  # noqa: E402
 from quantagent.research import fund_value as value  # noqa: E402
 from quantagent.research.fund_c33_report import shares_after  # noqa: E402
-from quantagent.research.trial_ledger import TrialLedger, config_hash, current_git_hash  # noqa: E402
+from quantagent.research.trial_ledger import TrialLedger, config_hash  # noqa: E402
 
 CASH = {"strategy": 2e8, "benchmark": 1e9}     # section 6, as FUND_C33 section 4.5
 OWN = ("scripts/fund_forward_value.py", "scripts/fund_value_book.py", "src/quantagent/research/fund_value.py")
@@ -56,8 +57,21 @@ REGISTERED = r"^\*\*估值程序：REGISTERED\*\*"
 FAMILY = "fund_forward_value"
 
 
+def without_git_variables() -> dict[str, str]:
+    """GIT_DIR and its like can point git at another repository, with another register in it."""
+    return {name: said for name, said in os.environ.items() if not name.startswith("GIT_")}
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO, env=without_git_variables(), capture_output=True, text=True, check=True).stdout
+
+
+def uncommitted() -> str:
+    return git("status", "--porcelain", "--", "docs/research", "src", "scripts", "configs").rstrip()
+
+
 def record(ledger: Path, kind: str, name: str, metrics: dict, verdict: str, window: dict) -> dict:
-    return TrialLedger(ledger).record_trial(FAMILY, f"{book.RUN_ID}:{kind}:{name}", OWN[0], current_git_hash(), config_hash(metrics), window,
+    return TrialLedger(ledger).record_trial(FAMILY, f"{book.RUN_ID}:{kind}:{name}", OWN[0], git("rev-parse", "HEAD").strip(), config_hash(metrics), window,
                                             metrics, verdict, trials=0)
 
 
@@ -83,8 +97,8 @@ def simulate(work: Path, rows: pd.DataFrame, boundaries: pd.DataFrame, lists: di
         given = value.signals(lists[which], last, today)
         given.to_parquet(out / "signals.parquet", index=False)
         code = subprocess.run([sys.executable, "-c", ONE_BOOK, str(work), which, str(CASH[which]), str(given["trade_date"].min().date()),
-                               str(following.date()), reason or ""], check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, env=os.environ | {"PYTHONPATH": os.pathsep.join([str(REPO / "src"), str(REPO / "scripts")])}).returncode
+                               str(following.date()), str(os.getpid()), reason or ""], check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=without_git_variables() | {"PYTHONPATH": os.pathsep.join([str(REPO / "src"), str(REPO / "scripts")])}).returncode
         if code:
             why = json.loads((out / "error.json").read_text())["problems"] if (out / "error.json").exists() else [f"exit code {code}"]
             raise Refused(f"{which} book cannot be priced; nothing was stored or shown:\n  " + "\n  ".join(why))
@@ -221,13 +235,12 @@ def standing() -> dict:
     return proven()
 
 
-def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
-
-
 def decision() -> dict | None:
     """The owner's decision as committed, not as the file on disk has it."""
-    return next((d for d in json.loads(git("show", f"HEAD:{REGISTER}"))["decisions"] if d["id"] == DECISION), None)
+    found = [d for d in json.loads(git("show", f"HEAD:{REGISTER}"))["decisions"] if d["id"] == DECISION]
+    if len(found) > 1:
+        raise Refused(f"{REGISTER} holds {DECISION} {len(found)} times")
+    return found[0] if found else None
 
 
 def counted_lists() -> tuple[dict[pd.Timestamp, dict], set[pd.Timestamp]]:
@@ -333,7 +346,30 @@ def shown_before(month: str, d: dict[str, float]) -> dict:
     return {}
 
 
+def unfinished() -> list[Path]:
+    return sorted((book.BOOK / "value").glob(".*.partial"))
+
+
+def tidy(left: Path) -> str:
+    """The folder of a run that ended early. If its result is in the ledger it is put in its place; otherwise nobody may see it and it goes."""
+    stamp = left.name[1:].removesuffix(".partial")
+    keep = (left / "done").exists() and any(e["trial_id"].endswith(f":{stamp}") for e in entries(value_ledger(), "value"))
+    if keep:
+        (left / "done").rename(left.with_name(stamp))
+        book.settle(left.with_name(stamp))
+    shutil.rmtree(left)
+    return f"{left.name}: " + ("its entry was in the ledger, the folder is in its place now" if keep else "without an entry in the ledger, taken away unread")
+
+
 def cmd_value(args) -> None:
+    """Everything is read, computed and written while no other run can change the ledgers."""
+    with book.alone():
+        for left in unfinished():
+            print(f"a run ended early: {tidy(left)}")
+        valued(args)
+
+
+def valued(args) -> None:
     proof, month = standing(), pd.Period(args.month, "M")
     calendar, (lists, timed) = book.sessions(), counted_lists()
     if not lists:
@@ -364,26 +400,26 @@ def cmd_value(args) -> None:
               "delisting_outcomes_sha256": hash_file(delisting_outcomes.TABLE), "notice_distributions_sha256": hash_file(NOTICES),
               "register_commit": git("log", "-1", "--format=%H", "--", REGISTER).strip(), "register_sha256": hash_file(REPO / REGISTER), "registration_sha256": hash_file(book.DOC),
               "lists": {str(d.date()): {k: one[k] for k in ("sha256", "record_hash")} for d, one in lists.items() if d < last}}
-    out, work = book.BOOK / "value" / stamp, book.BOOK / "value" / f".{stamp}.partial"
-    with book.alone():
-        for left in out.parent.glob(".*.partial"):          # of a run that was killed: it may hold the value of a book
-            shutil.rmtree(left)
-        record(value_ledger(), "begun", stamp, {"reason": reason, "inputs": inputs}, "BEGUN", {"month": str(month)})
-        try:
-            main = one_result(work / "main", folder, lists, calendar, last, months, reason)
-            other = main if timed >= {d for d in lists if d < last} else one_result(
-                work / "with_outside_time_only", folder, {d: one for d, one in lists.items() if d in timed}, calendar, last, months, reason)
-            for one in (main, other):
-                if one["code"] and one["code"] != proof["code"]:
-                    raise Refused("the evaluator loaded other files than in the reproduction of FUND_C33; nothing was stored or shown")
-            finish(main, other, months, month, last, looked, inputs, reason, stamp, out)
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+    work = book.BOOK / "value" / f".{stamp}.partial"
+    record(value_ledger(), "begun", stamp, {"reason": reason, "inputs": inputs}, "BEGUN", {"month": str(month)})
+    work.mkdir(parents=True)
+    try:
+        main = one_result(work / "main", folder, lists, calendar, last, months, reason)
+        other = main if timed >= {d for d in lists if d < last} else one_result(
+            work / "with_outside_time_only", folder, {d: one for d, one in lists.items() if d in timed}, calendar, last, months, reason)
+        for one in (main, other):
+            if one["code"] and one["code"] != proof["code"]:
+                raise Refused("the evaluator loaded other files than in the reproduction of FUND_C33; nothing was stored or shown")
+        shown, entry = finish(main, other, months, month, last, looked, inputs, reason, stamp, work / "done")
+    finally:
+        tidy(work)                             # with an entry the result goes to its place, without one nothing stays
+    print(json.dumps(shown, indent=1, ensure_ascii=False, default=str))
+    print(f"ledger {value_ledger().name}: {entry['trial_id']} {entry['record_hash']}")
 
 
 def finish(main: dict, other: dict, months: pd.PeriodIndex, month: pd.Period, last: pd.Timestamp, looked: dict, inputs: dict, reason: str, stamp: str,
-           out: Path) -> None:
-    """Result file and ledger entries first, then the screen."""
+           out: Path) -> tuple[dict, dict]:
+    """(what is shown, its entry). The files are on the disk before the entry, and the entry before anything is shown."""
     counts = value.worse(main["judged"], other["judged"])
     early = main["judged"]["distance"]["too_early"]
     nav = main["books"]["strategy"]["nav"]
@@ -410,10 +446,9 @@ def finish(main: dict, other: dict, months: pd.PeriodIndex, month: pd.Period, la
     write_new(out / "result.json", shown)
     book.settle(out)
     entry = record(value_ledger(), "value", stamp, {"reason": reason, "inputs": inputs, "result_sha256": hash_file(out / "result.json"),
-                                                    "nav_sha256": hash_file(out / "nav.parquet"), "folder": str(out), "shown": shown},
+                                                    "nav_sha256": hash_file(out / "nav.parquet"), "folder": f"value/{stamp}", "shown": shown},
                    "TOO EARLY" if early else "VALUED", {"month": str(month)})
-    print(json.dumps(shown, indent=1, ensure_ascii=False, default=str))
-    print(f"ledger {value_ledger().name}: {entry['trial_id']} {entry['record_hash']}")
+    return shown, entry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -427,6 +462,10 @@ def main(argv: list[str] | None = None) -> int:
     joint = sub.add_parser("seam")
     joint.add_argument("--panel", type=Path)
     args = parser.parse_args(argv)
+    for number in (signal.SIGTERM, signal.SIGHUP):          # so that an ended run takes its books with it
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
+    if args.command != "value" and (left := unfinished()):
+        print(f"unfinished, or still running: {', '.join(p.name for p in left)}; the next `value` clears it", file=sys.stderr)
     {"value": cmd_value, "reproduce": cmd_reproduce, "seam": cmd_seam}[args.command](args)
     return 0
 
