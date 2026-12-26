@@ -2,7 +2,8 @@
 
 The certified panels write a delisted position off at zero. That is right for a stock the exchange removed and wrong
 for one that was absorbed for shares or taken out for cash. This table only records the difference, each case with the
-sentence of the notice that says it; it changes no panel and no evaluator.
+sentence of the notice that says it; it changes no panel and no evaluator. A cash exit was paid only to holders who
+declared inside the window of the offer; zero for the rest is a lower bound, not a price.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ SCHEMA = "delisting_outcomes/1"
 TABLE = Path(__file__).resolve().parents[4] / "configs/delisting_outcomes.json"
 
 ABSORBED = "absorbed"                 #: every share became ``ratio`` shares of ``acquirer``
-CASH_EXIT = "cash_exit"               #: every holder could sell at ``price`` before or when the listing ended
+CASH_EXIT = "cash_exit"               #: a holder who declared inside the window got ``price``, nobody else did
 CONVERTED = "converted_to_h"          #: a B share became one H share of the same company
 WORTHLESS = "worthless_rule"          #: removed by the exchange, or by own decision without an offer
 UNKNOWN = "unknown"                   #: nobody has read what happened; ``note`` says why
