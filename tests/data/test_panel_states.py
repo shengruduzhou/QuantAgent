@@ -62,6 +62,13 @@ def test_overlapping_spells_are_refused():
         _states("000004.SZ", twice)
 
 
+def test_a_spell_that_starts_before_an_open_one_has_ended_is_refused():
+    open_ended = pd.DataFrame({"symbol": "000004.SZ", "effective_start": [DAYS[1], DAYS[4]],
+                               "effective_end": [pd.NaT, DAYS[6]], "state": ["TRUE", "FALSE"]})
+    with pytest.raises(gb.GoldBridgeError, match="overlap"):
+        _states("000004.SZ", open_ended)
+
+
 def test_a_one_day_suspension_still_covers_its_day():
     halt = pd.DataFrame({"symbol": ["000004.SZ"], "effective_start": [DAYS[2]], "effective_end": [DAYS[2]]})
     masked = gb.build_masks(_rows("000004.SZ"), master=_master("000004.SZ"), suspension=halt)
@@ -75,7 +82,11 @@ def _periods(tmp_path):
         "name_before": ["甲", "*ST甲", "乙"], "name_after": ["*ST甲", "甲退", "丙"]})
     event = {"event": "DELIST_PERIOD", "effective_basis": "body:delist_period_start", "title": "进入退市整理期",
              "announcement_date": DAYS[2], "effective_date": DAYS[3]}
-    pd.DataFrame([{**event, "symbol": "600003.SH", "announcement_id": "1"}]).to_parquet(tmp_path / "events.parquet")
+    pd.DataFrame([{**event, "symbol": "600003.SH", "announcement_id": "1"},
+                  # A notice of a month later does not start the period again; Shenzhen's start is the short name's.
+                  {**event, "symbol": "600003.SH", "announcement_id": "2", "announcement_date": DAYS[2] + pd.Timedelta(days=40),
+                   "effective_date": DAYS[3] + pd.Timedelta(days=40)},
+                  {**event, "symbol": "000005.SZ", "announcement_id": "3"}]).to_parquet(tmp_path / "events.parquet")
     dates = pd.Series({"000005.SZ": DAYS[5], "600003.SH": DAYS[6], "600004.SH": DAYS[7], "000006.SZ": pd.NaT})
     bars = _rows("600004.SH", days=pd.bdate_range("2024-01-01", periods=40))
     return ps.delisting_periods(names, tmp_path / "events.parquet", dates, bars), bars
@@ -83,7 +94,7 @@ def _periods(tmp_path):
 
 def test_a_period_runs_from_the_name_or_the_notice_to_the_delisting(tmp_path):
     periods, _ = _periods(tmp_path)
-    known = ps.announced(periods).set_index("symbol")
+    known = ps.announced(periods).set_index("symbol", verify_integrity=True)
     assert known["effective_start"].to_dict() == {"000005.SZ": DAYS[2], "600003.SH": DAYS[3]}
     assert known["effective_end"].to_dict() == {"000005.SZ": DAYS[5], "600003.SH": DAYS[6]}
 
@@ -124,7 +135,12 @@ def test_an_s_share_is_sealed_at_five_percent_until_its_reform():
     assert _limit("600733.SH", [10.0, 10.5, 10.5], days=before, **kw)[1] == "TRUE"
     assert _limit("600733.SH", [10.0, 10.5, 10.5], days=before)[1] == "FALSE"
     assert _limit("600733.SH", [10.0, 10.5, 10.5], days=after, **kw)[1] == "FALSE"
-    assert _limit("600182.SH", [10.0, 10.5, 10.5], days=pd.bdate_range("2026-07-13", periods=3), **kw)[1] == "TRUE"
+    from_july = pd.bdate_range("2026-07-13", periods=3)
+    assert _limit("600182.SH", [10.0, 10.5, 10.5], days=from_july, **kw)[1] == "TRUE"
+    # ST or not: other ST stocks have a 10 % limit from 2026-07-06 on.
+    st = pd.DataFrame({"symbol": ["600182.SH"], "effective_start": [from_july[0]], "effective_end": [pd.NaT]})
+    assert _limit("600182.SH", [10.0, 10.5, 10.5], days=from_july, st=st, **kw)[1] == "TRUE"
+    assert _limit("600182.SH", [10.0, 10.5, 10.5], days=from_july, st=st)[1] == "FALSE"
     assert not ps.LIMIT_EXCEPTIONS.query("symbol == '600182.SH' and effective_start == '2026-07-06'")["verified"].any()
 
 
