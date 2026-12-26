@@ -175,13 +175,15 @@ def test_an_open_condition_says_who_goes_on_and_when_it_will_be_known(quant_ui_s
 @pytest.mark.parametrize("refusals", [None, []])
 def test_what_the_register_knows_to_fail_is_not_unknown_and_not_met(quant_ui_settings, refusals) -> None:
     """The page called S4 "unknown" and said further down that it cannot be computed."""
-    register = quant_ui_settings.project_root / "configs/register.json"
-    register.parent.mkdir(parents=True, exist_ok=True)
-    register.write_text((ROOT / "configs/register.json").read_text(encoding="utf-8"), encoding="utf-8")
+    register = json.loads((ROOT / "configs/register.json").read_text(encoding="utf-8"))
+    register["deviations"] = [{"id": "D-F9", "title": "还缺盈利能力数据", "note": "", "blocks": "s4_ready"}]
+    path = quant_ui_settings.project_root / "configs/register.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(register, ensure_ascii=False), encoding="utf-8")
     _registry(quant_ui_settings)
     _health(quant_ui_settings, first_read_refusals=refusals)
     rows = {row["id"]: row for row in GovernanceService(quant_ui_settings).status(NOW)["blindTest"]["firstRead"]["conditions"]}
-    assert rows["s4_ready"]["state"] == "unmet" and rows["s4_ready"]["value"].endswith("还缺盈利能力数据（D-F9）")
+    assert (rows["s4_ready"]["state"], rows["s4_ready"]["value"]) == ("unmet", "还缺盈利能力数据（D-F9）")
 
 
 def test_the_registry_says_what_it_does_not_hold_yet(quant_ui_settings) -> None:

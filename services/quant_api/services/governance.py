@@ -68,7 +68,7 @@ CONDITIONS: tuple[Condition, ...] = (
     Condition("s4_current", "第四个候选策略在最近一次运行之后算过一遍", ((r"^S4 was not replayed", "还没有算"),),
               AGENTS, "揭盲之前，在最近一次运行之后重算一遍，约 4 分钟。"),
     Condition("s4_ready", "第四个候选策略可以算出来", ((r"^S4 cannot be replayed", "还不能"),),
-              AGENTS, "按冻结时的定义补上 2026 年半年报和三季报的盈利能力数据。补不上时，要由你在看到任何业绩之前决定。"),
+              AGENTS, "把盈利能力数据续到最近一个打分日，并核对有没有更正（约 80 分钟），再重算一遍。做不到时，要由你在看到任何业绩之前决定。"),
     Condition("s4_delisting", "计算第四个候选策略时排除了退市整理期的股票", ((r"^the replay of S4 does not exclude", "还没有排除"),),
               AGENTS, "用已经带上这条规则的程序重算一遍。"),
     Condition("frozen", "冻结的预测文件没有被改动", ((r"^frozen predictions missing or changed", "文件缺失，或者被改动过"),),

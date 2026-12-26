@@ -130,9 +130,8 @@
     },
     {
       "id": "D-F9",
-      "title": "第四个候选策略目前算不出来：旧代码失效，还缺盈利能力数据",
-      "note": "2026-12-25 发现。它在窗口内还没有任何结果。",
-      "blocks": "s4_ready"
+      "title": "第四个候选策略一度算不出来：旧代码失效，还缺盈利能力数据",
+      "note": "2026-12-25 发现，次日修好。它在窗口内还没有任何结果。"
     }
   ],
   "questions": [
@@ -230,6 +229,14 @@
       "status": "passed",
       "result": "换一个人重新核对，120 个日期全部正确。2016-01-04 到 2026-07-24 的状态已知。用到盲测之前要先经你同意。",
       "registration": "docs/research/preregistrations/ENG_ST35_preregistration.md"
+    },
+    {
+      "id": "ENG_S4Q35",
+      "kind": "engineering",
+      "question": "第四个候选策略要用的盈利能力数据，能不能用公开来源续到今天？",
+      "status": "passed",
+      "result": "第一次没有达到标准。修订一次规则、换一批样本后全部通过，数据续到 2026-12-24。首次读取盲测结果之前还要再续一次。",
+      "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md"
     },
     {
       "id": "ENG_EOD4",
