@@ -44,6 +44,7 @@ MONTH, YEAR, THREE_YEARS = 20, 250, 750          # sessions
 AROUND = (-2, -1, 0, 1)                          # sessions of the return of an announcement; 0 is the first on or after the day it was published
 NEAR, EARLIER = (-1, 0, 1), tuple(range(-29, -9))       # those of its turnover, and the month that ends two weeks before
 ONE_YEAR = (0, 1, 2, 3)
+SPLITS_KNOWN = np.datetime64("2011-12-31")       # the end of the first quarter after which every bonus share is in the panels: they begin with 2012
 PEERS = 5                                        # stocks with a value that an industry must have
 
 
@@ -71,6 +72,7 @@ ITEMS: dict[str, Item] = {
     "market_leverage": Item("(TA_0 - EQ_0) / ME", (0,), "HQZ B.2.2.4"),
     # profitability
     "roe_q": Item("NI_0 / EQ_1", (0,), "HQZ B.2.1.1"),
+    "roe_ttm": Item("NI_TTM / EQ_4", ONE_YEAR, "GHZ roe"),
     "roa_q": Item("NI_0 / TA_1", (0,), "HQZ B.2.1.3"),
     "profit_to_liabilities": Item("NI_0 / (TA_0 - EQ_0)", (0,), "LWZ 9"),
     "margin_ttm": Item("NI_TTM / Rev_TTM", ONE_YEAR, "HQZ B.2.1.7"),
@@ -78,7 +80,7 @@ ITEMS: dict[str, Item] = {
     "asset_turnover_ttm": Item("Rev_TTM / TA_4", ONE_YEAR, "HQZ B.2.1.9"),
     "asset_turnover_q": Item("Rev_0 / TA_1", (0,), "HQZ B.2.1.10"),
     # growth and surprise
-    "sue": Item("(E_0 - E_4) / std(E_k - E_(k+4), k = 0..7), at least 6; E_k = NI_k / shares at the end of quarter k, adjusted for bonus shares since", (), "HQZ B.2.1.5", "A shares only"),
+    "sue": Item("(E_0 - E_4) / std(E_k - E_(k+4), k = 0..7), at least 6; E_k = NI_k / shares at the end of quarter k, adjusted for bonus shares since; no quarter that ended before 2011-12-31", (), "HQZ B.2.1.5", "A shares only"),
     "sur": Item("the same of Rev_k", (), "HQZ B.2.1.6", "A shares only"),
     "roe_change_4q": Item("NI_0/EQ_1 - NI_4/EQ_5", (0, 4), "HQZ B.2.1.2"),
     "roa_change_4q": Item("NI_0/TA_1 - NI_4/TA_5", (0, 4), "HQZ B.2.1.4"),
@@ -118,7 +120,7 @@ ITEMS: dict[str, Item] = {
     "industry_concentration_q": Item("the same of Rev_0", (), "LWZ 33"),
     "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine, another alcoholic drink or gambling, else 0", (), "GHZ sin", "tobacco too; Shenwan has no class of it"),
     # announcement
-    "announcement_return": Item("sum over the sessions -2..+1 around the publication of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
+    "announcement_return": Item("sum over the sessions -2..+1 around the publication, those with a trade, at least 3, of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
     "announcement_turnover": Item("mean turnover of the sessions -1..+1 over that of the sessions with a trade among -29..-10, at least 15, less 1", (), "GHZ aeavol", "shares traded, not divided by the shares listed"),
     "days_since_report": Item("calendar days since the newest report was published", (), "daily_v4"),
 }
@@ -176,7 +178,8 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, 
 
 
 def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, period: np.ndarray, day: np.ndarray) -> np.ndarray:
-    """Shares at the end of a quarter as known on ``day``, over the product of (1 + bonus shares) up to that end: comparable between the quarters of a company."""
+    """Shares at the end of a quarter as known on ``day``, over the product of (1 + bonus shares) up to that end: comparable between the quarters of a company.
+    Missing for a quarter that ended before ``SPLITS_KNOWN``."""
     order = {s: n for n, s in enumerate(np.unique(np.concatenate([symbol, shares["symbol"], splits["symbol"]]).astype(str)))}
 
     def key(of: pd.Series, when: np.ndarray) -> np.ndarray:
@@ -193,7 +196,7 @@ def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, 
     splits = splits.sort_values(["symbol", "trade_date"])
     given = np.concatenate([[0.0], np.cumsum(np.log1p(splits["ca_share_ratio"].to_numpy(dtype=float)))])
     before = np.searchsorted(key(splits["symbol"], splits["trade_date"]), np.stack([wanted, wanted // 10 ** 6 * 10 ** 6 - 10 ** 5]), side="right")
-    return count / np.exp(given[before[0]] - given[before[1]])
+    return np.where(period >= SPLITS_KNOWN, count / np.exp(given[before[0]] - given[before[1]]), np.nan)
 
 
 def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
@@ -254,7 +257,7 @@ def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame,
             "debt": liabilities[:, 0], "revenue_q": rev[:, 0], "cash_flow_q": cfo[:, 0], "assets": ta[:, 0], "revenue_change": rev[:, 0] - rev[:, 1],
             "profit_change": ni[:, 0] - ni[:, 4],
             **dict(zip(YEARLY_GROWTH, growth.T)),
-            "roe_q": roe[:, 0], "roa_q": roa[:, 0], "profit_to_liabilities": ni[:, 0] / owed[:, 0], "margin_ttm": year["ni"] / _positive(year["rev"]),
+            "roe_q": roe[:, 0], "roe_ttm": year["ni"] / eq[:, 4], "roa_q": roa[:, 0], "profit_to_liabilities": ni[:, 0] / owed[:, 0], "margin_ttm": year["ni"] / _positive(year["rev"]),
             "margin_q": margin[:, 0], "asset_turnover_ttm": year["rev"] / ta[:, 4], "asset_turnover_q": turns[:, 0],
             "sue": surprise(ni), "sur": surprise(rev), "roe_change_4q": roe[:, 0] - roe[:, 4], "roa_change_4q": roa[:, 0] - roa[:, 4],
             "revenue_growth_q": _positive(rev[:, 0]) / _positive(rev[:, 4]) - 1, "revenue_growth_1q": _positive(rev[:, 0]) / _positive(rev[:, 1]) - 1,
@@ -433,7 +436,8 @@ class Daily:
 
         with np.errstate(divide="ignore", invalid="ignore"):
             if returns:
-                x = np.where(around(p.traded, AROUND).sum(axis=1) >= 3, around(self._returns(), AROUND).sum(axis=1), np.nan)
+                there = around(p.traded, AROUND)
+                x = np.where(there.sum(axis=1) >= 3, np.where(there, around(self._returns(), AROUND), 0).sum(axis=1), np.nan)
             else:
                 there = around(p.traded, EARLIER)
                 base = np.where(there, around(p.turnover, EARLIER), 0).sum(axis=1) / there.sum(axis=1)
