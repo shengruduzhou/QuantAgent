@@ -35,6 +35,7 @@ DIGITS = 1e-5
 LONG = 60                                        # sessions of the label that the first round does not have
 #: a missing value counts as the mean of the eligible stocks
 STYLES = {"volatility": "ts_std(ret1, 60)", "turnover": "ts_mean(turnover, 20)", "momentum": "delay(close, 20) / delay(close, 250)"}
+RISE = {"rise of 20 days": "close / delay(close, 20)"}                    # not limited, only reported
 STYLE_SLACK = 0.05                               # chosen by tracking errors alone (ALPHA_C34 section 6)
 #: the scores of the first round must come out again: a rank is 1 / 5,000, so the first limit means the same order
 SAME, SAME_SHARE, SAME_AT_MOST = 1e-5, 0.999, 0.01
@@ -202,22 +203,27 @@ def year_scores(store: WithItems, year: int, accepted: Sequence[str], first: dic
     return {"main": out["second"], "flags": out["flags"]}, control
 
 
-def styles(store: Store, device: str = "cuda") -> dict[str, np.ndarray]:
-    """The values the style limit looks at, on the sessions of the test years, each known on the evening of its session."""
+def styles(store: Store, device: str = "cuda", of: Mapping[str, str] = STYLES) -> dict[str, np.ndarray]:
+    """The values the style limit (or a report on a list) looks at, on the sessions of the test years, each known on the evening of its session."""
     first, last = store.windows[TEST_YEARS[0]].test[0], store.windows[TEST_YEARS[-1]].test[1]
     engine = Store.engine(store, first, last, 1, device, ("ret1", "turnover", "close"))
-    return {name: engine.signals(parse(text)).cpu().numpy() for name, text in STYLES.items()}
+    return {name: engine.signals(parse(text)).cpu().numpy() for name, text in of.items()}
 
 
-def largest_tilts(store: Store, book: Mapping[int, np.ndarray], values: Mapping[str, np.ndarray]) -> dict[str, float]:
-    """For each style the largest distance, over the days, between the mean percentile of the list and that of the eligible stocks."""
-    first, out = store.windows[TEST_YEARS[0]].test[0], dict.fromkeys(values, 0.0)
+def tilts(store: Store, book: Mapping[int, np.ndarray], values: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """For each style and day of the list its mean percentile less that of the eligible stocks."""
+    first, out = store.windows[TEST_YEARS[0]].test[0], {name: [] for name in values}
     for t, at in book.items():
         there = eligible(store, t)
         for name, x in values.items():
-            out[name] = max(out[name], abs(float(centred_percentile(x[there, t - first])[np.isin(there, at)].mean())))
-    return out
+            out[name].append(float(centred_percentile(x[there, t - first])[np.isin(there, at)].mean()))
+    return {name: np.array(found) for name, found in out.items()}
 
 
-__all__ = ["DESIGNS", "Design", "FLAGS", "INPUTS", "ITEMS", "LONG", "SMALLEST", "STYLES", "STYLE_SLACK", "WithItems", "add_items", "add_long_label", "coverage", "differences", "largest_tilts", "long_labels",
-           "quarters", "styles", "valued", "year_scores"]
+def largest_tilts(store: Store, book: Mapping[int, np.ndarray], values: Mapping[str, np.ndarray]) -> dict[str, float]:
+    """The largest of them on any day, whatever its sign."""
+    return {name: float(np.abs(found).max()) for name, found in tilts(store, book, values).items()}
+
+
+__all__ = ["DESIGNS", "Design", "FLAGS", "INPUTS", "ITEMS", "LONG", "RISE", "SMALLEST", "STYLES", "STYLE_SLACK", "WithItems", "add_items", "add_long_label", "coverage", "differences", "largest_tilts", "long_labels",
+           "quarters", "styles", "tilts", "valued", "year_scores"]

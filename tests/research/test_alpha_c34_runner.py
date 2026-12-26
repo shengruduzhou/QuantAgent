@@ -5,6 +5,8 @@ The order of the ledger, the seals and the corrections are the first round's own
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,6 +49,7 @@ class Bench:
     def __init__(self, tmp_path, monkeypatch, capfd):
         self.tmp, self.out, self.first, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "first", tmp_path / "ledger.jsonl", capfd
         self.real, self.extra, self.fails, self.calls, self.rules, self.days = False, 20.0, "", [], "as it is", len(DAYS)
+        self.unlike, self.other_price = [], 0
         monkeypatch.setattr(runner.first, "LEDGER", self.path)
         monkeypatch.setattr(runner, "DOC", tmp_path / "text.md")
         monkeypatch.setattr(runner, "FIRST", self.first)
@@ -59,6 +62,8 @@ class Bench:
         monkeypatch.setattr(runner.company, "READING_SHA256", runner.hash_file(self.reading))
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"first round": study.pins, "company items": self.items})
         monkeypatch.setattr(runner.second, "valued", lambda store, phase: DAYS)
+        self.not_final = runner.Study.not_final
+        monkeypatch.setattr(runner.Study, "not_final", lambda study: self.unlike)
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner.first, "current_git_hash", lambda: "abc")
         run = runner.first.subprocess.run
@@ -93,7 +98,7 @@ class Bench:
         return self
 
     def nav(self, who, phase, bps, extra):
-        extra -= 6 if who == "flags" else 0
+        extra = 10 if who == "first" else extra - 6 * (who == "flags")
         market, own = np.random.default_rng(1).normal(0.0004, 0.01, len(DAYS)), np.random.default_rng(phase + int(extra))
         gain = 0 if who == runner.EVERYONE else extra / 25_200 + own.normal(0, 0.003, len(DAYS)) - (bps - 8) * 1e-5
         return pd.Series((1e9 if who == runner.EVERYONE else 3e7) * np.exp(np.cumsum(market + gain)), DAYS)
@@ -110,11 +115,13 @@ class Bench:
             (folder / "log.txt").write_text(LOG)
             return 1
         if name == "lists":
-            for name in (*(f"main_{phase}" for phase in runner.first.PHASES), "flags_0"):
+            for name in (*(f"main_{phase}" for phase in runner.first.PHASES), "flags_0", "first_0"):
                 runner.keep(self.out / f"sealed/lists/{name}.parquet", lambda p, n=name: pd.DataFrame({"symbol": [n]}).to_parquet(p))
             runner.keep_json(self.out / "sealed/lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
         if what == "book":
-            self.nav(*runner.BOOKS[name], extra=self.extra).iloc[:self.days].rename("nav").to_frame().to_parquet(folder / "nav.parquet")
+            nav = self.nav(*runner.BOOKS[name], extra=self.extra)
+            nav.iloc[700] += self.other_price * (name == "first_0_8")
+            nav.iloc[:self.days].rename("nav").to_frame().to_parquet(folder / "nav.parquet")
             runner.keep_json(folder / "result.json", {"turnover": 0.1})
         return 0
 
@@ -144,7 +151,7 @@ def test_what_is_run_follows_from_the_verdict_in_the_ledger(bench, verdict, hori
     bench("run")
     assert (bench.study().design.horizons, bench.study().design.styles) == (horizons, styles)
     assert bench.calls[:9] == ["store", *(f"year_{y}" for y in range(2019, 2026)), "lists"] and sorted(bench.calls[9:]) == sorted(runner.BOOKS)
-    assert set(runner.BOOKS) == {"main_0_8", "main_0_15", "main_1_8", "main_2_8", "main_3_8", "main_4_8", "flags_0_8"}
+    assert set(runner.BOOKS) == {"main_0_8", "main_0_15", "main_1_8", "main_2_8", "main_3_8", "main_4_8", "flags_0_8", "first_0_8"}
     said = bench.new()[-1]
     assert [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.new()] == [("rules", 0), ("start", 2), ("books", 0), ("verdict", 0)]
     result = said["metrics"]
@@ -271,6 +278,110 @@ def test_an_own_book_of_other_days_stops_before_the_verdict(bench) -> None:
     assert [r["trials"] for r in bench.new()] == [0, 2, 0]                                 # rules, start, books: no verdict
 
 
+def test_an_evaluator_that_prices_the_first_list_otherwise_stops_the_run_before_the_verdict(bench) -> None:
+    bench.first_round(real=True)
+    bench("pin")
+    bench.write_text()
+    bench.other_price = 1e-7                                     # of thirty million
+    with pytest.raises(ValueError, match=rf"another net value on 1 of {len(DAYS)} days"):
+        bench("run")
+    assert [r["trials"] for r in bench.new()] == [0, 2, 0]
+
+
+def test_text_and_program_are_those_of_the_commit_named_before_the_verdict(bench, monkeypatch, capfd) -> None:
+    repo, original = bench.tmp / "repo", bench.not_final
+    doc, named, code = repo / "docs/text.md", repo / runner.NAMED, repo / "src/quantagent/x.py"
+    text = lambda rule="r", fix="", status="草案": f"# T\n{status}\n" + "".join(f"\n## {n}. t\n\n{rule}\n" for n in range(1, 11)) + f"\n## 11. i\n\n{fix}\n\n## 12. h\n"  # noqa: E731
+
+    def git(*command, day="2026-12-26T21:00:00+09:00"):
+        env = {**os.environ, "GIT_COMMITTER_DATE": day, "GIT_AUTHOR_DATE": day}
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *command], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(path, content, **when):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        git("add", "-A")
+        git("commit", "-qm", "c", **when)
+        return git("rev-parse", "HEAD")
+
+    repo.mkdir()
+    git("init", "-q")
+    commit(code, "x = 1\n")
+    final = commit(doc, text())
+    monkeypatch.setattr(runner, "REPO", repo)
+    monkeypatch.setattr(runner, "DOC", doc)
+    monkeypatch.setattr(runner, "PROGRAM", ("src",))
+    verdict = {"recorded_at": "2026-12-27T00:00:00+00:00"}
+    study = SimpleNamespace(of_the_first=lambda kind: verdict)
+    commit(named, "nothing\n")
+    assert "names 0 final commits" in original(study)[0]
+    commit(named, f"- ALPHA_C34 定稿提交：`{final}`（说明）\n")
+    assert original(study) == []
+    commit(repo / "src/readme.txt", "other")
+    commit(doc, text(fix="| first round | 1 |", status="REGISTERED"))
+    assert original(study) == []                                 # the status and section 11 are filled in later
+    commit(doc, text(rule="another"))
+    assert len(original(study)) == 10
+    commit(doc, text())
+    commit(code, "x = 2\n")
+    assert original(study) == ["src/quantagent/x.py is not that of the final commit, and section 11 does not say why"]
+    commit(doc, text(fix="- 更正 `src/quantagent/x.py`："))
+    assert len(original(study)) == 1
+    commit(doc, text(fix="- 更正 `src/quantagent/x.py`：除以零"))
+    assert original(study) == []
+    verdict["recorded_at"] = "2026-12-26T12:00:00+00:00"         # the same second as the commit
+    assert "not older than" in original(study)[0]
+    late = commit(doc, text(rule="chosen after"), day="2026-12-27T10:00:00+09:00")
+    verdict["recorded_at"] = "2026-12-27T00:00:00+00:00"
+    commit(named, f"ALPHA_C34 定稿提交：`{late}`\n")
+    assert "not older than" in original(study)[0]
+    commit(named, f"ALPHA_C34 定稿提交：`{late}`\nALPHA_C34 定稿提交：`{final}`\n")
+    assert "names 2 final commits" in original(study)[0]
+    commit(named, f"ALPHA_C34 定稿提交：`{'a' * 40}`\n")
+    assert "not part of this history" in original(study)[0]
+
+
+def test_nothing_is_pinned_or_run_when_the_text_is_not_the_final_one(bench, capfd) -> None:
+    bench.first_round(real=True)
+    bench.unlike = ["section 6 is not that of the final commit"]
+    with pytest.raises(runner.guard.Refused):
+        bench("pin")
+    assert not runner.PINS.exists()
+    bench.unlike = []
+    bench("pin")
+    bench.write_text()
+    bench.unlike = ["section 6 is not that of the final commit"]
+    with pytest.raises(runner.guard.Refused):
+        bench("run")
+    assert bench.new() == [] and capfd.readouterr().out.count("section 6 is not that of the final commit") == 2
+
+
+@pytest.mark.parametrize("other", [0.0, 1e-7])
+def test_the_control_is_made_twice_and_compared_to_the_last_bit(bench, monkeypatch, capfd, other) -> None:
+    bench.first_round()
+    bench("pin")
+    made = []
+
+    def scores(training, texts):
+        made.append(tuple(texts))
+        return {"main": np.ones((4, 3)) + other * (len(made) == 6), "ridge": np.zeros((4, 3))}
+
+    monkeypatch.setattr(runner, "Training", lambda store, year, device: year)
+    monkeypatch.setattr(runner, "scores", scores)
+    monkeypatch.setattr(runner.Study, "make_store", lambda study: None)
+    monkeypatch.setattr(runner.guard, "sealed", lambda command, folder: bench.study(name=command[4], made_from=Path(command[command.index("--made-from") + 1])).step())
+    with pytest.raises(SystemExit) as stop:
+        bench("twice")
+    said = capfd.readouterr().out
+    assert stop.value.code == (5 if other else 0) and made == [("main",), ("main", "second")] * 7
+    assert ("2021 main: 12 of 12 cells differ, at most by 1e-07" in said) == bool(other) and said.count(" 0 of 12 ") == 14 - bool(other)
+    with pytest.raises(runner.guard.Refused):
+        bench("twice")                                           # a folder with results
+    bench.real = True
+    with pytest.raises(runner.guard.Refused):
+        bench.study(command="twice", out=bench.tmp / "new").twice()
+
+
 def test_a_rehearsal_shows_no_mean_of_a_real_return(bench) -> None:
     """The books of a rehearsal earn 25 a year here; with every day turned at random nothing of it is left, only its spread."""
     bench.extra = 25.0
@@ -303,7 +414,8 @@ def test_the_lists_of_the_first_round_come_out_again_or_nothing_goes_on(bench, m
     shape = (4, 9)
     monkeypatch.setattr(runner, "ProcessPoolExecutor", Pool)
     monkeypatch.setattr(runner.books, "betas", lambda store, device: np.ones(shape))
-    monkeypatch.setattr(runner.second, "styles", lambda store, device: {"volatility": np.zeros(shape)})
+    monkeypatch.setattr(runner.second, "styles", lambda store, device, of=None: {name: np.zeros(shape) for name in of or ["volatility"]})
+    monkeypatch.setattr(runner.second, "tilts", lambda store, book, values: {name: np.array([0.1, 0.3]) for name in values})
     monkeypatch.setattr(runner.books, "signal_days", lambda store, phase: [phase])
     monkeypatch.setattr(runner.books, "shape", lambda store, book: {})
     monkeypatch.setattr(runner.books, "as_rows", lambda store, book: pd.DataFrame({"trade_date": days[list(book)], "stock": [int(v[0]) for v in book.values()]}))
@@ -326,7 +438,8 @@ def test_the_lists_of_the_first_round_come_out_again_or_nothing_goes_on(bench, m
     write(0)
     pinned().make_lists()
     assert given[-7] == {} and all(how["slack"] == runner.second.STYLE_SLACK and set(how["tilts"]) == {"volatility"} for how in given[-6:])     # the control has no limit
-    assert len(list((bench.out / "sealed/lists").glob("*.parquet"))) == 6
+    assert len(list((bench.out / "sealed/lists").glob("*.parquet"))) == 7
+    assert runner.read_json(bench.out / "sealed/lists/shapes.json")["main_3"] == {"mean tilt, rise of 20 days": pytest.approx(0.2), "largest tilt": tilts}
     tilts["volatility"] = runner.second.STYLE_SLACK + 0.001
     with pytest.raises(ValueError, match="outside the limit"):
         pinned().make_lists()

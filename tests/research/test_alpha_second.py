@@ -279,6 +279,8 @@ def test_every_list_keeps_the_limit_on_the_styles(store) -> None:  # noqa: F811
     kept = books.lists(store, score, beta, days, names=60, tilts=values, slack=0.10)
     assert min(second.largest_tilts(store, free, values).values()) > 0.15
     tilts = second.largest_tilts(store, kept, values)
+    daily = second.tilts(store, kept, values)
+    assert all(len(daily[name]) == len(kept) and np.abs(daily[name]).max() == tilts[name] for name in tilts)
     assert 0.09 < max(tilts.values()) <= 0.10 + 1e-9
     for t, at in kept.items():                                   # counted again by hand, for one of them
         there = books.eligible(store, t)
