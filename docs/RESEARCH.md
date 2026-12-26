@@ -72,6 +72,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
   演练：加 `--rehearsal SEED --ledger FILE`（人造标签、随机名单，不进真实台账）。
 - [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：**草案，未登记**，写于第一轮的裁决之前；裁决为“有效”或“无法判定”时才运行，设计由裁决决定。
   Runner：`scripts/alpha_c34.py {pin | check | run} --out DIR`。
+- [ALPHA_C37](research/preregistrations/ALPHA_C37_preregistration.md)（混合多因子模型：公开文献的指标、公司财报、资金与持有人、自己的因子）：**草案，未登记**，设计写于第一轮的裁决之前；无论前几轮的裁决如何都运行。还没有程序。它取代 ALPHA_C36。
+- [ALPHA_C38](research/preregistrations/ALPHA_C38_preregistration.md)（从日线与小时线的序列里直接学出来的短周期因子，与 ALPHA_C37 各占一半；这一族的最后一轮）：**草案，未登记**，写于第一轮裁决之前；前几轮的裁决如何都运行。
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（因子风险模型）：**结束**。C1、C2 均 **REJECTED**
   （结果在预注册 §12、§1 与台账）；C3 已撤回、从未运行。再次尝试须新预注册，并用未见过的证据。
 - [ENG_RISK30](research/preregistrations/ENG_RISK30_preregistration.md)：回撤阶梯 +
@@ -82,3 +84,19 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 - ENG_ST30（公告重建沪/北 ST 登记）：2026-11-24 执行；DEV 全过、HOLDOUT M5b 0.924 未过 ⇒ 沪/北十年历史保持 BLOCKED_BY_DATA（见 DATA.md 与预注册文件）。
 - [ENG_ST31](research/preregistrations/ENG_ST31_preregistration.md)（前向锚定沪/北 ST 登记）：2026-11-25 一次验证通过
   （深市 V1–V5 全过，19/19 变更同日）⇒ 沪/北 2026-07-27 起发布；每日深市监控失守即撤下。
+
+## 5. 文献调查 / What published research supports（2026-12-27）
+
+项目所有者要求以学术文献与独立研究为基础。七个领域各由一名读者打开原文，得到 95 个候选、229 处引文；两名核对者全部重新打开：200 处属实，29 处改正或无法核对。
+结论只用来写设计（ALPHA_C37：公开目录里算得出的全部进入），**不按文献里的业绩挑指标**。
+
+- **多数公开指标在 A 股站不住。** 469 个里 83% 不成立（[Li、Liu、Liu、Wei 2024](https://ideas.repec.org/a/inm/ormnsc/v70y2024i8p5066-5090.html)）；最大的 70% 股票里，454 个策略有 38 个 t > 2.85，按 CH-4 因子调整并计多重检验后一个不剩（[Hou、Qiao、Zhang 2024](https://eng.pbcsf.tsinghua.edu.cn/dfiles/wp6.pdf)）。
+- **几份研究都支持的**：低而稳定的换手、低异常换手（[Liu、Stambaugh、Yuan](https://faculty.wharton.upenn.edu/wp-content/uploads/2018/03/Size-and-Value-in-China.pdf)，[Hanauer 等 2024](https://pure.eur.nl/ws/files/193410731/1-s2.0-S105752192300491X-main.pdf)）；季度盈利的消息（ROE 之变、标准化意外、公告前后的收益）；短期反转；低波动，证据较混杂。
+  **多半不成立的**：价格动量、账面市值比、资产增长、应计、小市值。
+- **几乎全是多空、成本前的数字。** 454 个策略里只有 2 个的多头一侧有显著的原始收益；没有一份研究说明哪一个指标只做多、扣成本后每年能多 10 个百分点。例如反转：多空每月 1.72%，只买输家的一半扣 10 个基点成本后每年只多 2.8 个百分点，30 个基点时 1.3，计入试过的 72 种写法后不显著（[Fang、Wang 2026](https://zenodo.org/records/20520536/files/Fang_Wang_Short_Term_Reversal_Chinese_A_Shares_2026.pdf)，未经评审）。
+- **模型**：最大的 70% 股票、只做多、市值加权、成本前，2012 年至 2020 年中，小型前馈网络每月 2.60%，LASSO 2.03%，梯度树 1.62%，等权 1.10%（[Leippold、Wang、Zhou 2022](https://ideas.repec.org/a/eee/jfinec/v145y2022i2p64-82.html)）；同口径没有扣过成本。
+  次序不稳：[Qlib 基准](https://raw.githubusercontent.com/microsoft/qlib/main/examples/benchmarks/README.md)里前馈网络在沪深 300 上好于线性模型，在中证 500 上不如线性模型与 LightGBM。把几种不同的模型等权平均，比挑一个稳（[Kalsbach 等](https://mediatum.ub.tum.de/doc/1702048/document.pdf)，非中国）。没有研究说明换一个模型就能每年多 10 个百分点。
+- **日内数据**多半告诉人什么不该拿。扣成本、只做多、每周调仓的证据只找到[一份](https://www.htsec.com/jfimg/colimg/upload/20230522/1741684713966765.pdf)（券商自报，2017 年至 2023 年 3 月每年约 18–20 个百分点，最后一季约为零），所以它是最后一轮的题目（ROADMAP P1-10）。
+- **资金、情绪、政策**：融资买入没有预测力；深市公司接待投资者异常增多，多头一侧每月约 0.23–0.29%，成本前（[So、Wang、Zhang 2024](https://jfqa.org/wp-content/uploads/2024/08/24456_SWZ_Investor_Corporate_Visits.pdf)）；没有找到研究说明国务院或新闻联播的文字能预测行业收益；新闻里的信号约两天就衰减。
+- **成本与真实业绩**：每日单边换手 0.10 一年约 24 倍，成本约 6 个百分点，计入冲击 8–10。公募指数增强 2024 年多 0.8–5 个百分点，2026 年至 7 月约 1.6（[海通](https://finance.sina.com.cn/stock/stockzmt/2025-01-10/doc-ineemsei6522422.shtml)，[界面新闻](https://www.jiemian.com/article/14852974.html)）；
+  私募中证 500 增强从 2020 年的约 25 降到 2024 年的约 7，只含幸存者。读者据此估计每年 3–8 个百分点，统计审计后本项目按 0–6、中心约 3 来计划；10 个百分点是上尾结果。
