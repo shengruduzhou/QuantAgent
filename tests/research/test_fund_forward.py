@@ -384,6 +384,23 @@ def test_an_answer_without_what_is_stored_is_not_believed(cninfo, capsys):
     cninfo.read()
 
 
+def test_a_document_that_cninfo_replaced_or_withdrew(cninfo):
+    """Replaced on the same day: accepted and named, and the old reading stays. Gone: only when a person says so."""
+    cninfo.rows = {"semiannual": [STORED | {"announcementId": "9"}, NEW]}
+    cninfo.read()
+    tables = app.statement_root(NEXT) / "tables"
+    notes = json.loads((tables / "manifest.json").read_text())
+    assert [x.split()[0] for x in notes["replaced_or_withdrawn_by_cninfo"]] == ["1"]
+    assert pd.read_parquet(tables / "first_reported_values.parquet")["net_profit_parent"].tolist() == [5.0, 7.0]
+    assert pd.read_parquet(tables / "periodic_reports.parquet")["announcementId"].astype(str).tolist() == ["1", "2"]
+    shutil.rmtree(tables.parent)
+    cninfo.rows = {"semiannual": [NEW]}
+    with pytest.raises(SystemExit):
+        cninfo.read()
+    app.step(app.statement_root(NEXT), "tables", app.fetch_statements(NEXT, app.statement_root(NEXT), listing(), 1, ("1",)))
+    assert json.loads((tables / "manifest.json").read_text())["withdrawn_according_to_a_person"] == ["1"]
+
+
 def test_an_incomplete_window_of_an_earlier_try_is_asked_again(cninfo):
     raw = app.statement_root(NEXT) / "_raw/announcements"
     raw.mkdir(parents=True)

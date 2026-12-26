@@ -374,9 +374,14 @@ def incomplete_windows(raw: Path) -> list[Path]:
     return [p for p in sorted(raw.glob("*.json.gz")) if not fundamentals_build.read_gz(p)["complete"]]
 
 
-def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame:
-    """Every periodic report cninfo lists for the window. What is ``stored`` for these days must be among them:
-    a wrong "nothing found" would otherwise pass for a month without reports."""
+def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp, withdrawn: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
+    """(every periodic report cninfo lists for the window, stored ones it has replaced or withdrawn).
+
+    What is ``stored`` for these days must come back: a wrong "nothing found" would otherwise pass for a month
+    without reports. cninfo does replace a document by another number on the same day (2 of 5,684 within four days of
+    December 2026); that counts as coming back, and our reading stays that of the first document. One that is gone
+    altogether stops the step until a person has looked and named it (``withdrawn``).
+    """
     raw, source = root / "_raw/announcements", CountedDisclosures()
     for path in incomplete_windows(raw):                     # of an earlier try; a file that exists is not asked for again
         path.unlink()
@@ -393,12 +398,17 @@ def announced(root: Path, stored: pd.DataFrame, start: pd.Timestamp, end: pd.Tim
         found = stored.iloc[:0]
     days = pd.to_datetime(stored["ann_date"])
     due = stored[stored["category"].isin(PERIODIC) & (days >= start) & (days <= end)]
-    if len(lost := due[~due["announcementId"].astype(str).isin(found["announcementId"])]):
+    lost, same = due[~due["announcementId"].astype(str).isin(found["announcementId"])], ["secCode", "category", "ann_date"]
+    gone = [f"{r.announcementId} {r.secCode} {r.title}" for r in lost.itertuples()]
+    listed = pd.MultiIndex.from_frame(found[same].astype(str))
+    lost = lost[~pd.MultiIndex.from_frame(lost[same].astype(str)).isin(listed) & ~lost["announcementId"].astype(str).isin(withdrawn)]
+    if len(lost):
         for path in raw.glob("*.json.gz"):                   # the answer is not to be trusted: ask again next time
             path.unlink()
         raise Refused(f"cninfo no longer lists {len(lost)} of the {len(due)} stored announcements of {start.date()}..{end.date()}: "
-                      + "; ".join(f"{r.announcementId} {r.secCode} {r.title}" for r in lost.head(10).itertuples()))
-    return found
+                      + "; ".join(f"{r.announcementId} {r.secCode} {r.title}" for r in lost.head(10).itertuples())
+                      + ". Run this again; if cninfo's own page does not show them either, name them with --withdrawn")
+    return found, gone
 
 
 class Download(argparse.Namespace):
@@ -409,14 +419,14 @@ class Download(argparse.Namespace):
         return pause_from()
 
 
-def fetch_statements(signal: pd.Timestamp, root: Path, listing: pd.DataFrame, workers: int):
+def fetch_statements(signal: pd.Timestamp, root: Path, listing: pd.DataFrame, workers: int, withdrawn: tuple[str, ...] = ()):
     """Reports announced since the tables of the last time, read by the same reader; older rows do not change."""
     def build(folder: Path) -> dict:
         base, covered = statements_base(root)
         to = signal - pd.Timedelta(days=1)                 # a report of the signal day itself is usable from the next session
         old = pd.read_parquet(base / "announcements.parquet")
         start = min(covered, to) - pd.Timedelta(days=OVERLAP_DAYS)
-        found = announced(root, old, start, to)
+        found, gone = announced(root, old, start, to, withdrawn)
         found = found[~found["announcementId"].isin(old["announcementId"].astype(str))]
         both = pd.concat([old, found], ignore_index=True)
         both["symbol"] = both["symbol"].fillna(disclosures.map_symbols(both, listing))
@@ -443,7 +453,8 @@ def fetch_statements(signal: pd.Timestamp, root: Path, listing: pd.DataFrame, wo
             readings = pd.concat([readings, new[readings.columns]], ignore_index=True)
         readings.to_parquet(folder / "first_reported_values.parquet", index=False)
         value = readings.merge(fresh[keys], on=keys)["net_profit_parent"]
-        return {"base": base.relative_to(U0).as_posix(), "covered_to": max(covered, to), "asked_from": start, "announcements_added": len(found),
+        return {"base": base.relative_to(U0).as_posix(), "covered_to": max(covered, to), "asked_from": start, "replaced_or_withdrawn_by_cninfo": gone,
+                "withdrawn_according_to_a_person": list(withdrawn), "announcements_added": len(found),
                 "reports_added": len(fresh), "of_them_shanghai_and_shenzhen": len(needed), "with_a_net_profit": int(value.notna().sum()),
                 "documents_of_another_company": others}
     return build
@@ -474,7 +485,7 @@ def cmd_inputs(args) -> None:
                 ("listing", folder, copy_listing), ("st", folder, copy_st), ("industry", folder, fetch_industry),
                 ("shares", folder, fetch_shares(signal)),
                 ("tables", root, lambda out: fetch_statements(signal, root, pd.read_parquet(folder / "listing/listing_dates.parquet"),
-                                                              args.workers)(out))):
+                                                              args.workers, tuple(args.withdrawn))(out))):
             if ("statements" if name == "tables" else name) not in wanted:
                 continue
             try:                                # one source that does not answer must not cost the others
@@ -819,12 +830,14 @@ def main(argv: list[str] | None = None) -> int:
     inputs.add_argument("--allow-network", action="store_true")
     inputs.add_argument("--only", nargs="+", choices=INPUTS, default=list(INPUTS))
     inputs.add_argument("--workers", type=int, default=2)
+    inputs.add_argument("--withdrawn", nargs="+", default=[], help="stored announcements a person found to be gone from cninfo")
     make = sub.add_parser("list")
     make.add_argument("--signal", required=True)
     make.add_argument("--practice", action="store_true")
     evening = sub.add_parser("month-end")
     evening.add_argument("--allow-network", action="store_true")
     evening.add_argument("--workers", type=int, default=2)
+    evening.add_argument("--withdrawn", nargs="+", default=[], help="as for inputs")
     pushed = sub.add_parser("pushed")
     pushed.add_argument("--signal", required=True)
     pushed.add_argument("--run-id", required=True, help="the CI run that the push started")
