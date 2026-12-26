@@ -3,9 +3,9 @@
  "kinds": [
   {"kind": "english", "zh": "英文版", "en": "English version", "any": ["英文版|英文稿|英文本", "^[^\\u4e00-\\u9fff]+$"]},
   {"kind": "meeting_papers", "zh": "会议资料", "en": "papers of a meeting", "any": ["(会议|大会)(资料|材料|文件)(\\([^)]*\\))*$"]},
-  {"kind": "rules", "zh": "公司章程与制度", "en": "articles and internal rules", "any": ["(制度|章程|议事规则|细则|管理办法|工作规程|工作条例|章程修正案)(\\([^)]*\\))*$"], "none": ["公告"]},
+  {"kind": "rules", "zh": "公司章程与制度", "en": "articles and internal rules", "any": ["(制度|章程|议事规则|细则|管理办法|工作规程|工作条例|章程修正案|办法)(\\([^)]*\\))*$"], "none": ["公告"]},
   {"kind": "periodic_report", "zh": "定期报告", "en": "periodic report", "any": ["(年度报告|季度报告|中期报告|年报|半年报)(全文|正文|摘要)?(\\([^)]*\\))*$"], "none": ["关于|公告|说明|意见|的函|工作|述职|社会责任|内部控制|募集资金|独立董事|董事会|监事会|受托|持续督导|管理|鉴证|审计|问询"]},
-  {"kind": "board_opinion", "zh": "独立董事、监事会等意见", "en": "opinion or report of independent directors or a board committee", "any": ["(独立董事|独立意见|事前认可|监事会|委员会).*(意见|声明|述职报告)(书)?(\\([^)]*\\))*$", "(独立意见|事前认可意见|述职报告)(\\([^)]*\\))*$"]},
+  {"kind": "board_opinion", "zh": "独立董事、监事会等意见", "en": "opinion or report of independent directors or a board committee", "any": ["(独立董事|独立意见|事前认可|监事会|委员会).*(意见|声明|述职报告|专项说明|合理性说明|同意函)(书)?(\\([^)]*\\))*$", "(独立意见|事前认可意见|述职报告)(\\([^)]*\\))*$"]},
   {"kind": "intermediary", "zh": "中介机构文件", "en": "document of a sponsor, law firm, accountant, appraiser or rating agency", "any": ["(法律意见|核查意见|保荐书|保荐总结|鉴证报告|审计报告|审核报告|评估报告|估值报告|财务顾问|持续督导|现场检查报告|验资报告|受托管理事务|评级报告|专项意见|核查报告|见证意见)", "^.{0,45}(律师事务所|会计师事务所|证券股份有限公司|证券有限责任公司|证券有限公司|评估有限公司|评估有限责任公司|评级有限公司|评级有限责任公司)(\\([^)]*\\))?关于"], "none": ["公告(\\([^)]*\\))*$"]}
  ],
  "default_kind": {"kind": "notice", "zh": "公司公告", "en": "notice of the company itself"},
@@ -31,7 +31,8 @@
     {"any": ["股权激励|限制性股票|股票期权|股票增值权|激励计划|激励对象"], "none": ["期权套期|外汇期权|场外期权|员工持股计划(?!.*(激励|期权|限制性))"]}]},
   "employee_share_plan": {"zh": "员工持股计划", "en": "employee share ownership plan", "when": [{"all": ["员工持股"]}]},
   "exchange_inquiry": {"zh": "交易所问询函或关注函（收到、延期或回复）", "en": "an inquiry or concern letter of the exchange: receipt, delay or reply", "when": [
-    {"any": ["问询函|关注函|监管工作函|监管问询|监管工作的函|事后审核意见函|意见函的回复"], "none": ["审核问询|反馈意见|发审|发行注册|审核中心"]}]},
+    {"any": ["问询函|关注函|监管工作函|监管问询|监管工作的函|事后审核意见函|意见函的回复"], "none": ["审核问询|反馈意见|发审|发行注册|审核中心|异常波动"]},
+    {"all": ["交易所", "问询函|关注函|监管工作函"], "none": ["审核问询|反馈意见|发审|发行注册|审核中心"]}]},
   "investigation_penalty": {"zh": "立案调查、处罚、监管措施或警示", "en": "investigation, penalty, regulatory measure or warning", "when": [
     {"any": ["立案|调查通知书|行政处罚|处罚决定|处罚事先告知|事先告知书|警示函|监管措施|监管函|通报批评|公开谴责|纪律处分|市场禁入|留置|被调查|接受调查"], "none": ["最近(五|5|三|3)年|未受|未被|不存在|无处罚"]}]},
   "litigation_arbitration": {"zh": "诉讼或仲裁", "en": "lawsuit or arbitration", "when": [
@@ -39,9 +40,9 @@
   "guarantee": {"zh": "担保", "en": "guarantee", "when": [
     {"remove": ["担保公司|担保有限公司|担保股份有限公司|融资担保"], "all": ["担保"], "none": ["担保受托|担保评级"]}]},
   "pledge": {"zh": "股份或资产质押", "en": "pledge of shares or assets", "when": [
-    {"remove": ["解除.{0,8}?质押|质押(股份|股权)?(的)?解除|解押|质押式回购交易(提前)?购回|质押购回"], "all": ["质押"], "none": ["质押贷款额度"]}]},
+    {"remove": ["解除.{0,8}?质押|质押(股份|股权)?(的)?解除|解押|解质押|质押式回购交易(提前)?购回|质押购回"], "all": ["质押"], "none": ["质押贷款额度"]}]},
   "pledge_release": {"zh": "解除质押或购回", "en": "release of a pledge", "when": [
-    {"any": ["解除.{0,8}质押|质押.{0,4}解除|解押|质押.{0,10}购回|提前购回"]}]},
+    {"any": ["解除.{0,8}质押|质押.{0,4}解除|解押|解质押|质押.{0,10}购回|提前购回"]}]},
   "lockup_expiry": {"zh": "限售股解禁上市流通", "en": "expiry of a lock-up", "when": [
     {"any": ["限售.{0,20}上市流通|解除限售|限售股(份)?(解禁|上市)|解禁|股份上市流通|流通上市"], "none": ["取消|回购注销(?!.*上市流通)"]}]},
   "private_placement": {"zh": "非公开发行或向特定对象发行股票", "en": "private placement of shares", "when": [
@@ -51,7 +52,7 @@
   "convertible_bond": {"zh": "可转换公司债券", "en": "convertible bond", "when": [
     {"remove": ["转增股本|公积金转股|公积金转增|送转股|高送转"], "any": ["可转换公司债券|可转换债券|可转债|转债|转股"]}]},
   "restructuring_acquisition": {"zh": "重大资产重组或收购", "en": "major restructuring, acquisition or takeover", "when": [
-    {"any": ["重大资产重组|资产重组|发行股份.{0,20}购买|重大资产(购买|出售|置换)|收购|吸收合并|资产置换|要约收购"], "none": ["合并报表|合并范围|合并财务|股份合并|收购储备|土地收储|债权人"]}]},
+    {"any": ["重大资产重组|资产重组|发行股份.{0,20}购买|重大资产(购买|出售|置换)|收购|并购(?!重组委|重组审核|基金|贷款)|吸收合并|资产置换|要约收购"], "none": ["合并报表|合并范围|合并财务|股份合并|收购储备|土地收储|债权人"]}]},
   "halt": {"zh": "停牌", "en": "trading halt", "when": [
     {"all": ["停牌"], "none": ["复牌|债券|转债|可能被"]}]},
   "resumption": {"zh": "复牌", "en": "resumption of trading", "when": [
@@ -59,7 +60,7 @@
   "abnormal_price_movement": {"zh": "股票交易异常波动", "en": "unusual price movement of the share", "when": [
     {"any": ["异常波动|股票交易异常|价格异动|股价异动|交易异动"]}]},
   "contract_won": {"zh": "中标或重大合同", "en": "tender won or a business contract", "when": [
-    {"any": ["中标|重大合同|(经营|销售|采购|供货|承包|工程|施工|建设|服务|订货)合同|(签订|签署|收到).{0,30}(合同|订单)|重大订单"], "none": ["理财|信托|基金合同|担保合同|借款合同|贷款合同|保荐|承销|聘任|纠纷|诉讼|仲裁|租赁合同|认购合同|认购协议|股份转让|股权转让|激励|劳动合同"]}]},
+    {"any": ["中标|重大合同|(经营|销售|采购|供货|承包|工程|施工|建设|服务|订货)合同|(签订|签署|收到).{0,30}(合同|订单)|重大订单"], "none": ["理财|信托|基金合同|担保合同|借款合同|贷款合同|保荐|承销|聘任|纠纷|诉讼|仲裁|租赁合同|认购合同|认购协议|股份转让|股权转让|激励|劳动合同|租赁"]}]},
   "government_subsidy": {"zh": "政府补助", "en": "government subsidy", "when": [
     {"any": ["政府补助|政府补贴|财政补贴|财政补助|财政奖励|财政扶持|扶持资金|收到.{0,10}(补助|补贴|奖励资金)"]}]},
   "asset_impairment": {"zh": "资产减值或核销", "en": "asset impairment or write-off", "when": [

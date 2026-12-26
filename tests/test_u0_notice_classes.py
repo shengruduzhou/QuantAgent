@@ -38,6 +38,9 @@ RULES = Rules(Path(__file__).resolve().parents[1] / "configs/notice_classes.json
     ("2018年度业绩预告修正公告", "profit_preview"),
     ("关于公司股票可能被暂停上市的风险提示公告", "delisting_risk"),
     ("投资者关系活动记录表", "investor_meeting_record"),
+    ("关于股东办理股票解质押的公告", "pledge_release"),
+    ("关于对股票交易异常波动问询函的回复", "abnormal_price_movement"),
+    ("关于对上海证券交易所股票交易异常波动问询函的回复公告", "exchange_inquiry||abnormal_price_movement"),
 ])
 def test_classes_of_company_notices(title, classes):
     assert RULES.read(title)[1] == classes
@@ -51,6 +54,8 @@ def test_classes_of_company_notices(title, classes):
     ("2018年第一次临时股东大会会议资料", "meeting_papers", "shareholder_meeting"),
     ("2018年年度报告(更新后)", "periodic_report", "correction"),
     ("股东大会议事规则", "rules", ""),
+    ("投资者调研接待办法", "rules", ""),
+    ("独立董事对公司对外担保情况的专项说明", "board_opinion", ""),
     ("2018年年度报告(英文版)", "english", ""),
 ])
 def test_kind_of_document(title, kind, classes):
