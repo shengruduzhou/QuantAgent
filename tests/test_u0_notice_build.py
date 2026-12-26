@@ -142,3 +142,18 @@ def test_code_profile_by_year(built):
     profile = ni.code_profile(built[2])
     assert profile["010112"]["rows"] == 4 and profile["010112"]["rows_by_year"] == {2019: 4}
     assert "titles" not in profile["010399"]
+
+
+def test_catalogue_keeps_the_names_and_measures_the_rest():
+    words = lambda *w: {"sampled": 30, "words": [(x, 0.5) for x in w]}
+    profile = {"0101": {"rows": 5, "rows_by_year": {}},
+               "010112": {"rows": 900, "rows_by_year": {"2012": 300, "2019": 300, "2020": 300},
+                          "titles": {"2012": words("aaaa", "bbbb"), "2019": words("aaaa", "bbbb"),
+                                     "2020": words("cccc", "dddd")}},
+               "012327": {"rows": 250, "rows_by_year": {"2019": 250}}}
+    doc = {"families": {"0101": "kind of document"}, "codes": {"010112": {"name": "Shenzhen", "confidence": "high"}}}
+    out = ni.catalogue(profile, doc, {"010112": {"annual": 0.5}})["codes"]
+    assert set(out) == {"010112", "012327"}
+    assert (out["010112"]["name"], out["010112"]["parent"], out["010112"]["title_years"]) == (
+        "Shenzhen", "0101", [2012, 2019, 2020])
+    assert out["010112"]["lowest_year_similarity"] == 0.0 and out["012327"]["name"] is None

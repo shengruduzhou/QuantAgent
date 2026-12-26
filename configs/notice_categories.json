@@ -1,0 +1,2174 @@
+{
+ "about": "Names of cninfo announcementType codes, read from the titles that carry them; the site gives no list. A longer code is a finer kind of the shorter one. No code was chosen by what a share did afterwards.",
+ "scheme_change": "Stored answers 2007-2026 of the site's category queries: the finest codes of previews, periodic reports, corrections and the board markers stop between 2021 and 2023; only the shorter code (012111, 010301, 012703) is given from then. Use the shorter code across years.",
+ "families": {
+  "0101": "what kind of document it is",
+  "0102": "documents of an initial public offering",
+  "0103": "periodic reports",
+  "0107": "private placement of new shares",
+  "0109": "convertible bonds",
+  "0111": "short and medium term notes",
+  "0113": "profit distribution and lock-up expiry",
+  "0115": "changes of shareholding, takeover, buyback",
+  "0117": "transactions, investment and financing",
+  "0119": "shareholders' meetings",
+  "0121": "risk and performance notices",
+  "0123": "company matters",
+  "0127": "corrections and supplements",
+  "0129": "opinions of intermediaries",
+  "0131": "articles and internal rules",
+  "0139": "corporate bonds"
+ },
+ "codes": {
+  "01010501": {
+   "name": "company document: articles, meeting materials, internal rules",
+   "confidence": "medium",
+   "parent": "0101",
+   "rows": 3595,
+   "rows_by_year": {
+    "2012": 987,
+    "2019": 2608
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.61,
+   "site_categories": {
+    "annual": 0.26,
+    "q1": 0.279,
+    "q3": 0.438,
+    "semiannual": 0.251
+   }
+  },
+  "01010503": {
+   "name": "announcement of the listed company itself",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 39253,
+   "rows_by_year": {
+    "2012": 4892,
+    "2019": 34361
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.892,
+   "site_categories": {
+    "annual": 0.739,
+    "correction": 0.965,
+    "guidance": 0.989,
+    "q1": 0.716,
+    "q3": 0.645,
+    "semiannual": 0.749
+   }
+  },
+  "01010505": {
+   "name": "announcement of the supervisory board",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 2553,
+   "rows_by_year": {
+    "2012": 305,
+    "2019": 2248
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.997
+  },
+  "01010701": {
+   "name": "document of a sponsor or other intermediary, including offering documents",
+   "confidence": "medium",
+   "parent": "0101",
+   "rows": 3080,
+   "rows_by_year": {
+    "2012": 355,
+    "2019": 2725
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.637
+  },
+  "01010901": {
+   "name": "legal opinion of a law firm",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 2683,
+   "rows_by_year": {
+    "2012": 440,
+    "2019": 2243
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.995
+  },
+  "01010903": {
+   "name": "audit and assurance report",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 924,
+   "rows_by_year": {
+    "2012": 137,
+    "2019": 787
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.775
+  },
+  "01010905": {
+   "name": "independent financial adviser report, mostly on equity incentives",
+   "confidence": "medium",
+   "parent": "0101",
+   "rows": 32,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 31
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01010907": {
+   "name": "credit rating report",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 92,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 90
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01010909": {
+   "name": "asset valuation report",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 389,
+   "rows_by_year": {
+    "2012": 133,
+    "2019": 256
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.353
+  },
+  "01011101": {
+   "name": "shareholding change report of a shareholder",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 373,
+   "rows_by_year": {
+    "2012": 34,
+    "2019": 339
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.999
+  },
+  "01011107": {
+   "name": "independent directors' opinions and reports",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 3656,
+   "rows_by_year": {
+    "2012": 356,
+    "2019": 3300
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.883
+  },
+  "01011109": {
+   "name": "takeover report",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 57,
+   "rows_by_year": {
+    "2012": 10,
+    "2019": 47
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01011199": {
+   "name": "statement of a person, mostly of independent director candidates",
+   "confidence": "medium",
+   "parent": "0101",
+   "rows": 441,
+   "rows_by_year": {
+    "2012": 50,
+    "2019": 391
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.995
+  },
+  "010112": {
+   "name": "Shenzhen listing (marker on Shenzhen notices, not a subject)",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 38150,
+   "rows_by_year": {
+    "2012": 5321,
+    "2019": 32829
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.891,
+   "site_categories": {
+    "annual": 0.564,
+    "correction": 0.635,
+    "guidance": 0.719,
+    "q1": 0.624,
+    "q3": 0.629,
+    "semiannual": 0.566
+   }
+  },
+  "010113": {
+   "name": "Shanghai listing (marker on Shanghai notices, not a subject)",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 18561,
+   "rows_by_year": {
+    "2012": 2265,
+    "2019": 16296
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.904,
+   "site_categories": {
+    "annual": 0.374,
+    "correction": 0.334,
+    "guidance": 0.222,
+    "q1": 0.323,
+    "q3": 0.314,
+    "semiannual": 0.369
+   }
+  },
+  "010114": {
+   "name": "Shenzhen main board, earlier also the SME board (marker)",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 16590,
+   "rows_by_year": {
+    "2012": 2333,
+    "2019": 14257
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.551,
+   "site_categories": {
+    "annual": 0.135,
+    "correction": 0.195,
+    "guidance": 0.177,
+    "q1": 0.2,
+    "q3": 0.209,
+    "semiannual": 0.135
+   }
+  },
+  "010115": {
+   "name": "ChiNext (marker)",
+   "confidence": "high",
+   "parent": "0101",
+   "rows": 13867,
+   "rows_by_year": {
+    "2012": 1440,
+    "2019": 12427
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.568,
+   "site_categories": {
+    "annual": 0.186,
+    "correction": 0.213,
+    "guidance": 0.273,
+    "q1": 0.153,
+    "q3": 0.164,
+    "semiannual": 0.19
+   }
+  },
+  "01020303": {
+   "name": "IPO: prospectus or letter of intent",
+   "confidence": "high",
+   "parent": "0102",
+   "rows": 31,
+   "rows_by_year": {
+    "2012": 13,
+    "2019": 18
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01020910": {
+   "name": "IPO: price inquiry and offering arrangements",
+   "confidence": "high",
+   "parent": "0102",
+   "rows": 28,
+   "rows_by_year": {
+    "2012": 12,
+    "2019": 16
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01021120": {
+   "name": "IPO: lottery and allocation results",
+   "confidence": "high",
+   "parent": "0102",
+   "rows": 26,
+   "rows_by_year": {
+    "2012": 7,
+    "2019": 19
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010213": {
+   "name": "IPO: listing announcement",
+   "confidence": "high",
+   "parent": "0102",
+   "rows": 33,
+   "rows_by_year": {
+    "2012": 11,
+    "2019": 22
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010215": {
+   "name": "IPO: supporting documents (sponsor, legal, audit, articles)",
+   "confidence": "medium",
+   "parent": "0102",
+   "rows": 426,
+   "rows_by_year": {
+    "2012": 161,
+    "2019": 265
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.892
+  },
+  "010301": {
+   "name": "annual report or its summary",
+   "confidence": "high",
+   "parent": "0103",
+   "site_categories": {
+    "annual": 0.39
+   }
+  },
+  "01030101": {
+   "name": "annual report, full text",
+   "confidence": "high",
+   "parent": "010301",
+   "rows": 97,
+   "rows_by_year": {
+    "2012": 16,
+    "2019": 81
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "annual": 0.282
+   }
+  },
+  "01030110": {
+   "name": "annual report, summary",
+   "confidence": "high",
+   "parent": "010301",
+   "rows": 96,
+   "rows_by_year": {
+    "2012": 16,
+    "2019": 80
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "annual": 0.281
+   }
+  },
+  "010303": {
+   "name": "half-year report or its summary",
+   "confidence": "high",
+   "parent": "0103",
+   "site_categories": {
+    "semiannual": 0.387
+   }
+  },
+  "01030301": {
+   "name": "half-year report, full text",
+   "confidence": "high",
+   "parent": "010303",
+   "site_categories": {
+    "semiannual": 0.293
+   }
+  },
+  "01030310": {
+   "name": "half-year report, summary",
+   "confidence": "high",
+   "parent": "010303",
+   "site_categories": {
+    "semiannual": 0.292
+   }
+  },
+  "010305": {
+   "name": "first-quarter report",
+   "confidence": "high",
+   "parent": "0103",
+   "site_categories": {
+    "q1": 0.306
+   }
+  },
+  "01030501": {
+   "name": "first-quarter report, full text",
+   "confidence": "high",
+   "parent": "010305",
+   "site_categories": {
+    "q1": 0.457
+   }
+  },
+  "01030510": {
+   "name": "first-quarter report, body or summary",
+   "confidence": "medium",
+   "parent": "010305",
+   "site_categories": {
+    "q1": 0.211
+   }
+  },
+  "010307": {
+   "name": "third-quarter report",
+   "confidence": "high",
+   "parent": "0103",
+   "site_categories": {
+    "q3": 0.313
+   }
+  },
+  "01030701": {
+   "name": "third-quarter report, full text",
+   "confidence": "high",
+   "parent": "010307",
+   "site_categories": {
+    "q3": 0.478
+   }
+  },
+  "01030710": {
+   "name": "third-quarter report, body or summary",
+   "confidence": "medium",
+   "parent": "010307",
+   "site_categories": {
+    "q3": 0.184
+   }
+  },
+  "0107": {
+   "name": "private placement: other documents",
+   "confidence": "medium",
+   "parent": "0107",
+   "rows": 27,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 25
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01070101": {
+   "name": "private placement: plan",
+   "confidence": "medium",
+   "parent": "0107",
+   "rows": 53,
+   "rows_by_year": {
+    "2012": 42,
+    "2019": 11
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01070110": {
+   "name": "private placement: plan, its revision and the board resolutions on it",
+   "confidence": "low",
+   "parent": "0107",
+   "rows": 30,
+   "rows_by_year": {
+    "2012": 25,
+    "2019": 5
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010703": {
+   "name": "private placement: approval by the regulator",
+   "confidence": "high",
+   "parent": "0107",
+   "rows": 41,
+   "rows_by_year": {
+    "2012": 24,
+    "2019": 17
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01071301": {
+   "name": "private placement: issue result and listing of the new shares",
+   "confidence": "high",
+   "parent": "0107",
+   "rows": 85,
+   "rows_by_year": {
+    "2012": 12,
+    "2019": 73
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010799": {
+   "name": "share issue for assets or cash: drafts, replies to the regulator, progress",
+   "confidence": "medium",
+   "parent": "0107",
+   "rows": 425,
+   "rows_by_year": {
+    "2012": 4,
+    "2019": 421
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "01079999": {
+   "name": "private placement: other matters",
+   "confidence": "medium",
+   "parent": "010799",
+   "rows": 141,
+   "rows_by_year": {
+    "2012": 20,
+    "2019": 121
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010905": {
+   "name": "convertible bond: prospectus",
+   "confidence": "high",
+   "parent": "0109",
+   "rows": 27,
+   "rows_by_year": {
+    "2019": 27
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01091501": {
+   "name": "convertible bond: conversion notice",
+   "confidence": "medium",
+   "parent": "0109",
+   "rows": 27,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 25
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01091510": {
+   "name": "convertible bond: quarterly conversion figures",
+   "confidence": "high",
+   "parent": "0109",
+   "rows": 33,
+   "rows_by_year": {
+    "2012": 4,
+    "2019": 29
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010923": {
+   "name": "convertible bond: intermediaries' documents",
+   "confidence": "medium",
+   "parent": "0109",
+   "rows": 25,
+   "rows_by_year": {
+    "2019": 25
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "010999": {
+   "name": "convertible bond: other notices",
+   "confidence": "medium",
+   "parent": "0109",
+   "rows": 91,
+   "rows_by_year": {
+    "2019": 91
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01099999": {
+   "name": "convertible bond: application and other matters",
+   "confidence": "medium",
+   "parent": "010999",
+   "rows": 80,
+   "rows_by_year": {
+    "2012": 3,
+    "2019": 77
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "011103": {
+   "name": "short and medium term notes: registration, issue, repayment",
+   "confidence": "high",
+   "parent": "0111",
+   "rows": 228,
+   "rows_by_year": {
+    "2012": 11,
+    "2019": 217
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "01130101": {
+   "name": "profit distribution plan and its early announcement",
+   "confidence": "high",
+   "parent": "0113",
+   "rows": 97,
+   "rows_by_year": {
+    "2012": 32,
+    "2019": 65
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01130303": {
+   "name": "lock-up expiry of shares held before the IPO",
+   "confidence": "high",
+   "parent": "0113",
+   "rows": 92,
+   "rows_by_year": {
+    "2012": 42,
+    "2019": 50
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01130310": {
+   "name": "lock-up expiry of shares allotted offline or in a placement",
+   "confidence": "medium",
+   "parent": "0113",
+   "rows": 25,
+   "rows_by_year": {
+    "2012": 18,
+    "2019": 7
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01130340": {
+   "name": "lock-up expiry of privately placed shares",
+   "confidence": "medium",
+   "parent": "0113",
+   "rows": 231,
+   "rows_by_year": {
+    "2012": 12,
+    "2019": 219
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "01150101": {
+   "name": "shareholder increases or reduces the holding",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 1310,
+   "rows_by_year": {
+    "2012": 26,
+    "2019": 1284
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.121
+  },
+  "01150110": {
+   "name": "shareholding change report",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 386,
+   "rows_by_year": {
+    "2012": 40,
+    "2019": 346
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.999
+  },
+  "01150140": {
+   "name": "holding change of a large shareholder (5 % threshold)",
+   "confidence": "medium",
+   "parent": "0115",
+   "rows": 84,
+   "rows_by_year": {
+    "2012": 44,
+    "2019": 40
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01150199": {
+   "name": "other changes of shareholding or control",
+   "confidence": "medium",
+   "parent": "0115",
+   "rows": 176,
+   "rows_by_year": {
+    "2012": 17,
+    "2019": 159
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01150320": {
+   "name": "takeover report or tender offer report",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 49,
+   "rows_by_year": {
+    "2012": 7,
+    "2019": 42
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01150720": {
+   "name": "transfer of shares by a court or a state body",
+   "confidence": "medium",
+   "parent": "0115",
+   "rows": 27,
+   "rows_by_year": {
+    "2012": 5,
+    "2019": 22
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01150730": {
+   "name": "share transfer by agreement: registration completed",
+   "confidence": "medium",
+   "parent": "0115",
+   "rows": 50,
+   "rows_by_year": {
+    "2012": 4,
+    "2019": 46
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01151301": {
+   "name": "buyback: plan",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 28,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 26
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01151310": {
+   "name": "buyback: progress",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 1713,
+   "rows_by_year": {
+    "2012": 4,
+    "2019": 1709
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "01151320": {
+   "name": "capital reduction after buyback and cancellation",
+   "confidence": "high",
+   "parent": "0115",
+   "rows": 63,
+   "rows_by_year": {
+    "2019": 63
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170101": {
+   "name": "acquisition or reorganisation: report or proposal",
+   "confidence": "low",
+   "parent": "0117",
+   "rows": 25,
+   "rows_by_year": {
+    "2012": 14,
+    "2019": 11
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170110": {
+   "name": "purchase or sale of equity or assets",
+   "confidence": "medium",
+   "parent": "0117",
+   "rows": 569,
+   "rows_by_year": {
+    "2012": 205,
+    "2019": 364
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.157
+  },
+  "01170120": {
+   "name": "asset purchase or reorganisation: progress",
+   "confidence": "medium",
+   "parent": "0117",
+   "rows": 272,
+   "rows_by_year": {
+    "2012": 34,
+    "2019": 238
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.469
+  },
+  "01170501": {
+   "name": "planned investment",
+   "confidence": "low",
+   "parent": "0117",
+   "rows": 25,
+   "rows_by_year": {
+    "2012": 15,
+    "2019": 10
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170510": {
+   "name": "investment outside, new subsidiaries and funds",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 909,
+   "rows_by_year": {
+    "2012": 221,
+    "2019": 688
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.099
+  },
+  "01170520": {
+   "name": "subsidiaries' business and use of own funds",
+   "confidence": "low",
+   "parent": "0117",
+   "rows": 2595,
+   "rows_by_year": {
+    "2012": 315,
+    "2019": 2280
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.283
+  },
+  "01170530": {
+   "name": "entrusted wealth management",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 100,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 99
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170730": {
+   "name": "leasing",
+   "confidence": "medium",
+   "parent": "0117",
+   "rows": 59,
+   "rows_by_year": {
+    "2012": 7,
+    "2019": 52
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170901": {
+   "name": "borrowing",
+   "confidence": "low",
+   "parent": "0117",
+   "rows": 64,
+   "rows_by_year": {
+    "2012": 58,
+    "2019": 6
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01170910": {
+   "name": "bank credit lines",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 216,
+   "rows_by_year": {
+    "2012": 69,
+    "2019": 147
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.0
+  },
+  "01170999": {
+   "name": "loans and other financing matters",
+   "confidence": "medium",
+   "parent": "0117",
+   "rows": 95,
+   "rows_by_year": {
+    "2012": 21,
+    "2019": 74
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01171101": {
+   "name": "guarantees for others",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 1150,
+   "rows_by_year": {
+    "2012": 229,
+    "2019": 921
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.248
+  },
+  "01171310": {
+   "name": "financial assistance to others",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 52,
+   "rows_by_year": {
+    "2012": 5,
+    "2019": 47
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "011719": {
+   "name": "related-party transactions",
+   "confidence": "high",
+   "parent": "0117",
+   "rows": 1089,
+   "rows_by_year": {
+    "2012": 188,
+    "2019": 901
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.439
+  },
+  "01190101": {
+   "name": "notice of the annual general meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 92,
+   "rows_by_year": {
+    "2012": 15,
+    "2019": 77
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01190110": {
+   "name": "notice of an extraordinary shareholders' meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 1972,
+   "rows_by_year": {
+    "2012": 429,
+    "2019": 1543
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.998
+  },
+  "01190301": {
+   "name": "proposals added to a shareholders' meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 80,
+   "rows_by_year": {
+    "2012": 13,
+    "2019": 67
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01190501": {
+   "name": "resolutions of a shareholders' meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 1712,
+   "rows_by_year": {
+    "2012": 324,
+    "2019": 1388
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 1.0
+  },
+  "011906": {
+   "name": "materials of a shareholders' meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 579,
+   "rows_by_year": {
+    "2012": 126,
+    "2019": 453
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.989
+  },
+  "01199901": {
+   "name": "legal opinion on a shareholders' meeting",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 1696,
+   "rows_by_year": {
+    "2012": 320,
+    "2019": 1376
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 1.0
+  },
+  "01199920": {
+   "name": "independent directors soliciting proxies",
+   "confidence": "high",
+   "parent": "0119",
+   "rows": 27,
+   "rows_by_year": {
+    "2019": 27
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012101": {
+   "name": "clarification of reports in the media",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 33,
+   "rows_by_year": {
+    "2012": 9,
+    "2019": 24
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01210399": {
+   "name": "unusual price movement of the share",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 512,
+   "rows_by_year": {
+    "2012": 22,
+    "2019": 490
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.986
+  },
+  "012105": {
+   "name": "risk that the listing is suspended",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 102,
+   "rows_by_year": {
+    "2019": 102
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012107": {
+   "name": "risk of forced delisting or delisting risk warning",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 29,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 28
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012109": {
+   "name": "risk notice, various causes",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 131,
+   "rows_by_year": {
+    "2012": 4,
+    "2019": 127
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012111": {
+   "name": "earnings preview (from 2022 also previews of every direction and flash results)",
+   "confidence": "high",
+   "parent": "0121",
+   "rows": 25,
+   "rows_by_year": {
+    "2012": 13,
+    "2019": 12
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "guidance": 0.267
+   }
+  },
+  "01211101": {
+   "name": "earnings preview: profit expected or back to profit",
+   "confidence": "medium",
+   "parent": "012111",
+   "rows": 266,
+   "rows_by_year": {
+    "2012": 75,
+    "2019": 191
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.992,
+   "site_categories": {
+    "guidance": 0.066
+   }
+  },
+  "01211110": {
+   "name": "earnings preview: loss expected",
+   "confidence": "medium",
+   "parent": "012111",
+   "rows": 487,
+   "rows_by_year": {
+    "2012": 114,
+    "2019": 373
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.887,
+   "site_categories": {
+    "guidance": 0.114
+   }
+  },
+  "01211120": {
+   "name": "earnings preview: increase expected",
+   "confidence": "high",
+   "parent": "012111",
+   "rows": 1251,
+   "rows_by_year": {
+    "2012": 439,
+    "2019": 812
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.997,
+   "site_categories": {
+    "guidance": 0.246
+   }
+  },
+  "01211130": {
+   "name": "earnings preview: decrease expected or revised preview",
+   "confidence": "low",
+   "parent": "012111",
+   "rows": 747,
+   "rows_by_year": {
+    "2012": 267,
+    "2019": 480
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.942,
+   "site_categories": {
+    "guidance": 0.109
+   }
+  },
+  "01211160": {
+   "name": "earnings flash results",
+   "confidence": "high",
+   "parent": "012111",
+   "rows": 1881,
+   "rows_by_year": {
+    "2012": 119,
+    "2019": 1762
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.997,
+   "site_categories": {
+    "guidance": 0.195
+   }
+  },
+  "01230101": {
+   "name": "amendment of the articles of association",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 616,
+   "rows_by_year": {
+    "2012": 132,
+    "2019": 484
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.0
+  },
+  "01230103": {
+   "name": "change of the sponsor's representative",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 121,
+   "rows_by_year": {
+    "2012": 28,
+    "2019": 93
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230110": {
+   "name": "business registration change completed",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 258,
+   "rows_by_year": {
+    "2012": 24,
+    "2019": 234
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.767
+  },
+  "01230120": {
+   "name": "change of registered name or address: registration",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 28,
+   "rows_by_year": {
+    "2012": 8,
+    "2019": 20
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230130": {
+   "name": "change of company name or short name",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 35,
+   "rows_by_year": {
+    "2012": 10,
+    "2019": 25
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230150": {
+   "name": "change of business scope and registration",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 80,
+   "rows_by_year": {
+    "2012": 27,
+    "2019": 53
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230170": {
+   "name": "appointment or change of the auditor",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 167,
+   "rows_by_year": {
+    "2012": 131,
+    "2019": 36
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "0123017001": {
+   "name": "renewal or appointment of the auditor",
+   "confidence": "high",
+   "parent": "01230170",
+   "rows": 38,
+   "rows_by_year": {
+    "2012": 19,
+    "2019": 19
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230180": {
+   "name": "change of office address",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 43,
+   "rows_by_year": {
+    "2012": 11,
+    "2019": 32
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230199": {
+   "name": "securities representative and contact details",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 213,
+   "rows_by_year": {
+    "2012": 40,
+    "2019": 173
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.318
+  },
+  "01230301": {
+   "name": "director resigns or is elected",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 522,
+   "rows_by_year": {
+    "2012": 136,
+    "2019": 386
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.0
+  },
+  "01230310": {
+   "name": "supervisor resigns or is elected",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 467,
+   "rows_by_year": {
+    "2012": 110,
+    "2019": 357
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.0
+  },
+  "01230315": {
+   "name": "independent director resigns or is elected",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 132,
+   "rows_by_year": {
+    "2012": 56,
+    "2019": 76
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230320": {
+   "name": "senior manager resigns or is appointed",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 859,
+   "rows_by_year": {
+    "2012": 260,
+    "2019": 599
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.091
+  },
+  "01230330": {
+   "name": "statement of the nominator of an independent director",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 347,
+   "rows_by_year": {
+    "2012": 22,
+    "2019": 325
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.979
+  },
+  "01230340": {
+   "name": "statement of an independent director candidate",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 405,
+   "rows_by_year": {
+    "2012": 29,
+    "2019": 376
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.998
+  },
+  "01230350": {
+   "name": "shareholdings of directors and senior managers change",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 237,
+   "rows_by_year": {
+    "2012": 5,
+    "2019": 232
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "01230501": {
+   "name": "government subsidy",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 342,
+   "rows_by_year": {
+    "2012": 61,
+    "2019": 281
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.164
+  },
+  "01230520": {
+   "name": "high-technology certification and patents",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 500,
+   "rows_by_year": {
+    "2012": 131,
+    "2019": 369
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.354
+  },
+  "01230530": {
+   "name": "change of accounting policy or estimate",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 141,
+   "rows_by_year": {
+    "2019": 141
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230560": {
+   "name": "closing of a subsidiary",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 49,
+   "rows_by_year": {
+    "2012": 6,
+    "2019": 43
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230599": {
+   "name": "monthly or quarterly operating figures",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 403,
+   "rows_by_year": {
+    "2012": 79,
+    "2019": 324
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.613
+  },
+  "01230701": {
+   "name": "shares pledged by a shareholder",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 1114,
+   "rows_by_year": {
+    "2012": 108,
+    "2019": 1006
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.513
+  },
+  "01230710": {
+   "name": "shares frozen by a court",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 151,
+   "rows_by_year": {
+    "2012": 7,
+    "2019": 144
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230720": {
+   "name": "pledge released",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 861,
+   "rows_by_year": {
+    "2012": 39,
+    "2019": 822
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.788
+  },
+  "01230901": {
+   "name": "lawsuit",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 165,
+   "rows_by_year": {
+    "2012": 7,
+    "2019": 158
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01230910": {
+   "name": "lawsuit: progress",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 239,
+   "rows_by_year": {
+    "2012": 20,
+    "2019": 219
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.621
+  },
+  "01230920": {
+   "name": "court judgment",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 29,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 27
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231110": {
+   "name": "arbitration",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 39,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 37
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012315": {
+   "name": "raised funds: accounts and temporary use",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 106,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 105
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231501": {
+   "name": "change of the use of raised funds",
+   "confidence": "high",
+   "parent": "012315",
+   "rows": 49,
+   "rows_by_year": {
+    "2012": 29,
+    "2019": 20
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231510": {
+   "name": "temporary use of idle raised funds",
+   "confidence": "high",
+   "parent": "012315",
+   "rows": 1672,
+   "rows_by_year": {
+    "2012": 332,
+    "2019": 1340
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.147
+  },
+  "01231520": {
+   "name": "report on the use of earlier raised funds",
+   "confidence": "high",
+   "parent": "012315",
+   "rows": 55,
+   "rows_by_year": {
+    "2012": 8,
+    "2019": 47
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231530": {
+   "name": "yearly report on the raised funds",
+   "confidence": "high",
+   "parent": "012315",
+   "rows": 64,
+   "rows_by_year": {
+    "2012": 14,
+    "2019": 50
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231550": {
+   "name": "supervision agreement on the account for raised funds",
+   "confidence": "high",
+   "parent": "012315",
+   "rows": 190,
+   "rows_by_year": {
+    "2012": 66,
+    "2019": 124
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231760": {
+   "name": "corporate governance campaign: self-inspection and rectification",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 75,
+   "rows_by_year": {
+    "2012": 62,
+    "2019": 13
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01231770": {
+   "name": "self-inspection of share trading by insiders, and of governance",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 69,
+   "rows_by_year": {
+    "2012": 26,
+    "2019": 43
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012325": {
+   "name": "equity incentive plan",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 921,
+   "rows_by_year": {
+    "2012": 193,
+    "2019": 728
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.282
+  },
+  "012327": {
+   "name": "contract, tender won, cooperation agreement",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 792,
+   "rows_by_year": {
+    "2012": 151,
+    "2019": 641
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.636
+  },
+  "01239901": {
+   "name": "resolutions of the board of directors",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 3384,
+   "rows_by_year": {
+    "2012": 70,
+    "2019": 3314
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.995
+  },
+  "01239910": {
+   "name": "resolutions of the supervisory board",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 1847,
+   "rows_by_year": {
+    "2012": 26,
+    "2019": 1821
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.992
+  },
+  "01239999": {
+   "name": "other matters",
+   "confidence": "high",
+   "parent": "0123",
+   "rows": 4677,
+   "rows_by_year": {
+    "2012": 358,
+    "2019": 4319
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.576
+  },
+  "01270101": {
+   "name": "correction of an earlier notice, older scheme",
+   "confidence": "low",
+   "parent": "0127",
+   "site_categories": {
+    "correction": 0.057
+   }
+  },
+  "01270110": {
+   "name": "revised version of a report or notice",
+   "confidence": "low",
+   "parent": "0127",
+   "rows": 13,
+   "rows_by_year": {
+    "2012": 3,
+    "2019": 10
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "correction": 0.161
+   }
+  },
+  "012703": {
+   "name": "correction or supplement",
+   "confidence": "high",
+   "parent": "0127",
+   "rows": 3,
+   "rows_by_year": {
+    "2019": 3
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "correction": 0.173
+   }
+  },
+  "01270301": {
+   "name": "supplement to an earlier notice",
+   "confidence": "high",
+   "parent": "012703",
+   "rows": 167,
+   "rows_by_year": {
+    "2012": 3,
+    "2019": 164
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "correction": 0.268
+   }
+  },
+  "01270310": {
+   "name": "correction of an earlier notice",
+   "confidence": "high",
+   "parent": "012703",
+   "rows": 187,
+   "rows_by_year": {
+    "2012": 31,
+    "2019": 156
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "site_categories": {
+    "correction": 0.33
+   }
+  },
+  "0129": {
+   "name": "opinion or report of an intermediary, various",
+   "confidence": "medium",
+   "parent": "0129",
+   "rows": 2731,
+   "rows_by_year": {
+    "2012": 259,
+    "2019": 2472
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.579
+  },
+  "012901": {
+   "name": "independent financial adviser report",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 159,
+   "rows_by_year": {
+    "2012": 14,
+    "2019": 145
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012903": {
+   "name": "document of a law firm",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 900,
+   "rows_by_year": {
+    "2012": 116,
+    "2019": 784
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.989
+  },
+  "012905": {
+   "name": "valuation firm report",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 330,
+   "rows_by_year": {
+    "2012": 130,
+    "2019": 200
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.343
+  },
+  "012911": {
+   "name": "IPO sponsor's letter",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 89,
+   "rows_by_year": {
+    "2012": 51,
+    "2019": 38
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "012913": {
+   "name": "accountant's report",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 366,
+   "rows_by_year": {
+    "2012": 54,
+    "2019": 312
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.93
+  },
+  "012917": {
+   "name": "sponsor's report on continuing supervision",
+   "confidence": "high",
+   "parent": "0129",
+   "rows": 454,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 453
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  },
+  "013101": {
+   "name": "text of the articles of association",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 571,
+   "rows_by_year": {
+    "2012": 65,
+    "2019": 506
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.99
+  },
+  "01310301": {
+   "name": "rules of procedure of the shareholders' meeting",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 91,
+   "rows_by_year": {
+    "2012": 10,
+    "2019": 81
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01310310": {
+   "name": "rules of procedure of the supervisory board",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 46,
+   "rows_by_year": {
+    "2012": 6,
+    "2019": 40
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01310501": {
+   "name": "rules of procedure of the board",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 118,
+   "rows_by_year": {
+    "2012": 16,
+    "2019": 102
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01310545": {
+   "name": "rules on independent directors",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 29,
+   "rows_by_year": {
+    "2012": 9,
+    "2019": 20
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01310555": {
+   "name": "yearly work report of an independent director",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 195,
+   "rows_by_year": {
+    "2012": 15,
+    "2019": 180
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "01310565": {
+   "name": "opinion of independent directors",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 3403,
+   "rows_by_year": {
+    "2012": 326,
+    "2019": 3077
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.876
+  },
+  "013199": {
+   "name": "internal management rules",
+   "confidence": "high",
+   "parent": "0131",
+   "rows": 743,
+   "rows_by_year": {
+    "2012": 300,
+    "2019": 443
+   },
+   "title_years": [
+    2012,
+    2019
+   ],
+   "lowest_year_similarity": 0.637
+  },
+  "0139": {
+   "name": "corporate bond: notices",
+   "confidence": "medium",
+   "parent": "0139",
+   "rows": 40,
+   "rows_by_year": {
+    "2019": 40
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "013901": {
+   "name": "corporate bond: issue and listing",
+   "confidence": "medium",
+   "parent": "0139",
+   "rows": 60,
+   "rows_by_year": {
+    "2012": 31,
+    "2019": 29
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "013904": {
+   "name": "corporate bond: interest payment",
+   "confidence": "high",
+   "parent": "0139",
+   "rows": 113,
+   "rows_by_year": {
+    "2012": 10,
+    "2019": 103
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
+  },
+  "013999": {
+   "name": "corporate bond: other",
+   "confidence": "medium",
+   "parent": "0139",
+   "rows": 523,
+   "rows_by_year": {
+    "2012": 14,
+    "2019": 509
+   },
+   "title_years": [
+    2019
+   ],
+   "lowest_year_similarity": null
+  }
+ },
+ "measured_from": {
+  "tag": "trial_1",
+  "table_sha256": "b725650a89149d9536e087b70e9c69284e0179d3c4fdbf63ffdbec61a11c4bcd"
+ }
+}

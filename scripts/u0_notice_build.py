@@ -3,6 +3,8 @@
     build --tag v1            all windows of 2012-01-01 .. 2026-12-25; refuses while some are missing
     build --tag t1 --partial  what is finished now (a trial; the gates that need more say NOT_RUN)
     codes --tag v1            title forms per category code, the input for naming the codes
+    categories --tag v1       rewrite configs/notice_categories.json: the names read by hand stay, the counts
+                              and years per code are measured from that tag's profile
 
 Kept apart from the download program, which must stay as the running process loaded it.
 No network. No price or return is read. Nothing is ever overwritten.
@@ -138,10 +140,23 @@ def cmd_codes(args) -> None:
           f"{sum(e['rows'] >= ni.CODE_NAMED_FROM for e in profile.values())}")
 
 
+def cmd_categories(args) -> None:
+    profile = json.loads((args.root / args.tag / "code_profile.json").read_text())
+    doc = json.loads(args.names.read_text())
+    out = ni.catalogue(profile, doc, ni.site_category_codes(args.site_answers))
+    out["measured_from"] = {"tag": args.tag,
+                            "table_sha256": ni.file_sha256(args.root / args.tag / "notices.parquet")}
+    args.names.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
+    large = [e for e in out["codes"].values() if e.get("rows", 0) >= ni.CODE_NAMED_FROM]
+    print(f"{args.names} codes={len(out['codes'])} on_{ni.CODE_NAMED_FROM}_or_more={len(large)} "
+          f"unnamed={sum(not e['name'] for e in large)} "
+          f"read_in_3_years={sum(len(e['title_years']) >= 3 for e in large)}")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("build", "codes"):
+    for name in ("build", "codes", "categories"):
         p = sub.add_parser(name)
         p.add_argument("--tag", required=True)
         p.add_argument("--root", type=Path, default=ROOT)
@@ -151,8 +166,11 @@ def main(argv=None) -> int:
             p.add_argument("--delisted", type=Path, default=DELISTED)
             p.add_argument("--filings", type=Path, default=FILINGS)
             p.add_argument("--names", type=Path, default=NAMES)
+        if name == "categories":
+            p.add_argument("--names", type=Path, default=NAMES)
+            p.add_argument("--site-answers", type=Path, default=FILINGS.parent / "_raw/announcements")
     args = parser.parse_args(argv)
-    {"build": cmd_build, "codes": cmd_codes}[args.command](args)
+    {"build": cmd_build, "codes": cmd_codes, "categories": cmd_categories}[args.command](args)
     return 0
 
 

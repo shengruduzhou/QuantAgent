@@ -511,8 +511,71 @@ def code_profile(table: Path, *, per_year: int = 2000, seed: int = 20261227) -> 
                     words.update({stem[i:i + 4] for i in range(len(stem) - 3) if "#" not in stem[i:i + 4]})
                 entry["titles"][int(year)] = {
                     "sampled": len(stems), "forms": Counter(stems).most_common(8),
-                    "words": [(w, round(n / len(stems), 3)) for w, n in words.most_common(8)]}
+                    "words": [(w, round(n / len(stems), 3)) for w, n in words.most_common(30)]}
             together = codes[codes.index.isin(group["row"])].value_counts()
             entry["with"] = {c: round(float(n / len(group)), 3) for c, n in together.head(8).items() if c != code}
         out[code] = entry
     return out
+
+
+def year_similarity(titles: dict, *, at_least: int = 20) -> float | None:
+    """How alike a code's title words stay over the years: the lowest cosine of one year with the others.
+
+    A low value marks a code whose use may have changed; years with fewer than ``at_least``
+    titles are left out.
+    """
+    vectors = [dict(t["words"]) for t in titles.values() if t["sampled"] >= at_least]
+    if len(vectors) < 2:
+        return None
+
+    def cosine(a: dict, b: dict) -> float:
+        norm = (sum(v * v for v in a.values()) * sum(v * v for v in b.values())) ** 0.5
+        return sum(v * b.get(k, 0.0) for k, v in a.items()) / norm if norm else 0.0
+
+    lowest = 1.0
+    for i, own in enumerate(vectors):
+        others = Counter()
+        for other in vectors[:i] + vectors[i + 1:]:
+            others.update(other)
+        lowest = min(lowest, cosine(own, others))
+    return round(lowest, 3)
+
+
+def site_category_codes(folder: Path) -> dict[str, dict[str, float]]:
+    """code -> {the site's own category: share of its stored answers that carry the code}."""
+    rows: dict[str, dict] = {}
+    for path in sorted(folder.glob("*.json.gz")):
+        kind = path.name.split("_")[0]
+        if kind.startswith("kw"):                 # title searches, not a category
+            continue
+        for row in json.loads(gzip.decompress(path.read_bytes()))["announcements"]:
+            rows.setdefault(kind, {})[row["announcementId"]] = row.get("announcementType") or ""
+    out: dict[str, dict[str, float]] = {}
+    for kind, found in rows.items():
+        counts = Counter(code for types in found.values() for code in set(types.split("||")) if code)
+        for code, n in counts.items():
+            if n / len(found) >= 0.05:
+                out.setdefault(code, {})[kind] = round(n / len(found), 3)
+    return out
+
+
+def catalogue(profile: dict, doc: dict, site: dict) -> dict:
+    """The names file: the hand-read names, with what the table says about each code beside them."""
+    named = doc["codes"]
+    every = set(named) | {c for c, e in profile.items() if e["rows"] >= CODE_NAMED_FROM}
+    codes = {}
+    for code in sorted(every):
+        hand = named.get(code, {})
+        entry = {"name": hand.get("name"), "confidence": hand.get("confidence")}
+        if hand.get("note"):
+            entry["note"] = hand["note"]
+        parents = [c for c in every if c != code and code.startswith(c)]
+        entry["parent"] = max(parents, key=len) if parents else (code[:4] if code[:4] in doc["families"] else None)
+        if seen := profile.get(code):
+            entry["rows"], entry["rows_by_year"] = seen["rows"], seen["rows_by_year"]
+            entry["title_years"] = sorted(int(y) for y, t in seen.get("titles", {}).items() if t["sampled"] >= 20)
+            entry["lowest_year_similarity"] = year_similarity(seen.get("titles", {}))
+        if code in site:
+            entry["site_categories"] = site[code]
+        codes[code] = entry
+    return {**{k: v for k, v in doc.items() if k != "codes"}, "codes": codes}
