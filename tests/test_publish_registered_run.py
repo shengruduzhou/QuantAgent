@@ -386,6 +386,18 @@ def test_a_description_is_shown_only_with_its_checksum_whatever_the_verdict(home
     assert (row["standing"], row["againstIndexes"]) == ("failed", None)
 
 
+def test_a_description_that_was_added_later_is_not_shown(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    path = home / "research/ALPHA_C33/manifest.json"
+    listed = json.loads(path.read_text(encoding="utf-8"))
+    listed["output_paths"].remove("against_indexes.json"), listed["content_hashes"].pop("against_indexes.json")
+    path.write_text(json.dumps(listed), encoding="utf-8")
+    row = page(home)["main_0_8"]
+    assert (row["standing"], row["againstIndexes"]) == ("effective", None)
+
+
 def test_half_a_run_left_by_a_killed_program_is_not_listed(home: Path) -> None:
     searched(home, "EFFECTIVE")
     entry(home, lambda row: None)

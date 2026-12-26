@@ -29,7 +29,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quantagent.data.ashare.http import RETRY_ENTITLEMENT, RETRY_RATE_LIMITED, HttpClient  # noqa: E402
+from quantagent.data.ashare.http import RETRY_ENTITLEMENT, RETRY_RATE_LIMITED, RETRY_TRANSIENT, HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame  # noqa: E402
 
 U0 = ROOT / "runtime/data/u0"
@@ -51,7 +51,7 @@ LARGEST = 20 << 20                                  # bytes of an answer, and of
 DIVIDENDS = (0.002, 0.06)
 #: The last settlement is the mean level of the index in its last two hours: at most 3.0 % from the close in 533 contracts (June 2015).
 FROM_INDEX = 0.05
-#: A site that fails this often in a row is left alone.
+#: A site that does not answer this often in a row is left alone.
 IN_A_ROW = 3
 
 
@@ -116,10 +116,10 @@ def fetch(raw: Path, end: pd.Timestamp, client: HttpClient, calendar: pd.Datetim
             except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
                 error = f"{type(exc).__name__}: {exc}"
         if error:
-            failed, in_a_row = failed + 1, in_a_row + 1
+            failed, in_a_row = failed + 1, in_a_row + 1 if answer.retry_class == RETRY_TRANSIENT else 0        # it does answer: a file is missing or wrong
             print(f"{name}: {error}", flush=True)
             if in_a_row == IN_A_ROW:
-                print(f"{IN_A_ROW} files in a row failed: nothing more is asked, {len(kept)} files are here")
+                print(f"no answer to {IN_A_ROW} files in a row: nothing more is asked, {len(kept)} files are here")
                 return 1
             continue
         in_a_row = 0

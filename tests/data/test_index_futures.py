@@ -200,10 +200,16 @@ def test_a_publisher_that_refuses_is_not_asked_again(tmp_path: Path, capsys) -> 
         assert "The site refuses: nothing more is asked, 0 files are here" in capsys.readouterr().out
 
 
-def test_a_site_that_fails_three_times_in_a_row_is_left_alone(tmp_path: Path, capsys) -> None:
+def test_a_site_that_does_not_answer_three_times_in_a_row_is_left_alone(tmp_path: Path, capsys) -> None:
     down = Publisher(refuses="TRANSIENT")
     assert program.fetch(tmp_path / "raw", END, down, CALENDAR) == 1 and len(down.asked) == 3
-    assert "3 files in a row failed: nothing more is asked, 0 files are here" in capsys.readouterr().out
+    assert "no answer to 3 files in a row: nothing more is asked, 0 files are here" in capsys.readouterr().out
+
+
+def test_files_that_are_not_there_do_not_keep_the_others_away(tmp_path: Path, capsys) -> None:
+    site = Publisher({"cffex": None})
+    assert program.fetch(tmp_path / "raw", END, site, CALENDAR) == 1 and len(site.asked) == 13
+    assert "3 files failed, 10 are here" in capsys.readouterr().out
 
 
 def test_a_file_can_be_asked_for_again_by_name(raw: Path, capsys) -> None:
