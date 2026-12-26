@@ -202,10 +202,9 @@
       "id": "ALPHA_C33",
       "kind": "edge",
       "question": "已有因子加上自动搜索出的新因子，每年能不能多赚至少 10 个百分点？",
-      "status": "preparing",
-      "result": "搜索程序正在用没有规律的假数据检查会不会误报。登记之前不接触任何真实收益。",
-      "registration": null,
-      "source": "docs/ROADMAP.md"
+      "status": "running",
+      "result": "已登记，正在用显卡搜索，约需 14 到 18 小时。七个测试年里，每一年都只用之前的数据重新搜索和选择，最后只看一次结果。",
+      "registration": "docs/research/preregistrations/ALPHA_C33_preregistration.md"
     },
     {
       "id": "ENG_FV33",
