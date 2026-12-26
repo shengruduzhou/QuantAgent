@@ -49,6 +49,7 @@ HOST_MIN_INTERVAL: dict[str, float] = {
     "query.sse.com.cn": 0.5,
     # Measured 2026-12-22: ~100 requests at 2 req/s and the host refuses this IP.
     "www.szse.cn": 2.5,
+    "tv.cctv.com": 0.5,
 }
 DEFAULT_MIN_INTERVAL = 0.3
 
