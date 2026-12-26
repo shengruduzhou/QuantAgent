@@ -31,14 +31,14 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
         since: "2026-11-26", sessions: 19, todo: "不用做什么。下一次自动更新会再试。", action: "补齐这些股票的 K 线。", path: "/runtime?view=data",
         blocking: [{ symbol: "600000.SH", reason: "没有停牌证据", sessions: 3, first: "2026-12-18", last: "2026-12-22" }],
       },
-      healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, checks: 4, statedAbove: ["当日各步骤"], findings: [
+      healthcheck: { ...cleanHealthcheck, status: "failed", lastWithoutFailures: null, checks: 3, statedAbove: ["当日各步骤"], findings: [
         { id: "panel_integrity", label: "行情完整性", state: "failed", since: "2026-12-18", sessions: 3, todo: "你不用做什么：选股照常进行。", details: [{ text: "6 只股票停止更新", raw: "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6" }] },
       ] },
       ...pipeline,
     },
     datasets: [
-      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh", coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
-      { id: "security_master", label: "证券主表", feeds: "股票清单", cadence: "reference", updatedBy: "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network", coveredThrough: "2026-07-26", sessionsBehind: 100, sourcePath: "runtime/master.json", status: "stale", detail: "已有 100 个交易日没有刷新" },
+      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh", command: null, checks: ["panel_freshness", "panel_integrity"], scoredFrom: "2025-03-14", coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
+      { id: "security_master", label: "证券主表", feeds: "股票清单", cadence: "reference", updatedBy: "没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理", command: null, checks: [], scoredFrom: null, coveredThrough: "2026-07-26", sessionsBehind: 100, sourcePath: "runtime/master.json", status: "stale", detail: "已有 100 个交易日没有刷新" },
     ],
     deadlines: [
       { id: "trading_calendar", label: "交易日历最后一天", consequence: "流水线停止。", action: "延长日历。", sourcePath: "runtime/calendar.parquet", status: "urgent", date: "2026-12-31", daysLeft: 9, sessionsLeft: 7 },

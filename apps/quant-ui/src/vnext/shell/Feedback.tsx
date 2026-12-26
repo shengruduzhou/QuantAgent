@@ -1,7 +1,7 @@
 import { ChatText } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { apiPost } from "../../api/client";
+import { apiDelete, apiPost } from "../../api/client";
 import { useApi } from "../../hooks/useApi";
 import { language, t } from "../../i18n";
 import { beijingTime } from "../../utils/format";
@@ -30,7 +30,12 @@ export function Feedback({ page }: { page: string }): JSX.Element {
   const notes = useApi<FeedbackNote[]>(["feedback"], open ? "/feedback" : null);
   const send = useMutation({
     mutationFn: () => apiPost<FeedbackNote>("/feedback", { page, kind, text: text.trim(), language, width: window.innerWidth }),
-    onSuccess: () => { setText(""); void client.invalidateQueries({ queryKey: ["feedback"] }); },
+    onSuccess: () => { setText(""); withdraw.reset(); void client.invalidateQueries({ queryKey: ["feedback"] }); },
+  });
+  const withdraw = useMutation({
+    mutationFn: (id: string) => apiDelete(`/feedback/${id}`),
+    onSuccess: () => { send.reset(); field.current?.focus(); }, // the button that was pressed goes away with its remark
+    onSettled: () => void client.invalidateQueries({ queryKey: ["feedback"] }),
   });
   useEffect(() => {
     if (!open) return undefined;
@@ -53,8 +58,9 @@ export function Feedback({ page }: { page: string }): JSX.Element {
             <textarea ref={field} aria-label={t("内容")} rows={4} maxLength={2000} value={text} placeholder={t("哪里不对，或者想看到什么")} onChange={(event) => setText(event.target.value)} />
             <button type="submit" className="atlas-action" data-variant="primary" disabled={!text.trim() || send.isPending}>{send.isPending ? t("正在保存") : t("保存")}</button>
             {send.error ? <p role="alert">{send.error.message}</p> : null}
-            {send.isSuccess && !text ? <p role="status">{t("已保存。处理后在下面答复。")}</p> : null}
+            {text || !(send.isSuccess || withdraw.isSuccess) ? null : <p role="status">{withdraw.isSuccess ? t("已收回。") : t("已保存。处理后在下面答复。")}</p>}
           </form>
+          {withdraw.error ? <p role="alert">{t("没有收回：{0}。", withdraw.error.message)}</p> : null}
           {notes.data?.data?.length ? (
             <ul aria-label={t("以前的反馈")}>
               {notes.data.data.slice(0, 8).map((note) => (
@@ -62,6 +68,7 @@ export function Feedback({ page }: { page: string }): JSX.Element {
                   <span className="ops-state" data-tone={STATE[note.state].tone}>{STATE[note.state].label}</span> <small>{["", note.page && t("写在“{0}”", moduleForVNextPath(note.page).label), beijingTime(note.createdAt)].filter((part) => part !== null).join(" · ")}</small>
                   <p>{note.text ?? t("这条反馈读不出来。")}</p>
                   {note.answer ? <p><strong>{t("答复")}</strong> {note.answer}</p> : null}
+                  {note.state === "open" && note.text ? <button type="button" className="atlas-action" aria-label={t("收回：{0}", note.text)} disabled={withdraw.isPending} onClick={() => withdraw.mutate(note.id)}>{t("收回")}</button> : null}
                 </li>
               ))}
             </ul>

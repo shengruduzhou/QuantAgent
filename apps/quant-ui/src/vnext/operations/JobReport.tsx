@@ -37,7 +37,7 @@ export function JobProgress({ job, lines, streamError }: { job: JobSummary; line
   );
 }
 
-/** What went wrong, what to do, and the end of the log. */
+/** What went wrong and what to do. What the program wrote about it is folded: it is for whoever repairs it. */
 export function JobFailure({ job, logOpen = false }: { job: JobSummary; logOpen?: boolean }): JSX.Element | null {
   const failure = job.failure;
   if (!failure) return null;
@@ -48,10 +48,13 @@ export function JobFailure({ job, logOpen = false }: { job: JobSummary; logOpen?
       <div className="atlas-surface-body">
         <dl className="atlas-facts">
           <Fact label={t("下一步")}>{failure.remediation}</Fact>
-          <Fact label={t("依据")}><code>{cut ? `${failure.detail.slice(0, EVIDENCE_LIMIT)}…` : failure.detail}</code>{cut ? <small>{t("全文在日志里。")}</small> : null}</Fact>
         </dl>
         {job.exitStatusObserved === false ? <TruthNotice tone="warning">{t("没有观测到退出码，不能断定它是完成还是中断。上面的判断只依据日志。")}</TruthNotice> : null}
-        {failure.logTail.length ? <details open={logOpen}><summary>{t("日志最后 {0} 行", failure.logTail.length)}</summary><pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre></details> : null}
+        <details open={logOpen}>
+          <summary>{failure.logTail.length ? t("错误原文和日志最后 {0} 行", failure.logTail.length) : t("错误原文")}</summary>
+          <p><code>{cut ? `${failure.detail.slice(0, EVIDENCE_LIMIT)}…` : failure.detail}</code>{cut ? <small>{" "}{t("全文在日志里。")}</small> : null}</p>
+          {failure.logTail.length ? <pre className="log-view" tabIndex={0}>{failure.logTail.join("\n")}</pre> : null}
+        </details>
       </div>
     </section>
   );

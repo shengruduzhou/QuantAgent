@@ -6,7 +6,7 @@ tables, closing snapshots and a dated industry table. The clock is set by the te
 from __future__ import annotations
 
 from argparse import Namespace
-from datetime import datetime
+from datetime import datetime, time
 import fcntl
 import hashlib
 import importlib.util
@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from quantagent.data.ashare.eod_snapshot import EARLIEST_CAPTURE_CST
 from quantagent.data.ashare.session_gaps import delisting_execution_rows
 from quantagent.domain.ledger import CanonicalLedger, LedgerWriteUnavailable
 from quantagent.domain.lineage import Lineage
@@ -29,12 +30,13 @@ from quantagent.domain.orders import CorporateAction
 from quantagent.paper.risk import RiskLimits
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
+from services.quant_api.services import schedule
 from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS
 from services.quant_api.services.operations_health import DATASETS
 from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService, SubmissionRejected
-from services.quant_api.services.paper_reasons import REASONS, reason_of
+from services.quant_api.services.paper_reasons import REASONS, reason_of, short_of_limit
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 THU, FRI, MON, TUE, WED = "2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30"
@@ -85,11 +87,12 @@ class World:
         pd.DataFrame({"symbol": [A, B, C, NEW], "retry_class": "TRANSIENT" if failed else "OK", "recorded_at": said}).to_csv(
             where / "corporate_actions_ledger.csv", index=False)
 
-    def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0) -> None:
+    def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0, volume: float = 1e6, warned: bool = False) -> None:
         folder = self.root / SNAPSHOTS / day
         folder.mkdir(parents=True)
-        pd.DataFrame({"symbol": list(previous), "close": close}).to_parquet(folder / "daily_bars.parquet")
-        pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())}).to_parquet(folder / "security_evidence.parquet")
+        known = pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())})
+        known.assign(open=close, high=close, low=close, close=close, volume=volume, amount=1e8).to_parquet(folder / "daily_bars.parquet")
+        known.assign(limit_up=close * 2, limit_down=1.0, risk_warning=warned, security_name="甲").to_parquet(folder / "security_evidence.parquet")
         files = {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in folder.glob("*.parquet")}
         (folder / "manifest.json").write_text(json.dumps({"files": files}))
 
@@ -218,7 +221,7 @@ def test_every_other_ending_has_its_reason_in_words(world, service, sent, day, s
     done = last(service)
     assert (done["state"], done["why"] and done["why"]["code"]) == (state, code)
     if code:
-        assert done["why"]["text"] == "；".join(REASONS[part] for part in code.split(","))
+        assert done["why"]["text"] == "；".join(REASONS[{"limit_not_reached": "price_above_limit"}.get(part, part)] for part in code.split(","))
     assert done["filledQuantity"] == {"filled": 1_000, "partly_filled": 400}.get(state, 0)
     world.day(TUE, {A: 10.0, B: 20.0, NEW: 5.0})  # what did not fill on its session never fills
     world.tables(made=WED, folder="pit_later")
@@ -276,7 +279,7 @@ def test_a_waiting_order_says_what_would_refuse_it_and_when_its_session_is_over(
     service.submit(order("k", limit=1.0))
     before = files(world.root)
     waiting = last(service)
-    assert [reason["code"] for reason in waiting["expected"]] == ["limit_outside_band"] and waiting["cancellable"] and not waiting["sessionOver"]
+    assert [reason["code"] for reason in waiting["expected"]] == ["limit_outside_band", "limit_not_reached"] and waiting["cancellable"] and not waiting["sessionOver"]
     world.clock = f"{MON} 14:58"
     assert not last(service)["cancellable"] and not last(service)["sessionOver"]
     world.clock = f"{MON} 15:00"
@@ -293,13 +296,45 @@ def test_the_page_knows_what_the_last_session_still_needs(world):
         world.clock = f"{TUE} 08:00"
         assert said()["booked"] and said()["exDatesKnown"] and (said()["session"], said()["lastSnapshot"], said()["nextSnapshot"]) == (MON, None, TUE)
         world.clock = f"{TUE} 20:00"
-        assert said() == {"session": TUE, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
+        assert said() == {"session": TUE, "unbooked": None, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
         world.snapshot(TUE, {A: 7.14})
         assert (said()["snapshot"], said()["exDatesKnown"], said()["unread"], said()["lastSnapshot"], said()["nextSnapshot"]) == (True, False, [A], TUE, WED)
         world.tables(made=WED, folder="dividends_held", records={(A, TUE): (0.0, 0.0, 0.4)})
         assert said()["exDatesKnown"] and said()["unread"] == []
         world.clock = f"{WED} 20:00"
         assert not said()["snapshot"] and not said()["exDatesKnown"]  # Tuesday comes first
+
+
+def test_a_purchase_that_waits_for_late_prices_needs_the_snapshots_after_it(world, service):
+    """The prices of Monday came a day late: nothing was booked as held on Tuesday evening, no page asked for its closing
+    snapshot, and on Wednesday the account stood still for lack of it."""
+    said = lambda: service.account()["progress"]["evidence"]
+    awaits = lambda: {row["session"]: row["awaitsSnapshot"] for row in service.submissions()}
+    service.submit(order("mon"))
+    for clock in (f"{FRI} 20:00", f"{MON} 14:00", f"{MON} 20:00", f"{TUE} 09:00"):
+        world.clock = clock
+        assert said() is None and awaits() == {MON: False}  # nothing was held when Monday opened
+    service.submit(order("tue", quantity=100))
+    world.clock = f"{TUE} 20:00"
+    needs = said()
+    assert (needs["session"], needs["unbooked"], needs["booked"], needs["snapshot"], needs["today"], needs["nextSnapshot"]) == (TUE, MON, False, False, True, TUE)
+    assert (needs["unread"], needs["exDatesKnown"], awaits()) == ([], False, {MON: False, TUE: True})
+    world.snapshot(TUE, {A: 10.0})
+    assert (said()["snapshot"], said()["nextSnapshot"], awaits()) == (True, WED, {MON: False, TUE: False})
+    world.day(MON, {A: 10.0})
+    world.day(TUE, {A: 10.1})
+    world.clock = f"{WED} 12:30"
+    service.advance()
+    assert (service.closed, service.blocked, said()["unbooked"], service.account()["positions"]) == (TUE, None, None, {A: 1_100})
+
+
+def test_a_sale_whose_purchase_was_taken_back_needs_no_snapshot(world, service):
+    service.submit(order("buy"))
+    world.clock = f"{MON} 09:30"
+    service.submit(order("sell", side="SELL"))
+    service.cancel("buy", "web")
+    world.clock = f"{WED} 20:00"
+    assert service.account()["progress"]["evidence"] is None  # nothing is held, and nothing will be
 
 
 def test_every_check_of_the_risk_engine_has_words():
@@ -551,6 +586,15 @@ def _holding(world, symbol: str = A, quantity: int = 1_000, limits: RiskLimits |
     service.advance()
     assert last(service)["state"] == "filled"
     return service
+
+
+def test_the_account_says_that_nobody_takes_the_closing_snapshot_until_a_schedule_does(service, monkeypatch):
+    """The pages name the hours: from 16:20 on, which the capture itself keeps to."""
+    by_hand = lambda: service.account()["progress"]["snapshotByHand"]
+    assert by_hand() is True and EARLIEST_CAPTURE_CST == pd.Timedelta("16:20:00")
+    job = schedule.ScheduledJob(schedule.CLOSING_SNAPSHOT, "收盘快照", "采全市场的收盘快照", time(16, 40))
+    monkeypatch.setattr(schedule, "JOBS", (*schedule.JOBS, job))
+    assert by_hand() is False
 
 
 @pytest.mark.parametrize(("factor", "record", "close", "shares", "cash"), [
@@ -1012,15 +1056,66 @@ def test_the_costs_count_when_the_estimate_looks_at_the_cash(world):
 @pytest.mark.parametrize(("quantity", "limit", "texts"), [
     (100_000, None, ["超过单笔金额上限：这笔 1,000,800 元，上限 200,000 元", "现金不够：这笔要 1,001,2", "超过一只股票占净值的上限：成交后占 100.08%，上限 10%", "超过一个行业占净值的上限：成交后占 100.08%，上限 30%"]),
     (10_000, None, ["超过一只股票占净值的上限：成交后占 10.01%，上限 10%"]),  # 10.008%, and never "10%, the limit is 10%"
-    (10_000, 10.9, ["超过一只股票占净值的上限：成交后占 10.9%，上限 10%"]), (100, 12.0, ["限价超出当天的涨跌停范围：按最近的收盘价算是 9.00 至 11.00 元"])])
+    (10_000, 10.9, ["超过一只股票占净值的上限：按限价计，成交后占 10.9%，上限 10%"]), (100, 12.0, [f"限价超出当天的涨跌停范围：按 {FRI} 的收盘价算是 9.00 至 11.00 元"])])
 def test_a_refusal_says_by_how_much_and_what_would_pass(world, service, quantity, limit, texts):
     seen = service.preview(A, "BUY", quantity, limit)
-    said = seen["refusals"][0]["text"].split("；")
+    said = [why["text"] for why in seen["refusals"]]  # one by one: the page gives each a line
     assert len(said) == len(texts) and all(text.startswith(start) for text, start in zip(said, texts))
     most = seen["most"]
     assert (most is None) == (limit == 12.0)  # fewer shares are no cure for a wrong price
     if most:
         assert most % 100 == 0 and service.preview(A, "BUY", most, limit)["refusals"] == [] != service.preview(A, "BUY", most + 100, limit)["refusals"]
+
+
+@pytest.mark.parametrize(("side", "limit", "said"), [
+    ("BUY", 9.5, "估计成交价 10.008 元高于限价 9.50 元，按这个价不会成交"), ("SELL", 10.5, "估计成交价 9.992 元低于限价 10.50 元，按这个价不会成交"),
+    ("BUY", 10.01, None), ("SELL", 9.99, None), ("BUY", None, None)])
+def test_a_limit_away_from_the_market_says_on_which_side_the_price_is(world, side, limit, said):
+    """"The estimated price does not reach the limit" was read the wrong way round."""
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        expected = [{"code": "limit_not_reached", "text": said}] if said else []
+        seen = service.preview(A, side, 1_000, limit)
+        assert (seen["sendable"], seen["refusals"], seen["most"]) == (True, expected, None)
+        assert seen["estimate"]["price"] == pytest.approx(10.0 * (1.0008 if side == "BUY" else 0.9992))  # what the market asks, not the limit
+        service.submit(order("k", A, side, limit=limit))
+        assert last(service)["expected"] == expected  # the same of the order that waits
+        assert service.preview(B, "BUY", 100)["estimate"]["others"] == (0 if said else 1)  # it takes no cash at that price
+        world.day(TUE, {A: 10.0, B: 20.0})
+        world.snapshot(TUE, {A: 10.0, B: 20.0})
+        service.advance()
+        done = last(service)
+        assert (done["state"], done["why"]) == (("not_filled", {"code": "limit_not_reached", "text": said and (
+            "那天的成交价高于限价，没有买到" if side == "BUY" else "那天的成交价低于限价，没有卖出")}) if said else ("filled", None))
+
+
+def test_a_limit_away_from_the_market_stands_beside_what_refuses_the_order(world, service):
+    """贵州茅台 with a limit of 1,500 at an estimate of 1,527.97 named only what else was wrong."""
+    seen = service.preview(A, "BUY", 12_000, 9.5)
+    assert [why["code"] for why in seen["refusals"]] == ["single_name_weight", "limit_not_reached"]
+    assert seen["most"] == 10_500  # 9.9% of the net value at the limit; the price beyond the limit is no matter of size
+
+
+def test_an_amount_counted_at_the_limit_says_so_beside_the_one_at_the_estimated_price(world):
+    """"This one is CNY 420,000" stood beside an estimated amount of 458,391.42."""
+    limits = RiskLimits(max_participation=1.0, max_order_notional=100_000.0)
+    with world.service(risk_limits=limits) as service:
+        said = lambda limit: [why["text"] for why in service.preview(A, "BUY", 10_500, limit)["refusals"] if why["code"] == "order_notional"]
+        assert said(9.6) == ["超过单笔金额上限：这笔按限价计 100,800 元，上限 100,000 元"]
+        assert said(None) == ["超过单笔金额上限：这笔 105,084 元，上限 100,000 元"]
+        cash = lambda limit: [why["text"] for why in service.preview(A, "BUY", 100_000, limit)["refusals"] if why["code"] == "cash_available"]
+        assert cash(10.9) == ["现金不够：这笔按限价计要 1,090,000 元，现金有 1,000,000 元"]
+    with PaperOrderService(world.root / "small", market_source=world.market(), initial_cash=10_012.0, risk_limits=RiskLimits(
+            max_participation=1.0, max_single_name_weight=5.0, max_industry_weight=5.0, max_daily_turnover=5.0)) as service:
+        (why,) = service.preview(A, "BUY", 1_000, 10.01)["refusals"]  # with the costs it takes more than its limit price does
+        assert re.fullmatch(r"现金不够：这笔要 10,013\.\d+ 元，现金有 10,012 元", why["text"]), why
+
+
+def test_the_estimate_never_reads_like_the_limit_it_misses() -> None:
+    (why,) = short_of_limit("BUY", 12.51 * 1.0008, 12.52)
+    assert why["text"] == "估计成交价 12.52001 元高于限价 12.52 元，按这个价不会成交"
+    assert short_of_limit("BUY", 1_527.97, 1_500)[0]["text"].startswith("估计成交价 1,527.970 元高于限价 1,500 元")
+    assert short_of_limit("BUY", 12.52, 12.52) == short_of_limit("SELL", 12.52, 12.52) == []
 
 
 def test_the_cash_is_counted_with_what_the_other_waiting_orders_take(world, service):
@@ -1161,7 +1256,7 @@ def client(world):
 def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world):
     ask = {"symbol": A, "side": "BUY", "quantity": 1_000}
     seen = client.get("/api/paper/orders/preview", params=ask).json()["data"]
-    assert (seen["session"], seen["last"], seen["industry"], seen["refusals"]) == (MON, {"close": 10.0, "date": FRI}, "银行", [])
+    assert (seen["session"], seen["last"], seen["industry"], seen["refusals"]) == (MON, {"close": 10.0, "date": FRI, "snapshot": False}, "银行", [])
     sent = client.post("/api/paper/orders", json={key: value for key, value in order("k").items() if key != "tradeDate"})
     assert sent.status_code == 200, sent.text
     world.day(MON, {A: 10.0})
@@ -1171,6 +1266,93 @@ def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world)
     assert {key: seen["estimate"][key] for key in ("price", "notional", "cash")} == pytest.approx({key: done["fill"][key] for key in ("price", "notional", "cash")})
     assert seen["estimate"]["costs"] == pytest.approx(done["fill"]["costs"])
     assert client.get("/api/paper/account").json()["data"]["cash"] == pytest.approx(seen["estimate"]["cashAfter"])
+
+
+def test_an_order_is_estimated_by_the_newest_close_and_filled_by_the_daily_prices(client, world):
+    """From the evening to the next noon the daily prices lack the day that ended, and estimate and price limits were a day old:
+    1,526.75 of Thursday beside 1,531.49 of Friday on the stock's own page."""
+    ask = lambda **more: client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000} | more).json()["data"]
+    world.clock = f"{MON} 20:00"
+    world.snapshot(THU, {A: 10.0})  # older than the last bar, and of the same day: the daily prices go first
+    world.snapshot(FRI, {A: 10.0})
+    assert (ask()["session"], ask()["last"]) == (TUE, {"close": 10.0, "date": FRI, "snapshot": False})
+    world.snapshot(MON, {A: 10.0}, close=10.4)
+    seen = ask(limitPrice=11.3)  # by Friday's close no limit above 11 is allowed
+    assert (seen["last"], seen["refusals"], seen["estimate"]["price"]) == ({"close": 10.4, "date": MON, "snapshot": True}, [], pytest.approx(10.4 * 1.0008))
+    assert ask(limitPrice=9.2)["refusals"][0] == {"code": "limit_outside_band", "text": f"限价超出当天的涨跌停范围：按 {MON} 的收盘价算是 9.36 至 11.44 元"}
+
+    sent = client.post("/api/paper/orders", json={key: value for key, value in order("k", limit=11.3).items() if key != "tradeDate"})
+    assert sent.status_code == 200, sent.text
+    world.clock = f"{TUE} 20:00"
+    world.snapshot(TUE, {A: 10.4}, close=12.0)  # the close of the order's own session: over 11.3, and nothing of that order hears of it
+    waits = client.get("/api/paper/submissions").json()["data"][0]
+    assert (waits["state"], waits["expected"]) == ("waiting", [])
+    assert ask()["last"] == {"close": 12.0, "date": TUE, "snapshot": True}  # the next order's session is Wednesday
+    world.day(MON, {A: 10.4})
+    world.day(TUE, {A: 10.6})
+    client.post("/api/paper/orders/drain")
+    done = client.get("/api/paper/submissions").json()["data"][0]
+    assert (done["state"], done["fill"]["price"]) == ("filled", pytest.approx(10.6 * 1.0008))
+
+
+@pytest.mark.parametrize("monday", [10.0, None])
+def test_the_close_before_a_fill_comes_from_the_daily_prices_where_the_snapshot_has_another(world, service, monday):
+    """By the snapshot of Monday, 10.4, a limit of 11.3 lies within the price limits of Tuesday. The daily prices have 10 for
+    Monday, or no trade at all and 10 for Friday, and by them it does not: the session itself goes by them."""
+    world.clock = f"{MON} 20:00"
+    world.snapshot(MON, {A: 10.0}, close=10.4)
+    service.submit(order("k", limit=11.3))
+    assert last(service)["expected"] == []
+    world.day(MON, {B: 20.0} | ({A: monday} if monday else {}))
+    world.day(TUE, {A: 10.6, B: 20.0})
+    world.clock = f"{WED} 12:30"
+    service.advance()
+    assert (last(service)["state"], last(service)["why"]["code"]) == ("refused", "limit_outside_band")
+
+
+@pytest.mark.parametrize("spoilt", ["halted", "without a trade", "damaged", "not published"])
+def test_a_snapshot_that_says_nothing_of_a_stock_leaves_the_estimate_at_its_last_bar(world, service, spoilt):
+    world.clock = f"{MON} 20:00"
+    world.snapshot(MON, {B if spoilt == "halted" else A: 10.0}, close=10.4, volume=0.0 if spoilt == "without a trade" else 1e6)
+    if spoilt == "damaged":
+        (world.root / SNAPSHOTS / MON / "daily_bars.parquet").write_bytes(b"not the table of the manifest")
+    if spoilt == "not published":
+        (world.root / SNAPSHOTS / MON / "manifest.json").unlink()
+    assert service.preview(A, "BUY", 100)["last"] == {"close": 10.0, "date": FRI, "snapshot": False}
+
+
+def test_the_newest_close_brings_its_volume_and_st_state_and_values_no_holding(world):
+    with _holding(world) as service:
+        world.clock = f"{TUE} 20:00"
+        before = service.account()
+        world.snapshot(TUE, {A: 10.0}, close=12.0, volume=5_000.0, warned=True)
+        after = service.account()
+        assert (after["nav"], after["holdings"][0]["price"]) == (before["nav"], 10.0) and before["nav"] < CASH
+        assert service.preview(A, "SELL", 1_000)["estimate"]["quantity"] == 500  # a tenth of what traded on Tuesday
+        assert service.preview(A, "BUY", 100)["refusals"][0]["code"] == "st_buy"
+
+
+def test_a_waiting_order_names_the_day_of_its_result_until_it_is_worked_off(world, service):
+    service.submit(order("k"))
+    assert (service.account()["progress"]["nextSession"], service.account()["progress"]["resultOn"]) == (MON, TUE)
+    assert (last(service)["session"], last(service)["sessionOver"], last(service)["resultOn"]) == (MON, False, TUE)
+    world.clock = f"{MON} 15:01"
+    assert (last(service)["cancellable"], last(service)["sessionOver"], last(service)["resultOn"]) == (False, True, TUE)  # still waits for it
+    world.clock = f"{TUE} 12:30"
+    world.day(MON, {A: 10.0})
+    service.advance()
+    assert (last(service)["state"], last(service)["resultOn"]) == ("filled", None)  # nothing left to wait for
+
+
+def test_an_order_for_the_last_day_of_the_year_has_its_result_on_new_years_day(world, service):
+    """No session, and the price update runs all the same; the next session is 2027-01-04."""
+    for day in (MON, TUE, WED):
+        world.day(day, {A: 10.0})
+    world.tables(made=WED)
+    world.clock = f"{WED} 20:00"
+    service.submit(order("k", tradeDate="2026-12-31"))
+    progress = service.account()["progress"]
+    assert (progress["nextSession"], progress["resultOn"], last(service)["resultOn"]) == ("2026-12-31", "2027-01-01", "2027-01-01")
 
 
 @pytest.mark.parametrize("inside", [True, False])
@@ -1193,7 +1375,7 @@ def test_the_page_can_write_out_a_command_that_runs_as_it_stands(client, world, 
 ])
 def test_the_estimate_names_what_would_refuse_the_order(client, ask, code):
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000} | ask).json()["data"]
-    assert [reason["code"] for reason in seen["refusals"]] == [code]
+    assert ",".join(reason["code"] for reason in seen["refusals"]) == code
 
 
 def test_reasons_are_english_for_an_english_page(client):
@@ -1203,4 +1385,4 @@ def test_reasons_are_english_for_an_english_page(client):
     short = client.post("/api/paper/orders", json=order("s", side="SELL"), headers={"Accept-Language": "en"}).json()["detail"]
     assert short.startswith("more_than_held: Nothing to sell on that day: you do not hold this stock")
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "quantity": 30_000}, headers={"Accept-Language": "en"}).json()["data"]
-    assert re.fullmatch("[A-Z][^\u4e00-\u9fff]+; [a-z][^\u4e00-\u9fff]+", seen["refusals"][0]["text"])
+    assert len(seen["refusals"]) == 3 and all(re.fullmatch("[A-Z][^\u4e00-\u9fff]+", why["text"]) for why in seen["refusals"])

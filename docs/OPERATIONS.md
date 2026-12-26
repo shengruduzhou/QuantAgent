@@ -195,6 +195,7 @@ $PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易
 $PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
 $PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
 $PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
+$PY scripts/fund_forward_value.py value --month <YYYY-MM>         # 某月末的价值，约 10 分钟、约 15 GB 内存，不联网：先补齐当月离市股票的结果表、当月 `pit_<日期>` 与续接执行面板（须含月末后一个交易日）；所有者没有同意时拒绝（登记文件 §11）
 ```
 
 月末当晚的次序：快照 → `month-end` → 把输出的 `record_hash` 写入 EXPERIMENT_LEDGER，提交并推送（下一交易日 10:15 之前）→ `pushed`。
@@ -268,8 +269,36 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 所以持有的股票除权除息那天，候选与 S0 都记成亏损。须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。
 
 - 认证面板用的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，不得覆盖。续到 2026-12-25 的因子与分红送转在 `runtime/data/u0/pit_2026-12-26/`（DATA.md §1），评估程序还没有读它。
+- **续接执行面板**（每月重做一次；不联网，约 35 秒、4.6 GB 内存；内容与缺口见 DATA.md“续接执行面板”）：
+
+  ```bash
+  $PY scripts/u0_extend_panel.py execution            # 用最新的 panel/extended/<截止日>/ 与最新的 pit_<日期>/
+  ```
+
+  **每月（下一次 2027-01）依次输入**（`<日>` = 最后一个已收盘的交易日；`<今>` = 当天日期）：
+
+  ```bash
+  $PY scripts/u0_extend_panel.py fetch --allow-network --through <日>      # 要 TICKFLOW_API_KEY（环境变量，或 --env-file）；约 5,600 只、每分钟 8 个，约 12 小时
+  $PY scripts/u0_extend_panel.py assemble --through <日>                   # 不联网，写 panel/extended/<日>/
+  $PY scripts/u0_pit_intervals.py factors   --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<今>
+  $PY scripts/u0_pit_intervals.py dividends --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<今>
+  $PY scripts/u0_extend_panel.py execution
+  ```
+
+  - 时间：`fetch` 在工作日 05:45–13:10 JST 自行停下，把配额让给 06:00 链，其间也拒绝启动；周五晚上开始最省事。`<日>` 必须已收盘。
+  - `fetch` 退出码：0 全部有回答；2 没写 `--allow-network`；1 拒绝（让出时段内、`<日>` 未收盘，屏幕写明）；73 另一个取数程序占着配额；75 还有剩余（中断、到时）⇒ 原样再运行，已取的不重取。0 之前不要 `assemble`。
+  - `assemble`、`execution` 退出码：0 `COMPLETE`；4 已写出但 `INCOMPLETE`，缺口按类列在 manifest（`gaps`）；其他为拒绝，屏幕写明原因。
+  - 因子与分红送转须在 `<日>` 的次日或更晚读：读到的页面只算知道前一天为止的除权（新浪几点补上当天的台阶没有量过）；沪市、北交所的 ST 证据由平日 06:00 链续到前一交易日，所以 `execution` 放在下一个 06:00 链之后。
+  - **新退市**：看 manifest 的 `written_off`；某只的 `kind` 是 `unknown`（不当作零）时，查巨潮公告，在 `configs/delisting_outcomes.json` 加一行（换股与现金类须附公告、sha256 与原文；同时改 `counts`、`register` 与登记表副本），再运行。表中退市日与登记表不同则拒绝。
+  - **689009.SH**：在巨潮查它有没有新的权益分派公告，写入 `configs/notice_distributions.json`，并把 `searched_at` 改成查询的时间；不改，它在旧时间之后重新变为不可买。
+
+  每次写入新文件夹 `execution_v<n>/`，从不覆盖；所用输入的 sha256 在 `execution_panel_manifest.json`，生成期间输入有变动则拒绝写出。
+  退出码 4 = `INCOMPLETE`：看 manifest 的 `gaps` 与 `missing`，缺什么补什么后再运行，得到下一版。读取只经 `load_forward_panel`（DATA.md“续接执行面板”）。
+  `--through <日>` 或 `--start <日>` 只供核对，必须同时用 `--out` 写到别处。
+  两次之间上市的股票没有复权页面，面板不允许买入它们。只补缺页、不重取全市场：`$PY scripts/u0_pit_intervals.py factors --allow-network --continues <最新的 pit_<日期>> --out-dir runtime/data/u0/pit_<日期>b`，
+  `dividends` 同样（约 2 分钟）；沿用的页面保留各自的读取时间。`failed` 不为 0 就原样再运行，只重问失败的页面；不为 0 的文件夹面板拒绝使用。
 - 再续时重取全市场，写入新的文件夹：`$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样；
-  中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。
+  中断后用同一条命令续取。不写 `--out-dir` 时命令拒绝运行。manifest 中 `failed` 为 0、`symbols_with_data + empty` 等于全部股票才算完整。股票范围 = 证券主表 + 最新的 TickFlow 名单中其后上市的 A 股。
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。

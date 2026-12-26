@@ -6,7 +6,7 @@ import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
 import { REGISTER } from "../../test/register";
-import { recentFailures } from "../../domain/jobs";
+import { jobLine, recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
 
 afterEach(() => {
@@ -17,7 +17,7 @@ afterEach(() => {
 
 const withdrawn = { standing: "withdrawn", standingReasons: ["在执行时钟修复之前生成"] };
 
-function serve(routes: Record<string, unknown>): QueryClient {
+function serve(routes: Record<string, unknown>, address = "/"): QueryClient {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = Object.keys(routes).find((route) => String(input).includes(route));
     const data = path ? routes[path] : String(input).includes("/paper/account") ? paperAccount() : [];
@@ -26,7 +26,7 @@ function serve(routes: Record<string, unknown>): QueryClient {
       : new Response(JSON.stringify({ status: "ready", data, issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[address]}><VNextDashboard /></MemoryRouter></QueryClientProvider>);
   return client;
 }
 
@@ -61,6 +61,7 @@ describe("landing page", () => {
     const header = within(region.querySelector("header") as HTMLElement);
     expect(header.getByRole("heading", { level: 2 })).toHaveTextContent("失败运行跑完了，但 1 项检查失败：行情完整性");
     expect(within(header.getByRole("list", { name: "没有通过的原因" })).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
+    expect(header.getByRole("link", { name: "看是哪几只股票、缺哪几天" })).toHaveAttribute("href", "/runtime?view=data&dataset=market_panel#missing-stocks");
     expect(await within(region).findByText("接下来自动运行：12-25 15:30 打分记账，12-28 05:00 行情补数（北京时间）。")).toBeInTheDocument();
     expect(region.querySelector(".ops-todo")).toHaveTextContent(/^你不用做什么：选股照常进行。最近一次运行是 2026-12-22，15:30 记录。/);
     expect(region).not.toHaveTextContent("已完成");
@@ -71,12 +72,13 @@ describe("landing page", () => {
     const region = await pipelineRegion();
     expect(within(region).getByRole("heading", { level: 4 })).toHaveTextContent("行情完整性 从 2026-12-18 起有记录，共 3 个交易日");
     expect(within(region).getByText("6 只股票停止更新")).toHaveAttribute("title", "PANEL_SYMBOLS_STOPPED_WITHOUT_EVIDENCE 6");
-    // "all results" are all of them: 1 finding, 1 that repeats the stages, 2 passed
-    expect(region).toHaveTextContent("共 4 项检查");
-    expect(region).toHaveTextContent("1 项没有通过，说的是运行本身，见上面各阶段：当日各步骤。2 项通过：账本哈希链、当日是否运行。");
+    // "all results" are all of them; the one that repeats the stages is named, and not counted
+    expect(region).toHaveTextContent("健康检查2026-12-22 17:30，共 3 项检查：1 项失败，2 项通过");
+    expect(region).toHaveTextContent("“当日各步骤”也没有通过。说的是上面已经写出的问题，不另算一项。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
     serve({ "/operations/health": operationsHealth({ ...healthyPipeline, healthcheck: { ...cleanHealthcheck, checks: 3, passed: ["账本哈希链"], runAgainSince: ["当日各步骤", "候选 S1 下单与成交"] } }) });
     const overtaken = await pipelineRegion();
+    expect(overtaken).toHaveTextContent("共 3 项检查：2 项等下次检查，1 项通过");
     expect(overtaken).toHaveTextContent("2 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：当日各步骤、候选 S1 下单与成交。1 项通过：账本哈希链。");
     expect(overtaken).not.toHaveTextContent("见上面各阶段");
     cleanup();
@@ -86,12 +88,51 @@ describe("landing page", () => {
     expect(unknown).not.toHaveTextContent("项通过"); // what passed before says nothing about today
   });
 
+  test("a reminder beside a failed check is named with what it asks of the reader: nothing", async () => {
+    const failed = operationsHealth().pipeline.healthcheck.findings[0];
+    const reminder = { ...failed, id: "exchange_evidence", label: "交易所停复牌与退市登记", state: "warning" as const, todo: "不用你处理：每个工作日早上自动重读。", details: [{ text: "深市停复牌登记读取超时", raw: "x" }] };
+    const healthcheck = { ...cleanHealthcheck, status: "failed" as const, checks: 12, passed: Array.from({ length: 10 }, (_, at) => `检查 ${at}`), statedAbove: ["当日各步骤"], findings: [failed, reminder] };
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, reason: "运行跑完了，但 1 项检查失败：行情完整性；1 项提醒：交易所停复牌与退市登记", todo: failed.todo, healthcheck }) });
+    const region = await pipelineRegion();
+    expect(region.querySelector(".ops-todo")).toHaveTextContent("你不用做什么：选股照常进行。提醒：交易所停复牌与退市登记。不用你处理：每个工作日早上自动重读。");
+    expect(within(region).getByRole("list", { name: "没有通过的原因" })).not.toHaveTextContent("深市"); // the reasons are those of the failure
+    expect(region).toHaveTextContent("共 12 项检查：1 项失败，1 项提醒，10 项通过");
+    cleanup();
+    serve({ "/operations/health": operationsHealth({ ...healthyPipeline, status: "degraded", reason: "运行跑完了，有 1 项提醒：交易所停复牌与退市登记", todo: reminder.todo, healthcheck: { ...healthcheck, status: "warning", findings: [reminder] } }) });
+    expect((await pipelineRegion()).querySelector(".ops-todo")).toHaveTextContent(/^不用你处理：每个工作日早上自动重读。最近一次/); // said once
+  });
+
+  test("a check that failed carries the sign of a failure among the steps, not that of a warning", async () => {
+    const stages = [{ id: "data", label: "行情数据", state: "ok" as const, raw: "OK" }, { id: "panel", label: "行情完整性", state: "incomplete" as const, raw: "INCOMPLETE" }];
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, latestRun: { runDate: "2026-12-25", recordedAt: null, completed: true, stages } }) });
+    const [fine, failed] = within(within(await pipelineRegion()).getByRole("list", { name: "2026-12-25 运行的各阶段" })).getAllByRole("listitem");
+    expect([fine, failed].map((step) => [step.dataset.tone, step.textContent])).toEqual([["success", "行情数据完成"], ["danger", "行情完整性检查失败"]]);
+  });
+
   test("an unreachable health endpoint is unknown, never healthy", async () => {
     serve({ "/operations/health": "down" });
     const region = await pipelineRegion();
     expect(region).toHaveTextContent("状态未知");
     expect(within(region).getByRole("alert")).toHaveTextContent("不要当作正常处理");
     expect(region).not.toHaveTextContent("正常。");
+  });
+
+  test("a recent job opens its run, under the name of the run and with the time it was started", async () => {
+    // Five rows named "策略全流程" that did nothing when pressed, each a minute later than in the drawer of jobs.
+    const run = (id: string, over: Partial<JobSummary> = {}): JobSummary => ({
+      id, runId: `run_${id}`, type: "strategy-pipeline", status: "succeeded", commandId: "run-full-real-training-v7", createdAt: "2026-08-01T03:38:57+00:00", finishedAt: "2026-08-01T03:39:39+00:00",
+      elapsedSeconds: 41, outputPaths: [], labels: { strategyName: "候选对照 · 短周期" }, ...over,
+    });
+    const jobs = [run("a"), run("b", { runId: null, labels: { strategyName: "端到端旅程" } }), run("c", { status: "failed", labels: {}, createdAt: "2026-07-31T21:52:54+00:00", failure: { code: "x", title: "可选的股票太少", detail: "", remediation: "", retryable: false, logTail: [] } })];
+    serve({ "/jobs": jobs });
+    const panel = within(await screen.findByRole("region", { name: "最近的任务" }));
+    const [first, second, third] = (await panel.findAllByRole("listitem"));
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a#chosen");
+    expect(first).toHaveTextContent("候选对照 · 短周期2026-08-01 11:38 · 用时 41 秒完成");
+    expect(first).toHaveTextContent(jobLine(jobs[0])); // the line that the drawer shows
+    expect(within(second).queryByRole("link")).toBeNull();
+    expect(second).toHaveTextContent("端到端旅程2026-08-01 11:38 · 用时 41 秒没有可以打开的页面，日志在底部的“任务”里完成");
+    expect(third).toHaveTextContent("策略全流程2026-08-01 05:52 · 可选的股票太少 · 用时 41 秒失败");
   });
 
   test("a failed refresh replaces the last healthy answer with unknown", async () => {
@@ -116,7 +157,7 @@ describe("landing page", () => {
     expect(rows[1]).toHaveTextContent("2026-07-26");
     expect(rows[1]).toHaveTextContent("过期");
     expect(rows[2]).toHaveTextContent("还差最近 1 个交易日，属于正常节奏"); // "current" with a day missing says so
-    expect(rows[2]).toHaveTextContent(/最新$/);
+    expect(rows[2]).toHaveTextContent(/最新1 项检查失败$/); // up to date is not the same as complete
     const deadline = screen.getByRole("region", { name: "硬性截止日" });
     expect(deadline).toHaveTextContent("2026-12-31");
     expect(deadline).toHaveTextContent(/ 还剩 7 个交易日/); // the state before it is a word of its own
@@ -129,7 +170,7 @@ describe("landing page", () => {
     expect(screen.getByText("2 个文件").closest("details")).toHaveTextContent("runtime/data/old_a.parquetruntime/data/old_b.parquet"); // the answer is about these and no others
     const region = screen.getByRole("region", { name: "等你决定" });
     expect(region).toContainElement(waiting);
-    expect(region).toHaveTextContent("1 项，在和 Claude 的对话里答复");
+    expect(region).toHaveTextContent("1 项。点一个答复就会复制，粘贴到和 Claude 的对话里");
     expect(region).not.toHaveTextContent("是否启用备用名单？"); // answered already
     expect(screen.getByRole("region", { name: "研究结论" })).toHaveTextContent("目标 每年比等权组合多赚至少 10 个百分点。");
     cleanup();
@@ -142,6 +183,15 @@ describe("landing page", () => {
     }
   });
 
+  test.each([["9999-12-30", "最迟 9999-12-30 答复", "warning"], ["2026-01-05", "期限 2026-01-05 已过", "danger"]])("a decision needed by %s says so beside the question and in the tile", async (neededBy, words, tone) => {
+    const [question, ...others] = REGISTER.decisions!.open;
+    serve({ "/register": { ...REGISTER, decisions: { ...REGISTER.decisions, open: [{ ...question, neededBy }, ...others] } } });
+    await screen.findByText("是否每晚自动抓收盘快照？");
+    expect(within(screen.getByRole("region", { name: "等你决定" })).getByText(words)).toHaveAttribute("data-tone", tone);
+    const tile = screen.getByRole("link", { name: /^等你决定\s*1 项/ });
+    expect(within(tile).getByText(words)).toHaveAttribute("data-tone", tone);
+  });
+
   test("the tile that counts what waits for the owner leads to the questions, also when their panel was hidden", async () => {
     localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
     serve({ "/register": REGISTER });
@@ -150,6 +200,39 @@ describe("landing page", () => {
     fireEvent.click(tile);
     expect(tile).toHaveAttribute("href", "/#decisions");
     expect(await screen.findByRole("region", { name: "等你决定" })).toHaveAttribute("id", "decisions");
+  });
+
+  test("a failed check that waits for the owner asks the question of the register, and leads to it; answered, it asks nothing", async () => {
+    const broken = operationsHealth({ outage: null, cause: null });
+    const [question] = REGISTER.decisions!.open;
+    const asked = { ...REGISTER, decisions: { open: [{ ...question, id: "repair", question: "是否用上核对过的更正？", settles: "panel_integrity" }, question], answered: [] } };
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked });
+    const [link, again] = await screen.findAllByRole("link", { name: "是否用上核对过的更正？" });
+    expect(link.closest("p")).toHaveTextContent("这一项等你答复：是否用上核对过的更正？");
+    expect(link).toHaveAttribute("href", "/#decision-repair");
+    expect(again.closest(".ops-findings")).not.toBeNull(); // the list of all results says it as well
+    fireEvent.click(link);
+    expect((await screen.findByRole("region", { name: "等你决定" })).querySelector("#decision-repair")).toHaveTextContent("是否用上核对过的更正？");
+    cleanup();
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["decisions"] }));
+    serve({ "/operations/health": broken, "/register": asked }, "/#decision-repair"); // from the data page
+    expect(await screen.findByRole("region", { name: "等你决定" })).toBeInTheDocument();
+    cleanup();
+    localStorage.clear();
+    serve({ "/operations/health": broken, "/register": { ...asked, decisions: { open: [question], answered: [{ ...asked.decisions.open[0], answered: "2026-12-27", answer: "同意" }] } } });
+    await screen.findByText(question.question);
+    expect(screen.queryByText(/这一项等你答复/)).toBeNull();
+  });
+
+  test("a stock's link to its industry opens the market panel, also when it was hidden", async () => {
+    localStorage.setItem("quantagent.dashboard.v1", JSON.stringify({ hidden: ["market"] }));
+    serve({});
+    expect(await screen.findByRole("region", { name: "研究结论" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "市场" })).toBeNull();
+    cleanup();
+    serve({}, "/?industry=银行#industries");
+    expect(await screen.findByRole("region", { name: "市场" })).toBeInTheDocument();
   });
 
   test.each([
@@ -201,8 +284,8 @@ test("a method that passed is not counted among the tests of return", async () =
 test("the measured excess says that it proves nothing, and leads to its backtest", async () => {
   const excess = { point: 2.26, low: -6.9, high: 10.63 };
   serve({ "/register": { ...REGISTER, questions: [{ ...REGISTER.questions![0], excess }, REGISTER.questions![1]] } });
-  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+2.26回测未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
   const region = screen.getByRole("region", { name: "研究结论" });
@@ -210,11 +293,62 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   expect(region).not.toHaveTextContent("这次的对照");
 });
 
+test("each answer says what it does, and a press copies it with its question", async () => {
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  serve({ "/register": REGISTER });
+  const region = within(await screen.findByRole("region", { name: "等你决定" }));
+  expect(await region.findByText("每晚自动抓。")).toBeInTheDocument();
+  expect(region.getByText("不答复").closest("div")).toHaveTextContent("不答复对话结束后就没有人抓。");
+  expect(region.getByRole("button", { name: "同意设置" }).parentElement).toHaveTextContent("同意设置建议");
+  fireEvent.click(region.getByRole("button", { name: "先不设" }));
+  expect(await region.findByText("已复制“先不设”，粘贴到和 Claude 的对话里才算答复。")).toBeInTheDocument();
+  expect(writeText).toHaveBeenCalledWith("关于“是否每晚自动抓收盘快照？”，我的决定是：先不设");
+  writeText.mockRejectedValueOnce(new Error("denied"));
+  fireEvent.click(region.getByRole("button", { name: "同意设置" }));
+  expect(await region.findByText("浏览器不让复制。请在和 Claude 的对话里写明是哪个问题，以及“同意设置”。")).toBeInTheDocument();
+});
+
+test("what limits a passed test stands beside its number, and a running one says when its verdict is due", async () => {
+  const [first, second] = REGISTER.questions!;
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "running", expected: "2099-12-27" }, { ...second, status: "passed", result: "通过。", excess: { point: 4.52, low: 1.73, high: 7.31 }, limits: ["2021 年以来只有 2.2。", "没有过多重检验。"] }] } });
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
+  const region = screen.getByRole("region", { name: "研究结论" });
+  expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
+  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中。预计 2099-12-27 有结论。不用你做什么，结果出来后会写在这里。检验程序在工作台以外运行，这里看不到进度。");
+  cleanup();
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "registered", expected: "2099-12-27" }] } }); // nothing runs yet
+  const waiting = await screen.findByRole("region", { name: "研究结论" });
+  await waitFor(() => expect(waiting).toHaveTextContent("已登记，未运行。预计 2099-12-27 有结论。"));
+  expect(waiting).not.toHaveTextContent(/不用你做什么|看不到进度/);
+});
+
+test.each([
+  ["while the result files are being read again", { refreshing: true, refreshFailed: false }, "正在重新读取结果文件，可能还缺最新的结果。"],
+  ["after an attempt to read them again that failed", { refreshing: false, refreshFailed: true }, "上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。"],
+])("counts made %s say so, until there are newer ones", async (_, state, said) => {
+  let index: Record<string, unknown> = { indexedAt: "2026-12-26T02:20:00+00:00", ...state };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify({ status: "ready", data: String(input).includes("/paper/account") ? paperAccount() : [], issues: [], provenance: index }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><VNextDashboard /></MemoryRouter></QueryClientProvider>);
+    const counts = await screen.findByRole("table", { name: "各结论的数量" });
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).toHaveTextContent(said));
+    expect(within(counts).getByRole("row", { name: /^模型/ })).not.toHaveTextContent("结果文件"); // read from their folders for every answer, not from the index
+    index = { indexedAt: "2026-12-26T02:21:00+00:00", refreshing: false, refreshFailed: false };
+    await vi.advanceTimersByTimeAsync(61_000); // nobody has to load the page again
+    await waitFor(() => expect(within(counts).getByRole("row", { name: /^回测/ })).not.toHaveTextContent("结果文件"));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
-  const tile = await screen.findByRole("link", { name: /回测年化超额/ });
-  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52通过。95% 区间 \+1\.73 至 \+7\.31$/));
+  const tile = await screen.findByRole("link", { name: /比等权多（百分点\/年）/ });
+  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52回测通过。95% 区间 \+1\.73 至 \+7\.31$/));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(region).toHaveTextContent("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。");

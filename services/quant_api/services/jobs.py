@@ -1669,6 +1669,7 @@ class JobManager:
             read = diagnose(record.failure.get("logTail") or [], exit_code=record.failure.get("exitCode"))
             if read.code != UNCLASSIFIED.code or record.failure["code"] == UNCLASSIFIED.code:
                 data["failure"] = read.to_dict()
+                data["message"] = read.title  # every list says the same reason
         # A first answer for the buttons. Asking for either compares the files.
         with self._lock:
             latest = not any(_chain(job) == _chain(record) and job.attempt > record.attempt for job in self._jobs.values())

@@ -36,10 +36,13 @@ _PLACEHOLDER = "[placeholder]"
 _CAVEATS = (
     "这是初筛，不是入选：没有扣成本，没有检验衰减和容量，也没有去掉互相重复的因子。",
     "很多因子一起比较，没有按试验次数校正，排在最前面的读数会偏高。",
-    "标 † 的因子用到成交均价（VWAP），读数是用算错的均价得出的（未复权的均价配复权价格），不代表这里写的定义，要重新评估。",
 )
-#: The factor files kept beside the panel r29 have an average price on the traded scale next to adjusted prices (docs/DATA.md).
-_WRONG_AVERAGE_PRICE = "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表上面的定义，要重新评估。"
+#: What was wrong with the input of a reading (``quantagent.factors.price_inputs``), the lesser fault first.
+_FAULTS = {
+    "volume": "成交量在送转除权日会跳变，算这个读数时没有调整；影响多大没有量过，要重新评估。",
+    "average_price": "算这个读数用的成交均价没有复权，其他价格都复权了，所以它不代表这个因子的定义，要重新评估。",
+}
+_STATES = ("measured", "not_computable", "unmeasured")
 
 
 class FactorAdapter:
@@ -53,7 +56,11 @@ class FactorAdapter:
     def list(self) -> list[dict[str, Any]]:
         """Every formula once. The 80 ``alpha102``.. names are aliases, not factors."""
         if self._formulas is None:
-            self._formulas = self._read_formulas()
+            noted = bool(factor_notes())  # empty while their file is half there: that answer is not kept
+            formulas = self._read_formulas()
+            if not noted:
+                return formulas
+            self._formulas = formulas
         return self._formulas
 
     def get(self, name: str) -> dict[str, Any] | None:
@@ -93,14 +100,16 @@ class FactorAdapter:
     # ------------------------------------------------------------ evidence
 
     def overview(self) -> dict[str, Any]:
+        """Every factor with its reading: those that can be quoted first, each group by the size of its rank IC."""
         evaluations, unused = self._evaluations()
         readings: dict[str, dict[str, Any]] = {}
         for evaluation in evaluations:  # newest first: the first reading of a factor stands
             for name, reading in evaluation.pop("readings").items():
                 readings.setdefault(name, {**reading, "evaluation": evaluation["id"]})
-        factors = [_with_reading(item, readings) for item in self.list()]
-        order = {"measured": 0, "not_computable": 1, "unmeasured": 2}
-        factors.sort(key=lambda item: (order[item["state"]], -abs(item["rankIc"] or 0.0), item["name"]))
+        panels = {evaluation["id"]: Path(evaluation["dataset"]).parent.name for evaluation in evaluations}
+        factors = [_with_reading(item, readings, panels) for item in self.list()]
+        faults = (None, *_FAULTS)
+        factors.sort(key=lambda item: (_STATES.index(item["state"]), faults.index(item["fault"]), -abs(item["rankIc"] or 0.0), item["name"]))
         return {
             "factors": factors,
             "evaluations": evaluations,
@@ -210,8 +219,8 @@ class FactorAdapter:
     def record_review(self, name: str, action: str, note: str) -> dict[str, Any]:
         """Append an opinion. It changes nothing about how the factor is used."""
         factor = self._require(name)
-        if action == "approve" and not any(item["state"] == "measured" for item in self.overview()["factors"] if item["name"] == factor["name"]):
-            raise ValueError("这个因子没有读数，不能赞成使用")
+        if action == "approve" and not any(item["state"] == "measured" and not item["fault"] for item in self.overview()["factors"] if item["name"] == factor["name"]):
+            raise ValueError("这个因子没有可以引用的读数，不能赞成使用")
         record = {
             "id": f"factor_review_{uuid4().hex[:16]}",
             "factorName": factor["name"],
@@ -263,14 +272,18 @@ def _unusable(rows: list[dict[str, Any]], written: datetime, built: datetime | N
     return None
 
 
-def _with_reading(formula: dict[str, Any], readings: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _with_reading(formula: dict[str, Any], readings: dict[str, dict[str, Any]], panels: dict[str, str]) -> dict[str, Any]:
+    """``fault`` is what was wrong with the input of a reading, ``note`` says it in words, or why there is none. ``panels`` by evaluation."""
+    from quantagent.factors.price_inputs import wrong_input
+
     reading = readings.get(formula["name"]) or readings.get(formula["alias"] or "") or {}
     public = {key: value for key, value in formula.items() if key != "missingInput"}
-    base = {**public, "rankIc": None, "icir": None, "dates": 0, "evaluation": None, "note": None, **reading}
+    base = {**public, "rankIc": None, "icir": None, "dates": 0, "evaluation": None, "fault": None, "note": None, **reading}
     if formula["missingInput"]:
         return {**base, "state": "not_computable", "note": "公式要用行业分类或市值，还没有接入"}
     if base["rankIc"] is not None:
-        return {**base, "state": "measured", "note": _WRONG_AVERAGE_PRICE if "vwap" in (formula["formula"] or "") else None}
+        fault = wrong_input(formula["name"], panels[reading["evaluation"]])
+        return {**base, "state": "measured", "fault": fault, "note": _FAULTS.get(fault)}
     if reading:
         return {**base, "state": "not_computable", "note": "评估过，但没有一天凑够 20 只有值的股票"}
     return {**base, "state": "unmeasured"}

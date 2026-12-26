@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 
 from services.quant_api.adapters.securities import SecurityDirectory
-from services.quant_api.adapters.standing import preregistered_verdict, quarantine_overlap, registered, standing
+from services.quant_api.adapters.standing import DESCRIPTION, described_beside_indexes, preregistered_verdict, quarantine_overlap, registered, standing
 from services.quant_api.adapters.utils import (
     clean_value,
     page_slice,
@@ -151,7 +151,7 @@ class BacktestAdapter:
         # returning spurious 404s that the UI rendered as "no backtests".
         runs: dict[str, Path] = {}
         changed = [item["path"] for item in self.indexer.scan() if item["validationStatus"] == "invalid"]
-        filed = {item["path"] for item in self.indexer.scan() if item["name"] == "verdict.json" and item["validationStatus"] == "verified"}
+        filed = {item["path"] for item in self.indexer.scan() if item["name"] in ("verdict.json", DESCRIPTION) and item["validationStatus"] == "verified"}
         described = [
             *(item for item in self.indexer.filter(kind="backtest") if item["name"] == "metrics.json"),
             *(item for item in self.indexer.scan() if item["name"] == "summary.json" and item["validationStatus"] != "invalid"),
@@ -198,14 +198,17 @@ class BacktestAdapter:
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
         asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
+        judged = verdict and verdict.pop("path")
         if verdict is not None:
-            verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
+            verdict["sourcePath"] = require_relative_path(self.settings, judged)
         # A verdict and the books it judged stand or fall together: one changed file, or a verdict better than a failure without its
         # checksum, and none of their figures counts.
         run = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
         altered = any(name.startswith(run) for name in changed) or bool(verdict and verdict["verdict"] != "FAIL" and verdict["sourcePath"] not in filed)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
         verdict = None if reference else verdict
+        # Nothing but its own checksum vouches for the description beside the indexes, whatever the verdict was.
+        beside = described_beside_indexes(judged.parent, directory.parent.name) if verdict and not altered and run + DESCRIPTION in filed else None
         caveats = _evaluation_caveats(metrics, start, end)
         return {
             "id": backtest_id,
@@ -245,6 +248,7 @@ class BacktestAdapter:
                 changed=altered,
             ),
             "preregistration": verdict,
+            "againstIndexes": beside,
         }
 
     def equity(self, backtest_id: str) -> list[dict[str, Any]]:

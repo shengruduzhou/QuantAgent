@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import { Prohibit } from "@phosphor-icons/react";
-import type { ResultStanding, StandingFields } from "../../api/types";
+import type { IndexState, ResultStanding, StandingFields } from "../../api/types";
+import { beijingTime } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
-import { t, tx } from "../../i18n";
+import { gap, t, tx } from "../../i18n";
 
 /**
  * The one rendering of a result's standing. Withdrawn is a danger state because
@@ -28,9 +29,14 @@ export function judgement(result: Judged): Judgement {
   return result.standing === "failed" && result.preregistration?.inconclusive ? INCONCLUSIVE : STANDING[result.standing];
 }
 
+/** Each reason a sentence of its own. */
+export function sentences(reasons: string[]): string {
+  return reasons.map((reason) => t("{0}。", reason)).join(gap);
+}
+
 export function StandingChip({ result }: { result: Judged }): JSX.Element {
   const { label, tone } = judgement(result);
-  return <span className="atlas-chip" data-tone={tone === "neutral" ? undefined : tone} title={result.standingReasons?.join(t("；"))}>{result.standing === "withdrawn" ? <Prohibit size={11} weight="bold" aria-hidden="true" /> : null}{label}</span>;
+  return <span className="atlas-chip" data-tone={tone === "neutral" ? undefined : tone} title={result.standingReasons && sentences(result.standingReasons)}>{result.standing === "withdrawn" ? <Prohibit size={11} weight="bold" aria-hidden="true" /> : null}{label}</span>;
 }
 
 /** Shown above any view whose subject is withdrawn; its figures are struck through. */
@@ -39,7 +45,7 @@ export function WithdrawnNotice({ result, action }: { result: StandingFields | u
   return (
     <div className="withdrawn-notice" role="note">
       <Prohibit size={18} weight="bold" aria-hidden="true" />
-      <p>{tx("{0}{1}。保留它只为审计。", <strong>{t("作废，数字不能引用。")}</strong>, result.standingReasons.join(t("；")))}</p>
+      <p>{tx("{0}{1}保留它只为审计。", <strong>{t("作废，数字不能引用。")}</strong>, sentences(result.standingReasons))}</p>
       {action}
     </div>
   );
@@ -49,6 +55,12 @@ export function countByStanding(results: StandingFields[]): Record<ResultStandin
   const counts = { withdrawn: 0, failed: 0, effective: 0, passed: 0, unverified: 0, control: 0 };
   for (const result of results) counts[result.standing] += 1;
   return counts;
+}
+
+/** Why a list of results, and every count of it, is not the last word; null when it is. */
+export function unfinished(index?: Partial<IndexState>): string | null {
+  if (index?.refreshing) return t("正在重新读取结果文件，可能还缺最新的结果。");
+  return index?.refreshFailed ? t("上一次重新读取结果文件失败，这里停在 {0}，可能缺最新的结果。", beijingTime(index.indexedAt) ?? t("时间未知")) : null;
 }
 
 /** Why results are void, the most frequent reason first. */

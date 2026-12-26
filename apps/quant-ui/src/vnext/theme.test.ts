@@ -59,4 +59,10 @@ describe("page layout", () => {
     expect(askingForTheWindow).toEqual(["./styles/shell.css", "./styles/tokens.css"]);
     expect(sheets["./styles/shell.css"]).toMatch(/\.vnext-workspace-pane \{[^}]*container: pane \/ inline-size/);
   });
+
+  it("wraps a bar of filters: what is cut off at the edge of a phone nobody finds", () => {
+    const [bar] = sheets["./styles/workbench.css"].match(/\.iw-segmented-tabs \{[^}]*\}/) ?? [];
+    expect(bar).toContain("flex-wrap: wrap");
+    expect(bar).not.toContain("overflow-x");
+  });
 });

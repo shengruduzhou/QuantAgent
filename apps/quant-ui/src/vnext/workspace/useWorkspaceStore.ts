@@ -14,6 +14,8 @@ import type {
 const STORAGE_KEY = "quantagent.workstation.vnext.v2";
 const MAX_TABS = 16;
 const MAX_CLOSED_TABS = 12;
+/** Tells the address of a copied tab from that of the first one. */
+const COPY = "workspaceInstance";
 
 function canonicalPath(path: string): string {
   const url = new URL(currentPath(path), window.location.origin);
@@ -58,6 +60,15 @@ function isTab(value: unknown): value is WorkspaceTab {
   return typeof tab.id === "string" && typeof tab.path === "string" && typeof tab.moduleId === "string";
 }
 
+/** A pinned tab keeps its address: another one of its page opens beside it. The start page, pinned from the beginning, has one tab. */
+const keeps = (tab: WorkspaceTab): boolean => tab.pinned && tab.moduleId !== moduleForVNextPath("/").id;
+
+/** One tab for a page, with the page's last address. Copies, pinned tabs and the one in the second pane stay. */
+function onePerPage(tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | undefined): WorkspaceTab[] {
+  return tabs.filter((tab, index) => tab.id === activeTabId || tab.id === splitTabId || tab.copy || tab.pinned
+    || !tabs.some((other, at) => other.moduleId === tab.moduleId && !other.copy && !keeps(other) && (at > index || other.id === activeTabId)));
+}
+
 function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
   const path = canonicalPath(tab.path);
   const module = moduleForVNextPath(path);
@@ -67,6 +78,7 @@ function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
     moduleId: module.id,
     title: module.label,
     pinned: Boolean(tab.pinned),
+    copy: Boolean(tab.copy) || path.includes(`${COPY}=`),
     createdAt: Number(tab.createdAt) || Date.now(),
   };
 }
@@ -88,9 +100,10 @@ function loadState(path: string): SavedWorkspaceState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultState(path);
     const parsed = JSON.parse(raw) as Partial<SavedWorkspaceState>;
-    const tabs = Array.isArray(parsed.tabs) ? limitTabs(parsed.tabs.filter(isTab).map(normalizeTab)) : [];
-    if (!tabs.length) return defaultState(path);
-    const activeTabId = tabs.some((tab) => tab.id === parsed.activeTabId) ? parsed.activeTabId as string : tabs[0].id;
+    const saved = Array.isArray(parsed.tabs) ? parsed.tabs.filter(isTab).map(normalizeTab) : [];
+    if (!saved.length) return defaultState(path);
+    const activeTabId = saved.some((tab) => tab.id === parsed.activeTabId) ? parsed.activeTabId as string : saved[0].id;
+    const tabs = limitTabs(onePerPage(saved, activeTabId, parsed.split?.tabId));
     return {
       version: 3,
       railExpanded: parsed.railExpanded !== false,
@@ -117,7 +130,7 @@ function loadState(path: string): SavedWorkspaceState {
 
 function withInstance(path: string): string {
   const url = new URL(canonicalPath(path), window.location.origin);
-  url.searchParams.set("workspaceInstance", newId("workspace"));
+  url.searchParams.set(COPY, newId("workspace"));
   return `${url.pathname}${url.search}`;
 }
 
@@ -131,14 +144,11 @@ export function useWorkspaceStore() {
     setState((current) => {
       const existing = current.tabs.find((tab) => tab.path === routePath);
       if (existing) return existing.id === current.activeTabId ? current : { ...current, activeTabId: existing.id };
-      const active = current.tabs.find((tab) => tab.id === current.activeTabId);
-      const routeModule = moduleForVNextPath(routePath);
-      if (active?.moduleId === routeModule.id) {
-        return {
-          ...current,
-          tabs: current.tabs.map((tab) => tab.id === active.id ? { ...tab, path: routePath } : tab),
-        };
-      }
+      // Another address of a page that is open: the tab being read, or else the one this page has. The second pane keeps its own.
+      const page = moduleForVNextPath(routePath).id;
+      const free = current.tabs.filter((tab) => tab.moduleId === page && !keeps(tab));
+      const open = free.find((tab) => tab.id === current.activeTabId) ?? free.find((tab) => !tab.copy && tab.id !== current.split?.tabId);
+      if (open) return { ...current, activeTabId: open.id, tabs: current.tabs.map((tab) => tab.id === open.id ? { ...tab, path: routePath } : tab) };
       const tab = createTab(routePath, routePath === "/");
       return { ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id };
     });
@@ -168,17 +178,24 @@ export function useWorkspaceStore() {
     navigate(tab.path);
   }, [navigate, state.tabs]);
 
+  /** Which tab shows it follows from the address, as for a link inside a page; only a copy opens one of its own. */
   const openPath = useCallback((path: string, newInstance = false) => {
-    const resolved = newInstance ? withInstance(path) : path;
-    const existing = !newInstance ? state.tabs.find((tab) => tab.path === resolved) : undefined;
-    if (existing) {
-      activateTab(existing.id);
+    if (!newInstance) {
+      navigate(path);
       return;
     }
-    const tab = createTab(resolved);
+    const tab = { ...createTab(withInstance(path)), copy: true };
     setState((current) => ({ ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id }));
-    navigate(resolved);
-  }, [activateTab, navigate, state.tabs]);
+    navigate(tab.path);
+  }, [navigate]);
+
+  /** A page from the side bar: its tab as it was left. The second pane keeps its own here too. */
+  const openPage = useCallback((path: string) => {
+    const tabs = state.tabs.filter((tab) => tab.moduleId === moduleForVNextPath(path).id && (tab.id === state.activeTabId || tab.id !== state.split?.tabId));
+    const open = tabs.find((tab) => tab.id === state.activeTabId) ?? tabs.find((tab) => !tab.copy && !keeps(tab)) ?? tabs[0];
+    if (open) activateTab(open.id);
+    else navigate(path);
+  }, [activateTab, navigate, state.activeTabId, state.split, state.tabs]);
 
   const closeTab = useCallback((tabId: string) => {
     setState((current) => {
@@ -244,8 +261,9 @@ export function useWorkspaceStore() {
     setState((current) => {
       const [closed, ...rest] = current.closedTabs;
       if (!closed) return current;
-      const tab = { ...closed, id: newId("workspace"), pinned: false, status: "idle" as const };
-      window.setTimeout(() => navigate(tab.path), 0);
+      window.setTimeout(() => navigate(closed.path), 0);
+      if (!closed.copy) return { ...current, closedTabs: rest }; // the page may have been opened again since
+      const tab = { ...closed, id: newId("workspace"), pinned: false };
       return { ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id, closedTabs: rest };
     });
   }, [navigate]);
@@ -266,6 +284,7 @@ export function useWorkspaceStore() {
     splitTab,
     activateTab,
     openPath,
+    openPage,
     closeTab,
     togglePin,
     duplicateTab,

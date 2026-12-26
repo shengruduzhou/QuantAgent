@@ -7,11 +7,21 @@ export interface DataIssue {
   recoverable?: boolean;
 }
 
+/** Beside a list that was made from the index of the result files. */
+export interface IndexState {
+  /** When the index was made; null without one. */
+  indexedAt: string | null;
+  /** A newer one is being made: the list may lack the latest files. */
+  refreshing: boolean;
+  /** The last attempt to make a newer one failed. */
+  refreshFailed: boolean;
+}
+
 export interface ApiResponse<T> {
   status: DataStatus;
   data: T;
   issues: DataIssue[];
-  provenance?: Record<string, unknown>;
+  provenance?: Record<string, unknown> & Partial<IndexState>;
 }
 
 export interface Page<T> {
@@ -413,7 +423,29 @@ export interface Preregistration {
   criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
   /** Percentage points per year over the control, with the 95% interval; null where the verdict has no such rule. */
   excess: { point: number; low: number; high: number } | null;
+  /** How the registration measures that excess; null where it is the difference of the two annualised returns. */
+  measure: string | null;
   sourcePath: string;
+}
+
+/** A judged book beside the big indexes and with its market risk sold in index futures. A description: it decides nothing. */
+export interface AgainstIndexes {
+  /** Cash kept for the margin of the futures, as a share of the stocks. */
+  reserve: number;
+  beside: Array<{
+    code: string;
+    annualReturn: number;
+    maxDrawdown: number;
+    /** Percentage points per year over the index, with the 95% interval. */
+    excess: { point: number; low: number; high: number };
+    /** Largest fall of the book's value relative to the index: a positive magnitude. */
+    behind: number;
+    beta: number;
+  }>;
+  /** Not hedged, but with as much cash as a hedged account keeps. */
+  sameCash: { annualReturn: number; maxDrawdown: number };
+  /** `discount` and `fees` in percentage points of the whole account per year; below zero is a cost. */
+  hedged: Array<{ id: string; annualReturn: number; maxDrawdown: number; beta: number; discount: number; fees: number }>;
 }
 
 export interface BacktestSummary extends StandingFields {
@@ -458,6 +490,8 @@ export interface BacktestSummary extends StandingFields {
   quarantineOverlap: string[];
   /** The pre-registered experiment that judged this run, when there is one. */
   preregistration: Preregistration | null;
+  /** Null where nobody promised the comparison, and for the control. */
+  againstIndexes: AgainstIndexes | null;
 }
 
 export interface EquityPoint {
@@ -503,6 +537,8 @@ export interface KlineBar {
 }
 
 export type FactorState = "measured" | "not_computable" | "unmeasured";
+/** What was wrong with the input of a reading: the average price makes it void, what the volume does to it was not measured. */
+export type FactorFault = "average_price" | "volume";
 
 export interface Factor {
   name: string;
@@ -517,6 +553,8 @@ export interface Factor {
   falls: string[];
   codeLocation: string | null;
   state: FactorState;
+  /** Set on a reading only. Such a reading is no ground to use the factor. */
+  fault: FactorFault | null;
   /** Why it could not be computed, or what is wrong with its reading. */
   note: string | null;
   rankIc: number | null;

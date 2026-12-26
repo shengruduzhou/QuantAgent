@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import re
 from pathlib import Path
 
@@ -53,6 +54,12 @@ def _strings(value) -> list[str]:
     if isinstance(value, list):
         return [text for item in value for text in _strings(item)]
     return [value] if isinstance(value, str) and HAN.search(value) else []
+
+
+def test_a_void_result_has_one_english_name():
+    """作废 was "invalidated", "invalid", "void" and "lapsed", on pages that lead to each other."""
+    pages = json.loads((ROOT / "apps/quant-ui/src/i18n/en.json").read_text(encoding="utf-8"))
+    assert {zh: en for words in (WORDS, pages) for zh, en in words.items() if "作废" in zh and "void" not in en.lower()} == {}
 
 
 def test_every_text_of_the_services_has_an_english_version():
@@ -112,6 +119,8 @@ def book(monkeypatch, tmp_path):
     import services.quant_api.language as language
 
     monkeypatch.setattr(language, "ENGLISH", tmp_path / "english.json")
+    monkeypatch.setattr(language, "_learned", {})
+    monkeypatch.setattr(language, "_read_at", None)
     language._book.cache_clear(), language._names.cache_clear(), translate.cache_clear()
     yield
     language._book.cache_clear(), language._names.cache_clear(), translate.cache_clear()
@@ -124,6 +133,10 @@ def book(monkeypatch, tmp_path):
     ("行情：做T；一次检查没有通过", "Prices: T trading; a check failed"),
     ("行情 3", "Prices 3"), ("行情 贵州茅台", "行情 贵州茅台"), ("贵州茅台", "贵州茅台"), ("贵州茅台、行情", "贵州茅台, prices"), ("plain", "plain"),
     ("行情，未知、深市", "Prices, unknown, Shenzhen"),
+    ("未知。修订规则，换样本。", "Unknown. 修订规则，换样本."),  # the part that is known is told
+    # No part of it is in the book: it is not taken for a list of names. The owner saw such sentences with English stops.
+    ("第一次没有达到标准。修订规则、换样本后全部通过，数据续到今天。", "第一次没有达到标准。修订规则、换样本后全部通过，数据续到今天。"),
+    ("贵州茅台、五粮液", "贵州茅台, 五粮液"), ("600519.SH：3；000858.SZ：1", "600519.SH: 3; 000858.SZ: 1"),
 ])
 def test_exact_texts_values_and_joined_texts(book, chinese, english):
     assert translate(chinese) == english
@@ -134,6 +147,39 @@ def test_only_values_of_a_json_document_change(book):
     for ascii_only in (False, True):
         answer = json.loads(translate_json(json.dumps(document, ensure_ascii=ascii_only).encode()))
         assert answer == {"行情": ["Prices", 1.5, None], "note": 'Unknown "quoted"', "path": "a\\b", "escaped": "Prices"}
+
+
+def test_a_running_server_learns_the_words_that_come_later(book, tmp_path):
+    """The register is read for every answer. A result written into it at 17:27 stood in Chinese on the English page,
+    because the server had read its word list at 17:20; on disk both were complete, so no test could see it."""
+    says = lambda text: json.loads(translate_json(json.dumps([text]).encode()))[0]
+    words = tmp_path / "english.json"
+    assert (says("行情"), says("揭盲之前还要再续一次。")) == ("Prices", "揭盲之前还要再续一次。")
+    words.write_text(json.dumps({"揭盲之前还要再续一次。": "Once more before unblinding."}), encoding="utf-8")
+    assert says("揭盲之前还要再续一次。") == "Once more before unblinding."
+    assert says("行情") == "Prices"  # it left the file, but the code that is running still says it
+
+
+@pytest.mark.parametrize("price", ["Prices", "行情"])  # the program had read a whole list before, or has just started
+def test_a_word_list_that_was_read_half_written_is_read_again(book, tmp_path, price):
+    says = lambda text: json.loads(translate_json(json.dumps([text]).encode()))[0]
+    words, whole = tmp_path / "english.json", json.dumps({"再续一次。": "Once more."})
+    if price == "Prices":
+        says("行情")
+    words.write_text(whole[:-1] + " ", encoding="utf-8")
+    seen = words.stat()
+    assert (says("再续一次。"), says("行情")) == ("再续一次。", price)
+    words.write_text(whole, encoding="utf-8")
+    os.utime(words, ns=(seen.st_atime_ns, seen.st_mtime_ns))  # in the same tick of the clock, and as long as before
+    assert says("再续一次。") == "Once more."
+
+
+def test_a_name_that_comes_later_keeps_its_capital(book, tmp_path):
+    """Which words are names is read from the whole list, so it is found out again with every version of it."""
+    says = lambda text: json.loads(translate_json(json.dumps([text]).encode()))[0]
+    assert says("行情：未知") == "Prices: unknown"
+    (tmp_path / "english.json").write_text(json.dumps({"北证": "Beizheng", "取自北证": "Taken from Beizheng"}), encoding="utf-8")
+    assert says("行情：北证") == "Prices: Beizheng"
 
 
 def test_what_a_page_sends_back_is_never_translated(book):
@@ -190,6 +236,21 @@ def test_what_a_file_or_a_person_says_is_shown_as_it_was_written(book, path):
     app.get(path)(lambda: {"data": {"text": "行情，未知"}, "issues": [{"message": "行情"}]})
     answer = TestClient(app).get(path, headers={"Accept-Language": "en"}).json()
     assert answer == {"data": {"text": "行情，未知"}, "issues": [{"message": "Prices"}]}
+
+
+def test_the_notes_on_the_factors_are_read_as_soon_as_their_file_is_whole(book, monkeypatch, tmp_path):
+    """A service whose first question came while the file was being written answered 500."""
+    import services.quant_api.language as language
+
+    whole, file = language.FACTOR_NOTES.read_text(encoding="utf-8"), tmp_path / "factor_notes.json"
+    note = next(note for note in json.loads(whole).values() if "，" not in note["zh"])
+    file.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    monkeypatch.setattr(language, "FACTOR_NOTES", file)
+    monkeypatch.setattr(language, "_notes", {})
+    said = lambda: json.loads(translate_json(json.dumps({"text": note["zh"]}).encode()))["text"]
+    assert factor_notes() == {} and said() == note["zh"]
+    file.write_text(whole, encoding="utf-8")
+    assert said() == note["en"] and len(factor_notes()) == len(json.loads(whole))
 
 
 def test_the_first_language_of_the_request_decides(book):

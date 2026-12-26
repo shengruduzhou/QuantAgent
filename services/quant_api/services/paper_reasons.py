@@ -6,7 +6,7 @@ this is the one place that translates it. A reason nobody has written down here 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 
 REASONS: dict[str, str] = {
     # Before it is accepted
@@ -34,10 +34,14 @@ REASONS: dict[str, str] = {
     "suspended": "当天停牌",
     "st_buy": "ST 股票不允许买入",
     "limit_not_reached": "那天的成交价没有达到限价",
+    "price_above_limit": "那天的成交价高于限价，没有买到",
+    "price_below_limit": "那天的成交价低于限价，没有卖出",
+    "estimate_above_limit": "估计成交价 {0} 元高于限价 {1} 元，按这个价不会成交",
+    "estimate_below_limit": "估计成交价 {0} 元低于限价 {1} 元，按这个价不会成交",
     "volume_cap": "超过当天成交量的 10%，只成交了一部分，其余作废",
     "no_liquidity": "那天几乎没有成交量",
     "limit_outside_band": "限价超出当天的涨跌停范围",
-    "limit_outside_this_band": "限价超出当天的涨跌停范围：按最近的收盘价算是 {0} 至 {1} 元",
+    "limit_outside_this_band": "限价超出当天的涨跌停范围：按 {2} 的收盘价算是 {0} 至 {1} 元",
     "not_settled": "可卖的股数不够：没有持有这么多，或者是当天才买的",
     "not_bought_yet": "现在只持有 {0} 股，等 {1} 的买入（{2} 股）入账后才够卖",
     "new_shares_first": "现在只持有 {0} 股，等公告的新股入账后才够卖",
@@ -109,6 +113,16 @@ _MEASURED: dict[str, tuple[str, Callable[[float], str]]] = {
     "industry_weight": ("超过一个行业占净值的上限：成交后占 {0}，上限 {1}", _percent),
     "daily_turnover": ("超过当日换手上限：当天合计为净值的 {0}，上限 {1}", _percent),
 }
+#: The same for an order with a limit: they count it at its limit, while the estimate beside them is at the price it is likely to get.
+_AT_LIMIT: dict[str, str] = {
+    "order_notional": "超过单笔金额上限：这笔按限价计 {0} 元，上限 {1} 元",
+    "cash_available": "现金不够：这笔按限价计要 {0} 元，现金有 {1} 元",
+    "single_name_weight": "超过一只股票占净值的上限：按限价计，成交后占 {0}，上限 {1}",
+    "industry_weight": "超过一个行业占净值的上限：按限价计，成交后占 {0}，上限 {1}",
+    "daily_turnover": "超过当日换手上限：按限价计，当天合计为净值的 {0}，上限 {1}",
+}
+#: Refuses nothing: the order waits, and fills only when the price comes to its limit.
+SHORT_OF_LIMIT = "limit_not_reached"
 #: What fewer shares would cure.
 AMOUNTS = frozenset({*_MEASURED, "participation"} - {"fat_finger"})
 
@@ -118,18 +132,42 @@ def reason(code: str, *values: str) -> dict[str, str]:
     return {"code": code, "text": REASONS[code].format(*values)}
 
 
-def reason_of(said: str | None, figures: Mapping[str, tuple[float, float]] = {}) -> dict[str, str] | None:
-    """``{"code", "text"}`` of a reason as the ledger keeps it; None where there is none. ``figures``: what an order
-    comes to and the limit, by check, where it is asked before the order is sent."""
+def short_of_limit(side: str, price: float, limit: float) -> list[dict[str, str]]:
+    """Whether the estimated price is on the wrong side of the limit, with both numbers; empty when it is not.
+    "Does not reach its limit" was read the wrong way round for a purchase, whose price is above it."""
+    if price <= limit if side == "BUY" else price >= limit:
+        return []
+    digits = next((digits for digits in range(3, 16) if round(price, digits) != limit), 16)  # more than three where three read like the limit
+    text = "estimate_above_limit" if side == "BUY" else "estimate_below_limit"
+    return [reason(text, f"{price:,.{digits}f}", _money(limit)) | {"code": SHORT_OF_LIMIT}]
+
+
+def recorded(said: str | None, side: str) -> dict[str, str] | None:
+    """The reason an order ended with, in words: of a limit it says on which side of it the price was."""
+    why = reason_of(said)
+    if why and why["code"] == SHORT_OF_LIMIT:
+        why |= {"text": REASONS["price_above_limit" if side.upper() == "BUY" else "price_below_limit"]}
+    return why
+
+
+def reason_of(said: str | None) -> dict[str, str] | None:
+    """``{"code", "text"}`` of a reason as the ledger keeps it, in one line; None where there is none."""
+    each = reasons_of(said)
+    return {"code": ",".join(why["code"] for why in each), "text": "；".join(why["text"] for why in each)} if each else None
+
+
+def reasons_of(said: str | None, figures: Mapping[str, tuple[float, float]] = {}, at_limit: Collection[str] = ()) -> list[dict[str, str]]:
+    """``{"code", "text"}`` of each check that said no. ``figures``: what an order comes to and the limit, by check, where
+    it is asked before the order is sent; ``at_limit``: the checks that counted it at its limit price."""
     if not said:
-        return None
+        return []
     codes = said.split(_RISK, 1)[1].split(",") if _RISK in said else [
         said if said in REASONS else next((code for part, code in _SAID if part in said), said)]
 
     def words(code: str) -> str:
         if code in figures and code in _MEASURED:
             text, written = _MEASURED[code]
-            return text.format(*map(written, figures[code]))
+            return (_AT_LIMIT[code] if code in at_limit and code in _AT_LIMIT else text).format(*map(written, figures[code]))
         return REASONS.get(code, code)
 
-    return {"code": ",".join(codes), "text": "；".join(map(words, codes))}
+    return [{"code": code, "text": words(code)} for code in codes]

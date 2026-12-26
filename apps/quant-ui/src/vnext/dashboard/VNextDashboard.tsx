@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, SlidersHorizontal } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useOperationsHealth, type OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { locale, t } from "../../i18n";
 import { CouncilCard, Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
@@ -16,7 +17,7 @@ interface PanelSpec { id: string; column: Column; title: string; show: (operatio
 const PANELS: PanelSpec[] = [
   { id: "market", column: "main", title: t("市场"), show: () => <MarketToday link={["/market-intelligence", t("市场情报")]} /> },
   { id: "research", column: "main", title: t("研究结论"), show: () => <ResearchState /> },
-  { id: "data", column: "main", title: t("数据新鲜度"), show: ({ health }) => (health ? <DatasetFreshness datasets={health.datasets} /> : null) },
+  { id: "data", column: "main", title: t("数据新鲜度"), show: ({ health }) => (health ? <DatasetFreshness datasets={health.datasets} findings={health.pipeline.healthcheck.findings} /> : null) },
   { id: "council", column: "main", title: t("决策议事会的智能体"), show: () => <CouncilCard /> },
   { id: "decisions", column: "side", title: t("等你决定"), show: () => <OpenDecisions /> },
   { id: "blind", column: "side", title: t("盲测"), show: () => <BlindTestBrief /> },
@@ -33,7 +34,12 @@ export function VNextDashboard(): JSX.Element {
   const operations = useOperationsHealth();
   const { layout, toggle, move, reset } = useLayout(PANELS);
   const [arranging, setArranging] = useState(false);
+  const [search] = useSearchParams();
+  const { hash } = useLocation();
+  // Another page has sent the reader there: a stock's to its industry, the data page to a question.
+  const shown = ({ id }: PanelSpec): boolean => !layout.hidden.includes(id) || (id === "market" && search.has("industry")) || (id === "decisions" && hash.startsWith("#decision"));
   const today = new Date().toLocaleDateString(locale, { timeZone: "Asia/Shanghai", year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  const show = (id: string): void => { if (layout.hidden.includes(id)) toggle(id); };
   const inOrder = (column: Column): PanelSpec[] => layout.order.flatMap((id) => PANELS.filter((panel) => panel.id === id && panel.column === column));
   return (
     <div className="ops-dashboard">
@@ -58,12 +64,12 @@ export function VNextDashboard(): JSX.Element {
           <button type="button" className="atlas-action" onClick={reset}>{t("恢复默认")}</button>
         </section>
       ) : null}
-      <PipelineHealthPanel view={operations} />
-      <KpiRow operations={operations} show={(id) => { if (layout.hidden.includes(id)) toggle(id); }} />
+      <PipelineHealthPanel view={operations} show={show} />
+      <KpiRow operations={operations} show={show} />
       <div className="ops-columns">
         {COLUMNS.map(([column]) => (
           <div key={column} className="atlas-stack">
-            {inOrder(column).filter((panel) => !layout.hidden.includes(panel.id)).map((panel) => <div key={panel.id} className="ops-slot">{panel.show(operations)}</div>)}
+            {inOrder(column).filter(shown).map((panel) => <div key={panel.id} className="ops-slot">{panel.show(operations)}</div>)}
           </div>
         ))}
       </div>

@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from quantagent.data.ashare import forward_execution as forward
 from quantagent.data.ashare.acquire import BarAcquisition, ProviderSpec, completed_symbols, terminal_failures
 from quantagent.data.ashare.http import (
     RETRY_ENTITLEMENT, RETRY_OK, RETRY_PERMANENT, RETRY_RATE_LIMITED, RETRY_TRANSIENT)
@@ -872,3 +874,291 @@ def test_the_share_count_in_force_on_the_day_is_used():
     undated = rows.assign(trade_date=rows["trade_date"].where(rows["trade_date"].ne("2021-05-31")))
     assert check_volume(undated, history).tolist()[0] == "UNCHECKED"
     assert set(check_volume(rows.assign(trade_date=pd.NaT), history)) == {"UNCHECKED"}
+
+
+# -- the execution panel -------------------------------------------------------------------------------
+NAMES = ["000655.SZ", "688244.SH", "920792.BJ"]
+
+
+def _st(symbol, start, end, state=False):
+    return {"symbol": symbol, "start_date": pd.Timestamp(start), "end_date": pd.Timestamp(end), "is_st": state, "evidence_id": "t"}
+
+
+@pytest.fixture
+def evidence(lake, monkeypatch):
+    """The dated tables of the command, for the three names of the fixture; 000655.SZ goes ex-dividend on 07-28."""
+    import hashlib
+
+    import u0_eod_snapshot as eod_script
+
+    monkeypatch.setattr(eod_script, "U0", lake.U0)
+    stage(lake)
+    assemble(lake, monkeypatch)
+    u0 = lake.U0
+    for folder in ("pit_2026-08-30", "second_source/st35", "pit/_st_announcements"):
+        (u0 / folder).mkdir(parents=True)
+    pd.DataFrame({"symbol": NAMES, "code": [s[:6] for s in NAMES], "security_type": "A_share", "status": "listed",
+                  "board": ["MAIN", "STAR", "BSE"], "listing_date": pd.Timestamp("2010-01-04"), "delisting_date": pd.NaT}).to_parquet(
+        u0 / "security_master.parquet")
+    pd.DataFrame({"symbol": NAMES, "code": [s[:6] for s in NAMES], "instrument_type": "stock", "listing_date": pd.Timestamp("2010-01-04")}
+                 ).to_parquet(u0 / "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet")
+    certified = pd.DataFrame({"symbol": NAMES, "effective_date": pd.Timestamp("2020-01-02"), "hfq_factor": [2.0, 1.0, 1.0],
+                              "retrieved_at": "2026-07-26T12:00:00+00:00"})
+    certified.to_parquet(u0 / "pit/adjust_factors.parquet")
+    step = pd.DataFrame({"symbol": ["000655.SZ"], "effective_date": pd.Timestamp("2026-07-28"), "hfq_factor": [2.02]})
+    pd.concat([certified, step]).assign(retrieved_at="2026-08-30T00:00:00+00:00").to_parquet(u0 / "pit_2026-08-30/adjust_factors.parquet")
+    actions = pd.DataFrame({"symbol": ["000655.SZ"], "ex_date": pd.Timestamp("2026-07-28"), "cash_dividend_per_share": [0.0],
+                            "stock_dividend_ratio": [0.0], "rights_ratio": [0.0]})
+    actions.iloc[:0].to_parquet(u0 / "pit/corporate_actions.parquet")
+    actions.to_parquet(u0 / "pit_2026-08-30/corporate_actions.parquet")
+    for name in ("adjust_factors", "corporate_actions"):
+        _pages_read(u0 / "pit_2026-08-30", name)
+    shanghai = u0 / "second_source/st35/st_evidence_sse.parquet"
+    pd.DataFrame([_st("688244.SH", "2016-01-04", "2026-07-26")]).to_parquet(shanghai)
+    shanghai.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(
+        {"accepted": True, "sha256": hashlib.sha256(shanghai.read_bytes()).hexdigest()}))
+    pd.DataFrame([_st("000655.SZ", "2016-01-04", "2026-07-29"), _st("688244.SH", "2026-07-27", "2026-07-29"),
+                  _st("920792.BJ", "2026-07-27", "2026-07-28")]).to_parquet(u0 / "pit/st_pit_evidence.parquet")
+    pd.DataFrame({"symbol": ["X"], "trade_date": [pd.NaT], "amount": [1.0], "source": "x"}).iloc[:0].to_parquet(
+        u0 / "second_source/measured_turnover.parquet")
+    pd.DataFrame({"symbol": [], "ex_date": []}).to_csv(u0 / "second_source/factor_errata.csv", index=False)
+    pd.DataFrame({"code": ["000001"], "change_date": pd.Timestamp("2012-08-02"), "name_before": "a", "name_after": "b"}).to_parquet(
+        u0 / "pit/_st_announcements/szse_name_history_20260829.parquet")
+    pd.DataFrame({"symbol": ["600001.SH"], "event": "DELIST_PERIOD", "announcement_date": pd.Timestamp("2020-01-02"), "title": "t",
+                  "effective_date": pd.Timestamp("2020-01-03"), "announcement_id": "1"}).to_parquet(u0 / "pit/_st_announcements/events.parquet")
+    _halt_table(u0 / "pit/suspension_exchange", [])
+    (u0 / "pit/suspension_exchange/suspension_manifest.json").write_text("{}")
+    for folder in ("pit", "pit/suspension_fresh"):
+        (u0 / folder).mkdir(exist_ok=True)
+        pd.read_parquet(u0 / "pit/suspension_exchange/suspension_intervals.parquet").to_parquet(u0 / folder / "suspension_intervals.parquet")
+    _delist(lake, [("600001.SH", "2020-02-03")])
+    return lake
+
+
+def _pages_read(folder, name, **changes):
+    (folder / f"{name}_manifest.json").write_text(json.dumps({"failed": 0, "symbols_with_data": 3, "empty": 0, "universe": 3, **changes}))
+
+
+def execution(module, monkeypatch, *extra):
+    monkeypatch.setattr(sys, "argv", ["u0_extend_panel.py", "execution", *map(str, extra)])
+    return module.main()
+
+
+def test_the_execution_panel_continues_the_certified_one_from_dated_evidence(evidence, monkeypatch):
+    assert execution(evidence, monkeypatch) == 4
+    folder = evidence.U0 / f"panel/extended/{THROUGH}/execution_v1"
+    panel, manifest = pd.read_parquet(folder / forward.PANEL_FILE), json.loads((folder / "execution_panel_manifest.json").read_text())
+    rows = panel.set_index(["symbol", "trade_date"])
+    assert panel.groupby("symbol")["trade_date"].agg(["min", "max", "size"]).drop_duplicates().values.tolist() == [
+        [pd.Timestamp("2026-07-24"), pd.Timestamp(THROUGH), 4]]
+    before = rows.loc[("000655.SZ", "2026-07-27"), "close"]
+    ex_day = rows.loc[("000655.SZ", "2026-07-28")]                                # the record names no amount: the factor's step counts
+    assert ex_day["ca_cash_per_share"] == pytest.approx(before - before / 1.01) and ex_day["ca_basis"] == "factor_value_equivalent"
+    # Nobody has read Beijing's ST state of 07-29, nor had a source for 07-24: such rows may be sold, never bought.
+    assert rows.loc["920792.BJ", "buy_excluded"].tolist() == [True, False, False, True]
+    assert not rows.loc["000655.SZ", "buy_excluded"].any() and not rows.loc["688244.SH", "buy_excluded"].any()
+    assert manifest["status"] == "INCOMPLETE" and set(manifest["missing"]) <= {"st_unknown", "limit_undecided"}
+    assert manifest["missing"]["st_unknown"]["by_name"] == {"920792.BJ": ["2026-07-24", THROUGH, 2]}
+    assert manifest["inputs"]["adjust_factors"]["path"] == "pit_2026-08-30/adjust_factors.parquet"
+    assert manifest["against_published"] == {} and manifest["not_compared"] == ["2026-07-24", "2026-07-27", "2026-07-28", THROUGH]
+    # Certified 688244.SH and 920792.BJ came from another run of the same vendor; the evaluator reads the seams beside the panel.
+    from quantagent.data.ashare.execution_panel import verify_execution_panel
+    verify_execution_panel(panel, source_boundaries=pd.read_parquet(folder / "source_boundaries.parquet"))
+
+
+def test_each_build_is_a_new_version_and_the_same_inputs_give_the_same_bytes(evidence, monkeypatch, tmp_path):
+    folder = evidence.U0 / f"panel/extended/{THROUGH}"
+    execution(evidence, monkeypatch)
+    first = {p.name: p.read_bytes() for p in (folder / "execution_v1").iterdir()}
+    execution(evidence, monkeypatch)
+    assert first == {p.name: p.read_bytes() for p in (folder / "execution_v1").iterdir()}
+    assert (folder / "execution_v2" / forward.PANEL_FILE).read_bytes() == first[forward.PANEL_FILE]
+    with pytest.raises(SystemExit, match="immutable"):
+        execution(evidence, monkeypatch, "--out", folder / "execution_v1")
+    with pytest.raises(SystemExit, match="say with --out"):
+        execution(evidence, monkeypatch, "--through", "2026-07-28")
+    execution(evidence, monkeypatch, "--through", "2026-07-28", "--out", tmp_path / "cut")
+    cut, full = (pd.read_parquet(p / forward.PANEL_FILE) for p in (tmp_path / "cut", folder / "execution_v2"))
+    pd.testing.assert_frame_equal(cut, full[full["trade_date"] <= "2026-07-28"].reset_index(drop=True))
+
+
+@pytest.mark.parametrize("name", ["st_evidence", "bars"])
+def test_an_input_that_changes_during_the_build_is_refused(evidence, monkeypatch, name):
+    real = evidence.execution_inputs
+
+    def meanwhile(source, *rest):
+        out = real(source, *rest)
+        source[name].write_bytes(source[name].read_bytes() + b"x")
+        return out
+
+    monkeypatch.setattr(evidence, "execution_inputs", meanwhile)
+    with pytest.raises(SystemExit, match=f"{name}.*changed"):
+        execution(evidence, monkeypatch)
+    assert not list((evidence.U0 / f"panel/extended/{THROUGH}").glob("*execution*"))
+
+
+def test_bars_their_manifest_does_not_describe_are_refused(evidence, monkeypatch):
+    bars = evidence.U0 / f"panel/extended/{THROUGH}/{evidence.PANEL_FILE}"
+    pd.read_parquet(bars).assign(close=1.0).to_parquet(bars, index=False)
+    with pytest.raises(SystemExit, match="not the file its manifest describes"):
+        execution(evidence, monkeypatch)
+
+
+@pytest.mark.parametrize("name,changes,problem", [
+    ("adjust_factors", {"failed": 1}, "every page"), ("corporate_actions", {"failed": 1}, "every page"),
+    ("adjust_factors", {"universe": 5954}, "every page"),                             # stopped early: three pages of 5,954, none failed
+    ("adjust_factors", {"universe": 1, "symbols_with_data": 1}, "whole market")])     # a later folder for one stock
+def test_page_reads_that_did_not_finish_are_refused(evidence, monkeypatch, name, changes, problem):
+    _pages_read(evidence.U0 / "pit_2026-08-30", name, **changes)
+    with pytest.raises(SystemExit, match=problem):
+        execution(evidence, monkeypatch)
+
+
+def test_a_folder_that_lacks_a_certified_stock_is_refused_unless_its_page_was_empty(evidence, monkeypatch):
+    folder = evidence.U0 / "pit_2026-08-30"
+    table = pd.read_parquet(folder / "adjust_factors.parquet")
+    table[table["symbol"].ne("920792.BJ")].to_parquet(folder / "adjust_factors.parquet")
+    with pytest.raises(SystemExit, match="1 certified stocks missing.*920792.BJ"):
+        execution(evidence, monkeypatch)
+    pd.DataFrame({"symbol": ["920792.BJ"], "retry_class": ["EMPTY"]}).to_csv(folder / "adjust_factors_ledger.csv", index=False)
+    execution(evidence, monkeypatch)
+    panel = pd.read_parquet(evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{forward.PANEL_FILE}").set_index("symbol")
+    # The certified page was read on 07-26: nobody has looked since whether the stock went ex-rights, so it is not bought.
+    assert panel.loc["920792.BJ", "buy_excluded"].tolist() == [True] * 4
+    assert panel.loc["920792.BJ", "buy_excluded_reason"].tolist()[1:3] == ["adjustment_unknown"] * 2
+
+
+def test_a_factor_page_that_lost_its_history_credits_nothing(evidence, monkeypatch):
+    folder = evidence.U0 / "pit_2026-08-30"
+    table = pd.read_parquet(folder / "adjust_factors.parquet")
+    table[~(table["symbol"].eq("000655.SZ") & table["hfq_factor"].eq(2.0))].to_parquet(folder / "adjust_factors.parquet")
+    execution(evidence, monkeypatch)
+    folder = evidence.U0 / f"panel/extended/{THROUGH}/execution_v1"
+    rows = pd.read_parquet(folder / forward.PANEL_FILE).set_index("symbol").loc["000655.SZ"]
+    assert rows["adjust_factor"].eq(2.0).all() and rows["ca_cash_per_share"].eq(0.0).all()
+    assert rows["buy_excluded"].tolist() == [False, True, True, True]
+    manifest = json.loads((folder / forward.MANIFEST_FILE).read_text())
+    assert list(manifest["factors_not_joined"]) == ["000655.SZ"] and "adjustment_unknown" in manifest["gaps"]
+
+
+def test_dividends_of_a_stock_with_an_empty_factor_page_come_from_its_notices(evidence, monkeypatch, tmp_path):
+    from quantagent.data.ashare import notice_distributions as notices
+
+    for folder in ("pit", "pit_2026-08-30"):
+        path = evidence.U0 / folder / "adjust_factors.parquet"
+        table = pd.read_parquet(path)
+        # The vendor's page was read again weeks later and holds no day at all: that says nothing about dividends.
+        table.assign(effective_date=table["effective_date"].where(table["symbol"].ne("688244.SH"))).to_parquet(path)
+    path = evidence.U0 / "pit_2026-08-30/corporate_actions.parquet"
+    vendor = pd.read_parquet(path)
+    pd.concat([vendor, vendor.assign(symbol="688244.SH", cash_dividend_per_share=0.5)]).to_parquet(path)       # the same dividend, not a second one
+    source = {"title": "t", "date": "2026-07-20", "url": "u", "sha256": "a" * 64, "quote": "q"}
+    table = {"schema": notices.SCHEMA, "stocks": {symbol: {"searched_at": "2026-07-28T09:00:00+00:00", "distributions": [
+        {"ex_date": day, "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.499, "source": source} for day in days]}
+        for symbol, days in (("688244.SH", ["2026-07-28", "2026-08-05", "2026-08-06"]), ("000655.SZ", ["2026-07-27"]))}}   # August lies behind the window
+    path = tmp_path / "notices.json"
+    path.write_text(json.dumps(table))
+    monkeypatch.setattr(notices, "load_notice_distributions", lambda real=notices.load_notice_distributions: real(path))
+    execution(evidence, monkeypatch)
+    panel = pd.read_parquet(evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{forward.PANEL_FILE}").set_index("symbol")
+    assert panel.loc["000655.SZ", "adjust_factor"].tolist() == [2.0, 2.0, 2.02, 2.02]              # a stock with a page of its own: the page counts
+    rows = panel.loc["688244.SH"]
+    before = rows["close"].iloc[1]
+    assert rows["ca_cash_per_share"].tolist() == [0.0, 0.0, 0.5, 0.0] and rows["ca_basis"].iloc[2] == "corporate_action"
+    assert rows["adjust_factor"].iloc[2] == pytest.approx(before / (before - 0.499))
+    assert rows["buy_excluded"].tolist() == [False, False, False, True]               # the notices were last searched on 07-28
+
+
+def test_a_stock_has_no_gap_row_after_its_delisting_and_beijing_is_limited_inside_the_band(evidence, monkeypatch):
+    seen = {}
+    real = evidence.execution_inputs
+
+    def watch(*args):
+        out = real(*args)
+        seen["inputs"] = out[0]
+        return out
+
+    monkeypatch.setattr(evidence, "execution_inputs", watch)
+    pd.DataFrame({"symbol": ["600001.SH", "688244.SH"], "effective_start": pd.to_datetime(["2020-02-03", "2026-07-27"])}).to_parquet(
+        evidence.U0 / "pit/delisting_fresh/delisting_intervals.parquet")
+    folder = evidence.U0 / f"panel/extended/{THROUGH}"
+    bars = pd.read_parquet(folder / evidence.PANEL_FILE)
+    bars = bars[~(bars["symbol"].eq("688244.SH") & (bars["trade_date"] >= "2026-07-27"))].reset_index(drop=True)
+    beijing = bars["symbol"].eq("920792.BJ")
+    prices = ["open", "high", "low", "close"]
+    # 2.06 allows 2.678 and 1.442: the exchange prints 2.67 and 1.45, the nearest cents would be 2.68 and 1.44.
+    bars.loc[beijing & (bars["trade_date"] < "2026-07-28"), prices] = 2.06
+    bars.loc[beijing & (bars["trade_date"] >= "2026-07-28"), prices] = 2.67
+    bars.to_parquet(folder / evidence.PANEL_FILE, index=False)
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["files"][evidence.PANEL_FILE] = evidence._sha256(folder / evidence.PANEL_FILE)
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    execution(evidence, monkeypatch)
+    gaps = seen["inputs"].session_gaps
+    assert gaps.loc[gaps["symbol"].eq("688244.SH"), "trade_date"].max() == pd.Timestamp("2026-07-27")
+    panel = pd.read_parquet(folder / f"execution_v1/{forward.PANEL_FILE}").set_index(["symbol", "trade_date"])
+    assert panel.loc["688244.SH"].index.max() == pd.Timestamp("2026-07-28") and panel.loc[("688244.SH", "2026-07-28"), "delisting_writeoff"]
+    assert panel.loc[("920792.BJ", "2026-07-28"), "is_limit_up"]
+
+
+def test_a_difference_from_what_was_published_keeps_the_panel_incomplete(evidence, monkeypatch):
+    import u0_eod_snapshot as eod_script
+
+    spells = pd.DataFrame([_st("000655.SZ", "2016-01-04", THROUGH), _st("688244.SH", "2026-07-27", THROUGH), _st("920792.BJ", "2026-07-24", THROUGH)])
+    spells.to_parquet(evidence.U0 / "pit/st_pit_evidence.parquet")
+    folder = evidence.U0 / f"panel/extended/{THROUGH}"
+    assert execution(evidence, monkeypatch) == 0                                      # nothing is missing, nothing was compared
+    rows = pd.read_parquet(folder / f"execution_v1/{forward.PANEL_FILE}").set_index(["symbol", "trade_date"])
+    close = rows.loc[("688244.SH", "2026-07-28"), "close"]
+
+    def published(day, sessions):
+        listed = pd.DataFrame({"symbol": ["688244.SH"], "vendor_limit_up": [close * 1.2 + 1.0], "vendor_limit_down": [close * 0.8 + 1.0]})
+        return (listed, "list") if day == pd.Timestamp(THROUGH) else (None, None)
+
+    monkeypatch.setattr(eod_script, "closing_instrument_list", published)
+    assert execution(evidence, monkeypatch) == 4
+    manifest = json.loads((folder / "execution_v2" / forward.MANIFEST_FILE).read_text())
+    assert manifest["status"] == "INCOMPLETE" and manifest["gaps"] == {"published_previous_close": 1}
+    assert manifest["not_compared"] == ["2026-07-24", "2026-07-27", "2026-07-28"]
+    with pytest.raises(ValueError, match="published_previous_close"):
+        forward.load_forward_panel(folder / "execution_v2")
+
+
+def test_versions_go_on_after_a_deleted_one_and_a_lost_race_leaves_nothing(evidence, monkeypatch):
+    folder = evidence.U0 / f"panel/extended/{THROUGH}"
+    (folder / "execution_v2").mkdir()
+    execution(evidence, monkeypatch)
+    assert (folder / "execution_v3" / forward.PANEL_FILE).exists()
+    real = evidence.write_run_manifest
+
+    def other_build_first(path, manifest):
+        real(path, manifest)
+        (folder / "execution_v4").mkdir()
+        (folder / "execution_v4/file").write_text("theirs")
+
+    monkeypatch.setattr(evidence, "write_run_manifest", other_build_first)
+    with pytest.raises(SystemExit, match="another build"):
+        execution(evidence, monkeypatch)
+    assert not list(folder.glob(".execution*")) and (folder / "execution_v4/file").read_text() == "theirs"
+
+
+def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
+    import baseline_protocol
+    from quantagent.backtest.quarantine import QuarantineViolation, check_window
+
+    execution(evidence, monkeypatch)
+    path = evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{forward.PANEL_FILE}"
+    start, end = json.loads(path.with_name("execution_panel_manifest.json").read_text())["window"]
+    assert check_window(start, end).start == pd.Timestamp("2026-05-19")
+    with pytest.raises(QuarantineViolation):
+        baseline_protocol.evaluate(str(path), top_k=10, start=start, end=end, slippage_bps=8.0, variants=["C_flags_eligible_delay1"])
+    # One module knows the file. Whoever reads it calls its loader, and needs a registration and a line here.
+    code = {p.relative_to(REPO).as_posix(): p.read_text(encoding="utf-8")
+            for root in ("src", "scripts", "services", "apps") for p in (REPO / root).rglob("*.py")}
+    module = "src/quantagent/data/ashare/forward_execution.py"
+    value = "scripts/fund_forward_value.py"      # FUND_F33, section 11
+    assert {name for name, text in code.items() if "forward_holdout_execution" in text} == {module}
+    assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value}
+    assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, "scripts/u0_extend_panel.py"}
+    # Its functions compute a value without asking for the owner's yes, which only its command does: nobody may import them.
+    assert not [name for name, text in code.items() if name != value and re.search(r"import\s.*\bfund_(forward_value|value_book)\b|from\s+\S*\bfund_(forward_value|value_book)\s", text)]

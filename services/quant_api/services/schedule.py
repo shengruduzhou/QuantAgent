@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -29,7 +29,7 @@ class ScheduledJob:
 
 #: Weekdays, Beijing time; `crontab -l` holds the same times one hour later (Japan). See docs/OPERATIONS.md.
 JOBS = (
-    ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分", time(5), _BLIND / "catchup_supervisor.log"),
+    ScheduledJob("price_update", "行情更新", "刷新 ST 和停牌证据，补行情，重新打分。12:00 左右写完", time(5), _BLIND / "catchup_supervisor.log"),
     ScheduledJob("coverage_guard", "覆盖检查", "行情还缺时再启动一次更新", time(7), _BLIND / "coverage_guard.log"),
     ScheduledJob("blind_test", "盲测记录", "三个候选策略各自选股，写入防篡改的记录", time(15, 30), _BLIND / "daily/cron.log"),
     ScheduledJob("money_flow", "资金流监控", "为日内做 T 读资金流，从未运行成功", time(15, 40)),
@@ -38,6 +38,14 @@ JOBS = (
     ScheduledJob("day_registry", "盲测日登记", "登记当天是否算作盲测日", time(17, 45), _BLIND / "shadow_day_registry.json"),
     ScheduledJob("backfill", "历史回补", "补抓缺失股票的历史，已由别的程序接手", time(21)),
 )
+
+#: The job that would take the closing snapshot of every session. There is none until the owner agrees to one: as long as
+#: `JOBS` has no job of this name, the pages say that somebody has to start it (docs/OPERATIONS.md §1).
+CLOSING_SNAPSHOT = "closing_snapshot"
+
+
+def scheduled(job_id: str) -> bool:
+    return any(job.id == job_id for job in JOBS)
 
 
 class ScheduleService:
@@ -72,6 +80,12 @@ class ScheduleService:
 def next_start(job_id: str, now: datetime) -> datetime:
     """When a job starts next, Beijing time."""
     return _neighbour(next(job.at for job in JOBS if job.id == job_id), now.astimezone(BEIJING), 1)
+
+
+def prices_on(session: str) -> str:
+    """The day around whose noon the daily prices of a session are here: the next one from Monday to Friday. The price
+    update asks no calendar and runs on holidays too: it brought 2026-09-30 on October 1."""
+    return next_start("price_update", datetime.combine(date.fromisoformat(session), time(15), BEIJING)).date().isoformat()
 
 
 def _neighbour(at: time, now: datetime, step: int) -> datetime:

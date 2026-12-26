@@ -8,6 +8,7 @@ import { StateView } from "../../components/StateView";
 import { refreshJobs } from "../../domain/jobs";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime } from "../../utils/format";
+import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
 import { TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
@@ -48,7 +49,7 @@ function LastRun({ strategyId }: { strategyId: string }): JSX.Element {
   const runs = useApi<JudgedRun[]>(["strategy-runs"], "/strategies/runs");
   const run = runs.data?.data.find((item) => item.strategyId === strategyId);
   if (!run) return <>{runs.data ? t("还没有运行过") : t("正在读取")}</>;
-  return <><StandingChip result={run} /> {run.conclusion.headline}<small>{tx("{0}　{1}", beijingTime(run.createdAt), <Link className="ops-link" to={`/runs?run=${run.runId}`}>{tx("查看运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</small></>;
+  return <><StandingChip result={run} /> {run.conclusion.headline}<small>{tx("{0}　{1}", beijingTime(run.createdAt), <Link className="ops-link" to={toRun(run.runId)}>{tx("查看运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</small></>;
 }
 
 function Editor({ saved, defaults, onSaved }: {

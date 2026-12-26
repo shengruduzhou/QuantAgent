@@ -70,6 +70,8 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 - [ALPHA_C33](research/preregistrations/ALPHA_C33_preregistration.md)（多来源新因子的发现与融合，第一轮）：2026-12-26 登记（`d247eaa0`）并开始运行，约 14–18 小时；裁决写入 `runtime/state/trial_ledger.jsonl` 之前不打开任何中间结果。
   Runner：`scripts/alpha_c33.py {check | run} --out DIR`；§1–§10 与 §11 的输入改变后拒绝运行，程序更正后须 `--because 原因`，至多两次；有了裁决就没有第二次。
   演练：加 `--rehearsal SEED --ledger FILE`（人造标签、随机名单，不进真实台账）。
+- [ALPHA_C34](research/preregistrations/ALPHA_C34_preregistration.md)（第二轮：加入三个首次公告的财报项）：**草案，未登记**，写于第一轮的裁决之前；裁决为“有效”或“无法判定”时才运行，设计由裁决决定。
+  Runner：`scripts/alpha_c34.py {pin | check | run} --out DIR`。
 - [ENG_RISK33](research/preregistrations/ENG_RISK33_preregistration.md)（因子风险模型）：**结束**。C1、C2 均 **REJECTED**
   （结果在预注册 §12、§1 与台账）；C3 已撤回、从未运行。再次尝试须新预注册，并用未见过的证据。
 - [ENG_RISK30](research/preregistrations/ENG_RISK30_preregistration.md)：回撤阶梯 +

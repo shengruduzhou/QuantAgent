@@ -5,7 +5,9 @@
 
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
-Every figure comes from the ledger or from the evaluator's own record. It refuses (exit 3) without a verdict or with two of them,
+Every figure comes from the ledger or from the evaluator's own record. Beside the verdict of the factor study it writes what its
+registration promises as a description (section 6): the judged books beside three indexes, and with their market risk sold in index
+futures (against_indexes.json, from the tables of scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
 when the verdict of the factor study is not the one its own figures give, when a list or a net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
 those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
 record's costs and turnover cannot be checked against another file.
@@ -24,7 +26,7 @@ import pandas as pd
 from quantagent.backtest.quarantine import check_window
 from quantagent.backtest.strict_v8 import _compute_metrics
 from quantagent.data.manifest import DataManifest, hash_file, utc_now_iso
-from quantagent.research import alpha_result
+from quantagent.research import alpha_result, index_hedge
 from quantagent.research.trial_ledger import TrialLedger
 
 VARIANT = "C_flags_eligible_delay1"
@@ -40,6 +42,12 @@ GATES = {
     "R3 turnover a day": ("turnover", 100), "R3 sessions held": ("holding", 1), "R4 median fall within a year, %": ("median_fall", 1),
     "R4 worst fall within a year, %": ("worst_fall", 1), "R4 largest industry": ("industry", 100), "R4 largest name": ("name", 100),
     "R4 fewest names": ("names", 1), "R4 capacity, CNY": ("capacity", 1e-6)}
+
+
+#: Index futures by their product -> the index they follow, and the two ways to sell the market risk: the second takes CSI 1000 futures once they exist.
+FOLLOWS = {"IC": "000905", "IM": "000852"}
+HEDGES = {"IC": ["IC"], "IM_then": ["IM", "IC"]}
+BESIDE = ["000300", "000905", "000852"]
 
 
 class Refused(SystemExit):
@@ -124,6 +132,7 @@ def said(ledger: TrialLedger, row: dict) -> dict:
 
 
 RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": alpha_c33}
+DESCRIBED = {"ALPHA_C33"}
 
 
 def checked(sealed: Path, book: dict[str, str]) -> tuple[dict, pd.Series]:
@@ -140,6 +149,37 @@ def checked(sealed: Path, book: dict[str, str]) -> tuple[dict, pd.Series]:
     if wrong := [name for name, value in figures.items() if abs(kept[name] - value) > (5.1e-4 if name == "sharpe" else 5.1e-5)]:
         raise Refused(f"the record of {sealed.name} does not have the {', '.join(wrong)} of its net values")
     return record, nav
+
+
+def tables(home: Path, years: range) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+    """Index levels and futures as they were built, with their hashes; every gate of the years and series that are used has passed."""
+    found, hashes = {}, {}
+    for name, used in (("indexes", BESIDE), ("futures", list(FOLLOWS))):
+        path = home / f"data/u0/index_futures/v1/{name}.parquet"
+        if not path.is_file():
+            raise Refused(f"{path} is missing: scripts/u0_index_futures.py makes it")
+        manifest = json.loads(path.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+        hashes[name] = hash_file(path)
+        if hashes[name] not in manifest["content_hashes"].values():
+            raise Refused(f"{path} is not the table its manifest describes")
+        gates = {(series, int(year)): gate["verdict"] for series, all_years in manifest["extra"]["gates"].items() for year, gate in all_years.items()}
+        if wrong := [f"{series} {year}" for series in used for year in years if gates.get((series, year), "PASS" if series == "IM" and year < 2022 else "missing") != "PASS"]:
+            raise Refused(f"the gates of {name} did not pass for {', '.join(wrong)}")
+        found[name] = pd.read_parquet(path)
+    return found, hashes
+
+
+def described(home: Path, judged: dict[str, tuple[dict, pd.Series]]) -> dict:
+    """The judged books beside the indexes and with their market risk sold: a description that decides nothing."""
+    navs, cash = {name: nav for name, (_, nav) in judged.items()}, {name: record["initial_cash"] for name, (record, _) in judged.items()}
+    first, last = min(nav.index.min() for nav in navs.values()), max(nav.index.max() for nav in navs.values())
+    found, hashes = tables(home, range(first.year, last.year + 1))
+    try:
+        books = index_hedge.against_indexes(navs, cash, found["indexes"], found["futures"], FOLLOWS, BESIDE, HEDGES)
+    except ValueError as why:
+        raise Refused(f"no comparison with the indexes: {why}") from why
+    return {"decides": "nothing", "tables": hashes, "rules": {"reserve": index_hedge.RESERVE, "fee": index_hedge.FEE, "beta_sessions": index_hedge.WINDOW, "left_before": index_hedge.LEFT_BEFORE},
+            "books": books}
 
 
 def publish(record: dict, nav: pd.Series, new: Path, names: Path, judged_names: str, trust: str) -> None:
@@ -184,15 +224,21 @@ def main(argv: list[str] | None = None) -> None:
     if status != OUTCOMES[verdict["said"]][0]:
         raise Refused(f"{REGISTER.name} says {status} for {experiment}, the verdict is {verdict['said']}: write down there what came out, with its limits")
     judged = {name: checked(folder / name, book) for name, book in books.items()}
+    beside = described(ledger.path.parent.parent, judged) if experiment in DESCRIBED else None
     new = out.with_name(f".new_{experiment}")
     shutil.rmtree(new, ignore_errors=True)
-    for name, (record, nav) in judged.items():
-        publish(record, nav, new / name, out / name / "names.parquet", books[name]["names"], verdict["trust_class"].split(";")[0])
-        seal(new / name / "backtest", f"{experiment}/{name}", verdict["window"])
-        seal(new / name, f"{experiment}/{name}", verdict["window"])
-    write(new / "verdict.json", {"experiment": experiment, **verdict})
-    seal(new, experiment, verdict["window"])
-    new.rename(out)
+    try:
+        for name, (record, nav) in judged.items():
+            publish(record, nav, new / name, out / name / "names.parquet", books[name]["names"], verdict["trust_class"].split(";")[0])
+            seal(new / name / "backtest", f"{experiment}/{name}", verdict["window"])
+            seal(new / name, f"{experiment}/{name}", verdict["window"])
+        write(new / "verdict.json", {"experiment": experiment, **verdict})
+        if beside:
+            write(new / "against_indexes.json", beside)
+        seal(new, experiment, verdict["window"])
+        new.rename(out)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)                         # the page would list half a run
     print(f"published: {out}")
 
 

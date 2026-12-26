@@ -456,6 +456,7 @@ def price_limit_masks(
     sessions_lower_bound: np.ndarray | None = None,
     limit_exceptions: pd.DataFrame | None = None,
     unknown_reference: pd.DataFrame | None = None,
+    limits_inside_band: Iterable[str] = (),
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Tri-state "closed at the limit-up / limit-down price" for every row.
 
@@ -481,7 +482,9 @@ def price_limit_masks(
 
     ``limit_exceptions`` (``symbol, effective_start, effective_end, ratio``, end
     exclusive) replaces the board's band whatever the ST state is; on the ``symbol,
-    trade_date`` rows of ``unknown_reference`` the reference is known to be wrong.
+    trade_date`` rows of ``unknown_reference`` the reference is known to be wrong. On the
+    boards in ``limits_inside_band`` the limit is the last cent inside the band, not the
+    nearest one: Beijing's rule, which the certified r33 panel did not know.
     """
     from quantagent.market_rules import ashare as rules
 
@@ -596,10 +599,13 @@ def price_limit_masks(
             wrong_reference |= (sym_o == row.symbol) & (days_o == row.trade_date)
 
     tol = np.where(ex_rights, 1.0, 0.0)
+    inside_band = np.isin(board.astype(str), list(limits_inside_band))
 
     def world(ratio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         up_c = half_up_cents(ref_c * (1.0 + ratio) / 100.0)
         dn_c = half_up_cents(ref_c * (1.0 - ratio) / 100.0)
+        up_c[inside_band] = np.floor((ref_c * (1.0 + ratio))[inside_band] + 1e-6)
+        dn_c[inside_band] = np.ceil((ref_c * (1.0 - ratio))[inside_band] - 1e-6)
         up_diff = close_c - up_c
         dn_diff = dn_c - close_c
         valid = (up_diff <= tol) & (dn_diff <= tol) & np.isfinite(up_c)
@@ -731,6 +737,7 @@ def build_masks(
     delisting_periods: pd.DataFrame | None = None,
     limit_exceptions: pd.DataFrame | None = None,
     unknown_reference: pd.DataFrame | None = None,
+    limits_inside_band: Iterable[str] = (),
 ) -> pd.DataFrame:
     """Attach the tri-state eligibility masks to the panel.
 
@@ -821,6 +828,7 @@ def build_masks(
         result, master=master, sessions_known=sessions_known,
         sessions_lower_bound=sessions_lower_bound,
         limit_exceptions=limit_exceptions, unknown_reference=unknown_reference,
+        limits_inside_band=limits_inside_band,
     )
     result["mask_limit_up"] = limit_up
     result["mask_limit_down"] = limit_down

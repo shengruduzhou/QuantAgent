@@ -10,6 +10,14 @@ const failed = (detail: string, logTail: string[]): JobSummary => ({
   failure: { code: "unclassified", title: "未归类失败", detail, remediation: "查看日志。", retryable: false, logTail, exitCode: 1 },
 });
 
+test("what the program wrote is folded; the reason in words and the next step are not", () => {
+  render(<JobFailure job={failed("ValueError: [{'id': 'none_top_10'}]", [])} />);
+  const region = screen.getByRole("region", { name: "失败原因" });
+  expect(region).toHaveTextContent("未归类失败退出码 1下一步查看日志。错误原文");
+  expect(screen.getByText(/^ValueError/).closest("details")).not.toHaveAttribute("open");
+  expect(screen.getByText("查看日志。").closest("details")).toBeNull();
+});
+
 test("a long exception is cut only when the log below has all of it", () => {
   const exception = `ValueError: every candidate failed: ${"x".repeat(1200)}`;
   const { rerender } = render(<JobFailure job={failed(exception, [exception])} />);

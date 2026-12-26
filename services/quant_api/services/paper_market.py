@@ -1,7 +1,8 @@
 """What the paper account may know of the market, all of it read and nothing invented.
 
-Prices are the raw bars of the local daily panel and nothing else: the closing snapshots are not accepted as prices
-yet (ENG_EOD4) and only say here whether the exchange moved a stock's previous close, that is, whether it went ex."""
+An order fills, a holding is valued and a session refuses by the raw bars of the local daily panel and nothing else.
+The closing snapshots are not accepted as prices yet (ENG_EOD4). Here they say whether the exchange moved a stock's
+previous close, that is, whether it went ex, and they give the estimate of an order its last close until the panel has it."""
 
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, read_published
+from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 #: The opening call auction: from here on, the prices of a session begin to be known.
@@ -64,6 +65,7 @@ class PaperMarket:
         self._traded: frozenset[str] = frozenset()
         self._bars: dict[str, pd.DataFrame] = {}
         self._frames: dict[Path, tuple[int, pd.DataFrame]] = {}
+        self._closings: dict[str, tuple[tuple[int, ...], pd.DataFrame | None]] = {}
         self._left: tuple[tuple[int, ...], dict[str, str], pd.DataFrame, str | None] | None = None
 
     # -- time ---------------------------------------------------------------
@@ -177,11 +179,48 @@ class PaperMarket:
             session_volume=float(row["volume"]), board=exchange_board_for_symbol(symbol), clock=CLOSE,
             is_st=bool(row["is_st"]), **flags)
 
-    def as_if(self, symbol: str, session: str) -> MarketSnapshot | None:
-        """The last bar as if it were that session's, to estimate with: nobody knows whether it will be at a limit."""
+    # -- estimates ----------------------------------------------------------
+    def last_known(self, symbol: str, session: str) -> tuple[pd.Series, str, bool] | None:
+        """What an order for that session is estimated by, and nothing else is: the stock's last bar, or its row in the
+        closing snapshot of a later day before that session, which has the day from the same evening and not from the next
+        noon on. With its day, and whether it is the snapshot's. Both count shares and yuan and are not adjusted."""
         rows = self.bars(symbol)
-        return None if rows.empty else self.snapshot(
-            symbol, session, rows.iloc[-1], float(rows["close"].iloc[-1]), is_limit_up=False, is_limit_down=False)
+        if rows.empty:
+            return None
+        bar = rows.iloc[-1]
+        held = bar["trade_date"].date().isoformat()
+        for day in published_days(self.root):  # the newest first
+            if day <= held:
+                break
+            closing = self._closing(day) if day < session else None
+            if closing is not None and symbol in closing.index:
+                row = closing.loc[symbol]
+                return pd.Series({"close": row["close"], "volume": row["volume"],
+                                  "is_st": bar["is_st"] if pd.isna(row["risk_warning"]) else row["risk_warning"]}), day, True
+        return bar, held, False
+
+    def _closing(self, day: str) -> pd.DataFrame | None:
+        """The stocks that traded on a session by its closing snapshot, read once per version of its files; None when a
+        table is not the one its manifest recorded."""
+        manifest, bars, evidence = files = [self.root / SNAPSHOTS / day / name for name in ("manifest.json", "daily_bars.parquet", "security_evidence.parquet")]
+        try:
+            version = tuple(path.stat().st_mtime_ns for path in files)
+        except OSError:
+            return None
+        with self._lock:
+            if self._closings.get(day, (None,))[0] != version:
+                rows, said = read_published(manifest, bars, ["symbol", "close", "volume"]), read_published(manifest, evidence, ["symbol", "risk_warning"])
+                if rows is not None and said is not None:
+                    rows = rows[(rows["close"] > 0) & (rows["volume"] > 0)].merge(said, on="symbol", how="left").set_index("symbol")
+                self._closings[day] = version, None if said is None else rows
+            return self._closings[day][1]
+
+    def as_if(self, symbol: str, session: str) -> MarketSnapshot | None:
+        """The last close before a session as if it were that session's: nobody knows whether it will be at a limit."""
+        if (known := self.last_known(symbol, session)) is None:
+            return None
+        row = known[0]
+        return self.snapshot(symbol, session, row, float(row["close"]), is_limit_up=False, is_limit_down=False)
 
     # -- ex-dates -----------------------------------------------------------
     def credit(self, symbol: str, session: str, *, before: str, previous_close: float) -> tuple[float, float, str] | None:
@@ -306,8 +345,7 @@ class PaperMarket:
 
     def evidence(self, sessions: list[str]) -> tuple[str | None, str | None]:
         """The last session with a closing snapshot, and the first that still can and has to get one: it is taken on its day."""
-        folders = sorted((path.name for path in (self.root / SNAPSHOTS).glob("*-*-*")), reverse=True)
-        last = next((day for day in folders if self._captured(day) is not None), None)
+        last = next((day for day in published_days(self.root) if self._captured(day) is not None), None)
         today = self.now().date().isoformat()
         return last, next((day for day in sessions if day >= today and day > (last or "")), None)
 

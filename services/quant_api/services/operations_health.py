@@ -27,6 +27,7 @@ from services.quant_api.adapters.pipeline_runs import (
 from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR, read_sessions
 from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
+from services.quant_api.services.jobs import shell_prefix
 
 CHINA = ZoneInfo("Asia/Shanghai")
 #: docs/OPERATIONS.md section 1: the healthcheck that judges the daily run is at 18:30 JST.
@@ -58,33 +59,43 @@ class DatasetSpec:
     updated_by: str
     #: The rows name symbols of three exchanges; the one that ends first counts.
     per_exchange: bool = False
+    #: What a person has to run, as arguments of the project's Python. None where there is nothing to do by hand.
+    command: str | None = None
+    #: The checks of the healthcheck that judge these rows.
+    checks: tuple[str, ...] = ()
+    #: The first day the daily scoring reads of a table that goes back further: it scores the blinded window anew from its
+    #: first session, with the history before it (scripts/score_segments.py).
+    scored_from: str | None = None
 
 
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
                 (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh"),
+                "每个工作日北京时间 05:00 自动开始，12:00 左右写完（scripts/catchup_supervisor.sh）",
+                checks=("panel_freshness", "panel_integrity"), scored_from="2025-03-14"),
     DatasetSpec("forward_scores", "前向打分", "下单",
                 (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py"),
+                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py", checks=("fidelity_certificate",)),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
                 (("data/u0/pit/st_pit_evidence.parquet", "end_date"),), "daily",
-                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
+                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True, checks=("st_register",)),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
                 "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
-                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
+                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）", checks=("exchange_evidence",)),
     DatasetSpec("eod_snapshot", "全市场收盘快照", "纸面账户有持仓时和基本面组合的纸面名单每天都要用；连续 20 个交易日对账通过后，也作行情中断时的备用来源",
                 ((_SNAPSHOTS, "session"),), "daily",
-                "没有定时任务，收盘后手工运行 scripts/u0_eod_snapshot.py capture --allow-network。漏掉的一天补不回来"),
+                "没有定时任务，收盘后、北京时间 24:00 之前手工运行。漏掉的一天补不回来",
+                command="scripts/u0_eod_snapshot.py capture --allow-network", checks=("eod_snapshot",)),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),
                  ("data/u0/pit_*/corporate_actions_manifest.json", "generated")), "reference",
-                "没有定时任务，手工运行 scripts/u0_pit_intervals.py dividends --allow-network --out-dir runtime/data/u0/pit_<日期>，约 2.5 小时"),
+                "没有定时任务，由数据部门在重建研究集之前重取（scripts/u0_pit_intervals.py），约 2.5 小时，不用你处理。纸面账户另外读持有股票的分红页面"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
                 (("data/u0/security_master_manifest.json", "generated"),), "reference",
-                "没有定时任务，手工运行 scripts/u0_security_master.py --allow-network"),
+                "没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理。它旧了，之后上市的股票在搜索里没有名字，也进不了下一版研究集；"
+                "盲测和纸面账户的股票名单早已固定，不受影响"),
     DatasetSpec("share_capital", "股本变动", "市值与换手率",
                 (("data/u0/pit/share_capital/manifest.json", "end_date"),), "snapshot",
                 "止于隔离窗之前，不日更。重建：scripts/u0_share_capital.py"),
@@ -109,7 +120,7 @@ _CAUSES: tuple[tuple[str, str, str, str, str, str | None], ...] = (
     (r"historical ST evidence does not (?:fully )?cover|names have no dated ST evidence", "st_evidence_behind",
      "ST 名单还没有覆盖要补的交易日或股票。为避免写入错误数据，行情没有更新。",
      "不用做什么。下一次自动更新会再试。",
-     "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00）：它先刷新 ST 证据，再补行情、打分和下单。深交所网站读不到时，"
+     "等下一次自动运行（scripts/catchup_supervisor.sh，北京时间 05:00 开始，12:00 左右写完）：它先刷新 ST 证据，再补行情、打分和下单。深交所网站读不到时，"
      "它在当天最后一次尝试改用限时后备（configs/st_sz_backup.json）。不要手工反复重试，网站会因此继续拒绝本机。",
      "/runtime?view=data"),
     (r"owns the staging dir", "data_backlog",
@@ -159,6 +170,7 @@ _FINDINGS: tuple[tuple[str, str], ...] = (
     (r"CALENDAR_UNREADABLE", "交易日历读不出来"),
     (r"(?:PANEL_FRESHNESS_UNKNOWN|PANEL_INTEGRITY_UNMEASURED) (\w+)", "这项检查没有做成（{0}）"),
     (r"EVIDENCE_READ_FAILED halts (\w+) refused: the read lacks (\d+) known halts", "{0}停复牌登记的新结果少了 {1} 条已知停牌，没有采用"),
+    (r"EVIDENCE_READ_FAILED halts (\w+) ([\d-]+): \w*[Tt]ime(?:d)?[Oo]ut\w*", "{0}停复牌登记 {1} 那一段读取超时"),
     (r"EVIDENCE_READ_FAILED halts (\w+) ([\d-]+): (\w+)", "{0}停复牌登记 {1} 读取失败（{2}）"),
     (r"EVIDENCE_REFUSED delistings", "退市登记的新结果没有采用"),
     (r"EVIDENCE_NEVER_READ (\w+)", "{0}从未完整读取"),
@@ -200,10 +212,10 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
     "daily_run": ("当日各步骤", "需要处理：在当日日志里找到失败的步骤，修好后重跑。", _AGAIN),
     "orders": ("下单", _REFUSED, _AGAIN),
     "panel_freshness": ("行情新鲜度", "先不用做什么：下一次行情补数会再试。到时仍没有跟上，再看补数日志。", _AGAIN),
-    "panel_integrity": ("行情完整性", "每日流水线不用你马上处理：选股和模拟成交照常进行。已经找到并核对的数据还没有写进盲测期，写不写由你决定，见“等你决定”。以后再缺的由数据工作去找；找不到时登记例外，也由你在揭盲之前决定。", _AGAIN),
+    "panel_integrity": ("行情完整性", "不用动手修，选股和模拟成交照常。", _AGAIN),
     "fidelity_certificate": ("打分一致性证书", "需要处理：看证书和当日日志，不要绕过它。", _AGAIN),
     "trading_calendar": ("交易日历", "需要处理：更新交易日历，并核对两个来源。", "先不用做什么：每天早上会自动刷新。剩余不到 10 天时必须处理。"),
-    "exchange_evidence": ("交易所停复牌与退市登记", "需要处理：登记超过 10 天没有读全，先看登记的读取日志。", "先不用做什么：每天早上会自动再读。"),
+    "exchange_evidence": ("交易所停复牌与退市登记", "需要处理：登记超过 10 天没有读全，先看登记的读取日志。", "不用你处理：每个工作日早上自动重读。"),
     "eod_snapshot": ("全市场收盘快照", _BACKUP, _BACKUP),
     "st_register": ("深市 ST 登记", "需要处理：按原因逐条处理，步骤在运维手册第 1 节。", "先不用做什么：登记读得到以后会自动核对。"),
     "auto_remediation": ("自动补数", "需要处理：单独运行一次补数任务。", _AGAIN),
@@ -291,17 +303,18 @@ class OperationsHealthService:
     def _healthcheck(self, check: Healthcheck, latest: PipelineRun | None, findings: list[dict[str, Any]]) -> dict[str, Any]:
         listed, older = {row["id"] for row in findings}, _about_an_older_run(check, latest)
         unlisted = [row for row in check.checks if row["state"] != "ok" and row["id"] not in listed]
+        repeats = [row for row in unlisted if row["id"] not in older]
         return {
             "status": check.status,
             "reason": check.reason,
             "generatedAt": check.generated_at.isoformat() if check.generated_at else None,
             "lastWithoutFailures": check.last_without_failures,
-            "checks": len(check.checks),
+            # Every check is accounted for: the findings, the passed ones and those about a run that is no longer the latest.
+            # One that repeats what the run's stages already say is named, but it is no check of its own.
+            "checks": len(check.checks) - len(repeats),
             "findings": findings,
-            # Every check is accounted for: the passed ones, those that repeat what the run's stages already say,
-            # and those about a run that is no longer the latest.
             "passed": [_check_words(row)[0] for row in check.checks if row["state"] == "ok"],
-            "statedAbove": [_check_words(row)[0] for row in unlisted if row["id"] not in older],
+            "statedAbove": [_check_words(row)[0] for row in repeats],
             "runAgainSince": [_check_words(row)[0] for row in unlisted if row["id"] in older],
             "sourcePath": self._relative(self.health_record),
         }
@@ -333,6 +346,9 @@ class OperationsHealthService:
         row = {
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
             "updatedBy": spec.updated_by,
+            "command": f"{shell_prefix(self.settings.project_root)} {spec.command}" if spec.command else None,
+            "checks": list(spec.checks),
+            "scoredFrom": spec.scored_from,
             "coveredThrough": covered.isoformat() if covered else None,
             "sessionsBehind": behind,
             "sourcePath": self._relative(source),
@@ -405,18 +421,27 @@ def _judge(latest: PipelineRun, expected: date, check: Healthcheck,
     if status == "failed":
         return status, reason, todo
     failed = [row for row in findings if row["state"] == "failed"] if check.status != "unknown" else []
+    warned = [row for row in findings if row["state"] != "failed"]
     if failed:
-        names, number = "、".join(row["label"] for row in failed), len(failed)
-        return "failed", (f"运行跑完了，但 {number} 项检查失败：{names}" if status != "unknown"
-                          else f"{reason}，而且 {number} 项检查失败：{names}"), failed[0]["todo"]
+        number, names = len(failed), _labels(failed)
+        if status == "unknown":
+            said = f"{reason}，而且 {number} 项检查失败：{names}"
+        elif warned:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}；{len(warned)} 项提醒：{_labels(warned)}"
+        else:
+            said = f"运行跑完了，但 {number} 项检查失败：{names}"
+        return "failed", said, failed[0]["todo"]
     if status == "unknown":
         return status, reason, todo
     if check.status == "unknown":
         return "unknown", check.reason or "健康检查状态未知", "需要处理：确认 17:30 的健康检查有没有启动。没有它的记录，跑完也不算正常。"
-    if status == "healthy" and findings:
-        return ("degraded", f"运行跑完了，有 {len(findings)} 项提醒：{'、'.join(row['label'] for row in findings)}",
-                findings[0]["todo"])
+    if status == "healthy" and warned:
+        return "degraded", f"运行跑完了，有 {len(warned)} 项提醒：{_labels(warned)}", warned[0]["todo"]
     return status, reason, todo
+
+
+def _labels(findings: list[dict[str, Any]]) -> str:
+    return "、".join(row["label"] for row in findings)
 
 
 def _check_words(row: dict[str, Any]) -> tuple[str, str, str]:

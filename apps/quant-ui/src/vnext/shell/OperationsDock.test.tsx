@@ -35,7 +35,7 @@ test("a rejected study reads as a conclusion and links to its run", () => {
   renderDock([job({ runId: "run_60fc97979229" })], openPath);
   expect(screen.getByRole("listitem")).toHaveTextContent("研究否决策略全流程2026-08-01 11:41 · 候选组合被过拟合治理闸门否决");
   fireEvent.click(screen.getByRole("button", { name: "打开这次运行" }));
-  expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229");
+  expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229#chosen");
 });
 
 test("a job whose run is not registered offers no page, but its cause and the end of its log", () => {
@@ -52,9 +52,9 @@ test("a job whose run is not registered offers no page, but its cause and the en
   expect(within(failure).getByText(/^fold 1/)).toBeVisible();
 });
 
-test("a job whose result was withdrawn does not read as done", () => {
+test("a job whose result was withdrawn says how it ended and that its result is void", () => {
   renderDock([job({ status: "succeeded", standing: "withdrawn" })]);
-  expect(screen.getByRole("listitem")).toHaveTextContent(/^作废策略全流程/);
+  expect(screen.getByRole("listitem")).toHaveTextContent(/^完成，结果已作废策略全流程/);
 });
 
 test("a finished job says how long it took, not the worker's internal note", () => {

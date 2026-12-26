@@ -11,7 +11,7 @@ import { ExecutionEvidence } from "./ExecutionEvidence";
 import { OrderForm } from "./OrderForm";
 import { CorporateActions, DoneOrders, Holdings, WaitingOrders } from "./OrdersAndHoldings";
 import { VenueRuleTable } from "./VenueRuleTable";
-import { accountBlockers, killSwitchView, reasonText } from "./accountState";
+import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, accountBlockers, evidenceDue, killSwitchView, reasonText, unbookedLine } from "./accountState";
 import { buildVenueRuleRows, checkName, type VenueRule } from "./venueRules";
 import { gap, t, tx } from "../../i18n";
 
@@ -42,7 +42,7 @@ function AccountFacts({ account }: { account: PaperAccount }): JSX.Element {
             <div><dt>{t("结果")}</dt><dd>{check ? <>{check.approved ? t("通过") : t("未通过")}<small>{beijingTime(check.decided_at)}</small></> : <Unmeasured label={t("没有运行过")} reason={risk.reasons.lastPortfolioCheck} />}</dd></div>
             {check?.failed_checks.length ? <div><dt>{t("未过项")}</dt><dd>{check.failed_checks.map(checkName).join(t("、"))}</dd></div> : null}
             {risk.industryLimit?.asOf ? <div><dt>{t("行业归属")}</dt><dd>{t("申万一级行业")}<small>{t("变更记录截至 {0}", risk.industryLimit.asOf)}</small></dd></div> : null}
-            <div><dt>{t("估值行情")}</dt><dd>{t("{0} 只股票有价格", risk.valuationMarks.count)}</dd></div>
+            <div><dt>{t("估值行情")}</dt><dd>{account.holdings.length ? t("{0} 只股票有价格", risk.valuationMarks.count) : t("没有持仓，不需要估值价格")}</dd></div>
           </dl>
         </div>
       </section>
@@ -69,12 +69,33 @@ function Figures({ account }: { account: PaperAccount }): JSX.Element {
   );
 }
 
+/** What the promised day hangs on while no schedule takes the closing snapshots. An account that has stopped has its own commands. */
+function ByHand({ account }: { account: PaperAccount }): JSX.Element | null {
+  const { shell, progress: { blocked, evidence, snapshotByHand } } = account;
+  if (!snapshotByHand || blocked) return null;
+  const due = evidenceDue(account);
+  return (
+    <div id={BY_HAND} className={evidence ? "paper-by-hand paper-notice" : "paper-by-hand"}>
+      <p><strong>{due?.tone ? t("需要处理：{0}。", due.words) : evidence ? t("前提是你手工采了收盘快照。") : t("买入成交以后，要靠你手工采收盘快照。")}</strong>{gap}
+        {evidence?.unbooked ? <>{unbookedLine(evidence)}{gap}</> : null}
+        {evidence?.nextSnapshot ? t("持有股票时，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 {0}。", evidence.nextSnapshot)
+          : t("从成交后的下一个交易日起，只要还持有股票，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）都要先后运行下面两条命令。")}{gap}
+        {t("漏了一天不能补采：账户停在前一个交易日，后面的委托也不处理，直到重新取得全市场的复权因子，那要几个小时。")}</p>
+      <ol>
+        <li>{t("采当天的收盘快照：")}<Command>{`${shell} ${SNAPSHOT_COMMAND}`}</Command></li>
+        <li>{t("读除权除息的持仓的分红页面，多数日子没有，马上结束：")}<Command>{`${shell} ${DIVIDENDS_COMMAND}`}</Command></li>
+      </ol>
+    </div>
+  );
+}
+
 function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const rules = useApi<VenueRule[]>(["risk-rules"], "/risk/rules");
   const tracked = useMarketDay().data?.data?.tracked;
   const { riskState: risk, progress } = account;
   const blockers = accountBlockers(account);
-  const possible = progress.nextSession ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。", progress.nextSession) : null;
+  const { nextSession, resultOn } = progress;
+  const possible = nextSession && resultOn ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。结果在 {1} 中午前后（北京时间）能看到。", nextSession, resultOn) : null;
   return (
     <>
       {blockers.length ? (
@@ -84,13 +105,14 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
             {blockers.map(({ text, next, commands }) => <li key={text}><strong>{text}</strong><span>{next}</span>{commands?.map((command) => <Command key={command}>{`${account.shell} ${command}`}</Command>)}</li>)}
             {possible ? <li><span>{possible}</span></li> : null}
           </ul>
+          <ByHand account={account} />
         </section>
-      ) : <section className="paper-status" aria-label={t("现在能不能下单")}>{possible}</section>}
+      ) : <section className="paper-status" aria-label={t("现在能不能下单")}><p>{possible}</p><ByHand account={account} /></section>}
       <Figures account={account} />
       <div className="atlas-split">
         <div className="atlas-stack">
           <OrderForm progress={progress} writable={account.writable} without={tracked?.without} />
-          <WaitingOrders />
+          <WaitingOrders byHand={progress.snapshotByHand} />
           {account.holdings.length ? <Holdings account={account} /> : null}
           <DoneOrders />
           {account.corporateActions.length ? <CorporateActions rows={account.corporateActions} /> : null}

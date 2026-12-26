@@ -5,7 +5,8 @@ import type { CouncilFinding, CouncilReview, CouncilRole, CouncilRoster, FusionS
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime } from "../../utils/format";
-import { ResultTable, useSubject } from "../research/ResultTable";
+import { toRun } from "../research/chosen";
+import { Chosen, ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import type { Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
@@ -84,7 +85,7 @@ function Decision({ subject, review }: { subject: Subject; review: CouncilReview
             <Fact label={t("产物")}>{review.subject.path ? <Path>{review.subject.path}</Path> : t("没有记录")}</Fact>
             <Fact label={t("协议")}>{tx("第 {0} 版{1}", review.protocolVersion, <small><code>{review.policyFingerprint.slice(0, 12)}</code></small>)}</Fact>
           </dl>
-          <Link className="ops-link" to={subject.kind === "strategy_run" ? `/runs?run=${subject.id}` : `/fusion?run=${subject.id}`}>{tx("打开这次运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
+          <Link className="ops-link" to={subject.kind === "strategy_run" ? toRun(subject.id) : `/fusion?run=${subject.id}`}>{tx("打开这次运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
           <details>
             <summary>{t("晋级标准")}</summary>
             <Thresholds values={review.thresholds} />
@@ -171,8 +172,10 @@ export function DecisionCouncilPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("审查对象")}>
                 <ResultTable label={t("审查对象")} results={listed} columns={COLUMNS} name={(item) => item.name} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <Review key={subject.id} subject={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <Review key={subject.id} subject={subject} />
+              </Chosen>
             </>
           )}
     </div>

@@ -3,17 +3,26 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import stat as stat_module
 from threading import RLock, Thread
 import time
+from typing import Any, Callable, TypeVar
+
 from services.quant_api.config import CLOSED_SUBTREES, ApiSettings, project_relative, stable_id
 from services.quant_api.runtime_indexer.contracts import UNCLASSIFIED, ManifestLookup, resolve_artifact_contract
 
 
+logger = logging.getLogger(__name__)
+_Made = TypeVar("_Made")
+
 CACHE_SCHEMA_VERSION = 7
+
+#: After a walk that failed no other starts for this long. Each request started one, and a page that hears of a newer list asks every two seconds.
+RETRY_AFTER_SECONDS = 60
 
 #: Runtime subtrees the index never enters.
 EXCLUDED_SUBTREES = frozenset({
@@ -21,6 +30,7 @@ EXCLUDED_SUBTREES = frozenset({
     # Vendor binary stores with one directory per symbol.
     "data/raw/qlib/cn_data",
     "data/raw/qlib/cn_data_1min",
+    "data/u0/second_source/unpacked",
 })
 _EXCLUDED_NAMES = frozenset({"node_modules", "__pycache__", "feature_cache", "outcome_cache"})
 #: Left by running processes: locks and SQLite's working files hold no result.
@@ -61,11 +71,16 @@ class RuntimeIndexer:
         self._lock = RLock()
         self._rebuild_lock = RLock()
         self._refreshing = False
+        #: When the last walk behind a request failed (`time.monotonic`); None after one that went through.
+        self._failed_at: float | None = None
         #: Bumped by invalidate(); a rebuild whose walk started before the bump
         #: cannot have seen the new artifacts, so it must not mark the index fresh.
         self._generation = 0
         self._artifacts: list[dict] = []
+        #: When the served list was made; 0.0 without one.
         self._indexed_at = 0.0
+        #: Something was written since: the list is served, and the next scan makes another.
+        self._stale = False
 
     def scan(self, *, force: bool = False) -> list[dict]:
         if not force:
@@ -73,7 +88,7 @@ class RuntimeIndexer:
                 if not self._artifacts:
                     self._load_cache()
                 if self._artifacts:
-                    if time.time() - self._indexed_at < self.settings.index_ttl_seconds:
+                    if not self._stale and time.time() - self._indexed_at < self.settings.index_ttl_seconds:
                         return list(self._artifacts)
                     if self.settings.index_background_refresh:
                         # Stale-while-revalidate: answer now, rebuild once behind.
@@ -82,7 +97,7 @@ class RuntimeIndexer:
         return self._rebuild()
 
     def _refresh_in_background(self) -> None:
-        if self._refreshing:
+        if self._refreshing or (self._failed_at is not None and time.monotonic() - self._failed_at < RETRY_AFTER_SECONDS):
             return
         self._refreshing = True
 
@@ -95,6 +110,9 @@ class RuntimeIndexer:
                     with self._lock:
                         if self._generation == generation:
                             break
+            except Exception:
+                self._failed_at = time.monotonic()
+                logger.exception("the runtime index could not be rebuilt; the last one stays, and the next try is in %d s at the earliest", RETRY_AFTER_SECONDS)
             finally:
                 self._refreshing = False
 
@@ -107,14 +125,12 @@ class RuntimeIndexer:
                 generation = self._generation
             artifacts = self._walk()
             with self._lock:
-                self._artifacts = artifacts
-                if self._generation == generation:
-                    self._indexed_at = time.time()
+                self._artifacts, self._indexed_at, self._failed_at = artifacts, time.time(), None
+                # Invalidated mid-walk (Round 31 V-02): serve what we have but
+                # stay stale so the next scan rebuilds again.
+                self._stale = self._generation != generation
+                if not self._stale:
                     self._write_cache()
-                else:
-                    # Invalidated mid-walk (Round 31 V-02): serve what we have but
-                    # stay stale so the next scan rebuilds again.
-                    self._indexed_at = 0.0
                 return list(self._artifacts)
 
     def _walk(self) -> list[dict]:
@@ -127,6 +143,7 @@ class RuntimeIndexer:
             dirs[:] = [
                 name for name in dirs
                 if name not in _EXCLUDED_NAMES
+                and not name.startswith(".")                # still being written, or left by a program that was killed while it wrote
                 and directory / name not in internal
                 and (directory / name).relative_to(runtime).as_posix() not in EXCLUDED_SUBTREES
             ]
@@ -228,13 +245,23 @@ class RuntimeIndexer:
             self._generation += 1
             if getattr(self.settings, "index_background_refresh", False) and self._artifacts:
                 # Keep serving the current index; the next scan refreshes it.
-                self._indexed_at = 0.0
+                self._stale = True
                 self._refresh_in_background()
                 return
             self._artifacts = []
             self._indexed_at = 0.0
             if self.cache_path.exists():
                 self.cache_path.unlink()
+
+    def read(self, make: Callable[[], _Made]) -> tuple[_Made, dict[str, Any]]:
+        """What ``make`` reads from this index, and what to say beside it: from when the index is, whether a newer one is
+        being built or came meanwhile, and else whether the last attempt to build one failed."""
+        self.scan()  # a walk that a reader has to wait for happens here, not between the two looks at the clock
+        before = self.indexed_at
+        made = make()
+        # In this order: a walk that ends between the two has already left its time.
+        refreshing = self.refreshing or self.indexed_at != before
+        return made, {"indexedAt": before, "refreshing": refreshing, "refreshFailed": not refreshing and self._failed_at is not None}
 
     @property
     def refreshing(self) -> bool:
@@ -247,27 +274,32 @@ class RuntimeIndexer:
             return _iso(self._indexed_at) if self._indexed_at else None
 
     def _load_cache(self) -> None:
-        """Restore the last persisted index, whatever its age; scan() judges it."""
+        """Restore the last persisted index, whatever its age. What was written while no service ran is not in it, so it is
+        served and never taken for fresh."""
         try:
             payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
             if payload.get("schema_version") != CACHE_SCHEMA_VERSION:
                 return
             indexed_at = float(payload["indexed_at_epoch"])
             self._artifacts = list(payload["artifacts"])
-            self._indexed_at = indexed_at
+            self._indexed_at, self._stale = indexed_at, True
         except (OSError, ValueError, TypeError, KeyError):
             return
 
     def _write_cache(self) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        """For the next start of the service. The list is right without it, so a full disk is no failed walk."""
         payload = {
             "schema_version": CACHE_SCHEMA_VERSION,
             "indexed_at_epoch": self._indexed_at,
             "artifacts": self._artifacts,
         }
         temp = self.cache_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        temp.replace(self.cache_path)
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            temp.replace(self.cache_path)
+        except OSError:
+            logger.warning("the runtime index could not be saved; the next start of the service reads the folder again", exc_info=True)
 
 
 def _iso(epoch: float) -> str:

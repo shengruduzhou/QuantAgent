@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { ApiResponse, StrategyDefaults, StrategyDraft, StrategyLaunchResult, StrategyValidation } from "../../api/types";
 import { isCouncilV2 } from "../council/protocol";
 import { PastDuration } from "../operations/PastDuration";
+import { toRun } from "../research/chosen";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { Fact } from "../workbench/parts";
 import { allRight } from "../workbench/fields";
@@ -74,7 +75,7 @@ export function LaunchPanel({ check, draft, defaults, approved, busy, error, lau
         <p className="atlas-note">{tx("启动后到{0}看进度，完成后结果也在那里。“回测”不列这类运行。", <Link to="/runs">{t("研究运行")}</Link>)}</p>
         {error ? <TruthNotice tone="warning">{error}</TruthNotice> : null}
         {saved ? <p role="status">{t("已保存为新版本。")}</p> : null}
-        {launched ? <p role="status">{tx("运行已经开始。{0}", <Link className="ops-link" to={`/runs?run=${launched.runId}`}>{tx("查看进度 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</p> : null}
+        {launched ? <p role="status">{tx("运行已经开始。{0}", <Link className="ops-link" to={toRun(launched.runId)}>{tx("查看进度 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>)}</p> : null}
       </div>
     </section>
   );

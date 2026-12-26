@@ -3,11 +3,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
-import { commandName, isActive, jobProgress, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
+import { commandName, isActive, jobLine, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
+import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
-import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
+import { chinaTime, formatNumber } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
 import { JobFailure } from "../operations/JobReport";
 import { PIPELINE } from "../operations/labels";
@@ -33,10 +34,12 @@ interface OperationsDockProps {
   openPath: (path: string) => void;
 }
 
+/** How the job ended, and that its result is void: the same words wherever a job is listed. */
+const jobWords = (job: JobSummary, label = jobStatus(job.status).label): string => (job.standing === "withdrawn" ? t("{0}，结果已作废", label) : label);
+
 function JobStatus({ job }: { job: JobSummary }): JSX.Element {
-  if (job.standing === "withdrawn") return <StandingChip result={{ standing: "withdrawn" }} />;
   const { label, tone } = jobStatus(job.status);
-  return <span className="atlas-chip" data-tone={tone}>{label}</span>;
+  return <span className="atlas-chip" data-tone={job.standing === "withdrawn" ? "danger" : tone}>{jobWords(job, label)}</span>;
 }
 
 function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected: boolean; select: () => void; openPath: (path: string) => void }): JSX.Element {
@@ -54,15 +57,11 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
   };
   const [explained, setExplained] = useState(false);
   const active = isActive(job);
-  const stage = job.stages?.at(-1)?.label ?? job.stage;
-  // The chip already says "done" or "stopped"; what is left to add is a reason, or how long it took.
-  const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
-  const took = job.elapsedSeconds == null ? null : t("用时 {0}", formatDuration(job.elapsedSeconds));
   return (
     <li className="dock-job" aria-current={selected || undefined}>
       <button type="button" className="dock-job-main" onClick={select}>
         <JobStatus job={job} />
-        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{[chinaTime(job.createdAt), ...(active ? [stage, jobProgress(job)] : [reason, took])].filter(Boolean).join(" · ")}</small></span>
+        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{jobLine(job)}</small></span>
       </button>
       {/* Two keys, so that neither set of buttons takes over an element, and the focus, of the other. */}
       {removal === "asked" ? (
@@ -76,7 +75,7 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
         <div key="actions" className="dock-job-actions">
           <JobControls job={job} />
           {job.failure ? <button type="button" className="atlas-action" aria-expanded={explained} onClick={() => setExplained(!explained)}>{t("原因和日志")}</button> : null}
-          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(`/runs?run=${job.runId}`)}>{t("打开这次运行")}</button> : null}
+          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(toRun(job.runId as string))}>{t("打开这次运行")}</button> : null}
           {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>{t("删除")}</button>}
         </div>
       )}
@@ -114,14 +113,14 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
   const alerts = useMemo(() => [
     ...(operations.status === "healthy" || operations.status === "loading" ? [] : [{
       id: "pipeline",
-      title: t("每日纸面流水线：{0}", PIPELINE[operations.status].label),
+      title: t("每日流水线：{0}", PIPELINE[operations.status].label),
       detail: operations.error ?? [operations.health?.pipeline.reason, operations.health?.pipeline.todo].filter(Boolean).join(" · "),
       open: () => openPath("/"),
     }]),
     ...recentFailures(jobs).map((job) => ({
       id: job.id,
       title: t("{0}：{1}", commandName(job.commandId), job.failure?.title ?? t("任务失败")),
-      detail: job.failure?.remediation ?? job.error ?? job.message ?? t("没有记录原因，请看日志。"),
+      detail: job.failure?.remediation ?? job.message ?? t("没有记录原因，请看日志。"),
       open: () => { setSelectedJobId(job.id); setTab("logs"); },
     })),
   ], [jobs, openPath, operations, setTab]);
@@ -165,7 +164,7 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
 
           {tab === "logs" ? (selectedJob ? (
             <div className="dock-logs">
-              <ul>{jobs.slice(0, 40).map((job) => <li key={job.id}><button type="button" aria-pressed={job.id === selectedJob.id} onClick={() => setSelectedJobId(job.id)}>{commandName(job.commandId)}<small>{chinaTime(job.createdAt)} {jobStatus(job.status).label}</small></button></li>)}</ul>
+              <ul>{jobs.slice(0, 40).map((job) => <li key={job.id}><button type="button" aria-pressed={job.id === selectedJob.id} onClick={() => setSelectedJobId(job.id)}>{commandName(job.commandId)}<small>{chinaTime(job.createdAt)} {jobWords(job)}</small></button></li>)}</ul>
               <pre tabIndex={0}>{logs.isPending ? t("正在读取日志。") : logs.error ? t("读不到日志：{0}", logs.error.message) : logs.data?.data.length ? logs.data.data.join("\n") : t("这个任务没有留下日志。")}</pre>
             </div>
           ) : <p className="dock-empty">{t("没有任务，所以没有日志。")}</p>) : null}

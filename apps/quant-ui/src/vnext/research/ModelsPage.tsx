@@ -11,7 +11,8 @@ import { useVNextChartPalette } from "../theme";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { Fact, Path } from "../workbench/parts";
-import { ResultTable, useSubject } from "./ResultTable";
+import { toRun } from "./chosen";
+import { Chosen, ResultTable, useSubject } from "./ResultTable";
 import { STANDING, WithdrawnNotice, WithdrawnReasons, WithdrawnToggle, countByStanding } from "./standing";
 import { t, tx } from "../../i18n";
 
@@ -84,7 +85,7 @@ function Verdict({ model, backtest }: { model: ModelSummary; backtest: BacktestS
           <Fact label={t("目录")}><Path>{model.runPath}</Path></Fact>
         </dl>
         {backtest ? <Link className="ops-link" to={`/backtests?run=${backtest.id}`}>{tx("打开它的回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
-        {run ? <Link className="ops-link" to={`/runs?run=${run}`}>{tx("打开训练它的运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
+        {run ? <Link className="ops-link" to={toRun(run)}>{tx("打开训练它的运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}
       </div>
     </aside>
   );
@@ -166,8 +167,10 @@ export function ModelsPage(): JSX.Element {
               <section className="atlas-surface" aria-label={t("模型列表")}>
                 <ResultTable label={t("模型列表")} results={listed} columns={COLUMNS} name={typeName} note={({ name }) => <Path>{name}</Path>} subjectId={subject.id} onSelect={select} />
               </section>
-              <WithdrawnNotice result={subject} />
-              <Detail key={subject.id} model={subject} />
+              <Chosen>
+                <WithdrawnNotice result={subject} />
+                <Detail key={subject.id} model={subject} />
+              </Chosen>
             </>
           )}
       {models && counts.withdrawn ? <WithdrawnReasons results={models} /> : null}

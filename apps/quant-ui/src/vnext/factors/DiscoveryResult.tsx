@@ -1,6 +1,6 @@
 import type { FactorDiscovery } from "../../api/types";
 import { formatNumber } from "../../utils/format";
-import { WithdrawnNotice } from "../research/standing";
+import { sentences, WithdrawnNotice } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
 import { TruthNotice } from "../workbench/InstitutionalWorkbench";
 import { t } from "../../i18n";
@@ -19,7 +19,7 @@ export function DiscoveryResult({ run }: { run: FactorDiscovery }): JSX.Element 
           <h2>{t("试了 {0} 个公式，入选 {1} 个", run.candidates.length, accepted)}</h2>
           <small>{run.cumulativeTrials === null ? t("累计试验没有记录") : t("同类研究累计 {0} 次", run.cumulativeTrials)}</small>
         </header>
-        {accepted ? <p className="atlas-note atlas-surface-body">{t("{0}。", run.standingReasons.join(t("；")))}</p> : null}
+        {accepted ? <p className="atlas-note atlas-surface-body">{sentences(run.standingReasons)}</p> : null}
         <DataTable
           label={t("候选因子")} rows={run.candidates} rowKey={({ name }) => name}
           note={({ accepted, reason }) => t("{0}：{1}", accepted ? t("入选") : t("淘汰"), reason)}

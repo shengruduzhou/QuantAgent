@@ -95,7 +95,7 @@ class ServiceContainer:
             securities=securities,
             events=events,
             connections=connections,
-            data_manager=DataManagerService(resolved),
+            data_manager=DataManagerService(resolved, securities.name),
             market=MarketDataService(connections),
             strategies=StrategyService(resolved),
             jobs=JobManager(

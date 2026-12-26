@@ -18,6 +18,8 @@ from quantagent.backtest.quarantine import load_windows
 from services.quant_api.adapters.utils import minus, read_json
 
 WITHDRAWN = "withdrawn"
+#: Beside a verdict: the judged book against the big indexes and with its market risk sold.
+DESCRIPTION = "against_indexes.json"
 FAILED = "failed"
 PASSED = "passed"
 #: An advantage above zero, but not every condition for the next stage: neither a pass nor a failure.
@@ -30,8 +32,11 @@ REGISTER = Path("configs/register.json")
 
 REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
-REASON_INVALID_RUN = "该运行已被标记为无效"
+REASON_INVALID_RUN = "这次运行已被标为作废"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
+
+#: How a registration measures "more a year", where that is not the difference of the two compounded yearly returns.
+_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", "ALPHA_C33": "每日对数收益之差的平均，乘以 252"}
 
 #: A registered criterion in plain words, what it measures (or a sentence with {0} for the value), and the key of each
 #: measured value (with what it was measured on, if there are several) where
@@ -186,10 +191,35 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "inconclusive": unclear if isinstance(unclear, bool) else any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
             "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0") or payload.get("excess")),
+            "measure": _MEASURES.get(str(payload["experiment"])),
             "control": payload.get("control"),
             "path": path,
         }
     return None
+
+
+def described_beside_indexes(folder: Path, book: str) -> dict[str, Any] | None:
+    """What a judged run's folder says of one of its books beside the big indexes and with its market risk sold in index futures: a
+    description that decides nothing (scripts/publish_registered_run.py writes it). Growth, falls and shares as fractions, the rest in points a year."""
+    said = read_json(folder / DESCRIPTION, None) or {}
+    if not (found := (said.get("books") or {}).get(book)):
+        return None
+    try:
+        return {
+            "reserve": said["rules"]["reserve"],
+            "beside": [{
+                "code": code, "annualReturn": row["yearly_growth_pct"]["benchmark"] / 100, "maxDrawdown": row["largest_fall_pct"]["benchmark"] / 100,
+                "excess": {name: row["excess_a_year_pp"][key] for name, key in (("point", "estimate"), ("low", "low"), ("high", "high"))},
+                "behind": row["largest_fall_of_the_excess_pct"] / 100, "beta": row["beta"],
+            } for code, row in found["beside"].items()],
+            "sameCash": {"annualReturn": found["same_cash"]["yearly_growth_pct"] / 100, "maxDrawdown": found["same_cash"]["largest_fall_pct"] / 100},
+            "hedged": [{
+                "id": name, "annualReturn": row["yearly_growth_pct"] / 100, "maxDrawdown": row["largest_fall_pct"] / 100, "beta": row["beta_left"],
+                "discount": row["points_a_year"]["discount"], "fees": row["points_a_year"]["fees"] + row["points_a_year"]["stock_trades"],
+            } for name, row in found["hedged"].items()],
+        }
+    except (KeyError, TypeError):
+        return None
 
 
 def _excess(item: dict[str, Any] | None) -> dict[str, float] | None:

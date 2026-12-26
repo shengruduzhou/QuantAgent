@@ -11,11 +11,12 @@ import { beijingTime, chinaTime, formatBytes, formatDuration, formatNumber, form
 import { JobControls } from "../operations/JobControls";
 import { JobChip, JobFailure, JobProgress } from "../operations/JobReport";
 import { CheckTable } from "../research/CheckTable";
-import { ResultTable, useSubject } from "../research/ResultTable";
+import { Chosen, ResultTable, useSubject } from "../research/ResultTable";
 import { WithdrawnNotice, WithdrawnToggle, countByStanding } from "../research/standing";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader } from "../workbench/InstitutionalWorkbench";
 import { Fact, Path } from "../workbench/parts";
+import { Term } from "../workbench/Term";
 import { ResearchQuestions } from "./ResearchQuestions";
 import { COMPARISON_LIMIT, RunComparisonTable } from "./RunComparisonTable";
 import { t, tx } from "../../i18n";
@@ -41,9 +42,9 @@ function Measurements({ result, withdrawn }: { result: RunResult; withdrawn: boo
           {backtest ? <Fact label={t("成交")}>{tx("{0} 笔{1}", <Figure>{count(backtest.orderCount)}</Figure>, <small>{t("另有 {0} 笔被 T+1、涨跌停、停牌、整手或成交量上限拦下", count(backtest.skippedOrderCount))}</small>)}</Fact> : null}
           {training ? <Fact label={t("Rank IC 均值")}><Figure>{formatNumber(training.rankIcMean, 4)}</Figure><small>{t("{0}{1} 折，{2} 个特征", training.horizons.length ? t("{0} 天周期平均，", training.horizons.join(t("、"))) : "", count(training.foldCount), count(training.featureCount))}</small></Fact> : null}
           {training ? <Fact label={t("命中率")}><Figure>{formatPercent(training.hitRate)}</Figure><small>{t("{0} 个评估交易日", count(training.evaluatedDays))}</small></Fact> : null}
-          {governance ? <Fact label={t("过拟合概率（PBO）")}><Figure>{formatNumber(governance.pbo, 3)}</Figure><small>{t("累计 {0} 次试验，{1} 个交易日", count(governance.cumulativeTrials), count(governance.observedDays))}</small></Fact> : null}
-          {governance ? <Fact label="DSR"><Figure>{formatNumber(governance.dsrProbability, 3)}</Figure><small>{t("按试验次数校正后的 Sharpe 概率")}</small></Fact> : null}
-          {governance ? <Fact label={t("SPA 检验 p 值")}><Figure>{formatNumber(governance.spaPValue, 3)}</Figure></Fact> : null}
+          {governance ? <Fact label={<Term id="pbo">{t("过拟合概率（PBO）")}</Term>}><Figure>{formatNumber(governance.pbo, 3)}</Figure><small>{t("累计 {0} 次试验，{1} 个交易日", count(governance.cumulativeTrials), count(governance.observedDays))}</small></Fact> : null}
+          {governance ? <Fact label={<Term id="dsr">DSR</Term>}><Figure>{formatNumber(governance.dsrProbability, 3)}</Figure><small>{t("按试验次数校正后的 Sharpe 概率")}</small></Fact> : null}
+          {governance ? <Fact label={<Term id="spa">{t("SPA 检验 p 值")}</Term>}><Figure>{formatNumber(governance.spaPValue, 3)}</Figure></Fact> : null}
         </dl>
         {training?.sampleWarning ? <TruthNotice tone="warning">{training.sampleWarning}</TruthNotice> : null}
         {backtest?.nav.length ? <EquityChart points={backtest.nav} withdrawn={withdrawn} /> : null}
@@ -141,9 +142,11 @@ export function ResearchRunsPage(): JSX.Element {
   const runs = useMemo(() => query.data?.data.map((run) => ({ ...run, id: run.runId })), [query.data]);
   const { subject, listed, missing, select, showWithdrawn, setShowWithdrawn } = useSubject(runs, ["run"]);
   const withdrawn = countByStanding(runs ?? []).withdrawn;
+  // Beside the run that is shown in its place: a link leads there, past the questions and the list.
+  const gone = missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.strategyName) : "")}</TruthNotice> : null;
 
   const columns: Array<Column<Run>> = [
-    { header: t("任务"), short: true, cell: (run) => <JobChip job={run.job} /> },
+    { header: t("任务状态"), short: true, cell: (run) => <JobChip job={run.job} /> },
     { header: t("启动（北京时间）"), short: true, cell: (run) => chinaTime(run.createdAt) ?? t("未知") },
     { header: t("耗时"), numeric: true, minor: true, fact: true, cell: (run) => formatDuration(run.job?.elapsedSeconds) },
     { header: t("运行结果"), cell: (run) => run.conclusion.headline },
@@ -173,7 +176,7 @@ export function ResearchRunsPage(): JSX.Element {
         actions={<WithdrawnToggle count={withdrawn} shown={showWithdrawn} onChange={setShowWithdrawn} />}
       />
       <ResearchQuestions />
-      {missing ? <TruthNotice tone="warning">{t("链接指定的运行 {0} 不存在。{1}", missing, subject ? t("下面是 {0}。", subject.strategyName) : "")}</TruthNotice> : null}
+      {subject ? null : gone}
       {query.isPending ? <StateView state="loading" detail={t("正在读取运行记录。")} />
         : !runs ? <StateView state="error" title={t("读不到运行记录")} detail={query.error?.message ?? t("接口没有返回内容。")} />
           : !subject ? (
@@ -189,8 +192,11 @@ export function ResearchRunsPage(): JSX.Element {
                 <ResultTable label={t("运行列表")} results={listed} columns={columns} name={(run) => run.strategyName} subjectId={subject.id} onSelect={select} />
               </section>
               {compared.length > 1 ? <RunComparisonTable runIds={compared} onClear={() => setCompared([])} /> : null}
-              <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
-              <Detail key={subject.id} run={subject} />
+              <Chosen>
+                {gone}
+                <WithdrawnNotice result={subject} action={<Link className="ops-link" to={`/strategy?strategy=${subject.strategyId}`}>{tx("用认证数据重新运行 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>} />
+                <Detail key={subject.id} run={subject} />
+              </Chosen>
             </>
           )}
     </div>

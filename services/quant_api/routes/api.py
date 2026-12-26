@@ -22,6 +22,7 @@ from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
 from services.quant_api.services.jobs import shell_prefix
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
 from services.quant_api.services.paper_reasons import REASONS
+from quantagent.data.ashare.session_gaps import SessionGapError
 from quantagent.execution.order_manager import IdempotencyConflict
 from quantagent.safety.operating_mode import LiveTradingRejected
 
@@ -89,6 +90,20 @@ def data_quarantine(request: Request) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
+@router.get("/data/extent")
+def data_extent(
+    request: Request,
+    path: str,
+    date_column: str = Query("trade_date", alias="dateColumn"),
+    symbol_column: str = Query("symbol", alias="symbolColumn"),
+) -> dict:
+    """What a Parquet file holds at a glance; ``/data/coverage`` reads every row."""
+    try:
+        return response(services(request).data_manager.extent(path, date_column=date_column, symbol_column=symbol_column))
+    except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.get("/data/coverage")
 def data_coverage(
     request: Request,
@@ -100,6 +115,15 @@ def data_coverage(
         return response(services(request).data_manager.coverage(path, date_column=date_column, symbol_column=symbol_column))
     except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/data/unexplained-gaps")
+def unexplained_gaps(request: Request) -> dict:
+    """The stocks the daily healthcheck counts as missing days without a reason, by name."""
+    try:
+        return response(services(request).data_manager.unexplained_gaps())
+    except (OSError, ValueError, KeyError, SessionGapError) as exc:
+        raise HTTPException(422, f"算不出是哪些股票：{exc}")
 
 
 @router.get("/governance/status")
@@ -137,7 +161,10 @@ def market_day(request: Request) -> dict:
 @router.get("/market/stocks/{symbol}/local")
 def local_stock(request: Request, symbol: str) -> dict:
     """One stock's stored daily prices: what a chart can show without a data key."""
-    return response(services(request).market_day.stock(symbol.strip().upper()))
+    market, symbol = services(request).market_day, symbol.strip().upper()
+    stock = market.stock(symbol)
+    nowhere = None if stock else market.not_found(symbol)
+    return response(stock, issues=[{"code": "unknown_symbol", "message": nowhere, "recoverable": True}] if nowhere else None)
 
 
 @router.get("/market/industries/{name}")
@@ -156,6 +183,17 @@ def add_feedback(request: Request, body: FeedbackNote) -> dict:
         return response(services(request).feedback.add(**body.model_dump()))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.delete("/feedback/{note_id}")
+def withdraw_feedback(request: Request, note_id: str) -> dict:
+    try:
+        services(request).feedback.withdraw(note_id)
+    except KeyError:
+        raise HTTPException(404, "没有这条反馈，可能已经收回")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return response({"id": note_id})
 
 
 @router.get("/system/resources")
@@ -235,14 +273,14 @@ def runtime_index(
 ) -> dict:
     """Files the runtime index knows, with how many of each kind match."""
     indexer = services(request).indexer
-    matching = indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after)
+    matching, state = indexer.read(
+        lambda: indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after))
     items = [item for item in matching if not kind or item["kind"] == kind]
     return response(
         {
             **page_slice(items, page, page_size),
             "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
-            "indexedAt": indexer.indexed_at,
-            "refreshing": indexer.refreshing,
+            **state,
         },
         status="ready" if items else "empty",
     )
@@ -288,8 +326,8 @@ def runtime_cleanup_execute(request: Request, body: CleanupRequest) -> dict:
 
 @router.get("/backtests")
 def list_backtests(request: Request) -> dict:
-    items = services(request).backtests.list()
-    return response(items, status="ready" if items else "empty")
+    items, state = services(request).indexer.read(services(request).backtests.list)
+    return response(items, status="ready" if items else "empty", provenance=state)
 
 
 @router.get("/backtests/{backtest_id}/equity")
@@ -553,6 +591,14 @@ def strategy_defaults(request: Request) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
+def _with_reason(conclusion: dict, job: dict | None) -> dict:
+    """A run that reached no verdict because its job failed has the job's reason: which file is missing only follows from it."""
+    failure = (job or {}).get("failure")
+    if not failure or conclusion["outcome"] not in {"incomplete", "no_evidence"}:
+        return conclusion
+    return {**conclusion, "headline": f"没有跑完：{failure['title']}", "reasons": [], "remediation": failure["remediation"]}
+
+
 @router.get("/strategies/runs")
 def list_strategy_runs(
     request: Request,
@@ -560,8 +606,10 @@ def list_strategy_runs(
 ) -> dict:
     """Every launched run with its live job, conclusion and standing."""
     svc = services(request)
-    runs = svc.strategies.judged_runs(strategy_id)
-    enriched = [{**run, "job": svc.jobs.get(run.get("jobId"))} for run in runs]
+    enriched = []
+    for run in svc.strategies.judged_runs(strategy_id):
+        job = svc.jobs.get(run.get("jobId"))
+        enriched.append({**run, "job": job, "conclusion": _with_reason(run["conclusion"], job)})
     return response(enriched, status="ready" if enriched else "empty")
 
 
@@ -590,6 +638,7 @@ def get_strategy_run(request: Request, run_id: str) -> dict:
     if data is None:
         raise HTTPException(404, "strategy run not found")
     data["job"] = svc.jobs.get(data.get("jobId"))
+    data["result"] = {**data["result"], "conclusion": _with_reason(data["result"]["conclusion"], data["job"])}
     result_status = data["result"]["status"]
     return response(
         data,

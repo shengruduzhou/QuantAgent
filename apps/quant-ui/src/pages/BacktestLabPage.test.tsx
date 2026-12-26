@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
-import type { BacktestSummary } from "../api/types";
+import type { ApiResponse, BacktestSummary } from "../api/types";
 import { backtest } from "../test/backtest";
 import { REGISTER } from "../test/register";
 import { BacktestLabPage } from "./BacktestLabPage";
@@ -15,7 +15,7 @@ const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standi
 const control = backtest("control", { name: "cycle32_e1/run1/r0", title: "可交易股票的等权组合", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
   name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
+  preregistration: { experiment: "E1", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, measure: null, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -27,11 +27,11 @@ function Location(): JSX.Element {
   return <output data-testid="location">{useLocation().search}</output>;
 }
 
-function open(runs: BacktestSummary[] | null, search = ""): ReturnType<typeof vi.fn> {
+function open(runs: BacktestSummary[] | null, search = "", provenance?: ApiResponse<unknown>["provenance"]): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const data = url.includes("/register") ? REGISTER : url.includes("/equity") ? [{ datetime: "2020-01-02", nav: 1_000_000, drawdown: 0, benchmarkNav: 1 }] : url.includes("/trades") ? ORDERS : runs;
-    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [] }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
+    return new Response(data === null ? "{}" : JSON.stringify({ status: "ready", data, issues: [], provenance }), { status: data === null ? 503 : 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -48,6 +48,32 @@ const chosen = (table: HTMLElement): (string | null)[] => within(table).getAllBy
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("a list that may lack the newest runs says why, and from when it is", async () => {
+  open([strategy], "", { indexedAt: "2026-12-26T02:20:00+00:00", refreshing: false, refreshFailed: true });
+  await list();
+  expect(screen.getByText("上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。")).toBeInTheDocument();
+});
+
+test("while the result files are being read the list asks again, and shows the run that came", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const provenance = { indexedAt: "2026-12-26T02:20:00+00:00", refreshing: true, refreshFailed: false };
+    const runs = [strategy];
+    const fetchMock = open(runs, "", provenance);
+    expect(within(await list()).queryByRole("row", { name: /^可交易股票的等权组合/ })).toBeNull();
+    runs.push(control);
+    provenance.refreshing = false;
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    expect(await within(await list()).findByRole("row", { name: /^可交易股票的等权组合/ })).toBeInTheDocument();
+    const asked = (): number => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/backtests")).length;
+    const before = asked();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(asked()).toBe(before); // the newest is there
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {
@@ -77,6 +103,22 @@ test("the verdict is told in the words of the register, which carry its limits",
   expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
 });
 
+test("where the registered measure is not the difference of the two annualised returns, the page says so and gives both", async () => {
+  // A tester subtracted 4.09 from 8.91 and got another number than the page.
+  const folder = "runtime/research/FUND";
+  const book = { path: `${folder}/strategy/backtest`, annualReturn: 0.0891, title: "只用财报选股？" };
+  const fund = backtest("fund", { ...strategy, ...book, id: "fund", preregistration: { ...strategy.preregistration!, sourcePath: `${folder}/verdict.json`, measure: "每月对数收益之差的平均，乘以 12", excess: { point: 4.5203, low: 1.7258, high: 7.3053 } } });
+  const against = { ...control, id: "fund-control", title: "同一批股票等权", path: `${folder}/benchmark/backtest`, annualReturn: 0.0409 };
+  open([fund, against, strategy, control], "?run=fund");
+  const table = await list();
+  expect(within(table).getByRole("row", { name: /^只用财报选股/ })).toHaveTextContent("8.91%4.09%+4.52登记的算法；年化相减是 +4.82");
+  expect(within(table).getByRole("row", { name: /^每周选 50 只股票/ })).toHaveTextContent(/16\.80%14\.54%\+2\.26−/); // this one subtracts, and nothing has to be said
+  const figures = screen.getByRole("region", { name: "决策指标" });
+  expect(figures).toHaveTextContent("+4.52对照 4.09%，裁决以它为准。这是登记的算法（每月对数收益之差的平均，乘以 12）；两个年化收益是复利，直接相减是 +4.82。");
+  fireEvent.click(within(table).getByRole("button", { name: QUESTION }));
+  await waitFor(() => expect(screen.getByRole("region", { name: "决策指标" })).toHaveTextContent("+2.26对照 14.54%，裁决以它为准年化收益"));
+});
+
 test("an advantage without every condition is neither a pass nor a failure", async () => {
   const criteria = [{ id: "lower", label: "区间下限高于 0", passed: true, measured: null }, { id: "growth", label: "年化收益至少高 10 个百分点", passed: false, measured: "高 6.50 个百分点" }];
   open([backtest("alpha", { ...strategy, id: "alpha", standing: "effective", standingReasons: ["优势大于零，但没有达到全部标准"], conclusion: null, preregistration: { ...strategy.preregistration!, experiment: "ALPHA", verdict: "EFFECTIVE", inconclusive: false, criteria, excess: { point: 5, low: 1, high: 9 } } })]);
@@ -85,6 +127,32 @@ test("an advantage without every condition is neither a pass nor a failure", asy
   expect(verdict).toHaveTextContent("有效，但没有全部达标");
   expect(verdict).toHaveTextContent("优势大于零，但没有达到全部标准。");
   expect(within(within(verdict).getByRole("list", { name: "预先登记的标准" })).getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual(["没达到年化收益至少高 10 个百分点高 6.50 个百分点", "达到区间下限高于 0"]);
+});
+
+test("the judged book stands beside the indexes and with its market risk sold, as a description", async () => {
+  const beside = [["000300", 0.031, 8.4, 1.1, 15.9], ["000905", 0.052, 6.1, -0.4, 12.2], ["000852", 0.047, 6.6, 0.3, 12.7]] as const;
+  open([control, { ...strategy, againstIndexes: {
+    reserve: 0.25,
+    beside: beside.map(([code, annualReturn, point, low, high]) => ({ code, annualReturn, maxDrawdown: 0.41, excess: { point, low, high }, behind: 0.123, beta: 0.9 })),
+    sameCash: { annualReturn: 0.121, maxDrawdown: 0.165 },
+    hedged: [{ id: "IC", annualReturn: 0.042, maxDrawdown: 0.091, beta: 0.03, discount: -5.41, fees: -0.17 }, { id: "IM_then", annualReturn: 0.031, maxDrawdown: 0.104, beta: 0.05, discount: -6.45, fees: -0.2 }],
+  } }]);
+  const region = await screen.findByRole("region", { name: "与指数相比" });
+  expect(region).toHaveTextContent("只作描述，不参与裁决");
+  const rows = within(within(region).getByRole("table", { name: "与指数相比" })).getAllByRole("row").map(({ textContent }) => textContent);
+  expect(rows[2]).toBe("中证 5005.20%+6.1095% 区间 −0.40 到 +12.20−41.00%−12.30%0.90");
+  // First the book itself, then with as much cash as the hedged account keeps: only against that row can the hedge be judged.
+  const ways = within(within(region).getByRole("table", { name: "对冲市场风险之后" })).getAllByRole("row").map(({ textContent }) => textContent);
+  expect(ways.slice(1)).toEqual(["不对冲16.80%−20.00%0.90——", "不对冲，同样留现金12.10%−16.50%0.72——", "一直卖出中证 500 期货4.20%−9.10%0.03−5.41−0.17", "2022 年 7 月起卖出中证 1000 期货，之前卖出中证 500 期货3.10%−10.40%0.05−6.45−0.20"]);
+  expect(region).toHaveTextContent("另留相当于股票市值 25% 的现金作保证金，不计利息，所以只有 80% 是股票");
+});
+
+test("a run without such a comparison has no empty table, and a withdrawn one shows none", async () => {
+  open([control, strategy, { ...strategy, id: "gone", standing: "withdrawn", againstIndexes: { reserve: 0.25, beside: [], sameCash: { annualReturn: 0, maxDrawdown: 0 }, hedged: [] } }], "?run=gone");
+  await list();
+  expect(screen.queryByRole("region", { name: "与指数相比" })).toBeNull();
+  fireEvent.click(within(await list()).getAllByRole("button", { name: QUESTION })[0]!);
+  expect(screen.queryByRole("region", { name: "与指数相比" })).toBeNull();
 });
 
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {

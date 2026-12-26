@@ -68,6 +68,7 @@ _READS_RETURNS = re.compile(r"forward_ret|fwd_ret|forward_exec|\blabel_|\b(sharp
 
 LIBRARY = "a function of its input; the callers in this list keep blinded rows out"
 HARD_CAP = "stops at 2025-08-31 by a constant in the script"
+REGISTERED = "a registered study whose steps read nothing after alpha_steps.LAST_DAY"
 
 NO_GUARD_NEEDED = {
     "src/quantagent/backtest/beta_decomposition.py": "splits a finished paper record into beta and alpha, chooses nothing",
@@ -84,6 +85,7 @@ NO_GUARD_NEEDED = {
     "src/quantagent/training/do_t_models.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer_impl.py": LIBRARY,
+    "scripts/alpha_c34.py": REGISTERED,
     "scripts/analysis/dual_track_d1_integration.py": HARD_CAP,
     "scripts/analysis/dual_track_eval.py": HARD_CAP,
     "scripts/analysis/exp008_walkforward_eval.py": HARD_CAP,
@@ -95,11 +97,14 @@ NO_GUARD_NEEDED = {
     "scripts/build_u0_full_universe_gold.py": "writes labels, chooses nothing",
     "scripts/compare_gold_panels.py": "counts the cells in which two panel versions differ, chooses nothing",
     "scripts/fresh_blind_daily.py": "the blinded record itself; performance stays encrypted",
+    "scripts/fund_forward_value.py": "values two books whose lists are fixed, after the owner's yes or at a planned look; chooses nothing",
     "scripts/issue_label_end_dates.py": "writes the dates on which labels end, chooses nothing",
     "scripts/m5_leakage_audit.py": "checks label timing on synthetic panels",
     "scripts/stage10_health_check.py": "live paper monitoring, no fit",
     "scripts/stage10_paper_trade.py": "live paper monitoring, no fit",
     "scripts/stage10_verify_orders.py": "live paper monitoring, no fit",
+    "scripts/u0_index_futures.py": "tables of published prices, in which IC is a futures contract; chooses nothing",
+    "scripts/u0_extend_panel.py": "writes bars and execution states after the certified end; found by the name of its module, computes no return",
 }
 
 
@@ -152,6 +157,11 @@ def test_every_file_that_fits_or_scores_is_guarded_or_has_a_reason():
     assert not missing, f"{sorted(missing)} must call one of {sorted(EXCLUSIONS)}, or need a reason in this file"
     stale = set(NO_GUARD_NEEDED) - unguarded
     assert not stale, f"no longer needed here: {sorted(stale)}"
+
+
+def test_the_forward_panel_is_exempt_for_the_name_of_its_module_only():
+    text = (ROOT / "scripts/u0_extend_panel.py").read_text(encoding="utf-8")
+    assert not _FITS.search(text) and {m.group(0).lower() for m in _READS_RETURNS.finditer(text)} == {"forward_exec"}
 
 
 @pytest.mark.parametrize("name", [n for n, reason in NO_GUARD_NEEDED.items() if reason is HARD_CAP])

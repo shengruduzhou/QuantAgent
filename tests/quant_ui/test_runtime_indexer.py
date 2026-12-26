@@ -131,7 +131,7 @@ def test_working_files_of_running_processes_are_not_listed(empty_quant_ui_settin
     assert [item["name"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == ["filings.sqlite"]
 
 
-def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_settings, monkeypatch) -> None:
+def test_the_file_list_and_the_counts_made_from_it_say_when_a_newer_one_is_being_built(empty_quant_ui_settings, monkeypatch) -> None:
     settings = replace(empty_quant_ui_settings, index_background_refresh=True)
     _write(settings.runtime_root, "reports/old.json")
     app = create_app(settings)
@@ -143,14 +143,86 @@ def test_the_file_list_says_when_a_newer_one_is_being_built(empty_quant_ui_setti
     _write(settings.runtime_root, "reports/new.json")
     indexer.invalidate()
     during = request(app, "GET", "/api/system/runtime-index").json()["data"]
+    # The start page counts the backtests: a count from the old list is not the last word.
+    assert request(app, "GET", "/api/backtests").json()["provenance"] == {"indexedAt": before["indexedAt"], "refreshing": True, "refreshFailed": False}
     walk_may_end.set()
-    deadline = time.monotonic() + 5
-    while indexer.refreshing and time.monotonic() < deadline:
-        time.sleep(0.01)
+    _until_quiet(indexer)
     after = request(app, "GET", "/api/system/runtime-index").json()["data"]
 
     assert [(page["refreshing"], page["total"]) for page in (before, during, after)] == [(False, 1), (True, 1), (False, 2)]
-    assert during["indexedAt"] is None and after["indexedAt"]
+    assert request(app, "GET", "/api/backtests").json()["provenance"] == {"indexedAt": after["indexedAt"], "refreshing": False, "refreshFailed": False}
+    assert before["indexedAt"] == during["indexedAt"] < after["indexedAt"]  # the list that is served says from when it is
+
+
+def test_after_a_failed_walk_the_old_list_says_so_and_from_when_it_is(empty_quant_ui_settings, monkeypatch) -> None:
+    """It answered as if nothing had happened: the start page showed the old counts as final."""
+    settings = replace(empty_quant_ui_settings, index_background_refresh=True)
+    _write(settings.runtime_root, "reports/old.json")
+    app = create_app(settings)
+    indexer = app.state.services.indexer
+    ask = lambda: (request(app, "GET", "/api/system/runtime-index").json()["data"], request(app, "GET", "/api/backtests").json()["provenance"])
+    made = ask()[0]["indexedAt"]
+
+    def broken():
+        raise OSError("the disk does not answer")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(indexer, "_walk", broken)
+        indexer.invalidate()  # a job ended
+        _until_quiet(indexer)
+        files, backtests = ask()
+    assert backtests == {"indexedAt": made, "refreshing": False, "refreshFailed": True}
+    assert {key: files[key] for key in backtests} == backtests and files["total"] == 1
+    indexer.scan(force=True)
+    assert ask()[1]["refreshFailed"] is False
+
+
+def test_an_index_that_cannot_be_saved_is_no_failed_walk(empty_quant_ui_settings, monkeypatch, caplog) -> None:
+    settings = replace(empty_quant_ui_settings, index_background_refresh=True)
+    _write(settings.runtime_root, "reports/old.json")
+    indexer = RuntimeIndexer(settings)
+    indexer.scan()
+    _write(settings.runtime_root, "reports/new.json")
+    settings.cache_root.joinpath("runtime_index.tmp").mkdir()  # the place where it is written first
+    indexer.invalidate()
+    _until_quiet(indexer)
+    made, state = indexer.read(indexer.scan)
+    assert (len(made), state["refreshing"], state["refreshFailed"]) == (2, False, False)
+    assert "could not be saved" in caplog.text
+
+
+def _until_quiet(indexer: RuntimeIndexer) -> None:
+    deadline = time.monotonic() + 5
+    while indexer.refreshing and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not indexer.refreshing
+
+
+def test_a_list_from_an_index_that_was_replaced_while_it_was_made_is_not_the_last_word(empty_quant_ui_settings, monkeypatch) -> None:
+    """The flag was read after the list: a walk that ended in between left an old list marked as final."""
+    settings = replace(empty_quant_ui_settings, index_background_refresh=True)
+    _write(settings.runtime_root, "reports/old.json")
+    app = create_app(settings)
+    indexer, backtests = app.state.services.indexer, app.state.services.backtests
+    indexer.scan()
+
+    def replaced_after(make):
+        def made(**asked):
+            found = make(**asked)
+            _write(settings.runtime_root, "reports/new.json")
+            indexer.scan(force=True)
+            return found
+        return made
+
+    with monkeypatch.context() as patched:
+        patched.setattr(indexer, "filter", replaced_after(indexer.filter))
+        old = request(app, "GET", "/api/system/runtime-index").json()["data"]
+    with monkeypatch.context() as patched:
+        patched.setattr(backtests, "list", replaced_after(backtests.list))
+        assert request(app, "GET", "/api/backtests").json()["provenance"]["refreshing"] is True
+    new = request(app, "GET", "/api/system/runtime-index").json()["data"]
+    assert [(page["refreshing"], page["total"]) for page in (old, new)] == [(True, 1), (False, 2)]
+    assert old["indexedAt"] < new["indexedAt"]  # each list names the index it was made from
 
 
 def _write(root, relative: str, text: str = "{}"):
@@ -166,6 +238,7 @@ def test_blind_paper_material_and_archives_are_never_indexed(empty_quant_ui_sett
     _write(root, "paper/fresh_blind/order_logs/2026-07-31_S1_weights.json")
     _write(root, "paper/fresh_blind/daily/2026-07-31_sleeve_scores.json")
     _write(root, "archives/audits/round31/report.md")
+    _write(root, "data/u0/second_source/unpacked/features/sh600000/close.day.bin")  # thousands of folders of a vendor's store
     _write(root, "paper/forward/state.json")
     assert [item["path"] for item in RuntimeIndexer(empty_quant_ui_settings).scan(force=True)] == [
         "runtime/paper/forward/state.json"]
