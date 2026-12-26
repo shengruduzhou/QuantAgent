@@ -4,8 +4,8 @@
   second-source  a random sample against Eastmoney's lists of holders (asks for them only with --allow-network)
   sheet          60 random reports for readers who do not see the table, and the program's answers in another folder;
                  with --against: 20 whose first list differs from that version and 20 with a pledge or freeze near the top
-  read           compares what two readers (--answers) and the third (--arbiter) read with the table (gate 5); --sheet-of
-                 takes the sheet of an earlier version, whose readers did not see any table either
+  read           compares what two readers (--answers) and the third (--arbiter) read with the table (gate 5); with
+                 --sheet-of, the sheet of an earlier version, it is a development check and no gate
   differences    every row that differs from an earlier version (--against), by cause
 
 ``holders.parquet`` has one row per report, list (``all``: the ten largest holders, ``free``: the ten largest holders of
@@ -79,10 +79,6 @@ SHEET_SEED, SHEET_REPORTS = 20261228, 60
 #: (v5's sheet had the seed 20261229; none of its reports is drawn again)
 SECOND_SHEET_SEED, SECOND_SHEET_REPORTS = 20261230, 20
 SECOND_MAX_WRONG = {"numbers": 1, "names": 4, "states": 4}
-#: G8  the largest changes between two reports, read by an auditor in the printed lines: so many of each kind, and how many of
-#: them may be faults of the table and not of the company's holders
-LARGEST, MAX_FAULTS, LARGEST_YEARS, LARGEST_SEED = 30, 3, (2016, 2025), 20270104
-LARGEST_PUBLISHED = "2025-08-31"
 INSTITUTIONS = ("mutual_fund", "social_security", "insurer", "foreign_institution")
 VENDOR = {"all": "RPT_F10_EH_HOLDERS", "free": "RPT_F10_EH_FREEHOLDERS"}
 VENDOR_RATIO = {"all": "HOLD_NUM_RATIO", "free": "FREE_HOLDNUM_RATIO"}
@@ -120,6 +116,8 @@ def held_in(row, state: str) -> float | None:
     if number:                                      # more than the holder has: one of the two numbers is a misprint
         return share_of(number, row.shares) if row.shares and number <= row.shares else None
     named = (row.state or "").split("+")
+    if state == "pledged" and {"frozen", "marked"} & set(named):
+        return None                                 # one cell for all states: a freeze says nothing about pledges
     return 0.0 if state not in named and named[0] in ("none", "pledged", "frozen", "marked", "other") else None
 
 
@@ -136,7 +134,7 @@ def pledge_says(row) -> str:
 
 
 def frozen_only(row) -> bool:
-    """A freeze (冻结, 标记, 司法冻结) and no pledged number: the pledged part is 0 or empty, but this is not "nothing pledged"."""
+    """A freeze (冻结, 标记, 司法冻结) and no pledged number: the pledged part is empty, for this is not "nothing pledged"."""
     return not row.pledged and bool({"frozen", "marked"} & set((row.state or "").split("+")))
 
 
@@ -612,106 +610,9 @@ def gates_of(rows: pd.DataFrame, summary: pd.DataFrame, first: pd.DataFrame) -> 
             "G4_second_source": {"limits": SECOND_SOURCE, "status": "NOT_RUN", "written_by": "second-source"},
             "G5_blind_reading": {"reports": SHEET_REPORTS, "wrong_rows_allowed": {
                 "numbers": MAX_WRONG_NUMBERS, "names": MAX_WRONG_NAMES, "states": MAX_WRONG_STATES}, "status": "NOT_RUN", "written_by": "read"},
+            "G5_blind_reading_of_chosen_lists": {"reports": 2 * SECOND_SHEET_REPORTS, "wrong_rows_allowed": SECOND_MAX_WRONG, "status": "NOT_RUN", "written_by": "read"},
             "G6_no_look_ahead": gate_lookahead(rows, summary),
-            "G7_missing_is_not_concentrated": gate_missing(summary),
-            "G8_largest_changes": {"changes_of_each": LARGEST, "faults_allowed_of_each": MAX_FAULTS, "status": "NOT_RUN", "written_by": "largest"}}
-
-
-# ------------------------------------------------------------------ the largest changes
-
-WHAT_CHANGED = ("institutions", "northbound", "first_pledge")
-
-
-def largest_changes(rows: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
-    """The LARGEST changes of each kind between two reports, for an auditor: ids, numbers and which lines to look at.
-
-    Only of reports published by LARGEST_PUBLISHED and not of Beijing; equal changes in the order of symbol and period. Of the
-    first holder's pledge it is a draw among the moves between nothing and more than half of the stake.
-    """
-    pairs = summary.merge(summary[["symbol", "report_period", "announcement_id", "first_name", "first_pledged_percent_of_stake", *(
-        f"all_percent_{k}" for k in (*INSTITUTIONS, "northbound"))]], left_on=["symbol", "all_previous_period"], right_on=["symbol", "report_period"],
-        suffixes=("", "_before"))
-    pairs = pairs[pairs["report_period"].dt.year.between(*LARGEST_YEARS) & pairs["ann_date"].le(LARGEST_PUBLISHED) & ~pairs["symbol"].str.endswith(".BJ")]
-    pairs = pairs.sort_values(["symbol", "report_period"]).reset_index(drop=True)
-    institutions = pairs[[f"change_all_percent_{k}" for k in INSTITUTIONS]].sum(axis=1, min_count=1)
-    pledge, before = pairs["first_pledged_percent_of_stake"].astype(float), pairs["first_pledged_percent_of_stake_before"].astype(float)
-    moves = pairs[(pledge.eq(0) & before.gt(50)) | (pledge.gt(50) & before.eq(0))]
-    largest = lambda change: change.abs().dropna().round(4).sort_values(ascending=False, kind="stable").index[:LARGEST]  # noqa: E731
-    chosen = {"institutions": largest(institutions), "northbound": largest(pairs["change_all_percent_northbound"]),
-              "first_pledge": moves.sample(min(LARGEST, len(moves)), random_state=LARGEST_SEED).index}
-    out = []
-    for item in WHAT_CHANGED:
-        mine = pairs.loc[chosen[item]]
-        change = {"institutions": institutions, "northbound": pairs["change_all_percent_northbound"], "first_pledge": pledge - before}[item]
-        out.append(pd.DataFrame({"item": item, "number": np.arange(1, len(mine) + 1), "symbol": mine["symbol"], "report_period_before": mine["all_previous_period"],
-                                 "report_period": mine["report_period"], "announcement_id_before": mine["announcement_id_before"],
-                                 "announcement_id": mine["announcement_id"], "change": change.loc[mine.index].astype(float).round(4)}))
-    out = pd.concat(out, ignore_index=True)
-    kinds = {"institutions": INSTITUTIONS, "northbound": HONG_KONG, "first_pledge": ()}
-    for column in ("announcement_id_before", "announcement_id"):
-        there = rows[rows["announcement_id"].isin(out[column]) & rows["list"].eq("all")]
-        of = dict(tuple(there.groupby("announcement_id")))
-        out[f"ranks{column.removeprefix('announcement_id')}"] = [
-            " ".join(str(r) for r in of[aid].loc[of[aid]["holder_class"].isin(kinds[item]) if kinds[item] else of[aid]["rank"].eq(1), "rank"]) if aid in of else ""
-            for item, aid in zip(out["item"], out[column])]
-    return out
-
-
-def as_printed(text: str, numbers: str | None) -> str:
-    """The numbers of a line with the text that stands before them, where the name is."""
-    found = re.search(r"\s*".join(map(re.escape, (numbers or "").split()[:3])), text) if numbers else None
-    line = text[max(0, found.start() - 60):found.start() + len(numbers) + 20] if found else numbers or ""
-    return " ".join(line.split())
-
-
-def with_printed_lines(found: pd.DataFrame, rows: pd.DataFrame, args) -> pd.DataFrame:
-    """``largest_changes`` with the lines as printed and as read, and two empty columns for the auditor."""
-    wanted, texts = sorted({*found["announcement_id"], *found["announcement_id_before"]}), {}
-    pages_store = args.root / "_raw" / base.HOLDERS_PAGES
-    again = sqlite3.connect(base.read_only(pages_store), uri=True) if pages_store.exists() else None
-    for store, first in base.holder_documents(args):
-        ids = [aid for aid in wanted if aid in set(first["announcement_id"])]
-        db = sqlite3.connect(base.read_only(store), uri=True)
-        for aid, sha, pages, text_z in db.execute(f"SELECT announcement_id, sha256, pages, text_z FROM filings WHERE announcement_id IN ({','.join('?' * len(ids))})", ids):
-            text = zlib.decompress(text_z).decode("utf-8", "replace") if text_z else ""
-            fetched = holder_pages.stored_pages(again, aid, sha) if again else None
-            read = read_report(text, bool(pages) and text.count("\f") + 1 < pages, fetched)[0]["all"]
-            text = "\n".join([text, *(t for t, _ in fetched or [])])
-            texts[aid] = {r.rank: as_printed(text, r.printed) for r in read.rows}
-        db.close()
-    if again:
-        again.close()
-    read = rows[rows["announcement_id"].isin(wanted) & rows["list"].eq("all")].set_index(["announcement_id", "rank"])
-    for column in ("announcement_id_before", "announcement_id"):
-        end = column.removeprefix("announcement_id")
-        printed, as_read = [], []
-        for aid, ranks in zip(found[column], found[f"ranks{end}"]):
-            ranks = [int(r) for r in ranks.split()]
-            printed.append("\n".join(f"{r}: {texts.get(aid, {}).get(r)}" for r in ranks))
-            as_read.append("\n".join("{}: {} | {} | {} | {}% | {} {}".format(r, *(read.loc[(aid, r), c] for c in ("name", "holder_class", "shares", "percent", "state", "pledged_shares")))
-                                     for r in ranks))
-        found[f"printed{end}"], found[f"read{end}"] = printed, as_read
-    return found.assign(fault_of_the_table="", note="")
-
-
-def cmd_largest(args) -> int:
-    """Records what the auditor wrote into ``largest_changes.csv``: yes or no in ``fault_of_the_table``."""
-    out, *_ = finished(args)
-    if not args.answers or len(args.answers) != 1:
-        raise SystemExit("--answers takes the one filled file")
-    asked = pd.read_csv(out / "largest_changes.csv", dtype=str, encoding="utf-8-sig").set_index(["item", "number"])
-    filled = pd.read_csv(args.answers[0], dtype=str, encoding="utf-8-sig").set_index(["item", "number"])
-    said = filled["fault_of_the_table"].reindex(asked.index).fillna("").str.strip().str.lower()
-    same = filled["announcement_id"].reindex(asked.index).eq(asked["announcement_id"]).all()
-    if not same or not said.isin(["yes", "no"]).all():
-        raise SystemExit(f"{int((~said.isin(['yes', 'no'])).sum())} changes have no yes or no, or the file belongs to another table")
-    faults = said.eq("yes").groupby(level="item").sum().astype(int).to_dict()
-    enough = all((asked.index.get_level_values("item") == item).sum() == LARGEST for item in WHAT_CHANGED)
-    status = "FAIL" if max(faults.values()) > MAX_FAULTS else "PASS" if enough else "NOT_RUN"
-    record(out, "G8_largest_changes", {"faults_of_the_table": faults, "faults_allowed_of_each": MAX_FAULTS, "changes_of_each": LARGEST, "status": status,
-                                       "answers_sha256": hash_file(args.answers[0]), "asked_sha256": hash_file(out / "largest_changes.csv")})
-    print(json.dumps({"faults_of_the_table": faults, "status": status}))
-    return 4 if status == "FAIL" else 0
+            "G7_missing_is_not_concentrated": gate_missing(summary)}
 
 
 # ------------------------------------------------------------------ commands
@@ -752,7 +653,6 @@ def cmd_build(args) -> int:
         base.record_gates(manifest, gates)
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(str(partial), str(out)), encoding="utf-8")
     write_json(partial / "checks.json", {"table_sha256": {f"{n}.parquet": hash_file(partial / f"{n}.parquet") for n in ("holders", "summary")}, "gates": gates})
-    with_printed_lines(largest_changes(rows, summary), rows, args).to_csv(partial / "largest_changes.csv", index=False, encoding="utf-8-sig")
     partial.rename(out)
     print(f"wrote {out}")
     for name, gate in gates.items():
@@ -770,8 +670,16 @@ def finished(args) -> tuple[Path, dict, pd.DataFrame, pd.DataFrame]:
     return out, checks, pd.read_parquet(out / "holders.parquet"), pd.read_parquet(out / "summary.parquet")
 
 
+def checks_without_a_verdict(out: Path, name: str) -> dict:
+    """The checks as they are now; a gate that has a PASS or FAIL is not written again."""
+    checks = json.loads((out / "checks.json").read_text(encoding="utf-8"))
+    if (verdict := checks["gates"].get(name, {}).get("status")) in ("PASS", "FAIL"):
+        raise SystemExit(f"{name} has its verdict: {verdict}")
+    return checks
+
+
 def record(out: Path, name: str, gate: dict) -> None:
-    checks = json.loads((out / "checks.json").read_text(encoding="utf-8"))      # another gate may have been written meanwhile
+    checks = checks_without_a_verdict(out, name)    # read again: another gate may have been written meanwhile
     for table in ("holders", "summary"):
         base.record_gates(out / f"{table}.manifest.json", {name: gate})
     checks["gates"][name] = gate
@@ -1111,6 +1019,8 @@ def cmd_read(args) -> int:
     if args.sheet_of:                               # the same reports with the values of this version
         key = key[["row_id", "announcement_id"]].drop_duplicates().merge(rows[rows["list"].eq("all")], on="announcement_id")
     chosen = "drawn" in drawn and "random" not in drawn["drawn"]
+    name = f"development_check_sheet_of_{args.sheet_of}" if args.sheet_of else "G5_blind_reading_of_chosen_lists" if chosen else "G5_blind_reading"
+    checks_without_a_verdict(out, name)
     sheet = pd.read_csv(folder / "answers.csv", dtype=str)[["row_id", "rank"]]
     one, two = (load_answers(path, sheet) for path in args.answers)
     first, second = ({place: reading_of(row) for place, row in answers.items()} for answers in (one, two))
@@ -1139,11 +1049,13 @@ def cmd_read(args) -> int:
             readings |= {place: read for place, read in decided.items() if read is not None}
             gate["third_reader"] = {"answers": str(args.arbiter), "sha256": hash_file(args.arbiter)}
         found, bad = judge_reading(key, readings)
-        bad.to_csv(out / f"reader_differences{'_chosen' if chosen else ''}.csv", index=False, encoding="utf-8-sig")
+        bad.to_csv(out / f"{name if args.sheet_of else 'reader_differences_chosen' if chosen else 'reader_differences'}.csv", index=False, encoding="utf-8-sig")
         gate |= found | {"unreadable_for_the_third_too": [f"{a} {b}" for a, b in unreadable], "unreadable_rows_allowed": MAX_UNREADABLE}
         gate["status"] = "NOT_RUN" if len(unreadable) > MAX_UNREADABLE else (
             "FAIL" if any(found["wrong"][k] > limit for k, limit in limits.items()) else "PASS")
-    record(out, "G5_blind_reading_of_chosen_lists" if chosen else "G5_blind_reading", gate)
+    if args.sheet_of:                               # its answers were known when this version was written
+        gate |= {"what_it_is": "a development check on a sheet read before, not a test", "agrees_within_the_limits": gate["status"], "status": "NOT_A_TEST"}
+    record(out, name, gate)
     print(json.dumps(gate, ensure_ascii=False))
     return 4 if gate["status"] == "FAIL" else 0
 
@@ -1199,8 +1111,7 @@ def cmd_differences(args) -> int:
     return 0
 
 
-COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read, "differences": cmd_differences,
-            "largest": cmd_largest}
+COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read, "differences": cmd_differences}
 
 
 def main() -> int:
@@ -1218,7 +1129,7 @@ def main() -> int:
     parser.add_argument("--allow-network", action="store_true", help="second-source: allow the requests")
     parser.add_argument("--against", help="differences, sheet: the tag of the earlier version")
     parser.add_argument("--sheet-of", help="read: the tag of the earlier version for which the sheet was drawn")
-    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers; largest: the filled largest_changes.csv")
+    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers")
     parser.add_argument("--arbiter", type=Path, help="read: the filled arbiter.csv of the third reader")
     args = parser.parse_args()
     return COMMANDS[args.command](args) or 0

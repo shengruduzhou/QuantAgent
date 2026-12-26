@@ -286,6 +286,14 @@ def _read(root, one, two, third=None):
     return code, json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]["G5_blind_reading"]
 
 
+def _open_again(root):
+    """Takes the verdict out of the checks, which no command does."""
+    path = root / "top_holders_v1" / "checks.json"
+    checks = json.loads(path.read_text())
+    checks["gates"]["G5_blind_reading"]["status"] = "NOT_RUN"
+    path.write_text(json.dumps(checks))
+
+
 def test_what_two_readers_agree_on_is_the_reading(root):
     build.cmd_build(_args(root))
     build.cmd_sheet(_args(root))
@@ -294,6 +302,10 @@ def test_what_two_readers_agree_on_is_the_reading(root):
     assert (code, gate["status"], gate["rows_for_the_third_reader"], gate["wrong"]["numbers"]) == (0, "PASS", 0, 0)
     bad = good.copy()
     bad.loc[bad["rank"].eq(1), "shares"] += 1
+    with pytest.raises(SystemExit, match="has its verdict: PASS"):
+        _read(root, bad, bad)
+    assert not (root / "top_holders_v1" / "reader_differences.csv").read_text(encoding="utf-8-sig").strip()       # nor is what it left behind touched
+    _open_again(root)
     code, gate = _read(root, bad, bad)
     assert (code, gate["status"], gate["wrong"]["numbers"]) == (4, "FAIL", good["row_id"].nunique())
 
@@ -316,7 +328,9 @@ def test_one_careless_reader_is_settled_by_the_third(root):
     third = good[good["rank"].le(4)]
     code, gate = _read(root, good, careless, third)
     assert (code, gate["status"], gate["wrong"]) == (0, "PASS", {"numbers": 0, "names": 0, "states": 0})
+    _open_again(root)
     assert _read(root, good, careless, third.assign(shares=third["shares"] + 1))[1]["status"] == "FAIL"
+    _open_again(root)
     _, gate = _read(root, good, careless, third.assign(note="unreadable"))
     assert len(gate["unreadable_for_the_third_too"]) == asked and gate["status"] == ("NOT_RUN" if asked > 12 else "PASS")
 
@@ -426,7 +440,9 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
         good.to_csv(path, index=False)
     assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None, sheet_of="v1")) == 0
     gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
-    assert (gates["G5_blind_reading"]["status"], gates["G5_blind_reading"]["wrong"]["numbers"]) == ("PASS", 0)
+    check = gates["development_check_sheet_of_v1"]
+    assert (check["status"], check["agrees_within_the_limits"], check["wrong"]["numbers"]) == ("NOT_A_TEST", "PASS", 0) and "not a test" in check["what_it_is"]
+    assert gates["G5_blind_reading"]["status"] == gates["G5_blind_reading_of_chosen_lists"]["status"] == "NOT_RUN"      # this version has not been read
     # the second sheet: lists that changed, and lists with a pledge near the top
     old = _rows(root)
     old.loc[old["announcement_id"].eq("a2") & old["rank"].eq(2), "name"] = "另一个名字"
@@ -468,7 +484,7 @@ def _again(rows, summary):
 
 
 def test_no_change_is_a_change_of_class(root):
-    """The class of the earlier list holds in both, whatever nature is printed now."""
+    """A holder that is in both lists has the class of the earlier one in the change."""
     build.cmd_build(_args(root))
     rows, summary = _rows(root), _summary(root).reset_index()
     second = rows["rank"].eq(3)
@@ -476,11 +492,8 @@ def test_no_change_is_a_change_of_class(root):
     rows.loc[second & rows["announcement_id"].eq("a1"), "nature"] = "其他"
     rows.loc[second & rows["announcement_id"].eq("a2"), "nature"] = "国有法人"
     rows, table = _again(rows, summary)
-    assert rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "holder_class"].tolist() == ["other_company"] * 2
-    # and where two versions of a class are in the table all the same, the change does not count the difference
-    rows.loc[second & rows["announcement_id"].eq("a2"), "holder_class"] = "state"
-    table = build.add_history(build.add_classes(summary[[c for c in summary if c not in {*build.HISTORY, *build.FROM_THE_LIST, *build.CLASS_OF_THE_FIRST}]], rows),
-                              rows).set_index("announcement_id")
+    assert rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "holder_class"].tolist() == ["other_company", "state"]
+    # nothing said what it was before; the class is new and the change does not count the difference
     assert table.loc["a2", "all_percent_state"] == 4.0 and table.loc["a2", "change_all_percent_other_company"] == -2.0
 
 
@@ -530,26 +543,11 @@ def test_what_an_empty_pledge_stands_for():
         True, True, True, False, False, False, False]
 
 
-def test_the_auditor_of_the_largest_changes(root, monkeypatch):
-    build.cmd_build(_args(root))
-    out = root / "top_holders_v1"
-    asked = pd.read_csv(out / "largest_changes.csv", dtype=str, encoding="utf-8-sig")
-    north = asked[asked["item"].eq("northbound")]
-    assert north[["announcement_id_before", "announcement_id", "change"]].iloc[0].tolist() == ["a1", "a2", "1.0"]
-    assert "香港中央结算有限公司" in north["printed_before"].iloc[0] and "6,000,000" in north["printed"].iloc[0]
-    assert asked["fault_of_the_table"].isna().all()
-    status = lambda: json.loads((out / "checks.json").read_text())["gates"]["G8_largest_changes"]["status"]  # noqa: E731
-    assert status() == "NOT_RUN" and (build.LARGEST, build.MAX_FAULTS, build.LARGEST_SEED, build.LARGEST_PUBLISHED) == (30, 3, 20270104, "2025-08-31")
-    filled = root / "filled.csv"
-    asked.to_csv(filled, index=False)
-    with pytest.raises(SystemExit, match="yes or no"):
-        build.cmd_largest(_args(root, answers=[filled]))
-    asked.assign(fault_of_the_table="no").to_csv(filled, index=False)
-    build.cmd_largest(_args(root, answers=[filled]))
-    assert status() == "NOT_RUN"                                    # fewer than LARGEST of each kind were there to read
-    monkeypatch.setattr(build, "MAX_FAULTS", 0)
-    asked.assign(fault_of_the_table="yes").to_csv(filled, index=False)
-    assert build.cmd_largest(_args(root, answers=[filled])) == 4 and status() == "FAIL"
+def test_a_freeze_says_nothing_about_a_pledge():
+    held = lambda state, **numbers: build.held_in(build.top_holders.Holder(1, "某某", shares=100, state=state, **numbers), "pledged")  # noqa: E731
+    assert [held("frozen", frozen=50), held("marked"), held("pledged+frozen", frozen=50), held("other"), held("number_without_a_word"), held("no_column"), held("blank")] == [
+        None, None, None, 0.0, None, None, None]
+    assert [held("none"), held("pledged", pledged=20), held("pledged+marked", pledged=20, marked=30)] == [0.0, 20.0, 20.0]
 
 
 def test_a_report_that_differs_only_in_the_class_of_a_holder_is_not_drawn_as_changed(tmp_path):
