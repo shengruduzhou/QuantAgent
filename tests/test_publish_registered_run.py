@@ -40,14 +40,14 @@ def said(home: Path, status: str) -> None:
     register.write_text(register.read_text().replace('"status": "passed"', f'"status": "{status}"'))
 
 
-def sealed(home: Path) -> tuple[Path, dict[str, str]]:
+def sealed(home: Path, days: pd.DatetimeIndex = DAYS) -> tuple[Path, dict[str, str]]:
     folder = home / "archives" / "run" / "sealed" / "attempt1"
     hashes = {}
     for name, cash, grown in (("strategy", 2e8, 1.2), ("benchmark", 1e9, 1.1)):
         (folder / name).mkdir(parents=True)
         names = home / "archives" / "run" / f"{name}.parquet"
-        pd.DataFrame({"trade_date": DAYS[[0, 0, 1]], "symbol": ["a", "b", "a"]}).to_parquet(names)
-        nav = pd.Series([cash, cash * 0.9, cash * grown], index=DAYS, name="nav")
+        pd.DataFrame({"trade_date": days[[0, 0, 1]], "symbol": ["a", "b", "a"]}).to_parquet(names)
+        nav = pd.Series([cash, cash * 0.9, cash * grown], index=days, name="nav")
         nav.to_frame().to_parquet(folder / name / "nav.parquet")
         own = _compute_metrics(nav, pd.DataFrame(), initial_nav=cash)
         (folder / name / "result.json").write_text(json.dumps({
@@ -138,6 +138,12 @@ def test_only_what_was_judged_is_published(home: Path, capsys, change, why: str)
     assert refused(home, why, capsys)
 
 
+@pytest.mark.parametrize("last", ["2025-09-01", "2026-05-19"])
+def test_net_values_of_a_blinded_day_are_never_published(home: Path, capsys, last: str) -> None:
+    judged(*sealed(home, pd.to_datetime(["2016-02-01", "2017-02-01", last])))
+    assert refused(home, "reach into the blinded period", capsys)
+
+
 @pytest.mark.parametrize("name, before, after", [("verdict.json", "0.0452", "0.99"), ("strategy/backtest/metrics.json", "0.0952", "0.99"),
                                                  ("strategy/evaluator.json", '"turnover": 0.02', '"turnover": 0.01')])
 def test_a_published_file_that_changes_withdraws_the_run(home: Path, name: str, before: str, after: str) -> None:
@@ -149,3 +155,14 @@ def test_a_published_file_that_changes_withdraws_the_run(home: Path, name: str, 
     file.write_text(text.replace(before, after), encoding="utf-8")
     for row in page(home).values():
         assert (row["standing"], row["validationStatus"]) == ("withdrawn", "invalid") and "校验码" in row["standingReasons"][0]
+
+
+def test_a_pass_needs_the_checksum_of_its_verdict_and_a_comparison_needs_a_verdict(home: Path) -> None:
+    judged(*sealed(home))
+    publish.main(["FUND_C33"])
+    folder = home / "research/FUND_C33"
+    (folder / "manifest.json").unlink()                                   # now the verdict could say anything
+    (folder / "verdict.json").write_text((folder / "verdict.json").read_text(encoding="utf-8").replace("0.0452", "0.99"), encoding="utf-8")
+    assert {row["standing"] for row in page(home).values()} == {"withdrawn"}
+    (folder / "verdict.json").unlink()
+    assert {(row["standing"], row["isReference"], row["preregistration"]) for row in page(home).values()} == {("unverified", False, None)}

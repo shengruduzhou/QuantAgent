@@ -313,23 +313,22 @@ class OperationsHealthService:
         source = self.settings.runtime_root / spec.sources[0][0]
         error, gap = "产物不存在", None
         for relative, date_field in spec.sources:
-            path = max(self.settings.runtime_root.glob(relative), default=None)
-            if path is None:
-                continue
-            try:
-                ends = sorted(_ends_by_exchange(path, date_field) if spec.per_exchange else _ends(path, date_field))
-                found, newest = ends[0], ends[-1]  # a set is only as current as its oldest exchange
-            except _NotCovered as exc:
-                error = gap = str(exc)
-                continue
-            except (OSError, ValueError, KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
-                error = f"无法读取日期：{type(exc).__name__}"
-                continue
-            if newest > moment.date():
-                error = f"日期在将来（{newest.isoformat()}）"
-                continue
-            if covered is None or found > covered:
-                covered, source = found, path
+            for path in sorted(self.settings.runtime_root.glob(relative), reverse=True):
+                try:
+                    ends = sorted(_ends_by_exchange(path, date_field) if spec.per_exchange else _ends(path, date_field))
+                    found, newest = ends[0], ends[-1]  # a set is only as current as its oldest exchange
+                except _NotCovered as exc:
+                    error = gap = str(exc)
+                    continue
+                except (OSError, ValueError, KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
+                    error = f"无法读取日期：{type(exc).__name__}"
+                    continue
+                if newest > moment.date():
+                    error = f"日期在将来（{newest.isoformat()}）"
+                    continue
+                if covered is None or found > covered:
+                    covered, source = found, path
+                break  # the newest one that can be used
         behind = None if covered is None else _sessions_behind(covered, moment, sessions)
         row = {
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
@@ -569,6 +568,8 @@ def _ends(path: Path, date_field: str) -> list[date]:
     """The last day a file covers, or one for every exchange it names."""
     if path.suffix == ".json":
         value: Any = json.loads(path.read_text(encoding="utf-8"))
+        if "symbols_with_data" in value and (value["failed"] or value["symbols_with_data"] + value["empty"] < value["universe"]):
+            raise _NotCovered("最近一次抓取没有完成")
         for key in date_field.split("."):
             value = value[int(key)] if isinstance(value, list) else value[key]
         if not isinstance(value, dict):
@@ -592,7 +593,7 @@ def _ends(path: Path, date_field: str) -> list[date]:
 
 
 class _NotCovered(Exception):
-    """A dataset is readable but says nothing about a whole exchange."""
+    """A dataset is readable but says nothing about a whole exchange, or its download stopped half-way."""
 
 
 def _ends_by_exchange(path: Path, date_field: str) -> list[date]:

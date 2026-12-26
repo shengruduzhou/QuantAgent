@@ -6,9 +6,9 @@
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
 Every figure comes from the ledger or from the evaluator's own record. It refuses (exit 3) without a verdict, when a list or a
-net-value file is not the one that was judged, when the record's returns are not those of its net values, and as long as
-configs/register.json, whose sentence the page shows, does not say what came out. The record's costs and turnover cannot be
-checked against another file.
+net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
+those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
+record's costs and turnover cannot be checked against another file.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import sys
 
 import pandas as pd
 
+from quantagent.backtest.quarantine import check_window
 from quantagent.backtest.strict_v8 import _compute_metrics
 from quantagent.data.manifest import DataManifest, hash_file, utc_now_iso
 from quantagent.research.trial_ledger import TrialLedger
@@ -76,6 +77,8 @@ def checked(sealed: Path, book: dict[str, str]) -> tuple[dict, pd.Series]:
         raise Refused(f"the net values or the list of {sealed.name} are not the ones that were judged")
     record = json.loads((sealed / "result.json").read_text(encoding="utf-8"))
     nav, kept = pd.read_parquet(sealed / "nav.parquet")["nav"], record["variants"][VARIANT]
+    if blinded := check_window(nav.index.min(), nav.index.max()):
+        raise Refused(f"the net values of {sealed.name} reach into the blinded period from {blinded.start.date()} on")
     own = _compute_metrics(nav, pd.DataFrame(), initial_nav=record["initial_cash"])
     figures = {"total": own.total_return, "ann": own.annualized_return, "maxDD": own.max_drawdown, "sharpe": own.sharpe}
     if wrong := [name for name, value in figures.items() if abs(kept[name] - value) > (5.1e-4 if name == "sharpe" else 5.1e-5)]:

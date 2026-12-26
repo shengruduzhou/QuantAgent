@@ -211,9 +211,8 @@ def _per_symbol(args: argparse.Namespace, kind: str) -> int:
               "fetch the whole market into a new folder with --out-dir runtime/data/u0/pit_<date>")
         return 2
     master = _load_master()
-    symbols = sorted(master["symbol"].astype(str).unique())
-    if args.limit:
-        symbols = symbols[:args.limit]
+    everyone = sorted(master["symbol"].astype(str).unique())
+    symbols = everyone[:args.limit] if args.limit else everyone
     staging = out / f"_{kind}"
     staging.mkdir(parents=True, exist_ok=True)
     ledger_path = out / f"{kind}_ledger.csv"
@@ -259,7 +258,7 @@ def _per_symbol(args: argparse.Namespace, kind: str) -> int:
     else:
         combined = pd.DataFrame()
     payload = {"dataset": kind, "symbols_with_data": len(files), "rows": int(len(combined)),
-               "universe": len(symbols), "written_this_run": written, "empty": empty,
+               "universe": len(everyone), "written_this_run": written, "empty": empty,
                "failed": failed, "source": "sina", "generated": _now()}
     (out / f"{kind}_manifest.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     print(json.dumps(payload, indent=2, ensure_ascii=False))

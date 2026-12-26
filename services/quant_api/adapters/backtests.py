@@ -151,6 +151,7 @@ class BacktestAdapter:
         # returning spurious 404s that the UI rendered as "no backtests".
         runs: dict[str, Path] = {}
         changed = [item["path"] for item in self.indexer.scan() if item["validationStatus"] == "invalid"]
+        filed = {item["path"] for item in self.indexer.scan() if item["name"] == "verdict.json" and item["validationStatus"] == "verified"}
         described = [
             *(item for item in self.indexer.filter(kind="backtest") if item["name"] == "metrics.json"),
             *(item for item in self.indexer.scan() if item["name"] == "summary.json" and item["validationStatus"] != "invalid"),
@@ -167,13 +168,13 @@ class BacktestAdapter:
             if backtest_id in runs or _is_voided(directory) or not any(has.values()):
                 continue
             runs[backtest_id] = directory
-            rows.append(self._record(backtest_id, artifact, path, relative, has, changed))
+            rows.append(self._record(backtest_id, artifact, path, relative, has, changed, filed))
         with self._runs_lock:
             self._runs = runs
         return sorted(rows, key=lambda row: (row["endDate"] or "", not row["isReference"]), reverse=True)
 
     def _record(
-        self, backtest_id: str, artifact: dict[str, Any], path: Path, relative: str, has: dict[str, bool], changed: list[str],
+        self, backtest_id: str, artifact: dict[str, Any], path: Path, relative: str, has: dict[str, bool], changed: list[str], filed: set[str],
     ) -> dict[str, Any]:
         directory = path.parent
         payload = read_json(path, {}) or {}
@@ -193,15 +194,16 @@ class BacktestAdapter:
         verdict = preregistered_verdict(directory)
         listed = evaluator.get("weighting") == "all_eligible_equal"
         control = verdict.pop("control") if verdict else None
-        reference = directory.parent.name == control if control else listed
+        reference = verdict is not None and (directory.parent.name == control if control else listed)
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
         asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
-        # A verdict and the books it judged stand or fall together: one changed file, and none of their figures counts.
-        filed = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
-        altered = any(name.startswith(filed) for name in changed)
+        # A verdict and the books it judged stand or fall together: one changed file, or a pass without its checksum, and none of
+        # their figures counts.
+        run = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
+        altered = any(name.startswith(run) for name in changed) or bool(verdict and verdict["verdict"] == "PASS" and verdict["sourcePath"] not in filed)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
         verdict = None if reference else verdict
         caveats = _evaluation_caveats(metrics, start, end)
