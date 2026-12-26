@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -10,13 +11,14 @@ import pytest
 
 from scripts import build_u0_full_universe_gold as builder
 from tests.blinded_panel import FALLEN
-from tests.test_label_end_dates import _raw_store
+from tests.test_label_end_dates import _raw_store, register_inputs
 
 LAST = pd.Timestamp("2025-08-29")
 
 
 def _build(u0, out, monkeypatch, *extra):
     monkeypatch.setattr("sys.argv", ["x", "--u0-root", str(u0), "--output", str(out), "--start-date", "2023-07-03", *extra])
+    register_inputs(u0, monkeypatch)
     return builder.main()
 
 
@@ -132,13 +134,16 @@ def test_the_volume_ratio_does_not_jump_at_a_share_ex_date():
 @pytest.mark.parametrize("change,raises", [
     ({}, False), ({"adjust_factor": 3.0, "low": 30.0, "high": 30.0}, True),   # an average price on the traded scale
     ({"symbol": "920001.BJ", "low": 30.0, "high": 30.0}, False),              # Beijing is only counted
-    ({"symbol": "300657.SZ", "far": 1}, False), ({"far": 1}, True), ({"filled": 1}, True)])
+    ({"symbol": "300657.SZ", "far": 1}, False), ({"far": 1}, True), ({"filled": 1}, True),
+    ({"near": 3}, False), ({"near": 4}, True), ({"near": 1, "trade_date": pd.Timestamp("2018-01-02")}, False),
+    ({"near": 2, "trade_date": pd.Timestamp("2018-01-02")}, True)])          # at least 99.7 % inside, from 2018 on 99.9 %
 def test_an_average_price_off_its_scale_stops_the_build(change, raises):
     rows = pd.DataFrame({"symbol": "600001.SH", "trade_date": pd.Timestamp("2017-05-26"), "low": 10.0, "high": 10.0,
                          "adjusted_vwap": 10.0, "adjust_factor": 1.0, "amount_source": "a", "serving_provider": "a"},
                         index=range(1000))
     if change.pop("far", 0):
         rows.loc[0, "adjusted_vwap"] = 12.0
+    rows.loc[:change.pop("near", 0) - 1, "adjusted_vwap"] = 10.5
     if change.pop("filled", 0):
         rows.loc[0, ["adjusted_vwap", "amount_source"]] = [10.02, "second"]
     counts = builder.average_price_rows(rows.assign(**change))
@@ -154,7 +159,7 @@ def test_beijings_wrong_volumes_leave_the_average_price_empty(built, store, tmp_
     bars = pd.read_parquet(path)
     wrong = bars["symbol"].isin(["920001.BJ", "600002.SH"]) & (bars["trade_date"] == "2024-03-04")
     scoring = builder.scoring_rows(builder.build_features(builder.masked_block(
-        bars.assign(volume=bars["volume"].where(~wrong, bars["volume"] * 100), amount_source="a"),
+        bars.assign(volume=bars["volume"].where(~wrong, bars["volume"] * 5), amount_source="a"),
         builder.load_inputs(store, start="2023-07-03", end=""))))
     rows = scoring[scoring["trade_date"] == "2024-03-04"].set_index("symbol")["adjusted_vwap"]
     assert np.isnan(rows["920001.BJ"]) and rows["600002.SH"] > 0 and rows.isna().sum() == 1
@@ -177,6 +182,7 @@ def test_a_wrong_reference_day_and_the_volumes_that_differ_are_recorded(built):
     assert all(len(v["sha256"]) == 64 for v in manifest["input_sha256"].values())
     assert "不得再分发" in manifest["source_terms"]["st_evidence_sse"]
     assert manifest["st_pit_complete"] is False
+    assert pd.read_csv(built / "price_limit_exceptions.csv")["symbol"].tolist() == ["600182.SH", "600182.SH", "600733.SH"]
 
 
 def test_blocks_of_stocks_change_nothing(built, store, tmp_path, monkeypatch):
@@ -197,6 +203,91 @@ def test_a_built_panel_is_never_overwritten_and_unaccepted_evidence_is_refused(b
             _build(store, tmp_path / "x", monkeypatch)
     finally:
         manifest.write_text(before)
+
+
+@pytest.mark.parametrize("there", ["execution_panel.parquet", "dataset.parquet"])
+def test_a_folder_with_either_half_of_a_panel_is_refused(there, tmp_path):
+    (tmp_path / there).write_bytes(b"certified")
+    with pytest.raises(SystemExit, match="already holds a panel"):
+        builder.build(None, tmp_path, hashes={}, rebuild_command="", n_folds=1, volume_differences=None)
+    assert [p.name for p in tmp_path.iterdir()] == [there]
+
+
+def test_inputs_that_are_not_the_registered_ones_are_refused_before_they_are_read(store, tmp_path, monkeypatch):
+    register_inputs(store, monkeypatch)
+    registered = json.loads(builder.REGISTERED_INPUTS.read_text())
+    registered["sha256"]["factor_errata"] = "0" * 64
+    monkeypatch.setattr(builder, "REGISTERED_INPUTS", tmp_path / "other.json")
+    builder.REGISTERED_INPUTS.write_text(json.dumps(registered))
+    monkeypatch.setattr(builder, "load_inputs", lambda *a, **k: pytest.fail("read"))
+    monkeypatch.setattr("sys.argv", ["x", "--u0-root", str(store), "--output", str(tmp_path / "x")])
+    with pytest.raises(SystemExit, match=r"\['factor_errata'\] are not the inputs registered"):
+        builder.main()
+
+
+def test_the_registered_inputs_are_those_of_the_registration():
+    path = builder.REPO / "configs/certified_panel_inputs.json"
+    registered = json.loads(path.read_text("utf-8"))
+    table = (builder.REPO / registered["registration"].split(",")[0]).read_text("utf-8")
+    assert set(registered["sha256"]) == set(builder.INPUT_FILES)
+    assert all(len(sha) == 64 and f"`{sha[:16]}…`" in table for sha in registered["sha256"].values())
+
+
+def test_a_turnover_that_is_there_is_never_replaced():
+    days = pd.to_datetime(["2024-01-02", "2024-01-03"])
+    panel = pd.DataFrame({"symbol": "600001.SH", "trade_date": days, "amount": [5.0, np.nan], "serving_provider": "first"})
+    measured = pd.DataFrame({"symbol": "600001.SH", "trade_date": days, "amount": [6.0, 7.0], "source": "second"})
+    filled = builder.fill_measured_turnover(panel, measured)
+    assert filled[["amount", "amount_source"]].values.tolist() == [[5.0, "first"], [7.0, "second"]]
+
+
+def test_evidence_other_than_its_manifest_describes_is_refused(store, tmp_path):
+    folder = shutil.copytree(store / "second_source/st35", tmp_path / "st35")
+    path = folder / "st_evidence_sse.parquet"
+    assert len(builder.accepted_shanghai_evidence(path))
+    pd.read_parquet(path).iloc[1:].to_parquet(path)
+    with pytest.raises(SystemExit, match="not the accepted"):
+        builder.accepted_shanghai_evidence(path)
+
+
+def test_what_is_read_before_any_rule(store, tmp_path):
+    """No B share, sessions counted from the listing day, the last traded rows of a stock without a notice."""
+    u0 = shutil.copytree(store, tmp_path / "u0")
+    bars, master = pd.read_parquet(u0 / "panel/daily_bars_raw.parquet"), pd.read_parquet(u0 / "security_master.parquet")
+    first = bars.loc[bars["symbol"] == "600001.SH", "trade_date"].min()
+    master.loc[master["symbol"] == "600001.SH", "listing_date"] = first
+    bars.loc[bars.index[bars["symbol"] == FALLEN][-3:], ["volume", "amount"]] = 0.0
+    bars = pd.concat([bars, bars[bars["symbol"] == "600001.SH"].assign(symbol="900901.SH")], ignore_index=True)
+    master = pd.concat([master, master.iloc[[0]].assign(symbol="900901.SH", security_type="B_share")], ignore_index=True)
+    bars.to_parquet(u0 / "panel/daily_bars_raw.parquet", index=False)
+    master.to_parquet(u0 / "security_master.parquet")
+    got = builder.load_inputs(u0, start="2024-07-01", end="")
+    assert "900901.SH" not in set(got.panel["symbol"]) | set(got.master["symbol"]) and got.notes["b_shares_left_out"] == 1
+    own = bars[bars["symbol"] == "600001.SH"].reset_index(drop=True)
+    count = got.panel[got.panel["symbol"] == "600001.SH"].set_index("trade_date")["sessions_since_listing"]
+    assert count.to_dict() == {day: float(i) for i, day in own["trade_date"].items() if day in count.index} and count.min() > 100
+    silent = got.delisting_periods.set_index("symbol").loc[FALLEN]
+    traded = bars.loc[(bars["symbol"] == FALLEN) & (bars["volume"] > 0), "trade_date"]
+    assert silent["state"] == "UNKNOWN" and silent["effective_start"] == traded.iloc[-30]
+
+
+def test_a_state_without_dated_evidence_fails_the_check(built):
+    dataset, master = _read(built, "dataset"), pd.read_parquet(built / "dataset.parquet", columns=["symbol"]).drop_duplicates()
+    counts = {"mask_is_st": {"BJ": {"FALSE": len(dataset)}}}
+    failed = [builder.run_quality_checks(dataset, master, st_coverage={"SZ"}, st_dated=dated, mask_rows_by_exchange=counts)[
+        "failed_checks"] for dated in (["SH"], ["SH", "BJ"])]
+    assert "st_mask_measured_per_exchange" in failed[0] and "st_mask_measured_per_exchange" not in failed[1]
+
+
+def test_the_manifest_calls_st_complete_only_when_every_exchange_has_evidence(store, tmp_path, monkeypatch):
+    u0 = shutil.copytree(store, tmp_path / "u0")
+    path = u0 / "second_source/st35/st_evidence_sse.parquet"
+    evidence = pd.read_parquet(path)
+    pd.concat([evidence, evidence[evidence["symbol"] == "600001.SH"].assign(symbol="920001.BJ")]).to_parquet(path)
+    path.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(
+        {"accepted": True, "sha256": builder._file_sha256(path, short=False)}))
+    _build(u0, tmp_path / "x", monkeypatch)
+    assert json.loads((tmp_path / "x/manifest.json").read_text())["st_pit_complete"] is True
 
 
 # ---- the comparison of two versions ------------------------------------------

@@ -426,6 +426,19 @@ INPUT_FILES: dict[str, str] = {
     "st_manifest": "pit/st_manifest.json",
     "u0_strict_pit_certificate": "u0_strict_pit_certificate.json",
 }
+#: The sha256 of each of them, as registered. A panel from other inputs is another version:
+#: it needs its own registration and a change of this file.
+REGISTERED_INPUTS = REPO / "configs/certified_panel_inputs.json"
+
+
+def registered_inputs(u0: Path) -> dict[str, dict[str, str]]:
+    """Path and sha256 of every input; stops if one is not the registered file."""
+    registered = json.loads(REGISTERED_INPUTS.read_text("utf-8"))["sha256"]
+    found = {name: _file_sha256(u0 / file, short=False) for name, file in INPUT_FILES.items()}
+    if other := sorted(name for name, sha in found.items() if sha != registered.get(name)):
+        raise SystemExit(f"{other} are not the inputs registered in {REGISTERED_INPUTS}: a panel from other inputs "
+                         "is a new version with its own registration")
+    return {name: {"path": f"runtime/data/u0/{file}", "sha256": found[name]} for name, file in INPUT_FILES.items()}
 
 
 @dataclass
@@ -673,10 +686,9 @@ def main() -> int:
     args = parser.parse_args()
     u0 = Path(args.u0_root)
     print("[1/8] loading U0 inputs ...", flush=True)
+    hashes = registered_inputs(u0)
     inputs = load_inputs(u0, start=args.start_date, end=args.end_date, adjustment=args.adjustment,
                          max_symbols=args.max_symbols)
-    hashes = {name: {"path": f"runtime/data/u0/{file}", "sha256": _file_sha256(u0 / file, short=False)}
-              for name, file in INPUT_FILES.items()}
     command = " ".join(["python", "scripts/build_u0_full_universe_gold.py", *sys.argv[1:]])
     return build(inputs, Path(args.output), hashes=hashes, rebuild_command=command, n_folds=args.folds,
                  volume_differences=pd.read_parquet(u0 / INPUT_FILES["bar_differences"]))

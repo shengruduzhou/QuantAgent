@@ -143,6 +143,16 @@ def _raw_store(root):
     return root
 
 
+def register_inputs(u0, patch):
+    """Make the files of ``u0`` the registered inputs of the panel."""
+    from scripts import build_u0_full_universe_gold as builder
+
+    path = u0 / "registered_inputs.json"
+    path.write_text(json.dumps({"sha256": {
+        name: hashlib.sha256((u0 / file).read_bytes()).hexdigest() for name, file in builder.INPUT_FILES.items()}}))
+    patch.setattr(builder, "REGISTERED_INPUTS", path)
+
+
 @pytest.fixture(scope="module")
 def gold(tmp_path_factory):
     from scripts import build_u0_full_universe_gold as builder
@@ -153,6 +163,7 @@ def gold(tmp_path_factory):
         # As the older versions were written: labels of every period, the blinded ones too.
         patch.setattr(builder, "LAST_LABEL_EXIT", pd.Timestamp("2099-12-31"))
         patch.setattr("sys.argv", ["x", "--u0-root", str(u0), "--output", str(root / "build")])
+        register_inputs(u0, patch)
         assert builder.main() == 0
     return root
 
