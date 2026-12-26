@@ -461,6 +461,14 @@ def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, m
     assert source.main() == 0 and scored[-1]["is_st"].sum() == 1 and len(scored[-1]) == 23
     assert str(first / "cells.csv") in json.loads((out / "manifest.json").read_text())["made_from"]
     assert [(out / name).read_bytes() for name in source.FILES[:2]] == [(first / name).read_bytes() for name in source.FILES[:2]]
+    monkeypatch.setattr(source, "OUT", tmp_path / "real")
+    for trial in (["--new", str(tmp_path / "new.parquet")], ["--scores", str(scores)]):       # it would stand for the live panel
+        for where in ([], ["--out", str(tmp_path / "scores/../real")]):
+            monkeypatch.setattr("sys.argv", ["x", "--again", str(first), *trial, *where])
+            with pytest.raises(SystemExit, match="is a trial"):
+                source.main()
+    assert not list(tmp_path.glob("real*"))
+    monkeypatch.setattr("sys.argv", ["x", "--again", str(first), "--new", str(tmp_path / "new.parquet"), "--scores", str(scores), "--out", str(out)])
     (first / "added_bars.csv").write_text("symbol,trade_date\n")
     out.rename(tmp_path / "second")
     with pytest.raises(ValueError, match="not the one its manifest names"):

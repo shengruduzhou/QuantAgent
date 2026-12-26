@@ -135,10 +135,13 @@ def main() -> int:
     before = ap.add_mutually_exclusive_group(required=True)
     before.add_argument("--old", type=Path, help="the panel from before the repair")
     before.add_argument("--again", type=Path, help="a folder that this command wrote: its cells are used")
-    ap.add_argument("--new", type=Path, default=REPO / PANEL, help="the repaired panel (another one: a trial)")
-    ap.add_argument("--scores", type=Path, default=SCORES, help="folder of the scores made on it")
+    ap.add_argument("--new", type=Path, help="a trial: another repaired panel than the live one; needs --out")
+    ap.add_argument("--scores", type=Path, help="a trial: folder of the scores made on it; needs --out")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
+    if (args.new or args.scores) and args.out.resolve() == OUT.resolve():
+        raise SystemExit(f"refused: --new or --scores is a trial, and {OUT} belongs to the live panel; name another folder with --out")
+    args.new, args.scores = args.new or REPO / PANEL, args.scores or SCORES
     partial = args.out.with_name(f"{args.out.name}.partial")
     if args.out.exists() or partial.exists():
         raise SystemExit(f"{args.out} or {partial.name} exists; nothing is overwritten")
