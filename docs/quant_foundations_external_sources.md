@@ -98,6 +98,13 @@ QuantAgent rules derived from the Qlib workflow:
   https://arxiv.org/abs/2009.11189  
   https://arxiv.org/pdf/2009.11189
 
+### Published predictors on Chinese data (Cycle 33 survey, 2026-12-27)
+
+The hybrid model (ALPHA_C37) takes its published items from two fixed lists, whatever their record: Hou, Xue and Zhang's
+anomalies as defined for China in Hou, Qiao and Zhang 2024 (appendix B), and Green, Hand and Zhang's characteristics as defined
+for China in Leippold, Wang and Zhou 2022 (appendix C). Links and what each source is used for:
+[`ALPHA_C37_preregistration.md`](research/preregistrations/ALPHA_C37_preregistration.md) §11.
+
 ## 4. Nonlinear multi-factor model contract
 
 Do **not** call every non-linear optimisation a nonlinear factor model.
