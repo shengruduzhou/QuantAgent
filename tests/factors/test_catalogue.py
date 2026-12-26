@@ -8,11 +8,11 @@ HEADER = ["list", "no", "name", "name_zh", "verdict", "columns", "group", "formu
 #: headings of appendix B of Hou, Qiao & Zhang 2024 by section (153), and items of table C.1 of Leippold, Wang & Zhou 2022
 HQZ_HEADINGS = {"B.1.1": 13, "B.1.2": 17, "B.1.3": 12, "B.2.1": 31, "B.2.2": 22, "B.2.3": 22, "B.2.4": 36}
 LWZ_ITEMS = 94
-#: items of Green, Hand & Zhang 2017 that the second list did not take over, or (egr, lgr) takes over with another frequency
-GHZ_ITEMS = ["aeavol", "age", "baspread", "chfeps", "chnanalyst", "convind", "disp", "egr", "ep", "fgr5yr", "grltnoa", "indmom", "IPO", "lgr",
-             "nanalyst", "secured", "securedind", "sfe", "sin", "sue"]
+#: items of Green, Hand & Zhang 2017 that the second list did not take over, and the annual versions of those it takes over by the quarter
+GHZ_ITEMS = ["aeavol", "age", "baspread", "cashdebt", "cfp_ia", "chato", "chatoia", "chfeps", "chnanalyst", "chpm", "chpmia", "convind", "disp",
+             "egr", "ep", "fgr5yr", "grltnoa", "indmom", "IPO", "lgr", "nanalyst", "operprof", "secured", "securedind", "sfe", "sin", "sue"]
 #: columns of each group; a change here is a change of what the model reads
-GROUPS = {"甲": 54, "乙": 71, "丁": 1}
+GROUPS = {"甲": 59, "乙": 71, "丁": 1}
 
 
 def _rows() -> list[dict[str, str]]:
