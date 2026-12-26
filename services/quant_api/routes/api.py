@@ -246,14 +246,15 @@ def runtime_index(
 ) -> dict:
     """Files the runtime index knows, with how many of each kind match."""
     indexer = services(request).indexer
-    matching = indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after)
+    matching, indexed_at, outdated = indexer.read(
+        lambda: indexer.filter(query=query, run_id=run_id, horizon=horizon, modified_after=modified_after))
     items = [item for item in matching if not kind or item["kind"] == kind]
     return response(
         {
             **page_slice(items, page, page_size),
             "kinds": dict(Counter(item["kind"] for item in matching).most_common()),
-            "indexedAt": indexer.indexed_at,
-            "refreshing": indexer.refreshing,
+            "indexedAt": indexed_at,
+            "refreshing": outdated,
         },
         status="ready" if items else "empty",
     )
@@ -299,8 +300,8 @@ def runtime_cleanup_execute(request: Request, body: CleanupRequest) -> dict:
 
 @router.get("/backtests")
 def list_backtests(request: Request) -> dict:
-    items = services(request).backtests.list()
-    return response(items, status="ready" if items else "empty", provenance={"refreshing": services(request).indexer.refreshing})
+    items, _, outdated = services(request).indexer.read(services(request).backtests.list)
+    return response(items, status="ready" if items else "empty", provenance={"refreshing": outdated})
 
 
 @router.get("/backtests/{backtest_id}/equity")
@@ -508,7 +509,7 @@ def list_models(request: Request) -> dict:
     adapter = services(request).models
     data = adapter.list()
     missing = adapter.registrations_without_artifact
-    return response(data, status="ready" if data else "empty", provenance={"refreshing": services(request).indexer.refreshing}, issues=[{
+    return response(data, status="ready" if data else "empty", issues=[{
         "code": "model_registrations_without_artifact",
         "message": f"{missing} 条登记指向已删除或项目外的目录，没有可查看的模型，未列出。",
         "path": "runtime/models/**/registry",

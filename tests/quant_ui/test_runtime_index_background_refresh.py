@@ -8,12 +8,13 @@ and rebuilt once in the background.
 from __future__ import annotations
 
 from dataclasses import replace
+import logging
 import threading
 import time
 
 import pytest
 
-from services.quant_api.runtime_indexer.indexer import RuntimeIndexer
+from services.quant_api.runtime_indexer.indexer import RETRY_AFTER_SECONDS, RuntimeIndexer
 
 
 @pytest.mark.parametrize(
@@ -59,12 +60,45 @@ def test_stale_index_is_served_while_a_single_refresh_runs(
     assert served == first and served_again == [first] * 3
     assert elapsed < 1.0
     release.set()
-    for _ in range(50):
-        if not indexer._refreshing:
-            break
-        time.sleep(0.05)
-    assert not indexer._refreshing
+    _until_quiet(indexer)
     assert calls["n"] == expected_walks
+
+
+def _until_quiet(indexer: RuntimeIndexer) -> None:
+    for _ in range(50):
+        if not indexer.refreshing:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the walk behind the requests did not end")
+
+
+def test_after_a_walk_that_failed_no_other_starts_for_a_minute(quant_ui_settings, monkeypatch, caplog) -> None:
+    """Each request started another one, and as long as one ran the pages asked again every two seconds: for ever."""
+    indexer = RuntimeIndexer(replace(quant_ui_settings, index_background_refresh=True, index_ttl_seconds=0))
+    first = indexer.scan(force=True)
+    walks = []
+
+    def broken():
+        walks.append(time.monotonic())
+        raise OSError("the disk does not answer")
+
+    real_walk = indexer._walk
+    monkeypatch.setattr(indexer, "_walk", broken)
+    with caplog.at_level(logging.ERROR):
+        assert indexer.scan() == first
+        _until_quiet(indexer)
+    assert "the disk does not answer" in caplog.text and f"in {RETRY_AFTER_SECONDS} s" in caplog.text
+    indexer.invalidate()  # a job ended: also this waits
+    assert [indexer.scan() for _ in range(3)] == [first] * 3 and not indexer.refreshing and len(walks) == 1
+    indexer._failed_at -= RETRY_AFTER_SECONDS
+    indexer.scan()
+    _until_quiet(indexer)
+    assert len(walks) == 2
+    indexer._failed_at -= RETRY_AFTER_SECONDS
+    monkeypatch.setattr(indexer, "_walk", real_walk)
+    indexer.scan()
+    _until_quiet(indexer)
+    assert indexer._failed_at is None and indexer.indexed_at
 
 
 def test_synchronous_mode_still_reflects_invalidation(quant_ui_settings) -> None:

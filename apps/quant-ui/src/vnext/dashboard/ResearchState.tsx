@@ -11,7 +11,7 @@ import { gap, t, tx } from "../../i18n";
 
 const ORDER: ResultStanding[] = ["passed", "effective", "unverified", "failed", "withdrawn"];
 
-interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string; /** The folder is being read again. */ refreshing: boolean }
+interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string; /** The folder is being read again. */ refreshing?: boolean }
 
 /** How many results stand where. A list that could not be read has no numbers, not zeros. */
 function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
@@ -44,7 +44,7 @@ function Questions({ title, questions }: { title: string; questions: ResearchQue
 
 export function ResearchState(): JSX.Element {
   const backtests = useApi<BacktestSummary[]>(["backtests"], "/backtests", undefined, untilIndexed);
-  const models = useApi<ModelSummary[]>(["models"], "/models", undefined, untilIndexed);
+  const models = useApi<ModelSummary[]>(["models"], "/models");
   const register = useRegister().data?.data;
   const goal = register?.goal;
   const measured = latestMeasured(register);
@@ -78,7 +78,7 @@ export function ResearchState(): JSX.Element {
         <Questions title={t("数据和工程检验：通过不代表赚钱")} questions={questions.filter(({ kind }) => kind === "engineering")} />
         <Counts rows={[
           { label: t("回测"), path: "/backtests", results: runs, error: backtests.error?.message, refreshing: Boolean(backtests.data?.provenance?.refreshing) },
-          { label: t("模型"), path: "/models", results: models.data?.data, error: models.error?.message, refreshing: Boolean(models.data?.provenance?.refreshing) },
+          { label: t("模型"), path: "/models", results: models.data?.data, error: models.error?.message },
         ]} />
         <Link className="ops-link" to="/runs">{tx("查看全部研究问题 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link>
       </div>
