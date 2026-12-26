@@ -348,3 +348,21 @@ class TestDelistingWriteOff:
         assert len(writeoff) == 1 and writeoff["written_off_value"].iloc[0] > 0
         drop = result.nav.loc[SESSIONS[3]] - result.nav.loc[SESSIONS[4]]
         assert drop == pytest.approx(writeoff["written_off_value"].iloc[0], rel=1e-6)
+
+
+@pytest.mark.parametrize(("previous", "step", "cash", "share", "credit"), [
+    # A plain dividend: 002507.SZ 2026-05-28, 0.22 a share.
+    (11.60, 8.1163916135406 / 7.9624600484562, 0.22, 0.0, (0.22, 0.0, True)),
+    # Free shares (转增): four for ten held.
+    (14.00, 1.4, 0.0, 0.4, (0.0, 0.4, True)),
+    # Restructurings: the new shares of the record go to creditors. 000793.SZ 2026-06-22 and 000972.SZ 2026-12-14.
+    (2.63, 13.610356288022 / 12.989351499621, 0.0, 1.2, (0.12, 0.0, False)),
+    (3.58, 3.4291194713703 / 3.266284196783, 0.0, 1.0, (0.17, 0.0, False)),
+    # A step that no record explains is worth what the price loses.
+    (10.0, 1.25, 0.0, 0.0, (2.0, 0.0, False)),
+])
+def test_a_record_counts_only_where_it_explains_the_step(previous, step, cash, share, credit):
+    got_cash, got_share, matched = ep.credit_of_step(previous, step, cash, share, recorded=cash + share > 0)
+    assert (float(got_cash), float(got_share), bool(matched)) == (pytest.approx(credit[0], abs=0.0005), credit[1], credit[2])
+    # Whatever the record says, a held share is worth as much after the step as before it.
+    assert float(got_cash) + (1 + float(got_share)) * previous / step == pytest.approx(previous, rel=ep.CA_MATCH_TOLERANCE)
