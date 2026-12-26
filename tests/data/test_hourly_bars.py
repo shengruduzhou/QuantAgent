@@ -196,7 +196,10 @@ def test_the_table_and_its_gates(script, tmp_path, monkeypatch) -> None:
     assert two["stock-days"] == 18 and two["of stocks delisted later"] == 6 and two["not accepted"] == 1 and two["values"] == 18 * 24
     assert three["2016-08-31"]["sessions"] == 2 and three["2016-08-31"]["rows"] == 6 and three["2024-04-30"]["differences"] == {}
     assert three["2024-04-30"]["sha256"] == script.hash_file(out / "cut_2024-04-30.parquet")
-    assert four["passed"] is None and len(four["price of a bar to the day's close"]) == 17 and all(r["reason"] for r in four["share of a bar in the day's volume"])
+    shares = four["share of a bar in the day's volume, one stock a date"]
+    assert four["passed"] is None and len(four["price of a bar to the day's close"]) == 17 and all(r["reason"] for r in shares)
+    assert [r["trade_date"] for r in shares][:1] == ["2016-08-31"] and len({r["trade_date"] for r in shares}) == len(shares) == 6
+    assert four["stock-days with all volume in one bar"] == {"count": 0, "dates with most": {}}
     assert four["range against the panel"]["a price outside the panel's range by more than a tick"] == 0
     assert five["by year"]["2016"] == {"rows": 12, "covered": 0.9167} and five["by year"]["2024"] == {"rows": 6, "covered": 1.0}   # the rejected day
     assert five["stocks delisted later"] == {"rows": 6, "covered": 1.0}

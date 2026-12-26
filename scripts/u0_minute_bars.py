@@ -379,8 +379,9 @@ def universe_rows(data: Path, start: str, end: str) -> pd.DataFrame:
     return panel[["symbol", "trade_date", "low", "high", "volume"]].assign(age=age, inside=inside, later=master["delisting_date"].notna().to_numpy())
 
 
-def farthest(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
-    """Of accepted rows: the bar price farthest from the day's close and the bar with most of the day's volume, one a day."""
+def farthest(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
+    """Of accepted rows: each day's bar price farthest from its close, its bar with most of the volume, and the dates of
+    the days whose whole volume is in one bar."""
     c, v = (rows[[f"h{k}_{name}" for k in (1, 2, 3, 4)]].to_numpy() for name in ("close", "volume"))
     close = c[np.arange(len(rows)), 3 - np.isfinite(c[:, ::-1]).argmax(1)]
     names = np.array([f"h{k}_{name}" for k in (1, 2, 3, 4) for name in ("open", "high", "low", "close")])
@@ -391,7 +392,7 @@ def farthest(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, int]:
     keys = rows[["symbol", "trade_date"]].reset_index(drop=True)
     price = keys.assign(column=names[most], value=prices[every, most], day_close=close, ratio=ratio[every, most])
     volume = keys.assign(bar=hour + 1, share=share[every, hour], day_volume=v.sum(1))
-    return price, volume, int((share[every, hour] == 1).sum())
+    return price, volume, keys.loc[share[every, hour] == 1, "trade_date"]
 
 
 def reason(raw: Path, row: dict, panel: pd.Series | None, bar: int, column: str | None) -> dict:
@@ -426,7 +427,7 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
     wanted = panel[panel["inside"] & panel["trade_date"].dt.year.ge(2016)]
     years = [wanted["trade_date"].dt.year, wanted["later"]]
     total, covered = wanted.groupby(years).size(), collections.Counter()
-    ranges, price, volume, whole = collections.Counter(), None, None, 0
+    ranges, price, volume, whole = collections.Counter(), None, None, collections.Counter()
     held = pq.ParquetFile(table)
     for group in range(held.num_row_groups):
         rows = held.read_row_group(group).to_pandas()
@@ -444,10 +445,11 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
         ranges["lowest price the panel's low within a tick"] += int((np.abs(low - both["low"]) <= minute_bars.TICK).sum())
         ranges["a price outside the panel's range by more than a tick"] += int(((high > both["high"] + minute_bars.TICK)
                                                                                | (low < both["low"] - minute_bars.TICK)).sum())
-        one, other, ones = farthest(rows)
-        whole += ones
+        one, other, dates = farthest(rows)
+        whole.update(f"{day:%Y-%m-%d}" for day in dates)
         price = pd.concat([price, one]).sort_values("ratio", key=np.abs, ascending=False, kind="stable").head(EXTREMES)
-        volume = pd.concat([volume, other]).sort_values(["share", "day_volume"], ascending=False, kind="stable").head(EXTREMES)
+        volume = pd.concat([volume, other]).sort_values(["share", "day_volume"], ascending=False, kind="stable")
+        volume = volume.drop_duplicates("trade_date").head(EXTREMES)     # a halt of the market puts every stock at 1
     listed = [part for part in (price, volume) if part is not None]
     rows_of = panel[panel["symbol"].isin(pd.concat(listed)["symbol"] if listed else [])].set_index(["symbol", "trade_date"])
 
@@ -456,8 +458,9 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
         return reason(raw, row, rows_of.loc[key] if key in rows_of.index else None, bar, column)
     price, volume = ([] if part is None else part.to_dict("records") for part in (price, volume))
     extremes = {"price of a bar to the day's close": [look(row, int(row["column"][1]), row["column"]) for row in price],
-                "share of a bar in the day's volume": [look(row, int(row["bar"]), None) for row in volume],
-                "days with all volume in one bar": whole, "range against the panel": dict(ranges)}
+                "share of a bar in the day's volume, one stock a date": [look(row, int(row["bar"]), None) for row in volume],
+                "stock-days with all volume in one bar": {"count": sum(whole.values()), "dates with most": dict(whole.most_common(10))},
+                "range against the panel": dict(ranges)}
 
     def share(chosen) -> dict:
         number, seen = int(total[chosen].sum()), sum(covered[key] for key in total[chosen].index)

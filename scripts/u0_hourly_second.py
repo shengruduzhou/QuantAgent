@@ -51,10 +51,10 @@ def draw(days: pd.DataFrame, delisted: set[str]) -> pd.DataFrame:
     year, chosen = days["trade_date"].dt.year.to_numpy(), []
     for one in np.unique(year):
         taken: list[int] = []
-        for pool, number in ((later, OF_DELISTED), (rejected, OF_REJECTED), (np.ones(len(days), bool), PER_YEAR)):
+        for pool, number in ((later, OF_DELISTED), (rejected, OF_REJECTED), (np.ones(len(days), bool), None)):
             left = np.setdiff1d(np.flatnonzero((year == one) & pool), taken)
-            want = min(number if number < PER_YEAR else PER_YEAR - len(taken), len(left))
-            taken += g.choice(left, want, replace=False).tolist()
+            want = PER_YEAR - len(taken) if number is None else number
+            taken += g.choice(left, min(want, len(left)), replace=False).tolist()
         chosen += taken
     return days.iloc[sorted(chosen)].reset_index(drop=True)
 
