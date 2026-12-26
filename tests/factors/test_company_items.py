@@ -586,6 +586,21 @@ def test_the_month_before_an_announcement_needs_fifteen_sessions_with_a_trade(wo
         traded[i, zero - 29:zero - 29 + halted] = False
         x = ci.Daily(daily.table, dataclasses.replace(p, turnover=np.where(traded, turnover, 0), traded=traded)).item("announcement_turnover")
         assert x[i, zero + 1] == pytest.approx(expected, nan_ok=True)
+    traded = np.ones(p.close.shape, bool)
+    traded[i, zero] = False                      # and no session without one around it
+    assert np.isnan(ci.Daily(daily.table, dataclasses.replace(p, turnover=turnover, traded=traded)).item("announcement_turnover")[i, zero + 1])
+
+
+def test_the_return_of_an_announcement_needs_three_sessions_with_a_trade(world):
+    daily, *_ = world
+    p = daily.prices
+    i = p.symbols.get_loc("000001.SZ")
+    published = daily.table.loc[daily.table["symbol"].eq("000001.SZ") & (daily.table["ann_date"] >= "2019-04-01"), "ann_date"].min()
+    zero = int(p.sessions.searchsorted(published))
+    for halted, there in ((0, True), (1, True), (2, False)):
+        traded = np.ones(p.close.shape, bool)
+        traded[i, zero - 2:zero - 2 + halted] = False
+        assert np.isfinite(ci.Daily(daily.table, dataclasses.replace(p, traded=traded)).item("announcement_return")[i, zero + 1]) == there
 
 
 def test_an_announcement_says_nothing_a_year_after_its_quarter(world):

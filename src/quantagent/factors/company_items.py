@@ -413,9 +413,8 @@ class Daily:
     def _announcement(self, returns: bool) -> np.ndarray:
         """Of the newest report whose session +1 is over; missing a year after the end of its quarter."""
         p, t = self.prices, self.table
-        first = t["report_available_at"].eq(t["available_at"]).to_numpy()              # an older report that comes later is no announcement
-        zero, row = p.sessions.searchsorted(t["ann_date"])[first], self.row[first]
-        inside = (zero + AROUND[-1] < self.shape[1]) & (t["ann_date"].to_numpy()[first] >= p.sessions.to_numpy()[0])
+        zero, row = p.sessions.searchsorted(t["ann_date"]), self.row                   # of the newest report, also where an older one or a reading came later
+        inside = (zero + AROUND[-1] < self.shape[1]) & (t["ann_date"].to_numpy() >= p.sessions.to_numpy()[0])
         value, r, s = np.full(len(zero), np.nan), row[inside][:, None], zero[inside][:, None]
 
         def around(x: np.ndarray, days: tuple[int, ...]) -> np.ndarray:
@@ -433,7 +432,7 @@ class Daily:
         known = self._carried(zero + AROUND[-1], np.arange(len(zero)), row)
         if not len(value):
             return np.full(self.shape, np.nan)
-        year = (t["report_period"][first] + pd.DateOffset(months=12)).to_numpy()
+        year = (t["report_period"] + pd.DateOffset(months=12)).to_numpy()
         return np.where((known >= 0) & (year[known] >= p.sessions.to_numpy()), value[known], np.nan)
 
     def _returns(self) -> np.ndarray:
