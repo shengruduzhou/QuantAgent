@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from hashlib import sha256
 
 import pandas as pd
 import pytest
@@ -85,8 +86,9 @@ def test_an_item_is_known_from_the_last_change_of_its_page_and_never_before_nine
 
 def test_a_page_without_a_time_is_never_known(tmp_path):
     news.fetch(tmp_path, pd.DatetimeIndex([DAY]), archive(b=served(OLD.replace("fdate", "other"))))
-    row = news.table(tmp_path, pd.DatetimeIndex([DAY])).loc[1]
-    assert row["quality_status"] == "NO_TIME" and pd.isna(row["available_at"])
+    rows = news.table(tmp_path, pd.DatetimeIndex([DAY]))
+    assert rows.loc[1, "quality_status"] == "NO_TIME" and pd.isna(rows.loc[1, "available_at"])
+    assert rows.loc[1, "raw_hash"] == sha256(OLD.replace("fdate", "other").encode()).hexdigest() != rows.loc[3, "raw_hash"] == rows.loc[5, "raw_hash"]
 
 
 TEXT = "<p><strong>央视网消息</strong>（新闻联播）：国务院公布“决定”。</p><p>自公布之日起施行。</p>"

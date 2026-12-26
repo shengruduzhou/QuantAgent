@@ -21,6 +21,7 @@ import json
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock
 
@@ -118,8 +119,8 @@ def table(raw: Path, days: pd.DatetimeIndex) -> pd.DataFrame:
         if path.exists():
             for position, one in enumerate(json.loads(gzip.decompress(path.read_bytes()))["items"]):
                 rows.append({"date": day, "position": position, **item(one["html"] or ""), "source": "CCTV evening news",
-                             "source_endpoint": one["url"], "retrieved_at": one["retrieved_at"]})
-    rows = pd.DataFrame(rows, columns=["date", "position", "title", "text", "published_at", "source", "source_endpoint", "retrieved_at"])
+                             "source_endpoint": one["url"], "retrieved_at": one["retrieved_at"], "raw_hash": sha256((one["html"] or "").encode()).hexdigest()})
+    rows = pd.DataFrame(rows, columns=["date", "position", "title", "text", "published_at", "source", "source_endpoint", "retrieved_at", "raw_hash"])
     rows = rows.astype({"date": "datetime64[ns]", "published_at": "datetime64[ns]"})
     rows["available_at"] = rows["published_at"].where(rows["published_at"] > rows["date"] + KNOWN_FROM, rows["date"] + KNOWN_FROM)
     rows.loc[rows["published_at"].isna(), "available_at"] = pd.NaT
