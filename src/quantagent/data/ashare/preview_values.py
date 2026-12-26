@@ -445,7 +445,10 @@ def _since_january(header: str, levels: list[Item]) -> int:
         if cluster and cluster[0][0] - at > 45:
             break
         cluster.insert(0, (at, kind))
-    dated = [(at, kind) for at, kind in cluster if header[max(0, header.rfind("每股收益")) + at].isdigit()]
+    row = max(0, header.rfind("每股收益"))
+    dated = [(at, kind) for at, kind in cluster if header[row + at].isdigit()]
+    if len(dated) < 4:                                         # "前三季度" counts with the dates, "第三季度" does not
+        dated = [(at, kind) for at, kind in cluster if not _QUARTER_WORD.match(header, row + at)]
     cluster = dated if any(kind == "quarter" for _, kind in dated) else cluster
     if cluster[-4:][:1] and cluster[-4:][0][1] == "quarter" or len(cluster) == 4:
         cluster = cluster[-4:]
