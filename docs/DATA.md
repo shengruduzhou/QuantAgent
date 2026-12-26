@@ -382,6 +382,10 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 文件只印“营业总收入”的填 `total_revenue`；含金融业务的集团与“营业收入”口径不同（约 1.2% 的报告相差 >1%）。
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
+- **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，69 项；**程序已写成，表尚未建**）：`scripts/u0_published_items.py build | check`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
+  定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历与主表（sha256 固定）。
+  `check` 通过后才写 `manifest.json`；研究只经 `published_items.load` 读取。没有计算过任何一项与其后收益的关系。
+  股息只取 `ca_basis = corporate_action`（有分红记录且与复权因子相符）；`factor_value_equivalent` 只是因子台阶的价值，不算股息。
 - **别家公司的报告**：巨潮有 71 份文件挂在另一家名下，列在 `configs/fundamentals_other_company.csv`，改用该公司自己的下一份文件；建表时新发现的不给值（`OTHER_COMPANY`）并列入清单，核对后加进该文件。
 - **手工更正** `configs/fundamentals_corrections.csv`，读数之后套用；`value` 留空 = 去掉该读数。编号或字段不明、值 ≠ 印刷数 × 单位、重复、缺引文或说明，以及引文（不计空白）不在该文件已存正文里的，整个构建拒绝。
 - **重建检查**（`truncation`，最后一步）：在每个截断日只用当日以前的公告重做全部步骤，与发布的表逐格比较，任何差异或某表没有行即失败。
