@@ -538,6 +538,10 @@ def test_real_scores_are_used_and_a_rehearsal_has_random_ones(bench) -> None:
     assert np.array_equal(made_up["first"], runner.books.random_scores(shape, SEED)) and not np.isin(made_up["main"], [*got["main"].ravel(), *made_up["first"].ravel()]).any()
 
 
+def test_the_text_names_the_ledger_before_anything_is_pinned() -> None:
+    assert runner.guard.ledger_path(runner.DOC.read_text()) == runner.first.LEDGER
+
+
 def test_the_program_of_this_round_is_part_of_its_basis(bench) -> None:
     bench.first_round()
     bench("pin")
