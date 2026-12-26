@@ -154,3 +154,13 @@ def test_every_empty_reason_of_the_closed_list_is_covered():
     assert set(examples) | {"read", "read_sum", "other_company", "pages_not_stored"} == set(QUALITY)
     for quality, text in examples.items():
         assert read(text).quality == quality, quality
+
+
+def test_a_reprinted_correction_of_an_earlier_report_is_not_this_periods_number():
+    """601881's first quarter of 2017 reprints the corrected shareholder rows of its 2016 annual report."""
+    text = ("单位:股 \n股东总数(户) 193,026 \n前十名股东持股情况 \n"
+            "公司2017年3月31日披露的2016年年度报告 “第六节” 中的“(一)股东总数”部分更正补充如下: \n"
+            "截止报告期末普通股股东总数(户) 内资股股东37户,H 股股东1,141户 \n"
+            "年度报告披露日前上一月末的普通股股东总数(户) A股股东192,302户,H股股东1,131户 \n")
+    got = read_holders(text, date(2017, 3, 31))
+    assert (got.holders, got.holders_later, got.quality) == (193026, None, "read")

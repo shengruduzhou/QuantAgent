@@ -228,12 +228,21 @@ def _classes(doc: _Text, at: int) -> tuple[dict[str, int], int | None, int] | No
     return parts, int(total["n"].replace(",", "")) if total else None, total.end() if total else place
 
 
+#: a report that reprints the corrected section of an EARLIER report ("...2016年年度报告...更正补充如下:")
+_REPRINT = re.compile(r"(?:年度|季度)报告[^。]{0,120}?(?:更正|修订)(?:及|和|、)?(?:补充)?如下[::]?")
+#: how far behind such a sentence the reprinted rows reach, in characters without whitespace
+_REPRINTED = 400
+
+
 def mentions(text: str, period: date) -> tuple[list[Mention], bool]:
     """(every number behind the words that belongs to the period end or to a later date, words found at all)."""
     doc = _Text(text)
     flat, found, words, pending, pending_when = doc.flat, [], False, -1, None
+    reprints = list(_REPRINT.finditer(flat))
     for word in _WORDS.finditer(flat):
         words = True
+        if any(m.end() <= word.start() < m.end() + _REPRINTED for m in reprints):
+            continue
         start = _cell_start(flat, word.start())
         between = _BETWEEN.match(flat, word.end())
         at = between.end()
