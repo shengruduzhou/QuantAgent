@@ -2,7 +2,8 @@
 
   build   <data>/u0/fundamentals/company_items_v1/r7/company_events.parquet, from exactly the inputs of ``daily_v4`` and, of the reports
           of 2009-12-31 to 2013-09-30, the readings of the years that passed their check (``u0_older_reports.py judge``)
-  check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
+  check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it; proof.json for control 3 of ALPHA_C37
+  gates   gates.json, from these and the causes of the twenty most extreme values in ``EXTREMES_READ``, each looked up in the filings
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
 """
@@ -12,6 +13,8 @@ import argparse
 import json
 import os
 import resource
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
 
@@ -21,7 +24,8 @@ import pandas as pd
 from quantagent.data.manifest import hash_file
 from quantagent.factors import company_items as ci
 from quantagent.factors.company_fields import AGE, LAST_DAY
-from quantagent.research.company_fields_gates import CUTS, with_rests
+from quantagent.factors.fields import DECISION
+from quantagent.research.company_fields_gates import with_rests
 from scripts.u0_fundamentals_build import code_state, save
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
@@ -37,6 +41,11 @@ OLDER_END = pd.Timestamp("2013-09-30")
 #: under "（元）" and "587.91万元" in its text (300048.SZ, annual report of 2014). Found by C5; ``daily_v4`` does not use this figure
 MISREAD = (("1200746265", "operating_cash_flow", 58791118600.0, 5879111.86),)
 SHARED = {"roe_q": "roe_q", "ep_q": "earnings_yield_q", "roa_change_4q": "roa_change_4q", "days_since_report": AGE}
+#: the days of control 3 of ALPHA_C37, and earlier and other ones of this table's own
+DAYS, EARLIER_CUTS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30"), ("2013-08-30", "2015-04-30", "2017-06-30")
+REBUILT = "cut_days.parquet"
+LEAST_COVERED, YEARS = 0.60, tuple(range(2016, 2026))                           # ALPHA_C37 section 3: an item below it in one of the years drops out
+EXTREMES_READ = Path(__file__).resolve().parents[1] / "configs/company_items_extremes.csv"
 FIRST_SCORED = np.datetime64("2016-01-01")       # the first day of the study that asks for a value
 QUANTILES, EXTREMES = (0.001, 0.01, 0.5, 0.99, 0.999), 20
 PAIRS, SEED, TOLERANCE = 400, 33, 1e-6           # of the value; 1e-12 near zero, where a sum of logarithms leaves its rounding
@@ -117,29 +126,56 @@ def same_as_daily(daily: ci.Daily, data: Path) -> dict:
     return {"passed": good, "items": out}
 
 
-def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame, cuts=(pd.Timestamp("2013-08-30"), *CUTS)) -> dict:
-    """C2: built from what was published by a day, every value up to it is the same."""
-    out, shares = {}, frames["shares"]
+def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], prices_on: Callable[[pd.Timestamp], ci.Prices], cuts: tuple[str, ...] = (*EARLIER_CUTS, *DAYS)) -> tuple[dict, pd.DataFrame]:
+    """C2: built again from what was known at 22:00 of a day, every value up to it is the same, bit for bit; a stock that had no row by then has none
+    in the table either. ``prices_on`` gives the prices of that evening. With it the values of ``DAYS`` themselves."""
+    out, days, p = {}, [], daily.prices
+    planned = {cut: len(p.symbols) * int((p.sessions <= pd.Timestamp(cut)).sum()) for cut in cuts}
     for cut in cuts:
-        part = daily.prices.until(cut)
-        known = shares[shares["available_at"] <= cut]
-        total = ci.shares_asof(known, part.sessions, part.symbols, "total_shares").T
-        listed = [ci.shares_asof(s, part.sessions, part.symbols, "listed_a_shares").T for s in (known, shares)]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            part = ci.Prices(part.symbols, part.sessions, part.close, part.factor, part.turnover * (listed[1] / listed[0]), total, part.traded, part.universe, part.split,
-                             *ci.industries(membership[membership["available_at"] <= cut], part.sessions, part.symbols))
-        same_shares = np.array_equal(*listed, equal_nan=True)
-        then = ci.Daily(ci.events(**{k: f[f[of] <= cut] for (k, f), of in zip(frames.items(), ("ann_date", "ann_date", "available_at", "trade_date"))}), part)
-        n, cells, unequal = len(part.sessions), {}, {}
+        day = pd.Timestamp(cut)
+        then = ci.Daily(ci.events(**{k: f[f[of] <= day + DECISION] for (k, f), of in zip(frames.items(), ("ann_date", "ann_date", "available_at", "trade_date"))}), prices_on(day))
+        q = then.prices
+        rows, n = p.symbols.get_indexer(q.symbols), len(q.sessions)
+        if (rows < 0).any() or not q.sessions.equals(p.sessions[:n]) or q.sessions[-1] != day:
+            raise SystemExit(f"{cut} is no session, or its grid is no part of the table's")
+        absent, filled, cells, unequal, kept = np.setdiff1d(np.arange(len(p.symbols)), rows), {}, {}, {}, {}
         for name in ci.ITEMS:
-            one, other = daily.item(name)[:, :n], then.item(name)
-            cells[name] = int(np.isfinite(other).sum())
-            if differ := int((~((one == other) | np.isnan(one) & np.isnan(other))).sum()):
+            whole, x = daily.item(name)[:, :n], then.item(name)
+            one = whole[rows]
+            cells[name], filled[name] = one.size + whole[absent].size, int(np.isfinite(x).sum())
+            if differ := int((~((one == x) | np.isnan(one) & np.isnan(x))).sum()) + int(np.isfinite(whole[absent]).sum()):
                 unequal[name] = differ
-        out[str(cut.date())] = {"sessions": n, "listed_shares_same": same_shares, "differences": unequal, "filled": cells}
+            kept[name] = x[:, -1]
+        if cut in DAYS:
+            days.append(pd.DataFrame({"symbol": q.symbols, "trade_date": day, **kept}))
+        out[cut] = {"sessions": n, "stocks": len(rows), "planned_cells_of_each_item": planned[cut], "cells_compared": cells, "differences": unequal, "filled": filled}
     # the readings begin with 2009 and the prices with 2012: at the first cut neither four years of the one nor three of the other are there
-    good = all(not c["differences"] and c["listed_shares_same"] and (day == str(cuts[0].date()) or all(c["filled"].values())) for day, c in out.items())
-    return {"passed": bool(out) and good, "cuts": out}
+    good = all(not c["differences"] and set(c["cells_compared"].values()) == {c["planned_cells_of_each_item"]} and (day == EARLIER_CUTS[0] or all(c["filled"].values())) for day, c in out.items())
+    return {"passed": bool(out) and good, "cuts": out}, pd.concat(days, ignore_index=True) if days else pd.DataFrame()
+
+
+def write_json(path: Path, content: object) -> None:
+    unfinished = path.with_name(f".{path.name}.unfinished")
+    unfinished.write_text(json.dumps(content, ensure_ascii=False, indent=1, default=lambda x: x.item()), encoding="utf-8")
+    os.replace(unfinished, path)
+
+
+def code_files() -> dict[str, str]:
+    """sha256 of every file of this repository that is loaded."""
+    repo = Path(__file__).resolve().parents[1]
+    files = {Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
+    return {str(f.relative_to(repo)): hash_file(f) for f in sorted(files) if f.is_relative_to(repo) and f.suffix == ".py"}
+
+
+def write_proof(folder: Path, found: dict, inputs: dict[str, str], outputs: dict[str, str], code: dict[str, str]) -> bool:
+    """``proof.json``, the form in which control 3 of ALPHA_C37 reads a cut-day proof; the values of the days are in ``REBUILT`` beside it."""
+    cuts = [found["cuts"][day] for day in DAYS]
+    cells = {name: sum(c["cells_compared"].get(name, 0) for c in cuts) for name in ci.ITEMS}
+    planned = sum(c["planned_cells_of_each_item"] for c in cuts)
+    passed = bool(outputs) and planned > 0 and set(cells.values()) == {planned} and not any(c["differences"] for c in cuts) and all(all(c["filled"].values()) for c in cuts)
+    write_json(folder / "proof.json", {"passed": passed, "days": list(DAYS), "columns": {name: {"cells": n} for name, n in cells.items()}, "inputs": inputs, "outputs": outputs,
+                                       "code": code, "values": {"file": REBUILT, "sha256": hash_file(folder / REBUILT)}})
+    return passed
 
 
 def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame) -> dict:
@@ -227,36 +263,88 @@ def described(daily: ci.Daily, readings: pd.DataFrame) -> tuple[dict, dict]:
 
 def cmd_check(args) -> None:
     out = args.out / "checks.json"
-    if out.exists():
-        raise SystemExit(f"refusing to overwrite {out}")
-    before, code, started = inputs(args.data), code_state(), perf_counter()
+    if there := [str(args.out / name) for name in (out.name, "proof.json", REBUILT) if (args.out / name).exists()]:
+        raise SystemExit(f"refusing to overwrite {there}")
+    before, code, files, started = inputs(args.data), code_state(), code_files(), perf_counter()
     path = args.out / "company_events.parquet"
     table, frames, membership = pd.read_parquet(path), accounts(args.data), pd.read_parquet(args.data / ci.READ_AGAIN[1])
     pd.testing.assert_frame_equal(ci.events(**frames), table)                          # the file is what the program makes of the inputs
     daily = ci.Daily(table, ci.read_prices(args.data))
     seconds = perf_counter() - started
     result = {"table_sha256": hash_file(path), "inputs_sha256": before, **code, "quantiles": QUANTILES}
-    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, membership)),
+    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, lambda day: ci.read_prices(args.data, day))),
                        ("C3", lambda: against_the_plain_program(daily, frames, membership))):
         result[name] = gate()
+        if name == "C2":
+            result[name], rebuilt = result[name]
+            rebuilt.to_parquet(args.out / REBUILT, index=False)
         print(name, result[name]["passed"], round(perf_counter() - started), "s", flush=True)
     result["C4"], result["C5"] = described(daily, frames["readings"])
     result["runtime"] = {"seconds_to_read": round(seconds, 1), "seconds": round(perf_counter() - started, 1), "peak_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 2)}
-    if before != inputs(args.data) or result["table_sha256"] != hash_file(path):
-        raise SystemExit("an input changed during the checks; nothing was written")
-    unfinished = out.with_name(".checks.unfinished")
-    unfinished.write_text(json.dumps(result, ensure_ascii=False, indent=1, default=lambda x: x.item()), encoding="utf-8")
-    os.replace(unfinished, out)
+    if before != inputs(args.data) or result["table_sha256"] != hash_file(path) or files != {p: hash_file(Path(__file__).resolve().parents[1] / p) for p in files}:
+        raise SystemExit("an input or the program changed during the checks; nothing was written")
+    write_json(out, result)
+    write_proof(args.out, result["C2"], before, {f"{ci.FOLDER}/company_events.parquet": result["table_sha256"]}, files | code_files())
     print(json.dumps({k: v["passed"] for k, v in result.items() if k in ("C1", "C2", "C3")}), result["runtime"])
+
+
+def most_extreme(described_items: dict, number: int = EXTREMES) -> pd.DataFrame:
+    """The largest values from 2016 on, measured by the wider of the 0.1 % quantiles of the item in that year, one of each company."""
+    rows = []
+    for name, x in described_items.items():
+        for cell in x["extremes"]:
+            year = int(cell["trade_date"][:4])
+            if year in YEARS and (ends := x["quantiles"].get(str(year)) or x["quantiles"].get(year)):
+                wide = max(abs(ends[0]), abs(ends[-1]))
+                rows.append((abs(cell["value"]) / wide if wide else 0.0, name, cell["symbol"], cell["trade_date"], cell["value"]))
+    f = pd.DataFrame(rows, columns=["times", "item", "symbol", "trade_date", "value"]).sort_values(["times", "item", "symbol"], ascending=[False, True, True])
+    return f.drop_duplicates("symbol").head(number).reset_index(drop=True)
+
+
+def gates(checks: dict, proof: dict, judgement: dict, read: pd.DataFrame) -> dict:
+    """``read``: item, symbol, trade_date, value, right (yes or no), cause."""
+    wanted = most_extreme(checks["C5"])
+    keys = ["item", "symbol", "trade_date"]
+    known = wanted.merge(read, on=keys, how="left", suffixes=("", "_read"))
+    looked_up = len(known) == len(wanted) and (known["value_read"].astype(float) - known["value"]).abs().le(1e-6 * known["value"].abs()).all() and known["right"].eq("yes").all() \
+        and known["cause"].fillna("").str.strip().ne("").all()
+    coverage = {name: {str(y): x["by_year"].get(str(y), x["by_year"].get(y, 0.0)) for y in YEARS} for name, x in checks["C4"].items()}
+    below = {name: {y: share for y, share in x.items() if share < LEAST_COVERED} for name, x in coverage.items()}
+    years = {y: {k: v[k] for k in ("passed", "figures", "read", "errors", "right")} for y, v in judgement["years"].items()}
+    found = {
+        "second program on random stock-days": {"passed": checks["C3"]["passed"] and checks["C3"]["pairs"] == PAIRS, "pairs": checks["C3"]["pairs"], "seed": checks["C3"]["seed"], "tolerance": TOLERANCE,
+                                                "items": checks["C3"]["items"], "disagreements": checks["C3"]["disagreements"]},
+        "twenty most extreme values read": {"passed": bool(looked_up) and len(wanted) == EXTREMES, "values": known[[*keys, "value", "times", "right", "cause"]].astype({"times": float}).to_dict("records")},
+        "coverage of the scoring universe by year": {"passed": len(coverage) == len(ci.ITEMS) and all(any(x.values()) for x in coverage.values()), "least": LEAST_COVERED, "by_year": coverage,
+                                                     "drop_out": {name: x for name, x in below.items() if x}},
+        "older reports by year": {"passed": judgement["status"] == "JUDGED" and any(v["passed"] for v in years.values()), "years": years, "left_out": [y for y, v in years.items() if not v["passed"]],
+                                  "shares_at_the_end_of_2011": judgement["shares_at_the_end_of_2011"]},
+        "same as daily_v4": checks["C1"],
+        "cut days": {"passed": proof["passed"] and checks["C2"]["passed"], "days": list(checks["C2"]["cuts"])}}
+    return {"passed": all(g["passed"] for g in found.values()), "table": {"file": "company_events.parquet", "sha256": checks["table_sha256"]}, "gates": found}
+
+
+def cmd_gates(args) -> None:
+    out, table = args.out / "gates.json", args.out / "company_events.parquet"
+    if out.exists():
+        raise SystemExit(f"refusing to overwrite {out}")
+    checks, proof = (json.loads((args.out / name).read_text(encoding="utf-8")) for name in ("checks.json", "proof.json"))
+    judged = args.data / list(OLDER)[2]
+    if checks["table_sha256"] != hash_file(table) or checks["inputs_sha256"] != inputs(args.data):
+        raise SystemExit("the checks are those of another table")
+    result = gates(checks, proof, json.loads(judged.read_text(encoding="utf-8")), pd.read_csv(EXTREMES_READ, dtype=str, keep_default_na=False))
+    result |= {**code_state(), "checks_sha256": hash_file(args.out / "checks.json"), "proof_sha256": hash_file(args.out / "proof.json"), "judgement_sha256": hash_file(judged)}
+    write_json(out, result)
+    print(json.dumps({name: g["passed"] for name, g in result["gates"].items()}, indent=1), result["passed"])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("build", "check"))
+    parser.add_argument("command", choices=("build", "check", "gates"))
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, default=DATA / ci.FOLDER)
     args = parser.parse_args()
-    {"build": cmd_build, "check": cmd_check}[args.command](args)
+    {"build": cmd_build, "check": cmd_check, "gates": cmd_gates}[args.command](args)
 
 
 if __name__ == "__main__":

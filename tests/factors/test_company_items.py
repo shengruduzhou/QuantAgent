@@ -13,6 +13,7 @@ import pytest
 
 from quantagent.backtest.quarantine import check_window
 from quantagent.factors import company_items as ci
+from scripts import u0_company_items as script
 from quantagent.factors import fields
 from quantagent.factors.company_fields import LAST_DAY
 
@@ -396,6 +397,70 @@ def test_nothing_before_a_day_depends_on_what_came_after_it(world):
         rows = daily.prices.symbols.get_indexer(then.prices.symbols)
         for name in ci.ITEMS:
             np.testing.assert_array_equal(daily.item(name)[rows, :len(then.prices.sessions)], then.item(name), err_msg=f"{name} {cut}")
+
+
+def _on(world, day: pd.Timestamp) -> ci.Prices:
+    *_, panel, shares, member, listed = world[2]
+    return _prices(panel[panel["trade_date"] <= day], shares[shares["available_at"] <= day], ci.members_known(member, day), listed)
+
+
+def test_the_proof_of_the_cut_days(world, tmp_path, monkeypatch):
+    """2018-06-08 lies between the end of one industry and the day the next became known, 2019-05-06 before a notice about the shares of December."""
+    daily, _, (reports, readings, panel, shares, *_) = world
+    monkeypatch.setattr(script, "DAYS", ("2018-06-08", "2019-05-06"))
+    frames = {"reports": reports, "readings": readings, "shares": shares, "splits": _splits(panel)}
+    found, rebuilt = script.truncated(daily, frames, lambda day: _on(world, day), ("2016-06-15", "2018-06-08", "2019-05-06"))
+    assert not any(c["differences"] for c in found["cuts"].values()) and len(rebuilt) == 20 and list(rebuilt)[2:] == list(ci.ITEMS)
+    at = daily.prices.sessions.get_loc(pd.Timestamp("2019-05-06"))
+    np.testing.assert_array_equal(rebuilt.iloc[10:]["bp"], daily.item("bp")[:, at])
+    rebuilt.to_parquet(tmp_path / script.REBUILT)
+
+    def proof(found: dict) -> dict:
+        script.write_proof(tmp_path, found, {"a": "1"}, {"b": "2"}, {"c": "3"})
+        return ci.json.loads((tmp_path / "proof.json").read_text())
+
+    cells = sum(10 * int((daily.prices.sessions <= day).sum()) for day in script.DAYS)
+    empty = {n for c in list(found["cuts"].values())[1:] for n, x in c["filled"].items() if not x}
+    for c in found["cuts"].values():
+        c["filled"] |= dict.fromkeys(empty, 1)                                                              # ten companies do not fill every item
+    out = proof(found)
+    assert out["passed"] and out["days"] == list(script.DAYS) and out["columns"] == {name: {"cells": cells} for name in ci.ITEMS}
+    assert out["values"] == {"file": script.REBUILT, "sha256": ci.hash_file(tmp_path / script.REBUILT)}
+    for spoil in (lambda c: c["filled"].update(bp=0), lambda c: c["cells_compared"].update(bp=cells - 1), lambda c: c["cells_compared"].pop("bp"), lambda c: c["differences"].update(bp=1)):
+        spoiled = {"cuts": {k: {n: dict(v) if isinstance(v, dict) else v for n, v in c.items()} for k, c in found["cuts"].items()}}
+        spoil(spoiled["cuts"]["2019-05-06"])
+        assert not proof(spoiled)["passed"]
+    # a table that knew the shares of December in December, and one that knew the end of an industry before the next was known
+    early = ci.Daily(ci.events(reports, readings, shares.assign(available_at=shares["effective_date"]), _splits(panel)), daily.prices)
+    assert set(script.truncated(early, frames, lambda day: _on(world, day), ("2019-05-06",))[0]["cuts"]["2019-05-06"]["differences"]) == {"sue", "sur"}
+    industry = daily.prices.industry.copy()
+    industry[daily.prices.symbols.get_loc("600007.SH"), daily.prices.sessions.get_indexer(pd.bdate_range("2018-06-01", "2018-06-19"))] = -1
+    ended = ci.Daily(daily.table, dataclasses.replace(daily.prices, industry=industry))
+    assert {"bp_ia", "industry_concentration"} <= set(script.truncated(ended, frames, lambda day: _on(world, day), ("2018-06-08",))[0]["cuts"]["2018-06-08"]["differences"])
+
+
+def test_the_gates_need_every_part():
+    names = list(ci.ITEMS)
+
+    def cell(symbol: str, value: float) -> dict:
+        return {"symbol": symbol, "trade_date": "2017-03-01", "value": value}
+
+    checks = {"table_sha256": "t", "C1": {"passed": True}, "C2": {"passed": True, "cuts": {"2016-08-31": {}}}, "C3": {"passed": True, "pairs": 400, "seed": 1, "items": {}, "disagreements": []},
+              "C4": {name: {"by_year": {str(y): 0.9 for y in range(2012, 2026)}} for name in names},
+              "C5": {name: {"quantiles": {"2017": [-1.0, 0, 0, 0, 2.0]}, "extremes": [cell(f"{n:06d}.SZ", -10.0 - n), {**cell("000099.SZ", 1e9), "trade_date": "2015-03-02"}, cell("000001.SZ", 5.0)]}
+                     for n, name in enumerate(names)}}
+    judged = {"status": "JUDGED", "shares_at_the_end_of_2011": {}, "years": {y: {"passed": y != "2010", "figures": 1, "read": 1, "errors": 0, "right": 1} for y in ("2009", "2010")}}
+    extremes = script.most_extreme(checks["C5"])
+    assert extremes["symbol"].tolist() == [f"{n:06d}.SZ" for n in range(len(names) - 1, len(names) - 21, -1)] and extremes["times"][0] == (10 + len(names) - 1) / 2
+    read = extremes.assign(right="yes", cause="a loss").drop(columns="times").astype({"value": str})
+    good = script.gates(checks, {"passed": True}, judged, read)
+    assert good["passed"] and good["gates"]["older reports by year"]["left_out"] == ["2010"] and good["gates"]["coverage of the scoring universe by year"]["drop_out"] == {}
+    low = {**checks, "C4": {**checks["C4"], "sue": {"by_year": {**checks["C4"]["sue"]["by_year"], "2016": 0.59}}}}
+    assert script.gates(low, {"passed": True}, judged, read)["gates"]["coverage of the scoring universe by year"]["drop_out"] == {"sue": {"2016": 0.59}}
+    for wrong in ((checks | {"C3": checks["C3"] | {"pairs": 399}}, {"passed": True}, judged, read), (checks, {"passed": False}, judged, read), (checks, {"passed": True}, judged | {"status": "READ AGAIN"}, read),
+                  (checks, {"passed": True}, judged, read.iloc[1:]), (checks, {"passed": True}, judged, read.assign(cause=" ")), (checks, {"passed": True}, judged, read.assign(value="3")),
+                  (checks, {"passed": True}, judged, read.assign(right="no")), (checks | {"C1": {"passed": False}}, {"passed": True}, judged, read)):
+        assert not script.gates(*wrong)["passed"]
 
 
 def test_the_universe_and_its_return_are_those_of_the_fields(world):

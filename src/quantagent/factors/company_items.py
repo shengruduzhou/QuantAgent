@@ -34,7 +34,7 @@ from quantagent.data.ashare.share_capital import shares_asof
 from quantagent.data.ashare.slow_characteristics import MAX_REPORT_AGE_DAYS, quarter_number
 from quantagent.data.manifest import hash_file
 from quantagent.factors.company_fields import ASSET_JUMP, FIRST_DAY, LAST_DAY, last_due
-from quantagent.factors.fields import PANELS, SEASONING, panel_rows
+from quantagent.factors.fields import DECISION, PANELS, SEASONING, panel_rows
 from quantagent.factors.formula import PURE
 
 FIGURES = ("revenue", "net_profit_parent", "operating_cash_flow", "total_assets", "equity_parent")
@@ -506,14 +506,23 @@ def read_splits(data: Path, last: pd.Timestamp = LAST_DAY) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
+def members_known(membership: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
+    """The memberships known at 22:00 of a day. That one of them ended is known when it did, or when the one after it is."""
+    known = membership["available_at"] <= day + DECISION
+    rows = membership[known]
+    following = rows["symbol"].map(membership[~known].groupby("symbol")["start_date"].min())
+    return rows.assign(end_date=rows["end_date"].where((rows["end_date"] <= day) & (following.isna() | (rows["end_date"] >= following))))
+
+
 def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
-    """The certified panels from 2012 to ``last``, a year at a time."""
+    """The certified panels from 2012 to ``last``, a year at a time, with the shares and the industries known at 22:00 of that day."""
     pit, last = data / "u0/pit", min(pd.Timestamp(last), LAST_DAY)
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date"]).drop_duplicates("symbol")
     days = pd.read_parquet(pit / "trading_calendar.parquet", columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
     parts = (panel_rows(data, str(max(FIRST_DAY, pd.Timestamp(year, 1, 1)).date()), str(min(last, pd.Timestamp(year, 12, 31)).date()), _PANEL)
              for year in range(FIRST_DAY.year, last.year + 1))
-    return prices(parts, pd.read_parquet(pit / "share_capital/share_capital.parquet"), pd.read_parquet(pit / "industry_sw/industry_sw.parquet"),
+    shares = pd.read_parquet(pit / "share_capital/share_capital.parquet", filters=[("available_at", "<=", last + DECISION)])
+    return prices(parts, shares, members_known(pd.read_parquet(pit / "industry_sw/industry_sw.parquet"), last),
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
 
 
@@ -548,4 +557,4 @@ def load(data: Path, symbols: pd.Index, sessions: pd.DatetimeIndex, items: Itera
     return out
 
 
-__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "STEPS", "UNITS", "events", "industries", "load", "prices", "read_prices", "read_splits"]
+__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "STEPS", "UNITS", "events", "industries", "load", "members_known", "prices", "read_prices", "read_splits"]
