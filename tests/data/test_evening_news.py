@@ -233,12 +233,13 @@ def test_a_day_with_few_items_or_the_items_of_another_day_does_not_pass(tmp_path
     assert news.build(tmp_path / "twice", tmp_path / "out", both, []) == 4 and verdicts(tmp_path / "out") == {"2016": ("FAIL", "FAIL")}
 
 
-def test_the_whole_programme_needs_no_text_and_a_page_has_the_title_of_its_list(tmp_path):
+@pytest.mark.parametrize("recording", [LOST, "<html><title>《新闻联播》 20160301 21:00_CCTV节目官网-CCTV-1_央视网(cctv.com)</title></html>"])
+def test_the_whole_programme_needs_no_text_and_a_page_has_the_title_of_its_list(tmp_path, recording):
     source, index = archive(), news.INDEX.format(DAY)
     source.pages[index] = served(source.pages[index].text.replace("[视频]国务院公布《决定》", "《新闻联播》 20160301 19:00", 1))
-    source.pages[f"https://{link('a')}"] = served(LOST)
+    source.pages[f"https://{link('a')}"] = served(recording)
     rows = rows_of(tmp_path / "raw", source)
-    assert rows["quality_status"].tolist() == ["PROGRAMME", *["OK"] * 5]
+    assert rows["quality_status"].tolist() == ["PROGRAMME", *["OK"] * 5] and pd.isna(rows.loc[0, "available_at"])
     assert news.build(tmp_path / "raw", tmp_path / "out", DAYS, []) == 0
     source.pages[f"https://{link('b')}"] = served(OLD.format(AT_SEVEN).replace("《决定》", "《办法》"))
     news.fetch(tmp_path / "other", DAYS, source)

@@ -107,10 +107,11 @@ def ask(client: HttpClient, day: pd.Timestamp) -> tuple[dict, str | None]:
     if not index.ok or not links:
         return {}, index.error or "no item in the list"
     items = []
-    for link in links:
+    for link, name in links.items():
         page = client.get(f"https://{link}", encoding="utf-8")
         whole = item(page.text) if page.ok and page.text.rstrip().endswith("</html>") else {"title": ""}
-        if not gone(page.status_code, page.text) and not (whole["title"] and pd.notna(whole["published_at"])):
+        # the page of the whole programme may print no time, and its row is no item
+        if not gone(page.status_code, page.text) and not (whole["title"] and (pd.notna(whole["published_at"]) or PROGRAMME.match(name))):
             return {}, f"{link}: {page.error or 'neither an item nor a page that is gone'}"
         items.append({"url": f"https://{link}", "status": page.status_code, "retrieved_at": page.retrieved_at, "html": page.text})
     if all(gone(one["status"], one["html"]) for one in items):
