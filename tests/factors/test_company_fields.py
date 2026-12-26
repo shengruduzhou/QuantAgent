@@ -232,6 +232,8 @@ def test_an_item_may_move_only_with_a_report_or_when_one_is_overdue():
     one = table["trade_date"].eq("2017-06-20")
     price = table.assign(earnings_yield_q=table["earnings_yield_q"].mask(one, table["earnings_yield_q"] * 1.001))
     assert G.gate_changes(price, reports, keys)["earnings_yield_q"]["violations"] == 4
+    back = table.assign(roe_q=table["roe_q"].mask(table["trade_date"].eq("2017-11-15"), 0.1))
+    assert G.gate_changes(back, reports, keys)["roe_q"]["violations"] == 4                # a value while the next report is overdue
     frozen = table.assign(**{name: 1.0 for name in ITEMS[1:]})
     assert not G.gate_changes(frozen, reports, keys)["passed"]                            # nothing moves at all
 
