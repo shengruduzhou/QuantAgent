@@ -194,9 +194,7 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 - 完成后把第 1、2、4 步的 sha256 与账本记录的哈希补入 EXPERIMENT_LEDGER 的 D-F10，状态改为“已应用”，并提交。
 - **撤回**：先按同一段的命令把备份放回 `market_panel.parquet`；把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）；
   再运行第 3、5、6 步。面板与当时相同、`$K` 又是整窗分数时，应逐位相同（2026-12-26 试算如此）。
-- **同一天的分数取决于哪些天一起打分**：打分程序只计算在所打分的日子里有日线的股票，连同它们此前 420 天；每日追加时只看新的一天，整窗重打分时看全窗。
-  2026-12-22 → 24 单独打分与现存的整窗分数相比：日内秩相关最低 0.99926，三个 sleeve 各自的前 10 名每天至多差 1 只。**建议（待统计审计确认，确认前不是规则）**：
-  首读之前（D-F9 第 ① 步）的最后一次打分用 `--rescore`，使全窗同一口径。
+- 首读第 ① 步之前最后一次打分，用按段截止的整窗重打分（见 EXPERIMENT_LEDGER“分数的股票范围”）；程序须先支持它，并有测试：删去 t 之后的全部日线，t 的分数不变。`state_before_second_source.py` 随后用同样的分段重做。
 - **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
   `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
 
