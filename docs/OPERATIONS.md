@@ -46,6 +46,9 @@
 
 收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行。
 
+一分钟行情 `scripts/u0_minute_bars.py capture --allow-network` 也没有 cron 行（项目所有者尚未决定）：腾讯只留最近五个交易日，隔一周不取就永久缺，所以每个周末须手工运行一次（约 90 分钟，每秒约一次请求）。
+建议的 cron 行：`0 10 * * 6 cd /home/shanhefu/QuantAgent && timeout -k 30 10800 AI_quant_venv/bin/python3 scripts/u0_minute_bars.py capture --allow-network >> runtime/data/u0/minute_1m/capture.log 2>&1`。
+
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
 
 ### 健康记录 / Health record（`runtime/paper/fresh_blind/health.json`，`fresh_health/1`）
