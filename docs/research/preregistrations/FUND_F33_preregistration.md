@@ -113,10 +113,10 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 
 | 项目 | 值 |
 |---|---|
-| 规则文件 `src/quantagent/research/fund_c33.py` sha256 | 待填 |
-| `src/quantagent/research/fund_forward.py` sha256 | 待填 |
-| `scripts/fund_forward.py` sha256 | 待填 |
-| 同一性证明 | 待填 |
+| 规则文件 `src/quantagent/research/fund_c33.py` sha256 | `f59cadcd8b22307e62e72df36c5e1cae8f2a5a9a7c9099142a7018db98237367` |
+| `src/quantagent/research/fund_forward.py` sha256 | `a0e73999004e72777276d7182f03b0c225bd1c6eb314cf51625a700c898cf32c` |
+| `scripts/fund_forward.py` sha256 | `730b6c594d20f018471f68a84d76c4aca64eff893ddfc1cb7582031f268acd78` |
+| 同一性证明 | PASS：最后 24 个信号日（2023-09-28 → 2025-08-28）两本书逐只相同，0 处不同；提交 `5fe49ea1`，账本 `proof:2`，record_hash `5d9c9b2492b2af2d05e73c4e2c686ae1d7ed630da1730187864a5feb07cabce5` |
 | 账本 | `runtime/paper/fund_forward/ledger.jsonl` |
 | 400 行读数的核对 | 抽取：账本 `check.draw:1`，seed 3，总体 81,882，表 `fwd_20261225` 的 `first_reported_values.parquet` sha256 `db8317b40fb53c042f7466f7805a346d41e2d1e8fb770c1b33267ab883b13766`；结果待填 |
 | 统计审计 / 代码审计 | 待填 |
