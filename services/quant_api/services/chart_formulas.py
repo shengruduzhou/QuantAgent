@@ -141,6 +141,7 @@ class ChartFormulas:
         return {
             "name": name, "symbol": symbol, "computable": True, "reason": None, "ownerTitle": formula.title,
             "ownerComments": comments, "about": _about(name, formula),
+            "estimate": name in ESTIMATES,
             "onPrice": formula.on_price, "lastDay": dates[-1], "dates": dates,
             # a named output that is not drawn still has its value on the day the reader points at
             "lines": [{"name": line.name, "values": _numbers(line.values), "color": line.color, "width": line.width,

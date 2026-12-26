@@ -214,7 +214,7 @@ class MarketDayService:
                                    **{name: _number(last[name]) for name in _PRICES if name != "close"}}}
         return {**(chart or {"symbol": symbol, "valuation": {}}), **newest, "bars": bars, "barsThrough": day,
                 "adjustment": history.adjustment, "factorsThrough": history.factors_through,
-                "priceNotes": list(history.notes), "sourcePath": history.source}
+                "priceNotes": list(history.notes), "exDates": list(history.ex_dates), "sourcePath": history.source}
 
     @staticmethod
     def _after(chart: dict[str, Any] | None, symbol: str, closing: _Day) -> dict[str, Any]:

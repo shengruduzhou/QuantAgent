@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 from quantagent.data.ashare import notice_distributions
@@ -54,6 +55,8 @@ class History:
     #: The previous close of the last bar as the exchange counts it, after an ex-date too.
     previous: float | None
     source: str
+    #: Days on which the price was restated or a distribution was announced, with the announced amounts where known.
+    ex_dates: tuple[dict, ...] = ()
 
 
 class StockHistories:
@@ -137,7 +140,7 @@ class StockHistories:
         if previous is None and len(bars) > 1:
             previous = float(bars["close"].iloc[-2])  # on the scale of the last bar: what an ex-date left of the close before
         return History(symbol, raw, bars.reset_index(drop=True), factors, "none" if factors is None else "forward", through,
-                       tuple(notes), previous, f"runtime/{path.relative_to(self.root).as_posix()}")
+                       tuple(notes), previous, f"runtime/{path.relative_to(self.root).as_posix()}", self._ex_dates(symbol, bars))
 
     def _extended(self, symbol: str, rows: pd.DataFrame, end: str, days: list[str]) -> tuple[pd.DataFrame, dict[str, float], list[str]]:
         """The panel's rows and after them a snapshot a session; where both have a day, they must agree to the cent.
@@ -236,6 +239,24 @@ class StockHistories:
             factors = pd.DataFrame({"symbol": symbol, "effective_date": days,
                                     "hfq_factor": [level(day) * math.prod(step for since, step in added if since <= day) for day in days]})
         return factors, notes
+
+    def _ex_dates(self, symbol: str, bars: pd.DataFrame) -> tuple[dict, ...]:
+        """The first bar on or after each announced distribution, with its amounts per share, and every other bar at
+        which the adjustment factor steps (amounts unknown)."""
+        days = bars["trade_date"].reset_index(drop=True)
+        factor = bars["adjust_factor"].reset_index(drop=True)
+        found = {int(at): None for at in np.flatnonzero((factor / factor.shift() - 1).abs().gt(1e-9))}
+        for path, _ in complete_tables(self.root, "corporate_actions")[-1:]:  # the newest
+            table = self._once(path, pd.read_parquet)
+            mine = table[(table["symbol"] == symbol) & table["ex_date"].gt(days.iloc[0]) & table["ex_date"].le(days.iloc[-1])]
+            amounts = mine[["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]].fillna(0.0)
+            for ex, (cash, bonus, transfer) in zip(mine["ex_date"], amounts.itertuples(index=False)):
+                if cash > 0 or bonus > 0 or transfer > 0:
+                    at = int(days.searchsorted(ex))
+                    before = found.get(at) or (0.0, 0.0, 0.0)
+                    found[at] = (before[0] + float(cash), before[1] + float(bonus), before[2] + float(transfer))
+        return tuple({"date": days.iloc[at].date().isoformat(), **dict(zip(("cash", "bonus", "transfer"), amount or (None, None, None)))}
+                     for at, amount in sorted(found.items()))
 
     def _doubts(self, symbol: str, rows: pd.DataFrame, factors: pd.DataFrame) -> list[str]:
         """Announced distributions the factors have no step for, and ex-days whose step is known to be off."""

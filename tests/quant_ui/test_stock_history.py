@@ -288,3 +288,12 @@ def test_a_delisted_stock_is_marked_with_its_last_day_and_names_lose_their_paddi
                    "delisting_date": "2026-12-25"}]).to_parquet(master, index=False)
     stock = _market_day(client, runtime, ["2026-12-24", "2026-12-28"])
     assert stock["name"] == "五粮液 A" and stock["trading"]["state"] == "delisted" and stock["trading"]["lastDay"] == "2026-12-24"
+
+
+def test_ex_dates_carry_the_announced_amounts_and_unannounced_steps_stand_alone(runtime):
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)  # the price halves on 23 December
+    assert _of(runtime).ex_dates == ({"date": "2026-12-23", "cash": None, "bonus": None, "transfer": None},)
+    _actions(runtime, [("2026-12-22", 0.5, 0.0), ("2026-12-23", 0.0, 1.0)])
+    assert _of(runtime).ex_dates == ({"date": "2026-12-22", "cash": 0.5, "bonus": 0.0, "transfer": 0.0},
+                                     {"date": "2026-12-23", "cash": 0.0, "bonus": 1.0, "transfer": 0.0})
