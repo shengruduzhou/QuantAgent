@@ -143,14 +143,20 @@ def cmd_codes(args) -> None:
 def cmd_categories(args) -> None:
     profile = json.loads((args.root / args.tag / "code_profile.json").read_text())
     doc = json.loads(args.names.read_text())
-    out = ni.catalogue(profile, doc, ni.site_category_codes(args.site_answers))
+    answers = ni.stored_answers(args.site_answers)
+    titles = args.root / args.tag / "stored_answers.parquet"
+    if not titles.exists():
+        answers.to_parquet(titles, index=False)
+    stored = ni.code_profile(titles, per_year=600)
+    stored = json.loads(json.dumps(stored))
+    out = ni.catalogue(profile, doc, ni.site_category_codes(answers), stored)
     out["measured_from"] = {"tag": args.tag,
                             "table_sha256": ni.file_sha256(args.root / args.tag / "notices.parquet")}
     args.names.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
     large = [e for e in out["codes"].values() if e.get("rows", 0) >= ni.CODE_NAMED_FROM]
     print(f"{args.names} codes={len(out['codes'])} on_{ni.CODE_NAMED_FROM}_or_more={len(large)} "
           f"unnamed={sum(not e['name'] for e in large)} "
-          f"read_in_3_years={sum(len(e['title_years']) >= 3 for e in large)}")
+          f"titles_of_3_years={sum(max(len(e['title_years']), len(e.get('stored_title_years', []))) >= 3 for e in large)}")
 
 
 def main(argv=None) -> int:

@@ -19,11 +19,40 @@
   "0131": "articles and internal rules",
   "0139": "corporate bonds"
  },
+ "measured_from": {
+  "tag": "trial_1",
+  "table_sha256": "b725650a89149d9536e087b70e9c69284e0179d3c4fdbf63ffdbec61a11c4bcd"
+ },
  "codes": {
+  "0101": {
+   "name": "older Shanghai code on periodic reports",
+   "confidence": "low",
+   "parent": "0101",
+   "stored_title_years": [
+    2008
+   ],
+   "stored_lowest_year_similarity": null
+  },
+  "010105": {
+   "name": "older Shanghai code on periodic reports",
+   "confidence": "low",
+   "parent": "0101",
+   "rows": 1,
+   "rows_by_year": {
+    "2012": 1
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2008,
+    2009
+   ],
+   "stored_lowest_year_similarity": 0.799
+  },
   "01010501": {
    "name": "company document: articles, meeting materials, internal rules",
    "confidence": "medium",
-   "parent": "0101",
+   "parent": "010105",
    "rows": 3595,
    "rows_by_year": {
     "2012": 987,
@@ -39,12 +68,35 @@
     "q1": 0.279,
     "q3": 0.438,
     "semiannual": 0.251
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.471
   },
   "01010503": {
    "name": "announcement of the listed company itself",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010105",
    "rows": 39253,
    "rows_by_year": {
     "2012": 4892,
@@ -62,12 +114,35 @@
     "q1": 0.716,
     "q3": 0.645,
     "semiannual": 0.749
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.671
   },
   "01010505": {
    "name": "announcement of the supervisory board",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010105",
    "rows": 2553,
    "rows_by_year": {
     "2012": 305,
@@ -77,7 +152,16 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.997
+   "lowest_year_similarity": 0.997,
+   "stored_title_years": [
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.894
   },
   "01010701": {
    "name": "document of a sponsor or other intermediary, including offering documents",
@@ -92,12 +176,35 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.637
+   "lowest_year_similarity": 0.637,
+   "stored_title_years": [
+    2016,
+    2017,
+    2020,
+    2021,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.39
+  },
+  "010109": {
+   "name": "periodic report filed as an intermediary's document",
+   "confidence": "low",
+   "parent": "0101",
+   "rows": 13,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 12
+   },
+   "title_years": [],
+   "lowest_year_similarity": null
   },
   "01010901": {
    "name": "legal opinion of a law firm",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010109",
    "rows": 2683,
    "rows_by_year": {
     "2012": 440,
@@ -112,7 +219,7 @@
   "01010903": {
    "name": "audit and assurance report",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010109",
    "rows": 924,
    "rows_by_year": {
     "2012": 137,
@@ -127,7 +234,7 @@
   "01010905": {
    "name": "independent financial adviser report, mostly on equity incentives",
    "confidence": "medium",
-   "parent": "0101",
+   "parent": "010109",
    "rows": 32,
    "rows_by_year": {
     "2012": 1,
@@ -139,7 +246,7 @@
   "01010907": {
    "name": "credit rating report",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010109",
    "rows": 92,
    "rows_by_year": {
     "2012": 2,
@@ -151,7 +258,7 @@
   "01010909": {
    "name": "asset valuation report",
    "confidence": "high",
-   "parent": "0101",
+   "parent": "010109",
    "rows": 389,
    "rows_by_year": {
     "2012": 133,
@@ -241,7 +348,30 @@
     "q1": 0.624,
     "q3": 0.629,
     "semiannual": 0.566
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.915
   },
   "010113": {
    "name": "Shanghai listing (marker on Shanghai notices, not a subject)",
@@ -264,7 +394,30 @@
     "q1": 0.323,
     "q3": 0.314,
     "semiannual": 0.369
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.87
   },
   "010114": {
    "name": "Shenzhen main board, earlier also the SME board (marker)",
@@ -287,7 +440,25 @@
     "q1": 0.2,
     "q3": 0.209,
     "semiannual": 0.135
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.583
   },
   "010115": {
    "name": "ChiNext (marker)",
@@ -310,7 +481,57 @@
     "q1": 0.153,
     "q3": 0.164,
     "semiannual": 0.19
-   }
+   },
+   "stored_title_years": [
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.793
+  },
+  "010123": {
+   "name": "periodic report, as a kind of document (2019 on)",
+   "confidence": "medium",
+   "parent": "0101",
+   "stored_title_years": [
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.645
+  },
+  "010129": {
+   "name": "periodic report, as a kind of document (2021 on)",
+   "confidence": "medium",
+   "parent": "0101",
+   "stored_title_years": [
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.272
   },
   "01020303": {
    "name": "IPO: prospectus or letter of intent",
@@ -375,13 +596,31 @@
    ],
    "lowest_year_similarity": 0.892
   },
+  "0103": {
+   "name": "older Shanghai code on periodic reports",
+   "confidence": "low",
+   "parent": "0103",
+   "stored_title_years": [
+    2008
+   ],
+   "stored_lowest_year_similarity": null
+  },
   "010301": {
    "name": "annual report or its summary",
    "confidence": "high",
    "parent": "0103",
    "site_categories": {
     "annual": 0.39
-   }
+   },
+   "stored_title_years": [
+    2008,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.986
   },
   "01030101": {
    "name": "annual report, full text",
@@ -396,7 +635,25 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "annual": 0.282
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.983
   },
   "01030110": {
    "name": "annual report, summary",
@@ -411,7 +668,100 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "annual": 0.281
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.99
+  },
+  "01030120": {
+   "name": "annual report in English",
+   "confidence": "high",
+   "parent": "010301",
+   "rows": 3,
+   "rows_by_year": {
+    "2019": 3
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.978
+  },
+  "01030130": {
+   "name": "annual report, supplemented or updated",
+   "confidence": "medium",
+   "parent": "010301",
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014
+   ],
+   "stored_lowest_year_similarity": 0.59
+  },
+  "01030140": {
+   "name": "annual report, revised version",
+   "confidence": "high",
+   "parent": "010301",
+   "rows": 16,
+   "rows_by_year": {
+    "2012": 2,
+    "2019": 14
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.463
   },
   "010303": {
    "name": "half-year report or its summary",
@@ -419,7 +769,15 @@
    "parent": "0103",
    "site_categories": {
     "semiannual": 0.387
-   }
+   },
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.999
   },
   "01030301": {
    "name": "half-year report, full text",
@@ -427,7 +785,25 @@
    "parent": "010303",
    "site_categories": {
     "semiannual": 0.293
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.984
   },
   "01030310": {
    "name": "half-year report, summary",
@@ -435,7 +811,78 @@
    "parent": "010303",
    "site_categories": {
     "semiannual": 0.292
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.99
+  },
+  "01030320": {
+   "name": "half-year report in English",
+   "confidence": "high",
+   "parent": "010303",
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.948
+  },
+  "01030340": {
+   "name": "half-year report, revised version",
+   "confidence": "high",
+   "parent": "010303",
+   "rows": 7,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 6
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.735
   },
   "010305": {
    "name": "first-quarter report",
@@ -443,7 +890,15 @@
    "parent": "0103",
    "site_categories": {
     "q1": 0.306
-   }
+   },
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.999
   },
   "01030501": {
    "name": "first-quarter report, full text",
@@ -451,7 +906,25 @@
    "parent": "010305",
    "site_categories": {
     "q1": 0.457
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.811
   },
   "01030510": {
    "name": "first-quarter report, body or summary",
@@ -459,7 +932,67 @@
    "parent": "010305",
    "site_categories": {
     "q1": 0.211
-   }
+   },
+   "stored_title_years": [
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.971
+  },
+  "01030520": {
+   "name": "first-quarter report in English",
+   "confidence": "high",
+   "parent": "010305",
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.591
+  },
+  "01030540": {
+   "name": "first-quarter report, revised version",
+   "confidence": "high",
+   "parent": "010305",
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.337
   },
   "010307": {
    "name": "third-quarter report",
@@ -467,7 +1000,15 @@
    "parent": "0103",
    "site_categories": {
     "q3": 0.313
-   }
+   },
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.997
   },
   "01030701": {
    "name": "third-quarter report, full text",
@@ -475,7 +1016,25 @@
    "parent": "010307",
    "site_categories": {
     "q3": 0.478
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.794
   },
   "01030710": {
    "name": "third-quarter report, body or summary",
@@ -483,7 +1042,72 @@
    "parent": "010307",
    "site_categories": {
     "q3": 0.184
-   }
+   },
+   "stored_title_years": [
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020
+   ],
+   "stored_lowest_year_similarity": 0.991
+  },
+  "01030720": {
+   "name": "third-quarter report in English",
+   "confidence": "high",
+   "parent": "010307",
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.648
+  },
+  "01030740": {
+   "name": "third-quarter report, revised version",
+   "confidence": "high",
+   "parent": "010307",
+   "rows": 11,
+   "rows_by_year": {
+    "2019": 11
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2007,
+    2008,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.365
   },
   "0107": {
    "name": "private placement: other documents",
@@ -704,10 +1328,29 @@
    ],
    "lowest_year_similarity": null
   },
+  "011501": {
+   "name": "change of shareholding (newer, shorter code)",
+   "confidence": "medium",
+   "parent": "0115",
+   "rows": 3,
+   "rows_by_year": {
+    "2019": 3
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.799
+  },
   "01150101": {
    "name": "shareholder increases or reduces the holding",
    "confidence": "high",
-   "parent": "0115",
+   "parent": "011501",
    "rows": 1310,
    "rows_by_year": {
     "2012": 26,
@@ -722,7 +1365,7 @@
   "01150110": {
    "name": "shareholding change report",
    "confidence": "high",
-   "parent": "0115",
+   "parent": "011501",
    "rows": 386,
    "rows_by_year": {
     "2012": 40,
@@ -737,7 +1380,7 @@
   "01150140": {
    "name": "holding change of a large shareholder (5 % threshold)",
    "confidence": "medium",
-   "parent": "0115",
+   "parent": "011501",
    "rows": 84,
    "rows_by_year": {
     "2012": 44,
@@ -749,7 +1392,7 @@
   "01150199": {
    "name": "other changes of shareholding or control",
    "confidence": "medium",
-   "parent": "0115",
+   "parent": "011501",
    "rows": 176,
    "rows_by_year": {
     "2012": 17,
@@ -873,10 +1516,28 @@
    ],
    "lowest_year_similarity": 0.469
   },
+  "011705": {
+   "name": "investment (newer, shorter code)",
+   "confidence": "medium",
+   "parent": "0117",
+   "rows": 1,
+   "rows_by_year": {
+    "2019": 1
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025
+   ],
+   "stored_lowest_year_similarity": 0.845
+  },
   "01170501": {
    "name": "planned investment",
    "confidence": "low",
-   "parent": "0117",
+   "parent": "011705",
    "rows": 25,
    "rows_by_year": {
     "2012": 15,
@@ -888,7 +1549,7 @@
   "01170510": {
    "name": "investment outside, new subsidiaries and funds",
    "confidence": "high",
-   "parent": "0117",
+   "parent": "011705",
    "rows": 909,
    "rows_by_year": {
     "2012": 221,
@@ -903,7 +1564,7 @@
   "01170520": {
    "name": "subsidiaries' business and use of own funds",
    "confidence": "low",
-   "parent": "0117",
+   "parent": "011705",
    "rows": 2595,
    "rows_by_year": {
     "2012": 315,
@@ -913,12 +1574,22 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.283
+   "lowest_year_similarity": 0.283,
+   "stored_title_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.839
   },
   "01170530": {
    "name": "entrusted wealth management",
    "confidence": "high",
-   "parent": "0117",
+   "parent": "011705",
    "rows": 100,
    "rows_by_year": {
     "2012": 1,
@@ -1018,24 +1689,66 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.439
+   "lowest_year_similarity": 0.439,
+   "stored_title_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.921
+  },
+  "011901": {
+   "name": "notice of a shareholders' meeting (newer, shorter code)",
+   "confidence": "medium",
+   "parent": "0119",
+   "rows": 4,
+   "rows_by_year": {
+    "2019": 4
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.709
   },
   "01190101": {
    "name": "notice of the annual general meeting",
    "confidence": "high",
-   "parent": "0119",
+   "parent": "011901",
    "rows": 92,
    "rows_by_year": {
     "2012": 15,
     "2019": 77
    },
    "title_years": [],
-   "lowest_year_similarity": null
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.984
   },
   "01190110": {
    "name": "notice of an extraordinary shareholders' meeting",
    "confidence": "high",
-   "parent": "0119",
+   "parent": "011901",
    "rows": 1972,
    "rows_by_year": {
     "2012": 429,
@@ -1045,7 +1758,18 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.998
+   "lowest_year_similarity": 0.998,
+   "stored_title_years": [
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.959
   },
   "01190301": {
    "name": "proposals added to a shareholders' meeting",
@@ -1190,7 +1914,20 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "guidance": 0.267
-   }
+   },
+   "stored_title_years": [
+    2012,
+    2013,
+    2017,
+    2019,
+    2020,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.875
   },
   "01211101": {
    "name": "earnings preview: profit expected or back to profit",
@@ -1208,7 +1945,26 @@
    "lowest_year_similarity": 0.992,
    "site_categories": {
     "guidance": 0.066
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.843
   },
   "01211110": {
    "name": "earnings preview: loss expected",
@@ -1226,7 +1982,26 @@
    "lowest_year_similarity": 0.887,
    "site_categories": {
     "guidance": 0.114
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.796
   },
   "01211120": {
    "name": "earnings preview: increase expected",
@@ -1244,7 +2019,26 @@
    "lowest_year_similarity": 0.997,
    "site_categories": {
     "guidance": 0.246
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.737
   },
   "01211130": {
    "name": "earnings preview: decrease expected or revised preview",
@@ -1262,7 +2056,45 @@
    "lowest_year_similarity": 0.942,
    "site_categories": {
     "guidance": 0.109
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.823
+  },
+  "01211150": {
+   "name": "revised earnings preview",
+   "confidence": "high",
+   "parent": "012111",
+   "rows": 6,
+   "rows_by_year": {
+    "2012": 6
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2014,
+    2015
+   ],
+   "stored_lowest_year_similarity": 0.787
   },
   "01211160": {
    "name": "earnings flash results",
@@ -1280,7 +2112,26 @@
    "lowest_year_similarity": 0.997,
    "site_categories": {
     "guidance": 0.195
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.884
   },
   "01230101": {
    "name": "amendment of the articles of association",
@@ -1785,7 +2636,14 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.282
+   "lowest_year_similarity": 0.282,
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.898
   },
   "012327": {
    "name": "contract, tender won, cooperation agreement",
@@ -1802,10 +2660,30 @@
    ],
    "lowest_year_similarity": 0.636
   },
+  "012399": {
+   "name": "restated figures after a change of policy, an error or a merger (newer code)",
+   "confidence": "medium",
+   "parent": "0123",
+   "rows": 3,
+   "rows_by_year": {
+    "2012": 1,
+    "2019": 2
+   },
+   "title_years": [],
+   "lowest_year_similarity": null,
+   "stored_title_years": [
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.633
+  },
   "01239901": {
    "name": "resolutions of the board of directors",
    "confidence": "high",
-   "parent": "0123",
+   "parent": "012399",
    "rows": 3384,
    "rows_by_year": {
     "2012": 70,
@@ -1815,12 +2693,19 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.995
+   "lowest_year_similarity": 0.995,
+   "stored_title_years": [
+    2017,
+    2018,
+    2022,
+    2023
+   ],
+   "stored_lowest_year_similarity": 0.87
   },
   "01239910": {
    "name": "resolutions of the supervisory board",
    "confidence": "high",
-   "parent": "0123",
+   "parent": "012399",
    "rows": 1847,
    "rows_by_year": {
     "2012": 26,
@@ -1835,7 +2720,7 @@
   "01239999": {
    "name": "other matters",
    "confidence": "high",
-   "parent": "0123",
+   "parent": "012399",
    "rows": 4677,
    "rows_by_year": {
     "2012": 358,
@@ -1847,18 +2732,50 @@
    ],
    "lowest_year_similarity": 0.576
   },
+  "012701": {
+   "name": "correction or supplement of a periodic report",
+   "confidence": "high",
+   "parent": "0127",
+   "stored_title_years": [
+    2017,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.531
+  },
   "01270101": {
    "name": "correction of an earlier notice, older scheme",
    "confidence": "low",
-   "parent": "0127",
+   "parent": "012701",
    "site_categories": {
     "correction": 0.057
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.857
   },
   "01270110": {
    "name": "revised version of a report or notice",
    "confidence": "low",
-   "parent": "0127",
+   "parent": "012701",
    "rows": 13,
    "rows_by_year": {
     "2012": 3,
@@ -1868,7 +2785,25 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "correction": 0.161
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021
+   ],
+   "stored_lowest_year_similarity": 0.558
   },
   "012703": {
    "name": "correction or supplement",
@@ -1882,7 +2817,18 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "correction": 0.173
-   }
+   },
+   "stored_title_years": [
+    2016,
+    2017,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.615
   },
   "01270301": {
    "name": "supplement to an earlier notice",
@@ -1897,7 +2843,26 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "correction": 0.268
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.784
   },
   "01270310": {
    "name": "correction of an earlier notice",
@@ -1912,7 +2877,26 @@
    "lowest_year_similarity": null,
    "site_categories": {
     "correction": 0.33
-   }
+   },
+   "stored_title_years": [
+    2007,
+    2008,
+    2009,
+    2010,
+    2011,
+    2012,
+    2013,
+    2014,
+    2015,
+    2016,
+    2017,
+    2018,
+    2019,
+    2020,
+    2021,
+    2022
+   ],
+   "stored_lowest_year_similarity": 0.923
   },
   "0129": {
    "name": "opinion or report of an intermediary, various",
@@ -1927,7 +2911,15 @@
     2012,
     2019
    ],
-   "lowest_year_similarity": 0.579
+   "lowest_year_similarity": 0.579,
+   "stored_title_years": [
+    2021,
+    2023,
+    2024,
+    2025,
+    2026
+   ],
+   "stored_lowest_year_similarity": 0.594
   },
   "012901": {
    "name": "independent financial adviser report",
@@ -2166,9 +3158,5 @@
    ],
    "lowest_year_similarity": null
   }
- },
- "measured_from": {
-  "tag": "trial_1",
-  "table_sha256": "b725650a89149d9536e087b70e9c69284e0179d3c4fdbf63ffdbec61a11c4bcd"
  }
 }

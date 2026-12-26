@@ -541,25 +541,36 @@ def year_similarity(titles: dict, *, at_least: int = 20) -> float | None:
     return round(lowest, 3)
 
 
-def site_category_codes(folder: Path) -> dict[str, dict[str, float]]:
-    """code -> {the site's own category: share of its stored answers that carry the code}."""
-    rows: dict[str, dict] = {}
+def stored_answers(folder: Path) -> pd.DataFrame:
+    """The stored answers of the site's own categories (periodic reports, previews, corrections), 2007 on.
+
+    One row per notice with ``site_category``; title searches (``kw*``) are not categories.
+    """
+    rows = {}
     for path in sorted(folder.glob("*.json.gz")):
         kind = path.name.split("_")[0]
-        if kind.startswith("kw"):                 # title searches, not a category
+        if kind.startswith("kw"):
             continue
         for row in json.loads(gzip.decompress(path.read_bytes()))["announcements"]:
-            rows.setdefault(kind, {})[row["announcementId"]] = row.get("announcementType") or ""
+            day = dt.datetime.fromtimestamp(row["announcementTime"] / 1000, dt.timezone(dt.timedelta(hours=8)))
+            rows[(kind, str(row["announcementId"]))] = (
+                kind, row.get("announcementType") or "", clean_title(row["announcementTitle"]), row.get("secName"),
+                pd.Timestamp(day.date()))
+    return pd.DataFrame(list(rows.values()), columns=["site_category", "category_codes", "title", "name", "dated"])
+
+
+def site_category_codes(answers: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """code -> {the site's own category: share of its stored answers that carry the code}."""
     out: dict[str, dict[str, float]] = {}
-    for kind, found in rows.items():
-        counts = Counter(code for types in found.values() for code in set(types.split("||")) if code)
+    for kind, group in answers.groupby("site_category"):
+        counts = Counter(code for types in group["category_codes"] for code in set(types.split("||")) if code)
         for code, n in counts.items():
-            if n / len(found) >= 0.05:
-                out.setdefault(code, {})[kind] = round(n / len(found), 3)
+            if n / len(group) >= 0.05:
+                out.setdefault(code, {})[kind] = round(n / len(group), 3)
     return out
 
 
-def catalogue(profile: dict, doc: dict, site: dict) -> dict:
+def catalogue(profile: dict, doc: dict, site: dict, stored: dict | None = None) -> dict:
     """The names file: the hand-read names, with what the table says about each code beside them."""
     named = doc["codes"]
     every = set(named) | {c for c, e in profile.items() if e["rows"] >= CODE_NAMED_FROM}
@@ -577,5 +588,8 @@ def catalogue(profile: dict, doc: dict, site: dict) -> dict:
             entry["lowest_year_similarity"] = year_similarity(seen.get("titles", {}))
         if code in site:
             entry["site_categories"] = site[code]
+        if (old := (stored or {}).get(code)) and old.get("titles"):
+            entry["stored_title_years"] = sorted(int(y) for y, t in old["titles"].items() if t["sampled"] >= 20)
+            entry["stored_lowest_year_similarity"] = year_similarity(old["titles"])
         codes[code] = entry
     return {**{k: v for k, v in doc.items() if k != "codes"}, "codes": codes}
