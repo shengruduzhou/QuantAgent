@@ -1,6 +1,6 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/company_events.parquet, from exactly the inputs of ``daily_v4``
+  build   <data>/u0/fundamentals/company_items_v1/r2/company_events.parquet, from exactly the inputs of ``daily_v4``
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
@@ -93,7 +93,7 @@ def same_as_daily(daily: ci.Daily, data: Path) -> dict:
     return {"passed": good, "items": out}
 
 
-def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, cuts=CUTS) -> dict:
+def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame, cuts=CUTS) -> dict:
     """C2: built from what was published by a day, every value up to it is the same."""
     out = {}
     for cut in cuts:
@@ -102,7 +102,8 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
         total = ci.shares_asof(known, part.sessions, part.symbols, "total_shares").T
         listed = [ci.shares_asof(s, part.sessions, part.symbols, "listed_a_shares").T for s in (known, shares)]
         with np.errstate(divide="ignore", invalid="ignore"):
-            part = ci.Prices(part.symbols, part.sessions, part.close, part.factor, part.turnover * (listed[1] / listed[0]), total, part.traded, part.universe)
+            part = ci.Prices(part.symbols, part.sessions, part.close, part.factor, part.turnover * (listed[1] / listed[0]), total, part.traded, part.universe, part.split,
+                             ci.industry_codes(membership[membership["available_at"] <= cut], part.sessions, part.symbols)[0].T)
         same_shares = np.array_equal(*listed, equal_nan=True)
         then = ci.Daily(ci.events(**{k: f[f["ann_date"] <= cut] for k, f in frames.items()}), part)
         n, cells, unequal = len(part.sessions), {}, {}
@@ -117,9 +118,9 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
     return {"passed": bool(out) and good, "cuts": out}
 
 
-def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame) -> dict:
+def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame) -> dict:
     """C3: 400 random (company, day) pairs of the universe from 2015 on, every item, by the program in tests/factors/test_company_items.py."""
-    from tests.factors.test_company_items import Company, plain
+    from tests.factors.test_company_items import Company, industry_on, plain, with_industry
 
     p, rng = daily.prices, np.random.default_rng(SEED)
     late = p.sessions.searchsorted(pd.Timestamp("2015-01-01"))
@@ -127,15 +128,20 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
     pick = rng.choice(len(row), PAIRS, replace=False)
     row, column = row[pick], column[pick] + late
     ours = {name: daily.item(name)[row, column] for name in ci.ITEMS}
-    companies, theirs = {}, []
-    of = {k: dict(tuple(f[f["symbol"].isin(p.symbols[row])].groupby("symbol"))) for k, f in (("reports", frames["reports"]), ("readings", frames["readings"]), ("shares", shares))}
-    returns = _universe_returns(p)
+    companies, theirs, returns, sessions = {}, [], _universe_returns(p), list(p.sessions)
+    of = [dict(tuple(f.groupby("symbol"))) for f in (*(frames[k] for k in ("reports", "readings")), shares, membership)]
+
+    def company(i: int) -> Company:
+        if i not in companies:
+            symbol = p.symbols[i]
+            companies[i] = Company(*(f.get(symbol) for f in of[:3]), sessions, p.close[i], p.factor[i], p.turnover[i], p.traded[i], returns, p.split[i], of[3].get(symbol))
+        return companies[i]
+
     for i, j in zip(row, column):
-        symbol = p.symbols[i]
-        if symbol not in companies:
-            companies[symbol] = Company(*(of[k].get(symbol) for k in ("reports", "readings", "shares")), list(p.sessions), p.close[i], p.factor[i],
-                                        p.turnover[i], p.traded[i], returns)
-        theirs.append(plain(companies[symbol], p.sessions[j]))
+        day = sessions[j]
+        own, code = plain(company(i), day), industry_on(company(i), day)
+        peers = [plain(company(n), day) for n in np.nonzero(p.universe[:, j])[0] if code is not None and industry_on(company(n), day) == code]
+        theirs.append(with_industry(own, peers))
     out, worst = {}, []
     for name in ci.ITEMS:
         a, b = ours[name].astype(float), np.array([x[name] for x in theirs], dtype=float)
@@ -198,13 +204,13 @@ def cmd_check(args) -> None:
         raise SystemExit(f"refusing to overwrite {out}")
     before, code, started = inputs(args.data), code_state(), perf_counter()
     path = args.out / "company_events.parquet"
-    table, frames, shares = pd.read_parquet(path), accounts(args.data), pd.read_parquet(args.data / ci.READ_AGAIN[0])
+    table, frames, shares, membership = pd.read_parquet(path), accounts(args.data), *(pd.read_parquet(args.data / n) for n in ci.READ_AGAIN[:2])
     pd.testing.assert_frame_equal(ci.events(**frames), table)                          # the file is what the program makes of the inputs
     daily = ci.Daily(table, ci.read_prices(args.data))
     seconds = perf_counter() - started
     result = {"table_sha256": hash_file(path), "inputs_sha256": before, **code, "quantiles": QUANTILES}
-    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, shares)),
-                       ("C3", lambda: against_the_plain_program(daily, frames, shares))):
+    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, shares, membership)),
+                       ("C3", lambda: against_the_plain_program(daily, frames, shares, membership))):
         result[name] = gate()
         print(name, result[name]["passed"], round(perf_counter() - started), "s", flush=True)
     result["C4"], result["C5"] = described(daily, frames["readings"])
