@@ -333,3 +333,24 @@ def test_an_amount_of_shares_written_apart_is_not_a_count():
 def test_a_wrapped_table_of_preferred_holders_is_not_read():
     values = " 12 本年度报告披露日 13 报告期末 0 年度报告披露日 0 股东总数"
     assert read("报告期末优先股股" + values).holders is None
+
+
+@pytest.mark.parametrize("text", [
+    "股东总数 1,000 户,H股 151,055万股",                                        # an amount of shares
+    "股东总数 1,000 户,H股 1,510.55万股",
+    "股东总数 1,000 户。年度报告披露日前一个月末 H股 35 户",                        # a later date's count
+    "报告期末股东总数 1,000 户。年度报告披露日前一个月末,公司另有H股股东35户。",
+    "股东总数 1,000 户,披露日前一个月末 A股股东 1,000 户,H股股东 35 户",
+    "股东总数 1,000 户 境外优先股股东总数 H股 12",                                 # preferred holders
+])
+def test_a_later_or_preferred_count_or_an_amount_is_not_a_second_class(text):
+    assert second_classes(text, 1000) is None
+
+
+@pytest.mark.parametrize("text, other", [
+    ("A股股东 1,000 户,合计 100,033户H股股东33户", {"H": 33}),                     # not the total as H
+    ("股东总数 1,000(A股);20(B股);30(H股)", {"B": 20, "H": 30}),
+    ("A股股东 1,000 户,B股股东 20 户,H股股东 30 户", {"B": 20, "H": 30}),
+])
+def test_the_class_has_its_own_number_and_no_class_is_left_out(text, other):
+    assert second_classes(text, 1000)[0] == other
