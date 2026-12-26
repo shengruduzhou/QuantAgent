@@ -172,13 +172,14 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
         return ic, pd.Series(0, index=dates), dates.to_numpy()
 
     def blinded_inputs(scores=None):
-        best = wanted if scores is None else {**wanted, names[3]: -9.0}
+        best = wanted if scores is None else {**wanted, names[2 if scores == "old state" else 3]: -9.0}
         return (scored.assign(alpha_score=scored["symbol"].map(best).fillna(scored["alpha_score"])),
                 scored[["symbol", "trade_date"]].assign(is_limit_up=False))
     locks = (".daily_run.lock", ".catchup_supervisor.lock")
     for name, value in {"blinded_inputs": blinded_inputs, "learner": learner, "scores_before_d_f7": lambda: "old", "BLIND": tmp_path,
                         "made_from": lambda last: {**source, "last_session": f"{last.date()}"},
                         "flags_before_d_f5": lambda flags: flags.assign(is_limit_up=flags["symbol"] == names[1]),
+                        "second_source_applied": lambda: True, "inputs_before_d_f10": lambda: blinded_inputs("old state"),
                         "delisting_rule": lambda rows: (rows["symbol"] == names[0]).to_numpy()}.items():
         monkeypatch.setattr(s4, name, value)
     monkeypatch.setattr(status, "ACCESS_LOG", log)
@@ -232,7 +233,7 @@ def test_the_blinded_window_is_built_only_at_the_registered_read(s4, tmp_path, m
     books = out / "positions"
     held = {path.stem: set(pd.read_parquet(path).columns) & set(names) for path in books.glob("*.parquet")}
     assert held == {"main": set(names[1:]), "delisting_period_allowed": set(names),
-                    "old_limit_flags": {names[2], names[3]}, "old_scores": {names[1], names[2]}}
+                    "old_limit_flags": {names[2], names[3]}, "old_scores": {names[1], names[2]}, "old_st_state": {names[1], names[3]}}
     weights = json.loads((books / "weights.json").read_text())
     assert list(weights) == [f"{day:%Y-%m-%d}" for day in window] and set(weights["2026-06-30"]) >= {"tau", "weights"}
     assert json.loads((out / "made_from.json").read_text()) == {**source, "last_session": "2026-06-30"}
@@ -250,6 +251,7 @@ def test_a_wrong_substitute_row_needs_its_own_result(s4, tmp_path, monkeypatch) 
     monkeypatch.setattr(s4, "blinded_inputs", lambda scores=None: ("scored", "flags"))
     monkeypatch.setattr(s4, "flags_before_d_f5", lambda flags: flags)
     monkeypatch.setattr(s4, "scores_before_d_f7", lambda: "old")
+    monkeypatch.setattr(s4, "second_source_applied", lambda: False)
     assert len(s4.results()) == 4
     row = {"symbol": NAMES[0], "trade_date": DAYS[0], "registration": rule.REGISTRATION}
     for state, stops in ((rule.UNCOMPARED, False), (rule.CONTRADICTED, True)):
@@ -262,8 +264,11 @@ def test_a_wrong_substitute_row_needs_its_own_result(s4, tmp_path, monkeypatch) 
 
 
 def test_the_source_of_the_books_names_code_and_inputs(s4, tmp_path, monkeypatch) -> None:
-    files = ("panel", "flags", "scores", "calendar", "delisted", "halts/suspension_intervals.parquet")
+    state = [f"state/{name}" for name in (*s4.second_source.FILES, "manifest.json")]
+    files = ("panel", "flags", "scores", "calendar", "delisted", "halts/suspension_intervals.parquet", *state)
     (tmp_path / "halts").mkdir()
+    (tmp_path / "state").mkdir()
+    monkeypatch.setattr(s4, "OLD_STATE", tmp_path / "state")
     for name in files:
         (tmp_path / name).write_text(name)
     monkeypatch.setattr(s4, "archive_inventory", lambda: {"p": {"path": "panel"}, "gone": {"path": "gone"}, "_code_inputs": {}})
@@ -316,3 +321,167 @@ def test_the_scores_and_flags_from_before_the_corrections(s4, tmp_path, monkeypa
     s4.OLD_FLAGS.write_text(was + f"{NAMES[2]},{days[0]:%Y-%m-%d},is_limit_up,1.0,0.0\n")
     with pytest.raises(ValueError, match="no row"):
         s4.flags_before_d_f5(flags)
+
+
+def test_the_state_from_before_the_second_source(s4, tmp_path, monkeypatch) -> None:
+    source, days, state = s4.second_source, pd.bdate_range("2026-05-14", "2026-05-22"), tmp_path / "state"
+    columns = {"open": 9.0, "close": 9.0, "is_suspended": 0.0, "is_limit_up": 0.0, "is_limit_down": 0.0, "is_st": False,
+               "is_st_provenance": "dated", "st_evidence_sha256": "x", "source": "vendor", "available_at": days[-1]}
+    new = pd.MultiIndex.from_product([days, NAMES[:3]], names=["trade_date", "symbol"]).to_frame(index=False).assign(**columns)
+    bar = (new["symbol"] == NAMES[2]) & (new["trade_date"] == days[4])
+    new.loc[bar, "source"] = source.ADDED
+    old = new[~bar].assign(is_st_provenance="broadcast", st_evidence_sha256=None)
+    first, second = (((old["symbol"] == NAMES[0]) & (old["trade_date"] == day)) for day in days[3:5])
+    old.loc[first | second, "is_st"] = True
+    old.loc[second, "is_limit_up"] = 1.0
+    cells, added = source.changed_cells(old, new)
+    assert [(row.trade_date, row.column, row.before, row.after) for row in cells.itertuples()] == [
+        (days[3], "is_st", 1.0, 0.0), (days[4], "is_limit_up", 1.0, 0.0), (days[4], "is_st", 1.0, 0.0)]
+    assert added.to_dict("records") == [{"symbol": NAMES[2], "trade_date": days[4]}]
+    back = source.put_back(new, cells)
+    assert back[~bar][["is_st", *s4.FLAGS[2:3], "is_limit_up"]].equals(old[["is_st", *s4.FLAGS[2:3], "is_limit_up"]]) and len(back) == len(new)
+    inside = old["trade_date"] >= source.START
+    rows, wrong = "other rows than those", {
+        "open differ": old.assign(open=old["open"].where(~inside, 8.0)), "is_suspended differ": old.assign(is_suspended=inside.astype(float)),
+        "before the window": old.assign(is_st=old["is_st"] | (old["trade_date"] == days[0])), "no state differs": new[~bar]}
+    for message, frames in {**{m: [f] for m, f in wrong.items()}, rows: [
+            pd.concat([old, old.tail(1).assign(symbol="600999.SH")]), new, old.iloc[1:], old.assign(source=source.ADDED)]}.items():
+        for frame in frames:
+            with pytest.raises(ValueError, match=message):
+                source.changed_cells(frame, new)
+    for frame in (new[new["trade_date"] < days[4]], new.assign(is_limit_up=1.0)):          # a row is gone; a flag was changed again
+        with pytest.raises(ValueError, match="as the second source left it"):
+            source.put_back(frame, cells)
+
+    now = new[["symbol", "trade_date"]].assign(score_short_5d=1.0, inputs="id")
+    kept = now[now["trade_date"] <= days[5]].copy()
+    kept.loc[kept["trade_date"].isin(days[3:5]), "score_short_5d"] = 2.0
+    kept = kept[~((kept["symbol"] == NAMES[0]) & kept["trade_date"].isin(days[3:5]))]         # an ST name was not scored
+    monkeypatch.setattr(s4, "OLD_STATE", state)
+    monkeypatch.setattr(s4.daily, "PANEL", tmp_path / "panel.parquet")
+    monkeypatch.setattr(s4, "current_scores", lambda: now)
+    monkeypatch.setattr(s4, "blinded_inputs", lambda scores=None: (scores, new[s4.FLAGS]))
+    old.to_parquet(s4.daily.PANEL)
+    assert s4.second_source_applied() is False
+    new.to_parquet(s4.daily.PANEL)
+    with pytest.raises(ValueError, match="is missing"):
+        s4.second_source_applied()
+    state.mkdir()
+    assert s4.second_source_applied() is True
+    old.to_parquet(s4.daily.PANEL)
+    with pytest.raises(ValueError, match="is there"):                                          # the repair was undone
+        s4.second_source_applied()
+
+    def keep(scores):
+        cells.to_csv(state / "cells.csv", index=False)
+        added.to_csv(state / "added_bars.csv", index=False)
+        for name in source.FILES[2:]:
+            scores.to_parquet(state / name)
+        (state / "manifest.json").write_text(json.dumps({"files": {name: s4.hash_file(state / name) for name in source.FILES}}))
+    keep(kept.assign(score_short_5d=kept["score_short_5d"] + 5e-8))                         # the noise of another batch
+    scores, flags = s4.inputs_before_d_f10()
+    assert scores.loc[~scores["trade_date"].isin(days[3:5]), "score_short_5d"].eq(1.0).all()       # and it moves no other session
+    keep(kept)
+    scores, flags = s4.inputs_before_d_f10()
+    assert scores.groupby("trade_date")["score_short_5d"].first().tolist() == [1.0] * 3 + [2.0] * 2 + [1.0] * 2 and len(scores) == len(now) - 2
+    assert flags["is_st"].sum() == 2 and flags["is_limit_up"].sum() == 1
+    for scores in (kept.assign(score_short_5d=2.0), kept.assign(score_short_5d=kept["score_short_5d"] + 2e-6), kept.assign(score_short_5d=float("nan")),
+                   kept.iloc[1:], kept.assign(inputs="other"), kept[kept["trade_date"] != days[0]]):
+        keep(scores)
+        with pytest.raises(ValueError, match="other scores"):                                  # the window was scored again since
+            s4.inputs_before_d_f10()
+    keep(kept)
+    (state / "cells.csv").write_text((state / "cells.csv").read_text().replace("1.0,0.0", "0.0,0.0", 1))
+    with pytest.raises(ValueError, match="not the one its manifest names"):
+        s4.inputs_before_d_f10()
+
+
+def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import state_before_second_source as source
+
+    days = pd.bdate_range("2026-05-14", "2026-05-22")
+    new = pd.MultiIndex.from_product([days, NAMES[:3]], names=["trade_date", "symbol"]).to_frame(index=False)
+    new = new.assign(is_st=False, is_limit_up=0.0, is_limit_down=0.0, source=["vendor"] * 19 + [source.ADDED, "vendor"])
+    new = pd.concat([new, new.tail(1).assign(trade_date=days[-1] + pd.Timedelta(days=3))], ignore_index=True)     # since the repair
+    old = new[:-1].drop(index=19).assign(is_st=(new["symbol"] == NAMES[0]) & (new["trade_date"] == days[4]))
+    scores, out, scored = tmp_path / "scores", tmp_path / "out", []
+    scores.mkdir()
+
+    def score(panel, folder, wrong=0.0):
+        scored.append(panel)
+        for name in source.FILES[2:]:
+            now = panel[~panel["is_st"]][["symbol", "trade_date"]].assign(value=1.0)
+            now.loc[now["trade_date"] == days[4], "value"] = 2.0
+            now.assign(value=now["value"] + wrong).to_parquet(folder / name)
+    old.to_parquet(tmp_path / "old.parquet")
+    new.to_parquet(tmp_path / "new.parquet")
+    for name in source.FILES[2:]:
+        new[["symbol", "trade_date"]].assign(value=1.0).to_parquet(scores / name)
+    monkeypatch.setattr("sys.argv", ["x", "--old", str(tmp_path / "old.parquet"), "--new", str(tmp_path / "new.parquet"),
+                                     "--scores", str(scores), "--out", str(out)])
+    monkeypatch.setattr(source, "score", lambda panel, folder: score(panel, folder, wrong=1.0))
+    with pytest.raises(ValueError, match="rescore the live window first"):
+        source.main()
+    with pytest.raises(SystemExit, match="nothing is overwritten"):                        # what is left of the first try stays
+        source.main()
+    (tmp_path / "out.partial").rename(tmp_path / "aside")
+
+    def changes_meanwhile(panel, folder):
+        score(panel, folder)
+        old.iloc[1:].to_parquet(tmp_path / "old.parquet")
+    monkeypatch.setattr(source, "score", changes_meanwhile)
+    with pytest.raises(SystemExit, match="changed meanwhile"):
+        source.main()
+    old.to_parquet(tmp_path / "old.parquet")
+    (tmp_path / "out.partial").rename(tmp_path / "aside2")
+    monkeypatch.setattr(source, "score", lambda panel, folder: score(panel, folder, wrong=2.0**-24))
+    assert source.main() == 0 and not (tmp_path / "out.partial").exists()
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["cells"] == {"is_st": 1} and manifest["added_bars"] == 1 and manifest["sessions_with_other_scores"] == 1
+    assert manifest["files"] == {name: source.hash_file(out / name) for name in source.FILES}
+    assert manifest["largest_difference_elsewhere"] == dict.fromkeys(source.FILES[2:], 2.0**-24)
+    assert len(manifest["made_from"]) == 4 and all(manifest["made_from"].values())
+    assert scored[-1]["is_st"].sum() == 1 and len(scored[-1]) == len(new) == 22
+    with pytest.raises(SystemExit, match="nothing is overwritten"):
+        source.main()
+    first = out.rename(tmp_path / "first")                       # the window is scored again, on a panel that has gone on since
+    longer = pd.concat([new, new.tail(1).assign(trade_date=pd.Timestamp("2026-06-01"))])
+    longer.to_parquet(tmp_path / "new.parquet")
+    monkeypatch.setattr("sys.argv", ["x", "--again", str(first), "--new", str(tmp_path / "new.parquet"), "--scores", str(scores), "--out", str(out)])
+    with pytest.raises(ValueError, match="rescore the live window first"):
+        source.main()
+    (tmp_path / "out.partial").rename(tmp_path / "aside3")
+    for name in source.FILES[2:]:
+        longer[["symbol", "trade_date"]].assign(value=1.0).to_parquet(scores / name)
+    assert source.main() == 0 and scored[-1]["is_st"].sum() == 1 and len(scored[-1]) == 23
+    assert str(first / "cells.csv") in json.loads((out / "manifest.json").read_text())["made_from"]
+    assert [(out / name).read_bytes() for name in source.FILES[:2]] == [(first / name).read_bytes() for name in source.FILES[:2]]
+    (first / "added_bars.csv").write_text("symbol,trade_date\n")
+    out.rename(tmp_path / "second")
+    with pytest.raises(ValueError, match="not the one its manifest names"):
+        source.main()
+
+
+def test_the_scorer_runs_on_the_other_panel_and_leaves_the_live_files_alone(tmp_path, monkeypatch) -> None:
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import state_before_second_source as source
+
+    live, folder = tmp_path / "live", tmp_path / "out"
+    for name in ("scripts", "runtime/reports", "runtime/data/v7/raw", "runtime/data/v7/silver/market_panel"):
+        (live / name).mkdir(parents=True)
+    folder.mkdir()
+    (live / source.PANEL).write_text("live")
+    (live / "scripts/forward_daily_inference.py").write_text("""
+import shutil, sys
+assert "--allow-network" not in sys.argv and "--start" in sys.argv
+shutil.copy("runtime/data/v7/silver/market_panel/market_panel.parquet", sys.argv[sys.argv.index("--output") + 1])
+""")
+    monkeypatch.setattr(source, "REPO", live)
+    panel = pd.DataFrame({"symbol": NAMES[:2], "is_st": [True, False]})
+    source.score(panel, folder)
+    assert pd.read_parquet(folder / "composite_forward.parquet").equals(panel) and [p.name for p in folder.iterdir()] == ["composite_forward.parquet"]
+    assert (live / source.PANEL).read_text() == "live" and (live / "runtime/reports").is_dir()     # the links go, not what they show
+    (live / "scripts/forward_daily_inference.py").write_text("raise SystemExit('input missing')")
+    with pytest.raises(SystemExit, match="the scorer stopped: input missing"):
+        source.score(panel, folder)

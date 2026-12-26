@@ -379,7 +379,12 @@ def test_nothing_is_built_over_a_folder_or_after_a_failed_rule(sound, tmp_path, 
     monkeypatch.setattr(program, "sha256", lambda path: "x")
     monkeypatch.setattr(program, "load", lambda: _break(sound, "community differs in June"))
     assert program.build(tmp_path / "new") == 3 and not (tmp_path / "new").exists()
-    assert "NOT BUILT: R2" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "NOT BUILT: R2" in printed and "0 sessions of the panel after 2026-12-24 are left out\n" in printed
+    more = _break(sound, "community differs in June")
+    later = more["sessions"].tail(3).assign(trade_date=pd.to_datetime(["2026-12-25", "2026-12-28", "2026-12-28"]))
+    monkeypatch.setattr(program, "load", lambda: more | {"sessions": pd.concat([more["sessions"], later])})
+    assert program.build(tmp_path / "new") == 3 and "2 sessions of the panel after 2026-12-24 are left out, to 2026-12-28" in capsys.readouterr().out
 
 
 STATEMENTS = """合并利润表
@@ -530,7 +535,7 @@ def test_five_failed_queries_in_a_row_end_the_run(monkeypatch, tmp_path, capsys)
     assert len(answer["600001.SH"]["notices"]) == 31 and answer["600001.SH"]["notices"]["30"] == ["2026-12-15", "a notice"]
 
 
-def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(monkeypatch):
+def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(monkeypatch, capsys):
     answer, slept = type("Answer", (), {"raise_for_status": lambda self: None})(), []
     monkeypatch.setattr(program, "SECONDS_BETWEEN_FILINGS", 1.0)
     monkeypatch.setattr(program.time, "sleep", slept.append)
@@ -544,8 +549,9 @@ def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(mon
         if open_:
             program.cninfo(lambda: answer)
             continue
-        with pytest.raises(SystemExit, match="daily jobs"):
+        with pytest.raises(SystemExit) as stop:
             program.cninfo(lambda: pytest.fail("asked"))
+        assert stop.value.code == 3 and "daily jobs" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("command", [["fetch"], ["filings", "needed"], ["filings", "sample"], ["renew", "--base", "a", "--out", "b"]])
@@ -571,7 +577,8 @@ def test_source_a_is_the_registered_file_when_it_arrives_and_whenever_it_is_read
 
 @pytest.mark.parametrize("title, hit", [
     ("2026年年度报告", True), ("2026年第一季度报告", True), ("2026年半年报（修订版）", True), ("关于前期会计差错更正的公告", True),
-    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于会计政策变更的公告", True), ("关于股份回购进展的公告", False)])
+    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于会计政策变更的公告", True), ("关于股份回购进展的公告", False),
+    ("关于变更会计政策的公告", True), ("会计政策和会计估计变更", True), ("关于变更会计师事务所的公告", False)])
 def test_titles_that_may_touch_a_report(title, hit):
     assert bool(program.TOUCHES_A_REPORT.search(title)) is hit
 
@@ -580,7 +587,8 @@ def test_titles_that_may_touch_a_report(title, hit):
     ("公司章程（2026年12月修订）", True), ("《厦门港务发展股份有限公司章程（修订稿）》", True), ("《薪酬管理制度》（2026年12月修订）", True),
     ("董事会薪酬与考核委员会工作细则 （2026年修订）", True), ("印章管理制度(2026年12月修订）", True), ("修订后的股东会议事规则", True),
     ("公司章程", False), ("关于修订《公司章程》的公告", False), ("重大信息内部报告制度（2026年12月修订）", False), ("财务报表编制办法（修订）", False),
-    ("年报工作制度（修订）", False), ("重大差错责任追究制度（修订）", False), ("更正后的公司章程（修订）", False), ("追溯管理办法（修订）", False),
+    ("关于会计政策变更及修订《会计核算制度》", False), ("关于变更会计政策及修订《会计核算制度》", False),
+    ("会计政策和会计估计变更管理制度（修订）", False), ("年报工作制度（修订）", False), ("重大差错责任追究制度（修订）", False), ("更正后的公司章程（修订）", False), ("追溯管理办法（修订）", False),
     ("2026年第三季度报告（修订版）", False), ("公司章程修订对照表", False), ("公司章程（草案）（修订）", False)])
 def test_which_titles_are_revised_bylaws(title, bylaw):
     assert program.is_bylaw(title) is bylaw
@@ -648,6 +656,18 @@ def test_a_revised_bylaw_is_no_hit_unless_the_amounts_of_its_company_changed(mon
     assert len(pd.read_csv(kept)) == len(found) == 5
 
 
+def _eastmoney(folder, amounts: dict[tuple[str, str, str], float | None] | None = None) -> None:
+    """Eastmoney's tables of three names, whose quarters have no cost and 5 of profit on 100 of equity; ``amounts``: what is different."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for quarter in ("2024-12-31", *program.RENEWED_QUARTERS):
+        for report, columns in (program.INCOME, *program.BALANCES):
+            names = NAMES[:3] if report in (program.INCOME[0], program.BALANCES[0][0]) else ["other"]
+            rows = [{c: {"SECUCODE": s, "CURRENCY": "CNY", "NETPROFIT": 5.0, "PARENT_NETPROFIT": 5.0, "OPERATE_INCOME": 100.0,
+                         "TOTAL_PARENT_EQUITY": 100.0, "OPERATE_COST": 98.0}.get(c, quarter)
+                     for c in columns} | {c: v for (s_, q, c), v in (amounts or {}).items() if (s_, q) == (s, quarter) and c in columns} for s in names]
+            (folder / f"{report}_{quarter}.json.gz").write_bytes(gzip.compress(json.dumps({"rows": rows}).encode()))
+
+
 @pytest.fixture
 def built(tmp_path, monkeypatch) -> dict:
     """A built file up to 24 December, a panel up to the 28th, and nothing found by the queries."""
@@ -663,6 +683,10 @@ def built(tmp_path, monkeypatch) -> dict:
     monkeypatch.setattr(program, "PANEL", tmp_path / "panel.parquet")
     monkeypatch.setattr(program, "NOTICES", tmp_path / "notices.csv")
     monkeypatch.setattr(program, "coverage", lambda daily: {})
+    monkeypatch.setattr(program, "RAW", tmp_path / "raw")
+    _eastmoney(tmp_path / "raw")
+    for day in (DAY, DAY + pd.Timedelta(days=1), pd.Timestamp("2026-12-28")):
+        _eastmoney(tmp_path / f"raw/renewal/{day.date()}")
     found: list[tuple[str, str, str]] = []
     monkeypatch.setattr(program, "look", lambda day: pd.DataFrame(
         [(s, ref, None if ref == "query" else "2026-12-28", what, "query" if ref == "query" else "hit") for s, ref, what in found],
@@ -873,3 +897,67 @@ def test_a_panel_that_ends_before_the_file_is_refused(built):
     panel[panel["trade_date"] < "2026-12-24"].to_parquet(program.PANEL)
     with pytest.raises(SystemExit, match="ends before the file"):
         program.renew(built["base"], built["out"], DAY)
+
+
+INCOME_TABLE, BALANCE_TABLE = program.INCOME[0], program.BALANCES[0][0]
+
+
+def _changed(built: dict, amounts: dict) -> list[str]:
+    """Eastmoney's tables change for the first name; the references under which the look lists it."""
+    _eastmoney(program.RAW / f"renewal/{DAY.date()}", {(NAMES[0], q, c): v for (q, c), v in amounts.items()})
+    references = sorted({f"{BALANCE_TABLE if c == 'TOTAL_PARENT_EQUITY' else INCOME_TABLE}_{q}_abc" for q, c in amounts})
+    built["found"][:] = [(NAMES[0], "900", "更正公告"), *((NAMES[0], ref, "changed") for ref in references)]
+    return references
+
+
+SEPTEMBER = {("2026-09-30", "NETPROFIT"): 10.0, ("2026-09-30", "PARENT_NETPROFIT"): 10.0, ("2026-09-30", "OPERATE_COST"): 40.0,
+             ("2025-12-31", "TOTAL_PARENT_EQUITY"): 200.0, ("2026-09-30", "TOTAL_PARENT_EQUITY"): 200.0}
+OTHER_QUARTERS = [f"{NAMES[0]},900,read,2025-12-31,2026-12-28,5,5,100,98,100,200", f"{NAMES[0]},900,read,2026-06-30,2026-12-28,5,5,100,98,200,100"]
+
+
+@pytest.mark.parametrize("entry, quarters", [
+    ([READ, *OTHER_QUARTERS], []),
+    ([READ.replace(",10,10,", ",10,10.0999,"), *OTHER_QUARTERS], []),                               # 0.04995 points of roe
+    ([READ.replace(",10,10,", ",10,10.2,"), *OTHER_QUARTERS], ["2026-09-30"]),
+    ([READ.replace(",10,10,", ",10,1,"), *OTHER_QUARTERS], ["2026-09-30"]),                         # a digit lost
+    ([READ.replace(",40,", ",41,"), *OTHER_QUARTERS], ["2026-09-30"]),
+    ([READ.replace(",40,", ",,"), *OTHER_QUARTERS], ["2026-09-30"]),                                # the cost forgotten
+    ([READ], ["2025-12-31", "2026-06-30"]),                                                        # June opens with the changed equity
+    (OTHER_QUARTERS, ["2026-09-30"]),
+    ([], ["2025-12-31", "2026-06-30", "2026-09-30"])])
+def test_a_quarter_that_changed_at_eastmoney_is_entered_with_its_figures(built, capsys, entry, quarters):
+    references = _changed(built, SEPTEMBER)
+    _enter(built, *entry, f"{NAMES[0]},900,read,,,,,,,,", *(f"{NAMES[0]},{ref},see 900,,,,,,,," for ref in references))
+    assert program.renew(built["base"], built["out"], DAY) == (3 if quarters else 0)
+    printed = capsys.readouterr().out
+    assert [line.split(",")[1] for line in printed.splitlines() if line.startswith(NAMES[0])] == quarters
+    assert built["out"].exists() is not bool(quarters)
+
+
+def test_the_newest_entry_of_a_quarter_is_the_one_that_must_agree(built):
+    references = _changed(built, {("2026-09-30", "OPERATE_COST"): 90.0})
+    first, second = (f"{NAMES[0]},900,read,2026-09-30,2026-12-{day},5,5,100,{cost},100,100" for day, cost in ((28, 80), (29, 90)))
+    for rows, code in (([second, first], 0), ([second.replace("12-29", "12-28"), first.replace("12-28", "12-29")], 3)):
+        _enter(built, *rows, *(f"{NAMES[0]},{ref},see 900,,,,,,,," for ref in references))
+        out = built["out"].with_name(f"out {code}")
+        assert program.renew(built["base"], out, DAY) == code
+
+
+def test_figures_unlike_eastmoneys_need_the_reason_at_every_changed_table_of_the_quarter(built):
+    income, balance = f"{INCOME_TABLE}_2026-09-30_abc", f"{BALANCE_TABLE}_2026-09-30_abc"
+    assert _changed(built, {("2026-09-30", "PARENT_NETPROFIT"): 10.0, ("2026-09-30", "TOTAL_PARENT_EQUITY"): 200.0}) == [balance, income]
+    why = f"{program.NOT_AS_EASTMONEY}the notice prints other amounts"
+    for number, (of_income, of_balance, code) in enumerate((
+            (why, "see 900", 3), ("see 900", why, 3), (program.NOT_AS_EASTMONEY, why, 3), (f"not {why}", why, 3), (why, why, 0))):
+        _enter(built, f"{NAMES[0]},900,read,,,,,,,,", f"{NAMES[0]},{income},{of_income},,,,,,,,", f"{NAMES[0]},{balance},{of_balance},,,,,,,,")
+        assert program.renew(built["base"], built["out"].with_name(f"out {number}"), DAY) == code
+    opening, = _changed(built, {("2025-12-31", "TOTAL_PARENT_EQUITY"): 200.0})               # one table, three quarters
+    for of_opening, code in (("see 900", 3), (why, 0)):
+        _enter(built, f"{NAMES[0]},900,read,,,,,,,,", f"{NAMES[0]},{opening},{of_opening},,,,,,,,")
+        assert program.renew(built["base"], built["out"].with_name(f"opening {code}"), DAY) == code
+
+
+def test_a_later_print_of_the_same_amounts_needs_no_figures(built):
+    references = _changed(built, {("2026-09-30", "UPDATE_DATE"): "2026-12-28"})
+    _enter(built, f"{NAMES[0]},900,read,,,,,,,,", *(f"{NAMES[0]},{ref},the same amounts,,,,,,,," for ref in references))
+    assert program.renew(built["base"], built["out"], DAY) == 0

@@ -59,8 +59,12 @@ INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was ta
 LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
 CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
 CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
-TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯|会计政策变更")
-NO_BYLAW = re.compile("报告|报表|年报|季报|差错|更正|追溯")
+#: a change of accounting policy, in whichever order its title puts it
+POLICY = "会计政策.*变更|变更.*会计政策"
+TOUCHES_A_REPORT = re.compile(f"年度报告|季度报告|年报|季报|更正|修订|差错|追溯|{POLICY}")
+NO_BYLAW = re.compile(f"报告|报表|年报|季报|差错|更正|追溯|{POLICY}")
+#: how the finding of a changed table of Eastmoney begins when its new amounts are rightly not the ones that count
+NOT_AS_EASTMONEY = "与东方财富不同："
 RENEWED_QUARTERS = ("2025-12-31", "2026-06-30", "2026-09-30")
 
 COMMUNITY_REVISION = "7943d4c4460117f7e6e933384e286b5e52c88afa"
@@ -107,7 +111,8 @@ def cninfo(call, *args, **kwargs):
     global _last_request
     now = tokyo_time()
     if now.dayofweek < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
-        raise SystemExit("cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later")
+        print("STOPPED: cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later", flush=True)
+        raise SystemExit(3)
     time.sleep(max(0.0, _last_request + SECONDS_BETWEEN_FILINGS - time.monotonic()))
     _last_request = time.monotonic()
     answer = call(*args, **kwargs)
@@ -495,7 +500,11 @@ def build(out: Path) -> int:
     free(out)
     inputs = {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, NOTICES, *(FILED / f"{n}.parquet" for n in (
         "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))}
-    rules, events, daily = check(load())
+    data = load()
+    later = sorted(data["sessions"].loc[data["sessions"]["trade_date"] > LAST_BUILT, "trade_date"].unique())
+    print(f"{len(later)} sessions of the panel after {LAST_BUILT.date()} are left out"
+          f"{f', to {pd.Timestamp(later[-1]).date()}; renew adds them' if later else ''}")
+    rules, events, daily = check(data)
     failed = [name for name, r in rules.items() if not r["passed"]]
     if failed:
         print(json.dumps(rules, ensure_ascii=False, indent=1))
@@ -659,6 +668,46 @@ def entries() -> tuple[pd.DataFrame, pd.DataFrame]:
     return table, pd.concat([read[[*keys, "reference"]], qf.figures(read[list(qf.AMOUNTS)])], axis=1).assign(origin=CORRECTION)
 
 
+def not_as_eastmoney(day: pd.Timestamp, found: pd.DataFrame, dealt: pd.DataFrame, corrections: pd.DataFrame) -> pd.DataFrame:
+    """The quarters whose amounts changed at Eastmoney while no entry gives the same figures: what is entered beside what it has now.
+
+    A quarter's amounts come from its income table, its balance table and that of the year end before. It is left out
+    when the finding of each of these tables that changed begins with ``NOT_AS_EASTMONEY`` and says why.
+    """
+    names, folder = found.loc[found["kind"] == "hit", "symbol"].unique(), RAW / "renewal" / str(day.date())
+
+    def quarters(folder_of: dict[str, Path]) -> pd.DataFrame:
+        rows = {report: pd.concat([_raw(report, q, folder_of.get(q, RAW)) for q in ("2024-12-31", *RENEWED_QUARTERS)
+                                   if (report, q) != (INCOME[0], "2024-12-31")], ignore_index=True) for report in (INCOME[0], *(b[0] for b in BALANCES))}
+        rows = {report: table[table["SECUCODE"].isin(names)] for report, table in rows.items()}
+        return qf.eastmoney_quarters(rows.pop(INCOME[0]), pd.concat(rows.values(), ignore_index=True)).set_index(["symbol", "period_end"])
+
+    def same(x: pd.Series, y: pd.Series) -> pd.Series:
+        return (x == y) | (x.isna() & y.isna())
+
+    if not len(names):
+        return pd.DataFrame()
+    before, now = quarters({}), quarters(dict.fromkeys(RENEWED_QUARTERS, folder))
+    both = before.index.union(now.index)
+    before, now = before.reindex(both), now.reindex(both)
+    changed = ~pd.concat([same(before[a], now[a]) for a in qf.AMOUNTS], axis=1).all(axis=1)
+    entered = corrections.sort_values("announce_date").drop_duplicates(["symbol", "period_end"], keep="last").set_index(["symbol", "period_end"])
+    is_entered, entered = both.isin(entered.index), entered.reindex(both)
+    agrees = is_entered & pd.concat([qf.close(entered[f], now[f]) | (entered[f].isna() & now[f].isna()) for f in qf.FIGURES], axis=1).all(axis=1)
+    said = found[found["kind"] == "hit"].merge(dealt[["symbol", "reference", "finding"]].drop_duplicates(["symbol", "reference"]), how="left")
+    why = said["finding"].fillna("").str.strip()
+    said["excused"] = why.str.startswith(NOT_AS_EASTMONEY) & (why.str.len() > len(NOT_AS_EASTMONEY))
+    rows = []
+    for symbol, quarter in both[changed & ~agrees]:
+        tables = [f"{INCOME[0]}_{quarter.date()}_", *(f"{b[0]}_{q}_" for b in BALANCES for q in (quarter.date(), f"{quarter.year - 1}-12-31"))]
+        own = said[(said["symbol"] == symbol) & said["reference"].str.startswith(tuple(tables))]
+        if own.empty or not own["excused"].all():
+            rows.append({"symbol": symbol, "period_end": str(quarter.date()), "entered": bool(is_entered[both.get_loc((symbol, quarter))]),
+                         **{f: entered.at[(symbol, quarter), f] for f in qf.FIGURES},
+                         **{f"{f}_eastmoney": now.at[(symbol, quarter), f] for f in qf.FIGURES}})
+    return pd.DataFrame(rows)
+
+
 def carry_on(base: Path, sessions: pd.DataFrame, corrections: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The daily file of ``base`` with every later session, and the published quarters with ``corrections``."""
     keys = ["symbol", "period_end", "announce_date"]
@@ -733,6 +782,11 @@ def renew(base: Path, out: Path, day: pd.Timestamp, instead_of: Path | None = No
     if (wrong := ~((corrections["announce_date"] >= own) & (corrections["announce_date"] <= day))).any():
         raise SystemExit(f"{NOTICES.name}: names no notice that was found, or a day before that notice or after today: "
                          f"{corrections.loc[wrong, ['symbol', 'reference']].to_dict('records')}")
+    if len(differ := not_as_eastmoney(day, found, dealt, corrections)):
+        print(differ.to_csv(index=False))
+        print(f"STOPPED: {len(differ)} quarters changed at Eastmoney and are not entered with its figures; correct {NOTICES.name}, or let the "
+              f"finding of each changed table of the quarter begin with {NOT_AS_EASTMONEY} and say why; nothing is written")
+        return 3
     daily, events = carry_on(base, sessions_before(day), corrections)
     changes = {"instead_of": str(instead_of), "rows_changed": only_corrected(instead_of, daily, corrections)} if instead_of else {}
     write(out, daily, events, {

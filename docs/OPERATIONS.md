@@ -161,17 +161,50 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - **没有查过更正的文件不能用于首读。** `s4_batch_replay.py` 的证书要求数据文件旁有 `manifest.json`：两个数据文件的 sha256 相符、`quality_status` 为 OK、
   `looked_on`（查更正的日子）晚于最后一个打分的交易日；缺任何一项即 NOT_READY 并写明原因。`build` 生成的文件（如 `quality/v1`）没有 `looked_on`，
   所以在做过一次没有未处理命中的 `renew` 之前一律是 NOT_READY，这是对的。没有新交易日时也可以运行，得到同样的数据和新的 `looked_on`。
-- `build` 只写到 2026-12-24；之后的交易日只能由 `renew` 续写。
-- 约 80 分钟（巨潮每秒最多一次；平日 05:45–08:00 日本时间程序自行拒绝）。中断后同一天再运行，从断处继续；换了一天全部重查。
+- `build` 只写到 2026-12-24；之后的交易日只能由 `renew` 续写；开头会打印面板里有几个交易日因此没有写入。
+- 约 80 分钟（巨潮每秒最多一次；平日 05:45–08:00 日本时间程序自行拒绝，退出码 3）。中断后同一天再运行，从断处继续；换了一天全部重查。
 - 退出码 3：查询失败、连续 5 次失败，或有未处理的命中；全部列出，什么都不写。命中的读原文后记入 `configs/s4_quality_notices.csv`：
   `finding` 必填；有更正的另写季度、生效日与金额（元，本年累计；银行券商的营业成本留空），三者要么齐全要么全空。季度须是已结束的季末，
   生效日不早于公告日、不晚于查询日。已写入文件的条目不得再改：改了就拒绝。
+- **东方财富的金额变了的季度，必须有数值相符的条目**：同一次运行重取的利润表、资产负债表里，该季度（或它的上年末权益）金额有变化时，
+  最新的一条条目算出的三个比率须与东方财富的新数字相差不超过 0.05 个百分点，否则列出两边数字并以 3 停止。确有理由不同时，把该季度每一张变化的表的 `finding`
+  写成以“与东方财富不同：”开头并说明原因。2026 年一季报的表不重取，不在此列；东方财富尚未改动时也无从核对，条目须由人与原文复核。
 - 只是修订制度、章程的公告不算命中，但每次列出件数与标题（输出、清单的 `bylaws_not_counted`；全部公告在 `quality/_raw/renewal/<日期>/found_*.csv`）；
   同一只股票的金额有变化时照样算命中。
 - **更正日落在旧文件已有的日子里时**：不续写，从登记的 `build` 重新生成并计入该更正，只允许该股票自更正日起的行改变，逐行列出，旧文件保留。
   即先记入条目，再 `build --out A`，然后 `renew --base A --out B --instead-of <旧文件夹> --allow-network`。
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
+
+**第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见“第二来源写入盲测面板与撤回”一段，在 `cycle33/second-source` 分支上，随它并入）。
+在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少一小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，任何一步失败就停下：
+
+```bash
+PY=AI_quant_venv/bin/python3; D=runtime/data/v7/silver/market_panel; K=runtime/archives/audits/cycle33/second_source_scores_before
+mkdir $K && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $K/ && sha256sum $K/*.parquet > $K/sha256.txt   # 1 旧分数；--rescore 此时不替你留档
+$PY scripts/u0_second_source.py panel --apply                                      # 2 自己取锁并备份；记下输出的 backup 与 sha256
+$PY scripts/fresh_blind_daily.py --rescore                                         # 3 整窗重打分（约 8 分钟），当日的账本记录写明面板状态
+$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数（约 8 分钟）
+$PY scripts/s4_batch_replay.py                                                     # 5 S4 证书；没有第 4 步即 NOT_READY
+$PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read              # 6 只列出未满足的条件；“面板不完整”应已消失
+```
+
+- 第 2 步的输出应为：255 行、`is_st` 254 格、涨停 16、跌停 19，COMPLETE。面板若已比 12-24 新，这几个数仍应相同；不同就撤回。备份的名字不匹配 08:00 守护只留三份的 `market_panel.pre_*`，不会被它删除。
+- 第 3 步或第 4 步因显存不足中断：什么都没有被覆盖。第 3 步直接重来；第 4 步先把 `second_source_before.partial` 移开。第 3 步没有成功之前不要离开：之后每次每日运行都会重算整窗，直到成功。
+- 完成后把第 1、2、4 步的 sha256 与账本记录的哈希补入 EXPERIMENT_LEDGER 的 D-F10，状态改为“已应用”，并提交。
+- **撤回**：先按同一段的命令把备份放回 `market_panel.parquet`；把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）；
+  再运行第 3、5、6 步。面板与当时相同、`$K` 又是整窗分数时，应逐位相同（2026-12-26 试算如此）。
+- **同一天的分数取决于哪些天一起打分**：打分程序只计算在所打分的日子里有日线的股票，连同它们此前 420 天；每日追加时只看新的一天，整窗重打分时看全窗。
+  2026-12-22 → 24 单独打分与现存的整窗分数相比：日内秩相关最低 0.99926，三个 sleeve 各自的前 10 名每天至多差 1 只。**建议（待统计审计确认，确认前不是规则）**：
+  首读之前（D-F9 第 ① 步）的最后一次打分用 `--rescore`，使全窗同一口径。
+- **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
+  `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
+
+**首读第 ③ 步之前必须满足：分红送转。** 盲测面板没有分红、送转或复权的列（2026-12-26 核对列名），模拟器只在面板有 `ca_cash_per_share` / `ca_share_ratio` 时才记入现金与红股，
+所以持有的股票除权除息那天，候选与 S0 都记成亏损。须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。
+
+- 现有的表 `runtime/data/u0/pit/corporate_actions.parquet` 除权日止于 2026-08-03，2026-07-26 取自新浪（`scripts/u0_pit_intervals.py dividends`）。它是认证面板的输入，不得覆盖。
+- 该命令现在固定写入 `pit/`，已取过的股票不再重取，`--out-dir` 对它不起作用：先给它加上写入新文件夹的选项，再取数。
 
 **某候选当日的文件**（委托、成交、加密绩效）要么齐全，要么没有；同日重跑失败时，先前那一套移到
 `fresh_blind/superseded/<日期>_<候选>_<时间>/`，所以目录里的文件总与账本最新一条记录一致。
