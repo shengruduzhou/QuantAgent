@@ -224,8 +224,8 @@
 .vnext-shell .years :is(.years-head, .years-subject, ul, li) { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .vnext-shell .years .years-subject > ul { grid-column-start: 2; margin: 0; padding: 0; list-style: none; }
 .vnext-shell .years-note { padding: var(--vnx-space-3) var(--vnx-space-4) 0; }
-.vnext-shell .years + .years-note { padding: 0 var(--vnx-space-4) var(--vnx-space-3); }
-.vnext-shell .years-note > span { display: inline-flex; align-items: center; gap: var(--vnx-space-1); margin-left: var(--vnx-space-3); }
+.vnext-shell .years + .years-note { display: flex; flex-wrap: wrap; column-gap: var(--vnx-space-3); padding: 0 var(--vnx-space-4) var(--vnx-space-3); }
+.vnext-shell .years-note > span { display: inline-flex; align-items: center; gap: var(--vnx-space-1); }
 .vnext-shell .years-note i { width: 22px; height: 8px; }
 .vnext-shell .years-head > div { position: relative; grid-column: -2; height: 5em; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
 .vnext-shell .years-head p { position: absolute; top: 1.6em; right: 0; bottom: 0; margin: 0; line-height: 1.5; white-space: nowrap; }
