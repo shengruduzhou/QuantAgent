@@ -376,7 +376,7 @@ describe("sources", () => {
     expect([...checks.querySelectorAll("time")].map(({ textContent }) => textContent)).toEqual(["2026-12-22", "2026-12-25"]); // a line never breaks inside a day
     expect(inspector).toHaveTextContent("来源交易所只供个人研究，不得再分发");
     expect(inspector).toHaveTextContent("要运行的命令cd /srv/quant && python3 scripts/panel.py");
-    expect(inspector).toHaveTextContent("结果读自 runtime/data/panel.checks.json");
+    expect(inspector).toHaveTextContent("结果读自 runtime/data/panel.checks.json、runtime/data/panel.json");
     expect(inspector).toHaveTextContent("限制有一处不全。");
     expect(await within(inspector).findByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/runs#E1");
     expect(within(inspector).getByRole("link", { name: "GONE" })).toHaveAttribute("href", "/runs#GONE"); // a question the register does not know keeps its id

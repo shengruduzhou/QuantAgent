@@ -53,11 +53,11 @@ def test_the_figures_are_those_of_the_manifest_and_the_check_file(shown) -> None
         "rows": 1200, "stocks": 2, "dateStart": "2012-01-04", "dateEnd": "2025-08-29", "result": "passed"}
     assert [(check["state"], check["figure"]) for check in source["checks"]] == [("passed", "最低的一年 98.4%"), ("passed", None)]
     table = source["tables"][0]
-    assert (table["builtAt"], table["fingerprint"], table["tablePath"], table["manifestPath"], source["checksPath"]) == (
-        "2026-12-25T18:50:57Z", "aaa", "runtime/data/x/table.parquet", "runtime/data/x/manifest.json", "runtime/data/x/checks.json")
+    assert (table["builtAt"], table["fingerprint"], table["tablePath"], table["manifestPath"], source["checksPaths"]) == (
+        "2026-12-25T18:50:57Z", "aaa", "runtime/data/x/table.parquet", "runtime/data/x/manifest.json", ["runtime/data/x/checks.json", "runtime/data/x/manifest.json"])
     changed = shown({"data/x/manifest.json": {**MANIFEST, "row_count": 13, "pit_violation_count": 2}},
                     checks=[{"label": "没有早于公布", "file": "manifest.json", "at": ["pit_violation_count"], "passes": 0}])
-    assert (changed["rows"], changed["result"]) == (13, "failed")  # a file that changed is read again
+    assert (changed["rows"], changed["result"], changed["checksPaths"]) == (13, "failed", ["runtime/data/x/manifest.json"])  # a file that changed is read again
 
 
 def test_what_cannot_be_read_is_unknown_and_never_passed(shown) -> None:

@@ -73,7 +73,8 @@ class DataSourcesService:
             "result": "missing" if not all(row["found"] for row in tables) else _result(checks),
             "checks": checks,
             "otherVersion": other,
-            "checksPath": self._shown(self._path(folders[-1], source["check_file"])) if "check_file" in source else None,
+            #: Every file that a result was read from: a check may name another one than the check file of the source.
+            "checksPaths": [self._shown(self._path(folders[-1], name)) for name in dict.fromkeys(check.get("file", source.get("check_file")) for check in source["checks"]) if name],
         }
 
     def _table(self, table: dict[str, Any], folders: list[Path], verdicts: Any) -> dict[str, Any]:

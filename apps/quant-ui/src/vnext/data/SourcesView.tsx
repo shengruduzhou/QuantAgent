@@ -112,7 +112,7 @@ function Years({ sources, returnsUntil, blindFrom, selected, pressed }: DataSour
   );
 }
 
-function Checks({ source: { checks, otherVersion, checksPath } }: { source: DataSource }): JSX.Element {
+function Checks({ source: { checks, otherVersion, checksPaths } }: { source: DataSource }): JSX.Element {
   return (
     <>
       <h3>{t("检查结果")}</h3>
@@ -127,7 +127,7 @@ function Checks({ source: { checks, otherVersion, checksPath } }: { source: Data
           ))}
         </ul>
       ) : <p>{t("没有检查过。")}</p>}
-      {checksPath ? <p className="atlas-note">{t("结果读自")} <Path>{checksPath}</Path></p> : null}
+      {checksPaths.length ? <p className="atlas-note">{t("结果读自")} {checksPaths.map((path, index) => <Fragment key={path}>{index ? t("、") : null}<Path>{path}</Path></Fragment>)}</p> : null}
     </>
   );
 }

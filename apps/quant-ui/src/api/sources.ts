@@ -56,7 +56,8 @@ export interface DataSource {
   checks: SourceCheck[];
   /** The checks were made on another version of a table. */
   otherVersion: boolean;
-  checksPath: string | null;
+  /** The files that the results were read from. */
+  checksPaths: string[];
 }
 
 /** `GET /api/data/sources` */
