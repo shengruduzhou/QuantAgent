@@ -921,6 +921,7 @@ OTHER_QUARTERS = [f"{NAMES[0]},900,read,2025-12-31,2026-12-28,5,5,100,98,100,200
     ([READ.replace(",10,10,", ",10,10.2,"), *OTHER_QUARTERS], ["2026-09-30"]),
     ([READ.replace(",10,10,", ",10,1,"), *OTHER_QUARTERS], ["2026-09-30"]),                         # a digit lost
     ([READ.replace(",40,", ",41,"), *OTHER_QUARTERS], ["2026-09-30"]),
+    ([READ.replace(",40,", ",,"), *OTHER_QUARTERS], ["2026-09-30"]),                                # the cost forgotten
     ([READ], ["2025-12-31", "2026-06-30"]),                                                        # June opens with the changed equity
     (OTHER_QUARTERS, ["2026-09-30"]),
     ([], ["2025-12-31", "2026-06-30", "2026-09-30"])])
@@ -950,6 +951,10 @@ def test_figures_unlike_eastmoneys_need_the_reason_at_every_changed_table_of_the
             (why, "see 900", 3), ("see 900", why, 3), (program.NOT_AS_EASTMONEY, why, 3), (f"not {why}", why, 3), (why, why, 0))):
         _enter(built, f"{NAMES[0]},900,read,,,,,,,,", f"{NAMES[0]},{income},{of_income},,,,,,,,", f"{NAMES[0]},{balance},{of_balance},,,,,,,,")
         assert program.renew(built["base"], built["out"].with_name(f"out {number}"), DAY) == code
+    opening, = _changed(built, {("2025-12-31", "TOTAL_PARENT_EQUITY"): 200.0})               # one table, three quarters
+    for of_opening, code in (("see 900", 3), (why, 0)):
+        _enter(built, f"{NAMES[0]},900,read,,,,,,,,", f"{NAMES[0]},{opening},{of_opening},,,,,,,,")
+        assert program.renew(built["base"], built["out"].with_name(f"opening {code}"), DAY) == code
 
 
 def test_a_later_print_of_the_same_amounts_needs_no_figures(built):
