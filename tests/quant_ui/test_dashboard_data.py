@@ -124,7 +124,7 @@ def test_a_code_nobody_knows_is_named_so(client, runtime):
     assert (unknown["data"], [issue["code"] for issue in unknown["issues"]]) == (None, ["unknown_symbol"])
     assert unknown["issues"][0]["message"] == "证券主表和 2026-05-22 的收盘快照里都没有 123456.SH。请核对代码，或者用名称查找。"
     english = asked("123456.SH", **{"Accept-Language": "en"})["issues"][0]["message"]
-    assert english == "Neither the security master nor the closing snapshot of 2026-05-22 has 123456.SH. Check the code, or search by name."
+    assert english == "Neither the security master nor the closing snapshot of 2026-05-22 has 123456.SH. Check the code, or search by the Chinese name."
     assert (asked("G.SZ")["data"], asked("G.SZ")["issues"]) == (None, [])  # known, but without prices on this machine
     assert asked("N.SZ")["data"]["snapshot"]["lastPrice"] == 9.0  # listed after the list was made
 
