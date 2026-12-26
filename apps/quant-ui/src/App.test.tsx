@@ -161,6 +161,31 @@ test("the module rail opens at any width and stays icons on a phone", async () =
   expect(document.querySelector(".vnext-shell")).toHaveClass("rail-collapsed");
 });
 
+test("a page has one tab, which keeps its last address; what an older version saved is reduced to that", async () => {
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "600519.csv", detail: "", path: "/runtime?query=600519.csv" }] }]);
+  const tabs = (): string[] => screen.getAllByRole("button", { name: /^管理 .* 标签$/ }).map((button) => button.getAttribute("aria-label")?.split(" ")[1] ?? "");
+  renderApp("/runtime?view=cleanup");
+  const rail = await screen.findByLabelText("QuantAgent 模块栏");
+  fireEvent.click(within(rail).getByTitle(/^回测 · /));
+  fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+  const input = screen.getByRole("combobox", { name: /^搜索股票/ });
+  fireEvent.change(input, { target: { value: "600519.csv" } });
+  fireEvent.click(await screen.findByRole("option", { name: /600519\.csv/ }));
+  expect(await screen.findByTitle("/runtime?query=600519.csv")).toBeInTheDocument();
+  expect(tabs()).toEqual(["数据与产物", "回测"]);
+  cleanup();
+
+  const tab = (id: string, path: string, more = {}): object => ({ id, path, moduleId: "x", title: "x", pinned: false, createdAt: 1, ...more });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "b", tabs: [
+    tab("home", "/", { pinned: true }), tab("a", "/runs?run=1"), tab("b", "/runs?run=2"), tab("c", "/runs?run=3"), tab("d", "/backtests?run=1"), tab("e", "/backtests?run=2"),
+    tab("f", "/backtests?workspaceInstance=1")] }));
+  renderApp("/runs?run=2");
+  await screen.findByTitle("/runs?run=2");
+  expect(tabs()).toEqual(["今日总览", "研究运行", "回测", "回测"]);
+  expect(screen.getByTitle("/backtests?run=2")).toBeInTheDocument();
+  expect(screen.getByTitle("/backtests?workspaceInstance=1")).toBeInTheDocument(); // a copy was asked for
+});
+
 test("supports duplicate workspace instances and a real split pane", async () => {
   installFetchMock();
   renderApp("/");
