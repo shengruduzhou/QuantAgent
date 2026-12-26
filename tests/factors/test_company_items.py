@@ -369,17 +369,17 @@ def _same(a: float, b: float) -> bool:
 
 def test_the_arrays_are_those_of_the_plain_program(world):
     daily, companies, _ = world
-    p, ours = daily.prices, {name: daily.item(name) for name in ci.ITEMS}
+    p, ours = daily.prices, {name: daily.item(name) for name in (*ci.ITEMS, *ci.STEPS)}
     changes = {(i, max(j + d, 0)) for i, j in zip(daily.row, p.sessions.searchsorted(daily.table["available_at"])) for d in (-1, 0, 2) if j + d < len(p.sessions)}
     rng = np.random.default_rng(1)
-    cells = sorted(changes) + [(int(rng.integers(9)), int(rng.integers(len(p.sessions)))) for _ in range(150)]
-    both, said = dict.fromkeys(ci.ITEMS, 0), functools.cache(lambda symbol, day: plain(companies[symbol], day))
+    cells = sorted(changes) + [(int(rng.integers(len(p.symbols))), int(rng.integers(len(p.sessions)))) for _ in range(150)]
+    both, said = dict.fromkeys(ours, 0), functools.cache(lambda symbol, day: plain(companies[symbol], day))
     for i, j in cells:
         day, code = p.sessions[j], industry_on(companies[p.symbols[i]], p.sessions[j])
         peers = [said(s, day) for n, (s, c) in enumerate(companies.items()) if p.universe[n, j] and code is not None and industry_on(c, day) == code]
         grown = {s: yearly_growth(c, day) for n, (s, c) in enumerate(companies.items()) if p.universe[n, j]}
         theirs = with_growth_rank(with_industry(dict(said(p.symbols[i], day)), peers), grown.get(p.symbols[i]), list(grown.values()))
-        for name in ci.ITEMS:
+        for name in ours:
             assert _same(float(ours[name][i, j]), theirs[name]), (name, p.symbols[i], p.sessions[j], ours[name][i, j], theirs[name])
             both[name] += not math.isnan(theirs[name])
     assert min(both.values()) > 100 and all(x.dtype == np.float32 and x.shape == p.close.shape for x in ours.values())
@@ -612,6 +612,11 @@ def test_the_return_of_an_announcement_needs_three_sessions_with_a_trade(world):
         traded = np.ones(p.close.shape, bool)
         traded[i, zero - 2:zero - 2 + halted] = False
         assert np.isfinite(ci.Daily(daily.table, dataclasses.replace(p, traded=traded)).item("announcement_return")[i, zero + 1]) == there
+
+
+def test_a_year_with_negative_sales_has_no_margin(world):
+    lost = _missing(world, revenue={"2018-06-30": -1e6})                         # the year to June 2018, not the one after it
+    assert {"margin_change_ttm_ia", "revenue_growth_ttm"} <= lost and lost.isdisjoint({"margin_ttm", "asset_turnover_change_ttm_ia"})
 
 
 def test_a_year_with_a_loss_has_its_accruals(world):

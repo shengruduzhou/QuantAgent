@@ -131,7 +131,7 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
     row, column = np.nonzero(p.universe[:, late:])
     pick = rng.choice(len(row), PAIRS, replace=False)
     row, column = row[pick], column[pick] + late
-    ours = {name: daily.item(name)[row, column] for name in ci.ITEMS}
+    ours = {name: daily.item(name)[row, column] for name in (*ci.ITEMS, *ci.STEPS)}
     companies, theirs, returns, sessions = {}, [], _universe_returns(p), list(p.sessions)
     of = [dict(tuple(f.groupby("symbol"))) for f in (*(frames[k] for k in ("reports", "readings", "shares")), membership)]
 
@@ -148,7 +148,7 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
         everyone = [yearly_growth(company(n), day) for n in np.nonzero(p.universe[:, j])[0]]
         theirs.append(with_growth_rank(with_industry(own, peers), yearly_growth(company(i), day) if p.universe[i, j] else None, everyone))
     out, worst = {}, []
-    for name in ci.ITEMS:
+    for name in ours:
         a, b = ours[name].astype(float), np.array([x[name] for x in theirs], dtype=float)
         gap = np.abs(a - b) / np.maximum(np.abs(b), 1e-12)
         near = (gap <= TOLERANCE) | (np.abs(a - b) <= 1e-12)
