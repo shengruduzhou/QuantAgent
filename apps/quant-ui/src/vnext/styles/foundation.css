@@ -403,6 +403,7 @@
 .vnext-shell .atlas-facts[data-labels="wide"] { --facts-label: 14em; }
 .vnext-shell .atlas-facts[data-columns="2"] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); column-gap: var(--vnx-space-6); }
 .vnext-shell .atlas-facts[data-columns="2"] > div { align-content: start; }
+.vnext-shell .atlas-facts > div:has(.atlas-command) { grid-template-columns: minmax(0, 1fr); gap: 2px; } /* a command gets the whole width */
 .vnext-shell .atlas-facts dt { color: var(--vnx-muted); }
 .vnext-shell .atlas-facts dd { margin: 0; color: var(--vnx-text); overflow-wrap: anywhere; }
 .vnext-shell .atlas-facts dd small { display: block; }
@@ -486,7 +487,13 @@
 .vnext-shell .file-cell { display: block; max-width: 26em; overflow: hidden; font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
-.vnext-shell .atlas-command { display: block; flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-2) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
+.vnext-shell .atlas-command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); }
+.vnext-shell .atlas-command > code { flex: 1 1 12em; min-width: 0; color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
+.vnext-shell .atlas-command > code > span { white-space: nowrap; }
+.vnext-shell .atlas-command > small:empty { display: none; }
+/* Where a link has led, among other rows: it stands out for a moment. A colour is no motion: it also shows where motion is switched off. */
+.vnext-shell :is(tr:has([data-arrived]) > *, li:has([data-arrived])) { animation: arrived 2.4s var(--vnx-ease) !important; }
+@keyframes arrived { from, 60% { background-color: color-mix(in srgb, var(--vnx-primary) 26%, transparent); } }
 
 /* Under a finger: 44px to press, and letters of 16px in a field, below which iOS zooms in. */
 @media (pointer: coarse) {

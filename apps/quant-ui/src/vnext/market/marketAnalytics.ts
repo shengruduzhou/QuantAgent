@@ -9,8 +9,8 @@ export interface MarketAnalytics {
   return120: number | null;
   maxDrawdown60: number | null;
   averageAmount20: number | null;
-  high250: number | null;
-  low250: number | null;
+  /** The highest close of the last 250 sessions, its day, the sessions looked at and how far the last close is from it. */
+  highClose: { value: number; date: string; sessions: number; fromLast: number } | null;
   annualizedVolatility20: number | null;
 }
 
@@ -47,15 +47,12 @@ function averageAmount(bars: KlineBar[], sessions: number): number | null {
   return (values as number[]).reduce((sum, value) => sum + value, 0) / sessions;
 }
 
-function trailingRange(bars: KlineBar[], sessions: number): { high: number | null; low: number | null } {
-  if (!bars.length) return { high: null, low: null };
-  const tail = bars.slice(-Math.min(sessions, bars.length));
-  const highs = tail.map((bar) => bar.high).filter((value) => Number.isFinite(value));
-  const lows = tail.map((bar) => bar.low).filter((value) => Number.isFinite(value));
-  return {
-    high: highs.length ? Math.max(...highs) : null,
-    low: lows.length ? Math.min(...lows) : null,
-  };
+function highestClose(bars: KlineBar[], sessions: number): MarketAnalytics["highClose"] {
+  const tail = bars.slice(-sessions).filter((bar) => validClose(bar) !== null);
+  const last = tail.at(-1);
+  if (!last) return null;
+  const top = tail.reduce((best, bar) => (bar.close >= best.close ? bar : best));
+  return { value: top.close, date: top.datetime.slice(0, 10), sessions: tail.length, fromLast: last.close / top.close - 1 };
 }
 
 function annualizedVolatility(bars: KlineBar[], sessions: number): number | null {
@@ -78,7 +75,6 @@ export function buildMarketAnalytics(bars: KlineBar[]): MarketAnalytics {
   const latest = bars.at(-1) ?? null;
   const previousClose = validClose(bars.at(-2));
   const latestClose = validClose(latest ?? undefined);
-  const range = trailingRange(bars, 250);
 
   return {
     latest,
@@ -89,8 +85,7 @@ export function buildMarketAnalytics(bars: KlineBar[]): MarketAnalytics {
     return120: sessionReturn(bars, 120),
     maxDrawdown60: maxDrawdown(bars, 60),
     averageAmount20: averageAmount(bars, 20),
-    high250: range.high,
-    low250: range.low,
+    highClose: highestClose(bars, 250),
     annualizedVolatility20: annualizedVolatility(bars, 20),
   };
 }

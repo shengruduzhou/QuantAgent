@@ -685,6 +685,21 @@ def test_the_newest_closing_snapshot_counts(service: OperationsHealthService) ->
     assert (row["coveredThrough"], row["sessionsBehind"], row["status"]) == ("2026-12-21", 1, "current")
 
 
+@pytest.mark.parametrize(("panel", "snapshot", "through", "due"), [
+    (date(2026, 12, 18), "2026-12-21", "2026-12-21", "2026-12-22"),  # the snapshot of the same evening is ahead of the daily prices
+    (date(2026, 12, 17), "2026-12-18", "2026-12-18", "2026-12-21"),  # a Friday's prices come on Monday
+    (date(2026, 12, 21), "2026-12-21", "2026-12-21", None), (date(2026, 12, 21), "2026-12-18", "2026-12-21", None),
+    (date(2026, 12, 21), None, "2026-12-21", None), (None, "2026-12-21", "2026-12-21", "2026-12-22"), (None, None, None, None),
+])
+def test_the_newest_priced_session_is_that_of_the_newer_source(service: OperationsHealthService, panel, snapshot, through, due) -> None:
+    """The head of every page named the day of the daily prices while the pages below it showed the next one."""
+    if panel:
+        _panel(service, panel)
+    if snapshot:
+        _snapshot(service, snapshot)
+    assert service.view(NOW)["prices"] == {"through": through, "panel": panel and panel.isoformat(), "snapshot": snapshot, "panelDueOn": due}
+
+
 def test_every_clock_time_names_its_zone(service: OperationsHealthService) -> None:
     """The schedule runs on Japan time; "05:00" alone was read as the wrong hour."""
     timed = [item["updatedBy"] for item in service.view(NOW)["datasets"] if re.search(r"\d\d:\d\d", item["updatedBy"])]

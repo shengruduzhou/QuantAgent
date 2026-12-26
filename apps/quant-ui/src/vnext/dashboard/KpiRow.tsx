@@ -24,7 +24,9 @@ export function KpiRow({ operations, show }: { operations: OperationsHealthView;
   const paper = usePaperAccount();
   const account = paper.isError ? undefined : paper.data?.data;
   const load = useMachineLoad().data?.data;
-  const prices = operations.health?.datasets.find((item) => item.id === "market_panel");
+  const { through = null, panel: priced = null } = operations.health?.prices ?? {};
+  const panel = operations.health?.datasets.find((item) => item.id === "market_panel");
+  const behind = panel?.sessionsBehind ? t("落后 {0} 个交易日", panel.sessionsBehind) : null;
   const blind = governance?.status === "ready" ? governance : null;
   const { requiredSessions: needed = null, sessions = null } = blind?.firstRead ?? {};
   const measured = latestMeasured(register);
@@ -36,7 +38,7 @@ export function KpiRow({ operations, show }: { operations: OperationsHealthView;
   const due = account && evidenceDue(account);
   const gpu = load?.gpus?.[0];
   const tiles: Tile[] = [
-    { label: t("行情截至"), value: prices?.coveredThrough ?? null, note: prices ? (prices.sessionsBehind ? t("落后 {0} 个交易日", prices.sessionsBehind) : DATASET[prices.status].label) : UNKNOWN, tone: prices ? DATASET[prices.status].tone : "warning", to: "/runtime" },
+    { label: t("行情截至"), value: through, note: !panel || !priced ? UNKNOWN : through !== priced ? t("来自收盘快照；日线主表到 {0}", priced) : behind ?? DATASET[panel.status].label, tone: panel ? DATASET[panel.status].tone : "warning", to: "/runtime" },
     { label: t("盲测窗口交易日"), value: sessions === null ? null : needed ? `${sessions} / ${needed}` : String(sessions), note: sessions !== null && needed && sessions >= needed ? t("天数够了，还有别的条件") : needed ? t("满 {0} 天才能揭盲", needed) : UNKNOWN, progress: sessions !== null && needed ? sessions / needed : undefined, to: "/governance#first-read" },
     { label: t("比等权多（百分点/年）"), value: measured?.excess ? points(measured.excess.point) : null, note: !interval ? UNKNOWN : measured?.limits?.length ? t("回测{0}，有限制：{1}", interval[0], measured.limits[0]) : goal === null ? t("回测{0}。95% 区间 {1} 至 {2}", ...interval) : t("回测{0}。95% 区间 {1} 至 {2}，目标 {3}", ...interval, goal), tone: "warning", to: measured?.backtestId ? `/backtests?run=${measured.backtestId}` : "/runs" },
     { label: t("纸面账户净值（元）"), value: nav === null ? null : formatNumber(nav, 0), note: account ? [t("持仓 {0} 只", Object.keys(account.positions ?? {}).length), due?.words].filter(Boolean).join(t("；")) : UNKNOWN, tone: due?.tone, to: "/paper" },

@@ -41,7 +41,7 @@ export function ResearchQuestions(): JSX.Element {
           label={t("研究问题")} rows={questions} rowKey={({ id }) => id}
           note={({ kind, id }) => <>{kind === "edge" ? t("收益") : t("工程")} <code>{id}</code></>}
           columns={[
-            { header: t("问题"), cell: ({ backtestId, question }) => (backtestId ? <Link to={`/backtests?run=${backtestId}`}>{question}</Link> : question) },
+            { header: t("问题"), cell: ({ id, backtestId, question }) => <span id={id}>{backtestId ? <Link to={`/backtests?run=${backtestId}`}>{question}</Link> : question}</span> },
             { header: t("状态"), short: true, cell: ({ status, expected }) => <><span className="atlas-chip" data-tone={QUESTION[status].tone}>{QUESTION[status].label}</span>{expected ? <small>{expectedBy(expected)}</small> : null}</> },
             { header: t("结果"), cell: ({ status, result, limits, registration, source }) => { const written = registration ?? source; return <>{result ?? t("还没有结果")}{limits?.length ? <details><summary>{t("{0} 条限制", limits.length)}</summary><Limits limits={limits} /></details> : null}{status === "running" ? <small>{NOTHING_TO_DO}</small> : null}{written ? <small><Path>{written}</Path></small> : null}</>; } },
           ]}

@@ -213,7 +213,7 @@ def align_to_tickflow(snapshot: pd.DataFrame, convention: Mapping[str, str]) -> 
     return out
 
 
-def _standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[str, Any]]:
+def standing(ledger: Sequence[Mapping[str, Any]]) -> dict[pd.Timestamp, dict[str, Any]]:
     """The entry that counts for each session, re-judged.
 
     A session that failed once stays failed. A pass gives way to a later full pass:
@@ -243,7 +243,7 @@ def passing_sessions(ledger: Sequence[Mapping[str, Any]], published: Mapping[pd.
     the TickFlow bars; every field must equal the entry, so a ledger line cannot claim
     a comparison that was not made.
     """
-    held, out = _standing(ledger), {}
+    held, out = standing(ledger), {}
     for session in sessions:
         entry = held.get(session)
         if (entry is None or not (entry["passed"] and entry["full"]) or entry.get("snapshot_sha256") is None
@@ -264,7 +264,7 @@ def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any],
     file or a changed after-hours convention ends the streak, so a failure after
     acceptance ends it too.
     """
-    held = _standing(ledger)
+    held = standing(ledger)
     if not held:
         return {"state": "NOT_RUN", "rule": RULE_ID, "streak": 0, "required": REQUIRED_SESSIONS}
     streak, start, convention = 0, None, None

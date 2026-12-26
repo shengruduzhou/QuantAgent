@@ -1,32 +1,24 @@
-import { useState } from "react";
 import { useRegister, type Decision } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
 import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
 import { beijingTime, chinaToday } from "../../utils/format";
 import { Path } from "../workbench/parts";
+import { useCopy } from "../workbench/useCopy";
 import { Panel } from "./Panel";
 
 /** What each answer does. A press copies the answer together with its question; it counts once it stands in the conversation. */
 function Choices({ item: { question, choices = [], silence } }: { item: Decision }): JSX.Element {
-  const [copied, setCopied] = useState<{ answer: string; done: boolean } | null>(null);
-  const copy = async (answer: string): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(t("关于“{0}”，我的决定是：{1}", question, answer));
-      setCopied({ answer, done: true });
-    } catch {
-      setCopied({ answer, done: false });
-    }
-  };
+  const [copied, copy] = useCopy();
   return (
     <>
       <dl className="ops-choices">
         {choices.map(({ answer, effect, advised }) => (
-          <div key={answer}><dt><button type="button" className="atlas-action" data-variant={advised ? "primary" : undefined} onClick={() => void copy(answer)}>{answer}</button>{advised ? <small>{t("建议")}</small> : null}</dt><dd>{effect}</dd></div>
+          <div key={answer}><dt><button type="button" className="atlas-action" data-variant={advised ? "primary" : undefined} onClick={() => void copy(t("关于“{0}”，我的决定是：{1}", question, answer), answer)}>{answer}</button>{advised ? <small>{t("建议")}</small> : null}</dt><dd>{effect}</dd></div>
         ))}
         {silence ? <div><dt>{t("不答复")}</dt><dd>{silence}</dd></div> : null}
       </dl>
-      <p role="status">{!copied ? null : copied.done ? t("已复制“{0}”，粘贴到和 Claude 的对话里才算答复。", copied.answer) : t("浏览器不让复制。请在和 Claude 的对话里写明是哪个问题，以及“{0}”。", copied.answer)}</p>
+      <p role="status">{!copied ? null : copied.done ? t("已复制“{0}”，粘贴到和 Claude 的对话里才算答复。", copied.name) : t("浏览器不让复制。请在和 Claude 的对话里写明是哪个问题，以及“{0}”。", copied.name)}</p>
     </>
   );
 }

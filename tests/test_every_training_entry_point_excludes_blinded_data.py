@@ -86,6 +86,7 @@ NO_GUARD_NEEDED = {
     "src/quantagent/training/ft_transformer_trainer.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer_impl.py": LIBRARY,
     "scripts/alpha_c34.py": REGISTERED,
+    "scripts/alpha_c35.py": REGISTERED,
     "scripts/analysis/dual_track_d1_integration.py": HARD_CAP,
     "scripts/analysis/dual_track_eval.py": HARD_CAP,
     "scripts/analysis/exp008_walkforward_eval.py": HARD_CAP,

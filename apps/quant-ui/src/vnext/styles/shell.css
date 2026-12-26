@@ -323,9 +323,16 @@
   display: flex;
   flex-direction: column;
   padding: 2px 9px;
+  border: 0;
   border-left: 1px solid var(--vnx-line-soft);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   white-space: nowrap;
+  cursor: pointer;
 }
+.vnext-market-date:hover strong { color: var(--vnx-primary); }
 
 .vnext-market-date small { font-size: var(--vnx-text-micro); line-height: 1.3; }
 .vnext-market-date strong { color: var(--vnx-text-soft); font-size: var(--vnx-text-micro); font-weight: 600; font-variant-numeric: tabular-nums; }

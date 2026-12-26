@@ -45,9 +45,10 @@ export function accountBlockers(account: PaperAccount): Blocker[] {
   const unknown = symbols.filter((symbol) => !unread.includes(symbol));
   const stocks = (symbols: string[]): string => symbols.map((symbol) => stockWords({ symbol, name: account.holdings.find((row) => row.symbol === symbol)?.name ?? null })).join(t("、"));
   add(unread.length > 0, t("账户停在 {0} 之前：{1} 那天除权除息，还没有读过它的分红页面，分不清是现金还是新股，所以不成交也不估值。", session, stocks(unread)), t("运行下面的命令，账户在一分钟内接着处理。"), [DIVIDENDS_COMMAND]);
-  const tables = (what: string): string => `scripts/u0_pit_intervals.py ${what} --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_${chinaToday()}`;
-  add(unknown.length > 0, t("账户停在 {0} 之前：查不到 {1} 那天有没有除权除息，所以不成交也不估值。", session, stocks(unknown)), t("当天收盘后、北京时间 24 点之前运行第一条命令。错过了，就在之后的日子先后运行后两条，每条要几个小时，见 docs/OPERATIONS.md §3。"),
-    [SNAPSHOT_COMMAND, tables("factors"), tables("dividends")]);
+  // One line for both tables: copied one by one around midnight, two commands would make two folders.
+  const tables = ["factors", "dividends"].map((what) => `scripts/u0_pit_intervals.py ${what} --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_${chinaToday()}`).join(` && ${account.shell.split(" && ").at(-1)} `);
+  add(unknown.length > 0, t("账户停在 {0} 之前：查不到 {1} 那天有没有除权除息，所以不成交也不估值。", session, stocks(unknown)), t("当天收盘后、北京时间 24 点之前运行第一条命令。错过了，就在之后的日子运行第二条：它先后取两张表，每张要几个小时，见 docs/OPERATIONS.md §3。"),
+    [SNAPSHOT_COMMAND, tables]);
   add(Boolean(progress.calendarError), t("不能下单：{0}", progress.calendarError), t("运行下面的命令，更新交易日历。"), ["scripts/u0_pit_intervals.py calendar --allow-network"]);
   add(Boolean(progress.workerError), t("处理委托时出错：{0}", progress.workerError), t("服务每分钟再试一次。一直这样，就检查 Quant API 的日志。"));
   add(!risk.riskEngineAttached, t("风险引擎没有接入，不施加任何组合限额。"), t("检查 Quant API 的启动日志。"));

@@ -247,7 +247,7 @@ test("orders list what could not be filled, count every outcome, and filter by c
   fireEvent.click(within(orders).getByRole("button", { name: "下一页" }));
   fireEvent.change(await within(orders).findByLabelText("证券代码"), { target: { value: "000001.sz" } });
   fireEvent.click(within(orders).getByRole("button", { name: "筛选" }));
-  await vi.waitFor(() => {
+  await waitFor(() => {
     const last = new URL(String(fetchMock.mock.calls.filter(([url]) => String(url).includes("/trades")).at(-1)?.[0]), "http://x");
     expect([last.searchParams.get("symbol"), last.searchParams.get("page")]).toEqual(["000001.SZ", "1"]);
   });

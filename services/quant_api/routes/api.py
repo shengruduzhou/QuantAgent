@@ -84,6 +84,13 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
     return response({"query": q, "groups": found}, status="ready" if found else "empty")
 
 
+@router.get("/data/sources")
+def data_sources(request: Request) -> dict:
+    """Where the research data come from, for which years, and what their checks found."""
+    data = services(request).data_sources.view()
+    return response(data, status="ready" if data["sources"] else "partial")
+
+
 @router.get("/data/quarantine")
 def data_quarantine(request: Request) -> dict:
     data = services(request).data_manager.quarantine_files()
@@ -165,6 +172,21 @@ def local_stock(request: Request, symbol: str) -> dict:
     stock = market.stock(symbol)
     nowhere = None if stock else market.not_found(symbol)
     return response(stock, issues=[{"code": "unknown_symbol", "message": nowhere, "recoverable": True}] if nowhere else None)
+
+
+@router.get("/market/formulas")
+def market_formulas(request: Request) -> dict:
+    """The owner's chart formulas of ``metric/``: what each draws and whether it can be computed."""
+    return response(services(request).chart_formulas.catalogue())
+
+
+@router.get("/market/stocks/{symbol}/formula")
+def market_stock_formula(request: Request, symbol: str, name: str) -> dict:
+    """One formula on one stock's whole history. ``name`` is a file of the folder, never a path."""
+    try:
+        return response(services(request).chart_formulas.of(symbol.strip().upper(), name))
+    except KeyError:
+        raise HTTPException(404, "没有这个公式")
 
 
 @router.get("/market/industries/{name}")

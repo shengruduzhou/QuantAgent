@@ -1,4 +1,8 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
+
+// A page is loaded when it is opened. On a slow machine that alone takes longer than the usual second.
+configure({ asyncUtilTimeout: 5_000 });
 
 class ResizeObserverMock {
   observe(): void {}

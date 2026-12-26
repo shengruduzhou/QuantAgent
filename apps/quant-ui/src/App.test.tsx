@@ -24,7 +24,9 @@ function installFetchMock(found: unknown[] = [], served: Record<string, unknown>
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const known = Object.keys(served).find((path) => url.split("?")[0].endsWith(path));
-    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
+    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : url.includes("/jobs") ? [] : undefined;
+    // An answer in the wrong shape breaks a page a moment after its heading is there. What a test does not serve stays unanswered.
+    if (data === undefined) return new Promise<Response>(() => undefined);
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -54,7 +56,9 @@ test("the shell shows the pipeline state on every page", async () => {
   expect(await screen.findByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: /流水线失败 · 已 91 个交易日/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "实盘已禁用" })).toBeInTheDocument(); // by name, also where a phone shows its sign only
-  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("2026-12-21");
+  // The newer of the two sources of closing prices, and in the tip both: the pages show the 22nd, the factors know the 21st.
+  const prices = screen.getByRole("button", { name: "行情截至 2026-12-22" });
+  expect(prices.title).toBe("收盘快照 2026-12-22：首页、个股图表、纸面账户估值\n日线主表 2026-12-21：因子和盲测打分；原定 2026-12-23（周三）更新，还没有");
   fireEvent.click(screen.getByRole("button", { name: /告警/ }));
   expect(await screen.findByText("每日流水线：失败")).toBeInTheDocument();
 });
@@ -79,7 +83,7 @@ test("a dead API leaves the pipeline, live-trading and kill-switch chips unknown
   expect(await screen.findByRole("button", { name: /流水线状态未知/ })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: /纸面熔断：未知/ })).toBeInTheDocument();
   expect(screen.getByText("实盘状态未知")).toBeInTheDocument();
-  expect(screen.getByText("行情截至").parentElement).toHaveTextContent("未知");
+  expect(screen.getByRole("button", { name: "行情截至 未知" })).not.toHaveAttribute("title");
 });
 
 test("a link to a removed page opens the page that took over", async () => {
@@ -117,7 +121,7 @@ test("a retired legacy query still opens the workstation", async () => {
   installFetchMock();
   renderApp("/?ui=legacy");
 
-  expect(await screen.findByRole("heading", { name: "今日总览" }, { timeout: 3_000 })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "今日总览" })).toBeInTheDocument();
 });
 
 test("opens QuantAgent help internally from the VNext command bar", async () => {

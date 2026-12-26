@@ -70,7 +70,10 @@ describe("MarketCandlestickChart", () => {
     const tooltip = formatter([{ dataIndex: 0 }]);
     expect(tooltip.firstElementChild).toHaveTextContent("<b>x</b>");
     expect(tooltip.querySelector("b")).toBeNull();
-    expect(tooltip.textContent).toContain("开 9.95　高 10.10低 9.90　收 10.00");
+    // the prices stand in the row above the chart and are not said a second time
+    expect(tooltip.textContent).toContain("涨跌 —");
+    expect(tooltip.textContent).not.toContain("开 9.95");
+    expect(screen.getByRole("group", { name: "<b>x</b> 的主图数值" }).textContent).toContain("开 9.95　高 10.10低 9.90　收 10.00");
     expect(formatter([])).toBe("");
   });
 
@@ -79,7 +82,7 @@ describe("MarketCandlestickChart", () => {
     const press = (key: string, modifiers = {}): boolean => fireEvent.keyDown(screen.getByRole("application", { name: /000001.SZ K 线/ }), { key, ...modifiers });
     // The 1-year preset = last 250 bars.
     expect(time).toMatchObject({ start: 50, end: 299 });
-    press("ArrowLeft");
+    press("ArrowLeft", { shiftKey: true });
     expect(time).toMatchObject({ start: 45, end: 294 });
     press("PageUp");
     expect(time).toMatchObject({ start: 25, end: 274 });
@@ -91,7 +94,7 @@ describe("MarketCandlestickChart", () => {
     expect(time.end - time.start + 1).toBe(195);
     press("End");
     expect(time).toMatchObject({ start: 105, end: 299 });
-    press("ArrowRight");
+    press("ArrowRight", { shiftKey: true });
     expect(time).toMatchObject({ start: 105, end: 299 });
     press("Home");
     expect(time).toMatchObject({ start: 0, end: 299 });
@@ -108,8 +111,10 @@ describe("MarketCandlestickChart", () => {
     const { surface, positive, negative } = chartPalettes.night;
     expect(candles.itemStyle).toEqual({ color: surface, borderColor: positive, color0: negative, borderColor0: negative }); // hollow, filled
     expect(lines.slice(0, 3).map(({ name, lineStyle, endLabel }) => [name, lineStyle.type, endLabel?.show])).toEqual([["MA20", "solid", true], ["MA60", "dashed", true], ["MA120", "dotted", true]]);
+    // their values stand in the row above the chart, and only there
+    expect(document.querySelector(".kline-title")).toHaveTextContent("MA20 11.20MA60 11.00MA120 10.70");
     const { formatter } = latestOption.tooltip as { formatter: (points: unknown) => HTMLElement };
-    expect(formatter([{ dataIndex: 60 }]).lastElementChild).toHaveTextContent("MA20 10.51 MA60 10.31 MA120 —");
+    expect(formatter([{ dataIndex: 60 }]).textContent).not.toContain("MA20");
   });
 
   test("the date stands in the tooltip and nowhere else at the crosshair", () => {

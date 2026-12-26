@@ -28,6 +28,7 @@ from services.quant_api.adapters.trading_calendar import TRADING_CALENDAR, read_
 from services.quant_api.adapters.utils import in_words
 from services.quant_api.config import CERTIFIED_DATASET, ApiSettings, project_relative
 from services.quant_api.services.jobs import shell_prefix
+from services.quant_api.services.schedule import prices_on
 
 CHINA = ZoneInfo("Asia/Shanghai")
 #: docs/OPERATIONS.md section 1: the healthcheck that judges the daily run is at 18:30 JST.
@@ -91,10 +92,10 @@ DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),
                  ("data/u0/pit_*/corporate_actions_manifest.json", "generated")), "reference",
-                "没有定时任务，由数据部门在重建研究集之前重取（scripts/u0_pit_intervals.py），约 2.5 小时，不用你处理。纸面账户另外读持有股票的分红页面"),
+                "没有定时任务，每月手工取一次（scripts/u0_pit_intervals.py），哪天做和命令在“数据来源”里。纸面账户另外读持有股票的分红页面"),
     DatasetSpec("security_master", "证券主表", "应有股票清单、上市与退市",
                 (("data/u0/security_master_manifest.json", "generated"),), "reference",
-                "没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理。它旧了，之后上市的股票在搜索里没有名字，也进不了下一版研究集；"
+                "没有定时任务，由助手重建（scripts/u0_security_master.py），不用你处理。它旧了，之后上市的股票在搜索里没有名字，也进不了下一版研究集；"
                 "盲测和纸面账户的股票名单早已固定，不受影响"),
     DatasetSpec("share_capital", "股本变动", "市值与换手率",
                 (("data/u0/pit/share_capital/manifest.json", "end_date"),), "snapshot",
@@ -241,10 +242,12 @@ class OperationsHealthService:
         moment = (now or datetime.now(timezone.utc)).astimezone(CHINA)
         sessions, calendar_error = read_sessions(self.settings.runtime_root)
         check = self._healthcheck_since(read_healthcheck(self.health_record, moment))
+        datasets = [self._dataset(spec, moment, sessions) for spec in DATASETS]
         return {
             "generatedAt": moment.isoformat(),
             "pipeline": self._pipeline(moment, sessions, check),
-            "datasets": [self._dataset(spec, moment, sessions) for spec in DATASETS],
+            "datasets": datasets,
+            "prices": _prices({row["id"]: row["coveredThrough"] for row in datasets}),
             "deadlines": [self._calendar_deadline(moment, sessions, calendar_error),
                           *self._other_deadlines(moment, sessions, check)],
         }
@@ -412,6 +415,14 @@ class OperationsHealthService:
 
     def _relative(self, path: Path) -> str:
         return project_relative(self.settings, path)
+
+
+def _prices(covered: dict[str, str | None]) -> dict[str, str | None]:
+    """The newest session whose closing prices the pages show. The daily prices, which the factors and the blinded test read,
+    get a session at noon of the next weekday (``panelDueOn``); a closing snapshot has it the same evening."""
+    panel, snapshot = covered["market_panel"], covered["eod_snapshot"]
+    through = max(filter(None, (panel, snapshot)), default=None)
+    return {"through": through, "panel": panel, "snapshot": snapshot, "panelDueOn": prices_on(through) if through and through != panel else None}
 
 
 def _judge(latest: PipelineRun, expected: date, check: Healthcheck,

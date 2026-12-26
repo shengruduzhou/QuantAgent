@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject } from "react";
 import type { EChartsOption } from "echarts";
-import { BarChart, CandlestickChart, LineChart, ScatterChart } from "echarts/charts";
+import { BarChart, CandlestickChart, CustomChart, LineChart, ScatterChart } from "echarts/charts";
 import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import { LabelLayout } from "echarts/features";
 import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
@@ -8,7 +8,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useVNextChartPalette, type VNextChartPalette } from "../vnext/theme";
 import { t } from "../i18n";
 
-use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer]);
+use([BarChart, CandlestickChart, CustomChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer]);
 
 /** The visible part of a time axis, as point indices, from `useTimeWindow`. */
 export interface TimeControl {
@@ -26,6 +26,14 @@ interface EChartProps {
   style?: CSSProperties;
   /** Makes the time axis movable by wheel, drag, slider and keyboard. */
   time?: TimeControl;
+  /** The index on the time axis under the pointer, and null once the pointer leaves. */
+  onPointer?: (index: number | null) => void;
+  /** A day the crosshair and the hover box are put on from the keyboard; null or absent: the pointer alone moves them. */
+  cursor?: number | null;
+  /** What the keys do, where it is not what the time axis does by itself. */
+  keys?: string;
+  /** Given the chart itself, for what has to know where on the canvas a value stands. */
+  handle?: MutableRefObject<EChartsType | null>;
 }
 
 export function EChart({
@@ -35,6 +43,10 @@ export function EChart({
   onClick,
   style,
   time,
+  onPointer,
+  cursor = null,
+  keys,
+  handle,
 }: EChartProps): JSX.Element {
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -46,6 +58,7 @@ export function EChart({
     if (!container) return undefined;
     const chart = init(container, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+    if (handle) handle.current = chart;
     const fit = (): void => {
       chart.resize();
       setTextSize(parseFloat(getComputedStyle(container).fontSize) || 12); // the scale of tokens.css, which a canvas cannot read
@@ -59,6 +72,7 @@ export function EChart({
       observer.disconnect();
       chart.dispose();
       chartRef.current = null;
+      if (handle) handle.current = null;
     };
   }, []);
 
@@ -86,6 +100,11 @@ export function EChart({
     if (shown.start !== start || shown.end !== end) chart.dispatchAction({ type: "dataZoom", startValue: start, endValue: end }, { silent: true });
   }, [end, start, themedOption]);
 
+  // Placed again after a rebuild and after the window moved.
+  useEffect(() => {
+    if (cursor !== null) chartRef.current?.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: cursor });
+  }, [cursor, end, start, themedOption]);
+
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !onClick) return undefined;
@@ -94,6 +113,22 @@ export function EChart({
       chart.off("click", onClick);
     };
   }, [onClick]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !onPointer) return undefined;
+    const point = (event: unknown): void => {
+      const axis = (event as { axesInfo?: Array<{ axisDim: string; value: unknown }> }).axesInfo?.find(({ axisDim }) => axisDim === "x");
+      if (typeof axis?.value === "number") onPointer(axis.value);
+    };
+    const leave = (): void => onPointer(null);
+    chart.on("updateAxisPointer", point);
+    chart.on("globalout", leave);
+    return () => {
+      chart.off("updateAxisPointer", point);
+      chart.off("globalout", leave);
+    };
+  }, [onPointer]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -111,7 +146,7 @@ export function EChart({
       className={`chart ${className ?? ""}`}
       role={time ? "application" : "img"}
       tabIndex={time ? 0 : undefined}
-      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部", ariaLabel) : ariaLabel}
+      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：{1}", ariaLabel, keys ?? t("左右键平移，加减号缩放，End 最新，Home 全部")) : ariaLabel}
       onKeyDown={time?.onKeyDown}
       style={style}
     />

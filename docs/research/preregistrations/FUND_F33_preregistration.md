@@ -131,19 +131,19 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 
 ## 11. 估值程序（修订，2026-12-26，写于第一份计数的名单之前，没有计算过名单之后任何一天的收益）
 
-**估值程序：DRAFT**。两方审计已通过；在主目录重跑 `reproduce` 并通过之后改为 REGISTERED，在那之前 `value` 一律拒绝。§1–§9 的规则、阈值与名单不变。
+**估值程序：REGISTERED**（2026-12-26，第一份计数的名单之前；没有计算过任何价值）。两方审计批准，在主目录的证明通过。§1–§9 的规则、阈值与名单不变。
 
 | 项目 | 值 |
 |---|---|
 | `scripts/fund_forward_value.py` sha256（命令：`value`、`reproduce`、`seam`） | `158060d063302bcf59bb2ded72ce7938eeb569e43a797f8a5b51f98e98e02616` |
 | `scripts/fund_value_book.py` sha256（一本书一个进程，只调用规范评估器） | `83a9d44de10c97a0975b856aa1df92568f582d97ef7077f7f0334a4dbc4477f1` |
 | `src/quantagent/research/fund_value.py` sha256（离市股票、缺口、区间、查看） | `e3d2f88887b3cdff1652059aa4c766fe447056a568e77e7399bbfc43e8b81cc5` |
-| 用已知数字证明 | PASS：FUND_C33 登记的名单与认证面板 r29（至 2025-08-28）经同一程序，两本书各 2,327 个交易日的净值与登记的文件逐日完全相等（相差 0 天），主终点 4.520321571931617 pp（登记 4.5203）；提交 `255e830c`（另四次在更早的提交上，同样通过），账本 `runtime/archives/audits/cycle33/fund_value/proofs.jsonl`，record_hash `5f64459086279cd5a61f2bf51a12520562a819cd94f3702994759b87d42036f4` |
+| 用已知数字证明 | PASS：FUND_C33 登记的名单与认证面板 r29（至 2025-08-28）经同一程序，两本书各 2,327 个交易日的净值与登记的文件逐日完全相等（相差 0 天），主终点 4.520321571931617 pp（登记 4.5203）；主分支的提交 `f90c69eb`，在主目录运行（另五次在更早的提交上，同样通过），账本 `runtime/archives/audits/cycle33/fund_value/proofs.jsonl`，record_hash `cd72c5d35f3aa3668b0d5ef0c97403baafa07b5bcf2782710d0e8b5104674c35` |
 | 接缝 | 续接执行面板 2026-12-22 v3 与认证面板 r33 共有的一天（2026-07-24）：4,855 只，开高低收、停牌、涨跌停、分红现金、送转、核销 0 处不同 |
 | 离市规则在真实股票上 | 认证面板 r33 中 2016 至 2025-08 被吸收合并或现金退出的 17 只 A 股，逐只处理，没有一只被拒，处理后的面板通过评估器的校验；只看价格，不算收益。同目录 `leavers_r33.txt` |
 | 账本 | `runtime/paper/fund_forward/value.jsonl`：每次计算写明时刻、代码提交、库版本、证明的 record_hash、面板、结果表、公告分红表（现在的与面板所用的）、交易日历、所有者答复的提交、每份名单及其推送记录、结果的 sha256；文件先落盘，再写账本，再放到位，最后才显示。中途结束的运行，下次启动时列名并清除 |
 | 统计审计 | math-stat-auditor，2026-12-26：对 `c7979e92` APPROVE WITH CONDITIONS（七项，已照改）；对 `bb5f87fb` APPROVE；对 `bc41abed` APPROVE，没有未了的条件。未重跑 `reproduce`，未在真实名单上运行 `value`，未核对退市公告原文 |
-| 代码审计 | code-security-auditor，2026-12-26：对 `c7979e92` APPROVE WITH CONDITIONS（已照改）；对 `bb5f87fb` APPROVE；对 `bc41abed` APPROVE（只看 `bb5f87fb` 之后的改动）；REGISTERED 生效前须在主文件夹重跑 `reproduce` 并通过 |
+| 代码审计 | code-security-auditor，2026-12-26：对 `c7979e92` APPROVE WITH CONDITIONS（已照改）；对 `bb5f87fb` APPROVE；对 `bc41abed` APPROVE（只看 `bb5f87fb` 之后的改动）；它所要求的主文件夹证明见上 |
 
 **什么时候算。** 所有者的答复按 `configs/register.json` 已提交的版本读：`forward-book-view` 的答案恰为“同意”、有日期且不在将来，则任何已结束的月份都可以算；否则只有第 36、60 个月。没有参数能绕过。
 还须：代码已提交、本节写有三个文件的 sha256、评估器各文件与库版本同最近一次通过的证明。月末的价值要等下一个交易日收盘并进入面板后才能算。每月只算到该月最后一个交易日。

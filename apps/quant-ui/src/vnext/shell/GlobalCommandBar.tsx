@@ -17,6 +17,7 @@ import type { JobSummary } from "../../api/types";
 import type { JobEventStreamState } from "../../hooks/useJobEvents";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { PIPELINE } from "../operations/labels";
+import { priceSources } from "../operations/prices";
 import { killSwitchView } from "../paper/accountState";
 import type { WorkspaceDensity, WorkspaceTab, WorkspaceTheme } from "../workspace/types";
 import { SEARCH_PROMPT } from "./EntityCommandPalette";
@@ -66,7 +67,7 @@ export function GlobalCommandBar({
   openPath,
 }: GlobalCommandBarProps): JSX.Element {
   const activeJobs = jobs.filter((job) => ["queued", "running", "cancelling"].includes(job.status)).length;
-  const marketData = operations.health?.datasets.find((item) => item.id === "market_panel")?.coveredThrough;
+  const prices = operations.health?.prices;
 
   return (
     <header className="vnext-commandbar">
@@ -83,7 +84,7 @@ export function GlobalCommandBar({
         <kbd>{PALETTE_KEY}</kbd>
       </button>
 
-      <div className="vnext-market-date" title={t("日行情面板覆盖到的最后交易日")}><small>{t("行情截至")}</small><strong>{marketData ?? t("未知")}</strong></div>
+      <button type="button" className="vnext-market-date" onClick={() => openPath("/runtime")} title={prices ? priceSources(prices).join("\n") : undefined}><small>{t("行情截至")}</small> <strong>{prices?.through ?? t("未知")}</strong></button>
 
       <div className="vnext-system-strip" aria-label={t("系统与安全状态")}>
         <PipelineChip view={operations} onOpen={() => openPath("/")} />

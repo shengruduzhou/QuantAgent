@@ -1404,6 +1404,14 @@ class PaperOrderService:
         return {"session": day, "unbooked": unbooked, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
                 "today": day == self.market.now().date().isoformat(), "lastSnapshot": last, "nextSnapshot": following}
 
+    def holding(self, session: str) -> bool | None:
+        """Whether stocks are held when this session opens, as far as anybody knows: then its evening's work includes their
+        dividend pages (docs/OPERATIONS.md section 3). None in a process that only reads."""
+        if not self.writable:
+            return None
+        with self._lock:
+            return bool(self._held() or self._unbooked(session))
+
     def _cost_rates(self, session: str | None) -> dict[str, float]:
         """What the venue charges, as shares of the value of a fill; the least commission in CNY."""
         costs, slippage = self.broker.config.cost_model, self.broker.config.fill_simulator.slippage_bps

@@ -59,6 +59,10 @@ export function beijingTime(at: string | number | null | undefined): string | nu
   return time && t("{0}（北京时间）", time);
 }
 
+/** What is still to come is planned by the day of the week: "周一", "2026-12-28（周一）". */
+export const weekday = (day: string): string => new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(new Date(day));
+export const withWeekday = (day: string): string => t("{0}（{1}）", day, weekday(day));
+
 /** 95 → "1 分 35 秒"; 4000 → "1 小时 7 分". */
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return t("未记录");
