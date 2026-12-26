@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,27 @@ def _staged(staging: Path, ledger_path: Path) -> tuple[dict[str, pd.DataFrame], 
     return found, lost
 
 
+def _stock_names() -> list[str]:
+    """The security master's names and every A share listed since it was made, from the newest dated TickFlow list."""
+    from u0_extend_panel import extension_universe, newest_instrument_snapshot
+
+    master = _load_master()
+    listed, notes = extension_universe(master, pd.read_parquet(newest_instrument_snapshot()), pd.Timestamp.now().normalize())
+    if notes["in_snapshot_but_unplaced"]:
+        print("in the dated list, not asked for: " + " ".join(notes["in_snapshot_but_unplaced"]))
+    return sorted({*master["symbol"].astype(str), *listed})
+
+
+def _continued(folder: Path, kind: str) -> tuple[dict[str, pd.DataFrame], dict]:
+    """The pages a finished run read, by symbol, each with the time it was read, and which table that was."""
+    path = folder / f"{kind}.parquet"
+    if json.loads(path.with_name(f"{kind}_manifest.json").read_text())["failed"]:
+        raise SystemExit(f"{folder} has pages that failed; finish that run first")
+    pages = {str(symbol): rows for symbol, rows in pd.read_parquet(path).groupby("symbol")}
+    return pages, {"continues": path.parent.name, "continues_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                   "pages_taken_over": len(pages)}
+
+
 def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = None) -> int:
     out = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
     if out.resolve() == OUT.resolve() and (OUT / f"{kind}.parquet").exists():
@@ -236,15 +258,21 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
     staging.mkdir(parents=True, exist_ok=True)
     ledger_path = out / f"{kind}_ledger.csv"
     staged, lost = _staged(staging, ledger_path)
-    everyone = sorted({*asked} | lost if asked else _load_master()["symbol"].astype(str).unique())
+    taken, origin = _continued(Path(args.continues), kind) if getattr(args, "continues", None) else ({}, {})
+    staged = {**taken, **staged}
+    everyone = sorted({*asked} | lost) if asked else _stock_names()
     symbols = everyone[:args.limit] if args.limit else everyone
-    done = set() if asked else set(staged)
+    done, empty = set() if asked else set(staged), 0
+    if not asked and ledger_path.exists():       # a page that answered "none" was read; one that failed is asked again
+        last = pd.read_csv(ledger_path, dtype=str).groupby("symbol")["retry_class"].last()
+        none = set(last.index[last.eq("EMPTY")]) & set(symbols) - done
+        done, empty = done | none, len(none)
     source = SinaSource(HttpClient(timeout=20, max_attempts=3))
     fetch = source.adjust_factors if kind == "adjust_factors" else source.dividends
 
     started = time.monotonic()
     deadline = started + args.max_minutes * 60
-    ledger_rows, written, empty, failed, late = [], 0, 0, 0, False
+    ledger_rows, written, asked_empty, failed, late = [], 0, 0, 0, False
     for index, symbol in enumerate(symbols):
         if time.monotonic() > deadline:
             print(f"time budget reached after {index} symbols", flush=True)
@@ -259,7 +287,7 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
             staged[symbol] = pd.read_parquet(path)
             written += 1
         elif result.retry_class == "EMPTY":
-            empty += 1
+            asked_empty += 1
         else:
             failed += 1
         ledger_rows.append({"symbol": symbol, "rows": result.rows,
@@ -269,7 +297,7 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
             pd.DataFrame(ledger_rows).to_csv(ledger_path, mode="a", index=False,
                                              header=not ledger_path.exists())
             ledger_rows = []
-            print(f"  {index + 1}/{len(symbols)} written={written} empty={empty} failed={failed} "
+            print(f"  {index + 1}/{len(symbols)} written={written} empty={asked_empty} failed={failed} "
                   f"{time.monotonic() - started:.0f}s", flush=True)
     if ledger_rows:
         pd.DataFrame(ledger_rows).to_csv(ledger_path, mode="a", index=False,
@@ -281,11 +309,11 @@ def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = N
     else:
         combined = pd.DataFrame()
     payload = {"dataset": kind, "symbols_with_data": len(staged), "rows": int(len(combined)),
-               "universe": len(everyone), "written_this_run": written, "empty": empty,
-               "failed": failed, "source": "sina", "generated": _now()}
+               "universe": len(everyone), "written_this_run": written, "empty": empty + asked_empty,
+               "failed": failed, "source": "sina", **origin, "generated": _now()}
     _atomic_text(json.dumps(payload, indent=2, ensure_ascii=False), out / f"{kind}_manifest.json")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
-    nothing_read = written + empty == 0
+    nothing_read = written + asked_empty == 0
     return EXIT_PAGES_UNREAD if (late or failed) and (asked or nothing_read) else 0
 
 
@@ -906,12 +934,16 @@ def main() -> int:
     parser.add_argument("--out-dir", default=None,
                         help="calendar/factors/dividends/suspension/halts/delistings: write a new versioned "
                              "artifact here instead of the live tables")
+    parser.add_argument("--continues", default=None, metavar="FOLDER",
+                        help="factors/dividends: take over the pages this finished folder holds and read only the other names")
     parser.add_argument("--held", action="store_true",
                         help="dividends: only the stocks the paper account holds that went ex on a captured session "
                              "with no record that explains it; exit 4 when a page was not read")
     args = parser.parse_args()
     if args.held and (args.cmd != "dividends" or args.out_dir or args.limit):
         parser.error("--held is for dividends, reads every stock it has to, and has a folder of its own")
+    if args.continues and (args.cmd not in ("factors", "dividends") or args.held or not args.out_dir):
+        parser.error("--continues is for factors and dividends and needs --out-dir")
     if args.accept_change:
         if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():
             parser.error("--accept-change needs --reason and the halts or delistings command")

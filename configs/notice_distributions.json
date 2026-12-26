@@ -1,0 +1,64 @@
+{
+ "schema": "notice_distributions/1",
+ "what": "Dividends of stocks whose factor page at Sina is empty, read by hand from the company's own notices (units: CNY before tax per listed unit). reference_cash_per_share is what the exchange takes off the previous close; it is a little less because units the company holds itself get nothing. Quotes come from the text with white space removed. After searched_at such a stock counts as unread and is not bought.",
+ "stocks": {
+  "689009.SH": {
+   "searched_at": "2026-12-26T09:30:00+00:00",
+   "searched_for": "cninfo titles of 689009 since 2020-10-01 with 权益分派, 分红 or 利润分配: these four distributions, all in cash",
+   "distributions": [
+    {
+     "ex_date": "2024-05-24",
+     "cash_dividend_per_share": 0.2835,
+     "reference_cash_per_share": 0.2798,
+     "source": {
+      "title": "九号有限公司2023年境内存托凭证权益分派实施公告",
+      "date": "2024-05-18",
+      "notice_id": "1220090083",
+      "url": "http://static.cninfo.com.cn/finalpage/2024-05-18/1220090083.PDF",
+      "sha256": "4b6e514dd999052802c5f8dcd3d80a69d9b86c20a2cad0c8ace4d74e8ed87579",
+      "quote": "每份存托凭证现金红利：0.2835元(含税) ｜ 相关日期存托凭证登记日除权（息）日现金红利发放日2024/5/232024/5/242024/5/24 ｜ 即公司除权(息)参考价格=前收盘价格-0.2798元/份"
+     }
+    },
+    {
+     "ex_date": "2025-06-13",
+     "cash_dividend_per_share": 1.131,
+     "reference_cash_per_share": 1.116,
+     "source": {
+      "title": "九号有限公司2024年境内存托凭证权益分派实施公告",
+      "date": "2025-06-07",
+      "notice_id": "1223803174",
+      "url": "http://static.cninfo.com.cn/finalpage/2025-06-07/1223803174.PDF",
+      "sha256": "58718dc70c45e3c83e6d8d60d36d59d512bd0cab6e3ea444f6a528d7aab3ef6b",
+      "quote": "每份存托凭证现金红利：1.131元（含税） ｜ 相关日期存托凭证登记日除权（息）日现金红利发放日2025/6/122025/6/132025/6/13 ｜ 即公司除权(息)参考价格=前收盘价格-1.116元/份"
+     }
+    },
+    {
+     "ex_date": "2025-10-31",
+     "cash_dividend_per_share": 0.42073,
+     "reference_cash_per_share": 0.41873,
+     "source": {
+      "title": "九号有限公司2025年半年度境内存托凭证权益分派实施公告",
+      "date": "2025-10-25",
+      "notice_id": "1224734271",
+      "url": "http://static.cninfo.com.cn/finalpage/2025-10-25/1224734271.PDF",
+      "sha256": "1e0beb1a829079e6bbb9aeb22df0a9b406ce8b4446d4710ad8ced8ff92e1de0b",
+      "quote": "每份存托凭证现金红利：0.42073元（含税） ｜ 相关日期存托凭证登记日除权（息）日现金红利发放日2025/10/302025/10/312025/10/31 ｜ 即公司除权(息)参考价格=前收盘价格-0.41873元/份"
+     }
+    },
+    {
+     "ex_date": "2026-08-07",
+     "cash_dividend_per_share": 1.23852,
+     "reference_cash_per_share": 1.22317,
+     "source": {
+      "title": "九号有限公司2025年境内存托凭证权益分派实施公告",
+      "date": "2026-08-01",
+      "notice_id": "1225451185",
+      "url": "http://static.cninfo.com.cn/finalpage/2026-08-01/1225451185.PDF",
+      "sha256": "ff45afe6a46f2e3f3b312f35129c141305f2f18444b1a869f4ef3efd09125d7b",
+      "quote": "每份存托凭证现金红利：1.23852元（含税） ｜ 相关日期存托凭证登记日除权（息）日现金红利发放日2026年8月6日2026年8月7日2026年8月7日 ｜ 即公司除权（息）参考价格=前收盘价格-1.22317元/份"
+     }
+    }
+   ]
+  }
+ }
+}
