@@ -1,6 +1,7 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/r6/company_events.parquet, from exactly the inputs of ``daily_v4``
+  build   <data>/u0/fundamentals/company_items_v1/r7/company_events.parquet, from exactly the inputs of ``daily_v4`` and, of the reports
+          of 2009-12-31 to 2013-09-30, the readings of the years that passed their check (``u0_older_reports.py judge``)
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
@@ -29,10 +30,14 @@ DAILY_MANIFEST = "5232c2e702d592f51df23b964ce03d2d9b2cdccc7293231b9cdb98026cc2a5
 REPORTS = ("u0/fundamentals/v6_20261226a/periodic_reports.parquet", "u0/fundamentals/addendum_20261226b/periodic_reports.parquet")
 READINGS = ("u0/fundamentals/v6_20261226a/first_reported_values.parquet", "u0/fundamentals/addendum_20261226b/first_reported_values.parquet")
 RESTS = "u0/fundamentals/rests_20261226b/figures.parquet"
+#: the readings of the older reports, their broken figures and the verdict on every report year, with the sha256 they were judged with
+OLDER = {f"u0/fundamentals/older_v1/{name}": "" for name in ("readings.parquet", "rests.parquet", "check/judgement.json")}
+OLDER_END = pd.Timestamp("2013-09-30")
 #: (announcement, figure, as read, as printed): the reader took yuan for ten thousand yuan. The filing says "经营活动产生的现金流量净额 5,879,111.86"
 #: under "（元）" and "587.91万元" in its text (300048.SZ, annual report of 2014). Found by C5; ``daily_v4`` does not use this figure
 MISREAD = (("1200746265", "operating_cash_flow", 58791118600.0, 5879111.86),)
 SHARED = {"roe_q": "roe_q", "ep_q": "earnings_yield_q", "roa_change_4q": "roa_change_4q", "days_since_report": AGE}
+FIRST_SCORED = np.datetime64("2016-01-01")       # the first day of the study that asks for a value
 QUANTILES, EXTREMES = (0.001, 0.01, 0.5, 0.99, 0.999), 20
 PAIRS, SEED, TOLERANCE = 400, 33, 1e-6           # of the value; 1e-12 near zero, where a sum of logarithms leaves its rounding
 
@@ -46,11 +51,24 @@ def inputs(data: Path) -> dict[str, str]:
     out = {p: hash_file(data / p) for p in (*REPORTS, *READINGS, RESTS, *ci.READ_AGAIN)}
     if other := [p for p, digest in out.items() if wanted.get(p) != digest]:
         raise SystemExit(f"not the inputs of daily_v4: {other}")
-    return out
+    older = {p: hash_file(data / p) for p in OLDER}
+    if older != OLDER:
+        raise SystemExit(f"not the older readings that were judged: {older}")
+    return out | older
+
+
+def older_readings(readings: pd.DataFrame, rests: pd.DataFrame, judgement: dict) -> pd.DataFrame:
+    """The readings of the report years that passed, whole; a year that failed gives none."""
+    if judgement["status"] != "JUDGED":
+        raise ValueError("the older readings are not judged")
+    if readings["report_period"].max() > OLDER_END:
+        raise ValueError("an older reading in the time of the others")
+    passed = [int(year) for year, verdict in judgement["years"].items() if verdict["passed"]]
+    return with_rests(readings, rests)[lambda f: f["report_period"].dt.year.isin(passed)]
 
 
 def accounts(data: Path) -> dict[str, pd.DataFrame]:
-    """What ``ci.events`` takes: the first publications and the figures read in them, as in ``daily_v4``, the shares and the ex-days."""
+    """What ``ci.events`` takes: the first publications and the figures read in them, as in ``daily_v4`` and before them the older ones, the shares and the ex-days."""
     last = [("available_at", "<=", LAST_DAY)]
     keys = ["symbol", "report_period", "ann_date", "available_at"]
     reports, readings = (pd.concat([pd.read_parquet(data / p, columns=columns, filters=last) for p in paths], ignore_index=True)
@@ -61,6 +79,8 @@ def accounts(data: Path) -> dict[str, pd.DataFrame]:
         if readings.loc[at, figure].tolist() != [read]:
             raise SystemExit(f"{announcement} no longer reads {read}")
         readings.loc[at, figure] = printed
+    older = older_readings(*(pd.read_parquet(data / p) for p in list(OLDER)[:2]), json.loads((data / list(OLDER)[2]).read_text(encoding="utf-8")))
+    readings = pd.concat([older[readings.columns], readings], ignore_index=True)
     shares = pd.read_parquet(data / ci.READ_AGAIN[0], columns=["symbol", "effective_date", "available_at", "notice_date", "total_shares", "listed_a_shares", "quality_status"])
     return {"reports": reports, "readings": readings, "shares": shares, "splits": ci.read_splits(data)}
 
@@ -79,22 +99,25 @@ def cmd_build(args) -> None:
 
 
 def same_as_daily(daily: ci.Daily, data: Path) -> dict:
-    """C1: the three items and the age of the report, on every row of ``daily_v4``."""
+    """C1: the three items and the age of the report, on every row of ``daily_v4``. It has no readings before the annual reports of 2013: a value
+    it lacks may stand here on a day before ``FIRST_SCORED``, on no later one."""
     p, out = daily.prices, {}
     for name, column in SHARED.items():
         theirs = pd.read_parquet(data / f"{DAILY}.parquet", columns=["symbol", "trade_date", column])
         row, column = p.symbols.get_indexer(theirs["symbol"]), p.sessions.get_indexer(theirs["trade_date"])
         ours, value = daily.item(name), theirs.iloc[:, 2].to_numpy(dtype=np.float32)
         found = ours[row, column]
+        new = np.isfinite(found) & np.isnan(value)
+        late = new & (theirs["trade_date"].to_numpy() >= FIRST_SCORED)
         elsewhere = np.isfinite(ours).sum() - np.isfinite(found).sum()
         out[name] = {"rows": len(theirs), "outside_the_grid": int(((row < 0) | (column < 0)).sum()), "filled": int(np.isfinite(value).sum()),
-                     "differences": int((~((found == value) | np.isnan(found) & np.isnan(value))).sum()), "values_without_a_row_there": int(elsewhere)}
-    good = all(x["rows"] == int(np.isfinite(p.close).sum()) and x["filled"] > 0 and not (x["differences"] or x["outside_the_grid"] or x["values_without_a_row_there"])
+                     "differences": int((np.isfinite(value) & (found != value)).sum()), "only_here": int(new.sum()), "only_here_from_2016_on": int(late.sum()), "values_without_a_row_there": int(elsewhere)}
+    good = all(x["rows"] == int(np.isfinite(p.close).sum()) and x["filled"] > 0 and not (x["differences"] or x["only_here_from_2016_on"] or x["outside_the_grid"] or x["values_without_a_row_there"])
                for x in out.values())
     return {"passed": good, "items": out}
 
 
-def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame, cuts=CUTS) -> dict:
+def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame, cuts=(pd.Timestamp("2013-08-30"), *CUTS)) -> dict:
     """C2: built from what was published by a day, every value up to it is the same."""
     out, shares = {}, frames["shares"]
     for cut in cuts:
@@ -114,11 +137,8 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.D
             if differ := int((~((one == other) | np.isnan(one) & np.isnan(other))).sum()):
                 unequal[name] = differ
         out[str(cut.date())] = {"sessions": n, "listed_shares_same": same_shares, "differences": unequal, "filled": cells}
-    # nothing can be asked before four quarters of readings and three years of prices, and no growth over three years before the end of 2017
-    def empty(day: str, filled: dict) -> list[str]:
-        return [] if day == str(cuts[0].date()) else [n for n, x in filled.items() if not x and (n not in ("sales_growth_rank", "liability_growth_3y") or day > "2018-04-30")]
-
-    good = all(not c["differences"] and c["listed_shares_same"] and not empty(day, c["filled"]) for day, c in out.items())
+    # the readings begin with 2009 and the prices with 2012: at the first cut neither four years of the one nor three of the other are there
+    good = all(not c["differences"] and c["listed_shares_same"] and (day == str(cuts[0].date()) or all(c["filled"].values())) for day, c in out.items())
     return {"passed": bool(out) and good, "cuts": out}
 
 

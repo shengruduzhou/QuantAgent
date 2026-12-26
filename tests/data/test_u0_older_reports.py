@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
+from scripts import u0_company_items as company_items
 from scripts import u0_older_reports as older
 
 
@@ -198,3 +199,16 @@ def test_an_error_in_a_control_asks_for_more_of_them(small, monkeypatch, capsys)
     older.cmd_judge(args)
     found = json.loads((folder / "judgement.json").read_text())
     assert found["error_rate_of_equal_figures"] == 0.1 and not found["years"]["2011"]["passed"]
+
+
+def test_only_the_years_that_passed_come_to_the_items():
+    ends = pd.to_datetime(["2009-12-31", "2010-06-30", "2010-12-31", "2011-03-31"])
+    readings = pd.DataFrame({"announcementId": list("abcd"), "symbol": "x", "report_period": ends, "revenue": [1.0, 2, 3, 4]})
+    rests = pd.DataFrame({"announcementId": ["c", "d"], "field": "revenue", "printed": [3.0, 4], "value": [3.5, 4.5]})
+    verdict = {"status": "JUDGED", "years": {"2009": {"passed": True}, "2010": {"passed": False}, "2011": {"passed": True}}}
+    found = company_items.older_readings(readings, rests, verdict)
+    assert found["announcementId"].tolist() == ["a", "d"] and found["revenue"].tolist() == [1.0, 4.5]
+    with pytest.raises(ValueError, match="not judged"):
+        company_items.older_readings(readings, rests, verdict | {"status": "READ AGAIN"})
+    with pytest.raises(ValueError, match="in the time of the others"):
+        company_items.older_readings(readings.assign(report_period=pd.Timestamp("2013-12-31")), rests, verdict)
