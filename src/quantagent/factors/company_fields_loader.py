@@ -13,8 +13,8 @@ from quantagent.factors.company_fields import COLUMNS, arrays
 from quantagent.factors.fields import PANELS
 
 FOLDER = "u0/fundamentals/daily_v4"              # under runtime/data
-SHA256 = "not built yet"                         # of company_fields.parquet
-SHEET_SHA256 = "not built yet"                   # of reading/sheet.csv, the readings that two people compared with the filings
+SHA256 = "7eb56bed2d42a5f0819aa31eacc6e6712e640673ef2b9e883037fb97bb1ff507"      # of company_fields.parquet
+SHEET_SHA256 = "f1d36f351b0c6c6437989c4cb52fb82253b7c258366b62daf0a78ab26b635a2b"      # of reading/sheet.csv, the readings that two people compared with the filings
 
 
 def load(data: Path, symbols: pd.Index, sessions: pd.DatetimeIndex, asked: np.ndarray, panels: Mapping[str, str],

@@ -171,8 +171,17 @@ def test_a_quarter_whose_assets_are_not_known_at_both_ends_has_no_items(value):
     assert _row(table, "2017-08-30", "600002.SH")[list(ITEMS)].notna().all()
     masks = C.company_changes(table, world[3])
     assert not any(m.any() for m in masks["asset_jump"].values()) and masks["assets_not_known"]["roe_q"][table["trade_date"].eq("2017-05-02")].tolist() == [True, False]
+    assert not masks["assets_not_known"]["roe_q"][table["report_period"].isna()].any()                            # without a report there is nothing to tell
     year_ago = C.build(*_assets(value, "2016-03-31"))                                                             # only the change of return looks a year back
     assert [n for n in ITEMS if np.isnan(_row(year_ago, "2017-05-02")[n])] == ["roa_change_4q"]
+
+
+def test_a_cell_is_counted_for_one_reason_only():
+    close, shares, reports, readings = _assets(np.nan, "2016-03-31")
+    readings["total_assets"] = readings["total_assets"].mask(readings["report_period"].eq("2017-03-31"), 1e6)
+    table = C.build(close, shares, reports, readings)
+    masks = {why: m["roa_change_4q"][table["symbol"].eq("000001.SZ") & table["trade_date"].eq("2017-05-02")].tolist() for why, m in C.company_changes(table, readings).items()}
+    assert masks == {"asset_jump": [True], "assets_not_known": [False]}
 
 
 def test_a_first_report_without_an_earlier_one_has_no_items():
@@ -375,7 +384,7 @@ def test_the_rest_of_a_figure_replaces_exactly_the_figure_it_was_read_from():
     assert found.loc[changed, "announcementId"].tolist() == ["000001.SZ5"] and found.loc[changed, "equity_parent"].tolist() == [140.01]
     assert found.drop(columns="equity_parent").equals(readings.drop(columns="equity_parent"))
     assert readings["equity_parent"].iloc[-1] == 300
-    unknown = _mended().assign(announcementId="x", printed=300.0)                          # no filing of ours, though the last reading has this figure
+    unknown = _mended().iloc[:1].assign(announcementId="x", printed=300.0)                         # no filing of ours, though the last reading has this figure
     for wrong in (_mended().assign(printed=141.0), pd.concat([_mended()] * 2), unknown):
         with pytest.raises(ValueError, match="rests"):
             G.with_rests(readings, wrong)
@@ -538,9 +547,10 @@ def test_the_loader_refuses_what_was_not_checked(stored):
 
 
 @pytest.mark.parametrize("said", [
-    {"status": "PARTLY READ"}, {"status": "FAIL"}, {"table_sha256": "1" * 64}, {"sheet_sha256": "1" * 64}, {"sheet_sha256": None}, {"rows": 1, "read": {"a": 1, "b": 1}},
+    {"status": "PARTLY READ"}, {"status": "FAIL"}, {"table_sha256": "1" * 64}, {"sheet_sha256": "1" * 64}, {"sheet_sha256": None}, {"rows": 1, "read": {"a": 1, "b": 1}}, {"rows": 1},
     {"read": {"a": 3, "b": 2}}, {"read": {"a": 3}}, {"readers": ["a"]}, {"readers": ["a", "a"], "read": {"a": 3}, "answers_sha256": {"a": "1"}},
-    {"answers_sha256": {"a": "1", "b": "1"}}, {"answers_sha256": {"a": "1"}}, {"answers_sha256": {"a": "1", "b": None}},
+    {"answers_sha256": {"a": "1", "b": "1"}}, {"answers_sha256": {"a": "1"}}, {"answers_sha256": {"a": "1", "b": None}}, {"answers_sha256": {"a": "1", "c": "2"}},
+    {"readers": ["a", "b", "c"], "read": dict.fromkeys("abc", 3), "answers_sha256": {"a": "1", "b": "2", "c": "2"}},
     dict.fromkeys(("rows", "readers", "read", "answers_sha256", "sheet_sha256"))])
 def test_the_loader_accepts_only_the_record_of_two_whole_readings_of_the_sheet(stored, said):
     with pytest.raises(ValueError, match="reading gate"):
