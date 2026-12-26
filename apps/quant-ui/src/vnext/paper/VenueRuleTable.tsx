@@ -20,7 +20,7 @@ export function VenueRuleTable({ rows }: { rows: VenueRuleRow[] }): JSX.Element 
         { header: t("限额"), cell: ({ rule }) => rule.label },
         { header: t("状态"), cell: (row) => { const { text, tone } = state(row); return <><span className="atlas-chip" data-tone={tone}>{text}</span>{row.reading.kind === "unmeasured" ? <small>{row.reading.reason}</small> : null}</>; } },
         { header: t("上限"), numeric: true, cell: ({ limit, limitFromAccount, rule }) => <>{limit}{limitFromAccount || rule.threshold === null ? null : <small>{t("代码默认值")}</small>}</> },
-        { header: t("当前"), numeric: true, cell: ({ reading }) => (reading.kind === "measured" ? <>{formatPercent(reading.value)}{reading.used === null ? null : <small>{t("已用 {0}", formatPercent(reading.used, 0))}</small>}</> : "—") },
+        { header: t("当前"), numeric: true, cell: ({ reading }) => (reading.kind === "measured" ? <>{formatPercent(reading.value)}{reading.used === null ? null : <small>{t("已用 {0}", formatPercent(reading.used, 0))}</small>}{reading.note ? <small>{reading.note}</small> : null}</> : "—") },
       ]}
     />
   );

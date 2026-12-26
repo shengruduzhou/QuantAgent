@@ -100,6 +100,21 @@ class ExecutionPanelError(RuntimeError):
     """Raised when a panel cannot back a strict A-share simulation."""
 
 
+def credit_of_step(previous_close, step, cash, share_ratio, *, recorded):
+    """What one held share is credited with when the adjustment factor steps: cash, new shares, record used.
+
+    A record (``recorded``) counts only where it explains the step: in a restructuring the new shares
+    go to creditors, and taking them at face value would double a holding from nothing. Any other
+    step is credited in cash at its value. The panel builder and the paper account both ask here.
+    """
+    denominator = previous_close - cash
+    with np.errstate(divide="ignore", invalid="ignore"):
+        implied = (1.0 + share_ratio) * previous_close / denominator
+        matched = recorded & (denominator > 0) & (np.abs(implied / step - 1.0) <= CA_MATCH_TOLERANCE)
+    return (np.where(matched, cash, previous_close - previous_close / step),
+            np.where(matched, share_ratio, 0.0), matched)
+
+
 def _factor_asof(frame: pd.DataFrame, factors: pd.DataFrame) -> np.ndarray:
     """hfq factor in force on each row's trade date (1.0 before the first step)."""
     if factors is None or factors.empty or frame.empty:
@@ -318,7 +333,7 @@ def build_execution_panel(
     matched = np.zeros(len(step_index), dtype=bool)
     if len(step_index):
         factor_ratio = factor[step_index] / prev_factor[step_index]
-        reference = prev_close[step_index] / factor_ratio
+        cash, share = 0.0, 0.0
         if corporate_actions is not None and not corporate_actions.empty:
             ca = corporate_actions.copy()
             ca["ex_date"] = pd.to_datetime(ca["ex_date"]).dt.normalize()
@@ -345,17 +360,10 @@ def build_execution_panel(
             in_gap = ~pd.isna(ex_date) & (ex_date > prev_date[step_index])
             cash = np.where(in_gap, hit["cash"].to_numpy(dtype=float), 0.0)
             share = np.where(in_gap, hit["share_ratio"].to_numpy(dtype=float), 0.0)
-            denominator = prev_close[step_index] - cash
-            with np.errstate(divide="ignore", invalid="ignore"):
-                implied = (1.0 + share) * prev_close[step_index] / denominator
-            matched = in_gap & (denominator > 0) & (
-                np.abs(implied / factor_ratio - 1.0) <= CA_MATCH_TOLERANCE)
-            ca_cash[step_index[matched]] = cash[matched]
-            ca_share[step_index[matched]] = share[matched]
-            ca_basis[step_index[matched]] = CA_BASIS_CORPORATE_ACTION
-        fallback = step_index[~matched]
-        ca_cash[fallback] = prev_close[fallback] - reference[~matched]
-        ca_basis[fallback] = CA_BASIS_FACTOR_VALUE
+            matched = in_gap
+        ca_cash[step_index], ca_share[step_index], matched = credit_of_step(
+            prev_close[step_index], factor_ratio, cash, share, recorded=matched)
+        ca_basis[step_index] = np.where(matched, CA_BASIS_CORPORATE_ACTION, CA_BASIS_FACTOR_VALUE)
     panel["ca_cash_per_share"] = ca_cash
     panel["ca_share_ratio"] = ca_share
     panel["ca_basis"] = ca_basis
@@ -498,6 +506,7 @@ def execution_panel_summary(stats: Mapping[str, Any]) -> str:
 __all__ = [
     "CA_BASIS_CORPORATE_ACTION", "CA_BASIS_FACTOR_VALUE", "CORPORATE_ACTION_COLUMNS",
     "EXECUTION_PANEL_COLUMNS", "EXECUTION_PANEL_SCHEMA", "ExecutionPanelError",
-    "GAP_CLASSES", "GAP_DELISTED", "GAP_NO_TRADE", "GAP_TRADED", "build_execution_panel", "execution_panel_summary",
+    "GAP_CLASSES", "GAP_DELISTED", "GAP_NO_TRADE", "GAP_TRADED", "build_execution_panel", "credit_of_step",
+    "execution_panel_summary",
     "verify_execution_panel",
 ]

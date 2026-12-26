@@ -28,7 +28,7 @@
       "id": "evening-capture-schedule",
       "asked": "2026-12-23",
       "question": "是否每个工作日自动抓两次全市场收盘快照（北京时间 16:40 和 19:40）？",
-      "why": "现在靠手工启动，漏掉的一天补不回来。连续 20 个交易日对账通过后，快照才能在行情中断时顶上。",
+      "why": "现在靠手工启动，漏掉的一天补不回来。两处要用它：纸面账户有持仓时，没有当晚的快照就停在前一天；基本面组合的第一份纸面名单（12 月 31 日）需要 12 月 28 日到 31 日每天的快照。连续 20 个交易日对账通过后，它还能在行情中断时顶上。同意的话，读持仓股票分红页面和月末做名单这两条命令也一起排进去。",
       "answered": null,
       "answer": null,
       "source": "docs/OPERATIONS.md"
@@ -68,6 +68,15 @@
       "answered": null,
       "answer": null,
       "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    },
+    {
+      "id": "forward-book-view",
+      "asked": "2026-12-26",
+      "question": "2027 年里，能不能随时看财报纸面组合的价值？",
+      "why": "2027 年也是 S1–S4 盲测封存的时段，它们仍然封存。看到的差距误差很大：满一年时约为每年 ±15 个百分点，几乎说明不了什么；看了之后不能据此改规则、加钱或提前结束，事先写明的亏损界除外。建议同意。代价：第一次显示之后才定稿的新策略，只能用定稿之后的日子检验。不同意的话名单照做，但要到 2029 年底才第一次看到价值，记账的错误也会晚发现。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/research/preregistrations/FUND_F33_preregistration.md"
     },
     {
       "id": "delisting-period",
@@ -189,7 +198,7 @@
       "kind": "edge",
       "question": "只用公开财报选股，扣除成本后能不能跑赢等权持有整批可选股票？",
       "status": "passed",
-      "result": "通过，但有限制。在 2016 年 1 月到 2025 年 8 月的回测里，只凭公开财报，每月在可选股票里挑两成（约 490 只），扣除成本后每年比等权持有整批可选股票（不含市值最小的三成）多 4.52 个百分点，95% 区间 1.73 到 7.31。2021 年以来只多约 2.2 个百分点，可能为零；算上以前所有的试验，证据还不够强；最大回撤 38.8%。所以接下来只做纸面跟踪，不投入资金。",
+      "result": "通过，但有限制。在 2016 年 1 月到 2025 年 8 月的回测里，只凭公开财报，每月在可选股票里挑两成（约 490 只），扣除成本后每年比等权持有整批可选股票（不含市值最小的三成）多 4.52 个百分点，95% 区间 1.73 到 7.31。2021 年以来只多约 2.2 个百分点，可能为零；只做市值较大的一半时约为 2.5 个百分点，也可能为零；算上以前所有的试验，证据还不够强；最大回撤 38.8%。所以接下来只做纸面跟踪，不投入资金。",
       "excess": {
         "point": 4.52,
         "low": 1.73,
@@ -202,10 +211,17 @@
       "id": "ALPHA_C33",
       "kind": "edge",
       "question": "已有因子加上自动搜索出的新因子，每年能不能多赚至少 10 个百分点？",
-      "status": "preparing",
-      "result": "搜索程序正在用没有规律的假数据检查会不会误报。登记之前不接触任何真实收益。",
-      "registration": null,
-      "source": "docs/ROADMAP.md"
+      "status": "running",
+      "result": "已登记，正在用显卡搜索，约需 14 到 18 小时。七个测试年里，每一年都只用之前的数据重新搜索和选择，最后只看一次结果。",
+      "registration": "docs/research/preregistrations/ALPHA_C33_preregistration.md"
+    },
+    {
+      "id": "FUND_F33",
+      "kind": "edge",
+      "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",
+      "status": "registered",
+      "result": "已登记，第一份计数的名单在 2026 年 12 月 31 日收盘后生成。程序重做了最近 24 个月的名单，与登记的检验逐只相同；两个互不相通的模型从公告原文重抄 400 个财报数字，只有 1 个不同（允许 2 个）。三年和五年后各裁决一次；头几年检验的是流程，不是收益。还没有计算任何收益。",
+      "registration": "docs/research/preregistrations/FUND_F33_preregistration.md"
     },
     {
       "id": "ENG_FV33",
@@ -223,6 +239,15 @@
       "result": "登记草案已经过一次独立审计，还没有把新闻和收益放在一起算过。即使有效，每年大约也只能多赚不到 1 个百分点，所以只作为其他因子的补充。",
       "registration": null,
       "source": "docs/research/preregistrations/POLICY_C33_preregistration.md"
+    },
+    {
+      "id": "EVENT_C33",
+      "kind": "edge",
+      "question": "公司在财报之前先公布的利润（业绩预告和业绩快报），提前用上，能不能让选股多赚一点？",
+      "status": "preparing",
+      "result": "暂不单独检验。即使有效，每年大约只多 0.3–0.6 个百分点，用现有历史数据八次里只有一次能看出来。这些数据改作因子研究下一轮的一个来源。没有算过任何收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/EVENT_C33_preregistration.md"
     },
     {
       "id": "ENG_RISK30",

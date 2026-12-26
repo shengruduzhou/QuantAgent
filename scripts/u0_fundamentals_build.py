@@ -7,6 +7,8 @@
   pit              the PIT statement table
   fetch-notices    guidance and flash notices of names the vendor tables miss
   events           guidance, flash results and analyst ratings
+  notice-values    one row per preview and flash result as first published, with the gates that need no reader
+  notice-sample    random notices for the readers, and the program's own readings in a file of its own
   features         single-quarter characteristics on the signal days of FUND_C33
   truncation       rebuild every table from data cut at several dates and compare
 
@@ -19,6 +21,7 @@ import gzip
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import unicodedata
@@ -32,12 +35,12 @@ from time import sleep
 import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare import (disclosures, filing_store, filing_values, fundamental_events,
+from quantagent.data.ashare import (disclosures, earnings_events, filing_store, filing_values, fundamental_events,
                                     pit_fundamentals, slow_characteristics)
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
 from quantagent.data.ashare.filing_values import FIELDS, UNITS
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
-from quantagent.data.ashare.guidance_values import guidance_period, parse_guidance
+from quantagent.data.ashare.guidance_values import notice_period, read_preview
 from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
 from quantagent.research import fund_c33
@@ -51,6 +54,11 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
 #: readings set or removed by hand, each with the line of the filing it rests on
 CORRECTIONS = CONFIGS / "fundamentals_corrections.csv"
+
+
+#: dates at which a table is rebuilt from what had been published by then
+TRUNCATION_CUTS = "2017-06-30,2019-04-26,2021-10-29,2024-05-10"
+NOTICE_CUTS = "2016-08-31,2019-01-31,2020-04-30,2022-07-29,2024-04-30"
 
 
 def read_gz(path: Path):
@@ -364,18 +372,33 @@ def cmd_pit(args) -> None:
          extra={"counts": counts, "symbols_with_first_report_by_year": coverage})
 
 
+def notices(ann: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """Every preview and flash notice of a company in ``ann``, announced from ``start`` to ``end``."""
+    return ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
+               & ann["ann_date"].between(start, end)]
+
+
 def cmd_fetch_notices(args) -> None:
-    """Every guidance and flash notice of delisted names, plus a survivor sample for error rates."""
+    """Every guidance and flash notice of delisted names, plus a survivor sample for error rates.
+
+    With ``--every-notice FROM TO``: those of all Shanghai and Shenzhen names announced in that time, into a
+    store of its own (``notices_all.sqlite``), which the event tables of ``build`` do not read.
+    """
     ann = pd.read_parquet(args.root / args.version / "announcements.parquet")
-    gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
-    ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
-              & (ann["ann_date"] >= "2010-01-01")]
-    mine = ann[ann["symbol"].isin(gone)]
-    check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=20261223)
-    chosen = pd.concat([mine, check])
-    print(f"delisted notices={len(mine)} survivor check={len(check)}")
+    if args.every_notice:
+        chosen = notices(ann, *args.every_notice)
+        chosen = chosen[chosen["symbol"].str.endswith((".SH", ".SZ"))].sort_values("ann_date", ascending=False)
+        store = "notices_all.sqlite"
+        print(f"notices of all names={len(chosen)}")
+    else:
+        gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
+        ann = notices(ann, "2010-01-01", "2100-01-01")
+        mine = ann[ann["symbol"].isin(gone)]
+        check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=20261223)
+        chosen, store = pd.concat([mine, check]), "notices.sqlite"
+        print(f"delisted notices={len(mine)} survivor check={len(check)}")
     jobs = [(a, u, "annual") for a, u in zip(chosen["announcementId"], chosen["adjunctUrl"])]
-    guarded_fetch(args, jobs, args.root / "_raw" / "notices.sqlite")
+    guarded_fetch(args, jobs, args.root / "_raw" / store)
 
 
 def read_events(root: Path, kind: str) -> list[dict]:
@@ -384,6 +407,13 @@ def read_events(root: Path, kind: str) -> list[dict]:
         body = read_gz(path)
         rows += [{**r, "_retrieved_at": body["retrieved_at"]} for r in body["rows"]]
     return rows
+
+
+def preview_columns(text: str, title: str, prior: float | None) -> dict:
+    """What a preview says of its period's profit, as columns of a table."""
+    read = read_preview(text, title, prior)
+    return {"profit_lower": read.lower, "profit_upper": read.upper, "growth_lower": read.growth_lower,
+            "growth_upper": read.growth_upper, "basis": read.basis, "reading": read.status, "snippet": read.quote}
 
 
 def notice_events(args, table: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -399,7 +429,7 @@ def notice_events(args, table: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame
             "SELECT announcement_id, parsed, text_z, retrieved_at FROM filings WHERE error IS NULL"):
         info, text = ann.loc[aid], zlib.decompress(text_z).decode()
         is_flash = "快报" in info["title"]
-        period = guidance_period(info["title"], text)
+        period = notice_period(info["title"], text, info["ann_date"])
         row = {"symbol": info["symbol"], "report_period": pd.Timestamp(period) if period else pd.NaT,
                "ann_date": info["ann_date"], "is_revision": bool(re.search("修正|更正|补充", info["title"])),
                "provenance": "original_notice", "source_id": aid, "source": "cninfo",
@@ -414,7 +444,7 @@ def notice_events(args, table: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame
             g = g[g["report_period"].eq(pd.Timestamp(period) - pd.DateOffset(years=1))
                   & (g["available_at"] <= info["ann_date"])]
             prior = float(g["profit"].iloc[-1]) if len(g) else None
-        guidance.append({**row, **(parse_guidance(text, prior=prior, revision=row["is_revision"]) or {})})
+        guidance.append({**row, **preview_columns(text, info["title"], prior)})
     return pd.DataFrame(guidance), pd.DataFrame(flash)
 
 
@@ -439,7 +469,7 @@ def cmd_events(args) -> None:
     # does the single vendor date belong to the first notice or to its revision?
     ann = pd.read_parquet(out / "announcements.parquet")
     ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ~ann["title"].str.contains("快报")]
-    ann = ann.assign(report_period=pd.to_datetime([guidance_period(t) for t in ann["title"]]))
+    ann = ann.assign(report_period=pd.to_datetime([notice_period(t) for t in ann["title"]]))
     span = ann.dropna(subset=["report_period"]).groupby(["symbol", "report_period"])["ann_date"].agg(["min", "max", "nunique"])
     span = span[span["nunique"] > 1].reset_index().merge(vendor, on=["symbol", "report_period"])
     counts = {"vendor_rows": int(len(vendor)), "vendor_delisted_symbols": int(vendor["symbol"].isin(gone).sum()),
@@ -493,6 +523,169 @@ def cmd_events(args) -> None:
              "unmapped_reports": unmapped, "delisted_symbols": int(ratings.loc[ratings["symbol"].isin(gone), "symbol"].nunique()),
              "reports_by_year": ratings["publish_date"].dt.year.value_counts().sort_index().to_dict(),
              "received_more_than_1_day_late": int(((ratings["ann_date"] - ratings["publish_date"]).dt.days > 1).sum())})
+
+
+def stored_notices(path: Path, wanted: set[str]) -> dict[str, tuple]:
+    """id -> (url, sha256, text, retrieved_at, error) of the ``wanted`` notices; the store is only read, it may be growing."""
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
+    rows = db.execute("SELECT announcement_id, url, sha256, text_z, retrieved_at, error FROM filings")
+    found = {aid: (url, sha, None if error is not None or text_z is None else zlib.decompress(text_z).decode(), when, error)
+             for aid, url, sha, text_z, when, error in rows if aid in wanted}
+    db.close()
+    return found
+
+
+#: The reader as frozen on notices published before 2018-10, by the sha256 of its two files. Nothing seen in
+#: a later notice may change them. A build refuses files that differ.
+FROZEN_READER = {
+    "guidance_values.py": "02630abffaaf49d14396a83f19fb277e318cf403ed97ff71bafa16c7b6d14651",
+    "earnings_events.py": "879775c5981566cbac34d7f52546f195f19aa3ec8e258144b32205a86c4a61fe",
+}
+
+
+def reader_state() -> dict:
+    """The sha256 of the reader's files as they are now, and the commit that holds exactly these."""
+    folder = Path(earnings_events.__file__).parent
+    names = [str(folder / name) for name in FROZEN_READER]
+
+    def git(*command: str) -> str:
+        return subprocess.run(["git", *command, "--", *names], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
+
+    return {"reader": {name: hash_file(folder / name) for name in FROZEN_READER},
+            "reader_commit": "not committed" if git("status", "--porcelain") else git("log", "-1", "--format=%H")}
+
+
+#: the time table v1 covers, and so the only one a sample is drawn from
+NOTICE_WINDOW = ("2012-01-01", "2026-12-25")
+#: ... and the sha256 of the catalogue it lists the notices of (v6_20261226a); another one would give another sample
+NOTICE_CATALOGUE = "bee97e1a28cdbe473a1d2e89869f8c50f15623b3a71b7514b47def8eb6ea6587"
+
+
+def cmd_notice_values(args) -> None:
+    """Every preview and flash result of Shanghai and Shenzhen names as first published, and gates G1, G2b (list) and G3.
+
+    Nothing is written when a row could be used on the day of its notice or a rebuild at a cut differs.
+    """
+    state = {**reader_state(), "command_sha256": hash_file(Path(__file__))}
+    if state["reader"] != FROZEN_READER and not args.allow_partial:
+        raise SystemExit(f"the reader is not the frozen one: {state['reader']}")
+    if args.allow_partial and re.match(r"v\d", args.tag):
+        raise SystemExit("--allow-partial rehearses: give it a --tag that is not a version")
+    if args.cuts and re.match(r"v\d", args.tag):
+        raise SystemExit(f"a version is checked at {NOTICE_CUTS}: no --cuts with this --tag")
+    out, sessions = DATA / "earnings_events" / args.tag, load_sessions()
+    gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
+    source = args.root / args.version
+    start, end = args.every_notice or NOTICE_WINDOW
+    # all earlier ones too: a notice of January can revise one of the October before
+    listed = notices(pd.read_parquet(source / "announcements.parquet"), "2000-01-01", end)
+    listed = listed[listed["symbol"].str.endswith((".SH", ".SZ"))]
+    original = pd.read_parquet(source / "first_reported_values.parquet")
+    texts: dict[str, tuple] = {}                                # read once: the store may be growing
+    stores = [args.root / "_raw" / name for name in ("notices_all.sqlite", *(("notices.sqlite",) if args.allow_partial else ()))]
+    for store in stores:
+        have = {aid for aid, row in texts.items() if row[2] is not None}
+        for aid, row in stored_notices(store, set(listed["announcementId"].astype(str)) - have).items():
+            if row[2] is not None or aid not in texts:
+                texts[aid] = row
+
+    def table_of(notes: pd.DataFrame, reported: pd.DataFrame) -> pd.DataFrame:
+        whole = earnings_events.notice_table(notes, texts, reported, sessions, args.workers)
+        return whole[whole["ann_date"] >= start].reset_index(drop=True)
+
+    table = table_of(listed, original)
+    fetched = float((~table["quality_status"].isin(earnings_events.NO_TEXT)).mean())
+    if fetched < 0.99 and not args.allow_partial:
+        raise SystemExit(f"only {fetched:.2%} of the notices are stored; --allow-partial rehearses on them")
+
+    report: dict = {"stores": [str(s) for s in stores], "from": start, "to": end, "notices": len(table), "stored_share": round(fetched, 4),
+                    "status": table.groupby(["kind", "quality_status"]).size().rename("n").reset_index().to_dict("records")}
+    coverage = earnings_events.completeness(table, gone)
+    totals = coverage.groupby("later_delisted")[["notices", "fetched", "first", "first_no_text", "first_read"]].sum()
+    report["G1"] = {"by_group": coverage.to_dict("records"), "totals": {
+        ("later_delisted" if k else "listed"): {**{c: int(v) for c, v in r.items()}, "read_of_first": round(float(r["first_read"] / max(r["first"], 1)), 4)}
+        for k, r in totals.iterrows()}}
+    late = ~(table["available_at"] > table["ann_date"])
+    report["G3"] = {"available_not_after_announcement": int(late.sum()), "cuts": {}}
+    for cut in (pd.Timestamp(c) for c in (args.cuts or NOTICE_CUTS).split(",")):
+        if not (table["ann_date"] <= cut).any() or not (table["ann_date"] > cut).any():
+            raise SystemExit(f"a cut at {cut.date()} checks nothing: the table has no notice before it or none after it")
+        rebuilt = table_of(listed[listed["ann_date"] <= cut], original[original["available_at"] <= cut])
+        report["G3"]["cuts"][str(cut.date())] = table_differences(table[table["ann_date"] <= cut], rebuilt, ["document_id"])
+    if late.any() or any(cut["differences"] for cut in report["G3"]["cuts"].values()):
+        raise SystemExit(f"look-ahead, nothing is written: {report['G3']}")
+    by_code = {code: symbol for code, symbol in load_master()[["code", "symbol"]].astype(str).itertuples(index=False)}
+    guided = fundamental_events.eastmoney_guidance(read_events(args.root, "guidance"), by_code, sessions)
+    guided = guided.assign(kind="preview", vendor_value=(guided["profit_lower"] + guided["profit_upper"]) / 2)
+    raw = pd.DataFrame(read_events(args.root, "flash"))
+    flash = pd.DataFrame({"symbol": raw["SECURITY_CODE"].map(by_code), "report_period": pd.to_datetime(raw["REPORT_DATE"]), "kind": "flash",
+                          "ann_date": pd.to_datetime(raw["NOTICE_DATE"]), "vendor_value": raw["PARENT_NETPROFIT"].astype(float)})
+    keys = ["symbol", "report_period", "ann_date", "kind"]
+    vendor = pd.concat([guided[[*keys, "vendor_value"]], flash]).dropna().drop_duplicates(keys)
+    reported = original.dropna(subset=["net_profit_parent"]).drop_duplicates(["symbol", "report_period"]).set_index(
+        ["symbol", "report_period"])["net_profit_parent"]
+    to_check = earnings_events.outliers(table, vendor, reported)
+    report["G2b"] = {"to_check": len(to_check), "far_from_vendor": int(to_check["far_from_vendor"].sum()),
+                     "far_from_report": int(to_check["far_from_report"].sum()), "compared_with_vendor": len(table[table["middle"].notna()].merge(vendor, on=keys))}
+
+    warnings = ("rehearsal_on_a_partial_store_not_for_research",) if args.allow_partial else ()
+    if state["reader"] != FROZEN_READER:
+        warnings += ("read_with_a_reader_that_is_not_the_frozen_one",)
+    extra = {**state, "from": start, "to": end, "rehearsal": bool(args.allow_partial), "statements": str(source),
+             "announcements_sha256": hash_file(source / "announcements.parquet"),
+             "first_reported_sha256": hash_file(source / "first_reported_values.parquet"), "stored_share": report["stored_share"]}
+    save(table, out / "earnings_notices.parquet", vendor="cninfo", pit_violations=int(late.sum()), warnings=warnings, extra=extra)
+    save(to_check.assign(retrieved_at=table["retrieved_at"].dropna().max()), out / "outliers_to_check.parquet", vendor="cninfo+eastmoney",
+         pit_violations=None, warnings=(*warnings, "holds_later_values_only_to_check_the_reader_never_a_feature"))
+    (out / "gates.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str))
+    print(json.dumps({k: v for k, v in report.items() if k != "G1"} | {"G1": report["G1"]["totals"]}, ensure_ascii=False, indent=1, default=str))
+
+
+#: gate G2: notices since the reader was frozen on earlier ones, and the draw
+SAMPLE_FROM, SAMPLE_SIZE, SAMPLE_SEED = "2018-10-01", 300, 20261226
+
+
+def cmd_notice_sample(args) -> None:
+    """Draw the random sample of gate G2: once, from table v1 of the whole ``NOTICE_WINDOW``, whatever the arguments.
+
+    ``v1_for_readers/sample.jsonl`` holds the texts and nothing else is in that folder; the program's
+    readings of the same notices stay beside the table, in ``sample_key.parquet``.
+    """
+    folder = DATA / "earnings_events" / args.tag
+    path, key, readers = folder / "earnings_notices.parquet", folder / "sample_key.parquet", folder.with_name(f"{args.tag}_for_readers")
+    made = json.loads(path.with_suffix(".manifest.json").read_text())
+    table_sha = hash_file(path)
+    if made["content_hashes"] != {str(path): table_sha}:
+        raise SystemExit(f"{path} is not the table its manifest describes")
+    if made["extra"].get("rehearsal", True):
+        raise SystemExit("the sample is drawn from the complete table, not from a rehearsal")
+    if not made["extra"].get("reader") == reader_state()["reader"] == FROZEN_READER:
+        raise SystemExit("the table was not read by the frozen reader, or the reader has changed since")
+    if made["pit_violation_count"] != 0:
+        raise SystemExit("the table has rows with look-ahead")
+    if args.tag != "v1" or [made["extra"].get("from"), made["extra"].get("to")] != list(NOTICE_WINDOW):
+        raise SystemExit(f"the sample is drawn from table v1 of {NOTICE_WINDOW} only")
+    if made["extra"].get("announcements_sha256") != NOTICE_CATALOGUE:
+        raise SystemExit("the table was made from another catalogue than the registered one")
+    drawn = [*folder.parent.glob("*_for_readers"), *folder.parent.glob("*/sample_key.parquet")]
+    if drawn:
+        raise SystemExit(f"{drawn[0]} exists: the sample is drawn once")
+    table = pd.read_parquet(path)
+    sample = earnings_events.draw_sample(table[table["ann_date"] >= SAMPLE_FROM], SAMPLE_SIZE, SAMPLE_SEED)
+    texts = stored_notices(args.root / "_raw" / "notices_all.sqlite", set(sample["document_id"]))
+    other = [r.document_id for r in sample.itertuples()
+             if r.document_id not in texts or texts[r.document_id][1] != r.sha256 or texts[r.document_id][2] is None]
+    if other:
+        raise SystemExit(f"the store no longer holds the documents the table was read from: {other[:5]}")
+    readers.mkdir()
+    with (readers / "sample.jsonl").open("w") as f:
+        for n, row in enumerate(sample.itertuples(index=False), 1):
+            f.write(json.dumps({"number": n, "document_id": row.document_id, "document_url": row.document_url, "symbol": row.symbol,
+                                "ann_date": str(row.ann_date.date()), "title": row.title, "text": texts[row.document_id][2]}, ensure_ascii=False) + "\n")
+    save(sample, key, vendor="cninfo", pit_violations=None, warnings=("not_for_the_readers",),
+         extra={"seed": SAMPLE_SEED, "from": SAMPLE_FROM, "size": SAMPLE_SIZE, "table_sha256": table_sha, "reader": made["extra"]["reader"],
+                "reader_commit": made["extra"]["reader_commit"], "command_sha256": hash_file(Path(__file__)),
+                "readers_file_sha256": hash_file(readers / "sample.jsonl")})
 
 
 def feature_keys() -> pd.DataFrame:
@@ -571,7 +764,7 @@ def cmd_truncation(args) -> None:
 
     tables = {name: {"sha256": hash_file(out / f"{name}.parquet"), "cuts": {}} for name in names}
     unused: dict[str, dict] = {}
-    for cut in (pd.Timestamp(c) for c in args.cuts.split(",")):
+    for cut in (pd.Timestamp(c) for c in (args.cuts or TRUNCATION_CUTS).split(",")):
         _, reports = first_reports(announcements[announcements["ann_date"] <= cut], sessions)
         readings, _ = read_documents(args, reports, corrections[
             corrections["announcement_id"].isin(reports["announcementId"].astype(str))])
@@ -629,7 +822,7 @@ def cmd_build(args) -> None:
     stages = {}
     for stage in ("original", "pit", "events", "features", "truncation"):
         command = [sys.executable, __file__, stage, "--root", str(args.root), "--version", args.version,
-                   "--tag", args.tag, "--workers", str(args.workers), "--cuts", args.cuts]
+                   "--tag", args.tag, "--workers", str(args.workers), "--cuts", args.cuts or TRUNCATION_CUTS]
         begun = datetime.now(JST)
         process = subprocess.Popen(command)
         _, code, usage = os.wait4(process.pid, 0)
@@ -644,7 +837,7 @@ def cmd_build(args) -> None:
 
 COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
-            "events": cmd_events, "features": cmd_features, "truncation": cmd_truncation}
+            "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features, "truncation": cmd_truncation}
 
 
 def main() -> int:
@@ -660,10 +853,12 @@ def main() -> int:
                              "morning supervisor has logged that day's end line")
     parser.add_argument("--needed-until", default="2025-06-30",
                         help="fetch-filings, build: last SH/SZ report period the registered test needs")
-    parser.add_argument("--allow-partial", action="store_true", help="build: rehearse on what is stored")
+    parser.add_argument("--allow-partial", action="store_true", help="build, notice-values: rehearse on what is stored; no other command heeds it")
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
-    parser.add_argument("--cuts", default="2017-06-30,2019-04-26,2021-10-29,2024-05-10")
+    parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
+    parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
+                        help="fetch-notices, notice-values: previews and flash results of all names in this time")
     args = parser.parse_args()
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     COMMANDS[args.command](args)

@@ -44,7 +44,10 @@
 | 18:45 | `scripts/shadow_day_registry.py` | 影子日登记 | 正常；有效日最后为 2026-08-07 |
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
-收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行。
+收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行；网页账户持有股票时，接着运行 `dividends --held`（§3）。
+
+一分钟行情 `scripts/u0_minute_bars.py capture --allow-network` 也没有 cron 行（项目所有者尚未决定）：腾讯只留最近五个交易日，隔一周不取就永久缺，所以每个周末须手工运行一次（约 90 分钟，每秒约一次请求）。
+建议的 cron 行：`0 10 * * 6 cd /home/shanhefu/QuantAgent && timeout -k 30 10800 AI_quant_venv/bin/python3 scripts/u0_minute_bars.py capture --allow-network >> runtime/data/u0/minute_1m/capture.log 2>&1`。
 
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
 
@@ -184,6 +187,42 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
 
+**FUND_F33 的月末名单（人工运行）。** 规则：`docs/research/preregistrations/FUND_F33_preregistration.md`。时间均为日本时间，用时为 2026-12-26 实测。一律在 `/home/shanhefu/QuantAgent` 运行。
+
+```bash
+PY=AI_quant_venv/bin/python3
+$PY scripts/u0_eod_snapshot.py capture --allow-network            # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
+$PY scripts/fund_forward.py month-end --allow-network             # 月末当晚，在快照之后：依次 inputs、list、status，约 17 分钟；其他日子只说明无事并以 0 退出
+$PY scripts/fund_forward.py status                                # 随时，约 15 秒，不联网：列出会挡住下一份名单的每一件事，以及输入的覆盖率
+$PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created-at <CI 的 created_at>   # 推送之后，记下远端的时间
+```
+
+月末当晚的次序：快照 → `month-end` → 把输出的 `record_hash` 写入 EXPERIMENT_LEDGER，提交并推送（下一交易日 10:15 之前）→ `pushed`。
+
+| 时候 | 要做的事 |
+|---|---|
+| 首个月末之前（12-30 为止） | 把登记好的分支并入 main，在主文件夹运行 `status`，“would stop it now” 须为空。之后直到名单推送：不改 main 的六个程序文件（`fund_forward.py` 两个、`fund_c33.py`、`slow_characteristics.py`、`share_capital.py`、`industry_sw.py`），不动 venv，`docs/research`、`src`、`scripts`、`configs` 下不留未提交的文件（一个多余的文件就够拒绝） |
+| 每个月末前几个交易日 | `fund_forward.py inputs --signal <当天> --only listing statements --allow-network`：把新报告提前读掉，也提前看到障碍。4、8、10 月必做：2026 年 4 月有 8,318 份报告、8 月有 5,016 份 |
+| 信号日当晚 | 快照须在次日 01:00 之前取到。**不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝 |
+
+2026-12-31 需要 12-28、12-29、12-30、12-31 四晚的快照（12-22 → 12-25 已有）；名单截止 2027-01-04 10:15。
+
+出错时：
+
+- **`inputs` 停在某一项**：重跑同一命令，做完的项目保留。股本表中断后从头开始（约 12 分钟）。只缺行业或股本表时，可直接运行 `list --signal <日>`，它会用 35 天内的旧表。
+- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。程序不记住这个答复：只要那条公告的日期还在重问的 70 天之内，以后每次 `inputs` 和 `month-end` 都要再写一次，否则拒绝。
+- **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。看过原因、停止其他下载、隔一段时间之后，人工删去 `status` 指出的那个文件再重跑。
+- **退出码 73**：另一个 `fund_forward` 正在运行。等它结束，不要删锁文件；锁随进程结束而消失。
+- **“was changed after it was written”**：那个输入文件夹与清单不符。改名移开（不删），重跑 `inputs`。
+- **“the network belongs to the morning job”**：平日 05:45 起到 06:00 链用完巨潮为止不联网。17:00 以后只看它是否还占着锁，早上中途停下的链不再挡住当晚。
+- **账本坏了（torn tail：末行没写完）**：先复制 `runtime/paper/fund_forward/ledger.jsonl` 留档，再删去最后那半行（其他行一字不动），运行 `status`。`ledger.head.json` 指的是半行之前的条目，不用改。其他种类的损坏不要自行修改，先查明。磁盘不足 5 GB 时程序事先拒绝。
+- **改了代码、库版本**：先提交，`prove`（24 个月约 4 分钟，不联网），再更新登记文件 §10 的 sha256。
+- **更正读数**：重建为新版本，改 `scripts/fund_forward.py` 的 `BASE_TABLES` 与 `BASE_COVERED`（不改 `fund_c33.py`），提交、`prove`；下一份名单自动从新版本重新续接。
+
+400 行读数的核对：`scripts/fund_forward_check.py`（`draw` → `fetch` → `folders` → 两名核对者 → `merge` → 第三名 → `finish` → `count`），在第一份计数的名单之前通过一次。
+
+没有定时任务。若项目所有者同意，应为：交易日 17:30 取快照、20:30 重试；每个交易日 21:00 运行 `month-end --allow-network`（只在月末做事），23:00 再运行一次。
+
 **第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见上面“第二来源写入盲测面板与撤回”一段）。
 在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少三小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，退出码与下表不同就停下：
 
@@ -264,13 +303,33 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
 
 - 连续纸面循环：`quantagent paper-*` 命令（`src/quantagent/cli/paper.py`）；HTTP：
   `/api/paper/*`。实盘路径终态 `LIVE_DISABLED`。
-- 风控：日亏 ≥ 开盘权益 5% ⇒ 当日停止买入、次日恢复；回撤 ≥ 20%（相对历史峰值）⇒
+- 风控：日亏 ≥ 开盘净值 5% ⇒ 当日停止买入、次日恢复；回撤 ≥ 20%（相对历史峰值）⇒
   只减仓锁，人工解除：
   `quantagent paper-clear-kill-switch --confirm --author <名字> --reason "<≥8 字理由>"`
-  （解除时把回撤峰值重新锚定到当前权益，见 HISTORY Round 31）。
-- 未提供行业图（`--sector-map` / `QUANTAGENT_PAPER_SECTOR_MAP`）时一切 BUY 被拒绝
-  `industry_unmeasured`。
-- 分红送转在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）。
+  （解除时把回撤峰值重新锚定到当前净值，见 HISTORY Round 31）。
+  `--ledger` 指账户自己的账本：网页账户是 `runtime/paper_orders/` 下的 `operational.jsonl`，先停网页服务再运行。
+- 连续循环未提供行业图（`--sector-map`）时一切 BUY 被拒绝 `industry_unmeasured`；网页账户默认读带日期的
+  `u0/pit/industry_sw/`，`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先，`run_quant_ui.sh` 不再代为指定。
+- 分红送转：连续循环在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）；网页账户按同一规则（`credit_of_step`）自己判断。
+- **网页账户持有股票时，每个交易日收盘后、当天之内要运行** `scripts/u0_eod_snapshot.py capture --allow-network`（见 §1，尚无 cron 行，是否排程待所有者决定），
+  接着运行 `scripts/u0_pit_intervals.py dividends --held --allow-network`。合成一行（只是建议，未排程）：
+  `cd /home/shanhefu/QuantAgent && P=AI_quant_venv/bin/python3; $P scripts/u0_eod_snapshot.py capture --allow-network; $P scripts/u0_pit_intervals.py dividends --held --allow-network`
+- **`dividends --held`** 只读账户持有、当天除权除息而分红页面还没有读过的股票（新浪，每只一页，多数日子没有，退出码 0；有页面没读到为 4，另一次运行还没结束为 73），写入 `runtime/data/u0/dividends_held/`，不碰 `pit*/`。
+  快照只说明价格变了多少，不说明是现金还是新股：没有对得上的记录，前一交易日收盘之后也没有读过它的页面，账户就停在前一天，不猜。读过而仍没有对得上的记录（重整转增、配股），按价值记为现金，页面标明“按价值记账”，卖出时不扣红利税；
+  评估器对这种情形照扣（`_apply_corporate_actions`，`src/quantagent/backtest/ashare_execution_simulator_impl.py`）。送转按全部持股取整，不足一股的部分按收盘价付现金，不扣税，与评估器相同。
+  新浪的北交所分红行多数没有数值，这些按价值记账。
+  每次只管账户接下来的那个交易日：隔了几天才运行，就每过一个除权日再运行一次，直到账户不再停住。
+  页面一直读不到，多半是网页改版，所有股票会同时读不到：修 `SinaSource.dividends`（`src/quantagent/data/ashare/sources.py`）。修好之前账户停在那天之前，委托等待，收盘集合竞价开始前可以撤回；已经过了的那天的委托撤不回，账户恢复后按那天的收盘价处理。
+- **收盘快照的作用**：它的 `prev_close` 说明那天有没有除权除息；缺了它，又没有在那天之后取得的复权因子，账户就停在前一天，等待中的委托也不成交。
+  错过的快照不能补采，只能在之后的日子重取全市场，写入新的文件夹（两张表连同 manifest，`failed` 为 0 才算数；不写 `pit/`）：
+  `$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样。账户下一分钟自动接着处理。
+- **持有的股票离开市场**：退市日期取 `pit/delisting_intervals.parquet` 与每日刷新的 `pit/delisting_fresh/`。有退市整理期公告的，在退市日之后的第一个交易日按 0 核销，
+  与前向评估相同（`fresh_blind_daily.with_delisting_rows`）；没有公告的（换股吸收合并、低于一元等）和当天快照里已经查不到的，保持最后收盘价，页面写明，不妨碍其他委托。
+  公司一公告退市整理期，网页账户就不再接受买入，卖出不受限；公告文件读不到时，一律不接受买入，也暂不核销，页面写明；卖出照常。
+  2026-12-26 用真实行情核对 8 只：000004、002731、002808、002898、300029 核销；000016、002717、601198 保持最后收盘价。
+- **一笔委托出错只结束这一笔**，原因写在委托表；账本、日历或磁盘出错时整个账户停下，页面写明，每分钟再试。
+- 两个服务指向同一个账户时，后启动的只读：读账户、委托和撤单都答 409，要到持有写锁的那个服务上操作。
+- `/api/paper/orders/drain?limit=` 对网页账户不起作用，它总是处理完整的交易日。
 
 ## 4. Web 工作站 / Workstation runbook
 

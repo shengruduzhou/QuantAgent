@@ -77,6 +77,16 @@ test("the verdict is told in the words of the register, which carry its limits",
   expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
 });
 
+test("an advantage without every condition is neither a pass nor a failure", async () => {
+  const criteria = [{ id: "lower", label: "区间下限高于 0", passed: true, measured: null }, { id: "growth", label: "年化收益至少高 10 个百分点", passed: false, measured: "高 6.50 个百分点" }];
+  open([backtest("alpha", { ...strategy, id: "alpha", standing: "effective", standingReasons: ["优势大于零，但没有达到全部标准"], conclusion: null, preregistration: { ...strategy.preregistration!, experiment: "ALPHA", verdict: "EFFECTIVE", inconclusive: false, criteria, excess: { point: 5, low: 1, high: 9 } } })]);
+  await list();
+  const verdict = screen.getByRole("region", { name: "结论" });
+  expect(verdict).toHaveTextContent("有效，但没有全部达标");
+  expect(verdict).toHaveTextContent("优势大于零，但没有达到全部标准。");
+  expect(within(within(verdict).getByRole("list", { name: "预先登记的标准" })).getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual(["没达到年化收益至少高 10 个百分点高 6.50 个百分点", "达到区间下限高于 0"]);
+});
+
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
   open([old, strategy]);
   await list();

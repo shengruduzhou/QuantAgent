@@ -65,7 +65,7 @@ export function InstitutionalShell(): JSX.Element {
     <div
       className={`vnext-shell theme-${workspace.state.theme} rail-${railExpanded ? "expanded" : "collapsed"} density-${workspace.state.density}`}
       data-theme={workspace.state.theme}
-      style={{ "--vnext-dock-height": workspace.state.dockOpen ? `${workspace.state.dockSize}px` : "32px" } as React.CSSProperties}
+      style={{ "--vnext-dock-height": workspace.state.dockOpen ? `${workspace.state.dockSize}px` : "var(--vnext-dock-bar)" } as React.CSSProperties}
     >
       <button type="button" className="vnext-skip" onClick={() => document.getElementById("workspace")?.focus()}>{t("跳到正文")}</button>
       {phone && !drawer ? null : (

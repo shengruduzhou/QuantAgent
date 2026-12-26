@@ -366,6 +366,8 @@ export interface SearchEntity {
   label: string;
   detail: string;
   path: string;
+  /** Stocks only. */
+  delisted?: boolean;
   /** Models and backtests only. */
   standing?: ResultStanding;
 }
@@ -394,8 +396,9 @@ export interface EventEnvelope {
 }
 
 /** What a persisted result may be used for; decided by the API, never by a page. */
+/** `effective`: an advantage above zero without every condition for the next stage. */
 /** `control`: the comparison book of an experiment; no verdict is open on it. */
-export type ResultStanding = "withdrawn" | "failed" | "passed" | "unverified" | "control";
+export type ResultStanding = "withdrawn" | "failed" | "effective" | "passed" | "unverified" | "control";
 
 export interface StandingFields {
   standing: ResultStanding;

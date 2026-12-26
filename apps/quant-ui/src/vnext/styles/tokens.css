@@ -207,6 +207,11 @@
   --vnx-control: 28px;
 }
 
+/* Under a finger. The dense view is for a mouse: here it keeps its small type and not its low buttons. */
+@media (pointer: coarse) {
+  :root, .vnext-shell, .vnext-shell.density-compact { --vnx-control: 44px; }
+}
+
 /* The one size that goes by the screen and not by the pane: a wide screen is further away. */
 @media (min-width: 1600px) {
   :root, .vnext-shell { --vnx-type: 1px; }

@@ -79,6 +79,8 @@ FAMILY_NONLINEAR_FUSION = "nonlinear_fusion"
 FAMILY_RDAGENT_FACTOR = "rdagent_factor_synthesis"
 #: Slow fundamentals as a return signal (FUND_C33).
 FAMILY_SLOW_FUNDAMENTALS = "slow_fundamentals"
+#: Programs that discover, blend and trade new factors (ALPHA_C33).
+FAMILY_ALPHA_DISCOVERY = "alpha_discovery"
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -136,6 +138,14 @@ HISTORICAL_BASELINES: Mapping[str, FamilyBaseline] = {
             "FUND_C33_preregistration.md section 7: 8 H-017 + 28 H-020 + 6 H-021/H-022 + 2 H-023 + "
             "3 Round-29 R4(d)/R7(a) + 10 Stage 10/11 + 19 Stage 7 (scripts/stage7_*.py @2c4e296) + "
             "1 own HML of the 2026-08-07 style audit"
+        ),
+    ),
+    FAMILY_ALPHA_DISCOVERY: FamilyBaseline(
+        family=FAMILY_ALPHA_DISCOVERY,
+        count=312,
+        source=(
+            "ALPHA_C33_preregistration.md section 7: the families nonlinear_fusion (147) and "
+            "rdagent_factor_synthesis (165) as of 2026-12-24, which used the same years and factors"
         ),
     ),
 }
@@ -640,6 +650,7 @@ def outcome_records(
 
 
 __all__ = [
+    "FAMILY_ALPHA_DISCOVERY",
     "FAMILY_NONLINEAR_FUSION",
     "FAMILY_RDAGENT_FACTOR",
     "FAMILY_SLOW_FUNDAMENTALS",

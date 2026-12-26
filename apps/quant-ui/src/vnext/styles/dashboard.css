@@ -117,7 +117,8 @@
 .vnext-shell .ops-heat strong { color: var(--vnx-text-bright); font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
 .vnext-shell .ops-more { margin-top: var(--vnx-space-3); border-top: 1px solid var(--vnx-line-soft); }
 
-.vnext-shell .ops-goal { margin: 0; padding: 26px 0 32px; }
+.vnext-shell .ops-goal { margin: 0; padding: 0 0 32px; }
+.vnext-shell .ops-goal figcaption { margin-bottom: 26px; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
 .vnext-shell .ops-goal-scale { position: relative; height: 14px; border-radius: 7px; background: var(--vnx-surface-3); }
 .vnext-shell .ops-goal-scale > * { position: absolute; }
 .vnext-shell .ops-goal-range { top: 4px; height: 6px; border-radius: 6px; background: color-mix(in srgb, var(--vnx-primary) 45%, var(--vnx-surface-1)); }

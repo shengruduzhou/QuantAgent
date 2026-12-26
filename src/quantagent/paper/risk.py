@@ -38,6 +38,15 @@ SCOPE_GLOBAL = "GLOBAL"
 SCOPES: tuple[str, ...] = (SCOPE_ORDER, SCOPE_STRATEGY, SCOPE_PORTFOLIO, SCOPE_GLOBAL)
 
 
+#: An order of exactly the allowed size passes: 4,500 shares held and 2,300 bought at 23.42 are 10%
+#: of an account with 1,487,170 in cash, and measure 0.10000000000000002. Relative: 0.0002 CNY on 200,000.
+ROUNDING = 1e-9
+
+
+def _within(value: float, limit: float) -> bool:
+    return value <= limit * (1.0 + ROUNDING)
+
+
 def _finite(value: Any) -> bool:
     try:
         return math.isfinite(float(value))
@@ -438,6 +447,9 @@ class RiskEngine:
         industry_weights: Mapping[str, float] | None = None,
         model_approved: bool | None = None,
         dataset_approved: bool | None = None,
+        record: bool = True,
+        session: str | None = None,
+        limit_reference: float | None = None,
     ) -> RiskDecision:
         """Pre-trade decision. Never raises for a book it cannot value.
 
@@ -450,7 +462,14 @@ class RiskEngine:
         ``model_approved`` / ``dataset_approved`` / ``quote_age_seconds`` left
         as None mean "not measured by this caller": the check is omitted from
         the decision record rather than recorded as passed.
+
+        ``record=False`` answers what the decision would be and changes nothing. With ``session`` it answers for the
+        opening of that session, on which neither the turnover nor the daily-loss halt of the current one counts.
+        ``limit_reference`` is the price a limit is compared with, where it is not the reference price.
         """
+        session = session or self.session_date
+        session_turnover = self.session_turnover if session == self.session_date else \
+            self._turnover_by_session.get(session, 0.0)
         checks: list[RiskCheck] = []
         prices = dict(prices or {})
         prices.setdefault(order.symbol, reference_price)
@@ -467,9 +486,7 @@ class RiskEngine:
                 for r in blocking
             ] or None))
         if order.side == BUY:
-            halted = self.loss_halted_session is not None and (
-                self.loss_halted_session == self.session_date
-            )
+            halted = self.loss_halted_session is not None and self.loss_halted_session == session
             checks.append(RiskCheck(
                 "daily_loss_halt", not halted,
                 "no daily-loss halt on this session (buys resume next session)",
@@ -495,7 +512,7 @@ class RiskEngine:
                 self.limits.max_quote_age_seconds, quote_age_seconds))
 
         checks.append(RiskCheck(
-            "order_notional", notional <= self.limits.max_order_notional,
+            "order_notional", _within(notional, self.limits.max_order_notional),
             "order notional within limit", self.limits.max_order_notional, notional))
 
         checks.append(RiskCheck(
@@ -503,9 +520,10 @@ class RiskEngine:
             "order size within limit", self.limits.max_order_shares, order.quantity))
 
         if order.limit_price is not None and reference_price > 0:
-            deviation = abs(order.limit_price - reference_price) / reference_price
+            deviation = abs(order.limit_price - (limit_reference or reference_price)) / (limit_reference or reference_price)
             checks.append(RiskCheck(
-                "fat_finger", deviation <= self.limits.max_price_deviation,
+                "fat_finger", _within(deviation, self.limits.max_price_deviation) if limit_reference
+                else deviation <= self.limits.max_price_deviation,
                 "limit price is near the reference price",
                 self.limits.max_price_deviation, deviation))
 
@@ -539,7 +557,7 @@ class RiskEngine:
                 )
                 weight = position_value / equity
                 checks.append(RiskCheck(
-                    "single_name_weight", weight <= self.limits.max_single_name_weight,
+                    "single_name_weight", _within(weight, self.limits.max_single_name_weight),
                     "single-name weight within limit",
                     self.limits.max_single_name_weight, weight))
                 checks.extend(self._industry_checks(
@@ -554,7 +572,7 @@ class RiskEngine:
                 portfolio.sellable(order.symbol), order.quantity))
 
         if equity is not None:
-            turnover = (self.session_turnover + notional) / equity
+            turnover = (session_turnover + notional) / equity
             checks.append(RiskCheck(
                 "daily_turnover", turnover <= self.limits.max_daily_turnover,
                 "daily turnover within limit", self.limits.max_daily_turnover, turnover))
@@ -563,6 +581,8 @@ class RiskEngine:
             verdict=APPROVED if all(c.passed for c in checks) else REJECTED,
             checks=checks,
         )
+        if not record:
+            return decision
         if decision.approved:
             self._seen_orders.add(order.order_id)
             self.session_turnover += notional
@@ -601,7 +621,7 @@ class RiskEngine:
             )]
         projected_industry = industry_weights.get(industry, 0.0) + notional / equity
         return [RiskCheck(
-            "industry_weight", projected_industry <= limit,
+            "industry_weight", _within(projected_industry, limit),
             "industry weight within limit", limit, projected_industry)]
 
     # -- portfolio ---------------------------------------------------------

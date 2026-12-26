@@ -9,7 +9,7 @@ import { GoalInterval } from "./GoalInterval";
 import { DataTable } from "../workbench/DataTable";
 import { gap, t, tx } from "../../i18n";
 
-const ORDER: ResultStanding[] = ["passed", "unverified", "failed", "withdrawn"];
+const ORDER: ResultStanding[] = ["passed", "effective", "unverified", "failed", "withdrawn"];
 
 interface Artifacts { label: string; path: string; results?: StandingFields[]; error?: string }
 
@@ -22,7 +22,7 @@ function Counts({ rows }: { rows: Artifacts[] }): JSX.Element {
       note={({ counts, error }) => (counts ? (counts.control ? t("不含 {0} 个对照组", counts.control) : null) : error ? t("读取失败：{0}", error) : t("读取中"))}
       columns={[
         { header: t("产物"), cell: ({ label, path }) => <Link to={path}>{label}</Link> },
-        ...ORDER.map((standing) => ({
+        ...ORDER.filter((standing) => standing !== "effective" || counted.some(({ counts }) => counts?.effective)).map((standing) => ({
           header: STANDING[standing].label, numeric: true,
           cell: ({ counts }: (typeof counted)[number]) => (counts ? <span data-zero={counts[standing] === 0}>{counts[standing]}</span> : "—"),
         })),

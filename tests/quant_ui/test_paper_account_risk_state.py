@@ -80,13 +80,16 @@ def test_a_fresh_account_reports_identity_and_risk_state_through_the_route(clien
     assert "industry_unmeasured" in risk["reasons"]["industryLimit"]
 
 
-def test_the_running_interface_has_no_prices_and_says_so(client):
-    """The page once said that programs can place paper orders. They can send them; each one is refused."""
-    assert client.get("/api/paper/account").json()["data"]["marketSourceAttached"] is False
+def test_without_a_calendar_or_a_panel_the_interface_refuses_every_order(client):
+    """This runtime is empty: nothing says which session is next, and no price is made up."""
+    account = client.get("/api/paper/account").json()["data"]
+    assert account["marketSourceAttached"] is True
+    assert (account["progress"]["nextSession"], account["progress"]["panelSession"], account["progress"]["stocks"]) == (None, None, 0)
     order = {"idempotencyKey": "k1", "runId": "acct", "symbol": SYM, "side": "BUY", "quantity": 100,
              "limitPrice": 10.0, "tradeDate": DAY, "signalId": "k1"}
-    assert client.post("/api/paper/orders", json=order).status_code == 200
-    assert client.post("/api/paper/orders/drain").json()["data"][-1]["reason"] == "market_data_unavailable"
+    refused = client.post("/api/paper/orders", json=order)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("calendar_unreadable: 交易日历读不出来")
+    assert client.post("/api/paper/orders/drain").json()["data"] == [] == client.get("/api/paper/submissions").json()["data"]
 
 
 def test_risk_state_after_trading_and_a_latched_switch(tmp_path):

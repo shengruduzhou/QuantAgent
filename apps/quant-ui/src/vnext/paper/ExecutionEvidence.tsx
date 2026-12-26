@@ -99,7 +99,10 @@ export function ExecutionEvidence(): JSX.Element {
       <div className="atlas-surface-body atlas-stack">
         {query.isPending ? <StateView state="loading" detail={t("正在校验执行记录。")} />
           : query.isError || !evidence ? <p role="alert">{t("读不到执行记录（{0}）。执行状态未知。", query.error?.message ?? t("接口没有返回内容"))}</p>
-            : evidence.journal.state === "unavailable" ? <p role="status">{tx("从未运行，没有执行记录。{0} 运行后会写入 {1}。", <code>quantagent paper-run-loop</code>, <Path>{evidence.journal.path}</Path>)}</p>
+            : evidence.journal.state === "unavailable" ? <>
+              <p role="status">{t("从未运行，没有执行记录。")}</p>
+              <details><summary>{t("给开发者")}</summary><p>{tx("{0} 运行后会写入 {1}。", <code>quantagent paper-run-loop</code>, <Path>{evidence.journal.path}</Path>)}</p></details>
+            </>
               : <Evidence evidence={evidence} />}
       </div>
     </section>

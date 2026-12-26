@@ -23,7 +23,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import hashlib
+from itertools import accumulate
 import json
+import math
 from typing import Any, Iterable, Mapping, Sequence
 
 from quantagent.domain.lineage import Lineage
@@ -245,7 +247,24 @@ class AccountState:
             return self
 
         held = total_quantity(lots)
+        if action.booked and action.booked["basis"] == "delisting_writeoff":  # everything the position cost is a realised loss
+            return replace(
+                self,
+                realised_pnl=self.realised_pnl - held * self.cost_basis.get(action.symbol, 0.0),
+                lots={symbol: rest for symbol, rest in self.lots.items() if symbol != action.symbol},
+                cost_basis={symbol: cost for symbol, cost in self.cost_basis.items() if symbol != action.symbol},
+            )
         cash_received = held * action.cash_per_share
+        if action.booked:  # whole shares for the whole holding, spread over its lots; the fraction in cash
+            cash_received += action.booked["cashInLieu"]
+            ends = [math.floor(total * action.share_ratio + 1e-9) for total in accumulate(lot.quantity for lot in lots)]
+            return replace(
+                self, cash=self.cash + cash_received, realised_pnl=self.realised_pnl + cash_received,
+                lots={**self.lots, action.symbol: tuple(
+                    replace(lot, quantity=end - start, cost_price=lot.cost_price * lot.quantity / (end - start))
+                    for lot, start, end in zip(lots, [0, *ends], ends))},
+                cost_basis={**self.cost_basis, action.symbol: self.cost_basis.get(action.symbol, 0.0) * held / ends[-1]},
+            )
         adjusted: list[PositionLot] = []
         for lot in lots:
             scaled = lot.quantity * action.share_ratio

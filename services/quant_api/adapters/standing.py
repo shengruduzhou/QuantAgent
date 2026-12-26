@@ -20,6 +20,8 @@ from services.quant_api.adapters.utils import minus, read_json
 WITHDRAWN = "withdrawn"
 FAILED = "failed"
 PASSED = "passed"
+#: An advantage above zero, but not every condition for the next stage: neither a pass nor a failure.
+EFFECTIVE = "effective"
 UNVERIFIED = "unverified"
 CONTROL = "control"
 
@@ -31,18 +33,35 @@ REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套�
 REASON_INVALID_RUN = "该运行已被标记为无效"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
 
-#: A registered criterion in plain words, what it measures, and the key of each
+#: A registered criterion in plain words, what it measures (or a sentence with {0} for the value), and the key of each
 #: measured value (with what it was measured on, if there are several) where
 #: that is not the usual ``point`` with ``ci95``.
 _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", ()),
-    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
+    "b_dsr_ge_095": ("扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
                      (("absolute_net.dsr", "净收益"), ("active_vs_r0.dsr", "相对等权对照"))),
     "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", (("positive_years", ""),)),
-    "lower_end_above_0": ("每年多赚的 90% 区间下限高于 0", "区间下限", (("pp", ""),)),
+    "lower_end_above_0": ("每年多赚的 90% 区间下限高于 0（裁决用 90% 区间，比 95% 区间窄）", "区间下限", (("pp", ""),)),
     "upper_end_at_least_3": ("每年多赚的 90% 区间上限不低于 3 个百分点", "区间上限", (("pp", ""),)),
-    "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR",
+    "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95", "DSR",
                              (("family", "同类试验"), ("library", "全部试验"))),
+    # ALPHA_C33, section 7 of its registration
+    "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
+    "growth_10_above": ("年化收益至少比对照高 10 个百分点", "与对照相差 {0} 个百分点", (("value", ""),)),
+    "dsr": ("相对对照的 Sharpe，扣除“试得越多越容易碰上好成绩”之后，仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
+    "losing_years": ("输给对照的年份不超过四成（2025 年只到 8 月）", "占 {0}%", (("value", ""),)),
+    "other_days": ("换四种调仓日重做，多赚的中位数至少是主结果的六成", "是主结果的 {0}%", (("value", ""),)),
+    "both_halves": ("2019 至 2021 年、2022 至 2025 年，两段都跑赢对照", "较弱的一段每年 {0} 个百分点", (("value", ""),)),
+    "cost_decay": ("滑点从 0.08% 升到 0.15%，年化收益最多少四成", "少了原来的 {0}%", (("value", ""),)),
+    "above_at_15_bps": ("滑点 0.15% 时，年化收益仍高于对照（对照也按 0.15%）", "与对照相差 {0} 个百分点", (("value", ""),)),
+    "turnover": ("每天的换手不超过净值的 35%", "换手 {0}%", (("value", ""),)),
+    "holding": ("1 ÷ 日换手（买卖合计）不少于 3 天", "得 {0} 天，实际持有约为两倍", (("value", ""),)),
+    "median_fall": ("单个自然年之内的最大回撤，各年的中位数不超过 20%", "回撤 {0}%", (("value", ""),)),
+    "worst_fall": ("单个自然年之内的最大回撤，最差的一年不超过 30%", "回撤 {0}%", (("value", ""),)),
+    "industry": ("名单里没有一个行业超过三成", "最大的占 {0}%", (("value", ""),)),
+    "name": ("名单里没有一只股票超过 10%", "最大的占 {0}%", (("value", ""),)),
+    "names": ("名单不少于 10 只", "最少 {0} 只", (("value", ""),)),
+    "capacity": ("九成的信号日能容纳 3,000 万元以上（按名单里成交最少的一只的 20 日均成交额的 10% 估算）", "约 {0} 百万元", (("value", ""),)),
 }
 
 _INPUT_KEYS = ("dataset_path", "silver_panel_path", "market_panel_path")
@@ -132,6 +151,8 @@ def standing(
         return {"standing": FAILED, "standingReasons": ["没有达到预先登记的标准"]}
     if verdict == "BLOCKED":
         return {"standing": UNVERIFIED, "standingReasons": ["没有跑成，什么都没有检验"]}
+    if verdict == "EFFECTIVE":
+        return {"standing": EFFECTIVE, "standingReasons": ["扣除成本后的优势大于零，但没有达到预先登记的全部标准。稳健性与风险条件有一项没有达到，就不能冻结为候选；不能投入资金"]}
     if verdict == "PASS":
         return {"standing": PASSED, "standingReasons": ["达到预先登记的标准。只表示可以进入下一关和纸面跟踪，不能据此投入资金"]}
     return {"standing": UNVERIFIED, "standingReasons": ["没有预先登记的裁决"]}
@@ -148,21 +169,21 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
 
     A pre-registered experiment writes ``verdict.json`` (experiment, verdict,
     criteria) above the backtests it judged. ``inconclusive`` marks a failure
-    whose interval contains zero: the data cannot tell, and a bare FAIL would be
-    read as "no effect".
+    where the data cannot tell: a bare FAIL would be read as "no effect". The
+    file says so itself, or its interval contains zero.
     """
     for parent in (directory, *directory.parents[:3]):
         path = parent / "verdict.json"
         payload = read_json(path, None)
         if not isinstance(payload, dict) or not payload.get("experiment") or not payload.get("verdict"):
             continue
-        criteria = payload.get("criteria")
+        criteria, unclear = payload.get("criteria"), payload.get("inconclusive")
         items = {name: item for name, item in criteria.items() if isinstance(item, dict)} \
             if isinstance(criteria, dict) else {}
         return {
             "experiment": str(payload["experiment"]),
             "verdict": str(payload["verdict"]),
-            "inconclusive": any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
+            "inconclusive": unclear if isinstance(unclear, bool) else any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
             "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0") or payload.get("excess")),
             "control": payload.get("control"),
@@ -190,7 +211,7 @@ def _figure(item: dict[str, Any], key: str) -> str | None:
         value = value.get(part) if isinstance(value, dict) else None
     if not isinstance(value, (int, float)):
         return None
-    return str(value) if isinstance(value, int) else f"{value:.2f}"
+    return f"{value:,}" if isinstance(value, int) else f"{value:.2f}"
 
 
 def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -204,6 +225,11 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
             measured = f"{measured}，{interval}"
     else:
         found = [(_figure(item, key), series) for key, series in keys]
-        if any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
+        if "{0}" in quantity:
+            measured = quantity.replace("{0}", found[0][0]) if found[0][0] else None
+        elif any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
             measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)
+    if measured is None and "value" in item:
+        # not met, and the reader sees that no figure stands behind it
+        measured = "主结果没有多赚，无从比较" if item.get("no_excess") else "算不出来"
     return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}

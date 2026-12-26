@@ -200,10 +200,10 @@ class BacktestAdapter:
         asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
-        # A verdict and the books it judged stand or fall together: one changed file, or a pass without its checksum, and none of
-        # their figures counts.
+        # A verdict and the books it judged stand or fall together: one changed file, or a verdict better than a failure without its
+        # checksum, and none of their figures counts.
         run = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
-        altered = any(name.startswith(run) for name in changed) or bool(verdict and verdict["verdict"] == "PASS" and verdict["sourcePath"] not in filed)
+        altered = any(name.startswith(run) for name in changed) or bool(verdict and verdict["verdict"] != "FAIL" and verdict["sourcePath"] not in filed)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
         verdict = None if reference else verdict
         caveats = _evaluation_caveats(metrics, start, end)

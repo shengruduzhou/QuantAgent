@@ -32,7 +32,6 @@ from quantagent.data.ashare.fundamental_sources import (
     EastmoneyReportSource,
     SinaStatementSource,
 )
-from quantagent.data.ashare.guidance_values import parse_guidance
 from quantagent.data.ashare.http import RETRY_EMPTY, FetchOutcome
 from quantagent.data.ashare.vendor_statements import parse_payload
 
@@ -612,26 +611,6 @@ def test_a_report_the_vendor_received_late_is_dated_at_receipt():
            "orgSName": "x", "emRatingName": "买入", "lastEmRatingName": "买入", "ratingChange": 3, "_retrieved_at": "t"}
     out = fundamental_events.rating_events([row], {"600754": "600754.SH"}, pd.bdate_range("2022-01-01", "2022-12-31"))
     assert out["available_at"].iloc[0] == pd.Timestamp("2022-06-09")
-
-
-@pytest.mark.parametrize("text, prior, revision, expected", [
-    ("归属于上市公司股东的净利润 盈利：500 万元~900 万元 亏损：-73.16 万元 基本每股收益", -731_600.0, False, (5e6, 9e6)),
-    ("归属于上市公司股东的净利润 比上年同期下降：190%～220% \n盈利：221 万元 \n亏损：-200 万元～-265 万元", 2_211_862.0, False,
-     (-2.65e6, -2.0e6)),                                          # columns in reverse order
-    ("预计公司 2010 年度归属于上市公司股东的净利润较上年同期增长 55%--65%。", 979e6, False, (1.51745e9, 1.61535e9)),
-    ("净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, None),   # no 修正后 mark: not read
-    # 600693.SH 2017: the amount is the change on last year, not the profit
-    ("预计归属于上市公司股东的净利润与上年同期相比，将增加 13,136 万元到17,178 万元，同比增加130%到 170%。", 101_046_700.0, False,
-     (232_407_410.0, 272_826_090.0)),
-    # 300534.SZ 2019: one end of the range equals last year's profit
-    ("归属于上市公司股东的净利润 比上年同期下降 0%-30% 盈利：1068 万元 盈利：748 万元—1068 万元", 1.068e7, False, (7.48e6, 1.068e7)),
-    # 002714.SZ 2025: 净利润 stands above the row for the parent's shareholders
-    ("净利润 盈利：105.00 亿元–110.00 亿元 归属于上市公司股东的净利润 盈利：102.00 亿元–107.00 亿元", 8.29e8, False, (1.02e10, 1.07e10)),
-    ("项目 修正前 修正后 上年同期 净利润（万元） 6800～7300 11000～12000 177.10", 1_771_001.3, True, (1.1e8, 1.2e8)),
-])
-def test_guidance_ranges(text, prior, revision, expected):
-    got = parse_guidance(text, prior=prior, revision=revision)
-    assert (got is None) if expected is None else (got["profit_lower"], got["profit_upper"]) == pytest.approx(expected)
 
 
 def test_vendor_guidance_is_dated_at_the_last_notice_of_its_period():

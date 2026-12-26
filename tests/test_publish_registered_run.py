@@ -11,10 +11,12 @@ import pytest
 from quantagent.backtest.execution_timing import EXECUTION_TIMING_SEMANTICS
 from quantagent.backtest.strict_v8 import _compute_metrics
 from quantagent.data.manifest import hash_file
+from quantagent.research import alpha_result
 from quantagent.research.trial_ledger import TrialLedger, TrialRecord
 from services.quant_api.adapters.backtests import BacktestAdapter
 from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.config import ApiSettings
+from services.quant_api.language import CHINESE, translate
 from services.quant_api.runtime_indexer import RuntimeIndexer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +32,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("QUANTAGENT_HOME", str(home))
     register = home.parent / "configs/register.json"
     register.parent.mkdir(parents=True)
-    register.write_text(json.dumps({"questions": [{"id": "FUND_C33", "question": "只用财报选股？", "status": "passed", "result": "通过，但有限制。", "comparison": "同一批股票等权"}]}))
+    register.write_text(json.dumps({"questions": [
+        {"id": "FUND_C33", "question": "只用财报选股？", "status": "passed", "result": "通过，但有限制。", "comparison": "同一批股票等权"},
+        {"id": "ALPHA_C33", "question": "搜索出的新因子？", "status": "running", "result": "有结果。", "comparison": "可交易股票的等权组合"}]}))
     monkeypatch.setattr(publish, "REGISTER", register)
     return home
 
@@ -166,3 +170,152 @@ def test_a_pass_needs_the_checksum_of_its_verdict_and_a_comparison_needs_a_verdi
     assert {row["standing"] for row in page(home).values()} == {"withdrawn"}
     (folder / "verdict.json").unlink()
     assert {(row["standing"], row["isReference"], row["preregistration"]) for row in page(home).values()} == {("unverified", False, None)}
+
+
+def searched(home: Path, outcome: str, low: float = 1.0, high: float = 9.0, gap: float = 6.5, met: bool = False, estimate: float = 5.0) -> dict:
+    """The factor study as its runner leaves it: two of the sixteen books, the lists beside the attempts, the evaluator's record one level down."""
+    old, _ = sealed(home, pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"]))
+    folder = home / "archives/alpha/sealed/attempt1"
+    folder.parent.mkdir(parents=True)
+    old.rename(folder)
+    (folder.parent / "lists").mkdir()
+    for was, name in (("strategy", "main_0"), ("benchmark", "everyone_0")):
+        (folder / was).rename(folder / f"{name}_8")
+        (home / f"archives/run/{was}.parquet").rename(folder.parent / f"lists/{name}.parquet")
+        record = folder / f"{name}_8/result.json"
+        record.write_text(json.dumps({"turnover": 0.0214, "evaluator": json.loads(record.read_text())}))
+    days = pd.bdate_range("2019-01-02", "2025-08-28")
+    strategy, benchmark = (pd.Series([up, -0.0005] * (len(days) // 2) + [0.0] * (len(days) % 2), index=days) for up in (0.0015, 0.0012))
+    # The gates come from the study's own function: a gate that is renamed there would have no name here.
+    gates = alpha_result.gates(strategy, benchmark, dear=(strategy - 1e-5, benchmark), phases={1: strategy - benchmark}, trials=317, turnover=0.0214,
+                               lists={"industry": 0.121, "name": 0.0051, "names": 196.0, "capacity": 456_789_012.3}, capital=3e7)
+    gates = {name: {**gate, "pass": met or gate["pass"]} for name, gate in gates.items()}
+    found = {"net excess a year, pp": {"estimate": estimate, "low": low, "high": high}, "difference of yearly growth, pp": gap, "gates": gates, "folder": str(folder),
+             "net values": {f"{name}_8": hash_file(folder / f"{name}_8/nav.parquet") for name in ("main_0", "everyone_0")}}
+    lists = {path.stem: hash_file(path) for path in (folder.parent / "lists").glob("*.parquet")}
+    window = {"start": "2019-01-01", "end": "2025-08-29"}
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", f"ALPHA_C33:round1:{kind}#1", "run", "c0ffee", "config", window, metrics, said, trials=0)
+                                 for kind, metrics, said in (("books", {"folder": str(folder), "lists": lists}, "started"), ("verdict", found, outcome))])
+    return gates
+
+
+def test_the_factor_study_shows_every_condition_in_plain_words(home: Path) -> None:
+    gates = searched(home, "EFFECTIVE")
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "effective"'))
+    publish.main(["ALPHA_C33"])
+    rows = page(home)
+    strategy, control = rows["main_0_8"], rows["everyone_0_8"]
+    assert (strategy["standing"], control["standing"], control["isReference"], control["title"]) == ("effective", "control", True, "可交易股票的等权组合")
+    assert strategy["trustClass"] == "walk_forward_oos" and strategy["trustNote"] is None and strategy["validationStatus"] == "verified"
+    judged = strategy["preregistration"]
+    assert judged["excess"] == {"point": 5.0, "low": 1.0, "high": 9.0} and not judged["inconclusive"]
+    assert [item["passed"] for item in judged["criteria"]] == [True, False, *(gate["pass"] for gate in gates.values())]
+    measured = {item["id"]: item["measured"] for item in judged["criteria"]}
+    assert len(measured) == 16 and None not in measured.values()
+    assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("与对照相差 6.50 个百分点", "约 456.79 百万元", "最少 196 只", "换手 2.14%")
+    words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"]
+    assert [text for text in words if CHINESE.search(translate(text))] == []
+    assert not {item["id"] for item in judged["criteria"]} & {item["label"] for item in judged["criteria"]}
+
+
+@pytest.mark.parametrize("outcome, low, high, gap, status, standing, inconclusive", [
+    ("GOAL REACHED IN DEVELOPMENT", 1.0, 20.0, 12.0, "passed", "passed", False), ("CANNOT TELL", -2.0, 9.0, 3.0, "inconclusive", "failed", True),
+    ("CLOSED (this configuration)", -2.0, 2.0, 0.5, "failed", "failed", False)])           # its interval holds 0, and yet it was decided
+def test_every_verdict_of_the_factor_study_has_its_own_word(home: Path, capsys, outcome: str, low: float, high: float, gap: float, status: str, standing: str, inconclusive: bool) -> None:
+    searched(home, outcome, low, high, gap, met=True)
+    with pytest.raises(SystemExit):                                         # the register still says that it runs
+        publish.main(["ALPHA_C33"])
+    assert "register.json says running" in capsys.readouterr().err
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', f'"status": "{status}"'))
+    publish.main(["ALPHA_C33"])
+    row = page(home)["main_0_8"]
+    assert (row["standing"], row["preregistration"]["inconclusive"]) == (standing, inconclusive)
+
+
+def test_a_round_that_broke_off_has_nothing_to_show(home: Path, capsys) -> None:
+    window = {"start": "2019-01-01", "end": "2025-08-29"}
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", "ALPHA_C33:round1:verdict#1", "run", "c0ffee", "config", window, {"book": "main_0", "why": "no list"}, "BLOCKED", trials=0)])
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C33"])
+    assert stopped.value.code == 3 and "there is no figure to show" in capsys.readouterr().err
+
+
+def entry(home: Path, change) -> None:
+    """The verdict entry of the factor study is written differently from the start: the ledger itself cannot be changed."""
+    path = home / "state/trial_ledger.jsonl"
+    rows = TrialLedger().read("alpha_discovery")
+    for file in path.parent.glob("trial_ledger*"):
+        file.unlink()
+    for row in rows:
+        if "verdict" in row["trial_id"]:
+            change(row)
+        TrialLedger().record_trials([TrialRecord("alpha_discovery", row["trial_id"], "run", "c0ffee", "config", row["window"], row["metrics"], row["verdict"], trials=0)])
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "effective"'))
+
+
+def no_gate(row: dict) -> None:
+    del row["metrics"]["gates"]["R4 worst fall within a year, %"]
+
+
+def no_gates(row: dict) -> None:
+    row["metrics"]["gates"] = {}
+
+
+def better(row: dict) -> None:
+    row["verdict"] = "GOAL REACHED IN DEVELOPMENT"
+
+
+@pytest.mark.parametrize("change, why", [(no_gate, "worst fall"), (no_gates, "are not the 14 of the registration"), (better, "its own figures give EFFECTIVE")])
+def test_a_verdict_entry_that_does_not_hold_together_is_not_shown(home: Path, capsys, change, why: str) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, change)
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C33"])
+    assert stopped.value.code == 3 and why in capsys.readouterr().err and not list((home / "research").glob("*"))
+
+
+def test_a_second_verdict_does_not_win_by_being_later(home: Path, capsys) -> None:
+    searched(home, "EFFECTIVE")
+    row = TrialLedger().read("alpha_discovery")[-1]
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", "ALPHA_C33:round1:verdict#2", "run", "c0ffee", "config", row["window"], row["metrics"], "GOAL REACHED IN DEVELOPMENT", trials=0)])
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C33"])
+    assert stopped.value.code == 3 and "judged once" in capsys.readouterr().err
+
+
+def test_a_condition_nobody_could_compute_is_not_met_and_says_so(home: Path) -> None:
+    def unknown(row: dict) -> None:
+        row["metrics"]["gates"]["R4 capacity, CNY"] |= {"value": float("nan"), "pass": False}
+
+    searched(home, "EFFECTIVE")
+    entry(home, unknown)
+    publish.main(["ALPHA_C33"])
+    shown = {item["id"]: item for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
+    assert (shown["capacity"]["passed"], shown["capacity"]["measured"]) == (False, "算不出来") and not CHINESE.search(translate("算不出来"))
+
+
+def test_a_round_that_lost_shows_its_difference_and_no_share_of_a_loss(home: Path) -> None:
+    searched(home, "CLOSED (this configuration)", -4.0, 1.5, gap=-1.2, estimate=-1.3)
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
+    publish.main(["ALPHA_C33"])
+    shown = {item["id"]: item["measured"] for item in page(home)["main_0_8"]["preregistration"]["criteria"]}
+    assert shown["growth_10_above"] == "与对照相差 −1.20 个百分点" and shown["other_days"] == "主结果没有多赚，无从比较"
+    assert not CHINESE.search(translate(shown["growth_10_above"]) + translate(shown["other_days"]))
+
+
+def test_only_a_failure_stands_without_the_checksum_of_its_verdict(home: Path) -> None:
+    searched(home, "CLOSED (this configuration)", -2.0, 2.0, 0.5)
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
+    publish.main(["ALPHA_C33"])
+    folder = home / "research/ALPHA_C33"
+    (folder / "manifest.json").unlink()
+    assert page(home)["main_0_8"]["standing"] == "failed"
+    text = (folder / "verdict.json").read_text(encoding="utf-8")
+    assert '"verdict": "FAIL"' in text
+    (folder / "verdict.json").write_text(text.replace('"verdict": "FAIL"', '"verdict": "EFFECTIVE"'), encoding="utf-8")
+    assert page(home)["main_0_8"]["standing"] == "withdrawn"

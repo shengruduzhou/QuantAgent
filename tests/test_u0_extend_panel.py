@@ -520,7 +520,7 @@ def test_a_new_listing_is_expected_from_its_listing_date(ext):
         "600519.SH": pd.Timestamp("2026-07-23"), "688825.SH": pd.Timestamp("2026-07-24")}
 
 
-def test_the_panel_sits_behind_the_quarantine_guard_under_a_name_nothing_reads(lake, monkeypatch):
+def test_the_panel_sits_behind_the_quarantine_guard_under_a_name_no_study_reads(lake, monkeypatch):
     from quantagent.backtest.quarantine import check_window
 
     stage(lake)
@@ -528,9 +528,13 @@ def test_the_panel_sits_behind_the_quarantine_guard_under_a_name_nothing_reads(l
     window = check_window(*manifest["extension_window"])
     assert window is not None and window.start == pd.Timestamp("2026-05-19")
     assert not list(folder.glob("daily_bars*"))
-    readers = [p for root in ("src", "scripts", "services") for p in (REPO / root).rglob("*.py")
-               if lake.PANEL_FILE in p.read_text(encoding="utf-8")]
-    assert readers == [REPO / "scripts/u0_extend_panel.py"]
+    readers = {p.relative_to(REPO).as_posix() for root in ("src", "scripts", "services") for p in (REPO / root).rglob("*.py")
+               if lake.PANEL_FILE in p.read_text(encoding="utf-8")}
+    # The registered forward lists take a session's close and turnover from it when no capture was made; they compute no return.
+    assert readers == {"scripts/u0_extend_panel.py", "scripts/fund_forward.py"}
+    forward = (REPO / "scripts/fund_forward.py").read_text(encoding="utf-8").splitlines()
+    columns = [line.split("columns=")[1].split("]")[0] for line in forward if "read_parquet(path, columns=" in line or "read_parquet(panels[-1], columns=" in line]
+    assert columns == ['["symbol", "trade_date", "close", "amount"', '["trade_date"']
 
 
 def test_extension_rows_are_not_available_before_after_hours_trading_ended(lake, monkeypatch):

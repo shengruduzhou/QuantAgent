@@ -13,6 +13,7 @@ interface Judgement { label: string; tone: "danger" | "success" | "neutral" | "w
 export const STANDING: Record<ResultStanding, Judgement> = {
   withdrawn: { label: t("作废"), tone: "danger" },
   failed: { label: t("未通过"), tone: "neutral" },
+  effective: { label: t("有效，但没有全部达标"), tone: "warning" },
   passed: { label: t("通过"), tone: "success" },
   unverified: { label: t("未裁决"), tone: "warning" },
   control: { label: t("对照"), tone: "control" },
@@ -45,7 +46,7 @@ export function WithdrawnNotice({ result, action }: { result: StandingFields | u
 }
 
 export function countByStanding(results: StandingFields[]): Record<ResultStanding, number> {
-  const counts = { withdrawn: 0, failed: 0, passed: 0, unverified: 0, control: 0 };
+  const counts = { withdrawn: 0, failed: 0, effective: 0, passed: 0, unverified: 0, control: 0 };
   for (const result of results) counts[result.standing] += 1;
   return counts;
 }

@@ -17,6 +17,7 @@ export function GoalInterval({ excess, goal }: { excess: Excess; goal: number | 
   const measured = [excess.point, excess.low, excess.high].map(points);
   return (
     <figure className="ops-goal" aria-label={goal === null ? t("比等权组合每年多 {0} 个百分点，95% 区间 {1} 到 {2}", ...measured) : t("比等权组合每年多 {0} 个百分点，95% 区间 {1} 到 {2}，目标 {3}", ...measured, points(goal))}>
+      <figcaption aria-hidden="true">{t("横条是 95% 区间，单位是每年的百分点")}</figcaption>
       <div className="ops-goal-scale" aria-hidden="true">
         <i className="ops-goal-line" style={{ left: at(0) }} />{goal === null ? null : <i className="ops-goal-line" data-goal="true" style={{ left: at(goal) }} />}
         <i className="ops-goal-range" style={{ left: at(excess.low), right: `calc(100% - ${at(excess.high)})` }} /><i className="ops-goal-point" style={{ left: at(excess.point) }} />

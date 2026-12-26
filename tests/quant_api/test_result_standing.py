@@ -72,7 +72,7 @@ def test_backtests_carry_their_experiment_verdict_and_recorded_trust_class(setti
     assert experiment["sourcePath"] == "runtime/research/e1/verdict.json"
     assert [(item["label"], item["passed"], item["measured"]) for item in experiment["criteria"]] == [
         ("超额年化的 95% 区间下限高于 0", False, "超额年化 +2.26 个百分点，95% 区间 −6.90 到 +10.63"),
-        ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", False, "DSR 0.32（净收益），0.01（相对等权对照）"),
+        ("扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", False, "DSR 0.32（净收益），0.01（相对等权对照）"),
         ("6 个完整年份里至少 4 年跑赢对照", False, "跑赢的年份 3"),
         ("new_rule", True, None)]
     assert experiment["excess"] == {"point": 2.26, "low": -6.9, "high": 10.63}

@@ -13,7 +13,7 @@ from services.quant_api.services.register import LEDGER, REGISTER, RegisterServi
 
 ROOT = Path(__file__).resolve().parents[2]
 NO_BACKTESTS = SimpleNamespace(list=lambda: [])
-STATUSES = {"preparing", "registered", "running", "passed", "failed", "inconclusive", "blocked"}
+STATUSES = {"preparing", "registered", "running", "passed", "effective", "failed", "inconclusive", "blocked"}
 
 
 @pytest.fixture

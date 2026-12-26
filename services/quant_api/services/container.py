@@ -20,6 +20,7 @@ from services.quant_api.services.jobs import JobManager
 from services.quant_api.services.market_day import MarketDayService
 from services.quant_api.services.market_data import MarketDataService
 from services.quant_api.services.operations_health import OperationsHealthService
+from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.register import RegisterService
 from services.quant_api.services.schedule import ScheduleService
@@ -117,6 +118,7 @@ class ServiceContainer:
             # rather than allowed to over-commit the same cash.
             paper_orders=PaperOrderService(
                 resolved.runtime_root / "paper_orders",
+                market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
                 sector_map_path=resolved.paper_sector_map,
             ),
         )
@@ -139,6 +141,7 @@ class ServiceContainer:
             name="runtime-index-warmup",
             daemon=True,
         ).start()
+        self.paper_orders.start()
 
     def stop(self) -> None:
         self.paper_orders.close()
