@@ -142,7 +142,6 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **来源条款**：沪市 ST 证据出自 zsm2245/quant_data（Baostock `isST`），其说明为“仅供个人研究，不得再分发”：面板只作本机研究，不得发布。能否用于盲测窗须另问项目所有者。
 - **验收**：负责人于 2026-12-26 书面验收。登记的限值中只有 F2 按原名单（74 个）未通过：漏列 alpha094，名单更正为 75 个后成立，文件未重建；两次结果都在 `comparison.json`。
   E（等权基准 R0 在 r29 与 r33 上的对照）在验收之后运行：r33 上买入额中 ST 未知的部分为 0，成立；R0 两个版本及其差只报告、没有限值，已算出。数字只在 `comparison_e/`，ALPHA_C33 登记之前只供统计审计员阅读。
-- **尚不能用于 r33**：`cicc_ashare80`（alpha102–181）与 `cicc_high_freq` 仍用未复权的成交额除以成交量，与复权价格不在同一尺度。
 - **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`（只接受 `configs/certified_panel_inputs.json` 登记的 15 个输入，哈希不符即停）；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
 
 **旧因子文件的均价与成交量有误**（`runtime/data/gold/full_universe/factors_alpha101.parquet`、`factors_gtja191.parquet`，2026-08-19 起）：两库用未复权的成交额除以成交量得到均价，再与复权价格相比，
