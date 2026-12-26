@@ -353,11 +353,11 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
   `outliers_to_check` 含日后的数，只供核对。标记为 rehearsal / development 的目录是演练，不得用于研究。
 
 **三个财报项的日频表 `fundamentals/daily_v4/`**（`u0_fundamentals_build.py daily`，约 5 分钟、9 GB；`factors/company_fields.py`，门在 `research/company_fields_gates.py`）：2012-01-04 → 2025-08-29 每个交易日、r33 与 2012–2015 面板的每一行，
-`earnings_yield_q`、`roe_q`、`roa_change_4q`、`days_since_report`（最新报告公布后的日历天数）与 `report_overdue`。研究只能经 `factors/company_fields_loader.load` 读取：表与核对表（`reading/sheet.csv`）的 sha256、面板的 sha256、每个所需股票日都有行，且 `g5_reading.json` 对这份表写着 PASS、有两名不同的读者、两份不同的答案、各读完全部行，缺一即拒绝。
-**G5 在 `daily-read` 记录之前只是 "PARTLY READ"**：`reading/sheet.csv` 有 120 个读数（511 个与供应商相差 5 倍以上或符号相反的读数，seed 33 与 34 各抽 60 个；从读数里抽，不受留空规则影响，与 v3 是同样的 120 个），须由两名没有建表的人各自对照原文填完；
+`earnings_yield_q`、`roe_q`、`roa_change_4q`、`days_since_report`（最新报告公布后的日历天数）与 `report_overdue`。研究只能经 `factors/company_fields_loader.load` 读取：表、核对表（`reading/sheet.csv`）与核对记录（`g5_reading.json`）的 sha256、面板的 sha256、每个所需股票日都有行，且 `g5_reading.json` 对这份表写着 PASS、有两名不同的读者、两份不同的答案、各读完全部行，缺一即拒绝。
+**G5：2026-12-26 记录为 PASS**，两名读者各 120/120，彼此没有分歧，与本表没有不符（两份答案存在 `runtime/archives/audits/cycle33/company_fields_reading/`，读的是 v3 的核对表，行与数值相同）。`daily-read` 记录之前只是 "PARTLY READ"：`reading/sheet.csv` 有 120 个读数（511 个与供应商相差 5 倍以上或符号相反的读数，seed 33 与 34 各抽 60 个；从读数里抽，不受留空规则影响，与 v3 是同样的 120 个），须由两名没有建表的人各自对照原文填完；
 两人都读完、彼此相差不超过 0.5 元、且都与本表相符才算 PASS。读者只拿 `for_readers/`：同样的行，不含我们的数、供应商的数与抽样批次，旁边是每份公告的原文。`daily-read` 拒绝同一份文件、它的副本，以及被改过的核对表。
 **两批不是同样的证据，要分开报告**：seed 33 的 60 个在 `daily_v2` 上已被读过一次，其中 3 个数值后来按读者的发现补上了分位，所以对它们不是第一次核对；seed 34 的 60 个在两名读者之前没有人对照过原文。
-程序挡得住疏忽，挡不住有意伪造：手写一份各项俱全的 `g5_reading.json` 仍能骗过它，所以答案文件要一并保存。
+手写的 `g5_reading.json` 过不了：它的 sha256 也写死在读取程序里。重建表之后要重新记录，并改这三个常数。
 `daily_v1` 至 `daily_v3` 已被取代，勿用（v2 的 60 个读数中 002087.SZ 2022 年净资产漏了"82"分，按规则为 FAIL；v3 见下面"无法比较"一条）。
 
 与 FUND_C33 的定义相比多了五处：

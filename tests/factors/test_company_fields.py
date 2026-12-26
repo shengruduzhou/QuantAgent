@@ -513,7 +513,8 @@ def stored(tmp_path):
         return sha
 
     symbols, sessions = pd.Index(["600002.SH", "000001.SZ"]), DAYS[300:420]
-    given = dict(data=tmp_path, symbols=symbols, sessions=sessions, asked=np.ones((2, 120), bool), panels=dict.fromkeys(PANELS.values(), "a"), sha256=put(table), sheet_sha256=sheet)
+    given = dict(data=tmp_path, symbols=symbols, sessions=sessions, asked=np.ones((2, 120), bool), panels=dict.fromkeys(PANELS.values(), "a"), sha256=put(table), sheet_sha256=sheet,
+                 reading_sha256=None)
     return types.SimpleNamespace(table=table, folder=folder, put=put, given=given)
 
 
@@ -566,8 +567,8 @@ def test_the_loader_refuses_another_sheet(stored):
         L.load(**{**stored.given, "sha256": sha})
 
 
-@pytest.mark.parametrize("pin", ["sha256", "sheet_sha256"])
-def test_the_loader_reads_only_the_table_and_the_sheet_that_are_pinned(stored, pin):
+@pytest.mark.parametrize("pin", ["sha256", "sheet_sha256", "reading_sha256"])
+def test_the_loader_reads_only_the_table_the_sheet_and_the_record_that_are_pinned(stored, pin):
     with pytest.raises(ValueError, match="sha256"):
         L.load(**{k: v for k, v in stored.given.items() if k != pin})
 
@@ -653,7 +654,8 @@ def test_the_reading_is_recorded_with_everything_it_rests_on(read):
     assert said["sheet_sha256"] == script.hash_file(read.out / "reading/sheet.csv") and said["readers_sheet_sha256"] == script.hash_file(read.out / "for_readers/sheet.csv")
     assert said["answers_sha256"] == {r: script.hash_file(p) for r, p in zip(read.args.reader, read.args.answers)}
     given = dict(symbols=pd.Index(["000001.SZ"]), sessions=DAYS[300:420], asked=np.ones((1, 120), bool), folder=f"u0/fundamentals/{script.DAILY}",
-                 panels={p: manifest["extra"]["inputs_sha256"][p] for p in PANELS.values()}, sha256=said["table_sha256"], sheet_sha256=said["sheet_sha256"])
+                 panels={p: manifest["extra"]["inputs_sha256"][p] for p in PANELS.values()}, sha256=said["table_sha256"], sheet_sha256=said["sheet_sha256"],
+                 reading_sha256=script.hash_file(read.said))
     assert set(L.load(read.args.root.parents[1], **given)) == set(C.UNITS)                    # the loader takes what the command records
     for again in (script.cmd_daily, script.cmd_daily_read):
         with pytest.raises(SystemExit, match="refusing"):
