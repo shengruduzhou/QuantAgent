@@ -3,6 +3,9 @@
 ``filing_values`` reads "701,436,038." and loses the "82" under it: a line of one to three digits is a page number to it.
 Here the rest is joined in the text of the filing and the same reader reads it again. Its answer counts only when it is
 the old figure with more decimals; the digits before the dot, and every figure that was not read, stay as they are.
+
+A page number alone on the next line looks the same and would be taken for the decimals: only another source can tell. Of the
+2,852 figures completed up to 2025-08-29 the vendor has 2,480 with the same whole yuan, and 2,479 of them with the same cents.
 """
 from __future__ import annotations
 

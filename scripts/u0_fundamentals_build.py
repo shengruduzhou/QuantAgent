@@ -13,7 +13,7 @@
   truncation       rebuild every table from data cut at several dates and compare
   addendum         download and read the reports that cninfo's report categories leave out (CONFIGS list), for ``daily``
   rests            figures broken over a line end in the filings behind ``daily``: their last digits, or why they are left
-  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v3/
+  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v4/
   daily-read       records what two independent readers found in the filings of the daily table (--answers, --reader, one each)
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
