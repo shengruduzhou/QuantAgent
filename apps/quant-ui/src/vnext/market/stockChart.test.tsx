@@ -106,7 +106,7 @@ test("lines lie under the candles, two pixels at most, and each can be switched 
   expect(lines().map((one) => one.name)).not.toContain("M10线");
 
   const presets = screen.getByRole("group", { name: "操盘线压力 的线" });
-  expect(presets).toHaveTextContent("K线: 红阳/绿阴"); // the key to the candle colours stands with the legend
+  expect(presets).toHaveTextContent("K线: 阳/阴"); // the key to the candle colours stands with the legend
   fireEvent.click(within(presets).getByRole("button", { name: "主要线" }));
   expect(lines().map((one) => one.name)).toEqual(MAIN);
   fireEvent.click(within(presets).getByRole("button", { name: "只看K线和买卖点" }));
@@ -321,4 +321,30 @@ test("a narrow screen has no floating box: the day is read under the chart, sign
   } finally {
     width.mockRestore();
   }
+});
+
+test("no header speaks of a day off the screen, and after the keys the day follows the pointer and stays where it left", () => {
+  render(<MarketCandlestickChart bars={bars(300)} symbol="600000.SH" formulas={[formula(300, { lines: [line("操盘线", 300)] })]} />);
+  const shownDay = (): string | null | undefined => document.querySelector(".kline-title > span")?.textContent;
+  act(() => pointTo(280));
+  act(() => time.onMove({ start: 100, end: 200 })); // dragged away from the pointed day
+  expect(shownDay()).toBe(days(300)[200]);
+  key("ArrowLeft");
+  expect(crosshair).toBe(199);
+  act(() => pointTo(150));
+  act(() => pointTo(null));
+  expect(shownDay()).toBe(days(300)[150]);
+  expect(crosshair).toBe(150);
+});
+
+test("on a wide touch screen the two buttons stand on the day that is shown", () => {
+  vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(pointer: coarse)", addEventListener: () => undefined, removeEventListener: () => undefined }));
+  render(<MarketCandlestickChart bars={bars(300)} symbol="600000.SH" />);
+  act(() => pointTo(280));
+  act(() => pointTo(null));
+  act(() => time.onMove({ start: 100, end: 200 }));
+  const step = document.querySelector(".kline-step") as HTMLElement;
+  expect(step).toHaveTextContent(days(300)[200]);
+  fireEvent.click(screen.getByRole("button", { name: "前一天" }));
+  expect(step).toHaveTextContent(days(300)[199]);
 });

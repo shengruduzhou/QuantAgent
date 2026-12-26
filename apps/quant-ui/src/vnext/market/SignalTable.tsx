@@ -23,6 +23,7 @@ export function SignalTable({ results }: { results: FormulaResult[] }): JSX.Elem
     <section className="atlas-surface signal-table" aria-labelledby="signals-title">
       <header className="atlas-surface-header"><h2 id="signals-title">{t("最近的信号")}</h2><small>{t("按公式自己的标记，新的在前")}</small></header>
       <div className="atlas-surface-body">
+        <p className="kline-proof">{t("这些信号能不能赚钱，还没有人检验过。带“回测”二字的是公式自己的标记，不是回测结果。")}</p>
         <div className="signal-filters">
           <label className="atlas-field">{t("出自指标")}
             <select value={chosen} onChange={(event) => { setFormula(event.target.value); setShown(PAGE); }}>

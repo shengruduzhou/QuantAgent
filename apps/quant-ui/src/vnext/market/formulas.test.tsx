@@ -69,7 +69,10 @@ test("a formula that is switched on stands below the candles with its own words,
   expect(screen.getByText("本机保存的历史，前复权，复权因子读到 2026-12-24")).toBeInTheDocument();
   expect(screen.getByText("缺了 1 天")).toBeInTheDocument();
   expect(screen.queryByText(/不复权：/)).toBeNull(); // adjusted prices are not called raw
-  expect(screen.getByText("信号要到当天收盘后才知道。这些信号能不能赚钱，还没有人检验过。")).toBeInTheDocument();
+  expect(screen.getByText("信号要到当天收盘后才知道。")).toBeInTheDocument();
+  // said above the chart, where it is read before any mark; the list says it again
+  expect(document.querySelector(".kline-proof + .kline-box")).not.toBeNull();
+  expect(document.querySelector(".kline-proof")).toHaveTextContent("这些信号能不能赚钱，还没有人检验过。带“回测”二字的是公式自己的标记，不是回测结果。");
   expect(screen.getByText(/^2026-05-19 以后的标记落在盲测期内/)).toBeInTheDocument();
   expect(screen.getByText("分时雷达：第 1 行：这是分时公式")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "最近的信号" })).toBeNull();

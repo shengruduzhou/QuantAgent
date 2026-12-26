@@ -399,5 +399,8 @@
   "15": "sell",
   "7": "state"
  },
+  "meanings": {"阳": "up", "阴": "down", "蓄势": "building up", "波段": "swing", "主升": "main rise", "低吸": "buy the dip", "启动": "start", "加仓": "add", "减仓": "reduce", "卖出": "sell"},
+  "outlined": "卖出",
+  "captions": {"K线:": "Candles:", "核心: 操盘线+VWAP+压力支撑+资金+筹码+大盘+顶部扣分": "Core: trading line + VWAP + pressure and support + money flow + holding cost + market + points off for a top"},
   "captionColors": {"红": "COLORRED", "绿": "COLOR008000", "蓝": "COLOR0000FF", "青": "COLOR00FFFF", "紫": "COLOR9900FF", "粉": "COLORFF00FF", "黄": "COLORYELLOW", "橙": "COLORFF8800", "白": "COLORFFFFFF"}
 }

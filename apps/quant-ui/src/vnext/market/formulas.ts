@@ -58,6 +58,14 @@ export function glossed(word: string): string {
   return meaning && meaning !== word ? `${word} (${meaning})` : word;
 }
 
+/** A comment the owner drew on the chart, in English where we have it. */
+export const captionText = (text: string): string => (language === "en" ? (gloss.captions as Record<string, string | undefined>)[text] ?? text : text);
+
+/** What a colour of the candles stands for, without the colour's name: each theme draws its own shade. */
+export const meaningOf = (word: string): string => (language === "en" ? (gloss.meanings as Record<string, string | undefined>)[word] ?? word : word);
+/** The meaning whose square is outlined: its colour is a brighter shade of another's. */
+export const OUTLINED = gloss.outlined;
+
 /** The colour a word of the owner's comments names, by its first character. */
 export const CAPTION_COLORS: Record<string, string | undefined> = gloss.captionColors;
 

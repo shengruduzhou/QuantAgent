@@ -102,6 +102,7 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
     encode: { x: 0, y: [1, 2] },
     data,
     z: 3.5, // a formula's own candle colours lie over the candles
+    // a bright green candle of a formula is its sell state: outlined, so that it is not read as an ordinary falling day
     renderItem: (_params: unknown, api: CustomApi) => {
       const [x, from] = api.coord([api.value(0), api.value(1)]);
       const [, to] = api.coord([api.value(0), api.value(2)]);
@@ -109,7 +110,8 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
       return {
         type: "rect" as const,
         shape: { x: x - width / 2, y: Math.min(from, to), width, height: Math.max(1, Math.abs(to - from)) },
-        style: api.value(3) ? { fill: palette.surface, stroke: color, lineWidth: 1 } : { fill: color },
+        style: api.value(3) ? { fill: palette.surface, stroke: color, lineWidth: 1 }
+          : axis === 0 && stick.color === "COLOR00FF00" ? { fill: color, stroke: palette.ink, lineWidth: 1 } : { fill: color },
       };
     },
   };
