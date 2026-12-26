@@ -148,7 +148,7 @@ def _finish(folder: Path, world: Path, market: steps.Store, made: dict, names: l
         path = folder / f"sealed/lists/{name}.parquet"
         keep(path, lambda p, book=book: books.as_rows(market, book).to_parquet(p, index=False))
         lists[name] = runner.hash_file(path)
-    with ProcessPoolExecutor(4, mp_context=get_context("spawn")) as pool:
+    with ProcessPoolExecutor(3, mp_context=get_context("spawn")) as pool:
         jobs = {name: pool.submit(priced, world, folder / f"sealed/lists/{who}_{phase}.parquet", attempt / name / "nav.parquet", who, bps) for name in names for who, phase, bps in [first.BOOKS[name]]}
         values = {name: job.result() for name, job in jobs.items()}
     return {"folder": str(attempt), "lists": lists, "net values": values}
