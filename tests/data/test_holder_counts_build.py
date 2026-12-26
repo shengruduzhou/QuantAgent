@@ -278,3 +278,53 @@ def test_an_absent_page_store_stops_the_build_and_every_input_is_hashed(root):
     with sqlite3.connect(build.text_stores(root)[0]) as db:
         db.execute("UPDATE filings SET text_z = ? WHERE announcement_id = 'a1'", (zlib.compress(b"other"),))
     assert build.store_digest(build.text_stores(root)[0], ["a1", "a2", "a3"]) != before
+
+
+def test_a_failed_gate_reaches_the_exit_code_and_the_manifest(root, monkeypatch):
+    assert build.cmd_holders(_args(root)) == 4              # the fixture has a year and type without any number
+    manifest = json.loads((root / "holders_v1" / "holders.manifest.json").read_text())
+    assert manifest["quality_status"] == "failed"
+    assert manifest["extra"]["gates"]["G2_number_among_listed_companies_by_year_and_type"] == "FAIL"
+    monkeypatch.setattr(build, "HOLDERS_MIN_NUMBER", 0.0)
+    assert build.cmd_holders(_args(root, tag="v2")) == 0
+    manifest = json.loads((root / "holders_v2" / "holders.manifest.json").read_text())
+    assert manifest["quality_status"] == "warning"          # gates 3 and 5 are not run yet: never "passed"
+    assert any("G5_blind_reading is NOT_RUN" in w for w in manifest["warnings"])
+
+
+def _listed(rows: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    table = pd.DataFrame({"symbol": [f"{600000 + i}.SH" for i in range(rows)],
+                          "report_period": pd.to_datetime(["2014-03-31"] * rows), "report_type": ["q1"] * rows,
+                          "holders": pd.array([1000 + i for i in range(rows)], dtype="Int64")})
+    for column in ("holders_a", "holders_later", "holders_before_listing"):
+        table[column] = pd.array([None] * rows, dtype="Int64")
+    table["quality"], table["other_values"] = "read", [[] for _ in range(rows)]
+    table["announcement_id"], table["snippet"] = [str(i) for i in range(rows)], "s"
+    master = pd.DataFrame({"symbol": table["symbol"], "listing_date": "2000-01-01", "delisting_date": None})
+    return table, master
+
+
+def test_gate_1_fails_on_a_lost_and_on_a_doubled_row():
+    table, master = _listed(3)
+    first = table[["symbol", "report_period"]]
+    gate = lambda t: build.holder_gates(t, first, master)["G1_every_first_report_has_a_row"]["status"]
+    assert gate(table) == "PASS"
+    assert gate(table.iloc[:2]) == "FAIL"
+    assert gate(pd.concat([table.iloc[:2], table.iloc[:1]], ignore_index=True)) == "FAIL"
+    assert gate(pd.concat([table, table.iloc[:1]], ignore_index=True)) == "FAIL"
+
+
+def _vendor(table: pd.DataFrame, rows: int, wrong: int = 0) -> pd.DataFrame:
+    counts = table["holders"].astype(float).iloc[:rows].to_numpy(copy=True)
+    counts[:wrong] += 500
+    return pd.DataFrame({"symbol": table["symbol"].iloc[:rows], "report_period": table["report_period"].iloc[:rows],
+                         "HOLDER_NUM": counts, "HOLD_NOTICE_DATE": "2014-04-30"})
+
+
+@pytest.mark.parametrize("compared, wrong, status", [(200, 0, "PASS"), (200, 3, "FAIL"), (179, 0, "FAIL"),
+                                                     (181, 0, "PASS")])
+def test_gate_3_needs_the_share_equal_overall_and_the_share_compared(monkeypatch, compared, wrong, status):
+    monkeypatch.setattr(build, "HOLDERS_MIN_EQUAL_CELL", 0.5)           # only the overall threshold can fail
+    table, _ = _listed(200)
+    found, _ = build.compare_holders(table, _vendor(table, compared, wrong), set())
+    assert found["G3_equal_to_the_second_source"]["status"] == status

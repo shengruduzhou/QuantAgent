@@ -1071,6 +1071,8 @@ HOLDER_WORKERS = 3
 #: G4: the jumps beyond this factor are listed      G5: misreadings a blind reading of 240 rows may find
 HOLDERS_MIN_NUMBER, HOLDERS_MIN_EQUAL, HOLDERS_MIN_EQUAL_CELL = 0.97, 0.99, 0.98
 HOLDERS_JUMP, HOLDERS_MAX_MISREAD = 5.0, 1
+#: gate 3 also needs the vendor to hold this share of the table's numbers (v3, before the floor: 0.927)
+HOLDERS_MIN_COMPARED = 0.90
 HOLDERS_REPORT, HOLDERS_RAW = "RPT_HOLDERNUM_DET", "holder_counts_eastmoney"
 HOLDERS_PAGES, HOLDERS_REFETCH = "holder_pages.sqlite", ("pages_not_stored", "no_number")
 #: the blind sheet: rows, seed, unusual cases among them, rows per file, characters of one excerpt
@@ -1279,7 +1281,8 @@ def holder_gates(table: pd.DataFrame, first: pd.DataFrame, master: pd.DataFrame)
         "G1_every_first_report_has_a_row": {
             "first_reports": len(first), "rows": len(table), "without_a_row": int(missing.sum()),
             "rows_twice": int(table.duplicated(key).sum()),
-            "status": "PASS" if not missing.any() and len(first) == len(table) else "FAIL"},
+            "status": "PASS" if not missing.any() and len(first) == len(table)
+            and not table.duplicated(key).any() else "FAIL"},
         "G2_number_among_listed_companies_by_year_and_type": {
             "threshold": HOLDERS_MIN_NUMBER, "rows_listed": int(listed.sum()), "rows_not_listed": int((~listed).sum()),
             "cells": len(cells), "failed_cells": failed,
@@ -1295,7 +1298,20 @@ def holder_gates(table: pd.DataFrame, first: pd.DataFrame, master: pd.DataFrame)
                              "written_by": "the readers of holders_<tag>_for_readers, not by this program"}}
 
 
-def cmd_holders(args) -> None:
+def record_gates(manifest: Path, gates: dict) -> None:
+    """A manifest says passed only if every gate was run and passed."""
+    body = json.loads(manifest.read_text(encoding="utf-8"))
+    status = {name: gate.get("status", "reported") for name, gate in gates.items()}
+    body["extra"]["gates"] = status
+    body["warnings"] = [*body["warnings"], *(f"{name} is {s}" for name, s in status.items() if s in ("NOT_RUN", "FAIL"))]
+    if "FAIL" in status.values():
+        body["quality_status"] = "failed"
+    elif body["warnings"] and body["quality_status"] == "passed":
+        body["quality_status"] = "warning"
+    manifest.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def cmd_holders(args) -> int:
     """``<root>/holders_<tag>/holders.parquet``: reads only the stored texts and the two report tables."""
     out, code = args.root / f"holders_{args.tag}", code_state()
     if out.exists():
@@ -1310,10 +1326,12 @@ def cmd_holders(args) -> None:
               *([pages_store] if pages_store.exists() else [])),
          extra={**code, "built_by": BUILDER, "inputs": inputs, "quality": table["quality"].value_counts().to_dict(),
                 "reader_sha256": hash_file(Path(holder_counts.__file__))})
+    record_gates(out / "holders.manifest.json", gates)
     (out / "checks.json").write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "gates": gates},
                                                 ensure_ascii=False, indent=1), encoding="utf-8")
     for name, gate in gates.items():
         print(name, json.dumps({k: v for k, v in gate.items() if k not in ("by_cell", "rows")}, ensure_ascii=False))
+    return 4 if any(gate.get("status") == "FAIL" for gate in gates.values()) else 0
 
 
 def fetch_holder_counts(raw: Path, ends: pd.DatetimeIndex) -> None:
@@ -1382,8 +1400,10 @@ def compare_holders(table: pd.DataFrame, vendor: pd.DataFrame, delisted: set) ->
             "share_equal": round(float(equal.mean()), 5) if len(compared) else None,
             "failed_cells": {c: v["equal"] for c, v in cells.items() if v["equal"] < HOLDERS_MIN_EQUAL_CELL},
             "by_cell": cells, "differences_by_kind": differ["difference"].value_counts().to_dict()}
-    gate["status"] = "NOT_RUN" if not len(compared) else \
-        "FAIL" if gate["failed_cells"] or equal.mean() < HOLDERS_MIN_EQUAL else "PASS"
+    covered = len(compared) / max(int(table["holders"].notna().sum()), 1)
+    gate |= {"share_compared": round(covered, 5), "min_share_compared": HOLDERS_MIN_COMPARED}
+    gate["status"] = "NOT_RUN" if not len(compared) else "FAIL" if (
+        gate["failed_cells"] or equal.mean() < HOLDERS_MIN_EQUAL or covered < HOLDERS_MIN_COMPARED) else "PASS"
     return {"G3_equal_to_the_second_source": gate, "companies_the_vendor_lacks": lacking,
             "our_values_without_a_vendor_value": {
                 "delisted": int((absent & both["symbol"].isin(delisted)).sum()),
@@ -1391,7 +1411,7 @@ def compare_holders(table: pd.DataFrame, vendor: pd.DataFrame, delisted: set) ->
             "vendor_values_where_ours_is_empty": int((both["holders"].isna() & both["HOLDER_NUM"].notna()).sum())}, differ
 
 
-def cmd_holders_second_source(args) -> None:
+def cmd_holders_second_source(args) -> int:
     """The table against Eastmoney, which is compared with and never copied into it."""
     out = args.root / f"holders_{args.tag}"
     result, differences = out / "second_source.json", out / "second_source_differences.csv"
@@ -1412,6 +1432,7 @@ def cmd_holders_second_source(args) -> None:
     gate = found["G3_equal_to_the_second_source"]
     print(json.dumps({**{k: v for k, v in gate.items() if k != "by_cell"},
                       **{k: v for k, v in found.items() if k != "G3_equal_to_the_second_source"}}, ensure_ascii=False))
+    return 0 if gate["status"] == "PASS" else 4
 
 
 def holder_excerpt(text: str, code: str) -> str:
@@ -1627,8 +1648,7 @@ def main() -> int:
     parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")
     args = parser.parse_args()
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
-    COMMANDS[args.command](args)
-    return 0
+    return COMMANDS[args.command](args) or 0
 
 
 if __name__ == "__main__":
