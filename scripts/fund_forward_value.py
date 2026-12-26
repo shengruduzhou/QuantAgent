@@ -365,6 +365,8 @@ def cmd_value(args) -> None:
               "lists": {str(d.date()): {k: one[k] for k in ("sha256", "record_hash")} for d, one in lists.items() if d < last}}
     out, work = book.BOOK / "value" / stamp, book.BOOK / "value" / f".{stamp}.partial"
     with book.alone():
+        for left in out.parent.glob(".*.partial"):          # of a run that was killed: it may hold the value of a book
+            shutil.rmtree(left)
         record(value_ledger(), "begun", stamp, {"reason": reason, "inputs": inputs}, "BEGUN", {"month": str(month)})
         try:
             main = one_result(work / "main", folder, lists, calendar, last, months, reason)

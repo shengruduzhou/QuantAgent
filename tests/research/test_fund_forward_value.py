@@ -437,6 +437,13 @@ def test_a_month_that_is_not_over_and_a_panel_that_ends_too_soon(world):
     world.refuses("2025-01", "has no row on ['2025-02-03']")
 
 
+def test_what_a_killed_run_left_is_taken_away(world):
+    left = app.book.BOOK / "value/.2024-12_x.partial/main"
+    left.mkdir(parents=True)
+    world.value("2024-12")
+    assert not left.parent.exists() and not list(app.book.BOOK.glob("value/.*"))
+
+
 def test_other_evaluator_files_than_in_the_proof_stop(world):
     world.proof = {"scripts/baseline_protocol.py": "0" * 64}
     world.refuses("2024-12", "other files than in the reproduction")
@@ -471,6 +478,38 @@ def test_what_keeps_the_program_from_running(tmp_path, monkeypatch):
 def test_a_message_keeps_stock_and_day_and_no_figure():
     from scripts import fund_value_book
     assert fund_value_book.blotted("600000.SH 2027-01-04 nav 1,234.5 -3% 5") == "600000.SH 2027-01-04 nav # # #"
+
+
+def test_the_interval_and_the_looks_are_those_of_the_registration():
+    """Section 7 gives the half-widths, section 8 the bounds and the verdicts."""
+    flat = pd.Series(0.0, index=pd.period_range("2027-01", periods=60, freq="M"))
+    for months, half in ((12, 15.2), (24, 10.2), (36, 8.3), (60, 6.5)):
+        said = V.distance(flat[:months], months // 12 * V.SESSIONS_A_YEAR)
+        assert said["half_width"] == pytest.approx(half, abs=0.05) and said["sigma"] == 5.2
+    wild = pd.Series(np.tile([0.05, -0.05], 6), index=flat.index[:12])
+    assert V.distance(wild, 244)["sigma"] == pytest.approx(wild.std() * 12 ** 0.5 * 100)
+    assert V.distance(wild[:5], 100)["sigma"] == 5.2
+    verdicts = {months: [V.look(flat[:months] + a / 1200)["verdict"] for a in values] for months, values in (
+        (36, (-3.7, -3.5, 6.5, 6.7)), (60, (-1.0, -0.9, 3.9, 4.0)))}
+    assert verdicts == {m: [V.CLOSED, V.CANNOT_TELL, V.CANNOT_TELL, V.PASSED] for m in (36, 60)}
+    assert "ended" not in V.judge(flat[:36], 732, False) and V.judge(flat, 1220, False)["ended"] == V.CANNOT_TELL
+    assert V.judge(flat[:36] - 1, 732, False)["ended"] == V.CLOSED and V.judge(flat[:36] + 1, 732, True)["ended"] == V.CANNOT_TELL
+    assert V.distance(flat[:36] - 0.01, 732)["may_end_early"] and "ended" not in V.judge(flat[:24] - 0.01, 488, False)
+
+
+def test_the_worse_of_two_results_counts():
+    def one(figure, **more):
+        return {"distance": {"main_figure_pp_a_year": figure}} | more
+    passed, closed = one(9.0, look={"verdict": V.PASSED}), one(1.0, look={"verdict": V.CLOSED}, ended=V.CLOSED)
+    assert V.worse(passed, closed) is closed and V.worse(closed, passed) is closed
+    assert V.worse(one(2.0), one(1.0))["distance"]["main_figure_pp_a_year"] == 1.0
+    assert V.worse(passed, one(9.5, ended=V.CANNOT_TELL)).get("ended") == V.CANNOT_TELL
+
+
+def test_four_missing_lists_within_twelve_signals():
+    signals = [SIGNALS["2024-10"] + pd.offsets.MonthEnd(i) for i in range(24)]
+    assert not V.process_failed(signals, set(signals) - {signals[i] for i in (1, 4, 8, 13)})
+    assert V.process_failed(signals, set(signals) - {signals[i] for i in (1, 4, 8, 12)})
 
 
 def test_two_panels_are_compared_row_by_row():
