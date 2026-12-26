@@ -187,11 +187,16 @@
     {
       "id": "FUND_C33",
       "kind": "edge",
-      "question": "只用公开财报选股，每年能不能多赚至少 3 个百分点？",
-      "status": "preparing",
-      "result": "正在核对从财报里读出的数字。登记之后只运行一次。",
-      "registration": null,
-      "source": "docs/ROADMAP.md"
+      "question": "只用公开财报选股，扣除成本后能不能跑赢等权持有整批可选股票？",
+      "status": "passed",
+      "result": "通过，但有限制。只凭公开财报，每月在可选股票里挑两成（平均 488 只），扣除成本后每年比等权持有整批可选股票（不含市值最小的三成）多 4.52 个百分点，95% 区间 1.73 到 7.31。2021 年以来只多约 2.2 个百分点，可能为零；算上以前所有的试验，证据还不够强；最大回撤 38.8%。所以只做纸面跟踪，不投入资金。",
+      "excess": {
+        "point": 4.52,
+        "low": 1.73,
+        "high": 7.31
+      },
+      "comparison": "同一批可选股票的等权组合，不含市值最小的三成",
+      "registration": "docs/research/preregistrations/FUND_C33_preregistration.md"
     },
     {
       "id": "ALPHA_C33",
@@ -201,6 +206,14 @@
       "result": "搜索程序正在用没有规律的假数据检查会不会误报。登记之前不接触任何真实收益。",
       "registration": null,
       "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "ENG_FV33",
+      "kind": "engineering",
+      "question": "数据供应商的财务数字，能不能当作公司第一次公布的数字用？",
+      "status": "failed",
+      "result": "营业收入、净利润和现金流不能：有 4% 到 5% 的报告与第一次公布的数字明显不同。总资产和净资产可以。现在改为从公告原文读第一次公布的数字，99.2% 读得到，其中 99.6% 正确。2010 年以前的公告日期没有独立来源可以证明。",
+      "registration": "docs/research/preregistrations/ENG_FV33_preregistration.md"
     },
     {
       "id": "POLICY_C33",
