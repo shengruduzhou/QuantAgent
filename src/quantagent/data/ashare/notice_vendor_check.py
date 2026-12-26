@@ -7,8 +7,13 @@ the table. The limits below were fixed before the first look-up and have not cha
 
 The first draw (seed 20261227, trial) failed: 2.5 % and 88.1 %. After it, the scope was
 defined by the vendor's own category of an item (``configs/notice_vendor_scope.json``),
-the title matcher was repaired and the official site's second tab was added; the next
-draw has a new seed and windows not used before.
+the title matcher was repaired and the official site's second tab was added.
+
+The second draw (seed 20270103) failed too: found 2,342 of 2,367 = 98.94 %. All 25 others
+were in the table under another writing. Three differences of writing are now undone: the
+site's later mark "(已取消)", numbers written in Chinese characters, and the vendor's own
+trailing "(n)" when the table holds at least n documents of that name near that day. The
+next draw is on the full table with a new seed.
 """
 from __future__ import annotations
 
@@ -23,6 +28,8 @@ import numpy as np
 import pandas as pd
 import requests
 
+from quantagent.data.ashare.notice_classes import unmarked
+
 URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) research-crawler", "Accept": "application/json"}
 PAGE_SIZE = 100
@@ -30,7 +37,7 @@ MIN_INTERVAL = 1.0
 
 # Limits (fixed before the first look-up).
 SAMPLE = 200                       # company-months drawn of each of the two sorts
-SEED = 20270103                    # the trial used 20261227
+SEED = 20270108                    # earlier draws: 20261227, 20270103 (both failed)
 MAX_SILENT_WITH_UNSEEN = 0.01      # silent company-months with a vendor notice the table lacks
 MIN_VENDOR_FOUND = 0.99            # vendor notices of the other company-months found in the table
 DAYS_APART = 1
@@ -102,15 +109,29 @@ def name_forms(names) -> list[str]:
 _STAMP = re.compile(r"(\((19|20)\d\d[-/.]?(0[1-9]|1[0-2])[-/.]?(0[1-9]|[12]\d|3[01])\)"
                     r"|(?<!\d)20\d\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])|\(\d{6}\))$")
 _PREFIX = re.compile(r"^(\d{6}[:_\-]?|[:_\-]+)")
+_NUMBERED = re.compile(r"\((\d{1,2})\)$")
+_CHINESE = dict(zip("〇零一二三四五六七八九", (0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)))
+_CHINESE_RUN = re.compile(r"[〇零一二三四五六七八九十]+")
+
+
+def _in_digits(run: re.Match) -> str:
+    """二〇二〇 -> 2020, 十一 -> 11, 二十三 -> 23; anything else with 十 stays."""
+    text = run.group(0)
+    if "十" not in text:
+        return "".join(str(_CHINESE[c]) for c in text)
+    tens = re.fullmatch(r"([一二三四五六七八九]?)十([一二三四五六七八九]?)", text)
+    if not tens:
+        return text
+    return str(10 * _CHINESE.get(tens[1], 1) + _CHINESE.get(tens[2], 0))
 
 
 def bare_title(title: str, names: list[str]) -> str:
     """The title without blanks, brackets and the company's name.
 
-    NFKC (so either colon is one); a leading code, ``name:`` or ``code:name:`` and a
-    trailing date or code stamp go too.
+    NFKC (so either colon is one); a leading code, ``name:`` or ``code:name:``, a trailing
+    date or code stamp and the site's "(已取消)" go too; Chinese numerals are read as digits.
     """
-    text = re.sub(r"<[^<>]{0,40}>|\s+", "", unicodedata.normalize("NFKC", str(title or "")))
+    text = re.sub(r"<[^<>]{0,40}>|\s+", "", unicodedata.normalize("NFKC", unmarked(title)))
     text = _PREFIX.sub("", text)
     head, colon, tail = text.partition(":")
     if colon and len(head) <= 20 and "关于" not in head:
@@ -119,7 +140,7 @@ def bare_title(title: str, names: list[str]) -> str:
         text = text.replace(name, "")
     while (less := _STAMP.sub("", _PREFIX.sub("", text))) != text:
         text = less
-    return re.sub(r"[()\[\]{}【】《》〈〉「」『』〔〕]", "", text)
+    return _CHINESE_RUN.sub(_in_digits, re.sub(r"[()\[\]{}【】《》〈〉「」『』〔〕]", "", text))
 
 
 class Vendor:
@@ -189,7 +210,13 @@ def compare(found: list[dict], mine: pd.DataFrame, month: str, built: set[str]) 
     matched, on_relation, unseen, edge = 0, 0, [], 0
     for row in found:
         day = pd.Timestamp(row["date"])
-        near = [tab for d, tab in have.get(bare_title(row["title"], names), []) if abs((day - d).days) <= DAYS_APART]
+        same = lambda title: [tab for d, tab in have.get(bare_title(title, names), [])
+                              if abs((day - d).days) <= DAYS_APART]
+        near = same(row["title"])
+        plain = re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(row["title"])))
+        if not near and (numbered := _NUMBERED.search(plain)):
+            held = same(plain[:numbered.start()])          # the vendor numbers documents of one name
+            near = held if len(held) >= int(numbered[1]) else []
         if near:
             matched += 1
             on_relation += "notices" not in near

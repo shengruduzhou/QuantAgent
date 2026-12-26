@@ -59,9 +59,18 @@ def score(rules: dict, first: dict, second: dict) -> dict:
             "classes": classes}
 
 
+#: appended by the official site to a title after it withdrew the document: known only later
+SITE_MARK = re.compile(r"\s*[(（]已取消[)）]\s*$")
+
+
+def unmarked(title) -> str:
+    """The title as it was published, without the site's later mark."""
+    return SITE_MARK.sub("", str(title or ""))
+
+
 def fold(title: str) -> str:
-    """NFKC with blanks removed: what the rules are matched against."""
-    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(title or "")))
+    """As published, NFKC with blanks removed: what the rules are matched against."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", unmarked(title)))
 
 
 class Rules:

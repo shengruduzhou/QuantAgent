@@ -226,3 +226,14 @@ def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used
     assert built == {("sz", "201902")} and sorted(table["tab"]) == ["notices", "relation"]
     with pytest.raises(SystemExit, match="second tab"):
         build.vendor_inputs(tmp_path, "old", [])
+
+
+def test_the_cancel_mark_is_a_column_and_not_part_of_the_title(tmp_path):
+    raw = tmp_path / "raw"
+    window(raw, "sz_201901", [row(1, "000001", "2019-01-09 00:00:00", "年度报告（已取消）"),
+                              row(2, "000001", "2019-01-10 00:00:00", "年度报告（更新后）")],
+           "2019-01-01", "2019-01-31")
+    ni.write_table(raw, ni.finished_windows(raw), tmp_path / "t.parquet", ({}, {}), RULES)
+    got = pd.read_parquet(tmp_path / "t.parquet")
+    assert got["title"].tolist() == ["年度报告", "年度报告（更新后）"]
+    assert got["marked_cancelled_later"].tolist() == [True, False] and got["stage"].tolist() == ["", ""]

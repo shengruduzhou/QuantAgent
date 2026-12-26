@@ -192,6 +192,21 @@ def test_bare_title_keeps_a_year_in_the_title():
     assert vc.bare_title("2018年年度报告(2018)", []) == "2018年年度报告2018"
 
 
+def test_only_differences_of_writing_are_undone():
+    assert vc.bare_title("公司章程(二〇二〇年五月修订)", []) == vc.bare_title("公司章程（2020年5月修订）", [])
+    assert vc.bare_title("第十一届董事会第二十三次会议决议", []) == vc.bare_title("第11届董事会第23次会议决议", [])
+    mine = pd.DataFrame({"title": ["独立董事意见"] * 2 + ["2019年年度报告（已取消）"], "name": ["甲公司"] * 3,
+                         "dated": pd.to_datetime(["2020-04-18"] * 3), "tab": ["notices"] * 3})
+    vendor = [{"date": "2020-04-18", "title": f"甲公司:{t}", "name": "甲公司", "codes": 1}
+              for t in ("独立董事意见(1)", "独立董事意见(2)", "独立董事意见(3)", "2019年年度报告")]
+    got = vc.compare(vendor, mine, "202004", {"202004"})
+    assert got["found"] == 3 and [u["title"] for u in got["unseen"]] == ["甲公司:独立董事意见(3)"]
+
+
+def test_the_sites_later_cancel_mark_reaches_no_class_or_stage():
+    assert RULES.read("关于股东减持股份计划的公告（已取消）") == RULES.read("关于股东减持股份计划的公告")
+
+
 def test_scope_is_the_vendors_category_not_the_match():
     letter = {"title": "甲公司关注函", "categories": ["001002011004", "010001004"]}
     reply = {"title": "关于深圳证券交易所关注函回复的公告", "categories": ["001002011004"]}

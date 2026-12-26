@@ -22,6 +22,10 @@ vendor (``notice_vendor_check``).
 Notice numbers do not rise strictly with the time of release (2012: 87 %, 2019: 92 % of
 neighbouring timed notices in order), so no time is derived from them.
 
+The site appends "(已取消)" to the title of a document it has withdrawn. When it did so is
+unknown, so ``title`` is kept as published and the mark is the column
+``marked_cancelled_later``: hindsight, never an input.
+
 ``kind``, ``classes``, ``stage`` and ``about_subsidiary`` are read from the title alone by
 ``notice_classes`` and ``configs/notice_classes.json``.
 
@@ -47,7 +51,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from quantagent.data.ashare.notice_classes import Rules
+from quantagent.data.ashare.notice_classes import SITE_MARK, Rules, unmarked
 
 PLATES = ("sh", "sz", "bj")
 #: the second tab's windows of a month: the empty plate (Shenzhen) and Beijing by name
@@ -77,7 +81,7 @@ PASS, FAIL, NOT_RUN = "PASS", "FAIL", "NOT_RUN"
 
 SCHEMA = pa.schema([
     ("announcement_id", pa.string()), ("symbol", pa.string()), ("master_symbol", pa.string()),
-    ("sec_code", pa.string()), ("name", pa.string()), ("org_id", pa.string()), ("title", pa.string()),
+    ("sec_code", pa.string()), ("name", pa.string()), ("org_id", pa.string()), ("title", pa.string()), ("marked_cancelled_later", pa.bool_()),
     ("kind", pa.string()), ("classes", pa.string()), ("stage", pa.string()), ("about_subsidiary", pa.bool_()),
     ("published_at", pa.timestamp("ms")), ("dated", pa.timestamp("ms")), ("time_known", pa.bool_()),
     ("available_at", pa.timestamp("ms")), ("category_codes", pa.string()), ("column_codes", pa.string()),
@@ -177,12 +181,13 @@ def table_of(rows: pd.DataFrame, *, name: str, record: dict, digest: str, by_cod
                  .dt.tz_convert("Asia/Shanghai").dt.tz_localize(None))
     known = time_known(published)
     master = rows["sec_code"].map(by_code).fillna(rows["org_id"].map(by_org))
-    titles = rows["title"].map(clean_title)
+    shown = rows["title"].map(clean_title)
+    titles = shown.map(unmarked)
     read = [rules.read(t) for t in titles]
     table = pd.DataFrame({
         "announcement_id": rows["announcement_id"], "symbol": rows["sec_code"] + "." + suffix,
         "master_symbol": master, "sec_code": rows["sec_code"], "name": rows["name"], "org_id": rows["org_id"],
-        "title": titles, "kind": [r[0] for r in read], "classes": [r[1] for r in read],
+        "title": titles, "marked_cancelled_later": [bool(SITE_MARK.search(t)) for t in shown], "kind": [r[0] for r in read], "classes": [r[1] for r in read],
         "stage": [r[2] for r in read], "about_subsidiary": [r[3] for r in read],
         "published_at": published, "dated": published.dt.normalize(),
         "time_known": known, "available_at": published.where(known, published.dt.normalize() + END_OF_DAY),
