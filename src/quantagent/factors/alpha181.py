@@ -38,6 +38,7 @@ def compute_alpha181(
     synthesized_definitions_path: str | Path | None = None,
     *,
     wide: bool = False,
+    close_for_missing_average_price: bool = False,
 ) -> pd.DataFrame:
     """Compute fixed Alpha181 plus optional GA-synthesised factor extensions.
 
@@ -49,6 +50,9 @@ def compute_alpha181(
       alpha181, synth_*``. This path is the recommended one for streaming
       builds on large universes — it skips the 9.8 GB long-form
       intermediate that the downstream pivot needs to allocate.
+
+    ``close_for_missing_average_price`` is for the frozen candidates of the blinded
+    test only, see :func:`quantagent.factors.alpha101.compute_alpha101`.
     """
     if len(ALPHA181_CICC_NAME_MAP) != ALPHA181_CICC_COUNT:
         raise RuntimeError(
@@ -73,7 +77,9 @@ def compute_alpha181(
     if wide:
         wide_frames: list[pd.DataFrame] = []
         if alpha101_names:
-            wide_frames.append(compute_alpha101(frame, names=sorted(alpha101_names), wide=True))
+            wide_frames.append(compute_alpha101(
+                frame, names=sorted(alpha101_names), wide=True,
+                close_for_missing_average_price=close_for_missing_average_price))
         if cicc_source_names:
             cicc_wide = compute_cicc_ashare80_factors(frame, names=cicc_source_names, wide=True)
             rename_map = {src: ALPHA181_CICC_NAME_MAP[src] for src in cicc_source_names
@@ -102,7 +108,9 @@ def compute_alpha181(
 
     frames: list[pd.DataFrame] = []
     if alpha101_names:
-        frames.append(compute_alpha101(frame, names=sorted(alpha101_names)))
+        frames.append(compute_alpha101(
+            frame, names=sorted(alpha101_names),
+            close_for_missing_average_price=close_for_missing_average_price))
     if cicc_source_names:
         cicc = compute_cicc_ashare80_factors(frame, names=cicc_source_names)
         cicc = cicc.copy()

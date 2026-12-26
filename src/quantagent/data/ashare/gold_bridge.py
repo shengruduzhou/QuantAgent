@@ -242,10 +242,9 @@ def _interval_mask(
 ) -> pd.Series:
     """Tri-state membership of each panel row in a set of dated intervals.
 
-    Only rows on an exchange the register covers can be answered. A partial
-    register (U0's ST history is SZSE-only) answers TRUE/FALSE for its exchange
-    and UNKNOWN for the rest; it must neither blank out the exchange it does
-    cover nor lend a confident FALSE to the ones it does not.
+    ``effective_end`` is the last day **inside** (suspensions; a halt of one day
+    starts and ends on it). ST uses :func:`spell_state`, whose end is the first day
+    out. Only rows on an exchange the register covers can be answered.
     """
     covered = normalise_coverage(available)
     if not covered:
@@ -277,6 +276,44 @@ def _interval_mask(
             hit |= (group_dates >= start) & (group_dates <= end)
         mask.loc[group.index[hit]] = MASK_TRUE
     return mask
+
+
+def spell_state(rows: pd.DataFrame, spells: pd.DataFrame | None, *,
+                complete: RegisterCoverage | None) -> pd.Series:
+    """Tri-state value of each row from dated spells ``[effective_start, effective_end)``.
+
+    ``effective_end`` is the first day **out** of the state (missing: still in it).
+    A ``state`` column says what a spell proves. A register without one lists only
+    TRUE spells and answers for the exchanges in ``complete`` alone. A row in no
+    spell is FALSE on an exchange in ``complete``, where every spell is listed, and
+    UNKNOWN elsewhere: no spell is then no evidence.
+    """
+    covered = normalise_coverage(complete)
+    on_covered = exchange_suffix(rows["symbol"]).isin(covered).to_numpy()
+    out = np.where(on_covered, MASK_FALSE, MASK_UNKNOWN).astype(object)
+    if spells is None or spells.empty or rows.empty:
+        return pd.Series(out, index=rows.index, dtype="object")
+    if "state" not in spells.columns:
+        spells = spells[exchange_suffix(spells["symbol"]).isin(covered).to_numpy()].assign(state=MASK_TRUE)
+    right = pd.DataFrame({
+        "symbol": spells["symbol"].astype(str).to_numpy(),
+        "start": pd.to_datetime(spells["effective_start"]).to_numpy(dtype="datetime64[ns]"),
+        "end": pd.to_datetime(spells["effective_end"]).to_numpy(dtype="datetime64[ns]"),
+        "state": spells["state"].astype(str).to_numpy(),
+    }).sort_values(["symbol", "start"], kind="mergesort")
+    follows = right.groupby("symbol")["start"].shift(-1)
+    if (follows.notna() & ~(right["end"] <= follows)).any():
+        raise GoldBridgeError("dated spells overlap; a day would have two states")
+    left = pd.DataFrame({
+        "row": np.arange(len(rows)),
+        "symbol": rows["symbol"].astype(str).to_numpy(),
+        "day": pd.to_datetime(rows["trade_date"]).to_numpy(dtype="datetime64[ns]"),
+    }).sort_values("day", kind="mergesort")
+    hit = pd.merge_asof(left, right.sort_values("start", kind="mergesort"),
+                        left_on="day", right_on="start", by="symbol")
+    hit = hit[hit["start"].notna() & (hit["end"].isna() | (hit["day"] < hit["end"]))]
+    out[hit["row"].to_numpy()] = hit["state"].to_numpy()
+    return pd.Series(out, index=rows.index, dtype="object")
 
 
 #: Master `source` values that identify a security fetched from an exchange's
@@ -417,6 +454,8 @@ def price_limit_masks(
     master: pd.DataFrame | None = None,
     sessions_known: np.ndarray | None = None,
     sessions_lower_bound: np.ndarray | None = None,
+    limit_exceptions: pd.DataFrame | None = None,
+    unknown_reference: pd.DataFrame | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
     """Tri-state "closed at the limit-up / limit-down price" for every row.
 
@@ -439,6 +478,10 @@ def price_limit_masks(
     resumption); or an ex-rights day puts the close within one tick of a limit
     computed from a factor-derived reference. A known IPO no-limit session is
     FALSE: there is no limit to be sealed at.
+
+    ``limit_exceptions`` (``symbol, effective_start, effective_end, ratio``, end
+    exclusive) replaces the board's band whatever the ST state is; on the ``symbol,
+    trade_date`` rows of ``unknown_reference`` the reference is known to be wrong.
     """
     from quantagent.market_rules import ashare as rules
 
@@ -542,6 +585,15 @@ def price_limit_masks(
         ratio_s[i] = np.nan if r is None else r; regime_s[i] = g
     ratio_o, regime_o = ratio_o[lookup], regime_o[lookup]
     ratio_s, regime_s = ratio_s[lookup], regime_s[lookup]
+    days_o = pd.to_datetime(dates[order]).normalize()
+    if limit_exceptions is not None:
+        for row in limit_exceptions.itertuples(index=False):
+            inside = (sym_o == row.symbol) & (days_o >= row.effective_start) & ~(days_o >= row.effective_end)
+            ratio_o[inside] = ratio_s[inside] = row.ratio
+    wrong_reference = np.zeros(len(sym_o), dtype=bool)
+    if unknown_reference is not None:
+        for row in unknown_reference.itertuples(index=False):
+            wrong_reference |= (sym_o == row.symbol) & (days_o == row.trade_date)
 
     tol = np.where(ex_rights, 1.0, 0.0)
 
@@ -592,7 +644,7 @@ def price_limit_masks(
     for target in (up, down):
         target[no_reference | unknown_board | in_window_unknown | legacy_listing_day] = _UNKNOWN
         target[no_limit] = _FALSE
-        target[sub_cent_tick] = _UNKNOWN
+        target[sub_cent_tick | wrong_reference] = _UNKNOWN
 
     stats = {
         "rows": int(n),
@@ -604,6 +656,7 @@ def price_limit_masks(
                                         & ~in_window_unknown & ~legacy_listing_day).sum()),
         "ex_rights_rows": int(ex_rights.sum()),
         "sub_cent_tick_rows": int(sub_cent_tick.sum()),
+        "wrong_reference_rows": int(wrong_reference.sum()),
         "limit_up_true": int((up == _TRUE).sum()),
         "limit_up_unknown": int((up == _UNKNOWN).sum()),
         "limit_down_true": int((down == _TRUE).sum()),
@@ -675,16 +728,17 @@ def build_masks(
     st: pd.DataFrame | None = None,
     st_available: RegisterCoverage = False,
     seasoning_days: int = DEFAULT_SEASONING_DAYS,
+    delisting_periods: pd.DataFrame | None = None,
+    limit_exceptions: pd.DataFrame | None = None,
+    unknown_reference: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Attach the tri-state eligibility masks to the panel.
 
-    ``st_available`` is a deliberate parameter rather than an inference from
-    whether the frame is empty: U0's ST register covers SZSE only, so a partial
-    source must produce UNKNOWN for the exchanges it does not cover instead of
-    a confident FALSE. Pass the covered exchanges (``{"SZ"}``) to measure those
-    rows; ``True`` still means "complete for every exchange" and ``False`` means
-    "nothing measured". Before Round 29 the only choices were all-or-nothing,
-    so the SZSE register measured nothing and known ST names stayed trainable.
+    ``st`` holds dated spells (:func:`spell_state`) and ``st_available`` names the
+    exchanges whose register lists every ST spell, so that no spell means not ST;
+    elsewhere a row without a spell is UNKNOWN, never a confident FALSE.
+    ``delisting_periods`` holds the announced ones: ``in_delisting_period`` is true
+    from the first day of a period whose notice was out by then.
     """
     result = panel.copy()
     dates = pd.to_datetime(result["trade_date"])
@@ -698,9 +752,9 @@ def build_masks(
         result, suspension if suspension is not None else pd.DataFrame(),
         available=suspension is not None,
     )
-    result["mask_is_st"] = _interval_mask(
-        result, st if st is not None else pd.DataFrame(), available=st_available
-    )
+    result["mask_is_st"] = spell_state(result, st, complete=st_available)
+    result["in_delisting_period"] = (
+        spell_state(result, delisting_periods, complete=True) == MASK_TRUE)
 
     identity = master.set_index("symbol")
     listing = result["symbol"].map(identity.get("listing_date", pd.Series(dtype=object)))
@@ -766,6 +820,7 @@ def build_masks(
     limit_up, limit_down, limit_stats = price_limit_masks(
         result, master=master, sessions_known=sessions_known,
         sessions_lower_bound=sessions_lower_bound,
+        limit_exceptions=limit_exceptions, unknown_reference=unknown_reference,
     )
     result["mask_limit_up"] = limit_up
     result["mask_limit_down"] = limit_down
@@ -775,18 +830,17 @@ def build_masks(
         "mask_is_suspended", "mask_is_st", "mask_pre_listing",
         "mask_post_delisting", "mask_seasoning",
     ]
-    # `eligible_for_training` keeps its permissive meaning — "not *known* to be
-    # ineligible" — because flipping UNKNOWN to ineligible would empty the universe
-    # wherever a register has partial coverage (U0's ST data is SZSE-only). But a
-    # single boolean that silently absorbs UNKNOWN either way is how a caller ends
-    # up unable to tell "verified eligible" from "we could not check". So the
-    # tri-state is published alongside it, and `unknown_masks` names which checks
-    # could not be made, so a gate can enforce a policy on the difference rather
-    # than inferring one.
+    # `eligible_for_training` means "not *known* to be ineligible" for every check but
+    # ST, which must be known to be FALSE, and a stock in its delisting period is out
+    # (ENG_PANEL33): neither may be bought, so neither is a sample of what can be bought.
+    # The tri-state is published alongside it, and `unknown_masks` names which checks
+    # could not be made, so a gate can enforce a policy on the difference.
     result["eligible_for_training"] = np.logical_and.reduce(
         [result[column] != MASK_TRUE for column in mask_columns]
+        + [result["mask_is_st"] == MASK_FALSE, ~result["in_delisting_period"]]
     )
-    any_true = np.logical_or.reduce([result[column] == MASK_TRUE for column in mask_columns])
+    any_true = np.logical_or.reduce(
+        [result[column] == MASK_TRUE for column in mask_columns] + [result["in_delisting_period"]])
     any_unknown = np.logical_or.reduce(
         [result[column] == MASK_UNKNOWN for column in mask_columns]
     )
@@ -941,12 +995,17 @@ def build_labels(
     *,
     horizons: Sequence[int] = DEFAULT_HORIZONS,
     allow_unmeasured_limit_up: bool = False,
+    last_exit: pd.Timestamp | None = None,
 ) -> tuple[pd.DataFrame, dict[str, int]]:
     """Attach delay-1 executable forward returns and drop infeasible entries.
 
-    Entry is infeasible when the security is suspended at ``t`` or ``t+1``, is
-    ST at ``t``, or is sealed at limit-up at ``t+1`` -- you cannot buy a locked
-    limit-up, and pretending otherwise is where the old phantom alpha came from.
+    Entry is infeasible when the security is suspended at ``t`` or ``t+1``, is ST,
+    of unknown ST state or in its delisting period at ``t``, or is sealed at
+    limit-up at ``t+1`` -- you cannot buy a locked limit-up, and pretending
+    otherwise is where the old phantom alpha came from.
+
+    No return that ends after ``last_exit`` is computed: later prices are taken out
+    before the division, and ``label_withheld`` marks rows that lack a label for it.
 
     ``mask_limit_up`` is required. Its absence used to skip the check silently
     and nothing produced the column, so the certified 10.9M-row panel kept
@@ -960,17 +1019,21 @@ def build_labels(
             "limit-up entries at t+1; pass allow_unmeasured_limit_up=True only if "
             "the limit state genuinely cannot be measured"
         )
-    result = panel.sort_values(["symbol", "trade_date"]).copy()
+    result = panel.sort_values(["symbol", "trade_date"])  # already a new frame
     grouped = result.groupby("symbol", sort=False)
 
-    entry_price = grouped["close"].shift(-1)
-    result["entry_close_t1"] = entry_price
-
-    for horizon in horizons:
-        exit_price = grouped["close"].shift(-(1 + horizon))
-        result[f"forward_return_{horizon}d"] = exit_price / entry_price - 1.0
-    # Purged checkpoint selection and the blinded-period rule need these.
+    # Purged checkpoint selection and the blinded-period rule need the end dates.
     ends = label_end_dates(result, horizons=horizons)
+    entry_missing = grouped["close"].shift(-1).isna()
+    readable = result["close"]
+    if last_exit is not None:
+        readable = readable.where(result["trade_date"] <= last_exit)
+        result["label_withheld"] = (ends > last_exit).any(axis=1)
+    readable = readable.groupby(result["symbol"], sort=False)
+    entry_price = readable.shift(-1)
+    result["entry_close_t1"] = entry_price
+    for horizon in horizons:
+        result[f"forward_return_{horizon}d"] = readable.shift(-(1 + horizon)) / entry_price - 1.0
     result[ends.columns] = ends
 
     infeasible = pd.Series(False, index=result.index)
@@ -993,7 +1056,12 @@ def build_labels(
     if "mask_is_st" in result.columns:
         is_st = result["mask_is_st"] == MASK_TRUE
         reasons["st_at_t"] = int(is_st.sum())
-        infeasible |= is_st
+        st_unknown = result["mask_is_st"] == MASK_UNKNOWN
+        reasons["st_unknown_at_t"] = int(st_unknown.sum())
+        infeasible |= is_st | st_unknown
+    if "in_delisting_period" in result.columns:
+        reasons["delisting_period_at_t"] = int(result["in_delisting_period"].sum())
+        infeasible |= result["in_delisting_period"]
     if "mask_limit_up" in result.columns:
         next_limit = grouped["mask_limit_up"].shift(-1)
         sealed = next_limit == MASK_TRUE
@@ -1002,8 +1070,8 @@ def build_labels(
     else:
         reasons["limit_up_unmeasured_rows"] = int(len(result))
 
-    reasons["entry_price_missing"] = int(entry_price.isna().sum())
-    infeasible |= entry_price.isna()
+    reasons["entry_price_missing"] = int(entry_missing.sum())
+    infeasible |= entry_missing
     if "mask_limit_up" in result.columns:
         # Not dropped (not *known* infeasible) but counted, so the share of the
         # kept domain whose entry feasibility is undecided stays visible.
@@ -1058,7 +1126,7 @@ def build_gold_dataset(
         "symbol", "trade_date", "source", "source_endpoint", "retrieved_at",
         "available_at", "quality_status", "serving_provider", "adjustment_method",
         "adjust_factor", "hfq_factor", "entry_close_t1", "entry_feasible",
-        "eligible_for_training",
+        "eligible_for_training", "in_delisting_period",
     }
     feature_columns = [c for c in labelled.columns if c not in reserved]
 
@@ -1069,15 +1137,15 @@ def build_gold_dataset(
     warnings: list[str] = []
     if not st_coverage:
         warnings.append(
-            "ST intervals were not available as a complete dated register, so "
-            "mask_is_st is UNKNOWN and no row can be excluded on ST grounds; "
-            "any dataset built this way is NOT point-in-time complete"
+            "ST intervals were not available as a complete dated register: every row "
+            "whose mask_is_st is UNKNOWN is left out of the dataset, which is NOT "
+            "point-in-time complete"
         )
     elif uncovered:
         warnings.append(
-            f"ST register covers only {sorted(st_coverage)}; mask_is_st is UNKNOWN for "
-            f"{uncovered}, so ST rows there cannot be excluded; any dataset built "
-            "this way is NOT point-in-time complete"
+            f"ST register covers only {sorted(st_coverage)}; the rows of "
+            f"{uncovered} whose mask_is_st is UNKNOWN are left out of the dataset, "
+            "which is NOT point-in-time complete"
         )
     if adjustment_method == contracts.ADJUST_NONE:
         warnings.append(

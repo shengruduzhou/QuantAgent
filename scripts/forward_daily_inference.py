@@ -166,7 +166,8 @@ def build_feature_frame(panel: pd.DataFrame, needed: list[str], target_dates: pd
 
     if alpha_names:
         from quantagent.factors.alpha181 import compute_alpha181
-        a = compute_alpha181(panel, names=alpha_names, wide=True)
+        # the frozen models were trained with the close where the turnover is missing
+        a = compute_alpha181(panel, names=alpha_names, wide=True, close_for_missing_average_price=True)
         feats = feats.merge(a, on=["symbol", "trade_date"], how="left")
         print(f"  alpha181: {len(alpha_names)} columns", flush=True)
     if gtja_names:

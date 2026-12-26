@@ -71,6 +71,26 @@ def test_every_stored_formula_has_a_value_for_every_stock(scorer):
     assert frame[names].notna().all().all() and len(frame) == 6
 
 
+def test_the_frozen_models_get_the_close_where_a_turnover_is_missing(scorer):
+    """As on main 829642c5 and in their training data; the factor library leaves the average price missing."""
+    from quantagent.factors.alpha101 import compute_alpha101
+    from quantagent.factors.gtja191 import compute_gtja191_factors, gtja191_names
+
+    panel = _panel(sessions=300, symbols=12).sort_values(["symbol", "trade_date"], ignore_index=True)
+    panel.loc[::7, "amount"] = np.nan
+    panel.loc[::53, "volume"] = 0.0
+    average = panel["amount"] / panel["volume"].replace(0.0, np.nan)
+    alphas, gtja = [f"alpha{i:03d}" for i in range(1, 102)], list(gtja191_names())
+    got = scorer.build_feature_frame(panel, [*alphas, *gtja], pd.DatetimeIndex(panel["trade_date"].unique()))
+    for names, compute, price in ((alphas, compute_alpha101, average.fillna(panel["close"])), (gtja, compute_gtja191_factors, average)):
+        frozen = compute(panel.assign(adjusted_vwap=price, adjusted_volume=panel["volume"]), names=names, wide=True)
+        pd.testing.assert_frame_equal(got[names], frozen[names], check_exact=True)
+    library = compute_alpha101(panel, names=alphas, wide=True)
+    lost = [n for n in alphas if (library[n].isna() & got[n].notna()).any()]
+    assert {"alpha005", "alpha041", "alpha042"} <= set(lost) and "alpha001" not in lost
+    assert library.loc[panel["amount"].isna() & panel["volume"].gt(0), "alpha042"].isna().all()
+
+
 def test_a_formula_without_a_definition_stops_the_run(scorer):
     panel = _panel(sessions=5)
     with pytest.raises(SystemExit, match="scoring input missing: .* does not define synth_lost"):

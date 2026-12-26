@@ -43,6 +43,7 @@ def _panel(symbols=("AAA.SZ",), days=90, start="2024-01-02"):
                 "symbol": symbol, "trade_date": day,
                 "open": price, "high": price * 1.02, "low": price * 0.98,
                 "close": price, "volume": 100_000.0, "amount": price * 100_000.0,
+                "adjust_factor": 1.0,
             })
     return pd.DataFrame(rows)
 
