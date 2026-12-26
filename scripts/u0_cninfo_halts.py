@@ -191,7 +191,8 @@ def shanghai_check(store: halts.Store, chosen: dict[str, dict], sessions: list[p
     held = json.loads((folder / "suspension_manifest.json").read_text())["last_read"].get("SSE")
     table = pd.read_parquet(folder / "suspension_intervals.parquet")
     table = table[table["source"].eq(eh.SOURCE["SSE"])]
-    spans = [(r.symbol, pd.Timestamp(r.effective_start), pd.Timestamp(r.effective_end)) for r in table.itertuples()]
+    spans = [(r.symbol, pd.Timestamp(r.effective_start), pd.Timestamp(r.effective_end)) for r in table.itertuples()
+             if halts.a_share(r.symbol, "SSE")]
     events = [(a + halts.SESSION_OPEN, True, s) for s, a, b in spans if a < CHECK_START <= b]
     single, pauses, pairs, run = [], [], [], []
     for day in sessions:

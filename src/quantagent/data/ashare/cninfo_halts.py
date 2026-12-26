@@ -114,15 +114,18 @@ def rows_of(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
-def _share(code: str, exchange: str) -> str | None:
-    """The symbol of an A share of that exchange; None for funds, bonds, B shares and other exchanges."""
-    if exchange != "BSE":
-        return eh._equity(code, exchange)
+def a_share(code: Any, exchange: str) -> str | None:
+    """The symbol of an A share of that exchange; None for funds, bonds, B shares and other exchanges.
+
+    The closing captures hold A shares only, so a halted B share would be a difference of its own making.
+    """
     try:
-        inst = identify(code)
+        inst = identify(str(code).zfill(6))
     except SymbolError:
         return None
-    return inst.symbol if inst.board != BOARD_OTHER and inst.symbol.endswith(".BJ") else None
+    suffix = {"SZSE": ".SZ", "SSE": ".SH", "BSE": ".BJ"}[exchange]
+    keep = inst.board != BOARD_OTHER and inst.security_type == "A_share" and inst.symbol.endswith(suffix)
+    return inst.symbol if keep else None
 
 
 def events_of(rows: Iterable[Mapping[str, Any]], exchange: str) -> tuple[list[tuple], list[tuple], list[tuple]]:
@@ -130,7 +133,7 @@ def events_of(rows: Iterable[Mapping[str, Any]], exchange: str) -> tuple[list[tu
     resumption, ``(symbol, day)`` of the pauses inside a session)."""
     events, single, pauses = [], [], []
     for row in rows:
-        symbol = _share(row["code"], exchange)
+        symbol = a_share(row["code"], exchange)
         if symbol is None:
             continue
         label, start, end = row["label"], row["halt_start"], row["resumption"]
@@ -162,7 +165,7 @@ def base_events(records: Iterable[Mapping[str, Any]]) -> list[tuple]:
     """The events of report 1798 records, as ``exchange_halts.fold_szse`` reads them."""
     events = []
     for record in records:
-        symbol = eh._equity(record.get("zqdm"), "SZSE")
+        symbol = a_share(record.get("zqdm"), "SZSE")
         if symbol is None:
             continue
         for key, is_halt in (("tpkssj", True), ("fpkssj", False)):
