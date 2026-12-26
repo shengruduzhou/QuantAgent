@@ -146,6 +146,8 @@ def test_the_order_of_a_round_and_nothing_shown_before_its_verdict(bench, capfd,
     assert kinds == [("rules", 0), ("start", 5), ("books", 0), ("verdict", 0)] and said["trials"] == trials
     assert said["verdict"] == bench.ledger()[-1]["verdict"] and len(said["gates"]) == 14
     assert 0 <= said["described"]["probability of overfitting, five models"] <= 1
+    judged = bench.ledger()[-1]["metrics"]                           # later nobody can put other net values beside this verdict
+    assert judged["net values"] == {name: runner.hash_file(Path(judged["folder"]) / name / "nav.parquet") for name in runner.BOOKS}
     assert abs(said["net excess a year, pp"]["estimate"] - 20) < 6 and said["net excess a year, pp"]["low"] > 0
     lost = {bps: runner.result.yearly_growth(np.log(bench.nav("main", 0, bps) / bench.nav("main", 0, bps).shift(1, fill_value=3e7))) for bps in (8, 15)}
     gates = {name.split(" ", 1)[1]: gate["value"] for name, gate in said["gates"].items()}

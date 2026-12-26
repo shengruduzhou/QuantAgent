@@ -382,7 +382,8 @@ class Study:
         return {"net excess a year, pp": found, "difference of yearly growth, pp": growth_gap, "trials": trials, "gates": gates,
                 "with the new sources less without, pp": {**sources, "useful": sources["low"] > 0},
                 "described": {"main": result.describe(strategy, everyone), "probability of overfitting, five models": result.overfitting(models), "other models": {m: result.interval(models[m]) for m in MODELS[1:]},
-                              "formulas accepted": {year: {m: len(f[m]["accepted"]) for m in ("main", "prices", "cards")} for year, f in formulas.items()}}}, verdict
+                              "formulas accepted": {year: {m: len(f[m]["accepted"]) for m in ("main", "prices", "cards")} for year, f in formulas.items()}},
+                "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in BOOKS}}, verdict
 
 
 def main(argv: list[str] | None = None) -> None:
