@@ -26,7 +26,10 @@ def real(tmp_path: Path) -> dict:
 def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> None:
     listed = [row["registration"] for row in real["questions"] if row["registration"]]
     on_file = {str(path.relative_to(ROOT)) for path in (ROOT / "docs/research/preregistrations").glob("*.md")}
-    assert sorted(listed) == sorted(on_file)
+    drafts = [row["source"] for row in real["questions"] if row["registration"] is None and row["source"] in on_file]
+    assert sorted(listed + drafts) == sorted(on_file)
+    for draft in drafts:  # a file that is registered cannot stay among the questions in preparation
+        assert re.search(r"^状态：\*\*草案，未登记", (ROOT / draft).read_text(encoding="utf-8"), re.MULTILINE), draft
     for row in real["questions"]:
         assert set(row) - {"excess", "source"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
