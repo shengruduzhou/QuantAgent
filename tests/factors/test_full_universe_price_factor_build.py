@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from quantagent.factors.price_inputs import LIBRARIES_ON_THE_TRADED_SCALE, READS_AVERAGE_PRICE, READS_VOLUME
 from scripts import build_full_universe_price_factors as build
 
 SCRIPT = Path("scripts/build_full_universe_price_factors.py")
@@ -138,6 +139,43 @@ def test_exactly_the_named_factors_read_average_price_and_volume(panel, family, 
     traded_scale = compute(panel.drop(columns=column), names=list(names), wide=True)
     changed = [n for n in names if not right[n].equals(traded_scale[n])]
     assert changed == list(named[family])
+
+
+def _cicc(library, frame):
+    """Every factor of the library under its name in the registry."""
+    from quantagent.factors import cicc_ashare80, cicc_high_freq
+
+    if library == "cicc_ashare80":
+        rows = cicc_ashare80.compute_cicc_ashare80_factors(frame)
+    else:
+        rows = cicc_high_freq.compute_cicc_high_freq_factors(frame).factors.assign(factor_name=lambda f: "cicc_" + f["factor_name"])
+    return {name: each.sort_values(["symbol", "trade_date"])["factor_value"].reset_index(drop=True) for name, each in rows.groupby("factor_name")}
+
+
+@pytest.mark.parametrize("library", sorted(LIBRARIES_ON_THE_TRADED_SCALE))
+def test_the_cicc_libraries_are_still_on_the_traded_scale_and_these_factors_show_it(panel, library, monkeypatch):
+    """The day such a library reads the adjusted columns, it leaves ``LIBRARIES_ON_THE_TRADED_SCALE``, and its readings are marked no more."""
+    from quantagent.factors.registry import default_registry
+
+    def changed(one, other):
+        return {name for name in one if not one[name].equals(other[name])}
+
+    as_it_is = _cicc(library, panel)
+    assert set(as_it_is) == {name for name, meta in default_registry.metas().items() if meta.category == library}
+    assert not changed(as_it_is, _cicc(library, panel.drop(columns=["adjusted_vwap", "adjusted_volume"])))
+    monkeypatch.setattr(f"quantagent.factors.{library}.vwap_or_unknown", lambda frame: frame["adjusted_vwap"])
+    right_price = _cicc(library, panel)
+    assert changed(as_it_is, right_price) == set(READS_AVERAGE_PRICE[library])
+    assert changed(right_price, _cicc(library, panel.assign(volume=panel["adjusted_volume"]))) == set(READS_VOLUME[library])
+
+
+def test_a_library_without_a_list_reads_neither():
+    from quantagent.factors.registry import default_registry
+
+    libraries = {meta.category: set() for meta in default_registry.metas().values()}
+    for meta in default_registry.metas().values():
+        libraries[meta.category].update(meta.required_columns)
+    assert {name: columns for name, columns in libraries.items() if name not in READS_VOLUME} == {"technical_indicators": {"close"}}
 
 
 def test_alpha042_is_its_formula_on_one_scale(panel):

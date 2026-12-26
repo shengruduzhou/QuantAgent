@@ -525,6 +525,8 @@ export interface KlineBar {
 }
 
 export type FactorState = "measured" | "not_computable" | "unmeasured";
+/** What was wrong with the input of a reading: the average price makes it void, what the volume does to it was not measured. */
+export type FactorFault = "average_price" | "volume";
 
 export interface Factor {
   name: string;
@@ -539,6 +541,8 @@ export interface Factor {
   falls: string[];
   codeLocation: string | null;
   state: FactorState;
+  /** Set on a reading only. Such a reading is no ground to use the factor. */
+  fault: FactorFault | null;
   /** Why it could not be computed, or what is wrong with its reading. */
   note: string | null;
   rankIc: number | null;
