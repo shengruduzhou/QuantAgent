@@ -576,6 +576,7 @@ def test_the_command_that_joins_broken_figures_writes_what_it_found_and_what_it_
     command.args.workers = 1
     script.cmd_rests(command.args)
     found = pd.read_parquet(command.args.root / "rests_test/figures.parquet")
+    assert json.loads((command.args.root / "rests_test/figures.manifest.json").read_text())["extra"]["commit"] == "c"
     assert found[["announcementId", "field", "printed"]].values.tolist() == [["000001.SZ5", "equity_parent", 140.0], ["600002.SH5", "equity_parent", 280.0]]
     assert found["value"].tolist()[0] == 140.82 and np.isnan(found["value"].iloc[1])      # the third reading is not the one in the table: it was set by hand
     assert {"source", "source_endpoint", "retrieved_at", "available_at", "quality_status"} <= set(found)

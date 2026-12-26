@@ -61,9 +61,11 @@ VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
 DAILY, PREVIOUS = "daily_v3", "daily_v2"
 #: first publications that the index lacks: cninfo filed them under another type, or the title is mistyped. Only ``daily`` reads them
-ADDENDUM = "addendum_20261226"
+ADDENDUM = "addendum_20261226b"
+#: the list of these documents (``CONFIGS``) and the folder that holds their stored texts; a new table is read from the same store
+ADDENDUM_DOCUMENTS = "addendum_20261226"
 #: the last digits of figures broken over a line end; only ``daily`` reads them
-RESTS = "rests_20261226"
+RESTS = "rests_20261226b"
 STUDY_PANEL = "gold/full_universe_r33/scoring_panel.parquet"
 #: readings that two readers have compared with the filings (data gate 5 of FUND_C33)
 READ_ALREADY = DATA.parents[1] / "archives/audits/cycle33/fund_check/gate5/checked.csv"
@@ -739,9 +741,17 @@ def cmd_features(args) -> None:
                                                   for k, row in coverage.to_dict("index").items()}})
 
 
+def text_stores(root: Path) -> tuple[Path, Path]:
+    """Where the texts of the filings are: those of the index, those of the addendum."""
+    return root / "_raw/filings.sqlite", root / ADDENDUM_DOCUMENTS / "_raw/filings.sqlite"
+
+
 def cmd_addendum(args) -> None:
     """The documents of the list, read by the reader of the other tables, into ``<root>/<ADDENDUM>/``."""
-    listed = pd.read_csv(CONFIGS / f"fundamentals_{ADDENDUM}.csv", dtype=str)
+    folder, documents, code = args.root / ADDENDUM, args.root / ADDENDUM_DOCUMENTS, code_state()
+    if folder.exists():
+        raise SystemExit(f"refusing to write into {folder}")
+    listed = pd.read_csv(CONFIGS / f"fundamentals_{ADDENDUM_DOCUMENTS}.csv", dtype=str)
     listed = listed.assign(**{c: pd.to_datetime(listed[c]) for c in ("report_period", "ann_date")})
     index = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
     if len(listed.merge(index, on=["symbol", "report_period"])) or listed.duplicated(["symbol", "report_period"]).any():
@@ -750,18 +760,18 @@ def cmd_addendum(args) -> None:
     first = listed.rename(columns={"announcement_id": "announcementId"}).assign(
         report_type=listed["report_period"].dt.strftime("%m-%d").map(kinds), first_doc_is_revised=False, source="cninfo",
         source_endpoint="hisAnnouncement/query by company", available_at=disclosures.next_session(listed["ann_date"], load_sessions()))
-    folder = args.root / ADDENDUM
-    args = argparse.Namespace(**{**vars(args), "root": folder, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
+    args = argparse.Namespace(**{**vars(args), "root": documents, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
-    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), folder / "_raw" / "filings.sqlite")
+    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), documents / "_raw" / "filings.sqlite")
     readings, others = read_documents(args, first, load_corrections().iloc[:0])
     if others or len(readings) != len(first) or readings["document_sha256"].isna().any():
         raise SystemExit(f"{int(readings['document_sha256'].notna().sum())} of {len(first)} documents stored; of another company: {others}; run it again")
     first["retrieved_at"] = first["announcementId"].map(readings.set_index("announcementId")["retrieved_at"])
     violations = int((first["available_at"] <= first["ann_date"]).sum())
-    save(first, folder / "periodic_reports.parquet", vendor="cninfo", pit_violations=violations, extra={"by_cause": first["cause"].value_counts().to_dict()})
+    save(first, folder / "periodic_reports.parquet", vendor="cninfo", pit_violations=violations, extra={
+        **code, "by_cause": first["cause"].value_counts().to_dict()})
     save(readings, folder / "first_reported_values.parquet", vendor="cninfo", pit_violations=violations, extra={
-        "quality": readings["quality_status"].value_counts().to_dict(), "reader_sha256": hash_file(Path(filing_values.__file__))})
+        **code, "quality": readings["quality_status"].value_counts().to_dict(), "reader_sha256": hash_file(Path(filing_values.__file__))})
 
 
 def code_state() -> dict:
@@ -797,8 +807,8 @@ def read_rests(store: Path, kinds: dict[str, str], workers: int):
 
 def cmd_rests(args) -> None:
     """``<root>/<RESTS>/figures.parquet``: every reading behind ``daily`` whose figure is broken over a line end."""
-    parts = []
-    for folder, store in ((args.version, args.root / "_raw/filings.sqlite"), (ADDENDUM, args.root / ADDENDUM / "_raw/filings.sqlite")):
+    parts, code = [], code_state()
+    for folder, store in zip((args.version, ADDENDUM), text_stores(args.root)):
         readings = pd.read_parquet(args.root / folder / "first_reported_values.parquet", filters=[("available_at", "<=", company_fields.LAST_DAY)])
         readings = readings.astype({"announcementId": str}).set_index("announcementId")
         found = pd.DataFrame([{"announcementId": a, "field": f, **cell} for a, cells in read_rests(store, readings["report_type"].to_dict(), args.workers)
@@ -810,7 +820,7 @@ def cmd_rests(args) -> None:
     found = pd.concat(parts, ignore_index=True).astype({"printed": float, "value": float})
     found = found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))
     save(found, args.root / RESTS / "figures.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()),
-         extra={"by_kind": found["how"].value_counts().to_dict()})
+         extra={**code, "by_kind": found["how"].value_counts().to_dict()})
 
 
 def cmd_daily(args) -> None:
@@ -873,7 +883,7 @@ def write_sheet(sheet: pd.DataFrame, args, folder: Path) -> None:
     folder.mkdir(parents=True)
     names = pd.read_parquet(DATA / "security_master.parquet", columns=["symbol", "name"]).drop_duplicates("symbol").set_index("symbol")["name"]
     texts = {}
-    for store in (args.root / "_raw/filings.sqlite", args.root / ADDENDUM / "_raw/filings.sqlite"):
+    for store in text_stores(args.root):
         texts |= filing_store.stored_texts(store, sheet["announcement_id"])
     for announcement, text in texts.items():
         (folder / f"{announcement}.txt").write_text(text, encoding="utf-8")
