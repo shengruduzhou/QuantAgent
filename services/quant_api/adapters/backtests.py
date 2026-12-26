@@ -150,6 +150,7 @@ class BacktestAdapter:
         # used to read the index while another request had just emptied it,
         # returning spurious 404s that the UI rendered as "no backtests".
         runs: dict[str, Path] = {}
+        changed = [item["path"] for item in self.indexer.scan() if item["validationStatus"] == "invalid"]
         described = [
             *(item for item in self.indexer.filter(kind="backtest") if item["name"] == "metrics.json"),
             *(item for item in self.indexer.scan() if item["name"] == "summary.json" and item["validationStatus"] != "invalid"),
@@ -166,13 +167,13 @@ class BacktestAdapter:
             if backtest_id in runs or _is_voided(directory) or not any(has.values()):
                 continue
             runs[backtest_id] = directory
-            rows.append(self._record(backtest_id, artifact, path, relative, has))
+            rows.append(self._record(backtest_id, artifact, path, relative, has, changed))
         with self._runs_lock:
             self._runs = runs
         return sorted(rows, key=lambda row: (row["endDate"] or "", not row["isReference"]), reverse=True)
 
     def _record(
-        self, backtest_id: str, artifact: dict[str, Any], path: Path, relative: str, has: dict[str, bool],
+        self, backtest_id: str, artifact: dict[str, Any], path: Path, relative: str, has: dict[str, bool], changed: list[str],
     ) -> dict[str, Any]:
         directory = path.parent
         payload = read_json(path, {}) or {}
@@ -195,12 +196,15 @@ class BacktestAdapter:
         reference = directory.parent.name == control if control else listed
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
-        # The verdict is about the strategy; its comparison book passed or failed nothing.
-        verdict = None if reference else verdict
+        asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
         if verdict is not None:
             verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
+        # A verdict and the books it judged stand or fall together: one changed file, and none of their figures counts.
+        filed = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
+        altered = any(name.startswith(filed) for name in changed)
+        # The verdict is about the strategy; its comparison book passed or failed nothing.
+        verdict = None if reference else verdict
         caveats = _evaluation_caveats(metrics, start, end)
-        asked = {} if verdict is None else registered(self.settings.project_root, verdict["experiment"])
         return {
             "id": backtest_id,
             "name": "/".join(part for part in Path(relative).parts if part not in {"runtime", "reports", "research", "backtest"}),
@@ -221,11 +225,11 @@ class BacktestAdapter:
             "fillCount": _first(metrics, "n_fills"),
             **_cost_and_benchmark(metrics, has_benchmark_nav=_has_benchmark_nav(directory)),
             "path": relative,
-            "title": asked.get("question"),
-            "conclusion": asked.get("result"),
+            "title": asked.get("comparison" if reference else "question"),
+            "conclusion": None if reference else asked.get("result"),
             "trustClass": trust_class,
             "trustNote": _st_gap(end, _float(evaluated.get("st_unknown_buy_value_share"))) if trust_class == ST_INCOMPLETE else None,
-            "validationStatus": artifact.get("validationStatus", "unverified"),
+            "validationStatus": "invalid" if altered else artifact.get("validationStatus", "unverified"),
             "manifestPath": artifact.get("manifestPath"),
             "capabilities": has,
             **caveats,
@@ -236,6 +240,7 @@ class BacktestAdapter:
                 config=config,
                 verdict=verdict["verdict"] if verdict else None,
                 control=reference,
+                changed=altered,
             ),
             "preregistration": verdict,
         }

@@ -204,17 +204,23 @@ test("the measured excess says that it proves nothing, and leads to its backtest
   await waitFor(() => expect(tile).toHaveTextContent("+2.26未通过，无法判定。95% 区间 −6.90 至 +10.63，目标 10"));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(screen.getByRole("link", { name: "打开这次回测" })).toHaveAttribute("href", "/backtests?run=bt_e1");
+  const region = screen.getByRole("region", { name: "研究结论" });
+  expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10");
+  expect(region).not.toHaveTextContent("这次的对照");
 });
 
 test("the newest measured test speaks for the state of research, and passing it is not going live", async () => {
   const [first, second] = REGISTER.questions!;
   serve({ "/register": { ...REGISTER, questions: [{ ...first, excess: { point: 2.26, low: -6.9, high: 10.63 } }, { ...second, status: "passed", result: "通过。", backtestId: "bt_fund", excess: { point: 4.52, low: 1.73, high: 7.31 } }] } });
   const tile = await screen.findByRole("link", { name: /回测年化超额/ });
-  await waitFor(() => expect(tile).toHaveTextContent("+4.52通过。95% 区间 +1.73 至 +7.31，目标 10"));
+  await waitFor(() => expect(tile).toHaveTextContent(/\+4\.52通过。95% 区间 \+1\.73 至 \+7\.31$/));
   expect(tile).toHaveAttribute("href", "/backtests?run=bt_fund");
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(region).toHaveTextContent("通过收益检验只表示可以进入纸面跟踪和下一关检查。目前没有可以上线的策略。");
   expect(region).not.toHaveTextContent("没有策略通过预先登记的检验");
+  // It was measured against another comparison than the goal, so the goal does not stand beside it.
+  expect(within(region).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
+  expect(region).toHaveTextContent("这次的对照：同一批可选股票的等权组合。目标的对照：可交易股票的等权组合。所以两个数字不能直接相比。");
 });
 
 test("only failures of the last week count as this morning's work", () => {

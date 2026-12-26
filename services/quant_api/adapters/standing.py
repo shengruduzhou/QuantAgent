@@ -29,6 +29,7 @@ REGISTER = Path("configs/register.json")
 REASON_CLOCK = "在执行时钟修复之前生成，成交时点有误"
 REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套用到全部历史）"
 REASON_INVALID_RUN = "该运行已被标记为无效"
+REASON_CHANGED = "登记过的文件读不出来，或内容和清单里的校验码不一致"
 
 #: A registered criterion in plain words, what it measures, and the key of each
 #: measured value (with what it was measured on, if there are several) where
@@ -100,16 +101,20 @@ def standing(
     config: Mapping[str, Any] | None = None,
     verdict: str | None = None,
     control: bool = False,
+    changed: bool = False,
 ) -> dict[str, Any]:
     """Classify a result as withdrawn, failed, passed or unverified, with reasons.
 
     ``timing_canonical`` is None where no execution clock applies. A withdrawal
     always outranks a verdict: a pass obtained on invalid data is not a pass.
     ``control`` is the comparison book of an experiment: no verdict is open on it.
+    ``changed``: a file is no longer the one that was filed.
     """
     reasons: list[str] = []
     if any(part.startswith("_invalid") for part in directory.parts):
         reasons.append(REASON_INVALID_RUN)
+    if changed:
+        reasons.append(REASON_CHANGED)
     if timing_canonical is False:
         reasons.append(REASON_CLOCK)
     if quarantine_overlap:

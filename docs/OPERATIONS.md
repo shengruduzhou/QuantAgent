@@ -11,7 +11,7 @@
     所以全新安装不会解析到没测过的大版本。
   - CI 用 `-c requirements/ci-constraints.txt` 安装精确版本，可复现。该文件只由
     `scripts/refresh_ci_constraints.sh` 生成：在干净 venv 中解析出范围内最新版本，全量测试通过后才写入。
-    例外：2026-12-26 补登记的 lxml、pypdf、xlrd 是手工加的三行，之后用整份文件重跑过全量测试。
+    例外：2026-12-26 补登记的 lxml、pypdf、xlrd 是手工加的三行：合并前用整份文件重跑全量测试，结果记在 HISTORY 第七批。
   - CI 的主任务没有 PyTorch，会跳过需要它的测试文件；`torch-contract` 任务装 CPU 版 PyTorch 与 `requirements/ci-torch.txt`，专跑这些文件。
     需要 PyTorch 的新测试文件写 `pytest.importorskip("torch")`，就会自动进入该任务。只能在 GPU 上跑的测试在 CI 里仍然跳过。
   - 每周的 `Dependency Drift` workflow 不带 constraints，安装范围内最新版本并跑全量测试；

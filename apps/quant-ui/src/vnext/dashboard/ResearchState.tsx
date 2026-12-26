@@ -1,6 +1,6 @@
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router-dom";
-import { latestMeasured, useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
+import { goalFor, latestMeasured, useRegister, type QuestionStatus, type ResearchQuestion } from "../../api/register";
 import type { BacktestSummary, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding } from "../research/standing";
@@ -59,7 +59,8 @@ export function ResearchState(): JSX.Element {
         {goal && measured?.excess ? (
           <div>
             <h3>{t("最近一次登记过的收益检验：比等权组合每年多多少个百分点")}</h3>
-            <GoalInterval excess={measured.excess} goal={goal.excessPoints} />
+            <GoalInterval excess={measured.excess} goal={goalFor(register, measured)} />
+            {measured.comparison === goal.comparison ? null : <p>{t("这次的对照：{0}。目标的对照：{1}。所以两个数字不能直接相比。", measured.comparison, goal.comparison)}</p>}
             <p>{measured.question}{gap}{measured.result} {measured.backtestId ? <Link className="ops-link" to={`/backtests?run=${measured.backtestId}`}>{tx("打开这次回测 {0}", <ArrowRight size={12} aria-hidden="true" />)}</Link> : null}</p>
           </div>
         ) : null}

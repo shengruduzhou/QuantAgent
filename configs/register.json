@@ -4,6 +4,7 @@
     "excessPoints": 10,
     "aspirationPoints": 30,
     "text": "扣除真实成本后，每年比可交易股票的等权组合多赚至少 10 个百分点，愿景 30 个百分点以上，同时回撤要低。",
+    "comparison": "可交易股票的等权组合",
     "source": "docs/ROADMAP.md"
   },
   "decisions": [
@@ -180,6 +181,7 @@
         "low": -6.9,
         "high": 10.63
       },
+      "comparison": "可交易股票的等权组合",
       "registration": "docs/research/preregistrations/E1_ECON_C32_preregistration.md"
     },
     {

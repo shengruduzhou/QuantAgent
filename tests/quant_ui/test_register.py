@@ -31,10 +31,11 @@ def test_every_registered_test_is_listed_so_that_none_can_be_left_out(real) -> N
     for draft in drafts:  # a file that is registered cannot stay among the questions in preparation
         assert re.search(r"^状态：\*\*草案，未登记", (ROOT / draft).read_text(encoding="utf-8"), re.MULTILINE), draft
     for row in real["questions"]:
-        assert set(row) - {"excess", "source"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
+        assert set(row) - {"excess", "comparison", "source"} == {"id", "kind", "question", "status", "result", "registration", "backtestId"}
         assert (ROOT / (row["registration"] or row["source"])).is_file() and ("source" in row) == (row["registration"] is None), row["id"]
         assert row["status"] in STATUSES and row["kind"] in {"edge", "engineering"}, row["id"]
         assert (row["registration"] is None) == (row["status"] == "preparing"), row["id"]
+        assert ("comparison" in row) == ("excess" in row), row["id"]  # an excess says what it was measured against
         if "excess" in row:  # the chart shows the numbers that the sentence states
             low, point, high = (row["excess"][name] for name in ("low", "point", "high"))
             said = row["result"].replace("−", "-")
@@ -57,6 +58,7 @@ def test_open_decisions_come_oldest_first_and_answers_newest_first(real) -> None
 
 def test_the_goal_and_what_is_not_registered_yet_are_written_down(real) -> None:
     goal = real["goal"]
+    assert goal["comparison"] in goal["text"]
     assert f"≥ {goal['excessPoints']} 个百分点，愿景 {goal['aspirationPoints']} 以上" in (ROOT / goal["source"]).read_text(encoding="utf-8")
     for row in real["questions"]:
         assert row["registration"] or row["id"] in (ROOT / row["source"]).read_text(encoding="utf-8"), row["id"]

@@ -12,10 +12,10 @@ vi.mock("../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel?: s
 const CLOCK = "在执行时钟修复之前生成，成交时点有误";
 const QUESTION = "每周选 50 只股票，能不能跑赢等权组合？";
 const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standingReasons: [CLOCK], annualReturn: 0.386 });
-const control = backtest("control", { name: "cycle32_e1/run1/r0", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
+const control = backtest("control", { name: "cycle32_e1/run1/r0", title: "可交易股票的等权组合", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
   name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1_ECON_C32", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
+  preregistration: { experiment: "E1", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -68,11 +68,13 @@ test("opens on a usable strategy: not a withdrawn run, not the equal-weight cont
 
 test("the verdict is told in the words of the register, which carry its limits", async () => {
   const limits = "通过，但有限制。每年多 4.52 个百分点，95% 区间 1.73 到 7.31。只做纸面跟踪。";
-  open([backtest("fund", { ...strategy, id: "fund", standing: "passed", standingReasons: ["达到预先登记的标准"], conclusion: limits, preregistration: { ...strategy.preregistration!, inconclusive: false, excess: { point: 4.52, low: 1.73, high: 7.31 } } })]);
+  open([backtest("fund", { ...strategy, id: "fund", standing: "passed", standingReasons: ["达到预先登记的标准"], conclusion: limits, preregistration: { ...strategy.preregistration!, experiment: "FUND", inconclusive: false, excess: { point: 4.52, low: 1.73, high: 7.31 } } })]);
   await list();
   const verdict = screen.getByRole("region", { name: "结论" });
   expect(verdict).toHaveTextContent(limits);
   expect(verdict).not.toHaveTextContent("达到预先登记的标准。"); // said once, with its limits
+  // Its comparison is not the one of the goal, so the goal is not drawn beside it.
+  expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
 });
 
 test("a withdrawn result shown on request carries its reason and struck-out figures", async () => {
@@ -131,7 +133,7 @@ test("the verdict leads: its words, the interval against 0 and the goal, and the
   expect(verdict.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(strip).getAllByRole("article")[0]).toHaveTextContent("比等权对照每年多（百分点）+2.26对照 14.54%，裁决以它为准");
   expect(within(strip).getAllByRole("article")[0]).toHaveAttribute("data-lead", "true");
-  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent(`要回答的问题${QUESTION}E1_ECON_C32 runtime/reports/e1/verdict.json`); // codes are for the audit
+  expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent(`要回答的问题${QUESTION}E1 runtime/reports/e1/verdict.json`); // codes are for the audit
   expect(screen.getByRole("region", { name: "口径" })).toHaveTextContent("参考基准，不用于裁决全部股票等权年化 12.00%。含当天买不到的股票");
 });
 

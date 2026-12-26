@@ -3,7 +3,7 @@ import { DownloadSimple, Flask } from "@phosphor-icons/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { downloadJson } from "../api/client";
-import { useRegister } from "../api/register";
+import { goalFor, useRegister } from "../api/register";
 import type { ApiResponse, BacktestSummary, EquityPoint } from "../api/types";
 import { EquityChart } from "../components/EquityChart";
 import { StateView } from "../components/StateView";
@@ -51,7 +51,7 @@ const columnsFor = (runs: BacktestSummary[]): Array<Column<BacktestSummary>> => 
 ];
 
 /** The question a run answers names it; a run nobody registered has only its folder. */
-const titleOf = (run: BacktestSummary): string => (run.isReference ? t("可交易股票的等权组合") : run.title ?? run.name);
+const titleOf = (run: BacktestSummary): string => run.title ?? run.name;
 
 const folderOf = (run: BacktestSummary): JSX.Element | null => (titleOf(run) === run.name ? null : <Path>{run.name}</Path>);
 
@@ -65,8 +65,9 @@ const MISSED_FIRST = Object.keys(RULE);
 
 /** The answer comes first: the verdict, how far the strategy came from its control, and which registered rules it missed. */
 function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
-  const goal = useRegister().data?.data.goal?.excessPoints ?? null;
+  const register = useRegister().data?.data;
   if (run.standing === "withdrawn") return null; // the notice above says all there is to conclude
+  const goal = goalFor(register, register?.questions?.find(({ id }) => id === run.preregistration?.experiment));
   const { label, tone } = judgement(run);
   const { excess, inconclusive, criteria = [] } = run.preregistration ?? {};
   return (
