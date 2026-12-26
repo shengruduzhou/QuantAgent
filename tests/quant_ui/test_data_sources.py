@@ -130,12 +130,22 @@ def test_a_check_of_every_year_names_the_years_that_failed_and_those_nobody_comp
     assert (whole["state"], whole["apart"]) == ("failed" if "FAIL" in verdicts.values() else "passed" if state == "passed" else "unmeasured", [])
 
 
+def test_a_source_names_the_years_that_any_of_its_partly_passed_checks_missed(shown) -> None:
+    titles, texts, never = ({**YEARS, "label": name, "at": [name, "*"]} for name in ("titles", "texts", "never"))
+    held = {**NAMED, "titles": {"2016": "FAIL", "2017": "PASS", "2018": "PASS", "2019": "PASS"}, "texts": {"2016": "PASS", "2017": "NOT COMPARED", "2018": "NOT COMPARED", "2019": "FAIL"},
+            "never": {"2016": None, "2017": None, "2018": None, "2019": None}}
+    source = shown({**TABLE, "data/x/checks.json": held}, checks=[titles, texts, never])
+    assert (source["by"], source["apart"]) == ("year", [{"state": "failed", "count": 2, "of": 4, "runs": [["2016", "2016"], ["2019", "2019"]]}, {"state": "unmeasured", "count": 2, "of": 4, "runs": [["2017", "2018"]]}])
+    assert [check["state"] for check in source["checks"]] == ["limited", "limited", "unmeasured"]  # the one that was never made counts there
+    assert (shown({}, checks=[never])["apart"], shown({}, checks=[CHECK])["by"]) == ([], None)
+
+
 def test_days_that_the_file_says_were_not_compared_count(shown) -> None:
     check = {"label": "停牌相同", "at": ["days", "*", "differ"], "passes": 0, "by": "day", "rest": ["not_compared"], "figure": "每天至少 {0:,} 只", "values": [["days", "*", "compared"]], "take": "min"}
     days = {"2026-12-24": {"differ": 0, "compared": 5583}, "2026-12-25": {"differ": 0, "compared": 5584}, "2026-12-23": {}}
     held = {**NAMED, "days": days, "not_compared": ["2026-12-21", "2026-12-22"]}
     found = shown({**TABLE, "data/x/checks.json": held}, checks=[check])["checks"][0]
-    assert (found["state"], found["parts"], found["apart"], found["figure"]) == ("limited", 5, [{"state": "unmeasured", "count": 3, "runs": [["2026-12-21", "2026-12-23"]]}], "每天至少 5,583 只")
+    assert (found["state"], found["parts"], found["apart"], found["figure"]) == ("limited", 5, [{"state": "unmeasured", "count": 3, "of": 5, "runs": [["2026-12-21", "2026-12-23"]]}], "每天至少 5,583 只")
     # Without the list nobody knows of how many days these are.
     held.pop("not_compared")
     assert shown({"data/x/checks.json": held}, checks=[check])["checks"][0]["state"] == "unmeasured"
@@ -376,7 +386,7 @@ def test_every_weekly_capture_counts_and_not_only_the_newest(shown) -> None:
         "每次存下的价格和成交都和收盘快照相符": ("limited", [("failed", [["2026-12-19", "2026-12-19"]])])})
     assert source["checks"][0]["figure"] == "最低的一天 97.0% 的股票相符"
     being_filled = shown({f"{root}/2026-12-19/checks.json": week(True, "2026-12-17"), f"{root}/2027-01-02/600519.csv.gz": ""}, **minutes)
-    assert (being_filled["result"], being_filled["checks"][0]["apart"]) == ("limited", [{"state": "unmeasured", "count": 1, "runs": [["2027-01-02", "2027-01-02"]]}])
+    assert (being_filled["result"], being_filled["checks"][0]["apart"]) == ("limited", [{"state": "unmeasured", "count": 1, "of": 3, "runs": [["2027-01-02", "2027-01-02"]]}])
     assert shown({f"{root}/2026-12-19/checks.json": week(False, "2026-12-17"), f"{root}/2026-12-26/checks.json": week(False, "2026-12-24")}, **minutes)["result"] == "failed"
 
 
@@ -512,6 +522,8 @@ def test_the_configuration_holds_words_and_no_figures() -> None:
             assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor", "compared"}, (name, check["label"])
             assert check.get("by", "day") in {"year", "day", "time"} and ("by" in check or not {"rest", "needs"} & set(check)), (name, check["label"])
             assert ("values" in check) == ("{0" in check.get("figure", "")) and ("take" in check) <= ("values" in check), (name, check["label"])
+        assert len({check["by"] for check in source["checks"] if "by" in check}) < 2, name  # years and days do not go into one list
+        for check in source["checks"]:
             if "minor" in check:  # a failure that is only a limit has a reason, and a bound beyond which it is more
                 assert check["minor"]["why"].endswith("。") and len({"least", "most"} & set(check["minor"])) == 1, (name, check["label"])
         if (hand := source.get("by_hand")) is not None:

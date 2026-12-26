@@ -74,7 +74,9 @@ class DataSourcesService:
         rows, stocks = [row["rows"] for row in tables], [row["stocks"] for row in tables]
         #: Of the largest table: the same rows can stand in several.
         size = None if None in rows else max(rows)
-        checks = [_check(check, read[check.get("file", source.get("check_file"))], size) for check in source["checks"]]
+        made = [(check, read[check.get("file", source.get("check_file"))]) for check in source["checks"]]
+        parts = [_parts(check, file) for check, file in made]
+        checks = [_check(check, file, its, size) for (check, file), its in zip(made, parts)]
         #: Why the table itself is not measured, whatever its checks say.
         problem = "missing" if not all(row["found"] for row in tables) else "unreadable" if not all(row["readable"] for row in tables) else None
         days = [day for row in tables for day in (row["dateStart"], row["dateEnd"]) if day]
@@ -88,6 +90,10 @@ class DataSourcesService:
             "dateEnd": max(days, default=None),
             "result": "unmeasured" if problem else _result(checks),
             "problem": problem or ("otherVersion" if any(file.other for file in read.values()) else None),
+            #: The years or days that a check, passed in others, did not pass or could not be made in. One that failed or is missing
+            #: as a whole has no year of its own: it counts among the checks.
+            "by": next((check["by"] for check in checks if check["by"]), None),
+            "apart": _apart([its for check, its in zip(checks, parts) if check["by"] and check["state"] == "limited"]),
             "checks": checks,
             #: Every file that a result was read from: a check may name another one than the check file of the source.
             "checksPaths": [self._shown(self._path(folders[-1], name)) for name in files],
@@ -340,15 +346,18 @@ def _in_full(record: Any, needs: dict[str, Any]) -> set[str]:
             if value is not None and (whole is None or value == whole[name]) and not (isinstance(value, list) and {*needs.get("without", ())} & {*value})}
 
 
-def _runs(parts: dict[str, str], state: str) -> list[list[str]]:
-    """The first and the last part of every unbroken run in this state, in the order of all of them."""
-    runs = (list(names) for its, names in groupby(sorted(parts), key=lambda name: parts[name] == state) if its)
-    return [[names[0], names[-1]] for names in runs]
+def _apart(made: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """The years or days in which one of these checks failed, and those in which one could not be made in full, as unbroken runs."""
+    every, found = sorted({name for parts in made for name in parts}), []
+    for state in ("failed", "unmeasured"):
+        names = {name for parts in made for name, its in parts.items() if its == state}
+        runs = [list(run) for its, run in groupby(every, key=names.__contains__) if its]
+        found.append({"state": state, "count": len(names), "of": len(every), "runs": [[run[0], run[-1]] for run in runs]})
+    return [row for row in found if row["count"]]
 
 
-def _check(check: dict[str, Any], read: _Checked, rows: int | None) -> dict[str, Any]:
-    """What one check found. Made year by year, day by day or part by part ("by") it can pass in some and not in others; any
-    other check passes as a whole or not at all. A comparison with another table reaches only the rows that both have ("compared")."""
+def _parts(check: dict[str, Any], read: _Checked) -> dict[str, str]:
+    """What a check found in every year, on every day or for every name of which its file has a result; without such parts it is one."""
     parts = {name: _state(value, check) for name, value in _each(read.held, check["at"])}
     if "rest" in check:  # the file lists the days it did not compare; where it does not, nobody knows of how many days this is
         rest = _at(read.held, check["rest"])
@@ -356,6 +365,12 @@ def _check(check: dict[str, Any], read: _Checked, rows: int | None) -> dict[str,
     if "needs" in check:  # what was found wrong in a part of a day is wrong; what was found right there is not the whole day
         full = _in_full(read.held, check["needs"])
         parts = {name: "unmeasured" if state == "passed" and name not in full else state for name, state in parts.items()}
+    return parts
+
+
+def _check(check: dict[str, Any], read: _Checked, parts: dict[str, str], rows: int | None) -> dict[str, Any]:
+    """What one check found. Made year by year, day by day or part by part ("by") it can pass in some and not in others; any
+    other check passes as a whole or not at all. A comparison with another table reaches only the rows that both have ("compared")."""
     found = set(parts.values())
     state = "limited" if "by" in check and "passed" in found and len(found) > 1 else next((worst for worst in ("failed", "unmeasured") if worst in found), "passed" if found else "unmeasured")
     values = [_numbers(read.held, place, check) for place in check.get("values", [])]
@@ -367,8 +382,7 @@ def _check(check: dict[str, Any], read: _Checked, rows: int | None) -> dict[str,
         "state": "limited" if state == "passed" and (in_part or not read.named) else state,
         "by": check.get("by"),
         "parts": len(parts),
-        #: The years, days or names with another result than "passed", as unbroken runs.
-        "apart": [{"state": other, "count": sum(its == other for its in parts.values()), "runs": _runs(parts, other)} for other in ("failed", "unmeasured") if "by" in check and other in found],
+        "apart": _apart([parts]) if "by" in check else [],
         "figure": check["figure"].format(*map(take, values), parts=len(parts)) if "figure" in check and None not in values and found - {"unmeasured"} else None,
         #: Not every row could be compared, or nobody knows of how many it was.
         "inPart": in_part,
