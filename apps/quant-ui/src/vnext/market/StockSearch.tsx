@@ -4,18 +4,21 @@ import { useApi } from "../../hooks/useApi";
 import { t } from "../../i18n";
 
 const MOST = 12;
+/** A code with its exchange. Anything shorter, 600519 or a name, is looked up. */
+export const FULL_CODE = /^\d{6}\.(SH|SZ|BJ)$/i;
+const unresolved = (symbol: string): string => (FULL_CODE.test(symbol) ? "" : symbol);
 
 /** Finds one stock by its code or its name. A full code is taken as it is, anything else is looked up; the only match is
  *  taken too when it is exactly what was asked for. */
 export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick: (symbol: string) => void; onType?: (text: string) => void }): JSX.Element {
   const [input, setInput] = useState(symbol);
-  const [term, setTerm] = useState("");
+  const [term, setTerm] = useState(unresolved(symbol)); // an address may hold what somebody would type
   const [shown, setShown] = useState(symbol);
   const [chosen, setChosen] = useState("");
   if (shown !== symbol) { // chosen elsewhere: a link, the back button
     setShown(symbol);
     setInput(symbol);
-    setTerm("");
+    setTerm(unresolved(symbol));
   }
   const matches = useApi<GlobalSearchResult>(["stock-search", term], term.length > 1 ? "/search" : null, { q: term, limit: MOST + 1 }, { staleTime: 60_000 });
   const found = (term && matches.data?.data?.groups?.find((group) => group.type === "stock")?.items) || [];
@@ -32,7 +35,7 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const value = input.trim();
-    if (/^\d{6}\.(SH|SZ|BJ)$/i.test(value)) open(value.toUpperCase());
+    if (FULL_CODE.test(value)) open(value.toUpperCase());
     else if (value) setTerm(value);
   };
   return (
@@ -46,7 +49,7 @@ export function StockSearch({ symbol, onPick, onType }: { symbol: string; onPick
         ? <div className="atlas-row" role="group" aria-label={t("匹配的股票")}>{found.slice(0, MOST).map((item) => <button type="button" className="atlas-action" key={item.id} onClick={() => open(item.id, item.label)}>{item.label}{item.delisted ? <small>{t("已退市")}</small> : null}</button>)}{found.length > MOST ? <small>{more}</small> : null}</div>
         : matches.error ? <p role="alert">{matches.error.message}</p>
         : matches.isFetching ? <p role="status">{t("正在搜索。")}</p>
-          : <p className="market-note" role="status"><span>{t("没有找到「{0}」。", term)}</span>{symbol ? <span>{t("下面显示的仍是 {0}。", symbol)}</span> : null}</p>}
+          : <p className="market-note" role="status"><span>{t("没有找到「{0}」。", term)}</span>{FULL_CODE.test(symbol) ? <span>{t("下面显示的仍是 {0}。", symbol)}</span> : null}</p>}
     </>
   );
 }
