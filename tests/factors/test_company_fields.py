@@ -348,6 +348,9 @@ def test_only_the_two_corrections_may_separate_the_table_from_the_one_before():
     for column, by in (("roe_q", 1.0001), ("roa_change_4q", np.nan), (C.AGE, 2.0)):
         other = new.assign(**{column: new[column].mask(new["trade_date"].eq("2017-05-15"), new[column] * by)})
         assert not G.gate_previous(other, before, mended, _mended(), {"earnings_yield_q"})["passed"]
+    assert not G.gate_previous(new, before, mended, _mended(), set())["passed"]                       # only the item that was named
+    elsewhere = new.assign(earnings_yield_q=new["earnings_yield_q"].mask(new["trade_date"].eq("2017-03-15")))
+    assert not G.gate_previous(elsewhere, before, mended, _mended(), {"earnings_yield_q"})["passed"]
     far = new.assign(roe_q=new["roe_q"].mask(new["symbol"].eq("000001.SZ") & new["report_period"].eq("2017-06-30"), 5.0))
     assert not G.gate_previous(far, before, mended, _mended(), {"earnings_yield_q"})["passed"]        # cents do not move an item that far
 
@@ -518,6 +521,10 @@ def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_pa
     command.args.reader, command.args.answers = ["one", "two"], [tmp_path / "one.csv", tmp_path / "two.csv"]
     for path in command.args.answers:
         sheet.assign(filing_value=sheet["our_value"]).to_csv(path, index=False)
+    command.args.answers.append(tmp_path / "one.csv")
+    with pytest.raises(SystemExit, match="two readers"):
+        script.cmd_daily_read(command.args)
+    command.args.answers.pop()
     script.cmd_daily_read(command.args)
     said = json.loads((command.out / "g5_reading.json").read_text())
     assert said["status"] == "PASS" and said["table_sha256"] == next(iter(manifest["content_hashes"].values()))

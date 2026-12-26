@@ -42,7 +42,7 @@ def test_a_rest_that_is_not_certain_is_left_alone_and_named(printed):
 
 
 @pytest.mark.parametrize("printed", ["701,436,038.82\n17\n657,622,401.17", "701,436,038.82 657,622,401.17", "701,436,038.8 657,622,401.17",
-                                     "701,436,038.8\n6.67% 657,622,401.17", "701,436,038.8\n657,622,401.17"])
+                                     "701,436,038.8\n6.67% 657,622,401.17", "701,436,038.8\n6% 657,622,401.17", "701,436,038\n.6 % 657,622,401.17", "701,436,038.8\n657,622,401.17"])
 def test_a_whole_figure_stays_as_it_is(printed):
     now, found = _found(printed)
     assert now is not None and found == {}
@@ -51,6 +51,11 @@ def test_a_whole_figure_stays_as_it_is(printed):
 def test_digits_before_the_dot_are_never_changed():
     for printed in ("701,436\n,038.82 657,622,401.17", "701,436,\n038.82 657,622,401.17", "7\n01,436,038.82 657,622,401.17"):
         assert "equity_parent" not in _found(printed)[1]
+
+
+def test_only_the_three_figures_of_the_items_are_read_again():
+    text = REPORT.format(equity="701,436,038.82 657,622,401.17").replace("1,404,317,321.55", "1,404,317,321.\n55").replace("2,701,436,038.82", "2,701,436,038.\n82")
+    assert set(completed(text, "annual")) == {"total_assets"}
 
 
 def test_a_document_without_a_table_gives_nothing():
