@@ -1188,16 +1188,27 @@ def test_the_estimate_names_a_newer_price_and_does_not_use_it(client, world):
     assert (ask()["last"], ask()["newer"]) == ({"close": 10.4, "date": MON}, None)
 
 
-def test_the_day_of_the_result_is_the_session_after_the_order_or_unknown(world, service):
+def test_a_waiting_order_names_the_day_of_its_result_until_it_is_worked_off(world, service):
     service.submit(order("k"))
     assert (service.account()["progress"]["nextSession"], service.account()["progress"]["resultOn"]) == (MON, TUE)
-    assert (last(service)["session"], last(service)["resultOn"]) == (MON, TUE)
-    days = pd.bdate_range("2026-12-21", MON)
-    pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(world.pit / "trading_calendar.parquet")  # ends with the session of the order
-    assert (service.account()["progress"]["nextSession"], service.account()["progress"]["resultOn"], last(service)["resultOn"]) == (MON, None, None)
+    assert (last(service)["session"], last(service)["sessionOver"], last(service)["resultOn"]) == (MON, False, TUE)
+    world.clock = f"{MON} 15:01"
+    assert (last(service)["cancellable"], last(service)["sessionOver"], last(service)["resultOn"]) == (False, True, TUE)  # still waits for it
+    world.clock = f"{TUE} 12:30"
     world.day(MON, {A: 10.0})
     service.advance()
     assert (last(service)["state"], last(service)["resultOn"]) == ("filled", None)  # nothing left to wait for
+
+
+def test_an_order_for_the_last_day_of_the_year_has_its_result_on_new_years_day(world, service):
+    """No session, and the price update runs all the same; the next session is 2027-01-04."""
+    for day in (MON, TUE, WED):
+        world.day(day, {A: 10.0})
+    world.tables(made=WED)
+    world.clock = f"{WED} 20:00"
+    service.submit(order("k", tradeDate="2026-12-31"))
+    progress = service.account()["progress"]
+    assert (progress["nextSession"], progress["resultOn"], last(service)["resultOn"]) == ("2026-12-31", "2027-01-01", "2027-01-01")
 
 
 @pytest.mark.parametrize("inside", [True, False])

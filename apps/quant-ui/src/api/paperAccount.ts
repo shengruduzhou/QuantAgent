@@ -157,7 +157,7 @@ export interface PaperCostRates { slippage: number; commission: number; leastCom
 export interface PaperProgress {
   /** The session an order entered now is for. */
   nextSession: string | null;
-  /** The session after it: around its noon the prices come in and the order is worked off. Null where the calendar does not say. */
+  /** The weekday after it: around its noon the prices come in and the order is worked off, on a holiday too. Null without a session. */
   resultOn: string | null;
   calendarError: string | null;
   panelSession: string | null;
@@ -231,7 +231,7 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
-  /** The session around whose noon a waiting order is worked off; null where the calendar does not say. */
+  /** The day around whose noon a waiting order is worked off; null once it waits no more. */
   resultOn: string | null;
   /** What would refuse a waiting order at the last close, without the other waiting ones; null while nobody can tell. */
   expected: PaperReason[] | null;

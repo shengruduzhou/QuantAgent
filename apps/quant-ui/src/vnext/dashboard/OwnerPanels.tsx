@@ -3,7 +3,7 @@ import { useRegister, type Decision } from "../../api/register";
 import { useApi } from "../../hooks/useApi";
 import { firstReadLine, recordState, whyNotCounted, type GovernanceStatus } from "../governance/blindTest";
 import { t } from "../../i18n";
-import { beijingTime, chinaTime } from "../../utils/format";
+import { beijingTime, chinaToday } from "../../utils/format";
 import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
 
@@ -33,7 +33,7 @@ function Choices({ item: { question, choices = [], silence } }: { item: Decision
 
 /** The day by which an answer is needed, or that it has passed. */
 export function answerBy(day: string): { words: string; tone: "warning" | "danger" } {
-  return (chinaTime(Date.now()) ?? "").slice(0, 10) > day ? { words: t("期限 {0} 已过", day), tone: "danger" } : { words: t("最迟 {0} 答复", day), tone: "warning" };
+  return chinaToday() > day ? { words: t("期限 {0} 已过", day), tone: "danger" } : { words: t("最迟 {0} 答复", day), tone: "warning" };
 }
 
 /** Questions only the owner can answer. The page shows them; an answer counts only in the conversation. */

@@ -71,13 +71,6 @@ describe("the account", () => {
     expect(within(limits).getByRole("row", { name: /单笔金额 .*逐笔检查 200,000 元 —/ })).toBeInTheDocument();
   });
 
-  test("a result has no day where the calendar does not know the next one", async () => {
-    const { progress } = paperAccount();
-    open(paperAccount({ progress: { ...progress, resultOn: null } }));
-    await screen.findByText("纸面熔断：未触发");
-    expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。");
-  });
-
   test("an account that cannot go on says which day and which stocks stop it, and what to run", async () => {
     const { progress } = paperAccount();
     open(paperAccount({ progress: { ...progress, blocked: { session: "2026-10-09", symbols: ["000001.SZ", "600519.SH"], unread: ["000001.SZ"] }, delistingNoticesError: "no such file", workerError: "OSError: disk full", calendarError: "交易日历不可读：OSError", nextSession: null } }));
@@ -523,18 +516,29 @@ describe("an order", () => {
 
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
     const against = { ...WAITING, idempotencyKey: "c", expected: [{ code: "cash_available", text: "现金不够" }] };
-    const over = { ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30" };
-    open(paperAccount(), NEVER_RUN, [against, { ...over, resultOn: "2099-10-09" }, { ...over, idempotencyKey: "f", resultOn: null }, { ...over, idempotencyKey: "g", resultOn: "2026-10-09" }, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null, resultOn: null }]);
-    const [, refused, dated, undated, late, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
+    open(paperAccount(), NEVER_RUN, [against, { ...WAITING, idempotencyKey: "d", cancellable: false }, { ...WAITING, idempotencyKey: "e", expected: null }]);
+    const [, refused, auction, unknown] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     expect(refused).toHaveTextContent("按最近的收盘价会被拒绝：现金不够。");
     expect(unknown).toHaveTextContent("要用的数据现在读不出来，不知道会不会被拒绝。");
     expect(refused).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。");
-    expect(unknown).not.toHaveTextContent("结果在");
-    expect(dated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般在 2099-10-09 中午（北京时间 12 点，日本时间 13 点左右）。");
-    expect(late).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。本该在 2026-10-09 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。"); // a day that has passed is no promise
-    expect(undated).toHaveTextContent("等待入账2026-09-30 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。");
-    expect(auction).toHaveTextContent("收盘集合竞价已经开始，不能再撤回。");
-    expect([refused, dated, undated, late, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 0, 0, 0, 1]);
+    expect(auction).toHaveTextContent("收盘集合竞价已经开始，不能再撤回。结果在 2026-10-12 中午前后（北京时间）能看到。");
+    expect([refused, auction, unknown].map((row) => within(row).queryAllByRole("button").length)).toEqual([1, 0, 1]);
+  });
+
+  test.each([
+    ["2026-09-30T15:01:00+08:00", "当天行情到达后入账，一般在 2026-10-01 中午（北京时间 12 点，日本时间 13 点左右）。"],
+    ["2026-10-01T23:59:00+08:00", "当天行情到达后入账，一般在 2026-10-01 中午（北京时间 12 点，日本时间 13 点左右）。"], // still the day itself
+    ["2026-10-02T00:01:00+08:00", "本该在 2026-10-01 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。"], // a day that has passed is no promise
+  ])("an order whose session is over says when it is booked, and is late only from the day after on: %s", async (now, text) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+    try {
+      open(paperAccount(), NEVER_RUN, [{ ...WAITING, cancellable: false, sessionOver: true, session: "2026-09-30", resultOn: "2026-10-01" }]);
+      const row = await screen.findByRole("row", { name: /等待入账/ });
+      expect(row).toHaveTextContent(`等待入账2026-09-30 已收盘，不能再撤回。${text}`);
+      expect(within(row).queryByRole("button")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("the finished orders come twenty at a time", async () => {

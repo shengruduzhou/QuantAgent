@@ -5,7 +5,7 @@ import { INCONCLUSIVE, STANDING } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
 import { Path } from "../workbench/parts";
 import { t } from "../../i18n";
-import { chinaTime } from "../../utils/format";
+import { chinaToday } from "../../utils/format";
 
 export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
   preparing: { label: t("准备中"), tone: "neutral" },
@@ -19,7 +19,7 @@ export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
 };
 
 /** When a verdict is expected, or that the day has passed without one. */
-export const expectedBy = (day: string): string => ((chinaTime(Date.now()) ?? "").slice(0, 10) > day ? t("原定 {0} 有结论，还没有", day) : t("预计 {0} 有结论", day));
+export const expectedBy = (day: string): string => (chinaToday() > day ? t("原定 {0} 有结论，还没有", day) : t("预计 {0} 有结论", day));
 
 /** What holds a result back, one by one. */
 export function Limits({ limits }: { limits: string[] | undefined }): JSX.Element | null {

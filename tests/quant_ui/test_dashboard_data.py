@@ -324,7 +324,7 @@ def test_the_tracked_stocks_say_what_they_lack(client, runtime):
     _listed(runtime, ("A.SZ", "甲", "listed", "SZ_Main", "2001-01-01"), ("B.SZ", "乙", "listed", "ChiNext", "2020-09-25"), ("C.SH", "丙", "listed", "SH_Main", None),
             ("D.SH", "丁", "listed", "STAR", "2019-07-22"), ("E.SZ", "戊", "listed", "ChiNext", "2023-03-01"))
     assert client.get("/api/market/day").json()["data"]["tracked"] == {
-        "date": "2026-12-21", "sessionsBehind": None, "stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
+        "date": "2026-12-21", "sessionsBehind": None, "pricesOn": "2026-12-22", "stocks": 3, "without": ["科创板", "2020-09-25 以后上市的股票"]}
     english = client.get("/api/market/day", headers={"Accept-Language": "en"}).json()["data"]["tracked"]["without"]
     assert english == ["STAR", "stocks listed after 2020-09-25"]
 
@@ -375,6 +375,15 @@ FRIDAY = datetime(2026, 12, 25, 18, 0, tzinfo=BEIJING)
 def test_what_it_wrote_decides_whether_a_job_ran(runtime, now, ran, state, following):
     row = _row(runtime, now, ran=ran)
     assert (row["state"], row["nextRunAt"], row["at"]) == (state, following, "17:30")
+
+
+@pytest.mark.parametrize(("session", "day"), [
+    ("2026-12-24", "2026-12-25"), ("2026-12-25", "2026-12-28"),  # over a weekend
+    ("2026-09-30", "2026-10-01"),  # a holiday, and the price update ran
+    ("2026-12-31", "2027-01-01"),
+])
+def test_the_prices_of_a_session_come_on_the_next_weekday_holiday_or_not(session, day):
+    assert schedule.prices_on(session) == day
 
 
 def test_the_schedule_is_the_one_in_the_manual_and_a_dead_job_waits_for_the_owner(runtime):

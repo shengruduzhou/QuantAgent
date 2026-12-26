@@ -5,7 +5,7 @@ import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type Sto
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { gap, t } from "../../i18n";
-import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
+import { chinaToday, formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { useOpened } from "../workbench/bring";
 import { DataTable } from "../workbench/DataTable";
@@ -125,10 +125,11 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
 }
 
 /** How far the tracked stocks reach. They are a session behind every evening; more than that is no habit but a fault. */
-function behindBy({ date, sessionsBehind }: MarketDay["tracked"], newest: string): string {
-  if (sessionsBehind === 1) return t("到 {0}。{1} 的行情在下一个工作日中午补进来。", date, newest);
-  return sessionsBehind === null ? t("到 {0}。本机的交易日历不含 {1}，不知道缺几个交易日。", date, newest)
-    : t("到 {0}，缺最近 {1} 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。", date, sessionsBehind);
+function behindBy({ date, sessionsBehind, pricesOn }: MarketDay["tracked"], newest: string): string {
+  if (sessionsBehind === null) return t("到 {0}。本机的交易日历不含 {1}，不知道缺几个交易日。", date, newest);
+  if (sessionsBehind > 1) return t("到 {0}，缺最近 {1} 个交易日。平时只缺最近一个；原因见每日流水线。", date, sessionsBehind);
+  return chinaToday() > pricesOn ? t("到 {0}。{1} 的行情本该在 {2} 中午补进来，还没有；原因见每日流水线。", date, newest, pricesOn)
+    : t("到 {0}。{1} 的行情在 {2} 中午补进来。", date, newest, pricesOn);
 }
 
 /** What the market did on its newest session: the whole market where that has a closing snapshot, else the stocks tracked here;

@@ -6,7 +6,7 @@ import { usePaperAccount } from "../../hooks/usePaperAccount";
 import type { HealthFinding, PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
-import { chinaTime } from "../../utils/format";
+import { chinaTime, chinaToday } from "../../utils/format";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { evidenceDue, evidenceLine } from "../paper/accountState";
@@ -33,9 +33,8 @@ function runLine({ outage, latestRun }: PipelineHealth): string {
 function NextRuns(): JSX.Element | null {
   const jobs = useSchedule().data?.data;
   const names: Record<string, string> = { price_update: t("行情补数"), blind_test: t("打分记账") };
-  const today = chinaTime(new Date().toISOString())?.slice(0, 10);
   const runs = (jobs ?? []).filter((job) => names[job.id]).sort((a, b) => a.nextRunAt.localeCompare(b.nextRunAt))
-    .map((job) => `${job.nextRunAt.startsWith(today ?? "-") ? t("今天") : job.nextRunAt.slice(5, 10)} ${job.nextRunAt.slice(11, 16)} ${names[job.id]}`);
+    .map((job) => `${job.nextRunAt.startsWith(chinaToday()) ? t("今天") : job.nextRunAt.slice(5, 10)} ${job.nextRunAt.slice(11, 16)} ${names[job.id]}`);
   return runs.length ? <small>{t("接下来自动运行：{0}（北京时间）。", runs.join(t("，")))}</small> : null;
 }
 

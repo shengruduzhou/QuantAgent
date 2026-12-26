@@ -41,7 +41,7 @@ const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
   industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
-  tracked: { date: "2026-12-21", sessionsBehind: 0, stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
+  tracked: { date: "2026-12-21", sessionsBehind: 0, pricesOn: "2026-12-22", stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
 };
 const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
 
@@ -72,11 +72,12 @@ test("the headline is the whole market's where the day has a snapshot, and each 
 });
 
 test.each([
-  [1, "到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。"],
-  [3, "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。"], // no promise for the next noon
-  [null, "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
-])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind", async (sessionsBehind, said) => {
-  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
+  [1, "2099-12-23", "到 2026-12-21。2026-12-22 的行情在 2099-12-23 中午补进来。"],
+  [1, "2026-12-23", "到 2026-12-21。2026-12-22 的行情本该在 2026-12-23 中午补进来，还没有；原因见每日流水线。"], // a day that has passed is no promise
+  [3, "2099-12-23", "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个；原因见每日流水线。"], // nor is there one for a habit that broke
+  [null, "2099-12-23", "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
+])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind, due %s", async (sessionsBehind, pricesOn, said) => {
+  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind, pricesOn }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
   const panel = await screen.findByRole("region", { name: "市场" });
   await waitFor(() => expect(within(panel).getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("市场2026-12-22"));
   expect(within(panel).getByText(said)).toBeInTheDocument();
