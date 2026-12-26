@@ -57,6 +57,7 @@ export function HelpCenterPage(): JSX.Element {
           <div><dt><StandingChip result={{ standing: "failed", preregistration: { inconclusive: true } }} /></dt><dd>{t("没有达到标准，而且 95% 区间包含 0：数据说不清有没有优势，不等于证明了没有。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "unverified" }} /></dt><dd>{t("没有做过预先登记的检验，不能当作有效。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "control" }} /></dt><dd>{t("实验里用来比较的组合，不是策略，所以没有结论。")}</dd></div>
+          <div><dt><StandingChip result={{ standing: "effective" }} /></dt><dd>{t("扣除成本后的优势大于零，但没有达到预先登记的全部标准，所以还不能进入下一关。")}</dd></div>
           <div><dt><StandingChip result={{ standing: "passed" }} /></dt><dd>{t("达到预先登记的标准。上线前仍需人工复核。")}</dd></div>
           <div><dt>{t("未知、未测量")}</dt><dd>{t("没有证据。不等于零，也不等于正常。")}</dd></div>
         </dl>

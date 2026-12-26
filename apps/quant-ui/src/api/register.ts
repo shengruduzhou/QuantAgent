@@ -14,7 +14,7 @@ export interface Decision {
   source: string;
 }
 
-export type QuestionStatus = "preparing" | "registered" | "running" | "passed" | "failed" | "inconclusive" | "blocked";
+export type QuestionStatus = "preparing" | "registered" | "running" | "passed" | "effective" | "failed" | "inconclusive" | "blocked";
 
 export interface ResearchQuestion {
   id: string;

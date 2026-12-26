@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useRegister, type QuestionStatus } from "../../api/register";
 import type { Tone } from "../operations/labels";
-import { INCONCLUSIVE } from "../research/standing";
+import { INCONCLUSIVE, STANDING } from "../research/standing";
 import { DataTable } from "../workbench/DataTable";
 import { Path } from "../workbench/parts";
 import { t } from "../../i18n";
@@ -11,6 +11,7 @@ export const QUESTION: Record<QuestionStatus, { label: string; tone: Tone }> = {
   registered: { label: t("已登记，未运行"), tone: "neutral" },
   running: { label: t("进行中"), tone: "neutral" },
   passed: { label: t("通过"), tone: "success" },
+  effective: { label: STANDING.effective.label, tone: "warning" },
   failed: { label: t("未通过"), tone: "danger" },
   inconclusive: INCONCLUSIVE,
   blocked: { label: t("没有跑成"), tone: "warning" },
