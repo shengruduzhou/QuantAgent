@@ -14,7 +14,7 @@ from quantagent.factors.fields import PANELS
 
 FOLDER = "u0/fundamentals/daily_v4"              # under runtime/data
 SHA256 = "7eb56bed2d42a5f0819aa31eacc6e6712e640673ef2b9e883037fb97bb1ff507"      # of company_fields.parquet
-SHEET_SHA256 = "f1d36f351b0c6c6437989c4cb52fb82253b7c258366b62daf0a78ab26b635a2b"      # of reading/sheet.csv, the readings that two people compared with the filings
+SHEET_SHA256 = "f1d36f351b0c6c6437989c4cb52fb82253b7c258366b62daf0a78ab26b635a2b"      # of reading/sheet.csv, the readings that two language models compared with the filings, each on its own
 READING_SHA256 = "8697b3b565a71606a45e58a114d36c95662add90b5ef8ed731341c358b3c54d9"      # of g5_reading.json, the record of that comparison
 
 

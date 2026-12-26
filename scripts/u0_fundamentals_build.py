@@ -866,7 +866,7 @@ def cmd_daily(args) -> None:
                                              set(pd.read_csv(paths["read"], dtype=str)["row_id"]))
     result = {"gates": gates, "cells_from_before_their_publication": early, "changes_against_daily_v1": against_v1, "rests_of_figures": rests["how"].value_counts().to_dict(),
               "G5": {"status": "PARTLY READ", "sheet": f"{len(sheet)} of {candidates} distant readings, seeds {checks.SHEET_SEEDS}",
-                     "passes_with": "g5_reading.json (command daily-read), by two people who did not build the table"},
+                     "passes_with": "g5_reading.json (command daily-read), by two readers who did not build the table"},
               "described": checks.described(table, more["readings"])}
     result = json.loads(json.dumps(result, default=lambda x: x.item()))
     print(json.dumps({k: v for k, v in result.items() if k != "described"}, indent=1))

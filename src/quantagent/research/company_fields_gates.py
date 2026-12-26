@@ -262,7 +262,7 @@ def reading_sheet(readings: pd.DataFrame, income: pd.DataFrame, balance: pd.Data
 
 
 def gate_readings(sheet: pd.DataFrame, answers: Mapping[str, pd.DataFrame], builder: str) -> dict:
-    """G5: two people who did not build the table read every row of the sheet in the filings, without each other's answers.
+    """G5: two readers who did not build the table read every row of the sheet in the filings, without each other's answers.
     They must agree with each other, and each with the table, within ``TOLERANCE``."""
     names = [name.strip() for name in answers]
     if len(set(names)) != 2 or "" in names or builder.strip() in names:
