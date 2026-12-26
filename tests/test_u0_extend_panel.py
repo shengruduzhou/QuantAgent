@@ -872,3 +872,131 @@ def test_the_share_count_in_force_on_the_day_is_used():
     undated = rows.assign(trade_date=rows["trade_date"].where(rows["trade_date"].ne("2021-05-31")))
     assert check_volume(undated, history).tolist()[0] == "UNCHECKED"
     assert set(check_volume(rows.assign(trade_date=pd.NaT), history)) == {"UNCHECKED"}
+
+
+# -- the execution panel -------------------------------------------------------------------------------
+NAMES = ["000655.SZ", "688244.SH", "920792.BJ"]
+
+
+def _st(symbol, start, end, state=False):
+    return {"symbol": symbol, "start_date": pd.Timestamp(start), "end_date": pd.Timestamp(end), "is_st": state, "evidence_id": "t"}
+
+
+@pytest.fixture
+def evidence(lake, monkeypatch):
+    """The dated tables of the command, for the three names of the fixture; 000655.SZ goes ex-dividend on 07-28."""
+    import hashlib
+
+    import u0_eod_snapshot as eod_script
+
+    monkeypatch.setattr(eod_script, "U0", lake.U0)
+    stage(lake)
+    assemble(lake, monkeypatch)
+    u0 = lake.U0
+    for folder in ("pit_2026-08-30", "second_source/st35", "pit/_st_announcements"):
+        (u0 / folder).mkdir(parents=True)
+    pd.DataFrame({"symbol": NAMES, "code": [s[:6] for s in NAMES], "security_type": "A_share", "status": "listed",
+                  "board": ["MAIN", "STAR", "BSE"], "listing_date": pd.Timestamp("2010-01-04"), "delisting_date": pd.NaT}).to_parquet(
+        u0 / "security_master.parquet")
+    pd.DataFrame({"symbol": NAMES, "code": [s[:6] for s in NAMES], "instrument_type": "stock", "listing_date": pd.Timestamp("2010-01-04")}
+                 ).to_parquet(u0 / "pit/_st_forward/instrument_snapshots/instruments_20260729T050000.parquet")
+    certified = pd.DataFrame({"symbol": NAMES, "effective_date": pd.Timestamp("2020-01-02"), "hfq_factor": [2.0, 1.0, 1.0],
+                              "retrieved_at": "2026-07-26T12:00:00+00:00"})
+    certified.to_parquet(u0 / "pit/adjust_factors.parquet")
+    step = pd.DataFrame({"symbol": ["000655.SZ"], "effective_date": pd.Timestamp("2026-07-28"), "hfq_factor": [2.02]})
+    pd.concat([certified, step]).assign(retrieved_at="2026-08-30T00:00:00+00:00").to_parquet(u0 / "pit_2026-08-30/adjust_factors.parquet")
+    actions = pd.DataFrame({"symbol": ["000655.SZ"], "ex_date": pd.Timestamp("2026-07-28"), "cash_dividend_per_share": [0.0],
+                            "stock_dividend_ratio": [0.0], "rights_ratio": [0.0]})
+    actions.iloc[:0].to_parquet(u0 / "pit/corporate_actions.parquet")
+    actions.to_parquet(u0 / "pit_2026-08-30/corporate_actions.parquet")
+    shanghai = u0 / "second_source/st35/st_evidence_sse.parquet"
+    pd.DataFrame([_st("688244.SH", "2016-01-04", "2026-07-26")]).to_parquet(shanghai)
+    shanghai.with_name("st_evidence_sse.manifest.json").write_text(json.dumps(
+        {"accepted": True, "sha256": hashlib.sha256(shanghai.read_bytes()).hexdigest()}))
+    pd.DataFrame([_st("000655.SZ", "2016-01-04", "2026-07-29"), _st("688244.SH", "2026-07-27", "2026-07-29"),
+                  _st("920792.BJ", "2026-07-27", "2026-07-28")]).to_parquet(u0 / "pit/st_pit_evidence.parquet")
+    pd.DataFrame({"symbol": ["X"], "trade_date": [pd.NaT], "amount": [1.0], "source": "x"}).iloc[:0].to_parquet(
+        u0 / "second_source/measured_turnover.parquet")
+    pd.DataFrame({"symbol": [], "ex_date": []}).to_csv(u0 / "second_source/factor_errata.csv", index=False)
+    pd.DataFrame({"code": ["000001"], "change_date": pd.Timestamp("2012-08-02"), "name_before": "a", "name_after": "b"}).to_parquet(
+        u0 / "pit/_st_announcements/szse_name_history_20260829.parquet")
+    pd.DataFrame({"symbol": ["600001.SH"], "event": "DELIST_PERIOD", "announcement_date": pd.Timestamp("2020-01-02"), "title": "t",
+                  "effective_date": pd.Timestamp("2020-01-03"), "announcement_id": "1"}).to_parquet(u0 / "pit/_st_announcements/events.parquet")
+    _halt_table(u0 / "pit/suspension_exchange", [])
+    (u0 / "pit/suspension_exchange/suspension_manifest.json").write_text("{}")
+    for folder in ("pit", "pit/suspension_fresh"):
+        (u0 / folder).mkdir(exist_ok=True)
+        pd.read_parquet(u0 / "pit/suspension_exchange/suspension_intervals.parquet").to_parquet(u0 / folder / "suspension_intervals.parquet")
+    _delist(lake, [("600001.SH", "2020-02-03")])
+    return lake
+
+
+def execution(module, monkeypatch, *extra):
+    monkeypatch.setattr(sys, "argv", ["u0_extend_panel.py", "execution", *map(str, extra)])
+    return module.main()
+
+
+def test_the_execution_panel_continues_the_certified_one_from_dated_evidence(evidence, monkeypatch):
+    assert execution(evidence, monkeypatch) == 4
+    folder = evidence.U0 / f"panel/extended/{THROUGH}/execution_v1"
+    panel, manifest = pd.read_parquet(folder / evidence.EXECUTION_FILE), json.loads((folder / "execution_panel_manifest.json").read_text())
+    rows = panel.set_index(["symbol", "trade_date"])
+    assert panel.groupby("symbol")["trade_date"].agg(["min", "max", "size"]).drop_duplicates().values.tolist() == [
+        [pd.Timestamp("2026-07-24"), pd.Timestamp(THROUGH), 4]]
+    before = rows.loc[("000655.SZ", "2026-07-27"), "close"]
+    ex_day = rows.loc[("000655.SZ", "2026-07-28")]                                # the record names no amount: the factor's step counts
+    assert ex_day["ca_cash_per_share"] == pytest.approx(before - before / 1.01) and ex_day["ca_basis"] == "factor_value_equivalent"
+    # Nobody has read Beijing's ST state of 07-29, nor had a source for 07-24: such rows may be sold, never bought.
+    assert rows.loc["920792.BJ", "buy_excluded"].tolist() == [True, False, False, True]
+    assert not rows.loc["000655.SZ", "buy_excluded"].any() and not rows.loc["688244.SH", "buy_excluded"].any()
+    assert manifest["status"] == "INCOMPLETE" and set(manifest["missing"]) <= {"st_unknown", "limit_undecided"}
+    assert manifest["missing"]["st_unknown"]["by_name"] == {"920792.BJ": ["2026-07-24", THROUGH, 2]}
+    assert manifest["inputs"]["adjust_factors"]["path"] == "pit_2026-08-30/adjust_factors.parquet"
+    # Certified 688244.SH and 920792.BJ came from another run of the same vendor; the evaluator reads the seams beside the panel.
+    from quantagent.data.ashare.execution_panel import verify_execution_panel
+    verify_execution_panel(panel, source_boundaries=pd.read_parquet(folder / "source_boundaries.parquet"))
+
+
+def test_each_build_is_a_new_version_and_the_same_inputs_give_the_same_bytes(evidence, monkeypatch, tmp_path):
+    folder = evidence.U0 / f"panel/extended/{THROUGH}"
+    execution(evidence, monkeypatch)
+    first = {p.name: p.read_bytes() for p in (folder / "execution_v1").iterdir()}
+    execution(evidence, monkeypatch)
+    assert first == {p.name: p.read_bytes() for p in (folder / "execution_v1").iterdir()}
+    assert (folder / "execution_v2" / evidence.EXECUTION_FILE).read_bytes() == first[evidence.EXECUTION_FILE]
+    with pytest.raises(SystemExit, match="immutable"):
+        execution(evidence, monkeypatch, "--out", folder / "execution_v1")
+    with pytest.raises(SystemExit, match="say with --out"):
+        execution(evidence, monkeypatch, "--through", "2026-07-28")
+    execution(evidence, monkeypatch, "--through", "2026-07-28", "--out", tmp_path / "cut")
+    cut, full = (pd.read_parquet(p / evidence.EXECUTION_FILE) for p in (tmp_path / "cut", folder / "execution_v2"))
+    pd.testing.assert_frame_equal(cut, full[full["trade_date"] <= "2026-07-28"].reset_index(drop=True))
+
+
+def test_an_input_that_changes_during_the_build_is_refused(evidence, monkeypatch):
+    real = evidence.execution_inputs
+
+    def meanwhile(source, *rest):
+        out = real(source, *rest)
+        source["st_evidence"].write_bytes(source["st_evidence"].read_bytes() + b"x")
+        return out
+
+    monkeypatch.setattr(evidence, "execution_inputs", meanwhile)
+    with pytest.raises(SystemExit, match="st_evidence.*changed"):
+        execution(evidence, monkeypatch)
+    assert not list((evidence.U0 / f"panel/extended/{THROUGH}").glob("*execution*"))
+
+
+def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
+    import baseline_protocol
+    from quantagent.backtest.quarantine import QuarantineViolation, check_window
+
+    execution(evidence, monkeypatch)
+    path = evidence.U0 / f"panel/extended/{THROUGH}/execution_v1/{evidence.EXECUTION_FILE}"
+    start, end = json.loads(path.with_name("execution_panel_manifest.json").read_text())["window"]
+    assert check_window(start, end).start == pd.Timestamp("2026-05-19")
+    with pytest.raises(QuarantineViolation):
+        baseline_protocol.evaluate(str(path), top_k=10, start=start, end=end, slippage_bps=8.0, variants=["C_flags_eligible_delay1"])
+    readers = {p.relative_to(REPO).as_posix() for root in ("src", "scripts", "services", "apps") for p in (REPO / root).rglob("*.py")
+               if "forward_holdout_execution" in p.read_text(encoding="utf-8")}
+    assert readers == {"scripts/u0_extend_panel.py"}                                # the writer; a reader needs a registration and a line here

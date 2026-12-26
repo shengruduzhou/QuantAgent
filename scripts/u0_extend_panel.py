@@ -10,6 +10,10 @@ open session of every name has a bar, a dated halt or a dated delisting, and no
 forward row has more volume than the company has shares. The file is
 named ``forward_holdout_bars_raw.parquet`` because its last dates lie in the frozen
 FRESH window: nothing that selects factors or models reads that name.
+``execution`` turns the newest assembled bars into the execution panel a simulator needs
+(dividends, adjustment steps, halts, price limits, ST, delistings), with the functions of
+the certified panel, in a new folder ``panel/extended/<through>/execution_v<n>/``. It takes
+the newest dated evidence by itself, fetches nothing and computes no return.
 
 Fetch properties:
 
@@ -24,6 +28,7 @@ Fetch properties:
 Usage:
   AI_quant_venv/bin/python3 scripts/u0_extend_panel.py fetch --allow-network --through 2026-12-22
   AI_quant_venv/bin/python3 scripts/u0_extend_panel.py assemble --through 2026-12-22
+  AI_quant_venv/bin/python3 scripts/u0_extend_panel.py execution
 
 Exit codes: 0 done; 2 network not allowed; 4 assembled but INCOMPLETE; 73 another
 worker holds the quota; 75 names left to fetch.
@@ -79,9 +84,12 @@ FIRST_NEW_SESSION = CERTIFIED_LAST
 FORWARD_START = pd.Timestamp("2026-05-19")   # frozen FRESH window
 OVERLAP_START = pd.Timestamp("2026-07-20")   # five certified sessions re-fetched on purpose
 PANEL_FILE = "forward_holdout_bars_raw.parquet"
+EXECUTION_FILE = "forward_holdout_execution.parquet"
 #: Daily volume includes after-hours trades until 15:30, and the final quotes measured
 #: on 2026-12-22 were stamped 16:14-16:15; the certified panel's 15:00 is too early.
 AVAILABLE_AT_CST = "16:30:00"
+#: Halt evidence, strongest source first.
+HALT_SOURCES = ("pit/suspension_exchange", "pit", "pit/suspension_fresh")
 CORRECTIONS_FILE = "corrections.csv"          # panel/extended/: decided by hand, applied and proven here
 QUALITY_CORRECTED = "CORRECTED"
 ORDER_SEED = 20261222
@@ -584,7 +592,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
 
     window = sessions[(sessions >= FIRST_NEW_SESSION) & (sessions <= end)]
     intervals, covered = load_suspension_evidence(
-        [U0 / "pit/suspension_exchange", U0 / "pit", U0 / "pit/suspension_fresh"])
+        [U0 / folder for folder in HALT_SOURCES])
     delistings = _delistings()
     if good["trade_date"].max() != window[-1]:
         raise SystemExit(f"no bar at all on the last session {window[-1].date()}")
@@ -669,6 +677,226 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     return 4 if status == "INCOMPLETE" else 0
 
 
+# ---------------------------------------------------------------------------
+# Execution panel
+# ---------------------------------------------------------------------------
+def newest_bars() -> Path:
+    folders = sorted(p.parent for p in (U0 / "panel/extended").glob(f"????-??-??/{PANEL_FILE}"))
+    if not folders:
+        raise SystemExit("no extended panel; run `assemble`")
+    return folders[-1]
+
+
+def execution_sources(bars: Path) -> dict[str, Path]:
+    """Every file the execution panel is made from; the dated ones are the newest on disk."""
+    from build_u0_full_universe_gold import INPUT_FILES
+
+    def last(pattern: str) -> Path:
+        found = sorted(U0.glob(pattern))
+        if not found:
+            raise SystemExit(f"no {U0 / pattern}")
+        return found[-1]
+
+    factors = last("pit_????-??-??/adjust_factors.parquet")
+    certified = ("security_master", "st_evidence_sse", "measured_turnover", "factor_errata", "delisting_notices")
+    halts = [U0 / folder / "suspension_intervals.parquet" for folder in HALT_SOURCES]
+    return {
+        "bars": bars / PANEL_FILE, "bars_manifest": bars / "manifest.json", "bars_boundaries": bars / "source_boundaries.parquet",
+        **{name: U0 / INPUT_FILES[name] for name in certified},
+        "instruments": newest_instrument_snapshot(), "trading_calendar": U0 / "pit/trading_calendar.parquet",
+        "certified_factors": U0 / INPUT_FILES["adjust_factors"], "adjust_factors": factors,
+        "certified_corporate_actions": U0 / INPUT_FILES["corporate_actions"],
+        "corporate_actions": factors.with_name("corporate_actions.parquet"),
+        "st_evidence": U0 / "pit/st_pit_evidence.parquet",
+        "szse_short_names": last("pit/_st_announcements/szse_name_history_*.parquet"),
+        "delistings": U0 / "pit/delisting_fresh/delisting_intervals.parquet",
+        **{f"halts:{path.parent.name}": path for path in halts},
+        "halt_sessions": U0 / "pit/suspension_exchange/covered_sessions.parquet",
+        "halt_register": U0 / "pit/suspension_exchange/suspension_manifest.json",
+    }
+
+
+def stocks_since(start: pd.Timestamp, through: pd.Timestamp, instruments: pd.DataFrame) -> pd.DataFrame:
+    """The security master's A shares still listed at ``start`` and every listing since, with both dates."""
+    from quantagent.research.fund_forward import listing_dates
+
+    master = pd.read_parquet(U0 / "security_master.parquet")
+    symbols, _ = extension_universe(master, instruments, through)
+    new = pd.DataFrame({"symbol": sorted(set(symbols) - set(master["symbol"]))}).assign(
+        security_type="A_share", status="listed", board=lambda t: [identify(s).board for s in t["symbol"]])
+    stocks = pd.concat([master[master["security_type"].eq("A_share")], new], ignore_index=True)
+    stocks["listing_date"] = stocks["symbol"].map(listing_dates(master, instruments).set_index("symbol")["listing_date"])
+    delisted = _delistings().groupby(level=0).max()
+    stocks["delisting_date"] = pd.to_datetime(stocks["symbol"].map(delisted))
+    return stocks[~(stocks["delisting_date"] < start)].reset_index(drop=True)
+
+
+def rows_since(path: Path, stocks: pd.DataFrame, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
+    """Bars from ``LIMIT_LOOKBACK_DAYS`` before ``start`` on; for a stock halted since longer, from its last trade on."""
+    import polars as pl
+
+    from build_u0_full_universe_gold import LIMIT_LOOKBACK_DAYS
+    from quantagent.data.ashare.gold_bridge import sessions_since_listing
+
+    bars = pl.scan_parquet(path).filter(pl.col("symbol").is_in(stocks["symbol"].tolist()), pl.col("trade_date") <= through.to_pydatetime())
+    days = bars.select("symbol", "trade_date").collect(engine="streaming").to_pandas()
+    # Counted on the whole history: the first sessions of a listing have no price limit.
+    days["sessions_since_listing"] = sessions_since_listing(days, stocks)
+    early = (start - pd.Timedelta(days=LIMIT_LOOKBACK_DAYS)).to_pydatetime()
+    traded = pl.col("trade_date").filter((pl.col("volume") > 0) & (pl.col("trade_date") < start.to_pydatetime())).max()
+    since = bars.group_by("symbol").agg(since=traded).with_columns(pl.min_horizontal(pl.col("since"), pl.lit(early)).fill_null(early))
+    rows = bars.join(since, on="symbol").filter(pl.col("trade_date") >= pl.col("since")).select(
+        "symbol", "trade_date", *PRICES, "volume", "amount", "serving_provider", "available_at").collect(engine="streaming").to_pandas()
+    rows["available_at"] = pd.to_datetime(rows["available_at"])
+    return rows.merge(days, on=["symbol", "trade_date"]).sort_values(["symbol", "trade_date"], kind="mergesort").reset_index(drop=True)
+
+
+def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.Timestamp, sessions: pd.DatetimeIndex):
+    """(inputs of the certified builder for this window, what the join of old and new evidence did).
+
+    Evidence of the certified build holds up to ``start``; what was read later is used after it.
+    Every ST spell comes with its state, so a day outside all spells is unknown on every exchange.
+    """
+    import build_u0_full_universe_gold as gold
+    from quantagent.data.ashare import forward_execution as forward, panel_states
+    from quantagent.data.ashare.session_gaps import classify_session_gaps, find_session_gaps, load_suspension_evidence
+
+    table = {name: pd.read_parquet(path) for name, path in source.items()
+             if path.suffix == ".parquet" and name not in ("bars", "st_evidence_sse")}
+    stocks = stocks_since(start, through, table["instruments"])
+    rows = gold.fill_measured_turnover(rows_since(source["bars"], stocks, start, through), table["measured_turnover"])
+    factors, moved = forward.continue_factors(table["certified_factors"], table["adjust_factors"], start)
+    halts, covered = load_suspension_evidence([U0 / folder for folder in HALT_SOURCES])
+    gaps = classify_session_gaps(find_session_gaps(rows, sessions[sessions <= through]),
+                                 suspension_intervals=halts, snapshot_dates=covered)
+    delisted = stocks.set_index("symbol")["delisting_date"]
+    gaps = gaps[~(gaps["trade_date"] > gaps["symbol"].map(delisted))]
+    st = pd.concat([gold.accepted_shanghai_evidence(source["st_evidence_sse"]), table["st_evidence"]], ignore_index=True)
+    errata = pd.read_csv(source["factor_errata"])
+    inputs = gold.Inputs(
+        panel=rows, master=stocks, start=str(start.date()), end=str(through.date()), factors=factors,
+        corporate_actions=forward.valued_records(table["certified_corporate_actions"], table["corporate_actions"], start),
+        session_gaps=gaps, suspension=halts,
+        st=panel_states.st_spells(st.iloc[:0].rename(columns={"start_date": "effective_start", "end_date": "effective_end"}), st),
+        st_complete=frozenset(),
+        delisting_periods=panel_states.delisting_periods(
+            table["szse_short_names"], source["delisting_notices"], delisted.dropna(), rows[rows["volume"] > 0]),
+        limit_exceptions=panel_states.LIMIT_EXCEPTIONS, limits_inside_band=("BSE",),
+        unknown_reference=pd.DataFrame({"symbol": errata["symbol"], "trade_date": pd.to_datetime(errata["ex_date"])}),
+        notes={"halts_read_for": f"{len(covered)} sessions to {max(covered, default=pd.NaT).date()}"})
+    known = forward.known_until(table["certified_factors"], table["adjust_factors"])
+    return inputs, known, moved
+
+
+def one_vendor_seams(panel: pd.DataFrame) -> pd.DataFrame:
+    """The seams inside one vendor's history: certified rows of TickFlow came from two fetch runs."""
+    rows = panel[["symbol", "trade_date", "serving_provider"]]
+    before = rows.groupby("symbol")["serving_provider"].shift()
+    seam = rows[before.notna() & before.ne(rows["serving_provider"])].assign(provider_before=before)
+    seam = seam[seam["provider_before"].str.startswith("tickflow") & seam["serving_provider"].str.startswith("tickflow")]
+    return pd.DataFrame({"symbol": seam["symbol"], "boundary_date": seam["trade_date"].dt.strftime("%Y-%m-%d"),
+                         "provider_before": seam["provider_before"], "provider_after": seam["serving_provider"],
+                         "reason": "same vendor, another fetch run"})
+
+
+def cmd_execution(args: argparse.Namespace) -> int:
+    import build_u0_full_universe_gold as gold
+    import u0_eod_snapshot as eod_script
+    from quantagent.data.ashare import execution_panel, forward_execution as forward
+
+    bars = U0 / "panel/extended" / args.bars if args.bars else newest_bars()
+    start, last = pd.Timestamp(args.start), pd.Timestamp(bars.name)
+    through = pd.Timestamp(args.through) if args.through else last
+    if through > last or start > through:
+        raise SystemExit(f"{bars} holds sessions to {last.date()} only")
+    if (start, through) != (CERTIFIED_LAST, last) and not args.out:
+        raise SystemExit("another window than the forward one is a check: say with --out where it goes")
+    source = execution_sources(bars)
+    hashes = {name: _sha256(path) for name, path in source.items()}
+    if hashes["bars"] != json.loads(source["bars_manifest"].read_text())["files"][PANEL_FILE]:
+        raise SystemExit(f"{source['bars']} is not the file its manifest describes")
+    calendar = pd.read_parquet(source["trading_calendar"])
+    sessions = pd.DatetimeIndex(pd.to_datetime(calendar.loc[calendar["is_open"].astype(bool), "trade_date"])).sort_values()
+    inputs, known, moved = execution_inputs(source, start, through, sessions)
+    boundaries = pd.concat([pd.read_parquet(source["bars_boundaries"]), one_vendor_seams(inputs.panel)], ignore_index=True)
+    columns = [*gold.EXECUTION_INPUT_COLUMNS, "available_at"]
+    traded = pd.concat([gold.masked_block(block, inputs)[columns] for block in gold.symbol_blocks(inputs.panel)], ignore_index=True)
+    panel, stats = gold.execution_frame(traded, inputs, source_boundaries=boundaries)
+    panel = forward.exclude_unknown_adjustment(panel, known)
+
+    window = sessions[(sessions >= start) & (sessions <= through)]
+    since = sessions[(sessions <= through)][-len(window) - 1:]                # one session more, to know which one is the first after a delisting
+    expected = forward.expected_rows(inputs.master, since)
+    delisted = inputs.master.set_index("symbol")["delisting_date"]
+    missing = forward.missing_evidence(panel, expected[expected["trade_date"] >= start], delisted, known, inputs.corporate_actions)
+    undated = sorted(inputs.master.loc[inputs.master["listing_date"].isna(), "symbol"])
+    checked, differences = {}, []
+    captured = eod_script.published_sessions()
+    for previous, day in zip(window, window[1:]):
+        if day in captured:
+            evidence, origin = eod_script.load_published(day)[1], f"capture {eod_script.published_hash(day)}"
+        else:
+            evidence, origin = eod_script.closing_instrument_list(day, sessions)
+            if evidence is None:
+                continue
+            evidence = evidence.rename(columns={"vendor_limit_up": "limit_up", "vendor_limit_down": "limit_down"})
+        counts, found = forward.against_exchange(panel, evidence, day, previous)
+        checked[str(day.date())] = {"origin": origin, **counts}
+        differences.append(found)
+    differences = (pd.concat(differences, ignore_index=True) if differences
+                   else pd.DataFrame(columns=["symbol", "trade_date", "check", "ours", "published"]))
+    changed = [name for name, path in source.items() if name != "bars" and _sha256(path) != hashes[name]]
+    if changed:
+        raise SystemExit(f"{changed} changed while the panel was built; run again")
+
+    blocking = missing[missing["what"].ne("limit_undecided")]
+    bars_status = json.loads(source["bars_manifest"].read_text())["status"]
+    status = "COMPLETE" if blocking.empty and not undated and bars_status == "COMPLETE" else "INCOMPLETE"
+    if args.out:
+        target = Path(args.out)
+    else:
+        target = bars / f"execution_v{1 + len(list(bars.glob('execution_v*')))}"
+    if target.exists():
+        raise SystemExit(f"{target} exists; versions are immutable")
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    tmp.mkdir(parents=True)
+    panel.to_parquet(tmp / EXECUTION_FILE, index=False)
+    missing.to_parquet(tmp / "missing_evidence.parquet", index=False)
+    differences.to_parquet(tmp / "published_differences.parquet", index=False)
+    boundaries.to_parquet(tmp / "source_boundaries.parquet", index=False)
+    manifest = {
+        "dataset": "u0_forward_execution_panel", "status": status, "schema": execution_panel.EXECUTION_PANEL_SCHEMA,
+        "content_hash": gold._frame_hash(panel), "generated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "source_commit": gold._source_commit(), "window": [str(start.date()), str(through.date())], "sessions": len(window),
+        "holdout_note": "2026-05-19 onward is the frozen FRESH window: no study may open this file",
+        "columns": list(panel.columns), "adjustment_method": "none",
+        "inputs": {name: {"path": str(path.relative_to(U0)), "sha256": hashes[name]} for name, path in source.items()},
+        "bars_status": bars_status, **inputs.notes,
+        "missing": {str(what): _by_name(rows) for what, rows in missing.groupby("what")}, "without_listing_date": undated,
+        "factor_level_rescaled": {str(s): float(v) for s, v in moved.items()},
+        "against_published": checked,
+        "published_differences": {str(check): _by_name(rows) for check, rows in differences.groupby("check")},
+        "delisted_in_window": {s: str(d.date()) for s, d in delisted[delisted.between(start, through)].sort_index().items()},
+        "available_at": "trade date 15:00 CST for certified and gap rows, 16:30 for later bars",
+        **{k: v for k, v in stats.items() if k not in ("schema", "symbols", "rows")}, "rows": len(panel), "symbols": int(panel["symbol"].nunique()),
+        "files": {p.name: _sha256(p) for p in sorted(tmp.iterdir())},
+    }
+    write_run_manifest(tmp / "execution_panel_manifest.json", manifest)
+    os.rename(tmp, target)
+    print(json.dumps({**{k: v for k, v in manifest.items() if k not in ("inputs", "columns", "flag_policy")}, "written": str(target)},
+                     indent=1, ensure_ascii=False, default=str))
+    return 4 if status == "INCOMPLETE" else 0
+
+
+def _by_name(rows: pd.DataFrame, most: int = 80) -> dict:
+    """Rows and names of one kind; each name with its first and last session where they are few."""
+    span = rows.groupby("symbol")["trade_date"].agg(["min", "max", "size"])
+    named = {} if len(span) > most else {
+        "by_name": {str(s): [str(r["min"].date()), str(r["max"].date()), int(r["size"])] for s, r in span.iterrows()}}
+    return {"rows": len(rows), "names": len(span), "first": str(rows["trade_date"].min().date()),
+            "last": str(rows["trade_date"].max().date()), **named}
+
+
 def _delistings() -> pd.Series:
     """Dated delistings: the July master, overridden by the daily refreshed registers."""
     master = pd.read_parquet(U0 / "security_master.parquet", columns=["symbol", "delisting_date"])
@@ -699,6 +927,13 @@ def main() -> int:
                           help="append Tencent EOD snapshots after --through (default off; needs ENG_EOD4 ACCEPTED)")
     assemble.add_argument("--snapshot-through", default=None)
     assemble.set_defaults(func=cmd_assemble)
+    execution = sub.add_parser("execution")
+    execution.add_argument("--bars", default=None, help="folder of panel/extended (default: the newest)")
+    execution.add_argument("--start", default=str(CERTIFIED_LAST.date()),
+                           help="first session; certified factors and dividends hold up to it (earlier: a check against the certified panel)")
+    execution.add_argument("--through", default=None, help="last session (default: that of the bars; earlier: a check)")
+    execution.add_argument("--out", default=None, help="new folder of a check run")
+    execution.set_defaults(func=cmd_execution)
     args = parser.parse_args()
     return args.func(args)
 
