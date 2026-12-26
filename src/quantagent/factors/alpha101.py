@@ -195,6 +195,7 @@ def compute_alpha101(
     *,
     wide: bool = False,
     workers: int = 1,
+    close_for_missing_average_price: bool = False,
 ) -> pd.DataFrame:
     """Compute the full Alpha101 family (1..101) in a single pass.
 
@@ -231,6 +232,9 @@ def compute_alpha101(
         output is bit-for-bit identical to the serial path. Falls back to serial
         when ``fork`` is unavailable. Note: each returned factor column is ~8
         bytes/row, so peak RAM grows with both ``workers`` and panel size.
+    close_for_missing_average_price:
+        For the frozen candidates of the blinded test only: a missing turnover is
+        replaced by the close, as when they were trained. Otherwise it stays missing.
 
     Alphas needing IndClass/cap (industry neutralization or market-cap-weighted
     operations) are registered as placeholders that return NaN until sector and
@@ -242,7 +246,8 @@ def compute_alpha101(
         selected = list(range(1, 102))
     else:
         selected = sorted({int(str(n).removeprefix("alpha")) for n in names})
-    data, adv20, delta_close_1 = _prepare_alpha_context(frame)
+    data, adv20, delta_close_1 = _prepare_alpha_context(
+        frame, close_for_missing_average_price=close_for_missing_average_price)
 
     results = _compute_factor_arrays(data, adv20, delta_close_1, selected, workers)
 
@@ -330,9 +335,11 @@ def _compute_factor_arrays_parallel(
     return {number: collected[number] for number in selected if number in collected}
 
 
-def _prepare_alpha_context(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+def _prepare_alpha_context(
+    frame: pd.DataFrame, *, close_for_missing_average_price: bool = False,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """One-shot setup shared across every selected alpha factor."""
-    data = _base(frame)
+    data = _base(frame, close_for_missing_average_price=close_for_missing_average_price)
     _symbol_blocks(data)  # memoize block bounds once (inherited by forked workers)
     adv20 = _mean(data, "volume", 20)
     delta_close_1 = _delta(data, "close", 1)
@@ -752,13 +759,16 @@ def _alpha_value(
     return values
 
 
-def _base(frame: pd.DataFrame) -> pd.DataFrame:
+def _base(frame: pd.DataFrame, *, close_for_missing_average_price: bool = False) -> pd.DataFrame:
     data = frame.copy()
     data["trade_date"] = pd.to_datetime(data["trade_date"])
     data = data.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
     data["returns"] = data.groupby("symbol", sort=False)["close"].pct_change()
-    data = on_one_scale(data)
-    data["vwap"] = data["vwap"].mask(data["volume"] <= 0, data["close"])  # no trade, no average price
+    if close_for_missing_average_price:
+        data["vwap"] = (data["amount"] / data["volume"].replace(0.0, np.nan)).fillna(data["close"])
+    else:
+        data = on_one_scale(data)
+        data["vwap"] = data["vwap"].mask(data["volume"] <= 0, data["close"])  # no trade, no average price
     data["log_volume"] = np.log(data["volume"].clip(lower=1.0))
     return data
 
