@@ -20,8 +20,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from quantagent.backtest.quarantine import check_window, violation_message  # noqa: E402
+from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
-from quantagent.data.ashare.share_capital import MAX_PAGE_BYTES, fetch_window  # noqa: E402
+from quantagent.data.ashare.share_capital import fetch_window  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
 
 FIRST_DATE = "1984-01-01"

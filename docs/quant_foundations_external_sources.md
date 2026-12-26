@@ -14,7 +14,7 @@ Read in this order:
 3. https://fuyao.aicubes.cn/docs/
 4. https://fuyao.aicubes.cn/docs/api-reference/overview/
 5. https://fuyao.aicubes.cn/
-6. https://github.com/HiThink-Tech/Financial-API
+6. https://github.com/HiThink-Tech/Financial-API (since 2026-12 under `Hithink-Tech-Org`; the old address redirects)
 7. https://github.com/HiThink-Tech/Financial-API/tree/main/docs/api
 8. https://github.com/HiThink-Tech/Financial-API/tree/main/examples/inspirations
 9. https://github.com/HiThink-Tech/Financial-API/tree/main/examples/inspirations/01-stock-overview
@@ -26,6 +26,10 @@ Credential contract:
 - Never commit, print, persist in Runtime artifacts, or pass the key in prompts.
 - Existing TickFlow / Google keys are independent credentials and do not replace
   the HiThink/Fuyao key.
+
+Re-read 2026-12-25 (commit `cb34999d40` of 2026-12-23): money flow by order size (`/api/a-share/capital-flow/*`) is still
+reserved for the vendor's own client; the credential leak fixed on 2026-12-18 was in its Python `marketdb` package, which
+QuantAgent does not use.
 
 Data responsibility in QuantAgent:
 
@@ -56,6 +60,9 @@ streaming the file and never persist or log it.
 - https://github.com/microsoft/qlib
 - https://qlib.org.cn/en/latest/
 - https://qlib.org.cn/en/latest/reference/api.html
+
+Re-read 2026-12-25 (0.9.8, commit `8a16503731`): changes since October concern loading artifacts and executing code named in a
+config. QuantAgent loads no Qlib artifacts or configs.
 
 QuantAgent rules derived from the Qlib workflow:
 
