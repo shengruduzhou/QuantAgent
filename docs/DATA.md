@@ -157,7 +157,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 
 **对账与准入**（`u0_eod_snapshot.py reconcile | status`；全部判据、阈值与“不算全量”的情形见 [ENG_EOD4](research/preregistrations/ENG_EOD4_preregistration.md)）：
 
-- 连续 20 个交易日全量通过才 `ACCEPTED`；其后任一日不通过或不全量即终止（不全量的一日日后以全量通过则恢复）。一致只证明忠实复制，不证明两家共同的上游正确。至今对账 0 日。
+- 连续 20 个交易日全量通过才 `ACCEPTED`；其后任一日不通过或不全量即终止（不全量的一日日后以全量通过则恢复）。一致只证明忠实复制，不证明两家共同的上游正确。至今对账两日（2026-12-23、12-24）：都通过、价量零差异，都不算全量（深交所停牌登记没有读到这两天）。
 - **多个结论以哪一个为准**：状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同。同一日后来的全量通过取代先前的通过；不通过永久有效。
 - 即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，并逐只写 `SourceBoundary`。
 - `status` 落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。`LEDGER_DAMAGED`（退出码 5）：任何交易日都不准入，直到人工核对修复。拒绝对账的理由在 `not_judged`。
