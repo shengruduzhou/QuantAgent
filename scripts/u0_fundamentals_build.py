@@ -11,7 +11,10 @@
   notice-sample    random notices for the readers, and the program's own readings in a file of its own
   features         single-quarter characteristics on the signal days of FUND_C33
   truncation       rebuild every table from data cut at several dates and compare
-  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v1/
+  addendum         download and read the reports that cninfo's report categories leave out (CONFIGS list), for ``daily``
+  rests            figures broken over a line end in the filings behind ``daily``: their last digits, or why they are left
+  daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v3/
+  daily-read       records what two independent readers found in the filings of the daily table (--answers, --reader, one each)
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
@@ -35,9 +38,12 @@ from time import sleep
 
 import numpy as np
 import pandas as pd
+import pyarrow
 
+import quantagent
 from quantagent.data.ashare import (disclosures, earnings_events, filing_store, filing_values, fundamental_events,
                                     pit_fundamentals, slow_characteristics)
+from quantagent.data.ashare.broken_figures import completed
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
 from quantagent.data.ashare.filing_values import FIELDS, UNITS
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
@@ -46,13 +52,22 @@ from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
 from quantagent.factors import company_fields
 from quantagent.factors.fields import PANELS
+from quantagent.research import company_fields_gates as checks
 from quantagent.research import fund_c33
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data/u0")
 DEFAULT_ROOT = DATA / "fundamentals"
 VERSION = fund_c33.TABLES
 PANEL = "slow_characteristics"
-DAILY = "daily_v1"
+DAILY, PREVIOUS = "daily_v3", "daily_v2"
+#: first publications that the index lacks: cninfo filed them under another type, or the title is mistyped. Only ``daily`` reads them
+ADDENDUM = "addendum_20261226"
+#: the last digits of figures broken over a line end; only ``daily`` reads them
+RESTS = "rests_20261226"
+STUDY_PANEL = "gold/full_universe_r33/scoring_panel.parquet"
+#: readings that two readers have compared with the filings (data gate 5 of FUND_C33)
+READ_ALREADY = DATA.parents[1] / "archives/audits/cycle33/fund_check/gate5/checked.csv"
+BUILDER = "data-engineer agent, cycle 33"
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 #: documents read by a person: whose report each is. ``document_of`` = ``symbol`` clears a false alarm
 OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
@@ -75,7 +90,9 @@ def save(frame: pd.DataFrame, path: Path, *, vendor: str, pit_violations: int | 
     if path.exists():
         raise SystemExit(f"refusing to overwrite {path}; use a new --version")
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(path, index=False, compression="zstd")
+    unfinished = path.with_name(f".{path.name}.unfinished")
+    frame.to_parquet(unfinished, index=False, compression="zstd")
+    os.replace(unfinished, path)
     dates = frame[next(c for c in ("available_at", "trade_date", "ann_date", "report_period") if c in frame)]
     manifest = build_manifest_for_frame(
         dataset_name=path.stem, vendor=vendor, frame=frame, output_paths=[path], raw_paths=raw,
@@ -83,7 +100,7 @@ def save(frame: pd.DataFrame, path: Path, *, vendor: str, pit_violations: int | 
         symbols=sorted(frame["symbol"].dropna().unique()) if "symbol" in frame else (),
         universe="U0 security master incl. delisted", pit_violation_count=pit_violations,
         warnings=warnings, extra=extra)
-    manifest.write(path.with_suffix(".manifest.json"))
+    os.replace(manifest.write(path.with_name(f".{path.stem}.manifest.unfinished")), path.with_suffix(".manifest.json"))
     print(f"{path} rows={len(frame)} symbols={frame['symbol'].nunique() if 'symbol' in frame else '-'} "
           f"sha256={hash_file(path)}")
 
@@ -700,34 +717,170 @@ def cmd_features(args) -> None:
                                                   for k, row in coverage.to_dict("index").items()}})
 
 
+def cmd_addendum(args) -> None:
+    """The documents of the list, read by the reader of the other tables, into ``<root>/<ADDENDUM>/``."""
+    listed = pd.read_csv(CONFIGS / f"fundamentals_{ADDENDUM}.csv", dtype=str)
+    listed = listed.assign(**{c: pd.to_datetime(listed[c]) for c in ("report_period", "ann_date")})
+    index = pd.read_parquet(args.root / args.version / "periodic_reports.parquet")
+    if len(listed.merge(index, on=["symbol", "report_period"])) or listed.duplicated(["symbol", "report_period"]).any():
+        raise SystemExit("the addendum repeats a report")
+    kinds = {end: kind for kind, end in disclosures.PERIOD_END.items()}
+    first = listed.rename(columns={"announcement_id": "announcementId"}).assign(
+        report_type=listed["report_period"].dt.strftime("%m-%d").map(kinds), first_doc_is_revised=False, source="cninfo",
+        source_endpoint="hisAnnouncement/query by company", available_at=disclosures.next_session(listed["ann_date"], load_sessions()))
+    folder = args.root / ADDENDUM
+    args = argparse.Namespace(**{**vars(args), "root": folder, "version": Path("..") / args.version, "threads": 1, "per_second": 1.0})
+    HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0
+    guarded_fetch(args, list(zip(first["announcementId"], first["document_url"], first["report_type"])), folder / "_raw" / "filings.sqlite")
+    readings, others = read_documents(args, first, load_corrections().iloc[:0])
+    if others or len(readings) != len(first) or readings["document_sha256"].isna().any():
+        raise SystemExit(f"{int(readings['document_sha256'].notna().sum())} of {len(first)} documents stored; of another company: {others}; run it again")
+    first["retrieved_at"] = first["announcementId"].map(readings.set_index("announcementId")["retrieved_at"])
+    violations = int((first["available_at"] <= first["ann_date"]).sum())
+    save(first, folder / "periodic_reports.parquet", vendor="cninfo", pit_violations=violations, extra={"by_cause": first["cause"].value_counts().to_dict()})
+    save(readings, folder / "first_reported_values.parquet", vendor="cninfo", pit_violations=violations, extra={
+        "quality": readings["quality_status"].value_counts().to_dict(), "reader_sha256": hash_file(Path(filing_values.__file__))})
+
+
+def code_state() -> dict:
+    """The commit and the versions that build a table; refuses changed files and a package from another folder."""
+    repo = Path(__file__).resolve().parents[1]
+    if not Path(quantagent.__file__).resolve().is_relative_to(repo / "src"):
+        raise SystemExit(f"quantagent was imported from {quantagent.__file__}, not from {repo}")
+
+    def git(*command: str) -> str:
+        return subprocess.run(["git", *command], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    if git("status", "--porcelain"):
+        raise SystemExit("commit first: the manifest names the commit that built the table")
+    return {"commit": git("rev-parse", "HEAD"), "versions": {
+        "python": sys.version.split()[0], **{m.__name__: m.__version__ for m in (pd, np, pyarrow)}}}
+
+
+def _rests_job(item: tuple) -> tuple:
+    announcement, text, kind = item
+    return announcement, completed(zlib.decompress(text).decode(), kind) if text else {}
+
+
+def read_rests(store: Path, kinds: dict[str, str], workers: int):
+    """(announcement id, ``broken_figures.completed``) of every stored filing in ``kinds``; the store is only read."""
+    db, ids = sqlite3.connect(f"file:{store.resolve()}?mode=ro", uri=True), sorted(kinds)
+    with ProcessPoolExecutor(workers) as cpu:
+        for start in range(0, len(ids), 2000):
+            part = ids[start: start + 2000]
+            rows = db.execute(f"SELECT announcement_id, text_z FROM filings WHERE announcement_id IN ({','.join('?' * len(part))})", part).fetchall()
+            yield from cpu.map(_rests_job, [(a, z, kinds[a]) for a, z in rows], chunksize=50)
+    db.close()
+
+
+def cmd_rests(args) -> None:
+    """``<root>/<RESTS>/figures.parquet``: every reading behind ``daily`` whose figure is broken over a line end."""
+    parts = []
+    for folder, store in ((args.version, args.root / "_raw/filings.sqlite"), (ADDENDUM, args.root / ADDENDUM / "_raw/filings.sqlite")):
+        readings = pd.read_parquet(args.root / folder / "first_reported_values.parquet", filters=[("available_at", "<=", company_fields.LAST_DAY)])
+        readings = readings.astype({"announcementId": str}).set_index("announcementId")
+        found = pd.DataFrame([{"announcementId": a, "field": f, **cell} for a, cells in read_rests(store, readings["report_type"].to_dict(), args.workers)
+                              for f, cell in cells.items()], columns=["announcementId", "field", "printed", "value", "how"])
+        about = readings.loc[found["announcementId"]]
+        used = [about[f].iloc[i] for i, f in enumerate(found["field"])]            # a value set by hand is not the one read again
+        found = found.assign(**{c: about[c].to_numpy() for c in ("symbol", "report_period", "ann_date", "available_at", "retrieved_at", "document_url")})
+        parts.append(found[found["printed"].eq(used)])
+    found = pd.concat(parts, ignore_index=True).astype({"printed": float, "value": float})
+    found = found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))
+    save(found, args.root / RESTS / "figures.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()),
+         extra={"by_kind": found["how"].value_counts().to_dict()})
+
+
 def cmd_daily(args) -> None:
     """The company items on every session. The gates come first: a table that fails one is not written."""
-    repo = Path(__file__).resolve().parents[1]
-    if subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout:
-        raise SystemExit("commit first: the manifest names the commit that built the table")
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    out, code = args.root / DAILY, code_state()
+    if out.exists():
+        raise SystemExit(f"refusing to write into {out}")
     tables, pit = args.root / args.version, DATA / "pit"
-    paths = [tables / f"{n}.parquet" for n in ("periodic_reports", "first_reported_values", PANEL)] + [
-        pit / "share_capital/share_capital.parquet", pit / "industry_sw/industry_sw.parquet", DATA / "security_master.parquet"] + [
-        DATA.parent / p for p in sorted({*PANELS.values(), fund_c33.MAIN.panel, fund_c33.EARLY.panel})]
-    hashes = {str(p.relative_to(DATA.parent)): hash_file(p) for p in paths}
-    close, shares, inputs = company_fields.closes(DATA.parent), pd.read_parquet(paths[3]), feature_inputs(args)
-    table = company_fields.build(close, shares, **inputs)
-    markets = {name: fund_c33.load_market(DATA.parent, s) for name, s in (("2014-2015", fund_c33.EARLY), ("main", fund_c33.MAIN))}
-    gates = {"G1": company_fields.gate_monthly(table, pd.read_parquet(paths[2])),
-             "G2": company_fields.gate_cuts(table, close, shares, **inputs),
-             "G3": company_fields.gate_coverage(table, markets, load_master()),
-             "G4": company_fields.gate_changes(table, inputs["reports"]),
-             "G5": company_fields.values_to_read(table, inputs["readings"])}
-    gates = json.loads(json.dumps(gates, default=lambda x: x.item()))
-    print(json.dumps(gates, indent=1))
-    if failed := [name for name, gate in gates.items() if not gate["passed"]]:
+    paths = {name: tables / f"{name}.parquet" for name in (
+        "periodic_reports", "first_reported_values", PANEL, "vendor_income_latest_vintage", "vendor_balance_latest_vintage")}
+    paths |= {f"added_{name}": args.root / ADDENDUM / f"{name}.parquet" for name in ("periodic_reports", "first_reported_values")}
+    paths |= {"rests": args.root / RESTS / "figures.parquet", "previous": args.root / PREVIOUS / "company_fields.parquet"}
+    paths |= {"shares": pit / "share_capital/share_capital.parquet", "industry": pit / "industry_sw/industry_sw.parquet",
+              "master": DATA / "security_master.parquet", "scoring": DATA.parent / STUDY_PANEL, "read": READ_ALREADY}
+    paths |= {p: DATA.parent / p for p in sorted({*PANELS.values(), fund_c33.MAIN.panel, fund_c33.EARLY.panel})}
+
+    def hashes() -> dict[str, str]:
+        return {str(p.relative_to(DATA.parent) if p.is_relative_to(DATA.parent) else p): hash_file(p) for p in paths.values()}
+
+    before, inputs = hashes(), feature_inputs(args)
+    last = [("available_at", "<=", company_fields.LAST_DAY)]
+    more = {k: pd.concat([inputs[k], pd.read_parquet(paths[f"added_{n}"], filters=last)], ignore_index=True)
+            for k, n in (("reports", "periodic_reports"), ("readings", "first_reported_values"))}
+    close, shares = company_fields.closes(DATA.parent), pd.read_parquet(paths["shares"])
+    keys = company_fields.market_values(close, shares)
+    registered, extended = (company_fields.registered_items(keys, **x) for x in (inputs, more))
+    gates = {"G1": checks.gate_monthly(registered, pd.read_parquet(paths[PANEL]))}
+    against_v1 = checks.changes_by_rule(registered, extended, more["readings"])
+    del registered, extended
+    rests = pd.read_parquet(paths["rests"])
+    more["readings"] = checks.with_rests(more["readings"], rests)
+    table = company_fields.with_rules(company_fields.registered_items(keys, **more), more["readings"])
+    markets = {name: fund_c33.load_market(DATA.parent, s) for name, s in (("2014-2015", fund_c33.EARLY), ("2016-2025", fund_c33.MAIN))}
+    scoring = pd.read_parquet(paths["scoring"], filters=[("trade_date", "<=", company_fields.LAST_DAY), ("buy_excluded", "==", False)],
+                              columns=["symbol", "trade_date", "mask_is_suspended", "mask_is_st", "mask_seasoning", "buy_excluded"])
+    gates |= {"G2": checks.gate_cuts(table, close, shares, **more), "G3": checks.gate_coverage(table, markets, load_master(), scoring),
+              "G4": checks.gate_changes(table, more["reports"], keys),
+              "G6": checks.gate_previous(table, pd.read_parquet(paths["previous"]), more["readings"], rests, {"earnings_yield_q"})}
+    early = checks.early_cells(table, **more)
+    sheet, candidates = checks.reading_sheet(more["readings"], *(pd.read_parquet(paths[f"vendor_{k}_latest_vintage"]) for k in ("income", "balance")),
+                                             set(pd.read_csv(paths["read"], dtype=str)["row_id"]))
+    result = {"gates": gates, "cells_from_before_their_publication": early, "changes_against_daily_v1": against_v1, "rests_of_figures": rests["how"].value_counts().to_dict(),
+              "G5": {"status": "PARTLY READ", "sheet": f"{len(sheet)} of {candidates} distant readings, seeds {checks.SHEET_SEEDS}",
+                     "passes_with": "g5_reading.json (command daily-read), by two people who did not build the table"},
+              "described": checks.described(table, more["readings"])}
+    result = json.loads(json.dumps(result, default=lambda x: x.item()))
+    print(json.dumps({k: v for k, v in result.items() if k != "described"}, indent=1))
+    if failed := [name for name, gate in gates.items() if not gate["passed"]] + ["early cells"] * any(early.values()):
         raise SystemExit(f"{failed} failed; nothing was written")
-    if hashes != {str(p.relative_to(DATA.parent)): hash_file(p) for p in paths}:
+    if before != hashes():
         raise SystemExit("an input changed during the build; nothing was written")
-    save(table, args.root / DAILY / "company_fields.parquet", vendor="derived", pit_violations=0,
-         warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered",), raw=tuple(paths),
-         extra={"commit": commit, "inputs_sha256": hashes, "units": company_fields.UNITS, "gates": gates})
+    write_sheet(sheet, args, out / "reading")
+    save(table, out / "company_fields.parquet", vendor="derived", pit_violations=sum(early.values()),
+         warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered", "G5_partly_read"), raw=tuple(paths.values()),
+         extra={**code, "built_by": BUILDER, "inputs_sha256": before, "units": company_fields.UNITS, **result})
+
+
+def write_sheet(sheet: pd.DataFrame, args, folder: Path) -> None:
+    """The sheet for the reader, with the text of every filing beside it."""
+    folder.mkdir(parents=True)
+    names = pd.read_parquet(DATA / "security_master.parquet", columns=["symbol", "name"]).drop_duplicates("symbol").set_index("symbol")["name"]
+    texts = {}
+    for store in (args.root / "_raw/filings.sqlite", args.root / ADDENDUM / "_raw/filings.sqlite"):
+        texts |= filing_store.stored_texts(store, sheet["announcement_id"])
+    for announcement, text in texts.items():
+        (folder / f"{announcement}.txt").write_text(text, encoding="utf-8")
+    sheet = sheet.assign(filing_text=[str(folder / f"{i}.txt") if i in texts else "" for i in sheet["announcement_id"]])
+    sheet.insert(2, "company", sheet["symbol"].map(names))
+    sheet.to_csv(folder / "sheet.csv", index=False, encoding="utf-8-sig")
+
+
+def cmd_daily_read(args) -> None:
+    """G5: compares the filled sheets of two readers with each other and the table, and records the result for exactly that table."""
+    out = args.root / DAILY
+    table, target = out / "company_fields.parquet", out / "g5_reading.json"
+    if target.exists():
+        raise SystemExit(f"refusing to overwrite {target}")
+    manifest = json.loads(table.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    digest = hash_file(table)
+    if digest not in manifest["content_hashes"].values():
+        raise SystemExit("the manifest is that of another table")
+    files, readers = args.answers or [], args.reader or []
+    if len(files) != 2 or len(readers) != 2:
+        raise SystemExit("daily-read takes two readers and a file of each")
+    sheet, *answers = (pd.read_csv(p, dtype=str, encoding="utf-8-sig", keep_default_na=False) for p in (out / "reading/sheet.csv", *files))
+    found = checks.gate_readings(sheet, dict(zip(readers, answers)), manifest["extra"]["built_by"])
+    unfinished = target.with_name(".g5_reading.unfinished")
+    unfinished.write_text(json.dumps({**found, "table_sha256": digest, "sheet_sha256": hash_file(out / "reading/sheet.csv"),
+                                      "answers_sha256": {str(p.resolve()): hash_file(p) for p in files},
+                                      "recorded_at": datetime.now(JST).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(unfinished, target)
+    print(json.dumps(found, ensure_ascii=False, indent=1))
 
 
 #: columns of periodic_reports that describe documents published after the first one
@@ -850,7 +1003,7 @@ def cmd_build(args) -> None:
 COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
              "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
-             "truncation": cmd_truncation, "daily": cmd_daily}
+             "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read}
 
 
 def main() -> int:
@@ -872,6 +1025,8 @@ def main() -> int:
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
     parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
                         help="fetch-notices, notice-values: previews and flash results of all names in this time")
+    parser.add_argument("--answers", type=Path, nargs="*", help="daily-read: the filled sheet of each reader")
+    parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")
     args = parser.parse_args()
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     COMMANDS[args.command](args)
