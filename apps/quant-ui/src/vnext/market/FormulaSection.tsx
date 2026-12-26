@@ -7,9 +7,6 @@ import { formatNumber } from "../../utils/format";
 import { buttonName, glossed, useFormulaChoice, type FormulaInfo, type FormulaResult } from "./formulas";
 import { t } from "../../i18n";
 
-/** Gaps of one formula named one by one. */
-const GAPS = 6;
-
 interface Computed { results: FormulaResult[]; waiting: number; failed: number }
 
 /** The owner's formulas: which there are, which are on, and what they say of this stock. `held`: its history is on this machine. */
@@ -72,20 +69,24 @@ export function FormulaResults({ results }: { results: FormulaResult[] }): JSX.E
   return (
     <>
       {results.map((result) => (
-        <section key={result.name} className="atlas-surface" aria-label={result.name}>
+        <section key={result.name} className="atlas-surface formula-card" aria-label={result.name}>
           <header className="atlas-surface-header"><h2>{glossed(result.name)}</h2><small>{t("{0} 的数值", result.lastDay)}</small></header>
           <div className="atlas-surface-body">
-            {result.ownerComments?.map((comment) => <p key={comment} className="formula-hint formula-owner">{comment}</p>)}
-            {result.about?.map((sentence) => <p key={sentence} className="formula-about">{sentence}</p>)}
-            <dl className="atlas-facts formula-outputs">{result.outputs.map(({ name, value }) => <div key={name}><dt>{glossed(name)}</dt><dd>{value === null ? "—" : formatNumber(value)}</dd></div>)}</dl>
-            {result.unknown.length || result.notes.some((note) => !shared.includes(note)) ? (
-              <ul className="formula-said">
-                {result.unknown.slice(0, GAPS).map((gap) => <li key={gap.name}>{t("「{0}」在 {1} 到 {2} 之间有 {3} 天算不出来：缺{4}。", glossed(gap.name), gap.from, gap.to, gap.count, gap.inputs.join(t("、")))}</li>)}
-                {result.unknown.length > GAPS ? <li>{t("另有 {0} 项也有算不出来的日子。", result.unknown.length - GAPS)}</li> : null}
-                {result.notes.filter((note) => !shared.includes(note)).map((note) => <li key={note}>{note}</li>)}
-              </ul>
+            <dl className="formula-outputs">{result.outputs.map(({ name, value }) => <div key={name}><dt>{glossed(name)}</dt><dd>{value === null ? "—" : formatNumber(value)}</dd></div>)}</dl>
+            <div className="formula-notes">
+              {result.ownerComments?.map((comment) => <p key={comment} className="formula-hint formula-owner">{comment}</p>)}
+              {result.about?.map((sentence) => <p key={sentence} className="formula-about">{sentence}</p>)}
+              {result.notes.filter((note) => !shared.includes(note)).map((note) => <p key={note} className="formula-hint">{note}</p>)}
+              <p className="formula-hint">{t("颜色按公式注释的写法读作 RRGGBB（通达信本身按相反的次序读），再换成当前主题里同一色调的颜色。")}</p>
+            </div>
+            {result.unknown.length ? (
+              <details className="formula-gaps">
+                <summary>{t("历史上有 {0} 段算不出来", result.unknown.length)}</summary>
+                <ul className="formula-said">
+                  {result.unknown.map((gap) => <li key={`${gap.name}|${gap.from}`}>{t("「{0}」在 {1} 到 {2} 之间有 {3} 天算不出来：缺{4}。", glossed(gap.name), gap.from, gap.to, gap.count, gap.inputs.join(t("、")))}</li>)}
+                </ul>
+              </details>
             ) : null}
-            <p className="formula-hint">{t("颜色按公式注释的写法读作 RRGGBB（通达信本身按相反的次序读），再换成当前主题里同一色调的颜色。")}</p>
           </div>
         </section>
       ))}

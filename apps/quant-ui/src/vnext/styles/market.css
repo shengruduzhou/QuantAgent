@@ -45,6 +45,38 @@
 .vnext-shell .kline-switches button[aria-pressed="false"] { text-decoration: line-through; color: var(--vnx-muted); }
 .vnext-shell .kline-step { position: sticky; bottom: var(--vnx-space-2); z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--vnx-space-3); padding: var(--vnx-space-1); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); font-variant-numeric: tabular-nums; }
 .vnext-shell .kline-step button { min-height: 44px; }
+/* A narrow screen's readout of one day, under the chart: the buttons, then name and value. */
+.vnext-shell .kline-readout { border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
+.vnext-shell .kline-readout .kline-step { position: static; justify-content: space-between; border: 0; border-bottom: 1px solid var(--vnx-line); }
+.vnext-shell .kline-readout dl { margin: 0; padding: var(--vnx-space-1) var(--vnx-space-3); }
+.vnext-shell .kline-readout dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--vnx-space-3); }
+.vnext-shell .kline-readout dt { color: var(--vnx-muted); }
+.vnext-shell .kline-readout dd { margin: 0; text-align: right; color: var(--vnx-text-soft); }
+.vnext-shell .kline-readout dt.kline-readout-head { margin-top: var(--vnx-space-1); color: var(--vnx-text-soft); font-weight: 600; }
+/* The quote and the six figures fill the row under the chart; a formula's card takes a row of its own. */
+.vnext-shell .stock-below > :is(.stock-now, .formula-card) { grid-column: 1 / -1; }
+.vnext-shell .stock-now { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vnx-space-4); align-items: start; }
+.vnext-shell .stock-now > .iw-metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container pane (min-width: 900px) {
+  .vnext-shell .stock-now { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: stretch; }
+  .vnext-shell .stock-now > .iw-metric-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .vnext-shell .stock-now > .iw-metric-strip > * { display: flex; flex-direction: column; justify-content: center; }
+}
+.vnext-shell .formula-outputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--vnx-space-4); margin: 0 0 var(--vnx-space-3); font-size: var(--vnx-text-small); }
+.vnext-shell .formula-outputs > div { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--vnx-space-2); padding-block: 4px; border-bottom: 1px solid var(--vnx-line); }
+.vnext-shell .formula-outputs dt { color: var(--vnx-muted); }
+.vnext-shell .formula-outputs dd { margin: 0 0 0 auto; font-variant-numeric: tabular-nums; }
+.vnext-shell .formula-notes > p { margin: 0 0 var(--vnx-space-2); break-inside: avoid; }
+.vnext-shell .formula-gaps summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
+.vnext-shell .formula-gaps summary::before { content: "▸ "; white-space: pre; }
+.vnext-shell .formula-gaps[open] summary::before { content: "▾ "; }
+@container pane (min-width: 700px) {
+  .vnext-shell .formula-outputs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .vnext-shell .formula-notes { columns: 2; column-gap: var(--vnx-space-5); }
+}
+@container pane (min-width: 1000px) {
+  .vnext-shell .formula-outputs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .vnext-shell .kline-estimate { margin-left: var(--vnx-space-1); padding: 0 4px; border: 1px solid var(--vnx-line-strong); border-radius: 4px; font-size: var(--vnx-text-micro); font-style: normal; }
 .vnext-shell .formula-picker .atlas-action:has(.formula-gloss) { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.25; }
 .vnext-shell .formula-gloss { font-size: var(--vnx-text-micro); color: var(--vnx-muted); }
@@ -67,7 +99,6 @@
 /* Under the chart: the signals across the page, then the quote and what each formula gives, side by side. */
 .vnext-shell .stock-below { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--vnx-space-4); align-items: start; }
 .vnext-shell .stock-below > .signal-table, .vnext-shell .stock-below > .formula-said { grid-column: 1 / -1; }
-.vnext-shell .stock-below > .iw-metric-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
 
 @container pane (max-width: 1000px) {
   .vnext-shell .market-columns { grid-template-columns: minmax(0, 1fr); }
@@ -90,4 +121,3 @@
 .vnext-shell .formula-hint { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-muted); }
 .vnext-shell .formula-said { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .formula-about { font-size: var(--vnx-text-small); color: var(--vnx-text); }
-.vnext-shell .formula-outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: var(--vnx-space-5); }

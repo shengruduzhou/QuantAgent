@@ -136,23 +136,25 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
         </div>
       </section>
       <div className="stock-below">
-        <Facts title={keyless ? t("最近交易日行情") : t("实时行情（同花顺）")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
-          [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
-          [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
-        ]}>
-          {keyless ? <p className="formula-hint"><span>{priceAndKey(stock.adjustment === "none",
-            !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
-            <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</span></p> : held ? <p className="formula-hint">{t("图里的日线是本机保存的历史；实时价格在这里，来自同花顺。")}</p> : null}
-        </Facts>
-        <WorkbenchMetricStrip metrics={[
-          { label: priceName, value: price, detail: moved },
-          // a volatility of days long past would be read as the present one
-          { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(trading || history.annualizedVolatility20 === null ? undefined : t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
-          { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
-          { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },
-          { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: ended(t("最低 {0}", formatNumber(history.low250))) },
-          { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
-        ]} />
+        <div className="stock-now">
+          <Facts title={keyless ? t("最近交易日行情") : t("实时行情（同花顺）")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
+            [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
+            [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
+          ]}>
+            {keyless ? <p className="formula-hint"><span>{priceAndKey(stock.adjustment === "none",
+              !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
+              <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</span></p> : held ? <p className="formula-hint">{t("图里的日线是本机保存的历史；实时价格在这里，来自同花顺。")}</p> : null}
+          </Facts>
+          <WorkbenchMetricStrip metrics={[
+            { label: priceName, value: price, detail: moved },
+            // a volatility of days long past would be read as the present one
+            { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(trading || history.annualizedVolatility20 === null ? undefined : t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
+            { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
+            { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },
+            { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: ended(t("最低 {0}", formatNumber(history.low250))) },
+            { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
+          ]} />
+        </div>
         {formulas.results.length ? <SignalTable results={formulas.results} /> : null}
         {keyless ? null : <Facts title={t("估值")} rows={[
           [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],

@@ -302,3 +302,23 @@ test("stored choices that are not of the expected shape are set aside and the pa
   expect(screen.getByRole("button", { name: "成交量副图" })).toHaveAttribute("aria-pressed", "true");
 });
 
+
+test("a narrow screen has no floating box: the day is read under the chart, signals first, and the buttons move it", () => {
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(360);
+  try {
+    const marks = [{ index: 20, price: 9, ownerWord: "启动", kind: "text" as const, icon: null, color: null, above: false }];
+    render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" formulas={[formula(30, { marks, lines: [line("操盘线", 30)] })]} />);
+    expect((drawn.tooltip as { showContent?: boolean }).showContent).toBe(false);
+    const readout = (): HTMLElement => document.querySelector(".kline-readout") as HTMLElement;
+    expect(readout()).toHaveTextContent(days(30)[29]); // the last day until one is touched
+    act(() => pointTo(20));
+    act(() => pointTo(null)); // the finger is lifted: the day stays
+    expect(readout()).toHaveTextContent(days(30)[20]);
+    expect(readout().querySelector("dl > div")).toHaveTextContent("操盘线压力启动（买）");
+    fireEvent.click(screen.getByRole("button", { name: "后一天" }));
+    expect(readout()).toHaveTextContent(days(30)[21]);
+    expect(crosshair).toBe(21);
+  } finally {
+    width.mockRestore();
+  }
+});

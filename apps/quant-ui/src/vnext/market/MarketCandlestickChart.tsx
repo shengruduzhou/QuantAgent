@@ -246,11 +246,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         axisPointer: { type: "cross" },
         confine: true,
         ...(narrow ? {} : { extraCssText: "max-width:460px;white-space:normal" }),
-        // On a phone it would cover what is touched: under the candles, and on top of them for a touch further down.
-        ...(narrow ? {
-          position: (point: number[]) => [0, point[1] > layout.main.top + layout.main.height ? 0 : layout.main.top + layout.main.height + 22],
-          extraCssText: "width:100%;box-sizing:border-box;white-space:normal",
-        } : {}),
+        // On a narrow screen a box would cover the candles: the chart keeps the crosshair and the day is read under it.
+        showContent: !narrow,
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params as Array<Record<string, unknown>> : [];
           const item = list[0];
@@ -333,7 +330,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
 
   const last = bars.length - 1;
   const inWindow = (index: number | null): index is number => index !== null && index >= time.start && index <= time.end;
-  const day = pointed !== null && bars[pointed] ? pointed : inWindow(cursor) ? cursor : time.end;
+  // under a finger the day stays where it was touched; elsewhere it goes with the pointer
+  const day = pointed !== null && bars[pointed] ? pointed : compact && inWindow(chosen) ? chosen : inWindow(cursor) ? cursor : time.end;
 
   /** The values of one day in words, for a reader who cannot see the chart. */
   const spoken = (index: number): string => {
@@ -366,6 +364,42 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     event.preventDefault();
     moveTo(Math.min(last, Math.max(0, day + step)));
   };
+
+  /** Everything of one day as names and values, its signals first: what a narrow screen shows under the chart. */
+  const readout = (index: number): Array<[string, string] | [string]> => {
+    const bar = bars[index];
+    const previous = index > 0 ? bars[index - 1].close : null;
+    const change = previous ? bar.close / previous - 1 : null;
+    const ex = exDates.find((event) => event.date === dates[index]);
+    return [
+      ...found.flatMap(({ result, at }): Array<[string, string]> => {
+        if (raw && result.onPrice) return [];
+        const mine = new Map(result.marks.filter((mark) => at[mark.index] === index).map((mark) => [mark.ownerWord, sideOf(mark)]));
+        return mine.size ? [[result.name, [...mine].map(([word, side]) => t("{0}（{1}）", glossed(word), SIDES[side])).join(" · ")]] : [];
+      }),
+      ...(ex ? [[announced(ex)] as [string]] : []),
+      ...(doubtfulDays?.includes(dates[index]) ? [[t("收盘快照把这一天的记录标为存疑")] as [string]] : []),
+      [t("开盘"), formatNumber(bar.open)], [t("最高"), formatNumber(bar.high)], [t("最低"), formatNumber(bar.low)], [t("收盘"), formatNumber(bar.close)],
+      [t("涨跌幅"), change === null ? "—" : `${signed(change * 100)}%`],
+      [restated(bar) ? t("成交量（股，复权后）") : t("成交量（股）"), formatNumber(bar.volume, 0)],
+      [t("成交额（元）"), formatAmount(bar.amount)],
+      ...averages.map(({ name, values }): [string, string] => [name, figure(values[index])]),
+      ...[...drawnOnPrice, ...shown].flatMap((one): Array<[string, string] | [string]> => [
+        [one.result.name],
+        ...one.result.lines.filter((line) => line.name && !offOf(one.result).includes(line.name))
+          .map((line): [string, string] => [line.name ?? "", figure(onBars(line.values, one, bars.length)[index])]),
+      ]),
+    ];
+  };
+
+  // A value that does not fit in its title is left out of it, not cut in half: a narrow screen reads it under the chart.
+  useLayoutEffect(() => {
+    for (const title of box.current?.querySelectorAll<HTMLElement>(".kline-title") ?? []) {
+      for (const item of title.querySelectorAll<HTMLElement>(":scope > *:not(.kline-of), :scope > .kline-of > *")) {
+        item.style.visibility = compact && item.offsetTop + item.offsetHeight > title.clientHeight + 1 ? "hidden" : "";
+      }
+    }
+  });
 
   const swatch = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode =>
     <Sample color={lineColor(line, palette)} kind={lineKinds(one.result, palette).get(line.name ?? "") ?? "solid"} />;
@@ -497,7 +531,20 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           </div>
         )) : null}
       </div>
-      {compact && chosen !== null && bars[chosen] ? (
+      {narrow && bar ? (
+        <div className="kline-readout" role="group" aria-label={t("{0} 的数值", dates[day])}>
+          <div className="kline-step">
+            <button type="button" className="atlas-action" disabled={day <= 0} onClick={() => moveTo(day - 1)}>{t("前一天")}</button>
+            <b>{dates[day]}</b>
+            <button type="button" className="atlas-action" disabled={day >= last} onClick={() => moveTo(day + 1)}>{t("后一天")}</button>
+          </div>
+          <dl>
+            {readout(day).map(([name, value], index) => (value === undefined
+              ? <dt key={`${index}|${name}`} className="kline-readout-head">{name}</dt>
+              : <div key={`${index}|${name}`}><dt>{name}</dt><dd>{value}</dd></div>))}
+          </dl>
+        </div>
+      ) : compact && chosen !== null && bars[chosen] ? (
         <div className="kline-step" role="group" aria-label={t("逐日移动十字线")}>
           <button type="button" className="atlas-action" disabled={chosen <= 0} onClick={() => moveTo(chosen - 1)}>{t("前一天")}</button>
           <span>{dates[chosen]}</span>
