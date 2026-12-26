@@ -476,6 +476,11 @@ def test_the_readings_pass_only_when_two_other_people_read_them_all_and_agree(mo
             gate(full, bad)
 
 
+def test_an_empty_sheet_is_not_read(monkeypatch):
+    sheet = _sheet(monkeypatch)()[0].iloc[:0].assign(filing_value="")
+    assert G.gate_readings(sheet, {"a": sheet, "b": sheet}, "builder")["status"] == "PARTLY READ"
+
+
 # -- the loader ----------------------------------------------------------------------
 
 @pytest.fixture
@@ -484,16 +489,22 @@ def stored(tmp_path):
     table, folder = C.build(*_world()), tmp_path / L.FOLDER
     folder.mkdir(parents=True)
 
-    def put(table: pd.DataFrame, status="PASS", read_sha=None) -> str:
+    (folder / "reading").mkdir()
+    pd.DataFrame({"row_id": ["1", "2", "3"]}).to_csv(folder / "reading/sheet.csv", index=False)
+    sheet = hashlib.sha256((folder / "reading/sheet.csv").read_bytes()).hexdigest()
+
+    def put(table: pd.DataFrame, manifest_sha=None, **said) -> str:
         table.to_parquet(folder / "company_fields.parquet", index=False)
         sha = hashlib.sha256((folder / "company_fields.parquet").read_bytes()).hexdigest()
         (folder / "company_fields.manifest.json").write_text(json.dumps(
-            {"content_hashes": {"p": sha}, "extra": {"inputs_sha256": {**dict.fromkeys(PANELS.values(), "a"), "other": "b"}}}))
-        (folder / "g5_reading.json").write_text(json.dumps({"status": status, "table_sha256": read_sha or sha}))
+            {"content_hashes": {"p": manifest_sha or sha}, "extra": {"inputs_sha256": {**dict.fromkeys(PANELS.values(), "a"), "other": "b"}}}))
+        (folder / "g5_reading.json").write_text(json.dumps({
+            "status": "PASS", "table_sha256": sha, "sheet_sha256": sheet, "rows": 3, "readers": ["a", "b"], "read": {"a": 3, "b": 3},
+            "answers_sha256": {"a": "1", "b": "2"}, **said}))
         return sha
 
     symbols, sessions = pd.Index(["600002.SH", "000001.SZ"]), DAYS[300:420]
-    given = dict(data=tmp_path, symbols=symbols, sessions=sessions, asked=np.ones((2, 120), bool), panels=dict.fromkeys(PANELS.values(), "a"), sha256=put(table))
+    given = dict(data=tmp_path, symbols=symbols, sessions=sessions, asked=np.ones((2, 120), bool), panels=dict.fromkeys(PANELS.values(), "a"), sha256=put(table), sheet_sha256=sheet)
     return types.SimpleNamespace(table=table, folder=folder, put=put, given=given)
 
 
@@ -515,19 +526,40 @@ def test_the_loader_refuses_what_was_not_checked(stored):
         with pytest.raises(ValueError, match=message):
             L.load(**{**given, **change})
     assert np.isnan(L.load(**{**given, "symbols": more, "asked": np.array([[True], [False]]).repeat(120, 1)})["roe_q"][1]).all()
-    for table, status, sha, message in ((stored.table, "PARTLY READ", None, "PARTLY READ"), (stored.table, "FAIL", None, "FAIL"), (stored.table, "PASS", "1" * 64, "reading gate"),
-                                        (pd.concat([stored.table, stored.table[stored.table["trade_date"].eq("2017-06-20")]]), "PASS", None, "repeats a stock-session")):
-        with pytest.raises(ValueError, match=message):
-            L.load(**{**given, "sha256": stored.put(table, status, sha)})
+    twice = pd.concat([stored.table, stored.table[stored.table["trade_date"].eq("2017-06-20")]])
+    with pytest.raises(ValueError, match="repeats a stock-session"):
+        L.load(**{**given, "sha256": stored.put(twice)})
+    with pytest.raises(ValueError, match="manifest is that of another table"):
+        L.load(**{**given, "sha256": stored.put(stored.table, manifest_sha="1" * 64)})
     good = stored.put(stored.table)
     (stored.folder / "g5_reading.json").unlink()
     with pytest.raises(ValueError, match="PARTLY READ"):
         L.load(**{**given, "sha256": good})
 
 
-def test_the_loader_refuses_by_default_until_the_table_is_pinned_and_read(stored):
+@pytest.mark.parametrize("said", [
+    {"status": "PARTLY READ"}, {"status": "FAIL"}, {"table_sha256": "1" * 64}, {"sheet_sha256": "1" * 64}, {"sheet_sha256": None}, {"rows": 1, "read": {"a": 1, "b": 1}},
+    {"read": {"a": 3, "b": 2}}, {"read": {"a": 3}}, {"readers": ["a"]}, {"readers": ["a", "a"], "read": {"a": 3}, "answers_sha256": {"a": "1"}},
+    {"answers_sha256": {"a": "1", "b": "1"}}, {"answers_sha256": {"a": "1"}}, {"answers_sha256": {"a": "1", "b": None}},
+    dict.fromkeys(("rows", "readers", "read", "answers_sha256", "sheet_sha256"))])
+def test_the_loader_accepts_only_the_record_of_two_whole_readings_of_the_sheet(stored, said):
+    with pytest.raises(ValueError, match="reading gate"):
+        L.load(**{**stored.given, "sha256": stored.put(stored.table, **said)})
+
+
+def test_the_loader_refuses_another_sheet(stored):
+    sheet = stored.folder / "reading/sheet.csv"
+    sheet.write_text("row_id\n1\n")
+    cut = hashlib.sha256(sheet.read_bytes()).hexdigest()
+    sha = stored.put(stored.table, sheet_sha256=cut, rows=1, read={"a": 1, "b": 1})
+    with pytest.raises(ValueError, match="reading/sheet.csv has sha256"):
+        L.load(**{**stored.given, "sha256": sha})
+
+
+@pytest.mark.parametrize("pin", ["sha256", "sheet_sha256"])
+def test_the_loader_reads_only_the_table_and_the_sheet_that_are_pinned(stored, pin):
     with pytest.raises(ValueError, match="sha256"):
-        L.load(**{k: v for k, v in stored.given.items() if k != "sha256"})
+        L.load(**{k: v for k, v in stored.given.items() if k != pin})
 
 
 # -- the command -----------------------------------------------------------------------
@@ -583,20 +615,80 @@ def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_pa
     assert manifest["pit_violation_count"] == 0 and manifest["extra"]["G5"]["status"] == "PARTLY READ" and manifest["extra"]["commit"] == "c"
     assert manifest["extra"]["changes_against_daily_v1"]["addendum"][str(2016)] > 0
     sheet = pd.read_csv(command.out / "reading/sheet.csv", dtype=str, keep_default_na=False)
-    assert len(sheet) == 14 and all(Path(p).read_text() == "text" for p in sheet["filing_text"]) and not list(command.out.glob(".*"))
+    given = pd.read_csv(command.out / "for_readers/sheet.csv", dtype=str, keep_default_na=False)
+    assert len(sheet) == 14 and set(given["row_id"]) == set(sheet["row_id"]) and given["row_id"].is_monotonic_increasing and not list(command.out.glob(".*"))
+    assert [*given] == ["row_id", "symbol", "company", "report_period", "report_type", "item", "announcement_id", "document_url", "filing_text", *G.ANSWERS]
+    assert {p.name for p in (command.out / "for_readers").iterdir()} == {"sheet.csv", *given["filing_text"]}
+    assert all((command.out / "for_readers" / p).read_text() == "text" for p in given["filing_text"])
+    files = {"sheet_sha256": command.out / "reading/sheet.csv", "readers_sheet_sha256": command.out / "for_readers/sheet.csv"}
+    assert all(manifest["extra"]["G5"][k] == script.hash_file(p) for k, p in files.items())
+
+
+@pytest.fixture
+def read(command, tmp_path):
+    """The table of ``daily`` with the whole sheet read by two people."""
+    script.cmd_daily(command.args)
+    sheet = pd.read_csv(command.out / "reading/sheet.csv", dtype=str, keep_default_na=False)
     command.args.reader, command.args.answers = ["one", "two"], [tmp_path / "one.csv", tmp_path / "two.csv"]
     for path in command.args.answers:
-        sheet.assign(filing_value=sheet["our_value"]).to_csv(path, index=False)
-    command.args.answers.append(tmp_path / "one.csv")
-    with pytest.raises(SystemExit, match="two readers"):
-        script.cmd_daily_read(command.args)
-    command.args.answers.pop()
-    script.cmd_daily_read(command.args)
-    said = json.loads((command.out / "g5_reading.json").read_text())
-    assert said["status"] == "PASS" and said["table_sha256"] == next(iter(manifest["content_hashes"].values()))
+        sheet.assign(filing_value=sheet["our_value"], note=path.stem)[["row_id", *G.ANSWERS]].to_csv(path, index=False)
+    command.said = command.out / "g5_reading.json"
+    return command
+
+
+def test_the_reading_is_recorded_with_everything_it_rests_on(read):
+    script.cmd_daily_read(read.args)
+    said, manifest = json.loads(read.said.read_text()), json.loads((read.out / "company_fields.manifest.json").read_text())
+    assert said["status"] == "PASS" and said["rows"] == 14 and said["table_sha256"] == next(iter(manifest["content_hashes"].values()))
+    assert said["sheet_sha256"] == script.hash_file(read.out / "reading/sheet.csv") and said["readers_sheet_sha256"] == script.hash_file(read.out / "for_readers/sheet.csv")
+    assert said["answers_sha256"] == {r: script.hash_file(p) for r, p in zip(read.args.reader, read.args.answers)}
+    given = dict(symbols=pd.Index(["000001.SZ"]), sessions=DAYS[300:420], asked=np.ones((1, 120), bool), folder=f"u0/fundamentals/{script.DAILY}",
+                 panels={p: manifest["extra"]["inputs_sha256"][p] for p in PANELS.values()}, sha256=said["table_sha256"], sheet_sha256=said["sheet_sha256"])
+    assert set(L.load(read.args.root.parents[1], **given)) == set(C.UNITS)                    # the loader takes what the command records
     for again in (script.cmd_daily, script.cmd_daily_read):
         with pytest.raises(SystemExit, match="refusing"):
-            again(command.args)
+            again(read.args)
+
+
+def _same_file(read):
+    read.args.answers[1] = read.args.answers[0]
+
+
+def _copy(read):
+    read.args.answers[1].write_bytes(read.args.answers[0].read_bytes())
+
+
+def _third(read):
+    read.args.answers.append(read.args.answers[0])
+
+
+def _same_reader(read):
+    read.args.reader = ["one", " one"]
+
+
+def _builder(read):
+    read.args.reader = ["one", script.BUILDER]
+
+
+def _cut(folder):
+    def cut(read):
+        path = read.out / folder / "sheet.csv"
+        pd.read_csv(path, dtype=str).head(1).to_csv(path, index=False)
+    return cut
+
+
+def _other_table(read):
+    pd.read_parquet(read.out / "company_fields.parquet").iloc[1:].to_parquet(read.out / "company_fields.parquet")
+
+
+@pytest.mark.parametrize("spoil, message", [
+    (_same_file, "two different files"), (_copy, "two different files"), (_third, "two readers"), (_same_reader, "two readers"), (_builder, "two readers"),
+    (_cut("reading"), "not the sheet"), (_cut("for_readers"), "not the sheet"), (_other_table, "another table")])
+def test_one_reading_shown_twice_or_a_changed_sheet_is_refused(read, spoil, message):
+    spoil(read)
+    with pytest.raises((SystemExit, ValueError), match=message):
+        script.cmd_daily_read(read.args)
+    assert not read.said.exists()
 
 
 @pytest.mark.parametrize("gate", ["gate_monthly", "gate_cuts", "gate_coverage", "gate_changes", "gate_previous", "early_cells"])

@@ -874,24 +874,34 @@ def cmd_daily(args) -> None:
         raise SystemExit(f"{failed} failed; nothing was written")
     if before != hashes():
         raise SystemExit("an input changed during the build; nothing was written")
-    write_sheet(sheet, args, out / "reading")
+    result["G5"] |= write_sheet(sheet, args.root, out)
     save(table, out / "company_fields.parquet", vendor="derived", pit_violations=sum(early.values()),
          warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered", "G5_partly_read"), raw=tuple(paths.values()),
          extra={**code, "built_by": BUILDER, "inputs_sha256": before, "units": company_fields.UNITS, **result})
 
 
-def write_sheet(sheet: pd.DataFrame, args, folder: Path) -> None:
-    """The sheet for the reader, with the text of every filing beside it."""
-    folder.mkdir(parents=True)
+#: what a reader of the filings is not told: our figure, the vendor's, and in which draw the row was
+NOT_FOR_READERS = ["draw", "our_value", "vendor_value"]
+
+
+def write_sheet(sheet: pd.DataFrame, root: Path, out: Path) -> dict[str, str]:
+    """``reading/sheet.csv``, the key, and ``for_readers/``: the same rows without ``NOT_FOR_READERS``, in the order of their hashes,
+    with the text of every filing. Returns the sha256 of both sheets."""
     names = pd.read_parquet(DATA / "security_master.parquet", columns=["symbol", "name"]).drop_duplicates("symbol").set_index("symbol")["name"]
+    sheet = sheet.assign(filing_text=sheet["announcement_id"] + ".txt")[[c for c in sheet if c not in checks.ANSWERS] + ["filing_text", *checks.ANSWERS]]
+    sheet.insert(3, "company", sheet["symbol"].map(names))
     texts = {}
-    for store in text_stores(args.root):
+    for store in text_stores(root):
         texts |= filing_store.stored_texts(store, sheet["announcement_id"])
+    if lacking := set(sheet["announcement_id"]) - set(texts):
+        raise SystemExit(f"no text of {sorted(lacking)}; nothing was written")
+    files = {"sheet_sha256": out / "reading/sheet.csv", "readers_sheet_sha256": out / "for_readers/sheet.csv"}
+    for path, rows in zip(files.values(), (sheet, sheet.drop(columns=NOT_FOR_READERS).sort_values("row_id"))):
+        path.parent.mkdir(parents=True)
+        rows.to_csv(path, index=False, encoding="utf-8-sig")
     for announcement, text in texts.items():
-        (folder / f"{announcement}.txt").write_text(text, encoding="utf-8")
-    sheet = sheet.assign(filing_text=[str(folder / f"{i}.txt") if i in texts else "" for i in sheet["announcement_id"]])
-    sheet.insert(2, "company", sheet["symbol"].map(names))
-    sheet.to_csv(folder / "sheet.csv", index=False, encoding="utf-8-sig")
+        (out / "for_readers" / f"{announcement}.txt").write_text(text, encoding="utf-8")
+    return {name: hash_file(path) for name, path in files.items()}
 
 
 def cmd_daily_read(args) -> None:
@@ -904,14 +914,20 @@ def cmd_daily_read(args) -> None:
     digest = hash_file(table)
     if digest not in manifest["content_hashes"].values():
         raise SystemExit("the manifest is that of another table")
-    files, readers = args.answers or [], args.reader or []
-    if len(files) != 2 or len(readers) != 2:
+    sheets = {name: hash_file(out / folder / "sheet.csv") for name, folder in (("sheet_sha256", "reading"), ("readers_sheet_sha256", "for_readers"))}
+    if sheets != {name: manifest["extra"]["G5"][name] for name in sheets}:
+        raise SystemExit("reading/sheet.csv or for_readers/sheet.csv is not the sheet that was written with the table")
+    files, readers = args.answers or [], [name.strip() for name in args.reader or []]
+    if len(files) != 2 or len(set(readers)) != 2:
         raise SystemExit("daily-read takes two readers and a file of each")
+    answers_sha256 = {name: hash_file(p) for name, p in zip(readers, files)}
+    if len(set(answers_sha256.values())) != 2:
+        raise SystemExit("daily-read takes two different files: these are the same or a copy")
     sheet, *answers = (pd.read_csv(p, dtype=str, encoding="utf-8-sig", keep_default_na=False) for p in (out / "reading/sheet.csv", *files))
     found = checks.gate_readings(sheet, dict(zip(readers, answers)), manifest["extra"]["built_by"])
     unfinished = target.with_name(".g5_reading.unfinished")
-    unfinished.write_text(json.dumps({**found, "table_sha256": digest, "sheet_sha256": hash_file(out / "reading/sheet.csv"),
-                                      "answers_sha256": {str(p.resolve()): hash_file(p) for p in files},
+    unfinished.write_text(json.dumps({**found, "table_sha256": digest, **sheets, "answers_sha256": answers_sha256,
+                                      "answers": {name: str(p.resolve()) for name, p in zip(readers, files)},
                                       "recorded_at": datetime.now(JST).isoformat(timespec="seconds")}, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(unfinished, target)
     print(json.dumps(found, ensure_ascii=False, indent=1))
