@@ -51,6 +51,7 @@ class Column:
     among: str = ALL                             # with whom a stock is compared
     flagged: bool = False                        # whether a missing value has a flag beside it
     listed: str = ""                             # the field that says who can have a value at all; coverage counts these stocks
+    since: int = 0                               # first year in which there can be one; coverage counts from there
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ DAILY = {"loans": ("融资余额 ÷ 市值", "loan_balance / market_cap", lambda
 #: 丁 from section 2 of ALPHA_C36, and the evening news (POLICY_C33): which of them take part says the registration
 HOLDERS = {name: Column(name, FLOWS, among, True) for name, among in (("holders_number_change", QUARTER), ("value_per_holder", QUARTER_AND_SIZE), ("report_earlier", QUARTER))}
 NOTICES = {name: Column(name, FLOWS, EXCHANGE) for name in ("reduction_running", "company_buying", "inquiry", "investigation")}
-NEWS = {"industry_attention": Column("industry_attention", FLOWS, flagged=True)}
+NEWS = {"industry_attention": Column("industry_attention", FLOWS, since=2018)}       # its texts begin in February 2016 and it looks back 364 days
 GATED = {**HOLDERS, **NOTICES, **NEWS}
 GATED_TEXTS = {
     "holders_number_change": ("股东户数的变化", "ln(ratio_to_previous)", "no newest report, overdue, over 200 days between the two reports, either number copied from an earlier report, listed less than 365 days, or no number"),
@@ -113,7 +114,7 @@ GATED_TEXTS = {
     "company_buying": ("公司或大股东买入", f"1 with a buyback_plan or holding_increase in the last {HALF_YEAR} sessions whose own stage is not ended; else 0", "never"),
     "inquiry": ("交易所问询", f"1 with an exchange_inquiry in the last {YEAR} sessions; else 0", "never"),
     "investigation": ("立案或处罚", f"1 with an investigation_penalty in the last {YEAR} sessions; else 0", "never"),
-    "industry_attention": ("新闻联播对该行业的关注意外", "sqrt(share of the last 28 days) - sqrt(share of the 336 days before), of the stock's Shenwan level-1 industry (POLICY_C33 section 3)", "industry unknown or without words"),
+    "industry_attention": ("新闻联播对该行业的关注意外", "sqrt(share of the last 28 days) - sqrt(share of the 336 days before), of the stock's Shenwan level-1 industry (POLICY_C33 section 3)", "before 2018, industry unknown or without a word; 0 and no flag"),
 }
 STATE_COLUMNS = tuple(f"{name}_tercile" for name in sorted(STATES))
 
@@ -261,7 +262,8 @@ def notice_items(notices: pd.DataFrame, symbols: pd.Index, sessions: pd.Datetime
 
 
 def attention(news: pd.DataFrame, industry: np.ndarray, sessions: pd.DatetimeIndex) -> np.ndarray:
-    """The surprise of the stock's industry. ``news``: ``trade_date``, ``industry`` (the code of ``Fields``) and ``u28``."""
+    """The surprise of the stock's industry from 2018 on. ``news``: ``trade_date``, ``industry`` (the code of ``Fields``) and ``u28``."""
+    news = news[news["trade_date"] >= pd.Timestamp(NEWS["industry_attention"].since, 1, 1)]
     wide, out = news.pivot(index="trade_date", columns="industry", values="u28").reindex(sessions), np.full(industry.shape, np.nan)
     for code in wide.columns:
         out = np.where(industry == code, wide[code].to_numpy(dtype=float), out)
@@ -367,12 +369,13 @@ class _Placed(Mapping):
 
 
 def read_tables(data: Path, wanted: Mapping[str, Sequence[str]], symbols: pd.Index, sessions: pd.DatetimeIndex) -> Tables:
-    """The one place where the two tables are read. Their loaders refuse files other than the pinned ones; a column of the catalogue that a table lacks is refused here."""
+    """The one place where the two tables are read. Their loaders refuse files other than the pinned ones; a table with other columns than the catalogue's is refused here."""
     from quantagent.factors import company_items, published_items
 
     for group, module in ((COMPANY, company_items), (PUBLISHED, published_items)):
-        if lost := [name for name in wanted[group] if name not in module.ITEMS]:
-            raise ValueError(f"the table of {group} lacks columns of the catalogue: {lost}")
+        lost, more = (sorted(a - b) for a, b in ((set(wanted[group]), set(module.ITEMS)), (set(module.ITEMS), set(wanted[group]))))
+        if lost or more:
+            raise ValueError(f"the table of {group} is not that of the catalogue: it lacks {lost} and has {more} besides")
     own = company_items.load(data, symbols, sessions, wanted[COMPANY])
     events = pd.read_parquet(Path(data) / company_items.FOLDER / "company_events.parquet", columns=["symbol", "available_at", "report_period"]).dropna()
     first = events.sort_values("available_at", kind="stable").drop_duplicates(["symbol", "report_period"])
@@ -467,8 +470,8 @@ def build(folder: Path, store: Store, tables: Tables, sources: Sources, switches
 
     for column, values, group in every_value(store, tables, sources, switches, first, last):
         x, could = placed(column, values, group, universe, exchange), can[column.listed]
-        covered = {year: round(float(((x != MISSING) & could)[:, years == year].sum() / max(could[:, years == year].sum(), 1)), 5) for year in files}
-        if min(covered.values()) < COVERED:
+        covered = {year: round(float(((x != MISSING) & could)[:, years == year].sum() / max(could[:, years == year].sum(), 1)), 5) for year in files if year >= column.since}
+        if not covered or min(covered.values()) < COVERED:
             left_out[column.name] = {"group": column.group, "coverage": covered}
             continue
         put(column.name, column.group, x, compared_with=column.among, coverage=covered)
