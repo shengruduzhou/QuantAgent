@@ -556,7 +556,7 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     monkeypatch.setattr(daily, "step_freshness", lambda: {
         "status": "OK", "integrity": {"status": "COMPLETE", "problems": []}})
     scored = {"status": "FIDELITY_CERT_FAILED", "inputs": "an id", "certificate": "a hash", "certificate_renewed_after": ["x.py"],
-              "kept_old_scores": {"a folder/a file": "a hash"}}
+              "kept_old_scores": {"a folder/a file": "a hash"}, "rescore_s": 2423}
     monkeypatch.setattr(daily, "step_score", lambda rescore: scored)
     monkeypatch.setattr(sys, "argv", ["fresh_blind_daily.py"])
     monkeypatch.chdir(tmp_path)  # main() chdirs to REPO; restore cwd at teardown
@@ -564,7 +564,7 @@ def test_ledger_counts_a_locked_halt_refresh_explicitly(tmp_path, monkeypatch) -
     record = json.loads((root / "l.jsonl").read_text().strip().splitlines()[-1])
     assert (record["scoring_inputs"], record["fidelity_certificate"], record["certificate_renewed_after"]) == (
         "an id", "a hash", ["x.py"])                    # hashed into the ledger with the day they belong to
-    assert record["kept_old_scores"] == scored["kept_old_scores"]
+    assert (record["kept_old_scores"], record["rescore_s"]) == (scored["kept_old_scores"], 2423)
     assert record["failed_job_count"] == 1 and record["order_generation_status"] == "BLOCKED_UPSTREAM"
     assert record["suspension_evidence_status"] == "SKIPPED_LOCKED"
     assert record["skipped_job_count"] == 1

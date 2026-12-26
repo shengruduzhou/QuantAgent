@@ -214,12 +214,13 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
   1. 另存现在的分数（`--rescore` 不会替你留档）：`U=runtime/archives/audits/cycle33/second_source_scores_undone_<日期>; mkdir $U && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $U/ && sha256sum $U/*.parquet > $U/sha256.txt`。
   2. 把 `configs/second_source_apply.json` 的 `enabled` 改为 `false`（或删去该文件）并提交：否则 `--apply` 不经新的决定就能再写一次。
   3. 留下重算的标记：`$PY -c "import sys; sys.path.insert(0, 'scripts'); import fresh_blind_daily as d; d.ask_for_rescore()"`，再按同一段的命令把备份放回 `market_panel.parquet`。
+     若它因别的任务占着锁而拒绝，过后重来时先再留一次标记：正在跑的重打分成功后会删掉它。
   4. 把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）。
   5. 再运行上面第 3、5、6 步。面板与当时相同、`$K` 又是按段的分数时，应相同（网络的分批误差已见最大 1.5e-7）。
   备份之后若已补进新的交易日，它们随备份一起消失：第 3 步会用较短的窗口替换现用分数，这些日子要等 06:00 链重新抓取、再整窗重打分之后才回来。到那时为止不得出 S4 证书，也不得首读。
 - **再次应用**（撤回之后，且项目所有者有新的决定）：第 1 步会停在 `mkdir $K`。先把旧的 `$K` 改名为 `second_source_scores_before_<当时的日期>`（不删，也不覆盖），再从第 1 步开始。
   旧面板的备份按 sha256 命名，内容相同就沿用，不同就另有一份。
-- 首读第 ① 步之前最后一次打分，用按段截止的整窗重打分（见 EXPERIMENT_LEDGER“分数的股票范围”）；程序须先支持它，并有测试：删去 t 之后的全部日线，t 的分数不变。`state_before_second_source.py` 随后用同样的分段重做。
+- 首读第 ① 步之前最后一次打分，用按段截止的整窗重打分（见 EXPERIMENT_LEDGER“分数的股票范围”；`--rescore` 就是这样做的，删去 t 之后的全部日线，t 的分数不变）。`state_before_second_source.py` 随后用同样的分段重做。
   （2026-12-26 起程序已支持，两个命令都按段打分，测试也在；做法见上面“打分的输入”。）
 - **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
   `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
