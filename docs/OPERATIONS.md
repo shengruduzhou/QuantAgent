@@ -38,7 +38,7 @@
 **没有 cron 行、须手工运行的**（待所有者决定；下一次是哪天、上一次是哪天，看工作站 `/runtime?view=sources` 的「要你做的」）：
 
 - 收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network`：交易日 17:20 之后、次日 01:00 之前。**错过不能补。** 网页账户持有股票时接着运行 `dividends --held`（§3）。
-- 对账前读深市停牌（ENG_EOD4 修订）：`scripts/u0_cninfo_halts.py read --allow-network`，在该日北京时间 15:30 之后、`reconcile` 之前；通常 3 次请求，漏过的日子一起补。退出码 4 是还有交易日没读到或某项核对不过（看 `u0/pit/halts_cninfo/manifest.json`）；76 是网站拒绝（`HOST_REFUSED.json`，停下查原因）。
+- 对账前读深市停牌（ENG_EOD5）：`scripts/u0_cninfo_halts.py read --allow-network`，在 `reconcile` 之前运行即可，不必每晚运行（过去的日子一直读得到，该日北京时间 15:30 之后的读取才算数）；有整份为空的应答时，须在相隔至少 12 小时的两次运行中各读一次。通常 3 次请求，漏过的日子一起补。退出码 4 是还有交易日没读到或某项核对不过（看 `u0/pit/halts_cninfo/manifest.json`）；76 是网站拒绝（`HOST_REFUSED.json`，停下查原因）。
 - 大盘指数点位（个股页的公式读）：`scripts/u0_index_levels.py --allow-network`，在收盘快照之后、日本时间 19:00（北京时间 18:00）以后运行
   （更早时最新的一天还不算结束，只会把前一个交易日再建一份）；漏了几天，下一次一起补上。3 次请求，写一个新的
   `u0/index_levels/<表里最后一个交易日>/`（有清单才算完整；写完的从不改写，同一天再建一份自动在后面加 b、c……）。没有定时任务；隔了几天不运行，页面在公式旁写“大盘指数只到 …”。

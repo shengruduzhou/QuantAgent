@@ -101,12 +101,12 @@
       "holds": "每个交易日收盘后存下的价格、成交、涨跌停价和当天的简称。第二来源的日线到了以后逐项比对。",
       "supplier": "腾讯的行情；用 TickFlow 的日线比对",
       "limits": [
-        "连续二十个交易日全部比对通过之前，不放进任何面板。",
+        "连续二十个交易日全部比对通过之前，不放进任何面板。2026-12-28 以前的交易日只作比对，不计入这二十个。",
         "两家一致只说明抄得对，不说明它们共同的上游是对的。",
-        "深市的停牌登记和巨潮名单都没读到的日子，不算比对齐全。",
+        "深市的停牌登记没读到的日子不算比对齐全；2026-12-28 起，登记和巨潮名单都没读到才是如此。",
         "这些日子在盲测期里，不得用来挑选因子。"
       ],
-      "used_by": ["ENG_EOD4", "ENG_ST33", "FUND_F33"],
+      "used_by": ["ENG_EOD5", "ENG_ST33", "FUND_F33"],
       "renewal": "每个交易日收盘后",
       "by_hand": {
         "job": "closing_snapshot",
@@ -121,7 +121,7 @@
       "folder": "data/u0/eod_snapshots/published/{date}",
       "every_folder": true,
       "tables": [{"table": "daily_bars.parquet", "manifest": "manifest.json", "checked": {"at": ["snapshot_sha256"], "files": ["daily_bars.parquet", "security_evidence.parquet"]}}],
-      "check_file": "data/u0/eod_snapshots/reconciliation/ENG_EOD4_ledger.jsonl",
+      "check_file": "data/u0/eod_snapshots/reconciliation/ENG_EOD5_ledger.jsonl",
       "checks": [
         {"label": "开高低收四个价格相同到分", "at": ["*", "checks", "E1_prices"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "names not fetched", "a board without a comparison"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "compared"]], "take": "min"},
         {"label": "成交量和成交额相同，每天至多三只例外", "at": ["*", "checks", "E2_quantities"], "by": "day", "needs": {"at": ["*", "not_full"], "without": ["nothing compared", "names not fetched", "a board without a comparison"]}, "figure": "比过的日子里，每天至少比了 {0:,} 只股票", "values": [["*", "compared"]], "take": "min"},
@@ -143,10 +143,10 @@
       "limits": [
         "名单只列当天新停牌和复牌的，停着的要逐日接起来算。",
         "中间有一个交易日没读到，之后的日子都算不出来。",
-        "它会漏掉个别复牌：当天有盘中停牌或成交的，按复牌算。",
+        "它会漏掉个别复牌。当天有盘中停牌的按复牌算；快照与 TickFlow 都有成交的，从下一交易日起不再算停牌。",
         "过去的日子是事后读的，不能当作当时就知道。"
       ],
-      "used_by": ["ENG_EOD4"],
+      "used_by": ["ENG_EOD5"],
       "renewal": "对账之前由助手运行，不用你处理",
       "folder": "data/u0/pit/halts_cninfo",
       "tables": [{"table": "halts.parquet", "manifest": "manifest.json"}],

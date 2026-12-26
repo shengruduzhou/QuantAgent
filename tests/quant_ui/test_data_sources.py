@@ -368,7 +368,7 @@ def test_the_closing_snapshots_of_all_days_count_together(closings) -> None:
     for ledger in ([_entry(MONDAY)], [_entry(MONDAY), _entry(TUESDAY, snapshot_sha256="0" * 64)], [_entry(MONDAY), {**_entry(TUESDAY), "rule": "ANOTHER"}]):
         source = closings((MONDAY, TUESDAY), *ledger)
         assert source["result"] == "limited" and set(map(str, _found(source).values())) == {str(("limited", [("unmeasured", [[TUESDAY, TUESDAY]])]))}
-    unreadable = closings((MONDAY, TUESDAY), _entry(MONDAY), '{"rule": "ENG_EOD4", "session')
+    unreadable = closings((MONDAY, TUESDAY), _entry(MONDAY), '{"rule": "ENG_EOD5", "session')
     assert (unreadable["result"], {check["state"] for check in unreadable["checks"]}) == ("unmeasured", {"unmeasured"})
 
 
@@ -390,7 +390,7 @@ def test_a_day_that_failed_stays_failed_and_a_full_pass_replaces_one_that_was_no
 
 @pytest.mark.parametrize(("by", "state"), [("year", "limited"), ("time", "limited"), ("day", "failed")])
 def test_a_year_that_failed_is_left_out_but_a_day_that_failed_fails_the_check(shown, by, state) -> None:
-    """What failed in 2016 is not used and the other years are. A day stays in its series for ever (ENG_EOD4)."""
+    """What failed in 2016 is not used and the other years are. A day stays in its series for ever (ENG_EOD5)."""
     held = {**NAMED, "passed": True, "years": {"2016": "FAIL", "2017": "PASS", "2018": None}}
     source = shown({**TABLE, "data/x/checks.json": held}, checks=[CHECK, {**YEARS, "by": by}])
     assert (source["checks"][1]["state"], source["result"], [row["state"] for row in source["apart"]]) == (state, "limited", ["failed", "unmeasured"])
