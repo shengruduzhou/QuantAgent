@@ -1,6 +1,6 @@
 """Company characteristics of the literature (``factors.company_items``): their event table and its checks.
 
-  build   <data>/u0/fundamentals/company_items_v1/r3/company_events.parquet, from exactly the inputs of ``daily_v4``
+  build   <data>/u0/fundamentals/company_items_v1/r4/company_events.parquet, from exactly the inputs of ``daily_v4``
   check   the gates C1, C2, C4 and C5, and C3 against the plain program of the tests, to checks.json beside it
 
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
@@ -32,7 +32,7 @@ RESTS = "u0/fundamentals/rests_20261226b/figures.parquet"
 #: (announcement, figure, as read, as printed): the reader took yuan for ten thousand yuan. The filing says "经营活动产生的现金流量净额 5,879,111.86"
 #: under "（元）" and "587.91万元" in its text (300048.SZ, annual report of 2014). Found by C5; ``daily_v4`` does not use this figure
 MISREAD = (("1200746265", "operating_cash_flow", 58791118600.0, 5879111.86),)
-SHARED = ("roe_q", "earnings_yield_q", "roa_change_4q", "days_since_report")
+SHARED = {"roe_q": "roe_q", "ep_q": "earnings_yield_q", "roa_change_4q": "roa_change_4q", "days_since_report": AGE}
 QUANTILES, EXTREMES = (0.001, 0.01, 0.5, 0.99, 0.999), 20
 PAIRS, SEED, TOLERANCE = 400, 33, 1e-6           # of the value; 1e-12 near zero, where a sum of logarithms leaves its rounding
 
@@ -50,7 +50,7 @@ def inputs(data: Path) -> dict[str, str]:
 
 
 def accounts(data: Path) -> dict[str, pd.DataFrame]:
-    """The first publications and the figures read in them, as ``daily_v4`` takes them."""
+    """What ``ci.events`` takes: the first publications and the figures read in them, as in ``daily_v4``, the shares and the ex-days."""
     last = [("available_at", "<=", LAST_DAY)]
     keys = ["symbol", "report_period", "ann_date", "available_at"]
     reports, readings = (pd.concat([pd.read_parquet(data / p, columns=columns, filters=last) for p in paths], ignore_index=True)
@@ -61,7 +61,8 @@ def accounts(data: Path) -> dict[str, pd.DataFrame]:
         if readings.loc[at, figure].tolist() != [read]:
             raise SystemExit(f"{announcement} no longer reads {read}")
         readings.loc[at, figure] = printed
-    return {"reports": reports, "readings": readings}
+    shares = pd.read_parquet(data / ci.READ_AGAIN[0], columns=["symbol", "effective_date", "available_at", "notice_date", "total_shares", "listed_a_shares", "quality_status"])
+    return {"reports": reports, "readings": readings, "shares": shares, "splits": ci.read_splits(data)}
 
 
 def cmd_build(args) -> None:
@@ -80,8 +81,8 @@ def cmd_build(args) -> None:
 def same_as_daily(daily: ci.Daily, data: Path) -> dict:
     """C1: the three items and the age of the report, on every row of ``daily_v4``."""
     p, out = daily.prices, {}
-    for name in SHARED:
-        theirs = pd.read_parquet(data / f"{DAILY}.parquet", columns=["symbol", "trade_date", AGE if name == "days_since_report" else name])
+    for name, column in SHARED.items():
+        theirs = pd.read_parquet(data / f"{DAILY}.parquet", columns=["symbol", "trade_date", column])
         row, column = p.symbols.get_indexer(theirs["symbol"]), p.sessions.get_indexer(theirs["trade_date"])
         ours, value = daily.item(name), theirs.iloc[:, 2].to_numpy(dtype=np.float32)
         found = ours[row, column]
@@ -93,9 +94,9 @@ def same_as_daily(daily: ci.Daily, data: Path) -> dict:
     return {"passed": good, "items": out}
 
 
-def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame, cuts=CUTS) -> dict:
+def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame, cuts=CUTS) -> dict:
     """C2: built from what was published by a day, every value up to it is the same."""
-    out = {}
+    out, shares = {}, frames["shares"]
     for cut in cuts:
         part = daily.prices.until(cut)
         known = shares[shares["available_at"] <= cut]
@@ -103,9 +104,9 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
         listed = [ci.shares_asof(s, part.sessions, part.symbols, "listed_a_shares").T for s in (known, shares)]
         with np.errstate(divide="ignore", invalid="ignore"):
             part = ci.Prices(part.symbols, part.sessions, part.close, part.factor, part.turnover * (listed[1] / listed[0]), total, part.traded, part.universe, part.split,
-                             ci.industry_codes(membership[membership["available_at"] <= cut], part.sessions, part.symbols)[0].T)
+                             *ci.industries(membership[membership["available_at"] <= cut], part.sessions, part.symbols))
         same_shares = np.array_equal(*listed, equal_nan=True)
-        then = ci.Daily(ci.events(**{k: f[f["ann_date"] <= cut] for k, f in frames.items()}), part)
+        then = ci.Daily(ci.events(**{k: f[f[of] <= cut] for (k, f), of in zip(frames.items(), ("ann_date", "ann_date", "available_at", "trade_date"))}), part)
         n, cells, unequal = len(part.sessions), {}, {}
         for name in ci.ITEMS:
             one, other = daily.item(name)[:, :n], then.item(name)
@@ -113,15 +114,15 @@ def truncated(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataF
             if differ := int((~((one == other) | np.isnan(one) & np.isnan(other))).sum()):
                 unequal[name] = differ
         out[str(cut.date())] = {"sessions": n, "listed_shares_same": same_shares, "differences": unequal, "filled": cells}
-    # nothing can be asked before four quarters of readings and three years of prices, and no rank of growth before the reports of 2017
+    # nothing can be asked before four quarters of readings and three years of prices, and no growth over three years before the end of 2017
     def empty(day: str, filled: dict) -> list[str]:
-        return [] if day == str(cuts[0].date()) else [n for n, x in filled.items() if not x and (n != "sales_growth_rank" or day > "2018-04-30")]
+        return [] if day == str(cuts[0].date()) else [n for n, x in filled.items() if not x and (n not in ("sales_growth_rank", "liability_growth_3y") or day > "2018-04-30")]
 
     good = all(not c["differences"] and c["listed_shares_same"] and not empty(day, c["filled"]) for day, c in out.items())
     return {"passed": bool(out) and good, "cuts": out}
 
 
-def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame) -> dict:
+def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], membership: pd.DataFrame) -> dict:
     """C3: 400 random (company, day) pairs of the universe from 2015 on, every item, by the program in tests/factors/test_company_items.py."""
     from tests.factors.test_company_items import Company, industry_on, plain, with_growth_rank, with_industry, yearly_growth
 
@@ -132,7 +133,7 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
     row, column = row[pick], column[pick] + late
     ours = {name: daily.item(name)[row, column] for name in ci.ITEMS}
     companies, theirs, returns, sessions = {}, [], _universe_returns(p), list(p.sessions)
-    of = [dict(tuple(f.groupby("symbol"))) for f in (*(frames[k] for k in ("reports", "readings")), shares, membership)]
+    of = [dict(tuple(f.groupby("symbol"))) for f in (*(frames[k] for k in ("reports", "readings", "shares")), membership)]
 
     def company(i: int) -> Company:
         if i not in companies:
@@ -158,14 +159,16 @@ def against_the_plain_program(daily: ci.Daily, frames: dict[str, pd.DataFrame], 
 
 
 def _universe_returns(p: ci.Prices) -> dict:
-    """{day: equally weighted return of the universe}, a session at a time."""
-    out, last = {}, np.full(len(p.symbols), np.nan)
+    """{day: return of the universe weighted by the market value of their last session with a trade}, a session at a time."""
+    out, last, size = {}, np.full(len(p.symbols), np.nan), np.full(len(p.symbols), np.nan)
     for j, day in enumerate(p.sessions):
         now = np.where(p.traded[:, j], p.close[:, j] * p.factor[:, j], last)
         there = np.isfinite(p.close[:, j]) & (np.isfinite(p.close[:, j - 1]) if j else False)
-        r = (now / last - 1)[p.universe[:, j] & there & np.isfinite(last)]
-        out[day] = float(r.mean()) if len(r) else np.nan
-        last = now
+        chosen = p.universe[:, j] & there & np.isfinite(last)
+        weight = size[chosen]
+        weight[np.isnan(weight)] = 0
+        out[day] = float(((now / last - 1)[chosen] * weight).sum() / weight.sum()) if weight.sum() > 0 else np.nan
+        last, size = now, np.where(p.traded[:, j], p.close[:, j] * p.total_shares[:, j], size)
     return out
 
 
@@ -208,13 +211,13 @@ def cmd_check(args) -> None:
         raise SystemExit(f"refusing to overwrite {out}")
     before, code, started = inputs(args.data), code_state(), perf_counter()
     path = args.out / "company_events.parquet"
-    table, frames, shares, membership = pd.read_parquet(path), accounts(args.data), *(pd.read_parquet(args.data / n) for n in ci.READ_AGAIN[:2])
+    table, frames, membership = pd.read_parquet(path), accounts(args.data), pd.read_parquet(args.data / ci.READ_AGAIN[1])
     pd.testing.assert_frame_equal(ci.events(**frames), table)                          # the file is what the program makes of the inputs
     daily = ci.Daily(table, ci.read_prices(args.data))
     seconds = perf_counter() - started
     result = {"table_sha256": hash_file(path), "inputs_sha256": before, **code, "quantiles": QUANTILES}
-    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, shares, membership)),
-                       ("C3", lambda: against_the_plain_program(daily, frames, shares, membership))):
+    for name, gate in (("C1", lambda: same_as_daily(daily, args.data)), ("C2", lambda: truncated(daily, frames, membership)),
+                       ("C3", lambda: against_the_plain_program(daily, frames, membership))):
         result[name] = gate()
         print(name, result[name]["passed"], round(perf_counter() - started), "s", flush=True)
     result["C4"], result["C5"] = described(daily, frames["readings"])

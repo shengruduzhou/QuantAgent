@@ -9,10 +9,14 @@ the first session after the day it was published, a price from its close.
 quarter stands alone), ``TTM`` the sum of ``X_0`` to ``X_3``, ``TA_k`` and ``EQ_k`` the balance at the end of that quarter, ``ME`` the raw
 close times the total shares known that day.
 
-Every item but ``days_since_report`` is missing when the newest report is overdue by law or ended more than 300 days ago, when a
-reading it needs is missing, when a denominator is not positive, and when one of its quarters (``Item.quarters``) is no quarter
-of one company: total assets doubled or halved in it, or nobody can tell (``company_fields.ASSET_JUMP``). The statistics over many
-quarters use the quarters since the last such one instead, and need a minimum of them.
+The definitions are those of the item-by-item table of ALPHA_C37 (configs/alpha_c37_catalogue.csv, group 甲), which follows Hou, Qiao &
+Zhang 2024 (HQZ), then Leippold, Wang & Zhou 2022 (LWZ), then Green, Hand & Zhang 2017 (GHZ).
+
+Every item is missing when the newest report is overdue by law or ended more than 300 days ago, when a reading it needs is missing,
+when a denominator is not positive, and when one of its quarters (``Item.quarters``) is no quarter of one company: total assets
+doubled or halved in it, or nobody can tell (``company_fields.ASSET_JUMP``). The statistics over many quarters use the quarters since
+the last such one instead, and need a minimum of them. ``days_since_report`` and ``sin`` do not depend on the accounts, and the two of
+the announcement have a rule of their own: a year after the end of its quarter an announcement says nothing any more.
 """
 from __future__ import annotations
 
@@ -34,10 +38,11 @@ from quantagent.factors.fields import PANELS, SEASONING, panel_rows
 from quantagent.factors.formula import PURE
 
 FIGURES = ("revenue", "net_profit_parent", "operating_cash_flow", "total_assets", "equity_parent")
-LAGS = 20                                        # the newest quarter and those before it: four years up to the last December, and their opening balance
-LONG = 16                                        # quarters of the volatilities
-YEAR, THREE_YEARS = 250, 750                     # sessions
-WINDOW, BEFORE = 3, 60                           # sessions of an announcement, and those it is compared with
+LAGS = 17                                        # the newest quarter and the sixteen before it: X_15 and its opening balance
+LONG = 12                                        # quarters of the volatilities
+MONTH, YEAR, THREE_YEARS = 20, 250, 750          # sessions
+AROUND = (-2, -1, 0, 1)                          # sessions of the return of an announcement; 0 is the first on or after the day it was published
+NEAR, EARLIER = (-1, 0, 1), tuple(range(-29, -9))       # those of its turnover, and the month that ends two weeks before
 ONE_YEAR = (0, 1, 2, 3)
 PEERS = 5                                        # stocks with a value that an industry must have
 
@@ -52,80 +57,77 @@ class Item:
 
 ITEMS: dict[str, Item] = {
     # value
-    "ep_ttm": Item("NI_TTM / ME", ONE_YEAR, "Basu 1983"),
-    "bp": Item("EQ_0 / ME", (0,), "Fama & French 1992", "book equity of the fiscal year, market value of December"),
-    "sp_ttm": Item("Rev_TTM / ME", ONE_YEAR, "Barbee, Mukherji & Raines 1996"),
-    "cfp_ttm": Item("CFO_TTM / ME", ONE_YEAR, "Desai, Rajgopal & Venkatachalam 2004"),
-    "earnings_yield_q": Item("NI_0 / ME", (0,), "FUND_C33"),
-    "sp_q": Item("Rev_0 / ME", (0,), "Barbee, Mukherji & Raines 1996", "yearly sales"),
-    "cfp_q": Item("CFO_0 / ME", (0,), "Desai, Rajgopal & Venkatachalam 2004", "yearly cash flow; Hou, Qiao & Zhang call this ocfpq, their cfpq is the change of cash"),
-    "assets_to_market": Item("TA_0 / ME", (0,), "Fama & French 1992"),
-    "bp_ia": Item("bp - mean of bp in the industry", (0,), "Asness, Porter & Stevens 2000"),
-    "cfp_ia": Item("cfp_ttm - mean of cfp_ttm in the industry", ONE_YEAR, "Asness, Porter & Stevens 2000"),
+    "ep_ttm": Item("NI_TTM / ME", ONE_YEAR, "HQZ B.2.2.8"),
+    "ep_q": Item("NI_0 / ME", (0,), "HQZ B.2.2.9; earnings_yield_q of daily_v4"),
+    "bp": Item("EQ_0 / ME", (0,), "HQZ B.2.2.1"),
+    "bp_ia": Item("bp - its mean in the industry", (0,), "LWZ 7"),
+    "sp_ttm": Item("Rev_TTM / ME", ONE_YEAR, "HQZ B.2.2.15"),
+    "sp_q": Item("Rev_0 / ME", (0,), "HQZ B.2.2.16"),
+    "cfp_ttm": Item("CFO_TTM / ME", ONE_YEAR, "HQZ B.2.2.17"),
+    "cfp_q": Item("CFO_0 / ME", (0,), "HQZ B.2.2.18"),
+    "cfp_ia": Item("cfp_q - its mean in the industry", (0,), "LWZ 12"),
+    "assets_to_market": Item("TA_0 / ME", (0,), "HQZ B.2.2.6"),
+    "market_leverage": Item("(TA_0 - EQ_0) / ME", (0,), "HQZ B.2.2.4"),
     # profitability
-    "roe_q": Item("NI_0 / EQ_1", (0,), "Hou, Xue & Zhang 2015"),
-    "roe_ttm": Item("NI_TTM / mean(EQ_1..EQ_4)", ONE_YEAR, "Haugen & Baker 1996", "earnings over the book equity of the same date, not over the average before"),
-    "roa_q": Item("NI_0 / TA_1", (0,), "Balakrishnan, Bartov & Faurel 2010"),
-    "cash_roa_ttm": Item("CFO_TTM / mean(TA_1..TA_4)", ONE_YEAR, "Ball, Gerakos, Linnainmaa & Nikolaev 2016",
-                         "operating profit before research expenses less its accruals, over total assets; we read neither costs nor research expenses"),
-    "margin_ttm": Item("NI_TTM / Rev_TTM", ONE_YEAR, "Soliman 2008", "operating income over sales"),
-    "asset_turnover_q": Item("Rev_0 / TA_1", (0,), "Haugen & Baker 1996; Hou, Xue & Zhang 2020",
-                             "this is their capital turnover; their asset turnover divides by net operating assets"),
-    "roa_ttm": Item("NI_TTM / mean(TA_1..TA_4)", ONE_YEAR, "Balakrishnan, Bartov & Faurel 2010", "a quarter's income over the assets before it"),
-    "asset_turnover_ttm": Item("Rev_TTM / mean(TA_1..TA_4)", ONE_YEAR, "Haugen & Baker 1996", "sales over the assets a year before"),
-    "profit_to_liabilities": Item("NI_TTM / (TA_0 - EQ_0)", ONE_YEAR, "Ou & Penman 1989; Leippold, Wang & Zhou", "our equity is the parent's, so minority interests count as liabilities"),
+    "roe_q": Item("NI_0 / EQ_1", (0,), "HQZ B.2.1.1"),
+    "roa_q": Item("NI_0 / TA_1", (0,), "HQZ B.2.1.3"),
+    "profit_to_liabilities": Item("NI_0 / (TA_0 - EQ_0)", (0,), "LWZ 9"),
+    "margin_ttm": Item("NI_TTM / Rev_TTM", ONE_YEAR, "HQZ B.2.1.7"),
+    "margin_q": Item("NI_0 / Rev_0", (0,), "HQZ B.2.1.8"),
+    "asset_turnover_ttm": Item("Rev_TTM / TA_4", ONE_YEAR, "HQZ B.2.1.9"),
+    "asset_turnover_q": Item("Rev_0 / TA_1", (0,), "HQZ B.2.1.10"),
     # growth and surprise
-    "sue": Item("(NI_0 - NI_4) / std(NI_k - NI_(k+4), k = 0..7), at least 6", (), "Foster, Olsen & Shevlin 1984; Hou, Xue & Zhang 2020",
-                "earnings per share adjusted for splits; here the company's whole profit"),
-    "sur": Item("(Rev_0 - Rev_4) / std(Rev_k - Rev_(k+4), k = 0..7), at least 6", (), "Jegadeesh & Livnat 2006", "revenue per share adjusted for splits"),
-    "roe_change_4q": Item("NI_0/EQ_1 - NI_4/EQ_5", (0, 4), "Hou, Xue & Zhang 2020"),
-    "roa_change_4q": Item("NI_0/TA_1 - NI_4/TA_5", (0, 4), "FUND_C33; Balakrishnan, Bartov & Faurel 2010"),
-    "revenue_growth_q": Item("Rev_0 / Rev_4 - 1", (0, 4), "Jegadeesh & Livnat 2006", "no paper of the order names this ratio"),
-    "revenue_growth_ttm": Item("Rev_TTM / (Rev_4 + .. + Rev_7) - 1", tuple(range(8)), "Lakonishok, Shleifer & Vishny 1994", "ranks of five years of growth"),
-    "sales_growth_rank": Item("3 R(G_1) + 2 R(G_2) + R(G_3); G_n growth of the yearly revenue n-1 years before the newest December, R its rank from 0 to 1 in the universe", (),
-                              "Lakonishok, Shleifer & Vishny 1994; Hou, Qiao & Zhang", "five years; shortened to three, because our figures begin with the report of 2013"),
-    "profit_acceleration": Item("(NI_0/TA_1 - NI_4/TA_5) - (NI_1/TA_2 - NI_5/TA_6)", (0, 1, 4, 5), "He & Narayanamoorthy 2020",
-                                "earnings per share, each yearly change over the share price"),
-    "increases": Item("number of k = 0, 1, .. before the first with NI_k <= NI_(k+4), at most 8", (), "Barth, Elliott & Finn 1999", "years of growing yearly earnings"),
-    "margin_change_4q": Item("NI_0/Rev_0 - NI_4/Rev_4", (0, 4), "Soliman 2008", "yearly, operating income over sales"),
-    "asset_turnover_change_4q": Item("Rev_0/TA_1 - Rev_4/TA_5", (0, 4), "Soliman 2008", "yearly, sales over net operating assets"),
-    "margin_change_ia": Item("margin_change_4q - its mean in the industry", (0, 4), "Soliman 2008", "yearly, operating income over sales"),
-    "asset_turnover_change_ia": Item("asset_turnover_change_4q - its mean in the industry", (0, 4), "Soliman 2008", "yearly, sales over net operating assets"),
+    "sue": Item("(E_0 - E_4) / std(E_k - E_(k+4), k = 0..7), at least 6; E_k = NI_k / shares at the end of quarter k, adjusted for bonus shares since", (), "HQZ B.2.1.5", "A shares only"),
+    "sur": Item("the same of Rev_k", (), "HQZ B.2.1.6", "A shares only"),
+    "roe_change_4q": Item("NI_0/EQ_1 - NI_4/EQ_5", (0, 4), "HQZ B.2.1.2"),
+    "roa_change_4q": Item("NI_0/TA_1 - NI_4/TA_5", (0, 4), "HQZ B.2.1.4"),
+    "revenue_growth_q": Item("Rev_0 / Rev_4 - 1", (0, 4), "HQZ B.2.1.25"),
+    "revenue_growth_1q": Item("Rev_0 / Rev_1 - 1", (0, 1), "LWZ 77"),
+    "revenue_growth_ttm": Item("Rev_TTM / (Rev_4 + .. + Rev_7) - 1", tuple(range(8)), "HQZ B.2.1.24"),
+    "revenue_change_q_to_me": Item("(Rev_0 - Rev_1) / ME", (0, 1), "LWZ 73"),
+    "sales_growth_rank": Item("5 R(G_1) + 4 R(G_2) + 3 R(G_3); G_j growth of Rev_TTM j-1 years ago over the year before, R its rank in the universe over their number", tuple(range(16)), "HQZ B.2.2.12", "five years; shortened to three"),
+    "increases": Item("number of k = 0, 1, .. before the first with NI_k <= NI_(k+4), at most 8", (), "LWZ 48"),
+    "margin_change_4q": Item("NI_0/Rev_0 - NI_4/Rev_4", (0, 4), "LWZ 19"),
+    "margin_change_ia": Item("margin_change_4q - its mean in the industry", (0, 4), "LWZ 20"),
+    "asset_turnover_change_4q": Item("Rev_0 / mean(TA_0, TA_1) - Rev_4 / mean(TA_4, TA_5)", (0, 4), "LWZ 13"),
+    "asset_turnover_change_ia": Item("asset_turnover_change_4q - its mean in the industry", (0, 4), "LWZ 14"),
     # investment and financing
-    "asset_growth": Item("TA_0 / TA_4 - 1", ONE_YEAR, "Cooper, Gulen & Schill 2008", "from one fiscal year end to the next"),
-    "equity_growth": Item("EQ_0 / EQ_4 - 1", ONE_YEAR, "Richardson, Sloan, Soliman & Tuna 2005", "the change of book equity over average total assets"),
-    "market_leverage": Item("(TA_0 - EQ_0) / ME", (0,), "Bhandari 1988", "our equity is the parent's, so minority interests count as debt"),
-    "leverage_change_4q": Item("TA_0/EQ_0 - TA_4/EQ_4", ONE_YEAR, "(none named)"),
-    "issuance_1y": Item("ln(ME_t / ME_(t-250)) - ln(adjusted close_t / adjusted close_(t-250))", (), "Daniel & Titman 2006", "over five years"),
-    "issuance_3y": Item("the same over 750 sessions", (), "Daniel & Titman 2006", "over five years"),
-    "share_growth_1y": Item("ln(shares_t / shares_(t-250)) - sum of ln(1 + bonus and converted shares per share) between", (), "Pontiff & Woodgate 2008",
-                            "Hou, Qiao & Zhang count A shares only; here all shares"),
-    "book_leverage": Item("TA_0 / EQ_0", (0,), "Fama & French 1992"),
-    "liability_growth": Item("(TA_0 - EQ_0) / (TA_4 - EQ_4) - 1", ONE_YEAR, "Richardson, Sloan, Soliman & Tuna 2005", "the change over average total assets"),
+    "asset_growth": Item("TA_0 / TA_4 - 1", ONE_YEAR, "HQZ B.2.3.2"),
+    "equity_growth": Item("EQ_0 / EQ_4 - 1", ONE_YEAR, "GHZ egr"),
+    "equity_growth_q": Item("EQ_0 / EQ_1 - 1", (0,), "LWZ 30"),
+    "equity_change_to_assets": Item("(EQ_0 - EQ_4) / TA_4", ONE_YEAR, "HQZ B.2.3.16"),
+    "liability_growth": Item("(TA_0 - EQ_0) / (TA_4 - EQ_4) - 1", ONE_YEAR, "GHZ lgr"),
+    "liability_growth_q": Item("(TA_0 - EQ_0) / (TA_1 - EQ_1) - 1", (0,), "LWZ 39"),
+    "liability_growth_3y": Item("ln((TA_0 - EQ_0) / (TA_12 - EQ_12))", tuple(range(12)), "HQZ B.2.3.9", "five years; shortened to three"),
+    "book_leverage": Item("TA_0 / EQ_0", (0,), "HQZ B.2.1.22"),
+    "share_growth_1y": Item("ln(shares_t / shares_(t-250)) - sum of ln(1 + bonus and converted shares per share) between", (), "HQZ B.2.3.7", "A shares only"),
+    "share_growth_20": Item("shares_t / (shares_(t-20) x product of (1 + bonus and converted shares per share) between) - 1", (), "LWZ 15", "does not mention bonus shares"),
+    "issuance_3y": Item("ln(ME_t / ME_(t-750)) - ln(adjusted close_t / adjusted close_(t-750))", (), "HQZ B.2.3.8", "five years; shortened to three"),
     # quality
-    "accruals_ttm": Item("(NI_TTM - CFO_TTM) / mean(TA_1..TA_4)", ONE_YEAR, "Sloan 1996; Hribar & Collins 2002"),
-    "percent_accruals": Item("(NI_TTM - CFO_TTM) / (|NI_0| + .. + |NI_3|)", ONE_YEAR, "Hafzalla, Lundholm & Van Winkle 2011", "over the absolute value of the yearly earnings, |NI_TTM|"),
-    "roa_volatility": Item("std(NI_k / TA_(k+1), k = 0..15), at least 8", (), "Francis, LaFond, Olsson & Schipper 2004", "yearly figures of ten years"),
-    "cash_roa_volatility": Item("std(CFO_k / TA_(k+1), k = 0..15), at least 8", (), "Huang 2009", "cash flow over sales, not over assets"),
-    "absolute_accruals": Item("|accruals_ttm|", ONE_YEAR, "Bandyopadhyay, Huang & Wirjanto 2010", "of working capital accruals"),
-    "accrual_volatility": Item("std((NI_k - CFO_k) / TA_(k+1), k = 0..15), at least 8", (), "Bandyopadhyay, Huang & Wirjanto 2010", "of working capital accruals"),
-    "cash_flow_volatility": Item("std(CFO_k / Rev_k, k = 0..15), at least 8", (), "Huang 2009"),
-    "industry_concentration": Item("sum over the industry of (Rev_TTM / sum of Rev_TTM) squared", (), "Hou & Robinson 2006", "the mean of three years"),
-    # timing and announcement
+    "accruals_ttm": Item("(NI_TTM - CFO_TTM) / TA_4", ONE_YEAR, "HQZ B.2.3.12"),
+    "absolute_accruals": Item("|accruals_ttm|", ONE_YEAR, "LWZ 1"),
+    "percent_accruals": Item("(NI_TTM - CFO_TTM) / |NI_TTM|", ONE_YEAR, "HQZ B.2.3.18"),
+    "roa_volatility": Item("std(NI_k / mean(TA_k, TA_(k+1)), k = 0..11), at least 8", (), "LWZ 70", "sixteen quarters; shortened to twelve"),
+    "accrual_volatility": Item("std((NI_k - CFO_k) / TA_(k+1), k = 0..11), at least 8", (), "LWZ 81", "sixteen quarters; shortened to twelve"),
+    "cash_flow_volatility": Item("std(CFO_k / Rev_k, k = 0..11), at least 8", (), "HQZ B.2.4.19", "sixteen quarters; shortened to twelve"),
+    "industry_concentration": Item("sum over the industry of (Rev_TTM / sum of Rev_TTM) squared", (), "LWZ 33"),
+    "sin": Item("1 when the Shenwan class of the company is spirits, beer, wine or another alcoholic drink, else 0", (), "GHZ sin", "tobacco and gambling too; Shenwan has no class of tobacco"),
+    # announcement
+    "announcement_return": Item("sum over the sessions -2..+1 around the publication of the return less the one of the universe weighted by market value", (), "HQZ B.1.3.11"),
+    "announcement_turnover": Item("mean turnover of the sessions -1..+1 over that of the sessions -29..-10, less 1", (), "GHZ aeavol", "shares traded, not divided by the shares listed"),
     "days_since_report": Item("calendar days since the newest report was published", (), "daily_v4"),
-    "report_delay": Item("days from the end of the period to its report, less those of the same quarter a year before", (), "Chambers & Penman 1984"),
-    "announcement_return": Item("sum over three sessions from the first after the newest report of the return less that of the universe", (),
-                                "Chan, Jegadeesh & Lakonishok 1996", "from two sessions before the announcement to one after it"),
-    "announcement_turnover": Item("mean turnover of these three sessions / of the sixty before them", (), "Lerman, Livnat & Mendenhall 2008", "less the volume of the market"),
 }
 UNITS = dict.fromkeys(ITEMS, PURE)
 #: numerators of the items that need the market value of the day
-OVER_ME = {"ep_ttm": "net_profit_ttm", "bp": "equity", "sp_ttm": "revenue_ttm", "cfp_ttm": "cash_flow_ttm",
-           "earnings_yield_q": "net_profit_q", "market_leverage": "debt", "sp_q": "revenue_q", "cfp_q": "cash_flow_q", "assets_to_market": "assets"}
+OVER_ME = {"ep_ttm": "net_profit_ttm", "ep_q": "net_profit_q", "bp": "equity", "sp_ttm": "revenue_ttm", "sp_q": "revenue_q", "cfp_ttm": "cash_flow_ttm",
+           "cfp_q": "cash_flow_q", "assets_to_market": "assets", "market_leverage": "debt", "revenue_change_q_to_me": "revenue_change"}
 #: items less their equally weighted mean over the stocks of the universe in the same Shenwan level-1 industry on that day
-IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_ttm", "margin_change_ia": "margin_change_4q", "asset_turnover_change_ia": "asset_turnover_change_4q"}
+IN_INDUSTRY = {"bp_ia": "bp", "cfp_ia": "cfp_q", "margin_change_ia": "margin_change_4q", "asset_turnover_change_ia": "asset_turnover_change_4q"}
 YEARLY_GROWTH = ("sales_growth_1", "sales_growth_2", "sales_growth_3")             # all three or none
-FROM_PRICES = ("days_since_report", "issuance_1y", "issuance_3y", "share_growth_1y", "industry_concentration", "sales_growth_rank", "announcement_return",
+RANK_WEIGHTS = (5, 4, 3)
+#: six-digit classes of alcoholic drinks: 白酒 啤酒 其他酒类 葡萄酒 黄酒 of 2014, 白酒 啤酒 其他酒类 of 2021 (SwClassCode_2014.xls, SwClassCode_2021.xls)
+SIN_CLASSES = ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602")
+FROM_PRICES = ("days_since_report", "issuance_3y", "share_growth_1y", "share_growth_20", "industry_concentration", "sales_growth_rank", "sin", "announcement_return",
                "announcement_turnover")
 AT_EVENTS = tuple(name for name in ITEMS if name not in {*OVER_ME, *FROM_PRICES, *IN_INDUSTRY})
 COLUMNS = ["symbol", "available_at", "report_period", "ann_date", "report_available_at", *OVER_ME.values(), *YEARLY_GROWTH, *AT_EVENTS]
@@ -143,11 +145,13 @@ def _spread(x: np.ndarray, least: int) -> np.ndarray:
     return np.where((count >= least) & (out > 0), out, np.nan)
 
 
-def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
+def events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
     """One row per (symbol, session on which its known accounts changed), sorted, with ``COLUMNS``.
 
     ``reports``   every first publication: symbol, report_period, ann_date, available_at
     ``readings``  the figures of ``FIGURES`` read in these documents, year to date, keyed alike
+    ``shares``    the share-capital table; what it says of the end of a quarter is taken as known on the session of the row
+    ``splits``    ex-days: symbol, trade_date, ca_share_ratio (bonus and converted shares per share)
     ``available_at`` is the session of the change, ``report_available_at`` that from which the newest report was known.
     """
     for frame in (reports, readings):
@@ -155,7 +159,36 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
             raise ValueError("a report must count from a session after the day it was published")
         if frame.duplicated(["symbol", "report_period"]).any():
             raise ValueError("one row per company and period")
-    reports = reports.sort_values(["symbol", "available_at", "report_period"], ignore_index=True)
+    names = np.sort(reports["symbol"].unique())
+    parts = []
+    for some in np.array_split(names, max(len(names) // 500, 1)):                      # some companies at a time: the readings of all lags are large
+        parts.append(_events(*(f[f["symbol"].isin(some)] for f in (reports, readings, shares, splits))))
+    return pd.concat(parts, ignore_index=True)
+
+
+def _shares_then(shares: pd.DataFrame, splits: pd.DataFrame, symbol: pd.Series, period: np.ndarray, day: np.ndarray) -> np.ndarray:
+    """Shares at the end of a quarter as known on ``day``, over the product of (1 + bonus shares) up to that end: comparable between the quarters of a company."""
+    order = {s: n for n, s in enumerate(np.unique(np.concatenate([symbol, shares["symbol"], splits["symbol"]]).astype(str)))}
+
+    def key(of: pd.Series, when: np.ndarray) -> np.ndarray:
+        return of.map(order).to_numpy(dtype=np.int64) * 10 ** 6 + np.asarray(when, dtype="datetime64[D]").astype(np.int64)
+
+    shares = shares[shares["quality_status"].eq("OK") & (shares["total_shares"] > 0)].sort_values(["symbol", "effective_date", "available_at", "notice_date"])
+    own, wanted = key(shares["symbol"], shares["effective_date"]), key(symbol, period)
+    at = np.searchsorted(own, wanted, side="right") - 1
+    known = shares["available_at"].to_numpy()
+    while (early := (at >= 0) & (known[at] > day)).any() if len(own) else False:       # not yet published: the record before it
+        at = np.where(early, at - 1, at)
+    good = (at >= 0) & (own[at] // 10 ** 6 == wanted // 10 ** 6) if len(own) else np.zeros(len(wanted), bool)
+    count = np.where(good, shares["total_shares"].to_numpy(dtype=float)[at], np.nan) if len(own) else np.full(len(wanted), np.nan)
+    splits = splits.sort_values(["symbol", "trade_date"])
+    given = np.concatenate([[0.0], np.cumsum(np.log1p(splits["ca_share_ratio"].to_numpy(dtype=float)))])
+    before = np.searchsorted(key(splits["symbol"], splits["trade_date"]), np.stack([wanted, wanted // 10 ** 6 * 10 ** 6 - 10 ** 5]), side="right")
+    return count / np.exp(given[before[0]] - given[before[1]])
+
+
+def _events(reports: pd.DataFrame, readings: pd.DataFrame, shares: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
+    reports, readings = reports.sort_values(["symbol", "available_at", "report_period"], ignore_index=True), readings.reset_index(drop=True)
     out = reports[["symbol", "available_at", "report_period"]].copy()
     out["report_period"] = out.groupby("symbol", sort=False)["report_period"].cummax()
     out = out.drop_duplicates(["symbol", "available_at"], keep="last", ignore_index=True)
@@ -174,59 +207,59 @@ def events(reports: pd.DataFrame, readings: pd.DataFrame) -> pd.DataFrame:
     ni, rev, cfo = (np.where(alone, ytd[f][:, :-1], ytd[f][:, :-1] - ytd[f][:, 1:]) for f in ("net_profit_parent", "revenue", "operating_cash_flow"))
     ta, eq, book = _positive(ytd["total_assets"]), _positive(ytd["equity_parent"]), ytd["equity_parent"]
 
+    ends = np.column_stack([(out["report_period"].dt.to_period("Q") - k).dt.end_time.dt.normalize().to_numpy() for k in range(12)])
+    per_share = np.column_stack([_shares_then(shares, splits, out["symbol"], ends[:, k], day) for k in range(12)])
+
     with np.errstate(divide="ignore", invalid="ignore"):
         step = ta[:, :-1] / ta[:, 1:]
         whole = (step < ASSET_JUMP) & (step > 1 / ASSET_JUMP)                          # a quarter of one company; False when not known
-        roa, cash_roa, roe, turns = ni / ta[:, 1:], cfo / ta[:, 1:], ni / eq[:, 1:], rev / ta[:, 1:]
-        margin, leverage = ni / _positive(rev), ta / eq
+        roa, roe, turns = ni / ta[:, 1:], ni / eq[:, 1:], rev / ta[:, 1:]
+        middle = (ta[:, 1:] + ta[:, :-1]) / 2
+        margin = ni / _positive(rev)
         year = {name: x[:, :4].sum(axis=1) for name, x in (("ni", ni), ("rev", rev), ("cfo", cfo))}
-        assets, accruals = ta[:, 1:5].mean(axis=1), year["ni"] - year["cfo"]
-        yearly_sales, liabilities = (rev[:, 4:8].sum(axis=1), ta - book)
+        accruals = year["ni"] - year["cfo"]
+        liabilities = ta - book
+        owed = _positive(liabilities)
+        years = _positive(np.stack([rev[:, 4 * n:4 * n + 4].sum(axis=1) for n in range(4)], axis=1))
+        growth = years[:, :3] / years[:, 1:] - 1
+        growth[~np.isfinite(growth).all(axis=1)] = np.nan
         since = np.logical_and.accumulate(whole, axis=1)                               # no such quarter between this one and today
 
         def surprise(x: np.ndarray) -> np.ndarray:
-            x = np.where(since, x, np.nan)
-            change = x[:, :8] - x[:, 4:12]
+            x = np.where(since, x, np.nan)[:, :12] / per_share
+            change = x[:, :8] - x[:, 4:]
             return change[:, 0] / _spread(change, 6)
 
         def volatility(x: np.ndarray) -> np.ndarray:
             x = np.where(since, x, np.nan)
             return np.where(np.isfinite(x[:, 0]), _spread(x[:, :LONG], 8), np.nan)
 
-        december = (newest + 1) % 4                                                    # quarters since the newest yearly report
-        yearly = _positive(np.stack([ytd["revenue"][np.arange(len(out)), december + 4 * n] for n in range(4)], axis=1))
-        one = np.stack([whole[np.arange(len(out)), december + k] for k in range(16)], axis=1).all(axis=1)
-        growth = yearly[:, :3] / yearly[:, 1:] - 1
-        growth[~(one & np.isfinite(growth).all(axis=1))] = np.nan
-
         grew = np.where(whole[:, :8] & whole[:, 4:12], ni[:, :8] - ni[:, 4:12], np.nan)
         stop = np.concatenate([~(grew > 0), np.ones((len(grew), 1), bool)], axis=1).argmax(axis=1)      # 8 when all eight grew
         ended = np.where(stop < 8, np.take_along_axis(grew, np.minimum(stop, 7)[:, None], axis=1)[:, 0], 0.0)
         found = {
             "net_profit_ttm": year["ni"], "equity": book[:, 0], "revenue_ttm": year["rev"], "cash_flow_ttm": year["cfo"], "net_profit_q": ni[:, 0],
-            "debt": liabilities[:, 0], "revenue_q": rev[:, 0], "cash_flow_q": cfo[:, 0], "assets": ta[:, 0],
-            **dict(zip(YEARLY_GROWTH, growth.T)), "profit_to_liabilities": year["ni"] / _positive(liabilities[:, 0]),
-            "roa_ttm": year["ni"] / assets, "asset_turnover_ttm": year["rev"] / assets, "revenue_growth_ttm": year["rev"] / _positive(yearly_sales) - 1,
-            "book_leverage": leverage[:, 0], "liability_growth": liabilities[:, 0] / _positive(liabilities[:, 4]) - 1,
-            "absolute_accruals": np.abs(accruals / assets), "accrual_volatility": volatility((ni - cfo) / ta[:, 1:]), "cash_flow_volatility": volatility(cfo / _positive(rev)),
-            "roe_q": roe[:, 0], "roe_ttm": year["ni"] / _positive(book[:, 1:5].mean(axis=1)), "roa_q": roa[:, 0], "cash_roa_ttm": year["cfo"] / assets,
-            "margin_ttm": year["ni"] / _positive(year["rev"]), "asset_turnover_q": turns[:, 0],
+            "debt": liabilities[:, 0], "revenue_q": rev[:, 0], "cash_flow_q": cfo[:, 0], "assets": ta[:, 0], "revenue_change": rev[:, 0] - rev[:, 1],
+            **dict(zip(YEARLY_GROWTH, growth.T)),
+            "roe_q": roe[:, 0], "roa_q": roa[:, 0], "profit_to_liabilities": ni[:, 0] / owed[:, 0], "margin_ttm": year["ni"] / _positive(year["rev"]),
+            "margin_q": margin[:, 0], "asset_turnover_ttm": year["rev"] / ta[:, 4], "asset_turnover_q": turns[:, 0],
             "sue": surprise(ni), "sur": surprise(rev), "roe_change_4q": roe[:, 0] - roe[:, 4], "roa_change_4q": roa[:, 0] - roa[:, 4],
-            "revenue_growth_q": rev[:, 0] / _positive(rev[:, 4]) - 1, "profit_acceleration": (roa[:, 0] - roa[:, 4]) - (roa[:, 1] - roa[:, 5]),
+            "revenue_growth_q": _positive(rev[:, 0]) / _positive(rev[:, 4]) - 1, "revenue_growth_1q": _positive(rev[:, 0]) / _positive(rev[:, 1]) - 1,
+            "revenue_growth_ttm": years[:, 0] / years[:, 1] - 1,
             "increases": np.where(np.isfinite(ended), stop, np.nan), "margin_change_4q": margin[:, 0] - margin[:, 4],
-            "asset_turnover_change_4q": turns[:, 0] - turns[:, 4], "asset_growth": ta[:, 0] / ta[:, 4] - 1,
-            "equity_growth": book[:, 0] / eq[:, 4] - 1,
-            "leverage_change_4q": leverage[:, 0] - leverage[:, 4], "accruals_ttm": accruals / assets,
-            "percent_accruals": accruals / _positive(np.abs(ni[:, :4]).sum(axis=1)), "roa_volatility": volatility(roa), "cash_roa_volatility": volatility(cash_roa)}
-    item_of = {column: name for name, column in OVER_ME.items()}
+            "asset_turnover_change_4q": (rev / middle)[:, 0] - (rev / middle)[:, 4],
+            "asset_growth": ta[:, 0] / ta[:, 4] - 1, "equity_growth": eq[:, 0] / eq[:, 4] - 1, "equity_growth_q": eq[:, 0] / eq[:, 1] - 1,
+            "equity_change_to_assets": (book[:, 0] - book[:, 4]) / ta[:, 4], "liability_growth": owed[:, 0] / owed[:, 4] - 1,
+            "liability_growth_q": owed[:, 0] / owed[:, 1] - 1, "liability_growth_3y": np.log(owed[:, 0] / owed[:, 12]), "book_leverage": ta[:, 0] / eq[:, 0],
+            "accruals_ttm": accruals / ta[:, 4], "absolute_accruals": np.abs(accruals / ta[:, 4]), "percent_accruals": accruals / _positive(np.abs(year["ni"])),
+            "roa_volatility": volatility(ni / middle), "accrual_volatility": volatility((ni - cfo) / ta[:, 1:]), "cash_flow_volatility": volatility(cfo / _positive(rev))}
+    item_of = {column: name for name, column in OVER_ME.items()} | dict.fromkeys(YEARLY_GROWTH, "sales_growth_rank")
     for name, x in found.items():
-        for k in () if name in YEARLY_GROWTH else ITEMS[item_of.get(name, name)].quarters:
+        for k in ITEMS[item_of.get(name, name)].quarters:
             x = np.where(whole[:, k], x, np.nan)
         out[name] = x
-    lag = (reports["ann_date"] - reports["report_period"]).dt.days.to_numpy(dtype=float)
-    now, then = place(reports, 0), place(reports, 4)
+    now = place(reports, 0)
     out["ann_date"], out["report_available_at"] = (reports[c].to_numpy()[now] for c in ("ann_date", "available_at"))
-    out["report_delay"] = lag[now] - np.where(then >= 0, lag[then], np.nan)
     return out[COLUMNS]
 
 
@@ -243,13 +276,22 @@ class Prices:
     universe: np.ndarray                         # as ``fields.Fields.universe``
     split: np.ndarray                            # sum of ln(1 + bonus and converted shares per share) of the ex-days so far
     industry: np.ndarray                         # as ``fields.Fields.industry``
+    sin: np.ndarray                              # 1 or 0 by the six-digit Shenwan class of the day, -1 when unknown
 
     def until(self, day: pd.Timestamp) -> Prices:
         n = int(self.sessions.searchsorted(day, side="right"))
-        return Prices(self.symbols, self.sessions[:n], *(getattr(self, f)[:, :n] for f in ("close", "factor", "turnover", "total_shares", "traded", "universe", "split", "industry")))
+        grids = ("close", "factor", "turnover", "total_shares", "traded", "universe", "split", "industry", "sin")
+        return Prices(self.symbols, self.sessions[:n], *(getattr(self, f)[:, :n] for f in grids))
 
 
 _PANEL = ["symbol", "trade_date", "close", "volume", "adjust_factor", "is_st", "is_suspended", "suspension_status", "delisting_writeoff", "buy_excluded", "ca_share_ratio"]
+
+
+def industries(membership: pd.DataFrame, sessions: pd.DatetimeIndex, symbols: pd.Index) -> tuple[np.ndarray, np.ndarray]:
+    """``Prices.industry`` and ``Prices.sin``."""
+    codes, classes = industry_codes(membership.assign(industry=membership["industry_code"]), sessions, symbols)
+    sinful = np.append(np.isin(classes, SIN_CLASSES), False).astype(np.int8)
+    return industry_codes(membership, sessions, symbols)[0].T.copy(), np.where(codes >= 0, sinful[codes], np.int8(-1)).T.copy()
 
 
 def prices(parts: Iterable[pd.DataFrame], shares: pd.DataFrame, membership: pd.DataFrame, listed: pd.Series, calendar: pd.DatetimeIndex) -> Prices:
@@ -295,7 +337,7 @@ def prices(parts: Iterable[pd.DataFrame], shares: pd.DataFrame, membership: pd.D
     age = calendar.get_indexer(sessions) - calendar.searchsorted(since.to_numpy(dtype="datetime64[ns]"))[:, None]
     v["universe"] &= (age >= SEASONING) & since.notna().to_numpy()[:, None]
     return Prices(symbols, sessions, total_shares=shares_asof(shares, sessions, symbols, "total_shares").T,
-                  industry=industry_codes(membership, sessions, symbols)[0].T.copy(), **v)
+                  **dict(zip(("industry", "sin"), industries(membership, sessions, symbols))), **v)
 
 
 class Daily:
@@ -324,20 +366,20 @@ class Daily:
         x = self.table[column].to_numpy(dtype=float)
         return np.where(self.at >= 0, x[self.at], np.nan) if len(x) else np.full(self.shape, np.nan)
 
-    def _issuance(self, sessions: int) -> np.ndarray:
+    def _issuance(self) -> np.ndarray:
         """The price drops out of the two logarithms: what remains is the growth of the shares beyond that of the adjustment factor."""
         p, out = self.prices, np.full(self.shape, np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
             size = np.log(np.where(p.close > 0, p.total_shares / p.factor, np.nan))
-        out[:, sessions:] = size[:, sessions:] - size[:, :-sessions]
+        out[:, THREE_YEARS:] = size[:, THREE_YEARS:] - size[:, :-THREE_YEARS]
         return out
 
-    def _share_growth(self) -> np.ndarray:
-        """Shares issued or bought back: the growth of the shares without those given to every holder, which are in the table on their ex-day."""
+    def _share_growth(self, sessions: int) -> np.ndarray:
+        """Logarithm of the shares issued or bought back: without those given to every holder, which are in the table on their ex-day."""
         p, out = self.prices, np.full(self.shape, np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
             size = np.log(np.where(p.close > 0, p.total_shares, np.nan)) - p.split
-        out[:, YEAR:] = size[:, YEAR:] - size[:, :-YEAR]
+        out[:, sessions:] = size[:, sessions:] - size[:, :-sessions]
         return out
 
     def _of_industry(self, x: np.ndarray, statistic: str) -> np.ndarray:
@@ -362,37 +404,45 @@ class Daily:
         for j in range(self.shape[1]):
             there = np.isfinite(x[0][:, j])
             if there.any():
-                out[there, j] = sum(w * rankdata(of[there, j]) / there.sum() for w, of in zip((3, 2, 1), x))
+                out[there, j] = sum(w * rankdata(of[there, j]) / there.sum() for w, of in zip(RANK_WEIGHTS, x))
         return out
 
     def _announcement(self, returns: bool) -> np.ndarray:
-        """Of the newest report whose third session is over. Missing when the stock did not trade on all three sessions."""
+        """Of the newest report whose session +1 is over; missing a year after the end of its quarter."""
         p, t = self.prices, self.table
-        first = t["report_available_at"].eq(t["available_at"]).to_numpy()             # an older report that comes later is no announcement
-        start, row = p.sessions.searchsorted(t["available_at"])[first], self.row[first]
-        inside = (start + WINDOW <= self.shape[1]) & (t["available_at"].to_numpy()[first] >= p.sessions.to_numpy()[0])
-        value, r, s = np.full(len(start), np.nan), row[inside][:, None], start[inside][:, None]
+        first = t["report_available_at"].eq(t["available_at"]).to_numpy()              # an older report that comes later is no announcement
+        zero, row = p.sessions.searchsorted(t["ann_date"])[first], self.row[first]
+        inside = (zero + AROUND[-1] < self.shape[1]) & (t["ann_date"].to_numpy()[first] >= p.sessions.to_numpy()[0])
+        value, r, s = np.full(len(zero), np.nan), row[inside][:, None], zero[inside][:, None]
+
+        def around(x: np.ndarray, days: tuple[int, ...]) -> np.ndarray:
+            return np.where(s + days[0] >= 0, x[r, np.maximum(s + np.array(days), 0)], np.nan if x.dtype == float else False)
+
         with np.errstate(divide="ignore", invalid="ignore"):
-            days = s + np.arange(WINDOW)
             if returns:
-                x = self._returns()[r, days].sum(axis=1)
+                x = np.where(around(p.traded, AROUND).sum(axis=1) >= 3, around(self._returns(), AROUND).sum(axis=1), np.nan)
             else:
-                before = np.where(s >= BEFORE, p.turnover[r, np.maximum(s - np.arange(1, BEFORE + 1), 0)], np.nan).mean(axis=1)
-                x = p.turnover[r, days].mean(axis=1) / _positive(before)
-        value[inside] = np.where(p.traded[r, days].all(axis=1), x, np.nan)
-        known = self._carried(start + WINDOW - 1, np.arange(len(start)), row)
-        return np.where(known >= 0, value[known], np.nan) if len(value) else np.full(self.shape, np.nan)
+                x = around(p.turnover, NEAR).mean(axis=1) / _positive(around(p.turnover, EARLIER).mean(axis=1)) - 1
+                x = np.where(around(p.traded, NEAR).all(axis=1), x, np.nan)
+        value[inside] = x
+        known = self._carried(zero + AROUND[-1], np.arange(len(zero)), row)
+        if not len(value):
+            return np.full(self.shape, np.nan)
+        year = (t["report_period"][first] + pd.DateOffset(months=12)).to_numpy()
+        return np.where((known >= 0) & (year[known] >= p.sessions.to_numpy()), value[known], np.nan)
 
     def _returns(self) -> np.ndarray:
-        """The return of each stock on the adjusted close less the equally weighted one of the universe."""
+        """The return of each stock on the adjusted close (0 on a day without a trade) less that of the universe, weighted by the market value of the session before
+        (that of the last session with a trade, as in the field ``market_cap``)."""
         p = self.prices
-        close = np.where(p.traded, p.close * p.factor, np.nan)
-        last = np.where(p.traded, np.arange(self.shape[1]), 0)
-        close = np.take_along_axis(close, np.maximum.accumulate(last, axis=1), axis=1)
+        last = np.maximum.accumulate(np.where(p.traded, np.arange(self.shape[1], dtype=np.int32), 0), axis=1)
+        close = np.take_along_axis(np.where(p.traded, p.close * p.factor, np.nan), last, axis=1)
         out = np.full(self.shape, np.nan)
         out[:, 1:] = np.where(np.isfinite(p.close[:, 1:]) & np.isfinite(p.close[:, :-1]), close[:, 1:] / close[:, :-1] - 1, np.nan)
-        inside = p.universe & np.isfinite(out)
-        return out - np.where(inside, out, 0).sum(axis=0) / _positive(inside.sum(axis=0))
+        weight = np.zeros(self.shape)
+        weight[:, 1:] = np.nan_to_num(np.take_along_axis(np.where(p.traded, p.close * p.total_shares, np.nan), last, axis=1)[:, :-1])
+        weight[~(p.universe & np.isfinite(out))] = 0
+        return out - (weight * np.nan_to_num(out)).sum(axis=0) / _positive(weight.sum(axis=0))
 
     def item(self, name: str) -> np.ndarray:
         return self._item(name).astype(np.float32)
@@ -404,24 +454,37 @@ class Daily:
                 published = self.table["ann_date"].to_numpy()
                 x = (p.sessions.to_numpy()[None] - published[self.at]) / np.timedelta64(1, "D")
                 return np.where((self.at >= 0) & np.isfinite(p.close), x, np.nan)
+            if name == "sin":
+                return np.where((p.sin >= 0) & np.isfinite(p.close), p.sin, np.nan)
+            if name in ("announcement_return", "announcement_turnover"):
+                return np.where(np.isfinite(p.close), self._announcement(name == "announcement_return"), np.nan)
             if name in OVER_ME:
                 x = self._of_event(OVER_ME[name]) / _positive(p.close * p.total_shares)
             elif name in AT_EVENTS:
                 x = self._of_event(name)
-            elif name in ("issuance_1y", "issuance_3y"):
-                x = self._issuance(YEAR if name == "issuance_1y" else THREE_YEARS)
+            elif name == "issuance_3y":
+                x = self._issuance()
             elif name == "share_growth_1y":
-                x = self._share_growth()
+                x = self._share_growth(YEAR)
+            elif name == "share_growth_20":
+                x = np.expm1(self._share_growth(MONTH))
             elif name in IN_INDUSTRY:
                 x = self._item(IN_INDUSTRY[name])
                 x -= self._of_industry(x, "mean")
             elif name == "sales_growth_rank":
                 x = self._growth_rank()
-            elif name == "industry_concentration":
-                x = self._of_industry(self._of_event("revenue_ttm"), "concentration")
             else:
-                x = self._announcement({"announcement_return": True, "announcement_turnover": False}[name])
+                x = {"industry_concentration": lambda: self._of_industry(self._of_event("revenue_ttm"), "concentration")}[name]()
         return np.where(self.current & np.isfinite(p.close), x, np.nan)
+
+
+def read_splits(data: Path, last: pd.Timestamp = LAST_DAY) -> pd.DataFrame:
+    """The ex-days with bonus or converted shares, up to ``last``."""
+    parts, starts = [], [*PANELS, str((pd.Timestamp(last) + pd.Timedelta(days=1)).date())]
+    for start, stop, panel in zip(starts, starts[1:], PANELS.values()):
+        parts.append(pd.read_parquet(data / panel, columns=["symbol", "trade_date", "ca_share_ratio"],
+                                     filters=[("ca_share_ratio", ">", 0), ("trade_date", ">=", pd.Timestamp(start)), ("trade_date", "<", pd.Timestamp(stop))]))
+    return pd.concat(parts, ignore_index=True)
 
 
 def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
@@ -435,8 +498,8 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
                   pd.to_datetime(master.set_index("symbol")["listing_date"]), pd.DatetimeIndex(days).sort_values().unique())
 
 
-FOLDER = "u0/fundamentals/company_items_v1/r3"   # under runtime/data; the folder above and r2 hold the first two tables, with fewer columns
-SHA256 = "17f97b4ba20e212a211b1bab0f2164065542372adca82d6999f0a03c6b1848b1"                         # of company_events.parquet
+FOLDER = "u0/fundamentals/company_items_v1/r4"   # under runtime/data; the folder above, r2 and r3 hold earlier tables with other definitions
+SHA256 = "not built yet"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 
@@ -466,4 +529,4 @@ def load(data: Path, symbols: pd.Index, sessions: pd.DatetimeIndex, items: Itera
     return out
 
 
-__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "UNITS", "events", "load", "prices", "read_prices"]
+__all__ = ["AT_EVENTS", "COLUMNS", "Daily", "FIGURES", "FOLDER", "IN_INDUSTRY", "ITEMS", "Item", "OVER_ME", "Prices", "SHA256", "UNITS", "events", "industries", "load", "prices", "read_prices", "read_splits"]

@@ -20,7 +20,7 @@ NONE = float("nan")
 # -- the plain program: one company, one day, no arrays -------------------------------
 
 class Company:
-    """What is known of one company, as dictionaries. ``market``: {day: equally weighted return of the universe}."""
+    """What is known of one company, as dictionaries. ``market``: {day: return of the universe weighted by market value}."""
 
     def __init__(self, reports, readings, shares, days, close, factor, turnover, traded, market, split, membership):
         self.reports = [] if reports is None else [(r.report_period, r.ann_date, r.available_at) for r in reports.itertuples()]
@@ -30,7 +30,8 @@ class Company:
                                                  if r.quality_status == "OK" and r.total_shares > 0]
         self.days, self.close, self.factor, self.turnover, self.traded, self.market = days, close, factor, turnover, traded, market
         self.split = split
-        self.industries = [] if membership is None else sorted((r.start_date, r.end_date, r.available_at, r.industry) for r in membership.itertuples())
+        self.industries = [] if membership is None else sorted((r.start_date, r.end_date, r.available_at, r.industry, r.industry_code)
+                                                                       for r in membership.itertuples())
 
 
 def back(period: pd.Timestamp, quarters: int) -> pd.Timestamp:
@@ -49,22 +50,22 @@ def due(day: pd.Timestamp) -> pd.Timestamp:
     return pd.Timestamp(day.year - 1, 9, 30)
 
 
-def industry_on(c: Company, day: pd.Timestamp) -> str | None:
-    """The newest membership that is in force and known. One that ended stays until an adjoining one is known."""
+def industry_on(c: Company, day: pd.Timestamp, what: int = 3) -> str | None:
+    """The newest membership that is in force and known. One that ended stays until an adjoining one is known. ``what``: 3 the industry, 4 the class."""
     known = [n for n, r in enumerate(c.industries) if max(r[0], r[2]) <= day]
     if not known:
         return None
     n = known[-1]
-    _, end, _, name = c.industries[n]
+    end = c.industries[n][1]
     if pd.isna(end) or end >= day:
-        return name
-    return name if n + 1 < len(c.industries) and not any(end < d < c.industries[n + 1][0] for d in c.days) else None
+        return c.industries[n][what]
+    return c.industries[n][what] if n + 1 < len(c.industries) and not any(end < d < c.industries[n + 1][0] for d in c.days) else None
 
 
 def with_industry(own: dict[str, float], peers: list[dict[str, float]]) -> dict[str, float]:
     """``peers``: what ``plain`` says of every stock of the universe in the industry on that day, the company among them when it is there."""
     def there(name: str) -> list[float]: return [x[name] for x in peers if not math.isnan(x[name])]
-    for name, base in (("bp_ia", "bp"), ("cfp_ia", "cfp_ttm"), ("margin_change_ia", "margin_change_4q"), ("asset_turnover_change_ia", "asset_turnover_change_4q")):
+    for name, base in (("bp_ia", "bp"), ("cfp_ia", "cfp_q"), ("margin_change_ia", "margin_change_4q"), ("asset_turnover_change_ia", "asset_turnover_change_4q")):
         own[name] = own[base] - mean(there(base)) if len(there(base)) >= 5 else NONE
     sales = [x for x in there("sales") if x > 0]
     own["industry_concentration"] = sum((x / sum(sales)) ** 2 for x in sales) if own["current"] and len(sales) >= 5 else NONE
@@ -72,24 +73,27 @@ def with_industry(own: dict[str, float], peers: list[dict[str, float]]) -> dict[
 
 
 def yearly_growth(c: Company, day: pd.Timestamp) -> tuple[float, float, float] | None:
-    """Growth of the yearly revenue of the newest three years with a December that is over at the newest report, or None."""
+    """Growth of the revenue of four quarters over the four before them: now, a year ago and two years ago; None when any of it is not there."""
     known = [r[0] for r in c.reports if r[2] <= day]
     if not known or (day - max(known)).days > 300 or max(known) < due(day):
         return None
-    last = max(known).year if max(known).month == 12 else max(known).year - 1
+    year, month = max(known).year, max(known).month
+    calendar = []                                # the newest seventeen quarter ends
+    while len(calendar) < 17:
+        calendar.append((year, month))
+        year, month = (year, month - 3) if month > 3 else (year - 1, 12)
 
-    def figure(name: str, year: int, month: int) -> float:
-        value, since = c.by_month.get((year, month, name), (NONE, day))
+    def figure(name: str, when: tuple[int, int]) -> float:
+        value, since = c.by_month.get((*when, name), (NONE, day))
         return value if since <= day else NONE
 
-    sales = [figure("revenue", last - n, 12) for n in range(4)]
-    if not all(x > 0 for x in sales):
-        return None
-    assets = [figure("total_assets", last - 4, 12)] + [figure("total_assets", year, month) for year in range(last - 3, last + 1) for month in (3, 6, 9, 12)]
-    for before, after in zip(assets, assets[1:]):
+    assets = [figure("total_assets", when) for when in calendar]
+    for after, before in zip(assets, assets[1:]):
         if not (before > 0 and after > 0 and after < 2 * before and before < 2 * after):
             return None
-    return sales[0] / sales[1] - 1, sales[1] / sales[2] - 1, sales[2] / sales[3] - 1
+    sales = [figure("revenue", when) - (0 if when[1] == 3 else figure("revenue", (when[0], when[1] - 3))) for when in calendar[:16]]
+    years = [sum(sales[4 * n:4 * n + 4]) for n in range(4)]
+    return (years[0] / years[1] - 1, years[1] / years[2] - 1, years[2] / years[3] - 1) if all(y > 0 for y in years) else None
 
 
 def with_growth_rank(own: dict[str, float], growth: tuple | None, universe: list[tuple | None]) -> dict[str, float]:
@@ -98,7 +102,7 @@ def with_growth_rank(own: dict[str, float], growth: tuple | None, universe: list
     if growth is None:
         return own
     own["sales_growth_rank"] = 0.0
-    for n, weight in enumerate((3, 2, 1)):
+    for n, weight in enumerate((5, 4, 3)):
         below, same = sum(g[n] < growth[n] for g in three), sum(g[n] == growth[n] for g in three)
         own["sales_growth_rank"] += weight * (below + (same + 1) / 2) / len(three)
     return own
@@ -117,10 +121,16 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
     out = dict.fromkeys(ci.ITEMS, NONE) | {"sales": NONE, "current": False}
     j = c.days.index(day)
     known = [r for r in c.reports if r[2] <= day]
-    if not known or math.isnan(c.close[j]):
+    if math.isnan(c.close[j]):
+        return out
+    its_class = industry_on(c, day, 4)
+    if its_class is not None:
+        out["sin"] = float(its_class in ("340301", "340302", "340303", "340305", "340306", "340501", "340601", "340602"))
+    if not known:
         return out
     newest, published, _ = max(known)
     out["days_since_report"] = float((day - published).days)
+    out |= announced(c, j, known)
     if (day - newest).days > 300 or newest < due(day):
         return out
     out["current"] = True
@@ -142,6 +152,7 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
         return all(ta(k) / ta(k + 1) < 2 and ta(k) / ta(k + 1) > 0.5 for k in quarters)
 
     def ttm(x) -> float: return x(0) + x(1) + x(2) + x(3)
+    def tl(k): return ta(k) - eq(k)
 
     def shares_on(when: pd.Timestamp) -> float:
         seen = [s for s in c.shares if s[0] <= when]
@@ -149,38 +160,47 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
 
     def value_on(i: int) -> float: return c.close[i] * shares_on(c.days[i])
     me = value_on(j)
+    changed = max(r[2] for r in known)           # the session on which the known accounts changed last
+
+    def shares_of(k: int) -> float:
+        """At the end of quarter k, as known on ``changed``, times the bonus shares of the ex-days between that end and today."""
+        end = back(newest, k)
+        seen = [s for s in c.shares if s[0] <= changed and s[1] <= end]
+        so_far = [c.split[i] for i, d in enumerate(c.days[:j + 1]) if d <= end]
+        return max(seen, key=lambda s: (s[1], s[0], s[2]))[3] * math.exp(c.split[j] - (so_far[-1] if so_far else 0.0)) if seen else NONE
 
     if one_company(0):
-        out |= {"bp": over(eq(0), me), "earnings_yield_q": over(ni(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)),
-                "asset_turnover_q": over(rev(0), ta(1)), "market_leverage": over(ta(0) - eq(0), me),
-                "sp_q": over(rev(0), me), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me), "book_leverage": over(ta(0), eq(0))}
+        out |= {"bp": over(eq(0), me), "ep_q": over(ni(0), me), "sp_q": over(rev(0), me), "cfp_q": over(cfo(0), me), "assets_to_market": over(ta(0), me),
+                "market_leverage": over(tl(0), me), "roe_q": over(ni(0), eq(1)), "roa_q": over(ni(0), ta(1)), "profit_to_liabilities": over(ni(0), tl(0)),
+                "margin_q": over(ni(0), rev(0)), "asset_turnover_q": over(rev(0), ta(1)), "book_leverage": over(ta(0), eq(0)),
+                "equity_growth_q": over(eq(0), eq(1)) - 1 if eq(0) > 0 else NONE, "liability_growth_q": over(tl(0), tl(1)) - 1 if tl(0) > 0 else NONE}
+    if one_company(0, 1):
+        out |= {"revenue_change_q_to_me": over(rev(0) - rev(1), me), "revenue_growth_1q": over(rev(0), rev(1)) - 1 if rev(0) > 0 else NONE}
     if one_company(0, 1, 2, 3):
-        assets = mean(ta(k) for k in (1, 2, 3, 4))
-        out |= {"ep_ttm": over(ttm(ni), me), "sp_ttm": over(ttm(rev), me), "cfp_ttm": over(ttm(cfo), me), "roe_ttm": over(ttm(ni), mean(eq(k) for k in (1, 2, 3, 4))),
-                "cash_roa_ttm": over(ttm(cfo), assets), "margin_ttm": over(ttm(ni), ttm(rev)), "asset_growth": over(ta(0), ta(4)) - 1,
-                "equity_growth": over(eq(0), eq(4)) - 1, "leverage_change_4q": over(ta(0), eq(0)) - over(ta(4), eq(4)),
-                "accruals_ttm": over(ttm(ni) - ttm(cfo), assets), "percent_accruals": over(ttm(ni) - ttm(cfo), sum(abs(ni(k)) for k in range(4))),
-                "sales": ttm(rev), "profit_to_liabilities": over(ttm(ni), ta(0) - eq(0)), "roa_ttm": over(ttm(ni), assets), "asset_turnover_ttm": over(ttm(rev), assets), "absolute_accruals": abs(over(ttm(ni) - ttm(cfo), assets)),
-                "liability_growth": over(ta(0) - eq(0), ta(4) - eq(4)) - 1}
-    if one_company(*range(8)):
-        out["revenue_growth_ttm"] = over(ttm(rev), rev(4) + rev(5) + rev(6) + rev(7)) - 1
+        cash = ttm(ni) - ttm(cfo)
+        out |= {"ep_ttm": over(ttm(ni), me), "sp_ttm": over(ttm(rev), me), "cfp_ttm": over(ttm(cfo), me), "margin_ttm": over(ttm(ni), ttm(rev)), "sales": ttm(rev),
+                "asset_turnover_ttm": over(ttm(rev), ta(4)), "accruals_ttm": over(cash, ta(4)), "absolute_accruals": abs(over(cash, ta(4))),
+                "percent_accruals": over(cash, abs(ttm(ni))), "asset_growth": over(ta(0), ta(4)) - 1, "equity_change_to_assets": over(eq(0) - eq(4), ta(4)),
+                "equity_growth": over(eq(0), eq(4)) - 1 if eq(0) > 0 else NONE, "liability_growth": over(tl(0), tl(4)) - 1 if tl(0) > 0 else NONE}
     if one_company(0, 4):
         out |= {"roe_change_4q": over(ni(0), eq(1)) - over(ni(4), eq(5)), "roa_change_4q": over(ni(0), ta(1)) - over(ni(4), ta(5)),
-                "revenue_growth_q": over(rev(0), rev(4)) - 1, "margin_change_4q": over(ni(0), rev(0)) - over(ni(4), rev(4)),
-                "asset_turnover_change_4q": over(rev(0), ta(1)) - over(rev(4), ta(5))}
-    if one_company(0, 1, 4, 5):
-        out["profit_acceleration"] = (over(ni(0), ta(1)) - over(ni(4), ta(5))) - (over(ni(1), ta(2)) - over(ni(5), ta(6)))
+                "revenue_growth_q": over(rev(0), rev(4)) - 1 if rev(0) > 0 else NONE, "margin_change_4q": over(ni(0), rev(0)) - over(ni(4), rev(4)),
+                "asset_turnover_change_4q": over(rev(0), mean([ta(0), ta(1)])) - over(rev(4), mean([ta(4), ta(5)]))}
+    if one_company(*range(8)) and ttm(rev) > 0:
+        out["revenue_growth_ttm"] = over(ttm(rev), rev(4) + rev(5) + rev(6) + rev(7)) - 1
+    if one_company(*range(12)) and tl(0) > 0 and tl(12) > 0:
+        out["liability_growth_3y"] = math.log(tl(0)) - math.log(tl(12))
 
     clean = 0                                    # quarters since the last one that was not of one company
-    while clean < 16 and one_company(clean):
+    while clean < 12 and one_company(clean):
         clean += 1
     for name, x in (("sue", ni), ("sur", rev)):
-        changes = [x(k) - x(k + 4) for k in range(8) if k + 4 < clean]
+        changes = [over(x(k), shares_of(k)) - over(x(k + 4), shares_of(k + 4)) for k in range(8) if k + 4 < clean]
         there = [d for d in changes if not math.isnan(d)]
         if len(there) >= 6 and not math.isnan(changes[0]) and statistics.stdev(there) > 0:
             out[name] = changes[0] / statistics.stdev(there)
-    for name, a, b in (("roa_volatility", ni, lambda k: ta(k + 1)), ("cash_roa_volatility", cfo, lambda k: ta(k + 1)),
-                       ("accrual_volatility", lambda k: ni(k) - cfo(k), lambda k: ta(k + 1)), ("cash_flow_volatility", cfo, rev)):
+    for name, a, b in (("roa_volatility", ni, lambda k: mean([ta(k), ta(k + 1)])), ("accrual_volatility", lambda k: ni(k) - cfo(k), lambda k: ta(k + 1)),
+                       ("cash_flow_volatility", cfo, rev)):
         ratios = [over(a(k), b(k)) for k in range(clean)]
         there = [r for r in ratios if not math.isnan(r)]
         if len(there) >= 8 and not math.isnan(ratios[0]) and statistics.stdev(there) > 0:
@@ -191,33 +211,40 @@ def plain(c: Company, day: pd.Timestamp) -> dict[str, float]:
     if count == 8 or one_company(count, count + 4) and ni(count) <= ni(count + 4):
         out["increases"] = float(count)
 
-    for name, sessions in (("issuance_1y", 250), ("issuance_3y", 750)):
-        i = j - sessions
-        if i >= 0 and value_on(i) > 0 and me > 0:
-            out[name] = math.log(me / value_on(i)) - math.log(c.close[j] * c.factor[j] / (c.close[i] * c.factor[i]))
+    if j >= 750 and value_on(j - 750) > 0 and me > 0:
+        out["issuance_3y"] = math.log(me / value_on(j - 750)) - math.log(c.close[j] * c.factor[j] / (c.close[j - 750] * c.factor[j - 750]))
+    for name, sessions in (("share_growth_1y", 250), ("share_growth_20", 20)):
+        if j >= sessions and not math.isnan(c.close[j - sessions]):
+            given = sum(c.split[i] - c.split[i - 1] for i in range(j - sessions + 1, j + 1))               # bonus shares of the ex-days since
+            out[name] = math.log(over(shares_on(day), shares_on(c.days[j - sessions]))) - given
+    out["share_growth_20"] = math.exp(out["share_growth_20"]) - 1
+    return out
 
-    if j >= 250 and not math.isnan(c.close[j - 250]):
-        given = sum(c.split[i] - c.split[i - 1] for i in range(j - 249, j + 1))                             # bonus shares of the ex-days since
-        out["share_growth_1y"] = math.log(over(shares_on(day), shares_on(c.days[j - 250]))) - given
 
-    before = [r for r in known if r[0] == back(newest, 4)]
-    if before:
-        out["report_delay"] = float((published - newest).days - (before[0][1] - before[0][0]).days)
-
+def announced(c: Company, j: int, known: list[tuple]) -> dict[str, float]:
+    """The two items of the newest report of which the session after its announcement is over on the evening of session j."""
     newest_ones = [r for r in known if all(o[0] <= r[0] for o in known if o[2] <= r[2])]                # was the newest on the session it became known
-    done = [r for r in newest_ones if r[2] >= c.days[0] and c.days.index(r[2]) + 2 <= j]
-    if done:
-        start = c.days.index(max(done)[2])
-        three = range(start, start + 3)
-        if all(c.traded[i] for i in three):
-            def adjusted(i: int) -> float:       # the last close at which it traded
-                while i >= 0 and not c.traded[i]:
-                    i -= 1
-                return c.close[i] * c.factor[i] if i >= 0 else NONE
-            if start and not any(math.isnan(c.close[i - 1]) for i in three):
-                out["announcement_return"] = sum(adjusted(i) / adjusted(i - 1) - 1 - c.market[c.days[i]] for i in three)
-            if start >= 60:
-                out["announcement_turnover"] = over(mean(c.turnover[i] for i in three), mean(c.turnover[i] for i in range(start - 60, start)))
+    done = []
+    for period, published, _ in newest_ones:
+        zero = next((i for i, d in enumerate(c.days) if d >= published), None)
+        if zero is not None and published >= c.days[0] and zero + 1 <= j:
+            done.append((zero, period))
+    if not done:
+        return {}
+    zero, period = max(done, key=lambda x: (x[1]))
+    if c.days[j] > period + pd.DateOffset(months=12):
+        return {}
+
+    def adjusted(i: int) -> float:               # the last close at which it traded
+        while i >= 0 and not c.traded[i]:
+            i -= 1
+        return c.close[i] * c.factor[i] if i >= 0 else NONE
+
+    out, days = {}, range(zero - 2, zero + 2)
+    if zero >= 3 and sum(bool(c.traded[i]) for i in days) >= 3 and not any(math.isnan(c.close[i]) for i in range(zero - 3, zero + 2)):
+        out["announcement_return"] = sum(adjusted(i) / adjusted(i - 1) - 1 - c.market[c.days[i]] for i in days)
+    if zero >= 29 and all(c.traded[i] for i in range(zero - 1, zero + 2)):
+        out["announcement_turnover"] = over(mean(c.turnover[i] for i in range(zero - 1, zero + 2)), mean(c.turnover[i] for i in range(zero - 29, zero - 9))) - 1
     return out
 
 
@@ -276,18 +303,25 @@ def _world(seed=5, missing=0.0):
         panel.append(pd.DataFrame({"symbol": symbol, "trade_date": days, "close": close, "volume": volume, "adjust_factor": factor, "is_st": False,
                                    "is_suspended": volume == 0, "suspension_status": np.where(volume == 0, "SUSPENDED", "TRADING"), "delisting_writeoff": False,
                                    "buy_excluded": False, "ca_share_ratio": np.where(np.isin(np.arange(len(days)), cuts), 0.1, 0.0)}))
-        when = [days[0] - pd.Timedelta(days=30), *(days[c] for c in cuts)]
+        when = [pd.Timestamp("2013-06-03") if n != 5 else days[0] - pd.Timedelta(days=30), *(days[c] for c in cuts)]
         shares.append(pd.DataFrame({"symbol": symbol, "effective_date": when, "notice_date": when, "available_at": when, "quality_status": "OK",
                                     "total_shares": 1e8 * np.cumprod([1, 1.1, 1.25, 1.1]), "listed_a_shares": 5e7 * np.cumprod([1, 1.1, 1.25, 1.1])}))
     panel = pd.concat(panel, ignore_index=True)
     panel.loc[panel["symbol"].eq("600005.SH") & panel["trade_date"].eq(SESSIONS[70]), ["volume", "suspension_status", "is_suspended"]] = [0.0, "UNKNOWN", False]
     panel.loc[panel["symbol"].eq("000002.SZ") & panel["trade_date"].between("2018-01-01", "2018-06-30"), "is_st"] = True
     listed = pd.Series({s: SESSIONS[600] if s == "600006.SH" else pd.Timestamp("2013-06-03") for s in names})
-    member = pd.DataFrame([(s, "SW2014:A", SESSIONS[0], pd.NaT, SESSIONS[0]) for s in names if s not in ("000002.SZ", "600007.SH")]
-                          + [("600007.SH", "SW2014:A", SESSIONS[0], pd.Timestamp("2018-05-31"), SESSIONS[0]),
-                             ("600007.SH", "SW2021:B", pd.Timestamp("2018-06-01"), pd.Timestamp("2019-12-31"), pd.Timestamp("2018-06-20"))],
-                          columns=["symbol", "industry", "start_date", "end_date", "available_at"])
-    return reports, readings, panel, pd.concat(shares, ignore_index=True), member, listed
+    late = shares[0].tail(1).assign(effective_date=pd.Timestamp("2018-12-28"), notice_date=pd.Timestamp("2019-05-15"), available_at=pd.Timestamp("2019-05-15"),
+                                    total_shares=shares[0]["total_shares"].iloc[-1] * 1.05)                 # shares of the end of a year that a notice in May tells
+    member = pd.DataFrame([(s, "SW2014:A", "340301" if n % 2 else "340801", SESSIONS[0], pd.NaT, SESSIONS[0]) for n, s in enumerate(names)
+                           if s not in ("000002.SZ", "600007.SH")]
+                          + [("600007.SH", "SW2014:A", "340302", SESSIONS[0], pd.Timestamp("2018-05-31"), SESSIONS[0]),
+                             ("600007.SH", "SW2021:B", "410101", pd.Timestamp("2018-06-01"), pd.Timestamp("2019-12-31"), pd.Timestamp("2018-06-20"))],
+                          columns=["symbol", "industry", "industry_code", "start_date", "end_date", "available_at"])
+    return reports, readings, panel, pd.concat([*shares, late], ignore_index=True), member, listed
+
+
+def _splits(panel) -> pd.DataFrame:
+    return panel.loc[panel["ca_share_ratio"] > 0, ["symbol", "trade_date", "ca_share_ratio"]]
 
 
 def _prices(panel, shares, member, listed) -> ci.Prices:
@@ -295,17 +329,17 @@ def _prices(panel, shares, member, listed) -> ci.Prices:
 
 
 def _market(p: ci.Prices) -> dict:
-    """The return of the universe, a day and a stock at a time."""
-    out, last = {}, {}
+    """The return of the universe weighted by the market value of their last session with a trade, a day and a stock at a time."""
+    out, last, size = {}, {}, {}
     for j, day in enumerate(p.sessions):
-        returns = []
+        total = weights = 0.0
         for i in range(len(p.symbols)):
             if p.traded[i, j]:
                 now = p.close[i, j] * p.factor[i, j]
                 if p.universe[i, j] and i in last and np.isfinite(p.close[i, j - 1]):
-                    returns.append(now / last[i] - 1)
-                last[i] = now
-        out[day] = mean(returns) if returns else NONE
+                    total, weights = total + size[i] * (now / last[i] - 1), weights + size[i]
+                last[i], size[i] = now, p.close[i, j] * p.total_shares[i, j]
+        out[day] = total / weights if weights else NONE
     return out
 
 
@@ -313,7 +347,7 @@ def _market(p: ci.Prices) -> dict:
 def world():
     reports, readings, panel, shares, member, listed = _world()
     p = _prices(panel, shares, member, listed)
-    daily, market = ci.Daily(ci.events(reports, readings), p), _market(p)
+    daily, market = ci.Daily(ci.events(reports, readings, shares, _splits(panel)), p), _market(p)
     companies = {s: Company(*(f[f["symbol"].eq(s)] for f in (reports, readings, shares)), list(p.sessions), p.close[i], p.factor[i], p.turnover[i], p.traded[i], market, p.split[i],
                             member[member["symbol"].eq(s)])
                  for i, s in enumerate(p.symbols)}
@@ -346,7 +380,7 @@ def test_the_arrays_are_those_of_the_plain_program(world):
 def test_nothing_before_a_day_depends_on_what_came_after_it(world):
     daily, _, (reports, readings, panel, shares, member, listed) = world
     for cut in map(pd.Timestamp, ("2018-05-02", "2019-04-30", str(daily.prices.sessions[daily.prices.sessions.searchsorted(reports["available_at"].iloc[20]) + 1].date()))):
-        then = ci.Daily(ci.events(*(f[f["ann_date"] <= cut] for f in (reports, readings))),
+        then = ci.Daily(ci.events(*(f[f["ann_date"] <= cut] for f in (reports, readings)), shares[shares["available_at"] <= cut], _splits(panel[panel["trade_date"] <= cut])),
                         _prices(panel[panel["trade_date"] <= cut], shares[shares["available_at"] <= cut], member[member["available_at"] <= cut], listed))
         rows = daily.prices.symbols.get_indexer(then.prices.symbols)
         for name in ci.ITEMS:
@@ -369,9 +403,9 @@ def test_the_universe_and_its_return_are_those_of_the_fields(world):
     np.testing.assert_array_equal(found.universe, p.universe)
     np.testing.assert_array_equal(found.industry, p.industry)
     np.testing.assert_allclose(found.values["turnover"], p.turnover, rtol=1e-6)
-    ours = daily._returns()
-    i = p.symbols.get_loc("000001.SZ")
-    np.testing.assert_allclose(ours[i], found.values["ret1"][i].astype(float) - found.values["market_ret1"][0], atol=1e-6)
+    own, held = found.values["ret1"].astype(float), np.nan_to_num(found.values["market_cap"].astype(float))
+    before = np.concatenate([np.zeros((len(held), 1)), held[:, :-1]], axis=1) * (p.universe & np.isfinite(own))
+    np.testing.assert_allclose(daily._returns()[0], own[0] - np.nansum(before * own, axis=0) / np.where(before.sum(axis=0) > 0, before.sum(axis=0), NONE), atol=1e-6)
 
 
 # -- the rules, one at a time ----------------------------------------------------------------
@@ -383,7 +417,7 @@ def _values(daily: ci.Daily, symbol: str, day: str) -> dict:
 
 def _changed(world, symbol="000001.SZ", drop=None, late=None, **figures) -> ci.Daily:
     """The world with figures of one company changed, given as {name: {period: value}}, or a period without a report."""
-    daily, _, (reports, readings, *_) = world
+    daily, _, (reports, readings, panel, shares, *_) = world
     readings = readings.copy()
     for name, values in figures.items():
         for period, value in values.items():
@@ -395,7 +429,7 @@ def _changed(world, symbol="000001.SZ", drop=None, late=None, **figures) -> ci.D
         for f in (reports, readings):
             f.loc[f["symbol"].eq(symbol) & f["report_period"].eq(late[0]), ["ann_date", "available_at"]] = late[1:]
     keep = reports["report_period"].ne(drop) | reports["symbol"].ne(symbol)
-    return ci.Daily(ci.events(reports[keep], readings), daily.prices)
+    return ci.Daily(ci.events(reports[keep], readings, shares, _splits(panel)), daily.prices)
 
 
 def _missing(world, day="2019-09-30", **change) -> set[str]:
@@ -405,40 +439,42 @@ def _missing(world, day="2019-09-30", **change) -> set[str]:
     return {n for n, x in now.items() if math.isnan(x)}
 
 
-TTM = {"ep_ttm", "sp_ttm", "cfp_ttm", "roe_ttm", "cash_roa_ttm", "margin_ttm", "accruals_ttm", "percent_accruals", "cfp_ia", "absolute_accruals",
-       "roa_ttm", "asset_turnover_ttm", "profit_to_liabilities"}
+TTM = {"ep_ttm", "sp_ttm", "cfp_ttm", "margin_ttm", "asset_turnover_ttm", "accruals_ttm", "absolute_accruals", "percent_accruals"}
 
 
 def test_an_unread_figure_takes_away_what_needs_it_and_nothing_else(world):
     """The newest report on 2019-09-30 is that of 2019-06-30."""
-    of_profit = {"ep_ttm", "roe_ttm", "margin_ttm", "accruals_ttm", "percent_accruals", "absolute_accruals", "roa_ttm", "profit_to_liabilities"}
+    of_profit = {"ep_ttm", "margin_ttm", "accruals_ttm", "absolute_accruals", "percent_accruals"}
     assert _missing(world, net_profit_parent={"2018-09-30": NONE}) >= of_profit and "sp_ttm" not in _missing(world, net_profit_parent={"2018-09-30": NONE})
-    assert _missing(world, equity_parent={"2019-06-30": NONE}) == {"bp", "bp_ia", "market_leverage", "equity_growth", "leverage_change_4q", "book_leverage", "liability_growth",
-                                                                                    "profit_to_liabilities"}
-    assert _missing(world, equity_parent={"2019-06-30": 1e9}) == {"profit_to_liabilities"}                 # more equity than assets, as 000035.SZ printed for 2013
-    assert _missing(world, equity_parent={"2019-03-31": -5.0}) == {"roe_q", "roe_change_4q"}
-    assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cash_roa_ttm", "accruals_ttm", "percent_accruals", "cash_roa_volatility", "cfp_q", "cfp_ia", "absolute_accruals",
-                                                                                          "accrual_volatility", "cash_flow_volatility"}
+    of_liabilities = {"profit_to_liabilities", "liability_growth", "liability_growth_q", "liability_growth_3y"}
+    assert _missing(world, equity_parent={"2019-06-30": NONE}) == of_liabilities | {"bp", "bp_ia", "market_leverage", "book_leverage", "equity_growth", "equity_growth_q",
+                                                                                    "equity_change_to_assets"}
+    assert _missing(world, equity_parent={"2019-06-30": 1e9}) == of_liabilities                            # more equity than assets, as 000035.SZ printed for 2013
+    assert _missing(world, equity_parent={"2019-03-31": -5.0}) == {"roe_q", "roe_change_4q", "equity_growth_q"}
+    assert _missing(world, operating_cash_flow={"2019-06-30": NONE}) == {"cfp_ttm", "cfp_q", "cfp_ia", "accruals_ttm", "absolute_accruals", "percent_accruals",
+                                                                          "accrual_volatility", "cash_flow_volatility"}
 
 
 def test_a_jump_of_the_assets_takes_away_the_items_with_its_quarter(world):
     readings = world[2][1]
     own = readings[readings["symbol"].eq("000001.SZ")].set_index("report_period")["total_assets"]
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2018-12-31")}           # a jump in the first quarter of 2019
-    long = {"sue", "sur", "roa_volatility", "cash_roa_volatility", "accrual_volatility", "cash_flow_volatility"}
+    long = {"sue", "sur", "roa_volatility", "accrual_volatility", "cash_flow_volatility"}
     lost = _missing(world, total_assets=before)
-    assert lost == TTM | long | {"profit_acceleration", "asset_growth", "equity_growth", "leverage_change_4q", "liability_growth", "revenue_growth_ttm"}
+    assert lost == TTM | long | {"asset_growth", "equity_growth", "equity_change_to_assets", "liability_growth", "liability_growth_3y", "revenue_growth_ttm",
+                                  "revenue_growth_1q", "revenue_change_q_to_me", "sales_growth_rank"}
     before = {str(p.date()): x / 2.5 for p, x in own.items() if p <= pd.Timestamp("2016-03-31")}           # one long ago: thirteen quarters are left
-    assert _missing(world, total_assets=before) == {"sales_growth_rank"}                                   # which looks back to the first quarter of 2015
+    assert _missing(world, total_assets=before) == {"sales_growth_rank"}                                   # which looks back to the third quarter of 2015
     unread = _missing(world, total_assets={"2019-03-31": NONE})                                            # not known is not a quarter of one company
-    assert unread >= TTM | {"bp", "earnings_yield_q", "roe_q", "roa_change_4q"} and unread.isdisjoint({"issuance_1y", "report_delay", "announcement_return"})
+    assert unread >= TTM | {"bp", "ep_q", "roe_q", "roa_change_4q"} and unread.isdisjoint({"issuance_3y", "share_growth_20", "sin", "announcement_return"})
 
 
-def test_an_overdue_report_takes_away_all_but_its_age(world):
+def test_an_overdue_report_takes_away_all_that_needs_accounts(world):
     late = _changed(world, drop=pd.Timestamp("2019-06-30"))
     assert not any(math.isnan(x) for x in _values(late, "000001.SZ", "2019-08-30").values())
     for day in ("2019-09-02", "2019-09-30"):
-        assert {n for n, x in _values(late, "000001.SZ", day).items() if not math.isnan(x)} == {"days_since_report"}
+        assert {n for n, x in _values(late, "000001.SZ", day).items() if not math.isnan(x)} == {"days_since_report", "sin", "announcement_return",
+                                                                                                   "announcement_turnover"}
 
 
 def test_an_older_report_counts_from_the_session_after_its_day_too(world):
@@ -464,12 +500,13 @@ def test_an_industry_by_hand():
     names = [f"00000{k}.SZ" for k in range(n)]
     one = np.ones((n, 1))
     industry = np.array([0, 0, 0, 0, 0, 0, -1])[:, None]
-    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one * 10, one, one, one * 10, one > 0, np.array([1, 1, 1, 1, 1, 0, 1], bool)[:, None], one * 0, industry)
+    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one * 10, one, one, one * 10, one > 0, np.array([1, 1, 1, 1, 1, 0, 1], bool)[:, None], one * 0, industry, np.array([1, 0, 0, 0, 0, 0, -1])[:, None])
     table = pd.DataFrame(np.nan, index=range(n), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
         ann_date=day - pd.Timedelta(days=30), report_available_at=day, equity=[10.0, 20, 30, 40, 100, 500, 7], revenue_ttm=[10.0, 20, 30, 40, 100, 500, 7])
     daily = ci.Daily(table, p)
     np.testing.assert_allclose(daily.item("bp_ia")[:, 0], [-0.3, -0.2, -0.1, 0, 0.6, 4.6, NONE], atol=1e-7)                                   # mean 0.4 of a value of 100
     np.testing.assert_allclose(daily.item("industry_concentration")[:, 0], [0.325] * 6 + [NONE], rtol=1e-6)                                  # (1 + 4 + 9 + 16 + 100) / 400
+    np.testing.assert_array_equal(daily.item("sin")[:, 0], [1, 0, 0, 0, 0, 0, NONE])
     fewer = ci.Daily(table.assign(equity=table["equity"].where(table.index != 2), revenue_ttm=table["revenue_ttm"].where(table.index != 2, -1.0)), p)
     assert np.isnan(fewer.item("bp_ia")).all() and np.isnan(fewer.item("industry_concentration")).all()
 
@@ -477,23 +514,34 @@ def test_an_industry_by_hand():
 def test_the_growth_ranks_by_hand():
     """Three stocks of the universe with three growths each, two of them equal; one without, one outside the universe."""
     names, day, one = [f"00000{k}.SZ" for k in range(5)], pd.Timestamp("2019-09-30"), np.ones((5, 1))
-    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one, one, one, one, one > 0, np.array([1, 1, 1, 1, 0], bool)[:, None], one * 0, one.astype(int))
+    p = ci.Prices(pd.Index(names), pd.DatetimeIndex([day]), one, one, one, one, one > 0, np.array([1, 1, 1, 1, 0], bool)[:, None], one * 0, one.astype(int), one.astype(int))
     table = pd.DataFrame(np.nan, index=range(5), columns=ci.COLUMNS).assign(symbol=names, available_at=day, report_period=pd.Timestamp("2019-06-30"),
         ann_date=day - pd.Timedelta(days=30), report_available_at=day, sales_growth_1=[0.1, 0.2, 0.3, NONE, 9], sales_growth_2=[0.5, 0.1, 0.1, NONE, 9],
         sales_growth_3=[-0.2, 0.4, 0.0, NONE, 9])
     x = ci.Daily(table, p).item("sales_growth_rank")[:, 0]
-    np.testing.assert_allclose(x, [(3 * 1 + 2 * 3 + 1) / 3, (3 * 2 + 2 * 1.5 + 3) / 3, (3 * 3 + 2 * 1.5 + 2) / 3, NONE, NONE], rtol=1e-6)
+    np.testing.assert_allclose(x, [(5 * 1 + 4 * 3 + 3 * 1) / 3, (5 * 2 + 4 * 1.5 + 3 * 3) / 3, (5 * 3 + 4 * 1.5 + 3 * 2) / 3, NONE, NONE], rtol=1e-6)
 
 
-def test_the_yearly_growth_is_that_of_the_yearly_reports(world):
-    """On 2019-09-30 the newest is that of 2018, although two quarters have been published since."""
+def test_the_three_growths_are_of_four_quarters_each(world):
+    """On 2019-09-30 the newest quarter is the second of 2019: the years end in June."""
     daily, _, (_, readings, *_) = world
     sales = readings[readings["symbol"].eq("000001.SZ")].set_index("report_period")["revenue"]
-    y = [sales[pd.Timestamp(f"{year}-12-31")] for year in (2018, 2017, 2016, 2015)]
+    y = [sales[pd.Timestamp(f"{year}-06-30")] + sales[pd.Timestamp(f"{year - 1}-12-31")] - sales[pd.Timestamp(f"{year - 1}-06-30")] for year in (2019, 2018, 2017, 2016)]
     p, row = daily.prices, daily.prices.symbols.get_loc("000001.SZ")
     at = daily.table.iloc[daily.at[row, p.sessions.get_loc(pd.Timestamp("2019-09-30"))]]
     assert [at[n] for n in ci.YEARLY_GROWTH] == pytest.approx([y[0] / y[1] - 1, y[1] / y[2] - 1, y[2] / y[3] - 1])
-    assert _missing(world, revenue={"2016-12-31": NONE}) == {"sales_growth_rank"} == _missing(world, total_assets={"2015-06-30": NONE})
+    assert _missing(world, revenue={"2016-03-31": NONE}) == {"sales_growth_rank"} == _missing(world, total_assets={"2015-06-30": NONE})
+
+
+def test_the_shares_of_a_quarter_are_those_known_when_the_accounts_changed():
+    """1,000 shares, 1 for 1 given on 10 April, 100 more issued on 28 June, told on 20 August."""
+    d = pd.Timestamp
+    shares = pd.DataFrame({"symbol": "a", "effective_date": [d("2018-01-01"), d("2018-04-10"), d("2018-06-28")], "available_at": [d("2018-01-01"), d("2018-04-10"), d("2018-08-20")],
+                           "notice_date": d("2018-01-01"), "total_shares": [1000.0, 2000, 2100], "quality_status": "OK"})
+    splits = pd.DataFrame({"symbol": ["a"], "trade_date": [d("2018-04-10")], "ca_share_ratio": [1.0]})
+    ends, days = [d("2018-03-31"), d("2018-06-30"), d("2018-06-30"), d("2017-12-31")], [d("2018-08-15"), d("2018-08-15"), d("2018-08-20"), d("2018-08-20")]
+    found = ci._shares_then(shares, splits, pd.Series(["a"] * 4), np.array(ends, "datetime64[ns]"), np.array(days, "datetime64[ns]"))
+    np.testing.assert_allclose(found, [1000, 1000, 1050, NONE])                                             # in shares of before the bonus
 
 
 def test_the_long_statistics_need_their_minimum(world):
@@ -506,26 +554,36 @@ def test_the_long_statistics_need_their_minimum(world):
     assert "roa_volatility" not in since("2017-06-30") and "roa_volatility" in since("2017-09-30")         # eight, then seven
 
 
-def test_the_answer_to_an_announcement_is_known_at_the_close_of_the_third_session(world):
-    """Not on the evening of the announcement, nor on the next two: until then the items are those of the report before."""
-    daily, companies, _ = world
+def test_the_answer_to_an_announcement_is_known_at_the_close_of_the_session_after_it(world):
+    """Not on the evening of the announcement: until the close after it the two items are those of the report before."""
+    daily, *_ = world
     table, p = daily.table, daily.prices
-    i = p.symbols.get_loc("000001.SZ")
-    for day in table.loc[table["symbol"].eq("000001.SZ") & (table["available_at"] >= "2017-01-01"), "available_at"].iloc[:8]:
-        j = p.sessions.get_loc(day)
-        assert p.sessions[j] > table.loc[table["symbol"].eq("000001.SZ") & table["available_at"].eq(day), "ann_date"].iloc[0]
+    i, seen = p.symbols.get_loc("000001.SZ"), 0
+    own = table[table["symbol"].eq("000001.SZ") & (table["available_at"] >= "2017-01-01") & table["report_period"].dt.month.isin((6, 9))]
+    for published in own["ann_date"]:
+        zero = int(p.sessions.searchsorted(published))
         for name in ("announcement_return", "announcement_turnover"):
             x = daily.item(name)[i]
-            if p.traded[i, j:j + 3].all() and p.traded[i, j - 60:j].all():
-                assert x[j - 1] == x[j] == x[j + 1] != x[j + 2] == x[j + 3]
+            if p.traded[i, zero - 29:zero + 3].all():
+                assert x[zero - 1] == x[zero] != x[zero + 1] == x[zero + 2]
+                seen += 1
+    assert seen >= 8
+
+
+def test_an_announcement_says_nothing_a_year_after_its_quarter(world):
+    late = _changed(world, drop=pd.Timestamp("2019-06-30"))
+    p, reports = late.prices, late.table
+    gone = ci.Daily(reports[~(reports["symbol"].eq("000001.SZ") & (reports["report_period"] > "2019-03-31"))], p)
+    x = gone.item("announcement_return")[p.symbols.get_loc("000001.SZ")]
+    assert np.isfinite(x[p.sessions.get_loc(pd.Timestamp("2020-03-31"))]) and np.isnan(x[p.sessions.get_loc(pd.Timestamp("2020-04-01"))])
 
 
 def test_two_reports_of_one_period_or_known_on_their_own_day_are_refused(world):
-    reports, readings = world[2][:2]
+    reports, readings, panel, shares, *_ = world[2]
     with pytest.raises(ValueError, match="one row"):
-        ci.events(pd.concat([reports, reports.head(1)]), readings)
+        ci.events(pd.concat([reports, reports.head(1)]), readings, shares, _splits(panel))
     with pytest.raises(ValueError, match="after the day"):
-        ci.events(reports.assign(available_at=reports["ann_date"]), readings)
+        ci.events(reports.assign(available_at=reports["ann_date"]), readings, shares, _splits(panel))
 
 
 def test_every_item_has_a_unit_a_paper_and_a_place():
@@ -577,8 +635,9 @@ def test_the_loader_refuses_what_was_not_checked(stored):
 
 # -- three companies by hand, on 2023-06-15 ------------------------------------------------------
 # Printed in the first filing of each period: end, day of the filing, session from which it counts, revenue, profit, cash flow (since January),
-# assets, equity. Then close, adjustment factor and shares on the day and 250 and 750 sessions before; close and factor on the session before the
-# announcement counted and on the three after; the return of the universe on these three; turnover (%) of the sixty sessions before and of the three.
+# assets, equity. Then close, adjustment factor and shares on the day and 20, 250 and 750 sessions before; the shares at the twelve quarter ends and
+# the ex-days with bonus shares since; close and factor on the sessions -3..+1 of the announcement, the return of the universe on -2..+1, the
+# turnover (%) of the sessions -29..+1.
 # The expected values were worked out quarter by quarter in decimal arithmetic, without either program.
 
 BY_HAND = [
@@ -601,13 +660,12 @@ BY_HAND = [
 2019-09-30 2019-10-26 2019-10-28 - - 1,375,207 30,426,381 2,654,896
 2019-06-30 2019-08-30 2019-09-02 442,915 167,931 1,004,798 29,990,476 2,413,376
 2019-03-31 2019-04-30 2019-05-06 235,501 82,005 1,044,774 29,246,572 2,413,627""",
-     [(4.91, 2.1060131522893, 356406257089), (4.64, 1.9770583177243, 356406257089), (5.09, 1.7820207759997, 356406257089)],
-     [(4.72, 2.1060131522893), (4.95, 2.1060131522893), (4.99, 2.1060131522893), (5.3, 2.1060131522893)], [0.0053326042, -0.0079739344, 0.0059650766],
-     """0.07322 0.08019 0.05873 0.04803 0.04850 0.04460 0.07057 0.03948 0.07568 0.07026 0.06626 0.08679 0.06227 0.03477 0.04509 0.05160
-0.04458 0.05862 0.09553 0.08194 0.11952 0.11938 0.25114 0.09324 0.08942 0.08239 0.09243 0.09431 0.10744 0.21787 0.12717 0.12560
-0.10145 0.08227 0.07041 0.06007 0.07889 0.06374 0.07987 0.06714 0.08700 0.07437 0.11356 0.07263 0.04626 0.08914 0.06870 0.11863
-0.08113 0.05619 0.13190 0.14660 0.10011 0.11795 0.11715 0.11357 0.14523 0.14872 0.09855 0.09285 0.27038 0.25328 0.38903""",
-     {"ep_ttm": 0.20572760849800073, "bp": 2.046557521944689, "sp_ttm": 0.5120806776181243, "cfp_ttm": 0.7446204083967202, "earnings_yield_q": 0.05152361878319659, "roe_q": 0.02579673498092082, "roe_ttm": 0.10623010936997225, "roa_q": 0.002276313576762354, "cash_roa_ttm": 0.03358356363820711, "margin_ttm": 0.40174843045223957, "asset_turnover_q": 0.005745972503624558, "sue": -0.0859875760869043, "sur": -1.198746573644871, "roe_change_4q": -0.002023957489814396, "roa_change_4q": -0.00030058253221351455, "revenue_growth_q": -0.08767091438947837, "profit_acceleration": 3.2624030725017784e-05, "increases": 0, "margin_change_4q": 0.032851535105457005, "asset_turnover_change_4q": -0.0013469245826230882, "asset_growth": 0.12702088522330468, "equity_growth": 0.07330317257384801, "market_leverage": 21.973432517903955, "leverage_change_4q": 0.5594153961501793, "issuance_1y": -0.06318661700029041, "issuance_3y": -0.16704867105308602, "accruals_ttm": -0.02430492158889097, "percent_accruals": -2.619448132572622, "roa_volatility": 0.00027270666753458674, "cash_roa_volatility": 0.022127761759110503, "days_since_report": 47, "report_delay": -1, "announcement_return": 0.11561012373712411, "announcement_turnover": 3.392458230341777, "sp_q": 0.130058222135003, "cfp_q": 0.6317957750029404, "assets_to_market": 24.019990039848643, "roa_ttm": 0.00927864204931614, "profit_to_liabilities": 0.009362561280781865, "asset_turnover_ttm": 0.023095652268936985, "revenue_growth_ttm": -0.06463209183769329, "share_growth_1y": 0.0, "book_leverage": 11.73677738460254, "liability_growth": 0.13229904204924905, "absolute_accruals": 0.02430492158889097, "accrual_volatility": 0.02280367989503896, "cash_flow_volatility": 3.271022706903162}),
+     [(4.91, 2.1060131522893, 356406257089), (5.12, 2.1060131522893, 356406257089), (4.64, 1.9770583177243, 356406257089), (5.09, 1.7820207759997, 356406257089)],
+     [356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089, 356406257089], [],
+     [(4.75, 2.1060131522893), (4.75, 2.1060131522893), (4.72, 2.1060131522893), (4.95, 2.1060131522893), (4.99, 2.1060131522893)], [0.0051833049, 0.0131504136, 0.0058687414, -0.0056977253],
+     """0.12560 0.10145 0.08227 0.07041 0.06007 0.07889 0.06374 0.07987 0.06714 0.08700 0.07437 0.11356 0.07263 0.04626 0.08914 0.06870
+0.11863 0.08113 0.05619 0.13190 0.14660 0.10011 0.11795 0.11715 0.11357 0.14523 0.14872 0.09855 0.09285 0.27038 0.25328""",
+     {"ep_ttm": 0.20572760849800073, "ep_q": 0.05152361878319659, "bp": 2.046557521944689, "sp_ttm": 0.5120806776181243, "sp_q": 0.130058222135003, "cfp_ttm": 0.7446204083967202, "cfp_q": 0.6317957750029404, "assets_to_market": 24.019990039848643, "market_leverage": 21.973432517903955, "roe_q": 0.02579673498092082, "roa_q": 0.002276313576762354, "profit_to_liabilities": 0.0023448142997783863, "margin_ttm": 0.40174843045223957, "margin_q": 0.39615810471185786, "asset_turnover_ttm": 0.02402688833914957, "asset_turnover_q": 0.005745972503624558, "sue": -0.0859875760869043, "sur": -1.198746573644871, "roe_change_4q": -0.002023957489814396, "roa_change_4q": -0.00030058253221351455, "revenue_growth_q": -0.08767091438947837, "revenue_growth_1q": 0.10164232781695764, "revenue_growth_ttm": -0.06463209183769329, "revenue_change_q_to_me": 0.01199973904028598, "increases": 0, "margin_change_4q": 0.032851535105457005, "asset_turnover_change_4q": -0.0013095439406651526, "asset_growth": 0.12702088522330468, "equity_growth": 0.07330317257384801, "equity_growth_q": 0.024666032076828288, "equity_change_to_assets": 0.006558181854500152, "liability_growth": 0.13229904204924905, "liability_growth_q": 0.0647392849506428, "liability_growth_3y": 0.27079183341510943, "book_leverage": 11.73677738460254, "share_growth_1y": 0.0, "share_growth_20": 0.0, "issuance_3y": -0.16704867105308602, "accruals_ttm": -0.025284916412319506, "absolute_accruals": 0.025284916412319506, "percent_accruals": -2.619448132572622, "roa_volatility": 0.00022550968080560353, "accrual_volatility": 0.017008111273437713, "cash_flow_volatility": 2.658332027560312, "announcement_return": 0.031989097566445905, "announcement_turnover": 1.462666147378092, "days_since_report": 47}),
     # an ordinary company; yuan
     ("600519.SH", 1, """
 2023-03-31 2023-04-26 2023-04-27 38,755,812,096.89 20,794,882,754.55 5,244,796,293.93 258,390,782,822.05 218,275,691,302.62
@@ -627,13 +685,12 @@ BY_HAND = [
 2019-09-30 2019-10-16 2019-10-17 60,934,658,070.86 30,454,855,385.44 27,315,401,962.03 162,550,409,174.43 125,258,216,613.35
 2019-06-30 2019-07-18 2019-07-19 39,487,788,339.74 19,951,025,609.22 24,086,920,146.43 165,121,648,977.73 114,754,893,638.01
 2019-03-31 2019-04-25 2019-04-26 21,644,002,712.86 11,221,431,345.08 1,189,210,084.58 159,888,176,447.28 124,057,848,042.03""",
-     [(1755.0, 7.8591118863223, 1256197800), (1865.6, 7.677408321601699, 1256197800), (1313.0, 7.517966602024701, 1256197800)],
-     [(1743.91, 7.8591118863223), (1757.92, 7.8591118863223), (1760.52, 7.8591118863223), (1749.9, 7.8591118863223)], [0.0009809917, 0.0195102197, 0.0053326042],
-     """0.27045 0.23690 0.27818 0.33960 0.19362 0.13275 0.23686 0.14317 0.30367 0.15576 0.14470 0.26466 0.21050 0.23618 0.14927 0.17409
-0.17418 0.19611 0.17565 0.19067 0.19470 0.10463 0.12894 0.16435 0.18138 0.18121 0.21981 0.16845 0.16367 0.18870 0.15295 0.14047
-0.21512 0.16312 0.24791 0.12203 0.13816 0.10166 0.12176 0.13741 0.12254 0.15330 0.21848 0.17049 0.15974 0.11840 0.10767 0.23418
-0.23252 0.40682 0.23518 0.16902 0.24253 0.14579 0.11623 0.15830 0.14741 0.16105 0.16385 0.22204 0.20383 0.20876 0.21864""",
-     {"ep_ttm": 0.030057852746726982, "bp": 0.0990079852693948, "sp_ttm": 0.05922084952818409, "cfp_ttm": 0.022144085207938646, "earnings_yield_q": 0.009432380826075823, "roe_q": 0.10528698854718363, "roe_ttm": 0.33005221853588607, "roa_q": 0.08175220135088392, "cash_roa_ttm": 0.19660037487224058, "margin_ttm": 0.5075552442458968, "asset_turnover_q": 0.15236310737884404, "sue": 3.9802502008551683, "sur": 4.392200079475051, "roe_change_4q": 0.014303417710439519, "roa_change_4q": 0.014169450387294903, "revenue_growth_q": 0.20002772907318198, "profit_acceleration": 0.007857853593515806, "increases": 8, "margin_change_4q": 0.002591669670575206, "asset_turnover_change_4q": 0.0257965351452943, "asset_growth": 0.028208667262659488, "equity_growth": 0.05557855733067011, "market_leverage": 0.01819586215273838, "leverage_change_4q": -0.03151109085971395, "issuance_1y": -0.02339157641204328, "issuance_3y": -0.04437790576452997, "accruals_ttm": 0.07026028170356678, "percent_accruals": 0.26328452685796294, "roa_volatility": 0.008922345209668909, "cash_roa_volatility": 0.05419599178463126, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.02234343211290042, "announcement_turnover": 1.1343937517858844, "sp_q": 0.017579304641268865, "cfp_q": 0.002378994706700832, "assets_to_market": 0.11720384742213318, "roa_ttm": 0.2668606565758074, "profit_to_liabilities": 1.6519059385269872, "asset_turnover_ttm": 0.5257765723065223, "revenue_growth_ttm": 0.17394103622838486, "share_growth_1y": 0.0, "book_leverage": 1.1837817636954082, "liability_growth": -0.09891998326579082, "absolute_accruals": 0.07026028170356678, "accrual_volatility": 0.05619586510836636, "cash_flow_volatility": 0.42545697461324317}),
+     [(1755.0, 7.8591118863223, 1256197800), (1691.0, 7.8591118863223, 1256197800), (1865.6, 7.677408321601699, 1256197800), (1313.0, 7.517966602024701, 1256197800)],
+     [1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800, 1256197800], [],
+     [(1725.47, 7.8591118863223), (1705.0, 7.8591118863223), (1730.38, 7.8591118863223), (1743.91, 7.8591118863223), (1757.92, 7.8591118863223)], [-0.0074393237, -0.0073861006, -0.0001692146, 0.0051833049],
+     """0.15295 0.14047 0.21512 0.16312 0.24791 0.12203 0.13816 0.10166 0.12176 0.13741 0.12254 0.15330 0.21848 0.17049 0.15974 0.11840
+0.10767 0.23418 0.23252 0.40682 0.23518 0.16902 0.24253 0.14579 0.11623 0.15830 0.14741 0.16105 0.16385 0.22204 0.20383""",
+     {"ep_ttm": 0.030057852746726982, "ep_q": 0.009432380826075823, "bp": 0.0990079852693948, "sp_ttm": 0.05922084952818409, "sp_q": 0.017579304641268865, "cfp_ttm": 0.022144085207938646, "cfp_q": 0.002378994706700832, "assets_to_market": 0.11720384742213318, "market_leverage": 0.01819586215273838, "roe_q": 0.10528698854718363, "roa_q": 0.08175220135088392, "profit_to_liabilities": 0.5183805387675077, "margin_ttm": 0.5075552442458968, "margin_q": 0.5365616569345145, "asset_turnover_ttm": 0.519534060586118, "asset_turnover_q": 0.15236310737884404, "sue": 3.9802502008551683, "sur": 4.392200079475051, "roe_change_4q": 0.014303417710439519, "roa_change_4q": 0.014169450387294903, "revenue_growth_q": 0.20002772907318198, "revenue_growth_1q": 0.04916676256590201, "revenue_growth_ttm": 0.17394103622838486, "revenue_change_q_to_me": 0.0008238132661171055, "increases": 8, "margin_change_4q": 0.002591669670575206, "asset_turnover_change_4q": 0.023634046224911744, "asset_growth": 0.028208667262659488, "equity_growth": 0.05557855733067011, "equity_growth_q": 0.10515603677924465, "equity_change_to_assets": 0.04573264552848502, "liability_growth": -0.09891998326579082, "liability_growth_q": -0.29447047087932066, "liability_growth_3y": 0.2098767217487318, "book_leverage": 1.1837817636954082, "share_growth_1y": 0.0, "share_growth_20": 0.0, "issuance_3y": -0.04437790576452997, "accruals_ttm": 0.06942608585857252, "absolute_accruals": 0.06942608585857252, "percent_accruals": 0.26328452685796294, "roa_volatility": 0.009009640315851167, "accrual_volatility": 0.054028551327967606, "cash_flow_volatility": 0.39956238276339107, "announcement_return": 0.028686293410476987, "announcement_turnover": 0.1347108336484132, "days_since_report": 50}),
     # a year with a loss; yuan
     ("300498.SZ", 1, """
 2023-03-31 2023-04-26 2023-04-27 19,970,495,410.54 -2,749,104,585.54 -537,737,542.13 97,524,279,919.88 35,947,475,361.10
@@ -653,40 +710,44 @@ BY_HAND = [
 2019-09-30 2019-10-23 2019-10-24 48,288,664,097.14 6,085,005,458.30 8,890,168,474.01 58,132,070,668.13 37,188,954,703.17
 2019-06-30 2019-08-21 2019-08-22 30,434,985,788.86 1,382,933,353.24 2,805,255,600.56 53,485,586,597.73 34,151,708,375.58
 2019-03-31 2019-04-25 2019-04-26 13,972,281,224.20 -460,457,980.32 -436,357,843.09 53,090,022,645.70 34,456,591,486.18""",
-     [(16.81, 2.0743165850919, 6554141757), (18.26, 2.0381862417731, 6351828223), (28.08, 1.587456029972, 5311509547)],
-     [(20.2, 2.049954060721), (20.07, 2.049954060721), (19.78, 2.049954060721), (19.49, 2.049954060721)], [0.0009809917, 0.0195102197, 0.0053326042],
-     """0.56498 0.58938 0.48806 0.55818 0.47937 0.39393 0.37172 0.38024 0.77368 0.68531 0.41413 0.68565 0.47972 0.65221 0.91304 0.57347
-0.35678 0.37188 0.46363 0.47615 0.51667 0.39468 0.27147 0.66233 0.75252 0.49113 0.49027 0.76856 0.58883 1.65006 0.94600 1.19876
-0.70292 0.47495 0.34186 0.57479 0.50467 0.43324 1.07586 1.10498 0.64041 0.35982 1.58642 1.27179 2.17043 0.79593 0.78699 0.61500
-0.66015 0.70927 0.54056 0.59488 0.52797 0.51672 0.53466 0.69943 0.55340 0.59756 0.39176 0.56661 0.40218 0.51923 0.39568""",
-     {"ep_ttm": 0.05721077090423556, "bp": 0.3262757907903807, "sp_ttm": 0.8086498401663211, "cfp_ttm": 0.09932914166285531, "earnings_yield_q": -0.024952135403176694, "roe_q": -0.06924118080868442, "roe_ttm": 0.18685542627325624, "roa_q": -0.02802792156527339, "cash_roa_ttm": 0.11370770740211127, "margin_ttm": 0.07074850950625129, "asset_turnover_q": 0.2036050144946816, "sue": 0.1352624086068765, "sur": 0.9782871752398234, "roe_change_4q": 0.04673949202459438, "roa_change_4q": 0.010853850627449778, "revenue_growth_q": 0.36919379986032214, "profit_acceleration": -0.07319199927249904, "increases": 4, "margin_change_4q": 0.12035689628486634, "asset_turnover_change_4q": 0.052909351148005955, "asset_growth": 0.044462432107777956, "equity_growth": 0.2417529770770001, "market_leverage": 0.558899349674549, "leverage_change_4q": -0.5124574444119498, "issuance_1y": 0.013783070877719263, "issuance_3y": -0.05727788863777622, "accruals_ttm": -0.04821529007801459, "percent_accruals": -0.39320687445950087, "roa_volatility": 0.05335140383501077, "cash_roa_volatility": 0.047476617944842314, "days_since_report": 50, "report_delay": -1, "announcement_return": -0.06137016018399297, "announcement_turnover": 0.6629232767815034, "sp_q": 0.18126138531555055, "cfp_q": -0.004880752821545924, "assets_to_market": 0.8851751404649296, "roa_ttm": 0.06549241732409668, "profit_to_liabilities": 0.10236328050399378, "asset_turnover_ttm": 0.9257073792955285, "revenue_growth_ttm": 0.4204094912760145, "share_growth_1y": 0.031354498523617366, "book_leverage": 2.712966041153877, "liability_growth": -0.044190602359079886, "absolute_accruals": 0.04821529007801459, "accrual_volatility": 0.02936889701486994, "cash_flow_volatility": 0.13533013177410833}),
+     [(16.81, 2.0743165850919, 6554141757), (18.35, 2.049954060721, 6554141099), (18.26, 2.0381862417731, 6351828223), (28.08, 1.587456029972, 5311509547)],
+     [6554141099, 6554141037, 6546257327, 6457177904, 6351828223, 6351814344, 6351792072, 6373463840, 6373463840, 6373463840, 6373463840, 6373811456], [('2020-06-11', 0.2)],
+     [(20.95, 2.049954060721), (20.41, 2.049954060721), (20.69, 2.049954060721), (20.2, 2.049954060721), (20.07, 2.049954060721)], [-0.0074393237, -0.0073861006, -0.0001692146, 0.0051833049],
+     """0.94600 1.19876 0.70292 0.47495 0.34186 0.57479 0.50467 0.43324 1.07586 1.10498 0.64041 0.35982 1.58642 1.27179 2.17043 0.79593
+0.78699 0.61500 0.66015 0.70927 0.54056 0.59488 0.52797 0.51672 0.53466 0.69943 0.55340 0.59756 0.39176 0.56661 0.40218""",
+     {"ep_ttm": 0.05721077090423556, "ep_q": -0.024952135403176694, "bp": 0.3262757907903807, "sp_ttm": 0.8086498401663211, "sp_q": 0.18126138531555055, "cfp_ttm": 0.09932914166285531, "cfp_q": -0.004880752821545924, "assets_to_market": 0.8851751404649296, "market_leverage": 0.558899349674549, "roe_q": -0.06924118080868442, "roa_q": -0.02802792156527339, "profit_to_liabilities": -0.044645132290288936, "margin_ttm": 0.07074850950625129, "margin_q": -0.13765830686849567, "asset_turnover_ttm": 0.9541664018490865, "asset_turnover_q": 0.2036050144946816, "sue": 0.14763209344933387, "sur": 0.9303114760521535, "roe_change_4q": 0.04673949202459438, "roa_change_4q": 0.010853850627449778, "revenue_growth_q": 0.36919379986032214, "revenue_growth_1q": -0.28285849385238415, "revenue_growth_ttm": 0.4204094912760145, "revenue_change_q_to_me": -0.07149401060242026, "increases": 4, "margin_change_4q": 0.12035689628486634, "asset_turnover_change_4q": 0.050785680797546, "asset_growth": 0.044462432107777956, "equity_growth": 0.2417529770770001, "equity_growth_q": -0.09459769039498506, "equity_change_to_assets": 0.07495232119406177, "liability_growth": -0.044190602359079886, "liability_growth_q": 0.05473724925973199, "liability_growth_3y": 1.0515190951568172, "book_leverage": 2.712966041153877, "share_growth_1y": 0.031354498523617366, "share_growth_20": 1.0039454294024805e-07, "issuance_3y": -0.05727788863777622, "accruals_ttm": -0.04969757277171072, "absolute_accruals": 0.04969757277171072, "percent_accruals": -0.7361965254605849, "roa_volatility": 0.040866583407976324, "accrual_volatility": 0.03277610780541606, "cash_flow_volatility": 0.1039227693771265, "announcement_return": -0.03236413919550648, "announcement_turnover": -0.46501091565688973, "days_since_report": 50}),
 ]
 
 
-@pytest.mark.parametrize("symbol, unit, filings, size, around, market, turnover, expected", BY_HAND, ids=[x[0] for x in BY_HAND])
-def test_three_companies_by_hand(symbol, unit, filings, size, around, market, turnover, expected):
+@pytest.mark.parametrize("symbol, unit, filings, size, ends, bonus, around, market, turnover, expected", BY_HAND, ids=[x[0] for x in BY_HAND])
+def test_three_companies_by_hand(symbol, unit, filings, size, ends, bonus, around, market, turnover, expected):
     rows = [line.split() for line in filings.strip().splitlines()]
     f = pd.DataFrame([[NONE if x == "-" else float(x.replace(",", "")) * unit for x in r[3:]] for r in rows], columns=ci.FIGURES)
     f = f.assign(symbol=symbol, **{c: pd.to_datetime([r[i] for r in rows]) for i, c in enumerate(("report_period", "ann_date", "available_at"))})
     day = pd.Timestamp("2023-06-15")
-    calendar = pd.bdate_range("2019-12-02", "2023-06-30")
-    start = calendar.get_loc(f["available_at"].iloc[0])
-    sessions = calendar[:calendar.get_loc(day) + 1]
-    n, j = len(sessions), len(sessions) - 1
+    calendar = pd.bdate_range("2019-12-02", day)
+    sessions = calendar[~calendar.isin(pd.bdate_range("2022-10-03", "2022-10-07"))]
+    zero, n, j = int(sessions.searchsorted(f["ann_date"].iloc[0])), len(sessions), len(sessions) - 1
     close, factor, shares, traded = np.full((2, n), 10.0), np.ones((2, n)), np.full((2, n), 1e9), np.ones((2, n), bool)
-    for ago, (c, a, s) in zip((0, 250, 750), size):
+    for ago, (c, a, s) in zip((0, 20, 250, 750), size):
         close[0, j - ago], factor[0, j - ago], shares[0, j - ago] = c, a, s
     for k, (c, a) in enumerate(around):
-        close[0, start - 1 + k], factor[0, start - 1 + k] = c, a
+        close[0, zero - 3 + k], factor[0, zero - 3 + k] = c, a
     for k, r in enumerate(market):               # the other stock is the universe
-        close[1, start + k:] = close[1, start + k - 1] * (1 + r)
+        close[1, zero - 2 + k:] = close[1, zero - 3 + k] * (1 + r)
     turns = np.full((2, n), 0.01)
-    turns[0, start - 60:start + 3] = [float(x) / 100 for x in turnover.split()]
-    p = ci.Prices(pd.Index([symbol, "other"]), sessions, close, factor, turns, shares, traded, np.array([[False], [True]]).repeat(n, 1), np.zeros((2, n)), np.zeros((2, n), int))
-    daily = ci.Daily(ci.events(f[["symbol", "report_period", "ann_date", "available_at"]], f), p)
-    known = pd.DataFrame({"available_at": sessions[[0, j - 250, j]], "effective_date": sessions[[0, j - 250, j]], "notice_date": sessions[[0, j - 250, j]],
-                          "total_shares": [size[2][2], size[1][2], size[0][2]], "quality_status": "OK"})
-    company = Company(f, f, known, list(sessions), close[0], factor[0], turns[0], traded[0], dict(zip(sessions[start:start + 3], market)), np.zeros(n), None)
+    turns[0, zero - 29:zero + 2] = [float(x) / 100 for x in turnover.split()]
+    splits = pd.DataFrame(bonus, columns=["trade_date", "ca_share_ratio"]).assign(symbol=symbol, trade_date=lambda x: pd.to_datetime(x["trade_date"]))
+    given = np.zeros((2, n))
+    for when, ratio in zip(splits["trade_date"], splits["ca_share_ratio"]):
+        given[0, sessions.get_loc(when):] += math.log(1 + ratio)
+    outside = np.full((2, n), -1)
+    p = ci.Prices(pd.Index([symbol, "other"]), sessions, close, factor, turns, shares, traded, np.array([[False], [True]]).repeat(n, 1), given, outside, outside)
+    quarters = [pd.Timestamp("2023-03-31") - pd.offsets.QuarterEnd(k) for k in range(12)]
+    known = pd.DataFrame([(d, c) for d, c in zip(quarters, ends)] + [(sessions[j - ago], x[2]) for ago, x in zip((0, 20, 250, 750), size)],
+                         columns=["effective_date", "total_shares"]).assign(symbol=symbol, quality_status="OK", available_at=lambda x: x["effective_date"], notice_date=day)
+    daily = ci.Daily(ci.events(f[["symbol", "report_period", "ann_date", "available_at"]], f, known, splits), p)
+    company = Company(f, f, known, list(sessions), close[0], factor[0], turns[0], traded[0], dict(zip(sessions[zero - 2:zero + 2], market)), given[0], None)
     second = plain(company, day)
     for name, value in expected.items():
         assert float(daily.item(name)[0, j]) == pytest.approx(value, rel=1e-6, abs=1e-12, nan_ok=True), name
