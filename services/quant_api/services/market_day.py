@@ -5,9 +5,6 @@ snapshot holds the whole market and is there the same evening. A page shows the 
 
 from __future__ import annotations
 
-import hashlib
-import io
-import json
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -20,6 +17,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from quantagent.data.ashare.session_gaps import DATED_ST_PROVENANCE
 
+from services.quant_api.adapters.closing_snapshots import SNAPSHOTS, published_days, read_published
 from services.quant_api.adapters.securities import SecurityDirectory, tidy
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.adapters.utils import read_json
@@ -28,8 +26,6 @@ from services.quant_api.services.schedule import prices_on
 
 PANEL = Path("data/v7/silver/market_panel/market_panel.parquet")
 INDUSTRY = Path("data/u0/pit/industry_sw/industry_sw.parquet")
-#: Every stock after the close, one folder for a session; the manifest holds the hash of each table.
-SNAPSHOTS = Path("data/u0/eod_snapshots/published")
 SESSIONS = 60
 MOST_TRADED = 10
 #: Sessions of one stock's chart; its yearly high and low need 250.
@@ -385,31 +381,6 @@ class MarketDayService:
                  "unclassified": int(classed.isna().sum()),
                  "asOf": (read_json((self.settings.runtime_root / INDUSTRY).with_name("manifest.json")) or {}).get("end_date")},
                 {name: [self._listed(row) for row in group.sort_values("change", ascending=False).itertuples()] for name, group in groups.items()})
-
-
-def published_days(runtime_root: Path) -> list[str]:
-    """The sessions with a folder of closing snapshots, the newest first. A copy put beside them ("2026-12-21.bak") is no session."""
-    def is_day(name: str) -> bool:
-        try:
-            return date.fromisoformat(name).isoformat() == name
-        except ValueError:
-            return False
-
-    try:
-        return sorted(filter(is_day, (folder.name for folder in (runtime_root / SNAPSHOTS).iterdir())), reverse=True)
-    except OSError:
-        return []
-
-
-def read_published(manifest: Path, table: Path, columns: list[str]) -> pd.DataFrame | None:
-    """A table of a closing snapshot; None when it is not the one its manifest recorded."""
-    try:
-        content = table.read_bytes()
-        if hashlib.sha256(content).hexdigest() != json.loads(manifest.read_text(encoding="utf-8"))["files"][table.name]["sha256"]:
-            return None
-        return pd.read_parquet(io.BytesIO(content), columns=columns)
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
 
 
 def _last_bars(path: Path, symbol: str) -> pd.DataFrame:

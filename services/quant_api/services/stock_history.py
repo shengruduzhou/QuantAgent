@@ -25,8 +25,8 @@ import pyarrow.parquet as pq
 from quantagent.data.ashare import notice_distributions
 from quantagent.factors.chart_formula import one_scale
 
+from services.quant_api.adapters.closing_snapshots import SNAPSHOTS, published_days, read_published
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import SNAPSHOTS, published_days, read_published
 from services.quant_api.services.paper_market import BEIJING, HALF_TICK, complete_tables
 
 PANELS = Path("data/u0/panel/extended")

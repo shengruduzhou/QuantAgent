@@ -27,8 +27,9 @@ from quantagent.data.ashare.session_gaps import (
 from quantagent.market_rules.ashare import exchange_board_for_symbol
 from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
+from services.quant_api.adapters.closing_snapshots import SNAPSHOTS, published_days, read_published
 from services.quant_api.adapters.trading_calendar import read_sessions
-from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
+from services.quant_api.services.market_day import INDUSTRY, PANEL, _last_bars
 from services.quant_api.services.schedule import snapshot_due
 
 BEIJING = ZoneInfo("Asia/Shanghai")

@@ -57,7 +57,9 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
 
     groups = [
         ("stock", "股票", [
-            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "detail": "A 股" if item["status"] == "listed" else "已退市", "delisted": item["status"] != "listed",
+            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "delisted": item["status"] != "listed",
+             "detail": ((f"A 股，原名 {item['former']}" if item["former"] else "A 股") if item["status"] == "listed" else
+                        f"已退市，原名 {item['former']}" if item["former"] else "已退市"),
              "path": f"/stock-replay?{urlencode({'symbol': item['symbol']})}"}
             for item in svc.securities.search(q, limit)
         ]),

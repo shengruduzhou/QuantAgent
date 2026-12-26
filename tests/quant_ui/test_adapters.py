@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
+import pandas as pd
+
 from services.quant_api.adapters.risk import venue_rules
+from services.quant_api.adapters.securities import SecurityDirectory
 from services.quant_api.adapters.utils import minus
 from services.quant_api.services.container import ServiceContainer
 
@@ -78,6 +82,38 @@ def test_securities_are_found_by_code_or_name_with_delisted_names_last(quant_ui_
     assert [row["symbol"] for row in services.securities.search("贵州茅台", 5)] == ["600519.SH"]
     assert [row["symbol"] for row in services.securities.search("0000", 5)] == ["000001.SZ", "000003.SZ"]
     assert services.securities.name("999999.SZ") is None
+
+
+def _closing(runtime, day: str, names: dict[str, str]) -> None:
+    folder = runtime / "data/u0/eod_snapshots/published" / day
+    folder.mkdir(parents=True)
+    pd.DataFrame({"symbol": list(names), "security_name": list(names.values())}).to_parquet(folder / "security_evidence.parquet")
+    digest = hashlib.sha256((folder / "security_evidence.parquet").read_bytes()).hexdigest()
+    (folder / "manifest.json").write_text(json.dumps({"files": {"security_evidence.parquet": {"sha256": digest}}}))
+
+
+def test_names_and_new_stocks_come_from_the_closing_snapshots(quant_ui_settings) -> None:
+    """The security master is months old: stocks have been listed and renamed since, and it holds the shortened names of the day it was made."""
+    runtime, directory = quant_ui_settings.runtime_root, SecurityDirectory(quant_ui_settings)
+    assert directory.name("600519.SH") == "贵州茅台" and directory.name("301660.SZ") is None
+    _closing(runtime, "2026-12-24", {"600519.SH": "贵州茅台", "000001.SZ": "平安银行", "301660.SZ": "粤芯半导体-U", "920002.BJ": "XD万达轴"})
+    _closing(runtime, "2026-12-25", {"600519.SH": "XD贵州茅", "000001.SZ": "平 安 控 股", "301660.SZ": "粤芯半导体－Ｕ", "nonsense": "空"})
+    assert {symbol: directory.name(symbol) for symbol in ("600519.SH", "000001.SZ", "000003.SZ", "301660.SZ", "920002.BJ", "nonsense")} == {
+        "600519.SH": "贵州茅台", "000001.SZ": "平安控股", "000003.SZ": "PT金田Ａ", "301660.SZ": "粤芯半导体-U", "920002.BJ": "XD万达轴", "nonsense": None}
+    assert directory.listings()["301660.SZ"] == {"board": "ChiNext", "listed": None}
+    found = lambda needle: [(row["symbol"], row["status"], row["former"]) for row in directory.search(needle, 5)]  # noqa: E731
+    assert found("平安") == [("000001.SZ", "listed", None)] and found("平安银行") == [("000001.SZ", "listed", "平安银行")]
+    assert found("金田a") == [("000003.SZ", "delisted", None)] and found("半导体-u") == [("301660.SZ", "listed", None)]
+    # a stock that has left the exchange since the master was made
+    gone = runtime / "data/u0/pit/delisting_fresh/delisting_intervals.parquet"
+    gone.parent.mkdir(parents=True)
+    pd.DataFrame({"symbol": ["000001.SZ", "600519.SH"], "status": ["delisted"] * 2, "effective_start": ["2026-09-01", "2999-01-01"]}).to_parquet(gone)
+    assert found("000001") == [("000001.SZ", "delisted", None)] and found("600519") == [("600519.SH", "listed", None)]
+    assert directory.delisted_since("000001.SZ") == "2026-09-01"
+    # a table that is not the one its manifest names says nothing
+    (runtime / "data/u0/eod_snapshots/published/2026-12-25/security_evidence.parquet").write_bytes(b"another")
+    (runtime / "data/u0/eod_snapshots/published/2026-12-25/manifest.json").write_text(json.dumps({"files": {"security_evidence.parquet": {"sha256": "0" * 64}}, "changed": True}))
+    assert directory.name("000001.SZ") == "平安银行"
 
 
 def test_models_carry_their_training_record(quant_ui_settings) -> None:
