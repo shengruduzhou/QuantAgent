@@ -15,30 +15,34 @@ What the help does not say, chosen here:
 
 * No value (NaN) and unknown conditions: arithmetic and comparisons with no value have none; AND, OR and NOT are
   three-valued (``true OR unknown`` is true, ``false AND unknown`` is false); IF of an unknown condition has no value;
-  nothing is drawn where a condition is not known to hold; a division by zero has no value.
-* A window of N bars has no value until it holds N known values (the programs may use the shorter window). N = 0 in
-  HHV, LLV, SUM and COUNT runs from the first known value, as the help says.
-* EMA and SMA start with the first known value of their input. A bar without input has no value and the recursion goes
-  on from the last one.
+  nothing is drawn where a condition is not known to hold; a division by zero has no value. ``Result.unknown`` says for
+  every output and mark on which bars it is unknown for lack of which input.
+* A window of N bars has no value until it holds N known values (the programs may use the shorter window).
+* What runs from the start (EMA, SMA, and HHV, LLV, SUM, COUNT with N = 0, as the help defines it) starts with the first
+  known value of its input. A bar without input has no value, and it goes on from the last one without that bar.
 * BARSLAST has no value until the condition has held once, nor after a bar where it is unknown until it holds again.
 * CROSS(A,B): A at or below B on the bar before, above it now.
 * AND binds more tightly than OR (no file mixes them without brackets).
 * Periods are constants. A negative one looks into the future and is refused.
-* CAPITAL is the float that was known on each day, not today's float on every day as in 通达信 ("当前流通股本").
+* CAPITAL is the float that was known on each day, not today's float on every day as in 通达信 ("当前流通股本"). A day
+  without a figure has the last one published before it; only the days before the first figure have none.
 * Names are read without regard to case.
 
 WINNER and COST are an approximation: the programs do not publish their model. Here each day the day's turnover share of
 the float changes hands, spread over the day's range as a triangle with its peak at the day's average price; the rest
 keeps its cost; on the first bar all of the float is bought at that day's prices. So the history has to reach back to the
-listing. The prices are kept in steps of 0.1 % counted from the first day's average price, which makes the result
-independent of the scale of the prices and of later days.
+listing (``Result.chips_from`` says where the model begins). The prices are kept in steps of 0.1 % counted from the first
+day's average price, which makes the result independent of the scale of the prices and, to 1e-12, of later days (the
+grid ends where the data end, so a sum may round differently in the 16th digit).
+
+A file is read within limits (size, statements, nesting, periods, finite numbers), each refused with its line.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -54,6 +58,15 @@ _IN_LOTS = {"volume", "float_shares"}
 _KEYWORDS = {"DRAWNULL", "ISLASTBAR"}
 #: The width of one price step of the chip model, in natural logarithm.
 CHIP_STEP = 0.001
+#: Far above what a chart formula needs (the owner's largest file is under 10,000 characters, its longest period 250
+#: bars), and low enough that no file can exhaust the machine.
+MOST_CHARACTERS = 100_000
+MOST_STATEMENTS = 1000
+MOST_NESTED = 40                             # brackets, minus signs and calls inside one another
+MOST_DEEP = 150                              # operations in one expression, a long chain of OR counts
+LONGEST_PERIOD = 5000
+#: The inputs that can be missing, by the name a gap is reported under.
+INPUTS = {"index": ("index_close", "index_high", "index_low"), "float": ("float_shares",), "amount": ("amount",)}
 
 #: name -> the arguments: x = a series, n = a constant period (the number is the smallest allowed), p = a constant percent.
 _FUNCTIONS: dict[str, tuple[object, ...]] = {
@@ -74,7 +87,7 @@ _MINUTE = re.compile(r"\b(SUBSAMEDAY|FORMATTIME|RANGE_AVG_PRICE)\b", re.IGNORECA
 _STYLES = {"NODRAW", "POINTDOT", "DOTLINE", "VOLSTICK", "COLORSTICK", "STICK", "LINESTICK", "DRAWABOVE"}
 _COLOR = re.compile(r"COLOR([0-9A-F]{6}|[A-Z]+)$")
 _TOKEN = re.compile(
-    r"(?P<space>\s+)|(?P<comment>/\*.*?\*/|\{.*?\}|//[^\n]*)|(?P<string>'[^'\n]*')|(?P<number>\d+(?:\.\d*)?|\.\d+)"
+    r"(?P<space>\s+)|(?P<comment>/\*.*?\*/|\{.*?\}|//[^\n]*)|(?P<open>/\*|\{)|(?P<string>'[^'\n]*')|(?P<number>\d+(?:\.\d*)?|\.\d+)"
     r"|(?P<name>[^\W\d]\w*)|(?P<op>:=|<>|!=|<=|>=|[-+*/=<>(),;:])|(?P<bad>.)", re.DOTALL)
 _COMMENT = re.compile(r"/\*(.*?)\*/|\{(.*?)\}", re.DOTALL)
 
@@ -93,6 +106,7 @@ class Node:
     value: object = None
     args: tuple["Node", ...] = ()
     line: int = 0
+    depth: int = 1
 
 
 @dataclass(frozen=True)
@@ -140,30 +154,47 @@ class Drawing:
 
 
 @dataclass(frozen=True)
+class Gap:
+    """An output or a mark that is unknown on some bars only because an input is missing."""
+
+    name: str                                # of the output; of a mark its word, else the names in its condition
+    spans: tuple[tuple[int, int], ...]       # first and last bar of each run
+    inputs: tuple[str, ...]                  # keys of ``INPUTS``
+
+
+@dataclass(frozen=True)
 class Result:
     lines: tuple[Line, ...]
     drawings: tuple[Drawing, ...]
     #: Every name the file defines, also with ":=".
     values: dict[str, np.ndarray] = field(default_factory=dict)
+    unknown: tuple[Gap, ...] = ()
+    #: The first bar of the chip model; None where the file needs none or no bar has a float.
+    chips_from: int | None = None
 
 
 # -- reading -----------------------------------------------------------------
 
-def _tokens(text: str) -> list[tuple[str, str, int]]:
-    found, line = [], 1
+def _tokens(text: str) -> tuple[list[tuple[str, str, int]], FormulaRefused | None]:
+    """The words of a file, and the first symbol nobody knows: a minute formula is named as such before it."""
+    found, unknown, line = [], None, 1
     for match in _TOKEN.finditer(text):
         kind, value = match.lastgroup, match.group()
+        if kind == "open":                       # looked for its end once, all the way: not once for every further one
+            raise FormulaRefused(f"从这里开始的注释 {value} 没有结束", line)
         if kind == "bad":
-            raise FormulaRefused(f"不认识的符号 {value}", line)
-        if kind not in ("space", "comment"):
+            unknown = unknown or FormulaRefused(f"不认识的符号 {value}", line)
+        elif kind == "number" and not math.isfinite(float(value)):
+            raise FormulaRefused("这个数字太大了", line)
+        elif kind not in ("space", "comment"):
             found.append((kind, value, line))
         line += value.count("\n")
-    return found
+    return found, unknown
 
 
 class _Reader:
     def __init__(self, tokens: list[tuple[str, str, int]]) -> None:
-        self.tokens, self.at = tokens, 0
+        self.tokens, self.at, self.nested = tokens, 0, 0
 
     def peek(self) -> str:
         if self.at >= len(self.tokens):
@@ -184,6 +215,21 @@ class _Reader:
         self.at += 1
         return token
 
+    def node(self, op: str, value: object = None, args: tuple[Node, ...] = (), line: int = 0) -> Node:
+        depth = 1 + max((arg.depth for arg in args), default=0)
+        if depth > MOST_DEEP:
+            raise FormulaRefused(f"一个式子里连起来的运算超过 {MOST_DEEP} 层", line)
+        return Node(op, value, args, line, depth)
+
+    def inside(self, line: int, read) -> Node:
+        """``read`` one level further in."""
+        self.nested += 1
+        if self.nested > MOST_NESTED:
+            raise FormulaRefused(f"括号、负号和函数套了超过 {MOST_NESTED} 层", line)
+        node = read()
+        self.nested -= 1
+        return node
+
     def expression(self, level: int = 0) -> Node:
         levels = (("OR",), ("AND",), ("=", "<>", "!=", "<", "<=", ">", ">="), ("+", "-"), ("*", "/"))
         if level == len(levels):
@@ -192,21 +238,21 @@ class _Reader:
         while self.peek() in levels[level]:
             _, op, line = self.take()
             op = "<>" if op == "!=" else op.upper()
-            node = Node(op, args=(node, self.expression(level + 1)), line=line)
+            node = self.node(op, args=(node, self.expression(level + 1)), line=line)
         return node
 
     def unary(self) -> Node:
         if self.peek() in ("-", "+"):
             _, op, line = self.take()
-            inner = self.unary()
-            return inner if op == "+" else Node("negate", args=(inner,), line=line)
+            inner = self.inside(line, self.unary)
+            return inner if op == "+" else self.node("negate", args=(inner,), line=line)
         kind, value, line = self.take()
         if kind == "number":
             return Node("number", float(value), line=line)
         if kind == "string":
             return Node("text", value[1:-1], line=line)
         if value == "(":
-            node = self.expression()
+            node = self.inside(line, self.expression)
             self.take(")")
             return node
         if kind != "name" or value.upper() in ("AND", "OR"):
@@ -214,12 +260,12 @@ class _Reader:
         if self.peek() != "(":
             return Node("name", value, line=line)
         self.take("(")
-        args = [self.expression()]
+        args = [self.inside(line, self.expression)]
         while self.peek() == ",":
             self.take()
-            args.append(self.expression())
+            args.append(self.inside(line, self.expression))
         self.take(")")
-        return Node("call", value.upper(), tuple(args), line)
+        return self.node("call", value.upper(), tuple(args), line)
 
     def statement(self) -> Statement:
         line, name, output = self.line, None, True
@@ -262,6 +308,16 @@ class Formula:
         """The data and the chip functions that one name, or the whole file, rests on."""
         found: dict[str, frozenset[str]] = {}
         total: set[str] = set()
+        for used, statement in zip(self._needs(), self.statements):
+            total |= used
+            if statement.name:
+                found[statement.name.upper()] = used
+        return found[name.upper()] if name else frozenset(total)
+
+    def _needs(self) -> list[frozenset[str]]:
+        """The same for each statement in turn."""
+        found: dict[str, frozenset[str]] = {}
+        each = []
         for statement in self.statements:
             used: set[str] = set()
             stack = [statement.expr]
@@ -273,31 +329,80 @@ class Formula:
                     used |= found[key] if key in found else {DATA[key]} if key in DATA else set()
                 elif node.op == "call" and node.value in ("WINNER", "COST"):
                     used |= {"chips", "high", "low", "volume", "amount", "float_shares"}
-            total |= used
+            each.append(frozenset(used))
             if statement.name:
-                found[statement.name.upper()] = frozenset(used)
-        return found[name.upper()] if name else frozenset(total)
+                found[statement.name.upper()] = each[-1]
+        return each
 
     def evaluate(self, bars: pd.DataFrame) -> Result:
         """``bars``: one stock, oldest first, one row for a day it traded, on one scale (``one_scale``); columns open,
         high, low, close, volume (shares), amount (yuan), and where known float_shares and index_close/high/low.
         A column that is missing has no value anywhere."""
-        return _Run(self, bars).result()
+        kept: dict = {}
+        run = _Run(self, bars, kept)
+        result, shown = run.result()
+        return replace(result, unknown=self._gaps(bars, run.data, shown, kept), chips_from=run.chips_from())
+
+    def _gaps(self, bars: pd.DataFrame, data: dict[str, np.ndarray], shown: dict, kept: dict) -> tuple[Gap, ...]:
+        """What is unknown only for lack of an input. The file is computed once more with stand-ins where inputs are
+        missing, to see what would then be known; with several inputs missing, once more for each with all but that one.
+        The numbers of those runs are thrown away."""
+        needs = self._needs()
+        used = frozenset().union(*needs)
+        missing = [group for group, columns in INPUTS.items()
+                   if any(column in used and np.isnan(data[column]).any() for column in columns)]
+        if not missing:
+            return ()
+        close, volume = data["close"], data["volume"] * 100
+        floats = data["float_shares"] * 100
+        stand_in = {"index_close": close, "index_high": close * 1.01, "index_low": close * 0.99, "amount": volume * close,
+                    "float_shares": np.full(len(close), floats[~np.isnan(floats)][0] if (~np.isnan(floats)).any()
+                                            else 20 * np.nanmax(volume, initial=1.0))}
+        runs: dict[frozenset[str], dict] = {}
+
+        def known_with(filled: frozenset[str]) -> dict:
+            if filled not in runs:
+                columns = {column: bars[column].to_numpy(dtype=float, na_value=np.nan) if column in bars
+                           else np.full(len(bars), np.nan) for group in filled for column in INPUTS[group]}
+                full = bars.assign(**{column: np.where(np.isnan(values), stand_in[column], values) for column, values in columns.items()})
+                runs[filled] = _Run(self, full, kept).result()[1]
+            return runs[filled]
+
+        everything = frozenset(missing)
+        complete = known_with(everything)
+        found: dict[tuple, Gap] = {}
+        for key, (name, at, values) in shown.items():
+            lost = np.isnan(values) & ~np.isnan(complete[key][2])
+            if not lost.any():
+                continue
+            causes = [group for group in missing if needs[at] & set(INPUTS[group])]
+            if len(causes) > 1:
+                causes = [group for group in causes if (lost & np.isnan(known_with(everything - {group})[key][2])).any()] or causes
+            edges = np.flatnonzero(np.diff(np.r_[False, lost, False].astype(np.int8)))
+            spans = tuple((int(first), int(end) - 1) for first, end in zip(edges[::2], edges[1::2]))
+            found.setdefault((name, spans, tuple(causes)), Gap(name, spans, tuple(causes)))
+        return tuple(found.values())
 
 
 def parse(text: str) -> Formula:
     """Read a daily formula file, or refuse it with the line and the reason."""
     text = text.lstrip("\ufeff")
+    if len(text) > MOST_CHARACTERS:
+        raise FormulaRefused(f"文件超过 {MOST_CHARACTERS} 个字符", text.count("\n", 0, MOST_CHARACTERS) + 1)
+    tokens, unknown = _tokens(text)
     bare = _COMMENT.sub(lambda found: "\n" * found.group().count("\n"), text)
     if minute := _MINUTE.search(bare):
         raise FormulaRefused(f"这是分时公式（用到 {minute.group().upper()}），需要当天的分钟行情，这里不计算",
                              bare.count("\n", 0, minute.start()) + 1)
-    tokens = _tokens(text)
+    if unknown:
+        raise unknown
     reader, statements = _Reader(tokens), []
     while reader.at < len(reader.tokens):
         if reader.peek() == ";":
             reader.take()
             continue
+        if len(statements) == MOST_STATEMENTS:
+            raise FormulaRefused(f"语句超过 {MOST_STATEMENTS} 句", reader.line)
         statements.append(reader.statement())
     if not statements:
         raise FormulaRefused("文件里没有公式")
@@ -339,6 +444,8 @@ def _check(statements: list[Statement]) -> dict[str, float]:
                 number = _constant(arg, constants)
                 if number is None:
                     raise FormulaRefused(f"{name} 的周期必须是常数", node.line)
+                if not math.isfinite(number):
+                    raise FormulaRefused(f"{name} 的参数不是一个有限的数", node.line)
                 if kind == "p":
                     if not 0 <= number <= 100:
                         raise FormulaRefused(f"{name} 的参数应当在 0 到 100 之间", node.line)
@@ -346,6 +453,8 @@ def _check(statements: list[Statement]) -> dict[str, float]:
                     raise FormulaRefused(f"{name} 的周期是负数，会用到以后的数据", node.line)
                 elif number != int(number) or number < kind:
                     raise FormulaRefused(f"{name} 的周期应当是不小于 {kind} 的整数", node.line)
+                elif number > LONGEST_PERIOD:
+                    raise FormulaRefused(f"{name} 的周期超过 {LONGEST_PERIOD}", node.line)
             if name == "SMA" and _constant(node.args[2], constants) > _constant(node.args[1], constants):
                 raise FormulaRefused("SMA 的权重不能大于周期", node.line)
             return
@@ -366,7 +475,7 @@ def _check(statements: list[Statement]) -> dict[str, float]:
                 elif kind == "text":
                     if arg.op != "text":
                         raise FormulaRefused("DRAWTEXT 的第三个参数应当是引号里的文字", statement.line)
-                elif _constant(arg, constants) is None:
+                elif (number := _constant(arg, constants)) is None or not math.isfinite(number):
                     raise FormulaRefused(f"{expr.value} 的宽度、空心和图标号必须是常数", statement.line)
             continue
         walk(expr, False)
@@ -421,11 +530,6 @@ def _or(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
-def _start(x: np.ndarray) -> int:
-    known = ~np.isnan(x)
-    return int(known.argmax()) if known.any() else len(x)
-
-
 def ref(x: np.ndarray, n: int) -> np.ndarray:
     out = np.full(len(x), np.nan)
     out[n:] = x[:len(x) - n] if n < len(x) else []
@@ -440,9 +544,11 @@ def _window(x: np.ndarray, n: int, of) -> np.ndarray:
     return out
 
 
-def _running(x: np.ndarray, accumulate: np.ufunc) -> np.ndarray:
-    out, first = np.full(len(x), np.nan), _start(x)
-    out[first:] = accumulate.accumulate(x[first:])
+def _running(x: np.ndarray, accumulate: np.ufunc, nothing: float) -> np.ndarray:
+    """From the start: a bar without input has no value and takes no part."""
+    known = ~np.isnan(x)
+    out = accumulate.accumulate(np.where(known, x, nothing))
+    out[~known] = np.nan
     return out
 
 
@@ -451,15 +557,15 @@ def ma(x: np.ndarray, n: int) -> np.ndarray:
 
 
 def total(x: np.ndarray, n: int) -> np.ndarray:
-    return _running(x, np.add) if n == 0 else _window(x, n, lambda rows: rows.sum(axis=1))
+    return _running(x, np.add, 0.0) if n == 0 else _window(x, n, lambda rows: rows.sum(axis=1))
 
 
 def hhv(x: np.ndarray, n: int) -> np.ndarray:
-    return _running(x, np.maximum) if n == 0 else _window(x, n, lambda rows: rows.max(axis=1))
+    return _running(x, np.maximum, -np.inf) if n == 0 else _window(x, n, lambda rows: rows.max(axis=1))
 
 
 def llv(x: np.ndarray, n: int) -> np.ndarray:
-    return _running(x, np.minimum) if n == 0 else _window(x, n, lambda rows: rows.min(axis=1))
+    return _running(x, np.minimum, np.inf) if n == 0 else _window(x, n, lambda rows: rows.min(axis=1))
 
 
 def count(x: np.ndarray, n: int) -> np.ndarray:
@@ -507,10 +613,16 @@ def cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def up_n_days(x: np.ndarray, n: int) -> np.ndarray:
+    """``A > REF(A,1)`` on each of the last n bars: false if one of them did not rise, else unknown if one is."""
     rose = _flag(x > ref(x, 1), x, ref(x, 1))
-    out = rose.copy()
-    for back in range(1, n):
-        out = _and(out, ref(rose, back))
+
+    def of_the_last_n(holds: np.ndarray) -> np.ndarray:
+        before = np.r_[0, np.cumsum(holds)]
+        return before[1:] - before[np.maximum(np.arange(len(holds)) + 1 - n, 0)]
+
+    out = np.ones(len(x))
+    out[(of_the_last_n(np.isnan(rose)) > 0) | (np.arange(len(x)) < n - 1)] = np.nan
+    out[of_the_last_n(rose == 0) > 0] = 0.0
     return out
 
 
@@ -593,15 +705,22 @@ class Chips:
 # -- computing ---------------------------------------------------------------
 
 class _Run:
-    def __init__(self, formula: Formula, bars: pd.DataFrame) -> None:
+    def __init__(self, formula: Formula, bars: pd.DataFrame, kept: dict) -> None:
         self.formula, self.size = formula, len(bars)
         self.data = {}
         for column in set(DATA.values()):
             values = bars[column].to_numpy(dtype=float, na_value=np.nan) if column in bars else np.full(self.size, np.nan)
+            if column == "float_shares":         # the last figure published before the day
+                values = pd.Series(values).ffill().to_numpy()
             self.data[column] = values / 100 if column in _IN_LOTS else values
         self.values: dict[str, np.ndarray] = {}
         self._chips: Chips | None = None
-        self._kept: dict[tuple[str, object], np.ndarray] = {}
+        #: Chip results, shared between runs whose chip inputs are the same.
+        self._kept = kept
+        self._chip_inputs = self.data["amount"].tobytes() + self.data["float_shares"].tobytes()
+
+    def chips_from(self) -> int | None:
+        return self._chips.first if self._chips is not None and self._chips.first < self._chips.end else None
 
     def chips(self) -> Chips:
         if self._chips is None:
@@ -648,14 +767,16 @@ class _Run:
     def call(self, node: Node) -> np.ndarray:
         name = node.value
         numbers = [_constant(arg, self.formula.constants) for arg in node.args]
+        if name in ("WINNER", "COST"):
+            self.chips()                         # also when the result is another run's: the model's start is read off it
         if name == "COST":
-            key = (name, numbers[0])
+            key = (name, numbers[0], self._chip_inputs)
             if key not in self._kept:
                 self._kept[key] = self.chips().cost(numbers[0])
             return self._kept[key]
         x = self.value(node.args[0])
         if name == "WINNER":
-            key = (name, x.tobytes())
+            key = (name, x.tobytes(), self._chip_inputs)
             if key not in self._kept:
                 self._kept[key] = self.chips().winner(x)
             return self._kept[key]
@@ -680,13 +801,17 @@ class _Run:
                     "UPNDAY": up_n_days, "STD": std, "SLOPE": slope}[name]
         return function(x, int(numbers[1]))
 
-    def result(self) -> Result:
-        lines, drawings = [], []
-        for statement in self.formula.statements:
+    def result(self) -> tuple[Result, dict[int, tuple[str, int, np.ndarray]]]:
+        """The result, and for each statement that shows something its name, its place and where it is unknown."""
+        lines, drawings, shown = [], [], {}
+        for at, statement in enumerate(self.formula.statements):
             expr = statement.expr
             color = next((style for style in statement.styles if _COLOR.match(style) and style != "COLORSTICK"), None)
             if expr.op == "call" and expr.value in _DRAWINGS:
-                drawings.append(self.draw(statement, color))
+                drawings.append(drawn := self.draw(statement, color))
+                if not drawn.caption:
+                    condition = self.value(expr.args[0])
+                    shown[at] = drawn.text or " ".join(dict.fromkeys(drawn.condition)), at, condition
                 continue
             values = self.value(expr)
             if statement.name:
@@ -695,8 +820,13 @@ class _Run:
                 width = next((int(style[-1]) for style in statement.styles if style.startswith("LINETHICK")), 1)
                 lines.append(Line(statement.name, values, color, width,
                                   tuple(s for s in statement.styles if s in _STYLES)))
+                if statement.name:
+                    # IF(condition, price, DRAWNULL) is empty without a signal too: unknown where its condition is.
+                    empty = (expr.value == "IF" and expr.args[2].op == "name"
+                             and str(expr.args[2].value).upper() == "DRAWNULL") if expr.op == "call" else False
+                    shown[at] = statement.name, at, self.value(expr.args[0]) if empty else values
         named = {s.name: self.values[s.name.upper()] for s in self.formula.statements if s.name}
-        return Result(tuple(lines), tuple(drawings), named)
+        return Result(tuple(lines), tuple(drawings), named), shown
 
     def draw(self, statement: Statement, color: str | None) -> Drawing:
         expr, constants = statement.expr, self.formula.constants
@@ -741,4 +871,5 @@ def one_scale(bars: pd.DataFrame, factors: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-__all__ = ["CHIP_STEP", "DATA", "Chips", "Drawing", "Formula", "FormulaRefused", "Line", "Result", "one_scale", "parse"]
+__all__ = ["CHIP_STEP", "DATA", "INPUTS", "Chips", "Drawing", "Formula", "FormulaRefused", "Gap", "Line", "Result",
+           "one_scale", "parse"]

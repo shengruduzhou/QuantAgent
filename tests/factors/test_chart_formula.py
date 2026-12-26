@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 
 import numpy as np
@@ -275,6 +276,96 @@ def test_chips_stop_where_the_float_is_unknown() -> None:
     out = chips.winner(np.full(4, 12.0))
     assert np.isnan(out[[0, 2, 3]]).all() and out[1] == pytest.approx(1.0)
     assert np.isnan(_of("WINNER(C)", [1, 2])).all()
+
+
+def test_turnover_above_the_float_replaces_every_holder() -> None:
+    chips = _chips([10, 20], [10, 20], [10, 20], [1.0, 1.5])
+    assert list(chips.winner(np.array([19.0, 19.0]))) == [1.0, 0.0]
+    assert chips.cost(1)[1] == pytest.approx(20, rel=cf.CHIP_STEP) and chips.winner(np.array([21.0, 21.0]))[1] == pytest.approx(1.0)
+
+
+def test_the_triangle_has_its_peak_at_the_average_price() -> None:
+    # from 10 to 12 with the peak at 11.8: below 11 lies (11-10)^2 / (2 * 1.8) of it; with the peak in the middle, half
+    assert _chips([10], [12], [11.8], [0.5]).winner(np.array([11.0]))[0] == pytest.approx(1 / 3.6, abs=2e-3)
+
+
+def test_chips_built_from_bars_have_their_average_price_in_yuan() -> None:
+    bars = {"high": [12.0], "low": [10.0], "volume": [1000.0], "amount": [11800.0], "float_shares": [5000.0]}
+    assert _of("WINNER(C)", [11.0], **bars)[0] == pytest.approx(1 / 3.6, abs=2e-3)   # 11800 yuan for 1000 shares
+
+
+def test_the_float_is_the_last_one_published() -> None:
+    bars = {"float_shares": [NAN, 1000.0, NAN, 4000.0, NAN], "volume": [100.0] * 5}
+    _same(_of("CAPITAL", [10] * 5, **bars), [NAN, 10, 10, 40, 40])
+    result = cf.parse("W:WINNER(C);").evaluate(_bars([10] * 5, **bars))
+    assert result.chips_from == 1 and np.isnan(result.values["W"][0]) and not np.isnan(result.values["W"][1:]).any()
+    assert result.unknown == (cf.Gap("W", ((0, 0),), ("float",)),)
+
+
+@pytest.mark.parametrize("expression, expected", [
+    ("SUM(INDEXC,0)", [NAN, 1, NAN, 3, 7]), ("HHV(INDEXC,0)", [NAN, 1, NAN, 2, 4]),
+    ("LLV(INDEXC,0)", [NAN, 1, NAN, 1, 1]), ("COUNT(INDEXC>1,0)", [NAN, 0, NAN, 1, 2]),
+])
+def test_what_runs_from_the_start_goes_on_after_a_gap(expression, expected) -> None:
+    _same(_of(expression, [1] * 5, index_close=[NAN, 1, NAN, 2, 4]), expected)
+
+
+def test_upnday_is_false_once_a_bar_did_not_rise_even_beside_an_unknown_one() -> None:
+    _same(_of("UPNDAY(INDEXC,3)", [1] * 8, index_close=[1, 2, NAN, 3, 2, 3, 4, 5]), [NAN, NAN, NAN, NAN, 0, 0, 0, 1])
+    _same(_of("UPNDAY(C,1)", [1, 2, 2]), [NAN, 1, 0])
+    assert np.isnan(_of("UPNDAY(C,5000)", [1, 2, 3])).all()
+
+
+def test_the_result_says_what_is_unknown_and_for_lack_of_which_input() -> None:
+    formula = cf.parse("大盘:MA(INDEXC,2);\n换手:VOL/CAPITAL*100;\n收:C;\n买:=INDEXC>0 AND CAPITAL>0;\nDRAWICON(买,L,1);")
+    index, floats = [1.0] * 6, [NAN, 1000.0, 1000, 1000, 1000, 1000]
+    index[3] = NAN
+    result = formula.evaluate(_bars([10] * 6, index_close=index, float_shares=floats))
+    assert {(gap.name, gap.spans, gap.inputs) for gap in result.unknown} == {
+        ("大盘", ((3, 4),), ("index",)), ("换手", ((0, 0),), ("float",)),        # the first bar of 大盘 is its warm-up
+        ("买", ((0, 0), (3, 3)), ("index", "float"))}
+    assert list(result.drawings[0].at) == [False, True, True, False, True, True]     # nothing was made up to find that out
+    assert formula.evaluate(_bars([10] * 6, index_close=[1.0] * 6, float_shares=[1000.0] * 6)).unknown == ()
+
+
+def test_the_signals_an_unknown_day_takes_away_are_named() -> None:
+    bars = _market()
+    bars.loc[300, "index_close"] = NAN
+    formula = _read("操盘线压力")
+    whole, holed = formula.evaluate(_market()), formula.evaluate(bars)
+    assert whole.unknown == ()
+    for name, key in (("卖点输出", "卖点输出"), ("K状态", "顶部评分")):
+        lost = np.isnan(holed.values[key]) & ~np.isnan(whole.values[key])
+        if lost.any():
+            assert any(gap.name == key and gap.inputs == ("index",) for gap in holed.unknown), key
+    assert {gap.inputs for gap in holed.unknown} == {("index",)}
+    assert all(first >= 300 for gap in holed.unknown for first, _ in gap.spans)
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("A:=C;\nB:" + "(" * 200 + "C" + ")" * 200 + ";", "第 2 行：括号、负号和函数套了超过"),
+    ("A:=C;\nB:" + "-" * 3000 + "C;", "第 2 行：括号、负号和函数套了超过"),
+    ("A:=C;\nB:" + " OR ".join(["C>1"] * 1000) + ";", "第 2 行：一个式子里连起来的运算超过"),
+    ("A:=C;\nB:C+" + "9" * 400 + ";", "第 2 行：这个数字太大了"),
+    ("A:=C;\nB:SLOPE(C,100000000000);", "第 2 行：SLOPE 的周期超过 5000"),
+    ("A:=C;\nB:UPNDAY(C,100000000);", "第 2 行：UPNDAY 的周期超过 5000"),
+    ("A:=C;\nB:MA(C,1" + "0" * 200 + "*1" + "0" * 200 + ");", "第 2 行：MA 的参数不是一个有限的数"),
+    ("A:=C;\nDRAWICON(C>1,C,1" + "0" * 200 + "*1" + "0" * 200 + ");", "第 2 行.*必须是常数"),
+    ("A:=C;\nB:C;{" + "{" * 90_000, "第 2 行：从这里开始的注释 \\{ 没有结束"),
+    ("A:=C;\n" + "/*" * 40_000, "第 2 行：从这里开始的注释 /\\* 没有结束"),
+    ("A:=C;\n" + "B:C;" * 30_000, "第 2 行：文件超过 100000 个字符"),
+    ("A:=C;\n" + "C;" * 1001, "第 2 行：语句超过 1000 句"),
+])
+def test_a_file_that_would_exhaust_the_machine_is_refused(text, reason) -> None:
+    started = time.monotonic()
+    with pytest.raises(cf.FormulaRefused, match=reason):
+        cf.parse(text)
+    assert time.monotonic() - started < 2
+
+
+def test_the_limits_leave_room_for_long_formulas() -> None:
+    deep = "IF(C>1," * 30 + "C" + ",0)" * 30
+    assert _of(deep + "+" + "+".join(["C"] * 100), [2.0])[0] == 202
 
 
 # -- one scale -----------------------------------------------------------------
