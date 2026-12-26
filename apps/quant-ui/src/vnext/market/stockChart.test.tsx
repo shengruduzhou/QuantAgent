@@ -89,6 +89,13 @@ test("lines lie under the candles, two pixels at most, and each can be switched 
   const result = formula(30, { lines: names.map((name, index) => line(name, 30, index ? 3 : 1)), ownerCaptions: ["K线: 红阳/绿阴"] });
   const { unmount } = render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" formulas={[result]} />);
   const lines = () => series().filter((one) => one.type === "line");
+  const MAIN = ["操盘线", "生命线", "前高压力", "前低支撑", "筹码中位线"];
+  expect(lines().map((one) => one.name)).toEqual(MAIN); // nobody has chosen yet: the main lines only
+  fireEvent.click(screen.getByRole("button", { name: "全部线" }));
+  // the names share one colour here, so their kinds differ; the main ones stay solid
+  const kinds = () => new Map(lines().map((one) => [one.name, String((one.lineStyle as { type?: unknown }).type)]));
+  expect(kinds().get("操盘线")).toBe("solid");
+  expect(new Set([...kinds().values()]).size).toBe(4);
   expect(series()[0].z).toBeGreaterThan(Math.max(...lines().map((one) => one.z ?? 0)));
   expect(lines().map((one) => one.lineStyle?.width)).toEqual([1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
   const title = screen.getByRole("group", { name: `${days(30)[29]} 的主图数值` });
@@ -101,7 +108,7 @@ test("lines lie under the candles, two pixels at most, and each can be switched 
   const presets = screen.getByRole("group", { name: "操盘线压力 的线" });
   expect(presets).toHaveTextContent("K线: 红阳/绿阴"); // the key to the candle colours stands with the legend
   fireEvent.click(within(presets).getByRole("button", { name: "主要线" }));
-  expect(lines().map((one) => one.name)).toEqual(["操盘线", "生命线", "前高压力", "前低支撑", "筹码中位线"]);
+  expect(lines().map((one) => one.name)).toEqual(MAIN);
   fireEvent.click(within(presets).getByRole("button", { name: "只看K线和买卖点" }));
   expect(lines()).toEqual([]);
   unmount();
@@ -122,15 +129,25 @@ test("each pane's title line gives the values of the day under the pointer", () 
   expect(screen.getByRole("group", { name: `${days(30)[4]} 的成交量` })).toHaveTextContent("成交量（股） 100.00");
 });
 
-test("the panes fit the window: the candles at least half, the others at least 70 px, never more than three", () => {
-  for (const [room, panes] of [[900, 1], [900, 3], [760, 2], [300, 0], [300, 1], [300, 3]] as const) {
-    const { height, main, panes: under } = chartLayout(room, panes, 24, 24);
-    expect(height).toBeGreaterThanOrEqual(480);
-    expect(height).toBeLessThanOrEqual(Math.max(room, 540));
-    expect(main.top + main.height).toBeGreaterThanOrEqual(height / 2);
-    expect(under).toHaveLength(panes);
-    for (const pane of under) expect(pane.top + pane.height - pane.title).toBeGreaterThanOrEqual(65);
+test("the price plot is at least 300 px (220 on a phone), the volume 80, a formula 130 (110), and the chart grows with them", () => {
+  for (const [room, formulas, compact] of [[520, 1, false], [520, 2, false], [900, 0, false], [200, 2, true]] as const) {
+    const { height, main, panes } = chartLayout(room, 48, 24, Array(formulas).fill(48), compact);
+    expect(main.height).toBeGreaterThanOrEqual(compact ? 220 : 300);
+    expect(panes).toHaveLength(formulas + 1);
+    expect(panes[0].height).toBeGreaterThanOrEqual(80);
+    for (const pane of panes.slice(1)) expect(pane.height).toBeGreaterThanOrEqual(compact ? 110 : 130);
+    // every title stands above its own plot and under the one before it
+    let bottom = main.top + main.height;
+    for (const pane of panes) {
+      expect(pane.title).toBeGreaterThanOrEqual(bottom);
+      expect(pane.top).toBe(pane.title + pane.head);
+      bottom = pane.top + pane.height;
+    }
+    expect(height).toBeGreaterThan(bottom);
   }
+  // in the room of a 1440 x 900 window the price and the volume are whole
+  const [volume] = chartLayout(520, 48, 24, [48], false).panes;
+  expect(volume.top + volume.height).toBeLessThanOrEqual(520);
   const under = ["一叉定生死", "主力吸筹", "主力资金流入"].map((name) => formula(30, { name, onPrice: false, lines: [line("风险线", 30)] }));
   render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" formulas={under} />);
   expect(screen.getByText("副图只放得下 3 个。现在没有显示：一叉定生死；关掉一个指标或成交量副图就能换上。")).toBeInTheDocument();
@@ -171,7 +188,8 @@ test("left and right move the crosshair a session, pull the window at its edge, 
 });
 
 test("raw prices show no line or mark of a formula on the price, and say why; the whole history is logarithmic unless chosen", () => {
-  const marks = [{ index: 2, price: 9, ownerWord: "启动", kind: "text" as const, icon: null, color: null, above: false }];
+  const marks = [{ index: 2, price: 9, ownerWord: "启动", kind: "text" as const, icon: null, color: null, above: false },
+    { index: 3, price: 12, ownerWord: "清", kind: "text" as const, icon: 2, color: null, above: true }];
   render(<MarketCandlestickChart bars={bars(1600, 0.5)} symbol="600000.SH" formulas={[formula(1600, { marks, lines: [line("操盘线", 1600, 2)] })]} />);
   const axis = () => (drawn.yAxis as Array<{ type?: string }>)[0];
   const candle = () => (series()[0].data as unknown as number[][])[0];
@@ -179,8 +197,10 @@ test("raw prices show no line or mark of a formula on the price, and say why; th
   expect(axis().type).toBeUndefined();
   // room under the lowest candle for the words of a buy mark, and over the highest for a sell mark
   const reach = axis() as unknown as { min: (extent: { min: number; max: number }) => number; max: (extent: { min: number; max: number }) => number };
-  expect(reach.min({ min: 10, max: 20 })).toBeCloseTo(8.6);
-  expect(reach.max({ min: 10, max: 20 })).toBeCloseTo(21);
+  // 50 px under the lowest value and 46 px over the highest, whatever the plot's height
+  const values = (drawn.grid as Array<{ height: number }>)[0].height - 50 - 46;
+  expect(reach.min({ min: 10, max: 20 })).toBeCloseTo(10 - (10 * 50) / values);
+  expect(reach.max({ min: 10, max: 20 })).toBeCloseTo(20 + (10 * 46) / values);
   fireEvent.click(screen.getByRole("button", { name: "不复权" }));
   expect(candle()).toEqual([20, 22, 16, 24]); // as traded: price over the factor
   expect(series().some((one) => one.name === "操盘线" || one.type === "scatter")).toBe(false);
@@ -212,10 +232,12 @@ test("the signals: a run is one row with its days, newest first, filtered by for
   expect(rows()[0]).toBe(`${dates[58]}买强一叉定生死58.00`);
   fireEvent.click(screen.getByRole("button", { name: "显示更多（还有 6 行）" }));
   expect(rows()).toHaveLength(26);
-  expect(rows()).toContain(`${dates[12]} → ${dates[14].slice(5)}，3 天卖卖压主力吸筹14.00`);
+  // the close of the day the signal appeared, and that of the run's last day beside it
+  const run = `${dates[12]} → ${dates[14].slice(5)}，3 天卖卖压主力吸筹首日收盘 12.00末日收盘 14.00`;
+  expect(rows()).toContain(run);
   expect(rows().map((row) => row?.slice(0, 10))).toEqual([...rows().map((row) => row?.slice(0, 10))].sort().reverse());
   fireEvent.change(screen.getByLabelText("方向"), { target: { value: "sell" } });
-  expect(rows()).toEqual([`${dates[12]} → ${dates[14].slice(5)}，3 天卖卖压主力吸筹14.00`]);
+  expect(rows()).toEqual([run]);
   fireEvent.change(screen.getByLabelText("出自指标"), { target: { value: "一叉定生死" } });
   expect(screen.getByText("没有符合条件的信号。")).toBeInTheDocument();
 });

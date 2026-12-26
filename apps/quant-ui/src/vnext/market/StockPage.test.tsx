@@ -42,19 +42,32 @@ test("asks for a stock instead of opening one nobody chose", async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-test("a full code opens directly; a name lists the matches", async () => {
-  open("", { "/search": { groups: [{ type: "factor", items: [] }, { type: "stock", items: [{ id: "600519.SH", type: "stock", label: "贵州茅台 600519.SH" }] }] }, "/market/stocks/": overview });
+test("a full code or a name with one match opens at once; several matches are listed; none says which stock stays", async () => {
+  const stock = (id: string, name: string) => ({ id, type: "stock", label: `${name} ${id}` });
+  const found = (items: unknown[]) => ({ groups: [{ type: "factor", items: [] }, { type: "stock", items }] });
+  const asked = (term: string): string => `q=${encodeURIComponent(term)}`;
+  open("", { [asked("茅台")]: found([stock("600519.SH", "贵州茅台")]), [asked("银行")]: found([stock("600000.SH", "浦发银行"), stock("000001.SZ", "平安银行")]),
+    [asked("没有")]: found([]), "/market/stocks/": overview });
   const input = screen.getByLabelText("证券代码或名称");
-  fireEvent.change(input, { target: { value: "000001.sz" } });
-  fireEvent.click(screen.getByRole("button", { name: "查询" }));
+  const search = (value: string): void => {
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "查询" }));
+  };
+  search("000001.sz");
   expect(screen.getByTestId("location")).toHaveTextContent("?symbol=000001.SZ");
 
-  fireEvent.change(input, { target: { value: "茅台" } });
-  fireEvent.click(screen.getByRole("button", { name: "查询" }));
-  fireEvent.click(await screen.findByRole("button", { name: "贵州茅台 600519.SH" }));
-  expect(screen.getByTestId("location")).toHaveTextContent("?symbol=600519.SH");
+  search("茅台");
+  await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?symbol=600519.SH"));
   expect(screen.queryByRole("group", { name: "匹配的股票" })).toBeNull();
   expect(input).toHaveValue("600519.SH");
+
+  search("没有");
+  expect((await screen.findByText("没有找到「没有」。")).parentElement).toHaveTextContent("没有找到「没有」。下面显示的仍是 600519.SH。");
+
+  search("银行");
+  fireEvent.click(await screen.findByRole("button", { name: "平安银行 000001.SZ" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("?symbol=000001.SZ");
+  expect(screen.queryByRole("group", { name: "匹配的股票" })).toBeNull();
 
   fireEvent.click(screen.getByRole("link", { name: "另一只" }));
   expect(input).toHaveValue("300750.SZ");

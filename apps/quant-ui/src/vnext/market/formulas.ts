@@ -41,6 +41,8 @@ export interface FormulaResult {
   signals: Array<{ date: string; ownerWord: string; icon: number | null; close: number | null }>;
   unknown: Array<{ name: string; inputs: string[]; count: number; from: string; to: string }>;
   notes: string[];
+  /** The formula only estimates what its name says. */
+  estimate?: boolean;
 }
 
 /** For each name and word of the formulas: its English, and for a drawn word the side it stands for. */
@@ -132,8 +134,13 @@ export function useFormulaChoice(): [string[], (name: string) => void] {
 }
 
 /** The lines switched off, by formula. */
-export function useHiddenLines(): [Record<string, string[]>, (formula: string, lines: string[]) => void] {
+export function useHiddenLines(): [(result: Pick<FormulaResult, "name" | "lines">) => string[], (formula: string, lines: string[]) => void] {
   const [hidden, keep] = useKept<Record<string, string[]>>(HIDDEN, {}, (saved) => typeof saved === "object" && !Array.isArray(saved)
     && Object.values(saved as object).every(Array.isArray));
-  return [hidden, (formula, lines) => keep({ ...hidden, [formula]: lines })];
+  // Until its reader has chosen, a formula with a table of main lines shows those only: two dozen lines hide the candles.
+  const off = ({ name, lines }: Pick<FormulaResult, "name" | "lines">): string[] => {
+    const main = MAIN_LINES[name];
+    return hidden[name] ?? (main ? lines.flatMap((line) => (line.drawn && line.name && !main.includes(line.name) ? [line.name] : [])) : []);
+  };
+  return [off, (formula, lines) => keep({ ...hidden, [formula]: lines })];
 }

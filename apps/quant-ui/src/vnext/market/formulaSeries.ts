@@ -1,6 +1,6 @@
 import type { KlineBar } from "../../api/types";
 import type { VNextChartPalette } from "../theme";
-import { formulaColor, sideOf, type FormulaLine, type FormulaMark, type FormulaResult, type FormulaStick, type Side } from "./formulas";
+import { formulaColor, MAIN_LINES, sideOf, type FormulaLine, type FormulaMark, type FormulaResult, type FormulaStick, type Side } from "./formulas";
 
 /** A formula with its days found among the bars of the chart: `at[i]` is the bar of its day i, or -1. */
 interface Placed {
@@ -35,7 +35,29 @@ export interface Drawn {
 export const lineColor = (line: FormulaLine, palette: VNextChartPalette): string => formulaColor(line.color, palette, palette.formula.blue);
 export const isBars = (line: FormulaLine): boolean => line.styles.some((style) => style === "VOLSTICK" || style === "STICK" || style === "COLORSTICK");
 
-function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { thin, positive }: Drawn) {
+export type Dash = "solid" | "dashed" | "dotted" | number[];
+const DASHES: Dash[] = ["solid", "dashed", [9, 3, 2, 3], "dotted"];
+
+/**
+ * The kind of each line of a formula. Lines over the candles that the owner gave one colour differ by their kind; the
+ * main ones are counted first and so stay solid.
+ */
+export function lineKinds({ name, lines, onPrice }: FormulaResult, palette: VNextChartPalette): Map<string, Dash> {
+  const main = MAIN_LINES[name] ?? [];
+  const used = new Map<string, number>();
+  const kinds = new Map<string, Dash>();
+  const ordered = [...lines].sort((a, b) => Number(main.includes(b.name ?? "")) - Number(main.includes(a.name ?? "")));
+  for (const line of ordered) {
+    if (!line.drawn || isBars(line)) continue;
+    const color = lineColor(line, palette);
+    const nth = onPrice ? used.get(color) ?? 0 : 0;
+    used.set(color, nth + 1);
+    kinds.set(line.name ?? "", line.styles.includes("POINTDOT") ? "dotted" : line.styles.includes("DOTLINE") ? "dashed" : DASHES[nth % DASHES.length]);
+  }
+  return kinds;
+}
+
+function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { thin, positive }: Drawn, type: Dash) {
   const values = onBars(line.values, found, bars.length).map((value) => (positive && value !== null && value <= 0 ? null : value));
   const color = lineColor(line, palette);
   const common = { name: line.name ?? "", xAxisIndex: axis, yAxisIndex: axis };
@@ -46,7 +68,6 @@ function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette:
       : line.styles.includes("COLORSTICK") ? { color: value >= 0 ? palette.positive : palette.negative } : { color };
     return { ...common, type: "bar" as const, data: values.map((value, index) => (value === null ? { value } : { value, itemStyle: filled(value, index) })) };
   }
-  const type = line.styles.includes("POINTDOT") ? "dotted" as const : line.styles.includes("DOTLINE") ? "dashed" as const : "solid" as const;
   // below the candles (z 3), two pixels at most
   return { ...common, type: "line" as const, data: values, showSymbol: false, color, lineStyle: { width: !thin && line.width >= 2 ? 2 : 1, type }, z: 2 };
 }
@@ -134,7 +155,8 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
     data: [...places.values()].map(({ at, side, above, price, words: said }) => ({
       value: [at, price],
       symbol: ARROWS[side],
-      symbolSize: side === "state" ? (words ? 7 : 4) : words ? [9, 11] : [6, 8],
+      // where two words would cover each other the one with the larger mark stays: a buy before a sell before a state
+      symbolSize: side === "state" ? (words ? 7 : 4) : words ? (side === "buy" ? [10, 12] : [9, 11]) : [6, 8],
       // the tip of an arrow touches the price
       symbolOffset: side === "state" ? [0, 0] : [0, side === "buy" ? "60%" : "-60%"],
       itemStyle: { color: colors[side] },
@@ -149,10 +171,11 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
 /** All that one formula draws, on the axis of its panel. */
 export function formulaSeries(found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, drawn: Drawn) {
   const { result } = found;
+  const kinds = lineKinds(result, palette);
   return [
     ...result.sticks.map((stick) => stickSeries(stick, found, bars, palette, axis)),
     ...result.lines.filter((line) => line.drawn && !drawn.hidden?.includes(line.name ?? ""))
-      .map((line) => lineSeries(line, found, bars, palette, axis, drawn)),
+      .map((line) => lineSeries(line, found, bars, palette, axis, drawn, kinds.get(line.name ?? "") ?? "solid")),
     ...(result.marks.length ? [markSeries(result.marks, found, bars, palette, axis, drawn)] : []),
   ];
 }

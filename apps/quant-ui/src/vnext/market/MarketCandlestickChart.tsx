@@ -7,7 +7,7 @@ import { useTimeWindow } from "../../hooks/useTimeWindow";
 import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { chartLayout, MOST_PANES, type Pane } from "./chartLayout";
-import { formulaSeries, isBars, lineColor, onBars, placed } from "./formulaSeries";
+import { formulaSeries, isBars, lineColor, lineKinds, onBars, placed, type Dash } from "./formulaSeries";
 import { CAPTION_COLORS, formulaColor, glossed, MAIN_LINES, sideOf, useHiddenLines, useKept, type FormulaResult, type Side } from "./formulas";
 import { gap, locale, t } from "../../i18n";
 
@@ -21,6 +21,11 @@ const CROWDED = 1500;
 /** A formula with more lines than this offers to show fewer. */
 const MANY = 8;
 const NONE: FormulaResult[] = [];
+/** A pane with more values than this keeps the owner's names; the meaning is on the name itself. */
+const LONG = 6;
+/** A day on which the price was restated or a distribution announced; amounts per share, null where not known. */
+export interface ExDate { date: string; cash: number | null; bonus: number | null; transfer: number | null }
+const NO_EX: ExDate[] = [];
 const SIDES: Record<Side, string> = { buy: t("买"), sell: t("卖"), state: t("状态") };
 
 function movingAverage(bars: KlineBar[], period: number): Array<number | null> {
@@ -34,7 +39,7 @@ function movingAverage(bars: KlineBar[], period: number): Array<number | null> {
   return result;
 }
 
-const compact = (value: number): string => new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value);
+const compactFigure = (value: number): string => new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const figure = (value: number | null): string => (value === null ? "—" : Math.abs(value) >= 1e5 ? formatCompact(value) : formatNumber(value));
 const scaleOf = (bar: KlineBar): number => (bar as KlineBar & { scale?: number | null }).scale ?? 1;
 /** Whether a bar's volume was restated for later share changes. */
@@ -57,28 +62,55 @@ function roomBelow(element: HTMLElement): number {
   return pane?.clientHeight ? pane.clientHeight - (top - pane.getBoundingClientRect().top + pane.scrollTop) - 12 : window.innerHeight - (top + window.scrollY) - 12;
 }
 
-/** The price axis. Marks of a formula stand under and over the candles, so room is kept for them: without it the words
- *  of a buy mark at the lowest price fall on the dates. */
-function priceAxis(log: boolean, marked: boolean, height: number) {
-  type Extent = { min: number; max: number };
-  // two lines of words and an arrow take about 44 px: a larger share of a low pane
-  const below = marked ? Math.min(0.3, Math.max(0.14, 44 / Math.max(height - 60, 100))) : 0;
-  const above = marked ? 0.1 : 0;
-  const ends = { showMinLabel: false, showMaxLabel: false };
-  if (log) {
-    return {
-      type: "log" as const, splitArea: { show: false },
-      min: ({ min, max }: Extent) => min * 0.97 / (max / min) ** below,
-      max: ({ min, max }: Extent) => max * 1.03 * (max / min) ** above,
-      axisLabel: { formatter: (value: number) => formatNumber(value), ...(marked ? ends : {}) },
-    };
+type Extent = { min: number; max: number };
+/** What the words and arrows of the marks need, in pixels, under the lowest and over the highest value of a plot. */
+function room(results: FormulaResult[], words: boolean): { below: number; above: number } {
+  let below = 0;
+  let above = 0;
+  for (const mark of results.flatMap(({ marks }) => marks)) {
+    const side = sideOf(mark);
+    if (side === "buy" || (side === "state" && !mark.above)) below = words ? 50 : 18;
+    else above = words ? 46 : 18;
   }
-  if (!marked) return { scale: true, splitArea: { show: false } };
+  return { below, above };
+}
+
+/** Axis ends that keep that room free, so that no mark is printed over a title, the dates or the next pane. */
+function ends({ below, above }: { below: number; above: number }, height: number) {
+  const values = Math.max(height - below - above, height / 3);
   return {
-    scale: true, splitArea: { show: false }, axisLabel: ends,
-    min: ({ min, max }: Extent) => Math.max(0, min - (max - min) * below),
-    max: ({ min, max }: Extent) => max + (max - min) * above,
+    ...(below ? { min: ({ min, max }: Extent) => min - (max - min) * (below / values) } : {}),
+    ...(above ? { max: ({ min, max }: Extent) => max + (max - min) * (above / values) } : {}),
+    ...(below || above ? { axisLabel: { showMinLabel: false, showMaxLabel: false } } : {}),
   };
+}
+
+function priceAxis(log: boolean, marks: { below: number; above: number }, height: number) {
+  if (!log) return { scale: true, splitArea: { show: false }, ...ends(marks, height) };
+  const values = Math.max(height - marks.below - marks.above, height / 3);
+  return {
+    type: "log" as const, splitArea: { show: false },
+    min: ({ min, max }: Extent) => min * 0.97 / (max / min) ** (marks.below / values),
+    max: ({ min, max }: Extent) => max * 1.03 * (max / min) ** (marks.above / values),
+    axisLabel: { formatter: (value: number) => formatNumber(value), ...(marks.below || marks.above ? { showMinLabel: false, showMaxLabel: false } : {}) },
+  };
+}
+
+/** About how wide a text is at the small size: a Chinese character is nearly twice a Latin one. */
+const wide = (text: string): number => [...text].reduce((sum, letter) => sum + (letter.charCodeAt(0) > 255 ? 13 : 7), 0);
+
+/** What was announced for an ex-date, per ten shares as the notices state it. */
+function announced({ cash, bonus, transfer }: ExDate): string {
+  const parts = [
+    cash ? t("派 {0} 元", formatNumber(cash * 10)) : "", bonus ? t("送 {0} 股", formatNumber(bonus * 10)) : "", transfer ? t("转增 {0} 股", formatNumber(transfer * 10)) : "",
+  ].filter(Boolean);
+  return parts.length ? t("除权除息：每 10 股{0}", parts.join(t("、"))) : t("除权除息：本机没有公告金额");
+}
+
+/** A short sample of a line, so that lines of one colour can be told apart in the legend. */
+function Sample({ color, kind }: { color: string; kind: Dash }): JSX.Element {
+  const dashes = kind === "solid" ? undefined : kind === "dashed" ? "5 2" : kind === "dotted" ? "2 2" : "6 2 2 2";
+  return <svg aria-hidden="true" width="18" height="6" style={{ color }}><line x1="0" y1="3" x2="18" y2="3" stroke="currentColor" strokeWidth="2" strokeDasharray={dashes} /></svg>;
 }
 
 const matches = (media: string): boolean => typeof window.matchMedia === "function" && window.matchMedia(media).matches;
@@ -97,15 +129,26 @@ function Caption({ text, palette }: { text: string; palette: VNextChartPalette }
   );
 }
 
-export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE, tools }: { bars: KlineBar[]; symbol: string; formulas?: FormulaResult[]; tools?: ReactNode }): JSX.Element {
+interface Props {
+  bars: KlineBar[];
+  symbol: string;
+  formulas?: FormulaResult[];
+  tools?: ReactNode;
+  exDates?: ExDate[];
+  /** Up to which day the adjustment factors were read, and what the bars are where there are none. */
+  through?: string | null;
+  basis?: string;
+}
+
+export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE, tools, exDates = NO_EX, through, basis }: Props): JSX.Element {
   const palette = useVNextChartPalette();
   const dates = useMemo(() => adjusted.map((bar) => bar.datetime.slice(0, 10)), [adjusted]);
   const { time, moved, latest, showLatest } = useTimeWindow(dates, { series: symbol, latest: YEAR });
   const [pointed, setPointed] = useState<number | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const [said, setSaid] = useState("");
-  const point = useCallback((index: number | null) => setPointed(index), []);
-  useEffect(() => { setCursor(null); setSaid(""); }, [symbol]);
+  const point = useCallback((index: number | null) => { setPointed(index); if (index !== null) setChosen(index); }, []);
+  useEffect(() => { setCursor(null); setSaid(""); setChosen(null); }, [symbol]);
 
   const [raw, setRaw] = useState(false);
   const adjustable = useMemo(() => adjusted.some(restated), [adjusted]);
@@ -114,7 +157,10 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const [chosenLog, chooseLog] = useKept<boolean | null>("quantagent.stock.log.v1", null, (saved) => typeof saved === "boolean");
   const log = chosenLog ?? (!moved && latest === Number.POSITIVE_INFINITY);
   const [volumeWanted, wantVolume] = useKept<boolean>("quantagent.stock.volume.v1", true, (saved) => typeof saved === "boolean");
-  const [hidden, hide] = useHiddenLines();
+  const [offOf, hide] = useHiddenLines();
+  const [chosen, setChosen] = useState<number | null>(null); // the last day the reader pointed at, for the phone's two buttons
+  const [settings, setSettings] = useState(false);
+  const [switches, setSwitches] = useState("");
 
   // A formula on the price lies over the candles; every other one has a pane of its own under them.
   const found = useMemo(() => formulas.map((result) => placed(result, dates)), [formulas, dates]);
@@ -144,16 +190,26 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     return () => window.removeEventListener("resize", measure);
   }, [measure]);
   const narrow = frame.width > 0 && frame.width < 600;
-  const row = matches("(pointer: coarse)") ? 44 : 24;
-  const entries = drawnOnPrice.reduce((sum, { result }) => sum + result.lines.filter((line) => line.drawn && line.name).length, 0);
-  // three lines of a long legend; on a touch screen one, moved sideways
-  const head = row === 24 ? row * Math.min(3, Math.max(1, Math.ceil(entries / 9))) : row;
-  const panes = (volume ? 1 : 0) + shown.length;
-  const layout = useMemo(() => chartLayout(frame.room, panes, head, row), [frame.room, head, panes, row]);
+  // Under a finger the titles hold values only, and the lines are switched by buttons of their own.
+  const compact = narrow || matches("(pointer: coarse)");
 
   const span = time.end - time.start + 1;
   const words = span <= DENSE;
   const thin = span > CROWDED;
+
+  /** How one value is named in a title, and how wide that is. */
+  const named = (result: FormulaResult, name: string): string =>
+    result.lines.filter((line) => line.name).length > LONG ? name : glossed(name);
+  const rows = (width: number, most: number): number => Math.min(most, Math.max(1, Math.ceil(width / Math.max((frame.width || 1139) - 8, 1))));
+  const entriesWide = (result: FormulaResult, all: boolean): number => result.lines
+    .filter((line) => line.name && (all || !line.drawn || !offOf(result).includes(line.name)))
+    .reduce((sum, line) => sum + wide(named(result, line.name ?? "")) + 80, 0);
+  const line = compact ? 20 : 24;
+  // the price's title may take three lines, a pane's two; what does not fit is in the box at the crosshair
+  const head = line * rows(340 + drawnOnPrice.reduce((sum, { result }) => sum + entriesWide(result, !compact), 0), 3);
+  const titles = shown.map(({ result }) => line * rows(wide(glossed(result.name)) + 90 + entriesWide(result, !compact), 2));
+  const layout = chartLayout(frame.room, head, volume ? line : null, titles, compact);
+  const layoutKey = [layout.height, layout.main.height, layout.main.head, ...layout.panes.map((pane) => pane.top)].join();
 
   // The kind of line tells the averages apart, the colour only helps. None is green or red: those are the candles.
   // A formula on the price draws its own averages.
@@ -168,6 +224,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     return mine.size ? [t("{0}：{1}", glossed(result.name), [...mine].map(([word, side]) => t("{0}（{1}）", glossed(word), SIDES[side])).join(" · "))] : [];
   }), [found, raw]);
 
+  const offKey = found.map(({ result }) => offOf(result).join()).join("|");
   const option = useMemo<EChartsOption>(() => {
     const grids = [layout.main, ...layout.panes];
     const first = volume ? 2 : 1;
@@ -177,6 +234,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         trigger: "axis",
         axisPointer: { type: "cross" },
         confine: true,
+        ...(narrow ? {} : { extraCssText: "max-width:460px;white-space:normal" }),
         // On a phone it would cover the day it describes: pinned to the top edge instead.
         ...(narrow ? { position: () => [0, 0], extraCssText: "width:100%;box-sizing:border-box;white-space:normal" } : {}),
         formatter: (params: unknown) => {
@@ -188,13 +246,20 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           if (!bar) return "";
           const previous = dataIndex > 0 ? bars[dataIndex - 1].close : null;
           const change = previous && previous !== 0 ? bar.close / previous - 1 : null;
+          const ex = exDates.find((event) => event.date === dates[dataIndex]);
+          // the values of the panes under the candles; on a phone those of the lines over them too
+          const values = [...(compact ? drawnOnPrice : []), ...shown].map((one) => t("{0}：{1}", one.result.name, one.result.lines
+            .filter((line) => line.name && !offOf(one.result).includes(line.name))
+            .map((line) => `${line.name} ${figure(onBars(line.values, one, bars.length)[dataIndex])}`).join("  ")));
           return tooltipLines(bar.datetime.slice(0, 10), [
             t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
             t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
             t("涨跌 {0}", change === null ? "—" : `${signed(change * 100)}%`),
             restated(bar) ? t("成交量 {0} 股（复权后）", formatNumber(bar.volume, 0)) : t("成交量 {0} 股", formatNumber(bar.volume, 0)),
             t("成交额 {0}元", formatAmount(bar.amount)),
+            ...(ex ? [announced(ex)] : []),
             ...marksOf(dataIndex),
+            ...values,
             ...(averages.length ? [averages.map(({ name, values }) => `${name} ${values[dataIndex] === null ? "—" : formatNumber(values[dataIndex])}`).join("  ")] : []),
           ]);
         },
@@ -207,13 +272,14 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         ...(index ? { gridIndex: index, axisLabel: { show: false } } : {}),
       })),
       yAxis: [
-        priceAxis(log, drawnOnPrice.some(({ result }) => result.marks.length > 0), layout.main.height),
-        ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compact } }] : []),
-        // room above the values for the arrows and words of the marks
-        ...shown.map(({ result }, index) => ({
-          gridIndex: index + first, splitNumber: 2, axisLabel: { formatter: compact, showMaxLabel: false },
-          ...(result.marks.length ? { max: ({ min, max }: { min: number; max: number }) => max + (max - Math.min(0, min)) * 0.4 } : {}),
-        })),
+        priceAxis(log, room(drawnOnPrice.map(({ result }) => result), words), layout.main.height),
+        ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compactFigure } }] : []),
+        ...shown.map(({ result }, index) => {
+          const { axisLabel, ...kept } = ends(room([result], words), layout.panes[index + (volume ? 1 : 0)].height);
+          return { gridIndex: index + first, splitNumber: 2, axisLabel: { formatter: compactFigure, showMaxLabel: false, ...axisLabel }, ...kept };
+        }),
+        // a scale of its own for the signs of the ex-dates, which stand on the dates whatever the prices are
+        ...(exDates.length ? [{ min: 0, max: 1, show: false, axisPointer: { show: false } }] : []),
       ],
       series: [
         {
@@ -236,11 +302,19 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           yAxisIndex: 1,
           data: bars.map((bar) => ({ value: bar.volume ?? null, itemStyle: bar.close >= bar.open ? { color: palette.surface, borderColor: palette.positive } : { color: palette.negative } })),
         }] : []),
-        ...drawnOnPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, { words, thin, hidden: hidden[one.result.name], positive: log })),
-        ...shown.flatMap((one, index) => formulaSeries(one, bars, palette, index + first, { words, thin, hidden: hidden[one.result.name] })),
+        ...drawnOnPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, { words, thin, hidden: offOf(one.result), positive: log })),
+        ...shown.flatMap((one, index) => formulaSeries(one, bars, palette, index + first, { words, thin, hidden: offOf(one.result) })),
+        ...(exDates.length ? [{
+          name: t("除权除息"), type: "scatter" as const, z: 7, xAxisIndex: 0, yAxisIndex: grids.length,
+          data: exDates.flatMap(({ date }) => (dates.includes(date) ? [[dates.indexOf(date), 0]] : [])),
+          symbol: "circle", symbolSize: 16, symbolOffset: [0, "-50%"],
+          itemStyle: { color: palette.surface, borderColor: palette.text, borderWidth: 1 },
+          label: { show: true, position: "inside" as const, formatter: t("除"), fontSize: 12, color: palette.text },
+        }] : []),
       ],
     } as EChartsOption;
-  }, [averages, bars, dates, drawnOnPrice, hidden, layout, log, marksOf, narrow, palette, shown, thin, volume, words]);
+    // offOf is made anew on every render from what is kept; layoutKey stands for the layout
+  }, [averages, bars, compact, dates, drawnOnPrice, exDates, layoutKey, log, marksOf, narrow, palette, shown, thin, volume, words, offKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const last = bars.length - 1;
   const inWindow = (index: number | null): index is number => index !== null && index >= time.start && index <= time.end;
@@ -250,13 +324,24 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const spoken = (index: number): string => {
     const bar = bars[index];
     const lines = [...drawnOnPrice, ...shown].flatMap((one) => one.result.lines
-      .filter((line) => line.drawn && line.name && !hidden[one.result.name]?.includes(line.name))
+      .filter((line) => line.drawn && line.name && !offOf(one.result).includes(line.name))
       .map((line) => `${glossed(line.name ?? "")} ${figure(onBars(line.values, one, bars.length)[index])}`));
     return [dates[index], t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)), t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
       ...marksOf(index), ...lines].join(t("，"));
   };
 
-  // Left and right move the crosshair a day at a time and pull the window along; with Shift they move the window.
+  /** The crosshair a session on, the window pulled along at its edge, and the day said. */
+  const moveTo = (next: number): void => {
+    const width = time.end - time.start;
+    if (next < time.start) time.onMove({ start: next, end: next + width });
+    else if (next > time.end) time.onMove({ start: next - width, end: next });
+    setPointed(null);
+    setCursor(next);
+    setChosen(next);
+    setSaid(spoken(next));
+  };
+
+  // Left and right move the crosshair a day at a time; with Shift they move the window.
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
     if (!step || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !bars.length) {
@@ -264,37 +349,37 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       return;
     }
     event.preventDefault();
-    const next = Math.min(last, Math.max(0, day + step));
-    const width = time.end - time.start;
-    if (next < time.start) time.onMove({ start: next, end: next + width });
-    else if (next > time.end) time.onMove({ start: next - width, end: next });
-    setPointed(null);
-    setCursor(next);
-    setSaid(spoken(next));
+    moveTo(Math.min(last, Math.max(0, day + step)));
   };
 
-  /** One entry of a title line: a line's name and value of the day; pressing it takes the line off the chart or puts it back. */
-  const entry = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode => {
+  const swatch = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode =>
+    <Sample color={lineColor(line, palette)} kind={lineKinds(one.result, palette).get(line.name ?? "") ?? "solid"} />;
+  /** A button that takes a line off the chart or puts it back. */
+  const toggle = (one: (typeof found)[number], line: FormulaResult["lines"][number], children: ReactNode): ReactNode => {
     const name = line.name ?? "";
-    const off = hidden[one.result.name] ?? [];
-    // a long legend keeps the owner's names; the meaning is on the name itself and in the formula's card
-    const long = one.result.onPrice && entries > MANY;
-    const value = <><span title={long ? glossed(name) : undefined}>{long ? name : glossed(name)}</span> <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
-    // a value that is not drawn, or the bars of a pane, have nothing to switch off
-    if (!line.drawn || isBars(line)) return <span key={name}>{value}</span>;
+    const off = offOf(one.result);
     return (
       <button key={name} type="button" aria-pressed={!off.includes(name)} onClick={() => hide(one.result.name, off.includes(name) ? off.filter((other) => other !== name) : [...off, name])}>
-        <i aria-hidden="true" data-kind={line.styles.includes("POINTDOT") ? "dotted" : undefined} style={{ color: lineColor(line, palette) }} />{value}
+        {swatch(one, line)}{children}
       </button>
     );
+  };
+  /** One entry of a title: a value of the day. */
+  const entry = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode => {
+    const name = line.name ?? "";
+    const value = <><span title={named(one.result, name) === name ? glossed(name) : undefined}>{named(one.result, name)}</span> <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
+    // a value that is not drawn, or the bars of a pane, have nothing to switch off
+    if (!line.drawn || isBars(line)) return <span key={name}>{value}</span>;
+    if (!compact) return toggle(one, line, value);
+    return offOf(one.result).includes(name) ? null : <span key={name}>{swatch(one, line)} {value}</span>;
   };
   const wordsOf = (one: (typeof found)[number]): ReactNode => {
     const at = one.at.indexOf(day);
     const mine = new Map(one.result.marks.filter((mark) => mark.index === at).map((mark) => [mark.ownerWord, sideOf(mark)]));
     return [...mine].map(([word, side]) => <strong key={word} data-side={side}>{glossed(word)}</strong>);
   };
-  const title = (place: Pane, height: number, label: string, children: ReactNode): JSX.Element => (
-    <div className="kline-title" data-pane={place.title ? "under" : "price"} role="group" aria-label={label} style={{ top: place.title, height }}>{children}</div>
+  const title = (place: Pane, label: string, children: ReactNode): JSX.Element => (
+    <div className="kline-title" role="group" aria-label={label} style={{ top: place.title, height: place.head, lineHeight: `${line}px` }}>{children}</div>
   );
   const bar = bars[day];
 
@@ -307,38 +392,46 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
             <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
           ))}
           {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], span)}</span> : null}
-          {adjustable ? (
-            <span role="group" aria-label={t("价格口径")}>
-              <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
-              <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
-            </span>
+          {compact ? <button type="button" className="atlas-action" aria-expanded={settings} onClick={() => setSettings(!settings)}>{t("图表设置")}</button> : null}
+          {!compact || settings ? (
+            <>
+              {adjustable ? (
+                <span role="group" aria-label={t("价格口径")}>
+                  <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
+                  <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
+                </span>
+              ) : null}
+              <span role="group" aria-label={t("价格坐标")}>
+                <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
+                <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
+              </span>
+              <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
+            </>
           ) : null}
-          <span role="group" aria-label={t("价格坐标")}>
-            <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
-            <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
-          </span>
-          <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
         </div>
       </div>
-      {[...drawnOnPrice, ...shown].map(({ result }) => {
-        const lines = result.lines.filter((line) => line.drawn && line.name && !isBars(line)).map((line) => line.name ?? "");
-        if (lines.length <= MANY && !result.ownerCaptions.length) return null;
-        const off = hidden[result.name] ?? [];
+      {[...drawnOnPrice, ...shown].map((one) => {
+        const { result } = one;
+        const lines = result.lines.filter((line) => line.drawn && line.name && !isBars(line));
+        const names = lines.map((line) => line.name ?? "");
+        const switchable = compact && names.length > 0;
+        if (names.length <= MANY && !result.ownerCaptions.length && !switchable) return null;
+        const off = offOf(result);
         const main = MAIN_LINES[result.name];
-        const same = (names: string[]): boolean => names.length === off.length && names.every((name) => off.includes(name));
+        const same = (those: string[]): boolean => those.length === off.length && those.every((name) => off.includes(name));
         const presets: Array<[string, string[]]> = [
           [t("全部线"), []],
-          ...(main ? [[t("主要线"), lines.filter((name) => !main.includes(name))] as [string, string[]]] : []),
-          [result.onPrice ? t("只看K线和买卖点") : t("只看柱和买卖点"), lines],
+          ...(main ? [[t("主要线"), names.filter((name) => !main.includes(name))] as [string, string[]]] : []),
+          [result.onPrice ? t("只看K线和买卖点") : t("只看柱和买卖点"), names],
         ];
         return (
           <div key={result.name} className="kline-presets" role="group" aria-label={t("{0} 的线", glossed(result.name))}>
-            <span className="kline-row">
-              <b>{glossed(result.name)}</b>
-              {lines.length > MANY ? presets.map(([label, names]) => (
-                <button key={label} type="button" className="atlas-action" aria-pressed={same(names)} onClick={() => hide(result.name, names)}>{label}</button>
-              )) : null}
-            </span>
+            <b>{compact ? result.name : glossed(result.name)}</b>
+            {names.length > MANY ? presets.map(([label, those]) => (
+              <button key={label} type="button" className="atlas-action" aria-pressed={same(those)} onClick={() => hide(result.name, those)}>{label}</button>
+            )) : null}
+            {switchable ? <button type="button" className="atlas-action" aria-expanded={switches === result.name} onClick={() => setSwitches(switches === result.name ? "" : result.name)}>{t("逐条开关线")}</button> : null}
+            {switchable && switches === result.name ? <span className="kline-switches">{lines.map((line) => toggle(one, line, <span>{line.name}</span>))}</span> : null}
             {result.ownerCaptions.map((caption) => <Caption key={caption} text={caption} palette={palette} />)}
           </div>
         );
@@ -360,7 +453,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           cursor={pointed === null && inWindow(cursor) ? cursor : null}
           onPointer={point}
         />
-        {bar ? title(layout.main, head, t("{0} 的主图数值", dates[day]), (
+        {bar ? title(layout.main, t("{0} 的主图数值", dates[day]), (
           <>
             <span>{dates[day]}</span>
             <span>{t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high))}</span>
@@ -371,12 +464,14 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
             ))}
           </>
         )) : null}
-        {bar && volume ? title(layout.panes[0], row, t("{0} 的成交量", dates[day]), <span>{t("成交量（股）")} <b>{figure(bar.volume ?? null)}</b></span>) : null}
+        {bar && volume ? title(layout.panes[0], t("{0} 的成交量", dates[day]), <span>{t("成交量（股）")} <b>{figure(bar.volume ?? null)}</b></span>) : null}
         {bar ? shown.map((one, index) => (
           <div key={one.result.name}>
-            {title(layout.panes[index + (volume ? 1 : 0)], row, t("{0} 的 {1} 数值", dates[day], glossed(one.result.name)), (
+            {title(layout.panes[index + (volume ? 1 : 0)], t("{0} 的 {1} 数值", dates[day], glossed(one.result.name)), (
               <>
-                <span><b>{glossed(one.result.name)}</b></span>
+                <span><b>{glossed(one.result.name)}</b>{one.result.estimate ? <em className="kline-estimate">{t("估算")}</em> : null}</span>
+                {one.result.lines.some((line) => line.styles.includes("VOLSTICK")) ? <small>{t("单位：手")}</small> : null}
+                {raw && adjustable ? <small>{t("按前复权价计算")}</small> : null}
                 {wordsOf(one)}
                 {one.result.lines.filter((line) => line.name).map((line) => entry(one, line))}
               </>
@@ -384,7 +479,16 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           </div>
         )) : null}
       </div>
+      {compact && chosen !== null && bars[chosen] ? (
+        <div className="kline-step" role="group" aria-label={t("逐日移动十字线")}>
+          <button type="button" className="atlas-action" disabled={chosen <= 0} onClick={() => moveTo(chosen - 1)}>{t("前一天")}</button>
+          <span>{dates[chosen]}</span>
+          <button type="button" className="atlas-action" disabled={chosen >= last} onClick={() => moveTo(chosen + 1)}>{t("后一天")}</button>
+        </div>
+      ) : null}
       <div className="sr-only" aria-live="polite">{said}</div>
+      <p className="formula-hint"><span>{!through ? basis
+        : raw && adjustable ? t("本机保存的历史，图上是不复权的成交价；复权因子读到 {0}", through) : t("本机保存的历史，前复权，复权因子读到 {0}", through)}</span></p>
       <p className="formula-hint">
         {t("滚轮只缩放，左键拖拽只平移。键盘：←→ 逐根移动十字线，Shift+←→ 平移，+− 缩放，End 最新，Home 全部。")}
         {formulas.length ? <>{gap}{t("箭头朝上是买，朝下是卖，菱形是状态。窗口超过 {0} 根时不写字，只画箭头；下面的列表写全。", DENSE)}</> : null}

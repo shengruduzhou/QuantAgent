@@ -41,7 +41,7 @@ export function FormulaPicker({ files, chosen, toggle, held, waiting, failed }: 
     <div className="formula-picker" role="group" aria-label={t("我的指标")}>
       <b>{t("我的指标")}</b>
       {files.filter(({ computable }) => computable).map(({ name, ownerTitle }) => (
-        <button key={name} type="button" className="atlas-action" aria-pressed={chosen.includes(name)} disabled={!held} title={[buttonName(name) === name ? null : name, ownerTitle].filter(Boolean).join(" · ") || undefined} onClick={() => toggle(name)}>{buttonName(name)}</button>
+        <button key={name} type="button" className="atlas-action" aria-pressed={chosen.includes(name)} disabled={!held} title={ownerTitle ?? undefined} onClick={() => toggle(name)}>{name}{buttonName(name) === name ? null : <small className="formula-gloss"> {buttonName(name)}</small>}</button>
       ))}
       <span aria-live="polite">{waiting ? t("正在计算 {0} 个指标", waiting) : failed ? t("{0} 个指标没有算出来", failed) : null}</span>
       {held ? null : <p>{t("本机没有这只股票的历史日线，指标算不了。")}</p>}

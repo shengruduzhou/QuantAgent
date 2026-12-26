@@ -34,26 +34,30 @@
 .vnext-shell .market-ranked b { font-variant-numeric: tabular-nums; color: var(--vnx-muted); }
 
 .vnext-shell .kline { display: flex; flex-direction: column; gap: var(--vnx-space-2); min-width: 0; }
+.vnext-shell .kline > * { min-width: 0; max-width: 100%; }
 .vnext-shell .kline-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2) var(--vnx-space-4); min-width: 0; }
 .vnext-shell .kline-key i { display: inline-block; width: 9px; height: 9px; margin-right: 3px; border: 1px solid var(--vnx-line-strong); }
 .vnext-shell :is(.kline-range, .kline-presets, .kline-range [role="group"]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .kline-range [role="group"] { gap: 0; }
 .vnext-shell .kline-presets b { color: var(--vnx-text); }
-.vnext-shell .kline-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-2); min-width: 0; }
+.vnext-shell .kline-switches { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: var(--vnx-space-2); }
+.vnext-shell .kline-switches button { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 44px; padding: 0 var(--vnx-space-2); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: none; color: var(--vnx-text); font: inherit; cursor: pointer; }
+.vnext-shell .kline-switches button[aria-pressed="false"] { text-decoration: line-through; color: var(--vnx-muted); }
+.vnext-shell .kline-step { position: sticky; bottom: var(--vnx-space-2); z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--vnx-space-3); padding: var(--vnx-space-1); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); font-variant-numeric: tabular-nums; }
+.vnext-shell .kline-step button { min-height: 44px; }
+.vnext-shell .kline-estimate { margin-left: var(--vnx-space-1); padding: 0 4px; border: 1px solid var(--vnx-line-strong); border-radius: 4px; font-size: var(--vnx-text-micro); font-style: normal; }
+.vnext-shell .formula-gloss { font-size: var(--vnx-text-micro); color: var(--vnx-muted); }
+.vnext-shell .signal-closes { display: inline-flex; flex-direction: column; white-space: nowrap; }
 .vnext-shell .kline-box { position: relative; min-width: 0; }
 .vnext-shell .kline-chart { width: 100%; }
 /* The title line of a pane: the values of the pointed day, inside the chart. */
-.vnext-shell .kline-title { position: absolute; left: 0; right: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: var(--vnx-space-3); overflow: auto; font-size: var(--vnx-text-small); line-height: 24px; color: var(--vnx-text-soft); font-variant-numeric: tabular-nums; }
+.vnext-shell .kline-title { position: absolute; left: 0; right: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: var(--vnx-space-3); overflow: hidden; font-size: var(--vnx-text-small); color: var(--vnx-text-soft); font-variant-numeric: tabular-nums; }
 .vnext-shell .kline-title .kline-of { display: contents; }
-/* a pane has one line, moved sideways when it is longer than the chart */
-.vnext-shell .kline-title[data-pane="under"] { flex-wrap: nowrap; }
-.vnext-shell .kline-title[data-pane="under"] > * { white-space: nowrap; }
+.vnext-shell .kline-title > span, .vnext-shell .kline-title .kline-of > * { white-space: nowrap; }
 .vnext-shell .kline-title b { font-weight: 600; color: var(--vnx-text); }
 .vnext-shell .kline-title button { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 24px; padding: 0; border: 0; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
 .vnext-shell .kline-title button[aria-pressed="false"] { text-decoration: line-through; color: var(--vnx-muted); }
-.vnext-shell .kline-title button[aria-pressed="false"] i { opacity: 0.3; }
-.vnext-shell .kline-title button i { display: inline-block; width: 12px; border-top: 2px solid; }
-.vnext-shell .kline-title button i[data-kind="dotted"] { border-top-style: dotted; }
+.vnext-shell .kline-title button[aria-pressed="false"] svg { opacity: 0.3; }
 .vnext-shell :is(.kline-title strong, .signal-side)[data-side="buy"] { color: var(--market-up); }
 .vnext-shell :is(.kline-title strong, .signal-side)[data-side="sell"] { color: var(--market-down); }
 .vnext-shell .signal-side + .signal-side::before { content: " · "; color: var(--vnx-muted); }
@@ -69,15 +73,7 @@
 }
 
 @container pane (max-width: 640px) {
-  /* one line, moved sideways by a finger */
-  .vnext-shell .kline-title { flex-wrap: nowrap; }
-  .vnext-shell .kline-title > span { white-space: nowrap; }
-  /* the buttons above the chart too, so that the chart starts on the first screen of a phone */
-  .vnext-shell .kline-toolbar { flex-direction: column; align-items: stretch; }
-  .vnext-shell .kline-row { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; }
-  .vnext-shell .kline-row > * { flex: none; white-space: nowrap; }
-  .vnext-shell .kline-toolbar > .kline-range, .vnext-shell .kline-toolbar > .formula-picker:not(:has(p)) { flex-wrap: nowrap; overflow-x: auto; }
-  .vnext-shell .kline-toolbar > .kline-range > *, .vnext-shell .kline-toolbar > .formula-picker:not(:has(p)) > * { flex: none; white-space: nowrap; }
+  .vnext-shell .formula-gloss { display: none; }
   .vnext-shell .stock-head { flex-basis: 100%; }
   .vnext-shell .stock-find, .vnext-shell .stock-find .atlas-field { width: 100%; max-width: 100%; }
   .vnext-shell .stock-find .market-controls { flex-wrap: nowrap; }
@@ -91,7 +87,3 @@
 .vnext-shell .formula-said { margin: 0; padding-left: var(--vnx-space-4); font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
 .vnext-shell .formula-about { font-size: var(--vnx-text-small); color: var(--vnx-text); }
 .vnext-shell .formula-outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: var(--vnx-space-5); }
-
-@media (pointer: coarse) {
-  .vnext-shell .kline-title button { min-height: 44px; }
-}

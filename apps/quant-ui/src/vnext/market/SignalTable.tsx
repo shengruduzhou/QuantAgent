@@ -45,7 +45,8 @@ export function SignalTable({ results }: { results: FormulaResult[] }): JSX.Elem
               { header: t("方向"), cell: (row) => row.sides.map((one) => <span key={one} className="signal-side" data-side={one}>{SIDES[one]}</span>), short: true },
               { header: t("信号"), cell: (row) => row.words.map(glossed).join(" · ") },
               { header: t("出自指标"), cell: (row) => glossed(row.formula) },
-              { header: t("当天收盘（前复权）"), cell: (row) => formatNumber(row.close), numeric: true },
+              { header: t("收盘（前复权）"), numeric: true, cell: (row) => row.days === 1 ? formatNumber(row.close)
+                : <span className="signal-closes"><span>{t("首日收盘 {0}", formatNumber(row.close))}</span><span>{t("末日收盘 {0}", formatNumber(row.lastClose))}</span></span> },
             ]}
           />
         ) : <p>{all.length ? t("没有符合条件的信号。") : t("打开的指标在这只股票上没有给出过信号。")}</p>}

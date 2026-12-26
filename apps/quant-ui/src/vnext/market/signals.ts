@@ -10,8 +10,9 @@ export interface SignalRow {
   days: number;
   words: string[];
   sides: Side[];
-  /** The close of the last day. */
+  /** The close of the first day, when the signal appeared, and of the last. */
   close: number | null;
+  lastClose: number | null;
 }
 
 /**
@@ -40,7 +41,7 @@ export function signalRows(results: FormulaResult[]): SignalRow[] {
         const [first, last] = [run[0].at, run[run.length - 1].at];
         const key = `${first}|${last}`;
         const row = together.get(key)
-          ?? { formula: name, first: dates[first], last: dates[last], days: last - first + 1, words: [], sides: [], close: run[run.length - 1].close };
+          ?? { formula: name, first: dates[first], last: dates[last], days: last - first + 1, words: [], sides: [], close: run[0].close, lastClose: run[run.length - 1].close };
         row.words.push(word);
         for (const { side } of run) if (!row.sides.includes(side)) row.sides.push(side);
         together.set(key, row);

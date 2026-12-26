@@ -9,7 +9,7 @@ import { useApi } from "../../hooks/useApi";
 import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, formatPercent } from "../../utils/format";
 import { ActionableState, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { FormulaCautions, FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
-import { MarketCandlestickChart } from "./MarketCandlestickChart";
+import { MarketCandlestickChart, type ExDate } from "./MarketCandlestickChart";
 import { SignalTable } from "./SignalTable";
 import { StockSearch } from "./StockSearch";
 import { buildMarketAnalytics } from "./marketAnalytics";
@@ -35,6 +35,7 @@ interface StockOverview {
   factorsThrough?: string | null;
   /** What has to be said of those prices. */
   priceNotes?: string[];
+  exDates?: ExDate[];
   /** Null or absent for a stock with a bar on the market's last day. */
   trading?: { state: "delisted" | "halted"; lastDay: string; since: string | null; marketDay: string } | null;
 }
@@ -92,7 +93,7 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
   const held = local.data?.data?.factorsThrough === undefined ? null : local.data.data;
   const answered = query.data?.data;
   const stock = useMemo(() => (answered && held ? { ...answered, bars: held.bars, adjustment: held.adjustment, factorsThrough: held.factorsThrough,
-    priceNotes: held.priceNotes, barsThrough: held.barsThrough } : answered), [answered, held]);
+    priceNotes: held.priceNotes, barsThrough: held.barsThrough, exDates: held.exDates } : answered), [answered, held]);
   const formulas = useFormulas(symbol, held !== null);
   const history = useMemo(() => buildMarketAnalytics(stock?.bars ?? []), [stock?.bars]);
   const nowhere = local.data?.issues?.find(({ code }) => code === "unknown_symbol")?.message; // no key would help
@@ -125,11 +126,11 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
           {stock.priceNotes?.length ? <ul className="formula-said" aria-label={t("价格说明")}>{stock.priceNotes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
           {stock.bars.length ? (
             <>
-              <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} tools={<FormulaPicker {...formulas} held={held !== null} />} />
+              <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} tools={<FormulaPicker {...formulas} held={held !== null} />}
+                exDates={stock.exDates} through={stock.factorsThrough} basis={ADJUSTMENT[stock.adjustment]} />
               <FormulaCautions files={formulas.files} />
             </>
           ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
-          <p className="formula-hint"><span>{stock.factorsThrough ? t("本机保存的历史，前复权，复权因子读到 {0}", stock.factorsThrough) : ADJUSTMENT[stock.adjustment]}</span></p>
           <p className="formula-hint">{t("一只股票的日线和行情，只供研究。回测成交用的是另一套价格，不叠加在这张图上。")}</p>
         </div>
       </section>

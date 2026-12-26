@@ -1,38 +1,37 @@
-/** Where the panes of the stock chart stand, in pixels, so that the whole of it fits the window. */
+/** Where the panes of the stock chart stand, in pixels. The chart grows with its panes and the page scrolls. */
 
-/** The least height of the chart. */
-const LEAST = 480;
-/** The least height of a pane under the candles, title line and all. */
-const PANE = 70;
-/** More than these do not fit under the candles. */
+/** The least height of the price plot, of the volume plot and of a formula's plot; a phone takes the second of each. */
+const LEAST = { main: [300, 220], volume: [80, 80], formula: [130, 110] } as const;
+/** More formulas than this and the volume do not stand under the candles. */
 export const MOST_PANES = 3;
 const DATES = 22;
 const SLIDER = 26;
-const GAP = 4;
+const GAP = 6;
 
 export interface Pane {
-  /** The top of the title line, which holds the values of the pointed day. */
+  /** The top and height of the title, which holds the values of the pointed day, above the plot. */
   title: number;
+  head: number;
   /** The top and height of the plot under it. */
   top: number;
   height: number;
 }
 
 /**
- * The candles take at least half; the panes under them share the rest, each at least 70 px. `room` is what the window has
- * for the chart; `head` and `row` are the heights of the title lines of the candles and of a pane.
+ * The price plot takes what the window has left once the volume under it is whole (`room`: what the window has for the
+ * chart when the page opens), and at least its own minimum; every formula's pane stands below at its own height.
+ * `head`, `volume` and `formulas` are the heights of the titles; `volume` null: no volume pane.
  */
-export function chartLayout(room: number, panes: number, head: number, row: number): { height: number; main: Pane; panes: Pane[] } {
-  const least = Math.max(PANE, row + 48);
-  const height = Math.max(LEAST, Math.floor(room), 2 * (panes * least + DATES + SLIDER));
-  const each = panes ? Math.max(least, Math.min(Math.floor((height * 0.48 - DATES - SLIDER) / panes), Math.floor(height * 0.22))) : 0;
-  const main = height - DATES - SLIDER - panes * each;
-  return {
-    height,
-    main: { title: 0, top: head, height: main - head },
-    panes: Array.from({ length: panes }, (_, index) => {
-      const title = main + DATES + index * each;
-      return { title, top: title + row, height: each - row - GAP };
-    }),
+export function chartLayout(room: number, head: number, volume: number | null, formulas: number[], compact: boolean): { height: number; main: Pane; panes: Pane[] } {
+  const size = compact ? 1 : 0;
+  const below = volume !== null ? volume + LEAST.volume[size] + GAP : formulas.length ? 0 : SLIDER;
+  const main = Math.max(LEAST.main[size], Math.floor(room) - head - DATES - below);
+  let next = head + main + DATES;
+  const pane = (title: number, height: number): Pane => {
+    const placed = { title: next, head: title, top: next + title, height };
+    next += title + height + GAP;
+    return placed;
   };
+  const panes = [...(volume === null ? [] : [pane(volume, LEAST.volume[size])]), ...formulas.map((title) => pane(title, LEAST.formula[size]))];
+  return { height: next + SLIDER, main: { title: 0, head, top: head, height: main }, panes };
 }
