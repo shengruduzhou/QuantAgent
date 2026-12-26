@@ -81,6 +81,16 @@ def test_rows_made_public_later_change_nothing(made, tmp_path):
     assert all(np.array_equal(x, after.values[name], equal_nan=True) for name, x in before.values.items()) and np.array_equal(before.universe, after.universe)
 
 
+def test_no_row_from_after_the_evening_reaches_the_builder(made, monkeypatch):
+    given = []
+    monkeypatch.setattr(F, "build", lambda *a: given.append(a) or made[1])
+    _until(made[0], DAYS[25])
+    (panel, shares, membership, listed, calendar, flows), evening = given[0], DAYS[25] + F.DECISION
+    assert panel["trade_date"].max() == DAYS[25] == calendar.max() and listed.max() <= evening and len(listed) == 5
+    assert all(len(x) and x["available_at"].max() <= evening for name, x in {**flows, "shares": shares, "membership": membership}.items() if name not in ("unusual", "institutions", "holders"))
+    assert set(flows) == {"margin", "block_trades", "unusual", "institutions", "holders", "intraday"} and len(flows["unusual"]) == 0
+
+
 def _tables(folder):
     at = pd.DatetimeIndex([DAYS[10], DAYS[20] + pd.Timedelta(hours=21), DAYS[20] + pd.Timedelta(hours=23), pd.Timestamp("2025-09-01")])
     pd.DataFrame({"symbol": NAMES[:4], "report_period": DAYS[0], "ann_date": DAYS[9], "available_at": at, "holders": 5, "ratio_to_previous": 1.0, "same_number_quarters_ago": pd.NA,
@@ -166,5 +176,8 @@ def test_the_library_is_ranked_from_the_values_of_the_builders(tmp_path):
     middle = rows.sort_values("b").index[20]                                                         # missing and in the middle both are 0 in the store
     lost = rows.assign(a=rows["a"].fillna(rows["a"].median()))
     assert "a" in again(lost)[1]["another rank"] and "b" in again(rows.assign(b=rows["b"].where(rows.index != middle)))[1]["another rank"]
+    pd.read_parquet(two).assign(c=np.nan).to_parquet(two)                                             # nobody has a value: 0 for all, and also for the only one who has
+    stored = library_ranks({one: ["a", "b"], two: ["c"]}, symbols, DAYS[5:6], universe[:, None])
+    assert again(rows.assign(c=np.nan))[1]["another rank"] == [] and again(rows.assign(c=np.where(np.arange(40) == 4, 1.0, np.nan)))[1]["another rank"] == ["c"]
     with pytest.raises(ValueError, match="no row on"):
         files.library_on(DAYS[6], {one: ["a", "b"], two: ["c"]}, tmp_path / "values.parquet", stored, symbols, universe)

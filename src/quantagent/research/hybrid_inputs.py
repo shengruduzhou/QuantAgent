@@ -138,6 +138,10 @@ def definitions() -> pd.DataFrame:
     rows += [(MARKET, f"{name}_tercile", f"市场状态 {name}：近 {STATE_DAYS} 日平均在过去 {STATE_HISTORY} 日的三分位",
               f"x = mean({name}, {STATE_DAYS}); p = (rank of today's x among its last {STATE_HISTORY} values, today included, ties averaged, - 0.5) / {STATE_HISTORY}; -1 if p < 1/3, 1 if p > 2/3, else 0",
               "never; too short a history is an error", NONE) for name in sorted(STATES)]
+    rows += [("前馈网络", "normalised_layers", "批标准化的三个隐层", "no constant before the batch normalisation, which subtracts it again in fitting and in scoring; each has its scale and shift, and the output layer its constant",
+              "a missing input is 0, the middle, and has its flag beside it", NONE),
+             ("GRU", "bars", "近 60 个交易日的收、开、高、低、均价与成交量", "adjusted, over that of the signal day; less the median, over 1.4826 median absolute deviations of the training window, cut at 3",
+              "a halted day has the last price and volume 0; before the listing, or without a bar that nobody explains: 0 after the scaling, the middle", NONE)]
     return pd.DataFrame(rows, columns=["group", "column", "name_zh", "formula", "missing_when", "compared_with"])
 
 

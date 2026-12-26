@@ -256,8 +256,10 @@ def test_the_work_is_done_once_and_only_the_doubtful_item_a_second_time(whole):
 
 def test_the_study_applies_the_rules_to_the_results_itself(whole):
     said, asked, _, _, items, read = whole
+    own = next(one for one in said["grid"] if one["settings"] == json.loads(json.dumps(trial.choose(said["grid"]))))
     got = read()
     assert got.problems == () and got.small == trial.settings_of(trial.choose(said["grid"])) == asked[0][1] and got.small_blocks == nets.SMALL_BLOCKS and got.noise["holds"] is True
+    assert got.cost == trial.hours({"seconds": max(own["seconds"]), "rows": own["rows"]}, said["time of the GRU"], {2019: 1000, 2020: 2000})
     slow = read(**{"time of the GRU": {"seconds": 40 * 3600, "rows": 4000}})
     assert slow.small_blocks == (1, 3, 5, 7, 9) and slow.problems == ()                              # 40 hours: half as many members
     assert "still takes more than 24" in read(**{"time of the GRU": {"seconds": 80 * 3600, "rows": 4000}}).problems[0]
@@ -277,4 +279,6 @@ def test_the_study_applies_the_rules_to_the_results_itself(whole):
 
 def test_noise_can_be_asked_of_one_item_alone(made):
     w = made[2]
-    assert trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY, ("ridge",)) == {"ridge": trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY)["ridge"]}
+    every = trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY)
+    for item in ("ridge", "blend"):
+        assert trial.noise_run(w, 1018, SMALL, (1,), (2,), TINY, (item,)) == {item: every[item]}

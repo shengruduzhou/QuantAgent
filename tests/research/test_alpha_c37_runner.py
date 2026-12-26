@@ -1,0 +1,510 @@
+"""Runner of the hybrid model: what must be there before it starts, what stops it, and its own steps on a small made-up market.
+
+The order of the ledger, the seals and the corrections are the code of the earlier rounds; see ``test_alpha_c33_runner`` and ``test_alpha_c34_runner``.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("lightgbm")
+
+from quantagent.research import alpha_steps as steps  # noqa: E402
+from quantagent.research import hybrid_inputs as inputs  # noqa: E402
+from quantagent.research import hybrid_model as model  # noqa: E402
+from quantagent.research import hybrid_nets as nets  # noqa: E402
+from quantagent.research.trial_ledger import FAMILY_ALPHA_DISCOVERY, TrialLedger, TrialRecord  # noqa: E402
+from tests.research import hybrid_world as world  # noqa: E402
+from tests.research.fund_c33_bench import TEXT  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import alpha_c37 as runner  # noqa: E402
+
+first, earlier, third = runner.first, runner.earlier, runner.third
+DAYS, SEED = pd.bdate_range("2019-01-09", "2025-08-29"), 3
+PHASES, YEARS = first.PHASES, runner.TEST_YEARS
+
+
+class Bench:
+    """A finished first round of stand-ins, a calibration, and children that write what the steps would."""
+
+    def __init__(self, tmp_path, monkeypatch, capfd):
+        self.tmp, self.out, self.first, self.path, self.capfd = tmp_path, tmp_path / "out", tmp_path / "first", tmp_path / "ledger.jsonl", capfd
+        self.real, self.extra, self.fails, self.calls, self.unlike, self.problems, self.other_price, self.lines = False, 20.0, "", [], [], [], 0, ""
+        for module, name, value in ((first, "LEDGER", self.path), (first, "CHECKS", {}), (runner, "DOC", tmp_path / "text.md"), (earlier, "FIRST", self.first), (runner, "PINS", tmp_path / "pins_of_the_study.json"),
+                                    (earlier, "STORE", tmp_path / "store.json"), (runner, "CALIBRATION", tmp_path / "calibration.json"), (runner, "features", lambda proofs=True: {"company items": tmp_path / "items"}),
+                                    (runner, "learned_by", lambda: dict.fromkeys(runner.LEARNED_BY, "1")), (runner.second, "valued", lambda store, phase: DAYS), (runner.guard, "sealed", self.child),
+                                    (first, "current_git_hash", lambda: "abc"), (third, "still_running", lambda out: [])):
+            monkeypatch.setattr(module, name, value)
+        self.not_final = runner.Study.not_final
+        monkeypatch.setattr(runner.Study, "not_final", lambda study: self.unlike)
+        monkeypatch.setattr(runner.calibration, "read", lambda said, items: SimpleNamespace(problems=self.problems))
+        monkeypatch.setattr(first.Study, "inputs", lambda study: {"labels": tmp_path / "labels", "quarantine": tmp_path / "windows"})
+        for name in ("items", "labels", "windows"):
+            (tmp_path / name).write_text(name)
+        first.keep_json(tmp_path / "calibration.json", {"inputs": {"company items": first.hash_file(tmp_path / "items"), "gone since": "7"}, "code": dict.fromkeys(runner.LEARNED_BY, "1")})
+        run = first.subprocess.run
+        monkeypatch.setattr(first.subprocess, "run", lambda c, **k: SimpleNamespace(stdout="") if c[:2] == ["git", "status"] else run(c, **k))
+        monkeypatch.delenv("QUANTAGENT_HOME", raising=False)
+
+    def first_round(self, verdict="EFFECTIVE", real=False, books=True):
+        self.real, folder = real, self.first / "sealed/attempt1"
+        self.family = FAMILY_ALPHA_DISCOVERY + ("" if real else "_rehearsal")
+        for year in YEARS:
+            first.keep_json(self.first / f"sealed/found/{year}.json", {"main": {"accepted": [{"text": "rank(ts_mean(ret1, 5))"}]}})
+            first.keep(self.first / f"sealed/scores/{year}.npz", lambda p: np.savez(p, main=np.ones((4, 3)), ridge=np.zeros((4, 3))))
+        first.keep(self.first / "store/close.npy", lambda p: p.write_text("prices"))
+        first.keep_json(earlier.STORE, {"close.npy": first.hash_file(self.first / "store/close.npy")})
+        ledger = TrialLedger(self.path)
+        ledger.record_trials([TrialRecord("other", "x", "c", "g", "h", {}, {}, "not_used", trials=1)])
+        ledger.begin_run(self.family, run_id=first.RUN_ID, command="c", git_hash="g", config_hash="h", window={}, planned_trials=5)
+        if books:
+            first.keep(self.first / "sealed/lists/main_0.parquet", lambda p: pd.DataFrame({"symbol": ["a"]}).to_parquet(p))
+            for name in earlier.REUSED:
+                first.keep(folder / name / "nav.parquet", lambda p, n=name: self.nav(*first.BOOKS[n], 10).to_parquet(p))
+            self.entry(first.RUN_ID, "books", {"folder": str(folder), "lists": {"main_0": first.hash_file(self.first / "sealed/lists/main_0.parquet")}}, "started")
+            self.entry(first.RUN_ID, "verdict", {"folder": str(folder), "net values": {n: first.hash_file(folder / n / "nav.parquet") for n in earlier.REUSED}}, verdict)
+        else:
+            self.entry(first.RUN_ID, "verdict", {"why": "no list"}, "BLOCKED")
+        return self.write("草案")
+
+    def entry(self, run, kind, metrics, said):
+        TrialLedger(self.path).record_trials([TrialRecord(self.family, f"{run}:{kind}#1", "c", "g", "h", {}, metrics, said, trials=0)])
+        self.before = len(TrialLedger(self.path).read())
+
+    def ended(self, skip=()):
+        for run in (r for name, r in runner.BEFORE_THIS.items() if name not in skip):
+            self.entry(run, "verdict", {}, "BLOCKED")
+        return self
+
+    def write(self, status="REGISTERED", rule="as it is"):
+        rows = {"first round": runner.PINS, "calibration": runner.CALIBRATION, "company items": self.tmp / "items", "labels": self.tmp / "labels", "quarantine": self.tmp / "windows"}
+        last = TrialLedger(self.path).read()[0]["record_hash"]
+        text = TEXT.format(status=status, rules="".join(f"\n## {n}. rule {n}\n\n{rule}\n" for n in range(1, 11)), ledger=self.path, entries=1, last=last, fixes="",
+                           inputs="\n".join(f"| {name} | {first.hash_file(p) if p.exists() else '0' * 64} |" for name, p in rows.items()))
+        runner.DOC.write_text(text.replace("## 12.", f"{self.lines}\n\n## 12."))
+        return self
+
+    def nav(self, who, phase, bps, extra):
+        extra = 10 if who == "first" else extra - 6 * (who == "no_company")
+        market, own = np.random.default_rng(1).normal(0.0004, 0.01, len(DAYS)), np.random.default_rng(phase + int(extra))
+        gain = 0 if who == "everyone" else extra / 25_200 + own.normal(0, 0.003, len(DAYS)) - (bps - 8) * 1e-5
+        return pd.DataFrame({"nav": (1e9 if who == "everyone" else 3e7) * np.exp(np.cumsum(market + gain))}, DAYS)
+
+    def child(self, command, folder):
+        what, name = command[2], command[4]
+        self.calls.append(name)
+        assert Path(command[1]).name == "alpha_c37.py" and command[command.index("--calibration") + 1] == str(self.tmp / "calibration.json")
+        kinds = [r["trial_id"].split("#")[0].split(":", 1)[1] for r in TrialLedger(self.path).read()[self.before:]]
+        assert kinds[:2] == ["hybrid:rules", "hybrid:start"] and "hybrid:verdict" not in kinds and (what == "book") == ("hybrid:books" in kinds)
+        folder.mkdir(parents=True)
+        if name == self.fails:
+            (folder / "log.txt").write_text("Traceback (most recent call last):\nValueError: control 6: main_0 earned 23.47%\n")
+            return 1
+        study = self.study()
+        if name == "lists":
+            for one in {f"{who}_{phase}" for who, phase, _ in study.wanted.values()}:
+                first.keep(self.out / f"sealed/lists/{one}.parquet", lambda p, n=one: pd.DataFrame({"symbol": [n]}).to_parquet(p))
+            first.keep_json(self.out / "sealed/lists/shapes.json", {"main_0": {"industry": 0.2, "name": 0.004, "names": 250, "capacity": 1e8}})
+        if what == "book":
+            nav = self.nav(*study.wanted[name], extra=self.extra)
+            nav.iloc[700] += self.other_price * (name == "first_0_8")
+            nav.to_parquet(folder / "nav.parquet")
+            first.keep_json(folder / "result.json", {"turnover": 0.1})
+        return 0
+
+    def study(self, **more):
+        given = {"rehearsal": None if self.real else SEED, "ledger": None if self.real else self.path, "out": self.out, "first": self.first, "device": "cuda", "made_from": None, "command": "step", "because": None,
+                 "name": None, "calibration": self.tmp / "calibration.json"}
+        return runner.Study(SimpleNamespace(**{**given, **more}))
+
+    def __call__(self, *command):
+        mode = [] if self.real else ["--rehearsal", str(SEED), "--ledger", str(self.path)]
+        runner.main([*command, "--out", str(self.out), "--first", str(self.first), "--calibration", str(self.tmp / "calibration.json"), *mode])
+
+    def refused(self, *command):
+        with pytest.raises(runner.guard.Refused):
+            self(*command)
+        return self.capfd.readouterr().out
+
+    def new(self):
+        return TrialLedger(self.path).read()[self.before:]
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch, capfd):
+    return Bench(tmp_path, monkeypatch, capfd)
+
+
+STEPS = ["store", "inputs", "known_20160831", "known_20190426", "known_20211029", "known_20240430", *(f"gru_{y}" for y in YEARS), *(f"year_{y}" for y in YEARS), "again_2019", "lists"]
+
+
+@pytest.mark.parametrize("verdict", ["GOAL REACHED IN DEVELOPMENT", "EFFECTIVE", "CANNOT TELL", "CLOSED (this configuration)"])
+def test_the_same_study_runs_after_every_verdict(bench, verdict):
+    bench.first_round(verdict, real=True).ended()("pin")
+    bench.write()("run")
+    assert bench.calls[:len(STEPS)] == STEPS and sorted(bench.calls[len(STEPS):]) == sorted([*runner.TRIALS, "first_0_8"])
+    assert set(runner.TRIALS) == {"main_0_8", "main_0_15", *(f"main_{p}_8" for p in (1, 2, 3, 4)), *(f"no_{g}_0_8" for g in ("company", "published", "flows", "own", "nets"))}
+    assert [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.new()] == [("rules", 0), ("start", 11), ("books", 0), ("verdict", 0)]
+    said = bench.new()[-1]["metrics"]
+    # 306 trials that every ledger of this family begins with, five of the first round, eleven of this one
+    assert said["trials"] == TrialLedger(bench.path).family_count(bench.family) and abs(said["net excess a year, pp"]["estimate"] - 20) < 6 and len(said["gates"]) == 14
+    assert said["earlier verdicts"] == {"ALPHA_C33": verdict, "ALPHA_C34": "BLOCKED", "ALPHA_C35 问题一": "BLOCKED", "ALPHA_C35 问题二": "BLOCKED"}
+
+    def gap(who, extra):
+        return np.log(bench.nav("main", 0, 8, 20.0) / bench.nav(who, 0, 8, extra)).diff().mean().item() * 25_200
+
+    assert said["less the main model of the first round, pp (decides nothing)"]["estimate"] == pytest.approx(gap("main", 10), abs=0.1)
+    parts = said["contribution of a group: main less the model without it, pp (decides nothing; they do not add up)"]
+    assert set(parts) == {"no_company", "no_published", "no_flows", "no_own", "no_nets"} and parts["no_company"]["estimate"] == pytest.approx(gap("no_company", 20.0), abs=0.1) and parts["no_own"]["estimate"] == 0
+    assert set(said["net values"]) == {*runner.TRIALS, "first_0_8"} and any(f"N = {said['trials'] + 77}" in name or f"N = {said['trials']}" in name for name in said["described"])
+    assert "no second run" in bench.refused("run")
+
+
+def test_a_first_round_without_books(bench):
+    """Then this round prices the benchmark too, and there is no list of the first round to price again."""
+    bench.first_round(real=True, books=False).ended()("pin")
+    bench.write()("run")
+    everyone = {name for name, book in first.BOOKS.items() if book[0] == "everyone"}
+    assert set(bench.calls[len(STEPS):]) == set(runner.TRIALS) | everyone and len(everyone) == 6
+    said = bench.new()[-1]["metrics"]
+    assert not any("less the main model" in name for name in said) and abs(said["net excess a year, pp"]["estimate"] - 20) < 6
+    pins, study = first.read_json(runner.PINS), bench.study()
+    assert pins["folder"] is None and "sealed/found/2019.json" in pins["files"] and study.texts(2020) == ["rank(ts_mean(ret1, 5))"]
+    (bench.first / "sealed/found/2021.json").unlink()                                    # not every year has formulas: then none has
+    runner.PINS.unlink()
+    bench("pin")
+    assert set(first.read_json(runner.PINS)["files"]) == {"store/close.npy"} and bench.study().texts(2020) == [] and bench.study().of_that_year("scores", 2020) is None
+
+
+def test_the_rounds_before_come_first(bench):
+    bench.first_round(real=True)("pin")
+    assert "['ALPHA_C34', 'ALPHA_C35 问题一', 'ALPHA_C35 问题二']" in bench.write().refused("run")
+    bench.ended(skip=("ALPHA_C35 问题二",))
+    bench.lines = "ALPHA_C35 问题二 没有裁决："
+    assert "['ALPHA_C35 问题二']" in bench.write().refused("run")
+    bench.lines += "按它的 §5 不运行"
+    bench.write()("run")
+    assert bench.new()[-1]["metrics"]["earlier verdicts"]["ALPHA_C35 问题二"] == "none: see section 11"
+
+
+def test_nothing_runs_without_a_verdict_pins_or_the_registration(bench, monkeypatch):
+    bench.first_round(real=True).ended()
+    assert "not pinned" in bench.write().refused("run")
+    bench("pin")
+    assert "not REGISTERED" in bench.write("草案").refused("run")
+    bench.write()
+    bench.unlike = ["section 5 is not that of the final commit"]
+    assert "section 5" in bench.refused("run")
+    bench.unlike = []
+    bench.problems = ["control 2: a learner finds something in pure noise"]
+    assert "pure noise" in bench.refused("run")
+    bench.problems = []
+    monkeypatch.setattr(runner.shutil, "disk_usage", lambda path: SimpleNamespace(free=19.9e9))
+    assert "19.9 GB" in bench.refused("run")
+    monkeypatch.undo()
+    assert bench.calls == [] and bench.new() == []
+
+
+def test_the_calibration_is_about_these_files_and_this_code(bench, monkeypatch):
+    bench.first_round(real=True).ended()("pin")
+    (bench.tmp / "items").write_text("corrected")
+    assert "another file: company items" in bench.write().refused("run")
+    (bench.tmp / "items").write_text("items")
+    monkeypatch.setattr(runner, "learned_by", lambda: {**dict.fromkeys(runner.LEARNED_BY, "1"), runner.LEARNED_BY[1]: "2"})
+    assert "another src/quantagent/research/hybrid_model.py" in bench.write().refused("run")
+    bench.lines = "`src/quantagent/research/hybrid_model.py`：只改了说明文字"
+    bench.write()("run")
+
+
+def test_another_folder_device_or_calibration_is_refused(bench):
+    bench.first_round(real=True).ended()("pin")
+    bench.write()
+    for wrong in ({"device": "cpu"}, {"first": bench.tmp / "elsewhere"}, {"calibration": bench.tmp / "other.json"}):
+        with pytest.raises(runner.guard.Refused):
+            bench.study(**wrong)
+
+
+@pytest.mark.parametrize("fails", ["known_20190426", "gru_2020", "year_2021", "again_2019"])
+def test_a_control_that_does_not_hold_leaves_no_price(bench, fails):
+    bench.first_round()("pin")
+    bench.fails = fails
+    with pytest.raises(SystemExit) as stop:
+        bench("run")
+    said = bench.capfd.readouterr().out
+    assert stop.value.code == 4 and "cause: ValueError: control #: main_0 earned #" in said and not set(bench.calls) & set(runner.TRIALS)
+    assert [r["trials"] for r in bench.new()] == [0, 11]
+    bench.fails, bench.calls = "", []
+    bench("run")
+    assert bench.calls[0] == fails and len(bench.calls) == len(STEPS) - STEPS.index(fails) + 12                  # what was finished is not done again
+
+
+def test_an_evaluator_that_prices_the_first_list_otherwise_stops_the_run(bench):
+    bench.first_round(real=True).ended()("pin")
+    bench.write()
+    bench.other_price = 1e-7
+    with pytest.raises(ValueError, match="another net value on 1 of"):
+        bench("run")
+    assert [r["trials"] for r in bench.new()] == [0, 11, 0]
+
+
+def test_the_newest_round_with_a_book_is_set_beside(bench):
+    bench.first_round(real=True).ended()
+    study = bench.study()
+    excess = pd.Series(0.001, DAYS)
+    assert study.against_the_last(excess) == {}
+    log = lambda who, extra: first.result.daily_log(bench.nav(who, 0, 8, extra)["nav"], first.CASH["everyone" if who == "everyone" else "book"])  # noqa: E731
+    for name, extra in (("ALPHA_C34", 15), ("ALPHA_C35 问题二", 5)):
+        run, folder = runner.BEFORE_THIS[name], bench.tmp / name / "sealed/attempt1"
+        values = {}
+        for who in ("main", "everyone"):
+            first.keep(folder / f"{who}_0_8/nav.parquet", lambda p, w=who: bench.nav(w, 0, 8, extra).to_parquet(p))
+            values[f"{who}_0_8"] = first.hash_file(folder / f"{who}_0_8/nav.parquet")
+        bench.entry(run, "books", {"lists": {}}, "started")
+        bench.entry(run, "verdict", {"folder": str(folder), "net values": values}, "CANNOT TELL")
+        (key, found), = study.against_the_last(excess).items()
+        assert name in key and found["estimate"] == pytest.approx(((excess - (log("main", extra) - log("everyone", 0))).mean()) * 25_200, abs=1e-6)
+        assert ("periods" in found) == (name == "ALPHA_C35 问题二")
+    (folder / "main_0_8/nav.parquet").write_bytes(b"x")
+    with pytest.raises(runner.guard.Refused):
+        study.against_the_last(excess)
+
+
+def test_a_rehearsal_shows_no_mean_return(bench):
+    bench.first_round()("pin")
+    bench("run")
+    assert abs(bench.new()[-1]["metrics"]["net excess a year, pp"]["estimate"]) < 5                              # of 20
+
+
+# -- the text ------------------------------------------------------------------------------------------------------
+
+def test_the_text_is_that_of_the_commit_before_the_verdict(bench, monkeypatch):
+    study = SimpleNamespace(of_the_first=lambda kind: {"recorded_at": "2026-12-27T08:00:00+09:00"})
+    monkeypatch.setattr(runner, "DOC", runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md")
+    assert bench.not_final(study) == []
+    real, changed = runner.DOC.read_text(), runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
+    for old, section in (("权重不拟合", 5), ("每 5 个交易日选 250 只等权", 6), ("各留第", None), ("|t| ≤ 2.5", 9)):
+        if section:
+            assert old in real
+            monkeypatch.setattr(Path, "read_text", lambda self, *a, _read=Path.read_text, _old=old, **k: _read(self, *a, **k).replace(_old, "其他", 1) if self == changed else _read(self, *a, **k))
+            assert bench.not_final(study) == [f"section {section} is not that of the final commit"]
+            monkeypatch.undo()
+            monkeypatch.setattr(runner, "DOC", changed)
+    late = SimpleNamespace(of_the_first=lambda kind: {"recorded_at": "2026-12-27T07:00:00+09:00"})
+    assert "not older than" in bench.not_final(late)[0]
+    monkeypatch.setattr(runner, "FINAL", "a" * 40)
+    assert "not part of this history" in bench.not_final(study)[0]
+    assert re.fullmatch("[0-9a-f]{40}", "c54f9a601932a5225c6a59903b8269e955458da1")
+
+
+def test_the_real_draft_can_be_registered(bench, monkeypatch):
+    """Once the rows of section 11 are filled in, nothing else in the text keeps the program from running."""
+    bench.first_round(real=True).ended()("pin")
+    text = (runner.REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md").read_text()
+    ledger = str(runner.first.LEDGER)
+    assert text.count("| path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |") == 1 and text.count("状态：**草案，未登记**") == 1
+    rows = "\n".join(f"| {name} | {digest} |" for name, digest in bench.study().made_from["inputs"].items())
+    text = text.replace("状态：**草案，未登记**", "**状态：REGISTERED**").replace("| 输入 | sha256 |\n|---|---|", f"| 输入 | sha256 |\n|---|---|\n{rows}", 1)
+    text = text.replace("| path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |",
+                        f"| path | {ledger} |\n| entries | 1 |\n| last hash | {TrialLedger(bench.path).read()[0]['record_hash']} |")
+    runner.DOC.write_text(text)
+    assert bench.study().problems() == []
+    runner.DOC.write_text(text.replace("## 12.", "| a source | its title |\n\n## 12.", 1))
+    assert "names a source" in bench.study().problems()[0]
+
+
+# -- what takes part ---------------------------------------------------------------------------------------------
+
+def test_what_takes_part_is_said_with_a_reason(tmp_path, monkeypatch, capfd):
+    monkeypatch.setattr(runner, "TAKES_PART", tmp_path / "part.json")
+    good = {"items": {name: {"on": name in inputs.HOLDERS, "why": "gate"} for name in inputs.GATED}, "files": {"holders": "u0/h.parquet"}, "proofs": {"library": "a", "published": "b"}}
+
+    def ask(**more):
+        runner.TAKES_PART.write_text(json.dumps({**good, **more}))
+        return runner.takes_part()
+
+    assert ask() == good and runner.switches() == {name: name in inputs.HOLDERS for name in inputs.GATED}
+    items = good["items"]
+    for wrong in ({"items": {**items, "inquiry": {"on": False, "why": " "}}}, {"items": {**items, "inquiry": {"on": 0, "why": "x"}}}, {"items": {**items, "new": {"on": True, "why": "x"}}},
+                  {"items": {name: one for name, one in items.items() if name != "inquiry"}}, {"files": {}}, {"files": {"holders": "h", "news": "n"}}, {"proofs": {"library": "a"}},
+                  {"items": {**items, "inquiry": {"on": True, "why": "x"}}}):
+        with pytest.raises(runner.guard.Refused):
+            ask(**wrong)
+
+
+# -- its own steps ---------------------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def small(tmp_path_factory):
+    """The steps of the test year 2019 as the study runs them, on the processor, with small nets."""
+    folder = tmp_path_factory.mktemp("steps")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inputs, "STATE_HISTORY", 200)
+        made = world.study(folder / "first/store")
+        days = {str(made.sessions[made.windows[2019].test[0] + n].date()).replace("-", ""): 2019 for n in (-170, 60)}
+        for name in ("y60", "exit60"):
+            (folder / "out/store").mkdir(parents=True, exist_ok=True)
+            shutil.move(made.folder / f"{name}.npy", folder / f"out/store/{name}.npy")
+        store, whole = model.Plain(made.folder, folder / "out/store"), world.sources(made)
+        texts = ["rank(ts_mean(ret1, 5))"]
+        before = steps.scores(steps.Training(steps.Store(made.folder), 2019, "cpu"), {"main": texts})
+        first.keep_json(folder / "first/sealed/found/2019.json", {"main": {"accepted": [{"text": t} for t in texts]}})
+        first.keep(folder / "first/sealed/scores/2019.npz", lambda p: np.savez(p, **before))
+        pinned = {f"sealed/{name}": first.hash_file(folder / f"first/sealed/{name}") for name in ("found/2019.json", "scores/2019.npz")}
+        names = list(world.tables(store).values[inputs.PUBLISHED])
+
+        def values(which):
+            path = folder / f"{which}.parquet"
+            if which == "library":
+                pd.read_parquet(store.folder / "library.parquet", filters=[("trade_date", "in", [pd.Timestamp(day) for day in days])]).to_parquet(path)
+                return path
+            table = world.tables(store).values[inputs.PUBLISHED]
+            start = int(store.sessions.searchsorted(runner.TRAINING_FROM))
+            pd.concat([pd.DataFrame({"symbol": store.symbols, "trade_date": pd.Timestamp(day), **{n: table[n][:, store.sessions.get_loc(pd.Timestamp(day)) - start] for n in names}}) for day in days]).to_parquet(path)
+            return path
+
+        for module, name, value in ((runner, "KNOWN", days), (runner, "tables", lambda store, last=None: world.tables(store, last)), (runner, "sources", lambda: whole), (runner, "switches", lambda: world.ON),
+                                    (runner.files, "fields_until", lambda data, flows, calendar, day: world.fields(store, int(store.sessions.get_loc(day)))), (first, "LIBRARY", {store.folder / "library.parquet": world.LIBRARY}),
+                                    (runner.Study, "proven", lambda self, which: values(which)), (runner.Study, "problems", lambda self: []),
+                                    (model.nets.GruSettings, "__init__", lambda self, layers=1, hidden=4, rate=1e-3, batch=400, epochs=2, patience=1, cut=3.0: self.__dict__.update(
+                                        layers=layers, hidden=hidden, rate=rate, batch=batch, epochs=epochs, patience=patience, cut=cut))):
+            patch.setattr(module, name, value)
+        patch.setattr(model.gru_year, "__defaults__", (None, nets.GruSettings()))
+        patch.setattr(model.gru_twice, "__defaults__", (nets.GruSettings(),))
+        chosen = SimpleNamespace(small=nets.Settings(0.01, 1e-5, 512, 2, 3, (6, 4)), small_blocks=(1, 10), gru_blocks=(2, 10), problems=())
+        patch.setattr(runner.Study, "chosen", chosen)
+
+        def study(**more):
+            args = SimpleNamespace(rehearsal=SEED, ledger=folder / "ledger.jsonl", out=folder / "out", first=folder / "first", device="cpu", made_from=None, command="step", because=None, name=None, calibration=folder / "none.json")
+            out = runner.Study(SimpleNamespace(**{**vars(args), **more}))
+            first.keep_json(out.pins, {"folder": "sealed/attempt1", "files": pinned})
+            return out
+
+        one = study()
+        one.make_inputs()
+        for day in days:
+            one.make_known(int(day))
+        one.make_gru(2019)
+        one.make_year(2019)
+        one.make_again(2019)
+        yield study, folder / "out", days, patch
+
+
+def test_the_steps_leave_their_controls_and_scores(small):
+    study, out, days, _ = small
+    found = first.read_json(out / "sealed/found/2019.json")
+    assert set(found["control 1"]) == {"main", "ridge"} and found["control 3"] == list(days) and all(found["control 6"].values()) and set(found["fits"]) == set(model.MODELS) - {"no_nets"}
+    assert all(first.read_json(out / "sealed/gru/2019.json")["control 6"].values())
+    with np.load(out / "sealed/scores/2019.npz") as own:
+        assert set(own.files) == {*model.MODELS, *(f"main_{learner}" for learner in model.LEARNERS)}
+        cells = own["main"].size
+    assert first.read_json(out / "sealed/again/2019.json") == {"the same bits in every cell": dict.fromkeys(["gru", "main", *(f"main_{learner}" for learner in model.LEARNERS)], cells)}
+    assert set(study().made("year_2019")) == {"sealed/found/2019.json", "sealed/scores/2019.npz"} and len(study().made("inputs")) == 12
+    study().make_second(2019)                                                            # every model a second time
+    with np.load(out / "sealed/second/2019.npz") as again, np.load(out / "sealed/scores/2019.npz") as own:
+        assert all(np.array_equal(own[name], again[name]) for name in own.files) and set(again.files) - set(own.files) == {"gru"}
+
+
+def test_two_whole_fits_of_a_rehearsal_are_compared(small, monkeypatch, capfd):
+    study, out, _, _ = small
+    monkeypatch.setattr(runner, "TEST_YEARS", (2019,))
+    done = []
+    monkeypatch.setattr(runner.Study, "child", lambda self, step: done.append(step) or self.make_second(2019))
+    with pytest.raises(runner.guard.Refused):
+        study().twice()                                                                  # the rehearsal has not ended
+    first.keep_json(out / "done/lists.json", {})
+    with pytest.raises(SystemExit) as stop:
+        study().twice()
+    assert stop.value.code == 0 and done == ["second_2019"] and capfd.readouterr().out.count("0 of") == 10
+    refit = runner.Study.refit
+    monkeypatch.setattr(runner.Study, "refit", lambda self, *a: {name: x + (1e-7 if name == "no_own" else 0) for name, x in refit(self, *a).items()})
+    with pytest.raises(SystemExit) as stop:
+        study().twice()
+    assert stop.value.code == 5 and "DOES NOT REPEAT ITSELF" in capfd.readouterr().out
+
+
+def test_the_calibration_reads_no_label_and_can_be_resumed(small, monkeypatch, capfd, tmp_path):
+    """The command itself, on a folder in which every label is a file that cannot be read as one."""
+    study, out, _, _ = small
+    folder = tmp_path / "first/store"
+    folder.mkdir(parents=True)
+    for path in study().store.folder.iterdir():
+        (folder / path.name).write_text("not to be read") if path.name.startswith(("y", "exit")) else (folder / path.name).symlink_to(path)
+    calls, make = [], runner.calibration.one_setting
+    for name, value in (("GRID", tuple(nets.Settings(0.01, l1, 2048, 2, 2, (6, 4)) for l1 in (0.0, 1e-4))), ("NOISE", (1, 2, 3)), ("AGAIN", (4, 5, 6)),
+                        ("one_setting", lambda *a: calls.append(1) or make(*a))):
+        monkeypatch.setattr(runner.calibration, name, value)
+    (tmp_path / "items").write_text("x")
+    monkeypatch.setattr(runner, "features", lambda proofs=True: {"company items": tmp_path / "items"} | ({"proof, library": tmp_path / "none"} if proofs else {}))
+    monkeypatch.setattr(nets, "GRU_BLOCKS", (2,))
+    monkeypatch.setattr(nets, "SMALL_BLOCKS", (1, 10))
+    monkeypatch.setattr(nets, "HALVED", {(2,): (2,), (1, 10): (1,)})
+    monkeypatch.setattr(runner.calibration.calibrate, "__defaults__", (nets.GruSettings(),))
+    command = ["calibrate", "--out", str(tmp_path / "out"), "--first", str(tmp_path / "first"), "--device", "cpu", "--calibration", str(tmp_path / "said.json")]
+    runner.main(command)
+    said = first.read_json(tmp_path / "said.json")
+    assert calls == [1, 1] and set(said["inputs"]) == {"company items"} and set(said["code"]) == set(runner.LEARNED_BY) and len(said["drawn"]) == 10
+    shown = capfd.readouterr().out
+    assert "hours on the card" in shown and "the signal itself" in shown
+    runner.main(command)
+    assert calls == [1, 1] and first.read_json(tmp_path / "said.json") == said
+    (tmp_path / "items").write_text("y")                                                 # a corrected input: everything once more
+    runner.main(command)
+    assert calls == [1] * 4
+
+
+def test_what_was_not_known_then_stops_the_day(small, monkeypatch):
+    study, out, days, _ = small
+    day, fields = int(list(days)[1]), world.fields
+
+    def wrong_fields(store, last, without=()):
+        out = fields(store, last, without)
+        out.values["vwap"][3, -2] += 1
+        return out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world, "fields", wrong_fields)
+        with pytest.raises(ValueError, match=r"control 3: these fields .*'vwap': 1"):
+            study().make_known(day)
+    with monkeypatch.context() as patch:
+        library = runner.files.library_on
+        patch.setattr(runner.files, "library_on", lambda *a: (library(*a)[0], {"another rank": ["factor_2"], "another value, the same ranks": []}))
+        with pytest.raises(ValueError, match="these factors .*factor_2"):
+            study().make_known(day)
+    with monkeypatch.context() as patch:
+        grid = runner.files.grid_on
+        patch.setattr(runner.files, "grid_on", lambda files_, *a: -grid(files_, *a) if "published" in str(next(iter(files_))) else grid(files_, *a))
+        with pytest.raises(ValueError, match=r"these inputs .*\['turnover_20', 'beta_250'\]"):
+            study().make_known(day)
+
+
+def test_a_second_fit_tells_an_unsteady_card_from_a_leak(small, monkeypatch):
+    study, _, _, _ = small
+    refit = runner.Study.refit
+
+    def shifted(when):
+        def one(self, year, garbled, models):
+            now = refit(self, year, garbled, models)
+            return {**now, "main_small": now["main_small"] + 1e-7} if when(garbled) else now
+        return one
+
+    for when, why in ((lambda garbled: garbled is not None, "control 6: other labels .*main_small"), (lambda garbled: True, "control 4: the card does not repeat itself")):
+        monkeypatch.setattr(runner.Study, "refit", shifted(when))
+        with pytest.raises(ValueError, match=why):
+            study().make_again(2019)
+
+
+def test_the_inputs_step_stops_on_another_calibration(small, monkeypatch):
+    study, out, _, _ = small
+    monkeypatch.setattr(runner.Study, "chosen", SimpleNamespace(problems=("the calibration did not know these items: ['x']",)))
+    with pytest.raises(ValueError, match="did not know these items"):
+        study().make_inputs()

@@ -38,7 +38,7 @@ def test_the_groups_have_the_numbers_of_the_design():
 def test_the_table_of_definitions_is_that_of_the_code():
     kept = pd.read_csv(REPO / "configs/alpha_c37_own_columns.csv")
     pd.testing.assert_frame_equal(kept, inputs.definitions())
-    assert set(kept["column"]) == {*inputs.columns(world.ON), *inputs.STATE_COLUMNS} and not kept["column"].duplicated().any() and not kept.isna().any().any()
+    assert set(kept["column"]) == {*inputs.columns(world.ON), *inputs.STATE_COLUMNS, "normalised_layers", "bars"} and not kept["column"].duplicated().any() and not kept.isna().any().any()
 
 
 def test_a_window_against_its_formula_by_hand():

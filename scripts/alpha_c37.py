@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""Runner of ALPHA_C37, the hybrid model (docs/research/preregistrations/ALPHA_C37_preregistration.md).
+
+  calibrate  before the registration, on made-up labels alone (section 9): the settings of the small net, the time on the card, control 2
+  pin        after the verdict of the first round: write down which of its files this round reads, with their sha256
+  check      say what keeps the study from running
+  run        inputs, controls, scores, lists, books, verdict, in the order and with the seals of scripts/alpha_c33.py
+  twice      on a finished rehearsal only, before the registration: every fit once more, bit for bit (control 4)
+
+Control 3: "For the 158 library factors and for 乙 the values of the four days come from their builders, run on inputs that hold only rows
+known by 22:00 of that day. They are ranked here within that day's universe, must equal the stored ranks in every cell, missing cells
+included, and are what the stored models score a second time. The result files name every column, the hashes of builder, inputs and
+outputs, and the cells compared; a missing column, or a hash that is not the registered one, stops the study." It shows that nobody looks
+ahead; it does not show that the rows of the panel were never revised.
+
+Control 6: "For all seven years the features, the target, and each member's rows with the target values on them are built from the garbled
+labels and must equal the study's own bit for bit. The number of garbled labels is recorded, separately for exits after the cutoff and for
+rows cleared away, and must be above zero for both in every year. For 2019, `main` is also fitted again with all four learners in a new
+process on the garbled labels, and every learner's score on every session must have the same bits." If it has not, the true labels are fitted
+once more: other bits again mean that the card does not repeat itself (control 4), the same bits that control 6 has failed.
+
+Made-up labels: "The level is the mean daily rank correlation, over all signals of 2016-2018, between the planted signal and the finished
+target of three horizons, set by bisection on the one draw. The ten columns are drawn with seed 37; the noise of the two levels comes from
+two different streams, [37, 3] and [37, 6]. Drawn from are the real items in the registered input files, without flags, `days_since_report`
+and the evening news. If an input file changes before registration, the whole calibration is repeated with the same seeds and the reason
+recorded; if a group or item only leaves the round, nothing is drawn again."
+
+``--rehearsal SEED --ledger FILE --first DIR --calibration FILE`` runs on a finished rehearsal of the first round, as in scripts/alpha_c34.py:
+artificial labels, random lists, and before the verdict every day's return is turned round at random.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterator, Mapping
+from functools import cached_property
+from pathlib import Path
+
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")                        # before the card is first used: the same bits twice
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]      # first, whatever PYTHONPATH names
+
+import alpha_c35 as third  # noqa: E402
+
+from quantagent.data.manifest import hash_file  # noqa: E402
+from quantagent.research import alpha_result as result  # noqa: E402
+from quantagent.research import alpha_second as second  # noqa: E402
+from quantagent.research import hybrid_calibration as calibration  # noqa: E402
+from quantagent.research import hybrid_inputs as inputs  # noqa: E402
+from quantagent.research import hybrid_model as model  # noqa: E402
+from quantagent.research import hybrid_sources as files  # noqa: E402
+from quantagent.research.alpha_books import random_scores  # noqa: E402
+from quantagent.research.alpha_steps import TEST_YEARS, TRAINING_FROM  # noqa: E402
+from quantagent.research.trial_ledger import FAMILY_SLOW_FUNDAMENTALS  # noqa: E402
+
+earlier, first, instead = third.earlier, third.first, third.instead
+guard, keep, keep_json, read_json = first.guard, first.keep, first.keep_json, first.read_json
+DOC = REPO / "docs/research/preregistrations/ALPHA_C37_preregistration.md"
+#: the commit whose sections 1 to 9 count; it is older than the first round's verdict, and stands in the ledger of experiments
+FINAL = "c54f9a601932a5225c6a59903b8269e955458da1"
+PINS = REPO / "configs/alpha_c37_first_round.json"
+CALIBRATION = REPO / "configs/alpha_c37_calibration.json"
+CATALOGUE = REPO / "configs/alpha_c37_catalogue.csv"
+#: which gated items of 丁 take part and why, the files behind them, and the two proofs of control 3, by their paths under runtime/data
+TAKES_PART = REPO / "configs/alpha_c37_takes_part.json"
+LEARNED_BY = tuple(f"src/quantagent/research/{name}.py" for name in ("hybrid_nets", "hybrid_model", "hybrid_calibration", "hybrid_inputs"))
+MAIN, BEFORE, EVERYONE = model.MAIN, earlier.BEFORE, first.EVERYONE
+ABLATIONS = tuple(name for name in model.MODELS if name != MAIN)
+#: eleven trials; the first round's own list must earn to the last digit what it earned then (control 5)
+TRIALS = {name: book for name, book in first.BOOKS.items() if book[0] == MAIN} | {f"{name}_0_8": (name, 0, 8) for name in ABLATIONS}
+#: rounds that must have ended before this one, each with its name in section 11, where the reason stands if one has no verdict
+BEFORE_THIS = {"ALPHA_C34": earlier.Study.run_id, "ALPHA_C35 问题一": third.One.run_id, "ALPHA_C35 问题二": third.Two.run_id}
+KNOWN = {"20160831": 2019, "20190426": 2019, "20211029": 2021, "20240430": 2024}            # control 3: the day, and whose model scores it
+AGAIN = 2019                                     # the year that is fitted a second time, the smallest window
+GARBLED = 6
+DISK_GB = 20
+
+
+def takes_part() -> dict:
+    said = read_json(TAKES_PART)
+    if set(said) != {"items", "files", "proofs"} or set(said["proofs"]) != {"library", "published"}:
+        raise guard.Refused(f"{TAKES_PART.name} needs items, files and the two proofs")
+    if bad := [name for name in inputs.GATED if type(said["items"].get(name, {}).get("on")) is not bool or not said["items"][name].get("why", "").strip()]:
+        raise guard.Refused(f"{TAKES_PART.name} does not say of these whether they take part, and why: {bad}")
+    needed = {"holders" if name in inputs.HOLDERS else "notices" if name in inputs.NOTICES else "news" for name, one in said["items"].items() if one["on"]}
+    if set(said["items"]) != set(inputs.GATED) or set(said["files"]) != needed:
+        raise guard.Refused(f"{TAKES_PART.name} names other items or files than those that take part: {sorted(needed)}")
+    return said
+
+
+def features(proofs: bool = True) -> dict[str, Path]:
+    """Every file the inputs of the model are made from, and the proofs that their builders do not look ahead."""
+    from quantagent.factors import company_items, published_items
+
+    said = takes_part()
+    base = {name: path for name, path in first.Study.inputs(None).items() if name not in ("labels", "quarantine", "cards")}
+    company, published = first.DATA / company_items.FOLDER, first.DATA / published_items.FOLDER
+    return {**base, "company items": company / "company_events.parquet", "published items": published / "manifest.json", "catalogue": CATALOGUE, "takes part": TAKES_PART,
+            **{f"{name} of 丁": first.DATA / path for name, path in said["files"].items()}, **({f"proof, {name}": first.DATA / path for name, path in said["proofs"].items()} if proofs else {})}
+
+
+def tables(store: model.Plain, last: int | None = None) -> inputs.Tables:
+    """甲 and 乙 from the first training day to session ``last``."""
+    start = int(store.sessions.searchsorted(TRAINING_FROM))
+    return inputs.read_tables(first.DATA, inputs.catalogue(CATALOGUE), store.symbols, store.sessions[start:None if last is None else last + 1])
+
+
+def sources() -> inputs.Sources:
+    return files.sources(first.DATA, {name: first.DATA / path for name, path in takes_part()["files"].items()})
+
+
+def switches() -> dict[str, bool]:
+    return {name: takes_part()["items"][name]["on"] for name in inputs.GATED}
+
+
+def learned_by() -> dict[str, str]:
+    return {name: hash_file(REPO / name) for name in LEARNED_BY}
+
+
+class Study(earlier.Study):
+    script, run_id, models = "alpha_c37", "ALPHA_C37:hybrid", tuple(TRIALS)              # every book is a trial (section 7)
+    doc, checks = property(lambda self: DOC), property(lambda self: first.CHECKS)
+    of, left_by = third.Study.of, third.Study.left_by
+
+    def __init__(self, args: argparse.Namespace):
+        super().__init__(args)
+        if self.real and args.calibration != CALIBRATION:
+            raise guard.Refused("the study takes its settings from the registered calibration")
+        self.pins, self.calibration = PINS if self.real else self.out / "pins.json", args.calibration.resolve()
+        self.store = model.Plain(self.first / "store", self.out / "store")
+
+    # -- what the study rests on ------------------------------------------------------
+    def inputs(self) -> dict[str, Path]:
+        whole = first.Study.inputs(self)
+        return {"first round": self.pins, "calibration": self.calibration, "labels": whole["labels"], "quarantine": whole["quarantine"], **features()}
+
+    def code(self) -> dict[str, str]:
+        return {**super().code(), **{f"scripts/{name}.py": hash_file(REPO / f"scripts/{name}.py") for name in ("alpha_c35", "alpha_c37")}}
+
+    def problems(self) -> list[str]:
+        return first.Study.problems(self) + self.not_final() + self.not_calibrated() + ([why] if (why := self.not_yet()) else [])
+
+    def not_final(self) -> list[str]:
+        """In what sections 1 to 9 are not those of the commit named before the first round's verdict."""
+        def git(*command: str) -> str:
+            return subprocess.run(["git", *command], cwd=REPO, capture_output=True, text=True, check=True).stdout
+
+        if subprocess.run(["git", "merge-base", "--is-ancestor", FINAL, "HEAD"], cwd=REPO, capture_output=True).returncode:
+            return [f"the final commit {FINAL} is not part of this history"]
+        if pd.Timestamp(git("show", "-s", "--format=%cI", FINAL).strip()) >= pd.Timestamp(self.of_the_first("verdict")["recorded_at"]):
+            return [f"the final commit {FINAL} is not older than the first round's verdict"]
+        text, final = DOC.read_text(), git("show", f"{FINAL}:{DOC.relative_to(REPO)}")
+        return [f"section {n} is not that of the final commit" for n in range(1, 10) if guard.section(text, n) != guard.section(final, n)]
+
+    def not_yet(self) -> str:
+        """The first round has its verdict, and each round after it a verdict or, in section 11, a line that says why it has none."""
+        if self.of(first.RUN_ID, "verdict") is None:
+            return "the first round has no verdict"
+        text = guard.section(DOC.read_text(), 11)
+        open_ = [name for name, run in BEFORE_THIS.items() if self.of(run, "verdict") is None and not re.search(rf"^{name} 没有裁决：\S", text, re.M)]
+        return f"these rounds come first, or section 11 says why they have no verdict: {open_}" if open_ else ""
+
+    def not_calibrated(self) -> list[str]:
+        if not self.calibration.exists():
+            return ["there is no calibration"]
+        said, text = read_json(self.calibration), guard.section(DOC.read_text(), 11)
+        found = list(calibration.read(said, ()).problems)
+        found += [f"the calibration was made with another file: {name}" for name, digest in said["inputs"].items() if name in self.inputs() and name != "takes part" and digest != self.made_from["inputs"][name]]
+        now = learned_by()
+        return found + [f"the calibration was made with another {name}, and section 11 does not say why this changes no result" for name in LEARNED_BY
+                        if said["code"].get(name) != now[name] and not re.search(rf"`{re.escape(name)}`：\S", text)]
+
+    @cached_property
+    def with_books(self) -> bool:
+        """Whether the first round has a list and books. Without them this round prices the benchmark itself, and controls 1 and 5 go as far as there is something to compare with."""
+        return read_json(self.pins)["folder"] is not None
+
+    @cached_property
+    def design(self) -> second.Design:
+        entry, pinned = self.of_the_first("verdict"), read_json(self.pins) if self.pins.exists() else {}
+        if [entry["verdict"], entry["record_hash"]] != [pinned.get("verdict"), pinned.get("record_hash")]:
+            raise guard.Refused("the files of the first round are not pinned, or for another verdict of it")
+        return second.Design((5, 20), False)     # of the lists: no limit on styles
+
+    @property
+    def wanted(self) -> dict[str, tuple[str, int, int]]:
+        return TRIALS | ({"first_0_8": (BEFORE, 0, 8)} if self.with_books else {name: book for name, book in first.BOOKS.items() if book[0] == EVERYONE})
+
+    def pin(self) -> None:
+        entry = self.of_the_first("verdict")
+        if "net values" in entry["metrics"]:
+            return super().pin()
+        if self.real and (other := self.not_final()):
+            raise guard.Refused("; ".join(other))
+        left = [f"sealed/{what}/{y}.{kind}" for what, kind in (("found", "json"), ("scores", "npz")) for y in TEST_YEARS]
+        names = [*(str(p.relative_to(self.first)) for p in sorted((self.first / "store").iterdir())), *(left if all((self.first / name).exists() for name in left) else [])]
+        found = {name: hash_file(self.first / name) for name in names}
+        store = {name.removeprefix("store/"): digest for name, digest in found.items() if name.startswith("store/")}
+        if self.real and (wrong := sorted({name for name, _ in store.items() ^ read_json(earlier.STORE).items()})):
+            raise guard.Refused(f"not the store the searches of the first round read: {wrong}")
+        keep_json(self.pins, {"verdict": entry["verdict"], "record_hash": entry["record_hash"], "folder": None, "files": found})
+
+    # -- the whole ----------------------------------------------------------------------
+    def run(self) -> None:
+        if self.real and (why := self.not_yet()):                                   # before anything is written
+            raise guard.Refused(why)
+        if left := third.still_running(self.out):
+            raise guard.Refused(f"processes of an earlier start are still at work in this folder: {left}; stop their whole group first")
+        if (free := shutil.disk_usage(self.first).free / 1e9) < DISK_GB:
+            raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
+        super().run()
+
+    def steps(self) -> Iterator[str]:
+        yield from ("store", "inputs", *(f"known_{day}" for day in KNOWN), *(f"gru_{year}" for year in TEST_YEARS), *(f"year_{year}" for year in TEST_YEARS), f"again_{AGAIN}", "lists")
+
+    def command(self, what: str, name: str) -> list[str]:
+        return [*super().command(what, name), "--calibration", str(self.calibration)]
+
+    def files_of(self, step: str) -> list[Path]:
+        what, _, number = step.partition("_")
+        return {"store": [self.out / "store.json", *(self.out / "store").glob("*")], "inputs": [*(self.out / "inputs").glob("*")], "known": [self.kept / f"known/{number}.npz", self.kept / f"known/{number}.json"],
+                "gru": [self.kept / f"gru/{number}.npz", self.kept / f"gru/{number}.json"], "year": [self.kept / f"found/{number}.json", self.kept / f"scores/{number}.npz"],
+                "again": [self.kept / f"again/{number}.json"], "second": [self.kept / f"second/{number}.npz"], "lists": [*(self.kept / "lists").glob("*")]}[what]
+
+    def made(self, step: str) -> dict[str, str]:
+        return {str(path.relative_to(self.out)): hash_file(path) for path in sorted(self.files_of(step)) if path.exists()}
+
+    def set_aside(self, step: str, done: Path) -> None:
+        """What a step made before a correction, into a folder of its own. The store and the inputs follow from their sources and are written anew."""
+        to = self.kept / "superseded" / read_json(done)["basis"][:12] / step
+        to.mkdir(parents=True, exist_ok=True)
+        for path in (*(p for p in ([] if step in ("store", "inputs") else self.files_of(step)) if p.exists()), done):
+            path.replace(to / path.name)
+
+    def price(self) -> Path:
+        if self.with_books:                      # control 5 stands there
+            with instead(earlier, BOOKS=self.wanted):
+                return super().price()
+        folder = first.Study.price(self)
+        if other := [why for name, (_, phase, _) in self.wanted.items() if (why := self.other_days(folder / name / "nav.parquet", phase))]:
+            raise ValueError("the books have other days than their signals say: " + "; ".join(other))
+        return folder
+
+    def twice(self) -> None:
+        """Control 4 before the registration: every fit of a finished rehearsal once more, in a process of its own."""
+        if self.real or not (self.out / "done/lists.json").exists():
+            raise guard.Refused("this is for a finished rehearsal")
+        other = 0
+        for year in TEST_YEARS:
+            self.child(f"second_{year}")
+            with np.load(self.kept / f"second/{year}.npz") as again, np.load(self.kept / f"scores/{year}.npz") as own:
+                if set(own.files) != set(again.files) - {"gru"}:
+                    raise ValueError("not the same models twice")
+                for name in own.files:
+                    other += (n := int((own[name] != again[name]).sum()))
+                    print(f"{year} {name}: {n} of {own[name].size} cells differ, at most by {np.abs(own[name] - again[name]).max():.2g}", flush=True)
+        print("every score is the same bit for bit" if not other else "THE CARD DOES NOT REPEAT ITSELF: find out why before the registration")
+        raise SystemExit(5 if other else 0)
+
+    # -- the steps ------------------------------------------------------------------------
+    def of_that_year(self, what: str, year: int) -> Path | None:
+        """The first round's formulas or scores of a year, if they are pinned."""
+        name = {"found": f"sealed/found/{year}.json", "scores": f"sealed/scores/{year}.npz"}[what]
+        return self.pinned(name) if name in read_json(self.pins)["files"] else None
+
+    def texts(self, year: int) -> list[str]:
+        """The formulas the first round accepted for ``main`` in this window, letter by letter."""
+        path = self.of_that_year("found", year)
+        return [a["text"] for a in read_json(path)[MAIN]["accepted"]] if path else []
+
+    @cached_property
+    def columns(self) -> inputs.Inputs:
+        return inputs.Inputs(self.out / "inputs", self.store)
+
+    @cached_property
+    def chosen(self) -> calibration.Chosen:
+        return calibration.read(read_json(self.calibration), calibration.items_of(list(self.columns.place), list(self.columns.group.values())))
+
+    def make_store(self) -> None:
+        for name in read_json(self.pins)["files"]:
+            self.pinned(name)
+        keep_json(self.out / "store.json", second.add_long_label(self.store, first.DATA, first.LABELS, self.rehearsal))
+
+    def make_inputs(self) -> None:
+        inputs.build(self.out / "inputs", self.store, tables(self.store), sources(), switches())
+        if self.chosen.problems:
+            raise ValueError("; ".join(self.chosen.problems))
+
+    def make_known(self, day: int) -> None:
+        """Control 3 for one day: everything the models are given, from what was known on its evening."""
+        when, at = pd.Timestamp(str(day)), int(self.store.sessions.get_loc(pd.Timestamp(str(day))))
+        fields = files.fields_until(first.DATA, first.FLOWS, first.CALENDAR, when)
+        if wrong := files.unlike(self.store, fields, self.store.symbols):
+            raise ValueError(f"control 3: these fields are not what was known on {when.date()}: {wrong}")
+        universe = np.asarray(self.store["universe"][:, at])
+        ranks, said = files.library_on(when, first.LIBRARY, self.proven("library"), self.store.library(np.array([at])), self.store.symbols, universe)
+        if said["another rank"]:
+            raise ValueError(f"control 3: these factors of the library are not what was known on {when.date()}: {said['another rank']}")
+        known, own = model.Known(self.store, at, fields, ranks), tables(self.store, at)
+        names = list(own.values[inputs.PUBLISHED])
+        built = files.grid_on({self.proven("published"): names}, self.store.symbols, when)[:, :, None]
+        now = inputs.Tables({**own.values, inputs.PUBLISHED: dict(zip(names, built))}, own.quarter)
+        x, states, differ = inputs.as_known_on(at, self.columns, known, now, files.sources_until(sources(), when), switches())
+        if differ:
+            raise ValueError(f"control 3: these inputs are not what was known on {when.date()}: {differ}")
+        features_ = np.concatenate([model.own_features(known, at, at, 1, self.texts(KNOWN[str(day)]), self.device).cpu().numpy(), x, states])
+        keep(self.kept / f"known/{day}.npz", lambda p: np.savez(p, features=features_, **model.bars(known, at, at)[0]))
+        keep_json(self.kept / f"known/{day}.json", {"cells of each input": int(universe.sum()), "inputs": len(features_), "library": said})
+
+    def proven(self, which: str) -> Path:
+        path, names = first.DATA / takes_part()["proofs"][which], inputs.catalogue(CATALOGUE)[inputs.PUBLISHED] if which == "published" else [name for own in first.LIBRARY.values() for name in own]
+        given = {str(p.relative_to(first.DATA)): self.made_from["inputs"][name] for name, p in self.inputs().items() if p.is_relative_to(first.DATA)}
+        if which == "published":                 # its table is a folder, whose files the pinned manifest names
+            manifest = self.inputs()["published items"]
+            given |= {str((manifest.parent / name).relative_to(first.DATA)): digest for name, digest in read_json(manifest)["extra"]["file_sha256"].items()}
+        return files.proof(read_json(path), path.parent, names, given, REPO, [str(pd.Timestamp(day).date()) for day in KNOWN])
+
+    def make_gru(self, year: int) -> None:
+        window = model.Year(self.store, year, [], None, self.device)
+        garbled = model.blind_to_late_labels(window, GARBLED, self.chosen.gru_blocks, features=False)
+        fitted, raw = model.gru_year(window, self.chosen.gru_blocks)
+        for day in (day for day, of in KNOWN.items() if of == year):
+            with np.load(self.kept / f"known/{day}.npz") as known:
+                model.gru_twice(self.store, {name: known[name] for name in model.nets.BARS}, fitted, int(self.store.sessions.get_loc(pd.Timestamp(day))), self.device)
+        keep_json(self.kept / f"gru/{year}.json", {"control 6": garbled, "members": fitted.story})
+        keep(self.kept / f"gru/{year}.npz", lambda p: np.savez(p, gru=raw.cpu().numpy()))
+
+    def make_year(self, year: int) -> None:
+        import torch
+
+        texts, said, before = self.texts(year), {}, self.of_that_year("scores", year)
+        if before:
+            with np.load(before) as own:
+                said["control 1"] = model.as_the_first_round(self.store, year, texts, {name: own[name] for name in (MAIN, "ridge")}, self.device)
+        window = model.Year(self.store, year, texts, self.columns, self.device)
+        said["control 6"], twice = model.blind_to_late_labels(window, GARBLED, self.chosen.small_blocks), []
+        for day in (day for day, of in KNOWN.items() if of == year):
+            with np.load(self.kept / f"known/{day}.npz") as known:
+                twice.append(model.Twice(day, window.on(np.array([self.store.sessions.get_loc(pd.Timestamp(day))])), torch.tensor(known["features"], device=self.device)))
+        with np.load(self.kept / f"gru/{year}.npz") as raw:
+            of_gru = torch.tensor(raw["gru"], device=self.device)
+        scores, story = model.year_scores(window, of_gru, self.chosen.small, self.chosen.small_blocks, twice=twice)
+        keep_json(self.kept / f"found/{year}.json", {"accepted by the first round": texts, **said, "control 3": [t.day for t in twice], "fits": story})
+        keep(self.kept / f"scores/{year}.npz", lambda p: np.savez(p, **scores))
+
+    def refit(self, year: int, garbled: int | None, models: Mapping[str, model.Model]) -> dict[str, np.ndarray]:
+        store = self.store if garbled is None else model.Garbled(self.store, self.store.windows[year].cutoff, garbled)
+        window = model.Year(store, year, self.texts(year), self.columns, self.device)
+        raw = model.gru_year(window, self.chosen.gru_blocks, garbled)[1]
+        return {"gru": raw.cpu().numpy(), **model.year_scores(window, raw, self.chosen.small, self.chosen.small_blocks, models, garbled)[0]}
+
+    def make_second(self, year: int) -> None:
+        keep(self.kept / f"second/{year}.npz", lambda p: np.savez(p, **self.refit(year, None, model.MODELS)))
+
+    def make_again(self, year: int) -> None:
+        """Control 6 with a second fit, which is evidence for control 4 as well."""
+        with np.load(self.kept / f"gru/{year}.npz") as raw, np.load(self.kept / f"scores/{year}.npz") as own:
+            stored = {"gru": raw["gru"], **{name: own[name] for name in (MAIN, *(f"{MAIN}_{learner}" for learner in model.LEARNERS))}}
+
+        def other(garbled: int | None) -> dict[str, int]:
+            now = self.refit(year, garbled, {MAIN: model.MODELS[MAIN]})
+            return {name: n for name, x in stored.items() if (n := int((x != now[name]).sum()))}
+
+        if differ := other(GARBLED):
+            if unsteady := other(None):          # the true labels, fitted a second time
+                raise ValueError(f"control 4: the card does not repeat itself in {year}: {unsteady}")
+            raise ValueError(f"control 6: other labels after the cutoff of {year} change the scores: {differ}")
+        keep_json(self.kept / f"again/{year}.json", {"the same bits in every cell": {name: int(x.size) for name, x in stored.items()}})
+
+    def scores(self, shape: tuple[int, int]) -> dict[str, np.ndarray]:
+        """The first round's scores, then those of the six models; in a rehearsal the random numbers its lists were made from, and others."""
+        def whole(path_of, name: str) -> np.ndarray:
+            parts = []
+            for year in TEST_YEARS:
+                with np.load(path_of(year)) as own:
+                    parts.append(own[name])
+            return np.concatenate(parts, axis=1)
+
+        out = {BEFORE: whole(lambda year: self.of_that_year("scores", year), MAIN)} if self.with_books else {}
+        out |= {name: whole(lambda year: self.kept / f"scores/{year}.npz", name) for name in model.MODELS}
+        if any(x.shape != shape or not np.isfinite(x).all() for x in out.values()):
+            raise ValueError("a score is missing")
+        return out if self.real else {name: random_scores(shape, self.rehearsal + 100 * n) for n, name in enumerate(out)}
+
+    def make_lists(self) -> None:
+        if self.with_books:
+            with instead(earlier, BOOKS=self.wanted):
+                super().make_lists()
+        else:                                    # the first round's step makes the lists of the benchmark too
+            with instead(first, BOOKS=self.wanted):
+                first.Study.make_lists(self)
+
+    # -- the verdict ------------------------------------------------------------------------------
+    def weigh(self, folder: Path) -> tuple[dict, str]:
+        def log(path: Path, who: str) -> pd.Series:
+            return result.daily_log(pd.read_parquet(path)["nav"], first.CASH[EVERYONE if who == EVERYONE else "book"])
+
+        everyone_books = [name for name, book in first.BOOKS.items() if book[0] == EVERYONE]
+        before = read_json(self.pins)["folder"]
+        r0 = {name: log(self.pinned(f"{before}/{name}/nav.parquet") if self.with_books else folder / name / "nav.parquet", EVERYONE) for name in everyone_books}
+        own = {name: log(folder / name / "nav.parquet", who) for name, (who, _, _) in TRIALS.items()}
+        past = {"the first round": log(self.pinned(f"{before}/main_0_8/nav.parquet"), MAIN)} if self.with_books else {}
+        if not self.real:                        # days turned round at random: the spread is real, the means say nothing
+            def turned(daily: pd.Series, seed: int) -> pd.Series:
+                return daily * np.random.default_rng([self.rehearsal, seed]).choice([-1.0, 1.0], len(daily))
+
+            true, r0 = r0, {name: turned(daily, 1) for name, daily in r0.items()}
+            beside = {name: f"{EVERYONE}_{phase}_{bps}" for name, (_, phase, bps) in TRIALS.items()} | {"the first round": f"{EVERYONE}_0_8"}
+            own = {name: r0[beside[name]] + turned(result.difference(daily, true[beside[name]]), 2) for name, daily in own.items()}
+            past = {name: r0[beside[name]] + turned(result.difference(daily, true[beside[name]]), 3) for name, daily in past.items()}
+        strategy, everyone, trials = own["main_0_8"], r0[f"{EVERYONE}_0_8"], self.ledger.family_count(self.family)
+        excess, also = result.difference(strategy, everyone), self.ledger.family_count(FAMILY_SLOW_FUNDAMENTALS)
+        found, shapes = result.interval(excess), read_json(self.kept / "lists/shapes.json")
+        gates = result.gates(strategy, everyone, dear=(own["main_0_15"], r0[f"{EVERYONE}_0_15"]), trials=trials, capital=first.CASH["book"],
+                             phases={p: result.difference(own[f"main_{p}_8"], r0[f"{EVERYONE}_{p}_8"]) for p in first.PHASES[1:]},
+                             turnover=read_json(folder / "main_0_8/result.json")["turnover"], lists=shapes["main_0"])
+        growth_gap = result.yearly_growth(strategy) - result.yearly_growth(everyone)
+        verdict = result.verdict(found["low"], found["high"], growth_gap, all(g["pass"] for g in gates.values()))
+        against = {f"less the main model of {name}, pp (decides nothing)": result.interval(result.difference(strategy, daily)) for name, daily in past.items()}
+        return {"earlier verdicts": {name: (entry or {}).get("verdict", "none: see section 11") for name, run in {"ALPHA_C33": first.RUN_ID, **BEFORE_THIS}.items() for entry in [self.of(run, "verdict")]},
+                "net excess a year, pp": found, "difference of yearly growth, pp": growth_gap, "trials": trials, "gates": gates, **against, **self.against_the_last(excess),
+                "contribution of a group: main less the model without it, pp (decides nothing; they do not add up)": {name: result.interval(result.difference(strategy, own[f"{name}_0_8"])) for name in ABLATIONS},
+                "described": {"main": result.describe(strategy, everyone), **{name: result.describe(own[f"{name}_0_8"], everyone) for name in ABLATIONS}, "lists": shapes,
+                              f"deflated Sharpe ratio at N = {trials + also}, with the trials on the company items": result.deflated(excess, trials + also)},
+                "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in self.wanted}}, verdict
+
+    def against_the_last(self, excess: pd.Series) -> dict:
+        """The newest round before this one that has a book of its own, each against the benchmark at its own time of trading. A morning book is set against ours over periods of
+        five sessions: what moves between eleven o'clock and the close is in the difference of a day and leaves it again."""
+        for name in ("ALPHA_C35 问题二", "ALPHA_C34") if self.real else ():
+            entry = self.of(run := BEFORE_THIS[name], "verdict")
+            if entry and "net values" in entry["metrics"]:
+                morning = run == third.Two.run_id
+                theirs, bench = (result.daily_log(pd.read_parquet(self.left_by(of, "book", f"{who}_0_8"))["nav"], first.CASH[EVERYONE if who == EVERYONE else "book"])
+                                 for of, who in ((run, MAIN), (run if morning else first.RUN_ID, EVERYONE)))
+                return {f"net excess less that of the newest round before, {name}, pp (decides nothing)": (third.by_period if morning else result.interval)(result.difference(excess, result.difference(theirs, bench)))}
+        return {}
+
+
+# -- before the registration ----------------------------------------------------------------------------------
+
+def calibrate(args: argparse.Namespace) -> None:
+    """Section 9 on made-up labels. The store it is given refuses every label; no file of labels, lists or books is opened."""
+    out, folder = args.out.resolve(), args.first.resolve() / "store"
+    store, blind = calibration.Unlabelled(folder, out / "nothing"), calibration.WithoutLabels(folder, out / "nothing")
+    if (free := shutil.disk_usage(args.first).free / 1e9) < DISK_GB:
+        raise guard.Refused(f"{free:.1f} GB of disk are free, {DISK_GB} are needed")
+    if folder == earlier.FIRST / "store" and (wrong := [name for name, digest in read_json(earlier.STORE).items() if not name.startswith(("y", "exit")) and hash_file(folder / name) != digest]):
+        raise guard.Refused(f"not the features the searches of the first round read: {wrong}")
+    about = {"inputs": {name: hash_file(path) for name, path in features(proofs=False).items()}, "code": learned_by()}
+    basis = first.config_hash({**about, "device": args.device})
+
+    def saved(name: str, make) -> dict:
+        path = out / f"calibration/{name}.json"
+        if not path.exists() or read_json(path)["basis"] != basis:
+            keep_json(path, {"basis": basis, "found": make()})
+            print(name, "done", flush=True)
+        return read_json(path)["found"]
+
+    saved("inputs", lambda: inputs.build(out / "inputs", store, tables(store), sources(), switches()))
+    world = calibration.world(blind, inputs.Inputs(out / "inputs", store), args.device)
+    said = calibration.calibrate(world, calibration.rows_of_study(np.asarray(store["universe"]), store.windows), saved)
+    keep_json(args.calibration, {**about, **said})
+    chosen = calibration.read(read_json(args.calibration), calibration.items_of(world.names, world.groups))
+    print(json.dumps({"small net": calibration.asdict(chosen.small), "blocks": [chosen.small_blocks, chosen.gru_blocks], "hours on the card": chosen.cost, "noise": chosen.noise, "planted": said["planted"],
+                      "problems": chosen.problems}, indent=1, default=float))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["calibrate", "pin", "check", "run", "twice", "step", "book"])
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--first", type=Path, default=earlier.FIRST, help="folder of the first round")
+    parser.add_argument("--calibration", type=Path, default=CALIBRATION, help="written by calibrate, read by all others")
+    parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda", help="cpu: for a rehearsal")
+    parser.add_argument("--rehearsal", type=int, metavar="SEED")
+    parser.add_argument("--ledger", type=Path)
+    parser.add_argument("--because", help="what error of the program was corrected since the start (section 10)")
+    parser.add_argument("--name", help="step or book, for the child processes")
+    parser.add_argument("--made-from", type=Path, help="hashes the parent has computed, for the child processes")
+    args = parser.parse_args(argv)
+    calibrate(args) if args.command == "calibrate" else getattr(Study(args), args.command)()
+
+
+if __name__ == "__main__":
+    main()
