@@ -58,6 +58,8 @@ def test_a_row_on_a_holiday_is_left_out_and_a_day_that_fails_a_check_is_marked(t
     assert checks["000001"]["rows on days without a session, left out"] == ["2010-01-01"] and checks["000001"]["verdict"] == "PASS"
     assert list(checks["399001"]["wrong"]) == ["prices out of order"]
     assert list(checks["000985"]["wrong"]) == ["the close is not the close before plus the change"]
+    # Nobody counts the rows known too early: the time from which a level counts as known is set here.
+    assert json.loads((tmp_path / "v1" / levels.MANIFEST).read_text())["pit_violation_count"] is None
 
 
 def test_a_missing_session_fails_and_a_changed_file_is_not_built(tmp_path):

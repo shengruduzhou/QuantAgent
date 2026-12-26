@@ -137,7 +137,7 @@ def build(raw: Path, out: Path, end: pd.Timestamp, calendar: pd.DatetimeIndex) -
         dataset_name="index_levels", vendor="China Securities Index; Shenzhen Securities Information", frame=table, output_paths=[path], raw_paths=[raw / "files.json"],
         start_date=f"{table['trade_date'].min():%Y-%m-%d}", end_date=f"{table['trade_date'].max():%Y-%m-%d}",
         required_columns=["trade_date", "index_code", "open", "high", "low", "close", "source", "source_endpoint", "retrieved_at", "available_at", "quality_status"],
-        pit_violation_count=0, extra={"gates": report}, warnings=failed)
+        extra={"gates": report}, warnings=failed)          # available_at is set here, not measured: no count of it
     manifest.quality_status = "failed" if failed else manifest.quality_status
     (out / "checks.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     manifest.write(out / f"{MANIFEST}.part")             # the folder is complete once this has its name

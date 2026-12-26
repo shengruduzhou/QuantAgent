@@ -101,6 +101,11 @@ def month_due(sessions: list[str], last: str | None, today: str) -> str | None:
     return next((day for before, day in zip(sessions, sessions[1:]) if day > (last or today) and day[:7] != before[:7]), None)
 
 
+def levels_due(sessions: list[str], last: str | None, today: str) -> str | None:
+    """The first session after the last one that is here, however long ago it was: whoever asks later still gets every day."""
+    return next((day for day in sessions if (day > last if last else day >= today)), None)
+
+
 def _day_after(day: str | None) -> str | None:
     return day and (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
@@ -108,6 +113,7 @@ def _day_after(day: str | None) -> str | None:
 #: When a source that is renewed by hand is due again: the day, and the session before whose opening at the latest.
 DUE: dict[str, Callable[[list[str], str | None, str], tuple[str | None, str | None]]] = {
     "session": lambda *known: (snapshot_due(*known), None),
+    "session or later": lambda *known: (levels_due(*known), None),
     "week": minutes_due,
     "month": lambda *known: (month_due(*known), None),
     "day after": lambda *known: (_day_after(month_due(*known)), None),

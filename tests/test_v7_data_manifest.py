@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 import pandas as pd
 
@@ -105,3 +106,11 @@ def test_a_dataset_nobody_audited_is_not_recorded_as_clean(tmp_path):
     assert manifest.pit_violation_count is None
     assert manifest.quality_status == "warning"
     assert "pit_audit_not_auditable" in manifest.warnings
+
+
+def test_no_program_writes_a_number_of_violations_that_nobody_counted():
+    """A 0 typed into the call reads like a clean result. Who does not count leaves it out, and the manifest says so."""
+    root = Path(__file__).resolve().parents[1]
+    typed = [f"{path.relative_to(root)}:{number}" for folder in ("scripts", "services", "src") for path in sorted((root / folder).rglob("*.py"))
+             for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if re.search(r"\bpit_violation_count=\d", line)]
+    assert typed == []

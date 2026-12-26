@@ -20,6 +20,7 @@ from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from services.quant_api.language import translate
 from services.quant_api.services import data_sources, schedule
+from services.quant_api.services.chart_formulas import ChartFormulas
 from services.quant_api.services.data_sources import CHINA, SOURCES, DataSourcesService
 from tests.quant_ui.test_api import request
 from tests.quant_ui.test_language import HAN, _strings
@@ -27,7 +28,7 @@ from tests.quant_ui.test_language import HAN, _strings
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGURED = {source["id"]: source for source in json.loads((ROOT / SOURCES).read_text(encoding="utf-8"))["sources"]}
 #: What a text may hold in digits: days, years and months, clock times, codes and names. Anything else is a figure that somebody typed.
-NAMES = r"\d{4}-\d\d-\d\d|20\d\d|\d+ 月(?: \d+ 日)?|\d{1,2}:\d\d|\d{1,2} 点|\d{6}\.(?:SH|SZ|BJ)|\br\d\d|(?:中证|上证|沪深)\d+|第 \d 节|zsm2245|1min|Apache-2\.0|\{(?:\d|parts)[^}]*\}"
+NAMES = r"\d{4}-\d\d-\d\d|20\d\d|\d+ 月(?: \d+ 日)?|\d{1,2}:\d\d|\d{1,2} 点|\d{6}\.(?:SH|SZ|BJ)|\b000985\b|\br\d\d|(?:中证|上证|沪深)\d+|第 \d 节|zsm2245|1min|Apache-2\.0|\{(?:\d|parts)[^}]*\}"
 MANIFEST = {"row_count": 1200, "symbols": ["600519.SH", "000001.SZ"], "start_date": "2012-01-04", "end_date": "2025-08-29 00:00:00",
             "fetch_time": "2026-12-25T18:50:57Z", "content_hashes": {"/elsewhere/table.parquet": "aaa"}, "pit_violation_count": 0}
 #: A table with its manifest, and a check file that names the table it was made on.
@@ -500,6 +501,8 @@ def test_minutes_that_are_already_gone_do_not_move_the_date() -> None:
     assert schedule.minutes_due(days, None, "2026-12-21")[1] == "2026-12-22" and schedule.minutes_due(days, days[-1], "2026-12-21") == (None, None)
     assert schedule.month_due(days, "2026-12-25", "2026-12-26") == schedule.month_due(days, None, "2026-12-26") == "2027-01-01"
     assert schedule.month_due(days, days[-1], "2026-12-26") is None and schedule.snapshot_due(days, days[-1], "2026-12-26") is None
+    # Without a table the first one is due now, not in the first year of the calendar.
+    assert schedule.levels_due(days, None, "2026-12-26") == "2026-12-28" and schedule.levels_due(days, days[-1], "2026-12-26") is None
 
 
 PAGES = {**{name: value for name, value in MANIFEST.items() if name != "row_count"}, "rows": 70_000, "universe": 5954, "symbols_with_data": 5810, "empty": 144, "failed": 0}
@@ -512,7 +515,9 @@ def test_a_new_run_of_the_dividends_gets_a_folder_of_its_own(shown, calendar) ->
     def folders(files: dict, day: str) -> list[str]:
         step, = shown(files, datetime.fromisoformat(f"{day} 21:00").replace(tzinfo=CHINA), **configured)["byHand"]["steps"]
         # One line for both tables: copied one by one around midnight, two commands would have made two folders.
-        assert step["command"].count("&& ") == 2 and [kind for kind in ("factors", "dividends") if f"u0_pit_intervals.py {kind} --allow-network" in step["command"]] == ["factors", "dividends"]
+        start, *programs = [part.split() for part in step["command"].split(" && ")]
+        assert start[0] == "cd" and [words[1:4] for words in programs] == [["scripts/u0_pit_intervals.py", kind, "--allow-network"] for kind in ("factors", "dividends")]
+        assert {words[0] for words in programs} == {programs[0][0]} and programs[0][0].endswith("python3")
         return [part.split()[0] for part in step["command"].split("--out-dir ")[1:]]
     assert folders({}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26"] * 2
     assert folders({**whole("2026-12-25_fund_forward"), **whole("2026-12-26")}, "2026-12-26") == ["runtime/data/u0/pit_2026-12-26b"] * 2
@@ -560,6 +565,47 @@ def test_minutes_older_than_the_source_keeps_are_lost_and_what_can_be_made_up_is
     assert lost("live-minutes", "2027-01-04 20:00", "2026-12-24", "2026-12-25") == []
     for source in ("continued-panel", "dividends-factors"):
         assert lost(source, "2027-03-05 20:00", "2026-12-24", "2026-12-25") == []
+
+
+LEVELS = CONFIGURED["index-levels"]
+
+
+def _levels(name: str, last: str, *, table: bool = True, **wrong: list[str]) -> dict:
+    """One folder of index levels up to a day, with the days that did not fit by index."""
+    gates = {code: {"rows": 4124, "wrong": {"prices out of order": days} if (days := wrong.get(f"of_{code}")) else {}, "verdict": "FAIL" if days else "PASS"} for code in ("000001", "399001", "000985")}
+    manifest = {**MANIFEST, "start_date": "2010-01-04", "end_date": last, "fetch_time": f"{last}T11:30:00Z", "content_hashes": {"/elsewhere/indexes.parquet": "aaa"}, "extra": {"gates": gates}}
+    folder = f"data/u0/index_levels/{name}"
+    return {f"{folder}/indexes.parquet": "", f"{folder}/raw/files.json": {}, **({f"{folder}/indexes.manifest.json": manifest} if table else {})}
+
+
+def test_the_index_levels_shown_are_those_that_the_stock_page_reads(shown, empty_quant_ui_settings) -> None:
+    reads = ChartFormulas(ROOT, empty_quant_ui_settings.runtime_root, None, None)
+    files: dict = {}
+    for more, used in ((_levels("v1", "2026-12-25"), "v1"), (_levels("2026-12-28", "2026-12-28", table=False), "v1"), (_levels("2026-12-28", "2026-12-28"), "2026-12-28"),
+                       (_levels("2026-12-28b", "2026-12-28"), "2026-12-28b"), (_levels("2026-12-29", "2026-12-29", table=False), "2026-12-28b")):
+        files |= more
+        source = shown(files, **LEVELS)
+        assert source["tables"][0]["tablePath"] == f"runtime/data/u0/index_levels/{used}/indexes.parquet"
+        assert reads._index_table() == empty_quant_ui_settings.runtime_root / f"data/u0/index_levels/{used}/indexes.parquet"
+    assert (source["problem"], source["dateStart"], source["dateEnd"], source["result"]) == (None, "2010-01-04", "2026-12-28", "passed")
+
+
+def test_one_known_day_of_one_index_only_limits_the_table_and_any_other_fails_it(shown) -> None:
+    known = shown(_levels("v1", "2026-12-25", of_000985=["2011-08-02"]), **LEVELS)
+    assert known["result"] == "limited" and [check["state"] for check in known["checks"]] == ["passed", "passed", "failed"]
+    assert (known["checks"][2]["minor"], known["checks"][2]["figure"]) == ("不合的那一天标为可疑，公式不读它。", "查了 4,124 天，1 天不合")
+    for wrong in ({"of_000985": ["2011-08-02", "2026-12-24"]}, {"of_000001": ["2026-12-24"]}, {"of_399001": ["2026-12-24"], "of_000985": ["2011-08-02"]}):
+        assert shown(_levels("v1", "2026-12-25", **wrong), **LEVELS)["result"] == "failed", wrong
+
+
+@pytest.mark.parametrize(("now", "last", "next_day"), [
+    ("2026-12-26 12:00", "2026-12-25", "2026-12-28"), ("2026-12-28 23:59", "2026-12-25", "2026-12-28"), ("2026-12-28 23:59", "2026-12-28", "2026-12-29"),
+    ("2026-12-31 09:00", "2026-12-25", "2026-12-28"),  # late, and the day it was due stays named
+])
+def test_index_levels_that_were_missed_stay_due_and_are_never_lost(shown, calendar, now, last, next_day) -> None:
+    source = shown(_levels("v1" if last == "2026-12-25" else last, last), datetime.fromisoformat(now).replace(tzinfo=CHINA), **LEVELS)
+    assert (source["byHand"]["next"], source["byHand"]["until"], source["byHand"]["through"], source["lost"]) == (next_day, None, last, [])
+    assert [step["command"].split("python3 ")[-1] for step in source["byHand"]["steps"]] == ["scripts/u0_index_levels.py --allow-network"]
 
 
 @pytest.mark.parametrize("held", [True, False, None])
@@ -633,11 +679,11 @@ def test_the_configuration_holds_words_and_no_figures() -> None:
     texts = [text for text in _strings(CONFIGURED)]
     assert len(texts) > 200 and [text for text in texts if re.search(r"\d", re.sub(NAMES, "", text))] == []
     for name, source in CONFIGURED.items():
-        assert set(source) - {"version", "terms", "check_file", "by_hand", "every_folder"} == {
+        assert set(source) - {"version", "terms", "check_file", "by_hand", "every_folder", "first"} == {
             "id", "subject", "label", "row", "holds", "supplier", "limits", "used_by", "renewal", "folder", "tables", "checks"}, name
         assert 0 < len(source["limits"]) <= 5 and all(limit.endswith("。") and len(limit) < 60 for limit in source["limits"]), name
         assert len(source["tables"]) == 1 or all("label" in table for table in source["tables"]), name
-        places = [source["folder"], source.get("check_file", "data/"), *(check["file"] for check in source["checks"] if "file" in check), *(place for table in source["tables"] for place in (table["table"], table["manifest"]))]
+        places = [source["folder"], source.get("first", "data/"), source.get("check_file", "data/"), *(check["file"] for check in source["checks"] if "file" in check), *(place for table in source["tables"] for place in (table["table"], table["manifest"]))]
         assert places[0].startswith("data/") and all(".." not in place and place.startswith("data/") >= ("/" in place) for place in places), name
         for check in source["checks"]:
             assert set(check) <= {"label", "at", "file", "by", "passes", "rest", "needs", "figure", "values", "take", "minor", "compared", "unmade"}, (name, check["label"])
@@ -686,7 +732,7 @@ def test_the_whole_answer_is_english_on_request_and_claims_nothing_without_the_f
     assert {(source["result"], source["problem"]) for source in answer["sources"]} == {("unmeasured", "missing")} and answer["returnsUntil"] is None
     assert {check["state"] for source in answer["sources"] for check in source["checks"]} == {"unmeasured"}
     commands = [step["command"] for source in answer["sources"] if source["byHand"] for step in source["byHand"]["steps"]]
-    assert len(commands) == 6 and all(command.startswith(f"cd {ROOT} && ") and "{" not in command for command in commands)
+    assert len(commands) == 7 and all(command.startswith(f"cd {ROOT} && ") and "{" not in command for command in commands)
 
 
 def test_a_configuration_that_cannot_be_read_is_not_an_empty_list(empty_quant_ui_settings) -> None:

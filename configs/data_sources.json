@@ -207,6 +207,40 @@
       ]
     },
     {
+      "id": "index-levels",
+      "subject": "行情",
+      "label": "大盘指数",
+      "row": "一个指数的一个交易日",
+      "holds": "上证指数、深证成指和中证全指每天的开盘、最高、最低和收盘点位。个股页上你的公式拿它们当大盘。",
+      "supplier": "中证指数公司的网站；深证成指来自国证指数网",
+      "terms": "中证指数公司只准私人使用；国证指数网没有写明，照同样处理",
+      "limits": [
+        "三个指数都没有第二来源可以核对，只查过发布方自己的数前后合不合。",
+        "中证全指在 2011-08-02 变了，发布方却写没有涨跌：这一行标为可疑，公式不读它。",
+        "这里没有北交所自己的指数，北交所的股票拿中证全指当大盘。",
+        "当天的点位，北京时间 18:00 以后才算知道。",
+        "2026-05-19 以后的点位在盲测期里，不得用来挑选因子。"
+      ],
+      "used_by": [],
+      "renewal": "每个交易日收盘后",
+      "by_hand": {
+        "job": "index_levels",
+        "due": "session or later",
+        "often": "每个交易日，北京时间 18 点以后（日本时间 19 点以后）",
+        "note": "个股页上你的公式有的要用它当大盘；没有取的日子，公式旁写着大盘指数只到哪天。漏了几天，运行一次就全部补上。屏幕上 000985 那一行写 FAIL 是正常的，说的是 2011-08-02。",
+        "steps": [{"run": ["scripts/u0_index_levels.py --allow-network"]}]
+      },
+      "folder": "data/u0/index_levels/{date}",
+      "first": "data/u0/index_levels/v1",
+      "tables": [{"table": "indexes.parquet", "manifest": "indexes.manifest.json"}],
+      "check_file": "indexes.manifest.json",
+      "checks": [
+        {"label": "上证指数：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "000001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "000001", "rows"]]},
+        {"label": "深证成指：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "399001", "verdict"], "figure": "查了 {0:,} 天", "values": [["extra", "gates", "399001", "rows"]]},
+        {"label": "中证全指：每天齐全，开收在高低之间，涨跌对得上", "at": ["extra", "gates", "000985", "verdict"], "minor": {"why": "不合的那一天标为可疑，公式不读它。", "values": [["extra", "gates", "000985", "wrong", "*"]], "most": 1}, "figure": "查了 {0:,} 天，{1:,} 天不合", "values": [["extra", "gates", "000985", "rows"], ["extra", "gates", "000985", "wrong", "*"]], "take": "max"}
+      ]
+    },
+    {
       "id": "second-source",
       "subject": "行情",
       "label": "日线的第二来源",

@@ -193,8 +193,9 @@ class DataSourcesService:
         return said is not None and said == right
 
     def _folders(self, source: dict[str, Any]) -> list[Path]:
-        """The newest finished folder of the name a source gives, or every one of them, the oldest first."""
-        folders = [folder for _, folder in self._named(source["folder"])]
+        """The newest finished folder of the name a source gives, or every one of them, the oldest first; the first of all can
+        have a name of its own."""
+        folders = [*([self.settings.runtime_root / source["first"]] if "first" in source else []), *(folder for _, folder in self._named(source["folder"]))]
         if not source.get("every_folder"):
             folders = [folder for folder in folders if self._finished(folder, source)][-1:] or folders[-1:]
         return folders or [self.settings.runtime_root / source["folder"]]
