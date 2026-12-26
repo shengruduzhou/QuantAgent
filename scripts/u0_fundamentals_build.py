@@ -1229,6 +1229,52 @@ def holder_inputs(args) -> dict:
                                  "compressed text (pages: and of each page's text and layout)"}
 
 
+def add_history(table: pd.DataFrame) -> None:
+    """Two marks a user can set limits on without looking ahead: each row against the company's earlier
+    reports that were available no later than itself.
+
+    ``ratio_to_previous``: the number over the latest earlier one. ``same_number_quarters_ago``: the
+    smallest number of quarters (1 to 4) back at which the same number stood, a repeated (stale) figure.
+    """
+    ratio, stood = pd.Series(np.nan, index=table.index), pd.Series(pd.NA, index=table.index, dtype="Int64")
+    have = table[table["holders"].notna()].sort_values(["symbol", "report_period"])
+    for _, rows in have.groupby("symbol", sort=False):
+        earlier: list[tuple] = []
+        for i, period, available, holders in zip(rows.index, rows["report_period"], rows["available_at"],
+                                                 rows["holders"]):
+            known = [(p, n) for p, a, n in earlier if a <= available]
+            if known:
+                ratio[i] = round(holders / known[-1][1], 4)
+            for p, n in reversed(known):
+                quarters = (period.year - p.year) * 4 + (period.month - p.month) // 3
+                if quarters <= 4 and n == holders:
+                    stood[i] = quarters
+                    break
+            earlier.append((period, available, holders))
+    table["ratio_to_previous"], table["same_number_quarters_ago"] = ratio, stood
+
+
+def one_report_outliers(table: pd.DataFrame, vendor: pd.DataFrame) -> pd.DataFrame:
+    """Numbers more than HOLDERS_JUMP times off both the previous and the next report of the company, which
+    the second source does not have: mostly misprints of the reports.
+
+    The test uses the next report, so it is known only afterwards: listed beside the table, nothing changed.
+    """
+    key = ["symbol", "report_period"]
+    have = table[table["holders"].notna()].sort_values(key).merge(
+        vendor[[*key, "HOLDER_NUM"]].drop_duplicates(key), on=key, how="left")
+    number = have["holders"].astype(float)
+    group = number.groupby(have["symbol"])
+    before, after = group.shift(), group.shift(-1)
+    off = ((number > HOLDERS_JUMP * before) & (number > HOLDERS_JUMP * after)) | (
+        (number * HOLDERS_JUMP < before) & (number * HOLDERS_JUMP < after))
+    held = have["HOLDER_NUM"].eq(number) | have["HOLDER_NUM"].eq(have["holders_a"].astype(float))
+    out = have.assign(previous_holders=before, next_holders=after, second_source=have["HOLDER_NUM"],
+                      note="known only afterwards: uses the next report and the second source")[off & ~held]
+    return out[[*key, "report_type", "announcement_id", "previous_holders", "holders", "next_holders",
+                "second_source", "note"]]
+
+
 def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(one row per first report, the first reports)."""
     listing = load_master().set_index("symbol")["listing_date"]
@@ -1265,11 +1311,14 @@ def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     mark_one_class(table)
     table["source"], table["source_endpoint"] = "cninfo", "static finalpage document"
     table["quality_status"] = np.where(table["holders"].notna(), "OK", "NO_VALUE")
+    table = table.sort_values(["symbol", "report_period"]).reset_index(drop=True)
+    add_history(table)
     columns = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcement_id",
                "document_sha256", "holders", "holders_a", "holders_before_listing", "holders_later",
                "later_date_kind", "other_values", "label", "snippet", "quality", "read_from", "split_label",
-               "source", "source_endpoint", "retrieved_at", "quality_status"]
-    return table[columns].sort_values(["symbol", "report_period"]).reset_index(drop=True), first
+               "ratio_to_previous", "same_number_quarters_ago", "source", "source_endpoint", "retrieved_at",
+               "quality_status"]
+    return table[columns], first
 
 
 def by_cell(frame: pd.DataFrame) -> pd.core.groupby.DataFrameGroupBy:
@@ -1459,8 +1508,12 @@ def cmd_holders_second_source(args) -> int:
     vendor, seen = holder_vendor(raw, ends, master)
     found, differ = compare_holders(table, vendor, set(master.loc[master["delisting_date"].notna(), "symbol"]))
     differ.to_csv(differences, index=False, encoding="utf-8-sig")
+    outliers = out / "misprints_known_only_afterwards.csv"
+    one_report_outliers(table, vendor).to_csv(outliers, index=False, encoding="utf-8-sig")
     result.write_text(json.dumps({"table_sha256": hash_file(out / "holders.parquet"), "vendor": seen, **found,
-                                  "differences_sha256": hash_file(differences)}, ensure_ascii=False, indent=1),
+                                  "differences_sha256": hash_file(differences),
+                                  "misprints_known_only_afterwards_sha256": hash_file(outliers)},
+                                 ensure_ascii=False, indent=1),
                       encoding="utf-8")
     gate = found["G3_equal_to_the_second_source"]
     print(json.dumps({**{k: v for k, v in gate.items() if k != "by_cell"},

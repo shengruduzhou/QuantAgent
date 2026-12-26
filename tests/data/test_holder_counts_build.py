@@ -356,3 +356,30 @@ def test_a_document_the_corrections_table_empties_keeps_no_number(root, monkeypa
     assert rows.at["a1", "quality"] == "wrong_document"
     assert rows.loc["a1", ["holders", "holders_a", "holders_later", "holders_before_listing", "snippet"]].isna().all()
     assert rows.at["a2", "holders"] == 30000                # one empty field is not a wrong document
+
+
+def test_the_history_marks_use_only_earlier_reports_that_were_available():
+    periods = pd.to_datetime(["2014-03-31", "2014-06-30", "2014-09-30", "2014-12-31", "2015-03-31", "2015-06-30"])
+    available = pd.to_datetime(["2014-04-30", "2014-08-30", "2015-09-01", "2015-04-20", "2015-04-19", "2015-08-30"])
+    table = pd.DataFrame({"symbol": "600001.SH", "report_period": periods, "available_at": available,
+                          "holders": pd.array([100, None, 400, 200, 100, 200], dtype="Int64")})
+    build.add_history(table)
+    # 2014-12-31: the September number was published later than it, so March is its previous number
+    # 2015-03-31: published before the December report: compared with March 2014 alone, four quarters back
+    assert table["ratio_to_previous"].tolist()[3:5] == [2.0, 1.0]
+    assert table["same_number_quarters_ago"].tolist()[4] == 4
+    assert table["same_number_quarters_ago"].tolist()[5] == 2
+    assert pd.isna(table["ratio_to_previous"][0]) and pd.isna(table["ratio_to_previous"][1])
+    assert table["same_number_quarters_ago"].isna().tolist()[:4] == [True] * 4
+
+
+def test_outliers_need_both_neighbours_and_a_second_source_that_differs():
+    numbers = [1000, 9000, 1000, 100, 1000, 6000, 6000, 1000]
+    table = pd.DataFrame({"symbol": "600001.SH", "report_type": "q1", "announcement_id": [str(i) for i in range(8)],
+                          "report_period": pd.date_range("2014-03-31", periods=8, freq="QE"),
+                          "holders": pd.array(numbers, dtype="Int64"),
+                          "holders_a": pd.array([None] * 8, dtype="Int64")})
+    vendor = table[["symbol", "report_period"]].assign(HOLDER_NUM=[1000.0, 900, 1000, 100, 1000, 600, 600, 1000])
+    found = build.one_report_outliers(table, vendor)
+    assert found["holders"].tolist() == [9000]          # 100 is the vendor's too; 6000 has a neighbour like it
+    assert (found["previous_holders"].iloc[0], found["next_holders"].iloc[0]) == (1000, 1000)
