@@ -7,7 +7,9 @@ The site shows at most 100 pages of 30 rows to a query and then repeats page 1
 (measured 2026-12-26), so a month above 3000 rows is asked by day and a day above 3000
 rows by lists of companies. A list above 50 companies is silently ignored (measured:
 50 honoured, 60 not). A window is complete when the distinct notice ids are as many as
-the site stated; otherwise the difference is recorded.
+the site stated; otherwise the difference is recorded. A Shanghai or Shenzhen month with
+none stated is asked once more at the end. Raw files that are replaced are kept in
+raw/superseded/.
 
 One process, one connection, at most 2 requests a second. No requests on weekdays
 05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
@@ -23,6 +25,7 @@ import datetime as dt
 import fcntl
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -271,6 +274,17 @@ def write_beside(path: Path, data: bytes) -> None:
     os.replace(part, path)
 
 
+def logged_companies(log: Path) -> set:
+    """The companies of earlier windows; a line cut off by a stop is left out."""
+    found: set = set()
+    for line in log.read_text(errors="replace").splitlines() if log.exists() else []:
+        try:
+            found.add(pair_of(*json.loads(line)))
+        except (ValueError, TypeError):
+            continue
+    return found
+
+
 def known_companies(site: Site, raw: Path, seed: Path | None) -> set:
     """Companies the site has named: its own list, those of earlier windows and of our filing index."""
     companies: set = set()
@@ -281,10 +295,7 @@ def known_companies(site: Site, raw: Path, seed: Path | None) -> set:
                                                       ensure_ascii=False).encode()))
     for row in json.loads(gzip.decompress(listed.read_bytes()))["stockList"]:
         companies.add(pair_of(row.get("code"), row.get("orgId")))
-    if (log := raw / "companies.jsonl").exists():
-        for line in log.read_text().splitlines():
-            if line.endswith("]"):             # a line cut off by a stop is dropped
-                companies.add(pair_of(*json.loads(line)))
+    companies |= logged_companies(raw / "companies.jsonl")
     if seed is not None:
         import pandas as pd
 
@@ -292,6 +303,75 @@ def known_companies(site: Site, raw: Path, seed: Path | None) -> set:
         companies.update(pair_of(c, o) for c, o in zip(table["secCode"], table["orgId"]))
     companies.discard(None)
     return companies
+
+
+def add_to_log(log: Path, companies: list) -> None:
+    text = "".join(json.dumps(list(c)) + "\n" for c in companies)
+    if text and log.exists() and log.stat().st_size:
+        with open(log, "rb") as handle:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read() != b"\n":          # end a cut-off line before writing after it
+                text = "\n" + text
+    with open(log, "a") as handle:
+        handle.write(text)
+
+
+def keep_old(raw: Path, name: str) -> None:
+    """Move an earlier answer of a window aside before the new one takes its place."""
+    stamp = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S%fZ}"
+    for path in (raw / f"{name}.jsonl.gz", raw / f"{name}.json"):
+        if path.exists():
+            (raw / "superseded").mkdir(exist_ok=True)
+            os.replace(path, raw / "superseded" / f"{stamp}_{path.name}")
+
+
+def download(site: Site, raw: Path, job: tuple, companies: set, logged: set, number: str) -> None:
+    plate, lo, hi = job
+    name, before, began, started = f"{plate}_{lo:%Y%m}", site.requests, time.monotonic(), utc_now()
+    part = raw / f"{name}.jsonl.gz.part"
+    with gzip.open(part, "wt", encoding="utf-8", compresslevel=6) as out:
+        record = Window(site, plate, lo, hi, companies, out).run()
+    digest = hashlib.sha256(part.read_bytes()).hexdigest()
+    keep_old(raw, name)
+    os.replace(part, raw / f"{name}.jsonl.gz")
+    new = sorted(companies - logged)
+    add_to_log(raw / "companies.jsonl", new)
+    logged.update(new)
+    record.update(requests=site.requests - before, started_at=started, retrieved_at=utc_now(),
+                  endpoint=QUERY_URL, raw_sha256=digest)
+    write_beside(raw / f"{name}.json", json.dumps(record).encode())
+    took = max(time.monotonic() - began, 1e-9)
+    say(f"WINDOW {number} {name} by={record['by']} stated={record['stated']} "
+        f"unique={record['unique_ids']} rows={record['rows']} short={record['short_by']} "
+        f"requests={record['requests']} seconds={took:.0f} total_requests={site.requests}")
+
+
+def unconfirmed_zeros(raw: Path, jobs: list) -> list:
+    """Finished Shanghai and Shenzhen months with none stated, asked only once so far."""
+    out = []
+    for plate, lo, hi in jobs:
+        path = raw / f"{plate}_{lo:%Y%m}.json"
+        if plate == "bj" or not finished(path, lo, hi, retry_short=False):
+            continue
+        record = json.loads(path.read_text())
+        if record["stated"] == 0 and "zero_asked_again" not in record:
+            out.append((plate, lo, hi))
+    return out
+
+
+def ask_again(site: Site, raw: Path, job: tuple, companies: set, logged: set) -> None:
+    """A second 0 is accepted and noted in the record; anything else fetches the window again."""
+    plate, lo, hi = job
+    name = f"{plate}_{lo:%Y%m}"
+    stated = int(Window(site, plate, lo, hi, set(), io.StringIO()).ask(f"{lo}~{hi}", 1, set())
+                 .get("totalAnnouncement") or 0)
+    if stated:
+        say(f"ZERO {name} now states {stated}; fetching it again")
+        download(site, raw, job, companies, logged, "again")
+        return
+    path = raw / f"{name}.json"
+    write_beside(path, json.dumps({**json.loads(path.read_text()), "zero_asked_again": utc_now()}).encode())
+    say(f"ZERO {name} confirmed")
 
 
 def fetch(site: Site, root: Path, start: dt.date, end: dt.date, *, seed: Path | None,
@@ -304,29 +384,15 @@ def fetch(site: Site, root: Path, start: dt.date, end: dt.date, *, seed: Path | 
         todo = [(p, lo, hi) for p, lo, hi in jobs
                 if not finished(raw / f"{p}_{lo:%Y%m}.json", lo, hi, retry_short=retry_short)]
         say(f"START windows={len(jobs)} to_do={len(todo)}")
-        if not todo:
+        if not todo and not unconfirmed_zeros(raw, jobs):
             return
         companies = known_companies(site, raw, seed)
         logged = set(companies)
         say(f"companies known={len(companies)}")
-        for number, (plate, lo, hi) in enumerate(todo, 1):
-            name, before, began, started = f"{plate}_{lo:%Y%m}", site.requests, time.monotonic(), utc_now()
-            part = raw / f"{name}.jsonl.gz.part"
-            with gzip.open(part, "wt", encoding="utf-8", compresslevel=6) as out:
-                record = Window(site, plate, lo, hi, companies, out).run()
-            digest = hashlib.sha256(part.read_bytes()).hexdigest()
-            os.replace(part, raw / f"{name}.jsonl.gz")
-            new = sorted(companies - logged)
-            with open(raw / "companies.jsonl", "a") as log:
-                log.writelines(json.dumps(list(c)) + "\n" for c in new)
-            logged.update(new)
-            record.update(requests=site.requests - before, started_at=started, retrieved_at=utc_now(),
-                          endpoint=QUERY_URL, raw_sha256=digest)
-            write_beside(raw / f"{name}.json", json.dumps(record).encode())
-            took = max(time.monotonic() - began, 1e-9)
-            say(f"WINDOW {number}/{len(todo)} {name} by={record['by']} stated={record['stated']} "
-                f"unique={record['unique_ids']} rows={record['rows']} short={record['short_by']} "
-                f"requests={record['requests']} seconds={took:.0f} total_requests={site.requests}")
+        for number, job in enumerate(todo, 1):
+            download(site, raw, job, companies, logged, f"{number}/{len(todo)}")
+        for job in unconfirmed_zeros(raw, jobs):
+            ask_again(site, raw, job, companies, logged)
         say(f"DONE requests={site.requests}")
 
 

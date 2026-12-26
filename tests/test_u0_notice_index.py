@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import gzip
 import importlib.util
 import json
@@ -167,3 +168,112 @@ def test_no_requests_on_weekday_mornings(ni, monkeypatch):
 def test_network_needs_the_flag(ni):
     with pytest.raises(SystemExit, match="allow-network"):
         ni.main(["fetch", "--start", "2012-01-01", "--end", "2012-01-31"])
+
+
+def test_a_month_with_none_stated_is_asked_once_more(ni, tmp_path):
+    lo, hi = dt.date(2012, 1, 1), dt.date(2012, 1, 31)
+    fake = FakeSite(notices("2012-01-05", 7, 2))
+    ni.fetch(site_of(ni, fake, tmp_path), tmp_path, lo, hi, seed=None)        # sh states 0 twice
+    assert sum(q["plate"] == "sh" for q in fake.sent if q) == 2
+    assert "zero_asked_again" in record(tmp_path, "sh_201201")
+    assert "zero_asked_again" not in record(tmp_path, "bj_201201")
+    again = FakeSite([])
+    ni.fetch(site_of(ni, again, tmp_path), tmp_path, lo, hi, seed=None)
+    assert again.sent == []
+
+
+def test_a_false_zero_is_fetched_again_and_the_first_answer_kept(ni, tmp_path):
+    """A finished window of the earlier program (no note of a second question) that stated 0."""
+    lo, hi = dt.date(2012, 1, 1), dt.date(2012, 1, 31)
+    ni.fetch(site_of(ni, FakeSite([]), tmp_path), tmp_path, lo, hi, seed=None)
+    path = tmp_path / "raw/sz_201201.json"
+    old = json.loads(path.read_text())
+    del old["zero_asked_again"]
+    path.write_text(json.dumps(old))
+    ni.fetch(site_of(ni, FakeSite(notices("2012-01-05", 7, 2)), tmp_path), tmp_path, lo, hi, seed=None)
+    assert record(tmp_path, "sz_201201")["stated"] == 7
+    kept = sorted(p.name.split("_", 1)[1] for p in (tmp_path / "raw/superseded").iterdir())
+    assert kept == ["sz_201201.json", "sz_201201.jsonl.gz"]
+
+
+def test_a_cut_off_line_of_the_company_log_is_left_out(ni, tmp_path):
+    log = tmp_path / "companies.jsonl"
+    log.write_text('["000001", "a"]\n["0000')
+    assert ni.logged_companies(log) == {("000001", "a")}
+    ni.add_to_log(log, [("000002", "b")])
+    assert ni.logged_companies(log) == {("000001", "a"), ("000002", "b")}
+    log.write_text('["000001", "a"]\n["0000["000003", "c"]\n')     # glued by an earlier program
+    assert ni.logged_companies(log) == {("000001", "a")}
+
+
+def test_the_quiet_hours_are_wired_in(ni, tmp_path, monkeypatch):
+    reasons, slept = iter(["weekday morning", None]), []
+    monkeypatch.setattr(ni, "quiet_reason", lambda now: next(reasons))
+    site = ni.Site(FakeSite([]), per_second=2, marker=tmp_path / "m", sleep=slept.append)
+    site.call("GET", "u", "stockList")
+    assert slept == [60]
+
+
+def test_retries_wait_longer_each_time_and_success_resets_the_count(ni, tmp_path):
+    class Flaky(FakeSite):
+        def __init__(self):
+            super().__init__([])
+            self.statuses = iter([500, 500, 500, 500, 200] * 2)
+
+        def request(self, method, url, data=None, **how):
+            self.status = next(self.statuses)
+            return super().request(method, url, data, **how)
+
+    now, slept, gates = [0.0], [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    site = site_of(ni, Flaky(), tmp_path, gate=lambda: gates.append(1), sleep=sleep, clock=lambda: now[0])
+    site.call("GET", "u", "stockList")
+    site.call("GET", "u", "stockList")
+    assert not (tmp_path / "HOST_REFUSED.json").exists()
+    assert len(gates) == site.requests == 10                     # every attempt passes the gate and the pacing
+    assert slept == [5, 10, 20, 40, 0.5, 5, 10, 20, 40]
+
+
+def test_a_company_group_beyond_the_page_limit_is_split(ni, tmp_path):
+    """5,000 notices on a day, 4,000 of them of the first 50 companies."""
+    rows = notices("2019-04-29", 4000, 50)
+    rows += [dict(r, announcementId=f"b{i}", secCode=f"{301000 + i % 50:06d}", orgId=f"o{i % 50}")
+             for i, r in enumerate(notices("2019-04-29", 1000, 50))]
+    fake = FakeSite(rows, listed=sorted({(r["secCode"], r["orgId"]) for r in rows}))
+    ni.fetch(site_of(ni, fake, tmp_path), tmp_path, dt.date(2019, 4, 1), dt.date(2019, 4, 30), seed=None)
+    assert record(tmp_path, "sz_201904")["unique_ids"] == 5000
+    assert 25 in {len(q["stock"].split(";")) for q in fake.sent if q and q["stock"]}
+
+
+def test_a_crash_within_a_window_leaves_no_window_file(ni, tmp_path):
+    rows = notices("2012-01-05", 70, 4)
+    del rows[40]["announcementId"]                               # page 2 cannot be read
+    with pytest.raises(KeyError):
+        ni.fetch(site_of(ni, FakeSite(rows), tmp_path), tmp_path, dt.date(2012, 1, 1), dt.date(2012, 1, 31),
+                 seed=None)
+    assert not (tmp_path / "raw/sz_201201.jsonl.gz").exists() and not (tmp_path / "raw/sz_201201.json").exists()
+    assert (tmp_path / "raw/sz_201201.jsonl.gz.part").exists()
+
+
+def test_a_second_process_is_locked_out(ni, tmp_path):
+    (tmp_path / "raw").mkdir()
+    with open(tmp_path / "raw/.fetch.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fake = FakeSite([])
+        with pytest.raises(BlockingIOError):
+            ni.fetch(site_of(ni, fake, tmp_path), tmp_path, dt.date(2012, 1, 1), dt.date(2012, 1, 31), seed=None)
+        assert fake.sent == []
+
+
+def test_companies_of_the_seed_are_asked(ni, tmp_path):
+    import pandas as pd
+
+    seed = tmp_path / "seed.parquet"
+    pd.DataFrame({"secCode": ["600000", "T00018"], "orgId": ["gssh0600000", "x"]}).to_parquet(seed)
+    (tmp_path / "raw").mkdir()
+    got = ni.known_companies(site_of(ni, FakeSite([], listed=[("000001", "a")]), tmp_path), tmp_path / "raw", seed)
+    assert got == {("600000", "gssh0600000"), ("000001", "a")}
