@@ -10,7 +10,8 @@
 | 结论 | 证据 | 信任 |
 |---|---|---|
 | 日频量价有**毛**截面信号：认证 r29 面板上组合 rank-IC 0.06–0.11 | R29 E1（158 去重量价因子，389 OOS 日，5 日标签）；Alpha101 隔离窗干净筛选（82 个可算、|IC|>0.02 共 28 个，最佳 alpha040 0.067） | 预注册 / 隔离窗干净，**毛收益口径** |
-| **没有已验证的**成本后可交易 long-only edge | 透明低波+反转 top-50 周频：−11.73%/年，Sharpe −0.59，最大回撤 74.3%，PSR 0.04；等权 +6.89%。R7 价值/质量 +4.33%、低波 +2.52%，均跑输等权 | `research_certified_panel_st_incomplete` |
+| **没有可以投入资金的** long-only 策略 | 唯一通过登记检验的是下一行，它还过不了多重检验。透明低波+反转 top-50 周频：−11.73%/年，Sharpe −0.59，最大回撤 74.3%，PSR 0.04；等权 +6.89%。R7 价值/质量 +4.33%、低波 +2.52%，均跑输等权 | `research_certified_panel_st_incomplete` |
+| **只凭公开财报选股，成本后跑赢同行业、同市值的等权对照**（FUND_C33 预注册 PASS，2026-12-26；含义是“大于零”，不是“至少 3 pp”） | +4.52 pp/年，90% 区间 [2.21, 6.85]，95% [1.73, 7.31]，115 个月。**未过多重检验**（DSR 0.73，N=78；0.54，N=381）⇒ 不得越过 R2。2021 年起 +2.21 pp [−1.49, 6.14]，可能为零。对照不含市值最小的 30%：策略 8.91%/年，对照 4.09%/年，不计成本、含最小股票的全 A 等权 9.74%/年，策略没有超过它。最大回撤 38.8% | `research_certified_panel_st_incomplete`，2016-01→2025-08，样本已被看过，`runtime/archives/audits/cycle33/fund_c33_run/` |
 | **E1 类组合成本后超额未能证明**（ROADMAP P1-1 预注册 FAIL；含义是**无法判定**，不是“没有 edge”的证据） | E1_ECON_C32：ridge top-50 周频 variant C 净 16.80%/年 vs R0（全部合格名字等权，同评估器）14.54%；超额 +2.26 pp，95% CI [−6.90, +10.63]；DSR(N=147) 0.32/主动 0.01；正超额 3/6 年；成本拖累 16.4 pp/年（毛 33.2%）。**检验力（80%，独立审计 2026-12-22）**：单看 CI 一项需真实净超额约 12–15 pp，三项同时通过约需 36 pp；真实 +10 pp 的 edge 几乎不可能通过。结论只限这一模型、top-50、周频、单一调仓相位 | `research_certified_panel_st_incomplete`，2019-01→2025-08，N=147，`runtime/research/cycle32_e1/run1/` |
 | 非线性的增益很小且不稳 | E1：LightGBM 0.1088 vs ridge 0.0962（t 3.51，全期）；Round 31 复核：治理路径"线性胜出"是**原始收益 L2 目标**造成的伪影，换成截面 rank 目标后 ridge 0.073、E1 设定 GBM 0.080（+0.007，t 0.88）；该窗口仅约 34% 功效 | 描述性复现（5 次试验，已入账） |
 | RL 不增加价值 | 44 次预注册运行，PPO 相对确定性账簿超额 IQM −2.35%（95% CI [−2.78, −1.94]），20/20 输 | 预注册 ⇒ **DO NOT ENABLE** |
@@ -56,7 +57,7 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 
 ## 4. 预注册 / Pre-registrations
 
-- [FUND_C33](research/preregistrations/FUND_C33_preregistration.md)（公开财报 composite，只检验一次）：**DRAFT，未运行**。
+- [FUND_C33](research/preregistrations/FUND_C33_preregistration.md)（公开财报 composite，只检验一次）：2026-12-26 登记（`4885f565`）并运行，**PASS，未过多重检验**（§1 与 EXPERIMENT_LEDGER）⇒ 冻结配置，只进入前向纸面账本。
   Runner：`scripts/fund_c33.py {lists | gate 1…6 | run | secondary | opened} --out DIR`；第 4、6 门、`run`、`secondary` 在文本为 REGISTERED
   且含全部输入 sha256 之前拒绝真实分数。演练：加 `--placebo SEED --ledger FILE`（随机分数，不读任何特征，不进真实台账）。
   第 5 门的原文核对在登记之前做，由 AI 代理进行，清单与答案放在 `--answers DIR`（表重建后仍用同一目录）；核对者只拿 `to_check.csv`、预注册 §8 第 5 项的核对规则和 PDF。
