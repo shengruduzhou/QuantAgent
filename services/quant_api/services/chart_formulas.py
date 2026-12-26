@@ -1,0 +1,189 @@
+"""The owner's chart formulas (``metric/``) computed for one stock, for its page. Only what the formula itself draws and
+names; no return and no hit rate of any signal (that needs a registered test first). A file is chosen by its name among
+those of the folder: nothing in a request is ever opened as a path."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from quantagent.data.ashare.share_capital import shares_asof
+from quantagent.factors import chart_formula as cf
+
+from services.quant_api.services.stock_history import History, StockHistories
+
+FOLDER = "metric"
+INDEX_TABLE = Path("data/u0/index_levels/v1/indexes.parquet")
+#: The index a formula means by INDEXC/H/L: of the stock's exchange; Beijing has none of its own here.
+INDEX_OF = {"SH": ("000001", "上证指数"), "SZ": ("399001", "深证成指"), "BJ": ("000985", "中证全指")}
+SHARES = "data/u0/pit_*_fund_forward/shares/share_capital.parquet"
+INPUT_WORDS = {"index": "指数点位", "float": "流通股本", "amount": "成交额"}
+#: The newest signals listed.
+SIGNALS = 60
+#: A history that begins this many days after the listing does not reach it.
+LISTING_ROOM = 10
+#: Said of a file as long as it is the one that was measured (its sha256).
+MEASURED = {
+    # 主力吸筹: 300 stocks drawn at random, 957,733 bars to 2026-12-25; the conditions of 低位吸筹 held on 1,766 of them.
+    "主力吸筹": ("8b40bd5d", "“吸筹信号”几乎从不出现：它要求涨跌线当天上穿风险线，而低位吸筹多出现在价格创新低时，涨跌线通常还在风险线下方"
+                          "（抽查 300 只股票的 95.8 万根日线：低位吸筹成立 1766 天，其中涨跌线上穿风险线的只有 1 天）。"),
+}
+
+
+class ChartFormulas:
+    def __init__(self, project_root: Path, runtime_root: Path, histories: StockHistories, securities: Any) -> None:
+        self.folder, self.root = project_root / FOLDER, runtime_root
+        self.histories, self.securities = histories, securities
+        self._lock = threading.Lock()
+        self._files: dict[Path, tuple[tuple[int, int], Any]] = {}
+
+    def _once(self, path: Path, read) -> Any:
+        try:
+            seen = path.stat()
+        except OSError:
+            return None
+        version = seen.st_mtime_ns, seen.st_size
+        with self._lock:
+            if path not in self._files or self._files[path][0] != version:
+                self._files[path] = version, read(path)
+            return self._files[path][1]
+
+    def _formulas(self) -> dict[str, tuple[cf.Formula | None, str | None, str]]:
+        """Name to (formula, why it is not computed, the file's hash) of every file of the folder."""
+        def read(path: Path):
+            data = path.read_bytes()
+            try:
+                return cf.parse(data.decode("utf-8")), None, hashlib.sha256(data).hexdigest()
+            except (cf.FormulaRefused, UnicodeDecodeError) as exc:
+                return None, str(exc) if isinstance(exc, cf.FormulaRefused) else "文件不是 UTF-8 文本", hashlib.sha256(data).hexdigest()
+
+        found = {path.stem: self._once(path, read) for path in sorted(self.folder.glob("*.txt"))}
+        return {name: known for name, known in found.items() if known}
+
+    def catalogue(self) -> list[dict[str, Any]]:
+        return [{"name": name, "computable": formula is not None, "reason": reason,
+                 "ownerTitle": formula.title if formula else None, "onPrice": bool(formula and formula.on_price),
+                 "ownerOutputs": list(formula.outputs) if formula else [], "needs": sorted(formula.needs()) if formula else []}
+                for name, (formula, reason, _) in self._formulas().items()]
+
+    # -- the inputs beside the bars -------------------------------------------
+    def _index(self, symbol: str, days: pd.Series) -> tuple[pd.DataFrame | None, str]:
+        """The index's high, low and close on the stock's days, and what to say of it."""
+        code, label = INDEX_OF.get(symbol.rsplit(".", 1)[-1], INDEX_OF["BJ"])
+        table = self._once(self.root / INDEX_TABLE, pd.read_parquet)
+        if table is None:
+            return None, f"本机没有{label}的点位：用到大盘的数值是空的"
+        mine = table[(table["index_code"] == code) & (table["quality_status"] == "OK")].set_index("trade_date")
+        mine = mine[["close", "high", "low"]].reindex(days)
+        mine.columns = ["index_close", "index_high", "index_low"]
+        return mine.reset_index(drop=True), f"大盘指数用的是{label}（{code}），点位从 {table['trade_date'].min():%Y-%m-%d} 到 {table['trade_date'].max():%Y-%m-%d}"
+
+    def _float_shares(self, symbol: str, days: pd.Series) -> tuple[np.ndarray | None, str]:
+        for path in sorted(self.root.glob(SHARES), reverse=True):
+            said = self._once(path.with_name("manifest.json"), lambda p: json.loads(p.read_text(encoding="utf-8")))
+            table = self._once(path, pd.read_parquet)
+            if table is None or not said:
+                continue
+            mine = table[table["symbol"] == symbol]
+            values = shares_asof(mine, pd.DatetimeIndex(days), pd.Index([symbol]), "listed_a_shares")[:, 0]
+            if not np.isnan(values).all():
+                return values, f"流通股本按当天已经公布的数（股本表读取于 {said['retrieved_at'][:10]}）"
+        return None, "没有这只股票的流通股本：用到换手和筹码的数值是空的"
+
+    # -- one stock ------------------------------------------------------------
+    def of(self, symbol: str, name: str) -> dict[str, Any] | None:
+        """None without a history of the stock. Raises KeyError for a name that is no file of the folder."""
+        formula, reason, digest = self._formulas()[name]
+        if formula is None:
+            return {"name": name, "symbol": symbol, "computable": False, "reason": reason}
+        history = self.histories.of(symbol)
+        if history is None:
+            return None
+        bars, notes = self._inputs(formula, history)
+        result = formula.evaluate(bars)
+        dates = [day.date().isoformat() for day in bars["trade_date"]]
+        if result.chips_from is not None:
+            notes += self._chip_notes(symbol, dates, result.chips_from)
+        if name in MEASURED and digest.startswith(MEASURED[name][0]):
+            notes.append(MEASURED[name][1])
+        close = bars["close"].to_numpy()
+        marks, sticks, captions = self._drawings(result, close)
+        signals = sorted({(mark["index"], mark["ownerWord"]) for mark in marks}, key=lambda s: (-s[0], s[1]))[:SIGNALS]
+        return {
+            "name": name, "symbol": symbol, "computable": True, "reason": None, "ownerTitle": formula.title,
+            "onPrice": formula.on_price, "lastDay": dates[-1], "dates": dates,
+            "lines": [{"name": line.name, "values": _numbers(line.values), "color": line.color, "width": line.width,
+                       "styles": list(line.styles)} for line in result.lines if line.drawn],
+            "sticks": sticks, "marks": marks, "ownerCaptions": captions,
+            "outputs": [{"name": key, "value": _number(result.values[key][-1])} for key in formula.outputs],
+            "signals": [{"date": dates[at], "ownerWord": word, "close": _number(close[at])} for at, word in signals],
+            "unknown": [{"name": gap.name, "inputs": [INPUT_WORDS[key] for key in gap.inputs],
+                         "count": sum(end - first + 1 for first, end in gap.spans),
+                         "from": dates[gap.spans[0][0]], "to": dates[gap.spans[-1][1]]} for gap in result.unknown],
+            "notes": notes,
+        }
+
+    def _inputs(self, formula: cf.Formula, history: History) -> tuple[pd.DataFrame, list[str]]:
+        """The bars on one scale with what else the formula reads, and what is to be said of them."""
+        needs, raw, notes = formula.needs(), history.raw, []
+        more: dict[str, Any] = {}
+        if "float_shares" in needs:
+            values, said = self._float_shares(history.symbol, raw["trade_date"])
+            notes.append(said)
+            if values is not None:
+                more["float_shares"] = values
+        if needs & {"index_close", "index_high", "index_low"}:
+            table, said = self._index(history.symbol, raw["trade_date"])
+            notes.append(said)
+            if table is not None:
+                more.update({column: table[column].to_numpy() for column in table})
+        raw = raw.assign(**more)
+        bars = raw if history.factors is None else cf.one_scale(raw, history.factors)
+        if history.factors is not None and needs & {"volume", "amount", "float_shares"}:
+            notes.append("价格、成交量和流通股本一起复权，均价（成交额 ÷ 成交量）和价格在同一尺度；只复权价格的软件，两者的比较结果可能不同")
+        return bars.reset_index(drop=True), notes + list(history.notes)
+
+    def _chip_notes(self, symbol: str, dates: list[str], first: int) -> list[str]:
+        notes = ["筹码分布（WINNER、COST）是近似：看盘软件没有公开算法，这里假定每天换手的部分按当天价格区间重新分配"]
+        if first:
+            notes.append(f"筹码从 {dates[first]} 开始算，更早的日子没有流通股本")
+        listed = (self.securities.listings().get(symbol) or {}).get("listed")
+        if listed and (pd.Timestamp(dates[0]) - pd.Timestamp(listed)).days > LISTING_ROOM:
+            notes.append(f"这只股票的日线从 {dates[0]} 开始，晚于上市日 {listed}，筹码分布因此不完整")
+        return notes
+
+    @staticmethod
+    def _drawings(result: cf.Result, close: np.ndarray) -> tuple[list[dict], list[dict], list[str]]:
+        """What the formula draws, as it draws it. A mark's word is the text it writes; an icon's, the names in its
+        condition, unless a text with the same condition stands on the bar already."""
+        sticks, captions, marks = [], [], []
+        written = {(drawing.condition, int(at)) for drawing in result.drawings if drawing.kind == "text"
+                   for at in np.flatnonzero(drawing.at)}
+        for drawing in result.drawings:
+            if drawing.caption:
+                captions += [drawing.text] if drawing.text else []
+                continue
+            found = np.flatnonzero(drawing.at)
+            if drawing.kind == "stick":
+                if len(found):
+                    sticks.append({"color": drawing.color, "width": drawing.width, "hollow": bool(drawing.hollow),
+                                   "at": found.tolist(), "from": _numbers(drawing.price[found]), "to": _numbers(drawing.price2[found])})
+                continue
+            word = drawing.text if drawing.kind == "text" else "·".join(dict.fromkeys(drawing.condition))
+            marks += [{"index": int(at), "price": _number(drawing.price[at]), "ownerWord": word, "kind": drawing.kind,
+                       "icon": drawing.icon, "above": bool(drawing.price[at] >= close[at])}
+                      for at in found if drawing.kind == "text" or (drawing.condition, int(at)) not in written]
+        return marks, sticks, captions
+
+
+def _number(value: float) -> float | None:
+    return None if value != value else round(float(value), 4)
+
+
+def _numbers(values: np.ndarray) -> list[float | None]:
+    return [None if value != value else value for value in np.round(values, 4).tolist()]

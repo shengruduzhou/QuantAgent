@@ -1,0 +1,129 @@
+"""The owner's chart formulas for one stock: which files, which inputs, what is drawn and what is said."""
+
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from services.quant_api.app import create_app
+from services.quant_api.config import ApiSettings
+from services.quant_api.services.chart_formulas import INDEX_TABLE
+from tests.quant_ui.test_stock_history import DAYS, SYMBOL, _factors, _panel, _rows, runtime  # noqa: F401
+
+#: Closes on the adjusted scale: 10, 11, 11, 12.
+PICTURE = """/* 试验主图 */
+M:MA(C,2),COLORRED,LINETHICK2;
+大盘:INDEXC;
+换手:=VOL/CAPITAL;
+STICKLINE(C>REF(C,1),0,C,2,0),COLORRED;
+涨:=C>REF(C,1);
+DRAWTEXT(涨,C*1.1,'买');
+DRAWICON(涨,C*0.9,1);
+放量:=V>=4;
+DRAWICON(放量,C*0.9,2);
+换手值:换手,NODRAW;
+"""
+
+
+@pytest.fixture
+def client(runtime):  # noqa: F811
+    project = runtime.parent
+    (project / "metric").mkdir()
+    (project / "metric/试验主图.txt").write_text(PICTURE, encoding="utf-8")
+    (project / "metric/分时.txt").write_text("T:=FORMATTIME(TIME);\n", encoding="utf-8")
+    (project / "metric/坏.txt").write_text("A:=C;\nB:FOO(A);\n", encoding="utf-8")
+    (project / "outside.txt").write_text("X:C;\n", encoding="utf-8")
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)
+    settings = ApiSettings(project_root=project, runtime_root=runtime, cache_root=runtime / "cache", jobs_root=runtime / "jobs")
+    with TestClient(create_app(settings)) as api:
+        yield api
+
+
+def _index(runtime, rows):  # noqa: F811
+    path = runtime / INDEX_TABLE
+    path.parent.mkdir(parents=True)
+    pd.DataFrame([{"index_code": code, "trade_date": pd.Timestamp(day), "high": level, "low": level, "close": level, "quality_status": status}
+                  for code, day, level, status in rows]).to_parquet(path, index=False)
+
+
+def _shares(runtime, day, rows, read="2026-12-26T00:00:00+00:00"):  # noqa: F811
+    folder = runtime / f"data/u0/pit_{day}_fund_forward/shares"
+    folder.mkdir(parents=True)
+    pd.DataFrame([{"symbol": SYMBOL, "available_at": pd.Timestamp(known), "effective_date": pd.Timestamp(known), "notice_date": pd.Timestamp(known),
+                   "listed_a_shares": shares, "quality_status": "OK"} for known, shares in rows]).to_parquet(folder / "share_capital.parquet", index=False)
+    (folder / "manifest.json").write_text(json.dumps({"retrieved_at": read}))
+
+
+def _get(client, path, **options):
+    answer = client.get(f"/api/market/{path}", **options)
+    assert answer.status_code == 200, answer.text
+    return answer.json()["data"]
+
+
+def test_the_files_of_the_folder_are_listed_with_why_one_is_not_computed(client):
+    found = {row["name"]: row for row in _get(client, "formulas")}
+    assert list(found) == sorted(found) == ["分时", "坏", "试验主图"]
+    assert (found["试验主图"]["computable"], found["试验主图"]["onPrice"], found["试验主图"]["ownerTitle"]) == (True, True, "试验主图")
+    assert found["试验主图"]["ownerOutputs"] == ["M", "大盘", "换手值"] and {"index_close", "float_shares", "volume"} <= set(found["试验主图"]["needs"])
+    assert found["分时"]["reason"] == "第 1 行：这是分时公式（用到 FORMATTIME），需要当天的分钟行情，这里不计算"
+    assert not found["坏"]["computable"] and "不认识的函数 FOO" in found["坏"]["reason"]
+
+
+def test_only_a_file_of_the_folder_is_computed(client):
+    for name in ("../outside", "outside", "试验主图.txt", "/etc/hostname"):
+        assert client.get(f"/api/market/stocks/{SYMBOL}/formula", params={"name": name}).status_code == 404
+    assert _get(client, f"stocks/{SYMBOL}/formula?name=坏")["computable"] is False
+    assert _get(client, "stocks/000001.SZ/formula?name=试验主图") is None
+
+
+def test_lines_marks_and_signals_are_the_formulas_own(client, runtime):  # noqa: F811
+    _index(runtime, [("000001", day, 3000.0 + i, "OK") for i, (day, *_) in enumerate(DAYS)] + [("399001", DAYS[0][0], 9.0, "OK")])
+    _shares(runtime, "2026-12-20", [("2026-12-01", 100.0)])
+    _shares(runtime, "2026-12-25", [("2026-12-01", 4000.0), ("2026-12-24", 8000.0)])
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")
+    assert said["dates"] == [day for day, *_ in DAYS] and said["lastDay"] == DAYS[-1][0]
+    lines = {line["name"]: line for line in said["lines"]}
+    assert set(lines) == {"M", "大盘"} and lines["M"]["values"] == [None, 10.5, 11.0, 11.5] and lines["M"]["color"] == "COLORRED" and lines["M"]["width"] == 2
+    assert lines["大盘"]["values"] == [3000.0, 3001.0, 3002.0, 3003.0]                 # a Shanghai stock reads the Shanghai index
+    assert said["sticks"] == [{"color": "COLORRED", "width": 2.0, "hollow": False, "at": [1, 3], "from": [0.0, 0.0], "to": [11.0, 12.0]}]
+    # the icon that shares the text's condition is not a second mark; the other one is named by its condition
+    assert [(m["index"], m["ownerWord"], m["kind"], m["above"]) for m in said["marks"]] == [
+        (1, "买", "text", True), (3, "买", "text", True), (0, "放量", "icon", False), (1, "放量", "icon", False), (2, "放量", "icon", False), (3, "放量", "icon", False)]
+    assert said["signals"][:3] == [{"date": DAYS[3][0], "ownerWord": "买", "close": 12.0}, {"date": DAYS[3][0], "ownerWord": "放量", "close": 12.0},
+                                   {"date": DAYS[2][0], "ownerWord": "放量", "close": 11.0}]
+    # volume and float shares on the adjusted scale, the float by the day it was known: 2000 / (4000 x 2) before the ex-date
+    assert said["outputs"] == [{"name": "M", "value": 11.5}, {"name": "大盘", "value": 3003.0}, {"name": "换手值", "value": 0.25}]
+    assert said["unknown"] == [] and said["notes"][:2] == ["流通股本按当天已经公布的数（股本表读取于 2026-12-26）",
+                                                           "大盘指数用的是上证指数（000001），点位从 2026-12-21 到 2026-12-24"]
+    assert not {"return", "winRate", "hitRate"} & set(said)
+
+
+def test_what_cannot_be_known_is_said_with_its_days(client, runtime):  # noqa: F811
+    _index(runtime, [("000001", DAYS[0][0], 3000.0, "OK"), ("000001", DAYS[1][0], 3001.0, "OK"), ("000001", DAYS[2][0], 9999.0, "SUSPECT")])
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")
+    lines = {line["name"]: line["values"] for line in said["lines"]}
+    assert lines["大盘"] == [3000.0, 3001.0, None, None]                              # the doubted level is not used
+    gaps = {gap["name"]: gap for gap in said["unknown"]}
+    assert gaps["大盘"] == {"name": "大盘", "inputs": ["指数点位"], "count": 2, "from": DAYS[2][0], "to": DAYS[3][0]}
+    assert gaps["换手值"]["inputs"] == ["流通股本"] and gaps["换手值"]["count"] == 4
+    assert "没有这只股票的流通股本：用到换手和筹码的数值是空的" in said["notes"]
+
+
+def test_without_the_index_table_the_page_is_told(client):
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")
+    assert "本机没有上证指数的点位：用到大盘的数值是空的" in said["notes"]
+
+
+def test_the_english_answer_keeps_the_owners_words(client):
+    english = {"Accept-Language": "en"}
+    found = {row["name"]: row for row in _get(client, "formulas", headers=english)}
+    assert found["分时"]["reason"] == "Line 1: this is an intraday formula (it uses FORMATTIME): it needs the day's minute prices and is not computed here"
+    assert found["试验主图"]["ownerTitle"] == "试验主图"
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图", headers=english)
+    assert said["marks"][0]["ownerWord"] == "买" and said["signals"][0]["ownerWord"] == "买" and said["name"] == "试验主图"
+    assert [gap["inputs"] for gap in said["unknown"] if gap["name"] == "换手值"] == [["Float shares"]]
+    assert not any("复权" in note for note in said["notes"])
