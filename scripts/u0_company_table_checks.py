@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count what the manifests of the stored share capital and of the dated industries never counted; writes ``checks.json`` beside the table.
 
-No network. The tables themselves are only read, and the result says by its sha256 which version it was made on.
+No network. Every file is only read, and the result names each one by its sha256; one that changes meanwhile leaves no result.
 
   AI_quant_venv/bin/python3 scripts/u0_company_table_checks.py share-capital runtime/data/u0/pit/share_capital \\
       --holders runtime/data/u0/fundamentals/top_holders_v6 --master runtime/data/u0/security_master.parquet
@@ -34,23 +34,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--holders", type=Path, help="folder with holders.parquet, the ten largest holders read from the reports")
     parser.add_argument("--master", type=Path, help="security master: which companies are delisted")
     args = parser.parse_args(argv)
-    path = args.folder / TABLES[args.table]
-    digest, table = hash_file(path), pd.read_parquet(path)
-    said: dict[str, object] = {"table": path.name, "table_sha256": digest, "checked_at": utc_now()}
+    if args.table == "share-capital" and (args.holders is None or args.master is None):
+        parser.error("the share capital is compared with the reports: --holders and --master are needed")
+    files = {"table": args.folder / TABLES[args.table]}
+    if args.table == "share-capital":
+        files |= {"holders": args.holders / "holders.parquet", "master": args.master}
+    digests, table = {name: hash_file(path) for name, path in files.items()}, pd.read_parquet(files["table"])
+    said: dict[str, object] = {"table": files["table"].name, "table_sha256": digests["table"], "checked_at": utc_now()}
     if args.table == "industries":
         said["too_early"] = checks.early_industry_rows(table)
-        passed = said["too_early"]["rows"] == said["too_early"]["overlapping"] == 0
+        passed = said["too_early"]["of"] > 0 and said["too_early"]["rows"] == said["too_early"]["overlapping"] == 0
     else:
-        if args.holders is None or args.master is None:
-            parser.error("the share capital is compared with the reports: --holders and --master are needed")
-        held, master = args.holders / "holders.parquet", pd.read_parquet(args.master, columns=["symbol", "status"])
+        master = pd.read_parquet(files["master"], columns=["symbol", "status"])
         end = pd.Timestamp(json.loads((args.folder / "manifest.json").read_text())["end_date"])
         said["too_early"] = checks.early_share_rows(table)
-        said["against_reports"] = checks.against_reports(table, checks.printed_totals(pd.read_parquet(held, columns=HOLDERS)),
-                                                         set(master.loc[master["status"].eq("delisted"), "symbol"]), end) | {"holders": str(held), "holders_sha256": hash_file(held)}
-        passed = said["too_early"]["rows"] == 0 and said["against_reports"]["passed"]
-    if hash_file(path) != digest:
-        parser.error(f"{path} was changed while it was read; nothing written")
+        said["against_reports"] = checks.against_reports(table, checks.printed_totals(pd.read_parquet(files["holders"], columns=HOLDERS)),
+                                                         set(master.loc[master["status"].eq("delisted"), "symbol"]), end)
+        said["read"] = {name: {"file": str(files[name]), "sha256": digests[name]} for name in ("holders", "master")}
+        passed = said["too_early"]["of"] > 0 and said["too_early"]["rows"] == 0 and said["against_reports"]["passed"]
+    if changed := [str(path) for name, path in files.items() if hash_file(path) != digests[name]]:
+        parser.error(f"changed while it was read, nothing written: {', '.join(changed)}")
     target = args.folder / "checks.json"
     partial = target.with_suffix(".partial")
     partial.write_text(json.dumps({**said, "passed": passed}, ensure_ascii=False, indent=1, allow_nan=False) + "\n", encoding="utf-8")

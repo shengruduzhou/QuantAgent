@@ -110,3 +110,5 @@ def test_evidence_that_was_compared_with_no_day_has_no_count_of_early_rows():
     assert build_evidence_quality_report(frame.iloc[:0], as_of_date="2026-05-14")["pit_violation_count"] is None
     assert build_evidence_quality_report(frame.drop(columns="available_at"), as_of_date="2026-05-14")["pit_violation_count"] is None
     assert build_evidence_quality_report(frame, as_of_date="2026-05-14")["pit_violation_count"] == 1        # nobody knows when it was there
+    both_forms = frame.assign(available_at=["2026-05-10", "2026-05-11 10:00:00"])
+    assert build_evidence_quality_report(both_forms, as_of_date="2026-05-14")["pit_violation_count"] == 0

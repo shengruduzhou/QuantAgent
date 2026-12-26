@@ -139,7 +139,7 @@ def build_evidence_quality_report(
     #: None where nothing was compared. A row whose time cannot be read is not known to have been there.
     pit_violation_count = None
     if as_of_date and not frame.empty and "available_at" in frame.columns:
-        pit_violation_count = int((~(pd.to_datetime(frame["available_at"], errors="coerce") <= pd.Timestamp(as_of_date))).sum())
+        pit_violation_count = int((~(pd.to_datetime(frame["available_at"], errors="coerce", format="mixed") <= pd.Timestamp(as_of_date))).sum())
     reliability = 0.0
     if "source_reliability" in frame.columns and not frame.empty:
         reliability = float(pd.to_numeric(frame["source_reliability"], errors="coerce").fillna(0.0).mean())

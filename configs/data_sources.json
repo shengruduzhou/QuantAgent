@@ -387,7 +387,7 @@
         "供应商改正旧行时不留旧版本，改过没有看不出来。",
         "里面有未上市公司的占位代码，只能按证券主表的代码取用。",
         "689009.SH 不在里面。",
-        "发行新股后的几周里，有的报告仍印发行前的总股本。"
+        "报告期末前后刚变动过的，报告和表里的总股本可能差一次变动。"
       ],
       "used_by": ["FUND_C33", "FUND_F33", "ALPHA_C33", "ALPHA_C34", "ENG_RISK33"],
       "renewal": "需要时由助手运行，不用你处理",
@@ -395,7 +395,7 @@
       "check_file": "checks.json",
       "tables": [{"table": "share_capital.parquet", "manifest": "manifest.json", "checked": {"at": ["table_sha256"]}}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行", "values": [["too_early", "rows"]]},
+        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行；另有 {1:,} 行送股或拆股按规则早于公告日期可用", "values": [["too_early", "rows"], ["too_early", "by_rule_before_the_notice"]]},
         {"label": "和公司报告里印的总股本对得上", "at": ["against_reports", "passed"], "figure": "比了 {0:,} 份报告，{1:,} 份相差超过 {2:.0%}", "values": [["against_reports", "reports"], ["against_reports", "wrong"], ["against_reports", "wrong_means_more_than"]],
          "compared": {"values": [["against_reports", "stored_rows_seen"]], "of": [["against_reports", "stored_rows"]]}}
       ]
@@ -420,7 +420,7 @@
       "check_file": "checks.json",
       "tables": [{"table": "industry_sw.parquet", "manifest": "manifest.json", "checked": {"at": ["table_sha256"]}}],
       "checks": [
-        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行", "values": [["too_early", "rows"]]},
+        {"label": "每一行都在公布之后才可用", "at": ["too_early", "rows"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "不符 {0:,} 行；{1:,} 行的公布时间是估计的", "values": [["too_early", "rows"], ["too_early", "by_assumption"]]},
         {"label": "同一只股票的各段时间不重叠", "at": ["too_early", "overlapping"], "passes": 0, "needs": {"at": ["too_early", "of"]}, "figure": "重叠 {0:,} 处", "values": [["too_early", "overlapping"]]}
       ]
     },
