@@ -182,17 +182,11 @@ class MarketDayService:
     def _count(self, day: str, manifest: Path, bars: Path, evidence: Path) -> dict[str, Any] | None:
         """None when a table is not the one its manifest recorded. The changes are against the previous close of the
         exchange, which already allows for dividends, and the limits are the prices the exchange set for that day."""
-        try:
-            recorded = json.loads(manifest.read_text(encoding="utf-8"))["files"]
-            tables = []
-            for path, columns in ((bars, ["symbol", "close", "prev_close", "amount"]), (evidence, ["symbol", "limit_up", "limit_down"])):
-                content = path.read_bytes()
-                if hashlib.sha256(content).hexdigest() != recorded[path.name]["sha256"]:
-                    return None
-                tables.append(pd.read_parquet(io.BytesIO(content), columns=columns))
-        except (OSError, ValueError, KeyError, TypeError):
+        priced = read_published(manifest, bars, ["symbol", "close", "prev_close", "amount"])
+        limits = read_published(manifest, evidence, ["symbol", "limit_up", "limit_down"])
+        if priced is None or limits is None:
             return None
-        rows = tables[0].merge(tables[1], on="symbol", how="left")
+        rows = priced.merge(limits, on="symbol", how="left")
         rows = rows[rows["close"] > 0].copy()
         rows["change"] = rows["close"] / rows["prev_close"].where(rows["prev_close"] > 0) - 1
         rows["is_limit_up"] = (rows["close"] > rows["limit_up"] - _HALF_TICK).where(rows["limit_up"].notna())
@@ -238,6 +232,17 @@ class MarketDayService:
         return {"rows": sorted(rows, key=lambda row: -(row["median"] if row["median"] is not None else float("-inf"))),
                 "unclassified": int(joined["industry"].isna().sum()),
                 "asOf": (read_json(path.with_name("manifest.json")) or {}).get("end_date")}
+
+
+def read_published(manifest: Path, table: Path, columns: list[str]) -> pd.DataFrame | None:
+    """A table of a closing snapshot; None when it is not the one its manifest recorded."""
+    try:
+        content = table.read_bytes()
+        if hashlib.sha256(content).hexdigest() != json.loads(manifest.read_text(encoding="utf-8"))["files"][table.name]["sha256"]:
+            return None
+        return pd.read_parquet(io.BytesIO(content), columns=columns)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _last_bars(path: Path, symbol: str) -> pd.DataFrame:

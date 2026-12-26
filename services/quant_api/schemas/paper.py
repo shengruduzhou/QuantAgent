@@ -32,13 +32,11 @@ class PaperOrderSubmission(PaperModel):
     symbol: str = Field(min_length=1, max_length=32)
     side: Literal["BUY", "SELL", "buy", "sell"]
     quantity: int = Field(gt=0, le=100_000_000)
-    #: Every order carries a worst price. There is no market-order form: an
-    #: unbounded fill on an A-share limit board books profit that was never
-    #: obtainable.
-    limit_price: float = Field(gt=0, alias="limitPrice")
-    trade_date: str = Field(
-        pattern=r"^\d{4}-\d{2}-\d{2}$", alias="tradeDate",
-    )
+    #: The worst price, slippage included. Without one the order takes the close of its
+    #: session; at a limit it is refused either way, so nothing fills on a limit board.
+    limit_price: float | None = Field(None, gt=0, allow_inf_nan=False, alias="limitPrice")
+    #: The server names the session. A client that states one is refused when it is not that one.
+    trade_date: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$", alias="tradeDate")
     strategy_version_id: str = Field("", max_length=120, alias="strategyVersionId")
     #: Required, and deliberately not defaulted. The signal is *economic* identity:
     #: it is what lets the order-intent guard tell "the same decision, delivered

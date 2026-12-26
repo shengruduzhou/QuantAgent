@@ -427,7 +427,7 @@ class PaperBroker:
         """Whether portfolio-level limits are enforced on this venue."""
         return self.risk_engine is not None
 
-    def _validate(self, order: Order, market: MarketSnapshot) -> str | None:
+    def _validate(self, order: Order, market: MarketSnapshot, *, record: bool = True) -> str | None:
         """Return a rejection reason, or None when the order may proceed."""
         blocking = self.kill_switch.blocking(order.side, order.strategy_id)
         if blocking:
@@ -501,14 +501,32 @@ class PaperBroker:
                 quote_age_seconds=self.quote_age_seconds(market),
                 industry=self.industry_map.get(order.symbol),
                 industry_weights=self.industry_weights(prices),
+                record=record,
             )
-            self.last_order_decision = decision
+            if record:
+                self.last_order_decision = decision
             if not decision.approved:
                 return "portfolio risk rejected: " + ",".join(decision.failed)
 
         return None
 
+    def would_refuse(self, order: Order, market: MarketSnapshot) -> str | None:
+        """What `submit` would refuse this order with on this bar; nothing is recorded."""
+        return self._validate(order, market, record=False)
+
     # -- marks and sessions ------------------------------------------------
+    def restore_session(self, session: str, marks: Mapping[str, Sequence[Any]]) -> None:
+        """After a restart: the session the venue last closed and its marks, ``symbol: [price, time]``."""
+        self.session = session
+        for symbol, (price, stamp) in marks.items():
+            self._record_mark(symbol, float(price), datetime.fromisoformat(stamp or f"{session}T00:00:00"))
+        if self.risk_engine is not None:
+            self.risk_engine.begin_session(session)
+
+    def mark_time(self, symbol: str) -> datetime | None:
+        """When the price a holding is valued at was observed."""
+        return self._mark_times.get(symbol)
+
     def observe(self, market: MarketSnapshot) -> None:
         """Record a snapshot's price as the symbol's mark if it is the newest.
 

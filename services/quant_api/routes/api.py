@@ -5,7 +5,7 @@ import csv
 import re
 import shutil
 import subprocess
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -20,6 +20,7 @@ from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideReq
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
+from services.quant_api.services.paper_reasons import REASONS
 from quantagent.execution.order_manager import IdempotencyConflict
 from quantagent.safety.operating_mode import LiveTradingRejected
 
@@ -837,6 +838,11 @@ def paper_policy(request: Request) -> dict:
     )
 
 
+def refusal(exc: SubmissionRejected) -> str:
+    """The machine reason first, then what a person needs to know, in words where there are some."""
+    return f"{exc.reason}: {REASONS.get(exc.reason, exc)}"
+
+
 @router.post("/paper/orders")
 def submit_paper_order(request: Request, body: PaperOrderSubmission) -> dict:
     try:
@@ -854,7 +860,7 @@ def submit_paper_order(request: Request, body: PaperOrderSubmission) -> dict:
         # not the writer. Retrying against the writer will succeed.
         raise HTTPException(409, str(exc))
     except SubmissionRejected as exc:
-        raise HTTPException(422, f"{exc.reason}: {exc}")
+        raise HTTPException(422, refusal(exc))
     return response(data, status="ready")
 
 
@@ -876,6 +882,25 @@ def list_paper_orders(request: Request) -> dict:
     return response(data, status="ready" if data else "empty")
 
 
+@router.get("/paper/orders/preview")
+def preview_paper_order(
+    request: Request, symbol: str = Query(min_length=1, max_length=32), side: Literal["BUY", "SELL"] = "BUY",
+    quantity: int = Query(gt=0, le=100_000_000), limit_price: float | None = Query(None, gt=0, allow_inf_nan=False, alias="limitPrice"),
+) -> dict:
+    """What an order would cost at the last close, and for which session it would be. Writes nothing."""
+    try:
+        return response(services(request).paper_orders.preview(symbol, side, quantity, limit_price))
+    except SubmissionRejected as exc:
+        raise HTTPException(422, refusal(exc))
+
+
+@router.get("/paper/submissions")
+def list_paper_submissions(request: Request) -> dict:
+    """Every order entered here with its session and outcome, the newest first."""
+    data = services(request).paper_orders.submissions()
+    return response(data, status="ready" if data else "empty")
+
+
 @router.get("/paper/orders/{idempotency_key}")
 def get_paper_order(request: Request, idempotency_key: str, run_id: str = Query(alias="runId")) -> dict:
     data = services(request).paper_orders.status(idempotency_key, run_id)
@@ -890,8 +915,10 @@ def cancel_paper_order(
 ) -> dict:
     try:
         data = services(request).paper_orders.cancel(idempotency_key, body.run_id)
+    except WriterLockUnavailable as exc:
+        raise HTTPException(409, str(exc))
     except SubmissionRejected as exc:
-        raise HTTPException(422, f"{exc.reason}: {exc}")
+        raise HTTPException(422, refusal(exc))
     return response(data)
 
 
