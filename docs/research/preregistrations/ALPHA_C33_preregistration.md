@@ -1,6 +1,6 @@
 # ALPHA_C33 预注册 — 多来源新因子的发现与融合
 
-状态：**草案，未登记**（修订见 §12）。统计审计复核通过、§11 填好并提交为 REGISTERED 之前，不得把任何候选因子与收益放在一起计算；程序 `scripts/alpha_c33.py` 按 §11 拒绝运行。
+**状态：REGISTERED**（2026-12-26。两位独立审计者的意见见 §12；登记之前没有任何候选因子与收益放在一起计算过）。登记之后 §1–§10 与 §11 的输入不再改动，程序 `scripts/alpha_c33.py` 逐项核对。
 此前只看过来源的覆盖、日期、单位和换手，没有看过任何新因子的收益。本文件登记**第一轮**。
 
 ## 1. 目标与能回答的问题
@@ -218,9 +218,30 @@
 
 | 输入 | sha256 |
 |---|---|
+| panel from 2012-01-04 | 183026a2c512155fe1422b2102179bb49c9a39ec3f07612afb1b5540a0685175 |
+| panel from 2016-01-04 | ce4510b18b517e993a6e2644756dd0db965ad1f6b0cc1e20d24bb9cf2fa80b30 |
+| labels | b2539935ee62be93a523f4ed06187ff3d0bf59e9fb7607e2acc72175d0e96049 |
+| base features | 5efaeab1e3ce777dc769e731ff8352b5272a228a7601f707e834a44bb7fc3dc9 |
+| alpha101 | a62ff7571f46d5c103e9740d4ff1fba35ed5acfb7f90d71376b2aa881fbc9bf8 |
+| gtja191 | d5fb170227df2c2a277c075bf9fe273b80bf46f26f561be33f85378072d9aa4c |
+| share capital | 457564722f3f1b5a5b99444eaf604188ab9fc4238b37f5d14e59fbbd4d22f0a3 |
+| industry | 8073d05d742393d37a31ce3984e820c41a116aaf4f3cd2e9b6e4cc8beb83b3c9 |
+| security master | d0bd61a7b4d2f7beda9314cbbd48929c4c32749f794402bcefd8672e96253f12 |
+| trading calendar | eea3e0ef0a541a62d13d997eae28273b94b7f2a0a4e669b94fb843cc32942050 |
+| margin | bd1192252cb5b0d3be60ad9842d0da8e864187b6ad8590feae40f8d4d0be6ef9 |
+| block_trades | 69df3f1d5a74b59c8c1b2cc9d23f4335a5cb98f3cc05e6cb262b54f8a6d43532 |
+| unusual | db11653dc4a354e369f96579be7bcd3111ff67d971b74bc321109f4e9c29b6dc |
+| institutions | a66390d4910a34dd4f7f5ae065906d2866de8f7b4ec11bf71a713d8aee53f0a0 |
+| holders | 0169bb556386004c9e2c408048f7f9a0defabf9c9ca3f4a97fc8d027624e095d |
+| minute bars | 8c0370ead0a65730b5e41b6a25ef5b004f32cee080e9e5f8862ef11386bfca9d |
+| quarantine | 79c1f33c1d4968cfa26b22f96a72187cf93cae7069a8d987a3c7a9dbc6eae69c |
+| cards | 9d7d0bee6a9a0c94e684d74e74f07fea70b1c745f9989f53a8ff6393ae0339f5 |
 
 | 台账 | 登记时 |
 |---|---|
+| path | /home/shanhefu/QuantAgent/runtime/state/trial_ledger.jsonl |
+| entries | 48 |
+| last hash | c2bbe9f2e96c00a1b5adbcc131b99bb54881657c14afb6956772ab77ffba8473 |
 
 ## 12. 修订记录
 
@@ -256,3 +277,8 @@
   §2 与 §8 所说的“不计算、不看”“只作过训练标签”指本研究的候选；FUND_C33 已计算并公布 2016 至 2018 年财报组合的逐年主动收益。2013 至 2015 年不受影响；
   (3) 停下的那次演练的日志里有 R0 两本账的年化收益（14.9% 与 14.5%，E1 公布过的是 14.5%）。这两个数是 r33 上 R0 的真实水平，与 r29 上已公布的 14.5% 相比，已大致透露比较 E 的方向与大小；
   E 的文件没有打开，也没有据此改动任何选择。
+- 2026-12-26，完整演练从头到尾做完（种子 20261227，提交 `736bac0b`；标签是人造的，名单是随机的，仍未看过任何候选因子的收益）：七个测试年的搜索、名单、16 本账的定价与裁决都由登记的程序一次写入一本单独的台账，退出码 0；
+  十四道闸门、区间与各项描述性数字都是有限的数。种入的信号（字段 `first_half_hour_ret`）七个测试年都被 `main` 与 `cards` 找回；不含这个字段的 `prices` 一次也没有报出。
+  定价之前曾停下一次，把净值文件的 sha256 加进裁决一行；不写原因重新运行被拒绝（退出码 3），写明原因后继续。定价约 57 分钟，同时两本，每本最高约 23 GB 内存。
+  演练的裁决是通过还是不通过没有意义，不引用。名单随机，但价格真实：演练显示了 R0 的真实收益与随机名单的净超额，没有任何候选因子的收益。
+- 2026-12-26，登记：统计审计者与代码审计者对 `736bac0b` 都批准登记；此后只改了 §11、§12 与状态行。
