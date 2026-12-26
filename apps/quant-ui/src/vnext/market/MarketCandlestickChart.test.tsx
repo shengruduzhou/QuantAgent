@@ -79,7 +79,7 @@ describe("MarketCandlestickChart", () => {
     const press = (key: string, modifiers = {}): boolean => fireEvent.keyDown(screen.getByRole("application", { name: /000001.SZ K 线/ }), { key, ...modifiers });
     // The 1-year preset = last 250 bars.
     expect(time).toMatchObject({ start: 50, end: 299 });
-    press("ArrowLeft");
+    press("ArrowLeft", { shiftKey: true });
     expect(time).toMatchObject({ start: 45, end: 294 });
     press("PageUp");
     expect(time).toMatchObject({ start: 25, end: 274 });
@@ -91,7 +91,7 @@ describe("MarketCandlestickChart", () => {
     expect(time.end - time.start + 1).toBe(195);
     press("End");
     expect(time).toMatchObject({ start: 105, end: 299 });
-    press("ArrowRight");
+    press("ArrowRight", { shiftKey: true });
     expect(time).toMatchObject({ start: 105, end: 299 });
     press("Home");
     expect(time).toMatchObject({ start: 0, end: 299 });

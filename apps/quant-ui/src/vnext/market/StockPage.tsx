@@ -9,6 +9,7 @@ import { beijingTime, chinaTime, chinaToday, formatCompact, formatNumber, format
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
 import { FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
 import { MarketCandlestickChart } from "./MarketCandlestickChart";
+import { SignalTable } from "./SignalTable";
 import { StockSearch } from "./StockSearch";
 import { buildMarketAnalytics } from "./marketAnalytics";
 import { SourceState, percentPoints } from "./marketUi";
@@ -33,6 +34,8 @@ interface StockOverview {
   factorsThrough?: string | null;
   /** What has to be said of those prices. */
   priceNotes?: string[];
+  /** Null or absent for a stock with a bar on the market's last day. */
+  trading?: { state: "delisted" | "halted"; lastDay: string; since: string | null; marketDay: string } | null;
 }
 
 const ADJUSTMENT = { forward: t("前复权"), backward: t("后复权"), none: t("不复权") } as const;
@@ -48,7 +51,7 @@ function Flags({ stock }: { stock: StockOverview | null | undefined }): JSX.Elem
       <span className="atlas-chip" data-tone={st === false ? undefined : "warning"}>{st === null ? t("ST：没有带日期的证据") : st ? t("ST：是") : t("ST：否")}</span>
       <span className="atlas-chip" data-market={limit === "none" ? undefined : limit}>{limit ? LIMIT[limit] : t("涨停或跌停：未知")}</span>
       <small>{t("{0} 收盘", stock.asOf)}</small>
-      <Industry stock={stock} />
+      {stock.trading ? null : <Industry stock={stock} />}
     </>
   );
 }
@@ -94,6 +97,8 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   if (!stock && nowhere && !query.isPending) return <ActionableState icon={MagnifyingGlass} title={t("没有找到这个代码")} detail={nowhere} />;
   if (!stock) return <SourceState query={query} empty={t("{0} 没有返回行情。", symbol)} unheld={unheld} />;
   const { snapshot, valuation } = stock;
+  // of this machine's own records, whichever source gives the price
+  const trading = local.data?.data?.trading ?? null;
   const day = chinaTime(stock.asOf)?.slice(0, 10);
   const change = percentPoints(snapshot.changePercent);
   // The windows end with the last bar; the price above them can be of the session after it.
@@ -101,44 +106,47 @@ function StockView({ symbol }: { symbol: string }): JSX.Element {
   const ended = (detail?: string): string | undefined => (!through ? detail : detail ? t("到 {0}。{1}", through, detail) : t("到 {0}", through));
   return (
     <>
-      <div className="stock-head"><h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>{local.isPending ? null : <Flags stock={local.data?.data} />}</div>
+      <div className="stock-head">
+        <h2>{stock.name ?? stock.symbol} <small>{stock.symbol}</small></h2>
+        {trading ? <span className="atlas-chip" data-tone="danger">{trading.state === "delisted" ? t("已退市（最后交易日 {0}）", trading.lastDay) : t("停牌或没有行情（自 {0} 起）", trading.since ?? trading.lastDay)}</span> : null}
+        {local.isPending ? null : <Flags stock={local.data?.data} />}
+      </div>
       {keyless ? <TruthNotice>{priceAndKey(stock.adjustment === "none",
         !stock.barsThrough ? t("本机没有这只股票的历史日线，只有 {0} 的收盘快照。", stock.asOf) : stock.barsThrough < (stock.asOf ?? "") ? t("日线截至 {0}；最新价来自 {1} 的收盘快照，图里还没有这一天。", stock.barsThrough, stock.asOf) : t("本机的日行情，截至 {0}。", stock.asOf),
         <Link to="/settings">{t("填写同花顺密钥")}</Link>)}</TruthNotice> : null}
       <WorkbenchMetricStrip metrics={[
-        { label: t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaToday() ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
-        { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
+        { label: trading ? t("最后收盘价") : t("最新价"), value: formatNumber(snapshot.lastPrice ?? history.latest?.close), detail: day === chinaToday() ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change) },
+        // a volatility of days long past would be read as the present one
+        { label: t("近 20 日涨跌"), value: move(history.return20), detail: ended(trading || history.annualizedVolatility20 === null ? undefined : t("波动率 {0}（年化）", formatPercent(history.annualizedVolatility20))) },
         { label: t("近 60 日涨跌"), value: move(history.return60), detail: ended(t("最大回撤 {0}", formatPercent(history.maxDrawdown60))) },
         { label: t("近 120 日涨跌"), value: move(history.return120), detail: ended() },
         { label: t("近 250 日最高"), value: formatNumber(history.high250), detail: ended(t("最低 {0}", formatNumber(history.low250))) },
         { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
       ]} />
-      <div className="atlas-split">
-        <div className="atlas-stack">
-          <section className="atlas-surface" aria-labelledby="kline-title">
-            <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{stock.factorsThrough ? t("前复权，复权因子读到 {0}", stock.factorsThrough) : ADJUSTMENT[stock.adjustment]}</small></header>
-            <div className="atlas-surface-body">
-              {stock.priceNotes?.length ? <ul className="formula-said" aria-label={t("价格说明")}>{stock.priceNotes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
-              {stock.bars.length ? (
-                <>
-                  <FormulaPicker {...formulas} held={held !== null} />
-                  <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} />
-                </>
-              ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
-            </div>
-          </section>
-          <FormulaResults results={formulas.results} />
+      <section className="atlas-surface" aria-labelledby="kline-title">
+        <header className="atlas-surface-header"><h2 id="kline-title">{t("日线")}</h2><small>{stock.factorsThrough ? t("本机保存的历史，前复权，复权因子读到 {0}", stock.factorsThrough) : ADJUSTMENT[stock.adjustment]}</small></header>
+        <div className="atlas-surface-body">
+          {held && !keyless ? <p className="formula-hint">{t("图里的日线是本机保存的历史；实时价格在下面的「实时行情」里，来自同花顺。")}</p> : null}
+          {stock.priceNotes?.length ? <ul className="formula-said" aria-label={t("价格说明")}>{stock.priceNotes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
+          {stock.bars.length ? (
+            <>
+              <FormulaPicker {...formulas} held={held !== null} />
+              <MarketCandlestickChart bars={stock.bars} symbol={stock.symbol} formulas={formulas.results} />
+            </>
+          ) : <StateView state="empty" title={t("没有历史日线")} detail={keyless ? t("本机的日行情不跟踪这只股票。") : t("数据方没有返回这只股票的日线。")} />}
         </div>
-        <aside className="atlas-stack" aria-label={t("行情与估值")}>
-          <Facts title={t("最近交易日行情")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
-            [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
-            [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
-          ]} />
-          {keyless ? null : <Facts title={t("估值")} rows={[
-            [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],
-            [t("市销率 TTM"), formatNumber(valuation.psTtm)], [t("市现率 TTM"), formatNumber(valuation.pcfTtm)],
-          ]} />}
-        </aside>
+      </section>
+      <div className="stock-below">
+        {formulas.results.length ? <SignalTable results={formulas.results} /> : null}
+        <Facts title={keyless ? t("最近交易日行情") : t("实时行情（同花顺）")} note={stock.asOf ? t("截至 {0}", keyless ? stock.asOf : beijingTime(stock.asOf) ?? stock.asOf) : t("时间未知")} rows={[
+          [t("开盘"), formatNumber(snapshot.open)], [t("最高"), formatNumber(snapshot.high)], [t("最低"), formatNumber(snapshot.low)],
+          [t("昨收"), formatNumber(snapshot.prevClose)], [t("成交量（股）"), formatCompact(snapshot.volume)], [t("成交额（元）"), formatCompact(snapshot.amount)],
+        ]} />
+        {keyless ? null : <Facts title={t("估值")} rows={[
+          [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],
+          [t("市销率 TTM"), formatNumber(valuation.psTtm)], [t("市现率 TTM"), formatNumber(valuation.pcfTtm)],
+        ]} />}
+        <FormulaResults results={formulas.results} />
       </div>
     </>
   );

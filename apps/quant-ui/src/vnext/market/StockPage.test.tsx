@@ -69,7 +69,7 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   expect(within(strip).getByText("近 60 日涨跌").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
   expect(screen.getByText("前复权")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "最近交易日行情" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "实时行情（同花顺）" })).toBeInTheDocument(); // with a key the card is the live quote
   expect(screen.getByText("截至 2026-12-23 14:59（北京时间）")).toBeInTheDocument();
 });
 

@@ -4,12 +4,9 @@ import { apiGet } from "../../api/client";
 import type { ApiResponse } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { formatNumber } from "../../utils/format";
-import { DataTable } from "../workbench/DataTable";
 import { glossed, useFormulaChoice, type FormulaInfo, type FormulaResult } from "./formulas";
 import { t } from "../../i18n";
 
-/** The newest signals listed, of all formulas that are on. */
-const SIGNALS = 60;
 /** Gaps of one formula named one by one. */
 const GAPS = 6;
 
@@ -19,7 +16,8 @@ interface Computed { results: FormulaResult[]; waiting: number; failed: number }
 export function useFormulas(symbol: string, held: boolean): Computed & { files: FormulaInfo[]; chosen: string[]; toggle: (name: string) => void } {
   const files = useApi<FormulaInfo[]>(["market-formulas"], "/market/formulas", undefined, { staleTime: 60_000 }).data?.data ?? [];
   const [chosen, toggle] = useFormulaChoice();
-  const on = held ? files.filter(({ name, computable }) => computable && chosen.includes(name)) : [];
+  // in the order they were switched on: the panes hold the newest ones
+  const on = held ? chosen.flatMap((name) => files.filter((file) => file.name === name && file.computable)) : [];
   // Combined by the query library, so that the chart is not rebuilt by a page that drew itself again.
   const combine = useCallback((answers: Array<UseQueryResult<ApiResponse<FormulaResult | null>>>): Computed => ({
     results: answers.flatMap((answer) => (answer.data?.data?.computable ? [answer.data.data] : [])),
@@ -56,39 +54,21 @@ export function FormulaPicker({ files, chosen, toggle, held, waiting, failed }: 
   );
 }
 
-/** What each formula that is on gives for the last day, what it cannot say, and the newest signals of all of them. */
+/** What each formula that is on gives for the last day, in the owner's words and ours, and what it cannot say. */
 export function FormulaResults({ results }: { results: FormulaResult[] }): JSX.Element | null {
   if (!results.length) return null;
   // A sentence that two formulas share is said once.
   const all = results.flatMap(({ notes }) => notes);
   const shared = [...new Set(all.filter((note, index) => all.indexOf(note) !== index))];
-  const signals = results.flatMap((result) => result.signals.map((signal) => ({ ...signal, formula: result.name })))
-    .sort((a, b) => b.date.localeCompare(a.date)).slice(0, SIGNALS);
   return (
     <>
-      <section className="atlas-surface" aria-labelledby="signals-title">
-        <header className="atlas-surface-header"><h2 id="signals-title">{t("最近的信号")}</h2><small>{t("按公式自己的标记，新的在前")}</small></header>
-        <div className="atlas-surface-body">
-          {signals.length ? (
-            <DataTable
-              label={t("最近的信号")} rows={signals} height="list" rowKey={(row) => `${row.date}|${row.formula}|${row.ownerWord}`}
-              columns={[
-                { header: t("日期"), cell: (row) => row.date, short: true },
-                { header: t("信号"), cell: (row) => glossed(row.ownerWord) },
-                { header: t("出自指标"), cell: (row) => glossed(row.formula) },
-                { header: t("当天收盘（前复权）"), cell: (row) => formatNumber(row.close), numeric: true },
-              ]}
-            />
-          ) : <p>{t("打开的指标在这只股票上没有给出过信号。")}</p>}
-        </div>
-      </section>
       {results.map((result) => (
         <section key={result.name} className="atlas-surface" aria-label={result.name}>
           <header className="atlas-surface-header"><h2>{glossed(result.name)}</h2><small>{t("{0} 的数值", result.lastDay)}</small></header>
           <div className="atlas-surface-body">
-            {result.ownerTitle ? <p className="formula-hint">{result.ownerTitle}</p> : null}
+            {result.ownerComments?.map((comment) => <p key={comment} className="formula-hint formula-owner">{comment}</p>)}
+            {result.about?.map((sentence) => <p key={sentence} className="formula-about">{sentence}</p>)}
             <dl className="atlas-facts formula-outputs">{result.outputs.map(({ name, value }) => <div key={name}><dt>{glossed(name)}</dt><dd>{value === null ? "—" : formatNumber(value)}</dd></div>)}</dl>
-            {result.ownerCaptions.map((caption) => <p key={caption} className="formula-hint">{caption}</p>)}
             {result.unknown.length || result.notes.some((note) => !shared.includes(note)) ? (
               <ul className="formula-said">
                 {result.unknown.slice(0, GAPS).map((gap) => <li key={gap.name}>{t("「{0}」在 {1} 到 {2} 之间有 {3} 天算不出来：缺{4}。", glossed(gap.name), gap.from, gap.to, gap.count, gap.inputs.join(t("、")))}</li>)}
@@ -96,6 +76,7 @@ export function FormulaResults({ results }: { results: FormulaResult[] }): JSX.E
                 {result.notes.filter((note) => !shared.includes(note)).map((note) => <li key={note}>{note}</li>)}
               </ul>
             ) : null}
+            <p className="formula-hint">{t("颜色按公式注释的写法读作 RRGGBB（通达信本身按相反的次序读），再换成当前主题里同一色调的颜色。")}</p>
           </div>
         </section>
       ))}

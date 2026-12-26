@@ -1,0 +1,56 @@
+import { useState } from "react";
+import { formatNumber } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
+import { glossed, type FormulaResult, type Side } from "./formulas";
+import { signalRows, type SignalRow } from "./signals";
+import { t } from "../../i18n";
+
+/** Rows shown at first, and added by each press for more. */
+const PAGE = 20;
+const SIDES: Record<Side, string> = { buy: t("买"), sell: t("卖"), state: t("状态") };
+
+const when = ({ first, last, days }: SignalRow): string =>
+  days === 1 ? last : t("{0} → {1}，{2} 天", first, first.slice(0, 4) === last.slice(0, 4) ? last.slice(5) : last, days);
+
+export function SignalTable({ results }: { results: FormulaResult[] }): JSX.Element {
+  const [formula, setFormula] = useState("");
+  const [side, setSide] = useState("");
+  const [shown, setShown] = useState(PAGE);
+  const all = signalRows(results);
+  const chosen = results.some(({ name }) => name === formula) ? formula : "";
+  const rows = all.filter((row) => (!chosen || row.formula === chosen) && (!side || row.sides.includes(side as Side)));
+  return (
+    <section className="atlas-surface signal-table" aria-labelledby="signals-title">
+      <header className="atlas-surface-header"><h2 id="signals-title">{t("最近的信号")}</h2><small>{t("按公式自己的标记，新的在前")}</small></header>
+      <div className="atlas-surface-body">
+        <div className="signal-filters">
+          <label className="atlas-field">{t("出自指标")}
+            <select value={chosen} onChange={(event) => { setFormula(event.target.value); setShown(PAGE); }}>
+              <option value="">{t("全部指标")}</option>
+              {results.map(({ name }) => <option key={name} value={name}>{glossed(name)}</option>)}
+            </select>
+          </label>
+          <label className="atlas-field">{t("方向")}
+            <select value={side} onChange={(event) => { setSide(event.target.value); setShown(PAGE); }}>
+              <option value="">{t("全部方向")}</option>
+              {Object.entries(SIDES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        {rows.length ? (
+          <DataTable
+            label={t("最近的信号")} rows={rows.slice(0, shown)} rowKey={(row) => `${row.formula}|${row.first}|${row.last}`}
+            columns={[
+              { header: t("日期"), cell: when, short: true },
+              { header: t("方向"), cell: (row) => row.sides.map((one) => <span key={one} className="signal-side" data-side={one}>{SIDES[one]}</span>), short: true },
+              { header: t("信号"), cell: (row) => row.words.map(glossed).join(" · ") },
+              { header: t("出自指标"), cell: (row) => glossed(row.formula) },
+              { header: t("当天收盘（前复权）"), cell: (row) => formatNumber(row.close), numeric: true },
+            ]}
+          />
+        ) : <p>{all.length ? t("没有符合条件的信号。") : t("打开的指标在这只股票上没有给出过信号。")}</p>}
+        {rows.length > shown ? <button type="button" className="atlas-action" onClick={() => setShown(shown + PAGE)}>{t("显示更多（还有 {0} 行）", rows.length - shown)}</button> : null}
+      </div>
+    </section>
+  );
+}

@@ -1,6 +1,6 @@
 import type { KlineBar } from "../../api/types";
 import type { VNextChartPalette } from "../theme";
-import { formulaColor, type FormulaLine, type FormulaMark, type FormulaResult, type FormulaStick } from "./formulas";
+import { formulaColor, sideOf, type FormulaLine, type FormulaMark, type FormulaResult, type FormulaStick, type Side } from "./formulas";
 
 /** A formula with its days found among the bars of the chart: `at[i]` is the bar of its day i, or -1. */
 interface Placed {
@@ -22,11 +22,24 @@ export function onBars(values: Array<number | null>, { at }: Placed, length: num
 
 const rose = (bar: KlineBar): boolean => bar.close >= bar.open;
 
-function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number) {
-  const values = onBars(line.values, found, bars.length);
-  const color = formulaColor(line.color, palette, palette.formula.blue);
+/** How the marks and lines are drawn: how far apart the days are, which lines are switched off, whether the scale is logarithmic. */
+export interface Drawn {
+  words: boolean;
+  /** Over years of days every line is one pixel. */
+  thin?: boolean;
+  hidden?: string[];
+  /** A logarithmic axis has no place for zero and less. */
+  positive?: boolean;
+}
+
+export const lineColor = (line: FormulaLine, palette: VNextChartPalette): string => formulaColor(line.color, palette, palette.formula.blue);
+export const isBars = (line: FormulaLine): boolean => line.styles.some((style) => style === "VOLSTICK" || style === "STICK" || style === "COLORSTICK");
+
+function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { thin, positive }: Drawn) {
+  const values = onBars(line.values, found, bars.length).map((value) => (positive && value !== null && value <= 0 ? null : value));
+  const color = lineColor(line, palette);
   const common = { name: line.name ?? "", xAxisIndex: axis, yAxisIndex: axis };
-  if (line.styles.some((style) => style === "VOLSTICK" || style === "STICK" || style === "COLORSTICK")) {
+  if (isBars(line)) {
     // Volume bars are hollow or filled like the candles; a signed stick is coloured by its side of zero.
     const filled = (value: number, index: number) => line.styles.includes("VOLSTICK")
       ? rose(bars[index]) ? { color: palette.surface, borderColor: palette.positive } : { color: palette.negative }
@@ -34,7 +47,8 @@ function lineSeries(line: FormulaLine, found: Placed, bars: KlineBar[], palette:
     return { ...common, type: "bar" as const, data: values.map((value, index) => (value === null ? { value } : { value, itemStyle: filled(value, index) })) };
   }
   const type = line.styles.includes("POINTDOT") ? "dotted" as const : line.styles.includes("DOTLINE") ? "dashed" as const : "solid" as const;
-  return { ...common, type: "line" as const, data: values, showSymbol: false, color, lineStyle: { width: Math.min(line.width, 3), type }, z: 3 };
+  // below the candles (z 3), two pixels at most
+  return { ...common, type: "line" as const, data: values, showSymbol: false, color, lineStyle: { width: !thin && line.width >= 2 ? 2 : 1, type }, z: 2 };
 }
 
 /** What `renderItem` of ECharts is given; only what is used here. */
@@ -66,7 +80,7 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
     yAxisIndex: axis,
     encode: { x: 0, y: [1, 2] },
     data,
-    z: 2.5,
+    z: 3.5, // a formula's own candle colours lie over the candles
     renderItem: (_params: unknown, api: CustomApi) => {
       const [x, from] = api.coord([api.value(0), api.value(1)]);
       const [, to] = api.coord([api.value(0), api.value(2)]);
@@ -80,42 +94,60 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
   };
 }
 
-/** The words and icons of one formula, the ones of one bar and side under each other so that none covers another. */
-function markSeries(marks: FormulaMark[], found: Placed, palette: VNextChartPalette, axis: number, words: boolean) {
-  const places = new Map<string, { at: number; above: boolean; price: number; words: string[]; color: string }>();
+/** An arrow with a stem: up for buying, down for selling; a state is a small diamond. */
+const ARROWS: Record<Side, string> = {
+  buy: "path://M5,0L10,6L6.5,6L6.5,12L3.5,12L3.5,6L0,6Z",
+  sell: "path://M3.5,0L6.5,0L6.5,6L10,6L5,12L0,6L3.5,6Z",
+  state: "diamond",
+};
+
+/**
+ * The words and icons of one formula. The side says the direction: a red arrow up under the bar (or its anchor) to buy,
+ * a green arrow down above it to sell. Marks of one bar and side stand under each other so that none covers another.
+ */
+function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { words, positive }: Drawn) {
+  const places = new Map<string, { at: number; side: Side; above: boolean; price: number; words: string[] }>();
   for (const mark of marks) {
     const at = found.at[mark.index];
-    if (at < 0 || mark.price === null) continue;
-    const key = `${at}|${mark.above}`;
+    if (at < 0 || mark.price === null || (positive && mark.price <= 0)) continue;
+    const side = sideOf(mark);
+    const above = side === "state" ? mark.above : side === "sell";
+    // On the candles an arrow keeps clear of its bar, wherever the formula put it.
+    const price = axis !== 0 || side === "state" ? mark.price : above ? Math.max(mark.price, bars[at].high) : Math.min(mark.price, bars[at].low);
+    const key = `${at}|${side}|${above}`;
     const place = places.get(key);
     if (place) {
       if (!place.words.includes(mark.ownerWord)) place.words.push(mark.ownerWord);
-      place.price = mark.above ? Math.max(place.price, mark.price) : Math.min(place.price, mark.price);
-    } else places.set(key, { at, above: mark.above, price: mark.price, words: [mark.ownerWord], color: formulaColor(mark.color, palette) });
+      place.price = above ? Math.max(place.price, price) : Math.min(place.price, price);
+    } else places.set(key, { at, side, above, price, words: [mark.ownerWord] });
   }
+  const colors: Record<Side, string> = { buy: palette.positive, sell: palette.negative, state: palette.text };
   return {
     type: "scatter" as const,
     xAxisIndex: axis,
     yAxisIndex: axis,
-    symbol: "diamond",
-    symbolSize: words ? 7 : 3, // over years of days, larger ones would hide the prices
-    z: 4,
-    // A word that would cover another is left out: its diamond stays, and the tooltip and the list name it.
+    z: 6,
+    // A word that would cover another is left out: its arrow stays, and the tooltip and the list name it.
     labelLayout: { hideOverlap: true },
-    data: [...places.values()].map(({ at, above, price, words: said, color }) => ({
+    data: [...places.values()].map(({ at, side, above, price, words: said }) => ({
       value: [at, price],
-      itemStyle: { color },
-      label: { show: words, position: above ? "top" as const : "bottom" as const, formatter: said.join("\n"), color, lineHeight: 15 },
+      symbol: ARROWS[side],
+      symbolSize: side === "state" ? (words ? 7 : 4) : words ? [9, 11] : [6, 8],
+      // the tip of an arrow touches the price
+      symbolOffset: side === "state" ? [0, 0] : [0, side === "buy" ? "60%" : "-60%"],
+      itemStyle: { color: colors[side] },
+      label: { show: words, position: above ? "top" as const : "bottom" as const, formatter: said.join("\n"), color: colors[side], lineHeight: 15 },
     })),
   };
 }
 
 /** All that one formula draws, on the axis of its panel. */
-export function formulaSeries(found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, words: boolean) {
+export function formulaSeries(found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, drawn: Drawn) {
   const { result } = found;
   return [
     ...result.sticks.map((stick) => stickSeries(stick, found, bars, palette, axis)),
-    ...result.lines.filter((line) => line.drawn).map((line) => lineSeries(line, found, bars, palette, axis)),
-    ...(result.marks.length ? [markSeries(result.marks, found, palette, axis, words)] : []),
+    ...result.lines.filter((line) => line.drawn && !drawn.hidden?.includes(line.name ?? ""))
+      .map((line) => lineSeries(line, found, bars, palette, axis, drawn)),
+    ...(result.marks.length ? [markSeries(result.marks, found, bars, palette, axis, drawn)] : []),
   ];
 }

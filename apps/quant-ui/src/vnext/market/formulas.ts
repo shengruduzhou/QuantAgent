@@ -12,9 +12,12 @@ export interface FormulaInfo {
   onPrice: boolean;
 }
 
+/** What a mark asks for: to buy, to sell, or nothing (a state or a warning). */
+export type Side = "buy" | "sell" | "state";
+
 export interface FormulaLine { name: string | null; values: Array<number | null>; color: string | null; width: number; styles: string[]; drawn: boolean }
 export interface FormulaStick { color: string | null; width: number; hollow: boolean; at: number[]; from: Array<number | null>; to: Array<number | null> }
-export interface FormulaMark { index: number; price: number | null; ownerWord: string; kind: "text" | "icon"; color: string | null; above: boolean }
+export interface FormulaMark { index: number; price: number | null; ownerWord: string; kind: "text" | "icon"; icon: number | null; color: string | null; above: boolean }
 
 /** One formula computed on one stock. `ownerWord` and the names are the owner's own and are never translated. */
 export interface FormulaResult {
@@ -23,6 +26,10 @@ export interface FormulaResult {
   computable: boolean;
   reason: string | null;
   ownerTitle?: string | null;
+  /** The comments the file begins with, as written. */
+  ownerComments?: string[];
+  /** What we say of what its numbers are. */
+  about?: string[];
   onPrice: boolean;
   lastDay: string;
   dates: string[];
@@ -31,18 +38,28 @@ export interface FormulaResult {
   marks: FormulaMark[];
   ownerCaptions: string[];
   outputs: Array<{ name: string; value: number | null }>;
-  signals: Array<{ date: string; ownerWord: string; close: number | null }>;
+  signals: Array<{ date: string; ownerWord: string; icon: number | null; close: number | null }>;
   unknown: Array<{ name: string; inputs: string[]; count: number; from: string; to: string }>;
   notes: string[];
 }
 
-/** What the usual names and words of the formulas mean, for a reader of English. */
-const GLOSS: Record<string, string> = gloss;
+/** For each name and word of the formulas: its English, and for a drawn word the side it stands for. */
+const WORDS: Record<string, { en: string; side?: string }> = gloss.words;
+/** The side an icon number of the programs stands for: up arrows buy, down arrows sell. */
+const ICONS: Record<string, string> = gloss.icons;
+/** The lines a long formula shows when asked for its main ones only. */
+export const MAIN_LINES: Record<string, string[] | undefined> = gloss.mainLines;
 
 /** The word as the owner wrote it, with its meaning behind it on an English page. */
 export function glossed(word: string): string {
-  const meaning = language === "en" ? GLOSS[word] : undefined;
+  const meaning = language === "en" ? WORDS[word]?.en : undefined;
   return meaning && meaning !== word ? `${word} (${meaning})` : word;
+}
+
+/** By the icon the formula draws; a text without one, by the table. A word the table does not know asks for nothing. */
+export function sideOf({ icon, ownerWord }: { icon: number | null; ownerWord: string }): Side {
+  const side = icon === null ? WORDS[ownerWord]?.side : ICONS[String(icon)];
+  return side === "buy" || side === "sell" ? side : "state";
 }
 
 const NAMED: Record<string, keyof VNextChartPalette["formula"] | "ink" | "muted"> = {
@@ -77,25 +94,40 @@ export function formulaColor(color: string | null, palette: VNextChartPalette, o
 }
 
 const KEY = "quantagent.stock.formulas.v1";
+const HIDDEN = "quantagent.stock.lines.v1";
 
-/** Which formulas are on; remembered in this browser, like the other settings of a page. */
-export function useFormulaChoice(): [string[], (name: string) => void] {
-  const [chosen, setChosen] = useState<string[]>(() => {
+/** A value kept in this browser; an unreadable one is no reason to show no page. */
+export function useKept<T>(key: string, initial: T, valid: (saved: unknown) => boolean): [T, (next: T) => void] {
+  const [value, setValue] = useState<T>(() => {
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-      return Array.isArray(saved) ? saved.filter((name): name is string => typeof name === "string") : [];
+      const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+      return saved !== null && valid(saved) ? saved as T : initial;
     } catch {
-      return []; // an unreadable choice is no reason to show no page
+      return initial;
     }
   });
-  const toggle = (name: string): void => {
-    const next = chosen.includes(name) ? chosen.filter((other) => other !== name) : [...chosen, name];
+  const keep = (next: T): void => {
     try {
-      localStorage.setItem(KEY, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify(next));
     } catch {
       // storage can be switched off
     }
-    setChosen(next);
+    setValue(next);
   };
+  return [value, keep];
+}
+
+/** Which formulas are on, in the order they were switched on. */
+export function useFormulaChoice(): [string[], (name: string) => void] {
+  const [saved, keep] = useKept<unknown[]>(KEY, [], Array.isArray);
+  const chosen = saved.filter((name): name is string => typeof name === "string");
+  const toggle = (name: string): void => keep(chosen.includes(name) ? chosen.filter((other) => other !== name) : [...chosen, name]);
   return [chosen, toggle];
+}
+
+/** The lines switched off, by formula. */
+export function useHiddenLines(): [Record<string, string[]>, (formula: string, lines: string[]) => void] {
+  const [hidden, keep] = useKept<Record<string, string[]>>(HIDDEN, {}, (saved) => typeof saved === "object" && !Array.isArray(saved)
+    && Object.values(saved as object).every(Array.isArray));
+  return [hidden, (formula, lines) => keep({ ...hidden, [formula]: lines })];
 }

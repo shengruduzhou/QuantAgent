@@ -29,11 +29,11 @@ const result: FormulaResult = {
   ],
   sticks: [{ color: "COLOR0000FF", width: 7, hollow: false, at: [0, 2], from: [11, 12], to: [10, 5] }], // the first from the upper end of its candle's body
   marks: [
-    { index: 2, price: 12, ownerWord: "波段", kind: "text", color: "COLORYELLOW", above: false },
-    { index: 2, price: 11, ownerWord: "启动", kind: "text", color: null, above: false },
+    { index: 2, price: 12, ownerWord: "波段", kind: "text", icon: null, color: "COLORYELLOW", above: false },
+    { index: 2, price: 11, ownerWord: "启动", kind: "text", icon: null, color: null, above: false },
   ],
   ownerCaptions: ["红阳/绿阴"], outputs: [{ name: "风险线", value: 60 }, { name: "吸筹信号", value: null }],
-  signals: [{ date: DATES[2], ownerWord: "启动", close: 13 }, { date: DATES[2], ownerWord: "波段", close: 13 }],
+  signals: [{ date: DATES[2], ownerWord: "启动", icon: null, close: 13 }, { date: DATES[2], ownerWord: "波段", icon: null, close: 13 }],
   unknown: [{ name: "大盘资金", inputs: ["指数点位"], count: 2, from: DATES[0], to: DATES[1] }],
   notes: ["筹码分布是近似"],
 };
@@ -66,9 +66,9 @@ afterEach(() => {
 test("a formula that is switched on stands below the candles with its own words, values and gaps, and is remembered", async () => {
   open();
   const picker = await screen.findByRole("group", { name: "我的指标" });
-  expect(screen.getByText("前复权，复权因子读到 2026-12-24")).toBeInTheDocument();
+  expect(screen.getByText("本机保存的历史，前复权，复权因子读到 2026-12-24")).toBeInTheDocument();
   expect(screen.getByText("缺了 1 天")).toBeInTheDocument();
-  expect(screen.queryByText(/不复权/)).toBeNull(); // adjusted prices are not called raw
+  expect(screen.queryByText(/不复权：/)).toBeNull(); // adjusted prices are not called raw
   expect(within(picker).getByText("信号要到当天收盘后才知道。这些信号能不能赚钱，还没有人检验过。")).toBeInTheDocument();
   expect(within(picker).getByText(/^2026-05-19 以后的标记落在盲测期内/)).toBeInTheDocument();
   expect(within(picker).getByText("分时雷达：第 1 行：这是分时公式")).toBeInTheDocument();
@@ -76,13 +76,14 @@ test("a formula that is switched on stands below the candles with its own words,
 
   fireEvent.click(await within(picker).findByRole("button", { name: "试验" }));
   const signals = await screen.findByRole("table", { name: "最近的信号" });
-  expect(within(signals).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual(["2026-12-23启动试验13.00", "2026-12-23波段试验13.00"]);
+  // two words of one formula on one day stand in one row, with their sides
+  expect(within(signals).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual(["2026-12-23买状态启动 · 波段试验13.00"]);
   expect(localStorage.getItem("quantagent.stock.formulas.v1")).toBe('["试验"]');
   expect(screen.getByText("「大盘资金」在 2026-12-21 到 2026-12-22 之间有 2 天算不出来：缺指数点位。")).toBeInTheDocument();
   expect(screen.getByText("筹码分布是近似")).toBeInTheDocument();
   // the day shown without a pointer is the last of the window; a hidden output has its value there too
-  const readout = screen.getByLabelText("2026-12-23 的指标数值");
-  expect(readout).toHaveTextContent("波段 · 启动风险线 60.00吸筹信号 1.00");
+  const readout = screen.getByRole("group", { name: "2026-12-23 的 试验 数值" });
+  expect(readout).toHaveTextContent("试验波段启动风险线 60.00吸筹信号 1.00");
   expect(screen.getByRole("img", { name: "600000.SH K 线、成交量与指标 试验" })).toBeInTheDocument();
   expect((drawn.grid as unknown[]).length).toBe(3);
   // nothing says what a signal earned
@@ -97,7 +98,7 @@ test("the tooltip names the day's marks and says that the volume is adjusted", a
   const tooltip = formatter([{ axisValue: DATES[2], dataIndex: 0 }]); // the date counts, not the index of a series with gaps
   expect(tooltip.firstElementChild).toHaveTextContent(DATES[2]);
   expect(tooltip.textContent).toContain("成交量 100 股（复权后）");
-  expect(tooltip.textContent).toContain("标记：波段 · 启动");
+  expect(tooltip.textContent).toContain("试验：波段（状态） · 启动（买）");
 });
 
 test("without this machine's own history no formula is asked for", async () => {
@@ -113,18 +114,19 @@ type Series = { type: string; data: unknown[]; renderItem?: (params: unknown, ap
 test("sticks, lines and marks are drawn as the formula says them", () => {
   const found = placed(result, ["2026-12-18", ...DATES]); // the chart can have a day the formula does not
   const bars = [{ ...BARS[0], datetime: "2026-12-18" }, ...BARS];
-  const [sticks, line, marks] = formulaSeries(found, bars, night, 0, true) as unknown as Series[];
+  const [sticks, line, marks] = formulaSeries(found, bars, night, 0, { words: true }) as unknown as Series[];
   expect(line.data).toEqual([null, 20, 40, 60]);
   expect(sticks.data).toEqual([[1, 11, 10, 1], [3, 12, 5, 0]]); // the first is its candle's body on a day that rose: hollow
   const api = (row: number[]) => ({ value: (at: number) => row[at], coord: ([x, y]: [number, number]) => [x * 10, 100 - y], size: () => [10, 1] });
   const body = sticks.renderItem?.(null, api([1, 11, 10, 1]));
   expect(body?.shape).toEqual({ x: 10 - 2.8, y: 89, width: 5.6, height: 1 });
   expect(body?.style).toEqual({ fill: night.surface, stroke: night.formula.blue, lineWidth: 1 });
-  // one label for the two marks of one bar, so that neither covers the other
-  expect(marks.data).toHaveLength(1);
+  // a state is a neutral diamond at its anchor; the word to buy is a red arrow up under the candle's low (9)
   expect(marks).toMatchObject({ labelLayout: { hideOverlap: true } });
-  expect(marks.data[0]).toMatchObject({ value: [3, 11], label: { show: true, position: "bottom", formatter: "波段\n启动" }, itemStyle: { color: night.formula.yellow } });
-  const below = formulaSeries(found, bars, night, 2, false) as unknown as Series[];
+  expect(marks.data).toHaveLength(2);
+  expect(marks.data[0]).toMatchObject({ value: [3, 12], symbol: "diamond", label: { show: true, position: "bottom", formatter: "波段" }, itemStyle: { color: night.text } });
+  expect(marks.data[1]).toMatchObject({ value: [3, 9], label: { position: "bottom", formatter: "启动", color: night.positive }, itemStyle: { color: night.positive } });
+  const below = formulaSeries(found, bars, night, 2, { words: false }) as unknown as Series[];
   expect(below[0].data).toEqual([[1, 11, 10, 0], [3, 12, 5, 0]]); // a panel has no candles to stand for
   expect(below[2].data[0]).toMatchObject({ label: { show: false } });
 });
@@ -136,5 +138,5 @@ test("a formula's colour is the theme's colour of the same hue, as the owner's c
       night.formula.magenta, night.formula.orange, night.formula.green, night.formula.yellow]);
   expect([shade("COLORWHITE"), shade("COLORF0F0F0"), shade("COLOR808080"), formulaColor(null, night, "x"), shade("COLORUNHEARD")])
     .toEqual([night.ink, night.ink, night.muted, "x", night.ink]);
-  expect(Object.entries(gloss).filter(([, english]) => /[\u3400-\u9fff]/.test(english))).toEqual([]);
+  expect(Object.values(gloss.words).filter(({ en }) => /[\u3400-\u9fff]/.test(en))).toEqual([]);
 });

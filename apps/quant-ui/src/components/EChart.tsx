@@ -28,6 +28,10 @@ interface EChartProps {
   time?: TimeControl;
   /** The index on the time axis under the pointer, and null once the pointer leaves. */
   onPointer?: (index: number | null) => void;
+  /** A day the crosshair and the hover box are put on from the keyboard; null or absent: the pointer alone moves them. */
+  cursor?: number | null;
+  /** What the keys do, where it is not what the time axis does by itself. */
+  keys?: string;
 }
 
 export function EChart({
@@ -38,6 +42,8 @@ export function EChart({
   style,
   time,
   onPointer,
+  cursor = null,
+  keys,
 }: EChartProps): JSX.Element {
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -89,6 +95,11 @@ export function EChart({
     if (shown.start !== start || shown.end !== end) chart.dispatchAction({ type: "dataZoom", startValue: start, endValue: end }, { silent: true });
   }, [end, start, themedOption]);
 
+  // Placed again after a rebuild and after the window moved.
+  useEffect(() => {
+    if (cursor !== null) chartRef.current?.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: cursor });
+  }, [cursor, end, start, themedOption]);
+
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !onClick) return undefined;
@@ -130,7 +141,7 @@ export function EChart({
       className={`chart ${className ?? ""}`}
       role={time ? "application" : "img"}
       tabIndex={time ? 0 : undefined}
-      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部", ariaLabel) : ariaLabel}
+      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：{1}", ariaLabel, keys ?? t("左右键平移，加减号缩放，End 最新，Home 全部")) : ariaLabel}
       onKeyDown={time?.onKeyDown}
       style={style}
     />
