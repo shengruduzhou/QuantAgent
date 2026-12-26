@@ -605,7 +605,7 @@
  "是否每周六自动保存最近五个交易日的一分钟行情？": "Save the one-minute prices of the last five trading days automatically every Saturday?",
  "是否补回丢失的打分输入，并重算盲测期的全部分数？": "Restore the lost scoring inputs and recompute all scores for the blinded test period?",
  "晋级结论和任何实盘意图": "Promotion conclusions and any intent to trade live",
- "暂不单独检验。即使有效，每年大约只多 0.3–0.6 个百分点，用现有历史数据八次里只有一次能看出来。这些数据改作因子研究下一轮的一个来源。没有算过任何收益。": "Not tested on its own for now. Even if it works, it adds only about 0.3–0.6 percentage points a year, and the history at hand would show that only once in eight times. The data becomes one source of the factor study's next round. No return has been computed.",
+ "暂不单独检验。即使有效，每年大约只多 0.3–0.6 个百分点，用现有历史数据八次里只有一次能看出来。这些数据改作因子研究以后一轮（谁持有这家公司、公告了什么）的一个来源。没有算过任何收益。": "Not tested on its own for now. Even if it works, it adds only about 0.3–0.6 percentage points a year, and the history at hand would show that only once in eight times. The data becomes one source of a later round of the factor study (who owns a company and what it announces). No return has been computed.",
  "更新概念强度": "Updates concept strength",
  "更正。最终裁决同时报告用旧标志算的结果。": "Correct them. The final verdict also reports the results computed with the old flags.",
  "更正了 734 个错误的涨跌停标志": "734 wrong price-limit flags were corrected",
