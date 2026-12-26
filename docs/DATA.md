@@ -88,7 +88,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   但其中 31 个对普通持有人的收益是对的，**不可直接替换**；未更正。
 - **产物**（`runtime/data/u0/second_source/`，都不被任何流程读取）：`missing_bars`、`measured_turnover`、`later_factor_steps`（各带 manifest）、
   `check_*.json`、差异清单，以及已验收的 `st35/st_evidence_sse.parquet`。`st34/` 中的 `st_candidate_NOT_ACCEPTED.parquet` 只供演练，不得当作证据。认证面板、银层面板、`st_pit_evidence` 均未改动。
-- **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35）；`panel --apply` 只接受与已验收的 ENG_ST35 检查绑定的证据文件。
+- **命令**：`scripts/u0_second_source.py fetch --allow-network | check | build | panel --output P`；`scripts/u0_st_sse_history.py check | build`（ENG_ST35；`notices`、`notice` 查询巨潮须加 `--allow-network`）；`panel --apply` 只接受与已验收的 ENG_ST35 检查绑定的证据文件。
 - **仍不知道**：Tushare 与 baostock 的 ST 标志是否同源；`cry` 的因子止于 2026-11-27。数值与限值见 `docs/research/preregistrations/` 的 ENG_DATA34、ENG_ST34 与 ENG_ST35。
 
 ### 带日期的申万一级行业（ENG_RISK33 修订 A3，2026-12-22）
@@ -137,8 +137,9 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **均价与成交量在同一价格尺度上**：`adjusted_vwap = 成交额 × 复权因子 / 成交量`，`adjusted_volume = 成交量 / 复权因子`；两个因子库和 `volume_ratio_5_20` 都读它们。成交额缺失则均价为空，不用收盘价代替。
 - **仍不知道**：北交所 ST 全部未知（故不训练、不买入，信任等级仍为 `st_incomplete`）；41 只已退市沪市股票没有退市整理期公告，最后各 30 行只在 `delisting_periods.parquet` 标为未知，没有剔除；
   600182.SH 在 2026-07-06 之后是否仍为 5 % 未核实；北交所 2,125 行成交量有误，均价留空，成交量原样保留；1,320 行仍无成交额。
+- **退市整理期有两种定义**：r33 的深市起点取自简称登记中首次出现“退”字的日期，沪市和北交所取自公司公告；每日盲测流程（`session_gaps.load_delisting_periods`）三个交易所都用公告。
 - **来源条款**：沪市 ST 证据出自 zsm2245/quant_data（Baostock `isST`），其说明为“仅供个人研究，不得再分发”：面板只作本机研究，不得发布。能否用于盲测窗须另问项目所有者。
-- **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
+- **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`（只接受 `configs/certified_panel_inputs.json` 登记的 15 个输入，哈希不符即停）；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
 
 **旧因子文件的均价与成交量有误**（`runtime/data/gold/full_universe/factors_alpha101.parquet`、`factors_gtja191.parquet`，2026-08-19 起）：两库用未复权的成交额除以成交量得到均价，再与复权价格相比，
 得到的大半是复权历史，不是当天的交易；成交量在送转除权日也会跳变。没有用到未来数据。读均价的有 36 个（alpha101 31 个、gtja191 5 个），读成交量的有 75 个（alpha101 55 个、gtja191 20 个），
