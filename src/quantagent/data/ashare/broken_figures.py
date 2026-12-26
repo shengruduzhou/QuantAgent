@@ -12,8 +12,8 @@ from quantagent.data.ashare.filing_values import normalise_text, parse_main_tabl
 from quantagent.data.ashare.slow_characteristics import READINGS
 
 _LINE_END = r"[ \t]*\n\s*"
-#: one figure ends the line and the next line begins with what it lacks of its two decimals
-_RULES = {name: re.compile(first + _LINE_END + rest + r"(?![\d,.]|\s*[%％])") for name, first, rest in (
+#: one figure ends the line and the next line begins with what it lacks of its two decimals, not with words ("12月31日", "10、")
+_RULES = {name: re.compile(first + _LINE_END + rest + r"(?![\d,.]|\s*[%％]|[^\S\n]*[、\u4e00-\u9fff])") for name, first, rest in (
     ("after the dot", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+\.)", r"(\d{2})"),
     ("after the first decimal", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+\.\d)", r"(\d)"),
     ("before the dot", r"(^|[^\d,.]|\n)([-(]?\d{1,3}(?:,\d{3})+)", r"(\.\d{1,2})"))}
