@@ -87,6 +87,9 @@ def test_a_day_is_not_kept_when_a_page_is_neither_an_item_nor_gone(tmp_path, ans
 def test_a_page_without_the_exact_time_is_known_when_the_minute_of_its_line_is_over(tmp_path, line):
     page = OLD.replace("fdate", "other").replace("<div>其他</div>", f"<p><em>{line}</p>")
     assert rows_of(tmp_path / "a", archive(c=served(page))).loc[2, ["published_at", "available_at"]].tolist() == [pd.Timestamp("2016-03-01 21:27:59")] * 2
+    twice = page.replace("</html>", line + "</html>")
+    unreadable = page.replace("other", "fdate")
+    assert "fdate" in unreadable and pd.isna([news.item(one)["published_at"] for one in (twice, unreadable)]).all()
     both = OLD.format(AT_SEVEN).replace("<div>其他</div>", f"<p><em>{line}</p>")
     assert rows_of(tmp_path / "b", archive(c=served(both))).loc[2, "published_at"] == pd.Timestamp("2016-03-01 19:09:13")
 
