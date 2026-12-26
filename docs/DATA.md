@@ -126,7 +126,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   「当日成交量 > 当日有效总股本」在该面板命中 154 行：上述 4 行、北交所 2020-07→2021-11 簇内 71 行、
   沪市 10 只老股 1991–1993 年 79 行。
 
-### r33 认证面板 / Certified panel r33（ENG_PANEL33，2026-12-26；**已构建，验收前不得读取**）
+### r33 认证面板 / Certified panel r33（ENG_PANEL33，2026-12-26；已验收）
 
 - 位置 `runtime/data/gold/full_universe_r33/`，日期与原始输入同 r29（2016-01-04 → 2026-07-24，5,776 只 A 股，无 B 股）。`manifest.json` 记下 15 个输入的完整 sha256 与代码提交。r29 逐字节未动。
 - **相对 r29 改了什么**：深市 ST 结束日（376 行有成交的行不再误标）；沪市 ST 用已验收的带日期证据；600182.SH、600733.SH（未完成股改的 S 股）按 5 % 涨跌停；42 个除权日参考价有误，
@@ -138,6 +138,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **仍不知道**：北交所 ST 全部未知（故不训练、不买入，信任等级仍为 `st_incomplete`）；41 只已退市沪市股票没有退市整理期公告，最后各 30 行只在 `delisting_periods.parquet` 标为未知，没有剔除；
   600182.SH 在 2026-07-06 之后是否仍为 5 % 未核实；北交所 2,125 行成交量有误，均价留空，成交量原样保留；1,320 行仍无成交额。
 - **退市整理期有两种定义**：r33 的深市起点取自简称登记中首次出现“退”字的日期，沪市和北交所取自公司公告；每日盲测流程（`session_gaps.load_delisting_periods`）三个交易所都用公告。
+  有公告的 88 只深市股票，两种起点完全相同；300372.SZ 没有缓存公告，只有 r33 把它列入。
 - **来源条款**：沪市 ST 证据出自 zsm2245/quant_data（Baostock `isST`），其说明为“仅供个人研究，不得再分发”：面板只作本机研究，不得发布。能否用于盲测窗须另问项目所有者。
 - **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`（只接受 `configs/certified_panel_inputs.json` 登记的 15 个输入，哈希不符即停）；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
 
@@ -146,6 +147,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 名单见 r33 的 `price_factor_build_report.json`；该文件漏了 alpha094（成交量决定它在哪里缺失），更正见同目录的 `price_factor_build_report.note_20261226.json`。
 用过旧文件的结果：E1_ECON_C32（158 个特征中 36 个读均价）、因子实验室的 82 个读数（最多 31 个读均价）、两个因子族的第一次筛选（2026-08-20）。这些裁决照旧成立，但只说明当时存下的特征；
 更正后的因子是新因子，每次读数都算新的试验。
+`vwap_or_unknown`（`cicc_ashare80` 的 alpha102–181 与 `cicc_high_freq`）在复权价格上仍有这个错误：改正之前，不得用它们在 r33 上计算因子（现在没有代码这样做）。
 
 ### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD4，2026-12-23）
 
