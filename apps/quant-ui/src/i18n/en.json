@@ -368,6 +368,7 @@
  "作废": "Invalidated",
  "作废的原因": "Why results are invalidated",
  "作废，数字不能引用。": "Invalidated: these figures must not be cited.",
+ "作废，等重新评估": "Invalid until it is measured again",
  "你决定接入哪家券商，再由工程接入账户查询。": "You choose the broker; engineering then connects the account query.",
  "你在网页上下单的模拟账户，与盲测的候选组合无关。": "The simulated account for the orders you enter here. It has nothing to do with the candidates of the blinded test.",
  "你已经决定的事": "What you have already decided",

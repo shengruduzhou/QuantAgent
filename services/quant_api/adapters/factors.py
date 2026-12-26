@@ -210,8 +210,8 @@ class FactorAdapter:
     def record_review(self, name: str, action: str, note: str) -> dict[str, Any]:
         """Append an opinion. It changes nothing about how the factor is used."""
         factor = self._require(name)
-        if action == "approve" and not any(item["state"] == "measured" for item in self.overview()["factors"] if item["name"] == factor["name"]):
-            raise ValueError("这个因子没有读数，不能赞成使用")
+        if action == "approve" and not any(item["state"] == "measured" and not item["note"] for item in self.overview()["factors"] if item["name"] == factor["name"]):
+            raise ValueError("这个因子没有可以引用的读数，不能赞成使用")
         record = {
             "id": f"factor_review_{uuid4().hex[:16]}",
             "factorName": factor["name"],

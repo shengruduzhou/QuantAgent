@@ -224,6 +224,25 @@ test("a reading that is known to be wrong is never ranked among the others: a gr
   expect(list.getByText("† 的因子：均价没有复权，要重新评估。")).toBeInTheDocument();
 });
 
+test("a wrong reading is void: struck through, without a meaning, and no ground to approve the factor", async () => {
+  const wrong = factor("alpha042", { state: "measured", rankIc: 0.0901, icir: 0.9, dates: 2333, evaluation: EVALUATION.id, note: "均价没有复权，要重新评估。" });
+  open({ library: { ...LIBRARY, factors: [wrong, ...LIBRARY.factors] }, path: "/factors?factor=alpha042" });
+  const panel = await detail();
+  expect(panel).toHaveTextContent("rank IC0.0901作废，等重新评估ICIR0.90作废，等重新评估交易日2,333 天");
+  expect(panel).not.toHaveTextContent("收益名次");
+  expect(panel.querySelectorAll('[data-withdrawn="true"] :is(.atlas-figure, [data-figure="true"])')).toHaveLength(2);
+  const row = screen.getByRole("row", { name: /alpha042/ });
+  expect(row).toHaveAttribute("data-withdrawn", "true");
+  expect(within(row).getByText("2,333")).toHaveAttribute("data-fact", "true"); // days counted, not a result
+  const answers = (): string[] => within(screen.getByRole("combobox", { name: "意见", hidden: true })).getAllByRole("option", { hidden: true }).map((option) => option.textContent ?? "");
+  expect(answers()).toEqual(["要修改", "反对使用", "建议停用"]);
+  fireEvent.click(screen.getByRole("button", { name: /已评估/ }));
+  fireEvent.click(screen.getByRole("button", { name: "alpha040" }));
+  expect(await detail()).toHaveTextContent("之后 5 日的收益名次平均越靠前");
+  expect((await detail()).querySelector('[data-withdrawn="true"]')).toBeNull();
+  expect(answers()).toContain("赞成使用");
+});
+
 test("without such a reading there is no such group, and an abbreviation leads to what it means", async () => {
   open();
   const list = within(await screen.findByRole("region", { name: "因子列表" }));

@@ -28,8 +28,8 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
       return queryClient.invalidateQueries({ queryKey: ["factor-reviews", factor.name] });
     },
   });
-  // Approving needs evidence; the server refuses it without a reading too.
-  const offered = (Object.entries(ACTION) as [FactorReview["action"], string][]).filter(([id]) => id !== "approve" || factor.state === "measured");
+  // Approving needs evidence; the server refuses it without a valid reading too.
+  const offered = (Object.entries(ACTION) as [FactorReview["action"], string][]).filter(([id]) => id !== "approve" || (factor.state === "measured" && !factor.note));
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     save.mutate();
@@ -59,12 +59,13 @@ function Reviews({ factor }: { factor: Factor }): JSX.Element {
 export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluation: FactorEvaluation | undefined }): JSX.Element {
   const days = evaluation?.horizonDays;
   const after = days ? t("之后 {0} 日", days) : t("之后");
+  const invalid = factor.state === "measured" && factor.note !== null; // made with a wrong input: neither the number nor its sign says anything
   const meaning = [...factor.falls.map((quantity) => t("{0}越低", quantity)), ...factor.rises.map((quantity) => t("{0}越高", quantity))];
   return (
     <aside id="factor" className="atlas-surface" aria-label={t("选中的因子")}>
       <header className="atlas-surface-header"><h2>{factor.name}</h2><small>{factor.family}</small></header>
       <div className="atlas-surface-body">
-        <dl className="atlas-facts">
+        <dl className="atlas-facts" data-withdrawn={invalid}>
           <Fact label={t("定义")}>{factor.description ?? t("没有文字说明，看代码")}</Fact>
           {meaning.length ? (
             <Fact label={t("因子值越高，表示")}>
@@ -75,9 +76,16 @@ export function FactorDetail({ factor, evaluation }: { factor: Factor; evaluatio
           {factor.formula ? <Fact label={t("公式")}><code>{factor.formula}</code></Fact> : null}
           {factor.state === "measured" ? (
             <>
-              {factor.note ? <Fact label={t("读数有误")}>{factor.note}</Fact> : null}
-              <Fact label={<Term id="rank-ic">rank IC</Term>}><span className="atlas-figure">{formatNumber(factor.rankIc, 4)}</span><small>{(factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after) : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small></Fact>
-              <Fact label={<Term id="icir">ICIR</Term>}>{formatNumber(factor.icir)}<small>{t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small></Fact>
+              {invalid ? <Fact label={t("读数有误")}>{factor.note}</Fact> : null}
+              <Fact label={<Term id="rank-ic">rank IC</Term>}>
+                <span className={invalid ? "atlas-figure small" : "atlas-figure"}>{formatNumber(factor.rankIc, 4)}</span>
+                <small>{invalid ? t("作废，等重新评估") : (factor.rankIc ?? 0) >= 0 ? t("因子值越高，{0}的收益名次平均越靠前。只说明排序，相关很弱，也没有扣成本。", after)
+                  : t("因子值越高，{0}的收益名次平均越靠后，要反着用。只说明排序，相关很弱，也没有扣成本。", after)}</small>
+              </Fact>
+              <Fact label={<Term id="icir">ICIR</Term>}>
+                <span data-figure="true">{formatNumber(factor.icir)}</span>
+                <small>{invalid ? t("作废，等重新评估") : t("每日 rank IC 的平均值除以它的波动，离 0 越远越稳定。")}</small>
+              </Fact>
               <Fact label={t("交易日")}>{t("{0} 天", formatNumber(factor.dates, 0))}</Fact>
             </>
           ) : <Fact label={t("读数")}>{factor.state === "not_computable" ? t("无法计算") : t("没有评估过")}<small>{factor.note ?? t("不能判断它有没有用。要先由研究部门在认证面板上评估。")}</small></Fact>}

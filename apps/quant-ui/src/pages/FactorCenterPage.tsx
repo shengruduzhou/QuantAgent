@@ -42,13 +42,13 @@ function FactorTable({ factors, selected, horizon, onSelect }: {
 }): JSX.Element {
   return (
     <DataTable
-      label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} opens="factor" height="page"
+      label={t("因子")} rows={factors} rowKey={({ name }) => name} selected={selected} onSelect={onSelect} opens="factor" height="page" withdrawn={(factor) => shownIn(factor) === "reservation"}
       columns={[
         { header: t("因子"), short: true, cell: ({ name }) => name },
         { header: t("说明"), minor: true, cell: ({ description, family }) => description ?? family },
         { header: <><Term id="rank-ic">rank IC</Term>{horizon}</>, numeric: true, cell: ({ state, rankIc, note }) => (state === "measured" ? `${formatNumber(rankIc, 4)}${note ? " †" : ""}` : STATES[state]) },
         { header: <Term id="icir">ICIR</Term>, numeric: true, cell: ({ state, icir }) => (state === "measured" ? formatNumber(icir) : "") },
-        { header: t("交易日"), numeric: true, cell: ({ state, dates }) => (state === "measured" ? formatNumber(dates, 0) : "") },
+        { header: t("交易日"), numeric: true, fact: true, cell: ({ state, dates }) => (state === "measured" ? formatNumber(dates, 0) : "") },
       ]}
     />
   );
