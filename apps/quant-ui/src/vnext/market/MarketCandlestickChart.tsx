@@ -17,6 +17,8 @@ const YEAR = 250;
 const RANGES: Array<[string, number]> = [[t("60 日"), 60], [t("120 日"), 120], [t("1 年"), YEAR], [t("全部"), Number.POSITIVE_INFINITY]];
 /** With more days than this in the window the words of the marks would cover each other and the candles. */
 const DENSE = 260;
+/** A narrow screen has room for fewer. */
+const DENSE_NARROW = 120;
 /** With more than this every line is one pixel. */
 const CROWDED = 1500;
 /** A formula with more lines than this offers to show fewer. */
@@ -130,7 +132,7 @@ function Caption({ text, palette }: { text: string; palette: VNextChartPalette }
       const meaning = part.slice(1);
       if (!color) return captionText(part);
       // selling is painted a brighter green than a falling day: in one theme green, told apart by its outline
-      return <span key={index} title={part}><i aria-hidden="true" data-outlined={meaning === OUTLINED || undefined} style={{ background: formulaColor(color, palette) }} />{meaningOf(meaning)}</span>;
+      return <span key={index} title={part}><i aria-hidden="true" data-outlined={meaning === OUTLINED || undefined} style={{ background: formulaColor(color, palette) }} />{meaning === OUTLINED ? t("{0}（描边）", meaningOf(meaning)) : meaningOf(meaning)}</span>;
     })}</small>
   );
 }
@@ -212,7 +214,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const compact = narrow || matches("(pointer: coarse)");
 
   const span = time.end - time.start + 1;
-  const words = span <= DENSE;
+  const wordsUpTo = narrow ? DENSE_NARROW : DENSE;
+  const words = span <= wordsUpTo;
   const thin = span > CROWDED;
 
   /** How one value is named in a title, and how wide that is. */
@@ -426,7 +429,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   });
 
   /** The window around a day, with the crosshair on it; a day without a session stands for the one before it. */
-  const jumpTo = (date: string): void => {
+  const jumpTo = (date: string): number => {
     let index = 0;
     for (let at = 0; at < dates.length && dates[at] <= date; at += 1) index = at;
     const width = time.end - time.start;
@@ -436,6 +439,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     setCursor(index);
     setChosen(index);
     setSaid(spoken(index));
+    return index;
   };
   useEffect(() => {
     if (!jump) return;
@@ -443,16 +447,32 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     box.current?.scrollIntoView?.({ block: "start" });
   }, [jump?.at]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // what is being typed into the date field; a year half written is no day to go to
-  const [typed, setTyped] = useState<string | null>(null);
+  // While the date field has the focus it holds only what is typed there: going to a day halfway, or writing over the
+  // field, would read the next keys as part of another date. It goes on Enter and on leaving, once; and at once when
+  // no key was pressed, which is a day picked in the calendar.
+  const [held, setHeld] = useState<string | null>(null);
+  const typing = useRef({ went: "", keys: false });
+  const go = (wanted: string): void => {
+    // a whole date: a year half written reads as 0202
+    if (!/^[1-9]\d{3}-\d\d-\d\d$/.test(wanted) || wanted === typing.current.went) return;
+    const index = jumpTo(wanted);
+    typing.current.went = dates[index];
+    setHeld((now) => (now === null ? null : dates[index]));
+  };
   const dateField = (
-    <input type="date" className="kline-date" aria-label={t("跳到某一天")} min={dates[0]} max={dates[last]} value={typed ?? dates[day] ?? ""} onBlur={() => setTyped(null)}
+    <input type="date" className="kline-date" aria-label={t("跳到某一天")} min={dates[0]} max={dates[last]} value={held ?? dates[day] ?? ""}
+      onFocus={() => { typing.current = { went: dates[day] ?? "", keys: false }; setHeld(dates[day] ?? ""); }}
+      onPointerDown={() => { typing.current.keys = false; }}
+      onKeyDown={(event) => {
+        if (event.key === "Tab") return;
+        typing.current.keys = true;
+        if (event.key === "Enter") go(event.currentTarget.value);
+      }}
       onChange={(event) => {
-        const wanted = event.target.value;
-        const complete = wanted >= (dates[0] ?? "");
-        setTyped(complete ? null : wanted);
-        if (complete) jumpTo(wanted);
-      }} />
+        setHeld(event.target.value);
+        if (!typing.current.keys) go(event.target.value);
+      }}
+      onBlur={(event) => { go(event.currentTarget.value); setHeld(null); }} />
   );
 
   const swatch = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode =>
@@ -624,7 +644,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         : raw && adjustable ? t("本机保存的历史，图上是不复权的成交价；复权因子读到 {0}", through) : t("本机保存的历史，前复权，复权因子读到 {0}", through)}</span></p>
       <p className="formula-hint">
         {t("滚轮只缩放，左键拖拽只平移。键盘：←→ 逐根移动十字线，Shift+←→ 平移，+− 缩放，End 最新，Home 全部。")}
-        {formulas.length ? <>{gap}{t("箭头朝上是买，朝下是卖，菱形是状态。窗口超过 {0} 根时不写字，只画箭头；下面的列表写全。", DENSE)}</> : null}
+        {formulas.length ? <>{gap}{t("箭头朝上是买，朝下是卖，菱形是状态。窗口超过 {0} 根时不写字，只画箭头；下面的列表写全。", wordsUpTo)}</> : null}
         {drawnOnPrice.length ? <>{gap}{t("主图指标打开时不画页面自带的均线。")}</> : null}
       </p>
     </div>

@@ -113,6 +113,11 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
   const priceName = trading ? t("最后收盘价") : t("最新价");
   const moved = day === chinaToday() ? t("今天涨跌 {0}", change) : t("{0} 涨跌 {1}", day?.slice(5) ?? t("日期未知"), change);
   const sign = Math.sign(snapshot.changePercent ?? 0);
+  // a bar is restated by its factor: divided back, the close it traded at
+  const tradedClose = (date: string): number | null => {
+    const bar = stock.bars.find(({ datetime }) => datetime.startsWith(date));
+    return bar ? Math.round((bar.close / ((bar as KlineBar & { scale?: number | null }).scale ?? 1)) * 100) / 100 : null;
+  };
   const exDate = stock.exDates?.reduce<ExDate | null>((newest, one) => (!newest || one.date > newest.date ? one : newest), null);
   // figures computed on the adjusted bars say that they are
   const onAdjusted = (label: string): string => (stock.adjustment === "forward" ? t("{0}（前复权）", label) : label);
@@ -163,7 +168,7 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
             { label: t("20 日均成交额（元）"), value: formatCompact(history.averageAmount20), detail: ended() },
           ]} />
         </div>
-        {formulas.results.length ? <SignalTable results={formulas.results} onPick={(date) => setJump((last) => ({ date, at: (last?.at ?? 0) + 1 }))} /> : null}
+        {formulas.results.length ? <SignalTable results={formulas.results} traded={tradedClose} onPick={(date) => setJump((last) => ({ date, at: (last?.at ?? 0) + 1 }))} /> : null}
         {keyless ? null : <Facts title={t("估值")} rows={[
           [t("市盈率 TTM"), formatNumber(valuation.peTtm)], [t("市盈率 MRQ"), formatNumber(valuation.peMrq)], [t("市净率 MRQ"), formatNumber(valuation.pbMrq)],
           [t("市销率 TTM"), formatNumber(valuation.psTtm)], [t("市现率 TTM"), formatNumber(valuation.pcfTtm)],

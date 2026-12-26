@@ -77,7 +77,7 @@ test("a formula that is switched on stands below the candles with its own words,
   fireEvent.click(await within(picker).findByRole("button", { name: "试验" }));
   const signals = await screen.findByRole("table", { name: "最近的信号" });
   // two words of one formula on one day stand in one row, with their sides
-  expect(within(signals).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual(["2026-12-23买状态启动 · 波段试验13.00"]);
+  expect(within(signals).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual(["2026-12-23买状态启动 · 波段试验13.0026.00"]); // adjusted, then as traded
   expect(localStorage.getItem("quantagent.stock.formulas.v1")).toBe('["试验"]');
   // said twice once a formula is on: above the chart, where it is read before any mark, and at the head of the list
   expect(document.querySelector(".kline-proof + .kline-box")).not.toBeNull();

@@ -349,17 +349,62 @@ test("on a wide touch screen the two buttons stand on the day that is shown", ()
   expect(step).toHaveTextContent(days(300)[199]);
 });
 
-test("a day can be asked for by its date, typed or from outside, and the window goes there", () => {
+test("the date field holds what is typed until Enter or leaving, then goes once", () => {
   const { rerender } = render(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" />);
-  const field = screen.getByLabelText("跳到某一天");
-  fireEvent.change(field, { target: { value: "0002-01-01" } }); // a year half typed is no day
+  const field = screen.getByLabelText<HTMLInputElement>("跳到某一天");
+  const typed = (value: string): void => {
+    fireEvent.keyDown(field, { key: "1" });
+    fireEvent.change(field, { target: { value } });
+  };
+  fireEvent.focus(field);
+  // a date on the way to another: the month is already a whole date, the year is being written
+  for (const half of ["2020-03-16", "0002-03-16", "0020-03-16", "0202-03-16"]) typed(half);
+  expect(field.value).toBe("0202-03-16");
   expect(crosshair).toBeNull();
-  fireEvent.change(field, { target: { value: days(600)[100] } });
+  typed(days(600)[100]);
+  expect(field.value).toBe(days(600)[100]); // held as typed, and nothing has moved yet
+  expect(crosshair).toBeNull();
+  fireEvent.keyDown(field, { key: "Enter" });
   expect(crosshair).toBe(100);
   expect(time).toMatchObject({ start: 0, end: 249 });
+  act(() => time.onMove({ start: 200, end: 449 }));
+  fireEvent.blur(field); // leaving does not go there a second time
+  expect(time).toMatchObject({ start: 200, end: 449 });
+  // left without a change: nothing moves
+  fireEvent.focus(field);
+  fireEvent.blur(field);
+  expect(time).toMatchObject({ start: 200, end: 449 });
+  // before the listing: the first day; after the last bar: the last one
+  fireEvent.focus(field);
+  typed("1999-05-05");
+  fireEvent.blur(field);
+  expect(crosshair).toBe(0);
+  expect(field.value).toBe(days(600)[0]);
+  fireEvent.focus(field);
+  typed("2099-01-01");
+  fireEvent.blur(field);
+  expect(crosshair).toBe(599);
+  // a day picked in the calendar comes without a key and is gone to at once
+  fireEvent.focus(field);
+  fireEvent.pointerDown(field);
+  fireEvent.change(field, { target: { value: days(600)[50] } });
+  expect(crosshair).toBe(50);
+  fireEvent.blur(field);
   rerender(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" jump={{ date: days(600)[300], at: 1 }} />);
   expect(crosshair).toBe(300);
   expect(time).toMatchObject({ start: 176, end: 425 });
+});
+
+test("a row of the list goes to the first day of its run, and shows the close it traded at beside the adjusted one", () => {
+  const dates = days(60);
+  const signal = (at: number) => ({ date: dates[at], ownerWord: "卖压", icon: 8, close: at });
+  const onPick = vi.fn();
+  render(<SignalTable results={[formula(60, { name: "主力吸筹", signals: [signal(12), signal(13), signal(14)] })]} onPick={onPick} traded={(date) => (date === dates[12] ? 24 : 28)} />);
+  const table = screen.getByRole("table", { name: "最近的信号" });
+  expect(within(table).getByRole("columnheader", { name: "收盘（不复权）" })).toBeInTheDocument();
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("首日收盘 12.00末日收盘 14.00首日收盘 24.00末日收盘 28.00");
+  fireEvent.click(within(table).getByRole("button"));
+  expect(onPick).toHaveBeenCalledWith(dates[12]);
 });
 
 test("the box beside the crosshair says only what the rows do not, and stands beside its day", () => {

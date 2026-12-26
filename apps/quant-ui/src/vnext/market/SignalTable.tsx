@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatNumber } from "../../utils/format";
 import { DataTable } from "../workbench/DataTable";
 import { glossed, type FormulaResult, type Side } from "./formulas";
@@ -12,7 +12,12 @@ const SIDES: Record<Side, string> = { buy: t("买"), sell: t("卖"), state: t("�
 const when = ({ first, last, days }: SignalRow): string =>
   days === 1 ? last : t("{0} → {1}，{2} 天", first, first.slice(0, 4) === last.slice(0, 4) ? last.slice(5) : last, days);
 
-export function SignalTable({ results, onPick }: { results: FormulaResult[]; onPick?: (date: string) => void }): JSX.Element {
+/** The close of a row's day, or of the first and last day of a run. */
+const closes = ({ days }: SignalRow, first: number | null, last: number | null): ReactNode => days === 1 ? formatNumber(first)
+  : <span className="signal-closes"><span>{t("首日收盘 {0}", formatNumber(first))}</span><span>{t("末日收盘 {0}", formatNumber(last))}</span></span>;
+
+/** `traded`: the close of a day as it traded, unadjusted; without it that column is left out. */
+export function SignalTable({ results, onPick, traded }: { results: FormulaResult[]; onPick?: (date: string) => void; traded?: (date: string) => number | null }): JSX.Element {
   const [year, setYear] = useState("");
   const [formula, setFormula] = useState("");
   const [side, setSide] = useState("");
@@ -56,8 +61,8 @@ export function SignalTable({ results, onPick }: { results: FormulaResult[]; onP
               { header: t("方向"), cell: (row) => row.sides.map((one) => <span key={one} className="signal-side" data-side={one}>{SIDES[one]}</span>), short: true },
               { header: t("信号"), cell: (row) => row.words.map(glossed).join(" · ") },
               { header: t("出自指标"), cell: (row) => glossed(row.formula) },
-              { header: t("收盘（前复权）"), numeric: true, cell: (row) => row.days === 1 ? formatNumber(row.close)
-                : <span className="signal-closes"><span>{t("首日收盘 {0}", formatNumber(row.close))}</span><span>{t("末日收盘 {0}", formatNumber(row.lastClose))}</span></span> },
+              { header: t("收盘（前复权）"), numeric: true, cell: (row) => closes(row, row.close, row.lastClose) },
+              ...(traded ? [{ header: t("收盘（不复权）"), numeric: true, cell: (row: SignalRow) => closes(row, traded(row.first), traded(row.last)) }] : []),
             ]}
           />
         ) : <p>{all.length ? t("没有符合条件的信号。") : t("打开的指标在这只股票上没有给出过信号。")}</p>}
