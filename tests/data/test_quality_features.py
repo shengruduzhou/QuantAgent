@@ -571,7 +571,8 @@ def test_source_a_is_the_registered_file_when_it_arrives_and_whenever_it_is_read
 
 @pytest.mark.parametrize("title, hit", [
     ("2026年年度报告", True), ("2026年第一季度报告", True), ("2026年半年报（修订版）", True), ("关于前期会计差错更正的公告", True),
-    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于会计政策变更的公告", True), ("关于股份回购进展的公告", False)])
+    ("公司章程（2026年12月修订）", True), ("关于追溯调整的公告", True), ("关于会计政策变更的公告", True), ("关于股份回购进展的公告", False),
+    ("关于变更会计政策的公告", True), ("会计政策和会计估计变更", True), ("关于变更会计师事务所的公告", False)])
 def test_titles_that_may_touch_a_report(title, hit):
     assert bool(program.TOUCHES_A_REPORT.search(title)) is hit
 
@@ -580,7 +581,8 @@ def test_titles_that_may_touch_a_report(title, hit):
     ("公司章程（2026年12月修订）", True), ("《厦门港务发展股份有限公司章程（修订稿）》", True), ("《薪酬管理制度》（2026年12月修订）", True),
     ("董事会薪酬与考核委员会工作细则 （2026年修订）", True), ("印章管理制度(2026年12月修订）", True), ("修订后的股东会议事规则", True),
     ("公司章程", False), ("关于修订《公司章程》的公告", False), ("重大信息内部报告制度（2026年12月修订）", False), ("财务报表编制办法（修订）", False),
-    ("年报工作制度（修订）", False), ("重大差错责任追究制度（修订）", False), ("更正后的公司章程（修订）", False), ("追溯管理办法（修订）", False),
+    ("关于会计政策变更及修订《会计核算制度》", False), ("关于变更会计政策及修订《会计核算制度》", False),
+    ("会计政策和会计估计变更管理制度（修订）", False), ("年报工作制度（修订）", False), ("重大差错责任追究制度（修订）", False), ("更正后的公司章程（修订）", False), ("追溯管理办法（修订）", False),
     ("2026年第三季度报告（修订版）", False), ("公司章程修订对照表", False), ("公司章程（草案）（修订）", False)])
 def test_which_titles_are_revised_bylaws(title, bylaw):
     assert program.is_bylaw(title) is bylaw

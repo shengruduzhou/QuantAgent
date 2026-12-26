@@ -59,8 +59,10 @@ INDEX_DAY = pd.Timestamp("2026-12-22")            # cninfo's report index was ta
 LAST_BUILT = pd.Timestamp("2026-12-24")           # after it no one has asked for corrections: ``build`` ends here
 CORRECTION = "correction, filing"                 # origin of a published quarter that was entered by hand
 CNINFO_QUERY = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
-TOUCHES_A_REPORT = re.compile("年度报告|季度报告|年报|季报|更正|修订|差错|追溯|会计政策变更")
-NO_BYLAW = re.compile("报告|报表|年报|季报|差错|更正|追溯")
+#: a change of accounting policy, in whichever order its title puts it
+POLICY = "会计政策.*变更|变更.*会计政策"
+TOUCHES_A_REPORT = re.compile(f"年度报告|季度报告|年报|季报|更正|修订|差错|追溯|{POLICY}")
+NO_BYLAW = re.compile(f"报告|报表|年报|季报|差错|更正|追溯|{POLICY}")
 #: how the finding of a changed table of Eastmoney begins when its new amounts are rightly not the ones that count
 NOT_AS_EASTMONEY = "与东方财富不同："
 RENEWED_QUARTERS = ("2025-12-31", "2026-06-30", "2026-09-30")
