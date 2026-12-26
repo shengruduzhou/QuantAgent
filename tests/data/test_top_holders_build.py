@@ -53,7 +53,8 @@ def root(tmp_path, monkeypatch):
                  ).to_parquet(tmp_path / "security_master.parquet")
     (tmp_path / "pit" / "share_capital").mkdir(parents=True)
     pd.DataFrame({"symbol": ["600001.SH", "000002.SZ"], "effective_date": pd.to_datetime(["2010-01-01"] * 2),
-                  "total_shares": [1e8, 1e8]}).to_parquet(tmp_path / "pit" / "share_capital" / "share_capital.parquet")
+                  "total_shares": [1e8, 1e8], "h_shares": [None, 0.0], "b_shares": [None, 0.0]}
+                 ).assign(notice_date=lambda c: c["effective_date"]).to_parquet(tmp_path / "pit" / "share_capital" / "share_capital.parquet")
     for folder, store, names in zip(("v0", base.ADDENDUM), base.text_stores(out), (["a1", "a2", "a3"], ["b0", "b1", "b2"])):
         db = filing_store.open_store(store)
         rows = []
@@ -104,7 +105,7 @@ def test_the_limits_of_the_gates_do_not_move():
     """Written before the first full build: a later version may be stricter, never looser."""
     assert build.MIN_COMPLETE >= 0.96 and build.MIN_COMPLETE_CELL >= 0.93 and build.MIN_COMPLETE_ANNUAL_CELL >= 0.92
     assert build.MIN_COMPLETE_FREE_CELL >= 0.92 and build.MAX_MISSING_GAP <= 0.04
-    assert min(build.ARITHMETIC.values()) >= 0.97 and len(build.ARITHMETIC) == 8
+    assert min(build.ARITHMETIC.values()) >= 0.97 and len(build.ARITHMETIC) == 9
     assert build.ARITHMETIC["no_holder_twice_in_a_complete_list"] == 1.0 and build.ARITHMETIC["no_larger_holder_only_in_the_second_list"] >= 0.998
     assert build.MIN_SAMPLE >= 500 and build.SECOND_MAX_WRONG == {"numbers": 1, "names": 4, "states": 4}
     assert min(v for k, v in build.SECOND_SOURCE.items() if k != "reports_the_vendor_has") >= 0.98 and len(build.SECOND_SOURCE) == 6
@@ -356,7 +357,8 @@ def test_the_first_holder_that_is_no_nominee_and_its_pledge():
             ("张大山", 9_000_000, "质押 4,500,000"), ("王小明", 8_000_000, "质押 80,000,000"), ("李国有", 7_000_000, "无 3,000,000")))
     read = build.read_top_holders(text)
     rows, out = build.describe(read)
-    assert (out["first_class"], out["first_state"], out["first_pledged_percent_of_stake"]) == ("h_share_nominee", "unknown", None)
+    assert (out["first_state"], out["first_pledged_percent_of_stake"], out["first_pledge_says"]) == ("unknown", None, "not_said")
+    assert out["first_real_pledge_says"] == "a_number"
     assert (out["first_real_rank"], out["first_real_name"], out["first_real_percent"], out["first_real_pledged_percent_of_stake"]) == (3, "张大山", 9.0, 50.0)
     assert [r["state_above_holding"] for r in rows] == [False, False, False, True, False]
     # a pledge above the holding and a number behind 无 give no share of the stake, and no 0 either
@@ -402,7 +404,7 @@ def test_the_gate_sees_a_larger_holder_that_only_the_second_list_has(root):
     assert build.only_in_the_second(smaller, summary)[0]["share"] == 1.0
 
 
-def test_a_state_above_the_holding_needs_its_mark(root):
+def test_a_state_above_the_holding_is_counted_with_or_without_its_mark(root):
     build.cmd_build(_args(root))
     rows, summary = _rows(root), _summary(root).reset_index()
     first = rows["announcement_id"].eq("a1") & rows["rank"].eq(1)
@@ -410,7 +412,8 @@ def test_a_state_above_the_holding_needs_its_mark(root):
     assert build.gate_arithmetic(rows, summary)["states_within_the_holding"] < 1
     rows.loc[first, "state_above_holding"] = True
     found = build.gate_arithmetic(rows, summary)
-    assert (found["states_within_the_holding"], found["rows_with_a_state_above_the_holding"]) == (1.0, 1)
+    assert found["states_within_the_holding"] < build.ARITHMETIC["states_within_the_holding"] <= 0.998
+    assert found["rows_with_a_state_above_the_holding"] == 1
 
 
 def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
@@ -429,9 +432,12 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
     old.loc[old["announcement_id"].eq("a2") & old["rank"].eq(2), "name"] = "另一个名字"
     old.to_parquet(root / "top_holders_v1" / "holders.parquet", index=False)
     build.cmd_differences(_args(root, tag="v2", against="v1"))
+    # no report of an earlier sheet is drawn again
+    drawn = root / "top_holders_v1_reader_key" / "key.csv"
+    pd.read_csv(drawn, dtype=str).query("announcement_id == 'b2'").to_csv(drawn, index=False)
     build.cmd_sheet(_args(root, tag="v2", against="v1"))
     key = pd.read_csv(root / "top_holders_v2_reader_key" / "key.csv", dtype={"announcement_id": str})
-    assert key.groupby("group")["announcement_id"].agg(set).to_dict() == {"changed": {"a2"}, "pledged_or_frozen": {"a1", "b1", "b0", "b2"} & set(key["announcement_id"])}
+    assert key.groupby("group")["announcement_id"].agg(set).to_dict() == {"changed": {"a2"}, "pledged_or_frozen": {"a1", "b1", "b0"} & set(key["announcement_id"])}
     assert "group" not in pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv")
     assert [build.READERS_MORE in (root / f"top_holders_{v}_for_readers" / "README.txt").read_text() for v in ("v1", "v2")] == [False, True]
     filled = pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv", dtype=str)[["row_id", "rank"]].astype({"rank": int}).merge(
@@ -442,3 +448,98 @@ def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
     assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None)) == 0
     gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
     assert gates["G5_blind_reading_of_chosen_lists"]["status"] == "PASS" and gates["G5_blind_reading"]["wrong_rows_allowed"]["numbers"] == 2
+
+
+# ------------------------------------------------------------------ v6
+
+def test_a_zero_is_none_and_a_short_name_is_left_out_on_both_sides():
+    assert build._states("pledged", 0) == build._states("", 0) == build._states("none") == frozenset({"none"})
+    assert build._states("pledged", 5) == frozenset({"pledged"})
+    assert build._as_compared("兖矿集团有限公司（以下简称兖矿集团）") == build._as_compared("兖矿集团有限公司") == build._as_compared("兖矿集团有限公司（兖矿集团）")
+    assert build._as_compared("宁波某某投资合伙企业（有限合伙）") != build._as_compared("宁波某某投资合伙企业")
+
+
+def _again(rows, summary):
+    """The classes, sums and history of changed rows, as the build makes them."""
+    rows = rows.reset_index(drop=True)
+    rows["holder_class"] = build.settle_classes(rows, summary, build.capital_table())["holder_class"]
+    keep = [c for c in summary if c not in {*build.HISTORY, *build.FROM_THE_LIST, *build.CLASS_OF_THE_FIRST}]
+    return rows, build.add_history(build.add_classes(summary[keep], rows), rows).set_index("announcement_id")
+
+
+def test_no_change_is_a_change_of_class(root):
+    """A nature that is printed for the first time moves the holder on both sides of the change."""
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    second = rows["rank"].eq(3)
+    rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "name"] = "某某实业有限公司"
+    rows.loc[second & rows["announcement_id"].eq("a1"), "nature"] = "其他"
+    rows.loc[second & rows["announcement_id"].eq("a2"), "nature"] = "国有法人"
+    rows, table = _again(rows, summary)
+    assert rows.loc[second & rows["announcement_id"].isin(["a1", "a2"]), "holder_class"].tolist() == ["other_company", "state"]
+    assert table.loc["a2", "all_percent_state"] - table.loc["a1", "all_percent_state"] == 4.0
+    assert table.loc["a2", ["change_all_percent_state", "change_all_percent_other_company"]].tolist() == [0.0, -2.0]
+
+
+def test_an_account_of_unconfirmed_holders_empties_the_changes_of_the_institutions(root):
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    assert _again(rows, summary)[1].loc["a2", "change_all_percent_social_security"] == 0
+    rows.loc[rows["announcement_id"].eq("a1") & rows["rank"].eq(5), "name"] = "某某股份有限公司未确认持有人证券专用账户"
+    _, table = _again(rows, summary)
+    assert table.loc["a1", "all_n_account"] == 1 and table.loc["a2", [f"change_all_percent_{k}" for k in build.INSTITUTIONS]].isna().all()
+    assert table.loc["a2", "change_all_percent_northbound"] == 1.0
+
+
+def test_a_line_that_may_be_either_gives_no_number_for_both(root):
+    build.cmd_build(_args(root))
+    path = build.capital_file()
+    pd.read_parquet(path).assign(total_shares=1.1e8, h_shares=1e7).to_parquet(path)       # 5,000,000 of 10,000,000 H shares
+    _, table = _again(_rows(root), _summary(root).reset_index())
+    assert table.loc["a1", ["all_n_hkscc_unclear", "all_percent_hkscc_unclear"]].tolist() == [1, 5.0]
+    assert table.loc["a1", ["all_percent_northbound", "all_percent_h_share_nominee"]].isna().all()
+    assert table.loc["a2", ["change_all_percent_northbound", "change_all_percent_h_share_nominee"]].isna().all()
+
+
+def test_the_gate_of_the_later_reports_sees_a_class_from_the_future(root):
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    rows.loc[rows["announcement_id"].eq("a1") & rows["rank"].eq(9), "holder_class"] = "state"
+    assert build.gate_lookahead(rows, summary)["status"] == "FAIL"
+
+
+def test_the_gate_sees_one_holder_under_two_names(root):
+    rows, summary = _two_lists(root)
+    assert build.one_under_two_names(rows, summary.assign(all_rows_printed=11, free_rows_printed=11)) == 1.0
+    mine = rows["announcement_id"].eq("a1") & rows["list"].eq("all")
+    rows.loc[mine & rows["rank"].eq(2), ["name", "shares", "percent"]] = ["质" + NAMES[0], *rows.loc[mine & rows["rank"].eq(1), ["shares", "percent"]].iloc[0]]
+    assert build.one_under_two_names(rows, summary.assign(all_rows_printed=11)) < 1
+    assert build.one_under_two_names(rows, summary) == 1.0          # ten printed lines: the company counts them as two
+
+
+def test_what_an_empty_pledge_stands_for():
+    says = lambda state, pledged=None: build.pledge_says(build.top_holders.Holder(1, "某某", state=state, pledged=pledged))  # noqa: E731
+    assert [says("pledged+frozen", 5), says("pledged"), says("none"), says("frozen"), says("blank"), says(None), says("contradictory")] == [
+        "a_number", "pledged_without_a_number", "none", "other_state", "not_said", "not_said", "not_said"]
+
+
+def test_the_auditor_of_the_largest_changes(root, monkeypatch):
+    build.cmd_build(_args(root))
+    out = root / "top_holders_v1"
+    asked = pd.read_csv(out / "largest_changes.csv", dtype=str, encoding="utf-8-sig")
+    north = asked[asked["item"].eq("northbound")]
+    assert north[["announcement_id_before", "announcement_id", "change"]].iloc[0].tolist() == ["a1", "a2", "1.0"]
+    assert "香港中央结算有限公司" in north["printed_before"].iloc[0] and "6,000,000" in north["printed"].iloc[0]
+    assert asked["fault_of_the_table"].isna().all()
+    status = lambda: json.loads((out / "checks.json").read_text())["gates"]["G8_largest_changes"]["status"]  # noqa: E731
+    assert status() == "NOT_RUN" and (build.LARGEST, build.MAX_FAULTS) == (30, 3)
+    filled = root / "filled.csv"
+    asked.to_csv(filled, index=False)
+    with pytest.raises(SystemExit, match="yes or no"):
+        build.cmd_largest(_args(root, answers=[filled]))
+    asked.assign(fault_of_the_table="no").to_csv(filled, index=False)
+    build.cmd_largest(_args(root, answers=[filled]))
+    assert status() == "NOT_RUN"                                    # fewer than LARGEST of each kind were there to read
+    monkeypatch.setattr(build, "MAX_FAULTS", 0)
+    asked.assign(fault_of_the_table="yes").to_csv(filled, index=False)
+    assert build.cmd_largest(_args(root, answers=[filled])) == 4 and status() == "FAIL"

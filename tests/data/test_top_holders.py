@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import re
 
+import pandas as pd
 import pytest
 
+from quantagent.data.ashare import holder_classes
 from quantagent.data.ashare.holder_classes import CLASSES, classify
 from quantagent.data.ashare.top_holders import Holder, clean_name, join_name, name_doubt, read_top_holders
 
@@ -618,3 +620,166 @@ def test_digits_of_a_broken_number_inside_a_name() -> None:
     clean_name(row)
     assert (row.name, row.name_sure) == ("西藏盟烜创业投资管理有限公司", False)
     assert name_doubt("人民,5币普通股60") and name_doubt("BILL & MELINDA GATES FOUNDATION TRUST,81") and not name_doubt("百合花控股有限公司")
+
+
+# ------------------------------------------------------------------ v6
+
+
+@pytest.mark.parametrize("above, below, name, state, pledged, frozen", [
+    ("质\n徐诚东 30,000,000 30.00 30,000,000 质押 20,000,000 境内自然人", "徐诚东 30,000,000 30.00 30,000,000 冻结 5,500,000 境内自然人",
+     "徐诚东", "pledged+frozen", 20_000_000, 5_500_000),
+    ("南京某某股权投资基金合伙 30,000,000 30.00 0 质押 20,000,000 境内非国有法人", "南京某某股权投资基金合伙企业（有限合伙） 30,000,000 30.00 0 冻结 3,330,000 境内非国有法人",
+     "南京某某股权投资基金合伙企业（有限合伙）", "pledged+frozen", 20_000_000, 3_330_000),
+])
+def test_one_holder_under_a_garbled_name(above, below, name, state, pledged, frozen) -> None:
+    """600766 2017Q1, 300742 2023H1: two lines, one of them with a piece of a cell in the name."""
+    header = "股东名称（全称） 期末持股数量 比例(%) 持有有限售条件股份数量 质押或冻结情况 股份状态 数量 股东性质"
+    rows = f"{above}\n{below}\n" + people(0, 9, lambda n, s: f"{n} {s:,} {s / 1e6:.2f} 0 未知 0 境内自然人")
+    read = read_top_holders(table(rows, header))["all"]
+    first = read.rows[0]
+    assert (read.quality, len(read.rows), read.rows[1].name) == ("complete", 10, "赵一鸣")
+    assert (first.name, first.state, first.pledged, first.frozen) == (name, state, pledged, frozen)
+
+
+def test_neighbours_with_similar_names_stay_two() -> None:
+    header = "股东名称（全称） 期末持股数量 比例(%) 持有有限售条件股份数量 质押或冻结情况 股份状态 数量 股东性质"
+    line = "{} 10,000,000 10.00 0 质押 {} 境内非国有法人\n".format
+    rows = line("安徽共邦投资有限公司", "9,000,000") + line("安徽元邦投资有限公司", "8,000,000") + people(
+        0, 9, lambda n, s: f"{n} {s:,} {s / 1e6:.2f} 0 未知 0 境内自然人")
+    assert [r.name for r in read_top_holders(table(rows, header))["all"].rows[:2]] == ["安徽共邦投资有限公司", "安徽元邦投资有限公司"]
+
+
+def test_a_pledge_in_shares_inside_a_table_in_ten_thousands() -> None:
+    """603331 2018A: "270 ... 质押 1,700,000"."""
+    lines = [("百达某某集团有限公司", "4,800", 37.14, "无 0", "境内非国有法人"), ("施小某", "1,124.55", 8.70, "无 0", "境内自然人"), ("张启某", "892.5", 6.91, "无 0", "境内自然人"),
+             ("阮吉某", "739.55", 5.72, "无 0", "境内自然人"), ("张斌某", "428.4", 3.31, "无 0", "境内自然人"), ("阮卢某", "385", 2.98, "无 0", "境内自然人"),
+             ("魏成某", "360", 2.79, "无 0", "境内自然人"), ("史建某", "270", 2.09, "质押 1,700,000", "境内自然人"), ("台州某某投资合伙企业（有限合伙）", "220", 1.70, "无 0", "境内非国有法人"),
+             ("杨海某", "162", 1.25, "质押 90", "境内自然人")]
+    rows = "\n".join(f"{name} 0 {shares} {percent:.2f} {shares} {state} {nature}" for name, shares, percent, state, nature in lines)
+    header = "股东名称（全称） 报告期内增减 期末持股数量 比例(%) 持有有限售条件的股份数量 质押或冻结情况 股份状态 数量 股东性质"
+    read = read_top_holders(table(rows, header, title="前 10 名股东持股情况 单位：万股"))["all"]
+    assert [(r.shares, r.pledged, r.above_holding) for r in read.rows[7:]] == [(2_700_000, 1_700_000, False), (2_200_000, None, False), (1_620_000, 900_000, False)]
+
+
+@pytest.mark.parametrize("cells, restricted, state, pledged", [
+    ("无 19,793,685 10,206,315", 19_793_685, "blank", None),             # 002703 2021
+    ("无 5,000,000 无 无 无", 5_000_000, "none", None),                  # 001979 2016
+    ("无 5,000,000 25,000,000 质押 1,000,000", 5_000_000, "pledged", 1_000_000),
+    ("减 0 30,000,000 不适用 0", 0, "none", None),                       # 002703 2025
+])
+def test_a_word_in_the_column_of_the_change(cells, restricted, state, pledged) -> None:
+    header = ("股东名称 股东性质 持股比例 报告期末持股数量 报告期内增减变动情况 持有有限售条件的股份数量 持有无限售条件的股份数量 质押或冻结情况 股份状态 数量")
+    rows = f"某某控股有限公司 国有法人 30.00% 30,000,000 {cells}\n" + people(0, 9, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,} 100 0 {s:,} 不适用 0")
+    first = read_top_holders(table(rows, header))["all"].rows[0]
+    assert (first.restricted, first.state, first.pledged) == (restricted, state, pledged)
+
+
+def test_courts_that_wait_do_not_hide_the_freeze() -> None:
+    """000525: 轮候冻结 adds up to more than the holding, 冻结 does not."""
+    text = SHENZHEN.replace("冻结 5,000,000 ", "\n冻结 25,000,000\n轮候冻结 1,389,416,244")
+    first = read_top_holders(text)["all"].rows[0]
+    assert (first.state, first.frozen, first.queued, first.above_holding) == ("pledged+frozen", 25_000_000, 1_389_416_244, False)
+
+
+def test_the_list_of_a_named_subsidiary_is_refused() -> None:
+    for title in ("公司全资子公司某某药业股份有限公司前10名股东持股情况", "控股子公司某某集团的前10名股东持股情况"):
+        assert read_top_holders(SHENZHEN.replace("前 10 名股东持股情况", title))["all"].quality != "complete"
+    assert read_top_holders(SHENZHEN.replace("前 10 名股东持股情况", "公司有三家子公司。前10名股东持股情况"))["all"].quality == "complete"
+
+
+@pytest.mark.parametrize("cell, pledged", [("1 14,452,900", 114_452_900), ("1 4,452,900", 14_452_900), ("85", 85)])
+def test_the_first_digit_of_a_pledge_apart_from_the_others(cell, pledged) -> None:
+    text = table(f"黄某某 境内自然人 60.00% 175,990,025 131,417,004 质押 {cell} \n" + people(
+        0, 9, lambda n, s: f"{n} 境内自然人 {s / 2933167.08:.2f}% {s:,} 0 不适用 0"))
+    assert read_top_holders(text)["all"].rows[0].pledged == pledged
+
+
+def test_a_column_of_pledged_shares_without_a_column_of_the_state() -> None:
+    """000703 2018H1: the only number of the line stands in the column of the pledge."""
+    header = "股东名称 股东性质 持股比例 持股数量 持有有限售条件的股份数量 质押股份数量"
+    rows = ("某某集团有限公司 境内非国有法人 30.00% 30,000,000  20,000,000\n某某投资有限公司 境内非国有法人 8.00% 8,000,000 7,000,000\n"
+            + people(0, 8, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,}"))
+    one, two = read_top_holders(table(rows, header))["all"].rows[:2]
+    assert (one.restricted, one.state, one.pledged) == (None, "pledged", 20_000_000)
+    assert (two.restricted, two.pledged) == (7_000_000, None)
+
+
+@pytest.mark.parametrize("printed, name, doubt", [
+    ("1深圳市某某投资基金管理有限公司", "深圳市某某投资基金管理有限公司", False), ("%2刘家诚", "刘家诚", False), ("%0无0境内非国有法人郑坚江", "郑坚江", False),
+    ("626投資控股有限公司", "626投資控股有限公司", False), ("3W GLOBAL FUND", "3W GLOBAL FUND", False), ("1461565 ONTARIO LTD", "1461565 ONTARIO LTD", False),
+    ("财政部2", "财政部", False), ("全国社会保障基金理事会2，4（社保基金会）", "全国社会保障基金理事会", False), ("香港中央结算（代理人）有限公司（附注2）", "香港中央结算（代理人）有限公司", False),
+    ("及司法轮候冻结李霞", "李霞", False), ("主要系保证金增加合同负债", "主要系保证金增加合同负债", True), ("①", "①", True), ("报告期初数", "报告期初数", True),
+    ("海航资本集团有限公司", "海航资本集团有限公司", False), ("某某集团有限公司－可交换公司债券质押专户", "某某集团有限公司－可交换公司债券质押专户", False),
+    ("中国南方航空集团有限公司（以下简称南航集团）", "中国南方航空集团有限公司", False), ("兖矿集团有限公司（兖矿集团）", "兖矿集团有限公司", False),
+    ("宁波某某投资合伙企业（有限合伙）", "宁波某某投资合伙企业（有限合伙）", False), ("富士通（中国）有限公司", "富士通（中国）有限公司", False),
+])
+def test_text_of_the_table_in_a_name(printed, name, doubt) -> None:
+    row = Holder(1, printed)
+    clean_name(row)
+    assert (row.name, name_doubt(row.name)) == (name, doubt)
+
+
+@pytest.mark.parametrize("name, nature, wanted", [
+    ("HKSC NOMINEES LIMITED", "境外法人", "h_share_nominee"), ("某某股份有限公司未确认持有人证券专用账户", "境内非国有法人", "account"),
+    ("富士通（中国）有限公司", "境外法人", "other_company"), ("上海世茂企业发展有限公司", "境外法人", "other_company"), ("李峰", "国有法人", "natural_person"),
+    ("上海某某有限公司（香港）", "境外法人", "foreign_institution"),
+])
+def test_the_name_decides_before_the_nature(name, nature, wanted) -> None:
+    assert classify(name, nature)[0] == wanted
+
+
+REPORTS = pd.DataFrame({"symbol": "600001.SH", "announcement_id": ["r1", "r2", "r3"], "report_period": pd.to_datetime(["2020-03-31", "2020-06-30", "2020-09-30"]),
+                        "ann_date": pd.to_datetime(["2020-04-30", "2020-08-30", "2020-10-30"]), "available_at": pd.to_datetime(["2020-05-01", "2020-08-31", "2020-10-31"])})
+H_SHARES = pd.DataFrame({"symbol": "600001.SH", "effective_date": pd.to_datetime(["2015-01-01"]), "notice_date": pd.to_datetime(["2015-01-01"]),
+                         "total_shares": [300e6], "h_shares": [100e6], "b_shares": [None]})
+
+
+def settled(rows: list[tuple], capital: pd.DataFrame = H_SHARES, reports: pd.DataFrame = REPORTS) -> list[str]:
+    """``rows``: (report, list, rank, name, nature, shares, printed class of shares)."""
+    frame = pd.DataFrame(rows, columns=["announcement_id", "list", "rank", "name", "nature", "shares", "share_classes"]).assign(name_sure=True)
+    return holder_classes.settle_classes(frame, reports, capital)["holder_class"].tolist()
+
+
+def test_a_holder_keeps_its_class_from_report_to_report() -> None:
+    """002636: the nature of one company changes four times, the company does not; 000028: "其他" said nothing, 国有法人 does."""
+    one = [(r, "all", 1, name, nature, 9_000_000, None) for r, name, nature in (
+        ("r1", "金安某某科技集團有限公司", "境外法人"), ("r2", "金安某某科技集团有限公司", "境内非国有法人"), ("r3", "#金安某某科技集团有限公司", "国有法人"))]
+    assert settled(one) == ["foreign_institution"] * 3
+    two = [(r, "all", 1, "某某有限公司", nature, 9_000_000, None) for r, nature in (("r1", "其他"), ("r2", "国有法人"), ("r3", "境内非国有法人"))]
+    assert settled(two) == ["other_company", "state", "state"]
+    # the last report came out first: what it says is no news from the future for the others, and the other way round
+    late = REPORTS.assign(available_at=pd.to_datetime(["2021-05-01", "2020-08-31", "2020-10-31"]))
+    assert settled(two, reports=late) == ["state"] * 3
+    assert settled(one, reports=late) == ["other_company"] * 3
+
+
+def test_the_clearing_house_with_and_without_its_word() -> None:
+    house = "香港中央结算有限公司"
+    line = lambda shares, name=house, r="r1", kind="all", rank=1, printed=None: (r, kind, rank, name, "境外法人", shares, printed)  # noqa: E731
+    assert settled([line(99_000_000)]) == ["h_share_nominee"] and settled([line(99_000_000)], H_SHARES.assign(h_shares=None)) == ["northbound"]
+    assert settled([line(9_000_000)]) == ["northbound"]
+    assert settled([line(70_000_000)]) == ["h_share_nominee"]                                       # 35 % of the A shares: not allowed
+    assert settled([line(50_000_000)]) == ["hkscc_unclear"]
+    assert settled([line(50_000_000, "香港中央结算（代理人）有限公司"), line(45_000_000, rank=2)]) == ["h_share_nominee", "northbound"]
+    assert settled([line(50_000_000), line(50_000_000, kind="free", printed="境外上市外资股")]) == ["h_share_nominee"] * 2
+    assert settled([line(50_000_000), line(50_000_000, kind="free", printed="人民币普通股")]) == ["northbound"] * 2
+    # one line that adds both, and the next report prints no class of shares
+    assert settled([line(99_000_000), line(99_000_000, kind="free", printed="境外上市外资股+人民币普通股"), line(98_000_000, r="r2")]) == ["hkscc_unclear"] * 3
+    # settled by the report before
+    assert settled([line(50_000_000, kind="free", printed="境外上市外资股"), line(51_000_000, r="r2")]) == ["h_share_nominee"] * 2
+    assert settled([line(51_000_000), line(50_000_000, r="r2", kind="free", printed="境外上市外资股")]) == ["hkscc_unclear", "h_share_nominee"]
+
+
+def test_the_h_shares_are_those_published_by_then() -> None:
+    later = H_SHARES.assign(notice_date=pd.Timestamp("2020-09-15"), effective_date=pd.Timestamp("2020-06-01"))
+    rows = [(r, "all", 1, "香港中央结算有限公司", "境外法人", 99_000_000, None) for r in ("r1", "r2", "r3")]
+    assert settled(rows, later) == ["northbound", "northbound", "h_share_nominee"]
+
+
+def test_two_classes_of_shares_with_the_same_number_are_two_lines() -> None:
+    """``share_classes`` belongs to what makes two lines the same: A and H shares of one holder are added, not dropped."""
+    from quantagent.data.ashare.top_holders import _join_repeats
+    others = [Holder(1, f"赵{c}明", shares=900_000 - n, percent=0.9) for n, c in enumerate("一二三四五六七八九")]
+    for classes, joined in ((("人民币普通股", "境外上市外资股"), 0), (("人民币普通股", "人民币普通股"), 1)):
+        rows = [Holder(1, "某某有限公司", shares=5_000_000, percent=5.0, share_classes=c) for c in classes] + list(others)
+        assert _join_repeats(rows) == joined and len(rows) == 11 - joined

@@ -33,7 +33,7 @@ import pandas as pd
 import scripts.u0_fundamentals_build as base
 from quantagent.data.ashare import holder_classes, holder_pages, top_holders
 from quantagent.data.ashare.datacenter import ENDPOINT, MAX_PAGE_BYTES
-from quantagent.data.ashare.holder_classes import CLASSES, classify
+from quantagent.data.ashare.holder_classes import CLASSES, HONG_KONG, classify, fold_name, settle_classes
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL, HttpClient, utc_now
 from quantagent.data.ashare.top_holders import LISTS, Reading, name_key, plain, read_top_holders, without_short_name
 from quantagent.data.manifest import hash_file
@@ -122,56 +122,55 @@ def held_in(row, state: str) -> float | None:
     return 0.0 if state not in named and named[0] in ("none", "pledged", "frozen", "marked", "other") else None
 
 
+def pledge_says(row) -> str:
+    """What a pledged part of 0 or an empty one stands for: "none" is not "frozen", and neither is "not_said"."""
+    words = (row.state or "").split("+")
+    if row.pledged:
+        return "a_number"
+    if "pledged" in words:
+        return "pledged_without_a_number"
+    if "none" in words:
+        return "none"
+    return "other_state" if {"frozen", "marked", "other"} & set(words) else "not_said"
+
+
 def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
     """(rows for ``holders``, the columns of ``summary`` that come from this report alone)."""
     rows, out = [], {}
-    natures = {name_key(r.name): r.nature for r in read["all"].rows if r.nature}
     total = read["all"].implied_total if sum(r.shares is not None for r in read["all"].rows) >= top_holders.MIN_FITTING else None
     for kind in LISTS:
         reading = read[kind]
         have = [r for r in reading.rows if r.shares is not None]
-        classes = {}
         for r in reading.rows:
-            nature = r.nature or natures.get(name_key(r.name))
-            classes[r.rank], basis = classify(r.name, nature)
             rows.append({"list": kind, "rank": r.rank, "name": r.name, "name_sure": r.name_sure, "nature": r.nature,
-                         "holder_class": classes[r.rank], "class_basis": basis, "shares": r.shares, "percent": r.percent,
+                         "holder_class": None, "class_basis": None, "shares": r.shares, "percent": r.percent,
                          "restricted_shares": r.restricted, "change_in_period": r.change, "state": r.state,
-                         "pledged_shares": r.pledged, "frozen_shares": r.frozen, "marked_shares": r.marked,
+                         "pledged_shares": r.pledged, "frozen_shares": r.frozen, "marked_shares": r.marked, "queued_frozen_shares": r.queued,
                          "state_shares": r.state_shares, "state_above_holding": r.above_holding, "share_classes": r.share_classes, "row_quality": r.row_quality,
                          "printed": r.printed if r.shares is None else None})
         out |= {f"{kind}_quality": reading.quality, f"{kind}_note": reading.note, f"{kind}_rows_read": len(have),
                 f"{kind}_rows_printed": reading.rows_printed, f"{kind}_lines_repeated": reading.repeated,
                 f"{kind}_tie_at_tenth": reading.tie_at_tenth, f"{kind}_order_kept": reading.order_kept,
                 f"{kind}_names_unsure": sum(not r.name_sure for r in reading.rows)}
-        complete = reading.quality == "complete"
-        held = {r.rank: r.percent if kind == "all" else share_of(r.shares, total) for r in have}
-        if complete:
-            out[f"{kind}_ten_percent"] = None if None in held.values() else round(sum(held.values()), 4)
-            for name in KINDS:
-                mine = [rank for rank, c in classes.items() if c == name]
-                out[f"{kind}_n_{name}"] = len(mine)
-                out[f"{kind}_percent_{name}"] = None if None in held.values() else round(sum(held[i] for i in mine), 4)
     out["implied_total_shares"] = total
     first = read["all"].rows[0] if read["all"].rows else None
     if first is not None and first.shares is not None:
-        out |= {"first_name": first.name, "first_name_sure": first.name_sure, "first_class": classify(first.name, first.nature)[0],
+        out |= {"first_name": first.name, "first_name_sure": first.name_sure,
                 "first_shares": first.shares, "first_percent": first.percent, "first_state": first.state,
-                "first_pledged_percent_of_stake": held_in(first, "pledged"),
+                "first_pledge_says": pledge_says(first), "first_pledged_percent_of_stake": held_in(first, "pledged"),
                 "first_frozen_percent_of_stake": held_in(first, "frozen")}
         # who holds for clients in Hong Kong is no holder of its own; a row that could not be read may be the real first
         for r in read["all"].rows:
             if r.shares is None:
                 break
-            kind = classify(r.name, r.nature)[0]
-            if kind not in ("h_share_nominee", "northbound"):
-                out |= {"first_real_rank": r.rank, "first_real_name": r.name, "first_real_class": kind, "first_real_percent": r.percent,
-                        "first_real_state": r.state, "first_real_pledged_percent_of_stake": held_in(r, "pledged")}
+            if classify(r.name, r.nature)[0] not in HONG_KONG:
+                out |= {"first_real_rank": r.rank, "first_real_name": r.name, "first_real_percent": r.percent,
+                        "first_real_state": r.state, "first_real_pledge_says": pledge_says(r), "first_real_pledged_percent_of_stake": held_in(r, "pledged")}
                 break
     return rows, out
 
 
-NUMBERS = ("shares", "restricted_shares", "change_in_period", "pledged_shares", "frozen_shares", "marked_shares", "state_shares")
+NUMBERS = ("shares", "restricted_shares", "change_in_period", "pledged_shares", "frozen_shares", "marked_shares", "state_shares", "queued_frozen_shares")
 
 
 def _job(item: tuple) -> tuple[pd.DataFrame, list[dict]]:
@@ -204,14 +203,67 @@ def _job(item: tuple) -> tuple[pd.DataFrame, list[dict]]:
 COUNTS = [f"{kind}_n_{name}" for kind in LISTS for name in KINDS]
 PERCENTS = [f"{kind}_percent_{name}" for kind in LISTS for name in KINDS]
 FROM_THE_LIST = [*COUNTS, *PERCENTS, *(f"{kind}_ten_percent" for kind in LISTS)]
-FIRST = ["first_name", "first_name_sure", "first_class", "first_shares", "first_percent", "first_state",
+FIRST = ["first_name", "first_name_sure", "first_class", "first_shares", "first_percent", "first_state", "first_pledge_says",
          "first_pledged_percent_of_stake", "first_frozen_percent_of_stake",
-         *(f"first_real_{c}" for c in ("rank", "name", "class", "percent", "state", "pledged_percent_of_stake"))]
+         *(f"first_real_{c}" for c in ("rank", "name", "class", "percent", "state", "pledge_says", "pledged_percent_of_stake"))]
 READ = [f"{kind}_{c}" for kind in LISTS for c in ("quality", "note", "rows_read", "rows_printed", "lines_repeated", "tie_at_tenth",
                                                   "order_kept", "names_unsure")]
 HISTORY = [*(f"{kind}_{c}" for kind in LISTS for c in ("previous_period", "days_since_previous", "total_shares_ratio", "names_new", "names_gone")),
            *(f"change_{c}" for c in (*PERCENTS, "all_ten_percent", "free_ten_percent", "first_percent"))]
 KEY = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcement_id"]
+
+
+CLASS_OF_THE_FIRST = ["first_class", "first_real_class"]
+
+
+def add_classes(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
+    """``summary`` with what follows from ``holder_class``: number and percentage of each class in the complete lists.
+
+    Of the clearing house in Hong Kong only ``hkscc_unclear`` is known where a line has that class: the percentages of the
+    other two are empty then, not 0.
+    """
+    held = rows["percent"].where(rows["list"].eq("all")).astype(float)
+    total = rows["announcement_id"].map(summary.set_index("announcement_id")["implied_total_shares"]).astype(float)
+    held = held.where(rows["list"].eq("all"), (rows["shares"].astype(float) / total * 100).round(4))
+    rows = pd.DataFrame({"aid": rows["announcement_id"], "list": rows["list"], "rank": rows["rank"], "kind": rows["holder_class"],
+                         "read": rows["shares"].notna(), "held": held})
+    out = summary.set_index("announcement_id")
+    columns = {}
+    for kind in LISTS:
+        mine = rows[rows["list"].eq(kind)]
+        complete = out[f"{kind}_quality"].eq("complete")
+        lost = mine[mine["read"] & mine["held"].isna()]["aid"].unique()
+        numbers = mine.groupby(["aid", "kind"]).size().unstack(fill_value=0).reindex(index=out.index, columns=KINDS, fill_value=0)
+        sums = mine.groupby(["aid", "kind"])["held"].sum().unstack(fill_value=0.0).reindex(index=out.index, columns=KINDS).fillna(0.0).round(4)
+        unclear = numbers["hkscc_unclear"].gt(0)
+        for name in KINDS:
+            columns[f"{kind}_n_{name}"] = numbers[name].where(complete).astype("Int64")
+            columns[f"{kind}_percent_{name}"] = sums[name].where(complete & ~out.index.isin(lost) & ~(unclear & (name in HONG_KONG[:2])))
+        columns[f"{kind}_ten_percent"] = mine.groupby("aid")["held"].sum().reindex(out.index).round(4).where(complete & ~out.index.isin(lost))
+    all_rows = rows[rows["list"].eq("all")]
+    columns["first_class"] = all_rows[all_rows["rank"].eq(1)].set_index("aid")["kind"].reindex(out.index).where(out["first_shares"].notna())
+    real = all_rows.merge(out["first_real_rank"].dropna().astype(int).rename("rank").rename_axis("aid").reset_index(), on=["aid", "rank"])
+    columns["first_real_class"] = real.set_index("aid")["kind"].reindex(out.index)
+    return summary.drop(columns=[c for c in columns if c in summary]).join(pd.DataFrame(columns), on="announcement_id")
+
+
+def moved_classes(rows: pd.DataFrame, folded: pd.Series, summary: pd.DataFrame) -> dict:
+    """{(report, list): {holder: (place of its class in KINDS, percentage)}} for holders that a company's reports class in two ways."""
+    symbol = rows["announcement_id"].map(summary.set_index("announcement_id")["symbol"])
+    of = pd.DataFrame({"symbol": symbol, "name": folded, "kind": rows["holder_class"]})
+    of = of[symbol.notna() & folded.ne("") & ~of["kind"].isin(HONG_KONG)]
+    several = of.drop_duplicates().groupby(["symbol", "name"])["kind"].transform("size")
+    several = several[several > 1].index
+    keys = set(zip(symbol[several], folded[several]))
+    mine = of[[key in keys for key in zip(of["symbol"], of["name"])]].index
+    total = summary.set_index("announcement_id")["implied_total_shares"]
+    out: dict = {}
+    for row, name in zip(rows.loc[mine, ["announcement_id", "list", "holder_class", "shares", "percent"]].itertuples(index=False), folded[mine]):
+        percent = row.percent if row.list == "all" else None if pd.isna(row.shares) else share_of(float(row.shares), total.get(row.announcement_id))
+        if percent is not None and percent == percent:
+            place = out.setdefault((row.announcement_id, row.list), {})
+            place[name] = KINDS.index(row.holder_class), percent + place.get(name, (0, 0.0))[1]
+    return out
 
 
 def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
@@ -221,11 +273,16 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
     ``names_new`` counts names absent from the earlier list and ``names_gone`` those of it that are absent now; both are
     empty where the end of a name in either list is not certain. ``days_since_previous`` is the time between the two
     periods, and ``total_shares_ratio`` the total of shares of this list over that of the earlier one: percentages also
-    move when new shares are issued. The change of a class is empty where neither list has a holder of it.
+    move when new shares are issued. The change of a class is empty where neither list has a holder of it. A holder that is
+    in both lists has the class of the later one on both sides, so no change is a change of class. The changes of the
+    institutions are empty where one of the lists has an account of holders that are not confirmed.
     """
     summary = summary.sort_values(["symbol", "report_period"]).reset_index(drop=True)
-    names = {key: (frozenset(map(name_key, group["name"])), bool(group["name_sure"].all()))
+    spelling = {name: fold_name(name) for name in rows["name"].dropna().unique()}
+    folded = rows["name"].map(spelling).fillna("")
+    names = {key: (frozenset(folded.loc[group.index]), bool(group["name_sure"].all()))
              for key, group in rows.groupby(["announcement_id", "list"], sort=False)}
+    moved = moved_classes(rows, folded, summary)
     found = {c: np.full(len(summary), np.nan) for c in HISTORY if not c.endswith("previous_period")}
     before = {f"{kind}_previous_period": np.full(len(summary), np.datetime64("NaT"), "datetime64[ns]") for kind in LISTS}
     period, available = summary["report_period"].to_numpy(), summary["available_at"].to_numpy()
@@ -250,7 +307,16 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
         before[f"{kind}_previous_period"][now] = period[then]
         found[f"{kind}_days_since_previous"][now] = (period[now] - period[then]) / np.timedelta64(1, "D")
         found[f"{kind}_total_shares_ratio"][now] = np.round(totals[now] / totals[then], 6)
-        change = np.round(values[now] - values[then], 4)
+        earlier = values[then]
+        for n, (i, j) in enumerate(zip(now, then)):
+            for name, (is_now, _) in moved.get((aid[i], kind), {}).items():
+                was, percent = moved.get((aid[j], kind), {}).get(name, (is_now, 0.0))
+                if was != is_now:
+                    earlier[n, was] -= percent
+                    earlier[n, is_now] += percent
+        change = np.round(values[now] - earlier, 4)
+        accounts = held[:, KINDS.index("account")]
+        change[np.ix_(accounts[now] | accounts[then], [KINDS.index(k) for k in INSTITUTIONS])] = np.nan
         change[:, :len(KINDS)][~(held[now] | held[then])] = np.nan
         for k, column in enumerate(columns):
             found[f"change_{column}"][now] = change[:, k]
@@ -259,6 +325,16 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
             if sure and old_sure:
                 found[f"{kind}_names_new"][i], found[f"{kind}_names_gone"][i] = len(mine - old), len(old - mine)
     return pd.concat([summary, pd.DataFrame({**before, **found}, index=summary.index)[HISTORY]], axis=1)
+
+
+def capital_file() -> Path:
+    return base.DATA / "pit" / "share_capital" / "share_capital.parquet"
+
+
+def capital_table() -> pd.DataFrame:
+    """The registered shares with the days on which they were published; read only."""
+    capital = pd.read_parquet(capital_file(), columns=["symbol", "effective_date", "notice_date", "total_shares", "h_shares", "b_shares"])
+    return capital.astype({"effective_date": "datetime64[ns]", "notice_date": "datetime64[ns]"})
 
 
 def tables(args) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -293,6 +369,9 @@ def tables(args) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         summary.loc[wrong, columns] = None
         summary.loc[wrong, [f"{kind}_quality" for kind in LISTS]] = quality
         rows = rows[~rows["announcement_id"].isin(summary.loc[wrong, "announcement_id"])]
+    rows = rows.reset_index(drop=True)
+    rows[["holder_class", "class_basis"]] = settle_classes(rows, summary, capital_table())[["holder_class", "class_basis"]]
+    summary = add_classes(summary, rows)
     whole = [*COUNTS, "first_shares", "first_real_rank",
              *(f"{kind}_{c}" for kind in LISTS for c in ("rows_read", "rows_printed", "lines_repeated", "names_unsure"))]
     summary = summary.astype({c: "Int64" for c in whole})
@@ -387,7 +466,7 @@ def one_under_two_names(rows: pd.DataFrame, summary: pd.DataFrame) -> float | No
     same = mine["announcement_id"].eq(above["announcement_id"]) & mine["list"].eq(above["list"]) & mine["shares"].eq(above["shares"]) & (
         mine["percent"].eq(above["percent"]) | mine["list"].eq("free"))
     pieces = [bool(a and b and (a in b or b in a)) for a, b in zip(mine.loc[same, "name"].fillna("").map(name_key), above.loc[same, "name"].fillna("").map(name_key))]
-    bad = mine[same][pieces]
+    bad = mine[same][np.array(pieces, dtype=bool)]
     return round(1 - len(bad[["announcement_id", "list"]].drop_duplicates()) / len(lists), 5) if len(lists) else None
 
 
@@ -434,7 +513,7 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
     within = np.logical_and.reduce(states) if len(printed) else np.ones(0, dtype=bool)
     over = int((rows["restricted_shares"].gt(rows["shares"])).fillna(False).sum())
     (once, twice), (kept, lost) = twice_in_a_list(rows, summary), only_in_the_second(rows, summary)
-    capital = pd.read_parquet(base.DATA / "pit" / "share_capital" / "share_capital.parquet", columns=["symbol", "effective_date", "total_shares"])
+    capital = pd.read_parquet(capital_file(), columns=["symbol", "effective_date", "total_shares"])
     capital = capital.dropna().astype({"effective_date": "datetime64[ns]"}).sort_values("effective_date")
     known = summary[summary["implied_total_shares"].notna() & summary["listed_at_period_end"]].astype({"report_period": "datetime64[ns]"})
     beside = pd.merge_asof(known[["symbol", "report_period", "implied_total_shares"]].sort_values("report_period"), capital,
@@ -458,17 +537,22 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
 
 
 def gate_lookahead(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
-    """The history columns again from the reports public by each cut: no row may differ.
+    """The classes and the history columns again from the reports public by each cut: no row may differ.
 
     The other columns come from one document each, whatever else is stored.
     """
-    plain_columns, out = [c for c in summary if c not in HISTORY], {}
+    capital = capital_table()
+    settled = [*FROM_THE_LIST, *CLASS_OF_THE_FIRST]
+    plain_columns, out = [c for c in summary if c not in {*HISTORY, *settled}], {}
     for cut in CUTS:
         kept = summary[summary["available_at"] <= cut]
-        again = add_history(kept[plain_columns], rows[rows["announcement_id"].isin(kept["announcement_id"])])
-        kept = kept.reset_index(drop=True)
-        differ = np.zeros(len(kept), dtype=bool)
-        for column in HISTORY:
+        mine = rows[rows["announcement_id"].isin(kept["announcement_id"])].reset_index(drop=True)
+        classes = settle_classes(mine, kept, capital[capital["notice_date"] <= cut])["holder_class"]
+        again = add_history(add_classes(kept[plain_columns], mine.assign(holder_class=classes)), mine.assign(holder_class=classes))
+        kept = kept.sort_values(["symbol", "report_period"]).reset_index(drop=True)
+        other = mine.loc[classes.ne(mine["holder_class"]), "announcement_id"]
+        differ = kept["announcement_id"].isin(other).to_numpy(dtype=bool)
+        for column in (*HISTORY, *settled):
             a, b = kept[column], again[column]
             differ |= ~(a.eq(b) | (a.isna() & b.isna())).to_numpy(dtype=bool)
         out[cut] = {"rows": len(kept), "rows_that_differ": int(differ.sum())}
@@ -482,7 +566,7 @@ def gate_missing(summary: pd.DataFrame) -> dict:
     listed = summary[summary["listed_at_period_end"]].copy()
     missing = listed["all_quality"].ne("complete")
     start, end = (pd.to_datetime(listed["symbol"].map(master[c])) for c in ("listing_date", "delisting_date"))
-    capital = pd.read_parquet(base.DATA / "pit" / "share_capital" / "share_capital.parquet", columns=["symbol", "effective_date", "total_shares"])
+    capital = pd.read_parquet(capital_file(), columns=["symbol", "effective_date", "total_shares"])
     capital = capital.dropna().astype({"effective_date": "datetime64[ns]"}).sort_values("effective_date")
     order = listed.reset_index().astype({"report_period": "datetime64[ns]"}).sort_values("report_period")
     shares = pd.merge_asof(order[["index", "symbol", "report_period"]], capital, left_on="report_period", right_on="effective_date",
@@ -502,7 +586,7 @@ def gate_missing(summary: pd.DataFrame) -> dict:
 
 
 def gates_of(rows: pd.DataFrame, summary: pd.DataFrame, first: pd.DataFrame) -> dict:
-    rows = rows[["announcement_id", "list", "rank", "name", "name_sure", "shares", "percent", "restricted_shares", "state",
+    rows = rows[["announcement_id", "list", "rank", "name", "name_sure", "nature", "holder_class", "shares", "percent", "restricted_shares", "state",
                  "pledged_shares", "frozen_shares", "marked_shares", "state_above_holding", "share_classes"]]        # the whole table several times over would not fit
     key = ["symbol", "report_period"]
     lacking = first[key].merge(summary[key], on=key, how="left", indicator=True)["_merge"].ne("both")
@@ -516,7 +600,101 @@ def gates_of(rows: pd.DataFrame, summary: pd.DataFrame, first: pd.DataFrame) -> 
             "G5_blind_reading": {"reports": SHEET_REPORTS, "wrong_rows_allowed": {
                 "numbers": MAX_WRONG_NUMBERS, "names": MAX_WRONG_NAMES, "states": MAX_WRONG_STATES}, "status": "NOT_RUN", "written_by": "read"},
             "G6_no_look_ahead": gate_lookahead(rows, summary),
-            "G7_missing_is_not_concentrated": gate_missing(summary)}
+            "G7_missing_is_not_concentrated": gate_missing(summary),
+            "G8_largest_changes": {"changes_of_each": LARGEST, "faults_allowed_of_each": MAX_FAULTS, "status": "NOT_RUN", "written_by": "largest"}}
+
+
+# ------------------------------------------------------------------ the largest changes
+
+WHAT_CHANGED = ("institutions", "northbound", "first_pledge")
+
+
+def largest_changes(rows: pd.DataFrame, summary: pd.DataFrame) -> pd.DataFrame:
+    """The LARGEST changes of each kind between two reports, for an auditor: ids, numbers and which lines to look at.
+
+    Of the first holder's pledge it is a draw among the moves between nothing and more than half of the stake.
+    """
+    pairs = summary.merge(summary[["symbol", "report_period", "announcement_id", "first_name", "first_pledged_percent_of_stake", *(
+        f"all_percent_{k}" for k in (*INSTITUTIONS, "northbound"))]], left_on=["symbol", "all_previous_period"], right_on=["symbol", "report_period"],
+        suffixes=("", "_before"))
+    pairs = pairs[pairs["report_period"].dt.year.between(*LARGEST_YEARS)]
+    institutions = pairs[[f"change_all_percent_{k}" for k in INSTITUTIONS]].sum(axis=1, min_count=1)
+    pledge, before = pairs["first_pledged_percent_of_stake"].astype(float), pairs["first_pledged_percent_of_stake_before"].astype(float)
+    moves = pairs[(pledge.eq(0) & before.gt(50)) | (pledge.gt(50) & before.eq(0))]
+    chosen = {"institutions": institutions.abs().nlargest(LARGEST).index,
+              "northbound": pairs["change_all_percent_northbound"].abs().nlargest(LARGEST).index,
+              "first_pledge": moves.sort_values(["symbol", "report_period"]).sample(min(LARGEST, len(moves)), random_state=LARGEST_SEED).index}
+    out = []
+    for item in WHAT_CHANGED:
+        mine = pairs.loc[chosen[item]]
+        change = {"institutions": institutions, "northbound": pairs["change_all_percent_northbound"], "first_pledge": pledge - before}[item]
+        out.append(pd.DataFrame({"item": item, "number": np.arange(1, len(mine) + 1), "symbol": mine["symbol"], "report_period_before": mine["all_previous_period"],
+                                 "report_period": mine["report_period"], "announcement_id_before": mine["announcement_id_before"],
+                                 "announcement_id": mine["announcement_id"], "change": change.loc[mine.index].astype(float).round(4)}))
+    out = pd.concat(out, ignore_index=True)
+    kinds = {"institutions": INSTITUTIONS, "northbound": HONG_KONG, "first_pledge": ()}
+    for column in ("announcement_id_before", "announcement_id"):
+        there = rows[rows["announcement_id"].isin(out[column]) & rows["list"].eq("all")]
+        of = dict(tuple(there.groupby("announcement_id")))
+        out[f"ranks{column.removeprefix('announcement_id')}"] = [
+            " ".join(str(r) for r in of[aid].loc[of[aid]["holder_class"].isin(kinds[item]) if kinds[item] else of[aid]["rank"].eq(1), "rank"]) if aid in of else ""
+            for item, aid in zip(out["item"], out[column])]
+    return out
+
+
+def as_printed(text: str, numbers: str | None) -> str:
+    """The numbers of a line with the text that stands before them, where the name is."""
+    found = re.search(r"\s*".join(map(re.escape, (numbers or "").split()[:3])), text) if numbers else None
+    line = text[max(0, found.start() - 60):found.start() + len(numbers) + 20] if found else numbers or ""
+    return " ".join(line.split())
+
+
+def with_printed_lines(found: pd.DataFrame, rows: pd.DataFrame, args) -> pd.DataFrame:
+    """``largest_changes`` with the lines as printed and as read, and two empty columns for the auditor."""
+    wanted, texts = sorted({*found["announcement_id"], *found["announcement_id_before"]}), {}
+    pages_store = args.root / "_raw" / base.HOLDERS_PAGES
+    again = sqlite3.connect(base.read_only(pages_store), uri=True) if pages_store.exists() else None
+    for store, first in base.holder_documents(args):
+        ids = [aid for aid in wanted if aid in set(first["announcement_id"])]
+        db = sqlite3.connect(base.read_only(store), uri=True)
+        for aid, sha, pages, text_z in db.execute(f"SELECT announcement_id, sha256, pages, text_z FROM filings WHERE announcement_id IN ({','.join('?' * len(ids))})", ids):
+            text = zlib.decompress(text_z).decode("utf-8", "replace") if text_z else ""
+            fetched = holder_pages.stored_pages(again, aid, sha) if again else None
+            read = read_report(text, bool(pages) and text.count("\f") + 1 < pages, fetched)[0]["all"]
+            text = "\n".join([text, *(t for t, _ in fetched or [])])
+            texts[aid] = {r.rank: as_printed(text, r.printed) for r in read.rows}
+        db.close()
+    if again:
+        again.close()
+    read = rows[rows["announcement_id"].isin(wanted) & rows["list"].eq("all")].set_index(["announcement_id", "rank"])
+    for column in ("announcement_id_before", "announcement_id"):
+        end = column.removeprefix("announcement_id")
+        printed, as_read = [], []
+        for aid, ranks in zip(found[column], found[f"ranks{end}"]):
+            ranks = [int(r) for r in ranks.split()]
+            printed.append("\n".join(f"{r}: {texts.get(aid, {}).get(r)}" for r in ranks))
+            as_read.append("\n".join("{}: {} | {} | {} | {}% | {} {}".format(r, *(read.loc[(aid, r), c] for c in ("name", "holder_class", "shares", "percent", "state", "pledged_shares")))
+                                     for r in ranks))
+        found[f"printed{end}"], found[f"read{end}"] = printed, as_read
+    return found.assign(fault_of_the_table="", note="")
+
+
+def cmd_largest(args) -> int:
+    """Records what the auditor wrote into ``largest_changes.csv``: yes or no in ``fault_of_the_table``."""
+    out, *_ = finished(args)
+    if not args.answers or len(args.answers) != 1:
+        raise SystemExit("--answers takes the one filled file")
+    asked = pd.read_csv(out / "largest_changes.csv", dtype=str, encoding="utf-8-sig").set_index(["item", "number"])
+    filled = pd.read_csv(args.answers[0], dtype=str, encoding="utf-8-sig").set_index(["item", "number"])
+    said = filled["fault_of_the_table"].reindex(asked.index).fillna("").str.strip().str.lower()
+    same = filled["announcement_id"].reindex(asked.index).eq(asked["announcement_id"]).all()
+    if not same or not said.isin(["yes", "no"]).all():
+        raise SystemExit(f"{int((~said.isin(['yes', 'no'])).sum())} changes have no yes or no, or the file belongs to another table")
+    faults = said.eq("yes").groupby(level="item").sum().astype(int).to_dict()
+    enough = all((asked.index.get_level_values("item") == item).sum() == LARGEST for item in WHAT_CHANGED)
+    status = "FAIL" if max(faults.values()) > MAX_FAULTS else "PASS" if enough else "NOT_RUN"
+    return record(out, "G8_largest_changes", {"faults_of_the_table": faults, "faults_allowed_of_each": MAX_FAULTS, "changes_of_each": LARGEST, "status": status,
+                                              "answers_sha256": hash_file(args.answers[0]), "asked_sha256": hash_file(out / "largest_changes.csv")})
 
 
 # ------------------------------------------------------------------ commands
@@ -542,7 +720,7 @@ def cmd_build(args) -> int:
     print(f"{utc_now()} read {len(summary)} reports, {len(rows)} rows", flush=True)
     gates = gates_of(rows, summary, first)
     reports = [args.root / folder / "first_reported_values.parquet" for folder in (args.version, base.ADDENDUM)]
-    files = [*reports, base.DATA / "security_master.parquet", base.DATA / "pit" / "share_capital" / "share_capital.parquet", base.CORRECTIONS]
+    files = [*reports, base.DATA / "security_master.parquet", capital_file(), base.CORRECTIONS]
     pages_store = args.root / "_raw" / base.HOLDERS_PAGES
     extra = {**code, "built_by": "scripts/u0_top_holders.py",
              "inputs": {"files": {str(path): hash_file(path) for path in files},
@@ -557,6 +735,7 @@ def cmd_build(args) -> int:
         base.record_gates(manifest, gates)
         manifest.write_text(manifest.read_text(encoding="utf-8").replace(str(partial), str(out)), encoding="utf-8")
     write_json(partial / "checks.json", {"table_sha256": {f"{n}.parquet": hash_file(partial / f"{n}.parquet") for n in ("holders", "summary")}, "gates": gates})
+    with_printed_lines(largest_changes(rows, summary), rows, args).to_csv(partial / "largest_changes.csv", index=False, encoding="utf-8-sig")
     partial.rename(out)
     print(f"wrote {out}")
     for name, gate in gates.items():
@@ -981,7 +1160,8 @@ def cmd_differences(args) -> int:
     return 0
 
 
-COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read, "differences": cmd_differences}
+COMMANDS = {"build": cmd_build, "second-source": cmd_second_source, "sheet": cmd_sheet, "read": cmd_read, "differences": cmd_differences,
+            "largest": cmd_largest}
 
 
 def main() -> int:
@@ -999,7 +1179,7 @@ def main() -> int:
     parser.add_argument("--allow-network", action="store_true", help="second-source: allow the requests")
     parser.add_argument("--against", help="differences, sheet: the tag of the earlier version")
     parser.add_argument("--sheet-of", help="read: the tag of the earlier version for which the sheet was drawn")
-    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers")
+    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers; largest: the filled largest_changes.csv")
     parser.add_argument("--arbiter", type=Path, help="read: the filled arbiter.csv of the third reader")
     args = parser.parse_args()
     return COMMANDS[args.command](args) or 0
