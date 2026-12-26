@@ -1102,7 +1102,8 @@ def mark_one_class(table: pd.DataFrame, root: Path) -> None:
     sum, or the total where the report prints it. Where it does not, ``holders`` is empty (``one_class``)
     and ``holders_a`` holds the A count if the report says that it is one. A later number stays only if
     the report prints it with classes that add up to it. ``read_number`` in the list is what the reader
-    takes from the cell; a row that is missing or reads otherwise ends the build.
+    takes from the cell and ``second_count`` what the rule finds for the other classes (empty: nothing);
+    a row that is missing or reads otherwise ends the build.
     """
     listed = pd.read_csv(HOLDERS_ONE_CLASS, dtype=str, keep_default_na=False)
     texts = holder_whole_texts(root, list(listed["announcement_id"]))
@@ -1117,6 +1118,9 @@ def mark_one_class(table: pd.DataFrame, root: Path) -> None:
             table.loc[i, ["holders_later", "later_date_kind"]] = pd.NA, None
         a = int(row.holders_a) if row.holders_a else None
         other = holder_counts.second_classes(text, a) if a else None
+        if (sum(other[0].values()) if other else None) != (int(row.second_count) if row.second_count else None):
+            problems.append(row.announcement_id)
+            continue
         if other is None:
             table.loc[i, ["holders", "holders_a"]] = pd.NA, pd.NA if a is None else a
             table.at[i, "quality"] = "one_class"

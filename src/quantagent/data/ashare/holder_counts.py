@@ -113,9 +113,14 @@ _CLASS_COUNTS = (
 #: the count of another share class that stands with the A count (text without white space): directly behind
 #: it ("179,149(A股);33(H股)"), a little further on, or in a note that says the company also has them
 _PAIR = re.compile(rf"(?:户|名)?\(A股\)\)?[、,;:]*(?P<n>{_NUM})(?:户|名)?\((?P<c>[HB])股\)")
+_PAIR_ON = re.compile(rf"(?:户|名)?\)?[、,;:]*(?P<n>{_NUM})(?:户|名)?\((?P<c>[HB])股\)")
 _BEHIND = (
-    re.compile(rf"(?<![A-Za-z])(?P<c>[HB])股(?:登记)?(?:股东)?(?:户数|人数|总数|数)?(?:为|:)?(?P<n>{_NUM})(?![\d,]*股|[\d.,]*%|年|月)"),
-    re.compile(rf"(?P<n>{_NUM})(?:户|名)(?P<c>[HB])股(?:登记)?股东"))
+    # never an amount of shares ("151,055万股")
+    re.compile(rf"(?<![A-Za-z])(?P<c>[HB])股(?:登记)?(?:股东)?(?:户数|人数|总数|数)?(?:为|:)?(?P<n>{_NUM})(?![\d,]*(?:[股万亿]|\.\d)|[\d.,]*%|年|月)"),
+    # the number before the class, unless the class has its own behind it ("100,033户H股股东33户")
+    re.compile(rf"(?P<n>{_NUM})(?:户|名)(?P<c>[HB])股(?:登记)?股东(?!(?:户数|人数|总数|数)?(?:为|:)?\d)"))
+#: a label of preferred holders that runs straight into the class
+_PREFERRED = re.compile(r"优先股(?:股东)?总?[户人]?总?数?量?(?:\([^()]{0,8}\))?[:为,]?$")
 _BESIDES = re.compile(rf"另有(?P<c>[HB])股(?:股东)?(?P<n>{_NUM})户")
 #: how far behind the A count its companion may stand, in characters without white space
 _CLASS_REACH = 60
@@ -125,10 +130,36 @@ def _as_printed(number: int) -> str:
     return rf"(?<![\d,.])(?:{number:,}|{number})(?!\d|,\d)"
 
 
+def _says_later(stretch: str) -> bool:
+    """Whether the last date named in ``stretch`` is a later one than the period end."""
+    said = list(_LATER.finditer(stretch))
+    return bool(said) and not any(m.start() >= said[-1].end() for m in _END_AGAIN.finditer(stretch))
+
+
+def _sentence_before(flat: str, at: int, reach: int) -> str:
+    return flat[max(0, at - reach):at].rsplit("。", 1)[-1]
+
+
+def _next_class(flat: str, at: int, seen: set[str]) -> tuple[re.Match, int] | None:
+    """(the next count of a class not yet seen behind ``at``, where it ends), if it surely belongs there."""
+    if (pair := (_PAIR_ON if seen else _PAIR).match(flat, at)) and pair["c"] not in seen:
+        return pair, pair.end()
+    tail = flat[at:at + _CLASS_REACH]
+    hits = sorted((m for pattern in _BEHIND for m in pattern.finditer(tail) if m["c"] not in seen), key=re.Match.start)
+    if not hits:
+        return None
+    first, between = hits[0], tail[:hits[0].start()]
+    if (_says_later(between) or (seen and "A股" in between)
+            or _PREFERRED.search(flat[max(0, at + first.start() - 30):at + first.start()])):
+        return None
+    return first, at + first.end()
+
+
 def second_classes(text: str, a: int) -> tuple[dict[str, int], str] | None:
     """({"H" or "B": holders}, where they were read) for a report that prints ``a`` A-share holders.
 
-    None when the report gives no other class, or gives one class two different numbers.
+    None when the report gives no other class, or gives one class two different numbers. A count of a
+    later date or of preferred shares is not taken.
     """
     flat, found, where = _Text(text).flat, {}, []
 
@@ -139,15 +170,17 @@ def second_classes(text: str, a: int) -> tuple[dict[str, int], str] | None:
             where.append(flat[max(0, start - 30):end + 3])
 
     for here in re.finditer(_as_printed(a), flat):
-        if pair := _PAIR.match(flat, here.end()):
-            note(pair, here.start(), pair.end())
+        if _says_later(_sentence_before(flat, here.start(), 40)):
             continue
-        tail = flat[here.end():here.end() + _CLASS_REACH]
-        if hits := [m for pattern in _BEHIND if (m := pattern.search(tail))]:
-            first = min(hits, key=re.Match.start)
-            note(first, here.start(), here.end() + first.end())
+        at, seen = here.end(), set()
+        while step := _next_class(flat, at, seen):
+            match, at = step
+            note(match, here.start(), at)
+            seen.add(match["c"])
     for match in _BESIDES.finditer(flat):
-        note(match, match.start(), match.end())
+        before = _sentence_before(flat, match.start(), _CLASS_REACH)
+        if not _says_later(before) and not _PREFERRED.search(before):
+            note(match, match.start(), match.end())
     if not found or any(len(values) != 1 for values in found.values()):
         return None
     return {name: values.pop() for name, values in found.items()}, " | ".join(where)

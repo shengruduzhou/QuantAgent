@@ -30,7 +30,7 @@ DOCUMENTS = {
 @pytest.fixture()
 def root(tmp_path, monkeypatch):
     listed = tmp_path / "holders_one_class.csv"
-    listed.write_text("announcement_id,read_number,holders_a,note\n")
+    listed.write_text("announcement_id,read_number,holders_a,second_count,note\n")
     monkeypatch.setattr(build, "HOLDERS_ONE_CLASS", listed)
     out = tmp_path / "fundamentals"
     monkeypatch.setattr(build, "DATA", tmp_path)
@@ -348,15 +348,15 @@ def test_gate_3_needs_the_share_equal_overall_and_the_share_compared(monkeypatch
 
 def test_a_listed_one_class_cell_keeps_no_total_and_must_read_as_listed(root):
     listed = build.HOLDERS_ONE_CLASS
-    head = "announcement_id,read_number,holders_a,note\n"
+    head = "announcement_id,read_number,holders_a,second_count,note\n"
     for tag, a, kept in (("v1", "30000", 30000), ("v3", "", None)):
-        listed.write_text(f"{head}a2,30000,{a},n\n")
+        listed.write_text(f"{head}a2,30000,{a},,n\n")
         build.cmd_holders(_args(root, tag=tag))
         row = pd.read_parquet(root / f"holders_{tag}" / "holders.parquet").set_index("announcement_id").loc["a2"]
         assert pd.isna(row["holders"]) and pd.isna(row["holders_later"])
         assert (row["quality"], row["quality_status"]) == ("one_class", "NO_VALUE")
         assert pd.isna(row["holders_a"]) if kept is None else row["holders_a"] == kept
-    for wrong in ("a2,29999,29999,n", "zz,30000,30000,n", "a3,30000,30000,n"):
+    for wrong in ("a2,29999,29999,,n", "zz,30000,30000,,n", "a3,30000,30000,,n", "a2,30000,30000,46,n"):
         listed.write_text(f"{head}{wrong}\n")
         with pytest.raises(SystemExit, match="does not|do not"):
             build.cmd_holders(_args(root, tag="v2"))
@@ -369,7 +369,12 @@ def test_a_listed_cell_takes_the_second_class_the_report_gives(root, behind, tot
     with sqlite3.connect(build.text_stores(root)[0]) as db:
         db.execute("UPDATE filings SET text_z = ? WHERE announcement_id = 'a2'",
                    (zlib.compress((ROW.format("30,000") + behind).encode()),))
-    build.HOLDERS_ONE_CLASS.write_text("announcement_id,read_number,holders_a,note\na2,30000,30000,n\n")
+    head = "announcement_id,read_number,holders_a,second_count,note\n"
+    for wrong in ("47", ""):                                    # the rule reads 46: any other expectation stops
+        build.HOLDERS_ONE_CLASS.write_text(f"{head}a2,30000,30000,{wrong},n\n")
+        with pytest.raises(SystemExit, match="does not read"):
+            build.cmd_holders(_args(root, tag="v9"))
+    build.HOLDERS_ONE_CLASS.write_text(f"{head}a2,30000,30000,46,n\n")
     build.cmd_holders(_args(root))
     row = _table(root).loc["a2"]
     assert (row["holders"], row["holders_a"], row["quality"], row["quality_status"]) == (total, 30000, quality, "OK")
