@@ -130,7 +130,7 @@ Measured by the statistician: on 4,256 share ex-dates with a ratio of 0.3 or mor
 Old verdicts stand for the features as filed and say nothing about the corrected factors.
 
 ## 9. After the build (2026-12-26)
-Built at `6c4cd7ab`. Every limit but F2 held in the first full comparison; the numbers are in `comparison.json`.
+Built at `6c4cd7ab`. Every limit but F2 held in the comparison of 07:05, the first in which all were measured. Before it, C1 and C2 had compared no row, and at 06:28 T4 failed on four rows without a reason (below); its passing rests on the corrected label, not on a changed state.
 - **F2 failed as registered.** In step 8, 55 factors of alpha101 changed and the list named 54. The 55th is alpha094: 59,369 of 10,879,227 cells, 26,747 values gone and 32,622 new; where both exist none differs. The formula takes a correlation
   with the four-day rank of the mean volume; where that rank stands still for 18 days the correlation is not defined and the factor is missing. The sentence of §2.12 on "a sign that is always 1" was wrong about this.
 - **Judgement.** The statistician, independent of the engineer, ran all 165 functions on made-up data and recomputed alpha094 on all 10.88 million rows (as reported by the lead). The project lead then **accepted r33 as built**, in writing, before E was run:
@@ -145,3 +145,5 @@ Built at `6c4cd7ab`. Every limit but F2 held in the first full comparison; the n
   execution panel: variant C, every eligible stock at equal weight, 1 billion CNY, 8 bps, end 2025-08-29. So only the panel differs. 198 rows that r33 scores on these days and E1 did not are left out (0.01 %). Computed: the yearly net return of both, their difference with the 95 % interval of
   E1's paired stationary bootstrap (2,000 draws, seed 0), and the share of the bought value whose ST state is unknown. The run on r29 must give E1's stored daily values again. ALPHA_C33 names r33 and FUND_C33 names r29 on this day.
   Added 2026-12-26, before the run, on the word of the lead: the figures stand only in `comparison_e/` beside the panel, to be read by the statistician only until ALPHA_C33 is registered; here and in every report stands only which limits hold.
+- **Accepted** (2026-12-26): the statistician and the code auditor approved this record and the code at `a5276651`; their conditions on wording are met here, the code auditor's on the merge in the merge itself. For ALPHA_C33 the statistician set the terms of use: returns only up to 2025-08-29; stocks are chosen from `scoring_panel.parquet`,
+  never from `dataset.parquet`; `buy_excluded` is obeyed; no Beijing; an unknown limit stays blocked; each corrected factor is a new trial; E influences no choice.
