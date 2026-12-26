@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import zlib
 from datetime import time
 
 import pandas as pd
@@ -63,3 +64,137 @@ def test_the_download_has_a_store_of_its_own_and_two_requests_a_second(tmp_path,
     with pytest.raises(SystemExit, match="HTTP 403"):
         older.cmd_fetch(args)
     assert len(asked) == 1
+
+
+def _text(n: int, revenue: str = "") -> str:
+    def row(label: str, now: float, before: float, printed: str = "") -> str:
+        return f"{label} {printed or f'{now:,.2f}'} {before:,.2f} {(now / before - 1) * 100:.2f}"
+
+    return "\n".join([f"公司 {n:06d} 年度报告摘要", "§3 会计数据和财务指标摘要", "3.1 主要会计数据", "单位：元", "2011年 2010年 本年比上年增减(%)",
+                      row("营业收入", 1000111.10 + n * 1000, 900111.10, revenue), row("归属于上市公司股东的净利润", 100222.20 + n * 1000, 90222.20),
+                      row("经营活动产生的现金流量净额", 200333.30 + n * 1000, 80333.30), "2011年末 2010年末 本年末比上年末增减(%)",
+                      row("资产总额", 30444444.40 + n * 1e6, 20444444.40), row("归属于上市公司股东的所有者权益", 10555555.50 + n * 1e6, 9555555.50),
+                      f"股份总数 {10 + n},000,000", ""])
+
+
+@pytest.fixture
+def small(tmp_path, monkeypatch):
+    """Twenty-four annual reports of 2011, one of them not stored, one with a revenue that was not read, and the tables around them."""
+    names, end = [f"{n:06d}.SZ" for n in range(1, 25)], pd.Timestamp("2011-12-31")
+    f = pd.DataFrame({"symbol": names, "report_period": end, "report_type": "annual", "ann_date": pd.Timestamp("2012-03-01"), "available_at": pd.Timestamp("2012-03-02"),
+                      "announcementId": [str(6 * 10 ** 7 + n) for n in range(1, 25)], "document_url": "x", "first_doc_is_revised": False, "corrected_version": [False] * 23 + [True]})
+    folder, version = tmp_path / older.FOLDER, tmp_path / older.build.VERSION
+    for d in (folder, version, tmp_path / "vintage_audit", tmp_path / "_raw", tmp_path / "pit/share_capital"):
+        d.mkdir(parents=True)
+    f.to_parquet(folder / "reports.parquet")
+    db = older.filing_store.open_store(tmp_path / older.STORE)
+    for n, a in enumerate(f["announcementId"], 1):
+        if n != 3:
+            db.execute("INSERT INTO filings (announcement_id, sha256, bytes, pages, text_z, parsed, retrieved_at) VALUES (?, ?, 1, 1, ?, '{}', 'now')",
+                       (a, "a" * 64, zlib.compress(_text(n, "见附注" if n == 5 else "").encode())))
+    db.commit()
+    db.close()
+    n = pd.Series(range(1, 25), dtype=float)
+    keys = {"symbol": names, "report_period": end}
+    pd.DataFrame({**keys, "revenue": 1000111.10 + n * 1000, "total_revenue": 7.0, "net_profit_parent": 100222.20 + n * 1000}).to_parquet(version / "vendor_income_latest_vintage.parquet")
+    pd.DataFrame({**keys, "total_assets": 30444444.40 + n * 1e6, "equity_parent": 10555555.50 + n * 1e6}).to_parquet(version / "vendor_balance_latest_vintage.parquet")
+    pd.DataFrame({**keys, "operating_cash_flow": (200333.30 + n * 1000).where(n != 7)}).to_parquet(version / "vendor_cashflow_latest_vintage.parquet")
+    pd.DataFrame({"secCode": f["symbol"].str[:6], "symbol": f["symbol"]}).to_parquet(version / "announcements.parquet")
+    (tmp_path / "vintage_audit/dev_ids.json").write_text(json.dumps([{"id": f["announcementId"][0]}]))
+    f.loc[[1], ["announcementId"]].to_parquet(tmp_path / "vintage_audit/sample.parquet")
+    pd.DataFrame({"symbol": names, "effective_date": end, "available_at": end, "notice_date": end, "total_shares": 1e7 + n * 1e6, "quality_status": "OK"}).to_parquet(
+        tmp_path / "pit/share_capital/share_capital.parquet")
+    for name, value in {"LISTED": (24, older.build.hash_file(folder / "reports.parquet")), "SAMPLE": tmp_path / "sample.csv", "TRIAL": 1}.items():
+        monkeypatch.setattr(older, name, value)
+    monkeypatch.setattr(older.build, "DATA", tmp_path)
+    monkeypatch.setattr(older.build, "code_state", lambda: {"commit": "c"})
+    monkeypatch.setattr(older.build, "load_master", lambda: pd.DataFrame({"symbol": names, "delisting_date": pd.NaT}))
+    monkeypatch.setattr(older.build.filing_store, "ProcessPoolExecutor", _Here)
+    monkeypatch.setattr(older.build, "ProcessPoolExecutor", _Here)
+    for name in ("CONTROLS", "MORE"):
+        monkeypatch.setattr(older.check, name, 5)
+    return tmp_path
+
+
+class _Here:
+    """An executor without a process of its own."""
+    def __init__(self, *_): pass
+    def __enter__(self): return self
+    def __exit__(self, *_): return False
+    def map(self, job, items, chunksize=1): return map(job, items)
+
+
+def _filled(sheet, path, change=()) -> object:
+    """The sheet as a reader fills it in from the texts; ``change``: {row_id: printed}."""
+    rows = pd.read_csv(sheet, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    label = {older.check.NAMES[k]: v for k, v in (("revenue", "营业收入"), ("net_profit_parent", "归属于上市公司股东的净利润"), ("operating_cash_flow", "经营活动产生的现金流量净额"),
+                                                 ("total_assets", "资产总额"), ("equity_parent", "归属于上市公司股东的所有者权益"), ("shares", "股份总数"))}
+    for i, r in rows.iterrows():
+        line, = [x for x in (sheet.parent / "texts" / r["file"]).read_text(encoding="utf-8").splitlines() if x.startswith(label[r["item"]])]
+        figure = dict(change).get(r["row_id"], line.split()[1])
+        rows.loc[i, ["printed", "unit", "page"]] = ["none" if figure == "见附注" else figure, "股" if r["item"] == older.check.NAMES["shares"] else "元", "1"]
+    rows.to_csv(path, index=False, encoding="utf-8-sig")
+    return path
+
+
+def test_the_check_from_the_draw_to_the_verdict(small, monkeypatch, capsys):
+    args = argparse.Namespace(root=small, missing=0, answers=None, third=None, more=None)
+    for command in (older.cmd_read, older.cmd_draw):
+        with pytest.raises(SystemExit, match="1 documents are not stored"):
+            command(args)
+    args.missing = 1
+    older.cmd_read(args)
+    assert len(pd.read_parquet(small / older.FOLDER / "readings.parquet")) == 22
+    assert pd.read_parquet(small / older.FOLDER / "readings_of_corrected_versions.parquet")["quality_status"].tolist() == ["NOT_CHECKED"]
+    older.cmd_draw(args)
+    with pytest.raises(SystemExit, match="drawn once"):
+        older.cmd_draw(args)
+    with pytest.raises(SystemExit, match="not the committed one"):
+        older.cmd_sheet(args)
+    monkeypatch.setattr(older, "SAMPLE_SHA256", older.build.hash_file(older.SAMPLE))
+    older.cmd_sheet(args)
+    folder = small / older.FOLDER / "check"
+    seen = older.seen_before(small, older.fixed_list(small))
+    ids = pd.read_csv(older.SAMPLE, dtype=str)["announcementId"]
+    assert not set(ids) & seen and len(ids) == 23 - len(seen - {"60000024"})
+    key, sheet = pd.read_parquet(folder / "key/key.parquet"), folder / "for_readers/sheet.csv"
+    asked = key[~key["control"] & key["field"].ne("shares")]
+    expected = {("60000005", "revenue"), ("60000007", "operating_cash_flow")}
+    assert set(zip(asked["announcementId"], asked["field"])) == {x for x in expected if x[0] in set(ids)}
+    assert {p.name for p in (folder / "for_readers").iterdir()} == {"sheet.csv", "rules.txt", "texts"}
+    share, = key.loc[key["field"].eq("shares"), "row_id"].iloc[:1]
+    args.answers = [_filled(sheet, small / "a.csv"), _filled(sheet, small / "b.csv", {share: "1"})]
+    with pytest.raises(SystemExit, match="differ in 1 rows"):
+        older.cmd_judge(args)
+    args.third = _filled(folder / "for_readers/third_sheet.csv", small / "c.csv")
+    capsys.readouterr()
+    older.cmd_judge(args)
+    found = json.loads((folder / "judgement.json").read_text())
+    year = found["years"]["2011"]
+    assert found["status"] == "JUDGED" and found["shares_at_the_end_of_2011"]["passed"] and year["right"] == 1 and found["wrong"] == []
+    assert year["figures"] == 5 * len(ids) - ("60000005" in set(ids)) and year["read"] == pytest.approx(1 - 5 * ("60000003" in set(ids)) / year["figures"], abs=1e-5)
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        older.cmd_judge(args)
+    args.answers[1] = args.answers[0]
+    with pytest.raises(SystemExit, match="a file of its own"):
+        older.cmd_judge(args)
+
+
+def test_an_error_in_a_control_asks_for_more_of_them(small, monkeypatch, capsys):
+    args = argparse.Namespace(root=small, missing=1, answers=None, third=None, more=None)
+    older.cmd_read(args)
+    older.cmd_draw(args)
+    monkeypatch.setattr(older, "SAMPLE_SHA256", older.build.hash_file(older.SAMPLE))
+    older.cmd_sheet(args)
+    folder = small / older.FOLDER / "check"
+    key, sheet = pd.read_parquet(folder / "key/key.parquet"), folder / "for_readers/sheet.csv"
+    other = {key.loc[key["control"], "row_id"].iloc[0]: "55"}
+    args.answers = [_filled(sheet, small / "a.csv", other), _filled(sheet, small / "b.csv", other)]
+    args.answers[1].write_text(args.answers[1].read_text(encoding="utf-8-sig") + "\n", encoding="utf-8-sig")
+    older.cmd_judge(args)
+    assert not (folder / "judgement.json").exists() and len(pd.read_csv(folder / "for_readers/more_sheet.csv")) == 5
+    args.more = [_filled(folder / "for_readers/more_sheet.csv", small / "d.csv"), _filled(folder / "for_readers/more_sheet.csv", small / "e.csv")]
+    args.more[1].write_text(args.more[1].read_text(encoding="utf-8-sig") + "\n", encoding="utf-8-sig")
+    older.cmd_judge(args)
+    found = json.loads((folder / "judgement.json").read_text())
+    assert found["error_rate_of_equal_figures"] == 0.1 and not found["years"]["2011"]["passed"]

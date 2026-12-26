@@ -3,19 +3,30 @@
   list    the first publication of every report, and its corrected versions, from the announcement index of ``fund_c33.TABLES``,
           which begins in 2007; nothing is asked of cninfo for it
   fetch   their texts, into a store of their own; keeps clear of the morning job, stops at a refusal, goes on where it stopped
+  read    the five figures of every document: first publications, their broken figures, and apart from them the corrected versions, which nobody checks
+  draw    the documents to check (revision A5 of ENG_FV33), once, into configs/; to be committed before ``sheet``
+  sheet   what two readers read blind, and apart from it the key
+  judge   their answers; writes the sheet of the third reader, or of the 400 further controls, when the rules want one, else the verdict on every year
 
 The stores and tables of the later reports are read, never written. Output: ``runtime/data/u0/fundamentals/older_v1/``.
 """
 from __future__ import annotations
 
 import argparse
+import json
+import sqlite3
+import subprocess
 from datetime import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from quantagent.data.ashare import disclosures
+from quantagent.data.ashare import disclosures, filing_store
 from quantagent.data.ashare.http import HOST_MIN_INTERVAL
+from quantagent.factors.company_items import _shares_then
+from quantagent.research import older_reports_check as check
+from quantagent.research.company_fields_gates import with_rests
 from scripts import u0_fundamentals_build as build
 
 FIRST, LAST = pd.Timestamp("2009-12-31"), pd.Timestamp("2013-09-30")
@@ -23,6 +34,10 @@ STORE, FOLDER = "_raw/filings_older.sqlite", "older_v1"
 #: the list, fixed on 2026-12-27 before its texts were asked for: 35,641 first publications and 2,582 corrected versions of every company
 #: with A shares in Shanghai or Shenzhen at the time. All of it is read; it neither grows nor shrinks
 LISTED = 38_223, "83a3de7a233a49086f2fcc3ea3f6e0c45c536da04b2f2d5beea722fd723c88fb"
+SAMPLE, SAMPLE_SHA256 = build.CONFIGS / "fundamentals_older_sample.csv", ""      # set and committed with the draw, before any comparison
+#: what reads a document; the draw writes down its commit
+READER = ("filing_values", "broken_figures", "filing_store", "disclosures")
+TRIAL = 50                                       # documents read on 2026-12-27 before the rules of the check were written: ``fetch --trial 50``
 PER_SECOND = 2.0                                 # another download asks cninfo twice a second as well; four are allowed
 
 
@@ -67,14 +82,194 @@ def cmd_fetch(args) -> None:
     build.guarded_fetch(args, list(zip(f["announcementId"], f["document_url"], f["report_type"])), args.root / STORE)
 
 
+def documents(root: Path) -> argparse.Namespace:
+    """What ``build.read_documents`` wants to know, with the store of the older reports in the place of the other one."""
+    store = root / FOLDER / "documents/_raw/filings.sqlite"
+    if not store.exists():
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.symlink_to(root / STORE)
+    return argparse.Namespace(root=root / FOLDER / "documents", version=root / build.VERSION, workers=2)
+
+
+def missing(root: Path, f: pd.DataFrame) -> set[str]:
+    db = filing_store.open_store(root / STORE)
+    try:
+        return set(f["announcementId"]) - filing_store.stored_ids(db)
+    finally:
+        db.close()
+
+
+def reader() -> dict:
+    """sha256 of the files that read a document, and the commit that changed one of them last."""
+    folder = Path(disclosures.__file__).parent
+    paths = [folder / f"{name}.py" for name in READER]
+    commit = subprocess.run(["git", "log", "-1", "--format=%H", "--", *map(str, paths)], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
+    return {"reader_commit": commit, "reader_sha256": {p.name: build.hash_file(p) for p in paths}}
+
+
+def cmd_read(args) -> None:
+    out, f, code = args.root / FOLDER, fixed_list(args.root), build.code_state() | reader()
+    lacking = missing(args.root, f)
+    if len(lacking) != args.missing:
+        raise SystemExit(f"{len(lacking)} documents are not stored; run fetch again, or say --missing {len(lacking)}")
+    if (out / "readings.parquet").exists():
+        raise SystemExit(f"refusing to overwrite {out / 'readings.parquet'}")
+    where, none = documents(args.root), build.load_corrections().iloc[:0]
+    for name, rows in (("readings", f[~f["corrected_version"]]), ("readings_of_corrected_versions", f[f["corrected_version"]])):
+        found, others = build.read_documents(where, rows, none)
+        if name != "readings":
+            found["quality_status"] = "NOT_CHECKED"
+        build.save(found, out / f"{name}.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()), raw=(out / "reports.parquet",),
+                   warnings=("not_checked_not_for_any_item",) if name != "readings" else (),
+                   extra={**code, "documents_listed": len(rows), "not_stored": len(lacking & set(rows["announcementId"])), "documents_of_another_company": others,
+                          "field_present_share": found[list(build.FIELDS)].notna().mean().round(5).to_dict(), "quality": found["quality_status"].value_counts().to_dict()})
+    save_rests(args, code)
+
+
+def save_rests(args, code: dict) -> None:
+    """The figures broken over a line end, as ``build.cmd_rests`` finds them in the later reports."""
+    out = args.root / FOLDER
+    read = pd.read_parquet(out / "readings.parquet").astype({"announcementId": str}).set_index("announcementId")
+    found = pd.DataFrame([{"announcementId": a, "field": f, **cell} for a, cells in build.read_rests(args.root / STORE, read["report_type"].to_dict(), 2)
+                          for f, cell in cells.items()], columns=["announcementId", "field", "printed", "value", "how"])
+    about = read.loc[found["announcementId"]]
+    found = found.assign(**{c: about[c].to_numpy() for c in ("symbol", "report_period", "ann_date", "available_at", "retrieved_at", "document_url")})
+    found = found[found["printed"].eq([about[f].iloc[i] for i, f in enumerate(found["field"])])].astype({"printed": float, "value": float})
+    found = found.assign(source="cninfo", source_endpoint="static finalpage document", quality_status=np.where(found["value"].notna(), "OK", "LEFT"))
+    build.save(found, out / "rests.parquet", vendor="cninfo", pit_violations=int((found["available_at"] <= found["ann_date"]).sum()), raw=(out / "readings.parquet",),
+               extra={**code, "by_kind": found["how"].value_counts().to_dict()})
+
+
+def seen_before(root: Path, f: pd.DataFrame) -> set[str]:
+    """Documents that were read before the check: those the reader was made with, the sample of the first audit, and the trial."""
+    audit = root / "vintage_audit"
+    developed = {str(r["id"]) for r in json.loads((audit / "dev_ids.json").read_text(encoding="utf-8"))}
+    return developed | set(pd.read_parquet(audit / "sample.parquet")["announcementId"].astype(str)) | set(f.sample(TRIAL, random_state=1)["announcementId"])
+
+
+def drawn(root: Path) -> tuple[pd.DataFrame, np.random.Generator]:
+    """The sample, and the generator as the draw leaves it."""
+    f, rng = fixed_list(root), np.random.default_rng(check.SEED)
+    everyone = check.population(f, build.load_master().set_index("symbol")["delisting_date"], seen_before(root, f))
+    assets = pd.read_parquet(root / build.VERSION / "vendor_balance_latest_vintage.parquet", columns=["symbol", "report_period", "total_assets"])
+    return check.draw(everyone, assets.set_index(["symbol", "report_period"])["total_assets"], rng), rng
+
+
+def cmd_draw(args) -> None:
+    code, lacking = build.code_state() | reader(), missing(args.root, fixed_list(args.root))
+    if len(lacking) != args.missing:
+        raise SystemExit(f"{len(lacking)} documents are not stored; run fetch again, or say --missing {len(lacking)}")
+    if SAMPLE.exists():
+        raise SystemExit("the sample is drawn once")
+    sample, _ = drawn(args.root)
+    sample.to_csv(SAMPLE, index=False)
+    print(json.dumps({"documents": len(sample), "sha256": build.hash_file(SAMPLE), "not_stored": len(lacking & set(sample["announcementId"])), **code}, indent=1))
+    print(sample.groupby(["year", "report_type", "chosen", "delisted"]).size().unstack([2, 3], fill_value=0))
+
+
+def vendor_figures(root: Path) -> pd.DataFrame:
+    tables = (("income", ["revenue", "total_revenue", "net_profit_parent"]), ("balance", ["total_assets", "equity_parent"]), ("cashflow", ["operating_cash_flow"]))
+    return pd.concat([pd.read_parquet(root / build.VERSION / f"vendor_{name}_latest_vintage.parquet", columns=["symbol", "report_period", *columns])
+                      .drop_duplicates(["symbol", "report_period"]).set_index(["symbol", "report_period"]) for name, columns in tables], axis=1)
+
+
+def cmd_sheet(args) -> None:
+    code, folder, out = build.code_state() | reader(), args.root / FOLDER, args.root / FOLDER / "check"
+    if out.exists():
+        raise SystemExit(f"refusing to write into {out}")
+    if build.hash_file(SAMPLE) != SAMPLE_SHA256:
+        raise SystemExit("the sample is not the committed one")
+    sample, rng = drawn(args.root)
+    if sample.to_csv(index=False) != SAMPLE.read_text(encoding="utf-8"):
+        raise SystemExit("the draw does not give the sample again")
+    readings = with_rests(pd.read_parquet(folder / "readings.parquet"), pd.read_parquet(folder / "rests.parquet"))
+    texts = filing_store.stored_texts(args.root / STORE, sample["announcementId"])
+    db = sqlite3.connect(f"file:{args.root / STORE}?mode=ro", uri=True)
+    pages = dict(db.execute("SELECT announcement_id, pages FROM filings").fetchall())
+    db.close()
+    found = check.figures(sample, readings, vendor_figures(args.root), {a: (bool(t.strip()), t.count("\f") + 1 >= pages[a]) for a, t in texts.items()})
+    key, more = check.to_read(found, SAMPLE_SHA256, rng)
+    for name, frame in (("figures", found), ("key", key), ("more", more)):
+        (out / "key").mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(out / "key" / f"{name}.parquet", index=False)
+    write_sheet(out, "sheet", key, texts)
+    (out / "for_readers/rules.txt").write_text(check.RULES, encoding="utf-8")
+    asked = key[~key["control"]]
+    about = {**code, "sample_sha256": SAMPLE_SHA256, "sheet_sha256": build.hash_file(out / "for_readers/sheet.csv"), "rows": len(key), "controls": int(key["control"].sum()),
+             "share_counts": int(asked["field"].eq(check.SHARES).sum()), "not_equal_to_the_vendor": int((asked["ours"].notna()).sum()),
+             "not_read_by_the_program": int((asked["ours"].isna() & asked["field"].ne(check.SHARES)).sum()), "without_a_text": int((~found["text"]).sum()),
+             **{f"{name}_sha256": build.hash_file(out / "key" / f"{name}.parquet") for name in ("figures", "key", "more")}}
+    (out / "key/about.json").write_text(json.dumps(about, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(about, ensure_ascii=False, indent=1))
+
+
+def write_sheet(out: Path, name: str, key: pd.DataFrame, texts: dict[str, str]) -> Path:
+    path = out / f"for_readers/{name}.csv"
+    if path.exists():
+        raise SystemExit(f"{path} is there already: give its answers")
+    (path.parent / "texts").mkdir(parents=True, exist_ok=True)
+    check.for_readers(key).to_csv(path, index=False, encoding="utf-8-sig")
+    for a in key["announcementId"].unique():
+        (path.parent / "texts" / f"{a}.txt").write_text(texts[a], encoding="utf-8")
+    return path
+
+
+def cmd_judge(args) -> None:
+    """``--answers`` first reader, second reader; ``--third``, ``--more`` first, second and (when asked for) third reader of the further controls."""
+    code, out = build.code_state(), args.root / FOLDER / "check"
+    about = json.loads((out / "key/about.json").read_text(encoding="utf-8"))
+    paths = {name: out / "key" / f"{name}.parquet" for name in ("figures", "key", "more")}
+    if any(build.hash_file(p) != about[f"{n}_sha256"] for n, p in paths.items()) or build.hash_file(out / "for_readers/sheet.csv") != about["sheet_sha256"] or about["sample_sha256"] != SAMPLE_SHA256:
+        raise SystemExit("the key or the sheet is not the one that was written with the committed sample")
+    files = [*args.answers, *([args.third] if args.third else []), *(args.more or [])]
+    digests = {str(p): build.hash_file(p) for p in files}
+    if len(args.answers) != 2 or len(set(digests.values())) != len(files):
+        raise SystemExit("two readers, and a file of its own for every reading")
+    found, key, more = map(pd.read_parquet, paths.values())
+
+    def given(path: Path, of: pd.DataFrame) -> dict:
+        return check.answers(of, pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig"))
+
+    def third_reader(of: pd.DataFrame, one: dict, two: dict, path: Path | None, name: str) -> dict:
+        ask = of[of["row_id"].isin(check.disputed(of, one, two))]
+        if len(ask) and path is None:
+            write_sheet(out, name, ask, filing_store.stored_texts(args.root / STORE, ask["announcementId"]))
+            raise SystemExit(f"the two readers differ in {len(ask)} rows: for_readers/{name}.csv is for a third")
+        return given(path, ask) if len(ask) else {}
+
+    readers = tuple(given(p, key) for p in args.answers)
+    third = third_reader(key, *readers, args.third, "third_sheet")
+    others = None
+    if args.more:
+        both = tuple(given(p, more) for p in args.more[:2])
+        others = more, both, third_reader(more, *both, args.more[2] if len(args.more) > 2 else None, "more_third_sheet")
+    shares = pd.read_parquet(build.DATA / "pit/share_capital/share_capital.parquet")
+    of = fixed_list(args.root).set_index("announcementId").loc[found.loc[found["year"].eq(2011) & found["report_type"].eq("annual"), "announcementId"].unique()]
+    none = pd.DataFrame({"symbol": pd.Series(dtype=str), "trade_date": pd.Series(dtype="datetime64[ns]"), "ca_share_ratio": pd.Series(dtype=float)})
+    then = pd.Series(_shares_then(shares, none, of["symbol"], of["report_period"].to_numpy(), of["available_at"].to_numpy()), of.index)
+    result = check.judge(found, key, readers, third, then, others)
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    if result["status"] == "400 MORE CONTROLS":
+        write_sheet(out, "more_sheet", more, filing_store.stored_texts(args.root / STORE, more["announcementId"]))
+    if result["status"] == "JUDGED":
+        target = out / "judgement.json"
+        if target.exists():
+            raise SystemExit(f"refusing to overwrite {target}")
+        target.write_text(json.dumps({**code, **about, "answers_sha256": digests, **result}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("list", "fetch"))
+    parser.add_argument("command", choices=("list", "fetch", "read", "draw", "sheet", "judge"))
     parser.add_argument("--root", type=Path, default=build.DEFAULT_ROOT)
     parser.add_argument("--trial", type=int, help="fetch: only that many, drawn at random")
+    parser.add_argument("--missing", type=int, default=0, help="read, draw: so many documents could not be had, after repeated tries")
+    parser.add_argument("--answers", type=Path, nargs=2, help="judge: the filled sheets of the two readers")
+    parser.add_argument("--third", type=Path, help="judge: that of the third reader")
+    parser.add_argument("--more", type=Path, nargs="+", help="judge: the two, or three, filled sheets of the further controls")
     args = parser.parse_args()
     args.threads, args.workers, args.stop_at = 6, 2, time(5, 45)          # the pace is kept however many wait for an answer
-    {"list": cmd_list, "fetch": cmd_fetch}[args.command](args)
+    {"list": cmd_list, "fetch": cmd_fetch, "read": cmd_read, "draw": cmd_draw, "sheet": cmd_sheet, "judge": cmd_judge}[args.command](args)
 
 
 if __name__ == "__main__":

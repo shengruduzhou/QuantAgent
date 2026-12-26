@@ -1,0 +1,260 @@
+"""The check of the readings of 2009-12-31 to 2013-09-30, by revision A5 of docs/research/preregistrations/ENG_FV33_preregistration.md.
+
+``draw``      the documents, once, from the fixed list
+``to_read``   what two readers read blind: every figure not equal to the vendor's, every one the program did not read, and the controls
+``judge``     their answers, a third reader's where they differ, and the verdict on every report year
+
+One generator goes through all of it in this order: the sample, 200 controls, the order of the sheet, 400 more controls, their order.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from quantagent.data.ashare.filing_values import FIELDS, UNITS
+
+SEED = 20261227
+LISTED, DELISTED, LARGEST = 60, 20, 20           # of every report year and type
+CONTROLS, MORE, WRONG_ALLOWED = 200, 400, 4
+READ, RIGHT, ITEM_RIGHT = 0.95, 0.995, 0.985
+SHARES_KNOWN, SHARES_WRONG = 0.95, 1
+SHARES = "shares"
+#: the question to the reader; revenue is asked for under the name the program read it by, as the vendor has both
+NAMES = {"revenue": "营业收入（年初至报告期末；文件主要会计数据表里只印营业总收入的，写营业总收入）", "total_revenue": "营业总收入（年初至报告期末）",
+         "net_profit_parent": "归属于上市公司股东（母公司）的净利润（年初至报告期末）", "operating_cash_flow": "经营活动产生的现金流量净额（年初至报告期末）",
+         "total_assets": "总资产（报告期末）", "equity_parent": "归属于上市公司股东（母公司）的所有者权益（报告期末）", SHARES: "总股本，即股份总数（2011年12月31日）"}
+QUESTION = ["row_id", "file", "item"]
+ANSWER = ["printed", "unit", "page", "note"]
+SHARE_UNITS = {"股": 1.0, "千股": 1e3, "万股": 1e4, "百万股": 1e6, "亿股": 1e8}
+RULES = """每行一个数。只看 file 一栏的文本（文件的前若干页；换页符之间为一页，第一页是 1）。
+printed  照印的数字，连同千分位、小数位与负号或括号；文本里没有印出这个数，写 none
+unit     所印数字的单位：元、千元、万元、百万元、亿元（股本：股、千股、万股、百万股、亿股）；不是人民币的在 note 里写明
+page     页码
+note     空着，或写明不寻常之处：同一个数印了几个不同的值、文字不清、单位没有印出
+取合并报表、本报告期一栏；流量取年初至报告期末的累计数，不取第三季度单季；同时印有调整前、调整后的，本期数只有一个，不取上年的。
+主要会计数据表里有这个数的，照那张表抄，不抄正文里四舍五入的数。不要计算，不要推断，不要查别的来源，不要看别人的答案。
+"""
+
+
+def population(reports: pd.DataFrame, delisted: pd.Series, seen: set[str]) -> pd.DataFrame:
+    """The first publications without the documents of ``seen``, in the order of the draw."""
+    f = reports[~reports["corrected_version"]].astype({"announcementId": str})
+    f = f[~f["announcementId"].isin(seen)]
+    f = f.assign(year=f["report_period"].dt.year, delisted=f["symbol"].map(delisted.notna()))
+    if f["delisted"].isna().any():
+        raise ValueError("a company that is not in the master")
+    return f.astype({"delisted": bool}).sort_values(["year", "report_type", "delisted", "symbol", "report_period"], ignore_index=True)
+
+
+def draw(everyone: pd.DataFrame, assets: pd.Series, rng: np.random.Generator) -> pd.DataFrame:
+    """``assets``: total assets of the vendor by (symbol, report_period); they only choose the largest companies."""
+    parts = []
+    for (_, _, gone), group in everyone.groupby(["year", "report_type", "delisted"], sort=True):
+        take = min(len(group), DELISTED if gone else LISTED)
+        parts.append(group.iloc[np.sort(rng.choice(len(group), take, replace=False))].assign(chosen="random"))
+    drawn = pd.concat(parts)
+    rest = everyone.drop(drawn.index)
+    rest = rest.assign(size=assets.reindex(pd.MultiIndex.from_frame(rest[["symbol", "report_period"]])).to_numpy()).dropna(subset="size")
+    rest = rest.sort_values(["year", "report_type", "size", "symbol"], ascending=[True, True, False, True]).groupby(["year", "report_type"]).head(LARGEST)
+    out = pd.concat([drawn, rest.assign(chosen="largest")]).sort_index()
+    return out[["announcementId", "symbol", "report_period", "year", "report_type", "delisted", "chosen", "document_url"]].reset_index(drop=True)
+
+
+def rounding(step: float) -> float:
+    return max(0.51 * step, 1.0)                 # as filing_values.matches
+
+
+def figures(sample: pd.DataFrame, readings: pd.DataFrame, vendor: pd.DataFrame, texts: Mapping[str, tuple[bool, bool]]) -> pd.DataFrame:
+    """Five rows for every drawn document. ``readings`` those of the program (value and ``_step``), ``vendor`` by (symbol, report_period);
+    ``texts``: {announcement: (there is text to read, it is the whole document)}."""
+    r, rows = readings.set_index(readings["announcementId"].astype(str)), []
+    for s in sample.itertuples():
+        read, theirs = (r.loc[s.announcementId] if s.announcementId in r.index else None), (vendor.loc[(s.symbol, s.report_period)] if (s.symbol, s.report_period) in vendor.index else None)
+        text, whole = texts.get(s.announcementId, (False, False))
+        for field in FIELDS:
+            total = field == "revenue" and read is not None and bool(read["revenue_is_total"])
+            name = "total_revenue" if total else field
+            ours, step = (float("nan"), float("nan")) if read is None else (float(read[field]), float(read[f"{field}_step"]))
+            other = float("nan") if theirs is None or theirs[name] is None else float(theirs[name])
+            rows.append((s.announcementId, s.symbol, s.report_period, s.year, s.report_type, s.delisted, s.chosen, field, name, ours, step, other,
+                         bool(np.isfinite(ours) and np.isfinite(other) and abs(other - ours) <= rounding(step)), text, whole))
+    return pd.DataFrame(rows, columns=["announcementId", "symbol", "report_period", "year", "report_type", "delisted", "chosen", "field", "name", "ours", "step",
+                                       "vendor", "equal", "text", "whole"])
+
+
+def controls(equal: pd.DataFrame, number: int, rng: np.random.Generator) -> pd.Index:
+    """``number`` rows, as many of each figure, spread over the report years as evenly as there are rows."""
+    chosen = []
+    for field in FIELDS:
+        years = {y: list(rng.permutation(g.index.to_numpy())) for y, g in equal[equal["field"].eq(field)].groupby("year", sort=True)}
+        own: list = []
+        while len(own) < number // len(FIELDS) and any(years.values()):
+            for left in years.values():
+                if left and len(own) < number // len(FIELDS):
+                    own.append(left.pop(0))
+        if len(own) < number // len(FIELDS):
+            raise ValueError(f"not enough equal figures of {field}")
+        chosen += own
+    return pd.Index(chosen)
+
+
+def row_id(sample_sha256: str, announcement: str, field: str) -> str:
+    return hashlib.sha256(f"{sample_sha256}|{announcement}|{field}".encode()).hexdigest()[:16]
+
+
+def to_read(found: pd.DataFrame, sample_sha256: str, rng: np.random.Generator) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(key of the sheet, key of the 400 more controls that are read only if a control shows an error of the program), each in the order of its sheet."""
+    first = controls(found[found["equal"]], CONTROLS, rng)
+    shares = found[found["year"].eq(2011) & found["report_type"].eq("annual")].drop_duplicates("announcementId")
+    shares = shares.assign(field=SHARES, name=SHARES, ours=np.nan, step=np.nan, vendor=np.nan, equal=False)
+    asked = pd.concat([found[~found["equal"]], shares])
+    sheet = pd.concat([asked[asked["text"]].assign(control=False), found.loc[first].assign(control=True)], ignore_index=True)
+    sheet = sheet.iloc[rng.permutation(len(sheet))]
+    more = found.loc[controls(found[found["equal"]].drop(first), MORE, rng)].assign(control=True)
+    more = more.iloc[rng.permutation(len(more))]
+    return tuple(f.assign(row_id=[row_id(sample_sha256, a, x) for a, x in zip(f["announcementId"], f["field"])]).reset_index(drop=True) for f in (sheet, more))
+
+
+def for_readers(key: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame({"row_id": key["row_id"], "file": key["announcementId"] + ".txt", "item": key["name"].map(NAMES), **dict.fromkeys(ANSWER, "")})
+
+
+@dataclass(frozen=True)
+class Printed:
+    """What a reader copied: value in yuan or shares and the size of its last digit; ``None`` stands for a figure that is not printed."""
+    value: float
+    step: float
+
+
+def printed(text: str, unit: str) -> Printed | None:
+    x = text.strip().replace(",", "").replace("，", "").replace(" ", "").replace("－", "-").replace("−", "-").replace("（", "(").replace("）", ")")
+    if x.lower() == "none":
+        return None
+    if x.startswith("(") and x.endswith(")"):
+        x = "-" + x[1:-1]
+    scale = (UNITS | SHARE_UNITS)[unit.strip()]
+    return Printed(float(x) * scale, scale * 10.0 ** -(len(x.split(".")[1]) if "." in x else 0))
+
+
+def alike(a: Printed | None, b: Printed | None) -> bool:
+    """Equal within the rounding of the coarser of the two."""
+    return a is b if a is None or b is None else abs(a.value - b.value) <= rounding(max(a.step, b.step))
+
+
+def answers(sheet: pd.DataFrame, given: pd.DataFrame) -> dict[str, Printed | None]:
+    if given["row_id"].duplicated().any() or set(given["row_id"]) != set(sheet["row_id"]):
+        raise ValueError("the answers are not those of this sheet, or not all of them")
+    return {i: printed(p, u) for i, p, u in zip(given["row_id"], given["printed"], given["unit"])}
+
+
+def disputed(key: pd.DataFrame, one: Mapping, two: Mapping) -> list[str]:
+    """The rows a third reader has to read. Of a figure the program did not read it only matters whether it is printed."""
+    unread = key.set_index("row_id")["ours"].isna() & key.set_index("row_id")["field"].ne(SHARES)
+    return [i for i in key["row_id"] if ((one[i] is None) != (two[i] is None) if unread[i] else not alike(one[i], two[i]))]
+
+
+NOBODY = "three different answers"
+
+
+def truth(i: str, one: Mapping, two: Mapping, third: Mapping, asked: list[str]):
+    if i not in asked:
+        a, b = one[i], two[i]
+        return a if b is None or a is not None and a.step <= b.step else b
+    for a, b in ((one[i], third[i]), (two[i], third[i])):
+        if (a is None and b is None) or (a is not None and b is not None and alike(a, b)):
+            return a
+    return NOBODY
+
+
+def judge(found: pd.DataFrame, key: pd.DataFrame, readers: tuple[Mapping, Mapping], third: Mapping, shares_then: pd.Series,
+          more: tuple[pd.DataFrame, tuple[Mapping, Mapping], Mapping] | None = None) -> dict:
+    """``shares_then``: the share table's number at the end of 2011 by announcement. ``more``: the 400 further controls, their two readers and the third."""
+    known = dict(zip(key["row_id"], key.to_dict("records")))
+    ask = disputed(key, *readers)
+    if set(third) != set(ask):
+        raise ValueError(f"a third reader has to read {len(ask)} rows")
+    true = {i: truth(i, *readers, third, ask) for i in known}
+
+    def ours(row: Mapping) -> Printed:
+        return Printed(row["ours"], row["step"])
+
+    def right(row: Mapping, fact) -> bool:
+        return isinstance(fact, Printed) and alike(ours(row), fact)
+
+    def against(rows: Mapping, facts: Mapping) -> list[str]:
+        """Controls in which two readers agree on another answer than the program and the vendor: no error of the readers, one of the program."""
+        return [i for i, row in rows.items() if facts[i] != NOBODY and not right(row, facts[i])]
+
+    checked = {i: r for i, r in known.items() if r["control"]}
+    program = against(checked, true)
+    wrong = [sum(not right(r, x[i]) and i not in program for i, r in checked.items()) for x in readers]
+    out = {"rows": len(key), "third_reader_rows": len(ask), "controls": len(checked), "controls_answered_wrongly": wrong, "void_readers": [n > WRONG_ALLOWED for n in wrong],
+           "errors_of_the_program_in_controls": [{"row_id": i, "announcementId": known[i]["announcementId"], "field": known[i]["field"]} for i in program]}
+    if any(out["void_readers"]):
+        return out | {"status": "READ AGAIN"}
+    if program and more is None:
+        return out | {"status": "400 MORE CONTROLS"}
+    rate = 0.0
+    if program:
+        others, both, last = more
+        rows, asked = dict(zip(others["row_id"], others.to_dict("records"))), disputed(others, *both)
+        if set(last) != set(asked):
+            raise ValueError(f"a third reader has to read {len(asked)} rows of the further controls")
+        facts = {i: truth(i, *both, last, asked) for i in rows}
+        found_too = against(rows, facts)
+        bad = [sum(not right(r, x[i]) and i not in found_too for i, r in rows.items()) for x in both]
+        out |= {"more_controls": len(rows), "more_answered_wrongly": bad, "more_errors_of_the_program": len(found_too)}
+        if any(n > WRONG_ALLOWED * MORE // CONTROLS for n in bad):
+            return out | {"status": "READ AGAIN"}
+        known, true = known | rows, true | facts
+        rate = sum(not right(r, true[i]) for i, r in known.items() if r["control"]) / (len(checked) + len(rows))
+    out["error_rate_of_equal_figures"] = rate
+
+    by_place = {(r["announcementId"], r["field"]): i for i, r in known.items()}
+    state = []
+    for r in found.itertuples():
+        i, there = by_place.get((r.announcementId, r.field)), np.isfinite(r.ours)
+        if there and i is None:
+            state.append("equal")
+        elif there:
+            state.append("right" if right(known[i], true[i]) else "wrong")
+        else:                                    # it counts as unread unless it is certain that the document does not print it
+            state.append("not printed" if i is not None and true[i] is None and r.whole else "unread")
+    judged = found.assign(state=state)
+    judged = judged[judged["state"].ne("not printed")]
+
+    def counted(g: pd.DataFrame, extra: bool = False) -> tuple[int, int, float]:
+        """(figures, read, errors); ``extra``: with those to be expected among the equal figures that nobody read."""
+        return len(g), int(g["state"].ne("unread").sum()), float(g["state"].eq("wrong").sum()) + (rate * float(g["state"].eq("equal").sum()) if extra else 0.0)
+
+    def shares_of(number: int, read: int, errors: float) -> dict:
+        return {"figures": number, "read": round(read / number, 5), "errors": round(errors, 3), "right": round(1 - errors / read, 5) if read else None}
+
+    def few(errors: float, number: int, share: float) -> bool:
+        return errors <= (1 - share) * number + 1e-9
+
+    years = {}
+    for year, g in judged.groupby("year"):
+        number, read, errors = counted(g, True)
+        items = {f: counted(x) for f, x in g.groupby("field")}
+        good = read > 0 and few(number - read, number, READ) and few(errors, read, RIGHT) and all(few(wrong_, read_, ITEM_RIGHT) for _, read_, wrong_ in items.values())
+        years[int(year)] = {"passed": good, **shares_of(number, read, errors), "by_item": {f: shares_of(*x) for f, x in items.items()},
+                            **{f"by_{c}": {str(k): shares_of(*counted(x)) for k, x in g.groupby(c)} for c in ("report_type", "delisted", "chosen")},
+                            "by_exchange": {k: shares_of(*counted(x)) for k, x in g.groupby(g["symbol"].str[-2:])}}
+    asked_shares = [(i, r) for i, r in known.items() if r["field"] == SHARES]
+    facts = {r["announcementId"]: true[i] for i, r in asked_shares}
+    legible = {a: x for a, x in facts.items() if isinstance(x, Printed)}
+    table = {a: shares_then.get(a, float("nan")) for a in legible}
+    apart = [a for a, x in legible.items() if np.isfinite(table[a]) and not alike(Printed(table[a], 1.0), x)]
+    there = int(sum(np.isfinite(v) for v in table.values()))
+    share_check = {"documents": int((found["year"].eq(2011) & found["report_type"].eq("annual")).sum() / len(FIELDS)), "read_by_the_readers": len(legible), "table_has_a_number": there,
+                   "differ": apart, "passed": bool(legible) and there / len(legible) >= SHARES_KNOWN and len(apart) <= SHARES_WRONG}
+    return out | {"status": "JUDGED", "years": years, "shares_at_the_end_of_2011": share_check, "not_printed": int(len(state) - len(judged)),
+                  "wrong": judged.loc[judged["state"].eq("wrong"), ["announcementId", "symbol", "report_period", "field"]].astype(str).to_dict("records")}
+
+
+__all__ = ["SEED", "RULES", "answers", "controls", "disputed", "draw", "figures", "for_readers", "judge", "population", "printed", "to_read"]
