@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { inOneLine, inWords, refuses, sendPaperOrder, standsAgainst, stockWords, unanswered, type PaperOrderDraft, type PaperPreview, type PaperProgress, type PaperSide, type PaperSubmission } from "../../api/paperAccount";
+import { inWords, refuses, sendPaperOrder, stockWords, unanswered, type PaperOrderDraft, type PaperPreview, type PaperProgress, type PaperReason, type PaperSide, type PaperSubmission } from "../../api/paperAccount";
 import { useApi } from "../../hooks/useApi";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { formatNumber } from "../../utils/format";
@@ -52,17 +52,26 @@ function Entry({ label, hint, wrong, value, whole, input, onType, onDone }: {
 }
 
 /** What became of a press of a button. The latest one takes the focus. */
-export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLParagraphElement>; children: ReactNode }): JSX.Element {
-  return <p ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</p>;
+export function Notice({ tone, latest, children }: { tone: "success" | "warning" | "danger"; latest?: Ref<HTMLDivElement>; children: ReactNode }): JSX.Element {
+  return <div ref={latest} tabIndex={-1} role={tone === "danger" ? "alert" : "status"} className="paper-notice" data-tone={tone}>{children}</div>;
 }
 
-/** What would keep the order from filling, in one paragraph; nothing where nothing would. */
-const verdict = ({ refusals, sendable, most, last }: PaperPreview): string => {
-  const why = inOneLine(refusals);
-  if (!refuses(refusals)) return why && t("{0}。当天仍然这样就不成交。", why);
-  const said = !sendable ? t("不能提交：{0}。", why) : last ? t("按 {0} 的收盘价估计，这笔委托会被拒绝：{1}。", last.date, why) : t("这笔委托会被拒绝：{0}。", why);
-  return most === null ? said : said + gap + (most ? t("最多能买 {0} 股。", formatNumber(most, 0)) : t("现在一手也买不了。"));
-};
+/** What stands against an order: one reason in a sentence, several with a line each. */
+export function Against({ reasons, lead = t("按最近的收盘价会被拒绝") }: { reasons: PaperReason[]; lead?: string }): JSX.Element | null {
+  if (reasons.length < 2) return reasons.length ? <>{refuses(reasons) ? t("{0}：{1}。", lead, reasons[0].text) : t("{0}。", reasons[0].text)}</> : null;
+  return <>{t("{0}：", lead)}<ul className="reason-list">{reasons.map(({ code, text }) => <li key={code}>{text}</li>)}</ul></>;
+}
+
+/** What would keep the order from filling; nothing where nothing would. */
+function Verdict({ preview: { refusals, sendable, most, last } }: { preview: PaperPreview }): JSX.Element | null {
+  if (!refuses(refusals)) return refusals.length ? <>{t("{0}。当天仍然这样就不成交。", refusals[0].text)}</> : null;
+  return (
+    <>
+      <Against reasons={refusals} lead={!sendable ? t("不能提交") : last ? t("按 {0} 的收盘价估计，这笔委托会被拒绝", last.date) : t("这笔委托会被拒绝")} />
+      {most === null ? null : gap}{most === null ? null : most ? t("最多能买 {0} 股。", formatNumber(most, 0)) : t("现在一手也买不了。")}
+    </>
+  );
+}
 
 /** What the order would cost at the last close. The price of its own session is not known to anyone yet. */
 function Estimate({ preview: { last, estimate, session, sendable, quantity, side, held, sellable } }: { preview: PaperPreview }): JSX.Element {
@@ -89,7 +98,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
   const [done, setDone] = useState(draft.key);
   const [searching, setSearching] = useState(false); // another stock is named above than the one that was chosen
   const [lost, setLost] = useState<Sent[]>([]); // sent and not answered; each stands below until it is known what became of it
-  const [shares, result, sending] = [useRef<HTMLInputElement>(null), useRef<HTMLParagraphElement>(null), useRef(false)];
+  const [shares, result, sending] = [useRef<HTMLInputElement>(null), useRef<HTMLDivElement>(null), useRef(false)];
   const list = usePaperSubmissions();
   const rowOf = ({ order }: Sent): PaperSubmission | undefined => list.data?.data.find((row) => row.idempotencyKey === order.key);
   const { key, symbol, side } = draft;
@@ -153,14 +162,14 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
           <Entry label={t("股数")} hint={side === "BUY" ? t("按 100 股一手") : t("按 100 股一手，零股只能随全部持仓一次卖出")} wrong={wrong[0]} value={draft.shares} whole input={shares} onType={(text) => change({ shares: text })} onDone={() => setDone(key)} />
           <Entry label={t("限价（元）")} hint={t("可以不填。成交价含滑点，也不能越过它")} wrong={wrong[1]} value={draft.limit} onType={(text) => change({ limit: text })} onDone={() => setDone(key)} />
         </div>
-        <p className="sr-only" role="status">{wrong[0] ?? wrong[1] ?? [judged, preview ? verdict(preview) : "", twin ? twice : ""].filter(Boolean).join(gap)}</p>
+        <div className="sr-only" role="status">{wrong[0] ?? wrong[1] ?? <>{judged}{gap}{preview ? <Verdict preview={preview} /> : null}{gap}{twin ? twice : null}</>}</div>
         {!symbol || searching || !draft.shares.trim() ? <p>{t("选好股票、填好股数，这里会先列出价格和成本。")}</p>
           : wrongShares || wrongLimit ? null
             : ready && query.error ? <p className="paper-notice" data-tone="danger" role="alert">{inWords(query.error)} <button type="button" className="atlas-action" onClick={() => void query.refetch()}>{t("重新估算")}</button></p>
               : preview ? <h3>{preview.name ?? preview.symbol} <small>{preview.symbol}{preview.industry ? ` · ${preview.industry}` : ""}</small></h3> : <p>{t("正在估算。")}</p>}
         {preview ? <Estimate preview={preview} /> : null}
         {preview?.announced && preview.last ? <p className="paper-notice" data-tone="warning">{t("那天除权除息，公告为每股现金 {0} 元、送转 {1} 股，参考价会变，限价可能因此被拒绝。这里的估计和检查仍按 {2} 的收盘价。", formatNumber(preview.announced.cash, 3), formatNumber(preview.announced.newShares, 3), preview.last.date)}</p> : null}
-        {preview?.refusals.length ? <p className="paper-notice" data-tone={preview.sendable ? "warning" : "danger"}>{verdict(preview)}</p> : null}
+        {preview?.refusals.length ? <div className="paper-notice" data-tone={preview.sendable ? "warning" : "danger"}><Verdict preview={preview} /></div> : null}
         {twin ? <p className="paper-notice" data-tone="warning">{twice}</p> : null}
         <button type="button" className="atlas-action" data-variant={preview?.sendable && (refused || twin) ? undefined : "primary"} disabled={!writable || !preview?.sendable || send.isPending} onClick={() => {
           if (!preview?.sendable || quantity === null) return;
@@ -179,7 +188,7 @@ export function OrderForm({ progress, writable, without }: { progress: PaperProg
             const against = row?.expected ?? [];
             return (
               <Notice key={id} tone={refuses(against) ? "warning" : "success"} latest={latest}>
-                {[t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate), standsAgainst(against)].filter(Boolean).join(gap)}
+                {t("已提交：{0}，委托日期 {1}。在下面等待中的委托里可以撤回。", words, tradeDate)}{gap}<Against reasons={against} />
               </Notice>);
           }
           return (

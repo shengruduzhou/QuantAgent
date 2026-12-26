@@ -1024,10 +1024,10 @@ def test_the_costs_count_when_the_estimate_looks_at_the_cash(world):
 @pytest.mark.parametrize(("quantity", "limit", "texts"), [
     (100_000, None, ["超过单笔金额上限：这笔 1,000,800 元，上限 200,000 元", "现金不够：这笔要 1,001,2", "超过一只股票占净值的上限：成交后占 100.08%，上限 10%", "超过一个行业占净值的上限：成交后占 100.08%，上限 30%"]),
     (10_000, None, ["超过一只股票占净值的上限：成交后占 10.01%，上限 10%"]),  # 10.008%, and never "10%, the limit is 10%"
-    (10_000, 10.9, ["超过一只股票占净值的上限：成交后占 10.9%，上限 10%"]), (100, 12.0, [f"限价超出当天的涨跌停范围：按 {FRI} 的收盘价算是 9.00 至 11.00 元"])])
+    (10_000, 10.9, ["超过一只股票占净值的上限：按限价计，成交后占 10.9%，上限 10%"]), (100, 12.0, [f"限价超出当天的涨跌停范围：按 {FRI} 的收盘价算是 9.00 至 11.00 元"])])
 def test_a_refusal_says_by_how_much_and_what_would_pass(world, service, quantity, limit, texts):
     seen = service.preview(A, "BUY", quantity, limit)
-    said = seen["refusals"][0]["text"].split("；")
+    said = [why["text"] for why in seen["refusals"]]  # one by one: the page gives each a line
     assert len(said) == len(texts) and all(text.startswith(start) for text, start in zip(said, texts))
     most = seen["most"]
     assert (most is None) == (limit == 12.0)  # fewer shares are no cure for a wrong price
@@ -1062,6 +1062,21 @@ def test_a_limit_away_from_the_market_stands_beside_what_refuses_the_order(world
     seen = service.preview(A, "BUY", 12_000, 9.5)
     assert [why["code"] for why in seen["refusals"]] == ["single_name_weight", "limit_not_reached"]
     assert seen["most"] == 10_500  # 9.9% of the net value at the limit; the price beyond the limit is no matter of size
+
+
+def test_an_amount_counted_at_the_limit_says_so_beside_the_one_at_the_estimated_price(world):
+    """"This one is CNY 420,000" stood beside an estimated amount of 458,391.42."""
+    limits = RiskLimits(max_participation=1.0, max_order_notional=100_000.0)
+    with world.service(risk_limits=limits) as service:
+        said = lambda limit: [why["text"] for why in service.preview(A, "BUY", 10_500, limit)["refusals"] if why["code"] == "order_notional"]
+        assert said(9.6) == ["超过单笔金额上限：这笔按限价计 100,800 元，上限 100,000 元"]
+        assert said(None) == ["超过单笔金额上限：这笔 105,084 元，上限 100,000 元"]
+        cash = lambda limit: [why["text"] for why in service.preview(A, "BUY", 100_000, limit)["refusals"] if why["code"] == "cash_available"]
+        assert cash(10.9) == ["现金不够：这笔按限价计要 1,090,000 元，现金有 1,000,000 元"]
+    with PaperOrderService(world.root / "small", market_source=world.market(), initial_cash=10_012.0, risk_limits=RiskLimits(
+            max_participation=1.0, max_single_name_weight=5.0, max_industry_weight=5.0, max_daily_turnover=5.0)) as service:
+        (why,) = service.preview(A, "BUY", 1_000, 10.01)["refusals"]  # with the costs it takes more than its limit price does
+        assert re.fullmatch(r"现金不够：这笔要 10,013\.\d+ 元，现金有 10,012 元", why["text"]), why
 
 
 def test_the_estimate_never_reads_like_the_limit_it_misses() -> None:
@@ -1313,7 +1328,7 @@ def test_the_page_can_write_out_a_command_that_runs_as_it_stands(client, world, 
 ])
 def test_the_estimate_names_what_would_refuse_the_order(client, ask, code):
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000} | ask).json()["data"]
-    assert [reason["code"] for reason in seen["refusals"]] == [code]
+    assert ",".join(reason["code"] for reason in seen["refusals"]) == code
 
 
 def test_reasons_are_english_for_an_english_page(client):
@@ -1323,4 +1338,4 @@ def test_reasons_are_english_for_an_english_page(client):
     short = client.post("/api/paper/orders", json=order("s", side="SELL"), headers={"Accept-Language": "en"}).json()["detail"]
     assert short.startswith("more_than_held: Nothing to sell on that day: you do not hold this stock")
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "quantity": 30_000}, headers={"Accept-Language": "en"}).json()["data"]
-    assert re.fullmatch("[A-Z][^\u4e00-\u9fff]+; [a-z][^\u4e00-\u9fff]+", seen["refusals"][0]["text"])
+    assert len(seen["refusals"]) == 3 and all(re.fullmatch("[A-Z][^\u4e00-\u9fff]+", why["text"]) for why in seen["refusals"])

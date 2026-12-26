@@ -52,4 +52,5 @@
 
 .vnext-shell .paper-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); min-width: 210px; }
 .vnext-shell .paper-outcome small { flex-basis: 100%; }
+.vnext-shell .paper-outcome .reason-list { font-size: inherit; line-height: inherit; color: inherit; }
 .vnext-shell .paper-line { white-space: nowrap; }

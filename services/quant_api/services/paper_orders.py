@@ -96,7 +96,7 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, recorded, short_of_limit
+from services.quant_api.services.paper_reasons import AMOUNTS, REASONS, SHORT_OF_LIMIT, reason, reason_of, reasons_of, recorded, short_of_limit
 from services.quant_api.services.schedule import CLOSING_SNAPSHOT, prices_on, scheduled
 
 logger = logging.getLogger(__name__)
@@ -762,13 +762,15 @@ class PaperOrderService:
         order.is_full_liquidation = side == po.SELL and quantity in (self._held().get(request.symbol), self._most_to_sell(request.symbol, session)[0])
         self._classify([request.symbol, *self._held()], session)
         refused, failed = self.broker.would_refuse(order, bar)
-        figures = {check.name: (check.measured, check.limit) for check in failed}
+        figures, at_limit = {check.name: (check.measured, check.limit) for check in failed}, AMOUNTS if limit else frozenset()
         if side == po.BUY:
-            cash, needed = self.broker.portfolio.cash, max(quantity * order.limit_price, -fill.cash_delta if fill else 0.0)
+            cash, spent = self.broker.portfolio.cash, -fill.cash_delta if fill else 0.0
+            needed = max(quantity * order.limit_price, spent)
+            at_limit -= {"cash_available"} if needed == spent else set()
             figures["cash_available"] = needed, cash
             if not refused and fill and needed > cash and fill.price <= (limit or math.inf):  # the limits do not count the costs
                 refused = "cash_available"
-        against = [self._in_figures(reason_of(refused, figures), request, session, bar)] if refused else []
+        against = [self._in_figures(why, request, session, bar) for why in reasons_of(refused, figures, at_limit)]
         return True, against + (short_of_limit(side, fill.price, limit) if fill and limit else []), bar, fill
 
     def _in_figures(self, why: dict[str, str], request: PaperOrderRequest, session: str, bar: MarketSnapshot) -> dict[str, str]:
@@ -830,7 +832,8 @@ class PaperOrderService:
             # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
             if announced := self.market.announced(symbol, session)[0]:
                 answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
-            if refusals and request.normalised_side == "BUY" and AMOUNTS.issuperset(refusals[0]["code"].split(",")):
+            against = {why["code"] for why in refusals} - {SHORT_OF_LIMIT}
+            if against and request.normalised_side == "BUY" and against <= AMOUNTS:
                 answer["most"] = self._most_to_buy(request, session)
             if fill is not None:
                 after, (others, theirs) = self.broker.portfolio.cash + fill.cash_delta, self._others()

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { cancelPaperOrder, inWords, refuses, standsAgainst, stockWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
+import { cancelPaperOrder, inWords, refuses, stockWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
 import { StateView } from "../../components/StateView";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
 import { chinaTime, chinaToday, formatNumber, formatPercent, signed } from "../../utils/format";
@@ -10,7 +10,7 @@ import { DataTable, type Column } from "../workbench/DataTable";
 import { Command, Fact } from "../workbench/parts";
 import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, evidenceDue, evidenceLine } from "./accountState";
 import { paid, paidKinds } from "./costs";
-import { Notice, orderWords } from "./OrderForm";
+import { Against, Notice, orderWords } from "./OrderForm";
 
 const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" | "warning" | "danger" }> = {
   waiting: { label: t("等待成交") }, filled: { label: t("已成交"), tone: "success" }, partly_filled: { label: t("部分成交"), tone: "warning" },
@@ -36,7 +36,7 @@ function Outcome({ row, byHand = false, children }: { row: PaperSubmission; byHa
     <span className="paper-outcome">
       <span className="atlas-chip" data-tone={row.expected && refuses(row.expected) ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
       {children}
-      {row.expected?.length ? <small>{standsAgainst(row.expected)}</small> : !row.expected ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
+      {row.expected?.length ? <small><Against reasons={row.expected} /></small> : !row.expected ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
       {wait ? <small>{wait}</small> : null}
       {row.fill ? <small>{t("{0} 股，每股 {1} 元，已含滑点；其中滑点整笔合计 {2} 元", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
       {row.fill ? <small>{t("另付费用 {0}：{1}", formatNumber(paid(row.fill.costs)), paidKinds(row.fill.costs))}</small> : null}
@@ -57,7 +57,7 @@ const WHAT: Array<Column<PaperSubmission>> = [
 export function WaitingOrders({ byHand }: { byHand: boolean }): JSX.Element {
   const queryClient = useQueryClient();
   const query = usePaperSubmissions();
-  const [answer, busy] = [useRef<HTMLParagraphElement>(null), useRef(false)];
+  const [answer, busy] = [useRef<HTMLDivElement>(null), useRef(false)];
   const cancel = useMutation({
     mutationFn: cancelPaperOrder,
     onSettled: () => {

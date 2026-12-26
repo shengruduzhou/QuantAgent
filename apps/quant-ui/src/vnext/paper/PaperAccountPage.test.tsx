@@ -535,10 +535,12 @@ describe("an order", () => {
     const [, alone, both] = within(await screen.findByRole("table", { name: "等待中的委托" })).getAllByRole("row");
     expect(alone).toHaveTextContent("等待成交撤回估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。结果在");
     expect(within(alone).getByText("等待成交")).not.toHaveAttribute("data-tone");
-    expect(both).toHaveTextContent("按最近的收盘价会被拒绝：现金不够；估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。");
+    expect(both).toHaveTextContent("按最近的收盘价会被拒绝：现金不够");
+    expect(within(both).getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual(["现金不够", short.text]); // each on its own line
     expect(within(both).getByText("等待成交")).toHaveAttribute("data-tone", "warning");
     await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("这笔委托会被拒绝：现金不够；估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交。最多能买 300 股。仍然提交（预计会被拒绝）"));
+    await waitFor(() => expect(form()).toHaveTextContent("这笔委托会被拒绝：现金不够估计成交价 1,531.224 元高于限价 1,500 元，按这个价不会成交最多能买 300 股。仍然提交（预计会被拒绝）"));
+    expect(within(form().querySelector<HTMLElement>(".paper-notice") as HTMLElement).getAllByRole("listitem")).toHaveLength(2);
   });
 
   test("a waiting order names what stands against it, and what is over can no longer be cancelled", async () => {
