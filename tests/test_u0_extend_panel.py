@@ -1053,8 +1053,8 @@ def test_dividends_of_a_stock_with_an_empty_factor_page_come_from_its_notices(ev
     pd.concat([vendor, vendor.assign(symbol="688244.SH", cash_dividend_per_share=0.5)]).to_parquet(path)       # the same dividend, not a second one
     source = {"title": "t", "date": "2026-07-20", "url": "u", "sha256": "a" * 64, "quote": "q"}
     table = {"schema": notices.SCHEMA, "stocks": {symbol: {"searched_at": "2026-07-28T09:00:00+00:00", "distributions": [
-        {"ex_date": day, "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.499, "source": source}]}
-        for symbol, day in (("688244.SH", "2026-07-28"), ("000655.SZ", "2026-07-27"))}}
+        {"ex_date": day, "cash_dividend_per_share": 0.5, "reference_cash_per_share": 0.499, "source": source} for day in days]}
+        for symbol, days in (("688244.SH", ["2026-07-28", "2026-08-05", "2026-08-06"]), ("000655.SZ", ["2026-07-27"]))}}   # August lies behind the window
     path = tmp_path / "notices.json"
     path.write_text(json.dumps(table))
     monkeypatch.setattr(notices, "load_notice_distributions", lambda real=notices.load_notice_distributions: real(path))

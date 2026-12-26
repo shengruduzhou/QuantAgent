@@ -787,7 +787,7 @@ def execution_inputs(source: dict[str, Path], start: pd.Timestamp, through: pd.T
     factors, moved, doubtful = forward.continue_factors(table["certified_factors"], table["adjust_factors"], start)
     # A stock whose factor page is empty: its dividends come from its own notices, or nothing is known of them.
     dividends, searched = notice_distributions.load_notice_distributions()
-    searched = searched[~searched.index.isin(factors["symbol"])]
+    dividends, searched = dividends[dividends["ex_date"] <= through], searched[~searched.index.isin(factors["symbol"])]
     pages = notice_distributions.factor_pages(dividends, searched, rows.loc[rows["volume"] > 0, ["symbol", "trade_date", "close"]])
     factors = pd.concat([factors, pages], ignore_index=True) if len(pages) else factors
     records = forward.valued_records(table["certified_corporate_actions"], table["corporate_actions"], start)
