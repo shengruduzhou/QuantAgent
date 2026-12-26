@@ -64,10 +64,10 @@ def test_a_page_the_archive_does_not_have_is_kept_without_a_text(tmp_path):
 
 
 def test_the_download_stops_when_the_archive_no_longer_answers(tmp_path):
-    days = pd.date_range("2016-03-01", periods=9)
+    days = pd.date_range("2016-03-01", periods=60)
     source = Archive({news.INDEX.format(day): FetchOutcome(False, "", RETRY_TRANSIENT, None, error="ReadTimeout") for day in days})
     assert news.fetch(tmp_path, days, source) == 1
-    assert len(source.asked) == news.MAX_FAILURES
+    assert news.MAX_FAILURES <= len(source.asked) < news.MAX_FAILURES + news.SIDE_BY_SIDE
 
 
 @pytest.mark.parametrize("page", [OLD, NEW])

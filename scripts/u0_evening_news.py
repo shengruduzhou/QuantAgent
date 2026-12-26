@@ -22,6 +22,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Lock
 
 import pandas as pd
 
@@ -35,7 +36,7 @@ INDEX = "https://tv.cctv.com/lm/xwlb/day/{:%Y%m%d}.shtml"
 FIRST_DAY = "2016-02-25"                         # the lists of the three weeks before lead to pages that are gone; there are none before
 RAW, OUT = (ROOT / "runtime/data/u0/evening_news" / part for part in ("raw", "v1"))
 MAX_FAILURES = 5                                 # days in a row: the host has had enough of us
-WAITING = 4                                      # requests open at a time: a page that is gone keeps one waiting for seconds
+SIDE_BY_SIDE, PATIENCE = 6, 45                   # days; seconds: the host takes 20 to say that a page is gone
 KNOWN_FROM = pd.Timedelta(hours=21)
 #: the least number of items of a day; the least share, in every year, of items with a text and a time, and of the texts that
 #: a collection has word for word
@@ -57,33 +58,45 @@ def pages(client: HttpClient, day: pd.Timestamp) -> tuple[list[dict], str | None
     links = list(dict.fromkeys(LINK.findall(index.text or "")))
     if not index.ok or not links:
         return [], index.error or "no item in the list"
-    with ThreadPoolExecutor(WAITING) as pool:
-        answers = list(pool.map(lambda link: client.get(f"https://{link}", encoding="utf-8"), links))
-    lost = [f"{link}: {page.error}" for link, page in zip(links, answers) if not page.ok and page.retry_class != RETRY_PERMANENT]
-    return [] if lost else [{"url": f"https://{link}", "retrieved_at": page.retrieved_at, "html": page.text if page.ok else None}
-                            for link, page in zip(links, answers)], "; ".join(lost) or None
+    out = []
+    for link in links:
+        page = client.get(f"https://{link}", encoding="utf-8")
+        if not page.ok and page.retry_class != RETRY_PERMANENT:
+            return [], f"{link}: {page.error}"
+        out.append({"url": f"https://{link}", "retrieved_at": page.retrieved_at, "html": page.text if page.ok else None})
+    return out, None
+
+
+def file_of(raw: Path, day: pd.Timestamp) -> Path:
+    return raw / f"{day:%Y}/{day:%Y%m%d}.json.gz"
 
 
 def fetch(raw: Path, days: pd.DatetimeIndex, client: HttpClient) -> int:
-    failed, in_a_row = [], 0
-    for day in days:
-        path = raw / f"{day:%Y}/{day:%Y%m%d}.json.gz"
-        if path.exists():
-            continue
+    lock, enough, in_a_row, failed = Lock(), Event(), 0, 0
+
+    def one(day: pd.Timestamp) -> None:
+        nonlocal in_a_row, failed
+        if enough.is_set():
+            return
         found, error = pages(client, day)
-        if error:
-            print(f"{day:%Y-%m-%d} {error}", flush=True)
-            failed, in_a_row = [*failed, day], in_a_row + 1
-            if in_a_row == MAX_FAILURES:
-                break
-            continue
-        in_a_row = 0
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
-        part.write_bytes(gzip.compress(json.dumps({"date": f"{day:%Y-%m-%d}", "items": found}, ensure_ascii=False).encode(), mtime=0))
-        part.replace(path)
-    print(f"{len(failed)} days failed, {len(list(raw.glob('*/*.json.gz')))} are here")
-    return 1 if failed else 0
+        if not error:
+            path = file_of(raw, day)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_suffix(".part")
+            part.write_bytes(gzip.compress(json.dumps({"date": f"{day:%Y-%m-%d}", "items": found}, ensure_ascii=False).encode(), mtime=0))
+            part.replace(path)
+        with lock:
+            failed, in_a_row = failed + bool(error), in_a_row + 1 if error else 0
+            if error:
+                print(f"{day:%Y-%m-%d} {error}", flush=True)
+            if in_a_row >= MAX_FAILURES:
+                enough.set()
+
+    with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+        list(pool.map(one, [day for day in days if not file_of(raw, day).exists()]))
+    left = sum(not file_of(raw, day).exists() for day in days)
+    print(f"{failed} days failed, {left} of {len(days)} are missing" + (": stopped, the host no longer answers" if enough.is_set() else ""))
+    return 1 if left else 0
 
 
 def plain(body: str) -> str:
@@ -101,7 +114,7 @@ def item(page: str) -> dict:
 def table(raw: Path, days: pd.DatetimeIndex) -> pd.DataFrame:
     rows = []
     for day in days:
-        path = raw / f"{day:%Y}/{day:%Y%m%d}.json.gz"
+        path = file_of(raw, day)
         if path.exists():
             for position, one in enumerate(json.loads(gzip.decompress(path.read_bytes()))["items"]):
                 rows.append({"date": day, "position": position, **item(one["html"] or ""), "source": "CCTV evening news",
@@ -171,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.allow_network:
         print("fetch asks tv.cctv.com: pass --allow-network")
         return 2
-    return fetch(args.raw, days, HttpClient(timeout=10, max_bytes=4 << 20))
+    return fetch(args.raw, days, HttpClient(timeout=PATIENCE, max_bytes=4 << 20))
 
 
 if __name__ == "__main__":
