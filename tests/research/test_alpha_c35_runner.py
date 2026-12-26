@@ -62,7 +62,9 @@ class Bench:
         for name in names:
             runner.keep(attempt / name / "nav.parquet", lambda p, n=name: self.nav(*runner.first.BOOKS[n]).to_parquet(p))
         ledger = TrialLedger(self.path)
-        ledger.begin_run(FAMILY, run_id=run, command="c", git_hash="g", config_hash="h", window={}, planned_trials=5)
+        ledger.begin_run(FAMILY, run_id=run, command="c", git_hash="g", config_hash="h", window={}, planned_trials=5 if run == FIRST else 2)
+        if verdict == "STARTED":                     # and stopped by its own control
+            return self
         given = {"folder": str(attempt), "net values": {n: runner.hash_file(attempt / n / "nav.parquet") for n in names}} if verdict != "BLOCKED" else {"why": "no list"}
         order = {"folder": str(attempt), "lists": {n: runner.hash_file(folder / f"sealed/lists/{n}.parquet") for n in lists}}
         ledger.record_trials([TrialRecord(FAMILY, f"{run}:{kind}#1", "c", "g", "h", {}, said, name, trials=0) for kind, said, name in (("books", order, "started"), ("verdict", given, verdict))])
@@ -112,7 +114,9 @@ def bench(tmp_path, monkeypatch, capfd):
     (runner.GOAL, None, "", (FIRST, runner.GOAL)), (runner.CLOSED, None, "", (FIRST, runner.CLOSED)),
     (runner.EFFECTIVE, runner.EFFECTIVE, "", (SECOND, runner.EFFECTIVE)), (runner.UNSEEN, runner.CLOSED, "", (SECOND, runner.CLOSED)),
     (runner.EFFECTIVE, runner.GOAL, "", (SECOND, runner.GOAL)), (runner.UNSEEN, "BLOCKED", "", (FIRST, runner.UNSEEN)),
-    (runner.EFFECTIVE, None, "第二轮 BLOCKED：its control failed on 2021", (FIRST, runner.EFFECTIVE)),
+    (runner.EFFECTIVE, "STARTED", "第二轮 BLOCKED：its control failed on 2021", (FIRST, runner.EFFECTIVE)),
+    (runner.EFFECTIVE, None, "第二轮 BLOCKED：nobody has started it", "second round comes first"),
+    (runner.EFFECTIVE, "STARTED", "", "second round comes first"),
     (runner.EFFECTIVE, None, "", "second round comes first"), (runner.UNSEEN, None, "第二轮 BLOCKED：", "second round comes first"), ("BLOCKED", None, "", "has no books"),
     (runner.CLOSED, runner.EFFECTIVE, "", "does not allow"),
 ])
@@ -154,8 +158,26 @@ def test_the_books_and_trials_of_question_two_follow_the_last_round(bench) -> No
     assert with_items.items and with_items.design == runner.second.DESIGNS["CANNOT TELL"] and len(with_items.models) == 7 and "flags_0_8" in with_items.wanted
     assert with_items.store.between == bench.tmp / "second/store"
     alone = bench.new_ledger().rounds(runner.CLOSED).study("two")
-    assert not alone.items and alone.design == runner.second.Design((5, 20), False) and len(alone.models) == 6 and alone.store.between is None
+    assert "flags_0_8" not in alone.wanted and not alone.items and alone.design == runner.second.Design((5, 20), False) and len(alone.models) == 6 and alone.store.between is None
     assert {name for name, book in alone.wanted.items() if book[0] == runner.EVERYONE} == {"everyone_0_8", "everyone_0_15", *(f"everyone_{p}_8" for p in (1, 2, 3, 4))}
+
+
+@pytest.mark.parametrize("one, two, note, more", [(runner.UNSEEN, runner.EFFECTIVE, "", 2 + 2 + 7), (runner.CLOSED, None, "", 2 + 6),
+                                                  (runner.UNSEEN, "STARTED", "第二轮 BLOCKED：its control failed", 2 + 2 + 6)])
+def test_the_count_of_trials_is_the_one_of_the_text(bench, one, two, note, more) -> None:
+    """The first round makes them 317: then 328, 325 and 327."""
+    bench.told(FIRST, one, bench.tmp / "first", ["main_0_8", "main_0_15", "everyone_0_8", "everyone_0_15"])
+    after_the_first = TrialLedger(bench.path).family_count(FAMILY)
+    if two:
+        bench.told(SECOND, two, bench.tmp / "second", ["main_0_8"])
+    bench.text(note).study().run()
+    question_two = bench.study("two")
+    assert question_two.not_yet() == "" and TrialLedger(bench.path).family_count(FAMILY) + len(question_two.models) - after_the_first == more
+    assert str(317 + more) in (Path(__file__).resolve().parents[2] / "docs/research/preregistrations/ALPHA_C35_preregistration.md").read_text()
+
+
+def test_a_blocked_question_one_keeps_question_two_from_running(bench) -> None:
+    assert "question 2 does not run" in bench.rounds(runner.UNSEEN, runner.EFFECTIVE).answered("BLOCKED").study("two").not_yet()
 
 
 @pytest.mark.parametrize("gain, says", [(6.0, runner.BETTER), (-6.0, runner.WORSE), (0.01, runner.UNSEEN)])
@@ -166,6 +188,8 @@ def test_question_one_from_the_lists_to_its_answer(bench, gain, says) -> None:
     entry = bench.study().of(runner.One.run_id, "verdict")
     d = entry["metrics"]["D, net excess a year in the morning less at the close, pp"]
     assert entry["verdict"] == says and d["low"] < gain < d["high"] and d["estimate"] == pytest.approx(gain, abs=0.6)
+    assert entry["metrics"]["of D, the list alone"]["estimate"] == pytest.approx(gain, abs=0.6)
+    assert (entry["metrics"]["the list itself"] == "earns more in the morning") is (says == runner.BETTER)
     assert bench.calls[0] == "lists" and sorted(bench.calls[1:]) == sorted(runner.ONE) and TrialLedger(bench.path).family_count(FAMILY) == before + 2
     assert pd.read_parquet(bench.out / "sealed/lists/first_0.parquet").equals(pd.read_parquet(bench.tmp / "first/sealed/lists/main_0.parquet"))
     with pytest.raises(runner.guard.Refused):

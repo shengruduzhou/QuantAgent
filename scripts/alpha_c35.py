@@ -87,10 +87,13 @@ def outcome(low: float, high: float) -> str:
 
 
 def by_period(daily: pd.Series) -> dict[str, float]:
-    """The interval of ``alpha_result`` on the means of five sessions, from one trade to the next.
+    """The interval of ``alpha_result`` on the means of five sessions, from the eve of one trade to the eve of the next.
+
+    The series starts on the first day of trading. A last period that is not whole is in the estimate and not in the interval.
 
     One book is worth its price at eleven, the other its price at the close: what moves between the two is in the difference of a day
-    and leaves it again the next. Over a period it cancels but for its two ends, so the interval is about half as wide and still holds.
+    and leaves it again the next. Over a period it cancels but for its two ends, so the interval is about half as wide and still
+    holds. The mean block of 21 is now 21 periods, 105 sessions.
     """
     whole = daily.to_numpy()[:len(daily) // EVERY * EVERY].reshape(-1, EVERY).mean(1)
     found = result.interval(pd.Series(whole))
@@ -163,7 +166,8 @@ class Study(earlier.Study):
         one, two = self.of(first.RUN_ID, "verdict"), self.of(earlier.Study.run_id, "verdict")
         if one is None or one["verdict"] not in RUNS:
             raise TooEarly(f"the first round has no books: {one and one['verdict']}")
-        ended = bool(re.search(r"^第二轮 BLOCKED：\S", guard.section(DOC.read_text(), 11), re.M))           # its control stops it without a verdict of its own
+        # its control stops it without a verdict of its own; then a line in section 11 says so, which counts only for a round that has begun
+        ended = self.of(earlier.Study.run_id, "start") is not None and bool(re.search(r"^第二轮 BLOCKED：\S", guard.section(DOC.read_text(), 11), re.M))
         if one["verdict"] not in second.DESIGNS or (two is None and ended) or (two and two["verdict"] == "BLOCKED"):
             if two and two["verdict"] != "BLOCKED":
                 raise TooEarly("the ledger holds a second round that the first one's verdict does not allow")
@@ -258,11 +262,12 @@ class One(Study):
         gain = {name: result.difference(morning[name], close[name]) for name in morning}
         d = {bps: result.difference(gain[f"main_0_{bps}"], gain[f"everyone_0_{bps}"]) for bps in (8, 15)}
         excess = {name: result.difference(both["main_0_8"], both["everyone_0_8"]) for name, both in (("in the morning", morning), ("at the close", close))}
-        found = by_period(d[8])
-        return {"D, net excess a year in the morning less at the close, pp": found, "decides whether question 2 runs, with the verdict of": list(self.last_round),
+        found, alone = by_period(d[8]), by_period(gain["main_0_8"])
+        return {"D, net excess a year in the morning less at the close, pp": found, "of D, the list alone": alone, "of D, the benchmark alone, which counts against it": by_period(gain["everyone_0_8"]),
+                "the list itself": "earns more in the morning" if alone["low"] > 0 else "is not shown to earn more in the morning: D may come from the benchmark",
+                "decides whether question 2 runs, with the verdict of": list(self.last_round),
                 "trials": self.ledger.family_count(self.family),
                 "described": {"D at 15 bps": by_period(d[15]), "D by day, the wider interval": result.interval(d[8]),
-                              "of D, the list alone": by_period(gain["main_0_8"]), "of D, the benchmark alone": by_period(gain["everyone_0_8"]),
                               "net excess a year, pp": {name: result.interval(x) for name, x in excess.items()},
                               "list in the morning": result.describe(morning["main_0_8"], morning["everyone_0_8"]),
                               "turnover a day": read_json(folder / "main_0_8/result.json")["turnover"]},
@@ -386,6 +391,9 @@ class Two(Study):
         more = {"contribution of the items: less the model with their missing flags alone, pp (decides nothing)": result.interval(result.difference(log["main_0_8"], log["flags_0_8"]))} if self.items else {}
         return {"after": [base, before, self.of(One.run_id, "verdict")["verdict"]], **said, **more,
                 "less the net excess of the last round at the close, pp (decides nothing)": by_period(result.difference(excess, theirs)),
+                "the last round at the close": {"verdict": before, "net excess a year, pp": result.interval(theirs),
+                                                "yearly growth, %": {who: result.yearly_growth(x) for who, x in at_close.items()}},
+                "yearly growth of the benchmark in the morning, %": result.yearly_growth(log["everyone_0_8"]),
                 "described": {"main": result.describe(log["main_0_8"], log["everyone_0_8"]), "lists": shapes},
                 "folder": str(folder), "net values": {name: hash_file(folder / name / "nav.parquet") for name in self.wanted}}, verdict
 
