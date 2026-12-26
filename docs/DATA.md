@@ -126,7 +126,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   「当日成交量 > 当日有效总股本」在该面板命中 154 行：上述 4 行、北交所 2020-07→2021-11 簇内 71 行、
   沪市 10 只老股 1991–1993 年 79 行。
 
-### r33 认证面板 / Certified panel r33（ENG_PANEL33，2026-12-26；已验收）
+### r33 认证面板 / Certified panel r33（ENG_PANEL33，2026-12-26 验收；**各流程的默认仍是 r29，尚未切换**）
 
 - 位置 `runtime/data/gold/full_universe_r33/`，日期与原始输入同 r29（2016-01-04 → 2026-07-24，5,776 只 A 股，无 B 股）。`manifest.json` 记下 15 个输入的完整 sha256 与代码提交。r29 逐字节未动。
 - **相对 r29 改了什么**：深市 ST 结束日（376 行有成交的行不再误标）；沪市 ST 用已验收的带日期证据；600182.SH、600733.SH（未完成股改的 S 股）按 5 % 涨跌停；42 个除权日参考价有误，
@@ -140,6 +140,9 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **退市整理期有两种定义**：r33 的深市起点取自简称登记中首次出现“退”字的日期，沪市和北交所取自公司公告；每日盲测流程（`session_gaps.load_delisting_periods`）三个交易所都用公告。
   有公告的 88 只深市股票，两种起点完全相同；300372.SZ 没有缓存公告，只有 r33 把它列入。
 - **来源条款**：沪市 ST 证据出自 zsm2245/quant_data（Baostock `isST`），其说明为“仅供个人研究，不得再分发”：面板只作本机研究，不得发布。能否用于盲测窗须另问项目所有者。
+- **验收**：负责人于 2026-12-26 书面验收。登记的限值中只有 F2 按原名单（74 个）未通过：漏列 alpha094，名单更正为 75 个后成立，文件未重建；两次结果都在 `comparison.json`。
+  E（等权基准 R0 在 r29 与 r33 上的对照）在验收之后运行：r33 上买入额中 ST 未知的部分为 0，成立；R0 两个版本及其差只报告、没有限值，已算出。数字只在 `comparison_e/`，ALPHA_C33 登记之前只供统计审计员阅读。
+- **尚不能用于 r33**：`cicc_ashare80`（alpha102–181）与 `cicc_high_freq` 仍用未复权的成交额除以成交量，与复权价格不在同一尺度。
 - **命令**：`scripts/build_u0_full_universe_gold.py --output <新目录>`（只接受 `configs/certified_panel_inputs.json` 登记的 15 个输入，哈希不符即停）；`scripts/build_full_universe_price_factors.py --panel <目录>/scoring_panel.parquet`；`scripts/compare_gold_panels.py versions | prefix`（逐条规则对照两个版本）。
 
 **旧因子文件的均价与成交量有误**（`runtime/data/gold/full_universe/factors_alpha101.parquet`、`factors_gtja191.parquet`，2026-08-19 起）：两库用未复权的成交额除以成交量得到均价，再与复权价格相比，
