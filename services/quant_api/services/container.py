@@ -12,8 +12,10 @@ from services.quant_api.config import ApiSettings, default_settings
 from services.quant_api.events import EventBroker
 from services.quant_api.runtime_indexer import RuntimeIndexer
 from services.quant_api.services.connections import ConnectionManager
+from services.quant_api.services.chart_formulas import ChartFormulas
 from services.quant_api.services.council import CouncilService
 from services.quant_api.services.data_manager import DataManagerService
+from services.quant_api.services.data_sources import DataSourcesService
 from services.quant_api.services.feedback import FeedbackService
 from services.quant_api.services.governance import GovernanceService
 from services.quant_api.services.jobs import JobManager
@@ -24,6 +26,7 @@ from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService
 from services.quant_api.services.register import RegisterService
 from services.quant_api.services.schedule import ScheduleService
+from services.quant_api.services.stock_history import StockHistories
 from services.quant_api.services.runtime_cleanup import RuntimeCleanupService
 from services.quant_api.services.strategies import StrategyService
 
@@ -48,6 +51,7 @@ class ServiceContainer:
     events: EventBroker
     connections: ConnectionManager
     data_manager: DataManagerService
+    data_sources: DataSourcesService
     market: MarketDataService
     strategies: StrategyService
     jobs: JobManager
@@ -58,6 +62,7 @@ class ServiceContainer:
     register: RegisterService
     schedule: ScheduleService
     market_day: MarketDayService
+    chart_formulas: ChartFormulas
     feedback: FeedbackService
     paper_orders: PaperOrderService
 
@@ -67,7 +72,8 @@ class ServiceContainer:
         indexer = RuntimeIndexer(resolved)
         securities = SecurityDirectory(resolved)
         backtests = BacktestAdapter(resolved, indexer, securities)
-        market_day = MarketDayService(resolved, securities)
+        histories = StockHistories(resolved.runtime_root)
+        market_day = MarketDayService(resolved, securities, histories)
         operations = OperationsHealthService(resolved)
         events = EventBroker()
         connections = ConnectionManager()
@@ -85,6 +91,15 @@ class ServiceContainer:
                 daemon=True,
             ).start()
 
+        # The single-writer lock is held for the API process's lifetime. Two
+        # API processes against one paper account would each size orders from
+        # their own in-memory portfolio, so the second is refused at startup
+        # rather than allowed to over-commit the same cash.
+        paper_orders = PaperOrderService(
+            resolved.runtime_root / "paper_orders",
+            market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
+            sector_map_path=resolved.paper_sector_map,
+        )
         return cls(
             settings=resolved,
             indexer=indexer,
@@ -96,6 +111,7 @@ class ServiceContainer:
             events=events,
             connections=connections,
             data_manager=DataManagerService(resolved, securities.name),
+            data_sources=DataSourcesService(resolved, holding=paper_orders.holding),
             market=MarketDataService(connections),
             strategies=StrategyService(resolved),
             jobs=JobManager(
@@ -111,16 +127,9 @@ class ServiceContainer:
             register=RegisterService(resolved, backtests),
             schedule=ScheduleService(resolved),
             market_day=market_day,
+            chart_formulas=ChartFormulas(resolved.project_root, resolved.runtime_root, histories, securities),
             feedback=FeedbackService(resolved.runtime_root),
-            # The single-writer lock is held for the API process's lifetime. Two
-            # API processes against one paper account would each size orders from
-            # their own in-memory portfolio, so the second is refused at startup
-            # rather than allowed to over-commit the same cash.
-            paper_orders=PaperOrderService(
-                resolved.runtime_root / "paper_orders",
-                market_source=PaperMarket(resolved.runtime_root, names=securities.name, listings=securities.listings),
-                sector_map_path=resolved.paper_sector_map,
-            ),
+            paper_orders=paper_orders,
         )
 
     def start(self) -> None:

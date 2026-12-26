@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -14,6 +16,8 @@ from services.quant_api.services.jobs import _PRICE_UPDATE_LOCK, _is_locked
 BEIJING = ZoneInfo("Asia/Shanghai")
 #: A job may need this long before it writes anything.
 GRACE = timedelta(minutes=10)
+#: How many sessions the source of the minute bars keeps.
+KEPT = 5
 _BLIND = Path("paper/fresh_blind")
 
 
@@ -75,6 +79,58 @@ class ScheduleService:
             state = "starting" if now - due < GRACE else "missed"
         return {**row, "state": state, "lastRunAt": ran.isoformat(timespec="minutes") if ran else None,
                 "tracePath": f"runtime/{job.trace.as_posix()}"}
+
+
+def snapshot_due(sessions: list[str], last: str | None, today: str) -> str | None:
+    """The first session that still can and has to get a closing snapshot after the last one: it is taken on its day."""
+    return next((day for day in sessions if day >= today and day > (last or "")), None)
+
+
+def minutes_due(sessions: list[str], last: str | None, today: str) -> tuple[str | None, str | None]:
+    """The Saturday on which the minute bars after the last ones are due, and the session from whose opening on the first of
+    them is gone: the source keeps the last five sessions."""
+    at = max(bisect_right(sessions, last or ""), bisect_right(sessions, today) - KEPT)
+    if at + KEPT >= len(sessions):
+        return None, None
+    first = date.fromisoformat(sessions[at])
+    return max((first + timedelta(days=5 - first.weekday())).isoformat(), today), sessions[at + KEPT]
+
+
+def month_due(sessions: list[str], last: str | None, today: str) -> str | None:
+    """The first session of the next month after the last day that is here: the value of a month takes the session after its end."""
+    return next((day for before, day in zip(sessions, sessions[1:]) if day > (last or today) and day[:7] != before[:7]), None)
+
+
+def levels_due(sessions: list[str], last: str | None, today: str) -> str | None:
+    """The first session after the last one that is here, however long ago it was: whoever asks later still gets every day."""
+    return next((day for day in sessions if (day > last if last else day >= today)), None)
+
+
+def _day_after(day: str | None) -> str | None:
+    return day and (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+#: When a source that is renewed by hand is due again: the day, and the session before whose opening at the latest.
+DUE: dict[str, Callable[[list[str], str | None, str], tuple[str | None, str | None]]] = {
+    "session": lambda *known: (snapshot_due(*known), None),
+    "session or later": lambda *known: (levels_due(*known), None),
+    "week": minutes_due,
+    "month": lambda *known: (month_due(*known), None),
+    "day after": lambda *known: (_day_after(month_due(*known)), None),
+}
+
+
+def _minutes_from(sessions: list[str], now: datetime) -> str | None:
+    """The first of the last five sessions; today's counts from its opening on."""
+    opened = (now - timedelta(hours=9, minutes=30)).date().isoformat()
+    return next(iter(sessions[max(bisect_right(sessions, opened) - KEPT, 0):]), None)
+
+
+#: What cannot be made up: the first session that a source renewed like this can still get, at a moment in Beijing time.
+KEPT_FROM: dict[str, Callable[[list[str], datetime], str | None]] = {
+    "session": lambda sessions, now: now.date().isoformat(),
+    "week": _minutes_from,
+}
 
 
 def next_start(job_id: str, now: datetime) -> datetime:

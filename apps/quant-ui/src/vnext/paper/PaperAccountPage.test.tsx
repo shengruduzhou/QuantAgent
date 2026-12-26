@@ -78,9 +78,11 @@ describe("the account", () => {
     expect(said).toHaveTextContent("账户停在 2026-10-09 之前：查不到 贵州茅台（600519.SH） 那天有没有除权除息");
     expect(said).toHaveTextContent("平安银行（000001.SZ） 那天除权除息，还没有读过它的分红页面");
     expect(said).toHaveTextContent("读不到公司的退市整理期公告");
-    const commands = [...said.querySelectorAll("code")].map((each) => each.textContent?.replace(/\d{4}-\d\d-\d\d/, "<day>")); // whole lines, to be copied as they are
-    expect(commands).toEqual(["dividends --held --allow-network", "", "factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<day>", "dividends --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<day>", "calendar --allow-network"]
-      .map((what) => `cd /srv/quant && venv/bin/python3 scripts/${what ? `u0_pit_intervals.py ${what}` : "u0_eod_snapshot.py capture --allow-network"}`));
+    const commands = [...said.querySelectorAll("code")].map((each) => each.textContent?.replace(/\d{4}-\d\d-\d\d/g, "<day>")); // whole lines, to be copied as they are
+    const table = (what: string): string => `u0_pit_intervals.py ${what} --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<day>`;
+    // Both tables in one line: copied one by one around midnight, two commands would make two folders.
+    expect(commands).toEqual(["u0_pit_intervals.py dividends --held --allow-network", "u0_eod_snapshot.py capture --allow-network", `${table("factors")} && venv/bin/python3 scripts/${table("dividends")}`, "u0_pit_intervals.py calendar --allow-network"]
+      .map((what) => `cd /srv/quant && venv/bin/python3 scripts/${what}`));
     expect(said).toHaveTextContent("处理委托时出错：OSError: disk full");
     expect(said).toHaveTextContent("不能下单：交易日历不可读：OSError");
     expect(said).not.toHaveTextContent("现在提交的委托");

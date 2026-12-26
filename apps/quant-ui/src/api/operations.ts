@@ -94,6 +94,17 @@ export interface DatasetHealth {
   detail: string | null;
 }
 
+/** Up to which session the closing prices reach. The home page, the stock charts and the paper account read the closing snapshots too. */
+export interface Prices {
+  /** The newest session that one of the two has. */
+  through: string | null;
+  /** The table of daily prices, which the factors and the blinded test read. */
+  panel: string | null;
+  snapshot: string | null;
+  /** The day at whose noon the table gets that session too; null when it has it. */
+  panelDueOn: string | null;
+}
+
 export interface Deadline {
   id: string;
   label: string;
@@ -110,5 +121,6 @@ export interface OperationsHealth {
   generatedAt: string;
   pipeline: PipelineHealth;
   datasets: DatasetHealth[];
+  prices: Prices;
   deadlines: Deadline[];
 }

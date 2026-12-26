@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const { chromium } = createRequire(`${process.cwd()}/`)("playwright");
 const [folder, port, language, size = "desktop"] = process.argv.slice(2);
-const PATHS = ["/", "/market-intelligence", "/stock-replay?symbol=600519.SH", "/factors", "/fusion", "/strategy", "/runs", "/models", "/backtests", "/paper", "/council", "/runtime", "/runtime?view=files", "/runtime?view=fetch", "/runtime?view=cleanup", "/governance", "/settings", "/help"];
+const PATHS = ["/", "/market-intelligence", "/stock-replay?symbol=600519.SH", "/factors", "/fusion", "/strategy", "/runs", "/models", "/backtests", "/paper", "/council", "/runtime", "/runtime?view=sources", "/runtime?view=files", "/runtime?view=fetch", "/runtime?view=cleanup", "/governance", "/settings", "/help"];
 const phone = size === "phone";
 
 const browser = await chromium.launch();

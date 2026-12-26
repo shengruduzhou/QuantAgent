@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useRef } from "react";
-import { Link, MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useAnchor } from "./useAnchor";
 
@@ -61,6 +61,44 @@ test("a second click on the same link goes there again; an address without a blo
   document.getElementById("pane")!.scrollTop = 0;
   fireEvent.click(screen.getByText("go"));
   expect(scrolled()).toBe(292);
+});
+
+test("the block is marked for a moment, and the way back leads to the link that was followed, where it stood", () => {
+  vi.useFakeTimers();
+  try {
+    const PLACES: Record<string, number> = { first: 500, second: 900, block: 300 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return { top: this.id in PLACES ? PLACES[this.id] - scrolled() : 0 } as DOMRect;
+    });
+    function Site(): JSX.Element {
+      const pane = useRef<HTMLElement>(null);
+      const go = useNavigate();
+      const list = useLocation().pathname === "/list";
+      useAnchor(pane);
+      return (
+        <>
+          <button type="button" onClick={() => go(-1)}>back</button>
+          <main ref={pane} id="pane" style={{ overflowY: "auto" }}>
+            {list ? ["first", "second"].map((name) => <Link key={name} id={name} to="/page#block">{name}</Link>) : <section id="block">the block</section>}
+          </main>
+        </>
+      );
+    }
+    render(<MemoryRouter initialEntries={["/list"]}><Site /></MemoryRouter>);
+    document.getElementById("pane")!.scrollTop = 600;
+    fireEvent.click(screen.getByText("second"));
+    expect(scrolled()).toBe(292);
+    expect(screen.getByText("the block")).toHaveAttribute("data-arrived");
+    act(() => void vi.advanceTimersByTime(3_000));
+    expect(screen.getByText("the block")).not.toHaveAttribute("data-arrived");
+
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
+    expect(screen.getByText("second")).toHaveFocus(); // the first one leads to the same address
+    expect(screen.getByText("second")).not.toHaveAttribute("tabindex");
+    expect(scrolled()).toBe(600);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("nothing keeps listening once the page is left", () => {

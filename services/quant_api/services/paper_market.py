@@ -29,6 +29,7 @@ from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
+from services.quant_api.services.schedule import snapshot_due
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 #: The opening call auction: from here on, the prices of a session begin to be known.
@@ -50,6 +51,20 @@ DELISTING_NOTICES = Path("data/u0/pit/_st_announcements/events.parquet")
 
 class CalendarUnreadable(RuntimeError):
     """No calendar, or none that reaches the next session."""
+
+
+def complete_tables(runtime_root: Path, name: str) -> list[tuple[Path, str]]:
+    """The complete versions of one table of ``u0/pit*`` with the day they were made; ``pit`` first, for what it covers."""
+    found = []
+    for manifest in (runtime_root / "data/u0").glob(f"pit*/{name}_manifest.json"):
+        try:
+            said = json.loads(manifest.read_text(encoding="utf-8"))
+            if said["failed"] == 0 and said["rows"] > 0:
+                made = datetime.fromisoformat(said["generated"]).astimezone(BEIJING)
+                found.append((manifest.parent.name != "pit", made, manifest.with_name(f"{name}.parquet")))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return [(path, made.date().isoformat()) for _, made, path in sorted(found)]
 
 
 class PaperMarket:
@@ -248,17 +263,7 @@ class PaperMarket:
         return self._factor_step(symbol, session, before) or self._exchange_step(symbol, session, previous_close)
 
     def _tables(self, name: str) -> list[tuple[Path, str]]:
-        """The complete versions of one table with the day they were made; ``pit`` first, for what it covers."""
-        found = []
-        for manifest in (self.root / "data/u0").glob(f"pit*/{name}_manifest.json"):
-            try:
-                said = json.loads(manifest.read_text(encoding="utf-8"))
-                if said["failed"] == 0 and said["rows"] > 0:
-                    made = datetime.fromisoformat(said["generated"]).astimezone(BEIJING)
-                    found.append((manifest.parent.name != "pit", made, manifest.with_name(f"{name}.parquet")))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-        return [(path, made.date().isoformat()) for _, made, path in sorted(found)]
+        return complete_tables(self.root, name)
 
     def _table(self, path: Path) -> pd.DataFrame:
         modified = path.stat().st_mtime_ns
@@ -346,8 +351,7 @@ class PaperMarket:
     def evidence(self, sessions: list[str]) -> tuple[str | None, str | None]:
         """The last session with a closing snapshot, and the first that still can and has to get one: it is taken on its day."""
         last = next((day for day in published_days(self.root) if self._captured(day) is not None), None)
-        today = self.now().date().isoformat()
-        return last, next((day for day in sessions if day >= today and day > (last or "")), None)
+        return last, snapshot_due(sessions, last, self.now().date().isoformat())
 
     def captured(self, session: str) -> bool:
         return self._captured(session) is not None

@@ -215,6 +215,16 @@ test("what nobody measured is unknown on the start page, never 0 and never an em
 });
 
 test.each([
+  [{}, "2026-12-22", "来自收盘快照；日线主表到 2026-12-21"],
+  [{ through: "2026-12-21", snapshot: "2026-12-18", panelDueOn: null }, "2026-12-21", "落后 1 个交易日"],
+  [{ through: null, panel: null, snapshot: null, panelDueOn: null }, "未知", "未知"],
+])("the start page gives the day its prices reach, and says when the factors know less: %o", (part, day, note) => {
+  const health = operationsHealth();
+  show(<KpiRow operations={{ status: "failed", health: { ...health, prices: { ...health.prices, ...part } }, retry: () => undefined }} show={vi.fn()} />, {});
+  expect(screen.getByRole("link", { name: /^行情截至/ }).textContent).toBe(`行情截至${day}${note}`);
+});
+
+test.each([
   [{ booked: false, snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "今晚要手工采收盘快照", "warning"],
   [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了 2026-09-30 的收盘快照", "danger"],
   [{ booked: false, exDatesKnown: false, unread: ["600519.SH"] }, "还要读分红页面", "warning"],

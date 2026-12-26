@@ -1,0 +1,406 @@
+{
+ "words": {
+  "一叉定生死": {
+   "en": "one-cross verdict"
+  },
+  "主力吸筹": {
+   "en": "main-force accumulation"
+  },
+  "主力资金流入": {
+   "en": "main-force money flow"
+  },
+  "成交量复合炮": {
+   "en": "volume signals"
+  },
+  "操盘线压力": {
+   "en": "trading line and pressure"
+  },
+  "分时主图_AI多因子做T": {
+   "en": "intraday main chart"
+  },
+  "分时雷达_AI多因子做T": {
+   "en": "intraday radar"
+  },
+  "吸": {
+   "en": "accumulate",
+   "side": "buy"
+  },
+  "险": {
+   "en": "risk",
+   "side": "sell"
+  },
+  "卖压": {
+   "en": "selling pressure",
+   "side": "sell"
+  },
+  "吸筹": {
+   "en": "accumulation",
+   "side": "buy"
+  },
+  "加速": {
+   "en": "speeding up",
+   "side": "buy"
+  },
+  "派发": {
+   "en": "distribution",
+   "side": "sell"
+  },
+  "底背": {
+   "en": "bullish divergence",
+   "side": "buy"
+  },
+  "顶背": {
+   "en": "bearish divergence",
+   "side": "sell"
+  },
+  "预": {
+   "en": "early warning",
+   "side": "state"
+  },
+  "一叉": {
+   "en": "first cross",
+   "side": "buy"
+  },
+  "强": {
+   "en": "strong",
+   "side": "buy"
+  },
+  "低吸": {
+   "en": "buy the dip",
+   "side": "buy"
+  },
+  "死": {
+   "en": "death cross",
+   "side": "sell"
+  },
+  "弱": {
+   "en": "weak",
+   "side": "sell"
+  },
+  "清": {
+   "en": "clear out",
+   "side": "sell"
+  },
+  "关注": {
+   "en": "watch",
+   "side": "state"
+  },
+  "金箭": {
+   "en": "golden arrow",
+   "side": "buy"
+  },
+  "金炮": {
+   "en": "golden cannon",
+   "side": "buy"
+  },
+  "出货": {
+   "en": "unloading",
+   "side": "sell"
+  },
+  "回测买点": {
+   "en": "buy point (the formula's own)",
+   "side": "buy"
+  },
+  "回测卖点": {
+   "en": "sell point (the formula's own)",
+   "side": "sell"
+  },
+  "回踩加仓点": {
+   "en": "add on pullback",
+   "side": "buy"
+  },
+  "减仓交易点": {
+   "en": "trim point",
+   "side": "sell"
+  },
+  "蓄势": {
+   "en": "building up",
+   "side": "state"
+  },
+  "波段": {
+   "en": "swing",
+   "side": "state"
+  },
+  "主升": {
+   "en": "main advance",
+   "side": "state"
+  },
+  "启动": {
+   "en": "launch",
+   "side": "buy"
+  },
+  "加仓": {
+   "en": "add",
+   "side": "buy"
+  },
+  "卖出": {
+   "en": "sell",
+   "side": "sell"
+  },
+  "启动失败": {
+   "en": "failed launch",
+   "side": "state"
+  },
+  "硬止损": {
+   "en": "hard stop",
+   "side": "sell"
+  },
+  "买": {
+   "en": "buy",
+   "side": "buy"
+  },
+  "卖": {
+   "en": "sell",
+   "side": "sell"
+  },
+  "主力资金": {
+   "en": "main-force money"
+  },
+  "大盘资金": {
+   "en": "market money"
+  },
+  "机构线": {
+   "en": "institution line"
+  },
+  "散户线": {
+   "en": "retail line"
+  },
+  "风险线": {
+   "en": "risk line"
+  },
+  "涨跌线": {
+   "en": "up-down line"
+  },
+  "风险上沿": {
+   "en": "risk ceiling"
+  },
+  "中线": {
+   "en": "middle line"
+  },
+  "底线": {
+   "en": "floor"
+  },
+  "操盘线": {
+   "en": "trading line"
+  },
+  "生命线": {
+   "en": "lifeline"
+  },
+  "AI量化分": {
+   "en": "composite score"
+  },
+  "减仓": {
+   "en": "reduce",
+   "side": "sell"
+  },
+  "强攻": {
+   "en": "strong push",
+   "side": "buy"
+  },
+  "预警": {
+   "en": "early warning",
+   "side": "state"
+  },
+  "转弱": {
+   "en": "turning weak",
+   "side": "sell"
+  },
+  "死叉": {
+   "en": "death cross",
+   "side": "sell"
+  },
+  "清仓": {
+   "en": "clear out",
+   "side": "sell"
+  },
+  "高位风险": {
+   "en": "risk at a high level",
+   "side": "sell"
+  },
+  "吸筹确认": {
+   "en": "accumulation confirmed",
+   "side": "buy"
+  },
+  "卖压增强": {
+   "en": "selling pressure rising",
+   "side": "sell"
+  },
+  "机构吸筹": {
+   "en": "institutions accumulating",
+   "side": "buy"
+  },
+  "资金派发": {
+   "en": "money distributing",
+   "side": "sell"
+  },
+  "买入信号": {
+   "en": "buy signal"
+  },
+  "卖出信号": {
+   "en": "sell signal"
+  },
+  "DIFF": {
+   "en": "DIFF"
+  },
+  "DEA": {
+   "en": "DEA"
+  },
+  "零轴": {
+   "en": "zero line"
+  },
+  "顶部评分": {
+   "en": "top score"
+  },
+  "资金流入率值": {
+   "en": "inflow rate"
+  },
+  "风险信号": {
+   "en": "risk signal"
+  },
+  "吸筹信号": {
+   "en": "accumulation signal"
+  },
+  "资金差值": {
+   "en": "money difference"
+  },
+  "VOLUME": {
+   "en": "volume"
+  },
+  "量能评分": {
+   "en": "volume score"
+  },
+  "回测量买": {
+   "en": "volume buy (the formula's own)"
+  },
+  "回测量卖": {
+   "en": "volume sell (the formula's own)"
+  },
+  "MAVOL1": {
+   "en": "volume average 1 x 1.2"
+  },
+  "MAVOL2": {
+   "en": "volume average 2 x 1.2"
+  },
+  "MAVOL5": {
+   "en": "volume average 5 x 1.2"
+  },
+  "MAVOL13": {
+   "en": "volume average 13 x 1.2"
+  },
+  "MAVOL21": {
+   "en": "volume average 21 x 1.2"
+  },
+  "MAVOL34": {
+   "en": "volume average 34 x 1.2"
+  },
+  "MAVOL55": {
+   "en": "volume average 55 x 1.2"
+  },
+  "MAVOL120": {
+   "en": "volume average 120 x 2"
+  },
+  "MAVOL180": {
+   "en": "volume average 180 x 2"
+  },
+  "M5线": {
+   "en": "MA 5"
+  },
+  "M10线": {
+   "en": "MA 10"
+  },
+  "M20线": {
+   "en": "MA 20"
+  },
+  "M30线": {
+   "en": "MA 30"
+  },
+  "M60线": {
+   "en": "MA 60"
+  },
+  "M120线": {
+   "en": "MA 120"
+  },
+  "布林中": {
+   "en": "Bollinger middle"
+  },
+  "布林上": {
+   "en": "Bollinger upper"
+  },
+  "布林下": {
+   "en": "Bollinger lower"
+  },
+  "VWAP5线": {
+   "en": "VWAP 5"
+  },
+  "VWAP10线": {
+   "en": "VWAP 10"
+  },
+  "VWAP20线": {
+   "en": "VWAP 20"
+  },
+  "短支撑线": {
+   "en": "short support"
+  },
+  "中支撑线": {
+   "en": "middle support"
+  },
+  "波段支撑线": {
+   "en": "swing support"
+  },
+  "动态风控线": {
+   "en": "moving risk line"
+  },
+  "建仓保护线": {
+   "en": "entry protection"
+  },
+  "前低支撑": {
+   "en": "previous-low support"
+  },
+  "波段底线": {
+   "en": "swing floor"
+  },
+  "前高压力": {
+   "en": "previous-high resistance"
+  },
+  "波段压力": {
+   "en": "swing resistance"
+  },
+  "筹码中位线": {
+   "en": "median cost"
+  },
+  "蓄力评分": {
+   "en": "build-up score"
+  },
+  "启动评分": {
+   "en": "launch score"
+  },
+  "买点输出": {
+   "en": "buy point"
+  },
+  "卖点输出": {
+   "en": "sell point"
+  }
+ },
+ "mainLines": {
+  "操盘线压力": [
+   "操盘线",
+   "生命线",
+   "前高压力",
+   "前低支撑",
+   "筹码中位线"
+  ]
+ },
+ "icons": {
+  "1": "buy",
+  "9": "buy",
+  "23": "buy",
+  "2": "sell",
+  "8": "sell",
+  "15": "sell",
+  "7": "state"
+ },
+  "meanings": {"阳": "up", "阴": "down", "蓄势": "building up", "波段": "swing", "主升": "main rise", "低吸": "buy the dip", "启动": "start", "加仓": "add", "减仓": "reduce", "卖出": "sell"},
+  "outlined": "卖出",
+  "captions": {"K线:": "Candles:", "核心: 操盘线+VWAP+压力支撑+资金+筹码+大盘+顶部扣分": "Core: trading line + VWAP + pressure and support + money flow + holding cost + market + points off for a top"},
+  "captionColors": {"红": "COLORRED", "绿": "COLOR008000", "蓝": "COLOR0000FF", "青": "COLOR00FFFF", "紫": "COLOR9900FF", "粉": "COLORFF00FF", "黄": "COLORYELLOW", "橙": "COLORFF8800", "白": "COLORFFFFFF"}
+}
