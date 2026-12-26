@@ -1076,9 +1076,21 @@ def test_the_waiting_orders_stay_on_the_page_while_a_table_cannot_be_read(world,
     with world.service() as service:
         waiting = last(service)
         assert (waiting["state"], waiting["cancellable"]) == ("waiting", True) and waiting["expected"] in (None, [])
-        assert waiting["expected"] is None or damage in (Path.unlink, _no_rows, _all_text)  # nobody knows, which is not "nothing against it"
+        if damage is not Path.unlink and (broken == "panel" or damage not in (_no_rows, _all_text)):
+            assert waiting["expected"] is None  # nobody knows, which is not "nothing against it"
         service.cancel("sell", "web")
         assert last(service)["state"] == "cancelled"
+
+
+def test_what_cannot_be_said_is_logged_once_each(world, service, monkeypatch, caplog):
+    for key, symbol in (("a", A), ("b", B)):
+        service.submit(order(key, symbol, quantity=100))
+    def broken(request, session):
+        raise ValueError(f"no table for {request.symbol}")
+    monkeypatch.setattr(service, "_judge", broken)
+    for _ in range(3):
+        assert [row["expected"] for row in service.submissions()] == [None, None]
+    assert len([record for record in caplog.records if "cannot be said" in record.message]) == 2
 
 
 def test_a_limit_price_has_two_decimals(world, service):

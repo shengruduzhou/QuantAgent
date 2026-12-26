@@ -327,7 +327,7 @@ class PaperOrderService:
         self._lock = RLock()
         self._writer_lock_handle = None
         self.writer_lock_error: str | None = None
-        self._unjudged = ""  # the last reason why the waiting orders could not be judged
+        self._unjudged: set[str] = set()  # why waiting orders could not be judged, each said once in the log
         if acquire_writer_lock:
             self._acquire_writer_lock()
 
@@ -1323,8 +1323,8 @@ class PaperOrderService:
         try:
             return self._judge(request, request.trade_date)[1]
         except Exception as error:
-            if repr(error) != self._unjudged:  # the page asks four times a minute
-                self._unjudged = repr(error)
+            if (why := repr(error)) not in self._unjudged:  # the page asks four times a minute
+                self._unjudged.add(why)
                 logger.warning("what stands against the waiting orders cannot be said", exc_info=True)
             return None
 
