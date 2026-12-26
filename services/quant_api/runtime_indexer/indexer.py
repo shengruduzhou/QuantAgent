@@ -128,6 +128,7 @@ class RuntimeIndexer:
             dirs[:] = [
                 name for name in dirs
                 if name not in _EXCLUDED_NAMES
+                and not name.startswith(".")                # still being written, or left by a program that was killed while it wrote
                 and directory / name not in internal
                 and (directory / name).relative_to(runtime).as_posix() not in EXCLUDED_SUBTREES
             ]

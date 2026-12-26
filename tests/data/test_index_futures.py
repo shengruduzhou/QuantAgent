@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import tracemalloc
 import zipfile
 
 import pandas as pd
@@ -129,6 +130,10 @@ def no_high(rows: pd.DataFrame) -> pd.DataFrame:
     return rows.assign(high=rows["high"].where(rows["trade_date"] != "2010-05-12"))
 
 
+def no_settlement_before(rows: pd.DataFrame) -> pd.DataFrame:
+    return rows.assign(prev_settle=float("nan"))
+
+
 def ended_elsewhere(rows: pd.DataFrame) -> pd.DataFrame:
     return rows.assign(settle=rows["settle"].where(rows["trade_date"] != rows["last_day"], rows["settle"] * 1.1))
 
@@ -136,7 +141,8 @@ def ended_elsewhere(rows: pd.DataFrame) -> pd.DataFrame:
 @pytest.mark.parametrize("change, says", [
     (cheaper, "prices out of order"), (day_lost, "sessions without a table"), (contract_lost, "sessions without four contracts"),
     (other_settlement, "yesterday's settlement differs"), (ended_early, "not traded up to their last day"), (began_late, "sessions without a table"),
-    (no_open_interest, "a figure is missing"), (no_volume, "a figure is missing"), (no_high, "a figure is missing"), (ended_elsewhere, "settled away from the index")])
+    (no_open_interest, "a figure is missing"), (no_volume, "a figure is missing"), (no_high, "a figure is missing"),
+    (no_settlement_before, "a figure is missing"), (ended_elsewhere, "settled away from the index")])
 def test_each_gate_of_the_futures_sees_its_fault(raw: Path, change, says: str) -> None:
     sessions, files = CALENDAR[CALENDAR <= END], program.read(raw)
     rows, indexes = program.futures_of(files, END, CALENDAR), program.indexes_of(files, sessions)
@@ -194,6 +200,12 @@ def test_a_publisher_that_refuses_is_not_asked_again(tmp_path: Path, capsys) -> 
         assert "The site refuses: nothing more is asked, 0 files are here" in capsys.readouterr().out
 
 
+def test_a_site_that_fails_three_times_in_a_row_is_left_alone(tmp_path: Path, capsys) -> None:
+    down = Publisher(refuses="TRANSIENT")
+    assert program.fetch(tmp_path / "raw", END, down, CALENDAR) == 1 and len(down.asked) == 3
+    assert "3 files in a row failed: nothing more is asked, 0 files are here" in capsys.readouterr().out
+
+
 def test_a_file_can_be_asked_for_again_by_name(raw: Path, capsys) -> None:
     site = Publisher()
     assert program.fetch(raw, END, site, CALENDAR, ["cffex/201005.zip"]) == 0 and [url[-10:] for url in site.asked] == ["201005.zip"]
@@ -204,6 +216,21 @@ def test_what_an_archive_says_of_its_size_is_not_believed(monkeypatch) -> None:
     monkeypatch.setattr(program, "LARGEST", 100)
     with pytest.raises(ValueError, match="20100503_1.csv holds more than 100 bytes"):
         program.tables(archive("201005"), "201005")
+
+
+def test_an_archive_that_understates_its_size_does_not_fill_the_memory(monkeypatch) -> None:
+    monkeypatch.setattr(program, "LARGEST", 100)
+    size, body = 30_000_000, io.BytesIO()
+    with zipfile.ZipFile(body, "w", zipfile.ZIP_DEFLATED) as file:
+        file.writestr("20100503_1.csv", bytes(size))
+    forged = body.getvalue().replace(size.to_bytes(4, "little"), (50).to_bytes(4, "little"))
+    tracemalloc.start()
+    try:
+        with pytest.raises(zipfile.BadZipFile):
+            program.tables(forged, "201005")
+        assert tracemalloc.get_traced_memory()[1] < size / 10
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_build_needs_every_file_and_a_calendar_that_reaches_far_enough(raw: Path, tmp_path: Path, capsys) -> None:

@@ -51,6 +51,8 @@ LARGEST = 20 << 20                                  # bytes of an answer, and of
 DIVIDENDS = (0.002, 0.06)
 #: The last settlement is the mean level of the index in its last two hours: at most 3.0 % from the close in 533 contracts (June 2015).
 FROM_INDEX = 0.05
+#: A site that fails this often in a row is left alone.
+IN_A_ROW = 3
 
 
 def months(end: pd.Timestamp) -> pd.DatetimeIndex:
@@ -93,7 +95,7 @@ def held(name: str, body: bytes) -> dict:
 
 def fetch(raw: Path, end: pd.Timestamp, client: HttpClient, calendar: pd.DatetimeIndex, again: Collection[str] = ()) -> int:
     """Files that are whole are kept; the archive of a month that is not over is asked for again, and so are those named in ``again``."""
-    book, failed = raw / "files.json", 0
+    book, failed, in_a_row = raw / "files.json", 0, 0
     kept = json.loads(book.read_text()) if book.exists() else {}
     if unknown := set(again) - set(wanted(end)):
         print(f"no such file: {', '.join(sorted(unknown))}")
@@ -114,9 +116,13 @@ def fetch(raw: Path, end: pd.Timestamp, client: HttpClient, calendar: pd.Datetim
             except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
                 error = f"{type(exc).__name__}: {exc}"
         if error:
-            failed += 1
+            failed, in_a_row = failed + 1, in_a_row + 1
             print(f"{name}: {error}", flush=True)
+            if in_a_row == IN_A_ROW:
+                print(f"{IN_A_ROW} files in a row failed: nothing more is asked, {len(kept)} files are here")
+                return 1
             continue
+        in_a_row = 0
         path = raw / name
         path.parent.mkdir(parents=True, exist_ok=True)
         for target, content in ((path, body), (book, None)):
@@ -201,7 +207,7 @@ def check_futures(rows: pd.DataFrame, sessions: pd.DatetimeIndex, indexes: pd.Da
         final = mine[mine["trade_date"] == mine["last_day"]]
         beside = level.reindex(pd.MultiIndex.from_product([[index], final["trade_date"]])).to_numpy()
         wrong = {
-            "a figure is missing": mine.loc[mine[["close", "volume", "amount", "open_interest"]].isna().any(axis=1) | traded[["open", "high", "low"]].isna().any(axis=1).reindex(mine.index, fill_value=False), "contract"],
+            "a figure is missing": mine.loc[mine[["close", "prev_settle", "volume", "amount", "open_interest"]].isna().any(axis=1) | traded[["open", "high", "low"]].isna().any(axis=1).reindex(mine.index, fill_value=False), "contract"],
             "settled away from the index": final.loc[~((final["settle"] / beside - 1).abs() <= FROM_INDEX), "contract"],
             "sessions without a table": due[(count == 0).to_numpy()].strftime("%Y-%m-%d"),
             "tables on days without a session": mine.loc[~mine["trade_date"].isin(due), "trade_date"].dt.strftime("%Y-%m-%d"),

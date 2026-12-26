@@ -46,6 +46,7 @@ def months_held(contracts: pd.DataFrame, sessions: pd.DatetimeIndex) -> pd.Serie
 def hedged(nav: pd.Series, cash: float, contracts: pd.DataFrame, indexes: Mapping[str, pd.DataFrame], products: Sequence[str]) -> pd.DataFrame:
     """The account by session. ``contracts``: product, contract, trade_date, close, open_interest, multiplier, sessions_left. ``indexes``:
     for each product the ``close`` and ``total_return_close`` of its index. ``products``: the first one with a contract to hold is sold.
+    A book that already buys at the first close of ``nav`` is hedged from the second one on: before the first one nothing is known.
     What the futures did is told apart: the index, its dividends, and the discount beyond them. Shares of the account the evening before."""
     sessions = pd.DatetimeIndex(nav.index)
     gains = pd.Series(np.expm1(daily_log(nav, cash)).to_numpy(), sessions)

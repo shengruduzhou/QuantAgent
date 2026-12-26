@@ -198,15 +198,17 @@ class BacktestAdapter:
         evaluated = (evaluator.get("variants") or {}).get(metrics.get("variant")) or {}
         trust_class = _trust_class(artifact, metrics)
         asked = registered(self.settings.project_root, verdict["experiment"]) if verdict else {}
-        beside = None if reference or verdict is None else described_beside_indexes(verdict["path"].parent, directory.parent.name)
+        judged = verdict and verdict.pop("path")
         if verdict is not None:
-            verdict["sourcePath"] = require_relative_path(self.settings, verdict.pop("path"))
+            verdict["sourcePath"] = require_relative_path(self.settings, judged)
         # A verdict and the books it judged stand or fall together: one changed file, or a verdict better than a failure without its
         # checksum, and none of their figures counts.
         run = f"{Path(verdict['sourcePath']).parent if verdict else relative}/"
         altered = any(name.startswith(run) for name in changed) or bool(verdict and verdict["verdict"] != "FAIL" and verdict["sourcePath"] not in filed)
         # The verdict is about the strategy; its comparison book passed or failed nothing.
         verdict = None if reference else verdict
+        # Nothing but the checksums vouches for the description beside the indexes, whatever the verdict was.
+        beside = described_beside_indexes(judged.parent, directory.parent.name) if verdict and not altered and verdict["sourcePath"] in filed else None
         caveats = _evaluation_caveats(metrics, start, end)
         return {
             "id": backtest_id,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import sys
 
 import pandas as pd
@@ -366,9 +367,31 @@ def test_a_description_that_was_changed_afterwards_withdraws_the_run(home: Path)
     entry(home, lambda row: None)
     publish.main(["ALPHA_C33"])
     path = home / "research/ALPHA_C33/against_indexes.json"
-    path.write_text(path.read_text(encoding="utf-8").replace('"beta"', '"Beta"'), encoding="utf-8")
+    said = json.loads(path.read_text(encoding="utf-8"))
+    said["books"]["main_0_8"]["beside"]["000300"]["excess_a_year_pp"]["estimate"] = 99.0          # whole, and still not what was written
+    path.write_text(json.dumps(said), encoding="utf-8")
     changed = page(home)["main_0_8"]
     assert (changed["standing"], changed["validationStatus"], changed["againstIndexes"]) == ("withdrawn", "invalid", None)
+
+
+def test_a_description_is_shown_only_with_its_checksum_whatever_the_verdict(home: Path) -> None:
+    searched(home, "CLOSED (this configuration)", -2.0, 2.0, 0.5)
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "running"', '"status": "failed"'))
+    publish.main(["ALPHA_C33"])
+    assert page(home)["main_0_8"]["againstIndexes"]["beside"]
+    shutil.rmtree(home / "cache")                                                   # the index of the first look
+    (home / "research/ALPHA_C33/manifest.json").unlink()
+    row = page(home)["main_0_8"]
+    assert (row["standing"], row["againstIndexes"]) == ("failed", None)
+
+
+def test_half_a_run_left_by_a_killed_program_is_not_listed(home: Path) -> None:
+    searched(home, "EFFECTIVE")
+    entry(home, lambda row: None)
+    publish.main(["ALPHA_C33"])
+    (home / "research/ALPHA_C33").rename(home / "research/.new_ALPHA_C33")
+    assert not page(home)
 
 
 def no_table(folder: Path) -> None:
