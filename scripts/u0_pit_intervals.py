@@ -910,8 +910,8 @@ def main() -> int:
                         help="dividends: only the stocks the paper account holds that went ex on a captured session "
                              "with no record that explains it; exit 4 when a page was not read")
     args = parser.parse_args()
-    if args.held and (args.cmd != "dividends" or args.out_dir):
-        parser.error("--held is for dividends and has a folder of its own")
+    if args.held and (args.cmd != "dividends" or args.out_dir or args.limit):
+        parser.error("--held is for dividends, reads every stock it has to, and has a folder of its own")
     if args.accept_change:
         if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():
             parser.error("--accept-change needs --reason and the halts or delistings command")

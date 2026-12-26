@@ -75,7 +75,8 @@ def test_a_broken_page_file_is_set_aside_and_read_again(pit, tmp_path: Path, cap
     assert "600000.SH" not in (new / "corporate_actions_ledger.csv").read_text()
 
 
-@pytest.mark.parametrize("words", [["factors", "--held"], ["dividends", "--held", "--out-dir", "elsewhere"]])
+@pytest.mark.parametrize("words", [["factors", "--held"], ["dividends", "--held", "--out-dir", "elsewhere"],
+                                   ["dividends", "--held", "--limit", "1"]])
 def test_an_option_that_would_do_nothing_is_refused(pit, monkeypatch, words) -> None:
     monkeypatch.setattr(pit.sys, "argv", ["u0_pit_intervals.py", *words])  # refused before the question of the network
     with pytest.raises(SystemExit) as stopped:
