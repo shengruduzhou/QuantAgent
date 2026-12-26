@@ -119,7 +119,7 @@ describe("landing page", () => {
     serve({ "/jobs": jobs });
     const panel = within(await screen.findByRole("region", { name: "最近的任务" }));
     const [first, second, third] = (await panel.findAllByRole("listitem"));
-    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a");
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a#chosen");
     expect(first).toHaveTextContent("候选对照 · 短周期2026-08-01 11:38 · 用时 41 秒完成");
     expect(first).toHaveTextContent(jobLine(jobs[0])); // the line that the drawer shows
     expect(within(second).queryByRole("link")).toBeNull();

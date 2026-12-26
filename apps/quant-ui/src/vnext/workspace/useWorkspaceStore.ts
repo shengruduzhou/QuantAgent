@@ -170,7 +170,7 @@ export function useWorkspaceStore() {
 
   const openPath = useCallback((path: string, newInstance = false) => {
     const resolved = newInstance ? withInstance(path) : path;
-    const existing = !newInstance ? state.tabs.find((tab) => tab.path === resolved) : undefined;
+    const existing = !newInstance ? state.tabs.find((tab) => tab.path === canonicalPath(resolved)) : undefined;
     if (existing) {
       activateTab(existing.id);
       return;

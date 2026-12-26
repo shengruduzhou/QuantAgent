@@ -35,7 +35,7 @@ test("a rejected study reads as a conclusion and links to its run", () => {
   renderDock([job({ runId: "run_60fc97979229" })], openPath);
   expect(screen.getByRole("listitem")).toHaveTextContent("研究否决策略全流程2026-08-01 11:41 · 候选组合被过拟合治理闸门否决");
   fireEvent.click(screen.getByRole("button", { name: "打开这次运行" }));
-  expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229");
+  expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229#chosen");
 });
 
 test("a job whose run is not registered offers no page, but its cause and the end of its log", () => {

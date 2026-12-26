@@ -107,7 +107,8 @@ test("comparison takes at most four runs and names no winner across windows", as
 
 test("a link that names a missing run says so instead of silently showing another", async () => {
   open({ runs: [RUN], path: "/runs?run=run_gone" });
-  expect(await screen.findByText(/链接指定的运行 run_gone 不存在。下面是 多因子周频。/)).toBeInTheDocument();
+  const notice = await screen.findByText(/链接指定的运行 run_gone 不存在。下面是 多因子周频。/);
+  expect(document.getElementById("chosen")).toContainElement(notice); // where a link leads
   cleanup();
   // With nothing usable to fall back on, the dead link is still the first thing to know.
   open({ runs: [WITHDRAWN_RUN], path: "/runs?run=run_gone" });

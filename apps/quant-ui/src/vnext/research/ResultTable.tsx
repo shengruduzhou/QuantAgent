@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { StandingFields } from "../../api/types";
 import { DataTable, type Column } from "../workbench/DataTable";
+import { CHOSEN } from "./chosen";
 import { StandingChip } from "./standing";
 import { t } from "../../i18n";
 
@@ -56,8 +57,6 @@ export function useSubject<T extends Result>(
     },
   };
 }
-
-const CHOSEN = "chosen";
 
 /** What a page shows of the chosen result, with the reason when it is withdrawn. A press in the list leads here. */
 export function Chosen({ children }: { children: ReactNode }): JSX.Element {

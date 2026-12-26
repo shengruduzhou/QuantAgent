@@ -108,7 +108,7 @@ test("launching needs an approval, and any change withdraws it", async () => {
   await waitFor(() => expect(approval()).toBeEnabled());
   fireEvent.click(approval());
   fireEvent.click(launchButton());
-  expect(await screen.findByRole("link", { name: /查看进度/ })).toHaveAttribute("href", "/runs?run=run_new");
+  expect(await screen.findByRole("link", { name: /查看进度/ })).toHaveAttribute("href", "/runs?run=run_new#chosen");
   const launched = calls.find((call) => call.url.endsWith("/strategies/launch"));
   expect(launched?.body).toMatchObject({ humanApproved: true, hypothesis: "低波动股票在震荡市里回撤更小" });
   // One approval, one run.
@@ -221,7 +221,7 @@ test("a saved strategy opens with its last conclusion and without its old approv
   const calls = open({ saved: [SAVED], runs: [{ ...WITHDRAWN_RUN, strategyId: "alpha-one" }], path: "/strategy?strategy=alpha-one" });
   const saved = await screen.findByRole("region", { name: "已保存的策略" });
   await waitFor(() => expect(saved).toHaveTextContent("作废 走完全程，但没有通过验收"));
-  expect(within(saved).getByRole("link", { name: /查看运行/ })).toHaveAttribute("href", "/runs?run=run_old");
+  expect(within(saved).getByRole("link", { name: /查看运行/ })).toHaveAttribute("href", "/runs?run=run_old#chosen");
   expect(screen.getByLabelText("名称")).toHaveValue("多因子周频");
   expect(calls[0].body).toMatchObject({ id: "alpha-one", nSplits: 8, humanApproved: false });
   expect(approval()).not.toBeChecked();

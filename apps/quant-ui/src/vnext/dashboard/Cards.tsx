@@ -12,6 +12,7 @@ import { t } from "../../i18n";
 import { formatBytes, formatNumber, formatPercent } from "../../utils/format";
 import { vetoes } from "../council/Roster";
 import { accountBlockers, killSwitchView, evidenceLine } from "../paper/accountState";
+import { toRun } from "../research/chosen";
 import { StandingChip } from "../research/standing";
 import { Panel } from "./Panel";
 
@@ -100,7 +101,7 @@ export function RecentRuns(): JSX.Element {
                 {job.standing === "withdrawn" ? <StandingChip result={{ standing: "withdrawn" }} /> : <span className="ops-state" data-tone={state.tone}>{state.label}</span>}
               </>
             );
-            return <li key={job.id}>{job.runId ? <Link to={`/runs?run=${job.runId}`}>{row}</Link> : row}</li>;
+            return <li key={job.id}>{job.runId ? <Link to={toRun(job.runId)}>{row}</Link> : row}</li>;
           })}
         </ul>
       ) : <p className="ops-body">{t("还没有任务。在策略实验室发起一次研究。")}</p>}

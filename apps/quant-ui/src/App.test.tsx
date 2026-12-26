@@ -3,8 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { farBelow } from "./test/farBelow";
 import { operationsHealth } from "./test/operationsHealth";
 import { paperAccount } from "./test/paperAccount";
+import { JOB, RESULT, RUN } from "./test/run";
 
 vi.mock("./components/EChart", () => ({
   EChart: () => <div data-testid="chart" />,
@@ -18,10 +20,11 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
 });
 
-function installFetchMock(found: unknown[] = []): void {
+function installFetchMock(found: unknown[] = [], served: Record<string, unknown> = {}): void {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
+    const known = Object.keys(served).find((path) => url.split("?")[0].endsWith(path));
+    const data = known ? served[known] : url.includes("/operations/health") ? operationsHealth() : url.includes("/paper/account") ? paperAccount() : url.includes("/api/search") ? { query: "", groups: found } : [];
     return new Response(JSON.stringify({
       status: Array.isArray(data) && data.length === 0 ? "empty" : "ready",
       data,
@@ -84,6 +87,18 @@ test("a link to a removed page opens the page that took over", async () => {
   renderApp("/training?job=job_1");
 
   expect(await screen.findByRole("heading", { name: "模型" })).toBeInTheDocument();
+});
+
+test("a recent job opens its run at the run itself, not two screens above it", async () => {
+  farBelow(["chosen"]);
+  installFetchMock([], { "/jobs": [{ ...JOB, runId: RUN.runId }], "/strategies/runs": [RUN], [`/runs/${RUN.runId}`]: { ...RUN, result: RESULT } });
+  renderApp("/");
+  const pane = await screen.findByRole("region", { name: "今日总览 主工作区" });
+  pane.style.overflowY = "auto";
+  fireEvent.click(await within(await screen.findByRole("region", { name: "最近的任务" })).findByRole("link", { name: /策略全流程/ }));
+  await waitFor(() => expect(screen.getByRole("group", { name: "选中的结果" })).toHaveFocus());
+  expect(pane.scrollTop).toBe(1_992);
+  vi.restoreAllMocks();
 });
 
 test("an unknown address says so in its own tab and leaves the landing page alone", async () => {
