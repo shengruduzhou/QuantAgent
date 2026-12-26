@@ -486,7 +486,9 @@
 .vnext-shell .file-cell { display: block; max-width: 26em; overflow: hidden; font-family: var(--vnx-font-mono); font-size: var(--vnx-text-small); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .vnext-shell :is(.atlas-surface details, .atlas-disclosure) > summary { padding: var(--vnx-space-2) 0; color: var(--vnx-text-soft); font-size: var(--vnx-text-small); cursor: pointer; }
 .vnext-shell .atlas-surface > details > summary { padding: var(--vnx-space-2) var(--vnx-space-4); }
-.vnext-shell .atlas-command { display: block; flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-2) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
+.vnext-shell .atlas-command { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vnx-space-1) var(--vnx-space-2); flex-basis: 100%; margin: var(--vnx-space-1) 0; padding: var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-1) var(--vnx-space-3); border-radius: var(--vnx-radius-sm); background: var(--vnx-code); }
+.vnext-shell .atlas-command > code { flex: 1 1 12em; min-width: 0; color: var(--vnx-text-soft); overflow-wrap: anywhere; user-select: all; }
+.vnext-shell .atlas-command > small:empty { display: none; }
 
 /* Under a finger: 44px to press, and letters of 16px in a field, below which iOS zooms in. */
 @media (pointer: coarse) {
