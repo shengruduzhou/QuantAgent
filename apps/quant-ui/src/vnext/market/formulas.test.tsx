@@ -27,7 +27,7 @@ const result: FormulaResult = {
     { name: "风险线", values: [20, 40, 60], color: "COLORRED", width: 2, styles: [], drawn: true },
     { name: "吸筹信号", values: [0, 0, 1], color: null, width: 1, styles: ["NODRAW"], drawn: false },
   ],
-  sticks: [{ color: "COLOR0000FF", width: 7, hollow: false, at: [0, 2], from: [10, 12], to: [11, 5] }],
+  sticks: [{ color: "COLOR0000FF", width: 7, hollow: false, at: [0, 2], from: [11, 12], to: [10, 5] }], // the first from the upper end of its candle's body
   marks: [
     { index: 2, price: 12, ownerWord: "波段", kind: "text", color: "COLORYELLOW", above: false },
     { index: 2, price: 11, ownerWord: "启动", kind: "text", color: null, above: false },
@@ -114,9 +114,9 @@ test("sticks, lines and marks are drawn as the formula says them", () => {
   const bars = [{ ...BARS[0], datetime: "2026-12-18" }, ...BARS];
   const [sticks, line, marks] = formulaSeries(found, bars, night, 0, true) as unknown as Series[];
   expect(line.data).toEqual([null, 20, 40, 60]);
-  expect(sticks.data).toEqual([[1, 10, 11, 1], [3, 12, 5, 0]]); // the first is its candle's body on a day that rose: hollow
+  expect(sticks.data).toEqual([[1, 11, 10, 1], [3, 12, 5, 0]]); // the first is its candle's body on a day that rose: hollow
   const api = (row: number[]) => ({ value: (at: number) => row[at], coord: ([x, y]: [number, number]) => [x * 10, 100 - y], size: () => [10, 1] });
-  const body = sticks.renderItem?.(null, api([1, 10, 11, 1]));
+  const body = sticks.renderItem?.(null, api([1, 11, 10, 1]));
   expect(body?.shape).toEqual({ x: 10 - 2.8, y: 89, width: 5.6, height: 1 });
   expect(body?.style).toEqual({ fill: night.surface, stroke: night.formula.blue, lineWidth: 1 });
   // one label for the two marks of one bar, so that neither covers the other
@@ -124,7 +124,7 @@ test("sticks, lines and marks are drawn as the formula says them", () => {
   expect(marks).toMatchObject({ labelLayout: { hideOverlap: true } });
   expect(marks.data[0]).toMatchObject({ value: [3, 11], label: { show: true, position: "bottom", formatter: "波段\n启动" }, itemStyle: { color: night.formula.yellow } });
   const below = formulaSeries(found, bars, night, 2, false) as unknown as Series[];
-  expect(below[0].data).toEqual([[1, 10, 11, 0], [3, 12, 5, 0]]); // a panel has no candles to stand for
+  expect(below[0].data).toEqual([[1, 11, 10, 0], [3, 12, 5, 0]]); // a panel has no candles to stand for
   expect(below[2].data[0]).toMatchObject({ label: { show: false } });
 });
 

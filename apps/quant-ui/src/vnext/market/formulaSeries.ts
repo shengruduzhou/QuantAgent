@@ -55,7 +55,8 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
     const [from, to] = [stick.from[index], stick.to[index]];
     if (at < 0 || from === null || to === null) return [];
     const bar = bars[at];
-    const body = axis === 0 && Math.abs(from - bar.open) < 1e-3 && Math.abs(to - bar.close) < 1e-3;
+    // either way round: a formula may write OPEN, CLOSE or the upper end first
+    const body = axis === 0 && Math.abs(Math.max(from, to) - Math.max(bar.open, bar.close)) < 1e-3 && Math.abs(Math.min(from, to) - Math.min(bar.open, bar.close)) < 1e-3;
     return [[at, from, to, stick.hollow || (body && bar.close > bar.open) ? 1 : 0]];
   });
   const share = (Math.min(Math.max(stick.width, 0.5), 10) / 10) * 0.8; // of the room of one day
@@ -97,7 +98,7 @@ function markSeries(marks: FormulaMark[], found: Placed, palette: VNextChartPale
     xAxisIndex: axis,
     yAxisIndex: axis,
     symbol: "diamond",
-    symbolSize: 7,
+    symbolSize: words ? 7 : 3, // over years of days, larger ones would hide the prices
     z: 4,
     // A word that would cover another is left out: its diamond stays, and the tooltip and the list name it.
     labelLayout: { hideOverlap: true },
