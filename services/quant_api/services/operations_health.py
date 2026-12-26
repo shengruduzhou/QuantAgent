@@ -61,27 +61,33 @@ class DatasetSpec:
     per_exchange: bool = False
     #: What a person has to run, as arguments of the project's Python. None where there is nothing to do by hand.
     command: str | None = None
+    #: The checks of the healthcheck that judge these rows.
+    checks: tuple[str, ...] = ()
+    #: The first day the daily scoring reads of a table that goes back further: it scores the blinded window anew from its
+    #: first session, with the history before it (scripts/score_segments.py).
+    scored_from: str | None = None
 
 
 DATASETS: tuple[DatasetSpec, ...] = (
     DatasetSpec("market_panel", "日行情面板", "打分、下单、成交",
                 (("data/v7/silver/market_panel/market_panel.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 05:00 自动开始，12:00 左右写完（scripts/catchup_supervisor.sh）"),
+                "每个工作日北京时间 05:00 自动开始，12:00 左右写完（scripts/catchup_supervisor.sh）",
+                checks=("panel_freshness", "panel_integrity"), scored_from="2025-03-14"),
     DatasetSpec("forward_scores", "前向打分", "下单",
                 (("paper/fresh_blind/daily/composite_forward.parquet", "trade_date"),), "daily",
-                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py"),
+                "每个工作日北京时间 15:30 自动运行 scripts/fresh_blind_daily.py", checks=("fidelity_certificate",)),
     DatasetSpec("st_evidence", "ST 证据", "可买性、涨跌停幅度",
                 (("data/u0/pit/st_pit_evidence.parquet", "end_date"),), "daily",
-                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True),
+                "每个工作日北京时间 05:00 自动运行 scripts/u0_st_register_refresh.sh", per_exchange=True, checks=("st_register",)),
     DatasetSpec("halt_evidence", "停牌证据", "成交模拟",
                 (("data/u0/pit/suspension_exchange/suspension_manifest.json", "last_read"),
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
                 "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
-                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
+                "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）", checks=("exchange_evidence",)),
     DatasetSpec("eod_snapshot", "全市场收盘快照", "纸面账户有持仓时和基本面组合的纸面名单每天都要用；连续 20 个交易日对账通过后，也作行情中断时的备用来源",
                 ((_SNAPSHOTS, "session"),), "daily",
                 "没有定时任务，收盘后、北京时间 24:00 之前手工运行。漏掉的一天补不回来",
-                command="scripts/u0_eod_snapshot.py capture --allow-network"),
+                command="scripts/u0_eod_snapshot.py capture --allow-network", checks=("eod_snapshot",)),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
                 (("data/u0/pit/corporate_actions_manifest.json", "generated"),
                  ("data/u0/pit_*/corporate_actions_manifest.json", "generated")), "reference",
@@ -340,6 +346,8 @@ class OperationsHealthService:
             "id": spec.id, "label": spec.label, "feeds": spec.feeds, "cadence": spec.cadence,
             "updatedBy": spec.updated_by,
             "command": f"{shell_prefix(self.settings.project_root)} {spec.command}" if spec.command else None,
+            "checks": list(spec.checks),
+            "scoredFrom": spec.scored_from,
             "coveredThrough": covered.isoformat() if covered else None,
             "sessionsBehind": behind,
             "sourcePath": self._relative(source),

@@ -54,11 +54,11 @@ def test_coverage_finds_duplicates_gaps_and_days_the_exchange_was_closed(quant_u
 
     data = coverage(quant_ui_settings, "runtime/import_quarantine/bars.csv").json()["data"]
 
-    assert (data["rows"], data["unreadableRows"], data["symbolCount"]) == (7, 2, 2)
+    assert (data["rows"], data["unreadableRows"], data["symbolCount"], data["lastDaySymbols"]) == (7, 2, 2, 1)
     assert (data["dateStart"], data["dateEnd"]) == ("2026-01-03", "2026-01-07")
     assert data["duplicateKeys"] == 1
-    assert data["missingSessions"] == {"count": 1, "latest": ["2026-01-06"]}
-    assert data["closedDays"] == {"count": 1, "latest": ["2026-01-03"]}
+    assert data["missingSessions"] == {"count": 1, "first": "2026-01-06", "latest": ["2026-01-06"]}
+    assert data["closedDays"] == {"count": 1, "first": "2026-01-03", "latest": ["2026-01-03"]}
     # Two rows on the last day; one and two on the days before it.
     assert (data["lastDayRows"], data["typicalDayRows"]) == (2, 2)
     assert data["calendarIssue"] is None

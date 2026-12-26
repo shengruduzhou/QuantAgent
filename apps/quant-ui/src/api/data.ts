@@ -41,6 +41,8 @@ export type FilePreview = TablePreview | { text: string; truncated: boolean };
 
 interface Days {
   count: number;
+  /** The oldest one; null without any. */
+  first: string | null;
   /** Newest first. */
   latest: string[];
 }
@@ -50,6 +52,8 @@ export interface DataCoverage {
   rows: number;
   unreadableRows: number;
   symbolCount: number;
+  /** How many of them have a row on the last day. */
+  lastDaySymbols: number;
   dateStart: string;
   dateEnd: string;
   lastDayRows: number;

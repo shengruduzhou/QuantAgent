@@ -37,8 +37,8 @@ export function operationsHealth(pipeline: Partial<PipelineHealth> = {}): Operat
       ...pipeline,
     },
     datasets: [
-      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh", command: null, coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
-      { id: "security_master", label: "证券主表", feeds: "股票清单", cadence: "reference", updatedBy: "没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理", command: null, coveredThrough: "2026-07-26", sessionsBehind: 100, sourcePath: "runtime/master.json", status: "stale", detail: "已有 100 个交易日没有刷新" },
+      { id: "market_panel", label: "日行情面板", feeds: "打分", cadence: "daily", updatedBy: "每个工作日北京时间 05:00 自动运行 scripts/catchup_supervisor.sh", command: null, checks: ["panel_freshness", "panel_integrity"], scoredFrom: "2025-03-14", coveredThrough: "2026-12-21", sessionsBehind: 1, sourcePath: "runtime/panel.parquet", status: "current", detail: "还差最近 1 个交易日，属于正常节奏" },
+      { id: "security_master", label: "证券主表", feeds: "股票清单", cadence: "reference", updatedBy: "没有定时任务，由数据部门重建（scripts/u0_security_master.py），不用你处理", command: null, checks: [], scoredFrom: null, coveredThrough: "2026-07-26", sessionsBehind: 100, sourcePath: "runtime/master.json", status: "stale", detail: "已有 100 个交易日没有刷新" },
     ],
     deadlines: [
       { id: "trading_calendar", label: "交易日历最后一天", consequence: "流水线停止。", action: "延长日历。", sourcePath: "runtime/calendar.parquet", status: "urgent", date: "2026-12-31", daysLeft: 9, sessionsLeft: 7 },

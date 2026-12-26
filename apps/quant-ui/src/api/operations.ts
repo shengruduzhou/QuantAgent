@@ -81,6 +81,10 @@ export interface DatasetHealth {
   updatedBy: string;
   /** What a person has to run, ready to paste; null when there is nothing to do by hand. */
   command: string | null;
+  /** The checks of the healthcheck that judge these rows, by their ids. */
+  checks: string[];
+  /** The first day the daily scoring reads of a table that goes back further. */
+  scoredFrom: string | null;
   coveredThrough: string | null;
   sessionsBehind: number | null;
   sourcePath: string | null;

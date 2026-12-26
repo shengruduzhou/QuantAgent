@@ -116,7 +116,7 @@ describe("landing page", () => {
     expect(rows[1]).toHaveTextContent("2026-07-26");
     expect(rows[1]).toHaveTextContent("过期");
     expect(rows[2]).toHaveTextContent("还差最近 1 个交易日，属于正常节奏"); // "current" with a day missing says so
-    expect(rows[2]).toHaveTextContent(/最新$/);
+    expect(rows[2]).toHaveTextContent(/最新1 项检查失败$/); // up to date is not the same as complete
     const deadline = screen.getByRole("region", { name: "硬性截止日" });
     expect(deadline).toHaveTextContent("2026-12-31");
     expect(deadline).toHaveTextContent(/ 还剩 7 个交易日/); // the state before it is a word of its own

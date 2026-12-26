@@ -24,7 +24,8 @@ from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, session
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
-from services.quant_api.services.operations_health import _CHECKS, _FINDINGS, OperationsHealthService
+from scripts import score_segments
+from services.quant_api.services.operations_health import _CHECKS, _FINDINGS, DATASETS, OperationsHealthService
 from tests.data.test_fresh_health_record import _record_of_a_good_run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -605,6 +606,19 @@ def test_only_what_a_person_can_do_by_hand_comes_with_a_command_that_runs_as_it_
     folder, program = commands["eod_snapshot"].split(" && ")
     assert folder == f"cd {service.settings.project_root}" and program.endswith("scripts/u0_eod_snapshot.py capture --allow-network")
     assert (Path(__file__).parents[2] / "scripts/u0_eod_snapshot.py").is_file()
+
+
+def test_a_dataset_names_the_checks_that_judge_it_and_from_when_it_is_scored(service: OperationsHealthService) -> None:
+    """A tester read "up to date" on the card of a table whose completeness check had failed."""
+    rows = {row["id"]: row for row in service.view(NOW)["datasets"]}
+    judged = [check for row in rows.values() for check in row["checks"]]
+    assert set(judged) == {"panel_freshness", "panel_integrity", "fidelity_certificate", "exchange_evidence", "eod_snapshot", "st_register"}
+    assert set(judged) <= set(_CHECKS) and len(judged) == len(set(judged))
+    assert rows["market_panel"]["checks"] == ["panel_freshness", "panel_integrity"]
+    # The date stands on the page beside the days the table lacks: it has to be what the scoring reads.
+    first_read = (score_segments.FIRST - score_segments.HISTORY).date().isoformat()
+    assert {spec.id: spec.scored_from for spec in DATASETS if spec.scored_from} == {"market_panel": first_read}
+    assert rows["market_panel"]["scoredFrom"] == first_read
 
 
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:

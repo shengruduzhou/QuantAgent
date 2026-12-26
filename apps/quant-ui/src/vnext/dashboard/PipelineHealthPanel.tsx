@@ -3,21 +3,17 @@ import { Link } from "react-router-dom";
 import { useSchedule } from "../../api/dashboard";
 import { useRegister } from "../../api/register";
 import { usePaperAccount } from "../../hooks/usePaperAccount";
-import type { HealthFinding, PipelineHealth } from "../../api/operations";
+import type { PipelineHealth } from "../../api/operations";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { gap, t, tx } from "../../i18n";
 import { chinaTime, chinaToday } from "../../utils/format";
+import { Findings, Todo, sinceLine } from "../operations/Finding";
 import { PIPELINE, STAGE } from "../operations/labels";
 import { StateIcon } from "../operations/StateIcon";
 import { evidenceDue, evidenceLine } from "../paper/accountState";
 import { Path } from "../workbench/parts";
 import { moduleForVNextPath } from "../workspace/modules";
 import { answerBy } from "./OwnerPanels";
-
-/** "Since when, how many trading days": the sentence nobody could read before. */
-function sinceLine({ since, sessions }: { since: string; sessions: number | null }): string {
-  return sessions === null ? t("从 {0} 起有记录", since) : t("从 {0} 起有记录，共 {1} 个交易日", since, sessions);
-}
 
 function runLine({ outage, latestRun }: PipelineHealth): string {
   if (!latestRun) return t("没有任何运行记录。");
@@ -36,12 +32,6 @@ function NextRuns(): JSX.Element | null {
   const runs = (jobs ?? []).filter((job) => names[job.id]).sort((a, b) => a.nextRunAt.localeCompare(b.nextRunAt))
     .map((job) => `${job.nextRunAt.startsWith(chinaToday()) ? t("今天") : job.nextRunAt.slice(5, 10)} ${job.nextRunAt.slice(11, 16)} ${names[job.id]}`);
   return runs.length ? <small>{t("接下来自动运行：{0}（北京时间）。", runs.join(t("，")))}</small> : null;
-}
-
-/** "需要处理：…", with the part that matters at first sight in bold. */
-function Todo({ text }: { text: string | null }): JSX.Element | null {
-  const [, short, more] = /^(.*?[：:。.])(.*)$/.exec(text ?? "") ?? [null, text, ""];
-  return short ? <p><strong>{short}</strong>{more}</p> : null;
 }
 
 /** What a trading evening asks of the reader while stocks are held: a session missed cannot be made up. */
@@ -63,17 +53,6 @@ function OwnersPart({ show }: { show: (panel: string) => void }): JSX.Element | 
         : t("等你决定的有 {0} 件，最早一件最迟 {1} 答复。", open.length, first)}{gap}
       <Link className="ops-link" to="/#decisions" onClick={() => show("decisions")}>{t("看要决定什么")}</Link>
     </p>
-  );
-}
-
-function Finding({ finding }: { finding: HealthFinding }): JSX.Element {
-  const tone = finding.state === "failed" ? "danger" : "warning";
-  return (
-    <li>
-      <h4><span className="ops-state" data-tone={tone}><StateIcon tone={tone} />{finding.label}</span> <small>{sinceLine(finding)}</small></h4>
-      <ul>{finding.details.map((detail) => <li key={detail.text} title={detail.raw}>{detail.text}</li>)}</ul>
-      <Todo text={finding.todo} />
-    </li>
   );
 }
 
@@ -140,7 +119,7 @@ export function PipelineHealthPanel({ view, show }: { view: OperationsHealthView
             <div className="ops-findings">
               <h3>{tx("健康检查{0}", <small>{checkedAt ? t("{0}，共 {1} 项检查", checkedAt, check.checks) : t("没有时间记录")}</small>)}</h3>
               {check.status === "unknown" ? <p>{t("{0}。没有这份记录，运行完成也不算正常。", check.reason)}</p>
-                : check.findings.length ? <ul>{check.findings.map((finding) => <Finding key={finding.id} finding={finding} />)}</ul>
+                : check.findings.length ? <Findings findings={check.findings} />
                   : <p>{t("没有发现运行之外的问题。")}</p>}
               {check.status === "unknown" ? null : (
                 <>
