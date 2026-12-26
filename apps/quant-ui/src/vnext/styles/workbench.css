@@ -201,6 +201,7 @@
   .vnext-shell .verdict-strip { grid-template-columns: minmax(0, 1fr); }
   .iw-header { flex-direction: column; gap: 8px; }
   .iw-metric-strip { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+  .iw-metric[data-lead], .iw-metric[data-lead] ~ .iw-metric:last-child:nth-child(even) { grid-column: 1 / -1; } /* no empty place at the end */
   .iw-metric > strong { font-size: var(--vnx-text-lead); }
 }
 

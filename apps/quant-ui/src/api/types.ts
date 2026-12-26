@@ -423,6 +423,8 @@ export interface Preregistration {
   criteria: Array<{ id: string; label: string; passed: boolean | null; measured: string | null }>;
   /** Percentage points per year over the control, with the 95% interval; null where the verdict has no such rule. */
   excess: { point: number; low: number; high: number } | null;
+  /** How the registration measures that excess; null where it is the difference of the two annualised returns. */
+  measure: string | null;
   sourcePath: string;
 }
 

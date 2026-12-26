@@ -19,7 +19,7 @@ import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding, unfinishe
 import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
 import { Fact, Path } from "../vnext/workbench/parts";
-import { t, tx } from "../i18n";
+import { gap, t, tx } from "../i18n";
 
 /** What the engine recorded as cost; a run without a record is not a free run. */
 const COST_BASIS: Record<string, string> = {
@@ -42,11 +42,24 @@ function controlOf(run: BacktestSummary, runs: BacktestSummary[]): BacktestSumma
   return run.isReference || !folder ? undefined : runs.find((other) => other.isReference && other.path.startsWith(folder));
 }
 
+/** What a reader gets who subtracts the two annualised returns, where the registered measure is another one: they are compounded, it is not. */
+function plainDifference(run: BacktestSummary, control: BacktestSummary | undefined): string | null {
+  const point = run.preregistration?.excess?.point;
+  if (point === undefined || run.annualReturn === null || !control || control.annualReturn === null) return null;
+  const plain = (run.annualReturn - control.annualReturn) * 100;
+  return Math.abs(plain - point) < 0.01 ? null : signed(plain);
+}
+
+const registeredMeasure = (plain: string): string => t("登记的算法；年化相减是 {0}", plain);
+
 const columnsFor = (runs: BacktestSummary[]): Array<Column<BacktestSummary>> => [
   { header: t("区间"), short: true, minor: true, cell: period },
   { header: t("年化"), numeric: true, cell: (run) => formatPercent(run.annualReturn) },
   { header: t("对照年化"), numeric: true, cell: (run) => { const control = controlOf(run, runs); return control ? formatPercent(control.annualReturn) : run.isReference ? "—" : t("没有对照"); } },
-  { header: t("比对照每年多（百分点）"), numeric: true, cell: (run) => (run.preregistration?.excess ? signed(run.preregistration.excess.point) : "—") },
+  { header: t("比对照每年多（百分点）"), numeric: true, cell: (run) => {
+    const plain = plainDifference(run, controlOf(run, runs));
+    return run.preregistration?.excess ? <>{signed(run.preregistration.excess.point)}{plain ? <small>{registeredMeasure(plain)}</small> : null}</> : "—";
+  } },
   { header: t("最大回撤"), numeric: true, cell: drawdown },
   { header: "Sharpe", numeric: true, cell: (run) => formatNumber(run.sharpe) },
 ];
@@ -128,14 +141,16 @@ function BacktestDetail({ run, control }: { run: BacktestSummary; control?: Back
     return equity.data?.data?.map((point) => ({ ...point, benchmarkNav: nav.get(point.datetime) ?? null }));
   }, [control, equity.data, own.data]);
   const withdrawn = run.standing === "withdrawn";
-  const excess = run.preregistration?.excess;
+  const { excess, measure } = run.preregistration ?? {};
+  const plain = plainDifference(run, control);
+  const against = control ? t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) : undefined;
   const orders = run.tradeCount === null ? "" : t("{0} 笔交易", formatNumber(run.tradeCount, 0));
   return (
     <>
       <Verdict run={run} />
       <div data-withdrawn={withdrawn}>
         <WorkbenchMetricStrip metrics={[
-          excess ? { label: t("比等权对照每年多（百分点）"), value: signed(excess.point), detail: control ? t("对照 {0}，裁决以它为准", formatPercent(control.annualReturn)) : undefined, lead: true }
+          excess ? { label: t("比等权对照每年多（百分点）"), value: signed(excess.point), detail: plain ? `${t("{0}。", against)}${gap}${measure ? t("这是登记的算法（{0}）；两个年化收益是复利，直接相减是 {1}。", measure, plain) : t("{0}。", registeredMeasure(plain))}` : against, lead: true }
             : { label: t("参考基准年化"), value: formatPercent(run.benchmark?.annualizedReturn), detail: benchmarkName(run) },
           { label: t("年化收益"), value: formatPercent(run.annualReturn), detail: t("总收益 {0}", formatPercent(run.totalReturn)) },
           { label: t("最大回撤"), value: drawdown(run), detail: run.calmar === null ? undefined : `Calmar ${formatNumber(run.calmar)}` },

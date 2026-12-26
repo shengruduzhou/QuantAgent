@@ -15,7 +15,7 @@ const old = backtest("old", { name: "v8.9 融合", standing: "withdrawn", standi
 const control = backtest("control", { name: "cycle32_e1/run1/r0", title: "可交易股票的等权组合", isReference: true, standing: "control", standingReasons: ["实验的对照组合，不是策略：裁决拿策略跟它比"], annualReturn: 0.1454, path: "runtime/reports/e1/r0/backtest" });
 const strategy = backtest("strategy", {
   name: "cycle32_e1/run1/strategy", title: QUESTION, standing: "failed", standingReasons: ["没有达到预先登记的标准"], annualReturn: 0.168,
-  preregistration: { experiment: "E1", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
+  preregistration: { experiment: "E1", verdict: "FAIL", sourcePath: "runtime/reports/e1/verdict.json", inconclusive: true, measure: null, excess: { point: 2.26, low: -6.9, high: 10.63 }, criteria: [{ id: "excess", label: "超额下限高于 0", passed: false, measured: "+2.26 个百分点，95% 区间 −6.90 到 +10.63" }] },
 });
 const ORDERS = {
   items: [{ id: "o1", datetime: "2020-01-03T00:00:00", symbol: "600519.SH", name: "贵州茅台", action: "BUY", price: 1078.5, quantity: 100, amount: null, cost: null, positionAfter: null, pnl: null, status: "rejected", reason: "insufficient_cash" }],
@@ -81,6 +81,22 @@ test("the verdict is told in the words of the register, which carry its limits",
   expect(verdict).not.toHaveTextContent("达到预先登记的标准。"); // said once, with its limits
   // Its comparison is not the one of the goal, so the goal is not drawn beside it.
   expect(within(verdict).getByRole("figure")).toHaveAccessibleName("比等权组合每年多 +4.52 个百分点，95% 区间 +1.73 到 +7.31");
+});
+
+test("where the registered measure is not the difference of the two annualised returns, the page says so and gives both", async () => {
+  // A tester subtracted 4.09 from 8.91 and got another number than the page.
+  const folder = "runtime/research/FUND";
+  const book = { path: `${folder}/strategy/backtest`, annualReturn: 0.0891, title: "只用财报选股？" };
+  const fund = backtest("fund", { ...strategy, ...book, id: "fund", preregistration: { ...strategy.preregistration!, sourcePath: `${folder}/verdict.json`, measure: "每月对数收益之差的平均，乘以 12", excess: { point: 4.5203, low: 1.7258, high: 7.3053 } } });
+  const against = { ...control, id: "fund-control", title: "同一批股票等权", path: `${folder}/benchmark/backtest`, annualReturn: 0.0409 };
+  open([fund, against, strategy, control], "?run=fund");
+  const table = await list();
+  expect(within(table).getByRole("row", { name: /^只用财报选股/ })).toHaveTextContent("8.91%4.09%+4.52登记的算法；年化相减是 +4.82");
+  expect(within(table).getByRole("row", { name: /^每周选 50 只股票/ })).toHaveTextContent(/16\.80%14\.54%\+2\.26−/); // this one subtracts, and nothing has to be said
+  const figures = screen.getByRole("region", { name: "决策指标" });
+  expect(figures).toHaveTextContent("+4.52对照 4.09%，裁决以它为准。这是登记的算法（每月对数收益之差的平均，乘以 12）；两个年化收益是复利，直接相减是 +4.82。");
+  fireEvent.click(within(table).getByRole("button", { name: QUESTION }));
+  await waitFor(() => expect(screen.getByRole("region", { name: "决策指标" })).toHaveTextContent("+2.26对照 14.54%，裁决以它为准年化收益"));
 });
 
 test("an advantage without every condition is neither a pass nor a failure", async () => {
