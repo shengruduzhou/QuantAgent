@@ -41,7 +41,7 @@ REASONS: dict[str, str] = {
     "volume_cap": "超过当天成交量的 10%，只成交了一部分，其余作废",
     "no_liquidity": "那天几乎没有成交量",
     "limit_outside_band": "限价超出当天的涨跌停范围",
-    "limit_outside_this_band": "限价超出当天的涨跌停范围：按最近的收盘价算是 {0} 至 {1} 元",
+    "limit_outside_this_band": "限价超出当天的涨跌停范围：按 {2} 的收盘价算是 {0} 至 {1} 元",
     "not_settled": "可卖的股数不够：没有持有这么多，或者是当天才买的",
     "not_bought_yet": "现在只持有 {0} 股，等 {1} 的买入（{2} 股）入账后才够卖",
     "new_shares_first": "现在只持有 {0} 股，等公告的新股入账后才够卖",

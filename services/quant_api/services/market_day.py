@@ -149,13 +149,6 @@ class MarketDayService:
         return chart and {**chart, "name": self.securities.name(symbol) or chart.get("name"), "industry": self._industry_of(symbol, newest),
                           "industryAsOf": (newest and newest.industries or {}).get("asOf")}
 
-    def later_close(self, symbol: str, day: str) -> dict[str, Any] | None:
-        """The close of a stock in the newest closing snapshot, when that is of a session after ``day``; None too when it did not trade."""
-        newest = self._newest()
-        if not newest or not newest.snapshot or newest.figures["date"] <= day or symbol not in newest.rows.index:
-            return None
-        return {"close": float(newest.rows.loc[symbol, "close"]), "date": newest.figures["date"]}
-
     def not_found(self, symbol: str) -> str | None:
         """Where a code was looked for in vain; None when the security list or the newest closing snapshot has it, or without a list."""
         listed, newest = self.securities.listings(), self._newest()

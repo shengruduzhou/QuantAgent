@@ -204,7 +204,7 @@ describe("the account", () => {
 describe("an order", () => {
   const PREVIEW: PaperPreview = {
     symbol: "600519.SH", name: "贵州茅台", side: "BUY", quantity: 100, limitPrice: null, session: "2026-10-09", sendable: true, refusals: [], industry: "食品饮料",
-    last: { close: 1_530, date: "2026-09-30" }, newer: null, announced: null, held: 0, sellable: 0,
+    last: { close: 1_530, date: "2026-09-30", snapshot: false }, announced: null, held: 0, sellable: 0,
     most: null,
     estimate: { price: 1_531.224, notional: 153_122.4, quantity: 100, cash: -153_200, cashAfter: 246_800, others: 0, cashAfterAll: 246_800, costs: { slippage: 122.4, commission: 38.28, stampDuty: 0, transferFee: 1.53, impact: 5, dividendTax: 0 } },
   };
@@ -234,7 +234,7 @@ describe("an order", () => {
     expect(within(form()).getByRole("button", { name: "提交买入委托" })).toBeDisabled();
     await fill();
     await waitFor(() => expect(form()).toHaveTextContent("另付的费用44.81 元从现金里扣：佣金 38.28、过户费 1.53、冲击成本 5.00"));
-    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，整笔合计 122.40 元，不再另扣", "最近的收盘价（日行情）1,530.00 元2026-09-30，估计和检查都按它", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
+    for (const text of ["委托日期2026-10-09", "估计成交价1,531.224 元已含滑点，整笔合计 122.40 元，不再另扣", "最近的收盘价1,530.00 元2026-09-30 的日行情，估计和检查都按它", "估计成交金额153,122.40 元", "成交后的现金246,800.00 元"]) expect(form()).toHaveTextContent(text);
     fireEvent.click(within(form()).getByRole("button", { name: "提交买入委托" }));
     await waitFor(() => expect(form()).toHaveTextContent("已提交：买入 100 股 贵州茅台（600519.SH），委托日期 2026-10-09。"));
     expect(document.activeElement).toHaveTextContent("已提交：买入 100 股 贵州茅台");
@@ -244,15 +244,13 @@ describe("an order", () => {
     expect(within(form()).getByLabelText("股数")).toHaveValue("");
   });
 
-  test("a newer price than the one it is estimated by stands beside it, with its day", async () => {
-    open(paperAccount(), NEVER_RUN, [], PREVIEW);
+  test("the close it is estimated by stands with its day and its source, and every sentence means that day", async () => {
+    open(paperAccount(), NEVER_RUN, [], {
+      ...PREVIEW, quantity: 5_000, last: { close: 1_538.5, date: "2026-10-08", snapshot: true }, announced: { cash: 0.25, newShares: 0.4 }, refusals: [{ code: "cash_available", text: "现金不够" }] });
     await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("最近的收盘价（日行情）"));
-    expect(form()).not.toHaveTextContent("最新价");
-    cleanup();
-    open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, newer: { close: 1_538.5, date: "2026-10-08" } });
-    await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("最近的收盘价（日行情）1,530.00 元2026-09-30，估计和检查都按它最新价（收盘快照）1,538.50 元2026-10-08，还不能用来计价，只供参考估计成交价1,531.224 元"));
+    await waitFor(() => expect(form()).toHaveTextContent("最近的收盘价1,538.50 元2026-10-08 的收盘快照，估计和检查都按它"));
+    for (const text of ["按 2026-10-08 的成交量，只能成交 100 股", "这里的估计和检查仍按 2026-10-08 的收盘价。", "按 2026-10-08 的收盘价估计，这笔委托会被拒绝：现金不够。",
+      "估计用最近的收盘价：日行情还没有那一天时，取当晚的收盘快照。成交、估值和委托当天的检查只按日行情。"]) expect(form()).toHaveTextContent(text);
   });
 
   test("sent again after a lost answer it is the same order; changed, it is another", async () => {
@@ -282,7 +280,7 @@ describe("an order", () => {
     cleanup();
     open(paperAccount(), NEVER_RUN, [], { ...PREVIEW, refusals: [{ code: "cash_available", text: "现金不够" }], most: 300 });
     await fill();
-    await waitFor(() => expect(form()).toHaveTextContent("成交后的现金246,800.00 元按最近的收盘价，这笔委托会被拒绝：现金不够。最多能买 300 股。仍然提交（预计会被拒绝）")); // the figures before the verdict, the verdict before the button
+    await waitFor(() => expect(form()).toHaveTextContent("成交后的现金246,800.00 元按 2026-09-30 的收盘价估计，这笔委托会被拒绝：现金不够。最多能买 300 股。仍然提交（预计会被拒绝）")); // the figures before the verdict, the verdict before the button
     expect(within(form()).queryByRole("button", { name: "提交买入委托" })).toBeNull();
     const anyway = within(form()).getByRole("button", { name: "仍然提交（预计会被拒绝）" });
     expect(anyway).toBeEnabled();

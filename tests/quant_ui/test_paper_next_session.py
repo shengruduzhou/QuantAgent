@@ -87,12 +87,12 @@ class World:
         pd.DataFrame({"symbol": [A, B, C, NEW], "retry_class": "TRANSIENT" if failed else "OK", "recorded_at": said}).to_csv(
             where / "corporate_actions_ledger.csv", index=False)
 
-    def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0) -> None:
+    def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0, volume: float = 1e6, warned: bool = False) -> None:
         folder = self.root / SNAPSHOTS / day
         folder.mkdir(parents=True)
         known = pd.DataFrame({"symbol": list(previous), "prev_close": list(previous.values())})
-        known.assign(open=close, high=close, low=close, close=close, volume=1e6, amount=1e8).to_parquet(folder / "daily_bars.parquet")
-        known.assign(limit_up=close * 2, limit_down=1.0, risk_warning=False, security_name="甲").to_parquet(folder / "security_evidence.parquet")
+        known.assign(open=close, high=close, low=close, close=close, volume=volume, amount=1e8).to_parquet(folder / "daily_bars.parquet")
+        known.assign(limit_up=close * 2, limit_down=1.0, risk_warning=warned, security_name="甲").to_parquet(folder / "security_evidence.parquet")
         files = {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in folder.glob("*.parquet")}
         (folder / "manifest.json").write_text(json.dumps({"files": files}))
 
@@ -1024,7 +1024,7 @@ def test_the_costs_count_when_the_estimate_looks_at_the_cash(world):
 @pytest.mark.parametrize(("quantity", "limit", "texts"), [
     (100_000, None, ["超过单笔金额上限：这笔 1,000,800 元，上限 200,000 元", "现金不够：这笔要 1,001,2", "超过一只股票占净值的上限：成交后占 100.08%，上限 10%", "超过一个行业占净值的上限：成交后占 100.08%，上限 30%"]),
     (10_000, None, ["超过一只股票占净值的上限：成交后占 10.01%，上限 10%"]),  # 10.008%, and never "10%, the limit is 10%"
-    (10_000, 10.9, ["超过一只股票占净值的上限：成交后占 10.9%，上限 10%"]), (100, 12.0, ["限价超出当天的涨跌停范围：按最近的收盘价算是 9.00 至 11.00 元"])])
+    (10_000, 10.9, ["超过一只股票占净值的上限：成交后占 10.9%，上限 10%"]), (100, 12.0, [f"限价超出当天的涨跌停范围：按 {FRI} 的收盘价算是 9.00 至 11.00 元"])])
 def test_a_refusal_says_by_how_much_and_what_would_pass(world, service, quantity, limit, texts):
     seen = service.preview(A, "BUY", quantity, limit)
     said = seen["refusals"][0]["text"].split("；")
@@ -1209,7 +1209,7 @@ def client(world):
 def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world):
     ask = {"symbol": A, "side": "BUY", "quantity": 1_000}
     seen = client.get("/api/paper/orders/preview", params=ask).json()["data"]
-    assert (seen["session"], seen["last"], seen["industry"], seen["refusals"]) == (MON, {"close": 10.0, "date": FRI}, "银行", [])
+    assert (seen["session"], seen["last"], seen["industry"], seen["refusals"]) == (MON, {"close": 10.0, "date": FRI, "snapshot": False}, "银行", [])
     sent = client.post("/api/paper/orders", json={key: value for key, value in order("k").items() if key != "tradeDate"})
     assert sent.status_code == 200, sent.text
     world.day(MON, {A: 10.0})
@@ -1221,18 +1221,53 @@ def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world)
     assert client.get("/api/paper/account").json()["data"]["cash"] == pytest.approx(seen["estimate"]["cashAfter"])
 
 
-def test_the_estimate_names_a_newer_price_and_does_not_use_it(client, world):
-    """The stock's page led with 1,531.49 of Friday's snapshot, the preview with 1,526.75 of Thursday's daily prices, both as the last close."""
+def test_an_order_is_estimated_by_the_newest_close_and_filled_by_the_daily_prices(client, world):
+    """From the evening to the next noon the daily prices lack the day that ended, and estimate and price limits were a day old:
+    1,526.75 of Thursday beside 1,531.49 of Friday on the stock's own page."""
+    ask = lambda **more: client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000} | more).json()["data"]
     world.clock = f"{MON} 20:00"
-    ask = lambda: client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000}).json()["data"]
-    before = ask()
-    assert (before["session"], before["last"], before["newer"]) == (TUE, {"close": 10.0, "date": FRI}, None)
+    world.snapshot(THU, {A: 10.0})  # older than the last bar, and of the same day: the daily prices go first
+    world.snapshot(FRI, {A: 10.0})
+    assert (ask()["session"], ask()["last"]) == (TUE, {"close": 10.0, "date": FRI, "snapshot": False})
     world.snapshot(MON, {A: 10.0}, close=10.4)
-    seen = ask()
-    assert seen["newer"] == {"close": 10.4, "date": MON}
-    assert {key: value for key, value in seen.items() if key != "newer"} == {key: value for key, value in before.items() if key != "newer"}
-    world.day(MON, {A: 10.4})  # noon of the next working day: the daily prices have it as well
-    assert (ask()["last"], ask()["newer"]) == ({"close": 10.4, "date": MON}, None)
+    seen = ask(limitPrice=11.3)  # by Friday's close no limit above 11 is allowed
+    assert (seen["last"], seen["refusals"], seen["estimate"]["price"]) == ({"close": 10.4, "date": MON, "snapshot": True}, [], pytest.approx(10.4 * 1.0008))
+    assert ask(limitPrice=9.2)["refusals"][0] == {"code": "limit_outside_band", "text": f"限价超出当天的涨跌停范围：按 {MON} 的收盘价算是 9.36 至 11.44 元"}
+
+    sent = client.post("/api/paper/orders", json={key: value for key, value in order("k", limit=11.3).items() if key != "tradeDate"})
+    assert sent.status_code == 200, sent.text
+    world.clock = f"{TUE} 20:00"
+    world.snapshot(TUE, {A: 10.4}, close=12.0)  # the close of the order's own session: over 11.3, and nothing of that order hears of it
+    waits = client.get("/api/paper/submissions").json()["data"][0]
+    assert (waits["state"], waits["expected"]) == ("waiting", [])
+    assert ask()["last"] == {"close": 12.0, "date": TUE, "snapshot": True}  # the next order's session is Wednesday
+    world.day(MON, {A: 10.4})
+    world.day(TUE, {A: 10.6})
+    client.post("/api/paper/orders/drain")
+    done = client.get("/api/paper/submissions").json()["data"][0]
+    assert (done["state"], done["fill"]["price"]) == ("filled", pytest.approx(10.6 * 1.0008))
+
+
+@pytest.mark.parametrize("spoilt", ["halted", "without a trade", "damaged", "not published"])
+def test_a_snapshot_that_says_nothing_of_a_stock_leaves_the_estimate_at_its_last_bar(world, service, spoilt):
+    world.clock = f"{MON} 20:00"
+    world.snapshot(MON, {B if spoilt == "halted" else A: 10.0}, close=10.4, volume=0.0 if spoilt == "without a trade" else 1e6)
+    if spoilt == "damaged":
+        (world.root / SNAPSHOTS / MON / "daily_bars.parquet").write_bytes(b"not the table of the manifest")
+    if spoilt == "not published":
+        (world.root / SNAPSHOTS / MON / "manifest.json").unlink()
+    assert service.preview(A, "BUY", 100)["last"] == {"close": 10.0, "date": FRI, "snapshot": False}
+
+
+def test_the_newest_close_brings_its_volume_and_st_state_and_values_no_holding(world):
+    with _holding(world) as service:
+        world.clock = f"{TUE} 20:00"
+        before = service.account()
+        world.snapshot(TUE, {A: 10.0}, close=12.0, volume=5_000.0, warned=True)
+        after = service.account()
+        assert (after["nav"], after["holdings"][0]["price"]) == (before["nav"], 10.0) and before["nav"] < CASH
+        assert service.preview(A, "SELL", 1_000)["estimate"]["quantity"] == 500  # a tenth of what traded on Tuesday
+        assert service.preview(A, "BUY", 100)["refusals"][0]["code"] == "st_buy"
 
 
 def test_a_waiting_order_names_the_day_of_its_result_until_it_is_worked_off(world, service):

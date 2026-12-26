@@ -201,10 +201,8 @@ export interface PaperPreview {
   sendable: boolean;
   /** What would keep the order from filling at that price. */
   refusals: PaperReason[];
-  /** The daily prices, by which everything here is estimated and checked. */
-  last: { close: number; date: string } | null;
-  /** The closing snapshot of a later day, which the stock's page leads with; shown and not used. */
-  newer: { close: number; date: string } | null;
+  /** What everything here is estimated and checked by: the daily prices, or the closing ``snapshot`` of a day they do not have yet. */
+  last: { close: number; date: string; snapshot: boolean } | null;
   /** Per share, for an ex-date on that session; the estimate does not count it. */
   announced: { cash: number; newShares: number } | null;
   /** ``others`` waiting orders would fill up to that session as well; the cash after all of them. */

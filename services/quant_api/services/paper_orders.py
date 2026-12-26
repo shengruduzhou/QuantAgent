@@ -745,13 +745,13 @@ class PaperOrderService:
         return shares, bought
 
     def _judge(self, request: PaperOrderRequest, session: str) -> tuple[bool, list[dict[str, str]], Any, Any]:
-        """Whether an order can be entered, what would keep it from filling as things stand, and the last bar with the
+        """Whether an order can be entered, what would keep it from filling as things stand, and the last close with the
         fill it would give without its limit. Other waiting orders do not count."""
         if never := self._never_possible(request, session):
             return False, [never], None, None
         try:
             bar = self.market.as_if(request.symbol, session)
-        except InvalidMarketSnapshot:  # the last bar cannot price anything
+        except InvalidMarketSnapshot:  # the last row cannot price anything
             return True, [reason_of(MARKET_DATA_INVALID)], None, None
         if bar is None:
             return True, [], None, None
@@ -776,7 +776,7 @@ class PaperOrderService:
         held = self._held().get(request.symbol, 0.0)
         if why["code"] == "limit_outside_band":
             band = bar.limits()
-            better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}")
+            better = reason("limit_outside_this_band", f"{band.limit_down:,.2f}", f"{band.limit_up:,.2f}", self.market.last_known(request.symbol, session)[1])
         elif why["code"] == "not_settled" and request.quantity > held:  # it can be there by then, or it would not be entered
             awaited = self._most_to_sell(request.symbol, session)[1]
             bought = sum(awaited.values())
@@ -825,8 +825,8 @@ class PaperOrderService:
                 "held": self.broker.portfolio.position(symbol).total, "sellable": self.broker.portfolio.position(symbol).sellable}
             if bar is None:
                 return answer
-            last, day = self.market.close_before(symbol, session)
-            answer |= {"last": {"close": last, "date": day}, "industry": self.broker.industry_map.get(symbol)}
+            _, day, snapshot = self.market.last_known(symbol, session)
+            answer |= {"last": {"close": bar.last_price, "date": day, "snapshot": snapshot}, "industry": self.broker.industry_map.get(symbol)}
             # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
             if announced := self.market.announced(symbol, session)[0]:
                 answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
