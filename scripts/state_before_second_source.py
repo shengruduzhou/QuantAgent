@@ -53,7 +53,7 @@ EVIDENCE = ["is_st_provenance", "st_evidence_sha256"]          # these change wi
 #: the ``source`` of the bars that the repair adds: its mark in the panel
 ADDED = "u0_certified_r29:tickflow"
 START = pd.Timestamp("2026-05-19")
-#: other rows in a batch move a score of the network by at most 6e-8 (trial of 2026-12-26)
+#: other rows in a batch move a score of the network by at most 1.5e-7 (trials of 2026-12-26)
 SAME_SCORE = 1e-6
 READ_FROM = segments.FIRST - segments.HISTORY - pd.Timedelta(days=5)
 

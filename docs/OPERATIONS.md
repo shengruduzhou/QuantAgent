@@ -212,7 +212,7 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
   2. 把 `configs/second_source_apply.json` 的 `enabled` 改为 `false`（或删去该文件）并提交：否则 `--apply` 不经新的决定就能再写一次。
   3. 留下重算的标记：`$PY -c "import sys; sys.path.insert(0, 'scripts'); import fresh_blind_daily as d; d.ask_for_rescore()"`，再按同一段的命令把备份放回 `market_panel.parquet`。
   4. 把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）。
-  5. 再运行上面第 3、5、6 步。面板与当时相同、`$K` 又是按段的分数时，应相同（网络的分批误差至多 6e-8）。
+  5. 再运行上面第 3、5、6 步。面板与当时相同、`$K` 又是按段的分数时，应相同（网络的分批误差已见最大 1.5e-7）。
   备份之后若已补进新的交易日，它们随备份一起消失：第 3 步会用较短的窗口替换现用分数，这些日子要等 06:00 链重新抓取、再整窗重打分之后才回来。到那时为止不得出 S4 证书，也不得首读。
 - **再次应用**（撤回之后，且项目所有者有新的决定）：第 1 步会停在 `mkdir $K`。先把旧的 `$K` 改名为 `second_source_scores_before_<当时的日期>`（不删，也不覆盖），再从第 1 步开始。
   旧面板的备份按 sha256 命名，内容相同就沿用，不同就另有一份。
