@@ -354,19 +354,13 @@ def test_a_rehearsal_lists_random_numbers_only(bench) -> None:
         runner.Study(SimpleNamespace(rehearsal=1, ledger=bench.path, **given)).scores((6, 1))
 
 
-def test_what_an_earlier_try_said_about_the_lists_does_not_end_the_round(bench, monkeypatch) -> None:
-    said, bench.fails = bench.sealed / "no_list.json", "year_2021"
-    runner.keep_json(said, {"book": "main_0", "why": "an earlier try"})
-    with pytest.raises(SystemExit) as stop:
-        bench("run")
-    assert stop.value.code == 4 and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["rules", "start"]
-
-    def broken(store):
-        raise KeyError("beta")
-
-    monkeypatch.setattr(runner.books, "betas", broken)
-    with pytest.raises(KeyError):
-        runner.Study.make_lists(SimpleNamespace(kept=bench.sealed, store=None))
+def test_what_an_earlier_try_said_about_the_lists_does_not_end_the_round(bench) -> None:
+    said = bench.sealed / "no_list.json"
+    for bench.fails in ("year_2021", "lists"):                   # another step fails, or this one before it has looked for a list
+        runner.keep_json(said, {"book": "main_0", "why": "an earlier try"})
+        with pytest.raises(SystemExit) as stop:
+            bench("run")
+        assert stop.value.code == 4 and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["rules", "start"]
     assert not said.exists()
 
 

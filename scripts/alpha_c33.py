@@ -252,6 +252,8 @@ class Study:
             if read_json(done)["basis"] == self.basis(step):
                 return
             self.set_aside(step, done)           # made before a correction: once more, and the old result stays
+        if step == "lists":                      # what an earlier try found does not count for this one
+            (self.kept / "no_list.json").unlink(missing_ok=True)
         began, number = time.time(), len(list((self.out / "logs").glob(f"{step}_*"))) + 1
         if code := guard.sealed(self.command("step", step), self.out / f"logs/{step}_{number}"):
             if step == "lists" and (why := self.kept / "no_list.json").exists():
@@ -308,7 +310,6 @@ class Study:
         return whole if self.real else {model: books.random_scores(shape, self.rehearsal + n) for n, model in enumerate(MODELS)}
 
     def make_lists(self) -> None:
-        (self.kept / "no_list.json").unlink(missing_ok=True)                    # what an earlier try found does not count for this one
         beta, first = books.betas(self.store), self.store.windows[steps.TEST_YEARS[0]].test[0]
         whole = self.scores(beta.shape)
         wanted, shapes = sorted({(who, phase) for who, phase, _ in BOOKS.values()}), {}

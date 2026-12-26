@@ -56,7 +56,8 @@ def test_a_group_is_not_filled_with_stocks_that_have_no_score():
 
 
 @pytest.mark.parametrize(("status", "message", "error"), [
-    (1, "Time limit reached. (HiGHS Status 13: primal_status is Infeasible)", RuntimeError), (4, "(HiGHS Status 4: Solve error)", RuntimeError),
+    (1, "Time limit reached. (HiGHS Status 13: model_status is Time limit reached; primal_status is Infeasible)", RuntimeError),
+    (4, "(HiGHS Status 4: model_status is Solve error; primal_status is Infeasible)", RuntimeError),
     (2, "(HiGHS Status 2: Model error)", RuntimeError), (2, "The problem is infeasible. (HiGHS Status 8: Infeasible)", NoList),
     (4, "The problem is unbounded or infeasible. (HiGHS Status 9: Primal infeasible or unbounded)", NoList)])
 def test_a_solver_without_an_answer_is_not_a_missing_list(monkeypatch, status, message, error):

@@ -47,7 +47,9 @@ def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarr
     high.append(names * beta_range[1])
     found = milp(-(percentile + bonus * held), integrality=np.ones(len(score)), bounds=Bounds(0, usable.astype(float)),
                  constraints=LinearConstraint(csr_array(np.stack(rows)), low, high), options={"time_limit": SECONDS, "mip_rel_gap": 0.0})
-    if found.status in (2, 4) and "infeasible" in found.message.lower():       # 4 says "unbounded or infeasible": nothing here is unbounded
+    # the start of the message, not the status (a model error is 2 as well) nor what follows ("primal_status is Infeasible" after any stop);
+    # nothing here is unbounded
+    if found.message.startswith(("The problem is infeasible.", "The problem is unbounded or infeasible.")):
         raise NoList(f"no list of {names} stocks within the limits: {found.message}")
     if found.status != 0:
         raise RuntimeError(f"no answer about the lists of {names} stocks: {found.message}")
