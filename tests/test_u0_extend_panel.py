@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -1159,3 +1160,5 @@ def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
     assert {name for name, text in code.items() if "forward_holdout_execution" in text} == {module}
     assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value}
     assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, "scripts/u0_extend_panel.py"}
+    # Its functions compute a value without asking for the owner's yes, which only its command does: nobody may import them.
+    assert not [name for name, text in code.items() if name != value and re.search(r"import\s.*\bfund_(forward_value|value_book)\b|from\s+\S*\bfund_(forward_value|value_book)\s", text)]
