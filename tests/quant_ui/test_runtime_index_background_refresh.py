@@ -104,6 +104,36 @@ def test_after_a_walk_that_failed_no_other_starts_for_a_minute(quant_ui_settings
     assert indexer._failed_at is None and indexer.indexed_at
 
 
+def _add(settings) -> None:
+    marker = settings.runtime_root / "reports" / "written_since.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")
+
+
+def test_what_a_job_wrote_is_looked_for_as_soon_as_a_walk_may_start_again(quant_ui_settings) -> None:
+    """A job ended within the minute after a failed walk: the list from before it counted as fresh for a quarter of an hour."""
+    indexer = RuntimeIndexer(replace(quant_ui_settings, index_background_refresh=True, index_ttl_seconds=900))
+    first = indexer.scan(force=True)
+    indexer._failed_at = time.monotonic()
+    _add(quant_ui_settings)
+    indexer.invalidate()
+    assert indexer.scan() == first and not indexer.refreshing
+    indexer._failed_at -= 61
+    indexer.scan()
+    _until_quiet(indexer)
+    assert len(indexer.scan()) == len(first) + 1
+
+
+def test_a_saved_index_is_served_after_a_restart_and_never_taken_for_fresh(quant_ui_settings) -> None:
+    settings = replace(quant_ui_settings, index_background_refresh=True, index_ttl_seconds=900)
+    first = RuntimeIndexer(settings).scan(force=True)
+    _add(settings)  # while no service ran
+    restarted = RuntimeIndexer(settings)
+    assert restarted.scan() == first
+    _until_quiet(restarted)
+    assert len(restarted.scan()) == len(first) + 1 and not restarted.refreshing  # one walk, then it is fresh
+
+
 def test_synchronous_mode_still_reflects_invalidation(quant_ui_settings) -> None:
     indexer = RuntimeIndexer(quant_ui_settings)
     before = indexer.scan(force=True)

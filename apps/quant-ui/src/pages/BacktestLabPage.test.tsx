@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import type { ApiResponse, BacktestSummary } from "../api/types";
@@ -54,6 +54,26 @@ test("a list that may lack the newest runs says why, and from when it is", async
   open([strategy], "", { indexedAt: "2026-12-26T02:20:00+00:00", refreshing: false, refreshFailed: true });
   await list();
   expect(screen.getByText("上一次重新读取结果文件失败，这里停在 2026-12-26 10:20（北京时间），可能缺最新的结果。")).toBeInTheDocument();
+});
+
+test("while the result files are being read the list asks again, and shows the run that came", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const provenance = { indexedAt: "2026-12-26T02:20:00+00:00", refreshing: true, refreshFailed: false };
+    const runs = [strategy];
+    const fetchMock = open(runs, "", provenance);
+    expect(within(await list()).queryByRole("row", { name: /^可交易股票的等权组合/ })).toBeNull();
+    runs.push(control);
+    provenance.refreshing = false;
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    expect(await within(await list()).findByRole("row", { name: /^可交易股票的等权组合/ })).toBeInTheDocument();
+    const asked = (): number => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/backtests")).length;
+    const before = asked();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(asked()).toBe(before); // the newest is there
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("opens on a usable strategy: not a withdrawn run, not the equal-weight control", async () => {

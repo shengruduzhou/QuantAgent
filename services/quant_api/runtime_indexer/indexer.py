@@ -274,14 +274,15 @@ class RuntimeIndexer:
             return _iso(self._indexed_at) if self._indexed_at else None
 
     def _load_cache(self) -> None:
-        """Restore the last persisted index, whatever its age; scan() judges it."""
+        """Restore the last persisted index, whatever its age. What was written while no service ran is not in it, so it is
+        served and never taken for fresh."""
         try:
             payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
             if payload.get("schema_version") != CACHE_SCHEMA_VERSION:
                 return
             indexed_at = float(payload["indexed_at_epoch"])
             self._artifacts = list(payload["artifacts"])
-            self._indexed_at = indexed_at
+            self._indexed_at, self._stale = indexed_at, True
         except (OSError, ValueError, TypeError, KeyError):
             return
 

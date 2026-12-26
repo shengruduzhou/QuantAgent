@@ -38,9 +38,24 @@ def as_it_is(field: str) -> bool:
     return field in AS_THEY_ARE or field.endswith(_THINGS)
 
 
-@lru_cache(maxsize=1)
+#: What `FACTOR_NOTES` holds, from the first time it could be read.
+_notes: dict[str, dict[str, Any]] = {}
+
+
 def factor_notes() -> dict[str, dict[str, Any]]:
-    return json.loads(FACTOR_NOTES.read_text(encoding="utf-8"))
+    """Empty while the file is only half there; the next answer looks again."""
+    if not _notes:
+        try:
+            _notes.update(json.loads(FACTOR_NOTES.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return _notes
+        _forget()  # what was made without them
+    return _notes
+
+
+def _forget() -> None:
+    for known in (_book, _names, translate):
+        known.cache_clear()
 
 
 #: What the word list has said since this program started, and which state of the file was read last.
@@ -53,6 +68,7 @@ def _keep_up() -> None:
     """Reads the word list again after its file changed. The register is read for every answer; a program that knew only
     the words of its start showed whatever was written into the register later in Chinese."""
     global _read_at
+    factor_notes()
     try:
         found = ENGLISH.stat()
         if _read_at == (now := (found.st_mtime_ns, found.st_size)):
@@ -61,8 +77,7 @@ def _keep_up() -> None:
     except (OSError, ValueError):
         return  # it is being written; the next answer looks again
     _read_at = now
-    for known in (_book, _names, translate):
-        known.cache_clear()
+    _forget()
 
 
 @lru_cache(maxsize=1)

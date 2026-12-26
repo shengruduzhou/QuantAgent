@@ -142,6 +142,14 @@ describe("datasets", () => {
     expect(inspector).toHaveTextContent("读不出的行2 行");
   });
 
+  test("missing days that end among those the scoring reads are a problem, however early they begin", async () => {
+    open("/runtime?dataset=market_panel", { "/data/coverage": { ...COVERAGE, missingSessions: { count: 2, first: "2016-03-09", latest: ["2025-03-14", "2016-03-09"] } } });
+    const inspector = await detail("选中的数据集");
+    fireEvent.click(within(inspector).getByRole("button", { name: "检查覆盖和重复" }));
+    expect((await within(inspector).findByText("2 天")).closest("[data-tone]")).toHaveAttribute("data-tone", "warning");
+    expect(inspector).not.toHaveTextContent("用不到它们");
+  });
+
   test.each([["2025-03-13", false], ["2025-03-14", true]])("a missing day the scoring reads is a problem, one before it is not: %s", async (day, problem) => {
     open("/runtime?dataset=market_panel", { "/data/coverage": { ...COVERAGE, lastDaySymbols: COVERAGE.symbolCount, missingSessions: { count: 1, first: day, latest: [day] } } });
     const inspector = await detail("选中的数据集");

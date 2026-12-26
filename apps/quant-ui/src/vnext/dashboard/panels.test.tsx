@@ -84,6 +84,19 @@ test.each([
   expect(panel).toHaveTextContent("另有 2 只不在这份分类里，行业未知。");
 });
 
+test.each([
+  ["2026-12-23T15:59:00Z", "到 2026-12-21。2026-12-22 的行情在 2026-12-23 中午补进来。"], // 23:59 in Beijing: still the day itself
+  ["2026-12-23T16:01:00Z", "到 2026-12-21。2026-12-22 的行情本该在 2026-12-23 中午补进来，还没有；原因见每日流水线。"],
+])("prices are late only when the day they were due on is over in Beijing: at %s", async (now, said) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+  try {
+    show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind: 1, pricesOn: "2026-12-23" } } });
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
   show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: { ...WHOLE, valueTradedBefore: null } } });
   const panel = await screen.findByRole("region", { name: "市场" });

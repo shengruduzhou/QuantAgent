@@ -238,6 +238,21 @@ def test_what_a_file_or_a_person_says_is_shown_as_it_was_written(book, path):
     assert answer == {"data": {"text": "行情，未知"}, "issues": [{"message": "Prices"}]}
 
 
+def test_the_notes_on_the_factors_are_read_as_soon_as_their_file_is_whole(book, monkeypatch, tmp_path):
+    """A service whose first question came while the file was being written answered 500."""
+    import services.quant_api.language as language
+
+    whole, file = language.FACTOR_NOTES.read_text(encoding="utf-8"), tmp_path / "factor_notes.json"
+    note = next(note for note in json.loads(whole).values() if "，" not in note["zh"])
+    file.write_text(whole[:len(whole) // 2], encoding="utf-8")
+    monkeypatch.setattr(language, "FACTOR_NOTES", file)
+    monkeypatch.setattr(language, "_notes", {})
+    said = lambda: json.loads(translate_json(json.dumps({"text": note["zh"]}).encode()))["text"]
+    assert factor_notes() == {} and said() == note["zh"]
+    file.write_text(whole, encoding="utf-8")
+    assert said() == note["en"] and len(factor_notes()) == len(json.loads(whole))
+
+
 def test_the_first_language_of_the_request_decides(book):
     from fastapi import FastAPI
 
