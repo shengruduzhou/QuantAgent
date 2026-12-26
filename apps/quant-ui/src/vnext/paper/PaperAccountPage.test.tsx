@@ -6,6 +6,7 @@ import type { PaperAccount, PaperPreview, PaperSubmission } from "../../api/pape
 import { paperAccount } from "../../test/paperAccount";
 import type { PaperExecutionEvidence } from "./ExecutionEvidence";
 import { PaperAccountPage } from "./PaperAccountPage";
+import { evidenceDue, evidenceLine } from "./accountState";
 import type { VenueRule } from "./venueRules";
 
 const RULES: VenueRule[] = [
@@ -210,7 +211,7 @@ describe("an order", () => {
   };
   const FILLED: PaperSubmission = {
     idempotencyKey: "a", runId: "web", enteredAt: "2026-09-29T12:00:00+00:00", symbol: "000001.SZ", name: "平安银行", side: "BUY", quantity: 5_000, limitPrice: 11.2, session: "2026-09-30",
-    state: "partly_filled", filledQuantity: 3_000, why: { code: "volume_cap", text: "超过当天成交量的 10%" }, cancellable: false, sessionOver: false, resultOn: null, expected: [],
+    state: "partly_filled", filledQuantity: 3_000, why: { code: "volume_cap", text: "超过当天成交量的 10%" }, cancellable: false, sessionOver: false, awaitsSnapshot: false, resultOn: null, expected: [],
     fill: { price: 11, notional: 33_000, cash: -33_005.33, costs: { slippage: 26.4, commission: 5, stampDuty: 0, transferFee: 0.33, impact: 0, dividendTax: 0 } },
   };
   const WAITING: PaperSubmission = { ...FILLED, idempotencyKey: "b", state: "waiting", filledQuantity: 0, session: "2026-10-09", why: null, cancellable: true, resultOn: "2026-10-12", fill: null };
@@ -572,14 +573,16 @@ describe("an order", () => {
 
   test("the promised day says what it hangs on while no schedule takes the closing snapshots, before anything is held too", async () => {
     // "Result on 12-29 around noon": without a snapshot that somebody takes on the evening of 12-28 the account does not get there.
-    open(paperAccount(), NEVER_RUN, [WAITING]);
+    const needs = { ...WAITING, awaitsSnapshot: true };
+    open(paperAccount(), NEVER_RUN, [needs, { ...WAITING, idempotencyKey: "c", quantity: 700 }]);
     await screen.findByText("纸面熔断：未触发");
     const commands = (): Array<string | null> => [...orders().querySelectorAll("code")].map((each) => each.textContent);
     const both = ["u0_eod_snapshot.py capture --allow-network", "u0_pit_intervals.py dividends --held --allow-network"].map((script) => `cd /srv/quant && venv/bin/python3 scripts/${script}`);
     expect(orders()).toHaveTextContent("每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 2026-10-09。漏了一天不能补采：账户停在前一个交易日");
     expect(commands()).toEqual(both);
     expect(orders().querySelector("details")).toBeNull(); // in sight, not behind a press
-    expect(await screen.findByRole("row", { name: /等待成交/ })).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。前提是 2026-10-09 的收盘快照当晚手工采好了。");
+    expect(await screen.findByRole("row", { name: /买入 5,000 股.*等待成交/ })).toHaveTextContent("结果在 2026-10-12 中午前后（北京时间）能看到。前提是 2026-10-09 的收盘快照当晚手工采好了。");
+    expect(screen.getByRole("row", { name: /买入 700 股.*等待成交/ })).not.toHaveTextContent("前提是"); // it is there already, or this session needs none
     const held = screen.getByRole("region", { name: "持仓" });
     expect(held).toHaveTextContent("下次快照 2026-10-09，要手工采。");
     expect(within(held).getByRole("link", { name: "看要运行的命令" })).toHaveAttribute("href", "/#by-hand");
@@ -591,14 +594,25 @@ describe("an order", () => {
     await screen.findByText("纸面熔断：未触发");
     expect(orders()).toHaveTextContent("买入成交以后，要靠你手工采收盘快照。从成交后的下一个交易日起");
     expect(commands()).toEqual(both);
-    expect(await screen.findByRole("row", { name: /等待成交/ })).not.toHaveTextContent("前提是"); // this one needs none yet
     cleanup();
 
-    open(paperAccount({ progress: { ...progress, snapshotByHand: false } }), NEVER_RUN, [WAITING]);
+    open(paperAccount({ progress: { ...progress, snapshotByHand: false } }), NEVER_RUN, [needs]);
     await screen.findByText("纸面熔断：未触发");
     expect(orders().textContent).toBe("现在提交的委托算 2026-10-09 的：能成交的话，按当天收盘价成交。结果在 2026-10-12 中午前后（北京时间）能看到。");
     expect(await screen.findByRole("region", { name: "持仓" })).toHaveTextContent("现在没有要做的。收盘快照采到 2026-09-30。每个交易日自动采，下一次是 2026-10-09。");
     expect(document.body).not.toHaveTextContent("手工");
+  });
+
+  test("a purchase that still waits for late prices asks for the snapshot of tonight like a holding", async () => {
+    const { progress } = paperAccount();
+    const evidence = { ...progress.evidence!, session: "2026-10-12", unbooked: "2026-10-09", booked: false, snapshot: false, exDatesKnown: false, today: true, nextSnapshot: "2026-10-12" };
+    const bought = paperAccount({ holdings: [], positions: {}, progress: { ...progress, closedSession: null, evidence, waiting: 1 } });
+    open(bought, NEVER_RUN, [{ ...WAITING, sessionOver: true }]);
+    await screen.findByText("纸面熔断：未触发");
+    expect(orders().querySelector("#by-hand")).toHaveTextContent("需要处理：今晚要手工采收盘快照。2026-10-09 的买入还没有入账，先当作已经成交。持有股票时，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 2026-10-12。");
+    expect(evidenceLine(bought)).toContain("2026-10-09 的买入还没有入账，先当作已经成交。收盘快照采到 2026-09-30。");
+    const missed = paperAccount({ progress: { ...bought.progress, evidence: { ...evidence, today: false } } });
+    expect([evidenceDue(missed), evidenceLine(missed)]).toEqual([{ words: "漏了 2026-10-12 的收盘快照", tone: "danger" }, expect.stringContaining("2026-10-12 的错过了，纸面账户过不了这一天。")]);
   });
 
   test("the finished orders come twenty at a time", async () => {
@@ -610,8 +624,8 @@ describe("an order", () => {
   });
 
   test.each([
-    [{ snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "需要处理：今晚要手工采收盘快照。", "2026-09-30 的还没有采北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在 2026-09-30"],
-    [{ snapshot: false, exDatesKnown: false }, "需要处理：漏了收盘快照，停在 2026-09-30。", "2026-09-30 的错过了不能补采。账户停在 2026-09-30"],
+    [{ snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "需要处理：今晚要手工采收盘快照。", "2026-09-30 的还没有采北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在前一个交易日，直到"],
+    [{ snapshot: false, exDatesKnown: false }, "需要处理：漏了 2026-09-30 的收盘快照。", "2026-09-30 的错过了不能补采。账户过不了这一天"],
     [{ exDatesKnown: false, unread: ["600519.SH"] }, "需要处理：还要读分红页面。", "还没有读：贵州茅台（600519.SH）它们那天除权除息。读过之前，账户停在 2026-09-30。"],
     [{}, "下次快照 2026-10-09，要手工采。", "2026-09-30 的已保存分红检查2026-09-30 的已完成，没有要读的"],
   ])("the holdings say first what has to be done, and what the last session still needs", async (part, first, text) => {

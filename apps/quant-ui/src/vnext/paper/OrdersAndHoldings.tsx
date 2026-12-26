@@ -18,15 +18,15 @@ const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" 
   interrupted: { label: t("处理中断"), tone: "danger" },
 };
 
-/** When a waiting order comes to its end, and whether it can still be taken back. `byHand`: stocks are held and no schedule takes the
- *  closing snapshots, without which the account does not get to that session. */
-function waitLine({ session, sessionOver, resultOn, cancellable }: PaperSubmission, byHand: boolean): string | null {
+/** When a waiting order comes to its end, and whether it can still be taken back. `byHand`: no schedule takes the closing snapshot
+ *  without which the account does not get through that session. */
+function waitLine({ session, sessionOver, awaitsSnapshot, resultOn, cancellable }: PaperSubmission, byHand: boolean): string | null {
   if (!resultOn) return null;
   if (sessionOver && chinaToday() > resultOn) return t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn);
   return [
     sessionOver ? t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn)
       : [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), t("结果在 {0} 中午前后（北京时间）能看到。", resultOn)].filter(Boolean).join(gap),
-    byHand ? t("前提是 {0} 的收盘快照当晚手工采好了。", session) : "",
+    byHand && awaitsSnapshot ? t("前提是 {0} 的收盘快照当晚手工采好了。", session) : "",
   ].filter(Boolean).join(gap);
 }
 
@@ -118,8 +118,8 @@ function TonightsData({ account }: { account: PaperAccount }): JSX.Element {
       <p>{t("分红和送转在除权除息日入账，这需要当天收盘后更新两份数据；做完之前，账户停在前一天。")}</p>
       {evidence ? (
         <dl className="atlas-facts">
-          <Fact label={t("收盘快照")}>{snapshot ? t("{0} 的已保存", session) : today ? t("{0} 的还没有采", session) : t("{0} 的错过了", session)}<small>{snapshot || booked ? null : today ? t("北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在 {0}，直到重新取得全市场的复权因子。", closedSession)
-            : t("不能补采。账户停在 {0}，直到重新取得全市场的复权因子。", closedSession)}</small></Fact>
+          <Fact label={t("收盘快照")}>{snapshot ? t("{0} 的已保存", session) : today ? t("{0} 的还没有采", session) : t("{0} 的错过了", session)}<small>{snapshot || booked ? null : today ? t("北京时间 24 点（日本时间次日 1 点）之前还能采。错过了，账户就停在前一个交易日，直到重新取得全市场的复权因子。")
+            : t("不能补采。账户过不了这一天，直到重新取得全市场的复权因子。")}</small></Fact>
           <Fact label={t("分红检查")}>{booked ? t("{0} 已入账，不用再查", session) : names ? t("还没有读：{0}", names) : exDatesKnown ? t("{0} 的已完成，没有要读的", session) : t("{0} 还不知道", session)}
             <small>{booked || exDatesKnown ? null : names ? t("它们那天除权除息。读过之前，账户停在 {0}。", closedSession) : t("先要有前面各个交易日的数据和当天的快照，才知道哪只股票除权除息。")}</small></Fact>
         </dl>

@@ -11,7 +11,7 @@ import { ExecutionEvidence } from "./ExecutionEvidence";
 import { OrderForm } from "./OrderForm";
 import { CorporateActions, DoneOrders, Holdings, WaitingOrders } from "./OrdersAndHoldings";
 import { VenueRuleTable } from "./VenueRuleTable";
-import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, accountBlockers, killSwitchView, reasonText } from "./accountState";
+import { BY_HAND, DIVIDENDS_COMMAND, SNAPSHOT_COMMAND, accountBlockers, evidenceDue, killSwitchView, reasonText, unbookedLine } from "./accountState";
 import { buildVenueRuleRows, checkName, type VenueRule } from "./venueRules";
 import { gap, t, tx } from "../../i18n";
 
@@ -70,11 +70,14 @@ function Figures({ account }: { account: PaperAccount }): JSX.Element {
 }
 
 /** What the promised day hangs on while no schedule takes the closing snapshots. An account that has stopped has its own commands. */
-function ByHand({ account: { shell, progress: { blocked, evidence, snapshotByHand } } }: { account: PaperAccount }): JSX.Element | null {
+function ByHand({ account }: { account: PaperAccount }): JSX.Element | null {
+  const { shell, progress: { blocked, evidence, snapshotByHand } } = account;
   if (!snapshotByHand || blocked) return null;
+  const due = evidenceDue(account);
   return (
     <div id={BY_HAND} className={evidence ? "paper-by-hand paper-notice" : "paper-by-hand"}>
-      <p><strong>{evidence ? t("前提是你手工采了收盘快照。") : t("买入成交以后，要靠你手工采收盘快照。")}</strong>{gap}
+      <p><strong>{due?.tone ? t("需要处理：{0}。", due.words) : evidence ? t("前提是你手工采了收盘快照。") : t("买入成交以后，要靠你手工采收盘快照。")}</strong>{gap}
+        {evidence?.unbooked ? <>{unbookedLine(evidence)}{gap}</> : null}
         {evidence?.nextSnapshot ? t("持有股票时，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）要先后运行下面两条命令，下一次是 {0}。", evidence.nextSnapshot)
           : t("从成交后的下一个交易日起，只要还持有股票，每个交易日北京时间 16:20 到 24 点（日本时间 17:20 到次日 1 点）都要先后运行下面两条命令。")}{gap}
         {t("漏了一天不能补采：账户停在前一个交易日，后面的委托也不处理，直到重新取得全市场的复权因子，那要几个小时。")}</p>
@@ -109,7 +112,7 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
       <div className="atlas-split">
         <div className="atlas-stack">
           <OrderForm progress={progress} writable={account.writable} without={tracked?.without} />
-          <WaitingOrders byHand={progress.snapshotByHand && progress.evidence !== null} />
+          <WaitingOrders byHand={progress.snapshotByHand} />
           {account.holdings.length ? <Holdings account={account} /> : null}
           <DoneOrders />
           {account.corporateActions.length ? <CorporateActions rows={account.corporateActions} /> : null}

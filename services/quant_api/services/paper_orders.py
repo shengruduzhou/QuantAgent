@@ -896,6 +896,12 @@ class PaperOrderService:
     def _held(self) -> dict[str, float]:
         return {symbol: position.total for symbol, position in self.broker.portfolio.positions.items() if not position.is_flat}
 
+    def _unbooked(self, session: str) -> str | None:
+        """The first session before this one with a purchase that still waits for its prices. It counts as filled when it
+        is asked whether this session needs its closing snapshot: that cannot be taken once the prices are there."""
+        return min((day for key, day in self._waiting().items()
+                    if day < session and str(self.claims.get(key).payload["request"]["side"]).upper() == "BUY"), default=None)
+
     def _next_reached(self) -> str | None:
         """The next session to go through: every one while something is held, else the first with an order."""
         due = [day for day in self._waiting().values() if self.closed is None or day > self.closed]
@@ -1314,6 +1320,7 @@ class PaperOrderService:
             "why": None if state == "filled" else recorded(record.payload.get("reason"), request.side),
             "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
             "sessionOver": waits and self.market.over(request.trade_date),
+            "awaitsSnapshot": waits and bool(self._held() or self._unbooked(request.trade_date)) and not self.market.captured(request.trade_date),
             "resultOn": prices_on(request.trade_date) if waits else None,
             "expected": self._against(request) if waits else [],
             "fill": {
@@ -1379,13 +1386,14 @@ class PaperOrderService:
 
     def _evidence(self) -> dict[str, Any] | None:
         """Whether the last session that has ended can be booked: its closing snapshot, and what the holdings' dividend
-        pages have to say. None while nothing is held."""
+        pages have to say. None while nothing was held when it opened; ``unbooked`` is the session of a purchase that is
+        held only as far as anybody knows, for lack of its prices."""
         try:
-            sessions = self.market.sessions() if self._held() else []
+            sessions = self.market.sessions()
         except CalendarUnreadable:
             return None
-        day = next((day for day in reversed(sessions) if self.market.over(day)), None)
-        if day is None:
+        day, unbooked = next((day for day in reversed(sessions) if self.market.over(day)), None), None
+        if day is None or not (self._held() or (unbooked := self._unbooked(day))):
             return None
         last, following = self.market.evidence(sessions)
         booked = self.closed is not None and self.closed >= day
@@ -1393,7 +1401,7 @@ class PaperOrderService:
         if not booked and self.closed == sessions[sessions.index(day) - 1]:  # further back, the days between come first
             unread = self._unread_dividends(day)
             known = all(self.market.credit(symbol, day, before=self.closed, previous_close=price) for symbol, price in self._closing.items())
-        return {"session": day, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
+        return {"session": day, "unbooked": unbooked, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
                 "today": day == self.market.now().date().isoformat(), "lastSnapshot": last, "nextSnapshot": following}
 
     def _cost_rates(self, session: str | None) -> dict[str, float]:

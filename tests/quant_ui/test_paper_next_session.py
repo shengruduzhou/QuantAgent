@@ -296,13 +296,45 @@ def test_the_page_knows_what_the_last_session_still_needs(world):
         world.clock = f"{TUE} 08:00"
         assert said()["booked"] and said()["exDatesKnown"] and (said()["session"], said()["lastSnapshot"], said()["nextSnapshot"]) == (MON, None, TUE)
         world.clock = f"{TUE} 20:00"
-        assert said() == {"session": TUE, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
+        assert said() == {"session": TUE, "unbooked": None, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
         world.snapshot(TUE, {A: 7.14})
         assert (said()["snapshot"], said()["exDatesKnown"], said()["unread"], said()["lastSnapshot"], said()["nextSnapshot"]) == (True, False, [A], TUE, WED)
         world.tables(made=WED, folder="dividends_held", records={(A, TUE): (0.0, 0.0, 0.4)})
         assert said()["exDatesKnown"] and said()["unread"] == []
         world.clock = f"{WED} 20:00"
         assert not said()["snapshot"] and not said()["exDatesKnown"]  # Tuesday comes first
+
+
+def test_a_purchase_that_waits_for_late_prices_needs_the_snapshots_after_it(world, service):
+    """The prices of Monday came a day late: nothing was booked as held on Tuesday evening, no page asked for its closing
+    snapshot, and on Wednesday the account stood still for lack of it."""
+    said = lambda: service.account()["progress"]["evidence"]
+    awaits = lambda: {row["session"]: row["awaitsSnapshot"] for row in service.submissions()}
+    service.submit(order("mon"))
+    for clock in (f"{FRI} 20:00", f"{MON} 14:00", f"{MON} 20:00", f"{TUE} 09:00"):
+        world.clock = clock
+        assert said() is None and awaits() == {MON: False}  # nothing was held when Monday opened
+    service.submit(order("tue", quantity=100))
+    world.clock = f"{TUE} 20:00"
+    needs = said()
+    assert (needs["session"], needs["unbooked"], needs["booked"], needs["snapshot"], needs["today"], needs["nextSnapshot"]) == (TUE, MON, False, False, True, TUE)
+    assert (needs["unread"], needs["exDatesKnown"], awaits()) == ([], False, {MON: False, TUE: True})
+    world.snapshot(TUE, {A: 10.0})
+    assert (said()["snapshot"], said()["nextSnapshot"], awaits()) == (True, WED, {MON: False, TUE: False})
+    world.day(MON, {A: 10.0})
+    world.day(TUE, {A: 10.1})
+    world.clock = f"{WED} 12:30"
+    service.advance()
+    assert (service.closed, service.blocked, said()["unbooked"], service.account()["positions"]) == (TUE, None, None, {A: 1_100})
+
+
+def test_a_sale_whose_purchase_was_taken_back_needs_no_snapshot(world, service):
+    service.submit(order("buy"))
+    world.clock = f"{MON} 09:30"
+    service.submit(order("sell", side="SELL"))
+    service.cancel("buy", "web")
+    world.clock = f"{WED} 20:00"
+    assert service.account()["progress"]["evidence"] is None  # nothing is held, and nothing will be
 
 
 def test_every_check_of_the_risk_engine_has_words():

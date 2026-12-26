@@ -138,6 +138,8 @@ export interface PaperCorporateAction {
 /** What the last session that has ended still needs before it can be booked. */
 export interface PaperEvidence {
   session: string;
+  /** The session of a purchase that still waits for its prices and counts as filled; null while something is booked as held. */
+  unbooked: string | null;
   booked: boolean;
   snapshot: boolean;
   /** Whether every holding went ex on that session, and with what. */
@@ -167,7 +169,7 @@ export interface PaperProgress {
   /** How many of them did not trade on the panel's last session. */
   stocksQuiet: number;
   waiting: number;
-  /** Null while nothing is held. */
+  /** Null while nothing is held, as far as anybody knows. */
   evidence: PaperEvidence | null;
   /** No schedule takes the closing snapshots: every evening that something is held somebody has to, or the account stops. */
   snapshotByHand: boolean;
@@ -231,6 +233,8 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
+  /** The account gets through that session only with its closing snapshot, and there is none yet. */
+  awaitsSnapshot: boolean;
   /** The day around whose noon a waiting order is worked off; null once it waits no more. */
   resultOn: string | null;
   /** What would keep a waiting order from filling at the last close, without the other waiting ones; null while nobody can tell. */

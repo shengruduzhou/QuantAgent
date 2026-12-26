@@ -216,7 +216,7 @@ test("what nobody measured is unknown on the start page, never 0 and never an em
 
 test.each([
   [{ booked: false, snapshot: false, today: true, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "今晚要手工采收盘快照", "warning"],
-  [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了收盘快照，停在 2026-09-30", "danger"],
+  [{ booked: false, snapshot: false, exDatesKnown: false, lastSnapshot: "2026-09-29" }, "漏了 2026-09-30 的收盘快照", "danger"],
   [{ booked: false, exDatesKnown: false, unread: ["600519.SH"] }, "还要读分红页面", "warning"],
   [{}, "下次快照 2026-10-09，要手工采", undefined],
 ])("what the held stocks need this evening stands first on the start page, and only then", async (part, words, tone) => {
