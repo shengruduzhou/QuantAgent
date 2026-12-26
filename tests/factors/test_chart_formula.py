@@ -328,6 +328,20 @@ def test_the_result_says_what_is_unknown_and_for_lack_of_which_input() -> None:
     assert formula.evaluate(_bars([10] * 6, index_close=[1.0] * 6, float_shares=[1000.0] * 6)).unknown == ()
 
 
+def test_a_gap_names_only_the_input_that_is_the_reason_for_it() -> None:
+    """The float is missing on the first day, where the condition never reads it; the index is missing on the fourth."""
+    bars = _bars([10] * 6, index_close=[1, 1, 1, NAN, 1, 1], float_shares=[NAN, 1000, 1000, 1000, 1000, 1000])
+    result = cf.parse("Y:INDEXC+IF(C>0,1,CAPITAL);").evaluate(bars)
+    assert result.unknown == (cf.Gap("Y", ((3, 3),), ("index",)),)
+
+
+def test_a_file_may_ask_the_chips_only_so_much() -> None:
+    lines = [f"A{k}:COST({k});" for k in range(cf.MOST_CHIPS)]
+    cf.parse("".join(lines) + "again:COST(3);")                       # the same question twice is one walk
+    with pytest.raises(cf.FormulaRefused, match="超过 40 个"):
+        cf.parse("".join(lines) + "one:WINNER(C);")
+
+
 def test_the_signals_an_unknown_day_takes_away_are_named() -> None:
     bars = _market()
     bars.loc[300, "index_close"] = NAN

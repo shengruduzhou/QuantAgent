@@ -136,7 +136,11 @@ class MarketDayService:
         they are), and a closing snapshot has the newest prices before the panel (``barsThrough`` is the last bar then)
         and after it too: its change is against the exchange's previous close, so it stays when the panel gets the day.
         One reader at a time, and once per version of the panel: every view of a stock asks for this."""
-        history = self.histories.of(symbol) if self.histories else None
+        damaged = None
+        try:
+            history = self.histories.of(symbol) if self.histories else None
+        except (OSError, ValueError, KeyError, TypeError) as exc:       # a damaged table is said, not a failed page
+            history, damaged = None, f"全市场历史日线读不出来（{type(exc).__name__}），图上没有用它"
         path = self.settings.runtime_root / PANEL
         with self._lock:
             try:
@@ -153,6 +157,8 @@ class MarketDayService:
             chart = self._adjusted(chart, symbol, history)
         elif chart and chart["bars"] and chart["bars"][0]["datetime"] < _PANEL_RAW_SINCE:
             chart = {**chart, "priceNotes": ["本机没有这只股票的全市场历史日线，下面是日线面板：2026-05-19 之前是供应商的前复权价，不是当时的成交价"]}
+        if damaged and chart:
+            chart = {**chart, "priceNotes": [damaged, *chart.get("priceNotes", [])]}
         newest = self._newest()
         if newest and newest.snapshot and symbol in newest.rows.index and (chart is None or newest.figures["date"] >= chart["asOf"]):
             chart = self._after(chart, symbol, newest)

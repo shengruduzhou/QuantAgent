@@ -58,7 +58,10 @@ class ChartFormulas:
     def _formulas(self) -> dict[str, tuple[cf.Formula | None, str | None, str]]:
         """Name to (formula, why it is not computed, the file's hash) of every file of the folder."""
         def read(path: Path):
-            data = path.read_bytes()
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None, "文件读不出来", ""
             try:
                 return cf.parse(data.decode("utf-8")), None, hashlib.sha256(data).hexdigest()
             except (cf.FormulaRefused, UnicodeDecodeError) as exc:
@@ -66,7 +69,7 @@ class ChartFormulas:
                     return None, "文件不是 UTF-8 文本", hashlib.sha256(data).hexdigest()
                 return None, exc.reason if isinstance(exc, cf.MinuteFormula) else str(exc), hashlib.sha256(data).hexdigest()
 
-        found = {path.stem: self._once(path, read) for path in sorted(self.folder.glob("*.txt"))}
+        found = {path.stem: self._once(path, read) for path in sorted(self.folder.glob("*.txt")) if path.is_file()}
         return {name: known for name, known in found.items() if known}
 
     def catalogue(self) -> list[dict[str, Any]]:
@@ -112,10 +115,13 @@ class ChartFormulas:
         formula, reason, digest = self._formulas()[name]
         if formula is None:
             return {"name": name, "symbol": symbol, "computable": False, "reason": reason}
-        history = self.histories.of(symbol)
-        if history is None:
-            return None
-        bars, notes = self._inputs(formula, history)
+        try:
+            history = self.histories.of(symbol)
+            if history is None:
+                return None
+            bars, notes = self._inputs(formula, history)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {"name": name, "symbol": symbol, "computable": False, "reason": f"这次计算要读的数据表读不出来（{type(exc).__name__}）"}
         result = formula.evaluate(bars)
         dates = [day.date().isoformat() for day in bars["trade_date"]]
         if result.chips_from is not None:

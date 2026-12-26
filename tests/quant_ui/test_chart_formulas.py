@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
+from services.quant_api.services import market_day
 from services.quant_api.services.chart_formulas import INDEX_TABLE
 from tests.quant_ui.test_stock_history import DAYS, SYMBOL, _factors, _panel, _rows, runtime  # noqa: F401
 
@@ -129,3 +130,24 @@ def test_the_english_answer_keeps_the_owners_words(client):
     assert said["marks"][0]["ownerWord"] == "买" and said["signals"][0]["ownerWord"] == "买" and said["name"] == "试验主图"
     assert [gap["inputs"] for gap in said["unknown"] if gap["name"] == "换手值"] == [["Float shares"]]
     assert not any("复权" in note for note in said["notes"])
+
+
+def test_what_is_no_file_in_the_folder_is_skipped(client, runtime):  # noqa: F811
+    (runtime.parent / "metric/文件夹.txt").mkdir()
+    listed = {row["name"] for row in _get(client, "formulas")}
+    assert "试验主图" in listed and "文件夹" not in listed
+    assert _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")["computable"]
+
+
+def test_a_damaged_factor_table_is_said_and_breaks_no_page(client, runtime):  # noqa: F811
+    for path in runtime.glob("data/u0/pit*/adjust_factors*.parquet"):
+        path.write_bytes(b"not a table")
+    assert list(runtime.glob("data/u0/pit*/adjust_factors*.parquet"))
+    daily = runtime / market_day.PANEL                   # the daily panel, which the page falls back to
+    daily.parent.mkdir(parents=True)
+    _rows(DAYS).assign(is_st=False, is_st_provenance="x", is_limit_up=0.0, is_limit_down=0.0).to_parquet(daily, index=False)
+    said = _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")
+    assert not said["computable"] and said["reason"].startswith("这次计算要读的数据表读不出来")
+    stock = client.get(f"/api/market/stocks/{SYMBOL}/local")
+    assert stock.status_code == 200
+    assert stock.json()["data"]["priceNotes"][0].startswith("全市场历史日线读不出来")

@@ -65,6 +65,8 @@ MOST_STATEMENTS = 1000
 MOST_NESTED = 40                             # brackets, minus signs and calls inside one another
 MOST_DEEP = 150                              # operations in one expression, a long chain of OR counts
 LONGEST_PERIOD = 5000
+#: Different arguments of COST and WINNER in one file: each one is a walk over the whole history.
+MOST_CHIPS = 40
 #: The inputs that can be missing, by the name a gap is reported under.
 INPUTS = {"index": ("index_close", "index_high", "index_low"), "float": ("float_shares",), "amount": ("amount",)}
 
@@ -419,6 +421,10 @@ def _check(statements: list[Statement]) -> dict[str, float]:
     """Everything that can be refused is refused here, before any number is computed."""
     defined: set[str] = set()
     constants: dict[str, float] = {}
+    chips: set[tuple] = set()
+
+    def shape(node: Node) -> tuple:
+        return (node.op, node.value, tuple(shape(arg) for arg in node.args))
 
     def walk(node: Node, drawing: bool) -> None:
         if node.op == "text":
@@ -461,6 +467,10 @@ def _check(statements: list[Statement]) -> dict[str, float]:
                     raise FormulaRefused(f"{name} 的周期超过 {LONGEST_PERIOD}", node.line)
             if name == "SMA" and _constant(node.args[2], constants) > _constant(node.args[1], constants):
                 raise FormulaRefused("SMA 的权重不能大于周期", node.line)
+            if name in ("COST", "WINNER"):
+                chips.add((name, _constant(node.args[0], constants) if name == "COST" else shape(node.args[0])))
+                if len(chips) > MOST_CHIPS:
+                    raise FormulaRefused(f"一个文件里不同的 COST、WINNER 参数超过 {MOST_CHIPS} 个", node.line)
             return
         for arg in node.args:
             walk(arg, drawing)

@@ -90,3 +90,22 @@ test("the window moves without rebuilding the chart, and returns after a rebuild
   expect(chart.setOption).toHaveBeenCalledTimes(2);
   expect(chart.dispatchAction).toHaveBeenCalledTimes(2);
 });
+
+test("a chart stops calling a page's handlers once the page has others, or is gone", () => {
+  const handlers = () => ({ onClick: vi.fn(), onPointer: vi.fn(), onMove: vi.fn() });
+  const at = ({ onClick, onPointer, onMove }: ReturnType<typeof handlers>): JSX.Element =>
+    <EChart option={{ series: [] }} onClick={onClick} onPointer={onPointer} time={{ start: 0, end: 9, onMove, onKeyDown: vi.fn() }} />;
+  shows(0, 9);
+  const events = ["click", "updateAxisPointer", "globalout", "datazoom"];
+  const { rerender, unmount } = render(at(handlers()));
+  const first = chart.on.mock.calls.filter(([name]) => events.includes(name as string));
+  expect(first.map(([name]) => name).sort()).toEqual([...events].sort());
+
+  rerender(at(handlers()));
+  for (const [name, handler] of first) expect(chart.off).toHaveBeenCalledWith(name, handler);
+  const second = chart.on.mock.calls.filter(([name]) => events.includes(name as string)).slice(first.length);
+  chart.off.mockClear();
+  unmount();
+  expect(second).toHaveLength(events.length);
+  for (const [name, handler] of second) expect(chart.off).toHaveBeenCalledWith(name, handler);
+});
