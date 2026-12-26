@@ -273,7 +273,7 @@ def test_states_are_the_same_for_every_stock_of_the_universe(made):
 def test_a_day_is_the_same_from_what_was_known_then(made):
     store, sources, _, got, _ = made
     for day in (got.first, got.first + 131):
-        cut = world.Cut(store, day)
+        cut = world.cut(store, day)
         x, states, differ = inputs.as_known_on(day, got, cut, world.tables(store, day), world.known(sources, store.sessions[day]), world.ON)
         at = np.array([day])
         assert differ == [] and np.array_equal(x, got.read(at, list(got.place))) and np.array_equal(states, got.states(at, np.asarray(store["universe"][:, at])))
@@ -283,7 +283,7 @@ def test_a_value_from_later_is_seen_by_the_control(made):
     """Planted fault: a report that the stored inputs knew a day too early, and a field that was changed since."""
     store, sources, tables, got, _ = made
     day = got.first + 131
-    cut, known = world.Cut(store, day), world.known(sources, store.sessions[day])
+    cut, known = world.cut(store, day), world.known(sources, store.sessions[day])
     latest = known.holders["available_at"].max()
     late = inputs.Sources(known.listed, known.holders[known.holders["available_at"] < latest], known.notices, known.news)
     quarterly = inputs.Tables(world.tables(store, day).values, tables.quarter[:, :132])
@@ -302,7 +302,7 @@ def test_a_flag_that_differs_by_group_stops_the_control(made):
     broken = {n: x.copy() for n, x in given.values[inputs.COMPANY].items()}
     broken["bp"][np.flatnonzero(np.isfinite(broken["bp"][:, -1]) & np.asarray(store["universe"][:, day]))[0], -1] = np.nan
     with pytest.raises(ValueError, match="no longer missing together"):
-        inputs.as_known_on(day, got, world.Cut(store, day), inputs.Tables({**given.values, inputs.COMPANY: broken}, given.quarter), world.known(sources, store.sessions[day]), world.ON)
+        inputs.as_known_on(day, got, world.cut(store, day), inputs.Tables({**given.values, inputs.COMPANY: broken}, given.quarter), world.known(sources, store.sessions[day]), world.ON)
 
 
 def test_an_item_without_its_table_is_refused(made, tmp_path):

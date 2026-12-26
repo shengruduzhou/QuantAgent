@@ -1,37 +1,37 @@
 """A small made-up world for the hybrid model: a store of the first round, the tables of the two groups, and what 丁 needs beside them."""
 from __future__ import annotations
 
-from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from quantagent.factors.fields import STATES, UNITS
+from quantagent.factors.fields import STATES, UNITS, Fields
 from quantagent.research import hybrid_inputs as inputs
 from quantagent.research.alpha_steps import Store
+from quantagent.research.hybrid_model import Known, Plain
 
 STOCKS = 90
 ON = dict.fromkeys(inputs.GATED, True)
 
 
-class Cut(Store):
-    """A store that ends with session ``last``."""
+def fields(store: Store, last: int, without: tuple[int, ...] = ()) -> Fields:
+    """What ``fields.load`` would give from data that end with session ``last``, in which the stocks ``without`` are not listed yet."""
+    keep = np.setdiff1d(np.arange(len(store.symbols)), without)
 
-    def __init__(self, store: Store, last: int):
-        super().__init__(store.folder)
-        self.last = last
+    def of(name: str) -> np.ndarray:
+        x = np.array(store[name][:, :last + 1])
+        return x if len(x) == 1 else x[keep]
 
-    def __getitem__(self, name: str) -> np.ndarray:
-        return super().__getitem__(name)[:, :self.last + 1]
-
-    @cached_property
-    def sessions(self) -> pd.DatetimeIndex:
-        return Store(self.folder).sessions[:self.last + 1]
+    return Fields(store.symbols[keep], store.sessions[:last + 1], {name: of(name) for name in UNITS}, of("universe"), of("industry"))
 
 
-def store(folder: Path, seed: int = 1, last: str = "2016-12-30", stocks: int = STOCKS) -> Store:
-    draw, sessions = np.random.default_rng(seed), pd.bdate_range("2012-01-04", last)
+def cut(store: Store, last: int, without: tuple[int, ...] = ()) -> Known:
+    return Known(store, last, fields(store, last, without))
+
+
+def store(folder: Path, seed: int = 1, last: str = "2016-12-30", stocks: int = STOCKS, sessions: pd.DatetimeIndex | None = None) -> Store:
+    draw, sessions = np.random.default_rng(seed), pd.bdate_range("2012-01-04", last) if sessions is None else sessions
     symbols = pd.Index([f"{600000 + n}.SH" if n % 2 else f"{n + 1:06d}.SZ" for n in range(stocks)]).sort_values()
     shape = (stocks, len(sessions))
     folder.mkdir(parents=True)
@@ -61,7 +61,7 @@ def store(folder: Path, seed: int = 1, last: str = "2016-12-30", stocks: int = S
     np.save(folder / "industry.npy", np.repeat(draw.integers(0, 5, (stocks, 1)), shape[1], axis=1))
     symbols.to_series().to_frame("symbol").to_parquet(folder / "symbols.parquet", index=False)
     sessions.to_series().to_frame("session").to_parquet(folder / "sessions.parquet", index=False)
-    return Store(folder)
+    return Plain(folder, folder / "more")
 
 
 def reports(symbols: pd.Index, sessions: pd.DatetimeIndex, seed: int = 2) -> pd.DataFrame:
@@ -108,3 +108,24 @@ def tables(store: Store, last: int | None = None, seed: int = 4) -> inputs.Table
 def known(s: inputs.Sources, day: pd.Timestamp) -> inputs.Sources:
     """The sources as they were on the evening of ``day``."""
     return inputs.Sources(s.listed, s.holders[s.holders["available_at"] <= day], s.notices[s.notices["available_at"].dt.normalize() < day], s.news[s.news["trade_date"] <= day])
+
+
+A_YEAR, FACTORS = 150, 5                         # sessions of a short year; factors of the library
+
+
+def study(folder: Path, seed: int = 1, stocks: int = STOCKS, years: range = range(2012, 2026)) -> Store:
+    """A store with labels and a library, of short years so that a whole study fits a test. One factor and one field know something about the labels."""
+    out = store(folder, seed, stocks=stocks, sessions=pd.DatetimeIndex(np.concatenate([pd.bdate_range(f"{y}-01-04", periods=A_YEAR) for y in years])))
+    draw, shape, day = np.random.default_rng(seed + 100), (stocks, len(out.sessions)), np.arange(len(out.sessions))
+    known = np.zeros(shape, np.float32)
+    for year in years[4:]:
+        library = draw.uniform(-0.5, 0.5, (FACTORS, stocks, A_YEAR)).astype(np.float32)
+        library[:, ~np.asarray(out["universe"][:, out.sessions.year == year])] = 0
+        np.save(folder / f"library_{year}.npy", library)
+        known[:, out.sessions.year == year] = library[0]
+    field = np.log(np.maximum(out["comovement"], 1e-3))
+    for h in (5, 20, 60):
+        late = draw.integers(1, 15, shape) * (draw.random(shape) < 0.05)
+        np.save(folder / f"y{h}.npy", (known + 0.3 * field + draw.normal(0, 1, shape)).astype(np.float32))
+        np.save(folder / f"exit{h}.npy", np.minimum(day + h + 1 + late, shape[1]).astype(np.int32))
+    return out
