@@ -14,7 +14,7 @@ export const PIPELINE: Record<PipelineStatus | "loading", { label: string; tone:
 export const STAGE: Record<StageState, { label: string; tone: Tone }> = {
   ok: { label: t("完成"), tone: "success" },
   partial: { label: t("部分完成"), tone: "warning" },
-  incomplete: { label: t("不完整"), tone: "warning" },
+  incomplete: { label: t("检查失败"), tone: "danger" }, // the completeness of the prices: the run went on, the check did not pass
   blocked: { label: t("前一步失败，没有运行"), tone: "warning" },
   failed: { label: t("失败"), tone: "danger" },
   unknown: { label: t("未知"), tone: "warning" },

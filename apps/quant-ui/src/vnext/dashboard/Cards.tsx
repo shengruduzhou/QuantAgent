@@ -1,4 +1,4 @@
-import { CheckCircle, CircleNotch, Clock, MinusCircle, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { CheckCircle, CircleNotch, Clock, MinusCircle, ShieldCheck, XCircle } from "@phosphor-icons/react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMachineLoad, useSchedule, type ScheduledJob } from "../../api/dashboard";
@@ -23,7 +23,7 @@ const JOB_STATE: Record<ScheduledJob["state"], { label: string; tone: string; ic
   running: { label: t("运行中"), tone: "primary", icon: <CircleNotch size={14} className="spin" aria-hidden="true" /> },
   ran: { label: t("已运行"), tone: "neutral", icon: <CheckCircle size={14} aria-hidden="true" /> }, // that it started is no success
   starting: { label: t("正在启动"), tone: "neutral", icon: <Clock size={14} aria-hidden="true" /> },
-  missed: { label: t("没有运行"), tone: "danger", icon: <WarningCircle size={14} weight="fill" aria-hidden="true" /> },
+  missed: { label: t("没有运行"), tone: "danger", icon: <XCircle size={14} weight="fill" aria-hidden="true" /> },
   useless: { label: t("不产生数据"), tone: "neutral", icon: <MinusCircle size={14} aria-hidden="true" /> },
 };
 

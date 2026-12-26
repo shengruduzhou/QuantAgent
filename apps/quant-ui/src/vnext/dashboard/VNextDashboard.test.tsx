@@ -102,6 +102,13 @@ describe("landing page", () => {
     expect((await pipelineRegion()).querySelector(".ops-todo")).toHaveTextContent(/^不用你处理：每个工作日早上自动重读。最近一次/); // said once
   });
 
+  test("a check that failed carries the sign of a failure among the steps, not that of a warning", async () => {
+    const stages = [{ id: "data", label: "行情数据", state: "ok" as const, raw: "OK" }, { id: "panel", label: "行情完整性", state: "incomplete" as const, raw: "INCOMPLETE" }];
+    serve({ "/operations/health": operationsHealth({ outage: null, cause: null, latestRun: { runDate: "2026-12-25", recordedAt: null, completed: true, stages } }) });
+    const [fine, failed] = within(within(await pipelineRegion()).getByRole("list", { name: "2026-12-25 运行的各阶段" })).getAllByRole("listitem");
+    expect([fine, failed].map((step) => [step.dataset.tone, step.textContent])).toEqual([["success", "行情数据完成"], ["danger", "行情完整性检查失败"]]);
+  });
+
   test("an unreachable health endpoint is unknown, never healthy", async () => {
     serve({ "/operations/health": "down" });
     const region = await pipelineRegion();

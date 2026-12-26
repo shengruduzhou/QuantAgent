@@ -8,6 +8,7 @@ import {
   ShieldWarning,
   SidebarSimple,
   WarningCircle,
+  XCircle,
   WifiHigh,
   WifiSlash,
 } from "@phosphor-icons/react";
@@ -110,7 +111,7 @@ function PipelineChip({ view, onOpen }: { view: OperationsHealthView; onOpen: ()
   const outage = view.health?.pipeline.outage;
   return (
     <button type="button" className={`vnext-status-chip vnext-status-button state-${CHIP_STATE[tone]} vnext-safety-chip`} onClick={onOpen} title={view.error ?? view.health?.pipeline.reason}>
-      {tx("{0}流水线{1}{2}", tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : <WarningCircle size={14} />, label, outage?.sessions ? <span className="chip-more">{t(" · 已 {0} 个交易日", outage.sessions)}</span> : "")}
+      {tx("{0}流水线{1}{2}", tone === "success" ? <ShieldCheck size={14} /> : tone === "neutral" ? <CircleNotch size={14} className="spin" /> : tone === "danger" ? <XCircle size={14} /> : <WarningCircle size={14} />, label, outage?.sessions ? <span className="chip-more">{t(" · 已 {0} 个交易日", outage.sessions)}</span> : "")}
     </button>
   );
 }
