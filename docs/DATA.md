@@ -354,7 +354,8 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - `guidance_events` 用旧读法（退市公司抽查正确率 95.7%，样本内）；再运行 `events` 一步会用新读法，数值会略有不同。
 
 **业绩预告与快报的首次公布值**（`u0/earnings_events/`，命令 `notice-values`；`guidance_values.py` 与 `earnings_events.py` 冻结于提交 b3500337，校验值不同即拒绝）：每份公告一行，修正公告另成一行。
-标为 rehearsal / development / draft 的目录（现在只有这些）是演练，不得用于研究。
+全表 `v1`（2012–2026 年 97,446 份、5,187 只，不含北交所；原文取到 99.99%，首次公告读出 99.4%，截断重算 0 处不同）**没有通过 300 份盲读**（2026-12-27；错 16 份，允许 5 份），
+**不得用于研究**：裁决、原因与新版的条件见 [EVENT_C33](research/preregistrations/EVENT_C33_preregistration.md) §6、§8、§9。`outliers_to_check` 没有打开过，也不要打开。标为 rehearsal / development / draft 的目录是演练。
 
 - 要用首次公告须看 `is_first`；`earlier_unclear` 是此前可能同期而说不清的公告数；`is_revision` 只按当时已知。没有取到原文的标 `NOT_FETCHED` 或 `FETCH_ERROR`，没有数但占序号。
 - `growth_*` 照录公告印的变动幅度，亏损公司常指“亏损额的增减”，符号不可直接当作利润增减。`prior_profit` 优先取公告自印的上年数，否则取首次报告值（2013 年报起才有）。

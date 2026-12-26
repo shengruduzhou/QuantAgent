@@ -358,18 +358,20 @@
       "holds": "业绩预告和业绩快报第一次公布时写的利润和变动幅度，修正公告另成一行。",
       "supplier": "巨潮资讯网的公告原文",
       "limits": [
-        "原文没有都取到之前，这张表只是演练，不得用于研究。",
+        "没有通过照着原文重读的检验，不得用于研究。以后的新版要用另外的公告重新检验。",
+        "没有文字、只有图片的扫描件读不出来。",
+        "没有北交所的公司。",
         "亏损的公司写的增减常指亏损额，符号不能直接当作利润的增减。",
-        "2018 年 10 月以后的公告读得对不对，还没有检验。",
         "标题上“更新后”这样的字是网站后来加的，不能当作特征。"
       ],
       "used_by": ["EVENT_C33"],
-      "renewal": "助手正在补取原文，不用你处理",
-      "folder": "data/u0/earnings_events/development_{date}",
+      "renewal": "暂不更新，不用你处理",
+      "folder": "data/u0/earnings_events/v1",
       "tables": [{"table": "earnings_notices.parquet", "manifest": "earnings_notices.manifest.json", "checked": {"rows": [["notices"]]}}],
       "check_file": "gates.json",
       "checks": [
-        {"label": "原文都取到了", "file": "earnings_notices.manifest.json", "at": ["extra", "rehearsal"], "passes": false, "figure": "存下了 {0:.1%} 的公告原文", "values": [["extra", "stored_share"]]},
+        {"label": "原文都取到了", "file": "earnings_notices.manifest.json", "at": ["extra", "rehearsal"], "passes": false, "figure": "存下了 {0:.2%} 的公告原文", "values": [["extra", "stored_share"]]},
+        {"label": "两名读者不看表格、照着原文重读，读数都对", "file": "data/u0/earnings_events/v1/reading/result.json", "at": ["passed"], "figure": "{0:,} 份里错 {1:,} 份，至多允许 {2:,} 份", "values": [["notices"], ["wrong_count"], ["allowed"]]},
         {"label": "每一行都在公布之后才可用", "at": ["G3", "available_not_after_announcement"], "passes": 0, "figure": "不符 {0:,} 行", "values": [["G3", "available_not_after_announcement"]], "compared": {"values": [["notices"]], "of": "table"}},
         {"label": "只用当时已有的公告重建，结果相同", "at": ["G3", "cuts", "*", "differences"], "passes": 0, "needs": {"at": ["G3", "cuts", "*", "rows"]}, "figure": "从 {parts} 个日期重建"}
       ]
