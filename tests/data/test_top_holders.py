@@ -589,3 +589,32 @@ def test_more_marks_beside_a_name(printed, name) -> None:
     row = Holder(1, printed)
     clean_name(row)
     assert row.name == name
+
+
+def test_the_change_behind_the_state_is_no_contradiction() -> None:
+    """601398, 2015: "无 4,170,647,177" is the state and then the change of the holding; one holder has a line for each class."""
+    rows = """中央汇金投资有限责任公司 国家 A 股 34.71 123,717,852,951 无 -438,000,000
+中华人民共和国财政部 国家 A 股 34.60 123,316,451,864 无 -
+香港中央结算有限公司/
+香港中央结算代理人有
+限公司
+（3）
+境外法人
+A 股 0.09 308,324,177 无 -316,704,584
+H 股 24.15 86,059,557,613 未知 38,517,695
+中国证券金融股份有限
+公司 国有法人 A 股 1.23 4,374,260,086 无 4,170,647,177
+中国平安人寿保险股份
+有限公司－传统－普通
+保险产品
+其他 A 股 1.21 4,322,828,137 无 -180,943,273"""
+    read = read_top_holders(table(rows, "股东名称 股东性质 股份类别 持股比例（%） 持股总数 质押或冻结的股份数量 报告期内股份增减变动情况"))["all"]
+    assert [(r.shares, r.percent, r.state, r.state_shares) for r in read.rows[2:]] == [
+        (86_367_881_790, 24.24, "none", None), (4_374_260_086, 1.23, "none", None), (4_322_828_137, 1.21, "none", None)]
+
+
+def test_digits_of_a_broken_number_inside_a_name() -> None:
+    row = Holder(1, "西藏盟烜创业投资管理有限,3公司")
+    clean_name(row)
+    assert (row.name, row.name_sure) == ("西藏盟烜创业投资管理有限公司", False)
+    assert name_doubt("人民,5币普通股60") and name_doubt("BILL & MELINDA GATES FOUNDATION TRUST,81") and not name_doubt("百合花控股有限公司")

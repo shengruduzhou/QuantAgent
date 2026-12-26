@@ -530,7 +530,7 @@ def _read_tail(text: str, start: int, nature_last: bool, most: int, pair: _Pair 
                 break                               # the number opens a name
             waiting = bool(tail.states) and tail.states[-1][1] is None
             if waiting and tail.states[-1][0][0] in "无不没未" and _CLASS_BEHIND.match(rest[m.end():]):
-                break
+                value = 0                           # "无 -316,704,584 H 股 24.15": the change of the line, before the next class
             if waiting:
                 if m is short and tail.states[-1][0][0] not in "无不没未":
                     value = _behind_the_page_end(rest, m, pair)
@@ -709,11 +709,14 @@ def _assign(holder: Holder, tail: _Tail, columns: tuple[str, ...], lead: list) -
     # states
     words = [s for s in tail.states if s[0]]
     found = []
+    change_behind = "change" in columns and "state" in columns and columns.index("change") > columns.index("state")
     for word, number in tail.states:
         if word is None:
             continue
         hits = [state for chinese, state in _STATE_WORDS if chinese in word]
-        if word[0] in "无不没" and number and number >= 1000 and number != holder.shares or hits and word[0] == "未" and number:
+        if word[0] in "无不没" and number and change_behind:
+            found.append("none")                    # the number is the change of the holding, the column behind the state
+        elif word[0] in "无不没" and number and number >= 1000 and number != holder.shares or hits and word[0] == "未" and number:
             found.append("contradictory")           # "无 47,982,376"; the whole holding again is a form of some companies
             holder.state_shares = number
         elif hits and word[0] in "无不没未":
@@ -1078,8 +1081,13 @@ _TAIL_FIRST = re.compile(r"^(?:(?:交易型开放式指数|[票混合]*型)?证�
 _NATURE_AND_CLASS = re.compile(r"(?<=[公司合伙金）)])(?P<n>国有法人|境外法人|境内法人|其他)?\s*[-－]\s*[ABH]\s*股$|(?<=[公司合伙金）)])(?P<o>[国境][有内外]法人)股$|(?<=.{4})/$|(?<=[司会])\d?,\d{1,2}$|(?<=^[\u4e00-\u9fff]{2})[ABH]股$|(?<=^[\u4e00-\u9fff]{3})[ABH]股$")
 
 
+_DIGITS_OF_A_CELL = re.compile(r"(?<=[\u4e00-\u9fff)）]),\d{1,3}\.?(?=[\u4e00-\u9fff])")
+
+
 def clean_name(row: Holder) -> None:
     """Take off a name what the cells beside it left; a nature found there is the row's if it has none."""
+    if m := _DIGITS_OF_A_CELL.search(row.name or ""):       # "投资管理有限,3公司": the end of a number broken over two lines
+        row.name, row.name_sure = row.name[:m.start()] + row.name[m.end():], False
     before = None
     while before != row.name and row.name:
         before = row.name
@@ -1098,7 +1106,7 @@ def name_doubt(name: str) -> bool:
     last = re.split(r"[-－—]", text)[-1]
     if last != text and (len(last) == 1 or re.search(r"银行|基金|资产|证券", text[:-len(last)]) and _CUT_PRODUCT.search(last)):
         return True
-    if re.fullmatch(rf"[\d\s.,]+|\W*注\W*|{_ANY_STATE}", text) or text.startswith("其中") or _TAIL_FIRST.match(text) or _CUT_COMPANY.search(text) or _TWO_COMPANIES.search(text):
+    if re.search(r",\s?\d|普通股", text) or re.fullmatch(rf"[\d\s.,]+|\W*注\W*|{_ANY_STATE}", text) or text.startswith("其中") or _TAIL_FIRST.match(text) or _CUT_COMPANY.search(text) or _TWO_COMPANIES.search(text):
         return True
     return not name_key(name) or bool(_CONTINUES.search(text) or _unfinished(name) or _BAD_NAME.search(text) or _OTHER_TABLE.search(text)
                                       or text.count(")") > text.count("(")) or len(text) > 90 or (
