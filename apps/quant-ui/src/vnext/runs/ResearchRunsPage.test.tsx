@@ -45,7 +45,7 @@ test("a withdrawn run is hidden until asked for, then unmistakable", async () =>
   open({ runs: [WITHDRAWN_RUN] });
   expect(await screen.findByText("现有 1 次运行全部作废，只能用于审计。")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "显示作废 1" }));
-  expect(await screen.findByRole("note")).toHaveTextContent("作废，数字不能引用。");
+  expect(await screen.findByRole("note")).toHaveTextContent("作废，数字不能引用。在执行时钟修复之前生成，成交时点有误。当时的裁决也是未通过。保留它只为审计。");
   const measured = await screen.findByRole("region", { name: "实测结果" });
   expect(measured).toHaveAttribute("data-withdrawn", "true");
   expect(within(measured).getByRole("heading")).toHaveTextContent("实测结果（作废）");

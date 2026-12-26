@@ -15,7 +15,7 @@ import { AgainstIndexes } from "../vnext/research/AgainstIndexes";
 import { BacktestOrders } from "../vnext/research/BacktestOrders";
 import { trustLabel, validationLabel } from "../vnext/research/labels";
 import { Chosen, ResultTable, useSubject } from "../vnext/research/ResultTable";
-import { judgement, WithdrawnNotice, WithdrawnToggle, countByStanding, unfinished } from "../vnext/research/standing";
+import { judgement, sentences, WithdrawnNotice, WithdrawnToggle, countByStanding, unfinished } from "../vnext/research/standing";
 import type { Column } from "../vnext/workbench/DataTable";
 import { ActionableState, TruthNotice, WorkbenchHeader, WorkbenchMetricStrip } from "../vnext/workbench/InstitutionalWorkbench";
 import { Fact, Path } from "../vnext/workbench/parts";
@@ -91,7 +91,7 @@ function Verdict({ run }: { run: BacktestSummary }): JSX.Element | null {
         <h2>{titleOf(run)}</h2>
         {run.conclusion ? <p>{run.conclusion}</p> : <>
           {excess ? <p>{t("比等权对照每年 {0} 个百分点，95% 区间 {1} 到 {2}。", signed(excess.point), signed(excess.low), signed(excess.high))}</p> : null}
-          <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : t("{0}。", run.standingReasons.join(t("；")))}</p>
+          <p>{inconclusive ? t("区间包含 0：数据无法判定有没有超额，不等于证明了没有。") : sentences(run.standingReasons)}</p>
         </>}
       </div>
       {excess ? <GoalInterval excess={excess} goal={goal} /> : null}

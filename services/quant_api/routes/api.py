@@ -596,7 +596,7 @@ def _with_reason(conclusion: dict, job: dict | None) -> dict:
     failure = (job or {}).get("failure")
     if not failure or conclusion["outcome"] not in {"incomplete", "no_evidence"}:
         return conclusion
-    return {**conclusion, "headline": f"没有跑成：{failure['title']}", "reasons": [], "remediation": failure["remediation"]}
+    return {**conclusion, "headline": f"没有跑完：{failure['title']}", "reasons": [], "remediation": failure["remediation"]}
 
 
 @router.get("/strategies/runs")
