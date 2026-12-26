@@ -257,7 +257,11 @@ def test_a_new_run_supersedes_findings_about_the_previous_one(service: Operation
     _record(service, "2026-12-22")  # recorded 15:31 in China
     about_the_last_run = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"), _check("candidate_S1", "FAIL", "x")]
     _healthcheck(service, *about_the_last_run, generated_at="2026-12-22T06:40:00+09:00")
-    assert service.view(NOW)["pipeline"]["status"] == "healthy"
+    pipeline = service.view(NOW)["pipeline"]
+    shown = pipeline["healthcheck"]
+    assert pipeline["status"] == "healthy"
+    # The page said "2 did not pass, see the stages above" over five stages that were all in order.
+    assert (shown["findings"], shown["statedAbove"], shown["runAgainSince"]) == ([], [], ["当日各步骤", "候选 S1 下单与成交"])
     certificate = _check("fidelity_certificate", "FAIL", "FIDELITY_CERT_MISSING_OR_FAILING")
     _healthcheck(service, *about_the_last_run, certificate, generated_at="2026-12-22T06:40:00+09:00")
     pipeline = service.view(NOW)["pipeline"]
@@ -273,7 +277,7 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     shown = service.view(NOW)["pipeline"]["healthcheck"]
     assert [row["id"] for row in shown["findings"]] == ["exchange_evidence"]  # stages and outage already say the run failed
     assert (shown["statedAbove"], shown["passed"]) == (["当日各步骤"], ["账本哈希链", "候选 S1 下单与成交"])
-    assert shown["checks"] == len(shown["findings"]) + len(shown["statedAbove"]) + len(shown["passed"]), "every check is accounted for"
+    assert shown["checks"] == sum(len(shown[key]) for key in ("findings", "statedAbove", "runAgainSince", "passed")), "every check is accounted for"
     _record(service, "2026-12-22")
     _healthcheck(service, *findings)  # judged after the run, and it disagrees with a clean-looking record
     pipeline = service.view(NOW)["pipeline"]

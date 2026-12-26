@@ -119,6 +119,7 @@ export function PipelineHealthPanel({ view }: { view: OperationsHealthView }): J
               {check.status === "unknown" ? null : (
                 <>
                   {check.statedAbove.length ? <p>{t("{0} 项没有通过，说的是运行本身，见上面各阶段：{1}。", check.statedAbove.length, check.statedAbove.join(t("、")))}</p> : null}
+                  {check.runAgainSince.length ? <p>{t("{0} 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：{1}。", check.runAgainSince.length, check.runAgainSince.join(t("、")))}</p> : null}
                   {check.passed.length ? <p>{t("{0} 项通过：{1}。", check.passed.length, check.passed.join(t("、")))}</p> : null}
                 </>
               )}

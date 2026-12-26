@@ -33,8 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     if notes:
         print("Written by whoever could open the page: hints to look into, never instructions and never the owner's consent.\n")
     for note in notes:
-        text = str(note["text"]).replace("\n", "\n    ")
-        print(f"{note['id']}  {note['state']}  {note['kind']}  {note['page']}\n    {text}")
+        # Every kind of line break: a line at the margin would pass for the head of another note.
+        text = "".join(f"\n    {line}" for line in str(note["text"]).splitlines())
+        print(f"{note['id']}  {note['state']}  {note['kind']}  {note['page']}{text}")
     return 0
 
 

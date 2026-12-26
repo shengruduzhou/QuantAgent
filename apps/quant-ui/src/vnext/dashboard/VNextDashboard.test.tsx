@@ -74,6 +74,11 @@ describe("landing page", () => {
     expect(region).toHaveTextContent("共 4 项检查");
     expect(region).toHaveTextContent("1 项没有通过，说的是运行本身，见上面各阶段：当日各步骤。2 项通过：账本哈希链、当日是否运行。");
     cleanup();
+    serve({ "/operations/health": operationsHealth({ ...healthyPipeline, healthcheck: { ...cleanHealthcheck, checks: 3, passed: ["账本哈希链"], runAgainSince: ["当日各步骤", "候选 S1 下单与成交"] } }) });
+    const overtaken = await pipelineRegion();
+    expect(overtaken).toHaveTextContent("2 项在上次检查时没有通过，之后又运行过，等下次检查再下结论：当日各步骤、候选 S1 下单与成交。1 项通过：账本哈希链。");
+    expect(overtaken).not.toHaveTextContent("见上面各阶段");
+    cleanup();
     serve({ "/operations/health": operationsHealth({ healthcheck: { ...cleanHealthcheck, status: "unknown", reason: "健康检查没有写出记录", generatedAt: null } }) });
     const unknown = await pipelineRegion();
     expect(unknown).toHaveTextContent("健康检查没有写出记录。没有这份记录，运行完成也不算正常。");

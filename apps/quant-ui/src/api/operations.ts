@@ -33,9 +33,11 @@ export interface Healthcheck {
   lastWithoutFailures: string | null;
   checks: number;
   findings: HealthFinding[];
-  /** The names of the checks without a finding: those that passed, and those that only repeat the stages of the run. */
+  /** The names of the checks without a finding: passed, or repeating the stages of the run, or out of date. */
   passed: string[];
   statedAbove: string[];
+  /** Did not pass, but judged a run that has been followed by another one since. */
+  runAgainSince: string[];
   sourcePath: string;
 }
 
