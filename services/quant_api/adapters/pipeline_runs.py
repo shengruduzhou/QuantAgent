@@ -20,9 +20,9 @@ from typing import Any
 #: Pipeline order. A cause is attributed to the first stage that is not ok.
 STAGES: tuple[tuple[str, str], ...] = (
     ("data", "行情数据"),
-    ("panel", "面板完整性"),
+    ("panel", "行情完整性"),
     ("scoring", "模型打分"),
-    ("orders", "目标下单"),
+    ("orders", "目标委托"),
     ("fills", "模拟成交"),
 )
 _STAGE_FIELDS = {
@@ -43,7 +43,10 @@ _STATES = {
     "BLOCKED_UPSTREAM": "blocked",
     "NO_SLEEVE_SCORES": "blocked",
     "NO_FRESH_SCORES": "blocked",
+    "STALE": "failed",
 }
+#: Steps a run counts as failed although no stage shows them.
+_OTHER_STEPS = {"suspension_evidence": "停牌证据没有刷新完", "freshness": "行情没有跟上最近的交易日"}
 _FILE_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_health\.json$")
 #: A record may be written while the page is being answered.
 _CLOCK_SLACK = timedelta(minutes=1)
@@ -62,6 +65,8 @@ class PipelineRun:
     error: str | None = None
     #: Names the strict simulator refused, merged over candidates.
     blocking: tuple[dict[str, Any], ...] = ()
+    #: What else went wrong, in words: a step without a stage of its own.
+    other_failures: tuple[str, ...] = ()
     #: Why the record could not be read; None when it was.
     unreadable: str | None = None
 
@@ -134,6 +139,8 @@ class Healthcheck:
     last_without_failures: str | None = None
     checks: tuple[dict[str, Any], ...] = ()
     deadlines: tuple[dict[str, Any], ...] = ()
+    #: What still forbids the first read of the blinded test; None = the record does not say.
+    first_read_refusals: tuple[str, ...] | None = None
 
 
 def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
@@ -152,18 +159,20 @@ def read_healthcheck(path: Path, now: datetime) -> Healthcheck:
                   else "健康检查没有按时更新" if now > datetime.fromisoformat(record["stale_after"]) else None)
         checks = tuple({
             "id": str(row["id"]), "title": str(row["title"]), "state": _CHECK_STATES[row["status"]],
-            "since": row["since"], "days": row["consecutive_failures"], "detail": [str(text) for text in row["detail"]],
+            "since": date.fromisoformat(row["since"]), "detail": [str(text) for text in row["detail"]],
         } for row in record["checks"])
         deadlines = tuple({"id": row["id"], "date": date.fromisoformat(row["date"]), "action": row["action"]}
                           for row in record["deadlines"])
         states = {_CHECK_STATES[record["overall"]], *(row["state"] for row in checks)}
+        refusals = record.get("first_read_refusals")
+        refusals = None if refusals is None else tuple(str(text) for text in refusals)
     except (KeyError, TypeError, ValueError) as exc:
         return Healthcheck("unknown", f"健康检查记录的字段缺失或无法识别（{type(exc).__name__}: {exc}）")
     if not checks:
         return Healthcheck("unknown", "健康检查记录里没有任何检查")
     status = next(state for state in ("failed", "warning", "ok") if state in states)
     return Healthcheck("unknown" if reason else status, reason, generated_at,
-                       record.get("last_without_failures"), checks, deadlines)
+                       record.get("last_without_failures"), checks, deadlines, refusals)
 
 
 def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
@@ -187,6 +196,8 @@ def _parse(path: Path, run_date: date, recorded_at: datetime) -> PipelineRun:
         error_stage=error_stage,
         error=error,
         blocking=_blocking(steps),
+        other_failures=tuple(text for step, text in _OTHER_STEPS.items()
+                             if stage_state(_mapping(steps.get(step)).get("status")) in {"failed", "partial"}),
     )
 
 

@@ -18,7 +18,8 @@ function Location(): JSX.Element {
 function open(search: string, answers: Record<string, unknown>): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const match = Object.keys(answers).find((key) => String(input).includes(key));
-    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
+    const nothing = String(input).endsWith("/local") ? { status: "empty", data: null, issues: [] } : null; // as the server says that it has no such stock
+    return new Response(JSON.stringify(match ? { status: "available", data: answers[match], issues: [] } : nothing ?? { status: "unavailable", data: null, issues: [{ code: "source_not_connected", message: REASON, recoverable: true }] }), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
   render(
@@ -41,7 +42,7 @@ test("asks for a stock instead of opening one nobody chose", async () => {
 });
 
 test("a full code opens directly; a name lists the matches", async () => {
-  open("", { "/market/search": [{ symbol: "600519.SH", name: "贵州茅台" }], "/market/stocks/": overview });
+  open("", { "/search": { groups: [{ type: "factor", items: [] }, { type: "stock", items: [{ id: "600519.SH", type: "stock", label: "贵州茅台 600519.SH" }] }] }, "/market/stocks/": overview });
   const input = screen.getByLabelText("证券代码或名称");
   fireEvent.change(input, { target: { value: "000001.sz" } });
   fireEvent.click(screen.getByRole("button", { name: "查询" }));
@@ -62,19 +63,44 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   open("?symbol=600519.SH", { "/market/stocks/": overview });
   const strip = await screen.findByLabelText("决策指标");
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
-  expect(within(strip).getByText("当日 -1.25%")).toBeInTheDocument();
-  expect(within(strip).getByText("近 20 日").closest(".iw-metric")).toHaveTextContent("105.26%");
-  expect(within(strip).getByText("近 60 日").closest(".iw-metric")).toHaveTextContent("暂无");
+  expect(within(strip).getByText("12-23 涨跌 −1.25%")).toBeInTheDocument(); // the bar is not of today
+  expect(within(strip).getByText("近 20 日涨跌").closest(".iw-metric")).toHaveTextContent("+105.26%");
+  expect(within(strip).getByText("近 60 日涨跌").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
-  expect(screen.getByText("日线，前复权")).toBeInTheDocument();
-  expect(screen.getByText("截至 2026-12-23 14:59")).toBeInTheDocument();
+  expect(screen.getByText("前复权")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "最近交易日行情" })).toBeInTheDocument();
+  expect(screen.getByText("截至 2026-12-23 14:59（北京时间）")).toBeInTheDocument();
 });
 
-test("without a vendor key the page gives the reason, no numbers and the way to the key", async () => {
+test("a stock this machine has no prices of, and no vendor key: the reason, no numbers and the way to the key", async () => {
   open("?symbol=600519.SH", {});
-  expect(await screen.findByText(REASON)).toBeInTheDocument();
+  expect(await screen.findByText(`本机的日行情里没有这只股票。${REASON}`)).toBeInTheDocument();
   expect(screen.queryByLabelText("决策指标")).toBeNull();
   expect(screen.getByLabelText("证券代码或名称")).toHaveValue("600519.SH");
   fireEvent.click(screen.getByRole("button", { name: "填写密钥" }));
   expect(screen.getByTestId("page")).toHaveTextContent("/settings");
+});
+
+test("without a vendor key the machine's own daily prices are drawn, and what they lack is said", async () => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-21", adjustment: "none", valuation: {} } });
+  const strip = await screen.findByLabelText("决策指标");
+  expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
+  expect(screen.getByText("截至 2026-12-21")).toBeInTheDocument();
+  expect(screen.getByText(/本机的日行情，截至 2026-12-21，不复权/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "填写同花顺密钥" })).toHaveAttribute("href", "/settings");
+  expect(screen.queryByText("市盈率 TTM")).toBeNull();
+  expect(screen.queryByText(REASON)).toBeNull();
+});
+
+test.each([
+  [{ st: false, limit: "none" }, "ST：否没有涨停或跌停2026-12-24 收盘", null],
+  [{ st: true, limit: "up" }, "ST：是涨停2026-12-24 收盘", "up"],
+  [{ st: null, limit: "down" }, "ST：没有带日期的证据跌停2026-12-24 收盘", "down"],
+  [{ st: false, limit: null }, "ST：否涨停或跌停：未知2026-12-24 收盘", null],
+  [undefined, "本机的日行情里没有这只股票，不知道它是不是 ST、有没有涨停或跌停。", null],
+])("ST and price limit of the last local bar are said with its date, with or without a key: %#", async (flags, shown, market) => {
+  open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-24", flags }, "600519.SH/overview": overview });
+  const head = (await screen.findByRole("heading", { name: "贵州茅台 600519.SH" })).parentElement!;
+  await vi.waitFor(() => expect(head).toHaveTextContent(`贵州茅台 600519.SH${shown}`));
+  expect(head.querySelector("[data-market]")?.getAttribute("data-market") ?? null).toBe(market);
 });

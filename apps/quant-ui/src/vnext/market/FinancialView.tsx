@@ -5,13 +5,15 @@ import { useApi } from "../../hooks/useApi";
 import { formatCompact } from "../../utils/format";
 import { useVNextChartPalette } from "../theme";
 import { WorkbenchMetricStrip } from "../workbench/InstitutionalWorkbench";
-import { DataTable, MarketPanel, SourceState, dateFromMs, money } from "./marketUi";
+import { DataTable } from "../workbench/DataTable";
+import { MarketPanel, SourceState, dateFromMs, money } from "./marketUi";
+import { t } from "../../i18n";
 
 type Row = Record<string, unknown>;
 const SERIES = [
-  { key: "revenue", name: "营收" },
-  { key: "profit", name: "归母净利润" },
-  { key: "cash", name: "经营现金流" },
+  { key: "revenue", name: t("营收") },
+  { key: "profit", name: t("归母净利润") },
+  { key: "cash", name: t("经营现金流") },
 ] as const;
 
 interface FinancialHealth { statements: { income: Row[]; balance: Row[]; cashflow: Row[] } }
@@ -67,23 +69,34 @@ export function FinancialView({ initialSymbol }: { initialSymbol: string }): JSX
   return (
     <>
       <form className="market-controls" onSubmit={submit}>
-        <label className="atlas-field"><span>股票代码</span><input value={input} onChange={(event) => setInput(event.target.value)} placeholder="600519.SH" /></label>
-        <button className="atlas-action" data-variant="primary" type="submit">读取年报</button>
+        <label className="atlas-field"><span>{t("股票代码")}</span><input value={input} onChange={(event) => setInput(event.target.value)} placeholder="600519.SH" /></label>
+        <button className="atlas-action" data-variant="primary" type="submit">{t("读取年报")}</button>
       </form>
       {latest ? (
         <>
           <WorkbenchMetricStrip metrics={[
-            { label: "最近年报", value: latest.year, detail: `披露于 ${latest.disclosed}` },
-            { label: "营业收入", value: money(latest.revenue), detail: "元" },
-            { label: "归母净利润", value: money(latest.profit), detail: "元" },
-            { label: "经营现金流", value: money(latest.cash), detail: "元" },
+            { label: t("最近年报"), value: latest.year, detail: t("披露于 {0}", latest.disclosed) },
+            { label: t("营业收入"), value: money(latest.revenue), detail: t("元") },
+            { label: t("归母净利润"), value: money(latest.profit), detail: t("元") },
+            { label: t("经营现金流"), value: money(latest.cash), detail: t("元") },
           ]} />
           <div className="market-columns">
-            <MarketPanel title="收入、利润与经营现金流" note={symbol}><EChart option={option} className="market-chart" ariaLabel={`${symbol} 近五年营收、净利润和经营现金流`} /></MarketPanel>
-            <MarketPanel title="年报明细" note="单位元；披露日之前不可用于回测"><DataTable label="年报明细" headers={["年度", "披露日", "营收", "归母净利润", "经营现金流", "总资产", "总负债"]} numeric={[2, 3, 4, 5, 6]} rows={rows.map((row) => [row.year, row.disclosed, money(row.revenue), money(row.profit), money(row.cash), money(row.assets), money(row.liabilities)])} /></MarketPanel>
+            <MarketPanel title={t("收入、利润与经营现金流")} note={symbol}><EChart option={option} className="market-chart" ariaLabel={t("{0} 近五年营收、净利润和经营现金流", symbol)} /></MarketPanel>
+            <MarketPanel title={t("年报明细")} note={t("单位元；披露日之前不可用于回测")}><DataTable
+              label={t("年报明细")} rows={rows} rowKey={({ year }) => year}
+              columns={[
+                { header: t("年度"), cell: ({ year }) => year },
+                { header: t("披露日"), short: true, minor: true, cell: ({ disclosed }) => disclosed },
+                { header: t("营收"), numeric: true, cell: ({ revenue }) => money(revenue) },
+                { header: t("归母净利润"), numeric: true, cell: ({ profit }) => money(profit) },
+                { header: t("经营现金流"), numeric: true, cell: ({ cash }) => money(cash) },
+                { header: t("总资产"), numeric: true, cell: ({ assets }) => money(assets) },
+                { header: t("总负债"), numeric: true, cell: ({ liabilities }) => money(liabilities) },
+              ]}
+            /></MarketPanel>
           </div>
         </>
-      ) : <SourceState query={query} empty={`${symbol} 没有返回年报。`} />}
+      ) : <SourceState query={query} empty={t("{0} 没有返回年报。", symbol)} />}
     </>
   );
 }

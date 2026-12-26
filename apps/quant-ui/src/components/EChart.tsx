@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { EChartsOption } from "echarts";
 import { BarChart, CandlestickChart, LineChart, ScatterChart } from "echarts/charts";
 import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
+import { LabelLayout } from "echarts/features";
 import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useVNextChartPalette, type VNextChartPalette } from "../vnext/theme";
+import { t } from "../i18n";
 
-use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+use([BarChart, CandlestickChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent, LabelLayout, CanvasRenderer]);
 
 /** The visible part of a time axis, as point indices, from `useTimeWindow`. */
 export interface TimeControl {
@@ -29,7 +31,7 @@ interface EChartProps {
 export function EChart({
   option,
   className,
-  ariaLabel = "QuantAgent 数据图表",
+  ariaLabel = t("QuantAgent 数据图表"),
   onClick,
   style,
   time,
@@ -37,14 +39,23 @@ export function EChart({
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<EChartsType | null>(null);
+  const [textSize, setTextSize] = useState(12);
 
   useEffect(() => {
-    if (!containerRef.current) return undefined;
-    const chart = init(containerRef.current, undefined, { renderer: "canvas" });
+    const container = containerRef.current;
+    if (!container) return undefined;
+    const chart = init(container, undefined, { renderer: "canvas" });
     chartRef.current = chart;
-    const observer = new ResizeObserver(() => chart.resize());
-    observer.observe(containerRef.current);
+    const fit = (): void => {
+      chart.resize();
+      setTextSize(parseFloat(getComputedStyle(container).fontSize) || 12); // the scale of tokens.css, which a canvas cannot read
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(container);
+    const redraw = () => chart.resize(); // a canvas keeps the fallback font until it is drawn again
+    document.fonts?.addEventListener("loadingdone", redraw);
     return () => {
+      document.fonts?.removeEventListener("loadingdone", redraw);
       observer.disconnect();
       chart.dispose();
       chartRef.current = null;
@@ -52,17 +63,18 @@ export function EChart({
   }, []);
 
   const movable = time !== undefined;
-  const themedOption = useMemo(() => applyWorkstationTheme(option, palette, movable), [movable, option, palette]);
+  const themedOption = useMemo(() => applyWorkstationTheme(option, palette, movable, textSize), [movable, option, palette, textSize]);
 
   useEffect(() => {
     chartRef.current?.setOption({
       textStyle: {
-        fontFamily: '"Inter Variable", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif',
+        fontFamily: '"Inter Variable", "Noto Sans SC Variable", "Microsoft YaHei", "PingFang SC", sans-serif',
         color: palette.text,
+        fontSize: textSize,
       },
       ...themedOption,
     } as EChartsCoreOption, { notMerge: true });
-  }, [palette.text, themedOption]);
+  }, [palette.text, textSize, themedOption]);
 
   // The window is applied on its own: rebuilding the chart for it would end the
   // drag that moves it. A rebuild for another reason gets the window back here.
@@ -96,10 +108,10 @@ export function EChart({
   return (
     <div
       ref={containerRef}
-      className={className ?? "chart"}
+      className={`chart ${className ?? ""}`}
       role={time ? "application" : "img"}
       tabIndex={time ? 0 : undefined}
-      aria-label={time ? `${ariaLabel}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部` : ariaLabel}
+      aria-label={time ? t("{0}；滚轮缩放，拖动平移；键盘：左右键平移，加减号缩放，End 最新，Home 全部", ariaLabel) : ariaLabel}
       onKeyDown={time?.onKeyDown}
       style={style}
     />
@@ -120,15 +132,15 @@ const part = (value: unknown, key: string): Options => {
 };
 
 /** Every chart wears the active theme; a page only chooses its series colours. */
-function applyWorkstationTheme(option: EChartsOption, palette: VNextChartPalette, movable: boolean): EChartsOption {
+function applyWorkstationTheme(option: EChartsOption, palette: VNextChartPalette, movable: boolean, fontSize: number): EChartsOption {
   const line = (value: unknown, key: string, color: string): Options => ({ ...part(value, key), lineStyle: { ...part(part(value, key), "lineStyle"), color } });
   const area = (color: string): Options => ({ lineStyle: { color }, areaStyle: { color } });
   const themeAxis = (axis: unknown): unknown => {
     if (Array.isArray(axis)) return axis.map(themeAxis);
     return axis && {
       ...axis,
-      axisLabel: { hideOverlap: true, ...part(axis, "axisLabel"), color: palette.text },
-      nameTextStyle: { ...part(axis, "nameTextStyle"), color: palette.muted },
+      axisLabel: { hideOverlap: true, ...part(axis, "axisLabel"), color: palette.text, fontSize },
+      nameTextStyle: { ...part(axis, "nameTextStyle"), color: palette.muted, fontSize },
       axisLine: line(axis, "axisLine", palette.axis),
       splitLine: line(axis, "splitLine", palette.grid),
     };
@@ -136,9 +148,9 @@ function applyWorkstationTheme(option: EChartsOption, palette: VNextChartPalette
   return {
     ...option,
     backgroundColor: "transparent",
-    tooltip: { ...part(option, "tooltip"), backgroundColor: palette.tooltip, borderColor: palette.tooltipBorder, textStyle: { ...part(part(option, "tooltip"), "textStyle"), color: palette.tooltipText } },
+    tooltip: { ...part(option, "tooltip"), backgroundColor: palette.surface, borderColor: palette.axis, textStyle: { color: palette.ink, fontSize: fontSize + 1 } },
     // Above the plot: ECharts would put it at the bottom, on top of the dates.
-    legend: option.legend ? { top: 0, left: 0, itemWidth: 16, itemHeight: 2, ...part(option, "legend"), textStyle: { fontSize: 12, color: palette.text } } : undefined,
+    legend: option.legend ? { top: 0, left: 0, itemWidth: 16, itemHeight: 2, ...part(option, "legend"), textStyle: { fontSize, color: palette.text } } : undefined,
     xAxis: themeAxis(option.xAxis),
     yAxis: themeAxis(option.yAxis),
     dataZoom: movable ? [
@@ -147,8 +159,8 @@ function applyWorkstationTheme(option: EChartsOption, palette: VNextChartPalette
       { type: "inside", xAxisIndex: "all", zoomOnMouseWheel: true, moveOnMouseMove: true, moveOnMouseWheel: false, preventDefaultMouseMove: false },
       {
         // ECharts does not count its extra handle in the height, which cut the slider off.
-        type: "slider", xAxisIndex: "all", bottom: 2, height: 16, moveHandleSize: 0, showDetail: false, borderColor: palette.axis, backgroundColor: palette.slider,
-        textStyle: { color: palette.text }, dataBackground: area(palette.sliderData), selectedDataBackground: area(palette.sliderSelected),
+        type: "slider", xAxisIndex: "all", bottom: 2, height: 16, moveHandleSize: 0, showDetail: false, borderColor: palette.axis, backgroundColor: palette.surface,
+        textStyle: { color: palette.text }, dataBackground: area(palette.grid), selectedDataBackground: area(palette.selected),
       },
     ] : undefined,
   } as EChartsOption;

@@ -1,0 +1,316 @@
+{
+  "goal": {
+    "since": "2026-12-24",
+    "excessPoints": 10,
+    "aspirationPoints": 30,
+    "text": "扣除真实成本后，每年比可交易股票的等权组合多赚至少 10 个百分点，愿景 30 个百分点以上，同时回撤要低。",
+    "comparison": "可交易股票的等权组合",
+    "source": "docs/ROADMAP.md"
+  },
+  "decisions": [
+    {
+      "id": "old-datasets",
+      "asked": "2026-12-22",
+      "question": "是否删除 5 个旧训练集（38 GB）？",
+      "why": "它们建立在已被证伪的价格数据上，不能再用于训练。删除后腾出磁盘，已有的结果都保留，但用它们做过的旧实验不能重跑。名字相近的 v89_plus7clean 不在其中，盲测打分的检验要用它。",
+      "files": [
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus7clean_fund.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89_plus8.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v88_rankfix.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_exec_v89.parquet",
+        "runtime/data/v7/gold/training_dataset/training_dataset_alpha181_full_nosynth.parquet"
+      ],
+      "answered": null,
+      "answer": null,
+      "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "evening-capture-schedule",
+      "asked": "2026-12-23",
+      "question": "是否每个工作日自动抓两次全市场收盘快照（北京时间 16:40 和 19:40）？",
+      "why": "现在靠手工启动，漏掉的一天补不回来。连续 20 个交易日对账通过后，快照才能在行情中断时顶上。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/OPERATIONS.md"
+    },
+    {
+      "id": "dead-schedules",
+      "asked": "2026-12-23",
+      "question": "是否删除两条已经没有作用的定时任务（北京时间 15:40 的资金流监控和 21:00 的历史回补）？",
+      "why": "15:40 的一条从未运行成功，21:00 的一条每次启动都空转。两条都不产生任何数据。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "minute-capture-schedule",
+      "asked": "2026-12-26",
+      "question": "是否每周六自动保存最近五个交易日的一分钟行情？",
+      "why": "免费来源只保留最近五个交易日，漏掉一周就再也补不回来。一次约 90 分钟，在后台运行。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/OPERATIONS.md"
+    },
+    {
+      "id": "blind-test-opening",
+      "asked": "2026-12-26",
+      "question": "盲测期的业绩什么时候打开，用哪一个检验？",
+      "why": "现有的 13 道闸门现在几乎不可能通过：即使策略每年真的多赚 30 个百分点，通过的机会也不到 1%。建议先不打开，另外登记一个只回答“是否跑赢等权组合”的检验，继续收集数据。代价是时间：有用的结论最早在 2028 年。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "second-source-repair",
+      "asked": "2026-12-26",
+      "question": "是否把核对过的更正用到盲测期，并重算它的分数？",
+      "why": "沪市 6 只股票缺 255 根日线，70,224 行没有带日期的 ST 状态，现在都已补齐并核对。来源写明仅供个人研究，不得再分发。更正之后数据才完整，但这不等于打开业绩。",
+      "answered": null,
+      "answer": null,
+      "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    },
+    {
+      "id": "delisting-period",
+      "asked": "2026-12-23",
+      "question": "盲测的策略是否跳过退市整理期的股票？",
+      "why": "冻结时的规则会跳过它们，后来的一次数据更正让它们重新可选。",
+      "answered": "2026-12-25",
+      "answer": "四个策略都跳过。12-23 定下策略一至三，12-25 定下策略四。",
+      "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    },
+    {
+      "id": "limit-flags",
+      "asked": "2026-12-23",
+      "question": "是否更正盲测期内 734 个错误的涨跌停标志？",
+      "why": "标志错了，模拟成交就会买到买不到的股票，或者错过能买的股票。",
+      "answered": "2026-12-23",
+      "answer": "更正。最终裁决同时报告用旧标志算的结果。",
+      "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    },
+    {
+      "id": "smallest-advantage",
+      "asked": "2026-12-24",
+      "question": "每年至少多赚几个百分点，才值得继续一个方向？",
+      "why": "检验之前必须先定下门槛，看过结果再定就不算数。",
+      "answered": "2026-12-24",
+      "answer": "3 个百分点。只用财报选股的检验按这个门槛只做一次。",
+      "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "st-backup",
+      "asked": "2026-12-24",
+      "question": "深交所的 ST 登记读不到时，是否启用备用名单？",
+      "why": "没有带日期的 ST 状态，三市都没有新行情，也没有盲测下单。",
+      "answered": "2026-12-24",
+      "answer": "启用，最多用 10 个交易日。登记恢复后逐行核对，错一行就永久停用。",
+      "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    },
+    {
+      "id": "recompute-scores",
+      "asked": "2026-12-25",
+      "question": "是否补回丢失的打分输入，并重算盲测期的全部分数？",
+      "why": "盲测的分数从一开始就缺少一部分输入。",
+      "answered": "2026-12-25",
+      "answer": "补回并重算。旧分数保留，最终裁决取两者中较差的一个。",
+      "source": "docs/research/ledgers/EXPERIMENT_LEDGER.md"
+    }
+  ],
+  "deviations": [
+    {
+      "id": "D-F1",
+      "title": "补齐 29 只股票缺失的行情，并重算了整个窗口的分数",
+      "note": "规则没有变，旧分数留档。"
+    },
+    {
+      "id": "D-F2",
+      "title": "一次 ST 状态更正，让退市整理期的股票变得可以买入",
+      "note": "影响不限于整理期：三个策略分别约有 37、54、76 个信号日（共 148 个）的目标持仓不同。当时没有登记，后来补登。"
+    },
+    {
+      "id": "D-F3",
+      "title": "四个候选策略重新跳过退市整理期的股票，和冻结时一样",
+      "note": "你在 2026-12-23 和 2026-12-25 决定。"
+    },
+    {
+      "id": "D-F4",
+      "title": "冻结之后，成交模拟加入了分红、退市和停牌的处理",
+      "note": "不改变选股，只改变净值的算法。后来补登。"
+    },
+    {
+      "id": "D-F5",
+      "title": "更正了 734 个错误的涨跌停标志",
+      "note": "你在 2026-12-23 决定。最终裁决同时报告用旧标志算的结果。"
+    },
+    {
+      "id": "D-F6",
+      "title": "读不到深交所的 ST 登记时，最多 10 个交易日改用备用名单",
+      "note": "你在 2026-12-24 决定启用。"
+    },
+    {
+      "id": "D-F7",
+      "title": "打分从一开始就缺少一部分输入，补齐后重算了整个窗口",
+      "note": "你在 2026-12-25 同意。最终裁决取新旧两次中较差的一个。"
+    },
+    {
+      "id": "D-F8",
+      "title": "补回了约 360 只停止更新的股票的行情",
+      "note": "2026-11-26 已应用，当时没有登记，后来补登。"
+    },
+    {
+      "id": "D-F9",
+      "title": "第四个候选策略一度算不出来：旧代码失效，还缺盈利能力数据",
+      "note": "2026-12-25 发现，次日修好。它在窗口内还没有任何结果。"
+    },
+    {
+      "id": "D-F10",
+      "title": "沪市 6 只股票缺日线，沪市的 ST 状态没有带日期的证据",
+      "note": "更正已经备好并逐项核对，要你同意才应用。应用之后，用原来和更正后的 ST 状态各算一次，最终裁决取较差的一个；补上的日线没有这样的对照。",
+      "blocks": "panel",
+      "decision": "second-source-repair"
+    }
+  ],
+  "questions": [
+    {
+      "id": "E1_ECON_C32",
+      "kind": "edge",
+      "question": "用价量因子每周选 50 只股票，扣除成本后能不能跑赢可交易股票的等权组合？",
+      "status": "inconclusive",
+      "result": "每年多赚 2.26 个百分点，95% 区间 −6.90 到 +10.63。没有达到预先登记的标准，数据也分不清有没有优势。这次检验只看得出每年约 12 到 15 个百分点以上的优势。",
+      "excess": {
+        "point": 2.26,
+        "low": -6.9,
+        "high": 10.63
+      },
+      "comparison": "可交易股票的等权组合",
+      "registration": "docs/research/preregistrations/E1_ECON_C32_preregistration.md"
+    },
+    {
+      "id": "FUND_C33",
+      "kind": "edge",
+      "question": "只用公开财报选股，扣除成本后能不能跑赢等权持有整批可选股票？",
+      "status": "passed",
+      "result": "通过，但有限制。在 2016 年 1 月到 2025 年 8 月的回测里，只凭公开财报，每月在可选股票里挑两成（约 490 只），扣除成本后每年比等权持有整批可选股票（不含市值最小的三成）多 4.52 个百分点，95% 区间 1.73 到 7.31。2021 年以来只多约 2.2 个百分点，可能为零；算上以前所有的试验，证据还不够强；最大回撤 38.8%。所以接下来只做纸面跟踪，不投入资金。",
+      "excess": {
+        "point": 4.52,
+        "low": 1.73,
+        "high": 7.31
+      },
+      "comparison": "同一批可选股票的等权组合，不含市值最小的三成",
+      "registration": "docs/research/preregistrations/FUND_C33_preregistration.md"
+    },
+    {
+      "id": "ALPHA_C33",
+      "kind": "edge",
+      "question": "已有因子加上自动搜索出的新因子，每年能不能多赚至少 10 个百分点？",
+      "status": "preparing",
+      "result": "搜索程序正在用没有规律的假数据检查会不会误报。登记之前不接触任何真实收益。",
+      "registration": null,
+      "source": "docs/ROADMAP.md"
+    },
+    {
+      "id": "ENG_FV33",
+      "kind": "engineering",
+      "question": "数据供应商的财务数字，能不能当作公司第一次公布的数字用？",
+      "status": "failed",
+      "result": "营业收入、净利润和现金流不能：有 4% 到 5% 的报告与第一次公布的数字明显不同。总资产和净资产可以。现在改为从公告原文读第一次公布的数字，99.2% 读得到，其中 99.6% 正确。2010 年以前的公告日期没有独立来源可以证明。",
+      "registration": "docs/research/preregistrations/ENG_FV33_preregistration.md"
+    },
+    {
+      "id": "POLICY_C33",
+      "kind": "edge",
+      "question": "新闻联播突然多讲某个行业，这个行业之后 20 个交易日会不会涨得更多？",
+      "status": "preparing",
+      "result": "登记草案已经过一次独立审计，还没有把新闻和收益放在一起算过。即使有效，每年大约也只能多赚不到 1 个百分点，所以只作为其他因子的补充。",
+      "registration": null,
+      "source": "docs/research/preregistrations/POLICY_C33_preregistration.md"
+    },
+    {
+      "id": "ENG_RISK30",
+      "kind": "engineering",
+      "question": "按回撤和波动率降低仓位，能不能少亏而不损失太多收益？",
+      "status": "registered",
+      "result": null,
+      "registration": "docs/research/preregistrations/ENG_RISK30_preregistration.md"
+    },
+    {
+      "id": "ENG_RISK33",
+      "kind": "engineering",
+      "question": "风格因子风险模型能不能更准确地预测组合风险？",
+      "status": "failed",
+      "result": "没有达到登记的标准，不启用。",
+      "registration": "docs/research/preregistrations/ENG_RISK33_preregistration.md"
+    },
+    {
+      "id": "ENG_ST30",
+      "kind": "engineering",
+      "question": "能不能用公告重建沪市和北交所十年的 ST 状态？",
+      "status": "failed",
+      "result": "判为 ST 的行里 92.4% 正确（在深市核对），要求 98%。沪市后来换了来源才补上；北交所 2026-07-27 之前的状态仍然未知。",
+      "registration": "docs/research/preregistrations/ENG_ST30_preregistration.md"
+    },
+    {
+      "id": "ENG_ST31",
+      "kind": "engineering",
+      "question": "从一份带日期的全市场名单出发，能不能逐日登记 ST 状态？",
+      "status": "passed",
+      "result": "在深市核对 235,036 行，没有一行错误。沪市和北交所从 2026-07-27 起使用。",
+      "registration": "docs/research/preregistrations/ENG_ST31_preregistration.md"
+    },
+    {
+      "id": "ENG_ST33",
+      "kind": "engineering",
+      "question": "深交所的登记读不到时，备用名单能不能逐行正确？",
+      "status": "running",
+      "result": "已启用，登记恢复后逐行核对。",
+      "registration": "docs/research/preregistrations/ENG_ST33_preregistration.md"
+    },
+    {
+      "id": "ENG_DATA34",
+      "kind": "engineering",
+      "question": "能不能用公开数据集补上缺的日线，并得到沪市的 ST 状态？",
+      "status": "failed",
+      "result": "缺的 255 根日线在三个来源里一致，可以用。复权因子只有 96.2% 一致，要求 99.5%；沪市 ST 缺后来退市的公司。这两样不用。",
+      "registration": "docs/research/preregistrations/ENG_DATA34_preregistration.md"
+    },
+    {
+      "id": "ENG_ST34",
+      "kind": "engineering",
+      "question": "换成包含退市公司的来源，沪市十年的 ST 状态能不能逐日正确？",
+      "status": "failed",
+      "result": "按公告核对 120 个日期，对了 116 个，要求 98%。错的 4 个都在长期停牌期间生效，核对的人看不到那段时间的公告。",
+      "registration": "docs/research/preregistrations/ENG_ST34_preregistration.md"
+    },
+    {
+      "id": "ENG_ST35",
+      "kind": "engineering",
+      "question": "把停牌期间的公告也交给核对的人，沪市的 ST 状态能不能逐日正确？",
+      "status": "passed",
+      "result": "换一个人重新核对，120 个日期全部正确。2016-01-04 到 2026-07-24 的状态已知。用到盲测之前要先经你同意。",
+      "registration": "docs/research/preregistrations/ENG_ST35_preregistration.md"
+    },
+    {
+      "id": "ENG_S4Q35",
+      "kind": "engineering",
+      "question": "第四个候选策略要用的盈利能力数据，能不能用公开来源续到今天？",
+      "status": "passed",
+      "result": "第一次没有达到标准。修订一次规则、换一批样本后全部通过，数据续到 2026-12-24。首次读取盲测结果之前还要再续一次。",
+      "registration": "docs/research/preregistrations/ENG_S4Q35_preregistration.md"
+    },
+    {
+      "id": "ENG_PANEL33",
+      "kind": "engineering",
+      "question": "能不能重建研究用的行情表，让 ST 状态、涨跌停和均价都正确？",
+      "status": "passed",
+      "result": "能。登记的限值只有一项没有达到：受影响因子的名单漏写了一个，数据本身没有错。两位审计者同意后启用，只限本机个人研究。",
+      "registration": "docs/research/preregistrations/ENG_PANEL33_preregistration.md"
+    },
+    {
+      "id": "ENG_EOD4",
+      "kind": "engineering",
+      "question": "收盘快照能不能在行情中断时顶上？",
+      "status": "running",
+      "result": "要连续 20 个交易日逐只对账通过。",
+      "registration": "docs/research/preregistrations/ENG_EOD4_preregistration.md"
+    }
+  ]
+}

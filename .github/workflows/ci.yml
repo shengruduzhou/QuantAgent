@@ -92,6 +92,34 @@ jobs:
             tests/test_v7_target_initial_weights.py \
             -q
 
+  # The test job has no PyTorch and skips every file that needs it.
+  torch-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            pyproject.toml
+            requirements/ci-constraints.txt
+            requirements/ci-torch.txt
+      - name: Install with the CPU build of PyTorch
+        run: |
+          python -m pip install --upgrade pip wheel setuptools -c requirements/ci-constraints.txt
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==2.7.1+cpu" -c requirements/ci-constraints.txt
+          python -m pip install -e ".[test]" -r requirements/ci-torch.txt -c requirements/ci-constraints.txt
+      - name: PyTorch can be imported (if not, every test below would only be skipped)
+        run: python -c "import torch; print(torch.__version__)"
+      - name: Tests that need PyTorch
+        shell: bash
+        run: python -m pytest -q -rs $(git grep -l 'importorskip("torch")' -- tests)
+
   # QMT/MiniQMT is a Windows-only client requiring a funded broker account, so
   # it cannot be genuinely exercised on a hosted Ubuntu runner. This job runs
   # the portable production contracts and always records that limitation.

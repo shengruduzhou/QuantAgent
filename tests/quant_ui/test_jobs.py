@@ -35,7 +35,7 @@ def test_job_stream_reads_log_incrementally_and_finishes(quant_ui_settings) -> N
 
     assert '"line": "第 1 轮"' in first
     assert '"line": "completed"' in second
-    assert status.startswith("event: status")
+    assert status == 'event: status\ndata: {"status": "succeeded"}\n\n'  # the job itself comes from /api/jobs, in the reader's language
     # A browser that lost the connection sends back the last id it saw.
     (seen,) = re.findall(r"^id: (\d+)$", first, re.MULTILINE)
     for header, expected in ((seen, [second, status]), (None, [first, second, status]), ("-1", [first, second, status])):
@@ -209,6 +209,19 @@ def test_a_job_that_has_not_ended_cannot_be_deleted(manager, status) -> None:
     with pytest.raises(ValueError, match="先停止"):
         manager.purge(job, delete_outputs=True)
     assert file.exists() and manager.get(job)
+
+
+def test_an_old_failure_speaks_the_words_of_todays_rules(manager) -> None:
+    """A job of August kept its title of that day, for which the English pages have no words any more."""
+    def shown(code: str, log: list[str]) -> str:
+        manager._jobs["job_old"] = JobRecord(
+            id="job_old", type="strategy-pipeline", status="failed", commandId="run-full-real-training-v7", createdAt="2026-08-01T00:00:00+00:00",
+            failure={"code": code, "title": "旧的说法", "remediation": "旧的说法", "logTail": log, "exitCode": 1})
+        return manager.get("job_old")["failure"]["title"]
+
+    lost_module = ["ModuleNotFoundError: No module named 'lightgbm'"]
+    assert [shown(code, lost_module) for code in ("dependency_missing", "unclassified")] == ["缺少一个 Python 模块"] * 2
+    assert shown("dependency_missing", []) == "旧的说法", "a cause known then is not lost with its log"
 
 
 def test_recorded_quotes_are_shared_and_outlive_their_job(manager) -> None:

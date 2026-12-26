@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 
 /**
  * Behaviour of a popup menu (items carry `role="menuitem…"`): the first or the
- * checked item gets focus, arrows move it, Escape or a press elsewhere closes the
+ * checked item gets focus, arrows move it, Escape, Tab or a press elsewhere closes the
  * menu, and focus goes back to where it was.
  */
 export function useMenu(open: boolean, close: () => void): RefObject<HTMLDivElement | null> {
@@ -19,7 +19,7 @@ export function useMenu(open: boolean, close: () => void): RefObject<HTMLDivElem
       if (!menu.current?.contains(target) && !opener?.contains(target)) dismiss();
     };
     const key = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") dismiss();
+      if (event.key === "Escape" || event.key === "Tab") dismiss(); // Tab then goes on from the opener
       const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
       if (!step) return;
       event.preventDefault();

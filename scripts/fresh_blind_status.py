@@ -26,11 +26,15 @@ ACCESS_LOG = REPO / "runtime/state/holdout_access_log.jsonl"
 S4_CERT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 MANIFEST = REPO / "runtime/reports/h028/frozen_candidate_manifest.json"
 PREREG = REPO / "configs/preregistered_evals.json"
+SCORES = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
+ST_BACKUP = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"
 #: First blinded session. A constant, because the guard in configs/quarantined_windows.json
 #: is lifted for the read itself.
 FRESH_START = "2026-05-19"
 FIRST_READ = "2026-11-11"       # registered on 2026-07-13; a recomputed date may only be later
 S4_CUTOFFS = 26                 # refit dates in the frozen EXP-023 trace
+#: What S4's learner logs before it reads the period (s4_batch_replay.py --first-read).
+S4_READ = "registered first read: S4 learns its weights"
 
 
 def read_ledger(path: Path | None = None) -> list[dict]:
@@ -73,6 +77,14 @@ def _sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
+def s4_learned(record: dict) -> bool:
+    """Whether S4's learner left this record. That is a part of the registered read, not an access before it; the
+    program itself allows it once. The reason alone proves nothing: ``--allow-quarantined`` takes any text."""
+    program, window = record.get("argv"), record.get("requested_window")
+    return (record.get("reason") == S4_READ and isinstance(window, list) and window[:1] == ["2025-09-01"]
+            and isinstance(program, list) and Path(str(next(iter(program), ""))).name == "s4_batch_replay.py")
+
+
 def _may_touch_fresh(record: dict) -> bool:
     """Whether a logged evaluation reached the blinded period; without a readable end it may have."""
     import pandas as pd
@@ -84,12 +96,33 @@ def _may_touch_fresh(record: dict) -> bool:
         return True
 
 
+def _uncompared_backup_rows() -> int:
+    """Rows of the Shenzhen ST backup that the exchange's register has not confirmed or refuted."""
+    if not ST_BACKUP.exists():
+        return 0
+    import pandas as pd
+
+    from quantagent.data.ashare import st_sz_backup as rule
+
+    return len(rule.with_status(pd.read_parquet(ST_BACKUP), rule.UNCOMPARED))
+
+
+def _state_of_scores() -> tuple[int | None, bool]:
+    """How many sessions have no scores made by segments (None: it cannot be told), and whether a rescore is due."""
+    from fresh_blind_daily import rescore_due
+    from score_segments import not_by_segments
+
+    return not_by_segments(SCORES, PANEL), rescore_due().exists()
+
+
 def first_read_refusals(today: str) -> list[str]:
     """Registered conditions that do not hold, or that no file shows to hold.
 
     From configs/preregistered_evals.json: the date, 120 sessions in the panel,
     decisions of all candidates, frozen predictions unchanged, no earlier access;
-    from configs/quarantined_windows.json: the panel rebuilt and checked. Each daily
+    from configs/quarantined_windows.json: the panel rebuilt and checked; from D-F6: no
+    row of the ST backup left to compare; from the ledger entry on the stocks of a score:
+    every session scored by segments (score_segments.py), and no rescore still due. Each daily
     run rebuilds the decisions of S1 to S3 from the first day, so the last run stands
     for all dates. S4 is replayed in one batch at the first read (H-030 Track F2), so
     its certificate must be as recent as that run.
@@ -113,7 +146,10 @@ def first_read_refusals(today: str) -> list[str]:
         changed = [s["path"] for s in sleeves if _sha256(REPO / s["path"]) != s["sha256"]]
     except (AttributeError, KeyError, TypeError):
         sleeves, changed = (), []
-    looked = sum(map(_may_touch_fresh, read_ledger(ACCESS_LOG))) if ACCESS_LOG.exists() else "unknown"
+    backup = _uncompared_backup_rows()
+    whole, due = _state_of_scores()
+    looked = sum(_may_touch_fresh(r) for r in read_ledger(ACCESS_LOG)
+                 if not s4_learned(r)) if ACCESS_LOG.exists() else "unknown"
     holds = {
         f"the first eligible date is {first or 'unknown'}": isinstance(first, str) and FIRST_READ <= first <= today,
         f"the panel holds {sessions} of {needed} sessions since {FRESH_START}": sessions >= needed,
@@ -122,16 +158,20 @@ def first_read_refusals(today: str) -> list[str]:
         f"no decisions of {', '.join(undecided)} in the last run": not undecided,
         f"the last run was {ran}": pd.Timedelta(0) <= age <= pd.Timedelta(days=4),
         "S4 was not replayed since the last run (scripts/s4_batch_replay.py)":
-            replay.get("decision") == "S4_BATCH_REPLAY_READY"
-            and replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
+            replay.get("refit_cutoffs_replayed") == S4_CUTOFFS
             and str(replay.get("generated") or "") >= str(last.get("ts") or "never"),
+        f"S4 cannot be replayed: {'; '.join(replay.get('not_ready_because') or ['no certificate'])}":
+            replay.get("decision") == "S4_BATCH_REPLAY_READY",
         "the replay of S4 does not exclude stocks in their delisting period (D-F3)":
             replay.get("excludes_delisting_period") is True,
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
+        f"{'unknown' if whole is None else whole} sessions have no scores made by segments": whole == 0,
+        "a rescore of the whole window is due: the scores may not belong to the panel": not due,
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":
             len(records) == len(runs),
         f"logged evaluations that may touch the period: {looked}": looked == 0,
+        f"{backup} rows of the Shenzhen ST backup are not compared with the register (D-F6)": backup == 0,
     }
     return [reason for reason, ok in holds.items() if not ok]
 

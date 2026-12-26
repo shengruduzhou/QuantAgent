@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from io import StringIO
 from typing import Any, Iterable, Sequence
 
 import pandas as pd
@@ -428,16 +429,19 @@ class SinaSource:
                             metadata={"total_declared": payload.get("total")})
 
     def dividends(self, symbol: str) -> SourceResult:
-        """Dividend / bonus-share / rights-issue history from the Sina F10 table."""
+        """Cash dividends and free shares from the Sina F10 table. ``rights_ratio`` is 转增 (free shares out of reserves);
+        paid rights issues (配股) are a table of their own there, which is not read."""
         ident = identify(symbol)
         url = self.BONUS_URL.format(code=ident.code)
         outcome = self.client.get(url, encoding="gbk")
         cols = list(contracts.CORPORATE_ACTIONS.columns)
         if not outcome.ok:
             return _empty(self.name, outcome, cols)
+        if not (outcome.text or "").strip():      # answered 200 with nothing: no statement about dividends
+            return _empty(self.name, outcome, cols, RETRY_TRANSIENT, "empty page")
         try:
-            tables = pd.read_html(outcome.text or "", attrs={"id": "sharebonus_1"})
-        except (ValueError, ImportError) as exc:
+            tables = pd.read_html(StringIO(outcome.text), attrs={"id": "sharebonus_1"}, flavor="lxml")
+        except ValueError as exc:                 # a missing parser (ImportError) is no answer of the page: it stops the run
             return _empty(self.name, outcome, cols, RETRY_PERMANENT, f"parse: {str(exc)[:100]}")
         if not tables or tables[0].empty:
             return _empty(self.name, outcome, cols, RETRY_EMPTY, "no dividend rows")

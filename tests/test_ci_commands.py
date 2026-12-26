@@ -20,6 +20,8 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 #: Replaces the test paths of each command. Everything else runs as written.
 SELECTION = "tests/test_repo_write_guard.py"
+#: How the job with PyTorch finds its test files.
+FOUND = re.compile(r"\$\(git grep .*? -- tests\)")
 
 
 def _pytest_steps() -> list:
@@ -56,7 +58,7 @@ def checkout(tmp_path_factory) -> Path:
 
 
 def _run(step: dict, checkout: Path, temp: Path, selection: str = SELECTION) -> subprocess.CompletedProcess:
-    script = re.sub(r"(?<=\s)tests/\S*(\s+\\\n\s*tests/\S*)*", selection, step["run"])
+    script = re.sub(r"(?<=\s)tests/\S*(\s+\\\n\s*tests/\S*)*", selection, FOUND.sub("tests/", step["run"]))
     assert script.count(selection) == step["run"].count("-m pytest"), script
     for stale in (".pytest_cache", "runtime"):
         shutil.rmtree(checkout / stale, ignore_errors=True)
@@ -88,6 +90,18 @@ def test_workflow_command_passes_in_a_fresh_checkout(step, checkout, tmp_path):
     for name in re.findall(r"\$RUNNER_TEMP/([\w.-]+)", step["run"]):
         assert (tmp_path / "runner" / name).stat().st_size > 0, name
         assert f"${{{{ runner.temp }}}}/{name}" in _uploaded("ci.yml") + _uploaded("dependency-drift.yml")
+
+
+def test_the_job_with_pytorch_finds_every_file_that_needs_it():
+    """The other jobs skip these files. One that asks for torch in another way would be skipped everywhere."""
+    listed = subprocess.run(["git", "ls-files", "tests"], cwd=REPO, capture_output=True, text=True, check=False)
+    if listed.returncode:
+        pytest.skip("not a git checkout")
+    needs = [name for name in listed.stdout.split() if name.endswith(".py") and (REPO / name).is_file()
+             and re.search(r"(importorskip|find_spec)\(\s*['\"]torch\b", (REPO / name).read_text(encoding="utf-8"))]
+    command = next(found[0] for step in _pytest_steps() if (found := FOUND.search(step.values[0]["run"])))
+    found = subprocess.run(["bash", "-c", f"echo {command}"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
+    assert needs and sorted(found) == sorted(needs)
 
 
 def test_every_frontend_test_a_workflow_names_exists():

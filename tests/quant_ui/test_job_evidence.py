@@ -1,6 +1,7 @@
 """What a job may be asked to do, and what counts as proof that it did it."""
 from __future__ import annotations
 
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -206,6 +207,21 @@ def test_a_job_receives_only_the_credentials_its_command_declares(quant_ui_setti
         assert {"QUANTAGENT_LLM_API_KEY_ENV", "TOKENIZERS_PARALLELISM", "PATH"} <= set(environment)
     connections.disconnect("openai")
     assert "OPENAI_API_KEY" not in manager._process_environment(COMMANDS["synthesize-factors-v7"])
+
+
+def test_no_job_takes_requests_from_the_price_update(quant_ui_settings) -> None:
+    """TickFlow answers ten requests a minute; a job beside the 06:00 chain made it miss its window."""
+    lock = quant_ui_settings.runtime_root / "paper/fresh_blind/.catchup_supervisor.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    manager, quotes = JobManager(quant_ui_settings), {"symbols": "000001.SZ", "allow_network": True}
+    with lock.open("w") as handle:
+        assert manager.validate("data", "record-tickflow-quotes", quotes)["valid"], "the file alone means nothing"
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="TickFlow"):
+            manager.validate("data", "record-tickflow-quotes", quotes)
+        with pytest.raises(ValueError, match="TickFlow"):
+            manager.submit("data", "record-tickflow-quotes", quotes)
+    assert manager.validate("data", "record-tickflow-quotes", quotes)["valid"] and not manager.list()
 
 
 def test_declared_output_symlink_is_rejected_before_queueing(quant_ui_settings) -> None:

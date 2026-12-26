@@ -8,7 +8,7 @@ ported by semantics, not by copying code).
 Conventions
 -----------
 * Input: long frame with symbol/trade_date/open/high/low/close/volume/amount.
-* ``vwap`` = amount/volume (per bar), GTJA's ``VWAP``.
+* ``vwap`` = the bar's average price, GTJA's ``VWAP`` (:func:`quantagent.factors.vwap.on_one_scale`).
 * ``SMA(X, n, m)`` is the recursive smoother y_t = (m·x_t + (n−m)·y_{t−1})/n,
   implemented exactly via ``ewm(alpha=m/n, adjust=False)``.
 * Benchmark-dependent formulas (REGBETA vs index) are deferred to tranche 2.
@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+
+from quantagent.factors.vwap import on_one_scale
 
 REQUIRED_COLUMNS: tuple[str, ...] = ("open", "high", "low", "close", "volume", "amount")
 
@@ -174,7 +176,7 @@ def _base(frame: pd.DataFrame) -> pd.DataFrame:
     data = data.dropna(subset=["symbol", "trade_date"]).sort_values(["symbol", "trade_date"]).reset_index(drop=True)
     for c in REQUIRED_COLUMNS:
         data[c] = pd.to_numeric(data[c], errors="coerce")
-    data["vwap"] = (data["amount"] / data["volume"].replace(0.0, np.nan))
+    data = on_one_scale(data)
     data["prev_close"] = _delay(data, data["close"], 1)
     data["ret"] = data["close"] / data["prev_close"].replace(0.0, np.nan) - 1.0
     data["hlc3"] = (data["high"] + data["low"] + data["close"]) / 3.0

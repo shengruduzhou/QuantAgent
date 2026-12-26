@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 import csv
 import re
+import shutil
 import subprocess
 from typing import Any
 from urllib.parse import urlencode
@@ -15,7 +16,7 @@ from services.quant_api.adapters.risk import venue_rules
 from services.quant_api.adapters.utils import page_slice
 from services.quant_api.config import safe_project_path
 from services.quant_api.runtime_indexer.previews import preview_file
-from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, JobRequest
+from services.quant_api.schemas.models import CleanupRequest, CouncilOverrideRequest, FactorReviewRequest, FeedbackNote, JobRequest
 from services.quant_api.schemas.paper import PaperOrderCancellation, PaperOrderSubmission
 from services.quant_api.schemas.strategy import ConnectionRequest, StrategyDraft
 from services.quant_api.services.paper_orders import SubmissionRejected, WriterLockUnavailable
@@ -67,9 +68,9 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
             for item in matching(svc.models.list(), "id", "name", "modelType")
         ]),
         ("backtest", "回测", [
-            {"id": item["id"], "label": item.get("name") or item["id"], "detail": f"{item.get('startDate') or '未知'} 至 {item.get('endDate') or '未知'}",
+            {"id": item["id"], "label": item["title"] or item["name"], "detail": f"{item.get('startDate') or '未知'} 至 {item.get('endDate') or '未知'}",
              "path": f"/backtests?{urlencode({'run': item['id']})}", "standing": item["standing"]}
-            for item in matching(svc.backtests.list(), "id", "name", "horizon")
+            for item in matching(svc.backtests.list(), "id", "name", "title")
         ]),
         ("artifact", "产物", [
             {"id": item["id"], "label": item["name"], "detail": item["path"], "path": f"/runtime?{urlencode({'query': item['path']})}"}
@@ -106,13 +107,57 @@ def governance_status(request: Request) -> dict:
     return response(data, status="ready" if known else "partial")
 
 
+@router.get("/register")
+def register(request: Request) -> dict:
+    """What waits for the owner, what was decided, and what research has registered."""
+    data = services(request).register.view()
+    known = all(data[part] is not None for part in ("goal", "decisions", "questions", "deviations"))
+    return response(data, status="ready" if known else "partial")
+
+
 @router.get("/operations/health")
 def operations_health(request: Request) -> dict:
     return response(services(request).operations.view())
 
 
+@router.get("/operations/schedule")
+def operations_schedule(request: Request) -> dict:
+    """The jobs that run by themselves and whether each one really ran."""
+    return response(services(request).schedule.view())
+
+
+@router.get("/market/day")
+def market_day(request: Request) -> dict:
+    """What all stocks of the daily panel did, session by session. Nothing about a strategy."""
+    return response(services(request).market_day.view())
+
+
+@router.get("/market/stocks/{symbol}/local")
+def local_stock(request: Request, symbol: str) -> dict:
+    """One stock's stored daily prices: what a chart can show without a data key."""
+    return response(services(request).market_day.stock(symbol.strip().upper()))
+
+
+@router.get("/market/industries/{name}")
+def market_industry(request: Request, name: str) -> dict:
+    return response(services(request).market_day.industry(name))
+
+
+@router.get("/feedback")
+def feedback(request: Request) -> dict:
+    return response(services(request).feedback.notes())
+
+
+@router.post("/feedback", status_code=201)
+def add_feedback(request: Request, body: FeedbackNote) -> dict:
+    try:
+        return response(services(request).feedback.add(**body.model_dump()))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 @router.get("/system/resources")
-def system_resources() -> dict:
+def system_resources(request: Request) -> dict:
     """Return bounded host telemetry; never expose arbitrary shell execution."""
 
     payload: dict[str, Any] = {
@@ -120,8 +165,15 @@ def system_resources() -> dict:
         "memoryPercent": None,
         "memoryUsedBytes": None,
         "memoryTotalBytes": None,
+        "diskFreeBytes": None,
+        "diskTotalBytes": None,
         "gpus": [],
     }
+    try:
+        disk = shutil.disk_usage(services(request).settings.runtime_root)
+        payload.update({"diskFreeBytes": disk.free, "diskTotalBytes": disk.total})
+    except OSError:
+        pass
     try:
         import psutil
 
@@ -649,9 +701,9 @@ def create_fusion_search_job(request: Request, body: JobRequest) -> dict:
 
 @router.get("/jobs")
 def list_jobs(request: Request) -> dict:
-    data = services(request).jobs.list()
+    svc = services(request)
+    data = svc.strategies.with_runs(svc.jobs.list())
     return response(data, status="ready" if data else "empty")
-
 
 
 @router.post("/jobs/{job_id}/retry")

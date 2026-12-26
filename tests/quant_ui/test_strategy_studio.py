@@ -501,7 +501,7 @@ def test_a_launch_needs_a_human_and_real_inputs(quant_ui_settings) -> None:
     app = create_app(quant_ui_settings)
     refused = request(app, "POST", "/api/strategies/launch", json=_strategy_payload())
     assert refused.status_code == 422
-    assert "标签不存在" in refused.json()["detail"]["errors"]
+    assert "收益标签不存在" in refused.json()["detail"]["errors"]
 
     _certified_inputs(quant_ui_settings)
     unapproved = {**_strategy_payload(), "humanApproved": False}

@@ -1,4 +1,6 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { t } from "../../i18n";
+import { minus } from "../../utils/format";
 
 /** Label, one control and an optional hint. The control receives the id it must carry. */
 export function Field({ label, hint, wide, children }: {
@@ -18,8 +20,9 @@ export function Field({ label, hint, wide, children }: {
 }
 
 /**
- * Free text reaches the page on blur or Enter, never half-typed. `parse` returns
- * null for text it does not accept, and the field goes back to its last value.
+ * Numbers and paths reach the page on blur or Enter, never half-typed; a text of
+ * several lines does so half a second after the last key. `parse` returns null for
+ * text it does not accept, and the field goes back to its last value.
  */
 export function TextField({ label, hint, wide, value, onCommit, parse = (text) => text, rows, code, placeholder, inputMode }: {
   label: string;
@@ -34,10 +37,21 @@ export function TextField({ label, hint, wide, value, onCommit, parse = (text) =
   inputMode?: "decimal";
 }): JSX.Element {
   const [typed, setTyped] = useState<string | null>(null);
-  const commit = (): void => {
-    const next = typed === null ? null : parse(typed.trim());
-    setTyped(null);
+  const pause = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(pause.current), []);
+  const save = (text: string | null): void => {
+    window.clearTimeout(pause.current);
+    const next = text === null ? null : parse(text.trim());
     if (next !== null && next !== value) onCommit(next);
+  };
+  const commit = (): void => {
+    save(typed);
+    setTyped(null);
+  };
+  const write = (text: string): void => {
+    setTyped(text);
+    window.clearTimeout(pause.current);
+    pause.current = window.setTimeout(() => save(text), 500);
   };
   return (
     <Field label={label} hint={hint} wide={wide}>
@@ -47,7 +61,7 @@ export function TextField({ label, hint, wide, value, onCommit, parse = (text) =
           value: typed ?? value, onBlur: commit,
         };
         return rows
-          ? <textarea {...shared} rows={rows} onChange={(event) => setTyped(event.target.value)} />
+          ? <textarea {...shared} rows={rows} onChange={(event) => write(event.target.value)} />
           : <input {...shared} inputMode={inputMode} onChange={(event) => setTyped(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} />;
       }}
     </Field>
@@ -68,10 +82,10 @@ export function NumberField({ label, hint, value, min, max, percent, onCommit }:
   onCommit: (value: number) => void;
 }): JSX.Element {
   const scale = percent ? 100 : 1;
-  const range = `${short(min * scale)} 到 ${short(max * scale)}`;
+  const range = t("{0} 到 {1}", minus(short(min * scale)), minus(short(max * scale)));
   return (
     <TextField
-      label={percent ? `${label}（%）` : label} hint={hint ?? range} inputMode="decimal" value={short(value * scale)}
+      label={percent ? t("{0}（%）", label) : label} hint={hint ?? range} inputMode="decimal" value={short(value * scale)}
       parse={(text) => (text && inRange(Number(text) / scale, min, max) ? short(Number(text)) : null)}
       onCommit={(text) => onCommit(Number(short(Number(text) / scale)))}
     />

@@ -7,6 +7,7 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 from quantagent.factors.registry import FactorMeta, default_registry
+from quantagent.factors.vwap import on_one_scale
 
 BASE_COLUMNS = ("open", "high", "low", "close", "volume", "amount")
 
@@ -194,6 +195,7 @@ def compute_alpha101(
     *,
     wide: bool = False,
     workers: int = 1,
+    close_for_missing_average_price: bool = False,
 ) -> pd.DataFrame:
     """Compute the full Alpha101 family (1..101) in a single pass.
 
@@ -230,6 +232,9 @@ def compute_alpha101(
         output is bit-for-bit identical to the serial path. Falls back to serial
         when ``fork`` is unavailable. Note: each returned factor column is ~8
         bytes/row, so peak RAM grows with both ``workers`` and panel size.
+    close_for_missing_average_price:
+        For the frozen candidates of the blinded test only: a missing turnover is
+        replaced by the close, as when they were trained. Otherwise it stays missing.
 
     Alphas needing IndClass/cap (industry neutralization or market-cap-weighted
     operations) are registered as placeholders that return NaN until sector and
@@ -241,7 +246,8 @@ def compute_alpha101(
         selected = list(range(1, 102))
     else:
         selected = sorted({int(str(n).removeprefix("alpha")) for n in names})
-    data, adv20, delta_close_1 = _prepare_alpha_context(frame)
+    data, adv20, delta_close_1 = _prepare_alpha_context(
+        frame, close_for_missing_average_price=close_for_missing_average_price)
 
     results = _compute_factor_arrays(data, adv20, delta_close_1, selected, workers)
 
@@ -329,9 +335,11 @@ def _compute_factor_arrays_parallel(
     return {number: collected[number] for number in selected if number in collected}
 
 
-def _prepare_alpha_context(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+def _prepare_alpha_context(
+    frame: pd.DataFrame, *, close_for_missing_average_price: bool = False,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """One-shot setup shared across every selected alpha factor."""
-    data = _base(frame)
+    data = _base(frame, close_for_missing_average_price=close_for_missing_average_price)
     _symbol_blocks(data)  # memoize block bounds once (inherited by forked workers)
     adv20 = _mean(data, "volume", 20)
     delta_close_1 = _delta(data, "close", 1)
@@ -751,13 +759,16 @@ def _alpha_value(
     return values
 
 
-def _base(frame: pd.DataFrame) -> pd.DataFrame:
+def _base(frame: pd.DataFrame, *, close_for_missing_average_price: bool = False) -> pd.DataFrame:
     data = frame.copy()
     data["trade_date"] = pd.to_datetime(data["trade_date"])
     data = data.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
     data["returns"] = data.groupby("symbol", sort=False)["close"].pct_change()
-    data["vwap"] = data["amount"] / data["volume"].replace(0.0, np.nan)
-    data["vwap"] = data["vwap"].fillna(data["close"])
+    if close_for_missing_average_price:
+        data["vwap"] = (data["amount"] / data["volume"].replace(0.0, np.nan)).fillna(data["close"])
+    else:
+        data = on_one_scale(data)
+        data["vwap"] = data["vwap"].mask(data["volume"] <= 0, data["close"])  # no trade, no average price
     data["log_volume"] = np.log(data["volume"].clip(lower=1.0))
     return data
 
@@ -1115,36 +1126,36 @@ _INDUSTRY_OR_CAP_ALPHAS: tuple[int, ...] = (
 
 
 for _idx, _func, _desc in [
-    (1, alpha001, "Ranked reversal using downside volatility and recent price maxima."),
-    (2, alpha002, "Negative correlation between volume acceleration and intraday return ranks."),
-    (3, alpha003, "Negative open-volume rank correlation."),
-    (4, alpha004, "Negative time-series rank of low-price cross-sectional rank."),
-    (5, alpha005, "Open versus VWAP location with close-VWAP reversal."),
-    (6, alpha006, "Negative open-volume rolling correlation."),
-    (7, alpha007, "Volume-confirmed short-term reversal."),
-    (8, alpha008, "Lagged open-return interaction reversal."),
-    (9, alpha009, "Directional close delta reversal with trend filters."),
-    (10, alpha010, "Ranked variant of alpha009."),
-    (11, alpha011, "VWAP-close extrema combined with volume change."),
-    (12, alpha012, "Volume direction times negative close delta."),
-    (13, alpha013, "Negative covariance of price and volume ranks."),
-    (14, alpha014, "Return delta rank times open-volume correlation."),
-    (15, alpha015, "Rolling sum of ranked high-volume rank correlation."),
-    (16, alpha016, "Negative covariance of high and volume ranks."),
-    (17, alpha017, "Composite close rank, second derivative, and volume intensity."),
-    (18, alpha018, "Reversal using open-close dispersion and close-open correlation."),
-    (19, alpha019, "Trend sign reversal scaled by medium-term return rank."),
-    (20, alpha020, "Open gap reversal against prior high, close, and low."),
-    (21, alpha021, "Mean-reversion state classifier with volume confirmation."),
-    (22, alpha022, "Falling high-volume correlation penalized by volatility rank."),
-    (23, alpha023, "High-price breakout reversal."),
-    (24, alpha024, "Slow trend filter with short-term reversal."),
-    (25, alpha025, "Return, liquidity, VWAP, and high-close pressure rank."),
-    (26, alpha026, "Negative maximum correlation of volume and high ranks."),
-    (27, alpha027, "VWAP-volume correlation state signal."),
-    (28, alpha028, "Scaled liquidity-low correlation and price location."),
-    (29, alpha029, "Five-day reversal interacted with volume intensity."),
-    (30, alpha030, "Signed return persistence with volume concentration."),
+    (1, alpha001, "Minus the rank of how recent the highest up-day close of the last 5 days is (on down days volatility replaces the close)."),
+    (2, alpha002, "Minus the 6-day correlation between the rank of the 2-day change in volume and the rank of the day's gain from open to close."),
+    (3, alpha003, "Minus the 10-day correlation between the ranks of open and volume."),
+    (4, alpha004, "Minus the position of the low's daily rank within its last 9 days."),
+    (5, alpha005, "Minus the rank of the open minus the 10-day mean VWAP, times the rank of the distance between close and VWAP."),
+    (6, alpha006, "Minus the 10-day correlation between open and volume."),
+    (7, alpha007, "When volume is above its 20-day mean: minus the sign of the 7-day price change, times the position of its size within 60 days. Otherwise −1."),
+    (8, alpha008, "Minus the rank of the 10-day change in the 5-day sum of opens times the 5-day return."),
+    (9, alpha009, "The day's price change if all of the last 5 days rose or all fell, otherwise minus that change."),
+    (10, alpha010, "As alpha009 over 4 days instead of 5, then ranked."),
+    (11, alpha011, "Ranks of the 3-day maximum and minimum of VWAP minus close, added, times the rank of the 3-day change in volume."),
+    (12, alpha012, "Minus the day's price change when volume rose, the change itself when volume fell."),
+    (13, alpha013, "Minus the rank of the 5-day covariance between the ranks of close and volume."),
+    (14, alpha014, "Minus the rank of the 3-day change in the daily return, times the 10-day correlation between open and volume."),
+    (15, alpha015, "Minus the 3-day sum of the rank of the 3-day correlation between the ranks of high and volume."),
+    (16, alpha016, "Minus the rank of the 5-day covariance between the ranks of high and volume."),
+    (17, alpha017, "Minus the product of three ranks: the close's position within 10 days, the increase of the price change over the day before, and the position of relative volume within 5 days."),
+    (18, alpha018, "Minus the rank of a sum: the 5-day variability of the gap between open and close, close minus open, and the 10-day correlation between close and open."),
+    (19, alpha019, "Minus the sign of the 7-day price change, times one plus the rank of the 60-day return."),
+    (20, alpha020, "Minus the product of three ranks: the open minus the previous day's high, close and low."),
+    (21, alpha021, "−1 when the 2-day mean close is more than one standard deviation above the 8-day mean, 1 when it is more than one below; in between, 1 if volume is at least its 20-day mean, otherwise −1."),
+    (22, alpha022, "Minus the 5-day change in the 5-day correlation between high and volume, times the rank of the close's 20-day standard deviation."),
+    (23, alpha023, "Minus the 2-day change of the high when the high is above its 20-day mean, otherwise 0."),
+    (24, alpha024, "Minus the 3-day price change when the 20-day mean close has risen at most 5% in 20 days, otherwise the 10-day lowest close minus the close."),
+    (25, alpha025, "Rank of the day's loss times 20-day mean volume, VWAP and the fall from the high to the close."),
+    (26, alpha026, "Minus the 3-day maximum of the 5-day correlation between the 5-day positions of volume and high."),
+    (27, alpha027, "−1 when the 6-day correlation between the ranks of volume and VWAP (2-day mean) is higher than for half of the stocks, otherwise 1."),
+    (28, alpha028, "5-day correlation between 20-day mean volume and the low, plus the day's midpoint minus the close, divided by the sum of absolute values over all stocks."),
+    (29, alpha029, "Rank of the negative 5-day price change, times the rank of volume over its 20-day mean."),
+    (30, alpha030, "One minus the rank of up days minus down days in the last 3, times the share of the last 5 days in 20-day volume."),
 ]:
     _register(f"alpha{_idx:03d}", _func, _desc)
 
@@ -1154,77 +1165,77 @@ for _idx, _func, _desc in [
 # return NaN; their numbers live in _INDUSTRY_OR_CAP_ALPHAS so the dispatch
 # above can short-circuit them.
 _ALPHA_DESCRIPTIONS_31_101: dict[int, str] = {
-    31: "Decay-linear of ranked close delta plus correlation sign.",
-    32: "Mean-reversion scaled by long-horizon VWAP-close correlation.",
-    33: "Rank of one-minus-open-over-close (gap reversal).",
-    34: "Composite reversal mixing return-vol ratio and close delta.",
-    35: "Volume time-rank × residual time-rank × return time-rank.",
-    36: "Multi-component composite (corr, gap, lagged returns, abs corr, trend).",
-    37: "Open-close gap correlation with close plus gap rank.",
-    38: "Negative close time-rank times close-over-open rank.",
-    39: "Volume-weighted close-delta with long-horizon return rank.",
-    40: "Negative volatility rank times high-volume correlation.",
+    31: "Rank of the negative rank of the 10-day price change (weighted over 10 days), plus the rank of the negative 3-day price change, plus the sign of the 12-day correlation between 20-day mean volume and the low.",
+    32: "7-day mean close minus the close, plus 20 times the 230-day correlation between VWAP and the close of 5 days before; each is first divided by the sum of absolute values over all stocks.",
+    33: "Rank of open over close minus one: the more a stock fell during the day, the higher.",
+    34: "One minus the rank of 2-day over 5-day volatility, plus one minus the rank of the day's price change, ranked again.",
+    35: "Volume's position within 32 days, times one minus the 16-day position of the close plus the day's range, times one minus the 32-day position of the day's return.",
+    36: "Weighted sum of five ranks: the 15-day correlation of the open-to-close move with the previous day's volume (largest weight); open minus close; the 5-day position of the loss of 6 days ago; the size of the 6-day correlation between VWAP and 20-day mean volume; and the 200-day mean close minus the open, times the open-to-close move.",
+    37: "Rank of the 200-day correlation between the previous day's open minus close and the close, plus the rank of today's open minus close.",
+    38: "Minus the rank of the close's position within 10 days, times the rank of close over open.",
+    39: "Minus the rank of the 7-day price change (reduced where the last 9 days had high volume), times one plus the rank of the 250-day return.",
+    40: "Minus the rank of the high's 10-day standard deviation, times the 10-day correlation between high and volume.",
     41: "Geometric mean of high and low minus VWAP.",
-    42: "Ratio of (vwap-close) rank to (vwap+close) rank.",
-    43: "Volume-intensity time-rank times negative-close-delta time-rank.",
-    44: "Negative correlation of high with volume rank.",
-    45: "Combined mean-close rank, close-volume corr, sum-close corr.",
-    46: "Trend-curvature gated reversal.",
-    47: "Liquidity-weighted high-close pressure minus VWAP shift.",
+    42: "Rank of VWAP minus close, divided by the rank of VWAP plus close.",
+    43: "Relative volume's position within 20 days, times the 8-day position of the negative 7-day price change.",
+    44: "Minus the 5-day correlation between the high and the rank of volume.",
+    45: "Minus the product of three terms: the rank of the 20-day mean close of 5 days ago, the 2-day correlation between close and volume, and the rank of the 2-day correlation between the 5-day and 20-day sums of the close.",
+    46: "Average daily price change of the last 10 days minus that of the 10 days before: 1 when below zero, −1 when above CNY 0.25, otherwise minus the day's price change.",
+    47: "Rank of one over the close × volume over its 20-day mean × rank of the fall from the high to the close × the high over its 5-day mean, minus the rank of the 5-day change in VWAP.",
     48: "[placeholder] IndClass/subindustry-neutralized momentum.",
-    49: "Sharp trend-curvature reversal switch.",
-    50: "Negative time-max of rank-volume vs rank-VWAP correlation.",
-    51: "Lighter version of alpha49.",
-    52: "Low-min reversal scaled by long-vs-short return spread and volume rank.",
-    53: "Negative delta of money-flow oscillator.",
-    54: "Open-close power ratio normalized by low-high spread.",
-    55: "Negative correlation of normalized close band with volume rank.",
+    49: "1 when the average daily price change of the last 10 days is more than CNY 0.10 below that of the 10 days before, otherwise minus the day's price change.",
+    50: "Minus the 5-day maximum of the rank of the 5-day correlation between the ranks of volume and VWAP.",
+    51: "As alpha049 with a threshold of CNY 0.05.",
+    52: "Minus the 5-day change of the 5-day low, times the rank of the return from 240 to 20 days ago, times volume's position within 5 days.",
+    53: "Minus the 9-day change of where the close stands in the day's range: (close − low) − (high − close), over close − low.",
+    54: "Minus the close's position in the day's range, times open over close to the fifth power.",
+    55: "Minus the 6-day correlation between the ranks of the close's position in its 12-day range and of volume.",
     56: "[placeholder] cap-weighted return ratio.",
-    57: "Negative close-VWAP gap divided by decay-linear of ts_argmax close.",
+    57: "VWAP minus close, divided by the rank of how recent the 30-day highest close is (weighted over 2 days).",
     58: "[placeholder] IndClass-neutralized VWAP-volume relationship.",
     59: "[placeholder] IndClass-neutralized weighted VWAP.",
-    60: "Scaled money-flow volume minus scaled ts_argmax close.",
-    61: "VWAP reach vs medium-term liquidity correlation.",
-    62: "VWAP-liquidity gating vs midprice rank cross.",
+    60: "−2 times the rank of volume weighted by where the close stands in the day's range, plus the rank of how recent the 10-day highest close is; each is first divided by its sum over all stocks.",
+    61: "1 when the rank of VWAP's height above its 16-day low is below the rank of the 18-day correlation between VWAP and 180-day mean volume, otherwise 0.",
+    62: "−1 when the rank of the 10-day correlation between VWAP and 20-day mean volume (summed over 22 days) is below the rank of a yes/no term, otherwise 0. The term: the open's rank is below the average of the midpoint's and the high's.",
     63: "[placeholder] IndClass-neutralized close-decay term.",
-    64: "Weighted open-low correlation gate.",
-    65: "Open-VWAP weighted correlation gate.",
-    66: "Decay-linear of VWAP delta plus low-vwap channel time-rank.",
+    64: "−1 when the rank of the 17-day correlation between a weighted open/low price and 120-day mean volume (both summed over 13 days) is below the rank of the 4-day change of a weighted midpoint/VWAP price, otherwise 0.",
+    65: "−1 when the rank of the 6-day correlation between VWAP (with about 1% of the open) and 60-day mean volume (summed over 9 days) is below the rank of the open's height above its 14-day low, otherwise 0.",
+    66: "Minus the sum of two terms: the rank of VWAP's 4-day change (weighted over 7 days); and 0.96 times the low minus VWAP, divided by the open minus the day's midpoint (weighted over 11 days), as a position within 7 days.",
     67: "[placeholder] IndClass sector/subindustry-neutralized variant.",
-    68: "High-volume relation gating mid-price delta.",
+    68: "−1 when the 9-day correlation between the ranks of high and 15-day mean volume, as a position within 14 days, is below the rank of the day's change of a weighted close/low price, otherwise 0.",
     69: "[placeholder] IndClass-neutralized VWAP delta time-rank.",
-    70: "Negative rank-delta-vwap weighted by liquidity time-rank.",
-    71: "Max of two decay-linear time-rank blocks (corr block vs low-open vwap).",
-    72: "Decay-linear correlation midprice/liquidity over decay-linear vwap/volume ranks.",
-    73: "Negative max of vwap-delta decay vs open-low ratio decay.",
-    74: "Close-liquidity correlation gate vs high-vwap-volume rank.",
-    75: "VWAP-volume short correlation vs low-liquidity rank correlation.",
+    70: "Minus the rank of the day's change in VWAP, raised to the power of the 18-day position of the 18-day correlation between close and 50-day mean volume.",
+    71: "The larger of two positions: the 18-day correlation between the recent positions of close and 180-day mean volume (weighted over 4 days) within 16 days; and the squared rank of low plus open minus twice VWAP (weighted over 16 days) within 4 days.",
+    72: "Rank of the 9-day correlation between the day's midpoint and 40-day mean volume (weighted over 10 days), divided by the rank of the 7-day correlation between the recent positions of VWAP and volume (weighted over 3 days).",
+    73: "Minus the larger of two terms: the rank of VWAP's 5-day change (weighted over 3 days); and the 2-day fall of a weighted open/low price (weighted over 16 days), as a position within 17 days.",
+    74: "−1 when the rank of the 15-day correlation between close and 30-day mean volume (summed over 37 days) is below the rank of the 11-day correlation between the ranks of VWAP (with about 3% of the high) and volume, otherwise 0.",
+    75: "1 when the rank of the 4-day correlation between VWAP and volume is below the rank of the 12-day correlation between the ranks of the low and 50-day mean volume, otherwise 0.",
     76: "[placeholder] IndClass-neutralized vwap decay block.",
-    77: "Min of midprice decay-linear vs corr decay-linear.",
-    78: "Weighted low-vwap-sum-corr powered by vwap-volume rank.",
+    77: "The smaller of two ranks: the day's midpoint minus VWAP (weighted over 20 days); and the 3-day correlation between the midpoint and 40-day mean volume (weighted over 6 days).",
+    78: "Rank of the 7-day correlation between a weighted low/VWAP price and 40-day mean volume (both summed over 20 days). The power of the original formula has no effect in this code.",
     79: "[placeholder] IndClass-neutralized close delta.",
     80: "[placeholder] IndClass-neutralized close delta.",
-    81: "Log-product of VWAP-liquidity rank powered to 4 vs vwap-volume corr.",
+    81: "−1 when the rank of the 8-day correlation between VWAP and 10-day mean volume (summed over 50 days), multiplied over 15 days and ranked again, is below the rank of the 5-day correlation between the ranks of VWAP and volume, otherwise 0.",
     82: "[placeholder] IndClass-neutralized open delta with decay.",
-    83: "High-low ratio rank × volume rank squared / liquidity-vwap-close gap.",
-    84: "Power: ts_rank(vwap-tsmax(vwap,15),21) ^ delta(close,5).",
-    85: "Weighted high-close correlation rank^rank corr time-rank.",
-    86: "Close-liquidity time-rank vs open-vwap rank.",
+    83: "Rank of the range of 2 days ago × rank of volume × (VWAP minus close) ÷ the day's range; both ranges are over the 5-day mean close.",
+    84: "The 21-day position of VWAP minus its 15-day high, raised to the power of the 5-day price change (limited to ±3).",
+    85: "Rank of the 10-day correlation between a weighted high/close price and 30-day mean volume. The power of the original formula has no effect in this code.",
+    86: "−1 when the 6-day correlation between close and 20-day mean volume (summed over 15 days), as a position within 20 days, is below the rank of close minus VWAP, otherwise 0.",
     87: "[placeholder] IndClass-neutralized close delta.",
-    88: "Min of two ranked decay-linear blocks (open-low-high-close rank).",
+    88: "The smaller of two terms: the ranks of open and low minus those of high and close (weighted over 8 days), ranked again; and the 8-day correlation between the recent positions of close and 60-day mean volume (weighted over 7 days), as a position within 3 days.",
     89: "[placeholder] IndClass-neutralized low-vwap decay block.",
     90: "[placeholder] IndClass-neutralized rank-close-volume block.",
     91: "[placeholder] IndClass-neutralized close-decay liquidity gating.",
-    92: "Min of two decay-linear blocks (midprice condition vs low-liquidity corr).",
+    92: "The smaller of two positions: how often the fall from open to close exceeded half the day's range (weighted over 15 days) within 19 days; and the 8-day correlation between the ranks of the low and 30-day mean volume (weighted over 7 days) within 7 days.",
     93: "[placeholder] IndClass-neutralized vwap-close-decay block.",
-    94: "Negative vwap channel rank powered by vwap-liquidity time-rank.",
-    95: "Open channel rank vs midprice-liquidity power gate.",
-    96: "Max of two decay blocks (vwap-volume rank corr vs ts_argmax corr).",
+    94: "Minus the rank of VWAP's height above its 12-day low. The power of the original formula has no effect in this code.",
+    95: "1 when the rank of the open's height above its 12-day low is below the 12-day position of the rank of the 13-day correlation between the day's midpoint and 40-day mean volume (both summed over 19 days), otherwise 0.",
+    96: "Minus the larger of two positions: the 4-day correlation between the ranks of VWAP and volume (weighted over 4 days) within 8 days; and how recently the 4-day correlation between the recent positions of close and 60-day mean volume was at its 13-day high (weighted over 14 days) within 13 days. That correlation is often undefined, so hardly any stock has a value.",
     97: "[placeholder] IndClass-neutralized low-vwap decay block.",
-    98: "VWAP-liquidity decay corr minus ts_argmin open-liquidity time-rank.",
-    99: "Midprice-liquidity correlation vs low-volume correlation gate.",
+    98: "Rank of the 5-day correlation between VWAP and 5-day mean volume summed over 26 days (weighted over 7 days), minus the rank of how recently the 21-day correlation between the ranks of open and 15-day mean volume was at its 9-day low (as a position within 7 days, weighted over 8 days).",
+    99: "−1 when the rank of the 9-day correlation between the day's midpoint and 60-day mean volume (both summed over 20 days) is below the rank of the 6-day correlation between low and volume, otherwise 0.",
     100: "[placeholder] IndClass-neutralized money-flow block.",
-    101: "Intraday close-open over high-low range (simple oscillator).",
+    101: "Close minus open, divided by the day's range.",
 }
 
 for _idx, _desc in _ALPHA_DESCRIPTIONS_31_101.items():

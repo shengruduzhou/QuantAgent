@@ -3,9 +3,12 @@ import { ArrowRight, MagnifyingGlass, X } from "@phosphor-icons/react";
 import type { GlobalSearchResult, ResultStanding } from "../../api/types";
 import { useApi } from "../../hooks/useApi";
 import { StandingChip } from "../research/standing";
+import { reveal } from "../workbench/reveal";
 import { vnextModules } from "../workspace/modules";
+import { t } from "../../i18n";
+import { useDialog } from "./useDialog";
 
-export const SEARCH_PROMPT = "搜索股票、因子、模型、回测或页面";
+export const SEARCH_PROMPT = t("搜索股票、因子、模型、回测或页面");
 
 interface CommandResult {
   id: string;
@@ -35,6 +38,11 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   const [selectedIndex, setSelectedIndex] = useState(0);
   const deferredQuery = useDeferredValue(query.trim());
   const inputRef = useRef<HTMLInputElement>(null);
+  const close = (): void => {
+    setQuery(""); // the next search starts empty
+    onClose();
+  };
+  const box = useDialog<HTMLElement>(open, close);
   const remote = useApi<GlobalSearchResult>(
     ["vnext-global-search", deferredQuery],
     open && deferredQuery.length >= 2 ? "/search" : null,
@@ -45,23 +53,16 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   useEffect(() => {
     if (!open) return undefined;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
-    const close = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", close);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("keydown", close);
-    };
-  }, [onClose, open]);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   const groups = useMemo(() => {
     const needle = deferredQuery.toLowerCase();
     const stockPath = directStockPath(deferredQuery);
     const found: Array<{ label: string; items: CommandResult[] }> = [
-      { label: "打开个股", items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: "个股图表", path: stockPath }] : [] },
+      { label: t("打开个股"), items: stockPath ? [{ id: "stock-direct", label: stockPath.split("=")[1], detail: t("个股图表"), path: stockPath }] : [] },
       {
-        label: "页面",
+        label: t("页面"),
         items: vnextModules
           .filter((module) => !needle || `${module.label} ${module.caption} ${module.keywords}`.toLowerCase().includes(needle))
           .map((module) => ({ id: `module-${module.id}`, label: module.label, detail: module.caption, path: module.path })),
@@ -77,18 +78,18 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
   const flatResults = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 
   useEffect(() => setSelectedIndex(0), [deferredQuery, open]);
-  useEffect(() => document.getElementById(`command-${selectedIndex}`)?.scrollIntoView?.({ block: "nearest" }), [selectedIndex]);
+  useEffect(() => reveal(document.getElementById("command-results"), document.getElementById(`command-${selectedIndex}`)), [selectedIndex]);
 
   if (!open) return null;
 
   const select = (result: CommandResult): void => {
     openPath(result.path);
-    onClose();
+    close();
   };
 
   return (
-    <div className="vnext-command-overlay" role="presentation" onMouseDown={onClose}>
-      <section className="vnext-command-palette" role="dialog" aria-modal="true" aria-label="搜索" onMouseDown={(event) => event.stopPropagation()}>
+    <div className="vnext-command-overlay" role="presentation" onMouseDown={close}>
+      <section ref={box} className="vnext-command-palette" role="dialog" aria-modal="true" aria-label={t("搜索")} onMouseDown={(event) => event.stopPropagation()}>
         <div className="vnext-command-input">
           <MagnifyingGlass size={20} aria-hidden="true" />
           <input
@@ -119,9 +120,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
               }
             }}
           />
-          <button type="button" onClick={onClose} aria-label="关闭搜索"><X size={17} /></button>
+          <button type="button" onClick={close} aria-label={t("关闭搜索")}><X size={17} /></button>
         </div>
-        <div className="vnext-command-results" id="command-results" role="listbox" aria-label="搜索结果">
+        <div className="vnext-command-results" id="command-results" role="listbox" aria-label={t("搜索结果")}>
           {groups.map((group) => (
             <div key={group.label} role="group" aria-label={group.label}>
               <h3 role="presentation">{group.label}</h3>
@@ -147,9 +148,9 @@ export function EntityCommandPalette({ open, onClose, openPath }: EntityCommandP
             </div>
           ))}
         </div>
-        {remote.isError ? <p className="vnext-command-empty" role="alert">搜索失败：{remote.error.message}</p>
-          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? "正在搜索。" : "没有匹配的结果。"}</p>}
-        <div className="vnext-command-keys"><span>↑↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></div>
+        {remote.isError ? <p className="vnext-command-empty" role="alert">{t("搜索失败：{0}", remote.error.message)}</p>
+          : flatResults.length ? null : <p className="vnext-command-empty" role="status">{remote.isLoading ? t("正在搜索。") : deferredQuery.length < 2 ? t("再输入一个字。") : t("没有匹配的结果。股票用代码或中文名称搜索。")}</p>}
+        <div className="vnext-command-keys"><span>{t("↑↓ 选择")}</span><span>{t("Enter 打开")}</span><span>{t("Esc 关闭")}</span></div>
       </section>
     </div>
   );

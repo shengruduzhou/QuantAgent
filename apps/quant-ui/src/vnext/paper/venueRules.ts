@@ -1,11 +1,12 @@
 import type { PaperAccount, PaperRiskLimits } from "../../api/paperAccount";
 import { formatNumber, formatPercent } from "../../utils/format";
 import { reasonText } from "./accountState";
+import { t } from "../../i18n";
 
 /** One limit of the paper venue, as `/api/risk/rules` lists it. */
 export interface VenueRule {
   id: string;
-  name: string;
+  label: string;
   description: string;
   /** The code default; the running account's own limit wins over it. */
   threshold: number | null;
@@ -36,8 +37,19 @@ const LIMIT_KEY: Record<string, keyof PaperRiskLimits> = { max_daily_loss: "max_
 const INSTRUMENT_RULE = "t_plus_one_and_price_limits";
 
 export function formatLimit(value: number | null, unit: VenueRule["unit"]): string {
-  if (value === null) return "按规则";
-  return unit === "cny" ? `${formatNumber(value, 0)} 元` : formatPercent(value, Number.isInteger(Math.round(value * 10_000) / 100) ? 0 : 1);
+  if (value === null) return t("按规则");
+  return unit === "cny" ? t("{0} 元", formatNumber(value, 0)) : formatPercent(value, Number.isInteger(Math.round(value * 10_000) / 100) ? 0 : 1);
+}
+
+/** The names of a portfolio check, in the words of the limits it checks. */
+const CHECK: Record<string, string> = {
+  book_priceable: t("持仓都有价格"), gross_exposure: t("总仓位"), concentration: t("单只股票"), industry: t("单个行业"), daily_loss: t("单日亏损"), drawdown: t("回撤"),
+};
+
+/** "concentration:600519.SH" → "单只股票 600519.SH"; an unknown name is shown as it is. */
+export function checkName(code: string): string {
+  const [name, subject = ""] = code.split(":");
+  return `${CHECK[name] ?? name} ${subject}`.trim();
 }
 
 /** The largest value the last portfolio check measured under this name. */
@@ -83,7 +95,7 @@ export function buildVenueRuleRows(rules: VenueRule[], account: PaperAccount | u
     const configured = account?.riskState.limits?.[LIMIT_KEY[rule.id] ?? rule.id];
     const limitFromAccount = typeof configured === "number";
     const limit = limitFromAccount ? configured : rule.threshold;
-    const measured = account ? measure(rule.id, account) : { kind: "unmeasured" as const, reason: "读不到纸面账户" };
+    const measured = account ? measure(rule.id, account) : { kind: "unmeasured" as const, reason: t("读不到纸面账户") };
     return {
       rule,
       limit: formatLimit(limit, rule.unit),

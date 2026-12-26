@@ -14,6 +14,7 @@ The organization (agents in `.claude/agents/`):
 | Data engineering & governance | `data-engineer` | yes | never its own work |
 | Software engineering / FDE | `software-engineer` | yes | never its own work |
 | Product / UX | `product-ux` | yes | never its own work |
+| Product testing | `ux-tester` (one fresh agent per role) | no (read-only) | findings are fixed or answered before a UI release |
 | Risk & audit — math/stat/PIT/finance | `math-stat-auditor` | no (read-only) | veto |
 | Risk & audit — code/security/perf | `code-security-auditor` | no (read-only) | veto |
 | QA & release | `qa-release` | no | release verification |

@@ -1,0 +1,177 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { operationsHealth } from "../../test/operationsHealth";
+import { paperAccount } from "../../test/paperAccount";
+import { Feedback } from "../shell/Feedback";
+import { Machine, PaperCard, RecentRuns, Schedule } from "./Cards";
+import { GoalInterval } from "./GoalInterval";
+import { KpiRow } from "./KpiRow";
+import { moved, readLayout, type PanelPlace } from "./layout";
+import { MarketToday } from "./MarketToday";
+import { VNextDashboard } from "./VNextDashboard";
+
+vi.mock("../../components/EChart", () => ({ EChart: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} /> }));
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function show(page: ReactNode, routes: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
+  const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const path = Object.keys(routes).find((route) => String(input).includes(route));
+    return new Response(JSON.stringify({ status: "ready", data: path ? routes[path] : [], issues: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  vi.stubGlobal("fetch", fetch);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>{page}</MemoryRouter></QueryClientProvider>);
+  return fetch;
+}
+
+const session = { date: "2026-12-18", stocks: 3, up: 1, down: 2, flat: 0, limitUp: 0, limitDown: 0, median: -0.01, valueTraded: 1e12 };
+const DAY = {
+  date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
+  industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
+  mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
+  tracked: { stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
+};
+const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
+
+test("the market panel says what was measured and calls the rest unknown", async () => {
+  show(<MarketToday />, { "/market/day": DAY });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(panel).toHaveTextContent("涨停 / 跌停未知 / 1"));
+  expect(panel).toHaveTextContent("涨跌幅中位数+1.23%");
+  expect(panel).toHaveTextContent("比前一日 +10.0%");
+  expect(within(panel).getByRole("heading", { level: 3 })).toHaveTextContent("本机跟踪的 3 只：没有科创板、2020-09-25 以后上市的股票");
+  expect(panel).toHaveTextContent("没有可用的全市场收盘快照，下面的数字不代表全市场");
+  expect(within(panel).getByRole("list", { name: "各行业涨跌幅中位数" })).toHaveTextContent("银行−2.00%1/2 上涨综合—0/1 上涨");
+  expect(within(panel).getByRole("link", { name: "贵州茅台" })).toHaveAttribute("href", "/stock-replay?symbol=600519.SH");
+});
+
+test("the headline is the whole market's where the day has a snapshot, and each part says whom it describes", async () => {
+  show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: WHOLE } });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(within(panel).getAllByRole("heading", { level: 3 }).map((title) => title.textContent)).toEqual(["全市场 5,573 只", "本机跟踪的 3 只：没有科创板、2020-09-25 以后上市的股票"]));
+  expect(panel.querySelectorAll(".ops-figures")).toHaveLength(1);
+  expect(panel).toHaveTextContent("上涨 / 下跌2,943 / 2,383");
+  expect(panel).toHaveTextContent("比前一日 −25.0%");
+  expect(panel).toHaveTextContent("runtime/eod/daily_bars.parquet");
+  expect(panel).toHaveTextContent("行业按截至 2025-08-29 的申万一级分类");
+});
+
+test("the turnover of the whole market is not compared with a day that has no snapshot", async () => {
+  show(<MarketToday />, { "/market/day": { ...DAY, wholeMarket: { ...WHOLE, valueTradedBefore: null } } });
+  const panel = await screen.findByRole("region", { name: "市场" });
+  await waitFor(() => expect(panel).toHaveTextContent("全市场 5,573 只"));
+  expect(panel).not.toHaveTextContent("比前一日");
+});
+
+test("an industry opens its stocks, and closes again", async () => {
+  show(<MarketToday />, { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY });
+  const tile = await screen.findByRole("button", { name: /银行/ });
+  expect(tile).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(tile);
+  expect(await screen.findByRole("table", { name: "银行的股票" })).toHaveTextContent("浦发银行 600000.SH8.10−2.00%暂无");
+  fireEvent.click(tile);
+  expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
+});
+
+test("no panel on the machine is said, not drawn as a quiet market", async () => {
+  show(<MarketToday />, { "/market/day": null });
+  expect(await screen.findByText("本机没有日行情面板，无法计算市场概况。")).toBeInTheDocument();
+});
+
+test("a job that did not start is an alarm with its last run, one that started is no success, and a dead one waits for the owner", async () => {
+  const job = { id: "health_check", title: "健康检查", purpose: "", at: "17:30", state: "missed", lastRunAt: "2026-12-23T17:30+08:00", nextRunAt: "", tracePath: "runtime/x.log" };
+  show(<Schedule />, { "/operations/schedule": [job, { ...job, id: "concepts", state: "ran" }, { ...job, id: "backfill", state: "useless", lastRunAt: null }] });
+  const state = async (label: string): Promise<HTMLElement> => (await screen.findByText(label)).closest(".ops-state") as HTMLElement;
+  expect(await state("没有运行")).toHaveAttribute("data-tone", "danger");
+  expect(await state("没有运行")).toHaveTextContent("12-23 17:30");
+  expect(await state("已运行")).toHaveAttribute("data-tone", "neutral");
+  expect((await state("不产生数据")).textContent).toBe("不产生数据"); // no time of a next start that would do nothing
+  expect(screen.getByRole("link", { name: "等你决定是否删除" })).toHaveAttribute("href", "/#decisions");
+});
+
+test("what nobody measured is unknown on the start page, never 0 and never an empty bar", async () => {
+  const operations = { status: "failed" as const, health: operationsHealth(), retry: () => undefined };
+  show(<><KpiRow operations={operations} show={vi.fn()} /><PaperCard /><Machine /></>, {
+    "/paper/account": paperAccount({}, { nav: null, drawdownFromPeak: null, reasons: { nav: "unpriceable_positions", drawdownFromPeak: "nav_unavailable" } }),
+    "/system/resources": { cpuPercent: null, memoryPercent: null, diskFreeBytes: null, diskTotalBytes: null, gpus: [] },
+  });
+  const paper = await screen.findByRole("region", { name: "纸面账户" });
+  await waitFor(() => expect(paper).toHaveTextContent("净值（元）未测量持仓2 只回撤 / 上限未测量 / 20%"));
+  const tiles = within(screen.getByRole("list", { name: "今天的六个数字" }));
+  expect(tiles.getByRole("link", { name: /^纸面账户净值/ })).toHaveTextContent("纸面账户净值（元）未知持仓 2 只");
+  expect(tiles.getByRole("link", { name: /^可用磁盘/ })).toHaveTextContent("可用磁盘未知没有读到显卡");
+  const machine = await screen.findByRole("region", { name: "本机负载" });
+  await waitFor(() => expect(machine).toHaveTextContent("处理器未知内存未知磁盘未知"));
+  expect(within(machine).queryByRole("meter")).toBeNull();
+});
+
+test("a measured load is a number and a bar", async () => {
+  show(<Machine />, { "/system/resources": { cpuPercent: 0, memoryPercent: 93, diskFreeBytes: 0, diskTotalBytes: null, gpus: [] } });
+  const meters = await screen.findAllByRole("meter");
+  expect(meters.map((meter) => [meter.getAttribute("aria-label"), meter.getAttribute("aria-valuenow"), meter.dataset.tone])).toEqual([["处理器", "0", undefined], ["内存", "93", "warning"]]);
+  expect(screen.getByRole("region", { name: "本机负载" })).toHaveTextContent("处理器0%内存93%磁盘剩 0");
+});
+
+test("a withdrawn run is withdrawn on the start page too, although its job succeeded", async () => {
+  const job = { id: "job_1", type: "strategy-pipeline", status: "succeeded", commandId: "run-full-real-training-v7", createdAt: "2026-06-01T00:00:00+00:00", outputPaths: [] };
+  show(<RecentRuns />, { "/jobs": [{ ...job, runId: "run_1", standing: "withdrawn" }, { ...job, id: "job_2", commandId: "search-factor-fusion" }] });
+  const row = async (name: string): Promise<HTMLElement> => (await screen.findByText(name)).closest("li") as HTMLElement;
+  expect(await row("策略全流程")).toHaveTextContent("作废");
+  expect(await row("策略全流程")).not.toHaveTextContent("完成");
+  expect(await row("因子融合搜索")).toHaveTextContent("完成");
+});
+
+test("the goal chart reads as one sentence", () => {
+  render(<GoalInterval excess={{ point: 2.26, low: -6.9, high: 10.63 }} goal={10} />);
+  const chart = screen.getByRole("figure", { name: "比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" });
+  for (const label of ["−6.90", "+2.26", "+10.63", "0 与等权组合相同", "目标 +10"]) expect(within(chart).getByText(label)).toBeInTheDocument();
+});
+
+const PLACES: PanelPlace[] = [{ id: "a", column: "main" }, { id: "b", column: "main" }, { id: "s", column: "side" }, { id: "c", column: "main" }];
+
+test("a stored arrangement survives new, removed and damaged entries", () => {
+  expect(readLayout(PLACES, null)).toEqual({ order: ["a", "b", "s", "c"], hidden: [] });
+  expect(readLayout(PLACES, JSON.stringify({ order: ["c", "gone", "a", "a", 7], hidden: ["s", "gone"] }))).toEqual({ order: ["c", "a", "b", "s"], hidden: ["s"] });
+  for (const damaged of ["{", "null", "[]", '{"order":5}']) expect(readLayout(PLACES, damaged).order).toHaveLength(4);
+});
+
+test("a panel moves within its column only", () => {
+  const layout = readLayout(PLACES, null);
+  expect(moved(layout, PLACES, "c", -1).order).toEqual(["a", "c", "s", "b"]);
+  expect(moved(layout, PLACES, "s", 1)).toBe(layout);
+  expect(moved(layout, PLACES, "a", -1)).toBe(layout);
+});
+
+test("a hidden panel stays hidden on the next visit and the pipeline cannot be hidden", async () => {
+  show(<VNextDashboard />);
+  fireEvent.click(screen.getByRole("button", { name: "排列面板" }));
+  const choice = screen.getByRole("region", { name: "排列面板" });
+  expect(within(choice).queryByText(/流水线/)).toBeNull();
+  fireEvent.click(within(choice).getByRole("checkbox", { name: "本机负载" }));
+  expect(screen.queryByRole("region", { name: "本机负载" })).toBeNull();
+  expect(JSON.parse(localStorage.getItem("quantagent.dashboard.v1") ?? "{}").hidden).toEqual(["machine"]);
+  fireEvent.click(within(choice).getByRole("button", { name: "恢复默认" }));
+  expect(await screen.findByRole("region", { name: "本机负载" })).toBeInTheDocument();
+});
+
+test("feedback is sent with its page and language, and answers are shown", async () => {
+  const note = { id: "1", createdAt: "2026-12-25T01:00:00+00:00", page: "/paper", kind: "wish", text: "显示行业分布", state: "done", answer: "已加上", answeredAt: null };
+  const fetch = show(<Feedback page="/market-intelligence?view=heat" />, { "/feedback": [note] });
+  fireEvent.click(screen.getByRole("button", { name: "写反馈" }));
+  expect(await screen.findByText(/已加上/)).toBeInTheDocument();
+  expect(screen.getByRole("dialog")).toHaveTextContent(/对“市场情报”的反馈.*已完成 · 写在“纸面账户” · 2026-12-25 09:00（北京时间）/); // pages by name, not by address
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "内容" }), { target: { value: " 图太小 " } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await screen.findByText("已保存。处理后在下面答复。");
+  const post = fetch.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST");
+  expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({ page: "/market-intelligence?view=heat", kind: "problem", text: "图太小", language: "zh" });
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

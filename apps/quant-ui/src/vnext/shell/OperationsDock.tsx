@@ -3,19 +3,22 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
-import { commandName, isActive, jobProgress, jobStatus, recentFailures } from "../../domain/jobs";
+import { commandName, isActive, jobProgress, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
+import { StandingChip } from "../research/standing";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
 import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
-import { JobControls, refreshJobs } from "../operations/JobControls";
+import { JobControls } from "../operations/JobControls";
+import { JobFailure } from "../operations/JobReport";
 import { PIPELINE } from "../operations/labels";
 import type { WorkspaceDockTab } from "../workspace/types";
+import { t, tx } from "../../i18n";
 
 const TABS: Array<{ id: WorkspaceDockTab; label: string; icon: Icon }> = [
-  { id: "tasks", label: "任务", icon: ListMagnifyingGlass },
-  { id: "logs", label: "日志", icon: TerminalWindow },
-  { id: "alerts", label: "告警", icon: WarningCircle },
-  { id: "resources", label: "资源", icon: ChartBar },
+  { id: "tasks", label: t("任务"), icon: ListMagnifyingGlass },
+  { id: "logs", label: t("日志"), icon: TerminalWindow },
+  { id: "alerts", label: t("告警"), icon: WarningCircle },
+  { id: "resources", label: t("资源"), icon: ChartBar },
 ];
 
 interface OperationsDockProps {
@@ -30,13 +33,8 @@ interface OperationsDockProps {
   openPath: (path: string) => void;
 }
 
-/** The research run this job produced, when it is one. */
-function runPath(job: JobSummary): string | null {
-  const run = job.outputPaths.map((path) => /\/runs\/(run_[0-9a-f]+)/.exec(path)?.[1]).find(Boolean);
-  return run ? `/runs?run=${run}` : null;
-}
-
 function JobStatus({ job }: { job: JobSummary }): JSX.Element {
+  if (job.standing === "withdrawn") return <StandingChip result={{ standing: "withdrawn" }} />;
   const { label, tone } = jobStatus(job.status);
   return <span className="atlas-chip" data-tone={tone}>{label}</span>;
 }
@@ -51,15 +49,15 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       await apiDelete(`/jobs/${job.id}?deleteOutputs=${outputs}`);
       await refreshJobs(queryClient);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "没有删除");
+      setError(failure instanceof Error ? failure.message : t("没有删除"));
     }
   };
+  const [explained, setExplained] = useState(false);
   const active = isActive(job);
-  const results = runPath(job);
   const stage = job.stages?.at(-1)?.label ?? job.stage;
   // The chip already says "done" or "stopped"; what is left to add is a reason, or how long it took.
   const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
-  const took = job.elapsedSeconds == null ? null : `用时 ${formatDuration(job.elapsedSeconds)}`;
+  const took = job.elapsedSeconds == null ? null : t("用时 {0}", formatDuration(job.elapsedSeconds));
   return (
     <li className="dock-job" aria-current={selected || undefined}>
       <button type="button" className="dock-job-main" onClick={select}>
@@ -68,25 +66,27 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
       </button>
       {/* Two keys, so that neither set of buttons takes over an element, and the focus, of the other. */}
       {removal === "asked" ? (
-        <div key="confirm" className="dock-job-actions" role="group" aria-label="确认删除">
-          <span>删除后不能恢复。{job.canDeleteOutputs ? <>选“连文件一起删”会删掉 <code>{job.outputPaths.at(-1)}</code> 里的全部内容。</> : "它写出的文件留在服务器上。"}</span>
-          <button type="button" className="atlas-action" data-variant={job.canDeleteOutputs ? undefined : "danger"} onClick={() => void remove(false)}>只删记录</button>
-          {job.canDeleteOutputs ? <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove(true)}>连文件一起删</button> : null}
-          <button type="button" className="atlas-action" autoFocus onClick={() => setRemoval("kept")}>保留</button>
+        <div key="confirm" className="dock-job-actions" role="group" aria-label={t("确认删除")}>
+          <span>{tx("删除后不能恢复。{0}", job.canDeleteOutputs ? <>{tx("选“连文件一起删”会删掉 {0} 里的全部内容。", <code>{job.outputPaths.at(-1)}</code>)}</> : t("它写出的文件留在服务器上。"))}</span>
+          <button type="button" className="atlas-action" data-variant={job.canDeleteOutputs ? undefined : "danger"} onClick={() => void remove(false)}>{t("只删记录")}</button>
+          {job.canDeleteOutputs ? <button type="button" className="atlas-action" data-variant="danger" onClick={() => void remove(true)}>{t("连文件一起删")}</button> : null}
+          <button type="button" className="atlas-action" autoFocus onClick={() => setRemoval("kept")}>{t("保留")}</button>
         </div>
       ) : (
         <div key="actions" className="dock-job-actions">
           <JobControls job={job} />
-          {results ? <button type="button" className="atlas-action" onClick={() => openPath(results)}>查看结果</button> : null}
-          {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>删除</button>}
+          {job.failure ? <button type="button" className="atlas-action" aria-expanded={explained} onClick={() => setExplained(!explained)}>{t("原因和日志")}</button> : null}
+          {job.runId ? <button type="button" className="atlas-action" onClick={() => openPath(`/runs?run=${job.runId}`)}>{t("打开这次运行")}</button> : null}
+          {active ? null : <button type="button" className="atlas-action" autoFocus={removal === "kept"} onClick={() => setRemoval("asked")}>{t("删除")}</button>}
         </div>
       )}
       {error ? <p className="job-note" role="alert">{error}</p> : null}
+      {explained ? <JobFailure job={job} logOpen /> : null}
     </li>
   );
 }
 
-const share = (value: number | null | undefined): string => (value == null ? "未知" : `${formatNumber(value, 0)}%`);
+const share = (value: number | null | undefined): string => (value == null ? t("未知") : `${formatNumber(value, 0)}%`);
 
 function Resources(): JSX.Element {
   const query = useApi<SystemResources>(["system-resources"], "/system/resources", undefined, { refetchInterval: 2_000 });
@@ -94,14 +94,14 @@ function Resources(): JSX.Element {
   return (
     <dl className="dock-resources">
       <div><dt>CPU</dt><dd>{share(data?.cpuPercent)}</dd></div>
-      <div><dt>内存</dt><dd>{share(data?.memoryPercent)}</dd></div>
+      <div><dt>{t("内存")}</dt><dd>{share(data?.memoryPercent)}</dd></div>
       {(data?.gpus ?? []).map((gpu) => (
         <div key={gpu.index}>
           <dt>GPU {gpu.index} {gpu.name}</dt>
-          <dd>{share(gpu.utilizationPercent)}<small>显存 {gpu.memoryUsedMiB == null ? "未知" : `${formatNumber(gpu.memoryUsedMiB, 0)} / ${formatNumber(gpu.memoryTotalMiB, 0)} MiB`}{gpu.temperatureC == null ? "" : ` · ${gpu.temperatureC}°C`}</small></dd>
+          <dd>{share(gpu.utilizationPercent)}<small>{t("显存 {0}{1}", gpu.memoryUsedMiB == null ? t("未知") : `${formatNumber(gpu.memoryUsedMiB, 0)} / ${formatNumber(gpu.memoryTotalMiB, 0)} MiB`, gpu.temperatureC == null ? "" : ` · ${gpu.temperatureC}°C`)}</small></dd>
         </div>
       ))}
-      {data && !data.gpus.length ? <div><dt>GPU</dt><dd>读不到<small>需要 GPU 的训练会拒绝启动</small></dd></div> : null}
+      {data && !data.gpus.length ? <div><dt>GPU</dt><dd>{tx("读不到{0}", <small>{t("需要 GPU 的训练会拒绝启动")}</small>)}</dd></div> : null}
     </dl>
   );
 }
@@ -114,14 +114,14 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
   const alerts = useMemo(() => [
     ...(operations.status === "healthy" || operations.status === "loading" ? [] : [{
       id: "pipeline",
-      title: `每日纸面流水线：${PIPELINE[operations.status].label}`,
-      detail: operations.error ?? operations.health?.pipeline.nextAction?.text ?? operations.health?.pipeline.reason ?? "",
+      title: t("每日纸面流水线：{0}", PIPELINE[operations.status].label),
+      detail: operations.error ?? [operations.health?.pipeline.reason, operations.health?.pipeline.todo].filter(Boolean).join(" · "),
       open: () => openPath("/"),
     }]),
     ...recentFailures(jobs).map((job) => ({
       id: job.id,
-      title: `${commandName(job.commandId)}：${job.failure?.title ?? "任务失败"}`,
-      detail: job.failure?.remediation ?? job.error ?? job.message ?? "没有记录原因，请看日志。",
+      title: t("{0}：{1}", commandName(job.commandId), job.failure?.title ?? t("任务失败")),
+      detail: job.failure?.remediation ?? job.error ?? job.message ?? t("没有记录原因，请看日志。"),
       open: () => { setSelectedJobId(job.id); setTab("logs"); },
     })),
   ], [jobs, openPath, operations, setTab]);
@@ -129,17 +129,18 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
   const beginResize = (event: React.PointerEvent<HTMLDivElement>): void => {
     event.currentTarget.setPointerCapture(event.pointerId);
     const move = (pointer: PointerEvent): void => setSize(window.innerHeight - pointer.clientY - 28);
+    const over = ["pointerup", "pointercancel"] as const; // a finger can also be taken away
     const end = (): void => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
+      over.forEach((type) => window.removeEventListener(type, end));
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end);
+    over.forEach((type) => window.addEventListener(type, end));
   };
 
   return (
-    <section className={`vnext-operations-dock ${open ? "open" : "collapsed"}`} style={{ height: open ? `${size}px` : "32px" }} aria-label="任务与告警">
-      {open ? <div className="vnext-dock-resizer" onPointerDown={beginResize} role="separator" aria-orientation="horizontal" aria-label="拖动调整面板高度" /> : null}
+    <section className={`vnext-operations-dock ${open ? "open" : "collapsed"}`} style={{ height: open ? `${size}px` : "32px" }} aria-label={t("任务与告警")}>
+      {open ? <div className="vnext-dock-resizer" onPointerDown={beginResize} role="separator" aria-orientation="horizontal" aria-label={t("拖动调整面板高度")} /> : null}
       <header>
         <div className="vnext-dock-tabs">
           {TABS.map(({ id, label, icon: TabIcon }) => (
@@ -151,8 +152,8 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
           ))}
         </div>
         <div className="vnext-dock-summary">
-          <span>不会发出真实委托</span>
-          <button type="button" onClick={toggle} aria-expanded={open} aria-label={open ? "收起面板" : "展开面板"}>{open ? <CaretDown size={15} /> : <CaretUp size={15} />}</button>
+          <span>{open ? t("时间都是北京时间。不会发出真实委托。") : t("不会发出真实委托")}</span>
+          <button type="button" onClick={toggle} aria-expanded={open} aria-label={open ? t("收起面板") : t("展开面板")}>{open ? <CaretDown size={15} /> : <CaretUp size={15} />}</button>
         </div>
       </header>
 
@@ -160,18 +161,18 @@ export function OperationsDock({ open, tab, size, jobs, operations, setTab, togg
         <div className="vnext-dock-body" tabIndex={0}>
           {tab === "tasks" ? (jobs.length
             ? <ul className="dock-list">{jobs.slice(0, 80).map((job) => <JobRow key={job.id} job={job} selected={job.id === selectedJob?.id} select={() => setSelectedJobId(job.id)} openPath={openPath} />)}</ul>
-            : <p className="dock-empty">没有任务记录。</p>) : null}
+            : <p className="dock-empty">{t("没有任务记录。")}</p>) : null}
 
           {tab === "logs" ? (selectedJob ? (
             <div className="dock-logs">
               <ul>{jobs.slice(0, 40).map((job) => <li key={job.id}><button type="button" aria-pressed={job.id === selectedJob.id} onClick={() => setSelectedJobId(job.id)}>{commandName(job.commandId)}<small>{chinaTime(job.createdAt)} {jobStatus(job.status).label}</small></button></li>)}</ul>
-              <pre tabIndex={0}>{logs.isPending ? "正在读取日志。" : logs.error ? `读不到日志：${logs.error.message}` : logs.data?.data.length ? logs.data.data.join("\n") : "这个任务没有留下日志。"}</pre>
+              <pre tabIndex={0}>{logs.isPending ? t("正在读取日志。") : logs.error ? t("读不到日志：{0}", logs.error.message) : logs.data?.data.length ? logs.data.data.join("\n") : t("这个任务没有留下日志。")}</pre>
             </div>
-          ) : <p className="dock-empty">没有任务，所以没有日志。</p>) : null}
+          ) : <p className="dock-empty">{t("没有任务，所以没有日志。")}</p>) : null}
 
           {tab === "alerts" ? (alerts.length
             ? <ul className="dock-list">{alerts.map((alert) => <li key={alert.id}><button type="button" className="dock-alert" onClick={alert.open}><strong>{alert.title}</strong><small>{alert.detail}</small></button></li>)}</ul>
-            : <p className="dock-empty">流水线正常，最近 7 天没有失败的任务。</p>) : null}
+            : <p className="dock-empty">{t("流水线正常，最近 7 天没有失败的任务。")}</p>) : null}
 
           {tab === "resources" ? <Resources /> : null}
         </div>

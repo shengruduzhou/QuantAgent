@@ -1,5 +1,6 @@
 import type { FusionOptions } from "../../api/types";
 import { chinaStamp } from "../../domain/jobs";
+import { t } from "../../i18n";
 
 /** What the operator decides. Paths, controls and the trial count are not among them. */
 export interface SearchDraft {
@@ -29,7 +30,7 @@ export function trialPlan(draft: SearchDraft): { total: number; parts: string } 
   const fitted = draft.genetic ? 4 : 3;
   return {
     total: 1 + fitted + RANDOM_CONTROLS + draft.factors.length,
-    parts: `${fitted} 种拟合权重，1 个等权，${RANDOM_CONTROLS} 个随机权重，${draft.factors.length} 个单因子`,
+    parts: t("{0} 种拟合权重，1 个等权，{1} 个随机权重，{2} 个单因子", fitted, RANDOM_CONTROLS, draft.factors.length),
   };
 }
 

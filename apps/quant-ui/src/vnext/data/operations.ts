@@ -1,5 +1,6 @@
 import type { JobSummary } from "../../api/types";
 import { chinaStamp } from "../../domain/jobs";
+import { t } from "../../i18n";
 
 export type OperationId = "tickflow" | "akshare" | "record" | "import" | "export";
 type Parameters = Record<string, string | number | boolean>;
@@ -27,14 +28,14 @@ interface Operation {
   about: string;
 }
 
-const NOT_IN_PIPELINE = "不会进入每日流水线，也不会改变认证研究集。";
+const NOT_IN_PIPELINE = t("不会进入每日流水线，也不会改变认证研究集。");
 
 export const OPERATIONS: Operation[] = [
-  { id: "tickflow", label: "下载日行情（TickFlow）", commandId: "fetch-tickflow-daily", network: true, about: `日线。价格和成交量都没有复权，成交量单位是手。${NOT_IN_PIPELINE}` },
-  { id: "akshare", label: "下载日行情（AkShare）", commandId: "build-akshare-market-panel-v7", network: true, about: `日线。价格和成交量都没有复权，成交量单位是股。${NOT_IN_PIPELINE}` },
-  { id: "record", label: "录制实时报价（TickFlow）", commandId: "record-tickflow-quotes", network: true, about: "从现在起每隔一段时间存一次报价，15:00 收盘后停止。不是逐笔成交，过去的报价补不回来。" },
-  { id: "import", label: "导入服务器上的文件", commandId: "data-manager-transfer", network: false, about: "去掉重复的行，以及没有代码或日期的行。原文件不动。" },
-  { id: "export", label: "导出一部分数据", commandId: "data-manager-transfer", network: false, about: "按股票和日期筛选后另存一份。文件留在服务器上，网页不下载。" },
+  { id: "tickflow", label: t("下载日行情（TickFlow）"), commandId: "fetch-tickflow-daily", network: true, about: t("日线。价格和成交量都没有复权，成交量单位是手。{0}", NOT_IN_PIPELINE) },
+  { id: "akshare", label: t("下载日行情（AkShare）"), commandId: "build-akshare-market-panel-v7", network: true, about: t("日线。价格和成交量都没有复权，成交量单位是股。{0}", NOT_IN_PIPELINE) },
+  { id: "record", label: t("录制实时报价（TickFlow）"), commandId: "record-tickflow-quotes", network: true, about: t("从现在起每隔一段时间存一次报价，15:00 收盘后停止。不是逐笔成交，过去的报价补不回来。") },
+  { id: "import", label: t("导入服务器上的文件"), commandId: "data-manager-transfer", network: false, about: t("去掉重复的行，以及没有代码或日期的行。原文件不动。") },
+  { id: "export", label: t("导出一部分数据"), commandId: "data-manager-transfer", network: false, about: t("按股票和日期筛选后另存一份。文件留在服务器上，网页不下载。") },
 ];
 
 export const operationOf = (id: OperationId): Operation => OPERATIONS.find((item) => item.id === id) as Operation;
@@ -69,14 +70,14 @@ export function outputOf(draft: Draft, stamp: string): string {
 export function obstacle(draft: Draft, tickflowKey: boolean): string | null {
   const { codes, unreadable } = readSymbols(draft.symbols);
   const fetches = operationOf(draft.operation).network;
-  if (draft.operation === "record" && !tickflowKey) return "实时报价要用 TickFlow 密钥。先到“数据源密钥”页填写。";
+  if (draft.operation === "record" && !tickflowKey) return t("实时报价要用 TickFlow 密钥。先到“数据源密钥”页填写。");
   // An import takes the whole file and shows no code field, so text left in it must not block.
-  if (unreadable.length && draft.operation !== "import") return `看不懂的代码：${unreadable.slice(0, 5).join("、")}。要写成 600519.SH 这样。`;
-  if (fetches && !codes.length) return "先填股票代码。";
-  if (!fetches && !draft.source) return draft.operation === "import" ? "先选要导入的文件。" : "先填要导出的文件。";
-  if (draft.start && draft.end && draft.start > draft.end) return "开始日期晚于结束日期。";
-  if ((draft.operation === "tickflow" || draft.operation === "akshare") && !(draft.start && draft.end)) return "先填开始和结束日期。";
-  return fetches && !draft.network ? "要联网。请先勾选允许联网。" : null;
+  if (unreadable.length && draft.operation !== "import") return t("看不懂的代码：{0}。要写成 600519.SH 这样。", unreadable.slice(0, 5).join(t("、")));
+  if (fetches && !codes.length) return t("先填股票代码。");
+  if (!fetches && !draft.source) return draft.operation === "import" ? t("先选要导入的文件。") : t("先填要导出的文件。");
+  if (draft.start && draft.end && draft.start > draft.end) return t("开始日期晚于结束日期。");
+  if ((draft.operation === "tickflow" || draft.operation === "akshare") && !(draft.start && draft.end)) return t("先填开始和结束日期。");
+  return fetches && !draft.network ? t("要联网。请先勾选允许联网。") : null;
 }
 
 export function dataRequest(draft: Draft, now = new Date()): { commandId: string; parameters: Parameters } {

@@ -32,10 +32,29 @@ function renderDock(jobs: JobSummary[], openPath = vi.fn()): ReturnType<typeof v
 
 test("a rejected study reads as a conclusion and links to its run", () => {
   const openPath = vi.fn();
-  renderDock([job()], openPath);
+  renderDock([job({ runId: "run_60fc97979229" })], openPath);
   expect(screen.getByRole("listitem")).toHaveTextContent("研究否决策略全流程2026-08-01 11:41 · 候选组合被过拟合治理闸门否决");
-  fireEvent.click(screen.getByRole("button", { name: "查看结果" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开这次运行" }));
   expect(openPath).toHaveBeenCalledWith("/runs?run=run_60fc97979229");
+});
+
+test("a job whose run is not registered offers no page, but its cause and the end of its log", () => {
+  renderDock([job({
+    status: "failed", runId: null,
+    failure: { code: "universe", title: "可选的股票太少，挑不出组合", detail: "ValueError: 12 symbols", remediation: "换更大的股票清单。", logTail: ["fold 1", "ValueError: 12 symbols"], exitCode: 1, retryable: false },
+  })]);
+  expect(screen.queryByRole("button", { name: "打开这次运行" })).toBeNull();
+  const more = screen.getByRole("button", { name: "原因和日志" });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(more);
+  const failure = screen.getByRole("region", { name: "失败原因" });
+  expect(failure).toHaveTextContent("可选的股票太少，挑不出组合退出码 1下一步换更大的股票清单。");
+  expect(within(failure).getByText(/^fold 1/)).toBeVisible();
+});
+
+test("a job whose result was withdrawn does not read as done", () => {
+  renderDock([job({ status: "succeeded", standing: "withdrawn" })]);
+  expect(screen.getByRole("listitem")).toHaveTextContent(/^作废策略全流程/);
 });
 
 test("a finished job says how long it took, not the worker's internal note", () => {

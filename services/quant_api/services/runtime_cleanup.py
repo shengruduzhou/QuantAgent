@@ -83,7 +83,7 @@ class RuntimeCleanupService:
         root = self.settings.runtime_root
         rules = (
             ("测试程序登记的模型", "登记指向系统临时目录里的训练结果，那些目录已经不在了。", self._test_registrations()),
-            ("旧的训练数据集", "用已被证伪的 v7 面板构建，没有代码再读它。删掉后，2026 年 7 月的基本面实验不能重跑。",
+            ("2026 年 7 月基本面实验的训练集", "用已被证伪的价格数据构建，没有代码再读它。删掉后，这个实验不能重跑。",
              [root / name for name in _RETIRED_DATASETS if (root / name).is_file()]),
         )
         return [{"id": stable_id("cleanup", "|".join([label, *map(str, files)])), "label": label, "reason": reason, "files": files}

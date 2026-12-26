@@ -24,7 +24,7 @@ from quantagent.data.ashare.calendar_notices import MAX_SESSIONS_BEHIND, session
 from quantagent.data.ashare.session_gaps import panel_integrity
 from services.quant_api.adapters.pipeline_runs import stage_state
 from services.quant_api.config import ApiSettings
-from services.quant_api.services.operations_health import _CHECK_LABELS, _FINDINGS, OperationsHealthService
+from services.quant_api.services.operations_health import _CHECKS, _FINDINGS, OperationsHealthService
 from tests.data.test_fresh_health_record import _record_of_a_good_run
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +86,12 @@ def _healthcheck(service: OperationsHealthService, *checks: dict, **fields: obje
         "schema_version": "fresh_health/1", "generated_at": "2026-12-22T18:30:00+09:00",
         "stale_after": "2026-12-23T19:00:00+09:00", "overall": worst, "last_without_failures": None,
         "checks": rows, "deadlines": [], **fields}), encoding="utf-8")
+
+
+def _snapshot(service: OperationsHealthService, day: str) -> None:
+    path = service.settings.runtime_root / f"data/u0/eod_snapshots/published/{day}/manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"session": day}))
 
 
 def _failed(service: OperationsHealthService, day: str, error: str) -> None:
@@ -174,7 +180,7 @@ def test_missing_or_unreadable_evidence_is_unknown(service: OperationsHealthServ
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == "unknown"
     assert pipeline["reason"]
-    assert pipeline["nextAction"]["text"]
+    assert pipeline["todo"].startswith("需要处理")
 
 
 @pytest.mark.parametrize("name", ["2027-01-04", "2026-12-23", "2026-13-99"])
@@ -198,12 +204,37 @@ def test_anything_short_of_every_candidate_is_a_failed_run(service: OperationsHe
     _record(service, "2026-12-22", order_generation_status=status, fill_status=status)
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == "failed"
-    assert pipeline["outage"]["runs"] == 1
+    assert (pipeline["outage"]["since"], pipeline["outage"]["sessions"]) == ("2026-12-22", 1)
 
 
 def test_an_incomplete_panel_is_not_a_healthy_run(service: OperationsHealthService) -> None:
     _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
     assert service.view(NOW)["pipeline"]["status"] == "degraded"
+
+
+def test_a_run_that_finished_and_the_check_that_failed_are_one_sentence(service: OperationsHealthService) -> None:
+    """2026-12-25: "completed" beside "failed: a step of the run failed", and nobody could say which step."""
+    _record(service, "2026-12-22", panel_integrity_status="INCOMPLETE")
+    _healthcheck(service, _check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES (2026-12-22: data=OK pred=OK orders=OK)", since="2026-08-10", days=97),
+                 _check("panel_integrity", "FAIL", "PANEL_INTERIOR_HOLES_UNEXPLAINED 240 (5 symbols)", since="2026-12-18", days=9))
+    pipeline = service.view(NOW)["pipeline"]
+    assert (pipeline["status"], pipeline["reason"]) == ("failed", "运行跑完了，但 1 项检查失败：行情完整性")
+    assert pipeline["todo"].startswith("你不用马上做什么") and "由你" in pipeline["todo"]
+    (finding,) = pipeline["healthcheck"]["findings"]
+    assert finding["details"][0]["text"] == "5 只股票共有 240 个无法解释的缺失交易日"
+    assert (finding["since"], finding["sessions"]) == ("2026-12-18", 3)  # Friday to Tuesday; the weekend is no trading day
+
+
+def test_a_failed_step_without_a_stage_is_named(service: OperationsHealthService) -> None:
+    path = _record(service, "2026-12-22")
+    record = json.loads(path.read_text())
+    record["steps"]["suspension_evidence"] = {"status": "PARTIAL"}
+    path.write_text(json.dumps(record))
+    _written_at(path, "2026-12-22")
+    _healthcheck(service, _check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES (2026-12-22: data=OK pred=OK orders=OK)"))
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["reason"] == "运行跑完了，但 1 项检查失败：当日各步骤"
+    assert [row["text"] for row in pipeline["healthcheck"]["findings"][0]["details"]] == ["停牌证据没有刷新完"]
 
 
 @pytest.mark.parametrize(("state", "status"), [("FAIL", "failed"), ("WARN", "degraded")])
@@ -215,9 +246,9 @@ def test_a_complete_run_is_judged_by_the_healthcheck_too(
                                  "SOMETHING_NEW 3", since="2026-12-20", days=3))
     pipeline = service.view(NOW)["pipeline"]
     assert pipeline["status"] == status
-    assert "面板完整性" in pipeline["reason"]
+    assert "行情完整性" in pipeline["reason"]
     (finding,) = pipeline["healthcheck"]["findings"]
-    assert (finding["since"], finding["days"]) == ("2026-12-20", 3)
+    assert (finding["since"], finding["sessions"]) == ("2026-12-20", 2)  # a Sunday: two trading days since
     assert "42" in finding["details"][0]["text"] and "946" in finding["details"][0]["text"]
     assert finding["details"][1]["text"] == "SOMETHING_NEW 3"  # an unmapped code is shown, not dropped
 
@@ -226,7 +257,11 @@ def test_a_new_run_supersedes_findings_about_the_previous_one(service: Operation
     _record(service, "2026-12-22")  # recorded 15:31 in China
     about_the_last_run = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"), _check("candidate_S1", "FAIL", "x")]
     _healthcheck(service, *about_the_last_run, generated_at="2026-12-22T06:40:00+09:00")
-    assert service.view(NOW)["pipeline"]["status"] == "healthy"
+    pipeline = service.view(NOW)["pipeline"]
+    shown = pipeline["healthcheck"]
+    assert pipeline["status"] == "healthy"
+    # The page said "2 did not pass, see the stages above" over five stages that were all in order.
+    assert (shown["findings"], shown["statedAbove"], shown["runAgainSince"]) == ([], [], ["当日各步骤", "候选 S1 下单与成交"])
     certificate = _check("fidelity_certificate", "FAIL", "FIDELITY_CERT_MISSING_OR_FAILING")
     _healthcheck(service, *about_the_last_run, certificate, generated_at="2026-12-22T06:40:00+09:00")
     pipeline = service.view(NOW)["pipeline"]
@@ -236,11 +271,13 @@ def test_a_new_run_supersedes_findings_about_the_previous_one(service: Operation
 
 def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHealthService) -> None:
     findings = [_check("daily_run", "FAIL", "LAST_RUN_HAD_FAILURES"),
-                _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SSE")]
+                _check("exchange_evidence", "WARN", "EVIDENCE_NEVER_READ halts_SSE"), _check("candidate_S1", "OK")]
     _failed(service, "2026-12-22", "boom")
     _healthcheck(service, *findings)
-    shown = service.view(NOW)["pipeline"]["healthcheck"]["findings"]
-    assert [row["id"] for row in shown] == ["exchange_evidence"]  # stages and outage already say the run failed
+    shown = service.view(NOW)["pipeline"]["healthcheck"]
+    assert [row["id"] for row in shown["findings"]] == ["exchange_evidence"]  # stages and outage already say the run failed
+    assert (shown["statedAbove"], shown["passed"]) == (["当日各步骤"], ["账本哈希链", "候选 S1 下单与成交"])
+    assert shown["checks"] == sum(len(shown[key]) for key in ("findings", "statedAbove", "runAgainSince", "passed")), "every check is accounted for"
     _record(service, "2026-12-22")
     _healthcheck(service, *findings)  # judged after the run, and it disagrees with a clean-looking record
     pipeline = service.view(NOW)["pipeline"]
@@ -266,9 +303,9 @@ def test_the_run_failure_is_stated_once_but_never_hidden(service: OperationsHeal
     ("PANEL_EMPTY_EXPECTED_UNIVERSE_ON_SOME_SESSIONS", "按证券主表，有的交易日没有任何应有股票"),
     ("PANEL_ST_PROVENANCE_COLUMN_MISSING", "面板没有记录 ST 状态的出处"),
     ("EOD_SNAPSHOT_MISSING 2026-12-22: no run left a record",
-     "2026-12-22 的全市场收盘快照没有抓到，那天晚上的任务没有留下记录。过后补不回来"),
+     "2026-12-22 的全市场收盘快照没有抓到，也没有抓取过的记录"),
     ("EOD_SNAPSHOT_MISSING 2026-12-22: completeness 93.3% < 99.5%",
-     "2026-12-22 的全市场收盘快照没有采用，过后补不回来。拒绝理由：completeness 93.3% < 99.5%"),
+     "2026-12-22 的全市场收盘快照抓到了但没有采用，理由：completeness 93.3% < 99.5%"),
     ("SOMETHING_NEW 7", "SOMETHING_NEW 7"),
 ])
 def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
@@ -280,6 +317,19 @@ def test_findings_read_as_plain_sentences_and_unknown_codes_stay_verbatim(
     assert finding["details"] == [{"text": text, "raw": detail}]
 
 
+def test_a_snapshot_captured_after_the_healthcheck_is_no_longer_missing(service: OperationsHealthService) -> None:
+    """On 2026-12-25 one page said "cannot be recovered" above "up to date": the capture ended at 23:31, the check at 17:30."""
+    _record(service, "2026-12-22")
+    missing = [f"EOD_SNAPSHOT_MISSING {day}: no run left a record" for day in ("2026-12-21", "2026-12-22")]
+    _healthcheck(service, {**_check("eod_snapshot", "WARN"), "detail": missing})
+    _snapshot(service, "2026-12-22")
+    (finding,) = service.view(NOW)["pipeline"]["healthcheck"]["findings"]
+    assert [detail["raw"] for detail in finding["details"]] == missing[:1]
+    _snapshot(service, "2026-12-21")
+    pipeline = service.view(NOW)["pipeline"]
+    assert pipeline["status"] == "healthy" and pipeline["healthcheck"]["findings"] == []
+
+
 def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
     """A new check would show its English title and its raw code, as the closing snapshot did."""
     tree = ast.parse((ROOT / "scripts/fresh_blind_healthcheck.py").read_text(encoding="utf-8"))
@@ -289,7 +339,7 @@ def test_every_check_and_code_of_the_healthcheck_has_words_here() -> None:
             ids |= {arg.value for arg in node.args[:1] if isinstance(arg, ast.Constant)}
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             codes |= set(re.findall(r"^[A-Z]+(?:_[A-Z]+)+(?=[ :]|$)", node.value))
-    assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECK_LABELS)
+    assert {"ledger_chain", "eod_snapshot"} <= ids and ids <= set(_CHECKS)
     # a pattern has to name the whole code; READ_INCOMPLETE is written behind the prefix ST_BACKUP_
     known = {code for code in codes for pattern, _ in _FINDINGS if re.search(rf"{code}(?![A-Z_])", pattern)}
     assert {"EOD_SNAPSHOT_MISSING", "READ_INCOMPLETE"} <= codes
@@ -339,8 +389,8 @@ def test_the_reader_knows_every_status_the_runner_writes(monkeypatch: pytest.Mon
     """A word it does not know shows as unknown, for good: 'COMPLETE' did, so no run could look healthy."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     runner = importlib.import_module("fresh_blind_daily")
-    words = _status_words(runner.step_update_data, runner.step_score, runner.step_books_and_fills,
-                          runner.combined_status, runner.main, panel_integrity)
+    words = _status_words(runner.step_update_data, runner.step_suspension_refresh, runner.step_freshness, runner.step_score,
+                          runner.step_books_and_fills, runner.combined_status, runner.main, panel_integrity)
     assert {"OK", "COMPLETE", "INCOMPLETE", "BLOCKED_UPSTREAM", "PARTIAL"} <= words
     unknown = {word for word in words if stage_state(word) == "unknown"}
     assert unknown == {"SKIPPED_DRY_RUN"}, "teach services/quant_api/adapters/pipeline_runs.py the new words"
@@ -401,9 +451,9 @@ def test_outage_and_cause_are_counted_separately(service: OperationsHealthServic
     for day, holes in (("2026-12-17", 9), ("2026-12-18", 8), ("2026-12-21", 7), ("2026-12-22", 6)):
         _failed(service, day, f"execution_trace_error:missing_execution_bar {holes}")
     pipeline = service.view(NOW)["pipeline"]
-    assert pipeline["outage"] == {"since": "2026-12-16", "runs": 5, "unreadableRuns": 0,
+    assert pipeline["outage"] == {"since": "2026-12-16", "sessions": 5, "unreadableRuns": 0,
                                   "lastCompletedRun": "2026-12-15"}
-    assert (pipeline["cause"]["code"], pipeline["cause"]["since"], pipeline["cause"]["runs"]) == (
+    assert (pipeline["cause"]["code"], pipeline["cause"]["since"], pipeline["cause"]["sessions"]) == (
         "missing_execution_bar", "2026-12-17", 4)
 
 
@@ -412,7 +462,7 @@ def test_an_unreadable_run_does_not_end_an_outage(service: OperationsHealthServi
     _record(service, "2026-12-21").write_text("not json", encoding="utf-8")
     _failed(service, "2026-12-22", "boom")
     pipeline = service.view(NOW)["pipeline"]
-    assert (pipeline["outage"]["runs"], pipeline["outage"]["unreadableRuns"]) == (2, 1)
+    assert (pipeline["outage"]["sessions"], pipeline["outage"]["unreadableRuns"]) == (2, 1)
     assert pipeline["cause"]["code"] == "unclassified"
     assert pipeline["cause"]["detail"] == "boom"
 
@@ -425,12 +475,13 @@ def test_orders_from_a_run_with_a_failed_stage_do_not_end_an_outage(service: Ope
         '{"seed": 3639}\nhistorical ST evidence does not cover the catch-up window: historical ST evidence '
         "does not fully cover requested market rows; sample=['600000.SH@2026-12-22']")})
     pipeline = service.view(NOW)["pipeline"]
-    assert (pipeline["status"], pipeline["reason"]) == ("failed", "行情数据未完成")
+    assert (pipeline["status"], pipeline["reason"]) == ("failed", "2026-12-22 的运行有 1 步没有完成：行情数据")
     assert pipeline["latestRun"]["completed"] is False
-    assert pipeline["outage"] == {"since": "2026-12-21", "runs": 2, "unreadableRuns": 0,
+    assert pipeline["outage"] == {"since": "2026-12-21", "sessions": 2, "unreadableRuns": 0,
                                   "lastCompletedRun": "2026-12-18"}
     assert (pipeline["cause"]["code"], pipeline["cause"]["stage"]) == ("st_evidence_behind", "data")
-    assert "scripts/catchup_supervisor.sh" in pipeline["nextAction"]["text"]
+    advice = pipeline["cause"]["action"]
+    assert "scripts/catchup_supervisor.sh" in advice and "configs/st_sz_backup.json" in advice
 
 
 def test_per_candidate_failures_are_merged_without_candidate_results(service: OperationsHealthService) -> None:
@@ -506,6 +557,10 @@ def test_halt_evidence_is_only_as_current_as_the_oldest_exchange_register(servic
         (pit / folder).mkdir()
         (pit / folder / "suspension_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert halts() == ("2026-12-18", "suspension_exchange")
+    # the weaker table answers for Shenzhen, and the row has to say so
+    (pit / "suspension_exchange/suspension_manifest.json").write_text('{"last_read": {"SSE": "2026-12-21"}}')
+    assert halts() == ("2026-12-17", "suspension_fresh")
+    assert "交易所登记里没有深市" in _dataset(service, "halt_evidence")["detail"]
     (pit / "suspension_exchange/suspension_manifest.json").unlink()
     assert halts() == ("2026-12-17", "suspension_fresh")
 
@@ -522,6 +577,23 @@ def test_st_evidence_is_only_as_current_as_the_exchange_that_ends_first(service:
     # Their daily monitor withholds Shanghai and Beijing together; Shenzhen's date says nothing about them.
     row = publish(SZ=date(2026, 12, 22))
     assert (row["coveredThrough"], row["status"], row["detail"]) == (None, "unknown", "沪市、北交所没有带日期的证据")
+
+
+def test_a_refresh_counts_only_when_every_stock_was_asked(service: OperationsHealthService) -> None:
+    def refresh(folder: str, day: str, **fields: int) -> None:
+        target = service.settings.runtime_root / "data/u0" / folder
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "corporate_actions_manifest.json").write_text(json.dumps(
+            {"universe": 5894, "symbols_with_data": 5794, "empty": 100, "failed": 0, "generated": f"{day}T01:00:00+00:00", **fields}), encoding="utf-8")
+
+    refresh("pit", "2026-07-26")
+    refresh("pit_2026-12-18", "2026-12-18")
+    assert (_dataset(service, "corporate_actions")["coveredThrough"], _dataset(service, "corporate_actions")["status"]) == ("2026-12-18", "current")
+    refresh("pit_2026-12-20_trial", "2026-12-20", symbols_with_data=38, empty=2)
+    refresh("pit_2026-12-21", "2026-12-21", failed=3)
+    row = _dataset(service, "corporate_actions")
+    assert (row["coveredThrough"], row["sourcePath"].split("/")[-2]) == ("2026-12-18", "pit_2026-12-18")
+    assert row["detail"].endswith("最近一次抓取没有完成，现在用的是备用来源")
 
 
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
@@ -557,6 +629,26 @@ def test_a_deadline_only_the_healthcheck_knows_is_shown(service: OperationsHealt
     rows = service.view(NOW)["deadlines"]
     assert [(row["id"], row["status"], row["sessionsLeft"]) for row in rows] == [
         ("trading_calendar", "urgent", 7), ("vendor_contract", "urgent", 2)]
+
+
+def test_the_last_session_of_the_st_backup_is_a_deadline_in_words(service: OperationsHealthService) -> None:
+    _healthcheck(service, deadlines=[{"id": "st_backup_ends", "date": "2026-12-24", "action": "raw"}])
+    row = service.view(NOW)["deadlines"][1]
+    assert (row["status"], row["sessionsLeft"], row["date"]) == ("urgent", 2, "2026-12-24")
+    assert "raw" not in json.dumps(row) and "三市都没有新行情" in row["consequence"]
+
+
+def test_the_newest_closing_snapshot_counts(service: OperationsHealthService) -> None:
+    for day in ("2026-12-18", "2026-12-21"):
+        _snapshot(service, day)
+    row = _dataset(service, "eod_snapshot")
+    assert (row["coveredThrough"], row["sessionsBehind"], row["status"]) == ("2026-12-21", 1, "current")
+
+
+def test_every_clock_time_names_its_zone(service: OperationsHealthService) -> None:
+    """The schedule runs on Japan time; "05:00" alone was read as the wrong hour."""
+    timed = [item["updatedBy"] for item in service.view(NOW)["datasets"] if re.search(r"\d\d:\d\d", item["updatedBy"])]
+    assert len(timed) >= 4 and all("北京时间" in text for text in timed)
 
 
 def test_each_dataset_names_a_script_that_exists(service) -> None:

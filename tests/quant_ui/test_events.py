@@ -60,14 +60,19 @@ def test_job_status_websocket_reconnects_with_snapshot_and_live_update(
                 job_id,
                 status="running",
                 startedAt="2026-01-01T00:00:01+00:00",
-                message="running",
+                message="正在训练",
             )
 
             event = websocket.receive_json()
             assert event["eventType"] == "job.status"
             assert event["topic"] == f"jobs:{job_id}"
             assert event["correlationId"] == job_id
-            assert event["payload"]["job"]["status"] == "running"
+            # The text of a job and what its run is worth have one source, /api/jobs: an event cannot put
+            # the Chinese one, or "succeeded" for a withdrawn run, on an English page.
+            assert event["payload"] == {"job": {"id": job_id, "status": "running"}}
+
+        with client.websocket_connect("/api/events/ws?topics=jobs") as websocket:
+            assert websocket.receive_json()["payload"] == {"jobs": [{"id": job_id, "status": "running"}]}
 
     assert app.state.services.events.stats()["running"] is False
     assert app.state.services.events.stats()["subscribers"] == 0

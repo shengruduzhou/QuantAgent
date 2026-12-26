@@ -80,16 +80,27 @@ def test_a_fresh_account_reports_identity_and_risk_state_through_the_route(clien
     assert "industry_unmeasured" in risk["reasons"]["industryLimit"]
 
 
+def test_the_running_interface_has_no_prices_and_says_so(client):
+    """The page once said that programs can place paper orders. They can send them; each one is refused."""
+    assert client.get("/api/paper/account").json()["data"]["marketSourceAttached"] is False
+    order = {"idempotencyKey": "k1", "runId": "acct", "symbol": SYM, "side": "BUY", "quantity": 100,
+             "limitPrice": 10.0, "tradeDate": DAY, "signalId": "k1"}
+    assert client.post("/api/paper/orders", json=order).status_code == 200
+    assert client.post("/api/paper/orders/drain").json()["data"][-1]["reason"] == "market_data_unavailable"
+
+
 def test_risk_state_after_trading_and_a_latched_switch(tmp_path):
     svc = PaperOrderService(tmp_path / "p", market_source=market,
                             industry_map={SYM: "bank"})
     try:
         assert buy(svc)["venueStatus"] == "FILLED"
         svc.broker.risk_engine.kill_switch.trigger(SCOPE_PORTFOLIO, "drawdown breach")
-        risk = svc.account()["riskState"]
+        account = svc.account()
+        risk = account["riskState"]
     finally:
         svc.close()
 
+    assert account["marketSourceAttached"] is True
     assert risk["killSwitch"]["active"] is True
     assert risk["killSwitch"]["scope"] == "PORTFOLIO"
     assert risk["killSwitch"]["reduceOnly"] is True

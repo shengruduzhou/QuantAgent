@@ -7,8 +7,11 @@ are recorded rather than silently applied.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,6 +19,8 @@ import pytest
 from services.quant_api.app import create_app
 from services.quant_api.services.container import ServiceContainer
 from services.quant_api.services.council import (
+    _RUN_CHECKS,
+    _SEARCH_CHECKS,
     COUNCIL_PROTOCOL_VERSION,
     COUNCIL_ROLES,
     CouncilService,
@@ -87,6 +92,34 @@ def test_roster_declares_every_role_with_a_veto_scope(quant_ui_settings) -> None
         "portfolio_risk", "execution_realism", "challenger",
         "compliance", "governance",
     ]
+
+
+def test_no_agent_claims_a_check_it_does_not_make() -> None:
+    """The page prints these sentences. Nothing here reads price adjustment, fetch batches, duplicates, concentration or capacity."""
+    claims = "".join(role["domain"] for role in COUNCIL_ROLES)
+    assert not [word for word in ("复权", "抓取批次", "重复", "集中度", "容量") if word in claims]
+
+
+def test_an_agent_that_can_only_warn_about_a_strategy_run_says_so() -> None:
+    """The page lists what each agent can veto; what a rule can answer stands in its code."""
+    def blocks(checks) -> set[str]:
+        rules = {role: inspect.getsource(check) for role, check, _ in checks}
+        return {role for role, rule in rules.items() if '"blocked"' in rule or "_overfitting_finding(" in rule}
+
+    everyone = {role for role, _, _ in _RUN_CHECKS}
+    assert blocks(_SEARCH_CHECKS) == everyone
+    assert {role["id"] for role in COUNCIL_ROLES if "只限因子融合" in role["vetoScope"]} == everyone - blocks(_RUN_CHECKS)
+
+
+def test_the_council_asks_no_language_model() -> None:
+    """The page says so, so whatever the module starts to use has to pass by here."""
+    module = ast.parse(Path(inspect.getfile(CouncilService)).read_text(encoding="utf-8"))
+    imported = {node.module for node in ast.walk(module) if isinstance(node, ast.ImportFrom)}
+    imported |= {name.name for node in ast.walk(module) if isinstance(node, ast.Import) for name in node.names}
+    assert imported == {
+        "__future__", "collections.abc", "dataclasses", "datetime", "hashlib", "json", "math", "pathlib", "typing",
+        "services.quant_api.adapters.fusion", "services.quant_api.adapters.utils",
+    }
 
 
 def test_roster_exposes_the_promotion_thresholds(quant_ui_settings) -> None:

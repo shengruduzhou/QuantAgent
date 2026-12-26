@@ -29,6 +29,7 @@ export function paperAccount(overrides: Partial<PaperAccount> = {}, risk: Partia
     initialCash: 1_000_000,
     mode: { mode: "PAPER", live_trading_available: false },
     writable: true,
+    marketSourceAttached: true,
     accountIdentity: { portfolioId: "paper_api", initialCash: 1_000_000, accountInstanceId: "acct-7f3a9c21", identitySha256: "9b2c4e6f8a0d1c3e", identityPath: "runtime/paper_orders/canonical.account_identity.json", reasons: {} },
     riskState: riskState(risk),
     ...overrides,

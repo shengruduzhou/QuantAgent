@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from services.quant_api.adapters.fusion import EQUAL_WEIGHT, round_trip_cost_bps
+from services.quant_api.adapters.utils import minus
 
 Verdict = Literal["pass", "warn", "blocked", "unknown"]
 
@@ -38,11 +39,12 @@ COUNCIL_PROTOCOL_VERSION = 2
 COUNCIL_PROTOCOL_EFFECTIVE_AT = "2026-08-27"
 
 # Ordered: the council is read top to bottom, data first and governance last.
+# ``domain`` names what the checks below read, ``vetoScope`` what they can block, and nothing else: the page shows both.
 COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_acquisition",
         "label": "数据采购",
-        "domain": "数据来源、抓取批次和输入文件是否完整",
+        "domain": "输入文件是否存在、有内容，声明的方案是否都有记录",
         "vetoScope": "数据来源",
         "veto": True,
         "phase": "data_admission",
@@ -51,7 +53,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "data_quality",
         "label": "数据质量",
-        "domain": "数据在决策时是否可见，复权和基准是否正确",
+        "domain": "数据在决策时是否可见，有没有合成数据，样本够不够，基准是不是指数",
         "vetoScope": "数据不可信时，后面的全部结论",
         "veto": True,
         "phase": "data_admission",
@@ -61,7 +63,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
         "id": "microstructure",
         "label": "市场微观结构",
         "domain": "数据频率和交易时点，日内结论是否成立",
-        "vetoScope": "日内结论",
+        "vetoScope": "日内结论（只限因子融合）",
         "veto": True,
         "phase": "data_admission",
         "introducedInProtocol": 2,
@@ -69,7 +71,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "factor_integrity",
         "label": "因子完整性",
-        "domain": "因子是否重复，是否靠单一因子，融合有没有增量",
+        "domain": "结论是否靠单一因子，融合有没有增量",
         "vetoScope": "因子入池",
         "veto": True,
         "phase": "research_validation",
@@ -78,7 +80,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "model_validation",
         "label": "模型验证",
-        "domain": "折的切分，训练段和测试段是否分开",
+        "domain": "折数够不够，训练段和测试段是否分开，行情不利时是否达标",
         "vetoScope": "模型与权重晋级",
         "veto": True,
         "phase": "research_validation",
@@ -96,7 +98,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "portfolio_risk",
         "label": "组合风险",
-        "domain": "回撤、换手、集中度、容量",
+        "domain": "最大回撤和换手",
         "vetoScope": "目标权重发布",
         "veto": True,
         "phase": "portfolio_delivery",
@@ -105,8 +107,8 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "execution_realism",
         "label": "执行可实现性",
-        "domain": "成本、T+1、涨跌停、可卖库存",
-        "vetoScope": "回测收益能否实现",
+        "domain": "交易成本，多少委托被 T+1、涨跌停、停牌、整手或成交量上限拦下",
+        "vetoScope": "回测收益能否实现（只限因子融合）",
         "veto": True,
         "phase": "portfolio_delivery",
         "introducedInProtocol": 1,
@@ -114,7 +116,7 @@ COUNCIL_ROLES: tuple[dict[str, Any], ...] = (
     {
         "id": "challenger",
         "label": "独立挑战者",
-        "domain": "和基准、随机对照相比是否更好",
+        "domain": "有没有随机对照、单因子基准和落选方案，选中的是不是对照",
         "vetoScope": "没有对照的候选晋级",
         "veto": True,
         "phase": "independent_decision",
@@ -206,7 +208,7 @@ def _finding(
         "roleId": role_id,
         "verdict": verdict,
         "headline": headline,
-        "detail": detail,
+        "detail": minus(detail),
         "evidence": evidence,
         "nextAction": next_action,
     }
@@ -526,13 +528,13 @@ def _search_data_quality(search: dict[str, Any], subject: dict[str, Any], thresh
     if not _judged(visible) or observations is None:
         return _finding(
             "data_quality", "unknown", "不能确认因子在决策时已经可见",
-            "数据里没有可见时间，或者方案没有样本外结果。",
-            evidence, "请数据工程师给面板补上每一行的可见时间",
+            "数据没有记录每个值何时可知，或者方案没有样本外结果。",
+            evidence, "请数据工程师给每一行补上何时可知的时间",
         )
     if visible["outcome"] == "failed":
         return _finding(
             "data_quality", "blocked", "用到了决策之后才有的数据",
-            "有因子的可见时间晚于决策日，结果不成立。",
+            "有因子在决策日之后才可知，结果不成立。",
             evidence, "修复数据时点后重新运行",
         )
     if observations < thresholds.min_observations:
@@ -544,7 +546,7 @@ def _search_data_quality(search: dict[str, Any], subject: dict[str, Any], thresh
     if search["benchmark"] == EQUAL_WEIGHT:
         return _finding(
             "data_quality", "warn", "基准不是指数",
-            "基准是股票池等权，包含实际不能买的股票，超额可能偏高。",
+            "基准是股票池等权，包含实际不能买的股票，也不扣成本，超额只作参考。",
             evidence, "提供指数收益后重新运行",
         )
     return _finding(
@@ -845,16 +847,16 @@ def _aggregate_decision(findings: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     if blocked:
         state = "BLOCKED"
-        summary = f"{len(blocked)} 个角色否决：{'、'.join(_ROLE_LABELS.get(role, role) for role in blocked)}"
+        summary = f"{len(blocked)} 个智能体否决：{'、'.join(_ROLE_LABELS.get(role, role) for role in blocked)}"
     elif unknown:
         state = "INSUFFICIENT_EVIDENCE"
-        summary = f"{len(unknown)} 个角色证据不足：{'、'.join(_ROLE_LABELS.get(role, role) for role in unknown)}"
+        summary = f"{len(unknown)} 个智能体证据不足：{'、'.join(_ROLE_LABELS.get(role, role) for role in unknown)}"
     elif warned:
         state = "PROMOTABLE_WITH_WARNINGS"
-        summary = f"{len(warned)} 个角色有保留意见：{'、'.join(_ROLE_LABELS.get(role, role) for role in warned)}"
+        summary = f"{len(warned)} 个智能体有保留意见：{'、'.join(_ROLE_LABELS.get(role, role) for role in warned)}"
     else:
         state = "PROMOTABLE"
-        summary = "全部角色通过。进入下一层还要人工复核。"
+        summary = "全部智能体通过。进入下一层还要人工复核。"
     return {
         "state": state,
         "summary": summary,
@@ -930,13 +932,13 @@ def _closing_finding(prior_findings: list[dict[str, Any]], evidence: dict[str, A
 
     if named("blocked"):
         return _finding(
-            "governance", "blocked", "前面的角色有否决",
+            "governance", "blocked", "前面的智能体有否决",
             f"主席不能绕过它们：{named('blocked')}。",
             evidence, "先解决被否决的项目",
         )
     if named("unknown"):
         return _finding(
-            "governance", "unknown", "前面的角色证据不足",
+            "governance", "unknown", "前面的智能体证据不足",
             f"还不能下结论：{named('unknown')}。",
             evidence, "补齐证据后再审查",
         )
@@ -1107,7 +1109,7 @@ def _run_search_statistics(result: dict[str, Any], thresholds: CouncilThresholds
     if governance.get("accepted") is False:
         return _finding(
             "fusion_search", "blocked", "没有通过过拟合检验",
-            "；".join(governance.get("rejectionReasons") or ["检验没有写明原因"]) + "。",
+            f"{'；'.join(governance.get('rejectionReasons') or ['检验没有写明原因'])}。",
             evidence, "减少候选数量或延长观测区间，再重新预登记",
         )
     complete = governance.get("accepted") is True and bool(governance.get("sourcePath"))

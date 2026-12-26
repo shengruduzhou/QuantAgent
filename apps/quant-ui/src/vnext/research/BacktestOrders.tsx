@@ -3,18 +3,20 @@ import type { BacktestTrades } from "../../api/types";
 import { StateView } from "../../components/StateView";
 import { useApi } from "../../hooks/useApi";
 import { formatNumber } from "../../utils/format";
+import { DataTable } from "../workbench/DataTable";
+import { t } from "../../i18n";
 
-const STATUS: Record<string, string> = { filled: "成交", partial: "部分成交", rejected: "拒绝", cancelled: "撤单" };
+const STATUS: Record<string, string> = { filled: t("成交"), partial: t("部分成交"), rejected: t("拒绝"), cancelled: t("撤单") };
 const REASON: Record<string, string> = {
-  insufficient_cash: "现金不足",
-  limit_up_no_buy: "涨停买不进",
-  limit_down_no_sell: "跌停卖不出",
-  suspended: "停牌",
+  insufficient_cash: t("现金不足"),
+  limit_up_no_buy: t("涨停买不进"),
+  limit_down_no_sell: t("跌停卖不出"),
+  suspended: t("停牌"),
 };
-const ACTION = { BUY: "买入", SELL: "卖出", UNKNOWN: "方向未记录" } as const;
+const ACTION = { BUY: t("买入"), SELL: t("卖出"), UNKNOWN: t("方向未记录") } as const;
 const PAGE_SIZE = 50;
 
-const amount = (value: number | null, digits = 0): string => (value === null ? "未记录" : formatNumber(value, digits));
+const amount = (value: number | null, digits = 0): string => (value === null ? t("未记录") : formatNumber(value, digits));
 
 /** The orders a backtest actually placed, including the ones it could not fill. */
 export function BacktestOrders({ backtestId }: { backtestId: string }): JSX.Element {
@@ -30,38 +32,34 @@ export function BacktestOrders({ backtestId }: { backtestId: string }): JSX.Elem
   };
   return (
     <section className="atlas-surface" aria-labelledby="backtest-orders-title">
-      <header className="atlas-surface-header"><h2 id="backtest-orders-title">委托与成交</h2><small>{orders?.outcomes.map((item) => `${STATUS[item.status] ?? item.status}${item.reason ? `（${REASON[item.reason] ?? item.reason}）` : ""} ${formatNumber(item.count, 0)}`).join("，")}</small></header>
+      <header className="atlas-surface-header"><h2 id="backtest-orders-title">{t("委托与成交")}</h2><small>{orders?.outcomes.map((item) => `${STATUS[item.status] ?? item.status}${item.reason ? t("（{0}）", REASON[item.reason] ?? item.reason) : ""} ${formatNumber(item.count, 0)}`).join(t("，"))}</small></header>
       <div className="atlas-surface-body atlas-stack">
         <form className="atlas-row" onSubmit={filter}>
-          <label className="atlas-field"><span>证券代码</span><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="600519.SH" /></label>
-          <button type="submit" className="atlas-action">筛选</button>
+          <label className="atlas-field"><span>{t("证券代码")}</span><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="600519.SH" /></label>
+          <button type="submit" className="atlas-action">{t("筛选")}</button>
         </form>
-        {query.isPending ? <StateView state="loading" detail="正在读取委托记录。" />
-          : !orders ? <StateView state="error" title="读不到委托记录" detail={query.error?.message ?? "接口没有返回内容。"} />
-            : !orders.items.length ? <StateView state="empty" title={symbol ? `这次回测没有 ${symbol} 的委托` : "没有委托记录"} detail={orders.issues[0]?.message ?? "换一个证券代码，或清空筛选。"} />
+        {query.isPending ? <StateView state="loading" detail={t("正在读取委托记录。")} />
+          : !orders ? <StateView state="error" title={t("读不到委托记录")} detail={query.error?.message ?? t("接口没有返回内容。")} />
+            : !orders.items.length ? <StateView state="empty" title={symbol ? t("这次回测没有 {0} 的委托", symbol) : t("没有委托记录")} detail={orders.issues[0]?.message ?? t("换一个证券代码，或清空筛选。")} />
               : (
                 <>
-                  <div className="atlas-scroll-x orders-table" tabIndex={0} role="group" aria-label="委托明细">
-                    <table className="atlas-grid">
-                      <thead><tr><th scope="col">日期</th><th scope="col">证券</th><th scope="col">方向</th><th scope="col">结果</th><th scope="col" className="num">价格</th><th scope="col" className="num">数量</th><th scope="col" className="num">金额</th><th scope="col" className="num">已实现盈亏</th></tr></thead>
-                      <tbody>{orders.items.map((order) => (
-                        <tr key={order.id}>
-                          <td>{order.datetime.slice(0, 10)}</td>
-                          <td>{order.name ?? order.symbol} <small>{order.name ? order.symbol : ""}</small></td>
-                          <td>{ACTION[order.action]}</td>
-                          <td>{STATUS[order.status ?? ""] ?? order.status ?? "未记录"}{order.reason ? `：${REASON[order.reason] ?? order.reason}` : ""}</td>
-                          <td className="num">{amount(order.price, 2)}</td>
-                          <td className="num">{amount(order.quantity)}</td>
-                          <td className="num">{amount(order.amount)}</td>
-                          <td className="num">{order.pnl === null ? "—" : formatNumber(order.pnl, 0)}</td>
-                        </tr>
-                      ))}</tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    label={t("委托明细")} rows={orders.items} rowKey={({ id }) => id} note={({ name, symbol }) => (name ? symbol : null)} height="list"
+                    columns={[
+                      { header: t("证券"), cell: ({ name, symbol }) => name ?? symbol },
+                      { header: t("日期"), short: true, cell: ({ datetime }) => datetime.slice(0, 10) },
+                      { header: t("方向"), short: true, cell: ({ action }) => ACTION[action] },
+                      { header: t("结果"), cell: ({ status, reason }) => `${STATUS[status ?? ""] ?? status ?? t("未记录")}${reason ? t("：{0}", REASON[reason] ?? reason) : ""}` },
+                      { header: t("价格"), numeric: true, cell: ({ price }) => amount(price, 2) },
+                      { header: t("数量"), numeric: true, cell: ({ quantity }) => amount(quantity) },
+                      { header: t("金额"), numeric: true, minor: true, cell: (order) => amount(order.amount) },
+                      { header: t("已实现盈亏"), numeric: true, cell: ({ pnl }) => (pnl === null ? "—" : formatNumber(pnl, 0)) },
+                    ]}
+                  />
                   <div className="atlas-row">
-                    <button type="button" className="atlas-action" disabled={page === 1} onClick={() => setPage(page - 1)}>上一页</button>
-                    <span>第 {page} 页，共 {orders.total === null ? "更多" : formatNumber(orders.total, 0)} 笔</span>
-                    <button type="button" className="atlas-action" disabled={!orders.hasNext} onClick={() => setPage(page + 1)}>下一页</button>
+                    <button type="button" className="atlas-action" disabled={page === 1} onClick={() => setPage(page - 1)}>{t("上一页")}</button>
+                    <span>{t("第 {0} 页，共 {1} 笔", page, orders.total === null ? t("更多") : formatNumber(orders.total, 0))}</span>
+                    <button type="button" className="atlas-action" disabled={!orders.hasNext} onClick={() => setPage(page + 1)}>{t("下一页")}</button>
                   </div>
                 </>
               )}

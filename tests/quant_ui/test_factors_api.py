@@ -8,6 +8,7 @@ import os
 import pytest
 
 from services.quant_api.app import create_app
+from services.quant_api.config import CERTIFIED_DATASET
 from services.quant_api.services.container import ServiceContainer
 from tests.quant_ui.test_api import request
 
@@ -61,6 +62,17 @@ def test_a_measured_factor_is_not_a_rejected_one(quant_ui_settings, certified_pa
     evaluation, = overview["evaluations"]
     assert (evaluation["horizonDays"], evaluation["dataset"]) == (5, DATASET)
     assert overview["caveats"] and overview["unused"] == []
+
+
+def test_a_reading_made_with_the_wrong_average_price_says_so(quant_ui_settings, certified_panel) -> None:
+    """The factor files beside r29 compare an unadjusted average price with adjusted prices (docs/DATA.md)."""
+    assert CERTIFIED_DATASET.name == "full_universe_r29", "the files beside r33 are right: drop _WRONG_AVERAGE_PRICE, its caveat and this test"
+    _evaluate(quant_ui_settings, [_row("alpha001", 0.02), _row("alpha005", -0.05), _row("alpha096", "")])
+    overview = _overview(quant_ui_settings)
+    assert _factor(overview, "alpha005")["state"] == "measured" and "均价" in _factor(overview, "alpha005")["note"]
+    assert _factor(overview, "alpha001")["note"] is None
+    assert "20 只" in _factor(overview, "alpha096")["note"], "without a reading the reason is another"
+    assert any("†" in caveat for caveat in overview["caveats"])
 
 
 @pytest.mark.parametrize(("changes", "at", "reason"), [

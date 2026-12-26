@@ -6,7 +6,7 @@ import importlib.util
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -206,21 +206,58 @@ def test_the_calendar_may_only_grow_at_its_end() -> None:
         assert why in pit.calendar_regression(old, table(*new))
 
 
-def _run_main(health, monkeypatch, integrity=()):
+def _run_main(health, monkeypatch, integrity=(), first_read=lambda today: [f"asked on {today}"], register=None):
     pd.DataFrame({"trade_date": [pd.Timestamp(date.today())]}).to_parquet(health.PANEL)
     health.CERT.write_text(json.dumps({"passes": True}))
     pd.DataFrame({"trade_date": pd.date_range("2026-12-01", "2099-12-31")}).to_parquet(
         health.PIT / "trading_calendar.parquet")
     (health.PIT / "st_manifest_v2.json").write_text(json.dumps({"szse_register_as_of": str(date.today())}))
+    monkeypatch.setattr(health, "first_read_refusals", first_read)
+    if register:
+        monkeypatch.setattr(health, "st_register_check", lambda: health.check("st_register", "x", **register))
     monkeypatch.setattr(health, "verify_chain", lambda: (True, 1))
     monkeypatch.setattr(health, "panel_integrity_problems", lambda: (list(integrity), {}))
     monkeypatch.setattr(health, "evidence_check", lambda today: health.check("exchange_evidence", "x"))
     monkeypatch.setattr(health, "eod_snapshot_check", lambda: health.check("eod_snapshot", "x"))
     monkeypatch.setattr(health, "calendar_check", lambda today: (
-        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry"}))
+        health.check("trading_calendar", "x"), {"id": "trading_calendar_expiry", "date": "2099-12-31", "action": "x"}))
     health.LEDGER.write_text(json.dumps(_record(str(date.today()), candidates={"S1": "OK"})) + "\n")
     code = health.main()
     return code, json.loads(health.HEALTH.read_text())
+
+
+@pytest.mark.parametrize(("said", "recorded"), [
+    ([], []), (["the first eligible date is unknown"], ["the first eligible date is unknown"]),
+    (OSError("the registry cannot be read"), None), (KeyError("first_read_eligibility"), None)])
+def test_conditions_that_could_not_be_worked_out_are_never_recorded_as_met(health, monkeypatch, said, recorded) -> None:
+    """An empty list says that nothing forbids opening the blinded test. A check that broke has not said that."""
+    from services.quant_api.adapters.pipeline_runs import read_healthcheck
+
+    def first_read(today):
+        if isinstance(said, Exception):
+            raise said
+        return said
+    _, record = _run_main(health, monkeypatch, first_read=first_read)
+    assert record["first_read_refusals"] == recorded
+    assert any(one["id"] == "daily_run_recent" for one in record["checks"]), "the other checks are recorded all the same"
+    shown = read_healthcheck(health.HEALTH, datetime.now(timezone.utc)).first_read_refusals
+    assert shown == (None if recorded is None else tuple(recorded))
+
+
+def test_a_crashed_healthcheck_records_no_condition_as_met(health, monkeypatch) -> None:
+    def collect(today):
+        raise OSError("the disk is gone")
+    monkeypatch.setattr(health, "collect", collect)
+    assert health.main() == 1
+    record = json.loads(health.HEALTH.read_text())
+    assert (record["overall"], record["first_read_refusals"]) == ("FAIL", None)
+
+
+def test_the_last_session_of_the_st_backup_is_recorded_as_a_deadline(health, monkeypatch) -> None:
+    _, record = _run_main(health, monkeypatch, register={"backup_ends": "2027-01-05"})
+    assert [(one["id"], one["date"]) for one in record["deadlines"] if one["id"] == "st_backup_ends"] == [("st_backup_ends", "2027-01-05")]
+    _, record = _run_main(health, monkeypatch, register={"last_read": "2026-12-23"})
+    assert [one["id"] for one in record["deadlines"]] == ["trading_calendar_expiry"]
 
 
 @pytest.mark.parametrize("damage", [
@@ -263,21 +300,74 @@ def _record_of_a_good_run(tmp_path, monkeypatch) -> dict:
     return {k: v for k, v in record.items() if k not in ("prev_hash", "record_hash")}
 
 
-def _certify_s4(out: Path, tmp_path, monkeypatch, *args) -> str:
-    """The certificate the replay script itself writes, with a replay that reproduces the trace."""
-    monkeypatch.syspath_prepend(str(SCRIPTS / "analysis"))
+LEARNED = {"tau": 0.4, "weights": {"d1": 0.7, "quality": 0.3}, "n_days": 250}
+KNOWN = {"d1": 0.99, "sector_rs": 0.99, "quality": 0.8}
+FIGURES = {"roe": 0.8, "net_margin": 0.8, "gross_margin": 0.79}
+IN_FOLDS = {**KNOWN, **FIGURES, "new figures": 0.99}
+
+
+def _certify_s4(tmp_path, monkeypatch, **changed) -> dict:
+    """The certificate the replay script itself writes when everything is right but what is ``changed``."""
+    for folder in (SCRIPTS / "analysis", SCRIPTS):
+        monkeypatch.syspath_prepend(str(folder))
     import s4_batch_replay as s4
 
     days = pd.bdate_range("2023-06-14", periods=26).strftime("%Y-%m-%d")
     (tmp_path / "trace.json").write_text(json.dumps({"weight_trace": {"RW1_4state": {
-        "fold": {day: {"cutoff": day, "states": {}} for day in days}}}}))
-    monkeypatch.setattr(s4, "TRACE", tmp_path / "trace.json")
-    monkeypatch.setattr(s4, "OUT", out)
-    monkeypatch.setattr(s4, "replay", lambda cutoffs: {str(c.date()): {} for c in cutoffs})
-    monkeypatch.setattr(s4, "archive_inventory", lambda: {"panel": {"exists": True}})
-    monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py", *args])
-    assert s4.main() == 0
-    return out.read_text()
+        "fold": {day: {"cutoff": day, "states": {"0": LEARNED}} for day in days}}}}))
+    (tmp_path / "quality").touch()
+    for name, value in {
+            "TRACE": tmp_path / "trace.json", "OUT": tmp_path / "certificate.json", "QUALITY": tmp_path / "quality",
+            "replay": lambda cutoffs: {str(c.date()): {0: LEARNED} for c in cutoffs},
+            "archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": True}, "_code_inputs": {}},
+            "fold_check": lambda: ({"F1": True, "F2": True}, IN_FOLDS),
+            "blinded_inputs": lambda: (pd.DataFrame({"trade_date": [pd.Timestamp("2026-12-21")]}), None),
+            "results": dict, "made_from": lambda last: {"last_session": f"{last:%Y-%m-%d}"},
+            "coverage": lambda scored: KNOWN, "figures_known": lambda path, *a: FIGURES if path == tmp_path / "quality" else dict.fromkeys(FIGURES, 0.0),
+            "unchecked": lambda last: None, "new_figures": lambda path, *a: 0.95 if path == tmp_path / "quality" else 0.0,
+            "frozen_figures_kept": lambda: True,
+            "rule_check": lambda *a: {"rows": 9, "chosen": 0, "names": ["300029.SZ"]}, **changed}.items():
+        monkeypatch.setattr(s4, name, value)
+    monkeypatch.setattr(sys, "argv", ["s4_batch_replay.py"])
+    code, certificate = s4.main(), json.loads(s4.OUT.read_text())
+    assert code == (2 if certificate["not_ready_because"] else 0)
+    assert certificate["decision"] == ("S4_NOT_READY" if code else "S4_BATCH_REPLAY_READY")
+    return certificate
+
+
+def _another_replay(**learned):
+    return lambda cutoffs: {str(c.date()): {0: {**LEARNED, **learned}} for c in cutoffs}
+
+
+def _unsteady_replay(calls=[]):                                                    # noqa: B006: remembers its calls
+    calls.append(1)
+    return {f"{day:%Y-%m-%d}": {0: {**LEARNED, "fallback": len(calls) % 2 == 0}} for day in pd.bdate_range("2023-06-14", periods=26)}
+
+
+@pytest.mark.parametrize(("changed", "reason"), [
+    ({}, None),
+    ({"replay": _another_replay(tau=0.41)}, "the learned weights differ"),
+    ({"replay": _another_replay(weights={"d1": 0.7, "quality": 0.31})}, "the learned weights differ"),
+    ({"replay": _another_replay(n_days=251)}, "the learned weights differ"),
+    ({"replay": lambda cutoffs: {str(c.date()): {1: LEARNED} for c in cutoffs}}, "the learned weights differ"),
+    ({"replay": lambda cutoffs: _unsteady_replay()}, "two replays differ"),
+    ({"archive_inventory": lambda: {"panel": {"exists": True}, "map": {"exists": False}}}, "an input is missing"),
+    ({"frozen_figures_kept": lambda: False}, "the company figures of the frozen file are not kept"),
+    ({"fold_check": lambda: ({"F1": True, "F2": False}, IN_FOLDS)}, "the positions differ"),
+    ({"fold_check": lambda: ({}, IN_FOLDS)}, "the positions differ"),
+    ({"rule_check": lambda *a: {"rows": 0, "chosen": 0}}, "or none was found to try it on"),
+    ({"rule_check": lambda *a: {"rows": 9, "chosen": 1}}, "a name in its delisting period is chosen"),
+    ({"coverage": lambda scored: {**KNOWN, "quality": 0.75}}, "quality has values for 75.0% of the names"),
+    ({"coverage": lambda scored: {**KNOWN, "sector_rs": 0.5}}, "sector_rs has values for 50.0% of the names"),
+    ({"fold_check": lambda: ({"F1": True}, {**IN_FOLDS, "d1": 0.0})}, "d1 has values for 99.0% of the names"),
+    ({"figures_known": lambda *a: {**FIGURES, "gross_margin": 0.75}}, "gross_margin has values for 75.0% of the names"),
+    ({"new_figures": lambda *a: 0.5}, "50.0% of the values of a company figure are new"),
+    ({"unchecked": lambda last: f"checked before {last:%Y-%m-%d}"}, "checked before 2026-12-21"),
+    ({"results": lambda: pd.read_parquet("no such file")}, "a registered result cannot be built"),
+])
+def test_the_certificate_of_s4_needs_every_condition(tmp_path, monkeypatch, changed, reason) -> None:
+    reasons = _certify_s4(tmp_path, monkeypatch, **changed)["not_ready_because"]
+    assert reasons == [] if reason is None else len(reasons) == 1 and reason in reasons[0]
 
 
 def test_the_first_read_needs_every_registered_condition(health, tmp_path, monkeypatch, capsys) -> None:
@@ -285,16 +375,21 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     import hashlib
 
     import fresh_blind_status as status
+    from quantagent.data.ashare.st_sz_backup import UNCOMPARED
 
-    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST"):
+    for name in ("LEDGER", "ELIG", "PANEL", "ACCESS_LOG", "S4_CERT", "MANIFEST", "ST_BACKUP"):
         monkeypatch.setattr(status, name, tmp_path / name)
     monkeypatch.setattr(status, "REPO", tmp_path)
+    daily = importlib.import_module("fresh_blind_daily")
+    monkeypatch.setattr(daily, "ROOT", tmp_path / "fresh")
+    monkeypatch.setattr(status, "SCORES", [tmp_path / "blend.parquet", tmp_path / "sleeves.parquet"])
     good = {**_record_of_a_good_run(tmp_path, monkeypatch), "run_date": "2026-12-22"}
-    debug = _certify_s4(tmp_path / "debug.json", tmp_path, monkeypatch, "--cutoff", "2023-06-15")
-    without_rule = _certify_s4(tmp_path / "full.json", tmp_path, monkeypatch)     # what the script writes today
-    certificate = json.dumps({**json.loads(without_rule), "excludes_delisting_period": True})
-    debug = json.dumps({**json.loads(debug), "excludes_delisting_period": True})
-    old_certificate = json.dumps({**json.loads(certificate), "generated": f"{good['ts'][:10]}T00:00:00"})
+    complete = _certify_s4(tmp_path, monkeypatch)
+    certificate = json.dumps(complete)
+    fewer = json.dumps({**complete, "refit_cutoffs_replayed": 1})
+    no_quality = json.dumps(_certify_s4(tmp_path, monkeypatch, coverage=lambda scored: {**KNOWN, "quality": 0.0}))
+    chosen = json.dumps(_certify_s4(tmp_path, monkeypatch, rule_check=lambda *a: {"rows": 9, "chosen": 1}))
+    old_certificate = json.dumps({**complete, "generated": f"{good['ts'][:10]}T00:00:00"})
     (tmp_path / "short.parquet").write_bytes(b"frozen")
     manifest = {"shared_prediction_source": {"sleeves": {"short_5d": {
         "path": "short.parquet", "sha256": hashlib.sha256(b"frozen").hexdigest()}}}}
@@ -312,7 +407,10 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
         status.ACCESS_LOG.write_text(log)
         status.S4_CERT.write_text(s4)
         status.MANIFEST.write_text(json.dumps(frozen))
-        pd.DataFrame({"trade_date": pd.bdate_range("2026-05-18", periods=sessions + 1)}).to_parquet(status.PANEL)
+        days = pd.bdate_range("2026-05-18", periods=sessions + 1)
+        pd.DataFrame({"symbol": "A", "trade_date": days, "close": 1.0}).to_parquet(status.PANEL)
+        for path in status.SCORES:
+            pd.DataFrame({"trade_date": days, "scored_to": days.max()}).to_parquet(path)
         return status.first_read_refusals(today)
 
     assert refusals() == refusals(log="") == []
@@ -327,19 +425,41 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
          "the panel integrity of the last run is INCOMPLETE"),
         (refusals({**good, "candidate_status": {"S1": "OK", "S2": "FAILED"}}), "no decisions of S2, S3 in the last run"),
         (refusals({**good, "run_date": "2026-12-18"}), "the last run was 2026-12-18"),
-        (refusals(s4=old_certificate), s4), (refusals(s4=debug), s4), (refusals(s4=without_rule), rule),
-        (refusals(s4=certificate.replace("S4_BATCH_REPLAY_READY", "S4_NOT_READY")), s4),
+        (refusals(s4=old_certificate), s4), (refusals(s4=fewer), s4),
+        (refusals(s4=no_quality), "S4 cannot be replayed: quality has values for 0.0% of the names on the thinnest day "
+                                  "of the blinded window, 80.0% in the folds"),
         *((refusals(frozen=wrong), "frozen predictions missing or changed: no manifest") for wrong in (
             {}, [], {"shared_prediction_source": []}, {"shared_prediction_source": {"sleeves": {"short_5d": {}}}})),
         (refusals({"kind": "unblind"}, good), "1 ledger records are not daily runs: the results may have been read"),
     ]:
         assert changed == [reason]
-    assert refusals(s4="[]") == [s4, rule]
+    assert refusals(s4="[]") == [s4, "S4 cannot be replayed: no certificate", rule]
+    assert refusals(s4=chosen) == [
+        "S4 cannot be replayed: a name in its delisting period is chosen, or none was found to try it on", rule]
     assert "the last run was 2027-06-01" in refusals({**good, "run_date": "2027-06-01"})
     for window in (["2026-05-01", "2026-05-19"], ["2024-08-28", "None"], ["2024-08-28", "20261130"], ["2024-08-28"]):
         entry = json.dumps({"requested_window": window})
         assert refusals(log=harmless + entry) == ["logged evaluations that may touch the period: 1"], window
     assert refusals(log="{") == ["logged evaluations that may touch the period: 1"]
+    for rows, reason in ((["OK_SZSE_AGREES"], []), (["OK_SZSE_AGREES", UNCOMPARED], [
+            "1 rows of the Shenzhen ST backup are not compared with the register (D-F6)"])):
+        pd.DataFrame({"quality_status": rows}).to_parquet(status.ST_BACKUP)
+        assert refusals() == reason
+    status.ST_BACKUP.unlink()
+    scores = pd.read_parquet(status.SCORES[1])
+    for made, count in ((scores.assign(scored_to=scores["scored_to"].where(scores.index < 119)), 2),       # a daily run added two
+                        (scores.drop(columns="scored_to"), 121), ):                                       # in one piece
+        made.to_parquet(status.SCORES[1])
+        assert status.first_read_refusals("2026-12-23") == [f"{count} sessions have no scores made by segments"]
+    assert refusals() == []
+    daily.ask_for_rescore()                                  # killed between the two files: new sleeve scores, the old blend
+    assert status.first_read_refusals("2026-12-23") == ["a rescore of the whole window is due: the scores may not belong to the panel"]
+    daily.rescore_due().unlink()
+    own = {"requested_window": ["2025-09-01", "2026-12-22"], "reason": status.S4_READ, "argv": ["scripts/s4_batch_replay.py", "--first-read", "x"]}
+    assert refusals(log=harmless + json.dumps(own)) == []                                              # a part of the read itself
+    for other in ({"argv": ["scripts/baseline_protocol.py", "--allow-quarantined", status.S4_READ]}, {"argv": []}, {"argv": None},
+                  {"requested_window": ["2026-05-19", "2026-12-24"]}, {"requested_window": None}, {"reason": "forensics"}):
+        assert refusals(log=harmless + json.dumps(own | other)) == ["logged evaluations that may touch the period: 1"], other
     refusals()
     (tmp_path / "short.parquet").write_bytes(b"other")
     assert status.first_read_refusals("2026-12-23") == ["frozen predictions missing or changed: short.parquet"]
@@ -348,7 +468,7 @@ def test_the_first_read_needs_every_registered_condition(health, tmp_path, monke
     for path in (status.PANEL, status.LEDGER, status.ACCESS_LOG):
         path.unlink()
     without_files = status.first_read_refusals("2026-12-23")
-    assert len(without_files) == 7 and "logged evaluations that may touch the period: unknown" in without_files
+    assert len(without_files) == 8 and "unknown sessions have no scores made by segments" in without_files and "logged evaluations that may touch the period: unknown" in without_files
     monkeypatch.setattr("sys.argv", ["status", "--i-am-the-preregistered-first-read"])
     assert status.main() == 2 and "REFUSED" in capsys.readouterr().out
 
@@ -358,7 +478,8 @@ def test_main_writes_the_documented_schema(health, monkeypatch) -> None:
     code, out = _run_main(health, monkeypatch)
     assert code == 0 and not health.ALERT.exists() and out["overall"] == "OK"
     assert set(out) == {"schema_version", "generated_at", "stale_after", "overall",
-                        "last_without_failures", "checks", "deadlines", "blinding"}
+                        "last_without_failures", "checks", "deadlines", "first_read_refusals", "blinding"}
+    assert out["first_read_refusals"] == [f"asked on {date.today()}"]
     assert out["schema_version"] == "fresh_health/1"
     for one in out["checks"]:
         assert set(one) == {"id", "title", "status", "since", "consecutive_failures", "detail",
@@ -376,6 +497,7 @@ def test_a_crash_is_a_failure_on_record(health, monkeypatch) -> None:
     assert health.main() == 1
     out = json.loads(health.HEALTH.read_text())
     assert [c["id"] for c in out["checks"]] == ["healthcheck"] and out["overall"] == "FAIL"
+    assert out["first_read_refusals"] is None, "unknown, not nothing"
     assert health.ALERT.exists()
 
 

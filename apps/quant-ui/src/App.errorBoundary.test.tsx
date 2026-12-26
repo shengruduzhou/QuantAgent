@@ -44,7 +44,7 @@ test("a crashing page shows a contained diagnosis while the shell and safety chr
   // The rest of the workstation is still rendered.
   expect(screen.getByLabelText("QuantAgent 模块栏")).toBeInTheDocument();
   expect(screen.getByLabelText("系统与安全状态")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "切换界面主题" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "显示设置" })).toBeInTheDocument();
 
   // Moving to another workspace clears the contained error.
   fireEvent.click(within(screen.getByLabelText("QuantAgent 模块栏")).getByTitle("回测 · 结论 净值 委托"));

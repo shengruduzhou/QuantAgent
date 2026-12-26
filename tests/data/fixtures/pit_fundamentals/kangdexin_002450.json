@@ -1,0 +1,1862 @@
+{
+ "note": "delisted 2021-05-31; cut from live cninfo and Sina payloads, 2026-12-23",
+ "announcements": {
+  "annual": [
+   {
+    "announcementId": "59158968",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2010年年度报告",
+    "announcementTime": 1300833000000,
+    "adjunctUrl": "finalpage/2011-03-23/59158968.PDF",
+    "adjunctSize": 2168,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "59158967",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2010年年度报告摘要",
+    "announcementTime": 1300833000000,
+    "adjunctUrl": "finalpage/2011-03-23/59158967.PDF",
+    "adjunctSize": 785,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60529549",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年年度报告摘要",
+    "announcementTime": 1329085800000,
+    "adjunctUrl": "finalpage/2012-02-13/60529549.PDF",
+    "adjunctSize": 343,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60529528",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年年度报告",
+    "announcementTime": 1329085800000,
+    "adjunctUrl": "finalpage/2012-02-13/60529528.PDF",
+    "adjunctSize": 2235,
+    "adjunctType": "PDF"
+   }
+  ],
+  "q1": [
+   {
+    "announcementId": "59362394",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年第一季度报告全文",
+    "announcementTime": 1304029800000,
+    "adjunctUrl": "finalpage/2011-04-29/59362394.PDF",
+    "adjunctSize": 340,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "59362393",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年第一季度报告正文",
+    "announcementTime": 1304029800000,
+    "adjunctUrl": "finalpage/2011-04-29/59362393.PDF",
+    "adjunctSize": 182,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60839316",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年第一季度报告全文",
+    "announcementTime": 1334615400000,
+    "adjunctUrl": "finalpage/2012-04-17/60839316.PDF",
+    "adjunctSize": 347,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60839315",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年第一季度报告正文",
+    "announcementTime": 1334615400000,
+    "adjunctUrl": "finalpage/2012-04-17/60839315.PDF",
+    "adjunctSize": 189,
+    "adjunctType": "PDF"
+   }
+  ],
+  "q3": [
+   {
+    "announcementId": "58543851",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2010年第三季度报告全文",
+    "announcementTime": 1287527400000,
+    "adjunctUrl": "finalpage/2010-10-20/58543851.PDF",
+    "adjunctSize": 166,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "58543850",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2010年第三季度报告正文",
+    "announcementTime": 1287527400000,
+    "adjunctUrl": "finalpage/2010-10-20/58543850.PDF",
+    "adjunctSize": 124,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60120249",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年第三季度报告全文",
+    "announcementTime": 1319668200000,
+    "adjunctUrl": "finalpage/2011-10-27/60120249.PDF",
+    "adjunctSize": 386,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "60120248",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年第三季度报告正文",
+    "announcementTime": 1319668200000,
+    "adjunctUrl": "finalpage/2011-10-27/60120248.PDF",
+    "adjunctSize": 198,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "61694842",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年第三季度报告全文（已取消）",
+    "announcementTime": 1351031400000,
+    "adjunctUrl": "finalpage/2012-10-24/61694842.PDF",
+    "adjunctSize": 538,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "61694841",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年第三季度报告正文（已取消）",
+    "announcementTime": 1351031400000,
+    "adjunctUrl": "finalpage/2012-10-24/61694841.PDF",
+    "adjunctSize": 254,
+    "adjunctType": "PDF"
+   }
+  ],
+  "semiannual": [
+   {
+    "announcementId": "59883282",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年半年度报告（已取消）",
+    "announcementTime": 1314570600000,
+    "adjunctUrl": "finalpage/2011-08-29/59883282.PDF",
+    "adjunctSize": 1724,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "59883281",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年半年度报告摘要（已取消）",
+    "announcementTime": 1314570600000,
+    "adjunctUrl": "finalpage/2011-08-29/59883281.PDF",
+    "adjunctSize": 613,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "59962278",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年半年度报告（更新后）",
+    "announcementTime": 1316125800000,
+    "adjunctUrl": "finalpage/2011-09-16/59962278.PDF",
+    "adjunctSize": 541,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "59962277",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2011年半年度报告摘要（更新后）",
+    "announcementTime": 1316125800000,
+    "adjunctUrl": "finalpage/2011-09-16/59962277.PDF",
+    "adjunctSize": 666,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "61370333",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年半年度报告",
+    "announcementTime": 1344205800000,
+    "adjunctUrl": "finalpage/2012-08-06/61370333.PDF",
+    "adjunctSize": 3129,
+    "adjunctType": "PDF"
+   },
+   {
+    "announcementId": "61370332",
+    "secCode": "002450",
+    "orgId": "9900013433",
+    "secName": "康得新",
+    "announcementTitle": "2012年半年度报告摘要",
+    "announcementTime": 1344205800000,
+    "adjunctUrl": "finalpage/2012-08-06/61370332.PDF",
+    "adjunctSize": 872,
+    "adjunctType": "PDF"
+   }
+  ]
+ },
+ "sina": {
+  "income": {
+   "symbol": "002450.SZ",
+   "statement": "income",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:56+00:00",
+   "report_list": {
+    "20091231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20110323",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "364399272.840000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "364399272.840000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "312768193.690000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "274436681.070000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "70000.000000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "10127758.240000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "15234670.180000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "11904496.160000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "51631079.150000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "54441608.620000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "8179057.590000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "46262551.030000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "46262551.030000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.398300"
+      ]
+     ]
+    },
+    "20100630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "更正或补充",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20110916",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "223459375.990000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "223459375.990000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "186824796.450000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "161860298.430000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "38125.000000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "7820526.920000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "8595455.210000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "7696253.500000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "36634579.540000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "36858650.790000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "5706890.070000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "31151760.720000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "31151760.720000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.130000"
+      ]
+     ]
+    },
+    "20100930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20111027",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "380020138.850000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "380020138.850000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "313728524.710000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "275652349.020000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "163679.240000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "12087930.180000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "13215030.960000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "11077784.700000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "66291614.140000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "67272183.060000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "9877790.510000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "57394392.550000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "57394392.550000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.220400"
+      ]
+     ]
+    },
+    "20101231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20120213",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "524201146.480000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "524201146.480000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "445743683.080000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "386934282.250000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "383156.720000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "16105280.190000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "28842589.410000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "12762602.110000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "78457463.400000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "82766460.290000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "12674008.740000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "70092451.550000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "70092451.550000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.253900"
+      ]
+     ]
+    },
+    "20110331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20120417",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "237639702.310000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "237639702.310000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "218310813.000000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "200625460.350000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "126479.660000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "4694530.930000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "9027430.600000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "2850644.460000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "19328889.310000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "19815047.970000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "3872272.990000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "15942774.980000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "15942774.980000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.030800"
+      ]
+     ]
+    },
+    "20110630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20120806",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "647395840.480000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "647395840.480000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "574771864.590000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "530225147.600000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "1193724.880000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "10865803.090000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "21493699.540000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "8930777.040000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "72623975.890000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "73218301.760000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "14039343.660000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "59178958.100000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "59178958.100000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.114400"
+      ]
+     ]
+    },
+    "20110930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20121024",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "1098832203.200000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "1098832203.200000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "969665965.320000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "891749062.620000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "2210431.500000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "17757420.540000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "33300997.690000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "21776995.610000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "129166237.880000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "129762122.280000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "25136541.910000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "104625580.370000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "103655993.650000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.200400"
+      ]
+     ]
+    },
+    "20111231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20130322",
+     "update_time": 1584086440,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "BIZTOTINCO",
+       "营业总收入",
+       "1526021238.480000"
+      ],
+      [
+       "BIZINCO",
+       "营业收入",
+       "1526021238.480000"
+      ],
+      [
+       "BIZTOTCOST",
+       "营业总成本",
+       "1361799025.740000"
+      ],
+      [
+       "BIZCOST",
+       "营业成本",
+       "1229967250.820000"
+      ],
+      [
+       "BIZTAX",
+       "营业税金及附加",
+       "3353912.790000"
+      ],
+      [
+       "SALESEXPE",
+       "销售费用",
+       "24868725.660000"
+      ],
+      [
+       "MANAEXPE",
+       "管理费用",
+       "64800429.970000"
+      ],
+      [
+       "FINEXPE",
+       "财务费用",
+       "34595787.930000"
+      ],
+      [
+       "PERPROFIT",
+       "营业利润",
+       "164222212.740000"
+      ],
+      [
+       "TOTPROFIT",
+       "利润总额",
+       "167301605.110000"
+      ],
+      [
+       "INCOTAXEXPE",
+       "所得税费用",
+       "36722806.740000"
+      ],
+      [
+       "NETPROFIT",
+       "净利润",
+       "130578798.370000"
+      ],
+      [
+       "PARENETP",
+       "归属于母公司所有者的净利润",
+       "130766718.480000"
+      ],
+      [
+       "BASICEPS",
+       "基本每股收益",
+       "0.250000"
+      ]
+     ]
+    }
+   }
+  },
+  "balance": {
+   "symbol": "002450.SZ",
+   "statement": "balance",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:57+00:00",
+   "report_list": {
+    "20091231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20110323",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "161098984.710000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "33708208.580000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "35777972.330000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "275109470.510000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "245551850.330000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "19356691.870000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "558324557.370000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "197000000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "233819620.430000"
+      ],
+      [
+       "LONGBORR",
+       "长期借款",
+       "50000000.000000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "285598677.740000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "121200000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "272725879.630000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "272725879.630000"
+      ]
+     ]
+    },
+    "20100630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "招股说明书/意向书",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20100715",
+     "update_time": 1584084588,
+     "is_exist_yoy": false,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "158935384.560000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "56207446.470000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "57493710.370000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "320751785.790000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "245377768.290000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "18460908.900000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "602784310.500000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "217000000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "246890357.380000"
+      ],
+      [
+       "LONGBORR",
+       "长期借款",
+       "50000000.000000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "298906670.150000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "121200000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "303877640.350000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "303877640.350000"
+      ]
+     ]
+    },
+    "20100930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20101020",
+     "update_time": 1584084588,
+     "is_exist_yoy": false,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "555785071.480000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "61730933.010000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "46838898.730000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "734159673.240000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "251616285.370000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "18130246.080000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1022158449.830000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "120000000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "152223542.740000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "154201803.800000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "161600000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "867956646.030000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "867956646.030000"
+      ]
+     ]
+    },
+    "20101231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20120213",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "664279577.030000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "49517963.130000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "37721411.020000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "813870419.670000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "251261659.760000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "61619072.550000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1145134177.580000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "80000000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "153205101.900000"
+      ],
+      [
+       "LONGBORR",
+       "长期借款",
+       "100000000.000000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "255153448.690000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "161600000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "889980728.890000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "889980728.890000"
+      ]
+     ]
+    },
+    "20110331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20110429",
+     "update_time": 1584084588,
+     "is_exist_yoy": false,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "704850866.170000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "64960325.530000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "86165944.500000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "952301195.110000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "266032995.320000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "62170375.660000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1283616081.510000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "143000000.000000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "275793050.320000"
+      ],
+      [
+       "LONGBORR",
+       "长期借款",
+       "100000000.000000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "377712762.820000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "161600000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "905903318.690000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "905903318.690000"
+      ]
+     ]
+    },
+    "20110630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20110829",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "782365552.090000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "43788635.050000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "150491469.630000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "1199735336.240000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "264430847.840000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "61475911.730000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1535656968.650000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "363073863.530000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "586470555.950000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "593762234.070000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "323200000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "941894734.580000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "941894734.580000"
+      ]
+     ]
+    },
+    "20110930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20111027",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "742879369.260000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "109870965.130000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "186641875.870000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "1277167418.270000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "265072613.810000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "70377725.430000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1639662623.270000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "393424574.150000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "623052439.010000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "630316092.470000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "323200000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "986376944.080000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "22969586.720000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "1009346530.800000"
+      ]
+     ]
+    },
+    "20111231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20130322",
+     "update_time": 1584084588,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "CURFDS",
+       "货币资金",
+       "683957407.780000"
+      ],
+      [
+       "ACCORECE",
+       "应收账款",
+       "127022332.720000"
+      ],
+      [
+       "INVE",
+       "存货",
+       "155092034.970000"
+      ],
+      [
+       "TOTCURRASSET",
+       "流动资产合计",
+       "1170845386.790000"
+      ],
+      [
+       "FIXEDASSENET",
+       "固定资产净额",
+       "293269856.790000"
+      ],
+      [
+       "INTAASSET",
+       "无形资产",
+       "202181097.040000"
+      ],
+      [
+       "GOODWILL",
+       "商誉",
+       "1705272.480000"
+      ],
+      [
+       "TOTASSET",
+       "资产总计",
+       "1899162926.270000"
+      ],
+      [
+       "SHORTTERMBORR",
+       "短期借款",
+       "658355648.180000"
+      ],
+      [
+       "TOTALCURRLIAB",
+       "流动负债合计",
+       "839560573.720000"
+      ],
+      [
+       "TOTLIAB",
+       "负债合计",
+       "846796363.810000"
+      ],
+      [
+       "PAIDINCAPI",
+       "实收资本(或股本)",
+       "323200000.000000"
+      ],
+      [
+       "PARESHARRIGH",
+       "归属于母公司股东权益合计",
+       "1027416635.550000"
+      ],
+      [
+       "MINYSHARRIGH",
+       "少数股东权益",
+       "24949926.910000"
+      ],
+      [
+       "RIGHAGGR",
+       "所有者权益(或股东权益)合计",
+       "1052366562.460000"
+      ]
+     ]
+    }
+   }
+  },
+  "cashflow": {
+   "symbol": "002450.SZ",
+   "statement": "cashflow",
+   "endpoint": "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022",
+   "retrieved_at": "2026-12-22T15:54:57+00:00",
+   "report_list": {
+    "20091231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20110323",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "390611279.650000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "46079900.420000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "15681648.710000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "12238351.290000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "74868178.850000"
+      ]
+     ]
+    },
+    "20100630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20110829",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "218990053.920000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "8100884.700000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "19909760.880000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-19909760.880000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "9779008.920000"
+      ]
+     ]
+    },
+    "20100930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20111027",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "388332817.560000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "46980978.010000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "57045578.780000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-56731163.510000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "404576680.260000"
+      ]
+     ]
+    },
+    "20101231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20120213",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "563149145.160000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "109095509.630000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "69823201.880000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-69823201.880000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "464064222.180000"
+      ]
+     ]
+    },
+    "20110331": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20120417",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "369440482.770000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "11934666.840000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "31454681.090000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-31454681.090000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "60116783.050000"
+      ]
+     ]
+    },
+    "20110630": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20120806",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "880167787.290000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "75277360.270000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "99012902.340000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-125012902.340000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "167891029.460000"
+      ]
+     ]
+    },
+    "20110930": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "未审计",
+     "audit_opinion": "",
+     "publish_date": "20121024",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "1387941321.890000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "60339410.620000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "181550134.810000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-186550134.810000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "204936359.080000"
+      ]
+     ]
+    },
+    "20111231": {
+     "rType": "合并期末",
+     "rCurrency": "CNY",
+     "data_source": "定期报告",
+     "is_audit": "是",
+     "audit_opinion": "标准无保留审计意见",
+     "publish_date": "20130322",
+     "update_time": 1584082728,
+     "is_exist_yoy": true,
+     "data": [
+      [
+       "LABORGETCASH",
+       "销售商品、提供劳务收到的现金",
+       "1724816960.480000"
+      ],
+      [
+       "MANANETR",
+       "经营活动产生的现金流量净额",
+       "160817596.760000"
+      ],
+      [
+       "ACQUASSETCASH",
+       "购建固定资产、无形资产和其他长期资产所支付的现金",
+       "520348782.180000"
+      ],
+      [
+       "INVNETCASHFLOW",
+       "投资活动产生的现金流量净额",
+       "-524888880.570000"
+      ],
+      [
+       "FINNETCFLOW",
+       "筹资活动产生的现金流量净额",
+       "385123053.720000"
+      ]
+     ]
+    }
+   }
+  }
+ }
+}
