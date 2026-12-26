@@ -68,6 +68,7 @@ _READS_RETURNS = re.compile(r"forward_ret|fwd_ret|forward_exec|\blabel_|\b(sharp
 
 LIBRARY = "a function of its input; the callers in this list keep blinded rows out"
 HARD_CAP = "stops at 2025-08-31 by a constant in the script"
+REGISTERED = "a registered study whose steps read nothing after alpha_steps.LAST_DAY"
 
 NO_GUARD_NEEDED = {
     "src/quantagent/backtest/beta_decomposition.py": "splits a finished paper record into beta and alpha, chooses nothing",
@@ -84,6 +85,7 @@ NO_GUARD_NEEDED = {
     "src/quantagent/training/do_t_models.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer.py": LIBRARY,
     "src/quantagent/training/ft_transformer_trainer_impl.py": LIBRARY,
+    "scripts/alpha_c34.py": REGISTERED,
     "scripts/analysis/dual_track_d1_integration.py": HARD_CAP,
     "scripts/analysis/dual_track_eval.py": HARD_CAP,
     "scripts/analysis/exp008_walkforward_eval.py": HARD_CAP,
@@ -164,6 +166,12 @@ def test_the_forward_panel_is_exempt_for_the_name_of_its_module_only():
 @pytest.mark.parametrize("name", [n for n, reason in NO_GUARD_NEEDED.items() if reason is HARD_CAP])
 def test_a_hard_cap_is_still_in_the_script(name):
     assert 'pd.Timestamp("2025-09-01")' in (ROOT / name).read_text(encoding="utf-8")
+
+
+def test_the_registered_study_ends_before_the_blinded_days():
+    from quantagent.research import alpha_second, alpha_steps
+
+    assert alpha_second.LAST_DAY is alpha_steps.LAST_DAY and alpha_steps.LAST_DAY <= "2025-08-31"
 
 
 def test_the_scan_sees_a_new_script(tmp_path):
