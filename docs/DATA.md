@@ -382,7 +382,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 文件只印“营业总收入”的填 `total_revenue`；含金融业务的集团与“营业收入”口径不同（约 1.2% 的报告相差 >1%）。
 - **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，只由 `first_reported_values` 的单季首报值算出；2025-08-29 之后一行不读。
   `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
-- **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，69 项；**程序已写成，表尚未建**）：`scripts/u0_published_items.py build | check`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
+- **文献中的价量、风险与股息指标** `u0/published_items_v1/`（ALPHA_C37 乙组，71 项；**程序已写成，表尚未建**）：`scripts/u0_published_items.py build | check`，每项一个 float32 数组（股票 × 交易日，2016-01-04 → 2025-08-29）。
   定义、出处、与原文的差别都在 `factors/published_items.py` 的 `ITEMS`，标 “shortened” 的是截短，不是复现。只用两个执行面板、股本、行业、日历与主表（sha256 固定）。
   `check` 通过后才写 `manifest.json`；研究只经 `published_items.load` 读取。没有计算过任何一项与其后收益的关系。
   股息只取 `ca_basis = corporate_action`（有分红记录且与复权因子相符）；`factor_value_equivalent` 只是因子台阶的价值，不算股息。

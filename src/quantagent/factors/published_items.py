@@ -1,7 +1,7 @@
 """Published characteristics of the trading of a stock (liquidity, risk, past returns, dividends): the second group of ALPHA_C37.
 
 The catalogues are Hou, Qiao & Zhang 2024 (HQZ, appendix B) and Green, Hand & Zhang 2017 as Leippold, Wang & Zhou 2022 (LWZ,
-appendix C) define it for China. ``ITEMS`` holds every definition with its paper and what the paper does otherwise; an item whose window
+appendix C) define it for China, and in its own words (GHZ) where they leave an item out. ``ITEMS`` holds every definition with its paper and what the paper does otherwise; an item whose window
 is cut to three years is "shortened", not a replication. Nothing here reads a return after the signal day or fits one to anything known
 before it, and nothing says whether an item is any good.
 
@@ -33,6 +33,7 @@ from quantagent.data.manifest import hash_file
 from quantagent.factors.fields import SEASONING, _before, _carry, _Grid
 
 MONTH, HALF_YEAR, YEAR, THREE_YEARS = 20, 120, 250, 750
+QUARTER, OTHER_MONTHS, OTHER_MONTH = 60, 11, 21       # the eleven other months of a year: ten of 21 sessions and, the oldest, one of 20
 USABLE = 0.75                                    # of the sessions of a window
 BLOCK, BLOCKS, LEAST_BLOCKS, LAGS = 5, 150, 52, 4                    # the weeks of the papers
 MONTHS = 37                                      # blocks of 20 sessions in three years, for what the papers do with months
@@ -61,7 +62,8 @@ def _three(name: str, formula: str, unit: str, paper: str, differs: str = "") ->
 
 _ACHARYA = ("shortened: HQZ take 60 months. r = return of the stock; illiquidity = mean of |ret1| / million CNY in a block, for the market its mean weighted by the market value "
             "of the block before; eR, eC, eI = residuals of second-order autoregressions of the market's return, its illiquidity and the stock's (HQZ B2) on the same blocks; the "
-            "size of the market = market value of the universe at the end of the block before / that of the first block of 2012 (HQZ: CSI 300, January 1998)")
+            "size of the market = total market value of all listed A shares, halted ones at their last close, at the end of the block before / that of the first block of 2012 "
+            "(HQZ: CSI 300, January 1998)")
 ITEMS: dict[str, Item] = {
     # liquidity
     **_three("turn", "mean turnover of {k} sessions", "per day", "Datar, Naik & Radcliffe 1998; HQZ B.1.1.2"),
@@ -74,17 +76,18 @@ ITEMS: dict[str, Item] = {
     **_three("lm", "(days with fewer than 150,000 raw shares + (1 / sum of turnover) / deflator) x {k} / days with a trade, over {k} sessions; deflator = "
              "largest 1 / sum of turnover of all stocks of the day + 1", "days", "Liu 2006; HQZ B.1.1.10",
              "whether a halted day counts among those with few shares is not said there; here it does not"),
+    "turn_60_now": Item("mean volume (raw shares) of 60 sessions / listed A shares of the signal day", "per day", "Datar, Naik & Radcliffe 1998; LWZ 85",
+                        "average daily instead of average monthly volume, a constant factor; bonus issues inside the window are not adjusted, LWZ say nothing about them"),
     "abturn": Item("turn_20 / turn_250", "ratio", "Liu, Stambaugh & Yuan 2019; HQZ B.1.1.5"),
-    "hl_spread": Item("mean of 2 (high - low) / (high + low) over 20 sessions", "ratio", "Green, Hand & Zhang 2017 (baspread)",
-                      "neither HQZ nor LWZ have it; the definition has not been compared with the original paper"),
-    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "HQZ: A shares only; here H and B shares count too, at the A-share price"),
+    "hl_spread": Item("mean of 2 (high - low) / (high + low) over 20 sessions", "ratio", "Green, Hand & Zhang 2017, baspread", "neither HQZ nor LWZ have it"),
+    "size": Item("ln(raw close x total shares)", "ln CNY", "Banz 1981; HQZ B.1.1.1; LWZ 46", "our total shares include H and B shares, valued at the A price; the paper counts A shares only"),
     "size_ia": Item("size less its mean over the universe's stocks of the industry, at least five", "ln CNY", "Asness, Porter & Stevens 2000; LWZ 47"),
     "age": Item("ln(1 + calendar days since listing)", "ln days", "Jiang, Lee & Zhang 2005; HQZ B.2.4.10", "HQZ: months since the IPO, the same order"),
     # risk
     "iv_250": Item("deviation of the residuals of ret1 on m over 250 sessions", "per day", "Ali, Hwang & Trombley 2003; HQZ B.1.2.1", "HQZ: renewed in June only"),
     "iv_20": Item("the same over 20 sessions", "per day", "HQZ B.1.2.2"),
     "iv_w3": Item("the same on returns of blocks of 5 sessions, 150 blocks, at least 52; a block counts with four trading days", "per 5 days",
-                  "Ali, Hwang & Trombley 2003; LWZ 35", "LWZ: on the equally weighted market"),
+                  "Ali, Hwang & Trombley 2003; LWZ 35", "value-weighted market instead of equally weighted"),
     "beta_w3": Item("slope of that regression", "ratio", "Fama & MacBeth 1973; LWZ 4"),
     "tv_20": Item("deviation of ret1 over 20 sessions", "per day", "Ang, Hodrick, Xing & Zhang 2006; HQZ B.1.2.5; LWZ 68"),
     "isc_20": Item("skewness of the residuals of iv_20", "ratio", "HQZ B.1.2.6"),
@@ -111,18 +114,21 @@ ITEMS: dict[str, Item] = {
     "r_720_240": Item("r(720>240)", "return", "HQZ B.1.3.3 (months t-36 to t-13)"),
     "momentum_change": Item("r(140>20) - r(260>140)", "return", "Gettleman & Marks 2006; HQZ B.1.3.6", "LWZ 18 take months t-6 to t-1 less t-12 to t-7"),
     "industry_120": Item("mean r(120>0) of the universe's stocks of the industry, at least five, weighted by the market value 120 sessions ago", "return",
-                         "HQZ B.1.3.4", "HQZ leave the financial industries out"),
+                         "HQZ B.1.3.4", "financial industries kept; the paper drops them"),
     "industry_leaders_20": Item("the same with r(20>0) and the value 20 sessions ago, over the 30% of the stocks with the largest value", "return",
-                                "HQZ B.1.3.5", "HQZ leave the financial industries out"),
+                                "HQZ B.1.3.5", "financial industries kept; the paper drops them"),
+    "industry_250": Item("mean r(250>0) of the universe's stocks of the industry, at least five, equally weighted", "return", "Green, Hand & Zhang 2017, indmom",
+                         "neither HQZ nor LWZ have it; the industry is the Shenwan level-1 industry"),
     "high_250": Item("close / highest close of 250 sessions", "ratio", "HQZ B.1.3.8"),
     "max5_20": Item("mean of the five highest ret1 of 20 sessions", "return", "Bali, Brown, Murray & Tang 2017; HQZ B.1.3.9"),
     "max1_20": Item("highest ret1 of 20 sessions", "return", "Bali, Cakici & Whitelaw 2011; LWZ 40"),
-    "price": Item("raw close", "CNY", "HQZ B.1.3.10", "HQZ: adjusted for splits and delisting"),
+    "price": Item("raw close", "CNY", "HQZ B.1.3.10", "raw close; the paper adjusts for splits and delisting"),
     "season_1": Item("r(250>230)", "return", "Heston & Sadka 2008; HQZ B.1.3.12"),
-    "season_other_1": Item("r(230>0) / 11", "return", "Heston & Sadka 2008; HQZ B.1.3.12", "HQZ: mean of the eleven monthly returns"),
+    "season_other_1": Item("mean of the returns of 11 consecutive spans that cut the last 230 sessions: ten of 21 sessions and, the oldest, one of 20", "return",
+                           "Heston & Sadka 2008; HQZ B.1.3.12"),
     "season_23": Item("mean of r(500>480) and r(750>730)", "return", "Heston & Sadka 2008; HQZ B.1.3.12", "shortened: HQZ take years two to five"),
-    "season_other_23": Item("(r(480>250) + r(730>500)) / 22", "return", "Heston & Sadka 2008; HQZ B.1.3.12",
-                            "shortened: HQZ take the mean of the monthly returns of years two to five, without the months of season_23"),
+    "season_other_23": Item("mean of the returns of 22 spans: 11 cut the same way from sessions 480 to 250 ago and 11 from 730 to 500 ago", "return", "Heston & Sadka 2008; HQZ B.1.3.12",
+                            "shortened: HQZ take years two to five"),
     # dividends, by the ex-day; missing when the stock was not listed on every session looked at
     "dividend_yield": Item("cash dividends with an ex-day in the last 250 sessions, each times the total shares of the session before it / (raw close x total shares)", "per year",
                            "Litzenberger & Ramaswamy 1982; LWZ 28", "LWZ: over the market value at the end of the year"),
@@ -143,7 +149,8 @@ class Trading:
     raw_close: np.ndarray
     ret1: np.ndarray
     volume: np.ndarray                           # raw shares
-    turnover: np.ndarray
+    tradable: np.ndarray                         # listed A shares known on the day
+    turnover: np.ndarray                         # volume / tradable
     amount: np.ndarray
     market_cap: np.ndarray
     age: np.ndarray                              # calendar days since listing
@@ -175,9 +182,10 @@ def trading(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame,
     with np.errstate(divide="ignore", invalid="ignore"):
         age = (sessions.to_numpy()[None] - since.to_numpy(dtype="datetime64[ns]")[:, None]) / np.timedelta64(1, "D")
         total = shares_asof(shares, sessions, symbols, "total_shares").T
+        tradable = shares_asof(shares, sessions, symbols, "listed_a_shares").T
         value, cash = raw * total, grid.put(cells, panel["ca_cash_per_share"].where(panel["ca_basis"].eq(DIVIDEND), 0.0).astype(float))
         return Trading(symbols, sessions, close=close, high=np.where(traded, put("high") * factor, close), low=np.where(traded, put("low") * factor, close),
-                       raw_close=raw, ret1=close / _before(close) - 1, volume=volume, turnover=volume / shares_asof(shares, sessions, symbols, "listed_a_shares").T,
+                       raw_close=raw, ret1=close / _before(close) - 1, volume=volume, tradable=tradable, turnover=volume / tradable,
                        amount=put("amount"), market_cap=np.where(there, _carry(np.where(traded, value, np.nan)), np.nan), age=np.where(age >= 0, age, np.nan),
                        listed=on_list, dividends=np.where(cash > 0, cash * _before(total), 0.0), traded=traded, universe=traded & ~marked & (on_list >= SEASONING),
                        industry=industry_codes(membership, sessions, symbols)[0].T.copy())
@@ -254,7 +262,7 @@ class Market:
     block: np.ndarray                            # its return over 5 sessions
     month: np.ndarray                            # and over 20
     tail: np.ndarray                             # common tail risk of 20 sessions
-    size: np.ndarray                             # market value at the end of the block before, over that of the first block of the panels
+    size: np.ndarray                             # market value of all A shares at the end of the block before, over that of the first block of the panels
     illiquidity: np.ndarray                      # stocks x sessions, per million CNY, before the cap
     capped: np.ndarray                           # number of stocks of the universe whose illiquidity the cap cuts,
     counted: np.ndarray                          # out of so many
@@ -297,7 +305,7 @@ def market(p: Trading, first: int) -> Market:
     with np.errstate(divide="ignore", invalid="ignore"):
         for j in range(count):
             now = p.market_cap[:, j]
-            value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()
+            value[j] = now[np.isfinite(now)].sum()
         size = _shift(value, MONTH) / value[min(MONTH, count) - 1]
         most, returns = _most(size), []
         for j in range(count):
@@ -347,6 +355,8 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
         out[f"_few_{k}"], out[f"_rest_{k}"] = _sum(usable & (window(p.volume[i], k) < FEW_SHARES)) * k / n, least * k / n
         out[f"_least_{k}"] = np.where(np.isfinite(n) & np.isfinite(close[first:]), least, np.nan)
     out["abturn"] = out[f"turn_{MONTH}"] / out[f"turn_{YEAR}"]
+    usable = window(traded, QUARTER)
+    out["turn_60_now"] = _sum(np.where(usable, window(p.volume[i], QUARTER), 0.0)) / _enough(usable, QUARTER) / p.tradable[i, first:]
     usable = window(traded, MONTH)
     out["hl_spread"] = _sum(np.where(usable, window(2 * (p.high[i] - p.low[i]) / (p.high[i] + p.low[i]), MONTH), 0.0)) / _enough(usable, MONTH)
     out["size"], out["age"] = np.log(p.market_cap[i, first:]), np.log1p(p.age[i, first:])
@@ -430,11 +440,17 @@ def of_stock(p: Trading, i: int, first: int, market: Market) -> dict[str, np.nda
     def past(a: int, b: int) -> np.ndarray:
         return _past(close, traded, a, b)[first:]
 
+    def others(b: int) -> np.ndarray:
+        """Sum of the returns of the eleven spans that end ``b`` sessions ago; the days with a trade are counted over all of them."""
+        ends = [*(b + OTHER_MONTH * n for n in range(OTHER_MONTHS)), b + YEAR - MONTH]
+        spans = [_shift(close, late) / _shift(close, early) - 1 for late, early in zip(ends, ends[1:])]
+        return np.where(np.isfinite(past(ends[-1], b)), np.sum(spans, axis=0)[first:], np.nan)
+
     out |= {name: past(*ends) for name, ends in PAST.items()}
     out["momentum_change"] = past(140, 20) - past(260, 140)
-    out["season_other_1"] = past(230, 0) / 11
+    out["season_other_1"] = others(0) / OTHER_MONTHS
     out["season_23"] = (past(500, 480) + past(750, 730)) / 2
-    out["season_other_23"] = (past(480, 250) + past(730, 500)) / 22
+    out["season_other_23"] = (others(YEAR) + others(2 * YEAR)) / (2 * OTHER_MONTHS)
     usable = window(traded, YEAR)
     out["high_250"] = np.where(np.isfinite(_enough(usable, YEAR)), close[first:] / np.where(usable, window(close, YEAR), -np.inf).max(axis=1), np.nan)
     usable = window(known, MONTH)
@@ -504,9 +520,10 @@ def compute(p: Trading, first: int, make: Callable[[str, tuple[int, int]], np.nd
         for k, most in largest.items():
             out[f"lm_{k}"][:] = parts[f"_few_{k}"] + parts[f"_rest_{k}"] / (most + 1)
         size = np.log(p.market_cap)
-        past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH)}
+        past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH, YEAR)}
         for n, j in enumerate(range(first, len(p.sessions))):
             out["size_ia"][:, n] = size[:, j] - _of_industry(p, j, size[:, j])
+            out["industry_250"][:, n] = _of_industry(p, j, past[YEAR][:, j])
             for name, k in (("industry_120", HALF_YEAR), ("industry_leaders_20", MONTH)):
                 then = p.market_cap[:, j - k] if j >= k else np.full(shape[0], np.nan)
                 out[name][:, n] = _of_industry(p, j, past[k][:, j], then, leaders=k == MONTH)

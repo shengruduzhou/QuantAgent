@@ -29,7 +29,7 @@ class Stock:
     def __init__(self, rows: pd.DataFrame, shares: pd.DataFrame | None, members: pd.DataFrame | None, listed, place: dict, calendar: dict):
         size = len(place)
         (self.close, self.high, self.low, self.raw, self.ret, self.volume, self.turnover, self.amount, self.cap, self.age,
-         self.listed) = (np.full(size, NONE) for _ in range(11))
+         self.listed, self.tradable) = (np.full(size, NONE) for _ in range(12))
         self.traded, self.universe, self.dividend = np.zeros(size, dtype=bool), np.zeros(size, dtype=bool), {}
         self.industries = [] if members is None else sorted(zip(*(members[c] for c in ("start_date", "end_date", "available_at", "industry"))), key=lambda r: r[0])
         total, tradable = (self._shares(shares, c) for c in ("total_shares", "listed_a_shares"))
@@ -51,6 +51,7 @@ class Stock:
                     last_cap = close * shares_now
                 self.high[j], self.low[j] = high * factor, low * factor
             self.raw[j], self.close[j], self.cap[j], self.volume[j], self.amount[j], self.turnover[j] = close, last_close, last_cap, volume, amount, volume / tradable_now
+            self.tradable[j] = tradable_now
             if before == j - 1 and before is not None:
                 self.ret[j] = last_close / self.close[j - 1] - 1
             if basis == "corporate_action" and cash > 0:
@@ -169,8 +170,8 @@ class Everyone:
         return math.prod(1 + self.m[d] for d in range(j - 19, j + 1)) - 1
 
     def value(self, j: int) -> float:
-        """The universe's market value over that at the end of the first twenty sessions."""
-        then, now = (fsum(s.cap[d] for s in self.stocks if s.universe[d] and s.cap[d] == s.cap[d]) for d in (19, j))
+        """The market value of every stock on the list over that at the end of the first twenty sessions."""
+        then, now = (fsum(s.cap[d] for s in self.stocks if s.cap[d] == s.cap[d]) for d in (19, j))
         return now / then
 
     def cost(self, j: int) -> float:
@@ -225,6 +226,8 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         if len(v) >= 0.75 * k:
             out[f"ami_{k}"] = mean(v)
     out["abturn"] = out["turn_20"] / out["turn_250"]
+    v = [float(s.volume[d]) for d in days(60) if s.traded[d]]
+    out["turn_60_now"] = mean(v) / s.tradable[j] if len(v) >= 45 else NONE
     v = [2 * (s.high[d] - s.low[d]) / (s.high[d] + s.low[d]) for d in days(20) if s.traded[d]]
     out["hl_spread"] = mean(v) if len(v) >= 15 else NONE
     out["size"], out["age"], out["price"] = log(s.cap[j]), log(1 + s.age[j]), float(s.raw[j])
@@ -269,8 +272,18 @@ def _own(out: dict[str, float], s: Stock, j: int, m: list[float]) -> None:
         out["price_delay"] = 1 - r_squared(y, x[:1]) / r_squared(y, x)
 
     out |= {"r_80_20": r(80, 20), "r_140_20": r(140, 20), "r_200_20": r(200, 20), "r_240_20": r(240, 20), "r_20_0": r(20, 0), "r_720_240": r(720, 240),
-            "momentum_change": r(140, 20) - r(260, 140), "season_1": r(250, 230), "season_other_1": r(230, 0) / 11, "season_23": mean([r(500, 480), r(750, 730)]),
-            "season_other_23": (r(730, 500) + r(480, 250)) / 22}
+            "momentum_change": r(140, 20) - r(260, 140), "season_1": r(250, 230), "season_23": mean([r(500, 480), r(750, 730)])}
+    spans = {}
+    for start, stop in ((230, 0), (480, 250), (730, 500)):                             # sessions ago; the oldest span has 20 sessions, the others 21
+        spans[start], early = [], start
+        while not isnan(r(start, stop)) and early > stop:
+            late = early - (20 if early == start else 21)
+            spans[start].append(s.close[j - late] / s.close[j - early] - 1)
+            early = late
+    if spans[230]:
+        out["season_other_1"] = mean(spans[230])
+    if spans[480] and spans[730]:
+        out["season_other_23"] = mean(spans[480] + spans[730])
     v = [s.close[d] for d in days(250) if s.traded[d]]
     out["high_250"] = s.close[j] / max(v) if len(v) >= 187.5 else NONE
     if v := of(s.ret, 20):
@@ -330,6 +343,8 @@ def _others(out: dict[str, float], s: Stock, j: int, stocks: list[Stock], indust
     peers = [x for x, name in zip(stocks, industries) if mine is not None and name == mine and x.universe[j]]
     sizes = [log(x.cap[j]) for x in peers if not isnan(x.cap[j])]
     out["size_ia"] = log(s.cap[j]) - mean(sizes) if len(sizes) >= 5 else NONE
+    year = [x.close[j] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250]) and trades(x, j - 249, j) >= 187.5]
+    out["industry_250"] = mean(year) if len(year) >= 5 else NONE
     for name, k in (("industry_120", 120), ("industry_leaders_20", 20)):
         found = [(x.cap[j - k], x.close[j] / x.close[j - k] - 1) for x in peers if j >= k and not isnan(x.cap[j - k] + x.close[j - k]) and trades(x, j - k + 1, j) >= 0.75 * k]
         if len(found) >= 5:
@@ -450,8 +465,8 @@ def _wrong(out, truth) -> set[str]:
 
 # -- the tests ----------------------------------------------------------------------------------------
 
-def test_there_are_69_items_each_with_its_paper_and_its_unit(built):
-    assert len(pi.ITEMS) == 69 and set(built[1]) == set(pi.ITEMS) and all(x.formula and x.unit and x.paper for x in pi.ITEMS.values())
+def test_there_are_71_items_each_with_its_paper_and_its_unit(built):
+    assert len(pi.ITEMS) == 71 and set(built[1]) == set(pi.ITEMS) and all(x.formula and x.unit and x.paper for x in pi.ITEMS.values())
     assert all(x.dtype == np.float32 and x.shape == (17, len(SESSIONS) - FIRST) and not np.isinf(x).any() for x in built[1].values())
 
 
@@ -536,7 +551,7 @@ FAULTS = {
     "running sums in float32": ("def _sum(x: np.ndarray) -> np.ndarray:\n    return x.sum(axis=1)",
                                 "def _sum(x: np.ndarray) -> np.ndarray:\n    whole = np.cumsum(x.ravel(), dtype=np.float32).reshape(x.shape)[:, -1].astype(float)\n    return np.diff(whole, prepend=0.0)",
                                 {"dtv_250", "vturn_120", "beta_250", "ts_20"}, False),
-    "adjusted shares are counted as few": ("volume=volume, turnover", "volume=volume / factor, turnover", {"lm_20"}, False),
+    "adjusted shares are counted as few": ("volume=volume, tradable", "volume=volume / factor, tradable", {"lm_20"}, False),
     "a halted day counts as one with few shares": ("_sum(usable & (window(p.volume[i], k) < FEW_SHARES))", "_sum(window(p.volume[i], k) < FEW_SHARES)", {"lm_20", "lm_250"}, False),
     "the deflator is that of the stock itself": ('parts[f"_rest_{k}"] / (most + 1)', 'parts[f"_rest_{k}"] / (parts[f"_rest_{k}"] + 1)', {"lm_20", "lm_120"}, False),
     "the lower half of all days": ("low = usable & (x < market.mean[first:, None])", "low = usable & (x < 0)", {"beta_down_250"}, False),
@@ -549,6 +564,17 @@ FAULTS = {
     "no cap on the cost": ("MOST_COST, MILLION = 0.25, 0.30, 30.0,", "MOST_COST, MILLION = 0.25, 0.30, 3e9,", {"beta_lcc", "beta_lcr", "beta_net"}, False),
     "a step of the factor is a dividend": ('.where(panel["ca_basis"].eq(DIVIDEND), 0.0)', "", {"dividend_yield", "dividend_start"}, False),
     "dividends on the shares after the ex-day": ("cash * _before(total)", "cash * total", {"dividend_yield"}, False),
+    "the size of the universe for that of the market": ("value[j] = now[np.isfinite(now)].sum()", "value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()", {"beta_lcc", "beta_lrc", "beta_net"}, False),
+    "the median of the industry": (
+        "= _of_industry(p, j, past[YEAR][:, j])", "= [np.median(v) if c >= 0 and len(v := past[YEAR][(p.industry[:, j] == c) & p.universe[:, j] & np.isfinite(past[YEAR][:, j]), j]) >= 5 else np.nan "
+        "for c in p.industry[:, j]]", {"industry_250"}, False),
+    "the year of an industry weighted by value": ("_of_industry(p, j, past[YEAR][:, j])", "_of_industry(p, j, past[YEAR][:, j], p.market_cap[:, j - YEAR])", {"industry_250"}, False),
+    "the shares of the start of the window": ("/ p.tradable[i, first:]", "/ _shift(p.tradable[i], QUARTER - 1)[first:]", {"turn_60_now"}, False),
+    "mean turnover for volume over the shares of today": ("window(p.volume[i], QUARTER), 0.0)) / _enough(usable, QUARTER) / p.tradable[i, first:]",
+                                                          "window(turnover, QUARTER), 0.0)) / _enough(usable, QUARTER)", {"turn_60_now"}, False),
+    "the return of the other months together over their number": ("np.sum(spans, axis=0)[first:]", "past(ends[-1], b)", {"season_other_1", "season_other_23"}, False),
+    "the short month is the newest": ("*(b + OTHER_MONTH * n for n in range(OTHER_MONTHS)), b + YEAR - MONTH]", "b, *(b + MONTH + OTHER_MONTH * n for n in range(OTHER_MONTHS))]",
+                                      {"season_other_1", "season_other_23"}, False),
     "a young stock paid nothing": ("np.where(on_list >= YEAR - 1, _sum", "np.where(on_list >= 0, _sum", {"dividend_yield"}, False),
 }
 
