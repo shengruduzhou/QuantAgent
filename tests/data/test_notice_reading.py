@@ -36,7 +36,7 @@ def judged(given: pd.Series, *parts: dict, reported: float | None = None) -> str
     return reading.fault(given, reading.settle(read(*parts), read(*parts), None), known)
 
 
-@pytest.mark.parametrize("parts", [[], [part(end="2019/12/31")], [part(end="")], [part(kind="forecast")], [part(of="both")]])
+@pytest.mark.parametrize("parts", [[], [part(end="2019/12/31")], [part(end="2019-06-31")], [part(end="")], [part(kind="forecast")], [part(of="both")]])
 def test_an_answer_out_of_form_is_refused_before_anything_is_counted(parts):
     with pytest.raises(SystemExit, match="notice 1"):
         read(*parts)

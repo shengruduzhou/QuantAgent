@@ -104,10 +104,10 @@ def test_corrections_are_laid_over_the_table_and_first_notices_told_anew():
 
 @pytest.mark.parametrize("rows, why", [
     ([("9", "lower", "1.0", "2.0")], "not in the table"), ([("1", "lower", "7.0", "2.0")], "is '10000.0' in this table"), ([("1", "title", "", "x")], "not corrected"),
-    ([("1", "lower", "10000.0", "2.0"), ("1", "lower", "10000.0", "3.0")], "given twice"), ([("1", "kind", "preview", "flash")], "before 2013-01-01")])
+    ([("1", "lower", "10000.0", "2.0"), ("1", "lower", "10000.0", "3.0")], "given twice")])
 def test_a_correction_that_does_not_belong_to_the_table_is_refused(rows, why):
     with pytest.raises(ValueError, match=why):
-        notice_corrections.corrected(frame([notice(1, day="2012-01-20", period="2011-12-31")]), fix(*rows))
+        notice_corrections.corrected(frame([notice(1)]), fix(*rows))
 
 
 def test_the_place_of_a_notice_that_followed_one_before_2012_is_kept():
@@ -115,6 +115,12 @@ def test_the_place_of_a_notice_that_followed_one_before_2012_is_kept():
     table = frame([notice(2, day="2012-01-20", period="2011-12-31", is_first=False, is_revision=True, notice_number=2), notice(3, day="2013-01-20", period="2012-12-31")])
     new = notice_corrections.corrected(table, fix(("3", "report_period", "2012-12-31", "2012-09-30")))
     assert new["is_first"].tolist() == [False, True] and new["notice_number"].tolist() == [2, 1]
+    # nor does a notice of 2012 become a first one: 1 on its new period, 4 once 3 has left theirs
+    table = frame([notice(1, day="2012-02-20", period="2011-12-31"), notice(3, day="2012-07-20", period="2012-06-30"),
+                   notice(4, day="2012-07-30", period="2012-06-30", is_first=False, is_revision=True, notice_number=2), notice(5, day="2013-07-20", period="2013-06-30"),
+                   notice(6, day="2013-07-30", period="2013-06-30", is_first=False, is_revision=True, notice_number=2)])
+    new = notice_corrections.corrected(table, fix(("1", "report_period", "2011-12-31", "2012-03-31"), ("3", "report_period", "2012-06-30", "2012-09-30"), ("5", "report_period", "2013-06-30", "2013-09-30")))
+    assert new["is_first"].tolist() == [False, False, False, True, True]
 
 
 @pytest.fixture
@@ -125,6 +131,7 @@ def world(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(reading, "TEXT", tmp_path / "rules.md")
     monkeypatch.setattr(reading, "uncommitted", lambda *paths: "")
+    monkeypatch.setattr(reading, "SIZE", 2)
     monkeypatch.setattr(outliers, "SPOT", 10)
     monkeypatch.setattr(outliers, "load_master", lambda: pd.DataFrame({"symbol": ["000002.SZ"], "delisting_date": pd.to_datetime(["2022-01-01"])}))
     truth = {n: n * 1e4 for n in range(1, 401)}
@@ -158,7 +165,8 @@ def world(tmp_path, monkeypatch):
     (folder / "reading/result.json").write_text(json.dumps({"passed": True, "answers_sha256": {f"g2_{r}.json": hash_file(tmp_path / f"g2_{r}.json") for r in "abc"}}), "utf-8")
 
     def commit() -> None:
-        (tmp_path / "rules.md").write_text("\n".join(hash_file(path) for path in [folder / "reading/result.json", *tmp_path.glob("*.json")]), "utf-8")
+        lists = [*tmp_path.glob("v1_*/sample.jsonl"), *folder.glob("outliers/*_key.parquet"), *outliers.PROGRAMS]
+        (tmp_path / "rules.md").write_text("\n".join(hash_file(path) for path in [folder / "reading/result.json", *tmp_path.glob("*.json"), *lists]), "utf-8")
 
     def run(*args: str) -> None:
         monkeypatch.setattr(sys, "argv", ["x", *args, "--table", str(folder), "--reported", str(tmp_path / "reported.parquet"), "--store", str(tmp_path / "store.sqlite")])
@@ -212,8 +220,24 @@ def test_the_answers_correct_the_table_and_the_gate_is_judged_once(world, monkey
     answers("b", ids, {"7": "8万元"})
     answers("c", ids)
     both = ["settle", "--answers", *named(folder, "a b c"), "--sample-answers", *named(folder, "g2_a g2_b g2_c")]
+    with pytest.raises(SystemExit, match=r"does not hold the sha256 of \['sample.jsonl', 'second_key.parquet'\]"):
+        run(*both)
+    commit()
+    rules = (folder / "rules.md").read_text("utf-8")
+    for program in outliers.PROGRAMS:                                                # one that has changed since has to be named anew
+        (folder / "rules.md").write_text(rules.replace(hash_file(program), ""), "utf-8")
+        with pytest.raises(SystemExit, match=rf"\['{program.name}'\]"):
+            run(*both)
+    commit()
+    kept = (folder / "a.json").read_text("utf-8")
+    (folder / "a.json").write_text(kept.replace("2016-12-31", "2016-06-31", 1), "utf-8")
     with pytest.raises(SystemExit, match="missing there"):
         run(*both)
+    commit()
+    with monkeypatch.context() as sealed, pytest.raises(SystemExit, match="2016-06-31"):                          # refused with nothing opened
+        sealed.setattr(outliers.pd, "read_parquet", lambda *a, **k: pytest.fail("opened"))
+        run(*both)
+    (folder / "a.json").write_text(kept.replace('"quote": "预计5万元"', '"quote": null'), "utf-8")
     commit()
     capsys.readouterr()
     with pytest.raises(SystemExit) as done:
@@ -222,10 +246,11 @@ def test_the_answers_correct_the_table_and_the_gate_is_judged_once(world, monkey
     result = json.loads((table / "outliers/result.json").read_text("utf-8"))
     wrong = 1 + ("31" in ids)
     assert result["passed"] and result["shares"]["all"] == {"wrong": wrong, "read": 400, "share": round(wrong / 400, 6)} and result["read_one_by_one"] == 38
+    assert result["sampled_for_G2_and_no_outlier"] == {"read": 0, "wrong": 0} and result["counts"]["spot_checks"] == {"vendor": 10, "growth": 10}
     assert result["corrected_by_reason_to_look"] == {"later report only": wrong} and result["towards_the_later_report"]["nearer"] + result["towards_the_later_report"]["farther"] == wrong
     corrections = pd.read_parquet(table / "outliers/corrections.parquet")
     assert corrections.loc[corrections["document_id"].eq("5"), ["item", "old", "new"]].to_numpy().tolist() == [["lower", "500000000.0", "50000.0"], ["upper", "500000000.0", "50000.0"]]
-    assert corrections["quote"].str.startswith("预计").all() and corrections["answers_sha256"].str.count(";").eq(2).all()
+    assert corrections["quote"].tolist() == [""] * 2 + ["预计31万元"] * (len(corrections) - 2) and corrections["answers_sha256"].str.count(";").eq(2).all()
     new = notice_corrections.corrected(pd.read_parquet(table / "earnings_notices.parquet"), corrections).set_index("document_id")
     assert new.at["5", "middle"] == 5e4 and new.at["6", "middle"] == 6e4
     with pytest.raises(SystemExit, match="counted once"):
@@ -258,15 +283,36 @@ def test_a_failed_spot_check_has_the_rest_of_its_kind_read(world, capsys):
     assert done.value.code == 4 and not result["checks"]["wrong_at_most_0.5%"] and result["read_one_by_one"] == 48 and result["spot_checks_wrong"]["vendor"] >= 2
 
 
+def test_a_failed_spot_check_that_was_the_whole_kind_needs_no_second_list(world, monkeypatch):
+    folder, table, run, answers, commit = world
+    monkeypatch.setattr(outliers, "SPOT", 20)
+    run("list")
+    ids = ids_of(folder / "v1_second/sample.jsonl")
+    for reader in "abc":
+        answers(reader, ids, {"33": "9万元", "34": "9万元"})
+    commit()
+    with pytest.raises(SystemExit) as done:
+        run("settle", "--answers", *named(folder, "a b c"), "--sample-answers", *named(folder, "g2_a g2_b g2_c"))
+    result = json.loads((table / "outliers/result.json").read_text("utf-8"))
+    assert done.value.code == 4 and result["spot_checks_wrong"] == {"vendor": 3, "growth": 0} and result["shares"]["all"]["wrong"] == 4
+
+
+@pytest.mark.parametrize("parts, dim", [
+    ([part("1万元", "1万元")], False), ([part("7万元", DIM)], True), ([part("1万元", "1万元", end=DIM)], True), ([], True), ([part(kind="neither", end="")], False),
+    ([part("1万元", "1万元", end="2019-09-30")], False), ([part("1万元", "1万元", end="2019-09-30"), part("1万元", "1万元", end="2019-06-30")], True), ([part("1万元")], False)])
+def test_a_notice_counts_as_unread_whatever_else_is_wrong_with_it(parts, dim):
+    assert outliers.unread(pd.Series(notice(1), dtype=object), settled(*parts)) is dim
+
+
 def test_every_limit_of_the_gate_can_fail():
     table = frame([notice(n, symbol="000001.SZ" if n % 2 else "000002.SZ", day="2017-01-20" if n <= 600 else "2020-01-20") for n in range(1, 1001)])
 
-    def judged(wrong: list[int], why="lower", **more) -> dict:
-        looked = table.assign(fault=[why if int(aid) in wrong else None for aid in table["document_id"]], here=True, far_from_vendor=True, far_from_report=False)
+    def judged(wrong: list[int], **more) -> dict:
+        looked = table.assign(fault=["lower" if int(aid) in wrong else None for aid in table["document_id"]], here=True, unread=False, far_from_vendor=True, far_from_report=False)
         return outliers.verdict(table, looked.assign(**more), {"000002.SZ"})
 
     assert judged([1, 2, 3])["passed"] and judged([1, 2, 3, 700, 801])["passed"]
     assert judged([1, 2, 3, 4])["checks"]["wrong_at_most_0.5%"] is False and judged([1, 2, 700, 701, 702])["checks"]["wrong_at_most_0.5%"] is False
     assert judged(list(range(1, 14, 2)))["checks"]["delisted_and_listed_within_1_point"] is False
-    assert judged(list(range(1, 22)), "upper: the notice cannot be read with certainty")["checks"]["unread_at_most_2%"] is False
-    assert judged(list(range(1, 22)), "upper: the notice cannot be read with certainty", here=False)["unread"] == 0
+    assert judged(list(range(1, 21)), unread=True)["checks"]["unread_at_most_2%"] is True and judged(list(range(1, 22)), unread=True)["checks"]["unread_at_most_2%"] is False
+    assert judged(list(range(1, 22)), unread=True, here=False)["unread"] == 0

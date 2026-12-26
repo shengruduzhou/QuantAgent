@@ -20,12 +20,15 @@ import random
 import numpy as np
 import pandas as pd
 
+from quantagent.data.ashare import notice_corrections
 from quantagent.data.ashare.earnings_events import READ
 from quantagent.data.ashare.notice_corrections import corrected, told
 from quantagent.data.manifest import hash_file
 from scripts import u0_notice_reading as reading
 from scripts.u0_fundamentals_build import load_master, save, stored_notices
 
+#: what decides about a figure; its sha256 stands in the text with those of the lists
+PROGRAMS = tuple(Path(module) for module in (__file__, reading.__file__, notice_corrections.__file__))
 SPOT, SPOT_SEED, SPOT_WRONG = 100, 20261227, 1
 #: of the rows with a figure at most so many may be wrong, in the whole table and on either side of the day the reader was frozen
 WRONG_SHARE, FROZEN_ON = 0.005, pd.Timestamp("2018-10-01")
@@ -71,8 +74,8 @@ def given_out(args, name: str) -> tuple[Path, Path]:
     return args.table.with_name(f"{args.table.name}_{name}") / "sample.jsonl", args.table / f"outliers/{name}_key.parquet"
 
 
-def hand_out(args, name: str, rows: pd.DataFrame) -> None:
-    """Writes the notices in random order for the readers, and beside the table which they are."""
+def hand_out(args, name: str, rows: pd.DataFrame, **extra) -> None:
+    """Writes the notices in random order for the readers, and beside the table which they are; prints what the text has to name."""
     readers, key = given_out(args, name)
     if readers.parent.exists() or key.exists():
         raise SystemExit(f"{readers.parent} or {key} exists: a list is made once")
@@ -87,13 +90,16 @@ def hand_out(args, name: str, rows: pd.DataFrame) -> None:
             file.write(json.dumps({"number": number, "document_id": row.document_id, "document_url": row.document_url, "symbol": row.symbol,
                                    "ann_date": f"{row.ann_date:%Y-%m-%d}", "title": row.title, "text": texts[row.document_id][2]}, ensure_ascii=False) + "\n")
     save(rows, key, vendor="cninfo+eastmoney", pit_violations=None, warnings=("not_for_the_readers", "holds_later_values_never_a_feature"),
-         extra={"readers_file_sha256": hash_file(readers), "seed": SPOT_SEED})
-    print(f"{len(rows)} notices to read; sha256 of the readers' file {hash_file(readers)}")
+         extra={"readers_file_sha256": hash_file(readers), "seed": SPOT_SEED, **extra})
+    print(f"{len(rows)} notices to read; for the text:", json.dumps({path.name: hash_file(path) for path in (readers, key, *PROGRAMS)}, indent=1), sep="\n")
 
 
-def committed() -> None:
-    if reading.uncommitted(reading.TEXT, Path(__file__), Path(reading.__file__)):
+def committed(*named: Path) -> None:
+    """The rules and the programs are committed, and the text holds the sha256 of every ``named`` file."""
+    if reading.uncommitted(reading.TEXT, *PROGRAMS):
         raise SystemExit("the rules or the programs are not committed")
+    if missing := [path.name for path in named if hash_file(path) not in reading.TEXT.read_text("utf-8")]:
+        raise SystemExit(f"the text does not hold the sha256 of {missing}")
 
 
 def cmd_list(args) -> None:
@@ -108,9 +114,10 @@ def cmd_list(args) -> None:
     fresh, draw = rows[~sampled], random.Random(SPOT_SEED)
     spot = {name: draw.sample(sorted(its["document_id"]), min(SPOT, len(its))) for name in CONFIRMED for its in [fresh[fresh["confirmed_by"].eq(name)]]}
     drawn = fresh["document_id"].isin([aid for ids in spot.values() for aid in ids])
-    print(json.dumps({"outliers": len(rows), "read_for_gate_G2": int(sampled.sum()), "confirmed": {name: int(fresh["confirmed_by"].eq(name).sum()) for name in CONFIRMED},
-                      "spot_checks": {name: len(ids) for name, ids in spot.items()}, "by_nothing": int(fresh["confirmed_by"].eq("").sum())}))
-    hand_out(args, "second", fresh[fresh["confirmed_by"].eq("") | drawn])
+    counts = {"outliers": len(rows), "read_for_gate_G2": int(sampled.sum()), "confirmed": {name: int(fresh["confirmed_by"].eq(name).sum()) for name in CONFIRMED},
+              "spot_checks": {name: len(ids) for name, ids in spot.items()}, "by_nothing": int(fresh["confirmed_by"].eq("").sum())}
+    print(json.dumps(counts))
+    hand_out(args, "second", fresh[fresh["confirmed_by"].eq("") | drawn], counts=counts)
 
 
 def cmd_rest(args) -> None:
@@ -124,13 +131,29 @@ def cmd_rest(args) -> None:
     hand_out(args, "more", rows[rows["confirmed_by"].isin(failed) & ~rows["document_id"].isin(done)])
 
 
+def meant(row: pd.Series, parts: dict[tuple[str, str], dict]) -> tuple[str, str]:
+    """Which part of a notice its row holds: the program's own, else the only result there is of that kind, or at all.
+
+    ``("other", "")``: the notice announces no result. ``(kind, "")``: nobody can say.
+    """
+    if (own := reading.named(row)) in parts:
+        return own
+    results = [key for key in parts if key[0] != "neither" and key[1] != reading.UNCLEAR]
+    results = [key for key in results if key[0] == own[0]] or results
+    if len(results) == 1:
+        return results[0]
+    return ("other" if parts and all(kind == "neither" for kind, _ in parts) else row["kind"]), ""
+
+
+def unread(row: pd.Series, parts: dict[tuple[str, str], dict]) -> bool:
+    """Whether nobody can say what the row should hold, whatever else is wrong with it."""
+    part = parts.get(meant(row, parts))
+    return meant(row, parts)[0] != "other" if part is None else reading.UNCLEAR in reading.bounds(part, row["prior_profit"])
+
+
 def said(row: pd.Series, parts: dict[tuple[str, str], dict], reported: pd.DataFrame) -> dict[str, object]:
     """The five columns of a notice as its readers settled them; a cell nobody can read, or one of several parts, is missing."""
-    kind, period = reading.named(row)
-    if (kind, period) not in parts:
-        results = [key for key in parts if key[0] != "neither" and key[1] != reading.UNCLEAR]
-        results = [key for key in results if key[0] == kind] or results
-        kind, period = results[0] if len(results) == 1 else ("other" if parts and all(its == "neither" for its, _ in parts) else row["kind"], "")
+    kind, period = meant(row, parts)
     part, end = parts.get((kind, period)), pd.Timestamp(period) if period else pd.NaT
     if part is None:
         return {"kind": kind, "report_period": end, "lower": np.nan, "upper": np.nan, "prior_profit": np.nan}
@@ -151,21 +174,21 @@ def quotes(paths: list[Path]) -> dict[int, str]:
     words: dict[int, str] = {}
     for path in paths:
         for row in json.loads(path.read_text("utf-8")):
-            words.setdefault(row["number"], " / ".join(part.get("quote", "") for part in row["parts"])[:600])
+            words.setdefault(row["number"], " / ".join(part.get("quote") or "" for part in row["parts"])[:600])
     return words
 
 
-def judged(rows: pd.DataFrame, paths: list[Path], reported: pd.DataFrame) -> tuple[pd.DataFrame, list[dict], dict]:
-    """The rows of one list with what is wrong in each, the corrections, and how often the readers were apart."""
-    settled, agreement = reading.settled_answers(paths, len(rows))
-    words, faults, changes = quotes(paths), [], []
+def judged(rows: pd.DataFrame, settled: dict[int, dict], words: dict[int, str], reported: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    """The rows of one list with what is wrong in each, and the corrections."""
+    faults, dim, changes = [], [], []
     for number, (_, row) in enumerate(rows.iterrows(), 1):
         why = reading.fault(row, settled[number], reading.year_before(reported, row["symbol"], row["report_period"], row["ann_date"]))
         faults.append(why)
+        dim.append(why is not None and unread(row, settled[number]))
         if why:
             changes += [{"document_id": row["document_id"], "item": item, "old": told(row[item]), "new": told(new), "quote": words[number]}
                         for item, new in said(row, settled[number], reported).items() if told(row[item]) != told(new)]
-    return rows.assign(fault=faults), changes, agreement
+    return rows.assign(fault=faults, unread=dim), changes
 
 
 def share(wrong: int, of: int) -> float:
@@ -179,12 +202,12 @@ def verdict(table: pd.DataFrame, looked: pd.DataFrame, gone: set[str]) -> dict:
     groups = {"all": lambda f: f["symbol"].notna(), "before_2018_10": lambda f: f["ann_date"] < FROZEN_ON, "from_2018_10": lambda f: f["ann_date"] >= FROZEN_ON,
               "later_delisted": lambda f: f["symbol"].isin(gone), "listed": lambda f: ~f["symbol"].isin(gone)}
     shares = {name: {"wrong": int(of(wrong).sum()), "read": int(of(read).sum()), "share": share(int(of(wrong).sum()), int(of(read).sum()))} for name, of in groups.items()}
-    unread = int((wrong["here"] & wrong["fault"].str.contains("cannot be read|no two readers")).sum())
+    dim = int((wrong["here"] & wrong["unread"]).sum())
     checks = {"wrong_at_most_0.5%": all(shares[name]["share"] <= WRONG_SHARE for name in ("all", "before_2018_10", "from_2018_10")),
               "delisted_and_listed_within_1_point": abs(shares["later_delisted"]["share"] - shares["listed"]["share"]) <= GROUPS_APART,
-              "unread_at_most_2%": unread <= UNREAD_SHARE * read_here}
+              "unread_at_most_2%": dim <= UNREAD_SHARE * read_here}
     picked = np.select([wrong["far_from_vendor"] & wrong["far_from_report"], wrong["far_from_vendor"]], ["both", "vendor only"], "later report only")
-    return {"passed": all(checks.values()), "checks": checks, "shares": shares, "unread": unread, "read_one_by_one": read_here,
+    return {"passed": all(checks.values()), "checks": checks, "shares": shares, "unread": dim, "read_one_by_one": read_here,
             "corrected_by_year": {str(year): int(n) for year, n in wrong.groupby(wrong["ann_date"].dt.year).size().items()},
             "corrected_by_reason_to_look": {str(name): int(n) for name, n in pd.Series(picked).value_counts().items()}}
 
@@ -200,42 +223,41 @@ def towards(looked: pd.DataFrame, after: pd.DataFrame) -> dict[str, int]:
 
 
 def cmd_settle(args) -> None:
-    out = args.table / "outliers"
+    out, table_file, key_file = args.table / "outliers", args.table / "earnings_notices.parquet", args.table / "sample_key.parquet"
     if (out / "result.json").exists():
         raise SystemExit(f"{out / 'result.json'} exists: the outliers are counted once")
-    committed()
     lists = {"second": args.answers[:3], **({"more": args.answers[3:]} if len(args.answers) > 3 else {})}
-    given = {name: reading.named_answers(paths) for name, paths in {"sample": args.sample_answers, **lists}.items()}
+    committed(*PROGRAMS, *(path for name in lists for path in given_out(args, name)))
+    answers = {"sample": args.sample_answers, **lists}
+    given = {name: reading.named_answers(paths) for name, paths in answers.items()}
     if given["sample"] != json.loads((args.table / "reading/result.json").read_text("utf-8"))["answers_sha256"]:
         raise SystemExit("--sample-answers are not those gate G2 was judged by")
-    for name in lists:
-        readers, key = given_out(args, name)
-        ids = [row["document_id"] for row in reading.sample(readers)]
-        if (json.loads(key.with_suffix(".manifest.json").read_text("utf-8"))["extra"]["readers_file_sha256"] != hash_file(readers)
-                or pd.read_parquet(key, columns=["document_id"])["document_id"].tolist() != ids):
-            raise SystemExit(f"{readers} is not the list that was handed out")
-    reported = pd.read_parquet(args.reported)
-    looked, changes, agreement = [], [], {}
-    for name, paths in lists.items():
-        rows, found, agreement[name] = judged(pd.read_parquet(given_out(args, name)[1]), paths, reported)
-        looked.append(rows)
+    # every answer is read, and refused if it is out of form, before anything it is compared with is opened
+    ids = {name: [row["document_id"] for row in reading.sample(given_out(args, name)[0])] for name in lists}
+    settled = {name: reading.settled_answers(paths, len(ids[name]) if name in ids else reading.SIZE) for name, paths in answers.items()}
+    words = {name: quotes(paths) for name, paths in answers.items()}
+    keys = {name: pd.read_parquet(given_out(args, name)[1]) for name in lists}
+    if wrong := [name for name, key in keys.items() if key["document_id"].tolist() != ids[name]]:
+        raise SystemExit(f"the key is not that of the list handed out: {wrong}")
+    reported, looked, changes = pd.read_parquet(args.reported), {}, []
+    for name, rows in {**keys, "sample": pd.read_parquet(key_file).reset_index(drop=True)}.items():
+        looked[name], found = judged(rows, settled[name][0], words[name], reported)
         changes += [change | {"answers": name} for change in found]
-    spot = {name: int(looked[0].loc[looked[0]["confirmed_by"].eq(name), "fault"].notna().sum()) for name in CONFIRMED}
-    failed = [name for name, wrong in spot.items() if wrong > SPOT_WRONG]
-    (out / "spot_checks.json").write_text(json.dumps({"wrong": spot, "to_read": failed}), "utf-8")
-    if failed and len(lists) == 1:
+    counts = json.loads(given_out(args, "second")[1].with_suffix(".manifest.json").read_text("utf-8"))["extra"]["counts"]
+    spot = {name: int(looked["second"].loc[looked["second"]["confirmed_by"].eq(name), "fault"].notna().sum()) for name in CONFIRMED}
+    to_read = [name for name, wrong in spot.items() if wrong > SPOT_WRONG and counts["confirmed"][name] > counts["spot_checks"][name]]
+    if to_read and "more" not in lists:
+        (out / "spot_checks.json").write_text(json.dumps({"wrong": spot, "to_read": to_read}), "utf-8")
         print(json.dumps({"spot_checks_wrong": spot}))
-        print(f"the confirmed ones have to be read too: {', '.join(CONFIRMED[name] for name in failed)}; make their list with `rest`")
+        print(f"the confirmed ones have to be read too: {', '.join(CONFIRMED[name] for name in to_read)}; make their list with `rest`")
         raise SystemExit(5)
     # the verdict of gate G2 stands for the outliers that were in its sample; what it found wrong is corrected as well
-    sample, found, _ = judged(pd.read_parquet(args.table / "sample_key.parquet").reset_index(drop=True), args.sample_answers, reported)
-    changes += [change | {"answers": "sample"} for change in found]
-    far = pd.read_parquet(args.table / "outliers_to_check.parquet", columns=FAR)
-    looked = pd.concat([*(rows.assign(here=True) for rows in looked), sample.merge(far, on="document_id").assign(here=False)], ignore_index=True)
+    far, sample = pd.read_parquet(args.table / "outliers_to_check.parquet", columns=FAR), looked.pop("sample")
+    others = sample[~sample["document_id"].isin(far["document_id"]) & sample["quality_status"].isin(READ)]
+    looked = pd.concat([*(rows.assign(here=True) for rows in looked.values()), sample.merge(far, on="document_id").assign(here=False)], ignore_index=True)
     if looked["document_id"].duplicated().any():
         raise SystemExit("a notice was read for two lists")
-    table = pd.read_parquet(args.table / "earnings_notices.parquet")
-    master = load_master()
+    table, master = pd.read_parquet(table_file), load_master()
     result = verdict(table, looked, set(master.loc[master["delisting_date"].notna(), "symbol"]))
     corrections = pd.DataFrame(changes, columns=["document_id", "item", "old", "new", "quote", "answers"])
     corrections["answers_sha256"] = corrections["answers"].map({name: ";".join(shas.values()) for name, shas in given.items()})
@@ -243,9 +265,10 @@ def cmd_settle(args) -> None:
     after = corrected(table, corrections)
     result |= {"corrected_notices": int(corrections["document_id"].nunique()), "corrected_cells": len(corrections), "towards_the_later_report": towards(looked, after),
                "first_or_revision_changed": int((after[["is_first", "is_revision"]].to_numpy() != table[["is_first", "is_revision"]].to_numpy()).any(axis=1).sum()),
-               "spot_checks_wrong": spot, "readers": agreement, "answers_sha256": given, "program_sha256": hash_file(Path(__file__))}
+               "sampled_for_G2_and_no_outlier": {"read": len(others), "wrong": int(others["fault"].notna().sum())}, "counts": counts,
+               "spot_checks_wrong": spot, "readers": {name: agreement for name, (_, agreement) in settled.items()}, "answers_sha256": given}
     save(corrections, out / "corrections.parquet", vendor="cninfo", pit_violations=None, warnings=("which_rows_were_read_again_depends_on_later_reports",),
-         extra={"table_sha256": hash_file(args.table / "earnings_notices.parquet"), "answers_sha256": given})
+         extra={"table_sha256": hash_file(table_file), "answers_sha256": given})
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), "utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=1))
     raise SystemExit(0 if result["passed"] else 4)

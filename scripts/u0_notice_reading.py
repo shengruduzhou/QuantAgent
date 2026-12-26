@@ -135,7 +135,7 @@ def parts_of(row: dict) -> dict[tuple[str, str], dict]:
     if not row["parts"]:
         raise SystemExit(f"notice {row['number']}: no part; a notice without a result has one part of the kind neither")
     for part in row["parts"]:
-        dated = part["kind"] == "neither" or part["period_end"] == UNCLEAR or re.fullmatch(r"\d{4}-\d\d-\d\d", part["period_end"])
+        dated = part["kind"] == "neither" or part["period_end"] == UNCLEAR or (re.fullmatch(r"\d{4}-\d\d-\d\d", part["period_end"]) and pd.notna(pd.to_datetime(part["period_end"], errors="coerce")))
         if part["kind"] not in KINDS or part["change_of"] not in ("profit", "loss", "none") or not dated:
             raise SystemExit(f"notice {row['number']}: {part['kind']!r}, {part['period_end']!r}, {part['change_of']!r}")
         key = (part["kind"], "" if part["kind"] == "neither" else part["period_end"])

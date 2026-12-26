@@ -14,7 +14,8 @@ from quantagent.data.ashare.earnings_events import READ, _place
 
 ITEMS = ("kind", "report_period", "lower", "upper", "prior_profit")
 PLACE = ["notice_number", "earlier_unclear", "is_revision", "is_first"]
-#: the table begins in 2012 and was placed with the notices before it, which it does not hold: 105 rows up to 2012-07 follow one
+#: the table begins in 2012 and was placed with the notices before it, which it does not hold: 105 rows up to 2012-07 follow
+#: one. Earlier than this no notice becomes a first one by a correction.
 PLACED_FROM = pd.Timestamp("2013-01-01")
 
 
@@ -55,12 +56,12 @@ def corrected(table: pd.DataFrame, corrections: pd.DataFrame) -> pd.DataFrame:
     status = out.loc[changed, "quality_status"].where((have == 0) & ~was_read[changed], have.map({0: "UNREADABLE", 1: "ONE_SIDED", 2: "OK"}))
     status = status.mask(out.loc[changed, "report_period"].isna() & status.isin(READ), "NO_PERIOD")
     out.loc[changed, "quality_status"] = status.mask(out.loc[changed, "kind"].eq("other"), "NOT_A_RESULT")
-    moved = rows[given["item"].isin(("kind", "report_period"))]
-    if len(moved):
-        if (out.loc[moved, "ann_date"] < PLACED_FROM).any():
-            raise ValueError(f"whether a notice before {PLACED_FROM:%Y-%m-%d} is the first on another period cannot be told from this table")
+    moved = out.index.isin(rows[given["item"].isin(("kind", "report_period"))])
+    if moved.any():
         before, after = (_place(frame.copy())[PLACE] for frame in (table.reset_index(drop=True), out))
         other = (before.fillna(-1).astype(int) != after.fillna(-1).astype(int)).any(axis=1)
         out["notice_number"] = out["notice_number"].astype("Int64")
         out.loc[other, PLACE] = after[other]
+        early = out["ann_date"] < PLACED_FROM
+        out.loc[early, "is_first"] &= table["is_first"].to_numpy()[early] & ~moved[early]
     return out
