@@ -55,7 +55,7 @@ def global_search(request: Request, q: str = Query(min_length=2, max_length=120)
 
     groups = [
         ("stock", "股票", [
-            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "detail": "A 股" if item["status"] == "listed" else "已退市",
+            {"id": item["symbol"], "label": f"{item['name']} {item['symbol']}", "detail": "A 股" if item["status"] == "listed" else "已退市", "delisted": item["status"] != "listed",
              "path": f"/stock-replay?{urlencode({'symbol': item['symbol']})}"}
             for item in svc.securities.search(q, limit)
         ]),
@@ -840,7 +840,7 @@ def paper_policy(request: Request) -> dict:
 
 def refusal(exc: SubmissionRejected) -> str:
     """The machine reason first, then what a person needs to know, in words where there are some."""
-    return f"{exc.reason}: {REASONS.get(exc.reason, exc)}"
+    return f"{exc.reason}: {exc.text}"
 
 
 @router.post("/paper/orders")

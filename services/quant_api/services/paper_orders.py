@@ -96,7 +96,7 @@ from quantagent.safety.operating_mode import (
 )
 
 from services.quant_api.services.paper_market import CLOSE, CalendarUnreadable, PaperMarket
-from services.quant_api.services.paper_reasons import REASONS, reason_of
+from services.quant_api.services.paper_reasons import REASONS, reason, reason_of
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +148,11 @@ def _age_seconds(timestamp: str | None) -> float:
 class SubmissionRejected(ValueError):
     """The request cannot be accepted. Carries a machine-readable reason."""
 
-    def __init__(self, reason: str, message: str) -> None:
+    def __init__(self, reason: str, message: str, text: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        #: In words, where the words of the reason need values.
+        self.text = text or REASONS.get(reason, message)
 
 
 class MarketDataRefused(SubmissionRejected, VenueRefusal):
@@ -697,22 +699,65 @@ class PaperOrderService:
             raise SubmissionRejected("calendar_unreadable", str(exc)) from exc
         if request.trade_date not in ("", session):
             raise SubmissionRejected("session_mismatch", f"the next session is {session}, not {request.trade_date}")
-        if refused := self._never_possible(request):
-            raise SubmissionRejected(*refused)
+        if refused := self._never_possible(request, session):
+            raise SubmissionRejected(refused["code"], f"{request.symbol}: {refused['text']}", refused["text"])
         return replace(request, trade_date=session)
 
-    def _never_possible(self, request: PaperOrderRequest) -> tuple[str, str] | None:
+    def _never_possible(self, request: PaperOrderRequest, session: str) -> dict[str, str] | None:
         """A refusal that no price can change."""
-        if self.market.delisted(request.symbol, self.market.next_session()):
-            return "delisted", f"{request.symbol} has left the exchange"
+        if self.market.delisted(request.symbol, session):
+            return reason("delisted")
         if request.symbol not in self.market.stocks() and not self._held().get(request.symbol):
-            return "not_in_panel", f"the local panel has no prices of {request.symbol}"
+            kind = self.market.why_not_followed(request.symbol)
+            return reason("not_ordered_yet", kind) | {"code": "not_in_panel"} if kind else reason("not_in_panel")
         sell = request.normalised_side == "SELL"
-        if not sell and (why := self.market.not_to_buy(request.symbol, self.market.next_session())):
-            return why, f"{request.symbol} cannot be bought: {REASONS[why]}"
+        if sell and request.quantity > self._most_to_sell(request.symbol, session):
+            position = self.broker.portfolio.position(request.symbol)
+            return reason("more_than_held", f"{position.total:,.0f}", f"{position.sellable:,.0f}")
+        if not sell and (why := self.market.not_to_buy(request.symbol, session)):
+            return reason(why)
         lots = self.manager._exchange_quantity_rejection(WireOrder(
             "preview", request.symbol, OrderSide.SELL if sell else OrderSide.BUY, int(request.quantity), OrderType.LIMIT))
-        return ("invalid_lot", lots) if lots else None
+        return reason("invalid_lot") if lots else None
+
+    def _most_to_sell(self, symbol: str, session: str) -> float:
+        """What could be there to sell on that session: the shares held, every purchase that waits for an earlier one,
+        and the new shares announced for the days until then."""
+        bought: dict[str, float] = {}
+        for key, day in self._waiting().items():
+            asked = self.claims.get(key).payload["request"]
+            if day < session and asked["symbol"] == symbol and str(asked["side"]).upper() == "BUY":
+                bought[day] = bought.get(day, 0.0) + asked["quantity"]
+        shares, after = self._held().get(symbol, 0.0), self.closed or min(bought, default=session)
+        for day in self.market.sessions():
+            if after <= day <= session:
+                if shares and day != self.closed and (terms := self.market.announced(symbol, day)[0]):
+                    shares = math.floor(shares * (1 + terms[1]) + 1e-9)
+                shares += bought.get(day, 0.0)
+        return shares
+
+    def _judge(self, request: PaperOrderRequest, session: str) -> tuple[bool, list[dict[str, str]], Any, Any]:
+        """Whether an order can be entered, what would refuse it as things stand, and the last bar with the fill it would
+        give. Other waiting orders do not count."""
+        if never := self._never_possible(request, session):
+            return False, [never], None, None
+        try:
+            bar = self.market.as_if(request.symbol, session)
+        except InvalidMarketSnapshot:  # the last bar cannot price anything
+            return True, [reason_of(MARKET_DATA_INVALID)], None, None
+        if bar is None:
+            return True, [], None, None
+        side, quantity, limit = request.normalised_side, float(request.quantity), request.limit_price
+        fill = self.broker.quote(po.Order(request.symbol, side, quantity, po.MARKETABLE_LIMIT, bar.last_price, board=bar.board), bar)
+        order = po.Order(request.symbol, side, quantity, po.LIMIT if limit else po.MARKETABLE_LIMIT,
+                         limit or (fill.price if fill else bar.last_price), board=bar.board)
+        order.is_full_liquidation = side == po.SELL and quantity == self._held().get(request.symbol)
+        self._classify([request.symbol, *self._held()], session)
+        refused = self.broker.would_refuse(order, bar)
+        if (not refused and fill and side == po.BUY and self.broker.portfolio.cash + fill.cash_delta < 0  # the limits do not count the costs
+                and fill.price <= (limit or math.inf)):
+            refused = "cash_available"
+        return True, [reason_of(refused)] if refused else [], bar, fill
 
     def preview(self, symbol: str, side: str, quantity: int, limit_price: float | None = None) -> dict[str, Any]:
         """What an order would cost at the last close, for which session it is, and what would refuse it. Writes nothing."""
@@ -724,37 +769,22 @@ class PaperOrderService:
                 session = self.market.next_session()
             except CalendarUnreadable as exc:
                 raise SubmissionRejected("calendar_unreadable", str(exc)) from exc
-            never = self._never_possible(request)
-            try:
-                bar, broken = self.market.as_if(symbol, session), False
-            except InvalidMarketSnapshot:  # the last bar cannot price anything
-                bar, broken = None, True
+            sendable, refusals, bar, fill = self._judge(request, session)
             answer: dict[str, Any] = {
                 "symbol": symbol, "name": self.market.name(symbol), "side": request.normalised_side, "quantity": int(quantity),
-                "limitPrice": limit_price, "session": session, "sendable": never is None,
-                "refusals": [reason_of(never[0])] if never else [reason_of(MARKET_DATA_INVALID)] if broken else [],
-                "last": None, "announced": None, "estimate": None, "industry": None}
-            if bar is None or (never and never[0] == "not_in_panel"):
+                "limitPrice": limit_price, "session": session, "sendable": sendable, "refusals": refusals,
+                "last": None, "announced": None, "estimate": None, "industry": None,
+                "held": self.broker.portfolio.position(symbol).total, "sellable": self.broker.portfolio.position(symbol).sellable}
+            if bar is None:
                 return answer
             last, day = self.market.close_before(symbol, session)
-            answer["last"] = {"close": last, "date": day}
+            answer |= {"last": {"close": last, "date": day}, "industry": self.broker.industry_map.get(symbol)}
             # Not counted in the estimate: in a restructuring the new shares go to others and the price hardly moves.
             if announced := self.market.announced(symbol, session)[0]:
                 answer["announced"] = {"cash": announced[0], "newShares": announced[1]}
-            order = po.Order(symbol, request.normalised_side, float(quantity), po.MARKETABLE_LIMIT, bar.last_price, board=bar.board)
-            if (fill := self.broker.quote(order, bar)) is not None:
+            if fill is not None:
                 answer["estimate"] = self._economics(fill) | {
                     "quantity": int(fill.quantity), "cashAfter": self.broker.portfolio.cash + fill.cash_delta}
-            order = po.Order(symbol, request.normalised_side, float(quantity), po.LIMIT if limit_price else po.MARKETABLE_LIMIT,
-                             limit_price or (fill.price if fill else bar.last_price), board=bar.board)
-            order.is_full_liquidation = order.side == po.SELL and quantity == self._held().get(symbol)
-            self._classify([symbol, *self._held()], session)
-            answer["industry"] = self.broker.industry_map.get(symbol)
-            if not never and (refused := self.broker.would_refuse(order, bar)):
-                answer["refusals"] = [reason_of(refused)]
-            elif (fill and order.side == po.BUY and answer["estimate"]["cashAfter"] < 0  # the limits do not count the costs
-                  and fill.price <= (limit_price or math.inf)):
-                answer["refusals"] = [reason_of("cash_available")]
             return answer
 
     @staticmethod
@@ -1221,14 +1251,16 @@ class PaperOrderService:
         state = {QUEUED: "waiting", EXECUTED: "refused"}.get(record.payload.get("state"), record.payload.get("state"))
         if state == "refused" and (filled or record.payload.get("venueStatus") == "CANCELLED"):
             state = "filled" if filled >= request.quantity else "partly_filled" if filled else "not_filled"
+        waits = state == "waiting" and self.market is not None
         return {
             "idempotencyKey": request.idempotency_key, "runId": request.run_id, "enteredAt": record.claimed_at,
             "symbol": request.symbol, "name": self.market.name(request.symbol) if self.market else None,
             "side": request.normalised_side, "quantity": request.quantity, "limitPrice": request.limit_price,
             "session": request.trade_date, "state": state, "filledQuantity": filled,
             "why": None if state == "filled" else reason_of(record.payload.get("reason")),
-            "cancellable": state == "waiting" and self.market is not None
-            and not self.market.closing_auction_begun(request.trade_date),
+            "cancellable": waits and not self.market.closing_auction_begun(request.trade_date),
+            "sessionOver": waits and self.market.over(request.trade_date),
+            "expected": self._judge(request, request.trade_date)[1] if waits else [],
             "fill": {
                 "price": record.payload.get("averagePrice"),
                 "notional": sum(fill["notional"] for fill in mine), "cash": sum(fill["cash"] for fill in mine),
@@ -1271,10 +1303,38 @@ class PaperOrderService:
             following, error = self.market.next_session(), None
         except CalendarUnreadable as exc:
             following, error = None, str(exc)
+        stocks, quiet = self.market.on_offer(following or self.closed or "")
         return {
             "nextSession": following, "calendarError": error, "panelSession": self.market.last_session(),
-            "closedSession": self.closed, "stocks": len(self.market.stocks()), "waiting": len(self._waiting()),
+            "closedSession": self.closed, "stocks": stocks, "stocksQuiet": quiet, "waiting": len(self._waiting()),
+            "evidence": self._evidence(), "costRates": self._cost_rates(following),
             "blocked": self.blocked, "delistingNoticesError": self.market.notices(), "workerError": self.worker_error}
+
+    def _evidence(self) -> dict[str, Any] | None:
+        """Whether the last session that has ended can be booked: its closing snapshot, and what the holdings' dividend
+        pages have to say. None while nothing is held."""
+        try:
+            sessions = self.market.sessions() if self._held() else []
+        except CalendarUnreadable:
+            return None
+        day = next((day for day in reversed(sessions) if self.market.over(day)), None)
+        if day is None:
+            return None
+        last, following = self.market.evidence(sessions)
+        booked = self.closed is not None and self.closed >= day
+        unread, known = [], booked
+        if not booked and self.closed == sessions[sessions.index(day) - 1]:  # further back, the days between come first
+            unread = self._unread_dividends(day)
+            known = all(self.market.credit(symbol, day, before=self.closed, previous_close=price) for symbol, price in self._closing.items())
+        return {"session": day, "booked": booked, "snapshot": self.market.captured(day), "exDatesKnown": known, "unread": unread,
+                "today": day == self.market.now().date().isoformat(), "lastSnapshot": last, "nextSnapshot": following}
+
+    def _cost_rates(self, session: str | None) -> dict[str, float]:
+        """What the venue charges, as shares of the value of a fill; the least commission in CNY."""
+        costs, slippage = self.broker.config.cost_model, self.broker.config.fill_simulator.slippage_bps
+        return {"slippage": slippage / 1e4, "commission": costs.commission_rate, "leastCommission": costs.min_commission,
+                "stampDuty": costs.stamp_rate(session or datetime.now(timezone.utc).date().isoformat()),
+                "transferFee": costs.transfer_fee_rate, "impact": costs.impact_alpha_bps / 1e4}
 
     def account(self, prices: Mapping[str, float] | None = None) -> dict[str, Any]:
         """Cash, positions, PnL and NAV, all replayed from the ledger.

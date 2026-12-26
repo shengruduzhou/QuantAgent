@@ -1,6 +1,6 @@
 import { describeReason, type PaperAccount, type PaperRiskState } from "../../api/paperAccount";
 import { beijingTime } from "../../utils/format";
-import { t } from "../../i18n";
+import { gap, t } from "../../i18n";
 
 export interface KillSwitchView {
   label: string;
@@ -50,6 +50,16 @@ export function accountBlockers(account: PaperAccount): Blocker[] {
   add(risk.industryLimit?.mode === "refuse_unmeasured", t("买入全部被拒：没有行业归属表，算不出一个行业占多少。"), t("检查 runtime/data/u0/pit/industry_sw/ 里的表，重建的命令写在 scripts/u0_industry_sw.py 开头；设了 QUANTAGENT_PAPER_SECTOR_MAP 就检查它指的文件。"));
   add(!account.writable, t("账本只读：另一个进程持有写锁。"), t("确认是哪个进程在写，不要同时开两个。"));
   return found;
+}
+
+/** While something is held: up to which day the closing snapshots go and what has to be done next. */
+export function evidenceLine({ progress: { evidence, closedSession } }: PaperAccount): string | null {
+  if (!evidence) return null;
+  const { session, booked, snapshot, unread, today, lastSnapshot, nextSnapshot } = evidence;
+  const so = lastSnapshot ? t("收盘快照采到 {0}。", lastSnapshot) : t("还没有收盘快照。");
+  if (!booked && !snapshot && !today) return so + gap + t("{0} 的错过了，纸面账户停在 {1}。", session, closedSession);
+  if (!booked && unread.length) return so + gap + t("还要读 {0} 只持仓的分红页面，纸面账户才能过 {1}。", unread.length, session);
+  return nextSnapshot ? so + gap + t("持有股票时每个交易日都要采：下一次是 {0} 收盘后、北京时间 24 点（日本时间次日 1 点）之前。", nextSnapshot) : so;
 }
 
 /** The producer's machine reason in words, or verbatim when it is a new one. */

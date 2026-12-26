@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
 from threading import RLock
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -53,13 +53,15 @@ class CalendarUnreadable(RuntimeError):
 
 class PaperMarket:
     def __init__(self, runtime_root: Path, *, names: Callable[[str], str | None] = lambda symbol: None,
+                 listings: Callable[[], Mapping[str, Mapping[str, str | None]]] = dict,
                  now: Callable[[], datetime] | None = None) -> None:
-        self.root, self.name = runtime_root, names
+        self.root, self.name, self._listings = runtime_root, names, listings
         self._now = now or (lambda: datetime.now(BEIJING))
         self._lock = RLock()
         self._version: tuple[int, int] | None = None
         self._last: str | None = None
         self._stocks: frozenset[str] | None = None
+        self._traded: frozenset[str] = frozenset()
         self._bars: dict[str, pd.DataFrame] = {}
         self._frames: dict[Path, tuple[int, pd.DataFrame]] = {}
         self._left: tuple[tuple[int, ...], dict[str, str], pd.DataFrame, str | None] | None = None
@@ -85,6 +87,9 @@ class PaperMarket:
 
     def closing_auction_begun(self, session: str) -> bool:
         return self.now() >= datetime.combine(date.fromisoformat(session), CLOSING_AUCTION, BEIJING)
+
+    def over(self, session: str) -> bool:
+        return self.now() >= datetime.combine(date.fromisoformat(session), time.fromisoformat(CLOSE), BEIJING)
 
     # -- bars ---------------------------------------------------------------
     def _refresh(self) -> Path | None:
@@ -113,8 +118,23 @@ class PaperMarket:
             path = self._refresh()
             if path and self._stocks is None:
                 since = pd.Timestamp(self._last) - pd.Timedelta(days=LISTED_DAYS)
-                self._stocks = frozenset(pq.read_table(path, columns=["symbol"], filters=[("trade_date", ">=", since)])["symbol"].unique().to_pylist())
+                rows = pq.read_table(path, columns=["symbol", "trade_date", "close"], filters=[("trade_date", ">=", since)]).to_pandas()
+                self._stocks = frozenset(rows["symbol"])
+                self._traded = frozenset(rows.loc[(rows["trade_date"] == pd.Timestamp(self._last)) & (rows["close"] > 0), "symbol"])
             return self._stocks or frozenset()
+
+    def on_offer(self, session: str) -> tuple[int, int]:
+        """How many stocks an order can be entered for, and how many of them did not trade on the panel's last session."""
+        gone = {symbol for symbol in self.stocks() & self._leavers()[0].keys() if self.delisted(symbol, session)}
+        return len(self.stocks() - gone), len(self.stocks() - gone - self._traded)
+
+    def why_not_followed(self, symbol: str) -> str | None:
+        """The board, or the day of listing, that keeps a stock out of the panel; None where neither does."""
+        if board := {"STAR": "科创板（688…）的股票", "BSE": "北交所（920…）的股票"}.get(exchange_board_for_symbol(symbol)):
+            return board
+        known = self._listings()
+        newest = max((known[each]["listed"] or "" for each in self.stocks() & known.keys()), default="")
+        return f"{newest} 以后上市的股票" if newest and (known.get(symbol, {}).get("listed") or "") > newest else None
 
     def bars(self, symbol: str) -> pd.DataFrame:
         with self._lock:
@@ -283,6 +303,16 @@ class PaperMarket:
             return False
         rows = self._captured(session)
         return self.delisted(symbol, session) is not None or (rows is not None and not rows["symbol"].eq(symbol).any())
+
+    def evidence(self, sessions: list[str]) -> tuple[str | None, str | None]:
+        """The last session with a closing snapshot, and the first that still can and has to get one: it is taken on its day."""
+        folders = sorted((path.name for path in (self.root / SNAPSHOTS).glob("*-*-*")), reverse=True)
+        last = next((day for day in folders if self._captured(day) is not None), None)
+        today = self.now().date().isoformat()
+        return last, next((day for day in sessions if day >= today and day > (last or "")), None)
+
+    def captured(self, session: str) -> bool:
+        return self._captured(session) is not None
 
     def _captured(self, session: str) -> pd.DataFrame | None:
         folder = self.root / SNAPSHOTS / session

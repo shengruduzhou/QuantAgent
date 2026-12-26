@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from "./client";
+import { ApiError, apiGet, apiPost } from "./client";
 import type { ApiResponse } from "./types";
 import { t } from "../i18n";
 
@@ -112,6 +112,7 @@ export interface PaperHolding {
   priceDate: string | null;
   value: number | null;
   profit: number | null;
+  /** Share of the net value. */
   weight: number | null;
   /** The day its trading ended, from the exchanges' dated list. */
   delisted: string | null;
@@ -134,6 +135,24 @@ export interface PaperCorporateAction {
   close: number | null;
 }
 
+/** What the last session that has ended still needs before it can be booked. */
+export interface PaperEvidence {
+  session: string;
+  booked: boolean;
+  snapshot: boolean;
+  /** Whether every holding went ex on that session, and with what. */
+  exDatesKnown: boolean;
+  /** Holdings that went ex and whose dividend page nobody has read since. */
+  unread: string[];
+  /** The session was today: its snapshot can still be taken. */
+  today: boolean;
+  lastSnapshot: string | null;
+  nextSnapshot: string | null;
+}
+
+/** Shares of the value of a fill; the least commission in CNY. */
+export interface PaperCostRates { slippage: number; commission: number; leastCommission: number; stampDuty: number; transferFee: number; impact: number }
+
 /** How far the account has come through the sessions, and what stops it. */
 export interface PaperProgress {
   /** The session an order entered now is for. */
@@ -143,7 +162,12 @@ export interface PaperProgress {
   closedSession: string | null;
   /** How many stocks an order can be entered for. */
   stocks: number;
+  /** How many of them did not trade on the panel's last session. */
+  stocksQuiet: number;
   waiting: number;
+  /** Null while nothing is held. */
+  evidence: PaperEvidence | null;
+  costRates: PaperCostRates;
   /** Nothing says whether these holdings went ex on that session; of the ``unread`` ones only how remains to be read. */
   blocked: { session: string; symbols: string[]; unread: string[] } | null;
   /** Why nobody knows which stocks are in a delisting period. */
@@ -178,6 +202,8 @@ export interface PaperPreview {
   announced: { cash: number; newShares: number } | null;
   estimate: (PaperEconomics & { quantity: number; cashAfter: number }) | null;
   industry: string | null;
+  held: number;
+  sellable: number;
 }
 
 /** `GET /api/paper/submissions`: an order entered here and what became of it. */
@@ -195,6 +221,10 @@ export interface PaperSubmission {
   filledQuantity: number;
   why: PaperReason | null;
   cancellable: boolean;
+  /** It still waits, for the prices of a session that has ended. */
+  sessionOver: boolean;
+  /** What would refuse a waiting order at the last close, without the other waiting ones. */
+  expected: PaperReason[];
   fill: PaperEconomics | null;
 }
 
@@ -246,19 +276,24 @@ export function cancelPaperOrder({ idempotencyKey, runId }: PaperSubmission): Pr
  * verbatim rather than guessed at.
  */
 const REASON_TEXT: Array<[prefix: string, text: string]> = [
-  ["no_identity_record", t("没有账户身份文件，组合和初始资金只是进程配置")],
+  ["no_identity_record", t("没有账户身份文件，初始资金是启动服务时设定的")],
   ["identity_record_unreadable", t("账户身份文件读不出来或校验失败")],
   ["no_risk_engine_attached", t("风险引擎没有接入")],
-  ["no_equity_observation", t("风险引擎还没有观察到权益")],
+  ["no_equity_observation", t("风险引擎还没有读到净值")],
   ["nav_unavailable", t("净值不可得，无法计算")],
-  ["peak_equity_unavailable", t("没有历史最高权益，无法计算回撤")],
+  ["peak_equity_unavailable", t("没有历史最高净值，无法计算回撤")],
   ["no_session_observed_by_this_process", t("服务启动后还没有经过交易日")],
   ["no_session_start_valuation", t("没有当日开盘估值")],
-  ["no_portfolio_check_run_in_this_process", t("服务启动后还没有检查过组合")],
+  ["no_portfolio_check_run_in_this_process", t("服务重启后还没有做过整体检查；每笔新委托仍会检查")],
   ["no_active_kill_switch", t("熔断没有触发")],
   ["unpriceable_positions", t("持仓缺少行情，净值算不出来")],
   ["no industry map", t("没有行业归属表，买入全部被拒")],
 ];
+
+/** Whether a request was answered at all: without an answer nobody here knows what it did. */
+export const unanswered = (error: Error): boolean => !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
+/** "invalid_lot: 股数不合规" without the code of the reason. */
+export const inWords = (error: Error): string => error.message.replace(/^[a-z_]+: /, "");
 
 export function describeReason(reason: string | null | undefined): string | null {
   if (!reason) return null;

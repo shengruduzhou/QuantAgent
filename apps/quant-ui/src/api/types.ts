@@ -366,6 +366,8 @@ export interface SearchEntity {
   label: string;
   detail: string;
   path: string;
+  /** Stocks only. */
+  delisted?: boolean;
   /** Models and backtests only. */
   standing?: ResultStanding;
 }

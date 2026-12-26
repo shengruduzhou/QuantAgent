@@ -195,7 +195,6 @@ def test_an_order_waits_for_its_session_and_fills_at_that_days_close(world, serv
     (order("k", quantity=10_100), {}, "refused", "single_name_weight"),
     (order("k", quantity=30_000), {}, "refused", "order_notional,single_name_weight,industry_weight"),
     (order("k", symbol=NEW), {}, "refused", "industry_unmeasured"),
-    (order("k", side="SELL"), {}, "refused", "not_settled"),
 ])
 def test_every_other_ending_has_its_reason_in_words(world, service, sent, day, state, code):
     service.submit(sent)
@@ -212,6 +211,65 @@ def test_every_other_ending_has_its_reason_in_words(world, service, sent, day, s
     assert last(service) == done and service.pending() == []
 
 
+def test_a_sale_counts_what_an_earlier_order_may_have_bought(world, service):
+    """More than can be there on its session is refused at once, with the numbers; what an earlier order may bring waits."""
+    def refused(quantity: int) -> dict:
+        with pytest.raises(SubmissionRejected) as said:
+            service.submit(order("much", side="SELL", quantity=quantity))
+        seen = service.preview(A, "SELL", quantity)
+        assert (said.value.reason, seen["sendable"], seen["estimate"], seen["refusals"][0]["text"]) == ("more_than_held", False, None, said.value.text)
+        return seen
+
+    service.submit(order("monday"))
+    assert "持有 0 股，其中可卖 0 股" in refused(1_000)["refusals"][0]["text"]  # bought and sold on one day: never
+    world.clock = f"{MON} 20:00"
+    refused(1_100)
+    service.submit(order("tuesday", side="SELL"))
+    assert [reason["code"] for reason in last(service)["expected"]] == ["not_settled"]  # as things stand
+    world.day(MON, {A: 11.0}, is_limit_up={A: 1.0})
+    world.day(TUE, {A: 11.0})
+    service.advance()
+    assert [(row["state"], row["why"]["code"]) for row in service.submissions()] == [("refused", "not_settled"), ("refused", "limit_up")]
+
+
+def test_new_shares_announced_for_that_day_can_be_sold_on_it(world):
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        world.tables(made=MON, records={(A, TUE): (0.0, 0.0, 0.4)})
+        assert service.preview(A, "SELL", 1_400)["sendable"] and not service.preview(A, "SELL", 1_500)["sendable"]
+        assert service.preview(A, "SELL", 150)["refusals"] == [reason_of("invalid_lot")]
+
+
+def test_a_waiting_order_says_what_would_refuse_it_and_when_its_session_is_over(world, service):
+    service.submit(order("k", limit=1.0))
+    before = files(world.root)
+    waiting = last(service)
+    assert [reason["code"] for reason in waiting["expected"]] == ["limit_outside_band"] and waiting["cancellable"] and not waiting["sessionOver"]
+    world.clock = f"{MON} 14:58"
+    assert not last(service)["cancellable"] and not last(service)["sessionOver"]
+    world.clock = f"{MON} 15:00"
+    assert last(service)["state"] == "waiting" and last(service)["sessionOver"]
+    assert files(world.root) == before  # said when the list is read, and written nowhere
+    world.day(MON, {A: 10.0})
+    service.advance()
+    assert (last(service)["why"]["code"], last(service)["sessionOver"], last(service)["expected"]) == ("limit_outside_band", False, [])
+
+
+def test_the_page_knows_what_the_last_session_still_needs(world):
+    with _holding(world) as service:
+        said = lambda: service.account()["progress"]["evidence"]
+        world.clock = f"{TUE} 08:00"
+        assert said()["booked"] and said()["exDatesKnown"] and (said()["session"], said()["lastSnapshot"], said()["nextSnapshot"]) == (MON, None, TUE)
+        world.clock = f"{TUE} 20:00"
+        assert said() == {"session": TUE, "booked": False, "snapshot": False, "exDatesKnown": False, "unread": [], "today": True, "lastSnapshot": None, "nextSnapshot": TUE}
+        world.snapshot(TUE, {A: 7.14})
+        assert (said()["snapshot"], said()["exDatesKnown"], said()["unread"], said()["lastSnapshot"], said()["nextSnapshot"]) == (True, False, [A], TUE, WED)
+        world.tables(made=WED, folder="dividends_held", records={(A, TUE): (0.0, 0.0, 0.4)})
+        assert said()["exDatesKnown"] and said()["unread"] == []
+        world.clock = f"{WED} 20:00"
+        assert not said()["snapshot"] and not said()["exDatesKnown"]  # Tuesday comes first
+
+
 def test_every_check_of_the_risk_engine_has_words():
     source = (Path(__file__).parents[2] / "src/quantagent/paper/risk.py").read_text(encoding="utf-8")
     checks = source[source.index("def check_order"):source.index("# -- portfolio")]
@@ -222,11 +280,26 @@ def test_every_check_of_the_risk_engine_has_words():
 
 def test_what_no_price_can_change_is_refused_at_once(world, service):
     for sent, reason in ((order("a", symbol="688001.SH"), "not_in_panel"), (order("b", quantity=150), "invalid_lot"),
-                         (order("c", side="SELL", quantity=150), "invalid_lot")):
+                         (order("c", side="SELL", quantity=150), "more_than_held")):
         with pytest.raises(SubmissionRejected) as refused:
             service.submit(sent)
         assert refused.value.reason == reason
     assert service.submissions() == []
+
+
+def test_a_stock_that_cannot_be_ordered_yet_says_why(world):
+    listed = {A: "2001-01-01", B: "2020-09-25", "601888.SH": "2021-05-06", "600002.SH": "1999-01-01"}
+    world.delisted({NEW: MON})
+    market = PaperMarket(world.root, listings=lambda: {symbol: {"listed": day} for symbol, day in listed.items()}, now=world.market().now)
+    with PaperOrderService(world.root / "mine", market_source=market) as service:
+        texts = [service.preview(symbol, "BUY", 100)["refusals"][0]["text"] for symbol in ("688001.SH", "920028.BJ", "601888.SH", "600002.SH")]
+        assert [text.split("还不能下单")[0] for text in texts] == ["科创板（688…）的股票", "北交所（920…）的股票", "2020-09-25 以后上市的股票", REASONS["not_in_panel"]]
+        world.day(MON, {A: 10.0, C: 50.0})
+        world.clock = f"{MON} 20:00"
+        progress = service.account()["progress"]
+        assert (progress["stocks"], progress["stocksQuiet"]) == (3, 1)  # one has left, and one did not trade on Monday
+        gone = service.preview(NEW, "SELL", 100)
+        assert (gone["refusals"], gone["last"], gone["estimate"], gone["sendable"]) == ([reason_of("delisted")], None, None, False)
 
 
 # -- taking an order back -------------------------------------------------------
@@ -979,7 +1052,7 @@ def test_the_page_sees_what_an_order_would_cost_before_it_is_sent(client, world)
 
 @pytest.mark.parametrize(("ask", "code"), [
     ({"symbol": "688001.SH"}, "not_in_panel"), ({"quantity": 150}, "invalid_lot"), ({"quantity": 30_000}, "order_notional,single_name_weight,industry_weight"),
-    ({"side": "SELL"}, "not_settled"), ({"symbol": NEW}, "industry_unmeasured"), ({"limitPrice": 20.0}, "limit_outside_band"),
+    ({"side": "SELL"}, "more_than_held"), ({"symbol": NEW}, "industry_unmeasured"), ({"limitPrice": 20.0}, "limit_outside_band"),
 ])
 def test_the_estimate_names_what_would_refuse_the_order(client, ask, code):
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "side": "BUY", "quantity": 1_000} | ask).json()["data"]
@@ -989,5 +1062,8 @@ def test_the_estimate_names_what_would_refuse_the_order(client, ask, code):
 def test_reasons_are_english_for_an_english_page(client):
     refused = client.post("/api/paper/orders", json=order("k", symbol="688001.SH"), headers={"Accept-Language": "en"})
     assert refused.status_code == 422 and not re.search("[\u4e00-\u9fff]", refused.text)
+    assert refused.json()["detail"] == "not_in_panel: Stocks of the STAR board (688…) cannot be ordered yet: their daily prices have not been accepted"
+    short = client.post("/api/paper/orders", json=order("s", side="SELL"), headers={"Accept-Language": "en"}).json()["detail"]
+    assert short.startswith("more_than_held: Not that many can be sold: 0 shares held, 0 of them sellable")
     seen = client.get("/api/paper/orders/preview", params={"symbol": A, "quantity": 30_000}, headers={"Accept-Language": "en"}).json()["data"]
     assert re.fullmatch("[A-Z][^\u4e00-\u9fff]+; [a-z][^\u4e00-\u9fff]+", seen["refusals"][0]["text"])

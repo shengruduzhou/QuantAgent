@@ -69,6 +69,16 @@ async function apiError(response: Response): Promise<ApiError> {
   return new ApiError(compact.message, response.status, compact.issues);
 }
 
+/** Nobody answered: `status` is 0, and whether the request arrived is not known. */
+async function ask(url: URL, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new ApiError(t("服务没有回应。请确认工作站还在运行，然后再试。"), 0);
+  }
+}
+
 /** The server answers in the language of the page. */
 const inLanguage = { "Accept-Language": locale };
 
@@ -83,7 +93,7 @@ export async function apiGet<T>(
       url.searchParams.set(key, String(value));
     }
   });
-  const response = await fetch(url, { headers: inLanguage, signal });
+  const response = await ask(url, { headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }
@@ -96,7 +106,7 @@ export async function apiPost<T>(
   signal?: AbortSignal,
 ): Promise<ApiResponse<T>> {
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
-  const response = await fetch(url, {
+  const response = await ask(url, {
     method: "POST",
     headers: { ...inLanguage, "Content-Type": "application/json" },
     body: JSON.stringify(value),
@@ -113,7 +123,7 @@ export async function apiDelete<T>(
   signal?: AbortSignal,
 ): Promise<ApiResponse<T>> {
   const url = new URL(`${API_BASE}${path}`, window.location.origin);
-  const response = await fetch(url, { method: "DELETE", headers: inLanguage, signal });
+  const response = await ask(url, { method: "DELETE", headers: inLanguage, signal });
   if (!response.ok) {
     throw await apiError(response);
   }

@@ -10,6 +10,8 @@ REASONS: dict[str, str] = {
     "not_in_panel": "本机日行情里没有这只股票，不能下单",
     "invalid_lot": "股数不合规：买入按 100 股一手，只有一次卖出全部持仓时才能带零股",
     "delisted": "这只股票已经退市，不能下单",
+    "not_ordered_yet": "{0}还不能下单：它们的日行情还没有通过验收",
+    "more_than_held": "卖不了这么多：持有 {0} 股，其中可卖 {1} 股；算上更早的交易日还在等待的买入也不够",
     "leaving": "公司已公告退市整理期，不接受买入；持有的可以卖出，到期还没卖的按 0 核销",
     "notices_unreadable": "读不到公司的退市整理期公告，不知道哪些股票即将退市，所以不接受买入；卖出不受影响",
     "signal_reused": "这个信号编号已经用在另一笔委托上；同一个信号只能下一笔",
@@ -42,8 +44,8 @@ REASONS: dict[str, str] = {
     "participation": "超过当天的全部成交量",
     "book_priceable": "有持仓没有价格，算不出占比",
     "cash_available": "现金不够",
-    "single_name_weight": "超过单只股票的仓位上限",
-    "industry_weight": "超过单个行业的仓位上限",
+    "single_name_weight": "超过一只股票占净值的上限",
+    "industry_weight": "超过一个行业占净值的上限",
     "industry_unmeasured": "这只股票没有行业归属，算不出一个行业占多少",
     "position_available": "可卖的股数不够：没有持有这么多，或者是当天才买的",
     "daily_turnover": "超过当日换手上限",
@@ -76,6 +78,11 @@ _SAID: tuple[tuple[str, str], ...] = (
     ("order_failed", "order_failed"),
 )
 _RISK = "portfolio risk rejected: "
+
+
+def reason(code: str, *values: str) -> dict[str, str]:
+    """``{"code", "text"}`` with its values: the numbers somebody needs to do better."""
+    return {"code": code, "text": REASONS[code].format(*values)}
 
 
 def reason_of(said: str | None) -> dict[str, str] | None:
