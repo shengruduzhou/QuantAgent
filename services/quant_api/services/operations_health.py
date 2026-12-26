@@ -75,7 +75,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
                  ("data/u0/pit/suspension_fresh/suspension_manifest.json", "snapshot_date_range.1")), "daily",
                 "每个工作日北京时间 05:00 自动读交易所登记（scripts/u0_pit_intervals.py halts），"
                 "15:30 再读东方财富停牌表（scripts/fresh_blind_daily.py）"),
-    DatasetSpec("eod_snapshot", "全市场收盘快照", "行情中断时的备用来源，连续 20 个交易日对账通过后才可用",
+    DatasetSpec("eod_snapshot", "全市场收盘快照", "纸面账户有持仓时和基本面组合的纸面名单每天都要用；连续 20 个交易日对账通过后，也作行情中断时的备用来源",
                 ((_SNAPSHOTS, "session"),), "daily",
                 "没有定时任务，收盘后手工运行 scripts/u0_eod_snapshot.py capture --allow-network。漏掉的一天补不回来"),
     DatasetSpec("corporate_actions", "分红送转", "研究集的复权与分红",
@@ -192,7 +192,7 @@ _REGISTERS = {"halts_SSE": "沪市停复牌登记", "halts_SZSE": "深市停复�
               "SSE": "沪市", "SZSE": "深市"}
 _REFUSED = "需要处理：补齐被拒绝股票的行情或停牌证据，再重跑当天。"
 _AGAIN = "先不用做什么：下一次自动运行会再试。"
-_BACKUP = "不用做什么：它只是备用来源。当天之内还能手工抓，过了当天就补不回来。"
+_BACKUP = "当天之内还能手工抓，过了当天就补不回来。纸面账户有持仓时，没有它就停在前一天；基本面组合的纸面名单也要用它。"
 #: Each check of the healthcheck: its name, and what the reader has to do when it failed or only warns.
 _CHECKS: dict[str, tuple[str, str, str]] = {
     "ledger_chain": ("账本哈希链", "需要处理：先查清账本从哪一条起对不上。查清之前，每日运行会停下，不写新结果。", _AGAIN),
@@ -200,7 +200,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
     "daily_run": ("当日各步骤", "需要处理：在当日日志里找到失败的步骤，修好后重跑。", _AGAIN),
     "orders": ("下单", _REFUSED, _AGAIN),
     "panel_freshness": ("行情新鲜度", "先不用做什么：下一次行情补数会再试。到时仍没有跟上，再看补数日志。", _AGAIN),
-    "panel_integrity": ("行情完整性", "你不用马上做什么：选股和模拟成交照常进行。缺的证据由数据工作补；写入盲测期，或者补不齐时登记例外，都要由你在揭盲之前决定。", _AGAIN),
+    "panel_integrity": ("行情完整性", "你不用马上做什么：选股和模拟成交照常进行。已经找到并核对的数据还没有写进盲测期，写不写由你决定，见“等你决定”。以后再缺的由数据工作去找；找不到时登记例外，也由你在揭盲之前决定。", _AGAIN),
     "fidelity_certificate": ("打分一致性证书", "需要处理：看证书和当日日志，不要绕过它。", _AGAIN),
     "trading_calendar": ("交易日历", "需要处理：更新交易日历，并核对两个来源。", "先不用做什么：每天早上会自动刷新。剩余不到 10 天时必须处理。"),
     "exchange_evidence": ("交易所停复牌与退市登记", "需要处理：登记超过 10 天没有读全，先看登记的读取日志。", "先不用做什么：每天早上会自动再读。"),

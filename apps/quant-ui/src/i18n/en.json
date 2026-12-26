@@ -1161,6 +1161,7 @@
  "模型列表": "Model list",
  "模型种类": "Model type",
  "模拟账户，没有真实资金，也没有实盘通道。": "A simulated account with no real money and no live channel.",
+ "横条是 95% 区间，单位是每年的百分点": "The bar is the 95% interval, in percentage points a year",
  "次数": "Count",
  "次数越多，DSR 越难通过。启动后就计入，停止也不退回。": "The more trials, the harder DSR is to pass. They count once the run starts and are not given back if you stop it.",
  "正在估算。": "Estimating.",

@@ -38,17 +38,17 @@ REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单�
 #: that is not the usual ``point`` with ``ci95``.
 _CRITERIA: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "a_excess_cagr_ci_lower_gt_0": ("超额年化的 95% 区间下限高于 0", "超额年化", ()),
-    "b_dsr_ge_095": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
+    "b_dsr_ge_095": ("扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95，净收益和相对对照两个都要达到", "DSR",
                      (("absolute_net.dsr", "净收益"), ("active_vs_r0.dsr", "相对等权对照"))),
     "c_ge4_of_6_years_positive": ("6 个完整年份里至少 4 年跑赢对照", "跑赢的年份", (("positive_years", ""),)),
-    "lower_end_above_0": ("每年多赚的 90% 区间下限高于 0", "区间下限", (("pp", ""),)),
+    "lower_end_above_0": ("每年多赚的 90% 区间下限高于 0（裁决用 90% 区间，比 95% 区间窄）", "区间下限", (("pp", ""),)),
     "upper_end_at_least_3": ("每年多赚的 90% 区间上限不低于 3 个百分点", "区间上限", (("pp", ""),)),
-    "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR",
+    "dsr_of_the_next_gate": ("下一关的条件，不在这次裁决里：扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95", "DSR",
                              (("family", "同类试验"), ("library", "全部试验"))),
     # ALPHA_C33, section 7 of its registration
     "lower_end_95_above_0": ("每年多赚的 95% 区间下限高于 0", "区间下限", (("value", ""),)),
     "growth_10_above": ("年化收益至少比对照高 10 个百分点", "高 {0} 个百分点", (("value", ""),)),
-    "dsr": ("按试验次数校正后的 Sharpe 概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
+    "dsr": ("扣除“试得越多越容易碰上好成绩”之后，Sharpe 仍好过运气的概率（DSR）不低于 0.95", "DSR", (("value", ""),)),
     "losing_years": ("输给对照的年份不超过四成", "占 {0}%", (("value", ""),)),
     "other_days": ("换四种调仓日重做，多赚的中位数至少是主结果的六成", "是主结果的 {0}%", (("value", ""),)),
     "both_halves": ("2019 至 2021 年、2022 至 2025 年，两段都跑赢对照", "较弱的一段每年 {0} 个百分点", (("value", ""),)),
