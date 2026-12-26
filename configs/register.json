@@ -207,6 +207,14 @@
       "registration": "docs/research/preregistrations/ALPHA_C33_preregistration.md"
     },
     {
+      "id": "FUND_F33",
+      "kind": "edge",
+      "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",
+      "status": "registered",
+      "result": "已登记，第一份计数的名单在 2026 年 12 月 31 日收盘后生成。程序重做了最近 24 个月的名单，与登记的检验逐只相同；两个互不相通的模型从公告原文重抄 400 个财报数字，只有 1 个不同（允许 2 个）。三年和五年后各裁决一次；头几年检验的是流程，不是收益。还没有计算任何收益。",
+      "registration": "docs/research/preregistrations/FUND_F33_preregistration.md"
+    },
+    {
       "id": "ENG_FV33",
       "kind": "engineering",
       "question": "数据供应商的财务数字，能不能当作公司第一次公布的数字用？",
