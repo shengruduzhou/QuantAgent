@@ -1,0 +1,144 @@
+"""The notice table and its gates, on made-up windows."""
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import json
+
+import pandas as pd
+import pyarrow.parquet as pq
+import pytest
+
+from quantagent.data.ashare import notice_index as ni
+
+BEIJING = dt.timezone(dt.timedelta(hours=8))
+
+
+def row(ident, code, when, title="公告", codes="01010503||010112", folder=None, org="o1", name="甲公司"):
+    stamp = dt.datetime.fromisoformat(when).replace(tzinfo=BEIJING)
+    return {"announcementId": str(ident), "secCode": code, "orgId": org, "secName": name,
+            "announcementTitle": title, "announcementTime": int(stamp.timestamp() * 1000),
+            "announcementType": codes, "columnId": "0902", "pageColumn": "SZZB",
+            "adjunctUrl": f"finalpage/{folder or when[:10]}/{ident}.PDF", "adjunctSize": 10}
+
+
+def window(raw, name, rows, lo, hi):
+    raw.mkdir(parents=True, exist_ok=True)
+    with gzip.open(raw / f"{name}.jsonl.gz", "wt", encoding="utf-8") as out:
+        out.write(json.dumps({"query": {"seDate": f"{lo}~{hi}"}, "retrieved_at": "2026-12-26T00:00:00+00:00",
+                              "answer": {"announcements": rows}}) + "\n")
+    record = {"window": [lo, hi], "started_at": "2026-12-26T00:00:00+00:00", "complete": True, "short_by": 0,
+              "days_short": {}, "stated": len(rows), "raw_sha256": ni.file_sha256(raw / f"{name}.jsonl.gz")}
+    (raw / f"{name}.json").write_text(json.dumps(record))
+
+
+@pytest.fixture()
+def built(tmp_path):
+    raw = tmp_path / "raw"
+    window(raw, "sz_201901", [
+        row(101, "000001", "2019-01-09 00:00:00", "<em>甲公司</em>:董事会决议&nbsp;公告"),
+        row(102, "000001", "2019-01-09 11:39:00"),
+        row(103, "000001", "2019-01-09 18:33:17", codes="010399"),
+        row(104, "000999", "2019-01-10 06:30:00"),           # a former code, same company
+        row(105, "200001", "2019-01-20 07:45:12", org="b"),
+    ], "2019-01-01", "2019-01-31")
+    master = pd.DataFrame({"symbol": ["000001.SZ"], "code": ["000001"], "bse_legacy_code": [None],
+                           "listing_date": pd.to_datetime(["1991-04-03"]), "delisting_date": pd.to_datetime([None])})
+    maps = ni.symbol_maps(master, [("000001", "o1")])
+    records = ni.finished_windows(raw)
+    table = tmp_path / "notices.parquet"
+    stats = ni.write_table(raw, records, table, maps)
+    return raw, records, table, maps, stats, master
+
+
+def test_table_columns_and_times(built):
+    _, _, table, _, stats, _ = built
+    got = pq.read_table(table).to_pandas().set_index("announcement_id")
+    assert list(got.loc[["101", "102", "104", "105"], "time_known"]) == [False, True, False, True]
+    assert got.loc["101", "available_at"] == pd.Timestamp("2019-01-09 23:59:59")
+    assert got.loc["102", "available_at"] == pd.Timestamp("2019-01-09 11:39:00")
+    assert got.loc["104", "available_at"] == pd.Timestamp("2019-01-10 23:59:59")
+    assert got.loc["101", "title"] == "甲公司:董事会决议 公告"
+    assert (got.loc["104", "symbol"], got.loc["104", "master_symbol"]) == ("000999.SZ", "000001.SZ")
+    assert got.loc["105", "quality_status"] == "NOT_IN_MASTER"
+    assert stats["rows_outside_filter_day"] == 0 and not stats["hash_mismatch"]
+    assert dict(stats["uploaded_before_session"]) == {"judged": 1, "below": 1}
+
+
+def test_an_org_that_leads_to_two_companies_is_not_guessed():
+    master = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ"], "code": ["000001", "000002"],
+                           "bse_legacy_code": [None, "830000.BJ"]})
+    by_code, by_org = ni.symbol_maps(master, [("000001", "x"), ("000002", "x"), ("000002", "y")])
+    assert by_code["830000"] == "000002.SZ" and by_org == {"y": "000002.SZ"}
+
+
+def refs_of(master, ids):
+    held = pd.DataFrame(ids, columns=["announcement_id", "sec_code", "date"])
+    held["date"] = pd.to_datetime(held["date"])
+    return {"master": master, "known": {"filing_index": held}, "held": held,
+            "vendor": pd.DataFrame({"master_symbol": ["000001.SZ"], "date": pd.to_datetime(["2019-01-09"])}),
+            "delisted": pd.DataFrame({"symbol": [], "delisting_date": pd.to_datetime([])})}
+
+
+def test_gates(built, tmp_path):
+    raw, records, table, maps, stats, master = built
+    refs = refs_of(master, [("101", "000001", "2019-01-09"), ("102", "000001", "2019-01-09")])
+    expected = ["sz_201901"]
+    got = ni.run_gates(raw, table, records, stats, refs, maps, {}, expected)
+    assert {k: got[k]["status"] for k in ("1_windows", "2_known_notices", "2b_company_months", "6_duplicates",
+                                          "7_cut")} == dict.fromkeys(
+        ("1_windows", "2_known_notices", "2b_company_months", "6_duplicates", "7_cut"), "PASS")
+    assert got["5_times"]["status"] == "PASS" and got["7_cut"]["rows_compared"] == 4
+    assert got["3_delisted"]["status"] == "NOT_RUN"
+    assert got["8_code_names"]["status"] == "PASS" and got["8_code_names"]["codes"] == 3
+    month = got["2b_company_months"]["months"]["201901"]
+    assert (month["documents_held"], month["companies_with_fewer_notices_than_held"],
+            month["vendor_events_with_a_notice_that_day"]) == (2, 0, 1)
+    assert ni.run_gates(raw, table, records, stats, refs, maps, {}, ["sz_201901", "sh_201901"])[
+        "1_windows"]["status"] == "NOT_RUN"
+
+    wrong = refs_of(master, [("101", "000001", "2019-01-08"), ("999", "000001", "2019-01-09"),
+                             ("998", "000001", "2019-01-09")])
+    got = ni.run_gates(raw, table, records, stats, wrong, maps, {}, expected)
+    assert got["2_known_notices"]["status"] == "FAIL"
+    assert got["2_known_notices"]["filing_index"]["same_date"] == 0
+    assert got["2b_company_months"]["months"]["201901"]["companies_with_fewer_notices_than_held"] == 0
+
+
+def test_cut_gate_sees_a_row_that_a_shorter_history_would_not_give(built):
+    raw, records, table, maps, _, _ = built
+    changed = pq.read_table(table).to_pandas()
+    changed.loc[changed["announcement_id"] == "101", "title"] = "later text"
+    other = table.with_name("changed.parquet")
+    changed.to_parquet(other)
+    assert ni.gate_cut(raw, records, other, maps, ["2019-01-15"])["status"] == "FAIL"
+
+
+def test_a_known_time_after_the_documents_date_and_an_unlisted_filler_fail(tmp_path):
+    index = pd.DataFrame({"plate": "sz", "published_at": pd.to_datetime(["2019-01-09 18:00:05"] * 200),
+                          "url": "https://static.cninfo.com.cn/finalpage/2019-01-08/1.PDF"})
+    index["dated"] = index["published_at"].dt.normalize()
+    index["time_known"], index["available_at"] = True, index["published_at"]
+    got = ni.gate_times(index, {"rows_outside_filter_day": 0, "uploaded_before_session": {}})
+    assert got["status"] == "FAIL" and got["known_time_after_own_date"] == 200
+    assert got["unlisted_heaps"][0]["time"] == "18:00:05"
+
+
+def test_delisted_companies_need_a_notice_in_their_last_month():
+    index = pd.DataFrame({"master_symbol": ["000001.SZ", "000002.SZ"],
+                          "dated": pd.to_datetime(["2019-01-20", "2018-10-01"])})
+    delisted = pd.DataFrame({"symbol": ["000001.SZ", "000002.SZ", "000003.SZ"],
+                             "delisting_date": pd.to_datetime(["2019-01-25", "2019-01-25", "2020-05-01"])})
+    got = ni.gate_delisted(index, delisted, {"sz_201812": {}, "sz_201901": {}})
+    assert got["status"] == "FAIL" and got["judged"] == 2 and got["months_not_yet_downloaded"] == 1
+    assert [x["symbol"] for x in got["not_covered"]] == ["000002.SZ"]
+
+
+def test_title_stem_drops_the_company_and_numbers():
+    assert ni.title_stem("甲公司:关于2019年第三次临时股东大会决议公告", "甲公司") == "关于#年第#次临时股东大会决议公告"
+
+
+def test_code_profile_by_year(built):
+    profile = ni.code_profile(built[2])
+    assert profile["010112"]["rows"] == 4 and profile["010112"]["rows_by_year"] == {2019: 4}
+    assert "titles" not in profile["010399"]
