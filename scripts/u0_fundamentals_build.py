@@ -86,6 +86,7 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
 #: readings set or removed by hand, each with the line of the filing it rests on
 CORRECTIONS = CONFIGS / "fundamentals_corrections.csv"
+HOLDERS_ONE_CLASS = CORRECTIONS.with_name("holders_one_class.csv")
 
 
 #: dates at which a table is rebuilt from what had been published by then
@@ -1085,6 +1086,32 @@ HOLDER_PLACE = re.compile(r"股\s*东\s*(?:总|人\s*数|户\s*数|数)|普\s*�
 HOLDER_WINDOW = (150, 300)
 
 
+def wrong_documents() -> set[str]:
+    """Documents of which the corrections table keeps no figure: filed under the wrong report."""
+    rows = load_corrections()
+    blank = rows[rows["value"] == ""].groupby("announcement_id")["field"].nunique()
+    return set(blank.index[blank == len(FIELDS)])
+
+
+def mark_one_class(table: pd.DataFrame) -> None:
+    """The listed cells that count one share class: no total, the number under the A shares, in place.
+
+    ``read_number`` in the list is what the reader takes from the cell; a row that is missing or reads
+    otherwise ends the build.
+    """
+    listed = pd.read_csv(HOLDERS_ONE_CLASS, dtype=str, keep_default_na=False)
+    place, problems = dict(zip(table["announcement_id"], table.index)), []
+    for row in listed.itertuples():
+        i = place.get(row.announcement_id)
+        if i is None or pd.isna(table.at[i, "holders"]) or table.at[i, "holders"] != int(row.read_number):
+            problems.append(row.announcement_id)
+            continue
+        table.loc[i, ["holders", "holders_later", "later_date_kind"]] = pd.NA, pd.NA, None
+        table.loc[i, ["holders_a", "quality"]] = int(row.holders_a), "one_class"
+    if problems:
+        raise SystemExit(f"{HOLDERS_ONE_CLASS}: the table does not read these as listed: {problems}")
+
+
 def read_only(store: Path) -> str:
     """URI that opens ``store`` without writing: ``immutable`` unless changes still wait in its log."""
     log = Path(f"{store}-wal")
@@ -1193,7 +1220,7 @@ def holder_inputs(args) -> dict:
     """The sha256 of everything the table is built from."""
     pages_store = args.root / "_raw" / HOLDERS_PAGES
     files = [*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
-             DATA / "security_master.parquet"]
+             DATA / "security_master.parquet", CORRECTIONS, HOLDERS_ONE_CLASS]
     return {"files": {str(path): hash_file(path) for path in files},
             "text_stores": {str(store): store_digest(store, list(first["announcement_id"]))
                             for store, first in holder_documents(args)},
@@ -1230,6 +1257,12 @@ def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
     table["other_values"] = [v if isinstance(v, list) and not o else [] for v, o in zip(table["other_values"], other)]
     table["split_label"] = table["split_label"].astype(bool)
     table = table.astype({c: "Int64" for c in numbers})
+    wrong = table["announcement_id"].isin(wrong_documents())
+    table.loc[wrong, numbers] = pd.NA
+    table.loc[wrong, ["later_date_kind", "label", "snippet"]] = None
+    table.loc[wrong, "quality"] = "wrong_document"
+    table["other_values"] = [[] if w else v for v, w in zip(table["other_values"], wrong)]
+    mark_one_class(table)
     table["source"], table["source_endpoint"] = "cninfo", "static finalpage document"
     table["quality_status"] = np.where(table["holders"].notna(), "OK", "NO_VALUE")
     columns = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcement_id",

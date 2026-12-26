@@ -28,6 +28,9 @@ DOCUMENTS = {
 
 @pytest.fixture()
 def root(tmp_path, monkeypatch):
+    listed = tmp_path / "holders_one_class.csv"
+    listed.write_text("announcement_id,read_number,holders_a,note\n")
+    monkeypatch.setattr(build, "HOLDERS_ONE_CLASS", listed)
     out = tmp_path / "fundamentals"
     monkeypatch.setattr(build, "DATA", tmp_path)
     monkeypatch.setattr(build, "code_state", lambda: {"commit": "test"})
@@ -273,7 +276,7 @@ def test_an_absent_page_store_stops_the_build_and_every_input_is_hashed(root):
         build.cmd_holders(_args(root, without_pages=False))
     build.cmd_holders(_args(root))
     inputs = json.loads((root / "holders_v1" / "holders.manifest.json").read_text())["extra"]["inputs"]
-    assert inputs["page_store"] is None and len(inputs["files"]) == 3 and len(inputs["text_stores"]) == 2
+    assert inputs["page_store"] is None and len(inputs["files"]) == 5 and len(inputs["text_stores"]) == 2
     before = build.store_digest(build.text_stores(root)[0], ["a1", "a2", "a3"])
     with sqlite3.connect(build.text_stores(root)[0]) as db:
         db.execute("UPDATE filings SET text_z = ? WHERE announcement_id = 'a1'", (zlib.compress(b"other"),))
@@ -328,3 +331,28 @@ def test_gate_3_needs_the_share_equal_overall_and_the_share_compared(monkeypatch
     table, _ = _listed(200)
     found, _ = build.compare_holders(table, _vendor(table, compared, wrong), set())
     assert found["G3_equal_to_the_second_source"]["status"] == status
+
+
+def test_a_listed_one_class_cell_keeps_no_total_and_must_read_as_listed(root):
+    listed = build.HOLDERS_ONE_CLASS
+    listed.write_text("announcement_id,read_number,holders_a,note\na2,30000,30000,n\n")
+    build.cmd_holders(_args(root))
+    row = pd.read_parquet(root / "holders_v1" / "holders.parquet").set_index("announcement_id").loc["a2"]
+    assert pd.isna(row["holders"]) and pd.isna(row["holders_later"])
+    assert (row["holders_a"], row["quality"], row["quality_status"]) == (30000, "one_class", "NO_VALUE")
+    for wrong in ("a2,29999,29999,n", "zz,30000,30000,n", "a3,30000,30000,n"):
+        listed.write_text(f"announcement_id,read_number,holders_a,note\n{wrong}\n")
+        with pytest.raises(SystemExit, match="does not|do not"):
+            build.cmd_holders(_args(root, tag="v2"))
+
+
+def test_a_document_the_corrections_table_empties_keeps_no_number(root, monkeypatch, tmp_path):
+    table = tmp_path / "corrections.csv"
+    head = "announcement_id,field,value,printed,unit,quote,note\n"
+    table.write_text(head + "".join(f"a1,{field},,,,q,n\n" for field in build.FIELDS) + "a2,revenue,,,,q,n\n")
+    monkeypatch.setattr(build, "CORRECTIONS", table)
+    build.cmd_holders(_args(root))
+    rows = pd.read_parquet(root / "holders_v1" / "holders.parquet").set_index("announcement_id")
+    assert rows.at["a1", "quality"] == "wrong_document"
+    assert rows.loc["a1", ["holders", "holders_a", "holders_later", "holders_before_listing", "snippet"]].isna().all()
+    assert rows.at["a2", "holders"] == 30000                # one empty field is not a wrong document

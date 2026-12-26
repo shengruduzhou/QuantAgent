@@ -31,6 +31,8 @@ QUALITY = (
     "pages_not_stored",  # the words are not in the stored pages and the document has more (set by the builder)
     "other_company",     # the document is another company's report (set by the builder)
     "before_listing",    # the period ended before the company was listed (set by the builder)
+    "one_class",         # the printed cell counts one share class, another is given beside it (set by the builder)
+    "wrong_document",    # the document is not the report of this period (set by the builder)
 )
 LATER_KINDS = ("month_end_before_publication", "fifth_session_before_publication", "stated_date",
                "other_before_publication")
