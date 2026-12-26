@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pyarrow.parquet as pq
-from quantagent.data.ashare.execution_panel import credit_of_step
+from quantagent.data.ashare.execution_panel import CA_BASIS_CORPORATE_ACTION, CA_BASIS_FACTOR_VALUE, CA_BASIS_NONE, credit_of_step
 from quantagent.data.ashare.industry_sw import industry_codes
 from quantagent.data.ashare.session_gaps import (
     DATED_ST_PROVENANCE,
@@ -35,6 +35,9 @@ OPENS = time(9, 15)
 #: The closing call auction sets the close at which an order fills.
 CLOSING_AUCTION = time(14, 57)
 CLOSE = "15:00:00"
+#: Where the dividend pages of single stocks go (`scripts/u0_pit_intervals.py dividends --held`): not under a name
+#: that a refresh of the whole market has.
+HELD_DIVIDENDS = Path("data/u0/dividends_held")
 #: A stock without a bar for this long is not offered for an order.
 LISTED_DAYS = 60
 HALF_TICK = 0.005
@@ -58,7 +61,7 @@ class PaperMarket:
         self._stocks: frozenset[str] | None = None
         self._bars: dict[str, pd.DataFrame] = {}
         self._frames: dict[Path, tuple[int, pd.DataFrame]] = {}
-        self._left: tuple[tuple[int, ...], dict[str, str], dict[str, str]] | None = None
+        self._left: tuple[tuple[int, ...], dict[str, str], pd.DataFrame, str | None] | None = None
 
     # -- time ---------------------------------------------------------------
     def now(self) -> datetime:
@@ -142,8 +145,7 @@ class PaperMarket:
         row, (previous, day) = found.iloc[0], before
         if row["is_st_provenance"] != DATED_ST_PROVENANCE:
             raise InvalidMarketSnapshot(f"no dated evidence of the ST state of {symbol} on {session}")
-        if credit := self.credit(symbol, session, before=day, previous_close=previous):
-            previous = (previous - credit[0]) / (1 + credit[1])
+        previous /= self._step(symbol, session, day, previous) or 1.0
         return self.snapshot(symbol, session, row, previous, **{
             flag: None if pd.isna(row[flag]) else bool(row[flag]) for flag in ("is_limit_up", "is_limit_down")})
 
@@ -161,18 +163,29 @@ class PaperMarket:
             symbol, session, rows.iloc[-1], float(rows["close"].iloc[-1]), is_limit_up=False, is_limit_down=False)
 
     # -- ex-dates -----------------------------------------------------------
-    def credit(self, symbol: str, session: str, *, before: str, previous_close: float) -> tuple[float, float] | None:
-        """Cash and new shares one share held since ``before`` gets on this session: (0, 0) when evidence says the
-        stock did not go ex, None when nothing says anything. The rule is the certified panel's (`credit_of_step`).
-        A stock that left the market has no ex-dates any more."""
-        step = self._factor_step(symbol, session, before) or self._exchange_step(symbol, session, previous_close)
+    def credit(self, symbol: str, session: str, *, before: str, previous_close: float) -> tuple[float, float, str] | None:
+        """Cash and new shares one share held at the close of ``before`` gets on this session, and the basis: nothing
+        when evidence says the stock did not go ex, None when nothing says anything. The rule is the certified panel's
+        (`credit_of_step`). A stock that left the market has no ex-dates any more."""
+        step = self._step(symbol, session, before, previous_close)
         if step is None or step < 1 - 1e-9:
-            return (0.0, 0.0) if self._gone(symbol, session) else None
+            return (0.0, 0.0, CA_BASIS_NONE) if self._gone(symbol, session) else None
         if step <= 1 + 1e-9:
-            return 0.0, 0.0
-        record = self._record(symbol, session)
-        cash, shares, _ = credit_of_step(previous_close, step, *(record or (0.0, 0.0)), recorded=record is not None)
-        return float(cash), float(shares)
+            return 0.0, 0.0, CA_BASIS_NONE
+        record, read = self.announced(symbol, session)
+        cash, shares, matched = credit_of_step(previous_close, step, *(record or (0.0, 0.0)), recorded=record is not None)
+        if record is None and (read is None or read < datetime.fromisoformat(f"{before}T{CLOSE}+08:00")):
+            return None  # new shares would be taken for cash: a step says how much it is worth, not what it was
+        return float(cash), float(shares), CA_BASIS_CORPORATE_ACTION if matched else CA_BASIS_FACTOR_VALUE
+
+    def unread(self, symbol: str, session: str, *, before: str, previous_close: float) -> bool:
+        """Whether the stock went ex and only its dividend page, read too early, keeps `credit` from saying how."""
+        return ((self._step(symbol, session, before, previous_close) or 0.0) > 1 + 1e-9
+                and self.credit(symbol, session, before=before, previous_close=previous_close) is None)
+
+    def _step(self, symbol: str, session: str, before: str, previous_close: float) -> float | None:
+        """The close before over the ex-rights price it makes: 1 on a day without an ex-date; None without evidence."""
+        return self._factor_step(symbol, session, before) or self._exchange_step(symbol, session, previous_close)
 
     def _tables(self, name: str) -> list[tuple[Path, str]]:
         """The complete versions of one table with the day they were made; ``pit`` first, for what it covers."""
@@ -190,7 +203,7 @@ class PaperMarket:
     def _table(self, path: Path) -> pd.DataFrame:
         modified = path.stat().st_mtime_ns
         if self._frames.get(path, (None,))[0] != modified:
-            self._frames[path] = (modified, pd.read_parquet(path))
+            self._frames[path] = (modified, pd.read_csv(path) if path.suffix == ".csv" else pd.read_parquet(path))
         return self._frames[path][1]
 
     def _factor_step(self, symbol: str, session: str, before: str) -> float | None:
@@ -218,19 +231,18 @@ class PaperMarket:
         return 1.0 if abs(said[0] - previous_close) < HALF_TICK else previous_close / said[0]
 
     # -- leaving the market -------------------------------------------------
-    def _leavers(self) -> tuple[dict[str, str], dict[str, str]]:
-        """Symbol to the day it was delisted, for all with a dated one and for those that had a delisting period."""
+    def _leavers(self) -> tuple[dict[str, str], pd.DataFrame, str | None]:
+        """Symbol to the day it was delisted, the delisting periods the companies gave notice of, and why nobody knows them."""
         with self._lock:
             paths = [self.root / path for path in (*DELISTINGS, DELISTING_NOTICES)]
             seen = tuple(path.stat().st_mtime_ns if path.exists() else 0 for path in paths)
             if self._left is None or self._left[0] != seen:
                 dates = load_delisting_evidence(paths[:-1]).set_index("symbol")["effective_start"].sort_values()
                 try:
-                    periods = load_delisting_periods(paths[-1], dates).dropna(subset=["effective_end"])
-                except (FileNotFoundError, SessionGapError):
-                    periods = pd.DataFrame({"symbol": [], "effective_end": []})
-                self._left = (seen, *({symbol: day.date().isoformat() for symbol, day in zip(symbols, days)} for symbols, days in (
-                    (dates.index, dates), (periods["symbol"], periods["effective_end"]))))
+                    periods, error = load_delisting_periods(paths[-1], dates), None
+                except (FileNotFoundError, ValueError, KeyError, SessionGapError) as exc:  # the page says so
+                    periods, error = pd.DataFrame(columns=["symbol", "available_at", "effective_end"]), str(exc)
+                self._left = seen, {symbol: day.date().isoformat() for symbol, day in dates.items()}, periods, error
             return self._left[1:]
 
     def delisted(self, symbol: str, session: str) -> str | None:
@@ -248,7 +260,18 @@ class PaperMarket:
 
     def had_period(self, symbol: str, day: str) -> bool:
         """Whether that delisting ended a delisting period the company gave notice of."""
-        return self._leavers()[1].get(symbol) == day
+        periods = self._leavers()[1]
+        return bool((periods["symbol"].eq(symbol) & periods["effective_end"].eq(pd.Timestamp(day))).any())
+
+    def notices(self) -> str | None:
+        """Why nobody knows which stocks are in a delisting period; None when the companies' notices were read."""
+        return self._leavers()[2]
+
+    def leaving(self, symbol: str, session: str) -> bool:
+        """Whether the company has given notice of a delisting period that is not over by this session. Nobody buys then:
+        the forward evaluation does not either, and what is held at its end is written off."""
+        periods, day = self._leavers()[1], pd.Timestamp(session)
+        return bool((periods["symbol"].eq(symbol) & (periods["available_at"] <= day) & ~(periods["effective_end"] <= day)).any())
 
     def _gone(self, symbol: str, session: str) -> bool:
         """No bar on this session, and the exchange's list says why, or its published capture does not know the stock."""
@@ -261,17 +284,28 @@ class PaperMarket:
         folder = self.root / SNAPSHOTS / session
         return read_published(folder / "manifest.json", folder / "security_evidence.parquet", ["symbol", "prev_close"])
 
-    def _record(self, symbol: str, session: str) -> tuple[float, float] | None:
-        """Cash and new shares per share as announced (``rights_ratio`` is the 转增 column: free shares)."""
+    def announced(self, symbol: str, session: str) -> tuple[tuple[float, float] | None, datetime | None]:
+        """Cash and new shares per share announced for that ex-date (``rights_ratio`` is the 转增 column: free shares),
+        and when the dividend page of this stock was last read."""
+        record, read = None, None
         with self._lock:
-            tables = self._tables("corporate_actions")
-            for path, _ in [table for table in tables if table[1] > session] or tables[-1:]:
-                rows = self._table(path)
+            for manifest in sorted((self.root / "data/u0").glob("*/corporate_actions_manifest.json"), key=lambda path: (path.parent.name != "pit", path)):
+                try:
+                    pages = self._table(manifest.with_name("corporate_actions_ledger.csv"))
+                    times = pd.to_datetime(pages.loc[pages["symbol"].eq(symbol) & pages["retry_class"].isin(["OK", "EMPTY"]), "recorded_at"])
+                    said = json.loads(manifest.read_text(encoding="utf-8"))
+                    times = times[times <= pd.Timestamp(said["generated"])]  # a run that goes on has not written its table
+                    if times.empty:
+                        continue
+                    rows = self._table(manifest.with_name("corporate_actions.parquet")) if said["rows"] else pages[:0].assign(ex_date=None)
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                read = max(filter(None, (read, times.max().to_pydatetime())))
                 rows = rows[(rows["symbol"] == symbol) & (rows["ex_date"] == pd.Timestamp(session))]
-                if len(rows):
+                if record is None and len(rows):
                     said = rows[["cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]].fillna(0.0).sum()
-                    return float(said.iloc[0]), float(said.iloc[1] + said.iloc[2])
-        return None
+                    record = float(said.iloc[0]), float(said.iloc[1] + said.iloc[2])
+        return record, read
 
     # -- industries ---------------------------------------------------------
     def industries(self, symbols: Iterable[str], session: str) -> dict[str, str]:

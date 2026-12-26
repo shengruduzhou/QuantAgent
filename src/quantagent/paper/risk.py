@@ -449,6 +449,7 @@ class RiskEngine:
         dataset_approved: bool | None = None,
         record: bool = True,
         session: str | None = None,
+        limit_reference: float | None = None,
     ) -> RiskDecision:
         """Pre-trade decision. Never raises for a book it cannot value.
 
@@ -464,6 +465,7 @@ class RiskEngine:
 
         ``record=False`` answers what the decision would be and changes nothing. With ``session`` it answers for the
         opening of that session, on which neither the turnover nor the daily-loss halt of the current one counts.
+        ``limit_reference`` is the price a limit is compared with, where it is not the reference price.
         """
         session = session or self.session_date
         session_turnover = self.session_turnover if session == self.session_date else \
@@ -518,9 +520,10 @@ class RiskEngine:
             "order size within limit", self.limits.max_order_shares, order.quantity))
 
         if order.limit_price is not None and reference_price > 0:
-            deviation = abs(order.limit_price - reference_price) / reference_price
+            deviation = abs(order.limit_price - (limit_reference or reference_price)) / (limit_reference or reference_price)
             checks.append(RiskCheck(
-                "fat_finger", deviation <= self.limits.max_price_deviation,
+                "fat_finger", _within(deviation, self.limits.max_price_deviation) if limit_reference
+                else deviation <= self.limits.max_price_deviation,
                 "limit price is near the reference price",
                 self.limits.max_price_deviation, deviation))
 

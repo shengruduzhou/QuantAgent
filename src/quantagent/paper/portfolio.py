@@ -13,6 +13,7 @@ promotes today's purchases into sellable — and nothing else may.
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict, field
+import math
 from typing import Any, Iterable, Mapping
 
 from quantagent.domain.accounting import UnpriceablePosition
@@ -168,23 +169,29 @@ class Portfolio:
         return settled
 
     def apply_corporate_action(
-        self, symbol: str, *, share_ratio: float = 1.0, cash_per_share: float = 0.0
+        self, symbol: str, *, share_ratio: float = 1.0, cash_per_share: float = 0.0,
+        cash_in_lieu: float | None = None,
     ) -> dict[str, Any]:
         """Apply a split/bonus/dividend to a held position.
 
         Share count scales and average cost scales inversely, so the position's
         book value is unchanged by a pure share adjustment -- the alternative
-        silently manufactures or destroys P&L on the ex-date.
+        silently manufactures or destroys P&L on the ex-date. With ``cash_in_lieu``
+        the holding becomes whole shares and that much cash for the fraction.
         """
         position = self.position(symbol)
         if position.is_flat:
             return {"symbol": symbol, "applied": False, "reason": "no position"}
 
-        cash_received = position.total * cash_per_share
+        cash_received = position.total * cash_per_share + (cash_in_lieu or 0.0)
         before = position.total
         position.total *= share_ratio
         position.sellable *= share_ratio
         position.pending_settlement *= share_ratio
+        if cash_in_lieu is not None:
+            position.total, position.sellable = (float(math.floor(n + 1e-9)) for n in (position.total, position.sellable))
+            position.pending_settlement = position.total - position.sellable
+            share_ratio = position.total / before
         if share_ratio != 1.0:
             position.average_cost /= share_ratio
         self.cash += cash_received

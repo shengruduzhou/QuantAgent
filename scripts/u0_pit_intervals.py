@@ -203,20 +203,19 @@ def cmd_calendar(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-def _per_symbol(args: argparse.Namespace, kind: str) -> int:
+def _per_symbol(args: argparse.Namespace, kind: str, asked: list[str] | None = None) -> int:
     out = Path(args.out_dir) if getattr(args, "out_dir", None) else OUT
     if out.resolve() == OUT.resolve() and (OUT / f"{kind}.parquet").exists():
         # A second run would skip every stock already there and write a table of mixed dates over the panels' input.
         print(f"refused: the certified panels were built from {OUT / kind}.parquet; "
               "fetch the whole market into a new folder with --out-dir runtime/data/u0/pit_<date>")
         return 2
-    master = _load_master()
-    everyone = sorted(master["symbol"].astype(str).unique())
+    everyone = asked or sorted(_load_master()["symbol"].astype(str).unique())
     symbols = everyone[:args.limit] if args.limit else everyone
     staging = out / f"_{kind}"
     staging.mkdir(parents=True, exist_ok=True)
     ledger_path = out / f"{kind}_ledger.csv"
-    done = {p.stem.replace("sym_", "").replace("_", ".") for p in staging.glob("sym_*.parquet")}
+    done = set() if asked else {p.stem.replace("sym_", "").replace("_", ".") for p in staging.glob("sym_*.parquet")}
     source = SinaSource(HttpClient(timeout=20, max_attempts=3))
     fetch = source.adjust_factors if kind == "adjust_factors" else source.dividends
 
@@ -270,7 +269,23 @@ def cmd_factors(args: argparse.Namespace) -> int:
 
 
 def cmd_dividends(args: argparse.Namespace) -> int:
-    return _per_symbol(args, "corporate_actions")
+    if not getattr(args, "held", False):
+        return _per_symbol(args, "corporate_actions")
+    sys.path.insert(0, str(REPO))
+    from services.quant_api.services.paper_market import HELD_DIVIDENDS, PaperMarket
+    from services.quant_api.services.paper_orders import PaperOrderService
+
+    runtime = OUT.parents[2]
+    account = runtime / "paper_orders"
+    # Reads only: the running workstation keeps the lock of the account.
+    symbols = PaperOrderService(account, market_source=PaperMarket(runtime), acquire_writer_lock=False).dividends_to_read() \
+        if (account / "canonical.jsonl").exists() else []
+    if not symbols:
+        print("nothing to read: no stock in the paper account went ex without a record of it")
+        return 0
+    args.out_dir = runtime / HELD_DIVIDENDS
+    _per_symbol(args, "corporate_actions", symbols)
+    return 4 if json.loads((args.out_dir / "corporate_actions_manifest.json").read_text())["failed"] else 0
 
 
 # ---------------------------------------------------------------------------
@@ -860,6 +875,9 @@ def main() -> int:
     parser.add_argument("--out-dir", default=None,
                         help="calendar/factors/dividends/suspension/halts/delistings: write a new versioned "
                              "artifact here instead of the live tables")
+    parser.add_argument("--held", action="store_true",
+                        help="dividends: only the stocks the paper account holds that went ex on a captured session "
+                             "with no record of it; exit 4 when a page could not be read")
     args = parser.parse_args()
     if args.accept_change:
         if args.cmd not in ("halts", "delistings") or not (args.reason or "").strip():

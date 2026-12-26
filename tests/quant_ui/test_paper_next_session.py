@@ -5,11 +5,14 @@ tables, closing snapshots and a dated industry table. The clock is set by the te
 
 from __future__ import annotations
 
+from argparse import Namespace
 from datetime import datetime
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -22,6 +25,7 @@ from quantagent.paper.risk import RiskLimits
 from services.quant_api.app import create_app
 from services.quant_api.config import ApiSettings
 from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS
+from services.quant_api.services.operations_health import DATASETS
 from services.quant_api.services.paper_market import PaperMarket
 from services.quant_api.services.paper_orders import PaperOrderService, SubmissionRejected
 from services.quant_api.services.paper_reasons import REASONS, reason_of
@@ -71,6 +75,8 @@ class World:
             "symbol", "ex_date", "cash_dividend_per_share", "stock_dividend_ratio", "rights_ratio"]).astype({"ex_date": "datetime64[ns]"}).to_parquet(where / "corporate_actions.parquet")
         for name in ("adjust_factors", "corporate_actions"):
             (where / f"{name}_manifest.json").write_text(json.dumps({"rows": 9, "failed": failed, "generated": said}))
+        pd.DataFrame({"symbol": [A, B, C, NEW], "retry_class": "TRANSIENT" if failed else "OK", "recorded_at": said}).to_csv(
+            where / "corporate_actions_ledger.csv", index=False)
 
     def snapshot(self, day: str, previous: dict[str, float], close: float = 99.0) -> None:
         folder = self.root / SNAPSHOTS / day
@@ -167,7 +173,7 @@ def test_an_order_waits_for_its_session_and_fills_at_that_days_close(world, serv
     assert account["cash"] - CASH == pytest.approx(done["fill"]["cash"]) == pytest.approx(-(price * 1_000 + sum(costs.values()) - 8.8))
     # Tuesday has no evidence of an ex-date: the account stands at Monday's close and says so.
     assert account["holdings"][0] | {"price": 11.0, "priceDate": MON, "industry": "银行", "sellable": 1_000.0, "value": 11_000.0} == account["holdings"][0]
-    assert account["progress"]["blocked"] == {"session": TUE, "symbols": [A]}
+    assert account["progress"]["blocked"] == {"session": TUE, "symbols": [A], "unread": []}
     assert account["riskState"]["nav"] == account["nav"] == pytest.approx(account["cash"] + 11_000)
 
 
@@ -346,6 +352,23 @@ def test_an_order_that_goes_wrong_ends_alone(world, monkeypatch):
         assert all(row["leavesQuantity"] == 0 for row in service.orders())
 
 
+def test_what_did_not_reach_the_file_is_not_said_to_be_filled(world, service, monkeypatch):
+    """400 were filled in memory, the write failed, and the page said 400 where the chain has none."""
+    whole = service.ledger.append
+
+    def append(event, **more):
+        return 1 / 0 if event.fill else whole(event, **more)
+
+    monkeypatch.setattr(service.ledger, "append", append)
+    service.submit(order("k"))
+    world.day(MON, {A: 10.0}, volume={A: 4_000.0})
+    service.advance()
+    done = last(service)
+    assert (done["state"], done["filledQuantity"], done["fill"], done["why"]["code"]) == ("not_filled", 0, None, "order_failed")
+    assert service.broker.book.fills() == () and service.account()["positions"] == {}
+    CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()
+
+
 def test_a_fill_that_did_not_reach_the_chain_did_not_happen(world, service, monkeypatch):
     service.submit(order("a"))
     service.submit(order("b", B, quantity=100))
@@ -375,7 +398,7 @@ def test_what_is_wrong_with_more_than_one_order_still_stops_the_account(world, s
 def test_a_second_process_shows_nothing_it_only_knows_from_its_own_start(world, client):
     client.app.state.services.paper_orders.close()  # the lock goes to the other one
     with _holding(world):
-        for path in ("account", "submissions"):
+        for path in ("account", "submissions", f"orders/preview?symbol={A}&quantity=100"):
             seen = client.get(f"/api/paper/{path}")
             assert (seen.status_code, seen.json()["detail"]) == (409, REASONS["read_only"])
 
@@ -426,7 +449,7 @@ def _holding(world, symbol: str = A, quantity: int = 1_000, limits: RiskLimits |
     (1.4, (0.0, 0.0, 0.4), 10 / 1.4, 1_400, 0),           # 转增 4 for 10
     (1.5 / 0.95, (0.5, 0.2, 0.3), 9.5 / 1.5, 1_500, 500),  # all of it at once
     (1.0478, (0.0, 0.0, 1.2), 10 / 1.0478, 1_000, 10_000 - 10_000 / 1.0478),  # a restructuring: the new shares go to creditors
-    (1.25, None, 8.0, 1_000, 2_000),                       # a step nobody announced here
+    (1.25, None, 8.0, 1_000, 2_000),                       # a step the page, read since, does not know
     (1.0, (2.0, 0.0, 0.0), 10.0, 1_000, 0),                # announced, and the factor did not move
 ])
 @pytest.mark.parametrize("evidence", ["factor", "snapshot"])
@@ -438,6 +461,8 @@ def test_an_ex_date_is_no_loss(world, evidence, factor, record, close, shares, c
             world.tables(made=WED, folder="pit_new", factors={(A, TUE): factor}, **known)
         else:
             world.tables(made=MON, folder="pit_new", **known)
+            if record is None:
+                world.tables(made=TUE, folder="dividends_held")
             world.snapshot(TUE, {A: 10 / factor})
         world.day(TUE, {A: close})
         service.advance()
@@ -453,7 +478,7 @@ def test_an_ex_date_is_no_loss(world, evidence, factor, record, close, shares, c
     CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()
 
 
-@pytest.mark.parametrize("record", [(2.0, 0.0, 0.0), (0.0, 0.0, 0.25), (0.0, 0.0, 0.0013)])  # the last leaves a fraction: value in cash
+@pytest.mark.parametrize("record", [(2.0, 0.0, 0.0), (0.0, 0.0, 0.25), (0.0, 0.0, 0.0013)])  # the last leaves a fraction
 def test_an_interruption_after_an_ex_date_does_not_book_it_twice(world, monkeypatch, record):
     cash, _, free = record
     factor = 10 / ((10 - cash) / (1 + free))
@@ -481,37 +506,154 @@ def test_without_evidence_the_account_stops_and_shows_no_loss(world):
         world.tables(made=WED, folder="pit_broken", failed=3)  # an incomplete table proves nothing
         assert service.advance() == [] and service.advance() == []
         stopped = service.account()
-        assert stopped["progress"]["blocked"] == {"session": TUE, "symbols": [A]}
+        assert stopped["progress"]["blocked"] == {"session": TUE, "symbols": [A], "unread": []}
         assert (stopped["nav"], stopped["holdings"]) == (before["nav"], before["holdings"])
         assert last(service)["state"] == "waiting" and not service.risk_state()["killSwitch"]["active"]
         world.snapshot(TUE, {A: 8.0, B: 20.0})
+        world.tables(made=TUE, folder="dividends_held")
         service.advance()
         assert service.account()["progress"]["blocked"] is None and last(service)["state"] == "filled"
         assert service.account()["cash"] == pytest.approx(before["cash"] + 2_000 + last(service)["fill"]["cash"])
 
 
-def test_new_shares_that_no_lot_can_hold_whole_are_booked_at_their_value(world):
-    """Two lots of 700 and 100 with 3 new for 7 held: 42.86 shares on the second lot cannot be booked."""
+def test_new_shares_are_whole_and_only_the_fraction_is_cash(world):
+    """The audit's case: with lots of 700 and 100 and 0.39702 new shares for one, all 317 became taxed cash."""
+    ratio, close = 0.39702, 7.16
     with _holding(world, quantity=700) as service:
         world.clock = f"{MON} 20:00"
         service.submit(order("more", quantity=100))
         world.day(TUE, {A: 10.0})
         world.snapshot(TUE, {A: 10.0})
         service.advance()
-        before, ratio = service.account(), 3 / 7
+        before = service.account()
         world.tables(made=TUE, folder="pit_new", records={(A, WED): (0.0, 0.0, ratio)})
-        world.snapshot(WED, {A: 7.0})
-        world.day(WED, {A: 7.0})
+        world.snapshot(WED, {A: close})
+        world.day(WED, {A: close})
         service.advance()
         after = service.account()
-        assert after["positions"] == {A: 800} and after["nav"] == pytest.approx(before["nav"])
+        fraction = 800 * ratio - 317
+        assert after["positions"] == {A: 1_117} and after["cash"] - before["cash"] == pytest.approx(fraction * close)
+        assert after["nav"] == pytest.approx(before["nav"], abs=8) and after["identityResidual"] == pytest.approx(0, abs=1e-6)
+        assert after["corporateActions"][0] | {"basis": "corporate_action", "shares": 800, "newShares": 317} == after["corporateActions"][0]
+        assert after["corporateActions"][0]["cash"] == pytest.approx(fraction * close)
+        position = service.broker.portfolio.position(A)
+        assert (position.total, position.sellable) == (1_117, 1_117)
+        world.clock = f"{WED} 20:00"
+        service.submit(order("all", side="SELL", quantity=1_117))  # the odd lot of 17 goes with the whole holding
+        world.day("2026-12-31", {A: close})
+        world.snapshot("2026-12-31", {A: close})
+        service.advance()
+        assert last(service)["state"] == "filled" and last(service)["fill"]["costs"]["dividendTax"] == 0.0
+    with world.service() as service:
+        assert service.account()["cash"] == service.broker.portfolio.cash
+
+
+def test_new_shares_are_not_taken_for_a_dividend_while_nobody_has_read_the_page(world):
+    """After the capture alone 10 for 4 became 2,857 CNY of cash, taxed at 20%: a step has a value and no kind."""
+    with _holding(world) as service:
+        before = service.account()
+        world.day(TUE, {A: 7.14})
+        world.snapshot(TUE, {A: 7.14})
+        world.tables(made=TUE, folder="dividends_held", failed=1)  # tried, and not read
+        service.advance()
+        stopped = service.account()
+        assert stopped["progress"]["blocked"] == {"session": TUE, "symbols": [A], "unread": [A]}
+        assert stopped["cash"] == before["cash"] and service.dividends_to_read() == [A]
+        world.tables(made=TUE, folder="dividends_held", records={(A, TUE): (0.0, 0.0, 0.4)})
+        service.advance()
+        after = service.account()
+        assert after["progress"]["blocked"] is None and after["positions"] == {A: 1_400}
+        assert after["cash"] == before["cash"] and after["latentDividendTax"] == 0 and service.dividends_to_read() == []
+
+
+def test_a_real_share_issue_is_booked_as_the_certified_panel_has_it(world):
+    """001210.SZ, 10 for 4 and 2.50 CNY on 2026-06-05: closes of 35.06 and 24.93, and what panel r33 credits one share with."""
+    certified = {"ca_cash_per_share": 0.25, "ca_share_ratio": 0.4, "ca_basis": "corporate_action"}
+    with world.service() as service:
+        service.submit(order("hold"))
+        world.day(MON, {A: 35.06})
+        service.advance()
+        before = service.account()
+        world.snapshot(TUE, {A: 24.86})
+        world.tables(made=TUE, folder="dividends_held", records={(A, TUE): (0.25, 0.0, 0.4)})
+        assert service.market.credit(A, TUE, before=MON, previous_close=35.06) == tuple(certified.values())
+        world.day(TUE, {A: 24.93})
+        service.advance()
+        after = service.account()
+        assert after["positions"] == {A: 1_400} and after["cash"] - before["cash"] == pytest.approx(250.0)
+        assert after["nav"] - before["nav"] == pytest.approx(1_400 * 24.93 + 250 - 35_060)
+
+
+SHARE_ISSUE = ("<table id='sharebonus_1'><tr><th>公告日期</th><th>送股</th><th>转增</th><th>派息</th><th>除权除息日</th><th>股权登记日</th></tr>"
+               f"<tr><td>2026-12-22</td><td>0</td><td>4</td><td>0</td><td>{TUE}</td><td>{MON}</td></tr></table>")
+
+
+@pytest.mark.parametrize(("page", "code", "shares", "basis"), [
+    (SHARE_ISSUE, 0, 1_400, "corporate_action"),
+    (SHARE_ISSUE.replace(TUE, "2025-06-20"), 0, 1_000, "factor_value_equivalent"),  # paid rights, say: read, and not there
+    ("", 4, 1_000, None),                                                           # no answer is no statement
+], ids=["share issue", "nothing about it", "no answer"])
+def test_the_daily_read_asks_only_for_what_keeps_the_account(world, monkeypatch, capsys, page, code, shares, basis):
+    spec = importlib.util.spec_from_file_location("u0_pit_intervals_held", Path(__file__).parents[2] / "scripts/u0_pit_intervals.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    asked = []
+
+    class Pages:
+        def get(self, url, **_):
+            asked.append(url)
+            return SimpleNamespace(ok=True, text=page, endpoint=url, retry_class="OK", retrieved_at=f"{TUE}T10:00:00+00:00", error=None)
+
+    monkeypatch.setattr(module, "OUT", world.pit)
+    monkeypatch.setattr(module, "HttpClient", lambda **_: Pages())
+    monkeypatch.setattr(module, "_now", lambda: f"{TUE}T10:00:00+00:00")
+    read = lambda: module.cmd_dividends(Namespace(held=True, out_dir=None, limit=0, max_minutes=1.0))
+    assert read() == 0 and "nothing to read" in capsys.readouterr().out and not (world.root / "paper_orders").exists()
+    known = {path: path.read_bytes() for path in world.pit.rglob("*") if path.is_file()}
+    with _holding(world) as service:  # the workstation goes on and keeps its lock
+        assert read() == 0 and asked == []
+        world.day(TUE, {A: 7.14, B: 20.0})
+        world.snapshot(TUE, {A: 7.14, B: 20.0})
+        account = files(world.root)
+        assert read() == code and len(asked) == 1 and files(world.root) == account
+        service.advance()
+        after = service.account()
+        assert after["positions"] == {A: shares}
+        assert [row["basis"] for row in after["corporateActions"]] == ([basis] if basis else [])
+        assert (after["progress"]["blocked"] or {}).get("unread") == (None if basis else [A])
+        assert read() == code and len(asked) == (1 if basis else 2)
+    assert {path: path.read_bytes() for path in known} == known
+    whole_market = next(spec for spec in DATASETS if spec.id == "corporate_actions").sources
+    assert not any("dividends_held" in str(path) for pattern, _ in whole_market for path in world.root.glob(pattern))
+
+
+def test_what_is_booked_at_its_value_is_never_taxed_and_a_dividend_is(world):
+    for basis, records, tax in (("factor_value_equivalent", {}, 0.0), ("corporate_action", {(A, TUE): (2.0, 0.0, 0.0)}, 400.0)):
+        there = World(world.root / basis)
+        with _holding(there) as service:
+            there.tables(made=TUE, folder="dividends_held", records=records)
+            there.day(TUE, {A: 8.0})
+            there.snapshot(TUE, {A: 8.0})
+            there.clock = f"{TUE} 20:00"
+            service.advance()
+            account = service.account()
+            assert account["corporateActions"] == [{"symbol": A, "name": "甲银行", "session": TUE, "basis": basis, "shares": 1_000,
+                                                    "cash": 2_000.0, "newShares": 0, "delistedOn": None, "close": None}]
+            assert account["latentDividendTax"] == pytest.approx(tax)
+            service.submit(order("sell", side="SELL"))
+            there.day(WED, {A: 8.0})
+            there.snapshot(WED, {A: 8.0})
+            service.advance()
+            assert last(service)["fill"]["costs"]["dividendTax"] == pytest.approx(tax)
+            moved = [row["fill"]["cash"] for row in service.submissions()] + [row["cash"] for row in account["corporateActions"]]
+            assert CASH + sum(moved) == pytest.approx(service.account()["cash"])  # what the page lists adds up
 
 
 def test_the_first_complete_table_that_covers_the_day_counts_and_pit_comes_first(world):
     world.tables(made=WED, folder="pit_a", factors={(A, FRI): 2.0})
     market = world.market()
-    assert market.credit(A, THU, before="2026-12-23", previous_close=10.0) == (0.0, 0.0)  # pit covers Thursday
-    assert market.credit(A, FRI, before=THU, previous_close=10.0) == (5.0, 0.0)             # and not Friday, the day it was made
+    assert market.credit(A, THU, before="2026-12-23", previous_close=10.0) == (0.0, 0.0, "")  # pit covers Thursday
+    assert market.credit(A, FRI, before=THU, previous_close=10.0) == (5.0, 0.0, "factor_value_equivalent")  # and not Friday, the day it was made
     assert market.credit(A, WED, before=TUE, previous_close=10.0) is None
     world.tables(made=WED, folder="pit_a", failed=1)
     assert market.credit(A, FRI, before=THU, previous_close=10.0) is None
@@ -528,12 +670,12 @@ def _through(world, service, days, held: str = A) -> None:
 
 
 def test_a_delisted_holding_is_written_off_when_the_evaluator_writes_it_off(world):
-    world.delisted({A: TUE}, periods={A: THU})
     with _holding(world) as service:
+        world.delisted({A: TUE}, periods={A: THU})  # known after the purchase
         before = service.account()
         _through(world, service, [TUE])
         during = service.account()  # on the day itself: at the carried close
-        assert (during["nav"], during["writtenOff"]) == (before["nav"], [])
+        assert (during["nav"], during["corporateActions"]) == (before["nav"], [])
         assert during["holdings"][0] | {"delisted": TUE, "price": 10.0, "priceDate": MON} == during["holdings"][0]
         world.clock = f"{TUE} 20:00"
         with pytest.raises(SubmissionRejected) as refused:
@@ -545,7 +687,8 @@ def test_a_delisted_holding_is_written_off_when_the_evaluator_writes_it_off(worl
         bars = pd.DataFrame(world.rows)
         rows = delisting_execution_rows(bars.assign(is_suspended=False), [MON, TUE, WED, "2026-12-31"], pd.Series({A: pd.Timestamp(TUE)}))
         assert rows.loc[rows["delisting_writeoff"], "trade_date"].dt.date.astype(str).tolist() == [WED]
-        assert after["writtenOff"] == [{"symbol": A, "name": "甲银行", "session": WED, "delistedOn": TUE, "shares": 1_000, "close": 10.0}]
+        assert after["corporateActions"] == [{"symbol": A, "name": "甲银行", "session": WED, "basis": "delisting_writeoff", "delistedOn": TUE,
+                                              "shares": 1_000, "close": 10.0, "cash": 0.0, "newShares": 0}]
         assert after["positions"] == {B: 100} and last(service)["state"] == "filled"
         assert after["cash"] == pytest.approx(before["cash"] + last(service)["fill"]["cash"])  # at nothing
         assert after["realisedPnl"] == pytest.approx(-10_013.20016) and after["identityResidual"] == pytest.approx(0, abs=1e-6)
@@ -553,7 +696,7 @@ def test_a_delisted_holding_is_written_off_when_the_evaluator_writes_it_off(worl
         assert after["riskState"]["sessionStartEquity"] == pytest.approx(before["nav"])  # the loss counts in that day's limit
     with world.service() as service:
         again = service.account()
-        assert all(again[part] == after[part] for part in ("cash", "nav", "positions", "writtenOff", "realisedPnl"))
+        assert all(again[part] == after[part] for part in ("cash", "nav", "positions", "corporateActions", "realisedPnl"))
     assert CanonicalLedger(world.root / "paper_orders/canonical.jsonl").verify()["valid"]
 
 
@@ -568,15 +711,15 @@ def test_a_holding_nobody_says_the_worth_of_keeps_its_last_price_and_stops_nothi
         service.submit(order("other", B, quantity=100))
         _through(world, service, [TUE, WED])
         after = service.account()
-        assert after["progress"]["blocked"] is None and after["progress"]["closedSession"] == WED and after["writtenOff"] == []
+        assert after["progress"]["blocked"] is None and after["progress"]["closedSession"] == WED and after["corporateActions"] == []
         held = next(row for row in after["holdings"] if row["symbol"] == A)
         assert held | {"price": 10.0, "priceDate": MON, "delisted": TUE if dated else None, "value": 10_000.0} == held
         assert last(service)["state"] == "filled" and after["nav"] == pytest.approx(before["nav"], abs=10)
 
 
 def test_an_interruption_after_a_write_off_does_not_repeat_it(world, monkeypatch):
-    world.delisted({A: TUE}, periods={A: THU})
     with _holding(world) as service:
+        world.delisted({A: TUE}, periods={A: THU})  # known after the purchase
         _through(world, service, [TUE])
         monkeypatch.setattr(service.broker, "close_session", lambda session: 1 / 0)
         with pytest.raises(ZeroDivisionError):
@@ -584,7 +727,7 @@ def test_an_interruption_after_a_write_off_does_not_repeat_it(world, monkeypatch
     with world.service() as service:
         service.advance()
         account = service.account()
-        assert len(account["writtenOff"]) == 1 and account["nav"] == account["cash"]
+        assert len(account["corporateActions"]) == 1 and account["nav"] == account["cash"]
 
 
 def test_a_stock_that_trades_again_after_its_date_is_not_a_delisted_one(world):
@@ -596,7 +739,77 @@ def test_a_stock_that_trades_again_after_its_date_is_not_a_delisted_one(world):
         assert service.account()["positions"] == {A: 1_000} and service.account()["holdings"][0]["delisted"] is None
 
 
+@pytest.mark.parametrize("dated", [True, False], ids=["with its end", "without an end yet"])
+def test_a_stock_with_an_announced_delisting_period_can_be_sold_and_not_bought(world, dated):
+    """002731.SZ took a buy of 100,000 shares inside its period, and lost all of it at the end."""
+    with _holding(world) as service:
+        world.clock = f"{MON} 20:00"
+        service.submit(order("before", quantity=100))  # the notice comes out the next day
+        world.delisted({A: "2027-01-15"} if dated else {}, periods={A: TUE})
+        with pytest.raises(SubmissionRejected) as refused:
+            service.submit(order("buy", quantity=100))
+        seen = service.preview(A, "BUY", 100)
+        assert (refused.value.reason, seen["refusals"], seen["sendable"]) == ("leaving", [reason_of("leaving")], False)
+        assert service.preview(A, "SELL", 1_000)["sendable"]
+        world.day(TUE, {A: 10.0})
+        world.snapshot(TUE, {A: 10.0})
+        service.advance()
+        assert (last(service)["state"], last(service)["why"]) == ("refused", reason_of("leaving"))
+        world.clock = f"{TUE} 20:00"
+        service.submit(order("sell", side="SELL"))
+        world.day(WED, {A: 10.0})
+        world.snapshot(WED, {A: 10.0})
+        service.advance()
+        assert last(service)["state"] == "filled"
+
+
+def test_notices_that_cannot_be_read_are_not_a_market_without_notices(world, service):
+    assert service.account()["progress"]["delistingNoticesError"]  # there is no file
+    world.delisted({})
+    assert service.account()["progress"]["delistingNoticesError"] is None
+    (world.pit / "_st_announcements/events.parquet").write_bytes(b"cut off")
+    assert service.account()["progress"]["delistingNoticesError"]
+
+
 # -- the limits -------------------------------------------------------------------
+@pytest.mark.parametrize(("symbol", "side", "limit", "before", "close"), [
+    (A, "BUY", 10.50, 10.0, 9.40), (A, "BUY", 10.90, 10.0, 9.80), (C, "BUY", 55.0, 50.0, 49.0), (A, "SELL", 9.20, 10.0, 10.50),
+    (C, "BUY", None, 50.0, 58.0)])  # without a limit nothing is measured
+def test_a_limit_is_held_against_the_close_known_before(world, symbol, side, limit, before, close):
+    """The close of the session, which nobody knew, had moved in the owner's favour, and the order was refused for it."""
+    with _holding(world, symbol, quantity=200) as service:
+        world.clock = f"{MON} 20:00"
+        assert service.preview(symbol, side, 200, limit)["refusals"] == []
+        assert service.preview(C, "BUY", 200, 56.0)["refusals"] == [reason_of("fat_finger")]  # still, by the same close
+        service.submit(order("k", symbol, side, quantity=200, limit=limit))
+        world.day(TUE, {symbol: close})
+        world.snapshot(TUE, {symbol: before})
+        service.advance()
+        assert last(service)["state"] == "filled"
+
+
+def test_a_limit_is_held_against_the_price_an_ex_date_leaves(world, service):
+    world.tables(made=FRI, folder="pit_new", records={(A, MON): (0.0, 0.0, 0.4)})
+    seen = service.preview(A, "BUY", 1_000, 7.2)  # judged by the last close, and says what will change
+    assert seen["sendable"] and seen["announced"] == {"cash": 0.0, "newShares": 0.4} and service.preview(B, "BUY", 100)["announced"] is None
+    service.submit(order("k", limit=7.2))
+    world.day(MON, {A: 7.1})
+    world.snapshot(MON, {A: 7.14})
+    service.advance()
+    assert last(service)["state"] == "filled"
+
+
+def test_the_costs_count_when_the_estimate_looks_at_the_cash(world):
+    limits = RiskLimits(max_participation=1.0, max_single_name_weight=1.0, max_industry_weight=1.0, max_gross_exposure=1.0)
+    with world.service(initial_cash=10_010.0, risk_limits=limits) as service:
+        seen = service.preview(A, "BUY", 1_000)
+        assert seen["estimate"]["cashAfter"] < 0 and [refused["code"] for refused in seen["refusals"]] == ["cash_available"]
+        service.submit(order("k"))
+        world.day(MON, {A: 10.0})
+        service.advance()
+        assert last(service)["why"]["code"] == "cash_available"  # the session says the same
+
+
 def test_the_estimate_is_judged_by_the_session_it_is_for(world):
     """Yesterday's halt and turnover refused, in the estimate only, an order that then was filled."""
     limits = RiskLimits(max_participation=1.0, max_daily_loss=100.0, max_daily_turnover=0.015)

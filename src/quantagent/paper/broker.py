@@ -501,6 +501,8 @@ class PaperBroker:
                 quote_age_seconds=self.quote_age_seconds(market),
                 industry=self.industry_map.get(order.symbol),
                 industry_weights=self.industry_weights(prices),
+                # Such an order fills at the close, which nobody knew: its limit is held against the close before.
+                limit_reference=market.previous_close if self.config.cost_model is not None and order.order_type == LIMIT else None,
                 record=record, session=None if record else str(market.trade_date)[:10],
             )
             if record:
@@ -701,20 +703,31 @@ class PaperBroker:
         )
 
     def dividend_tax_due(self, symbol: str, shares: float, session: str) -> float:
-        """Holding-period tax on selling ``shares`` now, from the lots and dividends on the chain.
+        """Holding-period tax on selling ``shares`` now."""
+        return self._tax_lots(symbol).sell(symbol, session, shares)
 
-        Cash in lieu of a fraction of a share is taxed like the dividend it was booked with.
-        """
+    def latent_dividend_tax(self, session: str) -> float:
+        """The same tax if everything held were sold on ``session``; the net value does not deduct it."""
+        return sum(self._tax_lots(symbol).latent_tax(session)
+                   for symbol, position in self.portfolio.positions.items() if not position.is_flat)
+
+    def _tax_lots(self, symbol: str) -> Any:
+        """The lots of one stock and the dividends each received, from the chain, by the evaluator's rule."""
         from quantagent.backtest.dividend_tax import DividendTaxLots
+        from quantagent.data.ashare.execution_panel import CA_BASIS_FACTOR_VALUE
 
         lots = DividendTaxLots()
         for record in self.canonical.read():
             action = record.corporate_action
             if action and action.get("symbol") == symbol:
-                if action.get("writtenOff"):
+                basis = (action.get("booked") or {}).get("basis")
+                if basis == "delisting_writeoff":
                     lots.write_off(symbol)
                     continue
-                lots.dividend(symbol, float(action.get("cashPerShare") or 0.0))
+                # What was booked at its value is no dividend. The evaluator does tax it, whatever its `ca_basis`
+                # (`_apply_corporate_actions` in backtest/ashare_execution_simulator_impl.py).
+                if basis != CA_BASIS_FACTOR_VALUE:
+                    lots.dividend(symbol, float(action.get("cashPerShare") or 0.0))
                 lots.bonus(symbol, float(action.get("shareRatio") or 1.0) - 1.0)
             fill = record.event.fill if record.event else None
             if fill is None or fill.symbol != symbol:
@@ -723,7 +736,7 @@ class PaperBroker:
                 lots.buy(symbol, fill.filled_at, fill.quantity)
             else:
                 lots.sell(symbol, fill.filled_at, fill.quantity)
-        return lots.sell(symbol, session, shares)
+        return lots
 
     def _attempt_fill(self, order: Order, market: MarketSnapshot) -> Order:
         if self.config.cost_model is not None:
@@ -843,7 +856,8 @@ class PaperBroker:
 
     def apply_corporate_action(self, symbol: str, *, share_ratio: float = 1.0,
                                cash_per_share: float = 0.0,
-                               ex_date: str | None = None) -> dict[str, Any]:
+                               ex_date: str | None = None, basis: str | None = None,
+                               fraction_price: float = 0.0) -> dict[str, Any]:
         """Apply a split, bonus issue or cash dividend, canonically.
 
         This used to mutate the portfolio and emit to the legacy operational log
@@ -859,15 +873,22 @@ class PaperBroker:
         may know about an action the in-memory portfolio has not applied yet, and a
         restart replays it. The reverse — portfolio adjusted, ledger silent — is the
         divergence that cannot be recovered from.
+
+        With ``basis`` the holding gets whole shares and ``fraction_price`` for the fraction, as in the evaluator.
         """
+        held = self.portfolio.position(symbol).total
+        entitled = held * share_ratio
+        booked = {"basis": basis, "shares": int(round(held)),
+                  "cashInLieu": max(entitled - math.floor(entitled + 1e-9), 0.0) * fraction_price} if basis else None
         session = (ex_date or datetime.now(timezone.utc).isoformat())[:10]
         action = CanonicalCorporateAction.create(
             symbol=symbol, ex_date=session, lineage=self.lineage,
-            share_ratio=share_ratio, cash_per_share=cash_per_share,
+            share_ratio=share_ratio, cash_per_share=cash_per_share, booked=booked,
         )
         self.canonical.append_corporate_action(action, trade_date=session)
         result = self.portfolio.apply_corporate_action(
-            symbol, share_ratio=share_ratio, cash_per_share=cash_per_share
+            symbol, share_ratio=share_ratio, cash_per_share=cash_per_share,
+            cash_in_lieu=booked["cashInLieu"] if booked else None,
         )
         return result | {"corporateActionId": action.corporate_action_id}
 
@@ -876,7 +897,7 @@ class PaperBroker:
 
         The chain first, as in `apply_corporate_action`. The loss counts in this session's limits."""
         self.canonical.append_corporate_action(CanonicalCorporateAction.create(
-            symbol=symbol, ex_date=session, lineage=self.lineage, written_off={
+            symbol=symbol, ex_date=session, lineage=self.lineage, booked={
                 "basis": "delisting_writeoff", "delistedOn": delisted_on,
                 "shares": int(round(self.portfolio.position(symbol).total)), "close": self.marks.get(symbol)}), trade_date=session)
         self.portfolio.write_off(symbol)
