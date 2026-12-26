@@ -1,0 +1,53 @@
+id,formula,direction,sessions,sources,mechanism
+M1,loan_balance / market_cap,-1,20,margin,融资盘占市值高：散户杠杆拥挤，后续以减仓为主
+M2,"change(loan_balance, 20)",-1,20,margin,融资余额快速增加：追涨资金已经进场，后续买盘不足
+M3,"ts_mean(loan_purchases, 20) / ts_mean(amount, 20)",-1,20,margin,成交里融资买入占比高：短线投机资金主导定价
+M4,"ts_sum(loan_repayments, 10) / ts_sum(loan_purchases, 10)",1,10,margin,偿还多于买入：去杠杆接近尾声，被迫卖出的压力释放
+M5,"short_balance / ts_mean(volume, 20)",-1,20,margin,融券余额相当于多日成交：能融到券的多为知情的机构，看空
+M6,"ts_sum(short_sales, 5) / ts_sum(volume, 5)",-1,5,margin,近期融券卖出占比突增：知情卖空
+M7,"delta(short_balance, 20) / ts_mean(volume, 20)",-1,20,margin,融券余额上升：看空力量在增加
+M8,"rank(short_balance / ts_mean(volume, 20)) * rank(change(close, 20))",-1,20,margin prices,涨得多且融券也多：知情者在高位做空
+M9,"rank(loan_balance / market_cap) * rank(ts_mean(largest_rise, 20))",-1,20,margin minutes,杠杆资金集中在彩票型股票：双重拥挤
+B1,"ts_sum(block_discount, 20) / market_cap",-1,20,block trades,大额折价大宗交易：接盘方短期内会在二级市场卖出
+B2,"ts_sum(block_institutions_bought, 20) / market_cap",1,20,block trades,机构席位经大宗买入：长期资金建仓
+B3,"(ts_sum(block_institutions_bought, 60) - ts_sum(block_institutions_sold, 60)) / market_cap",1,20,block trades,机构经大宗净买入：看好且不愿推高价格
+B4,"ts_sum(block_amount, 20) / ts_sum(amount, 20)",-1,20,block trades,大宗占比高：股东减持，供给压力
+U1,"ts_sum(unusual_bought - unusual_sold, 5) / market_cap",-1,5,unusual list,游资在榜上净买入：拉高后反转
+U2,"ts_sum(institutions_bought - institutions_sold, 20) / market_cap",1,20,unusual list,机构席位在榜上净买入：知情买盘
+U3,"since(unusual_day, 60)",1,20,unusual list,离上次上榜越久：关注度退潮，高估已经消化
+U4,"ts_sum(unusual_day, 60)",-1,20,unusual list,经常上榜：投机炒作，长期高估
+U5,"rank(ts_sum(institutions_bought - institutions_sold, 60) / market_cap) - rank(change(close, 60))",1,20,unusual list prices,机构买入而价格没有涨：信息还没有反映
+H1,"ts_sum(holders_change, 60)",1,20,holders,大股东净增持：内部人看好
+H2,"rank(ts_sum(holders_change, 120)) - rank(change(close, 120))",1,20,holders prices,股价弱而大股东增持：内部人认为低估
+A1,"ts_mean(auction_amount, 20) / ts_mean(amount, 20)",-1,20,minutes,开盘集合竞价占比高：隔夜情绪推动的散户买盘
+A2,"ts_mean(closing_amount, 20) / ts_mean(amount, 20)",1,20,minutes,收盘竞价占比高：机构与指数资金参与多
+A3,"ts_mean(first_half_hour_amount, 20) / ts_mean(amount, 20)",-1,20,minutes,成交集中在开盘半小时：关注度驱动的噪声交易
+A4,"ts_mean(last_half_hour_amount / amount, 5) - ts_mean(last_half_hour_amount / amount, 60)",-1,5,minutes,尾盘占比突然上升：尾盘推价，次日回落
+A5,"ts_mean(busiest_amount / amount, 20)",-1,20,minutes,成交挤在少数分钟：游资或跟风；机构拆单成交平均
+R1,"ts_mean(overnight, 20)",-1,20,prices,隔夜涨幅高：散户开盘抢买，日内被卖出
+R2,"ts_mean(first_half_hour_ret, 20)",-1,20,minutes,早盘涨幅高：关注度买盘，之后回落
+R3,"ts_mean(last_half_hour_ret, 20)",-1,20,minutes,尾盘涨幅高：推价或抢筹，反转更强
+R4,"ts_mean(first_half_hour_ret - last_half_hour_ret, 20)",1,20,minutes,上午强于尾盘：知情者早盘成交，跟风者尾盘追
+R5,"ts_corr(overnight, first_half_hour_ret, 60)",1,20,prices minutes,高开后继续走强：跳空有信息；高开低走则是被派发
+R6,"ts_mean(close / twap, 5)",-1,5,minutes,收盘持续高于日内均价：收盘推价，短期反转
+V1,"ts_mean(downside_share, 20)",1,20,minutes,日内波动多来自下跌：恐慌性卖出，之后修复
+V2,"ts_mean(intraday_skew, 20)",-1,20,minutes,日内收益右偏：彩票偏好推高价格
+V3,"ts_mean(intraday_kurt, 20)",-1,20,minutes,日内跳动剧烈：投机性强
+V4,"ts_mean(largest_rise, 20)",-1,20,minutes,五分钟最大涨幅大：彩票型需求
+V5,"ts_mean(largest_rise + largest_fall, 20)",-1,20,minutes,向上跳动大于向下跳动：好消息反应过度
+V6,"ts_mean(intraday_vol, 20) / ts_std(ret1, 20)",-1,20,minutes prices,日内波动远大于日间波动：来回拉锯的噪声交易
+P1,"ts_corr(path_efficiency, ret1, 60)",1,20,minutes prices,上涨日走势干净、下跌日杂乱：有人持续吸纳
+P2,"ts_mean(return_autocorr, 20)",1,20,minutes,五分钟收益正自相关：大单拆分，方向延续
+P3,"ts_mean(minutes_at_high - minutes_at_low, 20)",-1,20,minutes,停在最高价的时间长：短期过热
+P4,"ts_mean(quiet_minutes, 20)",1,20,minutes,没有成交的分钟多：被忽视，流动性补偿
+Q1,"ts_mean(price_volume_corr, 20)",-1,20,minutes,价高时放量：高位换手，派发
+Q2,"ts_std(price_volume_corr, 20)",-1,20,minutes,量价关系不稳定：参与者分歧大，投机性强
+Q3,"ts_mean(smart_price, 20)",-1,20,minutes,推动价格的资金成交在高位：知情者在卖；在低位则是买
+Q4,"rank(ts_sum(rising_amount - falling_amount, 20) / ts_sum(amount, 20)) - rank(change(close, 20))",1,20,minutes prices,上涨分钟成交多而价格没动：吸纳还没有反映
+C1,"ts_mean(comovement, 20)",1,20,minutes,与市场同步性高：机构与组合交易为主；低则是个股炒作
+C2,"ts_mean(comovement, 5) - ts_mean(comovement, 60)",1,5,minutes,同步性突然下降：个股炒作开始，之后回落
+S1,"ts_corr(ret1, market_limit_down, 120)",1,20,prices market,跌停潮里跌得少：筹码稳定，不靠情绪支撑
+S2,"ts_corr(ret1, market_limit_up, 120)",-1,20,prices market,随涨停潮一起涨：题材投机股，情绪退去后回落
+S3,"ts_corr(turnover, market_amount, 60)",-1,20,prices market,换手随全市场成交起落：散户跟风为主
+S4,"rank(change(close, 20)) * (market_spread - ts_mean(market_spread, 60))",-1,10,prices market,个股分化高于常态时涨多者反转，低于常态时延续
+S5,"rank(ts_mean(turnover, 20)) * ts_sum(market_ret1, 20)",-1,20,prices market,大盘上涨后高换手股票被高估；大盘下跌后它们超跌反弹

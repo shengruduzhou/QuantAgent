@@ -11,7 +11,7 @@
     所以全新安装不会解析到没测过的大版本。
   - CI 用 `-c requirements/ci-constraints.txt` 安装精确版本，可复现。该文件只由
     `scripts/refresh_ci_constraints.sh` 生成：在干净 venv 中解析出范围内最新版本，全量测试通过后才写入。
-    例外：2026-12-26 补登记的 lxml、pypdf、xlrd 是手工加的三行，之后用整份文件重跑过全量测试。
+    例外：2026-12-26 补登记的 lxml、pypdf、xlrd 是手工加的三行：合并前用整份文件重跑全量测试，结果记在 HISTORY 第七批。
   - CI 的主任务没有 PyTorch，会跳过需要它的测试文件；`torch-contract` 任务装 CPU 版 PyTorch 与 `requirements/ci-torch.txt`，专跑这些文件。
     需要 PyTorch 的新测试文件写 `pytest.importorskip("torch")`，就会自动进入该任务。只能在 GPU 上跑的测试在 CI 里仍然跳过。
   - 每周的 `Dependency Drift` workflow 不带 constraints，安装范围内最新版本并跑全量测试；
@@ -45,6 +45,9 @@
 | 22:00 | `scripts/u0_full_universe_backfill.py fetch` | U0 缺失符号补抓（已被 `u0_acquire_bars.py` 取代，不是日更） | **空转**：未带 `--allow-network` 而按设计拒绝联网；建议删除该 cron 行 |
 
 收盘快照 `scripts/u0_eod_snapshot.py capture --allow-network` 尚无 cron 行：须在交易日 17:20 JST 之后、当天之内手工运行。
+
+一分钟行情 `scripts/u0_minute_bars.py capture --allow-network` 也没有 cron 行（项目所有者尚未决定）：腾讯只留最近五个交易日，隔一周不取就永久缺，所以每个周末须手工运行一次（约 90 分钟，每秒约一次请求）。
+建议的 cron 行：`0 10 * * 6 cd /home/shanhefu/QuantAgent && timeout -k 30 10800 AI_quant_venv/bin/python3 scripts/u0_minute_bars.py capture --allow-network >> runtime/data/u0/minute_1m/capture.log 2>&1`。
 
 调度只用 cron；systemd 单元已在 Round 31 删除（从未安装）。
 
@@ -84,6 +87,11 @@
   检验还需要训练数据 `training_dataset_alpha181_exec_v89_plus7clean.parquet`（8.5 GB）；清理数据时保留，否则代码一改变就不能再打分。
   每行分数带输入的编号，编号不同的分数不能相加，只能用 `fresh_blind_daily.py --rescore` 整窗重算；新分数算成后才替换旧的，
   编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。
+  整窗重算按段进行（`scripts/score_segments.py`，规则见 EXPERIMENT_LEDGER“分数的股票范围”）：窗口里每有一只停牌股复牌，就在那天分段，每段运行一次打分程序，界限每次从面板算出。
+  全部各段成功才替换；任一段失败、少一个交易日、或期间面板变了，什么都不替换。各段合计限时两小时，2026-12-26 实测 11 段共 40 分钟（每段 3–5 分钟，内存 6–8 GB，显存 2.4 GB）。
+  还能新增分段的只剩 4 只（窗口开始以来从未复牌），一年后四只都复牌时估计约 75 分钟。用时写入日志（每段一行）与每日记录的 `rescore_s`；接近 100 分钟时先查原因，不要直接放宽限时。
+  分数文件的 `scored_to` 列是产生该行的那次运行的最后一日，每日追加的行为空。只有打分方法变了（旧文件没有一行是按段打的），旧文件同样留档。
+  06:00 链每天都用 `--rescore`，所以每个早晨都会按段重算整窗，每日追加的行随之换掉；有一日不是按段打的，或界限与现在的面板不符，首读就被拒绝。
   整窗重算没有成功时留下 `daily/rescore_due`，此后每次运行都重算整窗，成功后自动删除。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
   由打分程序从新浪取，文件丢失会自动重建；取来的与已存的不同，或缺一个交易日，就停止打分，文件不变。
   新浪改了旧收盘价时，先用另一个来源查明哪个对：已存的对，不要删行（删了会把新浪的错值存进去），用另一个来源补上缺的交易日并写明来源；新浪的对，先登记为协议偏离，再改文件并整窗重算。
@@ -142,12 +150,12 @@ AI_quant_venv/bin/python3 scripts/recompute_limit_flags.py --report-dir <新目�
 - 旧面板留在同目录的 `market_panel.before_second_source_<旧 sha256 前 12 位>.parquet`（路径见输出的 `backup` 与
   `second_source/panel_apply.json`）。名字故意不匹配 `coverage_guard.sh` 只留三份的 `market_panel.pre_*`，须人工删除。
 
-**撤回**：把这份备份放回 `market_panel.parquet`。同时取 06:00 链与补齐任务的两把锁（取不到即什么都不做），先复制再改名；不要用硬链接，备份保持原样。
+**撤回**：把这份备份放回 `market_panel.parquet`。同时取 06:00 链、补齐任务与每日运行的三把锁（取不到即什么都不做），先复制再改名；不要用硬链接，备份保持原样。
 
 ```bash
 cd /home/shanhefu/QuantAgent
 d=runtime/data/v7/silver/market_panel
-flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging_catchup/.catchup.lock \
+flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging_catchup/.catchup.lock flock -n runtime/paper/fresh_blind/.daily_run.lock \
   sh -c "cp $d/market_panel.before_second_source_<12 位>.parquet $d/.undo.tmp && mv $d/.undo.tmp $d/market_panel.parquet" \
   && echo restored || echo "nothing changed: a lock is held or the copy failed"
 ```
@@ -194,27 +202,44 @@ AI_quant_venv/bin/python3 scripts/fund_forward.py status                        
 - 计数的名单要求：文件已登记且写有三个程序文件的 sha256、改动已提交、`prove` 已对同一份代码通过（24 个月约 4 分钟，不联网）。改了代码或库版本，先重跑 `prove`。
 - 没有定时任务。若项目所有者同意，应为：交易日 17:30 取快照、20:30 重试；月末最后一个交易日 21:00 依次运行 `inputs`、`list`、`status`。
 
-**第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见“第二来源写入盲测面板与撤回”一段，在 `cycle33/second-source` 分支上，随它并入）。
-在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少一小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，任何一步失败就停下：
+**第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见上面“第二来源写入盲测面板与撤回”一段）。
+在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少三小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，退出码与下表不同就停下：
 
 ```bash
 PY=AI_quant_venv/bin/python3; D=runtime/data/v7/silver/market_panel; K=runtime/archives/audits/cycle33/second_source_scores_before
 mkdir $K && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $K/ && sha256sum $K/*.parquet > $K/sha256.txt   # 1 旧分数；--rescore 此时不替你留档
 $PY scripts/u0_second_source.py panel --apply                                      # 2 自己取锁并备份；记下输出的 backup 与 sha256
-$PY scripts/fresh_blind_daily.py --rescore                                         # 3 整窗重打分（约 8 分钟），当日的账本记录写明面板状态
-$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数（约 8 分钟）
+$PY scripts/fresh_blind_daily.py --rescore                                         # 3 按段整窗重打分（约 40 分钟），当日的账本记录写明面板状态
+$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数，同样按段（约 40 分钟）
 $PY scripts/s4_batch_replay.py                                                     # 5 S4 证书；没有第 4 步即 NOT_READY
 $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read              # 6 只列出未满足的条件；“面板不完整”应已消失
 ```
 
+| 步 | 应得的退出码 | 其他 |
+|---|---|---|
+| 1 | 0 | `mkdir` 报文件夹已存在：以前应用过，见下面“再次应用” |
+| 2 | 0 | 73：别的任务在写面板，什么都没有改，过后重来；1：被拒绝，或中途停下（此时已留下 `rescore_due`） |
+| 3 | 0 | 1：输出里 `failed_job_count` 不为 0。只有 `prediction_status` 为 `OK` 且 `daily/rescore_due` 已消失才可继续；其余失败项记下原因，不影响第 4 步 |
+| 4 | 0 | 其他都是没有做成 |
+| 5 | 2（S4_NOT_READY）或 0 | 其他是出错。为 2 时看输出的原因：不得有 “a registered result cannot be built” |
+| 6 | 2（REFUSED） | 首读的条件目前没有全部满足，所以 2 是正常的，不是失败；0 表示能测量的条件都已满足，**并不是**可以首读 |
+
 - 第 2 步的输出应为：255 行、`is_st` 254 格、涨停 16、跌停 19，COMPLETE。面板若已比 12-24 新，这几个数仍应相同；不同就撤回。备份的名字不匹配 08:00 守护只留三份的 `market_panel.pre_*`，不会被它删除。
+- 第 2 步在改面板之前就留下 `daily/rescore_due`，中途停下也留着：从那时起每次每日运行都重算整窗，不会把新分数接在旧分数后面。
 - 第 3 步或第 4 步因显存不足中断：什么都没有被覆盖。第 3 步直接重来；第 4 步先把 `second_source_before.partial` 移开。第 3 步没有成功之前不要离开：之后每次每日运行都会重算整窗，直到成功。
 - 完成后把第 1、2、4 步的 sha256 与账本记录的哈希补入 EXPERIMENT_LEDGER 的 D-F10，状态改为“已应用”，并提交。
-- **撤回**：先按同一段的命令把备份放回 `market_panel.parquet`；把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）；
-  再运行第 3、5、6 步。面板与当时相同、`$K` 又是整窗分数时，应逐位相同（2026-12-26 试算如此）。
-- **同一天的分数取决于哪些天一起打分**：打分程序只计算在所打分的日子里有日线的股票，连同它们此前 420 天；每日追加时只看新的一天，整窗重打分时看全窗。
-  2026-12-22 → 24 单独打分与现存的整窗分数相比：日内秩相关最低 0.99926，三个 sleeve 各自的前 10 名每天至多差 1 只。**建议（待统计审计确认，确认前不是规则）**：
-  首读之前（D-F9 第 ① 步）的最后一次打分用 `--rescore`，使全窗同一口径。
+- **撤回**，依次：
+  1. 另存现在的分数（`--rescore` 不会替你留档）：`U=runtime/archives/audits/cycle33/second_source_scores_undone_<日期>; mkdir $U && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $U/ && sha256sum $U/*.parquet > $U/sha256.txt`。
+  2. 把 `configs/second_source_apply.json` 的 `enabled` 改为 `false`（或删去该文件）并提交：否则 `--apply` 不经新的决定就能再写一次。
+  3. 留下重算的标记：`$PY -c "import sys; sys.path.insert(0, 'scripts'); import fresh_blind_daily as d; d.ask_for_rescore()"`，再按同一段的命令把备份放回 `market_panel.parquet`。
+     若它因别的任务占着锁而拒绝，过后重来时先再留一次标记：正在跑的重打分成功后会删掉它。
+  4. 把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）。
+  5. 再运行上面第 3、5、6 步。面板与当时相同、`$K` 又是按段的分数时，应相同（网络的分批误差已见最大 1.5e-7）。
+  备份之后若已补进新的交易日，它们随备份一起消失：第 3 步会用较短的窗口替换现用分数，这些日子要等 06:00 链重新抓取、再整窗重打分之后才回来。到那时为止不得出 S4 证书，也不得首读。
+- **再次应用**（撤回之后，且项目所有者有新的决定）：第 1 步会停在 `mkdir $K`。先把旧的 `$K` 改名为 `second_source_scores_before_<当时的日期>`（不删，也不覆盖），再从第 1 步开始。
+  旧面板的备份按 sha256 命名，内容相同就沿用，不同就另有一份。
+- 首读第 ① 步之前最后一次打分，用按段截止的整窗重打分（见 EXPERIMENT_LEDGER“分数的股票范围”；`--rescore` 就是这样做的，删去 t 之后的全部日线，t 的分数不变）。`state_before_second_source.py` 随后用同样的分段重做。
+  （2026-12-26 起程序已支持，两个命令都按段打分，测试也在；做法见上面“打分的输入”。）
 - **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行
   `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
 
@@ -261,9 +286,20 @@ manifest 的 `acknowledged`。没有对应变更的确认会报错并以非零�
   只减仓锁，人工解除：
   `quantagent paper-clear-kill-switch --confirm --author <名字> --reason "<≥8 字理由>"`
   （解除时把回撤峰值重新锚定到当前权益，见 HISTORY Round 31）。
-- 未提供行业图（`--sector-map` / `QUANTAGENT_PAPER_SECTOR_MAP`）时一切 BUY 被拒绝
-  `industry_unmeasured`。
-- 分红送转在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）。
+  `--ledger` 指账户自己的账本：网页账户是 `runtime/paper_orders/` 下的 `operational.jsonl`，先停网页服务再运行。
+- 连续循环未提供行业图（`--sector-map`）时一切 BUY 被拒绝 `industry_unmeasured`；网页账户默认读带日期的
+  `u0/pit/industry_sw/`，`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先，`run_quant_ui.sh` 不再代为指定。
+- 分红送转：连续循环在每个执行日按认证面板的 `ca_*` 列入账（Round 31 起）；网页账户按同一规则（`credit_of_step`）自己判断。
+- **网页账户持有股票时，每个交易日收盘后、当天之内要运行** `scripts/u0_eod_snapshot.py capture --allow-network`（见 §1，尚无 cron 行，是否排程待所有者决定）。
+  它的 `prev_close` 说明那天有没有除权除息；缺了它，又没有在那天之后取得的复权因子，账户就停在前一天，等待中的委托也不成交。
+  错过的快照不能补采，只能在之后的日子重取全市场，写入新的文件夹（两张表连同 manifest，`failed` 为 0 才算数；不写 `pit/`）：
+  `$PY scripts/u0_pit_intervals.py factors --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<日期>`，`dividends` 同样。账户下一分钟自动接着处理。
+- **持有的股票离开市场**：退市日期取 `pit/delisting_intervals.parquet` 与每日刷新的 `pit/delisting_fresh/`。有退市整理期公告的，在退市日之后的第一个交易日按 0 核销，
+  与前向评估相同（`fresh_blind_daily.with_delisting_rows`）；没有公告的（换股吸收合并、低于一元等）和当天快照里已经查不到的，保持最后收盘价，页面写明，不妨碍其他委托。
+  2026-12-26 用真实行情核对 8 只：000004、002731、002808、002898、300029 核销；000016、002717、601198 保持最后收盘价。
+- **一笔委托出错只结束这一笔**，原因写在委托表；账本、日历或磁盘出错时整个账户停下，页面写明，每分钟再试。
+- 两个服务指向同一个账户时，后启动的只读：读账户、委托和撤单都答 409，要到持有写锁的那个服务上操作。
+- `/api/paper/orders/drain?limit=` 对网页账户不起作用，它总是处理完整的交易日。
 
 ## 4. Web 工作站 / Workstation runbook
 

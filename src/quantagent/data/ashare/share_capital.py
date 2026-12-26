@@ -20,13 +20,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from quantagent.data.ashare.datacenter import ENDPOINT, fetch_rows
 from quantagent.data.ashare.http import RETRY_OK, HttpClient, utc_now
 
-ENDPOINT = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 REPORT = "RPT_F10_EH_EQUITY"
 A_SHARE_TYPE = "058001001"
-PAGE_SIZE = 500
-MAX_PAGE_BYTES = 8 << 20               # 500 short records
 _FIELDS = {
     "SECUCODE": "symbol", "END_DATE": "effective_date", "NOTICE_DATE": "notice_date",
     "TOTAL_SHARES": "total_shares", "LISTED_A_SHARES": "listed_a_shares",
@@ -38,41 +36,13 @@ COLUMNS = [*_FIELDS.values(), "available_at", "source", "source_endpoint",
 _RESCALING_REASON = "送|转增|缩股|拆"
 
 
-class ShareCapitalError(RuntimeError):
-    """The vendor answer cannot be turned into a trustworthy history."""
-
-
 def fetch_window(client: HttpClient, start: str, end: str) -> pd.DataFrame:
     """Every A-share equity record with ``start <= END_DATE <= end``; raises if incomplete.
 
     An empty answer is refused as well: every year since 1984 has records.
     """
-    rows: list[dict[str, Any]] = []
-    page, pages, expected = 1, 1, None
-    while page <= pages:
-        outcome = client.get_json(ENDPOINT, params={
-            "reportName": REPORT, "columns": ",".join(_FIELDS), "source": "WEB", "client": "WEB",
-            "filter": (f"(SECURITY_TYPE_CODE=\"{A_SHARE_TYPE}\")(END_DATE>='{start}')"
-                       f"(END_DATE<='{end}')"),
-            "sortColumns": "SECUCODE,END_DATE", "sortTypes": "1,1",
-            "pageSize": str(PAGE_SIZE), "pageNumber": str(page),
-        })
-        if not outcome.ok:
-            raise ShareCapitalError(f"{start}..{end} page {page}: {outcome.retry_class} {outcome.error}")
-        result = (outcome.payload or {}).get("result")
-        if not result:
-            message = str((outcome.payload or {}).get("message"))
-            raise ShareCapitalError(f"{start}..{end} page {page}: {message}")
-        pages, expected = int(result["pages"]), int(result["count"])
-        rows.extend(result["data"])
-        page += 1
-    if len(rows) != expected:
-        raise ShareCapitalError(f"{start}..{end}: vendor declared {expected} rows, got {len(rows)}")
-    # two rows for one name and day mean that a page was served twice and another one lost
-    keys = [(row["SECUCODE"], row["END_DATE"]) for row in rows]
-    if len(set(keys)) != len(keys):
-        raise ShareCapitalError(f"{start}..{end}: {len(keys) - len(set(keys))} duplicate records")
-    return normalise(rows, utc_now())
+    where = f"(SECURITY_TYPE_CODE=\"{A_SHARE_TYPE}\")(END_DATE>='{start}')(END_DATE<='{end}')"
+    return normalise(fetch_rows(client, REPORT, _FIELDS, where, ("SECUCODE", "END_DATE")), utc_now())
 
 
 def normalise(rows: list[dict[str, Any]], retrieved_at: str) -> pd.DataFrame:
@@ -120,4 +90,4 @@ def shares_asof(history: pd.DataFrame, dates: pd.DatetimeIndex, symbols: pd.Inde
     return out
 
 
-__all__ = ["COLUMNS", "ShareCapitalError", "fetch_window", "normalise", "shares_asof"]
+__all__ = ["COLUMNS", "fetch_window", "normalise", "shares_asof"]

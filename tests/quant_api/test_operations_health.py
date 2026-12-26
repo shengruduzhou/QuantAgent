@@ -579,6 +579,23 @@ def test_st_evidence_is_only_as_current_as_the_exchange_that_ends_first(service:
     assert (row["coveredThrough"], row["status"], row["detail"]) == (None, "unknown", "沪市、北交所没有带日期的证据")
 
 
+def test_a_refresh_counts_only_when_every_stock_was_asked(service: OperationsHealthService) -> None:
+    def refresh(folder: str, day: str, **fields: int) -> None:
+        target = service.settings.runtime_root / "data/u0" / folder
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "corporate_actions_manifest.json").write_text(json.dumps(
+            {"universe": 5894, "symbols_with_data": 5794, "empty": 100, "failed": 0, "generated": f"{day}T01:00:00+00:00", **fields}), encoding="utf-8")
+
+    refresh("pit", "2026-07-26")
+    refresh("pit_2026-12-18", "2026-12-18")
+    assert (_dataset(service, "corporate_actions")["coveredThrough"], _dataset(service, "corporate_actions")["status"]) == ("2026-12-18", "current")
+    refresh("pit_2026-12-20_trial", "2026-12-20", symbols_with_data=38, empty=2)
+    refresh("pit_2026-12-21", "2026-12-21", failed=3)
+    row = _dataset(service, "corporate_actions")
+    assert (row["coveredThrough"], row["sourcePath"].split("/")[-2]) == ("2026-12-18", "pit_2026-12-18")
+    assert row["detail"].endswith("最近一次抓取没有完成，现在用的是备用来源")
+
+
 def test_absent_or_unreadable_datasets_are_unknown(service: OperationsHealthService) -> None:
     broken = service.settings.runtime_root / "data/u0/pit/st_pit_evidence.parquet"
     broken.write_text("{}", encoding="utf-8")

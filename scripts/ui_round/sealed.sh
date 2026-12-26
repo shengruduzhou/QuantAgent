@@ -27,8 +27,6 @@ port="${3:-8151}"
 stop || true
 if curl -s -o /dev/null "http://127.0.0.1:$port"; then echo "port $port is taken; stop that server or name another port"; exit 1; fi
 mkdir -p "$layer/changes" "$layer/work"
-sectors="$RUNTIME/data/v7/silver/sector_map/sector_map.parquet" # what scripts/run_quant_ui.sh gives the paper account
-if [ -f "$sectors" ]; then export QUANTAGENT_PAPER_SECTOR_MAP="${QUANTAGENT_PAPER_SECTOR_MAP:-$sectors}"; fi
 export ROOT RUNTIME PYTHON layer port PYTHONPATH="$ROOT/src:$ROOT"
 setsid unshare --user --map-root-user --mount bash -ec '
   echo $$ > "$layer/server.pid"

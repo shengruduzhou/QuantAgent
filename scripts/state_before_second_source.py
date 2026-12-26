@@ -15,7 +15,9 @@ It writes, for the second result that the first read reports beside the main one
   cells.csv        every ``is_st``, ``is_limit_up`` and ``is_limit_down`` that the repair changed, before and after
   added_bars.csv   the bars it added; they stay in this result too
   sleeve_scores.parquet, composite_forward.parquet
-                   (they count on the sessions with a changed is_st; elsewhere the live scores do) the window scored by the frozen scorer on today's panel with those cells put back
+                   the window scored by the frozen scorer on today's panel with those cells put back, by the same
+                   segments as the live scores (score_segments.py); they count on the sessions with a changed is_st,
+                   elsewhere the live scores do
   manifest.json    sha256 of these files and what they were made from
 
 Refused if the two panels differ in anything else, or if a session without a changed ``is_st`` gets another score
@@ -35,7 +37,9 @@ from pathlib import Path
 import pandas as pd
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "src"))
+sys.path[:0] = [str(REPO / "src"), str(REPO / "scripts")]
+
+import score_segments as segments  # noqa: E402
 
 from quantagent.data.manifest import hash_file  # noqa: E402
 
@@ -49,11 +53,9 @@ EVIDENCE = ["is_st_provenance", "st_evidence_sha256"]          # these change wi
 #: the ``source`` of the bars that the repair adds: its mark in the panel
 ADDED = "u0_certified_r29:tickflow"
 START = pd.Timestamp("2026-05-19")
-#: as fresh_blind_daily.py --rescore; the scorer reads 420 days before it
-#: other rows in a batch move a score of the network by at most 6e-8 (trial of 2026-12-26)
+#: other rows in a batch move a score of the network by at most 1.5e-7 (trials of 2026-12-26)
 SAME_SCORE = 1e-6
-SCORED_FROM = pd.Timestamp("2026-05-08")
-READ_FROM = SCORED_FROM - pd.Timedelta(days=425)
+READ_FROM = segments.FIRST - segments.HISTORY - pd.Timedelta(days=5)
 
 
 def changed_cells(old: pd.DataFrame, new: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -100,7 +102,7 @@ def kept(folder: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def score(panel: pd.DataFrame, folder: Path) -> None:
-    """Score the window with the frozen scorer on ``panel`` instead of the live one, into ``folder``."""
+    """Score the window with the frozen scorer on ``panel`` instead of the live one, by segments, into ``folder``."""
     with tempfile.TemporaryDirectory(dir=folder) as tree:
         root = Path(tree)
         for name in ("runtime/reports", "runtime/data/v7/raw"):
@@ -108,17 +110,18 @@ def score(panel: pd.DataFrame, folder: Path) -> None:
             (root / name).symlink_to(REPO / name)
         (root / PANEL).parent.mkdir(parents=True)
         panel.to_parquet(root / PANEL, index=False)
-        run = subprocess.run(
-            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"), "--device", "cuda", "--start", f"{SCORED_FROM:%Y-%m-%d}",
-             "--output", str(folder / "composite_forward.parquet"), "--sleeve-scores-output", str(folder / "sleeve_scores.parquet")],
-            cwd=root, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
+        run = segments.score(lambda *args: subprocess.run(
+            [sys.executable, str(REPO / "scripts/forward_daily_inference.py"), "--device", "cuda", *args],
+            cwd=root, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")}),
+            [folder / name for name in FILES[2:]], root / PANEL)
     if run.returncode:
         raise SystemExit(f"the scorer stopped: {(run.stderr.strip() or run.stdout.strip())[-600:]}")
 
 
 def same_scores(mine: pd.DataFrame, live: pd.DataFrame, but: pd.Series) -> float:
     """The largest difference on the sessions that are not in ``but``; raises when it is more than ``SAME_SCORE``."""
-    mine, live = (x[~x["trade_date"].isin(but.unique())].sort_values(KEYS).reset_index(drop=True) for x in (mine, live))
+    mine, live = (x[~x["trade_date"].isin(but.unique())].sort_values(KEYS).reset_index(drop=True)
+                  .drop(columns=segments.SCORED_TO, errors="ignore") for x in (mine, live))      # the last segment grows every day
     names = [c for c in mine.columns if pd.api.types.is_float_dtype(mine[c])]
     if not mine.empty and mine.drop(columns=names).equals(live[mine.columns].drop(columns=names)):
         far = (mine[names] - live[names]).abs().to_numpy().max()             # a missing score makes this missing
@@ -132,15 +135,20 @@ def main() -> int:
     before = ap.add_mutually_exclusive_group(required=True)
     before.add_argument("--old", type=Path, help="the panel from before the repair")
     before.add_argument("--again", type=Path, help="a folder that this command wrote: its cells are used")
-    ap.add_argument("--new", type=Path, default=REPO / PANEL, help="the repaired panel (another one: a trial)")
-    ap.add_argument("--scores", type=Path, default=SCORES, help="folder of the scores made on it")
+    ap.add_argument("--new", type=Path, help="a trial: another repaired panel than the live one; needs --out")
+    ap.add_argument("--scores", type=Path, help="a trial: folder of the scores made on it; needs --out")
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args()
+    if (args.new or args.scores) and args.out.resolve() == OUT.resolve():
+        raise SystemExit(f"refused: --new or --scores is a trial, and {OUT} belongs to the live panel; name another folder with --out")
+    args.new, args.scores = args.new or REPO / PANEL, args.scores or SCORES
     partial = args.out.with_name(f"{args.out.name}.partial")
     if args.out.exists() or partial.exists():
         raise SystemExit(f"{args.out} or {partial.name} exists; nothing is overwritten")
     live = [args.scores / name for name in FILES[2:]]
     known = args.old or args.again / "cells.csv"
+    if segments.not_by_segments(live, args.new) != 0:
+        raise SystemExit(f"the scores in {args.scores} were not made by segments on this panel: rescore the live window first")
     made_from = {str(path): hash_file(path) for path in (known, args.new, *live)}
     new = pd.read_parquet(args.new, filters=[("trade_date", ">=", READ_FROM)])
     if args.old:

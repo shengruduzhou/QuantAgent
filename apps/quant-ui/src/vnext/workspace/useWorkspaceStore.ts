@@ -1,3 +1,4 @@
+import { newId } from "../../utils/id";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { currentPath, moduleForVNextPath } from "./modules";
@@ -14,12 +15,6 @@ const STORAGE_KEY = "quantagent.workstation.vnext.v2";
 const MAX_TABS = 16;
 const MAX_CLOSED_TABS = 12;
 
-function createId(): string {
-  return typeof window.crypto?.randomUUID === "function"
-    ? window.crypto.randomUUID()
-    : `workspace-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
 function canonicalPath(path: string): string {
   const url = new URL(currentPath(path), window.location.origin);
   url.searchParams.delete("ui");
@@ -31,7 +26,7 @@ function createTab(path: string, pinned = false): WorkspaceTab {
   const normalizedPath = canonicalPath(path);
   const module = moduleForVNextPath(normalizedPath);
   return {
-    id: createId(),
+    id: newId("workspace"),
     moduleId: module.id,
     path: normalizedPath,
     title: module.label,
@@ -122,7 +117,7 @@ function loadState(path: string): SavedWorkspaceState {
 
 function withInstance(path: string): string {
   const url = new URL(canonicalPath(path), window.location.origin);
-  url.searchParams.set("workspaceInstance", createId());
+  url.searchParams.set("workspaceInstance", newId("workspace"));
   return `${url.pathname}${url.search}`;
 }
 
@@ -249,7 +244,7 @@ export function useWorkspaceStore() {
     setState((current) => {
       const [closed, ...rest] = current.closedTabs;
       if (!closed) return current;
-      const tab = { ...closed, id: createId(), pinned: false, status: "idle" as const };
+      const tab = { ...closed, id: newId("workspace"), pinned: false, status: "idle" as const };
       window.setTimeout(() => navigate(tab.path), 0);
       return { ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id, closedTabs: rest };
     });

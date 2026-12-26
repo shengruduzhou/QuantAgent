@@ -597,8 +597,12 @@ def cmd_panel(args: argparse.Namespace) -> int:
         if not accepted_evidence(evidence_path):
             raise SystemExit("refused: the live panel takes only ST evidence whose check was accepted")
         decided = {"decision": owner_decision(repo), "files": ss.ACCEPTED}
-        if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING)]):
-            print("another writer of the panel is running; nothing changed")
+        import fresh_blind_daily as daily
+        if daily.ROOT.is_relative_to(daily.REPO):
+            daily.ROOT = repo / daily.ROOT.relative_to(daily.REPO)
+        # the third is the daily run's: a rescore that ended meanwhile would take away the mark that is left below
+        if None in (locks := [cu.try_lock(cu.SUPERVISOR_LOCK), cu._acquire_staging_lock(cu.STAGING), cu.try_lock(daily.ROOT / ".daily_run.lock")]):
+            print("another writer of the panel or the daily run is running; nothing changed")
             return 73
     else:
         bf.check_output_path(args.output, live)
@@ -625,6 +629,8 @@ def cmd_panel(args: argparse.Namespace) -> int:
         if not backup.exists():
             os.link(live, backup)
         report["backup"] = str(backup)
+        # before the panel changes: from here on no run may add new scores to the old ones, also if this one stops half-way
+        daily.ask_for_rescore()
     report["output_sha256"] = write_version(live, target, start, tail, source_sha=sha, added=bars[ss.KEYS], changed=changed)
     report["after"] = _integrity(target, repo)
     (args.root / f"panel_{'apply' if args.apply else 'rehearsal'}.json").write_text(json.dumps({"at": _now(), **report}, indent=1, default=str))

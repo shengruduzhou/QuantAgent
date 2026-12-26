@@ -129,7 +129,8 @@ test("a withdrawn run is withdrawn on the start page too, although its job succe
 
 test("the goal chart reads as one sentence", () => {
   render(<GoalInterval excess={{ point: 2.26, low: -6.9, high: 10.63 }} goal={10} />);
-  expect(screen.getByRole("figure", { name: "比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" })).toBeInTheDocument();
+  const chart = screen.getByRole("figure", { name: "比等权组合每年多 +2.26 个百分点，95% 区间 −6.90 到 +10.63，目标 +10" });
+  for (const label of ["−6.90", "+2.26", "+10.63", "0 与等权组合相同", "目标 +10"]) expect(within(chart).getByText(label)).toBeInTheDocument();
 });
 
 const PLACES: PanelPlace[] = [{ id: "a", column: "main" }, { id: "b", column: "main" }, { id: "s", column: "side" }, { id: "c", column: "main" }];

@@ -26,6 +26,7 @@ ACCESS_LOG = REPO / "runtime/state/holdout_access_log.jsonl"
 S4_CERT = REPO / "runtime/reports/h030/s4_readiness_certificate.json"
 MANIFEST = REPO / "runtime/reports/h028/frozen_candidate_manifest.json"
 PREREG = REPO / "configs/preregistered_evals.json"
+SCORES = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
 ST_BACKUP = REPO / "runtime/data/u0/pit/_st_sz_backup/journal.parquet"
 #: First blinded session. A constant, because the guard in configs/quarantined_windows.json
 #: is lifted for the read itself.
@@ -106,13 +107,22 @@ def _uncompared_backup_rows() -> int:
     return len(rule.with_status(pd.read_parquet(ST_BACKUP), rule.UNCOMPARED))
 
 
+def _state_of_scores() -> tuple[int | None, bool]:
+    """How many sessions have no scores made by segments (None: it cannot be told), and whether a rescore is due."""
+    from fresh_blind_daily import rescore_due
+    from score_segments import not_by_segments
+
+    return not_by_segments(SCORES, PANEL), rescore_due().exists()
+
+
 def first_read_refusals(today: str) -> list[str]:
     """Registered conditions that do not hold, or that no file shows to hold.
 
     From configs/preregistered_evals.json: the date, 120 sessions in the panel,
     decisions of all candidates, frozen predictions unchanged, no earlier access;
     from configs/quarantined_windows.json: the panel rebuilt and checked; from D-F6: no
-    row of the ST backup left to compare. Each daily
+    row of the ST backup left to compare; from the ledger entry on the stocks of a score:
+    every session scored by segments (score_segments.py), and no rescore still due. Each daily
     run rebuilds the decisions of S1 to S3 from the first day, so the last run stands
     for all dates. S4 is replayed in one batch at the first read (H-030 Track F2), so
     its certificate must be as recent as that run.
@@ -137,6 +147,7 @@ def first_read_refusals(today: str) -> list[str]:
     except (AttributeError, KeyError, TypeError):
         sleeves, changed = (), []
     backup = _uncompared_backup_rows()
+    whole, due = _state_of_scores()
     looked = sum(_may_touch_fresh(r) for r in read_ledger(ACCESS_LOG)
                  if not s4_learned(r)) if ACCESS_LOG.exists() else "unknown"
     holds = {
@@ -154,6 +165,8 @@ def first_read_refusals(today: str) -> list[str]:
         "the replay of S4 does not exclude stocks in their delisting period (D-F3)":
             replay.get("excludes_delisting_period") is True,
         f"frozen predictions missing or changed: {', '.join(changed) or 'no manifest'}": bool(sleeves) and not changed,
+        f"{'unknown' if whole is None else whole} sessions have no scores made by segments": whole == 0,
+        "a rescore of the whole window is due: the scores may not belong to the panel": not due,
         "the ledger chain is broken": verify_chain()[0],
         f"{len(records) - len(runs)} ledger records are not daily runs: the results may have been read":
             len(records) == len(runs),

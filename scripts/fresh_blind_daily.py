@@ -174,9 +174,12 @@ def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFram
 
 
 FRESH_START = pd.Timestamp("2026-05-19")
-RESCORE_FROM = "2026-05-08"
-#: One scorer run takes four to six minutes; a daily run needs up to two, within the chain's four hours.
+#: Of one scorer run, and of all runs of a rescore (one for each segment, see score_segments.py). On 2026-12-26 eleven
+#: segments took 40 minutes (three to five each). Only a stock with older history that has had no bar since the window
+#: began can add one, and four are left: a year from then, with all four, about 75 minutes. The check of the scorer (one
+#: hour) and a rescore (two) must fit into the four hours of the morning chain, with an hour for the rest.
 SCORE_BUDGET_S = 3600
+RESCORE_BUDGET_S = 7200
 
 
 def integrity_report(start: pd.Timestamp = FRESH_START) -> dict:
@@ -313,14 +316,26 @@ def step_freshness(now=None) -> dict:
     return out
 
 
-def run_scorer(*args: str) -> subprocess.CompletedProcess:
+def run_scorer(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(REPO / "scripts/forward_daily_inference.py"), "--device", "cuda", "--allow-network", *args],
-        capture_output=True, text=True, timeout=SCORE_BUDGET_S, cwd=REPO)
+        capture_output=True, text=True, timeout=timeout or SCORE_BUDGET_S, cwd=REPO)
+
+
+def rescore_due() -> Path:
+    """The mark that the scores do not belong to the panel: while it is there, every run scores the whole window."""
+    return ROOT / "daily" / "rescore_due"
+
+
+def ask_for_rescore() -> None:
+    """Leave the mark. Whoever changes bars or states inside the window does this first (u0_second_source.py --apply)."""
+    if not rescore_due().exists():
+        rescore_due().parent.mkdir(parents=True, exist_ok=True)
+        rescore_due().write_text(f"asked for {datetime.now().isoformat(timespec='seconds')}\n")
 
 
 def step_score(rescore: bool = False) -> dict:
-    """Score the sessions the panel gained, or with ``rescore`` the whole window again.
+    """Score the sessions the panel gained, or with ``rescore`` the whole window again, by segments (score_segments.py).
 
     Only with the owner's decision on the frozen inputs (D-F7) and a certificate that the scorer
     reproduces the golden window (rank correlation of at least 0.99, never relaxed). It holds for
@@ -330,9 +345,10 @@ def step_score(rescore: bool = False) -> dict:
     """
     sys.path.insert(0, str(REPO / "scripts"))
     import forward_daily_inference as scorer
+    import score_segments as segments
     outputs = [ROOT / "daily" / f"{name}.parquet" for name in ("composite_forward", "sleeve_scores")]
-    due = ROOT / "daily" / "rescore_due"
     out: dict = {}
+    budget = SCORE_BUDGET_S
 
     def failed(message: str) -> dict:
         return {"status": "FAILED", "error": message[:400], **out}
@@ -340,10 +356,9 @@ def step_score(rescore: bool = False) -> dict:
     def last_line(r: subprocess.CompletedProcess) -> str:
         return ((r.stderr.strip() or r.stdout.strip()).splitlines() or [f"exit code {r.returncode}"])[-1]
     try:
-        if rescore and not due.exists():
-            due.parent.mkdir(parents=True, exist_ok=True)
-            due.write_text(f"asked for {datetime.now().isoformat(timespec='seconds')}\n")
-        rescore = due.exists()
+        if rescore:
+            ask_for_rescore()
+        rescore = rescore_due().exists()
         frozen = scorer.frozen_inputs()
         if not frozen["enabled"]:
             return failed(f"scoring input not decided: {scorer.FROZEN.name} has no decision of the project owner (D-F7)")
@@ -364,16 +379,23 @@ def step_score(rescore: bool = False) -> dict:
         if rescore:
             for path in targets:
                 path.unlink(missing_ok=True)
-        r = run_scorer("--output", str(targets[0]), "--sleeve-scores-output", str(targets[1]),
-                       *(["--start", RESCORE_FROM] if rescore else []))
+            for left in (ROOT / "daily").glob(f"{segments.PARTS}*"):         # of a rescore that was killed; this run has the lock
+                shutil.rmtree(left)
+            budget, started = RESCORE_BUDGET_S, time.monotonic()
+            until = started + budget
+            r = segments.score(lambda *args: run_scorer(*args, timeout=max(1.0, until - time.monotonic())), targets, PANEL)
+        else:
+            r = run_scorer("--output", str(targets[0]), "--sleeve-scores-output", str(targets[1]))
         if r.returncode:
             return failed(last_line(r))
         if rescore:
-            other = any(scorer.inputs_of(path) not in (None, frozen["id"]) for path in outputs)
+            out["rescore_s"] = round(time.monotonic() - started)
+            other = any(scorer.inputs_of(path) not in (None, frozen["id"]) or (path.exists() and segments.whole(path))
+                        for path in outputs)
             out["kept_old_scores"] = replace_scores(outputs, targets, keep=other)
-            due.unlink()
+            rescore_due().unlink()
     except subprocess.TimeoutExpired:
-        return failed(f"scoring exceeded {SCORE_BUDGET_S}s")
+        return failed(f"scoring exceeded {budget}s")
     except SystemExit as exc:                        # the scorer's own words: an input is gone or has changed
         return failed(str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:   # a damaged registration or certificate
@@ -385,7 +407,8 @@ def replace_scores(old: list[Path], new: list[Path], *, keep: bool) -> dict | No
     """Put the ``new`` score files in the place of the ``old``.
 
     The old ones are kept if they were made with other inputs: the final verdict reports the result with them
-    too (D-F7). Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
+    too (D-F7). They are also kept if the whole window was scored at once, and not by segments.
+    Returns the hashes of everything that is kept, also by an earlier rescore that did not finish.
     """
     archive = ROOT / "daily" / "scores_with_other_inputs"
     if keep:
@@ -671,6 +694,7 @@ def main() -> int:
         "fidelity_certificate": steps["scoring"].get("certificate"),
         "certificate_renewed_after": steps["scoring"].get("certificate_renewed_after"),
         "kept_old_scores": steps["scoring"].get("kept_old_scores"),
+        "rescore_s": steps["scoring"].get("rescore_s"),
         "order_generation_status": steps["weights"]["status"],
         "fill_status": steps["fills"]["status"],
         "candidate_status": {c: b["status"] for c, b in (steps["weights"].get("books") or {}).items()},
