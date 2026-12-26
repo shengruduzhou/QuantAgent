@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -1155,6 +1156,9 @@ def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
     code = {p.relative_to(REPO).as_posix(): p.read_text(encoding="utf-8")
             for root in ("src", "scripts", "services", "apps") for p in (REPO / root).rglob("*.py")}
     module = "src/quantagent/data/ashare/forward_execution.py"
+    value = "scripts/fund_forward_value.py"      # FUND_F33, section 11
     assert {name for name, text in code.items() if "forward_holdout_execution" in text} == {module}
-    assert {name for name, text in code.items() if "load_forward_panel" in text} == {module}
-    assert {name for name, text in code.items() if "forward_execution" in text} == {module, "scripts/u0_extend_panel.py"}
+    assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value}
+    assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, "scripts/u0_extend_panel.py"}
+    # Its functions compute a value without asking for the owner's yes, which only its command does: nobody may import them.
+    assert not [name for name, text in code.items() if name != value and re.search(r"import\s.*\bfund_(forward_value|value_book)\b|from\s+\S*\bfund_(forward_value|value_book)\s", text)]

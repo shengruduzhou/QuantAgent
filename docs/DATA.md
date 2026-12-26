@@ -227,7 +227,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 - **续接执行面板** `u0/panel/extended/<截止日>/execution_v<n>/forward_holdout_execution.parquet`（`u0_extend_panel.py execution`，做法见 OPERATIONS.md §1）：
   2026-07-24 起，列、类型与规则同认证面板 r33，由同一函数 `execution_frame` 生成；认证表管到 2026-07-24，其后用最新的 `u0/pit_<日期>/`，
   其后的因子只取它与接缝日水平之比，来源改动旧因子不会造成假的除权（至今没有一只需要折算，`factor_level_rescaled` 为空）；新页面在接缝日没有水平，或两份页面在接缝之前有任何一个除权日不同，则不接，该证券其后记 `adjustment_unknown`（manifest 的 `factors_not_joined`）。整个文件在 FRESH 隔离窗内：只许数据校验，不得计算任何收益；
-  只能经 `quantagent.data.ashare.forward_execution.load_forward_panel` 读取：它核对 sha256 与 manifest，状态不是 `COMPLETE` 时，除非调用者逐类逐只写明接受的缺口，否则拒绝；`limit_undecided` 与没有可比公布值的交易日（`not_compared`）只列出，不拒绝。目前没有程序被允许读取，新增读者须先登记并改 `tests/test_u0_extend_panel.py` 中的名单。
+  只能经 `quantagent.data.ashare.forward_execution.load_forward_panel` 读取：它核对 sha256 与 manifest，状态不是 `COMPLETE` 时，除非调用者逐类逐只写明接受的缺口，否则拒绝；`limit_undecided` 与没有可比公布值的交易日（`not_compared`）只列出，不拒绝。获准读取的程序只有一个：`scripts/fund_forward_value.py`（FUND_F33 的估值，登记文件 §11）；新增读者须先登记并改 `tests/test_u0_extend_panel.py` 中的名单。
   - **缺证据即不买**：没有带日期 ST 证据记 `st_unknown`，没有读过复权页面的日子记 `adjustment_unknown`（页面只算知道读取日前一天为止的除权）；仍可持有与卖出。`missing_evidence.parquet` 逐证券逐日列出，
     `published_differences.parquet` 列出与收盘快照、次日早晨 TickFlow 名单（涨跌停价）不符之处。与公布值有任何不符，状态就是 `INCOMPLETE`（退出码 4）；那是有效结果。成交价超出除权后涨跌幅范围的除权日记 `step_outside_the_days_range`，至今 0 行。
   - **截至 2026-12-22 的 v3**（取代 v1、v2；面板 sha256 `76abaecd…`）：567,833 行 / 5,592 只 / 102 日。与 v2 只差 689009.SH：2026-08-07 每股 1.23852 元的分红入账（1 行），其后 92 行的复权因子由 1 变为 1.02956，102 行由不可买变为可买。
@@ -239,7 +239,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
   - **北交所涨跌停价向区间内取整**（涨停舍去、跌停进位），不是四舍五入：四天的收盘快照逐行相符，r33 的北交所 256,813 条 K 线（有成交 256,800 条）中，两种取法不同时没有一次收盘在四舍五入的价上。
     只有续接执行面板用此规则（`limits_inside_band`）；r33、纸面账户与实时运行仍按四舍五入，r33 因此有 492 个封板收盘未标出（涨停 487、跌停 5），北交所在 r33 中 ST 未知而本就不买。
   - **吸收合并与现金退出**在面板中仍与退市一样按零核销；manifest 的 `written_off` 逐只写明每股实际得到多少（v3：601059.SH 16.54 元、601198.SH 13.89 元、000016.SZ 2.48 元，另 5 只为零），
-    取自下面的退市结果表。还没有估值程序读它。
+    取自下面的退市结果表。FUND_F33 的估值程序读它：两本书同样按结果入账，不改面板文件（登记文件 §11）。
 - **退市结果表** `configs/delisting_outcomes.json`（2026-12-26，ENG_PANEL33 的后续；读取与校验 `quantagent.data.ashare.delisting_outcomes`）：2012-01-01 以来带日期的 295 只退市逐只归类，
   34 只换股吸收合并（`absorbed`：承接方、比例、现金选择权、新股上市日）、13 只现金退出（`cash_exit`：每股价格与期间；现金只付给在期间内申报的持有人，没有申报的只剩不再上市的股份）、3 只 B 股转 H 股（`converted_to_h`，一股换一股）、
   245 只按规则为零（`worthless_rule`，不逐只附文件），没有 `unknown`。295 是带日期登记表的数目，不是全部退市：900930.SH（600680.SH 的 B 股，2019 年同一要约、每股 0.416 美元）不在登记表中，写在 `known_missing`。前三类每只都附巨潮公告的标题、日期、网址、文件 sha256 与原文句子；文件在 `u0/delisting_outcomes/documents/`。
