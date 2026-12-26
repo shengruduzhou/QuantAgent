@@ -62,8 +62,9 @@ from quantagent.data.ashare.gold_bridge import (
     MASK_TRUE,
     MASK_UNKNOWN,
     RegisterCoverage,
-    _interval_mask,
+    spell_state,
 )
+from quantagent.data.ashare.panel_states import buy_exclusion
 
 EXECUTION_PANEL_SCHEMA = "ashare_execution_panel_v1"
 GAP_TRADED = "TRADED"
@@ -87,7 +88,8 @@ EXECUTION_PANEL_COLUMNS: tuple[str, ...] = (
     "is_suspended", "is_st", "is_limit_up", "is_limit_down",
     "suspension_status", "st_status", "limit_up_status", "limit_down_status",
     "gap_classification", "ca_cash_per_share", "ca_share_ratio", "ca_basis",
-    "delisting_writeoff", "serving_provider",
+    "delisting_writeoff", "serving_provider", "amount_source",
+    "buy_excluded", "buy_excluded_reason",
 )
 
 #: Without these a raw-price panel cannot be marked through an ex-rights date.
@@ -142,6 +144,7 @@ def build_execution_panel(
     end: Any = None,
     copy: bool = True,
     delisting_dates: Mapping[str, Any] | pd.Series | None = None,
+    delisting_periods: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Assemble the execution panel from raw traded bars + U0 gap/CA tables.
 
@@ -150,7 +153,10 @@ def build_execution_panel(
     the gold masks ``mask_is_suspended / mask_is_st / mask_limit_up /
     mask_limit_down`` (see :func:`gold_bridge.build_masks`). It may include a
     look-back before ``start`` so the first in-window gap can carry a close;
-    rows outside ``[start, end]`` are trimmed at the end. ``copy=False`` lets a
+    rows outside ``[start, end]`` are trimmed at the end. ``st``, ``st_coverage`` and
+    ``delisting_periods`` are those of :func:`gold_bridge.build_masks`; rows whose ST
+    state is UNKNOWN or that lie in an announced delisting period get ``buy_excluded``:
+    they may be sold and valued, never bought. ``copy=False`` lets a
     caller that hands over a frame it no longer needs avoid a full-panel copy.
     """
     required = {"symbol", "trade_date", "open", "high", "low", "close", "volume",
@@ -181,6 +187,8 @@ def build_execution_panel(
         bars["available_at"] = bars["trade_date"] + pd.Timedelta(hours=15)
     if "serving_provider" not in bars.columns:
         bars["serving_provider"] = bars.get("source", "unknown")
+    if "amount_source" not in bars.columns:
+        bars["amount_source"] = np.where(amount.notna(), bars["serving_provider"], "")
 
     # ---- explicit rows for in-life sessions without a bar -------------------
     gaps = (session_gaps if session_gaps is not None else pd.DataFrame(
@@ -205,15 +213,14 @@ def build_execution_panel(
         "gap_classification": gaps["classification"].astype(str).to_numpy(),
     })
     if len(gap_rows):
-        gap_rows["st_status"] = _interval_mask(
-            gap_rows, st if st is not None else pd.DataFrame(), available=st_coverage
-        ).to_numpy()
+        gap_rows["st_status"] = spell_state(gap_rows, st, complete=st_coverage).to_numpy()
         gap_rows["suspension_status"] = np.where(
             gap_rows["gap_classification"] == "SUSPENDED", MASK_TRUE, MASK_UNKNOWN)
         gap_rows["limit_up_status"] = "NOT_TRADED"
         gap_rows["limit_down_status"] = "NOT_TRADED"
         gap_rows["volume"] = 0.0
         gap_rows["amount"] = 0.0
+        gap_rows["amount_source"] = ""
         gap_rows["available_at"] = gap_rows["trade_date"] + pd.Timedelta(hours=15)
         provider = bars.drop_duplicates("symbol").set_index("symbol")["serving_provider"]
         gap_rows["serving_provider"] = gap_rows["symbol"].map(provider)
@@ -253,13 +260,14 @@ def build_execution_panel(
             delisted_rows["limit_down_status"] = "NOT_TRADED"
             delisted_rows["volume"] = 0.0
             delisted_rows["amount"] = 0.0
+            delisted_rows["amount_source"] = ""
             delisted_rows["available_at"] = delisted_rows["trade_date"] + pd.Timedelta(hours=15)
             provider = bars.drop_duplicates("symbol").set_index("symbol")["serving_provider"]
             delisted_rows["serving_provider"] = delisted_rows["symbol"].map(provider)
     stats["delisting_writeoff_rows"] = int(len(delisted_rows))
 
     keep_cols = ["symbol", "trade_date", "open", "high", "low", "close", "volume",
-                 "amount", "available_at", "serving_provider", "gap_classification",
+                 "amount", "amount_source", "available_at", "serving_provider", "gap_classification",
                  "suspension_status", "st_status", "limit_up_status", "limit_down_status"]
     parts = [bars[keep_cols]]
     if len(gap_rows):
@@ -366,6 +374,10 @@ def build_execution_panel(
     panel["amount_measured"] = amount.notna().to_numpy()
     panel["delisting_writeoff"] = panel["gap_classification"].to_numpy() == GAP_DELISTED
     panel["adjustment_method"] = contracts.ADJUST_NONE
+    in_period = spell_state(panel, delisting_periods, complete=True) == MASK_TRUE
+    excluded = buy_exclusion(panel["st_status"], in_period)
+    panel["buy_excluded"] = excluded["buy_excluded"].to_numpy()
+    panel["buy_excluded_reason"] = excluded["buy_excluded_reason"].to_numpy()
 
     panel = panel[~no_prior]
     if start is not None:
@@ -392,11 +404,16 @@ def build_execution_panel(
         "amount_unmeasured_rows": int((~panel["amount_measured"]).sum()),
         "amount_unmeasured_symbols": int(
             panel.loc[~panel["amount_measured"], "symbol"].nunique()),
+        "amount_source_rows": {
+            str(k): int(v) for k, v in panel["amount_source"].value_counts().items()},
+        "buy_excluded_rows": {
+            str(k): int(v) for k, v in panel["buy_excluded_reason"].value_counts().items() if str(k)},
         "ca_basis_rows": {
             str(k): int(v) for k, v in panel["ca_basis"].value_counts().items() if str(k)},
         "flag_policy": {
             "is_limit_up/is_limit_down": "TRUE or UNKNOWN status blocks that side (fail-closed)",
             "is_st": "TRUE only where the dated register says so; UNKNOWN kept in st_status",
+            "buy_excluded": "ST state UNKNOWN or an announced delisting period: held and sold, never bought",
             "gap rows": "valued at the carried raw close; volume=amount=0; never tradeable",
             "NO_TRADE_ZERO_VOLUME": "vendor zero-volume print: carried close, never tradeable",
             "DELISTED row": "held position written off at zero proceeds (conservative)",

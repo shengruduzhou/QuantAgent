@@ -25,7 +25,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
+
+from scripts import build_full_universe_price_factors as build
 
 SCRIPT = Path("scripts/build_full_universe_price_factors.py")
 GOLD = Path("runtime/data/gold/full_universe")
@@ -101,3 +105,156 @@ def test_factor_artifacts_align_row_for_row_with_the_panel() -> None:
         assert pq.ParquetFile(artifact).metadata.num_rows == expected, (
             f"{family} row count diverged from the panel it must join to"
         )
+
+
+# ---- the average price (ENG_PANEL33) ----------------------------------------
+@pytest.fixture(scope="module")
+def panel():
+    rng = np.random.default_rng(3)
+    days = pd.bdate_range("2023-01-02", periods=320)
+    frames = []
+    for i in range(12):
+        close = (5 + i) * np.cumprod(1 + rng.normal(0, 0.02, len(days)))
+        high, low = close * (1 + rng.uniform(0, 0.02, len(days))), close * (1 - rng.uniform(0, 0.02, len(days)))
+        volume = rng.uniform(1e5, 1e6, len(days))
+        factor = 1.0 + i + np.arange(len(days)) // 21  # one step a month
+        if i == 0:  # as traded, its mean volume rises every day: alpha094 then has no value
+            volume = 0.9e6 + volume / 5
+        average = low + (high - low) * rng.uniform(0, 1, len(days))
+        frames.append(pd.DataFrame({
+            "symbol": f"60{i:04d}.SH", "trade_date": days, "open": low + (high - low) * rng.uniform(0, 1, len(days)),
+            "high": high, "low": low, "close": close,
+            # prices are adjusted, shares and amount are as traded
+            "volume": volume * factor, "amount": average * volume,
+            "adjusted_vwap": average, "adjusted_volume": volume}))
+    return pd.concat(frames, ignore_index=True)
+
+
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+@pytest.mark.parametrize("column,named", [("adjusted_vwap", build.READS_AVERAGE_PRICE), ("adjusted_volume", build.READS_VOLUME)])
+def test_exactly_the_named_factors_read_average_price_and_volume(panel, family, column, named):
+    compute, names = build.FAMILIES[family]
+    right = compute(panel, names=list(names), wide=True)
+    traded_scale = compute(panel.drop(columns=column), names=list(names), wide=True)
+    changed = [n for n in names if not right[n].equals(traded_scale[n])]
+    assert changed == list(named[family])
+
+
+def test_alpha042_is_its_formula_on_one_scale(panel):
+    got = build.compute_alpha101(panel, names=["alpha042"], wide=True)["alpha042"]
+    by_day = panel.assign(a=panel["adjusted_vwap"] - panel["close"], b=panel["adjusted_vwap"] + panel["close"])
+    rank = by_day.groupby("trade_date")[["a", "b"]].rank(pct=True)
+    pd.testing.assert_series_equal(got, rank["a"] / rank["b"], check_names=False)
+
+
+def test_the_libraries_are_the_same_in_groups_and_in_one_piece(panel, tmp_path, monkeypatch):
+    panel.to_parquet(tmp_path / "scoring_panel.parquet", index=False)
+    monkeypatch.setattr(build, "ROW_GROUP", 1000)
+    monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "scoring_panel.parquet")])
+    assert build.main() == 0
+    for family, (compute, names) in build.FAMILIES.items():
+        written = pd.read_parquet(tmp_path / f"factors_{family}.parquet")
+        pd.testing.assert_frame_equal(written, compute(panel, wide=True))
+        assert list(written.columns) == ["trade_date", "symbol", *names]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "factors_alpha101.parquet", "factors_gtja191.parquet", "price_factor_build_report.json", "scoring_panel.parquet"]
+
+
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+def test_a_missing_turnover_is_never_replaced_by_the_close(panel, family):
+    from quantagent.factors import alpha101, gtja191
+
+    base = {"alpha101": alpha101._base, "gtja191": gtja191._base}[family]
+    holes = panel.assign(amount=panel["amount"].where(panel.index % 7 != 0), adjusted_vwap=panel["adjusted_vwap"].where(panel.index % 7 != 0))
+    for frame in (holes, holes.drop(columns=["adjusted_vwap", "adjusted_volume"])):
+        assert (base(frame)["vwap"].isna() == (panel.index % 7 == 0)).all()
+
+
+@pytest.mark.parametrize("column", ["adjusted_vwap", "adjusted_volume"])
+def test_a_table_on_the_traded_scale_is_refused(panel, column, tmp_path, monkeypatch, capsys):
+    panel.drop(columns=column).to_parquet(tmp_path / "dataset.parquet", index=False)
+    monkeypatch.setattr("sys.argv", ["x", "--panel", str(tmp_path / "dataset.parquet")])
+    assert build.main() == 2
+    assert column in capsys.readouterr().err
+
+
+def _run(monkeypatch, *arguments):
+    monkeypatch.setattr("sys.argv", ["x", *map(str, arguments)])
+    return build.main()
+
+
+@pytest.fixture
+def quick(panel, tmp_path, monkeypatch):
+    """A folder with a scoring table, and families that take no time."""
+    def compute(frame, names, wide):
+        return frame[["trade_date", "symbol"]].assign(**dict.fromkeys(names, 1.0))
+
+    monkeypatch.setattr(build, "FAMILIES", {f: (compute, names) for f, (_, names) in build.FAMILIES.items()})
+    panel.to_parquet(tmp_path / "scoring_panel.parquet", index=False)
+    return tmp_path
+
+
+@pytest.mark.parametrize("there", ["factors_alpha101.parquet", "factors_gtja191.parquet", "price_factor_build_report.json"])
+def test_no_file_is_ever_replaced(quick, there, monkeypatch, capsys):
+    (quick / there).write_text("certified")
+    assert _run(monkeypatch, "--panel", quick / "scoring_panel.parquet") == 2
+    assert there in capsys.readouterr().err and (quick / there).read_text() == "certified"
+    assert sorted(p.name for p in quick.iterdir()) == sorted([there, "scoring_panel.parquet"])
+
+
+def test_a_build_that_breaks_off_leaves_no_file_behind(quick, panel, monkeypatch):
+    whole, calls = build.FAMILIES["alpha101"][0], []
+
+    def breaks_off(frame, names, wide):
+        calls.append(names)
+        if len(calls) == 3:
+            raise MemoryError
+        return whole(frame, names, wide)
+
+    monkeypatch.setitem(build.FAMILIES, "alpha101", (breaks_off, build.FAMILIES["alpha101"][1]))
+    with pytest.raises(MemoryError):
+        _run(monkeypatch, "--panel", quick / "scoring_panel.parquet")
+    monkeypatch.setattr(build.pa, "table", lambda *a, **k: 1 / 0)  # while the parts are joined
+    calls[:] = [0] * 3
+    with pytest.raises(ZeroDivisionError):
+        build.write_family(panel, "alpha101", quick / "factors_alpha101.parquet")
+    assert [p.name for p in quick.iterdir()] == ["scoring_panel.parquet"]
+
+
+def test_a_probe_never_writes_a_production_file(quick, monkeypatch):
+    assert _run(monkeypatch, "--panel", quick / "scoring_panel.parquet", "--symbol-limit", 3) == 0
+    assert sorted(p.name for p in quick.iterdir()) == [
+        "factors_alpha101_probe.parquet", "factors_gtja191_probe.parquet", "price_factor_build_report_probe.json", "scoring_panel.parquet"]
+
+
+def test_rows_in_another_order_stop_the_build(quick, panel, monkeypatch):
+    compute, names = build.FAMILIES["gtja191"]
+    monkeypatch.setitem(build.FAMILIES, "gtja191", (lambda *a, **k: compute(*a, **k).iloc[::-1].reset_index(drop=True), names))
+    with pytest.raises(RuntimeError, match="diverged"):
+        build.write_family(panel, "gtja191", quick / "factors_gtja191.parquet")
+
+
+@pytest.mark.parametrize("family", ["alpha101", "gtja191"])
+def test_an_adjusted_frame_without_the_adjusted_columns_is_refused(panel, family):
+    from quantagent.factors import alpha101, gtja191
+
+    base, frame = {"alpha101": alpha101._base, "gtja191": gtja191._base}[family], panel.head(320)
+    for column in ("adjusted_vwap", "adjusted_volume"):
+        less = frame.drop(columns=column)
+        base(less)  # it does not say that its prices are adjusted
+        for says_so in ({"adjustment_method": "hfq"}, {"adjust_factor": 2.0}, {"hfq_factor": 2.0}):
+            with pytest.raises(ValueError, match=f"{column}.* is missing"):
+                base(less.assign(**says_so))
+        # Traded prices beside their factor, and prices whose factor is one, are on one scale.
+        base(less.assign(adjustment_method="none", adjust_factor=2.0))
+        base(less.assign(adjust_factor=1.0))
+    base(frame.assign(adjustment_method="hfq"))
+
+
+def test_the_average_price_of_a_day_without_trade_is_the_close(panel):
+    from quantagent.factors.alpha101 import _base
+
+    halted = panel.head(320).assign(adjusted_volume=lambda f: f["adjusted_volume"].where(f.index != 5, 0.0),
+                                    adjusted_vwap=lambda f: f["adjusted_vwap"].where(f.index != 5))
+    got = _base(halted)
+    assert got.loc[5, "vwap"] == got.loc[5, "close"] and got["vwap"].drop(5).equals(halted["adjusted_vwap"].drop(5))

@@ -110,8 +110,13 @@ def _load_verified_panel(panel_path: str, p_start, p_end) -> tuple[pd.DataFrame,
     verification = verify_execution_panel(panel, source_boundaries=boundaries)
     meta: dict = {"path": str(path), "verified": True, **verification}
     manifest_path = path.parent / "execution_panel_manifest.json"
-    if manifest_path.exists():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    # Panels from r33 on say what may not be bought. Without that column one would be read
+    # like r29, and stocks of unknown ST state would be bought.
+    since_r33 = {"buy_excluded", "buy_excluded_reason", "amount_source"} & {*panel.columns, *manifest.get("columns", [])}
+    if since_r33 and "buy_excluded" not in panel.columns:
+        raise ValueError(f"{path} is a panel of the r33 kind ({sorted(since_r33)}) without its column buy_excluded")
+    if manifest:
         meta["schema"] = manifest.get("schema")
         meta["content_hash"] = manifest.get("content_hash")
     return panel, meta
@@ -169,10 +174,16 @@ def _target_weights(
     """
     d = preds.copy()
     if eligible_only:
+        if "buy_excluded" in d.columns and d["buy_excluded"].isna().any():
+            missing = d.loc[d["buy_excluded"].isna(), ["symbol", "trade_date"]]
+            raise ValueError(f"{len(missing)} scored rows have no buy_excluded value in the panel, "
+                             f"e.g. {missing.head(3).astype(str).values.tolist()}")
         bad = (
             d.get("is_suspended", pd.Series(False, index=d.index)).fillna(False).astype(bool)
             | d.get("is_st", pd.Series(False, index=d.index)).fillna(False).astype(bool)
             | d.get("is_limit_up", pd.Series(False, index=d.index)).fillna(False).astype(bool)
+            # Panels from r33 on: ST state unknown, or an announced delisting period.
+            | d.get("buy_excluded", pd.Series(False, index=d.index)).fillna(False).astype(bool)
         )
         d = d[~bad]
     d = d.sort_values(["trade_date", score_col], ascending=[True, False])
@@ -189,7 +200,8 @@ def _target_weights(
 
 #: Stamped when the certified panel's ST status is UNKNOWN for names the book can
 #: buy (no dated SSE/BSE register exists): those names are treated as non-ST, so
-#: an ST name may be held. Round-29 R7-F1.
+#: an ST name may be held (round-29 R7-F1). A panel with ``buy_excluded`` keeps them
+#: out of every book; it stays incomplete all the same.
 ST_INCOMPLETE_TRUST_CLASS = "research_certified_panel_st_incomplete"
 
 
@@ -446,8 +458,9 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
             panel_meta["st_unknown_row_share"] = round(unknown_rows, 4)
             if unknown_rows > 0:
                 panel_meta["trust_class"] = ST_INCOMPLETE_TRUST_CLASS
+                treated = "never bought" if "buy_excluded" in panel.columns else "treated as non-ST"
                 print(f"[panel] ST status UNKNOWN on {unknown_rows:.1%} of rows (no dated "
-                      "SSE/BSE register): treated as non-ST; output stamped "
+                      f"register): {treated}; output stamped "
                       f"trust_class={ST_INCOMPLETE_TRUST_CLASS}", file=sys.stderr, flush=True)
     else:
         panel = pd.read_parquet(PANEL, columns=panel_cols)
@@ -463,8 +476,10 @@ def evaluate(preds_path: str, *, top_k: int | None, start: str, end: str | None,
         print(f"[panel] WARNING {LEGACY_PANEL_NOTE}", file=sys.stderr, flush=True)
     sector = pd.read_parquet(SECTOR) if Path(SECTOR).exists() else pd.DataFrame()
 
-    flags = panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down"]]
-    preds = preds.merge(flags, on=["symbol", "trade_date"], how="left")
+    flags = panel[["symbol", "trade_date", "is_suspended", "is_st", "is_limit_up", "is_limit_down",
+                   *(["buy_excluded"] if "buy_excluded" in panel.columns else [])]]
+    # A score file may carry the column of its scoring table; the panel's own value counts.
+    preds = preds.drop(columns="buy_excluded", errors="ignore").merge(flags, on=["symbol", "trade_date"], how="left")
 
     if panel_path:
         last = pd.Timestamp(end) if end else preds["trade_date"].max()

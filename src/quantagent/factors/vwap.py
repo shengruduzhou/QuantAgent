@@ -50,3 +50,39 @@ def vwap_or_unknown(
     # turnover is simply unpublished stay NaN and propagate as unknown.
     no_trading = volume.fillna(0.0) <= 0.0
     return vwap.mask(no_trading, close)
+
+
+#: Average price and volume on the scale of the frame's other prices. A panel whose
+#: prices are adjusted carries both; the traded amount and volume are on the traded scale.
+ADJUSTED_VWAP = "adjusted_vwap"
+ADJUSTED_VOLUME = "adjusted_volume"
+
+
+def _prices_are_adjusted(data: pd.DataFrame) -> bool:
+    """What the frame itself says; one that names neither method nor factor says nothing."""
+    if "adjustment_method" in data.columns:
+        return bool(data["adjustment_method"].dropna().astype(str).ne("none").any())
+    return any(data[c].dropna().ne(1.0).any() for c in ("adjust_factor", "hfq_factor") if c in data.columns)
+
+
+def on_one_scale(data: pd.DataFrame) -> pd.DataFrame:
+    """Set ``vwap`` and ``volume`` of ``data`` to the scale of its prices.
+
+    Uses :data:`ADJUSTED_VWAP` and :data:`ADJUSTED_VOLUME` where the frame has them, else
+    amount / volume and the volume itself. Beside adjusted prices those two are off by the
+    adjustment factor: ``close - vwap`` then measures the stock's dividend history, and the
+    volume jumps at every share ex-date (ENG_PANEL33; the factor files of
+    ``gold/full_universe`` have both faults). So a frame that says its prices are adjusted
+    and lacks one of the two columns is refused. A missing turnover leaves ``vwap`` missing.
+    """
+    missing = [c for c in (ADJUSTED_VWAP, ADJUSTED_VOLUME) if c not in data.columns]
+    if missing and _prices_are_adjusted(data):
+        raise ValueError(f"the prices are adjusted, but {missing} is missing: the average price and the volume would be "
+                         "on the traded scale. Use the scoring_panel.parquet of panel r33 or later")
+    if ADJUSTED_VWAP in data.columns:
+        data["vwap"] = pd.to_numeric(data[ADJUSTED_VWAP], errors="coerce")
+    else:
+        data["vwap"] = data["amount"] / data["volume"].replace(0.0, np.nan)
+    if ADJUSTED_VOLUME in data.columns:
+        data["volume"] = pd.to_numeric(data[ADJUSTED_VOLUME], errors="coerce")
+    return data

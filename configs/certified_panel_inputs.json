@@ -1,0 +1,21 @@
+{
+ "panel": "full_universe_r33",
+ "registration": "docs/research/preregistrations/ENG_PANEL33_preregistration.md, section 3",
+ "sha256": {
+  "panel": "1cc3c817c5d81583ff2ecc10ed9db3f88a2f0c55700092b21ddb7f510bd778be",
+  "session_gaps": "776663fb967527fd4fd1e2cda0831d6e7a595d189e56fd727ab72182c24a90b2",
+  "security_master": "d0bd61a7b4d2f7beda9314cbbd48929c4c32749f794402bcefd8672e96253f12",
+  "adjust_factors": "e7a949ab8a9b40108abb917b6cac657213a6b0049610e29ff1706bed2cbe5653",
+  "corporate_actions": "4ddf92bb6b408cf5fcabf796808b2e306d2d9f050a9485f48c65c8b79c5b0c02",
+  "suspension_intervals": "d73fb82641adb02f59bb7addfe150a104a6d62e021cdf1eb1d87df722d6b3ab9",
+  "st_intervals": "da1bf34575391c6ee546e7376fc33dead62b7e3ceedfb439068efb504c2ed866",
+  "st_evidence_sse": "7fa0f9be88089e9593dc3653547fc9e098dd88f018050866d3f5408a9950070e",
+  "measured_turnover": "32da9db6f5aa92a3773103b91a663ca71078c007bbd4175c750d1e08b74808c5",
+  "factor_errata": "018bdca8f0c02ac6183a50ca7d28079eff1ea939bc806855647c604149f57dff",
+  "bar_differences": "29f4becde48013262e95681076c40f9b7e84c4e4c9a0939317eb489bca6ee5b3",
+  "delisting_notices": "2526a49417714bc7323284c963e1ce547a34f736357ff39e430dab989e486af0",
+  "szse_short_names": "a9df660858384b74ec3d52597bfb3165251d4a88b8697d9f5c328b5ee13c4c51",
+  "st_manifest": "26ca44a9e0ff38f680a384d8cf23b50decb91329c5bc21da0ba7d231f528ad49",
+  "u0_strict_pit_certificate": "fb7d55c4ad4be3335e1009a9c7c092047ebc450f95becb3bc518bf4d6c0f2826"
+ }
+}

@@ -17,22 +17,15 @@ the certificate's name asserts.
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
 import pandas as pd
 import pytest
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-BUILD_SCRIPT = PROJECT_ROOT / "scripts/build_u0_full_universe_gold.py"
 
 
 @pytest.fixture(scope="module")
 def build_module():
-    spec = importlib.util.spec_from_file_location("build_u0_gold", BUILD_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    from scripts import build_u0_full_universe_gold
+
+    return build_u0_full_universe_gold
 
 
 def _master(*, dated: bool = True) -> pd.DataFrame:
