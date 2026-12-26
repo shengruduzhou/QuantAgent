@@ -1,25 +1,30 @@
-"""ENG_EOD4: does the Tencent EOD snapshot reproduce TickFlow daily bars?
+"""ENG_EOD5: does the Tencent EOD snapshot reproduce TickFlow daily bars?
 
 Thresholds and the acceptance rule are pre-registered in
-``docs/research/preregistrations/ENG_EOD4_preregistration.md`` and must not be
+``docs/research/preregistrations/ENG_EOD5_preregistration.md`` and must not be
 edited here without a new registration.
 
 ``reconcile_session`` only measures: it returns complete name lists and counts.
 ``judge`` turns them into a verdict. The ledger admits nothing by itself: a session
-counts only if measuring it again from the files gives the recorded entry.
+counts only if measuring it again from the files gives the recorded entry. Sessions
+before ``FIRST_COUNTED`` can be reconciled and never count towards acceptance.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 import pandas as pd
 
 from quantagent.data.ashare.eod_snapshot import (
-    HALTED, TRADED_THEN_HALTED, name_marks, previous_close_off_limits)
+    HALTED, TRADED_THEN_HALTED, is_b_share, name_marks, previous_close_off_limits)
 from quantagent.data.ashare.symbols import ALL_BOARDS, identify
 
-RULE_ID = "ENG_EOD4"
+RULE_ID = "ENG_EOD5"
+#: The count towards acceptance starts here, from nothing.
+FIRST_COUNTED = pd.Timestamp("2026-12-28")
 PRICE_TOLERANCE = 0.005
 VOLUME_TOLERANCE_SHARES = 100.0
 AMOUNT_TOLERANCE_CNY = 10_000.0
@@ -31,6 +36,11 @@ MIN_LIMITS_COMPARED = 0.99
 REQUIRED_SESSIONS = 20
 REGISTERS = ("SH", "SZ")            # the BSE publishes no halt register
 CONVENTIONS = ("including_after_hours", "excluding_after_hours")
+
+
+def register_sha256(names: Iterable[str]) -> str:
+    """What stands for one exchange's register: its A shares halted for the whole session, nothing else."""
+    return hashlib.sha256(json.dumps(sorted(s for s in names if not is_b_share(s))).encode()).hexdigest()
 
 
 def _differs(left: pd.Series, right: pd.Series) -> pd.Series:
@@ -76,6 +86,9 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
 
     states = evidence.set_index("symbol")["trading_status"]
     halted = set(states.index[states.eq(HALTED)])
+    register = {suffix: set(names) for suffix, names in sorted((register or {}).items())}
+    # E4 compares A shares only, on both sides; halted B shares are named apart.
+    b_shares = {s for s in halted.union(*register.values()) if is_b_share(s)}
     live = set(states.index)
     dated: set[str] = set() if instruments is None else set(instruments.loc[
         pd.to_datetime(instruments["listing_date"]).eq(session), "symbol"])
@@ -115,10 +128,11 @@ def reconcile_session(snapshot: pd.DataFrame, evidence: pd.DataFrame, bars: pd.D
         "first_day_only_in_tickflow": sorted(unknown_that_evening),
         # Nobody else would miss a new name: not fetched, or without a trace in either source.
         "listed_unaccounted": sorted(dated - asked | dated - set(bars["symbol"]) - live),
-        "halted": sorted(halted), "halted_compared": len(halted & asked),
-        "halted_with_bar": sorted(halted & set(bars["symbol"])),
+        "halted": sorted(halted - b_shares), "halted_compared": len(halted - b_shares & asked),
+        "halted_with_bar": sorted(halted - b_shares & set(bars["symbol"])),
+        "b_shares_halted": sorted(b_shares),
         "traded_then_halted": sorted(states.index[states.eq(TRADED_THEN_HALTED)]),
-        "register": {suffix: sorted(names) for suffix, names in sorted((register or {}).items())},
+        "register": {suffix: sorted(names - b_shares) for suffix, names in register.items()},
         "prev_close_compared": int(previous["before"].notna().sum()),
         "prev_close_without_earlier_bar": sorted(unanchored),
         "prev_close_moved": sorted(moved),
@@ -262,13 +276,15 @@ def acceptance(ledger: Sequence[Mapping[str, Any]], calendar: Iterable[Any],
     ``published`` maps a session to the hash of its files on disk. Counted backwards
     from the last session and stopped at 20: a failed or missing session, a changed
     file or a changed after-hours convention ends the streak, so a failure after
-    acceptance ends it too.
+    acceptance ends it too. A session before ``FIRST_COUNTED`` is never counted,
+    whatever its entry says.
     """
     held = standing(ledger)
     if not held:
         return {"state": "NOT_RUN", "rule": RULE_ID, "streak": 0, "required": REQUIRED_SESSIONS}
     streak, start, convention = 0, None, None
-    for session in sorted((d for d in map(pd.Timestamp, calendar) if min(held) <= d <= max(held)), reverse=True):
+    first = max(min(held), FIRST_COUNTED)
+    for session in sorted((d for d in map(pd.Timestamp, calendar) if first <= d <= max(held)), reverse=True):
         entry = passing_sessions(ledger, published, measure, [session]).get(session)
         if entry is None or (convention is not None and entry["convention"] != convention):
             break

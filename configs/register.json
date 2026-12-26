@@ -455,12 +455,12 @@
       "registration": "docs/research/preregistrations/ENG_PANEL33_preregistration.md"
     },
     {
-      "id": "ENG_EOD4",
+      "id": "ENG_EOD5",
       "kind": "engineering",
       "question": "收盘快照能不能在行情中断时顶上？",
       "status": "running",
-      "result": "要连续 20 个交易日逐只对账通过。",
-      "registration": "docs/research/preregistrations/ENG_EOD4_preregistration.md"
+      "result": "要从 2026-12-28 起连续 20 个交易日逐只对账通过。",
+      "registration": "docs/research/preregistrations/ENG_EOD5_preregistration.md"
     }
   ]
 }

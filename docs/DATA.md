@@ -33,6 +33,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 | 续到前向期的同两张表 `u0/pit_2026-12-26b/` | 2026-12-25；已公告的除权日至 2027-01-06 | 续接执行面板与网页纸面账户读（`paper_market.py`，每个完整的 `u0/pit*/`）；盲测评估未接入 |
 | ST 区间 `pit/st_pit_evidence.parquet` | 每日 06:00 | 深市 2016 起；沪/北 2026-07-27 起 |
 | 退市 `pit/delisting_fresh/`，停复牌 `pit/suspension_exchange/` | 每日 06:00 | 退市 371 条（冻结表 `pit/delisting_intervals.parquet` 361 只、367 行）；深市停牌登记没有完整读过（§5） |
+| 巨潮停复牌名单 `pit/halts_cninfo/` | 对账前按需 `u0_cninfo_halts.py read` | 按日的新停牌与复牌，由报表 1798 的 2026-04 至 06 逐日接起；深市登记读不到时供 ENG_EOD5 用（2026-12-28 起的交易日），不进面板；过去日子是事后读的 |
 | 交易日历 `pit/trading_calendar.parquet` | 2027-12-31 | 2027 年的 243 日由上交所通知推导，待新浪核对（§5） |
 | 股本 `pit/share_capital/`、申万行业 `pit/industry_sw/` | 2025-08-29 | 按需运行 `u0_share_capital.py`、`u0_industry_sw.py`，再由 `u0_company_table_checks.py` 在表旁写 `checks.json` |
 | 旧行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证证券；当期快照 = 前视，只可用于归因 |
@@ -152,7 +153,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - 用过旧文件的结果：E1_ECON_C32（158 个特征中 36 个读均价）、因子实验室的 82 个读数（30 个读均价，另 32 个只读成交量）、两个因子族的第一次筛选（2026-08-20）。裁决不变，但只说明当时存下的特征；更正后的因子是新因子，每次读数算新的试验。
 - `vwap_or_unknown`（`cicc_ashare80` 的 alpha102–181 与 `cicc_high_freq`）在复权价格上仍有这个错误，两库读的成交量也没有调整：改正之前不得用它们在 r33 上计算因子（现在没有代码这样做）。
 
-### 收盘快照 / EOD snapshot（ENG_EOD4）
+### 收盘快照 / EOD snapshot（ENG_EOD5）
 
 `scripts/u0_eod_snapshot.py capture`：腾讯 `qt.gtimg.cn`，约 16 个请求、9 秒。产物 `u0/eod_snapshots/published/<交易日>/{daily_bars,security_evidence}.parquet + manifest.json`，发布后不可变。
 原始响应**先**存 `captures/<交易日>/<时刻>/` 再判断，`--from-raw` 可重放。错过的收盘无法补采。
@@ -170,16 +171,17 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - **昨收**须等于涨跌停价的中点（差 ≤ 0.01 元）：不符者标 `SUSPECT` 并使当日对账不通过；无涨跌停价者列入 `limits_unchecked`，对账时改与 TickFlow 上一根有成交的收盘价比较，不等为不通过，无可比者当日不算全量。
   两家涨跌停价一致**不能**证明昨收正确。
 
-**对账与准入**（`u0_eod_snapshot.py reconcile | status`；全部判据、阈值与“不算全量”的情形见 [ENG_EOD4](research/preregistrations/ENG_EOD4_preregistration.md)）：
+**对账与准入**（`u0_eod_snapshot.py reconcile | status`；全部判据、阈值与“不算全量”的情形见 [ENG_EOD5](research/preregistrations/ENG_EOD5_preregistration.md)）：
 
-- 连续 20 个交易日全量通过才 `ACCEPTED`；其后任一日不通过或不全量即终止（不全量的一日日后以全量通过则恢复）。一致只证明忠实复制，不证明两家共同的上游正确。至今对账两日（2026-12-23、12-24）：都通过、价量零差异，都不算全量（深交所停牌登记没有读到这两天）。
+- 连续 20 个交易日全量通过才 `ACCEPTED`；其后任一日不通过或不全量即终止（不全量的一日日后以全量通过则恢复）。一致只证明忠实复制，不证明两家共同的上游正确。只数 2026-12-28 及以后的交易日。2026-12-23、12-24 按 ENG_EOD4 对过账：都通过、价量零差异，都不算全量（深交所停牌登记没有读到这两天）；ENG_EOD5 的台账另起，旧台账留在原处、不再读取。
 - **多个结论以哪一个为准**：状态每次由快照与 TickFlow 文件重新对账得出，并须与台账逐字段相同。同一日后来的全量通过取代先前的通过；不通过永久有效。
 - 即使 `ACCEPTED`，也只有自身全量通过的交易日可经 `u0_extend_panel.py assemble --allow-snapshot-bars`（默认关闭）进入面板，并逐只写 `SourceBoundary`。
 - `status` 落后超过一个已收盘交易日即给 `RECONCILIATION_BEHIND`，此时的 `ACCEPTED` 是旧结论。`LEDGER_DAMAGED`（退出码 5）：任何交易日都不准入，直到人工核对修复。拒绝对账的理由在 `not_judged`。
 - **漏采与未结清**：`missing_live` 中的证券没有得到 TickFlow 及时答复（`missing_not_fetched`），或答复中没有该日 K 线、而它更早出现过且没有退市日期（`missing_unsettled`），当日不算全量；上市日为该日而未取 K 线的也一样。
 - **上市首日**：次日 05:00–09:00 CST 的 TickFlow 清单注明当日上市、此前无成交、采集没有问过的，列入 `first_day_only_in_tickflow`，不算不通过；其余只有 TickFlow 有的一律不通过。
 - **何时取数**：某日的 K 线须在下一交易日 05:00 CST 之后取得（工作日实为 13:10 JST 起）；更早取得的等同未取，且续跑不会重取。取数未完成（`remaining` 不为 0）时拒绝对账。约 12 小时一次，期间已采集的各日共用。
-- **起算日**：最早为 2026-12-23，还要求深交所停牌登记读到该日（现在没有，§5）。
+- **起算日**：2026-12-28，从零开始。更早的交易日照样可以对账（深市只用报表 1798），永远不计入。2026-12-28 起，报表 1798 读不到时用巨潮停复牌名单接出深市停牌集合。
+- **停牌比对**：两边只比 A 股，停牌的 B 股列在 `b_shares_halted`。成交结束停牌须已发布快照与 TickFlow 都显示成交。`capture` 当晚的停牌校验同样不看登记中的 B 股。
 
 ### U0 续接与续接日线 / Forward extension
 

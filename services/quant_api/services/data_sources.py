@@ -35,7 +35,7 @@ _CHANGING = {r"\{date\}": r"(\d{4}-?\d\d-?\d\d)([a-z]?)", r"\{n\}": r"(\d+)"}
 #: What the check files write for a result. Any other word, and none, is not a measurement.
 _VERDICTS = {"True": "passed", "PASS": "passed", "COMPLETE": "passed", "False": "failed", "FAIL": "failed", "INCOMPLETE": "failed"}
 #: What some parts of a check may be while it is still partly passed. A year or a weekly copy that failed is left out and the others
-#: are used; a day that failed stays in its series for ever, so one of them fails the check of all days (ENG_EOD4).
+#: are used; a day that failed stays in its series for ever, so one of them fails the check of all days (ENG_EOD5).
 _ONLY_LIMITS = {"year": {"failed", "unmeasured"}, "time": {"failed", "unmeasured"}, "day": {"unmeasured"}}
 #: From commit 8ff847f8 on a manifest says null where nobody counted the rows that were known too early. Until then its writer put 0.
 COUNTED_SINCE = datetime.fromisoformat("2026-12-23T03:12:15+09:00")

@@ -351,8 +351,15 @@ def check_capture_clock(session: pd.Timestamp, retrieved_at: Iterable[str]) -> l
     return sorted(set(problems))
 
 
+def is_b_share(symbol: str) -> bool:
+    return identify(symbol).security_type == "B_share"
+
+
 def check_halts(states: pd.Series, session: pd.Timestamp, status: StatusEvidence) -> list[str]:
-    """Are the names the vendor shows as halted halted? ``states`` is symbol -> state."""
+    """Are the names the vendor shows as halted halted? ``states`` is symbol -> state.
+
+    The exchange registers hold B shares too, the capture never asks for one: they are left out.
+    """
     problems = []
     flagged = set(states.index[states.isin([HALTED, TRADED_THEN_HALTED])])
     fresh = sorted(flagged - status.previous_halted)
@@ -360,7 +367,7 @@ def check_halts(states: pd.Series, session: pd.Timestamp, status: StatusEvidence
         problems.append(f"{len(fresh)} names newly halted (at most {MAX_NEW_HALTS}): {fresh[:10]}")
     full_day = set(states.index[states.eq(HALTED)])
     for suffix, halted in sorted(status.register.items()):
-        want = set(halted) - status.delisted_by(session)
+        want = {s for s in halted if not is_b_share(s)} - status.delisted_by(session)
         have = {s for s in full_day if s.endswith("." + suffix)}
         if have != want:
             problems.append(f"halts differ from the {suffix} exchange register: only quotes "
