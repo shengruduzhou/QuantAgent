@@ -255,6 +255,77 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 `feature_version`、`schema_hash`（sha256）、`feature_columns`、`label_columns`、`forbidden_columns`、
 `refused_feature_columns`、`available_at_policy`、`schema_drift`。`--expected-feature-schema` 跨折/重建钉住特征集。
 
+## 3. PIT 基本面 / Point-in-time fundamentals（ENG_FV33，2026-12-23）
+
+代码：`src/quantagent/data/ashare/{disclosures,filing_store,filing_values,pit_fundamentals,slow_characteristics,fetch_window}.py`，
+命令：`scripts/u0_fundamentals.py`（巨潮目录、新浪报表、东财事件）与 `scripts/u0_fundamentals_build.py`（建表）。
+产物：`runtime/data/u0/fundamentals/<version>/`，每个文件带 manifest；已有文件不覆盖，重建换 `--version`。
+
+**一行 = 某一期报告的一次公布**。`available_at` = `ann_date` 之后第一个交易日。`value_vintage`：
+
+| 标签 | 含义 |
+|---|---|
+| `verified_first_reported` | 五个标题数从首次公告的原始文件读出 |
+| `unverified` | 文件没读出；只含审计接受的供应商存量字段，自首次公告可用（实测重大误差 1.4–1.7%） |
+| `no_value` | 报告已公布但没有可用值，全部为空；这一行必须保留 |
+| `restated` | 供应商值与首报不同或有更正公告；只自重述日可用 |
+
+- **两者都没有时为空，绝不用供应商流量顶替**（收入、净利润、现金流），任何日期都不例外。
+- 成本、费用、资本开支、EPS 不进表。
+- **特征面板** `slow_characteristics.parquet`（FUND_C33 §2）：沪深 A 股在每月信号日的 `earnings_yield_q`、`roe_q`、`roa_change_4q`，
+  只由 `first_reported_values` 的单季首报值算出，不取供应商存量；2025-08-29 之后一行不读。
+  `slow_characteristics_restated.parquet` 自重述日起换成重述值，只供该检验的一次次要重算。
+- 审计判定（`docs/research/preregistrations/ENG_FV33_preregistration.md`）：供应商流量 REJECT，总资产/归母净资产 ACCEPT，
+  文件读数可标首报；2010 年以前公告日无独立佐证。该审计的四条命令已删，见提交 d50c125；2026-12-24 用新读取程序重跑，判定不变。
+- **空值不是信号**：存量明细在"日后被重述"的期上被扣留，缺失与未来重述相关，不得用作特征或筛选。
+- 文件只印"营业总收入"的填 `total_revenue`；含金融业务的集团与"营业收入"口径不同（约 1.2% 的报告相差 >1%）。
+- **重建检查**（`truncation`，建表的最后一步）：在每个截断日只用当日以前的公告重新推出首次公告、重读这些文件、重建 PIT 表和两个特征面板，
+  与发布的表逐格比较，任何差异或某表没有行即失败。`truncation_report_<tag>.json` 按表记下 sha256、行数与差异数。
+  `periodic_reports` 不比 `first_revised_version_date`、`n_versions`（它们描述日后的文件）；`pit_statements` 只比流量与重述值，
+  供应商存量的差异另列（特征面板不用）。截断日后才更正的期不取供应商的值：副本可能已含更正。证券代码映射用现在的主表。
+- **别家公司的报告**：巨潮有 71 份文件挂在另一家名下（如平安银行年报挂在 601318.SH）。已核对的列在
+  `configs/fundamentals_other_company.csv`，改用该公司自己的下一份文件。建表时按文件开头的公司名和代码检查（港交所、香港中央结算不算公司名）；
+  新发现的不给值（`OTHER_COMPANY`）并列入清单，核对后加进该文件。
+- **手工更正**：`configs/fundamentals_corrections.csv`，读数之后套用；`value` 留空 = 去掉该读数。
+  编号或字段不明、值 ≠ 印刷数 × 单位、重复、缺引文或说明的行，以及引文（不计空白）不在该文件已存正文里的行，整个构建拒绝。
+  清单记下文件哈希、行数、读取程序哈希和 pypdf 版本（2026-12-24 以前下载的文件没有记录版本）。
+- **登记期与文件不符**：对 210,379 份首页写明报告期的文件核对，只有两份确是别的期（300133.SZ 登记为 2022 年一季报的是 2021 年年报，
+  688625.SH 登记为 2020 年年报的是 2022 年年报摘要），十个读数已由手工更正去掉；另有六份只是首页写错或本次核对误读，数字属于登记期。
+
+**下载纪律**：巨潮每晨供 06:00 JST 纸面作业取风险警示证据。`fetch-*` 限 8 线程、4 份/秒；工作日 05:45 自停，
+直到当日晨链（05:45 之后启动的最新一段日志）用完巨潮才恢复：出现 `--- iter `（之后只读 TickFlow、东财和本地文件）或 `end`。
+该段以 `ABORT`/`end-incomplete` 结束表示可能有人重启，继续暂停；晨链持锁但尚未到 `--- iter `（含 ST 登记重试）时任何时刻都暂停；
+只读 `/proc/locks`，不去占锁。
+首个 403/429 或连续 5 次失败即停并写 `_raw/HOST_REFUSED.json`，须人工查看后删除才能再下载。
+
+```bash
+# 下载（可续跑，跳过已存；沪深 ≤2025-06-30 先行，退市优先）
+PYTHONPATH=src:. python scripts/u0_fundamentals_build.py fetch-filings --since 2013-12-31
+# 建表：original → pit → events → features → truncation（所需文件未齐则 BLOCKED；峰值 <6 GB）
+PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-31
+```
+
+**当前版本 `v6_20261226a`**，哈希见各表清单。更早的版本都已被取代，勿用：
+
+- v5：用了别家公司的文件，并漏读约 500 份年报亏损。
+- `v6_20261224`：把 603993.SH 两份半年报误判为别家公司的文件。
+- `v6_20261225`：16 个读数取错了行或列。逐条核对"所取数字之前还有别的数字"的读数时找到（1,059,514 个读数中只有 17 个如此，其中 7 个确实错了），另外几个是同一公司的同类文件。
+- `v6_20261225c`：三名核对者对照 2,372 份 PDF 看了 2,683 个读数，8 个是错的，2 个在原文中读不清（FUND_C33 §12）。现行版本只改正了这 10 个。
+
+其余已知的缺口：
+
+- 北交所流量全空。
+- 沪深 2013 年报至 2025 半年报仍有 710 份没读出归母净利润。补下载和最后一次读取修正之前为 736 份，当时的原因：196 份没有文字（图片），122 份的标签读不出（字体），179 份标签不在表格行里
+  （如中国太保只印"净利润"），239 份的行自相矛盾或列序无法证明（多为三季报自编表头）而被拒。其中 193 份的第 11–40 页没有读过，
+  但 167 份的数字就在已读的表里，重下载无济于事。
+- 首公告日的总资产/净资产可依赖日后副本（≤0.05%，未核对行 ≤0.5%），特征面板不用这些值。
+- `far_from_vendor_*`（清单计数）= 文件读数与供应商相差 300 倍以上的份数，v4 为 5–31，抽看多为借壳；升高说明单位又读错。
+- 市值 = 总股本（含 H 股）× A 股价格。退市公司的业绩预告由程序从原文读出，抽查 398 条正确率 95.7%（样本内）。
+
+不要用于 PIT 研究：`financial_features.build_financial_features`（全样本去极值；对累计值直接 shift）、
+`AkShareFinancialProvider`（把最后公布日当首次公告日）、`runtime/data/v7/silver/fundamentals`（同因，且约 3,650 只）。
+同花顺/扶摇：无凭据（`NO_CREDENTIAL`），文档中也未见首报口径字段。
+
 # A. A股数据底座 / A-share Data Foundation（原 ashare_data_foundation.md）
 
 本文档描述 U0 全宇宙数据底座的实现、供应商能力矩阵、运行命令与验收口径。所有

@@ -47,8 +47,8 @@ run2，外加涨停封板敏感性重评分 6，见 `git show 2c4e296:docs/audit
 `audit-nonlinear-factors` run1 **6**（`runtime/reports/nonlinearity/round29_r29_panel/run1_20261003`）+ Round 31 描述性复现
 X1 **5**（`runtime/archives/audits/round31/audit/quant/notes.md`）⇒ **非线性/融合族 = 146**（旧估算 134 把 E1 只算了一次）。
 **台账（Cycle 32 起）**：唯一来源是 `quantagent.research.trial_ledger`
-（`$QUANTAGENT_HOME/state/trial_ledger.jsonl`）。`family_count(family)` = 声明的历史基线（附出处）+ 已入账试验；
-基线：`nonlinear_fusion` = 146（即上述逐项计数），`rdagent_factor_synthesis` = 153（runtime/ 下 7 份
+（`$QUANTAGENT_HOME/state/trial_ledger.jsonl`；旁边的 `trial_ledger.head.json` 记条目数与末条哈希，截去末尾几行即无法通过校验）。`family_count(family)` = 声明的历史基线（附出处）+ 已入账试验；
+基线：`slow_fundamentals` = 77（FUND_C33 预注册 §7 逐行上界之和），`nonlinear_fusion` = 146（即上述逐项计数），`rdagent_factor_synthesis` = 153（runtime/ 下 7 份
 `rd_agent_task_feedback.json` 的候选数之和，下界）。`audit-nonlinear-factors`、`search-factor-fusion`、
 `synthesize-factors-v7`（RD-Agent）在计算前锁内预留本次试验（失败的运行也计数），再把每个试验（含对照/失败/拒绝）写入台账，DSR 的 N =
 累计数（只能比单次运行的 N 大）；产物 `promotion_gate.json` / `trial_ledger.json` 记录所用 N 与台账头哈希。
@@ -56,6 +56,12 @@ RD-Agent 接受门本身是非重叠 IC t 值（不算 DSR），累计 N 供下�
 
 ## 4. 预注册 / Pre-registrations
 
+- [FUND_C33](research/preregistrations/FUND_C33_preregistration.md)（公开财报 composite，只检验一次）：**DRAFT，未运行**。
+  Runner：`scripts/fund_c33.py {lists | gate 1…6 | run | secondary | opened} --out DIR`；第 4、6 门、`run`、`secondary` 在文本为 REGISTERED
+  且含全部输入 sha256 之前拒绝真实分数。演练：加 `--placebo SEED --ledger FILE`（随机分数，不读任何特征，不进真实台账）。
+  第 5 门的原文核对在登记之前做，由 AI 代理进行，清单与答案放在 `--answers DIR`（表重建后仍用同一目录）；核对者只拿 `to_check.csv`、预注册 §8 第 5 项的核对规则和 PDF。
+  样本只计数一次；抽样之后读数只能由 `configs/fundamentals_corrections.csv` 改变，读数程序若再改，须用 `gate 5 --second-sample` 抽第二份，没有第三份。
+  `run` 中途停止不显示任何数字；修复按 §5 走，再用 `run --continue-after-fix COMMIT` 续跑，最多两次。查原因看 `places/`，不打开封存目录；打开了就用 `opened` 记录，试验以 BLOCKED 结束。合并任何代码后须重建清单并重过各门。
 - [E1_ECON_C32](research/preregistrations/E1_ECON_C32_preregistration.md)（P1-1 成本后经济检验）：2026-11-27 **FAIL**，
   (a)(b)(c) 均未通过（见 §1 与 EXPERIMENT_LEDGER）⇒ 按预注册的**资源分配规则**，日频量价 long-only 方向停止，转向基本面/一致预期数据；
   检验力不足以把它读作“没有 edge”。
