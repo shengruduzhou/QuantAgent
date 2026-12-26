@@ -39,6 +39,10 @@
 - 记录写明是哪一天的。单独的时间和句子里的时间用 `beijingTime()`，带「（北京时间）」；一列时间用 `chinaTime()`，列名写北京时间。
   行情不是今天的，就写「12-24 涨跌」，不写「当日」。市场面板和个股页以最近的收盘快照为准，它比本机日行情新一天；
   面板最后一天的涨跌也取自快照，除权日才和交易所一致。一段时间的涨跌、高点和均额不到标题里的那一天时，写它到哪一天。
+- 所有者的指标（`metric/`，个股页“我的指标”）只画公式自己画的和起名的东西，标记用公式自己的字。页面不算、不写任何信号的
+  收益、命中率或胜率（先要登记检验，[GOVERNANCE.md](GOVERNANCE.md)）。“信号要到当天收盘后才知道；能不能赚钱还没有人检验过”一直可见。
+  缺输入的输出留空，写明从哪天到哪天、缺什么；筹码分布写明是近似；公式要分钟行情的只说明不计算。一个标记不因为挤就丢：
+  只有文字让位（菱形、悬浮提示和列表都在）。
 - 落后几天按交易日历数（`sessionsBehind`），日历够不到就写不知道。一个交易日的日行情和委托结果哪天中午到，由
   `schedule.prices_on()` 一处计算（`pricesOn`、`resultOn`）：早上的任务周一到周五都跑，节假日也跑，所以 12 月 31 日的
   1 月 1 日就到。那天过了还没有，写「本该……还没有」。
@@ -110,7 +114,9 @@
   触摸屏（`pointer: coarse`）上按钮、菜单和输入框至少 44px，输入框里的字至少 16px（再小 iOS 会放大整页）。
 - 等宽字体只用于要输入或复制的内容；数字用正文字体的等宽数字。
 - 颜色分三族，不混用：交互（azure / violet / cyan / amber）；裁决（emerald / amber / crimson，必须带文字）；
-  行情（**红涨绿跌**，只用于价格与收益单元格 `td[data-market]` 和首页的市场面板）。
+  行情（**红涨绿跌**，只用于价格与收益单元格 `td[data-market]` 和首页的市场面板）。另有一族只给所有者的公式用：
+  `--formula-*` 八个色相，对面板至少 3:1。公式写的颜色按色相映射过去（`vnext/market/formulas.ts`），六位十六进制按
+  所有者注释的叫法读作 RRGGBB（`0000FF` 是蓝）；通达信自己按 BBGGRR 读，两边看到的颜色可能对调。
 - 先用 `foundation.css` 已有的原语：`atlas-surface`（`data-rail` 信号轨）、`atlas-split`、
   `atlas-facts`、`atlas-figure`、`atlas-chip`、`atlas-action`、`atlas-field`、`atlas-disclosure`，不另造一套。
 - 图表一律经过 `EChart` 适配器，颜色取自 `useVNextChartPalette()`；悬浮提示用 `components/tooltip.ts` 拼成文本，
@@ -167,7 +173,7 @@
 | 研究运行 `/runs` | `/strategies/runs*`、`/jobs/{id}/stream` | 运行自己的目录，由 `services/run_results.py` 推导结论 |
 | 模型 `/models` | `/models*` | 留有训练记录的模型目录与登记 |
 | 回测 `/backtests` | `/backtests*` | 含 `metrics.json` 或 `summary.json` 的回测目录、实验的 `verdict.json`；换手和每次持有多少只取自这次评估的 `evaluator.json` 和它用的预测文件 |
-| 个股图表 `/stock-replay` | `/market/stocks/*`、`/search` | Fuyao；没有密钥时读本机日行情面板（不复权）。ST 和涨跌停始终取这个面板的最后一行，带日期。名称取 U0 证券主表（含退市）；行业分类里没有的写未知和分类的日期，主表和收盘快照里都没有的代码写没有找到 |
+| 个股图表 `/stock-replay` | `/market/stocks/*`、`/market/formulas`、`/search` | K 线、区间涨跌和指标用本机自己的全市场历史（`services/stock_history.py`：续接日线面板 + 收盘快照 + 最新完整的复权因子表，前复权到最后一根），有密钥时最新价和估值仍取 Fuyao；本机没有历史的股票才用日行情面板或 Fuyao 的 K 线。因子读到哪一天、价格有什么问题写在图上方。指标由 `services/chart_formulas.py` 从 `metric/` 按文件名计算（大盘用 `u0/index_levels/v1` 里股票所在交易所的指数，北交所用中证全指；流通股本取最新的 `pit_*_fund_forward/shares`）。ST 和涨跌停取最近一个交易日带日期的记录。名称取 U0 证券主表（含退市）；行业分类里没有的写未知和分类的日期，主表和收盘快照里都没有的代码写没有找到 |
 | 纸面账户 `/paper` | `/paper/account`、`/paper/orders*`、`/paper/submissions`、`/paper/execution-evidence`、`/risk/rules`、`/market/day` | 纸面账本与当前生效的限额；价格只取本机日行情面板的原始收盘价，行业取带日期的申万一级表（`QUANTAGENT_PAPER_SECTOR_MAP` 指定的表优先） |
 | 决策议事会 `/council` | `/council/*` | 智能体的名单、职责和标准来自 `services/council.py`；被审的运行目录；改判追加写入 `runtime/jobs/quant_ui/council_overrides.jsonl` |
 | 数据与产物 `/runtime` | `/data/*`、`/system/runtime-index`、`/system/runtime-cleanup`、`/jobs/data` | runtime 索引、文件本身与最近的 manifest |
@@ -204,7 +210,7 @@
   运行测试要求 7 个）。两个数不能相除。
 - 健康记录是 17:30 写的，说当天没有收盘快照时，快照可能晚些才抓到：以 `published/<日期>/manifest.json` 为准。
 - 本机日行情面板只有 2026-05-19 起是原始价：之前是供应商 2026-05 前后基数的前复权价（成交量、成交额为原始值，[DATA.md](DATA.md) §1）。它也没有前收盘价。
-  个股图现在仍把整张图写作“不复权”，对 05-19 之前的部分不对。
+  个股页只在本机没有全市场历史时才用它，并在图上说明 05-19 之前是前复权价。
 - 本机日行情面板不是全市场：没有科创板、北交所和 2020-09-25 以后上市的股票，涨跌家数可能和全市场方向相反（2026-12-24 就是）。
   每一组数字写明说的是谁；全市场的数字只来自收盘快照，没有快照就写没有，不用面板顶替，两种口径不进同一条序列。
 - 读取密文或密钥不会自动留下记录，所以「登记了 0 次」不能证明没人看过。
