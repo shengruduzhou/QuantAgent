@@ -5,8 +5,8 @@
 
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
-Every figure comes from the ledger or from the evaluator's own record. It refuses (exit 3) without a verdict, when a list or a
-net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
+Every figure comes from the ledger or from the evaluator's own record. It refuses (exit 3) without a verdict or with two of them,
+when the verdict of the factor study is not the one its own figures give, when a list or a net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
 those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
 record's costs and turnover cannot be checked against another file.
 """
@@ -24,6 +24,7 @@ import pandas as pd
 from quantagent.backtest.quarantine import check_window
 from quantagent.backtest.strict_v8 import _compute_metrics
 from quantagent.data.manifest import DataManifest, hash_file, utc_now_iso
+from quantagent.research import alpha_result
 from quantagent.research.trial_ledger import TrialLedger
 
 VARIANT = "C_flags_eligible_delay1"
@@ -79,6 +80,11 @@ def alpha_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dic
     row = verdict_of(ledger, "alpha_discovery", "ALPHA_C33:round1:verdict", "net values")
     found, lists = row["metrics"], last(ledger, "alpha_discovery", "ALPHA_C33:round1:books")["metrics"]["lists"]
     folder, excess, gap = Path(found["folder"]), found["net excess a year, pp"], found["difference of yearly growth, pp"]
+    if unknown := found["gates"].keys() ^ GATES.keys():
+        raise Refused(f"the conditions in the verdict entry are not the {len(GATES)} of the registration: {', '.join(sorted(unknown))}")
+    own = alpha_result.verdict(excess["low"], excess["high"], gap, all(gate["pass"] for gate in found["gates"].values()))
+    if own != row["verdict"]:
+        raise Refused(f"the verdict is {row['verdict']}, its own figures give {own}")
     books = {f"{who}_0_8": {"nav": found["net values"][f"{who}_0_8"], "names": str(folder.parent / f"lists/{who}_0.parquet"), "names_sha256": lists[f"{who}_0"]}
              for who in ("main", "everyone")}
     interval = [excess["low"] / 100, excess["high"] / 100]
@@ -87,19 +93,23 @@ def alpha_c33(ledger: TrialLedger) -> tuple[Path, dict[str, dict[str, str]], dic
         "excess": {"point": excess["estimate"] / 100, "ci95": interval},
         "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
                      "growth_10_above": {"pass": gap >= 10, "value": gap},
-                     **{GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"] * GATES[name][1])} for name, gate in found["gates"].items()}},
+                     **{GATES[name][0]: {"pass": gate["pass"], "value": shown(gate["value"], GATES[name][1])} for name, gate in found["gates"].items()}},
     }
 
 
-def shown(value: float) -> float | int | None:
-    """Counts and amounts without decimals; what could not be computed has no figure."""
-    if not math.isfinite(value):
+def shown(value: float | None, factor: float) -> float | int | None:
+    """Counts and amounts without decimals; what could not be computed has no figure: the ledger writes it as null."""
+    if value is None or not math.isfinite(value):
         return None
+    value *= factor
     return int(value) if value >= 1000 or value == int(value) else value
 
 
 def verdict_of(ledger: TrialLedger, family: str, kind: str, figure: str) -> dict:
+    """The one verdict of a registered test: a second entry would judge the same question again, and must not win by being later."""
     row = last(ledger, family, kind)
+    if (entries := sum(entry["trial_id"].split("#")[0] == kind for entry in ledger.read(family))) > 1:
+        raise Refused(f"the trial ledger has {entries} entries {kind}; a registered test is judged once")
     if figure not in row["metrics"]:
         raise Refused(f"the verdict is {row['verdict']}: there is no figure to show")
     return row

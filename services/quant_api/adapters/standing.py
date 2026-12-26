@@ -229,4 +229,6 @@ def _criterion(name: str, item: dict[str, Any]) -> dict[str, Any]:
             measured = quantity.replace("{0}", found[0][0]) if found[0][0] else None
         elif any(value for value, _ in found):  # one of two missing is said: the other alone would read as the result
             measured = f"{quantity} " + "，".join((value or "没有记录") + (f"（{series}）" if series else "") for value, series in found)
+    if measured is None and "value" in item:
+        measured = "算不出来"  # not met, and the reader sees that no figure stands behind it
     return {"id": name, "label": label, "passed": item.get("pass"), "measured": measured and minus(measured)}

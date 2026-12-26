@@ -845,6 +845,7 @@
  "等于 0": "equal to 0",
  "等到登记的日期。": "Wait for the registered date.",
  "等它结束：它最后会自动重新打分和下单。如果它已经不在运行，重新运行 scripts/catchup_supervisor.sh。": "Wait for it to end: at the end it scores and places orders again automatically. If it is no longer running, run scripts/catchup_supervisor.sh again.",
+ "算不出来": "Cannot be computed",
  "算不出来：{0}": "Cannot be computed: {0}",
  "算这个读数用的成交均价没有复权，却和复权价格放在一起比，所以它不代表上面的定义，要重新评估。": "The average price behind this reading was unadjusted but compared with adjusted prices, so the reading does not describe the definition above and must be redone.",
  "索引里没有这个文件，它可能已经删除。": "The index has no such file; it may have been deleted.",
