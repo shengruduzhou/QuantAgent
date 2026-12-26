@@ -44,6 +44,7 @@ class World:
         days = pd.bdate_range("2026-12-21", "2027-01-15").drop(pd.Timestamp("2027-01-01"))
         pd.DataFrame({"trade_date": days, "is_open": True}).to_parquet(self.pit / "trading_calendar.parquet")
         self.tables(made=FRI)
+        self.delisted({})
         (root / INDUSTRY).parent.mkdir(parents=True)
         pd.DataFrame([(symbol, f"SW2021:{name}", pd.Timestamp("2021-08-02"), pd.NaT, pd.Timestamp("2021-08-02"))
                       for symbol, name in ((A, "银行"), (B, "银行"), (C, "电子"))],
@@ -92,7 +93,7 @@ class World:
         (self.pit / "_st_announcements").mkdir(exist_ok=True)
         pd.DataFrame({"symbol": list(days), "effective_start": list(days.values())}).to_parquet(self.pit / "delisting_fresh/delisting_intervals.parquet")
         pd.DataFrame([(symbol, "DELIST_PERIOD", pd.Timestamp(day), pd.Timestamp(day), f"n{symbol}", "关于公司股票进入退市整理期交易的公告")
-                      for symbol, day in ({C: THU} | periods).items()],
+                      for symbol, day in ({"000009.SZ": THU} | periods).items()],
                      columns=["symbol", "event", "announcement_date", "effective_date", "announcement_id", "title"]).to_parquet(self.pit / "_st_announcements/events.parquet")
 
     def market(self) -> PaperMarket:
@@ -763,12 +764,26 @@ def test_a_stock_with_an_announced_delisting_period_can_be_sold_and_not_bought(w
         assert last(service)["state"] == "filled"
 
 
-def test_notices_that_cannot_be_read_are_not_a_market_without_notices(world, service):
-    assert service.account()["progress"]["delistingNoticesError"]  # there is no file
-    world.delisted({})
-    assert service.account()["progress"]["delistingNoticesError"] is None
-    (world.pit / "_st_announcements/events.parquet").write_bytes(b"cut off")
-    assert service.account()["progress"]["delistingNoticesError"]
+@pytest.mark.parametrize("broken", [Path.unlink, lambda path: path.write_bytes(b"cut off")], ids=["missing", "cut off"])
+def test_nothing_is_bought_while_the_delisting_notices_cannot_be_read(world, broken):
+    """Unknown was taken for no: without the file the buy of a stock in its delisting period went through again."""
+    with _holding(world) as service:
+        assert service.account()["progress"]["delistingNoticesError"] is None
+        world.clock = f"{MON} 20:00"
+        service.submit(order("sell", side="SELL"))
+        service.submit(order("waiting", B, quantity=100))
+        broken(world.pit / "_st_announcements/events.parquet")
+        assert service.account()["progress"]["delistingNoticesError"]
+        seen = service.preview(B, "BUY", 100)
+        assert (seen["refusals"], seen["sendable"]) == ([reason_of("notices_unreadable")], False)
+        assert service.preview(A, "SELL", 1_000)["sendable"]
+        with pytest.raises(SubmissionRejected) as refused:
+            service.submit(order("buy", B, quantity=100))
+        assert refused.value.reason == "notices_unreadable"
+        world.day(TUE, {A: 10.0, B: 20.0})
+        world.snapshot(TUE, {A: 10.0})
+        service.advance()
+        assert [(row["state"], row["why"]) for row in service.submissions()[:2]] == [("refused", reason_of("notices_unreadable")), ("filled", None)]
 
 
 # -- the limits -------------------------------------------------------------------

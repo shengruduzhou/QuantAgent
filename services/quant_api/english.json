@@ -987,6 +987,7 @@
  "请数据工程师给每一行补上何时可知的时间": "Ask the data engineer to record on every row when it was known",
  "请检查代码格式，例如 600519.SH。": "Check the code format, for example 600519.SH.",
  "读不出来：{0}": "Cannot read: {0}",
+ "读不到公司的退市整理期公告，不知道哪些股票即将退市，所以不接受买入；卖出不受影响": "The companies' notices of delisting periods cannot be read, so nobody knows which stocks are about to be delisted: no purchases. Sales are not affected",
  "读不到分数文件": "The score files cannot be read",
  "读不到深交所的 ST 登记时，最多 10 个交易日改用备用名单": "When the Shenzhen ST register cannot be read, a backup list stands in for at most 10 trading days",
  "读不到这个文件：{0}": "Cannot read this file: {0}",

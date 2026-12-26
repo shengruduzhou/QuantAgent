@@ -44,7 +44,7 @@ export function accountBlockers(account: PaperAccount): Blocker[] {
   add(Boolean(progress.workerError), t("处理委托时出错：{0}", progress.workerError), t("服务每分钟再试一次。一直这样，就检查 Quant API 的日志。"));
   add(!risk.riskEngineAttached, t("风险引擎没有接入，不施加任何组合限额。"), t("检查 Quant API 的启动日志。"));
   add(risk.dailyLossHalt?.active, t("{0} 的亏损超过上限，那天停止了买入。", risk.dailyLossHalt?.session), t("只影响那一天，下一个交易日照常。"));
-  add(Boolean(progress.delistingNoticesError), t("读不到公司的退市整理期公告：处于退市整理期的股票拦不住，退市的持仓也不核销。"), t("检查 runtime/data/u0/pit/_st_announcements/events.parquet。"));
+  add(Boolean(progress.delistingNoticesError), t("读不到公司的退市整理期公告：不接受买入，退市的持仓也先不核销。"), t("检查 runtime/data/u0/pit/_st_announcements/events.parquet。"));
   add(risk.unpriceableSymbols.length > 0, t("无法估值：{0} 没有行情。", risk.unpriceableSymbols.join(t("、"))), t("补齐行情后重新读取。"));
   add(account.accountIdentity.reasons.accountInstanceId?.startsWith("identity_record_unreadable"), t("账户身份文件读不出来或校验失败。"), t("核对 {0}。", account.accountIdentity.identityPath));
   add(risk.industryLimit?.mode === "refuse_unmeasured", t("买入全部被拒：没有行业归属表，算不出一个行业占多少。"), t("检查 runtime/data/u0/pit/industry_sw/ 里的表，重建的命令写在 scripts/u0_industry_sw.py 开头；设了 QUANTAGENT_PAPER_SECTOR_MAP 就检查它指的文件。"));

@@ -708,8 +708,8 @@ class PaperOrderService:
         if request.symbol not in self.market.stocks() and not self._held().get(request.symbol):
             return "not_in_panel", f"the local panel has no prices of {request.symbol}"
         sell = request.normalised_side == "SELL"
-        if not sell and self.market.leaving(request.symbol, self.market.next_session()):
-            return "leaving", f"{request.symbol} is in a delisting period or has announced one"
+        if not sell and (why := self.market.not_to_buy(request.symbol, self.market.next_session())):
+            return why, f"{request.symbol} cannot be bought: {REASONS[why]}"
         lots = self.manager._exchange_quantity_rejection(WireOrder(
             "preview", request.symbol, OrderSide.SELL if sell else OrderSide.BUY, int(request.quantity), OrderType.LIMIT))
         return ("invalid_lot", lots) if lots else None
@@ -948,8 +948,8 @@ class PaperOrderService:
             return self._trade(key, request)
         if self._signal_taken(request, key):
             return self._refuse(key, "signal_reused")
-        if request.normalised_side == "BUY" and self.market.leaving(request.symbol, request.trade_date):
-            return self._refuse(key, "leaving")
+        if request.normalised_side == "BUY" and (why := self.market.not_to_buy(request.symbol, request.trade_date)):
+            return self._refuse(key, why)
         try:
             return self._trade(key, request)
         except STOPS:

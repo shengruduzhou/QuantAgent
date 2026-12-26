@@ -1644,7 +1644,7 @@
  "读不到{0}：{1}": "{0} cannot be read: {1}",
  "读不到上线条件": "Cannot read go-live checks",
  "读不到交易策略，实盘状态未知": "Cannot read the trading policy; live status unknown",
- "读不到公司的退市整理期公告：处于退市整理期的股票拦不住，退市的持仓也不核销。": "The companies' notices of delisting periods cannot be read: a purchase of a stock in its delisting period is not refused, and delisted holdings are not written off.",
+ "读不到公司的退市整理期公告：不接受买入，退市的持仓也先不核销。": "The companies' notices of delisting periods cannot be read: nothing can be bought, and delisted holdings are not written off yet.",
  "读不到净值": "Cannot read NAV",
  "读不到回测": "Cannot read backtests",
  "读不到因子": "Cannot read factors",

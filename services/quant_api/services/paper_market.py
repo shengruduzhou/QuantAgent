@@ -267,11 +267,14 @@ class PaperMarket:
         """Why nobody knows which stocks are in a delisting period; None when the companies' notices were read."""
         return self._leavers()[2]
 
-    def leaving(self, symbol: str, session: str) -> bool:
-        """Whether the company has given notice of a delisting period that is not over by this session. Nobody buys then:
-        the forward evaluation does not either, and what is held at its end is written off."""
+    def not_to_buy(self, symbol: str, session: str) -> str | None:
+        """Why nobody buys: the company has given notice of a delisting period that is not over by this session, and what
+        is held at its end is written off; or nobody can say which companies have. The forward evaluation does the same."""
+        if self.notices():
+            return "notices_unreadable"
         periods, day = self._leavers()[1], pd.Timestamp(session)
-        return bool((periods["symbol"].eq(symbol) & (periods["available_at"] <= day) & ~(periods["effective_end"] <= day)).any())
+        leaving = periods["symbol"].eq(symbol) & (periods["available_at"] <= day) & ~(periods["effective_end"] <= day)
+        return "leaving" if leaving.any() else None
 
     def _gone(self, symbol: str, session: str) -> bool:
         """No bar on this session, and the exchange's list says why, or its published capture does not know the stock."""
