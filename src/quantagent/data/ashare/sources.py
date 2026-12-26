@@ -443,10 +443,13 @@ class SinaSource:
             tables = pd.read_html(StringIO(outcome.text), attrs={"id": "sharebonus_1"}, flavor="lxml")
         except ValueError as exc:                 # a missing parser (ImportError) is no answer of the page: it stops the run
             return _empty(self.name, outcome, cols, RETRY_PERMANENT, f"parse: {str(exc)[:100]}")
-        if not tables or tables[0].empty:
-            return _empty(self.name, outcome, cols, RETRY_EMPTY, "no dividend rows")
         raw = tables[0]
         raw.columns = [str(c) for c in raw.columns]
+        if missing := [name for name in ("除权除息日", "派息", "送股", "转增") if not any(name in c for c in raw.columns)]:
+            # Another layout: "no dividend" would only mean that nobody looked in the right place.
+            return _empty(self.name, outcome, cols, RETRY_PERMANENT, f"columns missing: {missing}")
+        if raw.empty:
+            return _empty(self.name, outcome, cols, RETRY_EMPTY, "no dividend rows")
 
         def col(*needles: str) -> pd.Series:
             for c in raw.columns:
