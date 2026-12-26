@@ -2162,6 +2162,7 @@
  "选择过程没有预先登记": "The selection process was not pre-registered",
  "选股票、填股数，先看估计的价格和成本，再提交。委托按委托日期当天的收盘价成交，那天北京时间 14:57（日本时间 15:57）之前可以撤回。委托日期之后第一个工作日（周一到周五，节假日也算）的中午，结果和原因写在委托表里。": "Choose a stock and a number of shares, look at the estimated price and costs, then submit. The order fills at the close of the day it is for, and can be canceled until 14:57 Beijing time (15:57 Japan) that day. Around noon on the first weekday after that day, holidays included, the lists of orders show the outcome with its reason.",
  "逐单风控": "Per-order risk control",
+ "逐年检验，但这些年份前面的研究已经用过": "Tested year by year, on years that earlier studies had already used",
  "逐年检验：每年只用之前的数据": "Tested year by year, each year with earlier data only",
  "逐日移动十字线": "Move the crosshair by one session",
  "逐条开关线": "Switch single lines",

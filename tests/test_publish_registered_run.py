@@ -283,8 +283,10 @@ def test_the_second_round_stands_beside_the_benchmark_of_the_first(home: Path) -
     assert (strategy["title"], strategy["conclusion"], strategy["initialCash"], control["initialCash"]) == ("第二轮？", "第二轮的结果。", 3e7, 1e9)
     assert strategy["annualReturn"] > 0.08 > control["annualReturn"] > 0 and (control["standing"], control["isReference"]) == ("control", True)
     judged = strategy["preregistration"]
-    assert judged["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and judged["measure"] and len(judged["criteria"]) == 16
-    assert not (home / "research/ALPHA_C34" / "against_indexes.json").exists()      # only the registration of the first round promises it
+    assert judged["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and len(judged["criteria"]) == 16
+    assert judged["measure"] == f"每日对数收益之差的平均，乘以 {publish.alpha_result.SESSIONS}"
+    # The years were used by the first round: the second may not carry the first one's class.
+    assert strategy["trustClass"] == "searched_validation" and set(json.loads((home / "research/ALPHA_C34/against_indexes.json").read_text())["books"]) == {"main_0_8", "everyone_0_8"}
 
 
 @pytest.mark.parametrize("change, why", [("the first round", "net values or the list of everyone_0_8"), ("the second round", "net values or the list of main_0_8")])
@@ -295,6 +297,15 @@ def test_a_second_round_with_a_changed_book_on_either_side_is_not_shown(home: Pa
     with pytest.raises(SystemExit) as stopped:
         publish.main(["ALPHA_C34"])
     assert stopped.value.code == 3 and why in capsys.readouterr().err and not list((home / "research").glob("*"))
+
+
+def test_a_benchmark_with_two_verdicts_is_no_benchmark(home: Path, capsys) -> None:
+    second_round(home)
+    row = next(row for row in TrialLedger().read("alpha_discovery") if row["trial_id"].startswith("ALPHA_C33:round1:verdict"))
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", "ALPHA_C33:round1:verdict#2", "run", "c0ffee", "config", row["window"], row["metrics"], row["verdict"], trials=0)])
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C34"])
+    assert stopped.value.code == 3 and "2 entries ALPHA_C33:round1:verdict" in capsys.readouterr().err
 
 
 def test_a_round_that_broke_off_has_nothing_to_show(home: Path, capsys) -> None:

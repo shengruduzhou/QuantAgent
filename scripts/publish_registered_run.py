@@ -6,9 +6,10 @@
 A registered test prices its books in a sealed folder under runtime/archives, which no page reads. Once the verdict stands in
 the trial ledger, this copies the judged books and the verdict to runtime/research/<experiment>/ in the form the page reads.
 Every figure comes from the ledger or from the evaluator's own record. A round of the factor study that did not price its benchmark
-again is shown beside the one of the round before, by the hash of that round's own verdict. Beside the verdict of the first round it
-writes what its registration promises as a description (section 6): the judged books beside three indexes, and with their market risk
-sold in index futures (against_indexes.json, from the tables of scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
+again is shown beside the one of the round before, by the hash of that round's own verdict. Beside the verdict of such a
+round it writes what its registration promises as a description (section 6 of ALPHA_C33, which the second round keeps): the judged books
+beside three indexes, and with their market risk sold in index futures (against_indexes.json, from the tables of
+scripts/u0_index_futures.py). It refuses (exit 3) without a verdict or with two of them,
 when the verdict of the factor study is not the one its own figures give, when a list or a net-value file is not the one that was judged, when the net values reach into a blinded period, when the record's returns are not
 those of its net values, and as long as configs/register.json, whose sentence the page shows, does not say what came out. The
 record's costs and turnover cannot be checked against another file.
@@ -86,9 +87,9 @@ def fund_c33(ledger: TrialLedger) -> tuple[dict[str, dict[str, str]], dict]:
     }
 
 
-def factor_round(run: str, benchmark_of: str | None = None) -> Callable[[TrialLedger], tuple[dict[str, dict[str, str]], dict]]:
+def factor_round(run: str, trust_class: str, benchmark_of: str | None = None) -> Callable[[TrialLedger], tuple[dict[str, dict[str, str]], dict]]:
     """The same for a round of the factor study: its main model beside the equal-weight book of all eligible stocks, which
-    ``benchmark_of`` priced where this round took it over."""
+    ``benchmark_of`` priced where this round took it over. ``trust_class`` is the one its registration names."""
     def judged(ledger: TrialLedger, of: str, who: str) -> dict[str, str]:
         found, lists = verdict_of(ledger, "alpha_discovery", f"{of}:verdict", "net values")["metrics"], last(ledger, "alpha_discovery", f"{of}:books")["metrics"]["lists"]
         folder = Path(found["folder"])
@@ -109,7 +110,7 @@ def factor_round(run: str, benchmark_of: str | None = None) -> Callable[[TrialLe
         if excess["estimate"] <= 0:              # the share of a loss says nothing; the ledger keeps the figure
             gates["other_days"].update(value=None, no_excess=True)
         return books, {
-            **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": "walk_forward_oos",
+            **said(ledger, row), "control": "everyone_0_8", "window": [row["window"]["start"], row["window"]["end"]], "trust_class": trust_class,
             "excess": {"point": excess["estimate"] / 100, "ci95": interval},
             "criteria": {"lower_end_95_above_0": {"pass": excess["low"] > 0, "value": excess["low"], "ci95": interval},
                          "growth_10_above": {"pass": gap >= 10, "value": gap}, **gates},
@@ -141,8 +142,9 @@ def said(ledger: TrialLedger, row: dict) -> dict:
             "ledger": {"path": str(ledger.path), "record_hash": row["record_hash"], "git_hash": row["git_hash"]}}
 
 
-RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": factor_round("ALPHA_C33:round1"), "ALPHA_C34": factor_round("ALPHA_C34:round2", benchmark_of="ALPHA_C33:round1")}
-DESCRIBED = {"ALPHA_C33"}
+RUNS = {"FUND_C33": fund_c33, "ALPHA_C33": factor_round("ALPHA_C33:round1", "walk_forward_oos"),
+        "ALPHA_C34": factor_round("ALPHA_C34:round2", "searched_validation", benchmark_of="ALPHA_C33:round1")}      # years the first round had used
+DESCRIBED = {"ALPHA_C33", "ALPHA_C34"}
 
 
 def checked(book: dict[str, str]) -> tuple[dict, pd.Series]:
