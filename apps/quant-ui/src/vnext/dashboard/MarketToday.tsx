@@ -95,13 +95,15 @@ function fallsFirst(rows: StockDay[]): StockDay[] {
 function Industries({ industries }: { industries: MarketDay["industries"] }): JSX.Element {
   const [search, setSearch] = useSearchParams(); // a stock's page leads to its industry here
   const open = search.get("industry");
-  const order = search.get("order") === "fall" ? "fall" : "gain"; // stays for the next industry
   const put = (field: "industry" | "order", value: string | null): void => setSearch((last) => { const next = new URLSearchParams(last); if (value) next.set(field, value); else next.delete(field); return next; }, { replace: true });
   const stocks = useIndustry(open);
   const pressed = useOpened("industry-stocks", open);
   const tiles = useRef<HTMLUListElement>(null);
   if (!industries) return <p>{t("读不到行业分类，不显示行业涨跌。")}</p>;
-  const label = industries.rows.find(({ name }) => name === open)?.label ?? open;
+  const opened = industries.rows.find(({ name }) => name === open);
+  const label = opened?.label ?? open;
+  // The way the industry went, until somebody chooses; the choice stays for the next industry.
+  const order = ORDERS.find(({ id }) => id === search.get("order"))?.id ?? ((opened?.median ?? 0) < 0 ? "fall" : "gain");
   const title = t("{0}的股票", label);
   const press = (name: string, tile: Element): void => {
     put("industry", open === name ? null : name);
@@ -127,7 +129,7 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
         <div id="industry-stocks" role="group" aria-label={title}>
           <div className="ops-whom atlas-row">
             <strong>{title}</strong>
-            <SegmentedTabs label={t("排列顺序")} items={[...ORDERS]} active={order} onChange={(next) => put("order", next === "fall" ? next : null)} />
+            <SegmentedTabs label={t("排列顺序")} items={[...ORDERS]} active={order} onChange={(next) => put("order", next)} />
             <button type="button" className="atlas-action" onClick={close}>{t("收起")}</button>
           </div>
           {stocks.data?.data ? <StockTable key={open} label={title} rows={order === "fall" ? fallsFirst(stocks.data.data) : stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>}

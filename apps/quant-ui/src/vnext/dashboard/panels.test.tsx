@@ -139,23 +139,26 @@ test("a link from a stock opens its industry: the first ten stocks, then all of 
 
 const Address = (): JSX.Element => <output data-testid="address">{decodeURIComponent(useLocation().search)}</output>;
 
-test("the stocks that fell most stand first when asked for, and the order stays for the next industry", async () => {
+test("an industry that fell opens with its largest falls; an order once chosen stays for the next industry", async () => {
   // On a day of falls they were row 130 of 130, or 590 of 590.
   const changes: Array<[string, number | null]> = [["涨的", 0.02], ["跌的", -0.03], ["跌得最多的", -0.1], ["没有前收盘的", null]];
   const stocks = changes.map(([name, change], at) => ({ symbol: `60000${at}.SH`, name, close: 8, change, valueTraded: 1e8 }));
   show(<><MarketToday /><Address /></>, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行");
   const names = async (): Promise<(string | null)[]> => within(await screen.findByRole("table", { name: /^(银行|综合)的股票$/ })).getAllByRole("link").map(({ textContent }) => textContent);
-  expect(await names()).toEqual(["涨的", "跌的", "跌得最多的", "没有前收盘的"]);
-  const order = screen.getByRole("navigation", { name: "排列顺序" });
-  expect(within(order).getByRole("button", { name: "涨幅大的在前" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(within(order).getByRole("button", { name: "跌幅大的在前" }));
-  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  const [gains, falls] = [["涨的", "跌的", "跌得最多的", "没有前收盘的"], ["跌得最多的", "跌的", "涨的", "没有前收盘的"]];
+  expect(await names()).toEqual(falls); // its median is −2%
+  const pressed = (): (string | null)[] => within(screen.getByRole("navigation", { name: "排列顺序" })).getAllByRole("button", { pressed: true }).map(({ textContent }) => textContent);
+  expect(pressed()).toEqual(["跌幅大的在前"]);
+  fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
+  expect(await names()).toEqual(gains); // nothing says that this one fell
+  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
+  fireEvent.click(screen.getByRole("button", { name: /^银行/ }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=银行&order=gain");
+  expect(await names()).toEqual(gains);
+  fireEvent.click(screen.getByRole("button", { name: "跌幅大的在前" }));
   fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
   expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合&order=fall");
-  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
-  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
-  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合");
-  expect(screen.getByTestId("address")).not.toHaveTextContent("order");
+  expect(await names()).toEqual(falls);
 });
 
 test("on a phone the turnover of a stock stands under its name, and not past the edge", async () => {
