@@ -3,8 +3,8 @@
 The prices of a certified panel are adjusted. A volume as traded jumps beside them on every day on which shares are issued,
 and the average price taken from it (amount / volume) measures the stock's dividend history. The factor files of
 ``gold/full_universe`` have both faults, and every reading on panel r29 was made with them. From r33 on the libraries
-get both inputs on the scale of the prices (ENG_PANEL33, docs/DATA.md): under the same names these are new factors, and
-every reading of them is a new trial.
+get both inputs on the scale of the prices (ENG_PANEL33, docs/DATA.md; the two CICC libraries through the same
+``on_one_scale``): under the same names these are new factors, and every reading of them is a new trial.
 
 The names are those of the factor registry. ``tests/factors/test_full_universe_price_factor_build.py`` computes every factor
 with and without the fault and finds exactly those that stand here.
@@ -47,8 +47,6 @@ READS_VOLUME = {
 }
 #: The panels whose readings were made with the factor files of ``gold/full_universe``.
 PANELS_ON_THE_TRADED_SCALE = frozenset({"full_universe_r29"})
-#: These two take the average price from the traded amount and volume themselves (``vwap_or_unknown``), whatever the panel offers.
-LIBRARIES_ON_THE_TRADED_SCALE = frozenset({"cicc_ashare80", "cicc_high_freq"})
 
 
 def wrong_input(factor: str, panel: str) -> Literal["average_price", "volume"] | None:
@@ -56,11 +54,12 @@ def wrong_input(factor: str, panel: str) -> Literal["average_price", "volume"] |
 
     A wrong average price makes the reading one of another quantity. What the volume does to a reading was not measured.
     """
+    if panel not in PANELS_ON_THE_TRADED_SCALE:
+        return None
     for fault, readers in (("average_price", READS_AVERAGE_PRICE), ("volume", READS_VOLUME)):
-        for library, names in readers.items():
-            if factor in names and (panel in PANELS_ON_THE_TRADED_SCALE or library in LIBRARIES_ON_THE_TRADED_SCALE):
-                return fault
+        if any(factor in names for names in readers.values()):
+            return fault
     return None
 
 
-__all__ = ["LIBRARIES_ON_THE_TRADED_SCALE", "PANELS_ON_THE_TRADED_SCALE", "READS_AVERAGE_PRICE", "READS_VOLUME", "wrong_input"]
+__all__ = ["PANELS_ON_THE_TRADED_SCALE", "READS_AVERAGE_PRICE", "READS_VOLUME", "wrong_input"]

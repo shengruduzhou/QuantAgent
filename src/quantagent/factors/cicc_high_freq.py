@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from quantagent.factors.registry import FactorMeta, default_registry
-from quantagent.factors.vwap import vwap_or_unknown
+from quantagent.factors.vwap import on_one_scale
 
 DAILY_SCHEMA = ("trade_date", "symbol", "open", "high", "low", "close", "volume", "amount")
 INTRADAY_SCHEMA = ("trade_date", "datetime", "symbol", "open", "high", "low", "close", "volume", "amount")
@@ -97,10 +97,10 @@ def closing_flow_ratio(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _compute_daily(data: pd.DataFrame, window: int) -> pd.DataFrame:
-    data = data.sort_values(["symbol", "trade_date"]).reset_index(drop=True)
+    data = on_one_scale(data.sort_values(["symbol", "trade_date"]).reset_index(drop=True), close_if_no_trade=True)
     prev_close = data.groupby("symbol", sort=False)["close"].shift(1)
     returns = data["close"] / prev_close - 1.0
-    vwap = vwap_or_unknown(data)
+    vwap = data["vwap"]
     volume_change = data.groupby("symbol", sort=False)["volume"].pct_change()
     amount_mean = data.groupby("symbol", sort=False)["amount"].rolling(window, min_periods=window).mean().reset_index(level=0, drop=True)
     volume_sum = data.groupby("symbol", sort=False)["volume"].rolling(window, min_periods=window).sum().reset_index(level=0, drop=True)
@@ -148,7 +148,10 @@ def _compute_intraday(data: pd.DataFrame, window: int) -> pd.DataFrame:
 
 def _daily_from_intraday(data: pd.DataFrame) -> pd.DataFrame:
     grouped = data.sort_values(["symbol", "trade_date", "datetime"]).groupby(["trade_date", "symbol"], sort=False)
+    # What the bars say about their adjustment stays with the days, so that adjusted bars are refused, not read on the traded scale.
+    says = {c: (c, "first") for c in ("adjustment_method", "adjust_factor", "hfq_factor") if c in data.columns}
     return grouped.agg(
+        **says,
         open=("open", "first"),
         high=("high", "max"),
         low=("low", "min"),

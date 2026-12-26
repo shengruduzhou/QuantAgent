@@ -22,7 +22,7 @@ import pandas as pd
 import pytest
 
 from quantagent.factors.cicc_high_freq import compute_cicc_high_freq_factors
-from quantagent.factors.vwap import vwap_or_unknown
+from quantagent.factors.vwap import on_one_scale
 
 
 def _bars(amount, volume, close=10.0) -> pd.DataFrame:
@@ -41,20 +41,24 @@ def _bars(amount, volume, close=10.0) -> pd.DataFrame:
     )
 
 
-class TestVwapOrUnknown:
+def _vwap(frame: pd.DataFrame) -> pd.Series:
+    return on_one_scale(frame.copy(), close_if_no_trade=True)["vwap"]
+
+
+class TestAveragePrice:
     def test_normal_bars_give_the_true_average_price(self):
         frame = _bars(amount=[1_000_000.0], volume=[100_000.0], close=9.5)
-        assert vwap_or_unknown(frame).iloc[0] == pytest.approx(10.0)
+        assert _vwap(frame).iloc[0] == pytest.approx(10.0)
 
     def test_no_trading_falls_back_to_close(self):
         """volume == 0: VWAP genuinely does not exist."""
         frame = _bars(amount=[0.0], volume=[0.0], close=9.5)
-        assert vwap_or_unknown(frame).iloc[0] == pytest.approx(9.5)
+        assert _vwap(frame).iloc[0] == pytest.approx(9.5)
 
     def test_missing_turnover_stays_unknown_and_is_not_the_close(self):
         """The regression: real trading, unpublished amount -> NaN, not close."""
         frame = _bars(amount=[float("nan")], volume=[100_000.0], close=9.5)
-        result = vwap_or_unknown(frame).iloc[0]
+        result = _vwap(frame).iloc[0]
         assert np.isnan(result), f"expected NaN for unpublished turnover, got {result}"
 
     def test_missing_turnover_and_no_trading_are_distinguishable(self):
@@ -63,7 +67,7 @@ class TestVwapOrUnknown:
             volume=[100_000.0, 0.0],
             close=9.5,
         )
-        vwap = vwap_or_unknown(frame)
+        vwap = _vwap(frame)
         assert np.isnan(vwap.iloc[0])  # unknown
         assert vwap.iloc[1] == pytest.approx(9.5)  # no trading
 
