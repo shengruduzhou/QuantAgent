@@ -29,6 +29,7 @@ from quantagent.paper.broker import InvalidMarketSnapshot, MarketSnapshot
 
 from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.services.market_day import INDUSTRY, PANEL, SNAPSHOTS, _last_bars, published_days, read_published
+from services.quant_api.services.schedule import snapshot_due
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 #: The opening call auction: from here on, the prices of a session begin to be known.
@@ -346,8 +347,7 @@ class PaperMarket:
     def evidence(self, sessions: list[str]) -> tuple[str | None, str | None]:
         """The last session with a closing snapshot, and the first that still can and has to get one: it is taken on its day."""
         last = next((day for day in published_days(self.root) if self._captured(day) is not None), None)
-        today = self.now().date().isoformat()
-        return last, next((day for day in sessions if day >= today and day > (last or "")), None)
+        return last, snapshot_due(sessions, last, self.now().date().isoformat())
 
     def captured(self, session: str) -> bool:
         return self._captured(session) is not None

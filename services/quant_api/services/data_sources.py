@@ -1,106 +1,183 @@
 """Where the research data come from, for which years, and what the checks of each table found.
 
 configs/data_sources.json holds the words and says where to look. Every figure is read from the manifests and the check
-files when the page asks: what cannot be read is null, a check whose place is not found is "unknown", and neither is ever
-"passed". Only small JSON files below runtime/data are opened, never a table.
+files when the page asks, and a state is never better than what was measured: what cannot be read, was compared only in part
+or was found on another version of a table is not "passed". Beside the trading calendar only small JSON files below
+runtime/data are opened, never one of the tables.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
+import hashlib
+from itertools import groupby
 import json
 from pathlib import Path
 import re
+import shlex
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantagent.data.ashare.eod_reconcile import REGISTERS, judge, standing
+from services.quant_api.adapters.trading_calendar import read_sessions
 from services.quant_api.adapters.utils import read_json
 from services.quant_api.config import ApiSettings
 from services.quant_api.services.governance import BLIND_START
 from services.quant_api.services.jobs import shell_prefix
+from services.quant_api.services.schedule import DUE, scheduled
 
 SOURCES = Path("configs/data_sources.json")
+CHINA = ZoneInfo("Asia/Shanghai")
 LARGEST_JSON = 4 << 20
 #: What changes in the name of a folder: a day, with a letter from its second version on, and the number of a version.
 _CHANGING = {r"\{date\}": r"(\d{4}-?\d\d-?\d\d)([a-z]?)", r"\{n\}": r"(\d+)"}
-#: What the check files write for a result. Any other word is unknown.
-_VERDICTS = {"True": "passed", "PASS": "passed", "COMPLETE": "passed", "False": "failed", "FAIL": "failed",
-             "INCOMPLETE": "limited", "NOT_RUN": "unchecked", "NOT COMPARED": "unchecked"}
+#: What the check files write for a result. Any other word, and none, is not a measurement.
+_VERDICTS = {"True": "passed", "PASS": "passed", "COMPLETE": "passed", "False": "failed", "FAIL": "failed", "INCOMPLETE": "failed"}
+
+
+@dataclass(frozen=True)
+class _Checked:
+    """A check file as it was read: what it holds, by day where every day has a folder of its own."""
+
+    held: Any
+    #: False where it does not say which version of a table it was made on.
+    named: bool
+    #: Where it was made on another version of a table, it says nothing about this one: that part is left out.
+    other: bool
 
 
 class DataSourcesService:
     def __init__(self, settings: ApiSettings) -> None:
         self.settings = settings
-        #: What each file held when it was read, with the time and size it had then.
-        self._known: dict[Path, tuple[tuple[int, int], Any]] = {}
+        #: What each file held when it was read and its fingerprint, with the time and size it had then.
+        self._known: dict[Path, tuple[tuple[int, int], Any, str]] = {}
 
-    def view(self) -> dict[str, Any]:
-        record = read_json(self.settings.project_root / SOURCES)
+    def view(self, now: datetime | None = None) -> dict[str, Any]:
+        record, now = read_json(self.settings.project_root / SOURCES), (now or datetime.now(CHINA)).astimezone(CHINA)
         if not isinstance(record, dict):
             return {"sources": None, "returnsUntil": None, "blindFrom": BLIND_START, "sourcePath": SOURCES.as_posix()}
-        until = record["returns_until"]
+        until, sessions = record["returns_until"], [day.isoformat() for day in read_sessions(self.settings.runtime_root)[0]]
         return {
-            "sources": [self._source(source) for source in record["sources"]],
+            "sources": [self._source(source, now, sessions) for source in record["sources"]],
             #: The last day whose returns research may use, as the research panel itself records it.
             "returnsUntil": _day(_at(self._json(self.settings.runtime_root / until["file"]), until["at"])),
             "blindFrom": BLIND_START,
             "sourcePath": SOURCES.as_posix(),
         }
 
-    def _source(self, source: dict[str, Any]) -> dict[str, Any]:
+    def _source(self, source: dict[str, Any], now: datetime, sessions: list[str]) -> dict[str, Any]:
         folders = self._folders(source)
-        read: Callable[[str], Any] = lambda name: self._json(self._path(folders[-1], name))
-        verdicts = read(source["check_file"]) if "check_file" in source else None
-        tables = [self._table(table, folders, verdicts) for table in source["tables"]]
-        # A check file that names another version of a table says nothing about this one.
-        other = any("checked" in table and (row["fingerprint"] is None or _at(verdicts, table["checked"]) != row["fingerprint"])
-                    for table, row in zip(source["tables"], tables))
-        checks = [_check(check, None if other and "file" not in check else read(check["file"]) if "file" in check else verdicts,
-                         [folder.name for folder in folders if folder.is_dir()]) for check in source["checks"]]
-        rows, stocks = [row["rows"] for row in tables if row["counted"]], [row["stocks"] for row in tables]
+        tables = [self._table(table, folders) for table in source["tables"]]
+        files = list(dict.fromkeys(check.get("file", source.get("check_file")) for check in source["checks"]))
+        read = {name: self._checked(name, source, folders) for name in files}
+        checks = [_check(check, read[check.get("file", source.get("check_file"))]) for check in source["checks"]]
+        #: Why the table itself is not measured, whatever its checks say.
+        problem = "missing" if not all(row["found"] for row in tables) else "unreadable" if not all(row["readable"] for row in tables) else None
+        rows, stocks = [row["rows"] for row in tables], [row["stocks"] for row in tables]
         days = [day for row in tables for day in (row["dateStart"], row["dateEnd"]) if day]
-        prefix, today = shell_prefix(self.settings.project_root), datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
-        return {
-            **{field: source.get(field) for field in ("id", "subject", "label", "row", "holds", "supplier", "terms", "limits", "renewal")},
+        answer = {
+            **{field: source.get(field) for field in ("id", "subject", "label", "version", "row", "holds", "supplier", "terms", "limits", "renewal")},
             "usedBy": source["used_by"],
-            "commands": [f"{prefix} {command.replace('{today}', today)}" for command in source.get("commands", [])],
             "tables": tables,
-            "rows": None if None in rows else sum(rows),
+            #: Of the largest table: the same rows can stand in several.
+            "rows": None if None in rows else max(rows),
             "stocks": max((count for count in stocks if count is not None), default=None),
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
-            "days": len(folders) if source.get("every_folder") else None,
-            "result": "missing" if not all(row["found"] for row in tables) else _result(checks),
+            "result": "unmeasured" if problem else _result(checks),
+            "problem": problem or ("otherVersion" if any(file.other for file in read.values()) else None),
             "checks": checks,
-            "otherVersion": other,
             #: Every file that a result was read from: a check may name another one than the check file of the source.
-            "checksPaths": [self._shown(self._path(folders[-1], name)) for name in dict.fromkeys(check.get("file", source.get("check_file")) for check in source["checks"]) if name],
+            "checksPaths": [self._shown(self._path(folders[-1], name)) for name in files],
         }
+        return {**answer, "byHand": self._by_hand(source, answer, folders, now, sessions)}
 
-    def _table(self, table: dict[str, Any], folders: list[Path], verdicts: Any) -> dict[str, Any]:
+    def _by_hand(self, source: dict[str, Any], answer: dict[str, Any], folders: list[Path], now: datetime, sessions: list[str]) -> dict[str, Any] | None:
+        """What somebody has to do to renew the source, and when; None where nobody has to, or a job does it."""
+        if "by_hand" not in source or scheduled(source["by_hand"]["job"]):
+            return None
+        told, today = source["by_hand"], now.date().isoformat()
+        written = max((datetime.fromisoformat(row["builtAt"]) for row in answer["tables"] if row["builtAt"]), default=None)
+        done = written.astimezone(CHINA).date().isoformat() if written else _day(folders[-1].name)
+        due, until = DUE[told["due"]](sessions, answer["dateEnd"] or done, today)
+        # The command names the day that is due, however late it is run; without a calendar the reader has to fill it in.
+        names = {"due": due or "<YYYY-MM-DD>", "unused": self._unused(source, today, due)}
+        return {"often": told["often"], "note": told["note"], "done": done, "through": answer["dateEnd"], "next": due, "until": until,
+                "steps": [{"does": step.get("does"), "command": f"{shell_prefix(self.settings.project_root)} {step['run'].format(**names)}"} for step in told["steps"]]}
+
+    def _table(self, table: dict[str, Any], folders: list[Path]) -> dict[str, Any]:
         """One table as its manifests describe it: the newest one, and the rows and the period of all where there is one a day."""
-        path = self._path(folders[-1], table["table"])
-        manifests = [self._path(folder, table["manifest"]) for folder in folders]
-        facts = [_facts(self._json(manifest), path.name) for manifest in manifests]
-        days = [name for name, _ in _each(verdicts, [*table["days"], "*"])] if "days" in table else [fact[end] for fact in facts for end in ("dateStart", "dateEnd") if fact[end]]
+        paths = [self._path(folder, table["table"]) for folder in folders]
+        written = [folder for folder in folders if self._path(folder, table["manifest"]).exists()] or folders[-1:]
+        manifests = [self._json(self._path(folder, table["manifest"])) for folder in written]
+        facts = [_facts(manifest, paths[-1].name) for manifest in manifests]
+        days = [name for manifest in manifests for name, _ in _each(manifest, [*table["days"], "*"])] if "days" in table else [fact[end] for fact in facts for end in ("dateStart", "dateEnd") if fact[end]]
         rows = [fact["rows"] for fact in facts]
         return {
-            **facts[-1],
+            **{field: facts[-1][field] for field in ("stocks", "builtAt")},
             "label": table.get("label"),
-            #: Not where all its rows stand in another table of the source too.
-            "counted": not table.get("subset", False),
-            "tablePath": self._shown(path),
-            "manifestPath": self._shown(manifests[-1]),
-            "found": self._inside(path) and path.exists(),
+            "tablePath": self._shown(paths[-1]),
+            "manifestPath": self._shown(self._path(written[-1], table["manifest"])),
+            "found": all(self._inside(path) and path.exists() for path in paths),
+            "readable": all(isinstance(manifest, dict) for manifest in manifests),
             "rows": None if None in rows else sum(rows),
             "dateStart": min(days, default=None),
             "dateEnd": max(days, default=None),
+            #: How the SHA-256 of the file, or its first digits, can be compared; without it the manifest has the fingerprint of the content.
+            "sha256": facts[-1]["sha256"],
+            "contentHash": facts[-1]["contentHash"],
+            "sha256Command": f"sha256sum {shlex.quote(str(paths[-1]))}" if facts[-1]["sha256"] else None,
         }
 
+    def _checked(self, name: str, source: dict[str, Any], folders: list[Path]) -> _Checked:
+        """A check file, and whether it was made on the tables that stand there now."""
+        held: dict[str, Any] = {}
+        named, other = True, False
+        for folder in folders:
+            path = self._path(folder, name)
+            record = self._json(path)
+            if path.suffix == ".jsonl":  # one file about all days
+                record = _step(record, folder.name)
+            if record is not None:
+                made = [self._made_on(table, name, record, folder, source) for table in source["tables"]]
+                if False in made:
+                    record, other = None, True
+                elif True not in made:
+                    named = False
+            held[folder.name] = record
+        return _Checked(held if source.get("every_folder") else held[folders[-1].name], named, other)
+
+    def _made_on(self, table: dict[str, Any], name: str, record: Any, folder: Path, source: dict[str, Any]) -> bool | None:
+        """Whether a check file was made on this version of a table; None where it does not say on which."""
+        manifest, rule = self._json(self._path(folder, table["manifest"])), table.get("checked", {})
+        facts = _facts(manifest, Path(table["table"]).name)
+        if name == table["manifest"]:  # it describes its own table
+            return True if facts["sha256"] or facts["contentHash"] else None
+        if not rule or rule.get("file", source.get("check_file")) != name:
+            return None
+        if "rows" in rule:
+            return facts["rows"] is not None and facts["rows"] == _total(record, rule["rows"])
+        if "manifest" in rule:  # the manifest names the check file
+            said, right = _at(manifest, rule["manifest"]), self._read(self._path(folder, name))[1]
+        else:
+            said, right = _at(record, rule["at"]), facts["sha256"] or facts["contentHash"]
+        if "files" in rule:  # one fingerprint over those of several files
+            each = [_at(manifest, ["files", file, "sha256"]) for file in rule["files"]]
+            right = None if None in each else hashlib.sha256("".join(each).encode()).hexdigest()
+        return said is not None and said == right
+
     def _folders(self, source: dict[str, Any]) -> list[Path]:
-        """The newest folder of the name a source gives, or every one of them, the oldest first."""
+        """The newest finished folder of the name a source gives, or every one of them, the oldest first."""
+        folders = [folder for _, folder in self._named(source["folder"])]
+        if not source.get("every_folder"):
+            folders = [folder for folder in folders if self._finished(folder, source)][-1:] or folders[-1:]
+        return folders or [self.settings.runtime_root / source["folder"]]
+
+    def _named(self, name: str) -> list[tuple[tuple[Any, ...], Path]]:
+        """Every folder with this name, whatever changes in it, the oldest first and each with its age."""
         found: list[tuple[tuple[Any, ...], Path]] = [((), self.settings.runtime_root)]
-        for part in Path(source["folder"]).parts:
+        for part in Path(name).parts:
             if "{" not in part:
                 found = [(age, folder / part) for age, folder in found]
                 continue
@@ -110,11 +187,23 @@ class DataSourcesService:
             found = [((*age, *(int(piece.replace("-", "")) if piece[:1].isdigit() else piece for piece in match.groups())), inner)
                      for age, folder in found if self._inside(folder) and folder.is_dir()
                      for inner in folder.iterdir() if (match := re.fullmatch(shape, inner.name))]
-        folders = [folder for _, folder in sorted(found)]
-        # The manifest is written last: a folder without one is still being filled.
-        whole = [folder for folder in folders if all(self._path(folder, table["manifest"]).exists() for table in source["tables"])]
-        folders = whole or folders[-1:] or [self.settings.runtime_root / source["folder"]]
-        return folders if source.get("every_folder") else folders[-1:]
+        return sorted(found)
+
+    def _finished(self, folder: Path, source: dict[str, Any]) -> bool:
+        """The manifest is written last: a folder without one is still being filled."""
+        return all(self._path(folder, table["manifest"]).exists() for table in source["tables"])
+
+    def _unused(self, source: dict[str, Any], today: str, due: str | None) -> str:
+        """The folder the next run fills: today's, with the next letter after a finished one. One that is still being filled goes
+        on if it is of today or of the run that is due: the pages in an older one are too old."""
+        since, now = (int(day.replace("-", "")) for day in (min(today, due or today), today))
+        unused = self.settings.runtime_root / source["folder"].replace("{date}", today)
+        for (day, letter, *_), newest in self._named(source["folder"])[-1:]:
+            if day >= since and not self._finished(newest, source):
+                unused = newest
+            elif day == now:
+                unused = newest.with_name(newest.name.removesuffix(letter) + chr(ord(letter or "a") + 1))
+        return self._shown(unused)
 
     def _path(self, folder: Path, name: str) -> Path:
         """A file of the source's folder, or one named from the top of the runtime folder."""
@@ -128,18 +217,32 @@ class DataSourcesService:
         return path.resolve().is_relative_to((self.settings.runtime_root / "data").resolve())
 
     def _json(self, path: Path) -> Any:
-        """What a small JSON file holds, parsed again after it changed; None where it cannot be read."""
+        return self._read(path)[0]
+
+    def _read(self, path: Path) -> tuple[Any, str | None]:
+        """What a small JSON file holds and its SHA-256, read again after it changed; None where it cannot be read."""
         try:
             if not self._inside(path) or (now := path.stat()).st_size > LARGEST_JSON:
-                return None
+                return None, None
             version = (now.st_mtime_ns, now.st_size)
             if self._known.get(path, (None,))[0] != version:
-                text = path.read_text(encoding="utf-8")
-                # A ledger has one object a line: the newest line about a day counts.
-                self._known[path] = (version, {row["session"]: row for row in map(json.loads, text.splitlines())} if path.suffix == ".jsonl" else json.loads(text))
-            return self._known[path][1]
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+                content = path.read_bytes()
+                self._known[path] = (version, _closings(content.splitlines()) if path.suffix == ".jsonl" else json.loads(content), hashlib.sha256(content).hexdigest())
+            return self._known[path][1:]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None, None
+
+
+def _closings(lines: Iterable[bytes]) -> dict[str, Any]:
+    """The comparisons of the closing snapshots, by day, counted and judged by their own rule: a day that failed stays failed,
+    and a pass that is not full gives way to a later full one."""
+    counted = {}
+    for session, entry in standing([json.loads(line) for line in lines]).items():
+        checks, not_full = judge(entry)
+        # What the register of one exchange shows says nothing about the stocks of the other.
+        halts = {at: judge({**entry, "register": {name: held for name, held in entry["register"].items() if name == at}})[0]["E4_halts"] for at in REGISTERS}
+        counted[session.date().isoformat()] = {**entry, "checks": checks, "halts": halts, "not_full": not_full}
+    return counted
 
 
 def _step(value: Any, step: Any) -> Any:
@@ -157,11 +260,13 @@ def _at(value: Any, place: Iterable[Any]) -> Any:
 
 
 def _each(value: Any, place: Iterable[Any]) -> list[tuple[str, Any]]:
-    """What stands at a place, with "*" for every name: the names on the way and the value, None where there is none."""
+    """What stands at a place, with "*" for every name and a list for these: the names on the way and the value, None where there is none."""
     found: list[tuple[tuple[str, ...], Any]] = [((), value)]
     for step in place:
         if step == "*":
             found = [((*names, str(name)), inner) for names, here in found if isinstance(here, dict) for name, inner in here.items()]
+        elif isinstance(step, list):
+            found = [((*names, name), _step(here, name)) for names, here in found for name in step]
         else:  # beside the entries of a gate stands its verdict, which is no entry
             found = [(names, _step(here, step)) for names, here in found if here is None or isinstance(here, dict | list)]
     return [(" ".join(names), here) for names, here in found]
@@ -179,6 +284,14 @@ def _word(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _moment(value: Any) -> str | None:
+    """A time that says of which zone it is; any other could be hours away."""
+    try:
+        return value if isinstance(value, str) and datetime.fromisoformat(value).tzinfo else None
+    except ValueError:
+        return None
+
+
 def _facts(manifest: Any, name: str) -> dict[str, Any]:
     """What a manifest says about the table of this name. They come from several programs: the first place that is filled counts."""
     hashes = _at(manifest, ["content_hashes"])
@@ -187,58 +300,84 @@ def _facts(manifest: Any, name: str) -> dict[str, Any]:
         "stocks": (_count, [["symbols"], ["symbols_with_data"], ["stocks"]]),  # an empty list: not a table of stocks
         "dateStart": (_day, [["extra", "first_row"], ["start_date"], ["date_range", 0], ["session"]]),
         "dateEnd": (_day, [["extra", "last_row"], ["end_date"], ["date_range", 1], ["session"]]),
-        "builtAt": (_word, [["fetch_time"], ["written_at"], ["generated"], ["generated_at"]]),
-        "fingerprint": (_word, [["extra", "file_sha256"], *(["content_hashes", path] for path in hashes or () if Path(path).name == name),
-                                ["files", name, "sha256"], ["files", name], ["sha256"], ["file_sha256_16"], ["content_hash"]]),
+        "builtAt": (_moment, [["fetch_time"], ["written_at"], ["generated"], ["generated_at"]]),
+        "sha256": (_word, [["extra", "file_sha256"], *(["content_hashes", path] for path in hashes or () if Path(path).name == name),
+                           ["files", name, "sha256"], ["files", name], ["sha256"], ["file_sha256_16"]]),
+        "contentHash": (_word, [["content_hash"]]),
     }
     return {field: next((found for place in where if (found := read(_at(manifest, place))) is not None), None) for field, (read, where) in places.items()}
 
 
+def _numbers(record: Any, place: Iterable[Any], check: dict[str, Any]) -> list[float] | None:
+    """The numbers at a place, of a list its length. Without one of them there is none, but a check made part by part can lack a part."""
+    values = [len(value) if isinstance(value, list) else value for _, value in _each(record, place) if value is not None or "by" not in check]
+    return values if values and all(type(value) in (int, float) for value in values) else None
+
+
+def _total(record: Any, places: list[list[Any]], check: dict[str, Any] | None = None) -> float | None:
+    found = [_numbers(record, place, check or {}) for place in places]
+    return None if None in found else sum(number for numbers in found for number in numbers)
+
+
 def _state(value: Any, check: dict[str, Any]) -> str:
-    if "passes" in check:  # a number or a flag, and the value that is right
-        return "unknown" if type(value) is not type(check["passes"]) else "passed" if value == check["passes"] else "failed"
-    return _VERDICTS.get(str(value), "unknown") if isinstance(value, bool | str) else "unknown"
+    if "passes" in check:  # a number, a list or a flag, and the one that is right
+        return "unmeasured" if type(value) is not type(check["passes"]) else "passed" if value == check["passes"] else "failed"
+    return _VERDICTS.get(str(value), "unmeasured") if isinstance(value, bool | str) else "unmeasured"
 
 
-def _together(states: Iterable[str]) -> str:
-    """One word for several results. With something else beside what passed, it passed with limits."""
-    found = set(states)
-    if len(found) < 2:
-        return next(iter(found), "unknown")
-    return "limited" if found & {"passed", "limited"} else "failed" if "failed" in found else "unknown"
+def _in_full(record: Any, needs: dict[str, Any]) -> set[str]:
+    """The parts that were compared in full: something stands there, as much as at "all", and no word of "without"."""
+    whole = dict(_each(record, needs["all"])) if "all" in needs else None
+    return {name for name, value in _each(record, needs["at"])
+            if value is not None and (whole is None or value == whole[name]) and not (isinstance(value, list) and {*needs.get("without", ())} & {*value})}
 
 
-def _check(check: dict[str, Any], record: Any, folders: list[str]) -> dict[str, Any]:
-    found = {name: _state(value, check) for name, value in _each(record, check["at"]) if value is not None or "where_given" not in check}
-    if check.get("every_folder"):  # a day that nobody compared is not one that passed
-        found = {folder: found.get(folder, "unchecked") for folder in folders}
-    state = _together(found.values())
+def _runs(parts: dict[str, str], state: str) -> list[list[str]]:
+    """The first and the last part of every unbroken run in this state, in the order of all of them."""
+    runs = (list(names) for its, names in groupby(sorted(parts), key=lambda name: parts[name] == state) if its)
+    return [[names[0], names[-1]] for names in runs]
+
+
+def _check(check: dict[str, Any], read: _Checked) -> dict[str, Any]:
+    """What one check found. Made year by year, day by day or part by part ("by") it can pass in some and not in others; any
+    other check passes as a whole or not at all."""
+    parts = {name: _state(value, check) for name, value in _each(read.held, check["at"])}
+    if "rest" in check:  # the file lists the days it did not compare; where it does not, nobody knows of how many days this is
+        rest = _at(read.held, check["rest"])
+        parts = {**parts, **dict.fromkeys(rest, "unmeasured")} if isinstance(rest, list) else {}
+    if "needs" in check:  # what was found wrong in a part of a day is wrong; what was found right there is not the whole day
+        full = _in_full(read.held, check["needs"])
+        parts = {name: "unmeasured" if state == "passed" and name not in full else state for name, state in parts.items()}
+    found = set(parts.values())
+    state = "limited" if "by" in check and "passed" in found and len(found) > 1 else next((worst for worst in ("failed", "unmeasured") if worst in found), "passed" if found else "unmeasured")
+    values = [_numbers(read.held, place, check) for place in check.get("values", [])]
+    take = {"min": min, "max": max}.get(check.get("take"), lambda numbers: numbers[0])
     return {
         "label": check["label"],
-        "state": state,
-        #: The years, days or names with another result than the rest.
-        "except": [{"state": other, "of": sorted(name for name, its in found.items() if its == other)}
-                   for other in ("failed", "limited", "unchecked", "unknown") if other in found.values()] if len(set(found.values())) > 1 else [],
-        "figure": _figure(check, record),
-        #: A failure that limits the table without making it useless.
-        "minor": check.get("minor", False),
+        "state": "limited" if state == "passed" and not read.named else state,
+        "by": check.get("by"),
+        "parts": len(parts),
+        #: The years, days or names with another result than "passed", as unbroken runs.
+        "apart": [{"state": other, "count": sum(its == other for its in parts.values()), "runs": _runs(parts, other)} for other in ("failed", "unmeasured") if "by" in check and other in found],
+        "figure": check["figure"].format(*map(take, values), parts=len(parts)) if "figure" in check and None not in values and found - {"unmeasured"} else None,
+        "unnamed": not read.named,
+        #: Why a failure limits the table without making it useless; None where it does, or goes further than that reason.
+        "minor": _excuse(check, read.held) if state == "failed" else None,
     }
 
 
-def _figure(check: dict[str, Any], record: Any) -> str | None:
-    values = [_fold([value for _, value in _each(record, place) if value is not None or "where_given" not in check], check.get("take")) for place in check.get("values", [])]
-    return check["figure"].format(*values) if "figure" in check and None not in values else None
-
-
-def _fold(values: list[Any], take: str | None) -> float | None:
-    if take == "count":
-        return sum(value is not None for value in values) or None
-    numbers = [len(value) if isinstance(value, list) else value for value in values]
-    if not numbers or not all(type(value) in (int, float) for value in numbers):
+def _excuse(check: dict[str, Any], record: Any) -> str | None:
+    if (minor := check.get("minor")) is None:
         return None
-    return {"min": min, "max": max}[take](numbers) if take else numbers[0]
+    value = _total(record, minor["values"], check)
+    if value is not None and "of" in minor:
+        value = value / whole if (whole := _total(record, minor["of"], check)) else None
+    return minor["why"] if value is not None and minor.get("least", value) <= value <= minor.get("most", value) else None
 
 
 def _result(checks: list[dict[str, Any]]) -> str:
-    states = ["limited" if check["minor"] and check["state"] == "failed" else check["state"] for check in checks]
-    return "failed" if "failed" in states else _together(states) if states else "unchecked"
+    """One word for all checks of a source. Only what is known to do little harm lets a failure pass for a limit."""
+    states = {check["state"] for check in checks}
+    if any(check["state"] == "failed" and check["minor"] is None for check in checks) or ("failed" in states and states <= {"failed", "unmeasured"}):
+        return "failed"
+    return "passed" if states == {"passed"} else "limited" if states & {"passed", "limited"} else "unmeasured"
