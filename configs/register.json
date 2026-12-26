@@ -232,6 +232,15 @@
       "source": "docs/research/preregistrations/POLICY_C33_preregistration.md"
     },
     {
+      "id": "EVENT_C33",
+      "kind": "edge",
+      "question": "公司在财报之前先公布的利润（业绩预告和业绩快报），提前用上，能不能让选股多赚一点？",
+      "status": "preparing",
+      "result": "暂不单独检验。即使有效，每年大约只多 0.3–0.6 个百分点，用现有历史数据八次里只有一次能看出来。这些数据改作因子研究下一轮的一个来源。没有算过任何收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/EVENT_C33_preregistration.md"
+    },
+    {
       "id": "ENG_RISK30",
       "kind": "engineering",
       "question": "按回撤和波动率降低仓位，能不能少亏而不损失太多收益？",
