@@ -638,6 +638,15 @@ def test_empty_answers_whose_controls_fail_stop_the_program_too(programs, contro
     assert len(client.asked) == 10 and marker.exists()
 
 
+def test_empty_answers_stop_the_program_too_while_no_day_has_been_read(programs) -> None:
+    _, mine, u0 = programs
+    store = halts.Store(u0 / "pit/halts_cninfo")
+    client = Client(*[(True, 200, EMPTY.decode())] * 9)
+    with pytest.raises(halts.NotRead):
+        read(mine, store, client, DAYS[:9])
+    assert len(client.asked) == len(store.records()) == 5 and (u0 / "fundamentals/_raw/HOST_REFUSED.json").exists()
+
+
 def test_quiet_hours() -> None:
     mine = load("u0_cninfo_halts")
     assert mine.quiet_reason(dt.datetime(2026, 12, 29, 6, 0, tzinfo=dt.timezone(dt.timedelta(hours=9))))

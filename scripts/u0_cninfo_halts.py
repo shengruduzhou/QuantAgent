@@ -154,7 +154,9 @@ def fetch(client, store: halts.Store, days: list[str], *, gate=lambda: quiet_rea
             failures = 0
         control = None
         try:
-            if state == "EMPTY" and (other := neighbour_read(store, day)):
+            if state == "EMPTY":
+                if (other := neighbour_read(store, day)) is None:
+                    return failed(day, 200, "empty, and no day has been read yet that could be asked for a second time")
                 second = ask(other)
                 if not second.ok:
                     return failed(other, second.status_code, second.error)

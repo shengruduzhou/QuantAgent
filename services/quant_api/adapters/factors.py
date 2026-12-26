@@ -123,7 +123,7 @@ class FactorAdapter:
         manifest = read_json(self.settings.runtime_root / CERTIFIED_DATASET / "manifest.json", None)
         built = _timestamp((manifest or {}).get("generated"))
         used, unused = [], []
-        for path in sorted(root.glob("**/factor_summary.csv"), key=lambda item: item.stat().st_mtime, reverse=True):
+        for path in sorted(root.glob("**/factor_summary.csv"), key=lambda item: (item.stat().st_mtime, str(item)), reverse=True):
             rows = read_csv_rows(path)
             written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             source = project_relative(self.settings, path)

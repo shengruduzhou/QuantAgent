@@ -155,7 +155,7 @@ class RuntimeIndexer:
             artifacts.extend(
                 self._file(directory / name, f"{logical}/{name}", manifests) for name in files
             )
-        artifacts.sort(key=lambda item: item.modifiedAt, reverse=True)
+        artifacts.sort(key=lambda item: (item.modifiedAt, item.path), reverse=True)
         return [asdict(item) for item in artifacts]
 
     @staticmethod

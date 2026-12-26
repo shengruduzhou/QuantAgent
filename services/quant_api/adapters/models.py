@@ -74,7 +74,7 @@ class ModelAdapter:
             self.registrations_without_artifact = 0
             models = [*self._deep(), *self._registered(), *self._policies(), *self._do_t()]
             self._models = {model.summary["id"]: model for model in models}
-        return sorted((model.summary for model in models), key=lambda item: item["createdAt"], reverse=True)
+        return sorted((model.summary for model in models), key=lambda item: (item["createdAt"], item["id"]), reverse=True)
 
     def detail(self, model_id: str) -> dict[str, Any]:
         if model_id not in self._models:
