@@ -174,8 +174,10 @@ def with_delisting_rows(market: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFram
 
 
 FRESH_START = pd.Timestamp("2026-05-19")
-#: Of one scorer run (four to nine minutes), and of all runs of a rescore (one for each segment, see score_segments.py).
-#: The check of the scorer and a rescore must fit into the four hours of the morning chain, with time left for the books.
+#: Of one scorer run, and of all runs of a rescore (one for each segment, see score_segments.py). On 2026-12-26 eleven
+#: segments took 40 minutes (three to five each). Only a stock with older history that has had no bar since the window
+#: began can add one, and four are left: a year from then, with all four, about 75 minutes. The check of the scorer (one
+#: hour) and a rescore (two) must fit into the four hours of the morning chain, with an hour for the rest.
 SCORE_BUDGET_S = 3600
 RESCORE_BUDGET_S = 7200
 

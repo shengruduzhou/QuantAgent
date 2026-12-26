@@ -82,7 +82,8 @@
   每行分数带输入的编号，编号不同的分数不能相加，只能用 `fresh_blind_daily.py --rescore` 整窗重算；新分数算成后才替换旧的，
   编号不同的旧分数留档在 `daily/scores_with_other_inputs/`。
   整窗重算按段进行（`scripts/score_segments.py`，规则见 EXPERIMENT_LEDGER“分数的股票范围”）：窗口里每有一只停牌股复牌，就在那天分段，每段运行一次打分程序，界限每次从面板算出。
-  全部各段成功才替换；任一段失败、少一个交易日、或期间面板变了，什么都不替换。各段合计限时两小时，约 45 分钟（按每段约 4 分钟估计）。
+  全部各段成功才替换；任一段失败、少一个交易日、或期间面板变了，什么都不替换。各段合计限时两小时，2026-12-26 实测 11 段共 40 分钟（每段 3–5 分钟，内存 6–8 GB，显存 2.4 GB）。
+  还能新增分段的只剩 4 只（窗口开始以来从未复牌），一年后四只都复牌时估计约 75 分钟。用时写入日志（每段一行）与每日记录的 `rescore_s`；接近 100 分钟时先查原因，不要直接放宽限时。
   分数文件的 `scored_to` 列是产生该行的那次运行的最后一日，每日追加的行为空。只有打分方法变了（旧文件没有一行是按段打的），旧文件同样留档。
   06:00 链每天都用 `--rescore`，所以每个早晨都会按段重算整窗，每日追加的行随之换掉；有一日不是按段打的，或界限与现在的面板不符，首读就被拒绝。
   整窗重算没有成功时留下 `daily/rescore_due`，此后每次运行都重算整窗，成功后自动删除。沪深 300 收盘价（`runtime/data/v7/raw/index/csi300_daily.parquet`）
@@ -187,8 +188,8 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 PY=AI_quant_venv/bin/python3; D=runtime/data/v7/silver/market_panel; K=runtime/archives/audits/cycle33/second_source_scores_before
 mkdir $K && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $K/ && sha256sum $K/*.parquet > $K/sha256.txt   # 1 旧分数；--rescore 此时不替你留档
 $PY scripts/u0_second_source.py panel --apply                                      # 2 自己取锁并备份；记下输出的 backup 与 sha256
-$PY scripts/fresh_blind_daily.py --rescore                                         # 3 按段整窗重打分（约 45 分钟），当日的账本记录写明面板状态
-$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数，同样按段（约 45 分钟）
+$PY scripts/fresh_blind_daily.py --rescore                                         # 3 按段整窗重打分（约 40 分钟），当日的账本记录写明面板状态
+$PY scripts/state_before_second_source.py --old $D/market_panel.before_second_source_<12 位>.parquet   # 4 旧单元格与照旧状态的分数，同样按段（约 40 分钟）
 $PY scripts/s4_batch_replay.py                                                     # 5 S4 证书；没有第 4 步即 NOT_READY
 $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read              # 6 只列出未满足的条件；“面板不完整”应已消失
 ```
