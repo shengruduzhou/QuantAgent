@@ -129,7 +129,7 @@ QUIET = {(0, 1): (0, 61, 62, 120, 121, 240), (1, 2): tuple(range(121, 241)), (2,
 REJECTED = (2, 3)                                    # 300002.SZ on 2016-09-01 is another session than the panel's
 
 
-def _store(script, tmp_path, monkeypatch, shuffle=False):
+def _store(script, tmp_path, monkeypatch, shuffle=False, moved=()):
     raw, data = tmp_path / "raw", tmp_path / "data"
     files, panel = {}, []
     for k, name in enumerate(NAMES):
@@ -150,6 +150,8 @@ def _store(script, tmp_path, monkeypatch, shuffle=False):
     (raw / "manifest.json").write_text(json.dumps({"files": {name: {} for name in order}, "source": "somewhere",
                                                    "retrieved_at": "2026-12-25T00:00:00Z", "license": "x", "providers": "y"}))
     panel = pd.DataFrame(panel)
+    for name, day, column, by in moved:              # the daily panel saw a price that the minutes did not
+        panel.loc[panel["symbol"].eq(name) & panel["trade_date"].eq(day), column] += by
     (data / "u0/pit").mkdir(parents=True)
     pd.DataFrame({"symbol": NAMES, "listing_date": pd.Timestamp("2015-01-05"),
                   "delisting_date": [pd.NaT, pd.Timestamp("2025-01-01"), pd.NaT]}).to_parquet(data / "u0/security_master.parquet")
@@ -200,7 +202,12 @@ def test_the_table_and_its_gates(script, tmp_path, monkeypatch) -> None:
     assert four["passed"] is None and len(four["price of a bar to the day's close"]) == 17 and all(r["reason"] for r in shares)
     assert [r["trade_date"] for r in shares][:1] == ["2016-08-31"] and len({r["trade_date"] for r in shares}) == len(shares) == 6
     assert four["stock-days with all volume in one bar"] == {"count": 0, "dates with most": {}}
-    assert four["range against the panel"]["a price outside the panel's range by more than a tick"] == 0
+    against = said["minutes against the daily panel"]
+    assert against["a price outside the panel's range by more than a tick"] == 0 and list(against["by exchange and year"]) == [
+        "SH 2016", "SH 2024", "SZ 2016", "SZ 2024"]
+    assert all(one[side]["days"] == 0 and one[side]["median bp"] is None for one in against["by exchange and year"].values() for side in ("highest", "lowest"))
+    assert manifest["warnings"] == [] and manifest["extra"]["second_program"] == {"stock_days": 18, "seed": 38, "drawing": two["drawing"]}
+    assert two["drawing"].startswith("40 stock-days of every year") and manifest["extra"]["daily_table_sha256"] in manifest["extra"]["cut_days"]
     assert five["by year"]["2016"] == {"rows": 12, "covered": 0.9167} and five["by year"]["2024"] == {"rows": 6, "covered": 1.0}   # the rejected day
     assert five["stocks delisted later"] == {"rows": 6, "covered": 1.0}
     assert manifest["row_count"] == 18 and manifest["quality_status"] == "passed" and manifest["column_count"] == 31 and manifest["pit_violation_count"] == 0
@@ -211,6 +218,31 @@ def test_the_table_and_its_gates(script, tmp_path, monkeypatch) -> None:
     (tmp_path / "raw/manifest.json").write_text('{"files": {}}')
     with pytest.raises(SystemExit, match="not built from the files"):
         script.main(["check", *options])
+
+
+def test_where_the_minutes_fall_short_of_the_panel_is_counted_and_fails_nothing(script, tmp_path, monkeypatch) -> None:
+    moved = [("600000.SH", "2016-08-29", "high", 0.05), ("600000.SH", "2016-08-30", "high", 0.01),      # one tick is none
+             ("000001.SZ", "2024-04-29", "low", -0.2), ("000001.SZ", "2024-04-30", "low", -0.1)]
+    options, out = _store(script, tmp_path, monkeypatch, moved=moved)
+    assert script.main(["build", *options]) == 0 and script.main(["check", *options]) == 0
+    found = _checks(out)["minutes against the daily panel"]["by exchange and year"]
+    rows = pd.read_parquet(out / "hourly.parquet").set_index(["symbol", "trade_date"])
+
+    def close(name, day):
+        return _minutes(day, 10 * NAMES.index(name) + DAYS.index(day), base=20 + 5 * DAYS.index(day))["close"].iloc[-1]
+    high = 0.05 / close("600000.SH", "2016-08-29") * 1e4
+    lows = [by / close("000001.SZ", day) * 1e4 for day, by in (("2024-04-29", 0.2), ("2024-04-30", 0.1))]
+    assert found["SH 2016"]["accepted days"] == 4 and found["SH 2016"]["highest"] == {
+        "days": 1, "share": 0.25, "median bp": pytest.approx(high, abs=0.1), "largest bp": pytest.approx(high, abs=0.1)}
+    assert found["SZ 2024"]["accepted days"] == 4 and found["SZ 2024"]["lowest"] == {
+        "days": 2, "share": 0.5, "median bp": pytest.approx(np.mean(lows), abs=0.1), "largest bp": pytest.approx(max(lows), abs=0.1)}
+    assert found["SH 2016"]["lowest"]["days"] == found["SZ 2024"]["highest"]["days"] == found["SZ 2016"]["highest"]["days"] == 0
+    assert found["SZ 2016"]["accepted days"] == 7                                    # the rejected day is none
+    assert rows.loc[("600000.SH", pd.Timestamp("2016-08-29")), [f"h{k}_high" for k in (1, 2, 3, 4)]].max() == pytest.approx(
+        _minutes("2016-08-29", 0, base=20)["high"].max())                             # nothing is filled from the panel
+    manifest = json.loads((out / "hourly_manifest.json").read_text())
+    assert [w.split(",")[0] for w in manifest["warnings"]] == [f"minute_prices_short_of_the_daily_panel {key}" for key in ("SH 2016", "SZ 2024")]
+    assert "highest on 25.00% (1 days" in manifest["warnings"][0] and manifest["quality_status"] == "warning"
 
 
 def test_the_order_of_files_and_rows_does_not_matter(script, tmp_path, monkeypatch) -> None:

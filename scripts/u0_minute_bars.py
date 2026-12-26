@@ -366,7 +366,7 @@ def cut_gate(raw: Path, daily: pd.DataFrame, table: Path, out: Path, start: str,
 def universe_rows(data: Path, start: str, end: str) -> pd.DataFrame:
     """The panel's rows, and which of them are in the scoring universe: the rule of ``factors.fields.build``."""
     flags = ["is_st", "is_suspended", "buy_excluded"]
-    panel = panel_rows(data, start, end, ["symbol", "trade_date", "low", "high", "volume", *flags, "delisting_writeoff"])
+    panel = panel_rows(data, start, end, ["symbol", "trade_date", "low", "high", "close", "volume", *flags, "delisting_writeoff"])
     panel = panel[~panel["delisting_writeoff"].fillna(False).astype(bool)]
     master = pd.read_parquet(data / "u0/security_master.parquet", columns=["symbol", "listing_date", "delisting_date"])
     master = master.drop_duplicates("symbol").set_index("symbol").reindex(panel["symbol"])
@@ -376,7 +376,7 @@ def universe_rows(data: Path, start: str, end: str) -> pd.DataFrame:
     inside = panel["volume"].gt(0).to_numpy() & (age >= SEASONING) & ~np.isnat(listed)
     for name in flags:                           # unknown is not "no"
         inside &= panel[name].astype(float).eq(0).to_numpy()
-    return panel[["symbol", "trade_date", "low", "high", "volume"]].assign(age=age, inside=inside, later=master["delisting_date"].notna().to_numpy())
+    return panel[["symbol", "trade_date", "low", "high", "close", "volume"]].assign(age=age, inside=inside, later=master["delisting_date"].notna().to_numpy())
 
 
 def farthest(rows: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series]:
@@ -421,13 +421,28 @@ def reason(raw: Path, row: dict, panel: pd.Series | None, bar: int, column: str 
     return said
 
 
-def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tuple[dict, dict]:
-    """Gate 4, the most extreme values with what the minutes say, and gate 5, the coverage of the scoring universe."""
+def short_of_the_panel(gaps: pd.DataFrame) -> dict:
+    """By exchange and year: on what share of the accepted days the minutes' highest price is below the daily panel's by
+    more than a tick, or their lowest above it, and by how much of the close. It describes the source; it is not a gate."""
+    out = {}
+    for (shenzhen, year), part in gaps.groupby(["shenzhen", "year"]):
+        one = {"accepted days": len(part)}
+        for side in ("highest", "lowest"):
+            hit = part[side].dropna()
+            one[side] = {"days": len(hit), "share": round(len(hit) / len(part), 4),
+                         "median bp": round(float(hit.median()), 1) if len(hit) else None, "largest bp": round(float(hit.max()), 1) if len(hit) else None}
+        out[f"{'SZ' if shenzhen else 'SH'} {year}"] = one
+    return out
+
+
+def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tuple[dict, dict, dict]:
+    """Gate 4, the most extreme values with what the minutes say, gate 5, the coverage of the scoring universe, and how the
+    highest and lowest prices of the minutes stand against the daily panel's."""
     panel = universe_rows(data, start, end)
     wanted = panel[panel["inside"] & panel["trade_date"].dt.year.ge(2016)]
     years = [wanted["trade_date"].dt.year, wanted["later"]]
     total, covered = wanted.groupby(years).size(), collections.Counter()
-    ranges, price, volume, whole = collections.Counter(), None, None, collections.Counter()
+    gaps, outside, price, volume, whole = [], 0, None, None, collections.Counter()
     held = pq.ParquetFile(table)
     for group in range(held.num_row_groups):
         rows = held.read_row_group(group).to_pandas()
@@ -440,11 +455,11 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
         both = rows.merge(same[same["volume"] > 0], on=["symbol", "trade_date"])
         high = np.fmax.reduce(both[[f"h{k}_high" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
         low = np.fmin.reduce(both[[f"h{k}_low" for k in (1, 2, 3, 4)]].to_numpy(), axis=1)
-        ranges["accepted days with a panel row"] += len(both)
-        ranges["highest price the panel's high within a tick"] += int((np.abs(high - both["high"]) <= minute_bars.TICK).sum())
-        ranges["lowest price the panel's low within a tick"] += int((np.abs(low - both["low"]) <= minute_bars.TICK).sum())
-        ranges["a price outside the panel's range by more than a tick"] += int(((high > both["high"] + minute_bars.TICK)
-                                                                               | (low < both["low"] - minute_bars.TICK)).sum())
+        outside += int(((high > both["high"] + minute_bars.TICK) | (low < both["low"] - minute_bars.TICK)).sum())
+        gaps.append(pd.DataFrame({
+            "shenzhen": both["symbol"].str.endswith(".SZ"), "year": both["trade_date"].dt.year,
+            "highest": np.where(both["high"] - high > minute_bars.TICK, (both["high"] - high) / both["close"] * 1e4, np.nan),
+            "lowest": np.where(low - both["low"] > minute_bars.TICK, (low - both["low"]) / both["close"] * 1e4, np.nan)}))
         one, other, dates = farthest(rows)
         whole.update(f"{day:%Y-%m-%d}" for day in dates)
         price = pd.concat([price, one]).sort_values("ratio", key=np.abs, ascending=False, kind="stable").head(EXTREMES)
@@ -459,8 +474,9 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
     price, volume = ([] if part is None else part.to_dict("records") for part in (price, volume))
     extremes = {"price of a bar to the day's close": [look(row, int(row["column"][1]), row["column"]) for row in price],
                 "share of a bar in the day's volume, one stock a date": [look(row, int(row["bar"]), None) for row in volume],
-                "stock-days with all volume in one bar": {"count": sum(whole.values()), "dates with most": dict(whole.most_common(10))},
-                "range against the panel": dict(ranges)}
+                "stock-days with all volume in one bar": {"count": sum(whole.values()), "dates with most": dict(whole.most_common(10))}}
+    against = {"a price outside the panel's range by more than a tick": outside,
+               "by exchange and year": short_of_the_panel(pd.concat(gaps, ignore_index=True)) if gaps else {}}
 
     def share(chosen) -> dict:
         number, seen = int(total[chosen].sum()), sum(covered[key] for key in total[chosen].index)
@@ -470,7 +486,7 @@ def panel_gates(raw: Path, data: Path, table: Path, start: str, end: str) -> tup
     coverage = {"passed": bool(by_year) and all(one["covered"] >= MIN_UNIVERSE for one in by_year.values()), "lowest allowed": MIN_UNIVERSE,
                 "by year": by_year, "stocks delisted later, by year": later,
                 "stocks delisted later": share(total.index.get_level_values(1).to_numpy(dtype=bool))}
-    return extremes, coverage
+    return extremes, coverage, against
 
 
 def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers: int) -> int:
@@ -482,12 +498,13 @@ def check_hourly(raw: Path, data: Path, out: Path, start: str, end: str, workers
              "2 a second program": u0_hourly_second.compare(raw, table, data / MINUTES, data / "u0/security_master.parquet", start, end),
              "3 cut days": cut_gate(raw, daily[DAILY], table, out, start, end, workers)}
     del daily
-    extremes, coverage = panel_gates(raw, data, table, start, end)
+    extremes, coverage, against = panel_gates(raw, data, table, start, end)
     gates |= {"4 extreme values": {"passed": None, "note": "listed with what the minutes say; to be read before the audits", **extremes},
               "5 coverage of the scoring universe": coverage}
     built = all(gate["passed"] for name, gate in gates.items() if name[0] in "123")
     passed = built and coverage["passed"]
-    said = {"passed": passed, "tables": {"hourly bars": hash_file(table)}, "panels": panel_hashes(data), "gates": gates}
+    said = {"passed": passed, "tables": {"hourly bars": hash_file(table)}, "panels": panel_hashes(data), "gates": gates,
+            "minutes against the daily panel": against}
     (out / "checks.json").write_text(json.dumps(said, indent=1, default=str))
     for name, gate in gates.items():
         print({True: "PASS", False: "FAIL", None: "READ"}[gate["passed"]], name)
@@ -504,14 +521,25 @@ def write_hourly_manifest(raw: Path, data: Path, table: Path, target: Path, star
     keys = pq.read_table(table, columns=["symbol", "trade_date", "available_at", "quality_status"], read_dictionary=["symbol", "quality_status"]).to_pandas()
     early = keys["available_at"] < keys["trade_date"] + pd.Timedelta(hours=15)
     late = keys["available_at"] > keys["trade_date"] + pd.Timedelta(hours=22)
-    gates = checks["gates"]
+    gates, daily = checks["gates"], hash_file(data / MINUTES)
+    second = gates["2 a second program"]
+    warnings = [] if gates["5 coverage of the scoring universe"]["passed"] else ["coverage_of_the_scoring_universe_too_low"]
+    for key, one in checks["minutes against the daily panel"]["by exchange and year"].items():
+        high, low = one["highest"], one["lowest"]
+        if high["days"] or low["days"]:
+            warnings.append(f"minute_prices_short_of_the_daily_panel {key}, {one['accepted days']} accepted days: " + "; ".join(
+                f"{side} on {x['share']:.2%} ({x['days']} days, median {x['median bp']} bp of the close, largest {x['largest bp']} bp)"
+                for side, x in (("highest", high), ("lowest", low))))
     manifest = build_manifest_for_frame(
         dataset_name="hourly_bars", vendor=REPO, frame=keys, output_paths=[table], start_date=start, end_date=end,
         symbols=sorted(map(str, keys["symbol"].unique())), pit_violation_count=int((early | late).sum()),
-        warnings=() if gates["5 coverage of the scoring universe"]["passed"] else ("coverage_of_the_scoring_universe_too_low",),
+        warnings=warnings,
         extra={"file_sha256": checks["tables"]["hourly bars"], "revision": REVISION, "license": held["license"], "providers": held["providers"],
                "rows_by_status": {str(k): int(v) for k, v in keys["quality_status"].value_counts().items() if v}, "raw_manifest_sha256": hash_file(raw / "manifest.json"),
-               "daily_table_sha256": hash_file(data / MINUTES), "panels": checks["panels"],
+               "daily_table_sha256": daily, "panels": checks["panels"],
+               "second_program": {"stock_days": second["stock-days"], "seed": second["seed"], "drawing": second["drawing"]},
+               "cut_days": "rebuilt from the minutes known by 22:00 of the day; which stock-days were accepted is taken from the daily "
+                           f"table (sha256 {daily}) and not rebuilt here",
                "gates": {name: gate["passed"] for name, gate in gates.items()}, "checks_sha256": hash_file(target.with_name("checks.json")),
                "cut_sha256": {day: gates["3 cut days"][day]["sha256"] for day in CUT_DAYS}})
     manifest.column_count = len(SCHEMA.names)    # the frame above holds the keys only

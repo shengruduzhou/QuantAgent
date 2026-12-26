@@ -19,6 +19,8 @@ BARS = (("09:30", "10:30"), ("10:31", "11:30"), ("13:01", "14:00"), ("14:01", "1
 NAMES = [f"h{number}_{name}" for number in (1, 2, 3, 4) for name in ("open", "high", "low", "close", "volume", "amount")]
 TOLERANCE = 1e-6                                 # relative
 SEED, PER_YEAR, OF_DELISTED, OF_REJECTED = 38, 40, 8, 4
+DRAWING = (f"{PER_YEAR} stock-days of every year at random (seed {SEED}) from those of the daily table: first {OF_DELISTED} of stocks "
+           f"delisted later, then {OF_REJECTED} not accepted, then the others from all of the year's; fewer where the year has fewer")
 
 
 def one_day(minutes: pd.DataFrame) -> dict:
@@ -93,6 +95,6 @@ def compare(raw: Path, table: Path, daily: Path, master: Path, start: str, end: 
             examples.append([row.symbol, f"{row.trade_date:%Y-%m-%d}", [name for name, bad in zip(NAMES, wrong) if bad]])
     by_year = sample["trade_date"].dt.year.value_counts().sort_index()
     return {"passed": len(sample) > 0 and absent == 0 and differ == 0, "stock-days": len(sample), "values": len(sample) * len(NAMES),
-            "seed": SEED, "of stocks delisted later": int(sample["symbol"].isin(delisted).sum()),
+            "seed": SEED, "drawing": DRAWING, "of stocks delisted later": int(sample["symbol"].isin(delisted).sum()),
             "not accepted": int(sample["quality_status"].ne("OK").sum()), "by year": {int(k): int(v) for k, v in by_year.items()},
             "without a row": absent, "rows that differ": differ, "largest relative error": worst, "examples": examples[:20]}
