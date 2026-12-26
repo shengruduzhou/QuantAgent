@@ -62,12 +62,12 @@ def _actions(runtime, rows, name="pit_2026-12-25"):
     (folder / "corporate_actions_manifest.json").write_text(json.dumps({"failed": 0, "rows": len(rows), "generated": "2026-12-25T02:00:00+00:00"}))
 
 
-def _snapshot(runtime, day, close, previous, volume=500.0, symbol=SYMBOL, quality="OK", **prices):
+def _snapshot(runtime, day, close, previous, volume=500.0, symbol=SYMBOL, quality="OK", status=None, **prices):
     folder = runtime / market_day.SNAPSHOTS / day
     folder.mkdir(parents=True, exist_ok=True)
     _rows([(day, close, volume)], symbol).assign(prev_close=previous, quality_status=quality, **prices).to_parquet(folder / "daily_bars.parquet", index=False)
     pd.DataFrame([{"symbol": symbol, "prev_close": previous, "limit_up": round(previous * 1.1, 2), "limit_down": round(previous * 0.9, 2),
-                   "risk_warning": False, "security_name": "浦发银行"}]).to_parquet(folder / "security_evidence.parquet", index=False)
+                   "risk_warning": False, "security_name": "浦发银行", "trading_status": status or ("TRADED" if volume else "HALTED")}]).to_parquet(folder / "security_evidence.parquet", index=False)
     (folder / "manifest.json").write_text(json.dumps({"files": {name: {"sha256": _sha(folder / name)} for name in ("daily_bars.parquet", "security_evidence.parquet")}}))
 
 
@@ -335,4 +335,25 @@ def test_a_volume_100_times_too_large_is_put_right_though_the_days_range_cannot_
     _factors(runtime)
     history = _of(runtime)
     assert list(history.raw["volume"]) == [1000.0, 1000.0, 20.0, 2000.0]
+
+
+def test_a_day_that_traded_but_whose_bar_the_capture_refused_is_no_halt_and_makes_no_ex_date(runtime):
+    """No volume came for the 25th, so there is no bar; the close of the 28th is told against its unknown close of 9."""
+    _calendar(runtime, SESSIONS)
+    _panel(runtime, _rows(DAYS))                                # ends on the 24th at 12.0
+    _factors(runtime)
+    _snapshot(runtime, "2026-12-25", 9.0, 12.0, volume=0.0, status="TRADED")
+    _snapshot(runtime, "2026-12-28", 9.1, 9.0)
+    history = _of(runtime)
+    assert list(history.bars["close"]) == [10.0, 11.0, 11.0, 12.0, 9.1]
+    assert "2026-12-24 与 2026-12-28 之间缺 2026-12-25，不知道其间有没有除权，价格没有调整" in history.notes
+    assert not any("除权：按交易所" in note for note in history.notes)
+
+
+def test_two_distributions_of_one_ex_date_are_summed(runtime):
+    _panel(runtime, _rows(DAYS))
+    _factors(runtime)
+    _actions(runtime, [("2026-12-23", 0.1, 0.0), ("2026-12-23", 0.25, 0.5)])
+    (event,) = _of(runtime).ex_dates
+    assert event["date"] == "2026-12-23" and event["cash"] == pytest.approx(0.35) and event["bonus"] == pytest.approx(0.5)
 

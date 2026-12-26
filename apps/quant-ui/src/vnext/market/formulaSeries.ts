@@ -30,6 +30,8 @@ export interface Drawn {
   hidden?: string[];
   /** A logarithmic axis has no place for zero and less. */
   positive?: boolean;
+  /** Whether a word at this place on the canvas would lie over candles; asked for the marks on the candles only. */
+  covered?: (word: { x: number; y: number; width: number; height: number }) => boolean;
 }
 
 export const lineColor = (line: FormulaLine, palette: VNextChartPalette): string => formulaColor(line.color, palette, palette.formula.blue);
@@ -39,10 +41,10 @@ export type Dash = "solid" | "dashed" | "dotted" | number[];
 const DASHES: Dash[] = ["solid", "dashed", [9, 3, 2, 3], "dotted"];
 
 /**
- * The kind of each line of a formula. Lines over the candles that the owner gave one colour differ by their kind; the
- * main ones are counted first and so stay solid.
+ * The kind of each line of a formula. Lines that the owner gave one colour differ by their kind; the main ones are
+ * counted first and so stay solid.
  */
-export function lineKinds({ name, lines, onPrice }: FormulaResult, palette: VNextChartPalette): Map<string, Dash> {
+export function lineKinds({ name, lines }: FormulaResult, palette: VNextChartPalette): Map<string, Dash> {
   const main = MAIN_LINES[name] ?? [];
   const used = new Map<string, number>();
   const kinds = new Map<string, Dash>();
@@ -50,7 +52,7 @@ export function lineKinds({ name, lines, onPrice }: FormulaResult, palette: VNex
   for (const line of ordered) {
     if (!line.drawn || isBars(line)) continue;
     const color = lineColor(line, palette);
-    const nth = onPrice ? used.get(color) ?? 0 : 0;
+    const nth = used.get(color) ?? 0;
     used.set(color, nth + 1);
     kinds.set(line.name ?? "", line.styles.includes("POINTDOT") ? "dotted" : line.styles.includes("DOTLINE") ? "dashed" : DASHES[nth % DASHES.length]);
   }
@@ -102,6 +104,7 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
     encode: { x: 0, y: [1, 2] },
     data,
     z: 3.5, // a formula's own candle colours lie over the candles
+    // a bright green candle of a formula is its sell state: outlined, so that it is not read as an ordinary falling day
     renderItem: (_params: unknown, api: CustomApi) => {
       const [x, from] = api.coord([api.value(0), api.value(1)]);
       const [, to] = api.coord([api.value(0), api.value(2)]);
@@ -109,7 +112,8 @@ function stickSeries(stick: FormulaStick, found: Placed, bars: KlineBar[], palet
       return {
         type: "rect" as const,
         shape: { x: x - width / 2, y: Math.min(from, to), width, height: Math.max(1, Math.abs(to - from)) },
-        style: api.value(3) ? { fill: palette.surface, stroke: color, lineWidth: 1 } : { fill: color },
+        style: api.value(3) ? { fill: palette.surface, stroke: color, lineWidth: 1 }
+          : axis === 0 && stick.color === "COLOR00FF00" ? { fill: color, stroke: palette.ink, lineWidth: 1 } : { fill: color },
       };
     },
   };
@@ -126,7 +130,7 @@ const ARROWS: Record<Side, string> = {
  * The words and icons of one formula. The side says the direction: a red arrow up under the bar (or its anchor) to buy,
  * a green arrow down above it to sell. Marks of one bar and side stand under each other so that none covers another.
  */
-function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { words, positive }: Drawn) {
+function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palette: VNextChartPalette, axis: number, { words, positive, covered }: Drawn) {
   const places = new Map<string, { at: number; side: Side; above: boolean; price: number; words: string[] }>();
   for (const mark of marks) {
     const at = found.at[mark.index];
@@ -150,8 +154,10 @@ function markSeries(marks: FormulaMark[], found: Placed, bars: KlineBar[], palet
     xAxisIndex: axis,
     yAxisIndex: axis,
     z: 6,
-    // A word that would cover another is left out: its arrow stays, and the tooltip and the list name it.
-    labelLayout: { hideOverlap: true },
+    // A word that would cover another or a candle is left out: its arrow stays, and the box and the list name it.
+    labelLayout: covered && axis === 0
+      ? ({ labelRect }: { labelRect: { x: number; y: number; width: number; height: number } }) => (covered(labelRect) ? { x: -1000, y: -1000, hideOverlap: true } : { hideOverlap: true })
+      : { hideOverlap: true },
     data: [...places.values()].map(({ at, side, above, price, words: said }) => ({
       value: [at, price],
       symbol: ARROWS[side],

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject } from "react";
 import type { EChartsOption } from "echarts";
 import { BarChart, CandlestickChart, CustomChart, LineChart, ScatterChart } from "echarts/charts";
 import { DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
@@ -32,6 +32,8 @@ interface EChartProps {
   cursor?: number | null;
   /** What the keys do, where it is not what the time axis does by itself. */
   keys?: string;
+  /** Given the chart itself, for what has to know where on the canvas a value stands. */
+  handle?: MutableRefObject<EChartsType | null>;
 }
 
 export function EChart({
@@ -44,6 +46,7 @@ export function EChart({
   onPointer,
   cursor = null,
   keys,
+  handle,
 }: EChartProps): JSX.Element {
   const palette = useVNextChartPalette();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -55,6 +58,7 @@ export function EChart({
     if (!container) return undefined;
     const chart = init(container, undefined, { renderer: "canvas" });
     chartRef.current = chart;
+    if (handle) handle.current = chart;
     const fit = (): void => {
       chart.resize();
       setTextSize(parseFloat(getComputedStyle(container).fontSize) || 12); // the scale of tokens.css, which a canvas cannot read
@@ -68,6 +72,7 @@ export function EChart({
       observer.disconnect();
       chart.dispose();
       chartRef.current = null;
+      if (handle) handle.current = null;
     };
   }, []);
 

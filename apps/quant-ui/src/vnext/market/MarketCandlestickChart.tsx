@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { EChartsOption } from "echarts";
+import type { EChartsType } from "echarts/core";
 import type { KlineBar } from "../../api/types";
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
@@ -8,7 +9,7 @@ import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/f
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { chartLayout, MOST_PANES, type Pane } from "./chartLayout";
 import { formulaSeries, isBars, lineColor, lineKinds, onBars, placed, type Dash } from "./formulaSeries";
-import { CAPTION_COLORS, formulaColor, glossed, MAIN_LINES, sideOf, useHiddenLines, useKept, type FormulaResult, type Side } from "./formulas";
+import { buttonName, CAPTION_COLORS, captionText, formulaColor, meaningOf, OUTLINED, glossed, MAIN_LINES, sideOf, useHiddenLines, useKept, type FormulaResult, type Side } from "./formulas";
 import { gap, locale, t } from "../../i18n";
 
 /** Preset ranges, in trading sessions counted back from the latest bar. */
@@ -16,8 +17,12 @@ const YEAR = 250;
 const RANGES: Array<[string, number]> = [[t("60 日"), 60], [t("120 日"), 120], [t("1 年"), YEAR], [t("全部"), Number.POSITIVE_INFINITY]];
 /** With more days than this in the window the words of the marks would cover each other and the candles. */
 const DENSE = 260;
+/** A narrow screen has room for fewer. */
+const DENSE_NARROW = 120;
 /** With more than this every line is one pixel. */
 const CROWDED = 1500;
+/** A date field hands over 0202-03-16 while the year is being written. */
+const WHOLE_DATE = /^[1-9]\d{3}-\d\d-\d\d$/;
 /** A formula with more lines than this offers to show fewer. */
 const MANY = 8;
 const NONE: FormulaResult[] = [];
@@ -100,13 +105,14 @@ function priceAxis(log: boolean, marks: { below: number; above: number }, height
 /** About how wide a text is at the small size: a Chinese character is nearly twice a Latin one. */
 const wide = (text: string): number => [...text].reduce((sum, letter) => sum + (letter.charCodeAt(0) > 255 ? 13 : 7), 0);
 
-/** What was announced for an ex-date, per ten shares as the notices state it. */
-function announced({ cash, bonus, transfer }: ExDate): string {
-  const parts = [
+/** What was announced for an ex-date, per ten shares as the notices state it; empty where no amount is known. */
+export function amounts({ cash, bonus, transfer }: ExDate): string {
+  return [
     cash ? t("派 {0} 元", formatNumber(cash * 10)) : "", bonus ? t("送 {0} 股", formatNumber(bonus * 10)) : "", transfer ? t("转增 {0} 股", formatNumber(transfer * 10)) : "",
-  ].filter(Boolean);
-  return parts.length ? t("除权除息：每 10 股{0}", parts.join(t("、"))) : t("除权除息：本机没有公告金额");
+  ].filter(Boolean).join(t("、"));
 }
+
+const announced = (ex: ExDate): string => (amounts(ex) ? t("除权除息：每 10 股{0}", amounts(ex)) : t("除权除息：本机没有公告金额"));
 
 /** A short sample of a line, so that lines of one colour can be told apart in the legend. */
 function Sample({ color, kind }: { color: string; kind: Dash }): JSX.Element {
@@ -118,16 +124,17 @@ const matches = (media: string): boolean => typeof window.matchMedia === "functi
 
 const namesColours = (text: string): boolean => text.split(/[\s/]+/).filter((part) => CAPTION_COLORS[part.charAt(0)]).length >= 2;
 
-/** A formula's comment as the owner wrote it; where it names the colours of the candles, a square of each stands by it. */
+/** A formula's comment as the owner wrote it; where it names the colours of the candles, a square of each and its meaning. */
 function Caption({ text, palette }: { text: string; palette: VNextChartPalette }): JSX.Element {
   const parts = text.split(/([\s/]+)/);
-  if (!namesColours(text)) return <small>{text}</small>;
+  if (!namesColours(text)) return <small>{captionText(text)}</small>;
   return (
     <small className="kline-key">{parts.map((part, index) => {
       const color = CAPTION_COLORS[part.charAt(0)];
-      return color
-        ? <span key={index} title={glossed(part.slice(1))}><i aria-hidden="true" style={{ background: formulaColor(color, palette) }} />{part}</span>
-        : part;
+      const meaning = part.slice(1);
+      if (!color) return captionText(part);
+      // selling is painted a brighter green than a falling day: in one theme green, told apart by its outline
+      return <span key={index} title={part}><i aria-hidden="true" data-outlined={meaning === OUTLINED || undefined} style={{ background: formulaColor(color, palette) }} />{meaning === OUTLINED ? t("{0}（描边）", meaningOf(meaning)) : meaningOf(meaning)}</span>;
     })}</small>
   );
 }
@@ -143,16 +150,19 @@ interface Props {
   /** Up to which day the adjustment factors were read, and what the bars are where there are none. */
   through?: string | null;
   basis?: string;
+  /** A day asked for from outside the chart; `at` changes with every asking. */
+  jump?: { date: string; at: number } | null;
 }
 
-export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE, tools, exDates = NO_EX, doubtfulDays, through, basis }: Props): JSX.Element {
+export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE, tools, exDates = NO_EX, doubtfulDays, through, basis, jump = null }: Props): JSX.Element {
   const palette = useVNextChartPalette();
   const dates = useMemo(() => adjusted.map((bar) => bar.datetime.slice(0, 10)), [adjusted]);
   const { time, moved, latest, showLatest } = useTimeWindow(dates, { series: symbol, latest: YEAR });
   const [pointed, setPointed] = useState<number | null>(null);
   const [cursor, setCursor] = useState<number | null>(null);
   const [said, setSaid] = useState("");
-  const point = useCallback((index: number | null) => { setPointed(index); if (index !== null) setChosen(index); }, []);
+  // after the keys or buttons, the crosshair follows the pointer to where it was last
+  const point = useCallback((index: number | null) => { setPointed(index); if (index !== null) { setChosen(index); setCursor((last) => (last === null ? null : index)); } }, []);
   useEffect(() => { setCursor(null); setSaid(""); setChosen(null); }, [symbol]);
 
   const [raw, setRaw] = useState(false);
@@ -164,6 +174,13 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const [volumeWanted, wantVolume] = useKept<boolean>("quantagent.stock.volume.v1", true, (saved) => typeof saved === "boolean");
   const [offOf, hide] = useHiddenLines();
   const [chosen, setChosen] = useState<number | null>(null); // the last day the reader pointed at, for the phone's two buttons
+  // no header or box speaks of a day that is not on the screen
+  useEffect(() => {
+    const held = (index: number | null): number | null => (index === null || (index >= time.start && index <= time.end) ? index : time.end);
+    setPointed(held);
+    setCursor(held);
+    setChosen(held);
+  }, [time.start, time.end]);
   const [settings, setSettings] = useState(false);
   const [switches, setSwitches] = useState("");
 
@@ -199,12 +216,12 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   const compact = narrow || matches("(pointer: coarse)");
 
   const span = time.end - time.start + 1;
-  const words = span <= DENSE;
+  const wordsUpTo = narrow ? DENSE_NARROW : DENSE;
+  const words = span <= wordsUpTo;
   const thin = span > CROWDED;
 
   /** How one value is named in a title, and how wide that is. */
-  const named = (result: FormulaResult, name: string): string =>
-    result.lines.filter((line) => line.name).length > LONG ? name : glossed(name);
+  const named = (name: string): string => buttonName(name);
   const rows = (width: number, most: number): number => Math.min(most, Math.max(1, Math.ceil(width / Math.max((frame.width || 1139) - 8, 1))));
   /** A title holds the lines that are shown first; a few switched off follow them, many are left to the list. */
   const inTitle = (result: FormulaResult): FormulaResult["lines"] => {
@@ -214,7 +231,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     const shownOnes = valued.filter((line) => !hiddenOnes.includes(line));
     return compact || hiddenOnes.length > LONG ? shownOnes : [...shownOnes, ...hiddenOnes];
   };
-  const entriesWide = (result: FormulaResult): number => inTitle(result).reduce((sum, line) => sum + wide(named(result, line.name ?? "")) + 80, 0);
+  const entriesWide = (result: FormulaResult): number => inTitle(result).reduce((sum, line) => sum + wide(named(line.name ?? "")) + 80, 0);
   const line = compact ? 20 : 24;
   // the price's title may take three lines, a pane's two; what does not fit is in the box at the crosshair
   const head = line * rows(340 + drawnOnPrice.reduce((sum, { result }) => sum + entriesWide(result), 0), compact ? 4 : 3);
@@ -235,6 +252,18 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
     return mine.size ? [t("{0}：{1}", glossed(result.name), [...mine].map(([word, side]) => t("{0}（{1}）", glossed(word), SIDES[side])).join(" · "))] : [];
   }), [found, raw]);
 
+  const chart = useRef<EChartsType | null>(null);
+  const covered = useCallback((word: { x: number; y: number; width: number; height: number }): boolean => {
+    const drawnOn = chart.current;
+    if (!drawnOn?.convertFromPixel) return false;
+    const [from, to] = [word.x, word.x + word.width].map((x) => drawnOn.convertFromPixel({ xAxisIndex: 0 }, x) as number);
+    for (let index = Math.max(0, Math.floor(from)); index <= Math.min(bars.length - 1, Math.ceil(to)); index += 1) {
+      const [top, bottom] = [bars[index].high, bars[index].low].map((price) => drawnOn.convertToPixel({ yAxisIndex: 0 }, price) as number);
+      if (top < word.y + word.height && bottom > word.y) return true;
+    }
+    return false;
+  }, [bars]);
+
   const offKey = found.map(({ result }) => offOf(result).join()).join("|");
   const option = useMemo<EChartsOption>(() => {
     const grids = [layout.main, ...layout.panes];
@@ -245,6 +274,15 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         trigger: "axis",
         axisPointer: { type: "cross" },
         confine: true,
+        // beside the crosshair's day, never over it, and above the status bar at the foot of the window
+        position: (point: number[], _params: unknown, _element: unknown, _rect: unknown, size: { contentSize: number[]; viewSize: number[] }) => {
+          const [width, height] = size.contentSize;
+          const frame = box.current;
+          const pane = frame?.closest(".vnext-workspace-pane")?.getBoundingClientRect();
+          const foot = (pane?.bottom ?? window.innerHeight) - (frame?.getBoundingClientRect().top ?? 0);
+          const left = point[0] + 20 + width > size.viewSize[0] ? point[0] - 20 - width : point[0] + 20;
+          return [Math.max(0, left), Math.max(0, Math.min(point[1] + 16, foot - height - 4))];
+        },
         ...(narrow ? {} : { extraCssText: "max-width:460px;white-space:normal" }),
         // On a narrow screen a box would cover the candles: the chart keeps the crosshair and the day is read under it.
         showContent: !narrow,
@@ -258,21 +296,12 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           const previous = dataIndex > 0 ? bars[dataIndex - 1].close : null;
           const change = previous && previous !== 0 ? bar.close / previous - 1 : null;
           const ex = exDates.find((event) => event.date === dates[dataIndex]);
-          // the values of the panes under the candles; on a phone those of the lines over them too
-          const values = [...(compact ? drawnOnPrice : []), ...shown].map((one) => t("{0}：{1}", one.result.name, one.result.lines
-            .filter((line) => line.name && !offOf(one.result).includes(line.name))
-            .map((line) => `${line.name} ${figure(onBars(line.values, one, bars.length)[dataIndex])}`).join("  ")));
+          // prices, volume and the values stand in the rows above the panes
           return tooltipLines(bar.datetime.slice(0, 10), [
-            t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high)),
-            t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close)),
             t("涨跌 {0}", change === null ? "—" : `${signed(change * 100)}%`),
-            restated(bar) ? t("成交量 {0} 股（复权后）", formatNumber(bar.volume, 0)) : t("成交量 {0} 股", formatNumber(bar.volume, 0)),
-            t("成交额 {0}元", formatAmount(bar.amount)),
             ...(ex ? [announced(ex)] : []),
             ...(doubtfulDays?.includes(dates[dataIndex]) ? [t("收盘快照把这一天的记录标为存疑")] : []),
             ...marksOf(dataIndex),
-            ...values,
-            ...(averages.length ? [averages.map(({ name, values }) => `${name} ${values[dataIndex] === null ? "—" : formatNumber(values[dataIndex])}`).join("  ")] : []),
           ]);
         },
       },
@@ -287,7 +316,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         priceAxis(log, room(drawnOnPrice.map(({ result }) => result), words), layout.main.height),
         ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compactFigure } }] : []),
         ...shown.map(({ result }, index) => {
-          const { axisLabel, ...kept } = ends(room([result], words), layout.panes[index + (volume ? 1 : 0)].height);
+          const { axisLabel, ...kept } = ends(room([result], words && !narrow), layout.panes[index + (volume ? 1 : 0)].height);
           return { gridIndex: index + first, splitNumber: 2, axisLabel: { formatter: compactFigure, showMaxLabel: false, ...axisLabel }, ...kept };
         }),
         // a scale of its own for the signs of the ex-dates, which stand on the dates whatever the prices are
@@ -314,8 +343,8 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           yAxisIndex: 1,
           data: bars.map((bar) => ({ value: bar.volume ?? null, itemStyle: bar.close >= bar.open ? { color: palette.surface, borderColor: palette.positive } : { color: palette.negative } })),
         }] : []),
-        ...drawnOnPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, { words, thin, hidden: offOf(one.result), positive: log })),
-        ...shown.flatMap((one, index) => formulaSeries(one, bars, palette, index + first, { words, thin, hidden: offOf(one.result) })),
+        ...drawnOnPrice.flatMap((one) => formulaSeries(one, bars, palette, 0, { words, thin, hidden: offOf(one.result), positive: log, covered })),
+        ...shown.flatMap((one, index) => formulaSeries(one, bars, palette, index + first, { words: words && !narrow, thin, hidden: offOf(one.result) })),
         ...(exDates.length ? [{
           name: t("除权除息"), type: "scatter" as const, z: 7, xAxisIndex: 0, yAxisIndex: grids.length,
           data: exDates.flatMap(({ date }) => (dates.includes(date) ? [[dates.indexOf(date), 0]] : [])),
@@ -326,7 +355,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       ],
     } as EChartsOption;
     // offOf is made anew on every render from what is kept; layoutKey stands for the layout
-  }, [averages, bars, compact, dates, doubtfulDays, drawnOnPrice, exDates, layoutKey, log, marksOf, narrow, palette, shown, thin, volume, words, offKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [averages, bars, compact, covered, dates, doubtfulDays, drawnOnPrice, exDates, layoutKey, log, marksOf, narrow, palette, shown, thin, volume, words, offKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const last = bars.length - 1;
   const inWindow = (index: number | null): index is number => index !== null && index >= time.start && index <= time.end;
@@ -375,7 +404,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       ...found.flatMap(({ result, at }): Array<[string, string]> => {
         if (raw && result.onPrice) return [];
         const mine = new Map(result.marks.filter((mark) => at[mark.index] === index).map((mark) => [mark.ownerWord, sideOf(mark)]));
-        return mine.size ? [[result.name, [...mine].map(([word, side]) => t("{0}（{1}）", glossed(word), SIDES[side])).join(" · ")]] : [];
+        return mine.size ? [[buttonName(result.name), [...mine].map(([word, side]) => t("{0}（{1}）", glossed(word), SIDES[side])).join(" · ")]] : [];
       }),
       ...(ex ? [[announced(ex)] as [string]] : []),
       ...(doubtfulDays?.includes(dates[index]) ? [[t("收盘快照把这一天的记录标为存疑")] as [string]] : []),
@@ -385,9 +414,9 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       [t("成交额（元）"), formatAmount(bar.amount)],
       ...averages.map(({ name, values }): [string, string] => [name, figure(values[index])]),
       ...[...drawnOnPrice, ...shown].flatMap((one): Array<[string, string] | [string]> => [
-        [one.result.name],
+        [buttonName(one.result.name)],
         ...one.result.lines.filter((line) => line.name && !offOf(one.result).includes(line.name))
-          .map((line): [string, string] => [line.name ?? "", figure(onBars(line.values, one, bars.length)[index])]),
+          .map((line): [string, string] => [buttonName(line.name ?? ""), figure(onBars(line.values, one, bars.length)[index])]),
       ]),
     ];
   };
@@ -400,6 +429,63 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       }
     }
   });
+
+  /** The window around a day, with the crosshair on it; a day without a session stands for the one before it. */
+  const jumpTo = (date: string): number => {
+    let index = 0;
+    for (let at = 0; at < dates.length && dates[at] <= date; at += 1) index = at;
+    const width = time.end - time.start;
+    const start = Math.min(Math.max(0, index - Math.floor(width / 2)), Math.max(0, last - width));
+    time.onMove({ start, end: start + width });
+    setPointed(null);
+    setCursor(index);
+    setChosen(index);
+    setSaid(spoken(index));
+    return index;
+  };
+  useEffect(() => {
+    if (!jump) return;
+    jumpTo(jump.date);
+    box.current?.scrollIntoView?.({ block: "start" });
+  }, [jump?.at]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While the date field has the focus it holds only what is typed there: going to a day halfway, or writing over the
+  // field, would read the next keys as part of another date. It goes on Enter and on leaving, once; and at once when
+  // no key was pressed, which is a day picked in the calendar.
+  const [held, setHeld] = useState<string | null>(null);
+  const typing = useRef({ went: "", keys: false });
+  const go = (wanted: string): void => {
+    if (!WHOLE_DATE.test(wanted) || wanted === typing.current.went) return;
+    const index = jumpTo(wanted);
+    typing.current.went = dates[index];
+    setHeld((now) => (now === null ? null : dates[index]));
+  };
+  const dateInput = (
+    <input type="date" className="kline-date" aria-label={t("跳到某一天")} min={dates[0]} max={dates[last]} value={held ?? dates[day] ?? ""}
+      onFocus={() => { typing.current = { went: dates[day] ?? "", keys: false }; setHeld(dates[day] ?? ""); }}
+      onPointerDown={() => { typing.current.keys = false; }}
+      onKeyDown={(event) => {
+        if (event.key === "Tab") return;
+        typing.current.keys = true;
+        if (event.key !== "Enter") return;
+        typing.current.went = ""; // asked for by hand: also the day it went to before, when the pointer has moved on since
+        // a date left half written gives way to the day that is shown
+        if (WHOLE_DATE.test(event.currentTarget.value)) go(event.currentTarget.value);
+        else setHeld(dates[day] ?? "");
+      }}
+      onChange={(event) => {
+        setHeld(event.target.value);
+        if (!typing.current.keys) go(event.target.value);
+      }}
+      onBlur={(event) => { go(event.currentTarget.value); setHeld(null); }} />
+  );
+  const waits = held !== null && held !== (dates[day] ?? "");
+  const dateField = (
+    <span className="kline-date-box">
+      {dateInput}
+      {waits ? <small role="status">{WHOLE_DATE.test(held) ? t("按回车跳到这一天") : t("把日期写完，再按回车")}</small> : null}
+    </span>
+  );
 
   const swatch = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode =>
     <Sample color={lineColor(line, palette)} kind={lineKinds(one.result, palette).get(line.name ?? "") ?? "solid"} />;
@@ -416,7 +502,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   /** One entry of a title: a value of the day. */
   const entry = (one: (typeof found)[number], line: FormulaResult["lines"][number]): ReactNode => {
     const name = line.name ?? "";
-    const value = <><span title={named(one.result, name) === name ? glossed(name) : undefined}>{named(one.result, name)}</span> <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
+    const value = <><span title={named(name) === name ? undefined : name}>{named(name)}</span> <b>{figure(onBars(line.values, one, bars.length)[day])}</b></>;
     // a value that is not drawn, or the bars of a pane, have nothing to switch off
     if (!line.drawn || isBars(line)) return <span key={name}>{value}</span>;
     if (!compact) return toggle(one, line, value);
@@ -432,34 +518,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
   );
   const bar = bars[day];
 
-  return (
-    <div className="kline">
-      <div className="kline-toolbar">
-        {tools}
-        <div className="kline-range" role="group" aria-label={t("K 线区间")}>
-          {RANGES.map(([label, sessions]) => (
-            <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
-          ))}
-          {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], span)}</span> : null}
-          {compact ? <button type="button" className="atlas-action" aria-expanded={settings} onClick={() => setSettings(!settings)}>{t("图表设置")}</button> : null}
-          {!compact || settings ? (
-            <>
-              {adjustable ? (
-                <span role="group" aria-label={t("价格口径")}>
-                  <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
-                  <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
-                </span>
-              ) : null}
-              <span role="group" aria-label={t("价格坐标")}>
-                <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
-                <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
-              </span>
-              <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
-            </>
-          ) : null}
-        </div>
-      </div>
-      {[...drawnOnPrice, ...shown].map((one) => {
+  const presets = [...drawnOnPrice, ...shown].map((one) => {
         const { result } = one;
         const lines = result.lines.filter((line) => line.drawn && line.name && !isBars(line));
         const names = lines.map((line) => line.name ?? "");
@@ -467,7 +526,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         // on a phone the buttons of the lines stand in the chart's settings, so that the chart begins on the first screen
         const offered = !compact || settings;
         const switchable = offered && names.length > 0 && (compact || off.length > LONG);
-        const key = result.ownerCaptions.filter((caption) => !compact || namesColours(caption));
+        const key = result.ownerCaptions.filter(namesColours);
         if (!(offered && names.length > MANY) && !switchable && !key.length) return null;
         const main = MAIN_LINES[result.name];
         const same = (those: string[]): boolean => those.length === off.length && those.every((name) => off.includes(name));
@@ -487,10 +546,50 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
             {key.map((caption) => <Caption key={caption} text={caption} palette={palette} />)}
           </div>
         );
-      })}
+      });
+  // on a narrow screen the colour key stands below the chart, so that the price begins higher
+  const below = narrow && !settings;
+
+  return (
+    <div className="kline">
+      <div className="kline-toolbar">
+        {tools}
+        <div className="kline-range" role="group" aria-label={t("K 线区间")}>
+          {RANGES.map(([label, sessions]) => (
+            <button key={sessions} type="button" className="atlas-action" aria-pressed={!moved && latest === sessions} onClick={() => showLatest(sessions)}>{label}</button>
+          ))}
+          {moved ? <span aria-live="polite">{t("{0} 至 {1}，{2} 根", dates[time.start], dates[time.end], span)}</span> : null}
+          {narrow ? null : dateField}
+          {compact ? <button type="button" className="atlas-action" aria-expanded={settings} onClick={() => setSettings(!settings)}>{t("图表设置")}</button> : null}
+          {!compact || settings ? (
+            <>
+              {adjustable ? (
+                <span role="group" aria-label={t("价格口径")}>
+                  <button type="button" className="atlas-action" aria-pressed={!raw} onClick={() => setRaw(false)}>{t("前复权")}</button>
+                  <button type="button" className="atlas-action" aria-pressed={raw} onClick={() => setRaw(true)}>{t("不复权")}</button>
+                </span>
+              ) : null}
+              <span role="group" aria-label={t("价格坐标")}>
+                <button type="button" className="atlas-action" aria-pressed={!log} onClick={() => chooseLog(false)}>{t("普通坐标")}</button>
+                <button type="button" className="atlas-action" aria-pressed={log} onClick={() => chooseLog(true)}>{t("对数坐标")}</button>
+              </span>
+              <button type="button" className="atlas-action" aria-pressed={volume} disabled={!!drawsVolume} title={drawsVolume ? t("{0} 自己画了成交量", glossed(drawsVolume.result.name)) : undefined} onClick={() => wantVolume(!volumeWanted)}>{t("成交量副图")}</button>
+            </>
+          ) : null}
+        </div>
+      </div>
+      {below ? null : presets}
       {raw && onPrice.length ? <p className="formula-hint">{t("不复权时不画主图指标的线和标记：公式是在前复权价上算的。")}</p> : null}
       {left.length ? (
         <p className="formula-hint">{t("副图只放得下 {0} 个。现在没有显示：{1}；关掉一个指标或成交量副图就能换上。", MOST_PANES, left.map(({ result }) => glossed(result.name)).join(t("、")))}</p>
+      ) : null}
+      {formulas.length ? <p className="kline-proof">{t("这些信号能不能赚钱，还没有人检验过。带“回测”二字的是公式自己的标记，不是回测结果。")}</p> : null}
+      {narrow && bar ? (
+        <div className="kline-step" role="group" aria-label={t("逐日移动十字线")}>
+          <button type="button" className="atlas-action" aria-label={t("前一天")} disabled={day <= 0} onClick={() => moveTo(day - 1)}>◀</button>
+          {dateField}
+          <button type="button" className="atlas-action" aria-label={t("后一天")} disabled={day >= last} onClick={() => moveTo(day + 1)}>▶</button>
+        </div>
       ) : null}
       <div className="kline-box" ref={box} style={{ height: layout.height }}>
         <EChart
@@ -504,10 +603,11 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
           time={{ ...time, onKeyDown }}
           cursor={pointed === null && inWindow(cursor) ? cursor : null}
           onPointer={point}
+          handle={chart}
         />
         {bar ? title(layout.main, t("{0} 的主图数值", dates[day]), (
           <>
-            <span>{dates[day]}</span>
+            {narrow ? null : <span>{dates[day]}</span>}
             <span>{t("开 {0}　高 {1}", formatNumber(bar.open), formatNumber(bar.high))}</span>
             <span>{t("低 {0}　收 {1}", formatNumber(bar.low), formatNumber(bar.close))}</span>
             {averages.map(({ name, values }) => <span key={name}>{name} <b>{figure(values[day])}</b></span>)}
@@ -516,7 +616,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
             ))}
           </>
         )) : null}
-        {bar && volume ? title(layout.panes[0], t("{0} 的成交量", dates[day]), <span>{t("成交量（股）")} <b>{figure(bar.volume ?? null)}</b></span>) : null}
+        {bar && volume ? title(layout.panes[0], t("{0} 的成交量", dates[day]), <span>{restated(bar) ? t("成交量（股，复权后）") : t("成交量（股）")} <b>{figure(bar.volume ?? null)}</b></span>) : null}
         {bar ? shown.map((one, index) => (
           <div key={one.result.name}>
             {title(layout.panes[index + (volume ? 1 : 0)], t("{0} 的 {1} 数值", dates[day], glossed(one.result.name)), (
@@ -533,32 +633,30 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
       </div>
       {narrow && bar ? (
         <div className="kline-readout" role="group" aria-label={t("{0} 的数值", dates[day])}>
-          <div className="kline-step">
-            <button type="button" className="atlas-action" disabled={day <= 0} onClick={() => moveTo(day - 1)}>{t("前一天")}</button>
-            <b>{dates[day]}</b>
-            <button type="button" className="atlas-action" disabled={day >= last} onClick={() => moveTo(day + 1)}>{t("后一天")}</button>
-          </div>
+          <b className="kline-readout-day">{dates[day]}</b>
           <dl>
             {readout(day).map(([name, value], index) => (value === undefined
               ? <dt key={`${index}|${name}`} className="kline-readout-head">{name}</dt>
               : <div key={`${index}|${name}`}><dt>{name}</dt><dd>{value}</dd></div>))}
           </dl>
         </div>
-      ) : compact && chosen !== null && bars[chosen] ? (
+      ) : compact && !narrow && chosen !== null && bars[day] ? (
         <div className="kline-step" role="group" aria-label={t("逐日移动十字线")}>
-          <button type="button" className="atlas-action" disabled={chosen <= 0} onClick={() => moveTo(chosen - 1)}>{t("前一天")}</button>
-          <span>{dates[chosen]}</span>
-          <button type="button" className="atlas-action" disabled={chosen >= last} onClick={() => moveTo(chosen + 1)}>{t("后一天")}</button>
+          <button type="button" className="atlas-action" disabled={day <= 0} onClick={() => moveTo(day - 1)}>{t("前一天")}</button>
+          <span>{dates[day]}</span>
+          <button type="button" className="atlas-action" disabled={day >= last} onClick={() => moveTo(day + 1)}>{t("后一天")}</button>
         </div>
       ) : null}
-      {compact ? [...drawnOnPrice, ...shown].flatMap(({ result }) => result.ownerCaptions.filter((caption) => !namesColours(caption))
-        .map((caption) => <p key={`${result.name}|${caption}`} className="formula-hint">{caption}</p>)) : null}
+      {/* what a formula says of itself stands under the chart: the lines above it push the panes off the first screen */}
+      {[...drawnOnPrice, ...shown].flatMap(({ result }) => result.ownerCaptions.filter((caption) => !namesColours(caption))
+        .map((caption) => <p key={`${result.name}|${caption}`} className="formula-hint">{captionText(caption)}</p>))}
+      {below ? presets : null}
       <div className="sr-only" aria-live="polite">{said}</div>
       <p className="formula-hint"><span>{!through ? basis
         : raw && adjustable ? t("本机保存的历史，图上是不复权的成交价；复权因子读到 {0}", through) : t("本机保存的历史，前复权，复权因子读到 {0}", through)}</span></p>
       <p className="formula-hint">
         {t("滚轮只缩放，左键拖拽只平移。键盘：←→ 逐根移动十字线，Shift+←→ 平移，+− 缩放，End 最新，Home 全部。")}
-        {formulas.length ? <>{gap}{t("箭头朝上是买，朝下是卖，菱形是状态。窗口超过 {0} 根时不写字，只画箭头；下面的列表写全。", DENSE)}</> : null}
+        {formulas.length ? <>{gap}{t("箭头朝上是买，朝下是卖，菱形是状态。窗口超过 {0} 根时不写字，只画箭头；下面的列表写全。", wordsUpTo)}</> : null}
         {drawnOnPrice.length ? <>{gap}{t("主图指标打开时不画页面自带的均线。")}</> : null}
       </p>
     </div>

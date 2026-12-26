@@ -53,7 +53,7 @@ export function FormulaCautions({ files }: { files: FormulaInfo[] }): JSX.Elemen
   for (const { name, computable, reason } of files) if (!computable) refused.set(reason ?? "", [...(refused.get(reason ?? "") ?? []), name]);
   return (
     <div className="formula-cautions">
-      <p>{t("信号要到当天收盘后才知道。这些信号能不能赚钱，还没有人检验过。")}</p>
+      <p>{t("信号要到当天收盘后才知道。")}</p>
       <p>{t("2026-05-19 以后的标记落在盲测期内：在这里看过，以后检验这些信号时这段日子就不能当作没看过的数据。")}</p>
       {[...refused].map(([reason, names]) => <p key={reason}>{t("{0}：{1}", names.map(glossed).join(t("、")), reason)}</p>)}
     </div>

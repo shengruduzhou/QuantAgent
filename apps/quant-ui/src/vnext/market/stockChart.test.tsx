@@ -106,7 +106,7 @@ test("lines lie under the candles, two pixels at most, and each can be switched 
   expect(lines().map((one) => one.name)).not.toContain("M10线");
 
   const presets = screen.getByRole("group", { name: "操盘线压力 的线" });
-  expect(presets).toHaveTextContent("K线: 红阳/绿阴"); // the key to the candle colours stands with the legend
+  expect(presets).toHaveTextContent("K线: 阳/阴"); // the key to the candle colours stands with the legend
   fireEvent.click(within(presets).getByRole("button", { name: "主要线" }));
   expect(lines().map((one) => one.name)).toEqual(MAIN);
   fireEvent.click(within(presets).getByRole("button", { name: "只看K线和买卖点" }));
@@ -136,11 +136,12 @@ test("the price plot is at least 300 px (220 on a phone), the volume 80, a formu
     expect(panes).toHaveLength(formulas + 1);
     expect(panes[0].height).toBeGreaterThanOrEqual(80);
     for (const pane of panes.slice(1)) expect(pane.height).toBeGreaterThanOrEqual(compact ? 174 : 194);
-    // every title stands above its own plot and under the one before it
+    // every title stands above its own plot, with room between them for the axis label on the plot's edge, and under the one before it
+    expect(main.top).toBe(main.head + 8);
     let bottom = main.top + main.height;
     for (const pane of panes) {
       expect(pane.title).toBeGreaterThanOrEqual(bottom);
-      expect(pane.top).toBe(pane.title + pane.head);
+      expect(pane.top).toBe(pane.title + pane.head + 8);
       bottom = pane.top + pane.height;
     }
     expect(height).toBeGreaterThan(bottom);
@@ -235,6 +236,7 @@ test("the signals: a run is one row with its days, newest first, filtered by for
   const rows = () => within(screen.getByRole("table", { name: "最近的信号" })).getAllByRole("row").slice(1).map((row) => row.textContent);
   expect(rows()).toHaveLength(20);
   expect(rows()[0]).toBe(`${dates[58]}买强一叉定生死58.00`);
+  expect(screen.getByRole("columnheader", { name: "收盘" })).toBeInTheDocument(); // bars without factors: one close, and no word of an adjustment
   fireEvent.click(screen.getByRole("button", { name: "显示更多（还有 6 行）" }));
   expect(rows()).toHaveLength(26);
   // the close of the day the signal appeared, and that of the run's last day beside it
@@ -321,4 +323,118 @@ test("a narrow screen has no floating box: the day is read under the chart, sign
   } finally {
     width.mockRestore();
   }
+});
+
+test("no header speaks of a day off the screen, and after the keys the day follows the pointer and stays where it left", () => {
+  render(<MarketCandlestickChart bars={bars(300)} symbol="600000.SH" formulas={[formula(300, { lines: [line("操盘线", 300)] })]} />);
+  const shownDay = (): string | null | undefined => document.querySelector(".kline-title > span")?.textContent;
+  act(() => pointTo(280));
+  act(() => time.onMove({ start: 100, end: 200 })); // dragged away from the pointed day
+  expect(shownDay()).toBe(days(300)[200]);
+  key("ArrowLeft");
+  expect(crosshair).toBe(199);
+  act(() => pointTo(150));
+  act(() => pointTo(null));
+  expect(shownDay()).toBe(days(300)[150]);
+  expect(crosshair).toBe(150);
+});
+
+test("on a wide touch screen the two buttons stand on the day that is shown", () => {
+  vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(pointer: coarse)", addEventListener: () => undefined, removeEventListener: () => undefined }));
+  render(<MarketCandlestickChart bars={bars(300)} symbol="600000.SH" />);
+  act(() => pointTo(280));
+  act(() => pointTo(null));
+  act(() => time.onMove({ start: 100, end: 200 }));
+  const step = document.querySelector(".kline-step") as HTMLElement;
+  expect(step).toHaveTextContent(days(300)[200]);
+  fireEvent.click(screen.getByRole("button", { name: "前一天" }));
+  expect(step).toHaveTextContent(days(300)[199]);
+});
+
+test("the date field holds what is typed until Enter or leaving, then goes once", () => {
+  const { rerender } = render(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" />);
+  const field = screen.getByLabelText<HTMLInputElement>("跳到某一天");
+  const typed = (value: string): void => {
+    fireEvent.keyDown(field, { key: "1" });
+    fireEvent.change(field, { target: { value } });
+  };
+  fireEvent.focus(field);
+  // a date on the way to another: the month is already a whole date, the year is being written
+  for (const half of ["2020-03-16", "0002-03-16", "0020-03-16", "0202-03-16"]) typed(half);
+  expect(field.value).toBe("0202-03-16");
+  expect(crosshair).toBeNull();
+  expect(screen.getByText("把日期写完，再按回车")).toBeInTheDocument(); // the year is not whole yet
+  typed(days(600)[100]);
+  expect(field.value).toBe(days(600)[100]); // held as typed, and nothing has moved yet
+  expect(crosshair).toBeNull();
+  expect(screen.getByText("按回车跳到这一天")).toBeInTheDocument();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(crosshair).toBe(100);
+  expect(time).toMatchObject({ start: 0, end: 249 });
+  expect(screen.queryByText("按回车跳到这一天")).toBeNull();
+  // a date with a part taken out: Enter brings back the day that is shown
+  typed("");
+  expect(screen.getByText("把日期写完，再按回车")).toBeInTheDocument();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.value).toBe(days(600)[100]);
+  expect(crosshair).toBe(100);
+  expect(screen.queryByText("把日期写完，再按回车")).toBeNull();
+  typed("0202-05-05");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(field.value).toBe(days(600)[100]);
+  // the pointer moved on while the field kept its day: Enter goes back there
+  act(() => pointTo(200));
+  expect(screen.getByText("按回车跳到这一天")).toBeInTheDocument();
+  act(() => pointTo(null));
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(crosshair).toBe(100);
+  act(() => time.onMove({ start: 200, end: 449 }));
+  fireEvent.blur(field); // leaving does not go there a second time
+  expect(time).toMatchObject({ start: 200, end: 449 });
+  // left without a change: nothing moves
+  fireEvent.focus(field);
+  fireEvent.blur(field);
+  expect(time).toMatchObject({ start: 200, end: 449 });
+  // before the listing: the first day; after the last bar: the last one
+  fireEvent.focus(field);
+  typed("1999-05-05");
+  fireEvent.blur(field);
+  expect(crosshair).toBe(0);
+  expect(field.value).toBe(days(600)[0]);
+  fireEvent.focus(field);
+  typed("2099-01-01");
+  fireEvent.blur(field);
+  expect(crosshair).toBe(599);
+  // a day picked in the calendar comes without a key and is gone to at once
+  fireEvent.focus(field);
+  fireEvent.pointerDown(field);
+  fireEvent.change(field, { target: { value: days(600)[50] } });
+  expect(crosshair).toBe(50);
+  fireEvent.blur(field);
+  rerender(<MarketCandlestickChart bars={bars(600)} symbol="600000.SH" jump={{ date: days(600)[300], at: 1 }} />);
+  expect(crosshair).toBe(300);
+  expect(time).toMatchObject({ start: 176, end: 425 });
+});
+
+test("a row of the list goes to the first day of its run, and shows the close it traded at beside the adjusted one", () => {
+  const dates = days(60);
+  const signal = (at: number) => ({ date: dates[at], ownerWord: "卖压", icon: 8, close: at });
+  const onPick = vi.fn();
+  render(<SignalTable results={[formula(60, { name: "主力吸筹", signals: [signal(12), signal(13), signal(14)] })]} onPick={onPick} traded={(date) => (date === dates[12] ? 24 : 28)} />);
+  const table = screen.getByRole("table", { name: "最近的信号" });
+  expect(within(table).getByRole("columnheader", { name: "收盘（不复权）" })).toBeInTheDocument();
+  expect(within(table).getAllByRole("row")[1]).toHaveTextContent("首日收盘 12.00末日收盘 14.00首日收盘 24.00末日收盘 28.00");
+  fireEvent.click(within(table).getByRole("button"));
+  expect(onPick).toHaveBeenCalledWith(dates[12]);
+});
+
+test("the box beside the crosshair says only what the rows do not, and stands beside its day", () => {
+  render(<MarketCandlestickChart bars={bars(30)} symbol="600000.SH" exDates={[{ date: days(30)[2], cash: 2.58, bonus: 0.3, transfer: null }]} />);
+  const tooltip = drawn.tooltip as { formatter: (points: unknown) => HTMLElement; position: (point: number[], a: unknown, b: unknown, c: unknown, size: unknown) => number[] };
+  const said = tooltip.formatter([{ dataIndex: 2 }]).textContent;
+  expect(said).toContain("除权除息：每 10 股派 25.80 元、送 3.00 股"); // as the notices state it, per ten shares
+  expect(said).not.toMatch(/开 |成交/);
+  const size = { contentSize: [200, 100], viewSize: [1000, 600] };
+  expect(tooltip.position([300, 50], null, null, null, size)[0]).toBe(320); // right of the day
+  expect(tooltip.position([900, 50], null, null, null, size)[0]).toBe(680); // or left of it
 });

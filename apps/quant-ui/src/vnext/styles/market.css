@@ -43,11 +43,11 @@
 .vnext-shell .kline-switches { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: var(--vnx-space-2); }
 .vnext-shell .kline-switches button { display: inline-flex; align-items: center; gap: var(--vnx-space-1); min-height: 44px; padding: 0 var(--vnx-space-2); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: none; color: var(--vnx-text); font: inherit; cursor: pointer; }
 .vnext-shell .kline-switches button[aria-pressed="false"] { text-decoration: line-through; color: var(--vnx-muted); }
-.vnext-shell .kline-step { position: sticky; bottom: var(--vnx-space-2); z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--vnx-space-3); padding: var(--vnx-space-1); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); font-variant-numeric: tabular-nums; }
+.vnext-shell .kline-readout ~ .kline-step, .vnext-shell .kline-box + .kline-step { position: sticky; bottom: var(--vnx-space-2); z-index: 2; }
+.vnext-shell .kline-step { display: flex; align-items: center; justify-content: center; gap: var(--vnx-space-3); padding: var(--vnx-space-1); border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); font-variant-numeric: tabular-nums; }
 .vnext-shell .kline-step button { min-height: 44px; }
 /* A narrow screen's readout of one day, under the chart: the buttons, then name and value. */
 .vnext-shell .kline-readout { border: 1px solid var(--vnx-line); border-radius: var(--vnx-radius); font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
-.vnext-shell .kline-readout .kline-step { position: static; justify-content: space-between; border: 0; border-bottom: 1px solid var(--vnx-line); }
 .vnext-shell .kline-readout dl { margin: 0; padding: var(--vnx-space-1) var(--vnx-space-3); }
 .vnext-shell .kline-readout dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--vnx-space-3); }
 .vnext-shell .kline-readout dt { color: var(--vnx-muted); }
@@ -77,9 +77,21 @@
 @container pane (min-width: 1000px) {
   .vnext-shell .formula-outputs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+.vnext-shell .kline-date { min-height: 36px; padding: 0 var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); color: var(--vnx-text); font: inherit; font-size: var(--vnx-text-small); font-variant-numeric: tabular-nums; }
+/* the word under the field covers what is below it for the moment and moves nothing */
+.vnext-shell .kline-date-box { position: relative; display: inline-flex; min-width: 0; }
+.vnext-shell .kline-date-box small { position: absolute; top: calc(100% + 2px); left: 0; z-index: 3; padding: 2px var(--vnx-space-2); border: 1px solid var(--vnx-line-strong); border-radius: var(--vnx-radius); background: var(--vnx-surface-1); color: var(--vnx-text); font-size: var(--vnx-text-micro); white-space: nowrap; }
+.vnext-shell .kline-step .kline-date-box { flex: 0 1 190px; }
+.vnext-shell .kline-step .kline-date { min-height: 44px; flex: 1 1 auto; min-width: 0; }
+.vnext-shell .kline-step button { min-width: 56px; }
+.vnext-shell .kline-readout-day { display: block; padding: var(--vnx-space-2) var(--vnx-space-3); border-bottom: 1px solid var(--vnx-line); }
+.vnext-shell .kline-proof { margin: 0; font-size: var(--vnx-text-small); color: var(--vnx-text-soft); }
+.vnext-shell .kline-key i[data-outlined] { outline: 1px solid var(--vnx-text); }
 .vnext-shell .kline-estimate { margin-left: var(--vnx-space-1); padding: 0 4px; border: 1px solid var(--vnx-line-strong); border-radius: 4px; font-size: var(--vnx-text-micro); font-style: normal; }
 .vnext-shell .formula-picker .atlas-action:has(.formula-gloss) { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.25; }
 .vnext-shell .formula-gloss { font-size: var(--vnx-text-micro); color: var(--vnx-muted); }
+/* on a phone the two closes, adjusted and traded, stand on one line */
+.vnext-shell .signal-table .data-table dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .vnext-shell .signal-closes { display: inline-flex; flex-direction: column; white-space: nowrap; }
 .vnext-shell .kline-box { position: relative; min-width: 0; }
 .vnext-shell .kline-chart { width: 100%; }

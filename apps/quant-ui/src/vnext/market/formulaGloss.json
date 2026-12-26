@@ -98,11 +98,11 @@
    "side": "sell"
   },
   "回测买点": {
-   "en": "buy signal (formula's own position)",
+   "en": "buy point (the formula's own)",
    "side": "buy"
   },
   "回测卖点": {
-   "en": "sell signal (formula's own position)",
+   "en": "sell point (the formula's own)",
    "side": "sell"
   },
   "回踩加仓点": {
@@ -252,7 +252,7 @@
    "en": "top score"
   },
   "资金流入率值": {
-   "en": "money inflow rate"
+   "en": "inflow rate"
   },
   "风险信号": {
    "en": "risk signal"
@@ -270,10 +270,10 @@
    "en": "volume score"
   },
   "回测量买": {
-   "en": "volume buy (formula's own position)"
+   "en": "volume buy (the formula's own)"
   },
   "回测量卖": {
-   "en": "volume sell (formula's own position)"
+   "en": "volume sell (the formula's own)"
   },
   "MAVOL1": {
    "en": "volume average 1 x 1.2"
@@ -354,19 +354,19 @@
    "en": "entry protection"
   },
   "前低支撑": {
-   "en": "support at the previous low"
+   "en": "previous-low support"
   },
   "波段底线": {
    "en": "swing floor"
   },
   "前高压力": {
-   "en": "resistance at the previous high"
+   "en": "previous-high resistance"
   },
   "波段压力": {
    "en": "swing resistance"
   },
   "筹码中位线": {
-   "en": "median holding cost"
+   "en": "median cost"
   },
   "蓄力评分": {
    "en": "build-up score"
@@ -399,5 +399,8 @@
   "15": "sell",
   "7": "state"
  },
+  "meanings": {"阳": "up", "阴": "down", "蓄势": "building up", "波段": "swing", "主升": "main rise", "低吸": "buy the dip", "启动": "start", "加仓": "add", "减仓": "reduce", "卖出": "sell"},
+  "outlined": "卖出",
+  "captions": {"K线:": "Candles:", "核心: 操盘线+VWAP+压力支撑+资金+筹码+大盘+顶部扣分": "Core: trading line + VWAP + pressure and support + money flow + holding cost + market + points off for a top"},
   "captionColors": {"红": "COLORRED", "绿": "COLOR008000", "蓝": "COLOR0000FF", "青": "COLOR00FFFF", "紫": "COLOR9900FF", "粉": "COLORFF00FF", "黄": "COLORYELLOW", "橙": "COLORFF8800", "白": "COLORFFFFFF"}
 }

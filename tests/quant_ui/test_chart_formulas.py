@@ -165,7 +165,7 @@ def test_the_owners_comments_stand_with_what_we_say_of_the_numbers(client, runti
     assert said["ownerComments"] == ["主力吸筹副图", "由价量推算"]
     assert [sentence.isascii() or "0" in sentence for sentence in said["about"]] == [True, True]
     said = _get(client, f"stocks/{SYMBOL}/formula?name=主力吸筹")
-    assert said["about"] == ["由日K线的价和量估算的 0–100 指数，不是真实的资金流", "名字里带“回测”的是公式自己的输出（它记着自己的持仓）：这里没有运行过任何回测"]
+    assert said["about"] == ["由日K线的价和量估算的 0–100 指数，不是真实的资金流", "名字里带“回测”的是公式自己的标记，不是回测结果：这里没有运行过任何回测"]
     assert _get(client, f"stocks/{SYMBOL}/formula?name=试验主图")["about"] == []
 
 

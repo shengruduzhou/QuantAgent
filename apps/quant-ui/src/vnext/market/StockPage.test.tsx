@@ -78,8 +78,8 @@ test("windows the history does not cover, and valuations the vendor omits, are m
   const strip = await screen.findByLabelText("决策指标");
   expect(within(strip).getByText("1,439.50")).toBeInTheDocument();
   expect(within(strip).getByText("12-23 涨跌 −1.25%")).toBeInTheDocument(); // the bar is not of today
-  expect(within(strip).getByText("近 20 日涨跌").closest(".iw-metric")).toHaveTextContent("+105.26%");
-  expect(within(strip).getByText("近 60 日涨跌").closest(".iw-metric")).toHaveTextContent("暂无");
+  expect(within(strip).getByText("近 20 日涨跌（前复权）").closest(".iw-metric")).toHaveTextContent("+105.26%");
+  expect(within(strip).getByText("近 60 日涨跌（前复权）").closest(".iw-metric")).toHaveTextContent("暂无");
   expect(screen.getByText("市盈率 TTM").closest("div")).toHaveTextContent("暂无");
   expect(screen.getByText("前复权")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "实时行情（同花顺）" })).toBeInTheDocument(); // with a key the card is the live quote
@@ -110,8 +110,8 @@ test("a code nobody knows is said to be one; a key would not help, so nobody ask
 });
 
 test.each([
-  ["2026-11-30", ["到 11-30。波动率", "到 11-30。最大回撤", "到 11-30", "到 11-30。最低 9.00", "到 11-30"]],
-  ["2026-12-25", ["波动率", "最大回撤", "", "最低 9.00", ""]], // the bars end with the price
+  ["2026-11-30", ["到 11-30。波动率", "到 11-30。最大回撤", "到 11-30", "到 11-30。2026-11-30；最新收盘距它 0\\.00%", "到 11-30"]],
+  ["2026-12-25", ["波动率", "最大回撤", "", "2026-11-30；最新收盘距它 0\\.00%", ""]], // the bars end with the price
 ])("the windows name the day they end when the price is of a later one: bars through %s", async (barsThrough, details) => {
   open("?symbol=600519.SH", { "600519.SH/local": { ...overview, asOf: "2026-12-25", barsThrough, adjustment: "none", valuation: {} } });
   const strip = await screen.findByLabelText("决策指标");
