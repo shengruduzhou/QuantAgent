@@ -15,15 +15,22 @@
   rests            figures broken over a line end in the filings behind ``daily``: their last digits, or why they are left
   daily            the three items on every session of 2012 to 2025-08-29, with its gates, to <root>/daily_v4/
   daily-read       records what two independent readers found in the filings of the daily table (--answers, --reader, one each)
+  holders          the number of shareholders in every first report, with its gates, to <root>/holders_<tag>/
+  holders-second-source
+                   that table against Eastmoney's holder counts (downloads them with --allow-network)
+  holders-sheet    240 excerpts for two readers who do not see the program's answers, and its answers elsewhere
 
 Artifacts and manifests go to ``<root>/<version>/``; nothing is overwritten.
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
+import hashlib
 import json
 import os
+import random
 import re
 import sqlite3
 import subprocess
@@ -31,22 +38,27 @@ import sys
 import unicodedata
 import zlib
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from time import sleep
 
 import numpy as np
 import pandas as pd
 import pyarrow
+import requests
 
 import quantagent
 from quantagent.data.ashare import (disclosures, earnings_events, filing_store, filing_values, fundamental_events,
                                     pit_fundamentals, slow_characteristics)
+from quantagent.data.ashare import holder_counts, holder_pages
 from quantagent.data.ashare.broken_figures import completed
+from quantagent.data.ashare.datacenter import ENDPOINT as DATACENTER, MAX_PAGE_BYTES, DatacenterError, fetch_rows
 from quantagent.data.ashare.fetch_window import JST, HostRefused, paused_reason, record_refusal, refusal
 from quantagent.data.ashare.filing_values import FIELDS, UNITS
-from quantagent.data.ashare.http import HOST_MIN_INTERVAL
+from quantagent.data.ashare.http import HOST_MIN_INTERVAL, HttpClient, utc_now
 from quantagent.data.ashare.guidance_values import notice_period, read_preview
 from quantagent.data.ashare.vendor_statements import SINA_FIELDS, parse_payload
 from quantagent.data.manifest import build_manifest_for_frame, hash_file
@@ -75,6 +87,7 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 OTHER_COMPANY = CONFIGS / "fundamentals_other_company.csv"
 #: readings set or removed by hand, each with the line of the filing it rests on
 CORRECTIONS = CONFIGS / "fundamentals_corrections.csv"
+HOLDERS_ONE_CLASS = CORRECTIONS.with_name("holders_one_class.csv")
 
 
 #: dates at which a table is rebuilt from what had been published by then
@@ -1050,10 +1063,726 @@ def cmd_build(args) -> None:
         json.dumps({**status, "stages": stages}, indent=1))
 
 
+#: at most this many processes read the stored texts
+HOLDER_WORKERS = 3
+#: gates of the holder counts, version 3, written before version 3 was built. They differ from those of
+#: versions 1 and 2 (whose failures docs/DATA.md keeps) because those counted pre-listing periods, which
+#: have no public shareholders, and compared all ordinary shares with a vendor that often counts A shares.
+#: G2: among reports of companies listed at the period end, a number in this share of every year x type
+#: G3: where the vendor has a number it equals ``holders`` or ``holders_a``: overall, and in every cell
+#: G4: the jumps beyond this factor are listed      G5: misreadings a blind reading of 240 rows may find
+HOLDERS_MIN_NUMBER, HOLDERS_MIN_EQUAL, HOLDERS_MIN_EQUAL_CELL = 0.97, 0.99, 0.98
+HOLDERS_JUMP, HOLDERS_MAX_MISREAD = 5.0, 1
+#: gate 3 also needs the vendor to hold this share of the table's numbers. The floor was set after v3 had been
+#: seen (0.927): it guards against a later loss and is no evidence for this table
+HOLDERS_MIN_COMPARED = 0.90
+HOLDERS_REPORT, HOLDERS_RAW = "RPT_HOLDERNUM_DET", "holder_counts_eastmoney"
+HOLDERS_PAGES, HOLDERS_REFETCH = "holder_pages.sqlite", ("pages_not_stored", "no_number")
+#: the blind sheet: rows, seed, unusual cases among them, rows per file, characters of one excerpt
+HOLDERS_SEED, HOLDERS_SHEET_ROWS, HOLDERS_PER_FILE, HOLDER_EXCERPT = 20261227, 240, 60, 1200
+HOLDERS_UNUSUAL = {"read_sum": 15, "split_or_layout": 25, "long_jump": 10, "later_date": 10}
+#: where a reader should look; independent of what the program took. The last form is a table whose words
+#: stand only behind its values
+HOLDER_PLACE = re.compile(r"股\s*东\s*(?:总|人\s*数|户\s*数|数)|普\s*通\s*股\s*股(?!东\s*(?:权益|大会))|共\s*有[^。\n]{0,8}股\s*东"
+                          r"|报\s*告\s*期\s*末?[^。]{0,12}?\d{1,3}(?:,\d{3})+\s*(?=\(|年\s*度\s*报\s*告|报\s*告\s*期\s*末)")
+HOLDER_WINDOW = (150, 300)
+
+
+def wrong_documents() -> set[str]:
+    """Documents of which the corrections table keeps no figure: filed under the wrong report."""
+    rows = load_corrections()
+    blank = rows[rows["value"] == ""].groupby("announcement_id")["field"].nunique()
+    return set(blank.index[blank == len(FIELDS)])
+
+
+def mark_one_class(table: pd.DataFrame, root: Path) -> None:
+    """The listed cells that count one share class or do not add up, in place.
+
+    Where the report gives the other class as well (``holder_counts.second_classes``), ``holders`` is the
+    sum, or the total where the report prints it. Where it does not, ``holders`` is empty (``one_class``)
+    and ``holders_a`` holds the A count if the report says that it is one. A later number stays only if
+    the report prints it with classes that add up to it. ``read_number`` in the list is what the reader
+    takes from the cell and ``second_count`` what the rule finds for the other classes (empty: nothing);
+    a row that is missing or reads otherwise ends the build.
+    """
+    listed = pd.read_csv(HOLDERS_ONE_CLASS, dtype=str, keep_default_na=False)
+    texts = holder_whole_texts(root, list(listed["announcement_id"]))
+    place, problems = dict(zip(table["announcement_id"], table.index)), []
+    for row in listed.itertuples():
+        i = place.get(row.announcement_id)
+        if i is None or pd.isna(table.at[i, "holders"]) or table.at[i, "holders"] != int(row.read_number):
+            problems.append(row.announcement_id)
+            continue
+        text, later = texts.get(row.announcement_id, ""), table.at[i, "holders_later"]
+        if pd.notna(later) and not holder_counts.breakdown_adds_up(text, int(later)):
+            table.loc[i, ["holders_later", "later_date_kind"]] = pd.NA, None
+        a = int(row.holders_a) if row.holders_a else None
+        other = holder_counts.second_classes(text, a) if a else None
+        if (sum(other[0].values()) if other else None) != (int(row.second_count) if row.second_count else None):
+            problems.append(row.announcement_id)
+            continue
+        if other is None:
+            table.loc[i, ["holders", "holders_a"]] = pd.NA, pd.NA if a is None else a
+            table.at[i, "quality"] = "one_class"
+            continue
+        total = a + sum(other[0].values())
+        table.loc[i, ["holders", "holders_a"]] = total, a
+        table.at[i, "quality"] = "read" if holder_counts.breakdown_adds_up(text, total) else "read_sum"
+        table.at[i, "snippet"] = f"{table.at[i, 'snippet']} || {other[1]}"
+    if problems:
+        raise SystemExit(f"{HOLDERS_ONE_CLASS}: the table does not read these as listed: {problems}")
+
+
+def holder_whole_texts(root: Path, ids: list[str]) -> dict[str, str]:
+    """The stored text of each document and, behind it, the pages of it that were fetched again."""
+    texts: dict[str, str] = {}
+    for store in text_stores(root):
+        db = sqlite3.connect(read_only(store), uri=True)
+        for aid in ids:
+            if found := db.execute("SELECT text_z FROM filings WHERE announcement_id = ?", (aid,)).fetchone():
+                texts[aid] = zlib.decompress(found[0]).decode("utf-8", "replace") if found[0] else ""
+        db.close()
+    pages_store = root / "_raw" / HOLDERS_PAGES
+    if pages_store.exists():
+        db = sqlite3.connect(read_only(pages_store), uri=True)
+        for aid in list(texts):
+            if pages := holder_pages.stored_pages(db, aid):
+                texts[aid] += "\f。" + "\f".join(text for text, _ in pages)
+        db.close()
+    return texts
+
+
+def read_only(store: Path) -> str:
+    """URI that opens ``store`` without writing: ``immutable`` unless changes still wait in its log."""
+    if not store.is_file():
+        raise SystemExit(f"{store} does not exist")     # an immutable open would create an empty file
+    log = Path(f"{store}-wal")
+    return f"file:{store.resolve()}?{'mode=ro' if log.exists() and log.stat().st_size else 'immutable=1'}"
+
+
+def _read_report(text: str, cut: bool, fetched: list | None, period, lowest: int) -> tuple:
+    """(reading, where it was read): the stored text, then the pages fetched again, then their layout.
+
+    ``cut`` says that the stored text ends before the document does.
+    """
+    reading = holder_counts.read_holders(text, period, lowest)
+    if reading.quality == "no_words" and cut:
+        reading = replace(reading, quality="pages_not_stored")
+    if reading.quality not in HOLDERS_REFETCH or fetched is None:
+        return reading, "stored"
+    other = None
+    for name, body in (("fetched", "\n\f".join(t for t, _ in fetched)),
+                       ("fetched_layout", "\n\f".join(layout for _, layout in fetched))):
+        got = holder_counts.read_holders(body, period, lowest, context=text)
+        if got.holders is not None:
+            if got.holders_later is None:
+                got = replace(got, holders_later=reading.holders_later, later_date_kind=reading.later_date_kind)
+            return got, name
+        other = other or got
+    # no number anywhere: the pages give the clearer reason, or say that the words stand without one
+    if other.quality not in ("no_words", "no_number", "no_text"):
+        return other, "fetched"
+    if reading.quality == "pages_not_stored":
+        return replace(reading, quality="no_number" if other.quality == "no_number" else "no_words"), "fetched"
+    return reading, "stored"
+
+
+def _holders_job(item: tuple) -> list[dict]:
+    store, pages_store, part = item
+    db = sqlite3.connect(read_only(store), uri=True)
+    stored = db.execute("SELECT announcement_id, sha256, retrieved_at, pages, text_z FROM filings WHERE announcement_id "
+                        f"IN ({','.join('?' * len(part))})", [aid for aid, *_ in part]).fetchall()
+    db.close()
+    again = sqlite3.connect(read_only(pages_store), uri=True) if pages_store.exists() else None
+    wanted, rows = {aid: rest for aid, *rest in part}, []
+    for aid, sha, when, pages, text_z in stored:
+        period, listed = wanted[aid]
+        text = zlib.decompress(text_z).decode("utf-8", "replace") if text_z else ""
+        fetched = holder_pages.stored_pages(again, aid, sha) if again else None
+        # pages = 0 is an HTML document, which is stored whole
+        cut = bool(pages) and text.count("\f") + 1 < pages
+        reading, source = _read_report(text, cut, fetched, period, holder_counts.PLAUSIBLE[0])
+        before = None
+        if not listed:
+            # an unlisted company may have a handful of holders; what was printed is kept apart
+            early, source = _read_report(text, cut, fetched, period, 2)
+            before = early.holders
+            reading = replace(early, holders=None, holders_a=None, holders_later=reading.holders_later,
+                              later_date_kind=reading.later_date_kind, quality="before_listing")
+        rows.append({"announcement_id": aid, "stored_sha256": sha, "retrieved_at": when, "holders": reading.holders,
+                     "holders_a": reading.holders_a, "holders_before_listing": before,
+                     "holders_later": reading.holders_later, "later_date_kind": reading.later_date_kind,
+                     "other_values": list(reading.other_values), "label": reading.label, "snippet": reading.snippet,
+                     "quality": reading.quality, "read_from": source, "split_label": reading.split_label})
+    if again:
+        again.close()
+    return rows
+
+
+def holder_documents(args) -> list[tuple[Path, pd.DataFrame]]:
+    """(store of the texts, first reports whose texts it holds): those of the index, those of the addendum."""
+    columns = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcementId",
+               "document_sha256", "quality_status"]
+    return [(store, pd.read_parquet(args.root / folder / "first_reported_values.parquet", columns=columns)
+             .astype({"announcementId": str}).rename(columns={"announcementId": "announcement_id"}))
+            for folder, store in zip((args.version, ADDENDUM), text_stores(args.root))]
+
+
+def store_digest(store: Path, ids: list[str]) -> dict:
+    """What was read of one text store, too large to hash as a file: a digest over its documents."""
+    db, total, ids = sqlite3.connect(read_only(store), uri=True), hashlib.sha256(), sorted(ids)
+    for start in range(0, len(ids), 900):
+        part = ids[start:start + 900]
+        for aid, sha, text_z in sorted(db.execute("SELECT announcement_id, sha256, text_z FROM filings WHERE "
+                                                  f"announcement_id IN ({','.join('?' * len(part))})", part)):
+            total.update(f"{aid} {sha} {hashlib.sha256(text_z or b'').hexdigest()}\n".encode())
+    db.close()
+    return {"documents": len(ids), "sha256": total.hexdigest()}
+
+
+def pages_digest(store: Path) -> dict:
+    """The same for the store of pages fetched again: every document's state and every page."""
+    db, total = sqlite3.connect(read_only(store), uri=True), hashlib.sha256()
+    documents = db.execute("SELECT announcement_id, sha256, status FROM documents ORDER BY announcement_id").fetchall()
+    for row in documents:
+        total.update(f"{row[0]} {row[1]} {row[2]}\n".encode())
+    for aid, sha, page, text_z, layout_z in db.execute(
+            "SELECT announcement_id, sha256, page, text_z, layout_z FROM pages ORDER BY announcement_id, page"):
+        total.update(f"{aid} {sha} {page} {hashlib.sha256(text_z).hexdigest()} "
+                     f"{hashlib.sha256(layout_z).hexdigest()}\n".encode())
+    db.close()
+    return {"documents": len(documents), "sha256": total.hexdigest()}
+
+
+def holder_inputs(args) -> dict:
+    """The sha256 of everything the table is built from."""
+    pages_store = args.root / "_raw" / HOLDERS_PAGES
+    files = [*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
+             DATA / "security_master.parquet", CORRECTIONS, HOLDERS_ONE_CLASS]
+    return {"files": {str(path): hash_file(path) for path in files},
+            "text_stores": {str(store): store_digest(store, list(first["announcement_id"]))
+                            for store, first in holder_documents(args)},
+            "page_store": {str(pages_store): pages_digest(pages_store)} if pages_store.exists() else None,
+            "digest_of_a_store": "sha256 over one line per document: id, document sha256, sha256 of the stored "
+                                 "compressed text (pages: and of each page's text and layout)"}
+
+
+def add_history(table: pd.DataFrame) -> None:
+    """Two marks a user can set limits on without looking ahead: each row against the company's earlier
+    reports that were available no later than itself.
+
+    ``ratio_to_previous``: the number over the latest earlier one. ``same_number_quarters_ago``: the
+    smallest number of quarters (1 to 4) back at which the same number stood, a repeated (stale) figure.
+    """
+    ratio, stood = pd.Series(np.nan, index=table.index), pd.Series(pd.NA, index=table.index, dtype="Int64")
+    have = table[table["holders"].notna()].sort_values(["symbol", "report_period"])
+    for _, rows in have.groupby("symbol", sort=False):
+        earlier: list[tuple] = []
+        for i, period, available, holders in zip(rows.index, rows["report_period"], rows["available_at"],
+                                                 rows["holders"]):
+            known = [(p, n) for p, a, n in earlier if a <= available]
+            if known:
+                ratio[i] = round(holders / known[-1][1], 4)
+            for p, n in reversed(known):
+                quarters = (period.year - p.year) * 4 + (period.month - p.month) // 3
+                if quarters <= 4 and n == holders:
+                    stood[i] = quarters
+                    break
+            earlier.append((period, available, holders))
+    table["ratio_to_previous"], table["same_number_quarters_ago"] = ratio, stood
+
+
+def one_report_outliers(table: pd.DataFrame, vendor: pd.DataFrame) -> pd.DataFrame:
+    """Numbers more than HOLDERS_JUMP times off both the previous and the next report of the company, which
+    the second source does not have: mostly misprints of the reports.
+
+    The test uses the next report, so it is known only afterwards: listed beside the table, nothing changed.
+    """
+    key = ["symbol", "report_period"]
+    have = table[table["holders"].notna()].sort_values(key).merge(
+        vendor[[*key, "HOLDER_NUM"]].drop_duplicates(key), on=key, how="left")
+    number = have["holders"].astype(float)
+    group = number.groupby(have["symbol"])
+    before, after = group.shift(), group.shift(-1)
+    off = ((number > HOLDERS_JUMP * before) & (number > HOLDERS_JUMP * after)) | (
+        (number * HOLDERS_JUMP < before) & (number * HOLDERS_JUMP < after))
+    held = have["HOLDER_NUM"].eq(number) | have["HOLDER_NUM"].eq(have["holders_a"].astype(float))
+    out = have.assign(previous_holders=before, next_holders=after, second_source=have["HOLDER_NUM"],
+                      note="known only afterwards: uses the next report and the second source")[off & ~held]
+    return out[[*key, "report_type", "announcement_id", "previous_holders", "holders", "next_holders",
+                "second_source", "note"]]
+
+
+def holder_table(args) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(one row per first report, the first reports)."""
+    listing = load_master().set_index("symbol")["listing_date"]
+    pages_store, jobs, firsts = args.root / "_raw" / HOLDERS_PAGES, [], []
+    if not pages_store.exists() and not args.without_pages:
+        raise SystemExit(f"{pages_store} is missing; --without-pages builds the table that says what to fetch")
+    for store, first in holder_documents(args):
+        listed = ~(first["report_period"] < pd.to_datetime(first["symbol"].map(listing)))
+        work = [(a, p.date(), bool(x)) for a, p, x in zip(first["announcement_id"], first["report_period"], listed)]
+        jobs += [(store, pages_store, work[i:i + 900]) for i in range(0, len(work), 900)]
+        firsts.append(first)
+    first = pd.concat(firsts, ignore_index=True)
+    with ProcessPoolExecutor(min(args.workers, HOLDER_WORKERS)) as pool:
+        read = pd.DataFrame([row for rows in pool.map(_holders_job, jobs) for row in rows])
+    table = first.rename(columns={"quality_status": "report_status"}).merge(
+        read, on="announcement_id", how="left", validate="one_to_one")
+    if absent := table.loc[table["stored_sha256"].isna(), "announcement_id"].tolist():
+        raise SystemExit(f"{len(absent)} documents named by the report table are not in the text store, "
+                         f"e.g. {absent[:3]}")
+    if changed := int(table["stored_sha256"].ne(table["document_sha256"]).sum()):
+        raise SystemExit(f"{changed} stored documents are not the ones the report table names")
+    other = table["report_status"].eq("OTHER_COMPANY")
+    numbers = ["holders", "holders_a", "holders_before_listing", "holders_later"]
+    table.loc[other, [*numbers, "later_date_kind", "label", "snippet"]] = None
+    table.loc[other, "quality"] = "other_company"
+    table["other_values"] = [v if isinstance(v, list) and not o else [] for v, o in zip(table["other_values"], other)]
+    table["split_label"] = table["split_label"].astype(bool)
+    table = table.astype({c: "Int64" for c in numbers})
+    wrong = table["announcement_id"].isin(wrong_documents())
+    table.loc[wrong, numbers] = pd.NA
+    table.loc[wrong, ["later_date_kind", "label", "snippet"]] = None
+    table.loc[wrong, "quality"] = "wrong_document"
+    table["other_values"] = [[] if w else v for v, w in zip(table["other_values"], wrong)]
+    mark_one_class(table, args.root)
+    table["source"], table["source_endpoint"] = "cninfo", "static finalpage document"
+    table["quality_status"] = np.where(table["holders"].notna(), "OK", "NO_VALUE")
+    table = table.sort_values(["symbol", "report_period"]).reset_index(drop=True)
+    add_history(table)
+    columns = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcement_id",
+               "document_sha256", "holders", "holders_a", "holders_before_listing", "holders_later",
+               "later_date_kind", "other_values", "label", "snippet", "quality", "read_from", "split_label",
+               "ratio_to_previous", "same_number_quarters_ago", "source", "source_endpoint", "retrieved_at",
+               "quality_status"]
+    return table[columns], first
+
+
+def by_cell(frame: pd.DataFrame) -> pd.core.groupby.DataFrameGroupBy:
+    """Rows grouped by year of the report period and report type."""
+    return frame.groupby(frame["report_period"].dt.year.astype(str) + " " + frame["report_type"])
+
+
+def holder_jumps(table: pd.DataFrame) -> pd.DataFrame:
+    """Rows more than HOLDERS_JUMP times above or below the company's previous report that has a number."""
+    have = table[table["holders"].notna()].sort_values(["symbol", "report_period"])
+    before = have.groupby("symbol")[["report_period", "holders", "announcement_id", "snippet"]].shift()
+    have = have.assign(**{f"previous_{c}": before[c] for c in before})
+    ratio = have["holders"].astype(float) / have["previous_holders"].astype(float)
+    jumps = have[(ratio > HOLDERS_JUMP) | (ratio < 1 / HOLDERS_JUMP)]
+    return jumps.assign(ratio=ratio[jumps.index].round(3))[[
+        "symbol", "report_period", "report_type", "previous_report_period", "previous_holders", "holders", "ratio",
+        "announcement_id", "snippet", "previous_announcement_id", "previous_snippet"]]
+
+
+def listed_at_period_end(table: pd.DataFrame, master: pd.DataFrame) -> pd.Series:
+    """Whether the company was listed on the last day of the report period."""
+    by = master.set_index("symbol")
+    start = pd.to_datetime(table["symbol"].map(by["listing_date"]))
+    end = pd.to_datetime(table["symbol"].map(by["delisting_date"]))
+    return ~(table["report_period"] < start) & ~(table["report_period"] >= end)
+
+
+def holder_gates(table: pd.DataFrame, first: pd.DataFrame, master: pd.DataFrame) -> dict:
+    """The gates that need neither a second source nor a reader, by year and report type."""
+    key = ["symbol", "report_period"]
+    missing = first[key].merge(table[key], on=key, how="left", indicator=True)["_merge"].ne("both")
+    listed = listed_at_period_end(table, master)
+    cells = {}
+    for cell, rows in by_cell(table[listed]):
+        cells[cell] = {"rows": len(rows), "with_a_number": round(float(rows["holders"].notna().mean()), 5),
+                       "with_a_later_number": int(rows["holders_later"].notna().sum()),
+                       "with_an_a_share_number": int(rows["holders_a"].notna().sum()),
+                       "quality": rows["quality"].value_counts().to_dict()}
+    failed = {c: v["with_a_number"] for c, v in cells.items() if v["with_a_number"] < HOLDERS_MIN_NUMBER}
+    jumps = holder_jumps(table)
+    return {
+        "G1_every_first_report_has_a_row": {
+            "first_reports": len(first), "rows": len(table), "without_a_row": int(missing.sum()),
+            "rows_twice": int(table.duplicated(key).sum()),
+            "status": "PASS" if not missing.any() and len(first) == len(table)
+            and not table.duplicated(key).any() else "FAIL"},
+        "G2_number_among_listed_companies_by_year_and_type": {
+            "threshold": HOLDERS_MIN_NUMBER, "rows_listed": int(listed.sum()), "rows_not_listed": int((~listed).sum()),
+            "cells": len(cells), "failed_cells": failed,
+            "with_a_number_overall": round(float(table.loc[listed, "holders"].notna().mean()), 5),
+            "status": "FAIL" if failed else "PASS", "by_cell": cells},
+        "G3_equal_to_the_second_source": {"threshold": HOLDERS_MIN_EQUAL, "threshold_by_cell": HOLDERS_MIN_EQUAL_CELL,
+                                          "status": "NOT_RUN",
+                                          "written_by": "holders-second-source, to second_source.json"},
+        "G4_jumps_against_the_previous_report": {
+            "factor": HOLDERS_JUMP, "count": len(jumps),
+            "rows": json.loads(jumps.to_json(orient="records", date_format="iso", force_ascii=False))},
+        "G5_blind_reading": {"rows": HOLDERS_SHEET_ROWS, "max_misreadings": HOLDERS_MAX_MISREAD, "status": "NOT_RUN",
+                             "written_by": "the readers of holders_<tag>_for_readers, not by this program"}}
+
+
+def record_gates(manifest: Path, gates: dict, **extra) -> None:
+    """A manifest says passed only if every gate was run and passed; gates run later are merged into it."""
+    body = json.loads(manifest.read_text(encoding="utf-8"))
+    status = body["extra"].get("gates", {}) | {name: gate.get("status", "reported") for name, gate in gates.items()}
+    body["extra"] |= {"gates": status, **extra}
+    body["warnings"] = [w for w in body["warnings"] if not re.match(r"G\d_\w+ is ", w)] + [
+        f"{name} is {s}" for name, s in status.items() if s in ("NOT_RUN", "FAIL")]
+    if "FAIL" in status.values():
+        body["quality_status"] = "failed"
+    elif body["quality_status"] != "failed":
+        body["quality_status"] = "warning" if body["warnings"] else "passed"
+    unfinished = manifest.with_name(f".{manifest.name}.unfinished")
+    unfinished.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(unfinished, manifest)
+
+
+def unfinished_folder(out: Path, hint: str) -> Path:
+    """Where ``out`` is written before it takes its name; neither may exist already."""
+    unfinished = out.with_name(f"{out.name}.partial")
+    for path in (out, unfinished):
+        if path.exists():
+            raise SystemExit(f"refusing to write into {path}; {hint}")
+    return unfinished
+
+
+def cmd_holders(args) -> int:
+    """``<root>/holders_<tag>/holders.parquet``: reads only the stored texts and the two report tables."""
+    out, code = args.root / f"holders_{args.tag}", code_state()
+    partial_folder = unfinished_folder(out, "use a new --tag")
+    table, first = holder_table(args)
+    gates = holder_gates(table, first, load_master())
+    inputs = holder_inputs(args)
+    pages_store = args.root / "_raw" / HOLDERS_PAGES
+    save(table, partial_folder / "holders.parquet", vendor="cninfo",
+         pit_violations=int((table["available_at"] <= table["ann_date"]).sum()),
+         raw=(*(args.root / folder / "first_reported_values.parquet" for folder in (args.version, ADDENDUM)),
+              *([pages_store] if pages_store.exists() else [])),
+         extra={**code, "built_by": BUILDER, "inputs": inputs, "quality": table["quality"].value_counts().to_dict(),
+                "reader_sha256": hash_file(Path(holder_counts.__file__))})
+    manifest = partial_folder / "holders.manifest.json"
+    record_gates(manifest, gates)
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(str(partial_folder), str(out)), encoding="utf-8")
+    (partial_folder / "checks.json").write_text(json.dumps(
+        {"table_sha256": hash_file(partial_folder / "holders.parquet"), "gates": gates}, ensure_ascii=False, indent=1),
+        encoding="utf-8")
+    partial_folder.rename(out)
+    print(f"wrote {out}")
+    for name, gate in gates.items():
+        print(name, json.dumps({k: v for k, v in gate.items() if k not in ("by_cell", "rows")}, ensure_ascii=False))
+    return 4 if any(gate.get("status") == "FAIL" for gate in gates.values()) else 0
+
+
+def fetch_holder_counts(raw: Path, ends: pd.DatetimeIndex) -> None:
+    """One file per period end not yet stored; one request a second; the first refusal ends the run."""
+    HOST_MIN_INTERVAL["datacenter-web.eastmoney.com"] = 1.0
+    client = HttpClient(timeout=30, max_attempts=1, follow_redirects=False, max_bytes=MAX_PAGE_BYTES)
+    columns = ("SECURITY_CODE", "SECURITY_NAME_ABBR", "END_DATE", "HOLDER_NUM", "HOLD_NOTICE_DATE")
+    raw.mkdir(parents=True, exist_ok=True)
+    for end in ends:
+        path, where = raw / f"{end.date()}.json.gz", f"(END_DATE='{end.date()}')"
+        if path.exists():
+            continue
+        try:
+            rows = fetch_rows(client, HOLDERS_REPORT, columns, where, ("SECURITY_CODE", "END_DATE"), empty_ok=True)
+        except DatacenterError as exc:
+            raise SystemExit(f"stopped at the first refusal or incomplete answer, will not retry: {exc}") from exc
+        unfinished = path.with_name(f".{path.name}.unfinished")
+        unfinished.write_bytes(gzip.compress(json.dumps(
+            {"report": HOLDERS_REPORT, "endpoint": DATACENTER, "where": where, "retrieved_at": utc_now(),
+             "complete": True, "rows": rows}, ensure_ascii=False).encode()))
+        os.replace(unfinished, path)
+        print(f"{utc_now()} {end.date()} rows={len(rows)}", flush=True)
+
+
+def holder_vendor(raw: Path, ends: pd.DatetimeIndex, master: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """(the vendor's count per symbol and period end, what was read)."""
+    if lacking := [str(end.date()) for end in ends if not (raw / f"{end.date()}.json.gz").exists()]:
+        raise SystemExit(f"{len(lacking)} period ends not downloaded, e.g. {lacking[:3]}; pass --allow-network")
+    frame = pd.DataFrame([row for end in ends for row in read_gz(raw / f"{end.date()}.json.gz")["rows"]])
+    frame["symbol"] = frame["SECURITY_CODE"].map(master.drop_duplicates("code").set_index("code")["symbol"])
+    frame["report_period"] = pd.to_datetime(frame["END_DATE"])
+    seen = {"rows": len(frame), "codes": int(frame["SECURITY_CODE"].nunique()),
+            "codes_not_in_the_master": int(frame.loc[frame["symbol"].isna(), "SECURITY_CODE"].nunique()),
+            "rows_without_a_count": int(frame["HOLDER_NUM"].isna().sum()),
+            "files_sha256": {str(end.date()): hash_file(raw / f"{end.date()}.json.gz") for end in ends}}
+    return frame.dropna(subset=["symbol", "HOLDER_NUM"]), seen
+
+
+def compare_holders(table: pd.DataFrame, vendor: pd.DataFrame, delisted: set) -> tuple[dict, pd.DataFrame]:
+    """(gate 3 and what the vendor lacks, every row where the two differ)."""
+    key = ["symbol", "report_period"]
+    both = table.merge(vendor[[*key, "HOLDER_NUM", "HOLD_NOTICE_DATE"]].drop_duplicates(key), on=key, how="left")
+    compared = both[both["holders"].notna() & both["HOLDER_NUM"].notna()].copy()
+    ours, theirs = compared["holders"].astype(float), compared["HOLDER_NUM"].astype(float)
+    # the vendor often counts the A shares only: like is compared with like
+    equal = ours.eq(theirs) | compared["holders_a"].astype(float).eq(theirs)
+    cells = {cell: {"compared": len(rows), "equal": round(float(rows["equal"].mean()), 5)}
+             for cell, rows in by_cell(compared.assign(equal=equal))}
+    differ = compared[~equal].copy()
+    far = (differ["holders"].astype(float) / differ["HOLDER_NUM"].astype(float) - 1).abs()
+    differ["difference"] = np.select(
+        [differ["HOLDER_NUM"].eq(differ["holders_later"].astype(float)),
+         np.array([h in values for h, values in zip(differ["HOLDER_NUM"], differ["other_values"])], dtype=bool),
+         differ["quality"].eq("read_sum"), far <= 0.001, far <= 0.05],
+        ["vendor_has_the_later_number", "vendor_has_another_printed_value", "our_sum_of_classes",
+         "within_0.1_percent", "within_5_percent"], "further_apart")
+    companies = table.drop_duplicates("symbol")["symbol"]
+    present = set(vendor["symbol"])
+    lacking = {name: {"companies": int(len(group)), "without_any_vendor_row": int((~group.isin(present)).sum()),
+                      "share": round(float((~group.isin(present)).mean()), 5) if len(group) else None}
+               for name, group in (("delisted", companies[companies.isin(delisted)]),
+                                   ("listed", companies[~companies.isin(delisted)]))}
+    absent = both["holders"].notna() & both["HOLDER_NUM"].isna()
+    gate = {"threshold": HOLDERS_MIN_EQUAL, "threshold_by_cell": HOLDERS_MIN_EQUAL_CELL, "compared": len(compared),
+            "equal": int(equal.sum()), "equal_to_the_a_share_number_only": int((equal & ~ours.eq(theirs)).sum()),
+            "share_equal": round(float(equal.mean()), 5) if len(compared) else None,
+            "failed_cells": {c: v["equal"] for c, v in cells.items() if v["equal"] < HOLDERS_MIN_EQUAL_CELL},
+            "by_cell": cells, "differences_by_kind": differ["difference"].value_counts().to_dict()}
+    covered = len(compared) / max(int(table["holders"].notna().sum()), 1)
+    gate |= {"share_compared": round(covered, 5), "min_share_compared": HOLDERS_MIN_COMPARED}
+    gate["status"] = "NOT_RUN" if not len(compared) else "FAIL" if (
+        gate["failed_cells"] or equal.mean() < HOLDERS_MIN_EQUAL or covered < HOLDERS_MIN_COMPARED) else "PASS"
+    return {"G3_equal_to_the_second_source": gate, "companies_the_vendor_lacks": lacking,
+            "our_values_without_a_vendor_value": {
+                "delisted": int((absent & both["symbol"].isin(delisted)).sum()),
+                "listed": int((absent & ~both["symbol"].isin(delisted)).sum())},
+            "vendor_values_where_ours_is_empty": int((both["holders"].isna() & both["HOLDER_NUM"].notna()).sum())}, differ
+
+
+def cmd_holders_second_source(args) -> int:
+    """The table against Eastmoney, which is compared with and never copied into it."""
+    out = args.root / f"holders_{args.tag}"
+    result, differences = out / "second_source.json", out / "second_source_differences.csv"
+    if result.exists():
+        raise SystemExit(f"refusing to overwrite {result}")
+    table, table_sha = pd.read_parquet(out / "holders.parquet"), hash_file(out / "holders.parquet")
+    checks = json.loads((out / "checks.json").read_text(encoding="utf-8"))
+    if checks["table_sha256"] != table_sha:
+        raise SystemExit(f"{out / 'checks.json'} belongs to another table")
+    ends = pd.date_range(table["report_period"].min(), table["report_period"].max(), freq="QE")
+    raw = args.root / "_raw" / HOLDERS_RAW
+    if args.allow_network:
+        fetch_holder_counts(raw, ends)
+    master = load_master()
+    vendor, seen = holder_vendor(raw, ends, master)
+    found, differ = compare_holders(table, vendor, set(master.loc[master["delisting_date"].notna(), "symbol"]))
+    outliers = out / "misprints_known_only_afterwards.csv"
+    for path, frame in ((differences, differ), (outliers, one_report_outliers(table, vendor))):
+        frame.to_csv(path.with_name(f".{path.name}.unfinished"), index=False, encoding="utf-8-sig")
+        os.replace(path.with_name(f".{path.name}.unfinished"), path)
+    verdict = json.dumps({"table_sha256": table_sha, "vendor": seen, **found,
+                          "differences_sha256": hash_file(differences),
+                          "misprints_known_only_afterwards_sha256": hash_file(outliers)}, ensure_ascii=False, indent=1)
+    # the manifest and the checks first: second_source.json, written last, says that the run is complete
+    name = "G3_equal_to_the_second_source"
+    record_gates(out / "holders.manifest.json", {name: found[name]},
+                 gate_3={"table_sha256": table_sha, "second_source_sha256": hashlib.sha256(verdict.encode()).hexdigest()})
+    checks["gates"][name] = found[name]
+    for path, content in ((out / "checks.json", json.dumps(checks, ensure_ascii=False, indent=1)), (result, verdict)):
+        unfinished = path.with_name(f".{path.name}.unfinished")
+        unfinished.write_text(content, encoding="utf-8")
+        os.replace(unfinished, path)
+    gate = found["G3_equal_to_the_second_source"]
+    print(json.dumps({**{k: v for k, v in gate.items() if k != "by_cell"},
+                      **{k: v for k, v in found.items() if k != "G3_equal_to_the_second_source"}}, ensure_ascii=False))
+    return 0 if gate["status"] == "PASS" else 4
+
+
+def holder_excerpt(text: str, code: str) -> str:
+    """At most HOLDER_EXCERPT characters around the words, the company's stock code masked.
+
+    Places that look like the table of the period end are taken first; they are then
+    shown in the order of the document. What the program took plays no part.
+    """
+    places = []
+    for place in HOLDER_PLACE.finditer(text):
+        near = text[max(0, place.start() - 40):place.end() + 80]
+        score = bool(re.search(r"报\s*告\s*期\s*末|截\s*[至止]", near)) * 2 + bool(re.search(r"\d{1,3},\d{3}|\d\s*户", near))
+        places.append((-score, place.start(), place.end()))
+    budget = HOLDER_EXCERPT
+    while True:
+        excerpt = _excerpt(text, sorted(places), budget, code)
+        if len(excerpt) <= HOLDER_EXCERPT:      # separators and page marks count too
+            return excerpt
+        budget -= len(excerpt) - HOLDER_EXCERPT
+
+
+def _excerpt(text: str, places: list, budget: int, code: str) -> str:
+    spans: list[list[int]] = []
+    used = 0
+    for _, begin, stop in places:
+        start, end = max(0, begin - HOLDER_WINDOW[0]), min(len(text), stop + HOLDER_WINDOW[1])
+        for a, b in spans:                      # only what is not shown yet
+            if a <= start <= b:
+                start = b
+            if a <= end <= b:
+                end = a
+        end = min(end, start + budget - used)
+        if end - start < 40:
+            continue
+        spans.append([start, end])
+        used += end - start
+    shown: list[list[int]] = []
+    for start, end in sorted(spans):
+        if shown and start <= shown[-1][1]:
+            shown[-1][1] = max(shown[-1][1], end)
+        else:
+            shown.append([start, end])
+    excerpt = "\n[...]\n".join(text[a:b] for a, b in shown).replace("\f", "\n[new page]\n")
+    return re.sub(rf"(?<!\d){code}(?!\d)", "XXXXXX", excerpt) or "(the words do not occur)"
+
+
+def holder_sample(table: pd.DataFrame) -> pd.DataFrame:
+    """HOLDERS_SHEET_ROWS rows with a number: the unusual cases, then every year and report type alike."""
+    draw = random.Random(HOLDERS_SEED)
+    have = table[table["holders"].notna()]
+    jumps = set(holder_jumps(table)["announcement_id"])
+    pools = {"read_sum": have["quality"].eq("read_sum"),
+             "split_or_layout": have["split_label"] | have["read_from"].ne("stored"),
+             "long_jump": have["announcement_id"].isin(jumps), "later_date": have["holders_later"].notna()}
+    taken: dict[int, str] = {}
+    for name, wanted in HOLDERS_UNUSUAL.items():
+        left = [i for i in have.index[pools[name]] if i not in taken]
+        taken |= dict.fromkeys(draw.sample(left, min(wanted, len(left))), name)
+    ordinary = ~(pools["read_sum"] | pools["split_or_layout"] | pools["long_jump"])
+    cells = {cell: [i for i in rows.index if i not in taken] for cell, rows in by_cell(have[ordinary])}
+    rest = min(HOLDERS_SHEET_ROWS - len(taken), sum(map(len, cells.values())))
+    share = {cell: min(rest // len(cells), len(rows)) for cell, rows in cells.items()}
+    order = draw.sample(sorted(cells), len(cells))
+    while sum(share.values()) < rest:
+        for cell in order:
+            if sum(share.values()) < rest and share[cell] < len(cells[cell]):
+                share[cell] += 1
+    for cell in sorted(cells):
+        taken |= dict.fromkeys(draw.sample(cells[cell], share[cell]), "by_year_and_type")
+    picked = draw.sample(sorted(taken), len(taken))
+    return table.loc[picked].assign(draw=[taken[i] for i in picked],
+                                    row_id=[f"R{n:03d}" for n in range(1, len(picked) + 1)])
+
+
+def holder_read_texts(root: Path, rows: pd.DataFrame) -> dict[str, str]:
+    """For each row the text its number was read from."""
+    texts, again = {}, root / "_raw" / HOLDERS_PAGES
+    for aid, source in zip(rows["announcement_id"], rows["read_from"]):
+        if source != "stored":
+            db = sqlite3.connect(read_only(again), uri=True)
+            pages = holder_pages.stored_pages(db, aid)
+            texts[aid] = "\n\f".join(layout if source == "fetched_layout" else text for text, layout in pages)
+            db.close()
+    for store in text_stores(root):
+        db = sqlite3.connect(read_only(store), uri=True)
+        for aid in rows["announcement_id"]:
+            if aid not in texts and (found := db.execute("SELECT text_z FROM filings WHERE announcement_id = ?",
+                                                         (aid,)).fetchone()):
+                texts[aid] = zlib.decompress(found[0]).decode("utf-8", "replace") if found[0] else ""
+        db.close()
+    return texts
+
+
+def cmd_holders_pages(args) -> None:
+    """Fetch again the reports of ``holders_<tag>`` whose number lies past the stored pages or beside its words."""
+    if not args.allow_network:
+        raise SystemExit("holders-pages downloads from cninfo: give --allow-network")
+    (args.root / "_raw").mkdir(parents=True, exist_ok=True)
+    with (args.root / "_raw" / "holder_pages.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:                      # two runs would double the pace
+            raise SystemExit(f"another holders-pages run holds {lock.name}") from exc
+        _fetch_holder_pages(args)
+
+
+def _fetch_holder_pages(args) -> None:
+    marker = args.root / "_raw" / "HOST_REFUSED.json"
+    if known := refusal(marker):
+        raise SystemExit(f"the host refused us at {known['at']} ({known['reason']}); {marker} must be "
+                         "removed by hand after that has been looked at")
+    table = pd.read_parquet(args.root / f"holders_{args.tag}" / "holders.parquet")
+    wanted = table[table["quality"].isin(HOLDERS_REFETCH)]
+    stored = {}
+    for store in text_stores(args.root):
+        if store.exists():
+            db = sqlite3.connect(read_only(store), uri=True)
+            stored.update({r[0]: (r[1], r[2]) for r in db.execute("SELECT announcement_id, url, sha256 FROM filings")})
+            db.close()
+    jobs = [(aid, *stored[aid]) for aid in wanted["announcement_id"]]
+
+    def paused() -> str | None:
+        if known := refusal(marker):
+            raise HostRefused(f"another job was refused: {known['reason']}")
+        return paused_reason(datetime.now(JST), stop_at=args.stop_at)
+
+    session = requests.Session()           # one connection
+    session.headers["User-Agent"] = "Mozilla/5.0 (X11; Linux x86_64) research-crawler"
+    try:
+        counts = holder_pages.fetch_pages(jobs, args.root / "_raw" / HOLDERS_PAGES, partial(holder_pages.download, session),
+                                          workers=min(args.workers, HOLDER_WORKERS - 1), paused=paused,
+                                          log=lambda line: print(line, flush=True))
+    except HostRefused as exc:
+        if not refusal(marker):          # another job's record stays as it is
+            record_refusal(marker, f"holders-pages: {exc}")
+        print(f"HOST_REFUSED {exc}; stopped, will not retry", flush=True)
+        raise SystemExit(5) from exc
+    print(f"{utc_now()} holder pages done {counts}")
+
+
+def cmd_holders_sheet(args) -> None:
+    """``<root>/holders_<tag>_for_readers/sheet_<n>.csv`` for blind readers; the program's answers go elsewhere."""
+    folder, key = args.root / f"holders_{args.tag}_for_readers", args.root / f"holders_{args.tag}_reader_key"
+    partial_folder, partial_key = (unfinished_folder(path, "move it aside") for path in (folder, key))
+    manifest = json.loads((args.root / f"holders_{args.tag}" / "holders.manifest.json").read_text(encoding="utf-8"))
+    if manifest["extra"]["gates"]["G3_equal_to_the_second_source"] == "FAIL":
+        raise SystemExit("gate 3 has failed for this table: no sheet for readers")
+    table = pd.read_parquet(args.root / f"holders_{args.tag}" / "holders.parquet")
+    sample = holder_sample(table)
+    texts = holder_read_texts(args.root, sample)
+    sheet = pd.DataFrame({"row_id": sample["row_id"], "report_type": sample["report_type"],
+                          "report_period": sample["report_period"].dt.date,
+                          "excerpt": [holder_excerpt(texts[a], s[:6]) for a, s in
+                                      zip(sample["announcement_id"], sample["symbol"])],
+                          "holders_at_period_end": "", "of_which_a_shares": "", "holders_at_a_later_date": "",
+                          "which_later_date": "", "note": ""})
+    printed = [any(f in re.sub(r"\s+", "", e) for f in (f"{h:,}", str(h))) or q == "read_sum"
+               for e, h, q in zip(sheet["excerpt"], sample["holders"], sample["quality"])]
+    partial_folder.mkdir(parents=True)
+    partial_key.mkdir(parents=True)
+    files = {}
+    for n, start in enumerate(range(0, len(sheet), HOLDERS_PER_FILE), 1):
+        path = partial_folder / f"sheet_{n}.csv"
+        sheet.iloc[start:start + HOLDERS_PER_FILE].to_csv(path, index=False, encoding="utf-8-sig")
+        files[path.name] = hash_file(path)
+    (partial_folder / "README.txt").write_text(HOLDER_INSTRUCTIONS, encoding="utf-8")
+    sample.drop(columns="other_values").assign(
+        other_values=sample["other_values"].map(lambda v: " ".join(str(int(x)) for x in v)),
+        number_is_in_the_excerpt=printed).to_csv(partial_key / "key.csv", index=False, encoding="utf-8-sig")
+    facts = {"seed": HOLDERS_SEED, "rows": len(sample), "draw": sample["draw"].value_counts().to_dict(),
+             "rows_whose_excerpt_lacks_the_number": int(len(printed) - sum(printed)), "sheet_sha256": files,
+             "key_sha256": hash_file(partial_key / "key.csv"),
+             "table_sha256": hash_file(args.root / f"holders_{args.tag}" / "holders.parquet")}
+    (partial_key / "key.json").write_text(json.dumps(facts, ensure_ascii=False, indent=1), encoding="utf-8")
+    partial_key.rename(key)
+    partial_folder.rename(folder)                   # the readers' folder appears last, and complete
+    print(json.dumps({"folder": str(folder), **facts}, ensure_ascii=False))
+
+
+HOLDER_INSTRUCTIONS = """Each row of sheet_*.csv is one periodic report of a Chinese listed company: its type, its period
+end, and pieces of its text around the words for the number of shareholders (the stock code is masked).
+Fill, from the excerpt alone:
+  holders_at_period_end    the number of shareholders at the period end: all ordinary shares together
+                           (if only counts by class are printed, their sum)
+  of_which_a_shares        the holders of A shares, only if the excerpt prints them by class
+  holders_at_a_later_date  the number the report also gives for a later date, else empty
+  which_later_date         that date in the report's own words
+  note                     "unclear" or "not in the excerpt" with a word on why, where you cannot say
+Do not guess and do not repair a number: write what is printed. Never count preferred shares or
+shares with special voting rights.
+"""
+
+
 COMMANDS = {"build": cmd_build, "index": cmd_index, "vendor": cmd_vendor, "fetch-filings": cmd_fetch_filings,
             "original": cmd_original, "pit": cmd_pit, "fetch-notices": cmd_fetch_notices,
             "events": cmd_events, "notice-values": cmd_notice_values, "notice-sample": cmd_notice_sample, "features": cmd_features,
-            "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read}
+            "truncation": cmd_truncation, "addendum": cmd_addendum, "rests": cmd_rests, "daily": cmd_daily, "daily-read": cmd_daily_read,
+            "holders": cmd_holders, "holders-second-source": cmd_holders_second_source,
+            "holders-pages": cmd_holders_pages, "holders-sheet": cmd_holders_sheet}
 
 
 def main() -> int:
@@ -1070,17 +1799,23 @@ def main() -> int:
     parser.add_argument("--needed-until", default="2025-06-30",
                         help="fetch-filings, build: last SH/SZ report period the registered test needs")
     parser.add_argument("--allow-partial", action="store_true", help="build, notice-values: rehearse on what is stored; no other command heeds it")
-    parser.add_argument("--tag", default="v1")
+    parser.add_argument("--tag", help="names the output; the holders commands require it (default elsewhere: v1)")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", help=f"truncation: default {TRUNCATION_CUTS}; notice-values: default {NOTICE_CUTS}")
     parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
                         help="fetch-notices, notice-values: previews and flash results of all names in this time")
+    parser.add_argument("--without-pages", action="store_true",
+                        help="holders: build although no pages have been fetched again yet")
+    parser.add_argument("--allow-network", action="store_true", help="holders-second-source, holders-pages: allow the requests")
     parser.add_argument("--answers", type=Path, nargs="*", help="daily-read: the filled sheet of each reader")
     parser.add_argument("--reader", nargs="*", help="daily-read: who read the filings, in the order of --answers")
     args = parser.parse_args()
+    if args.tag is None:
+        if args.command.startswith("holders"):
+            parser.error(f"{args.command} needs --tag")
+        args.tag = "v1"
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
-    COMMANDS[args.command](args)
-    return 0
+    return COMMANDS[args.command](args) or 0
 
 
 if __name__ == "__main__":

@@ -131,18 +131,19 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 
 ## 11. 估值程序（修订，2026-12-26，写于第一份计数的名单之前，没有计算过名单之后任何一天的收益）
 
-**估值程序：DRAFT**。两方审计通过后改为 REGISTERED；在那之前 `value` 一律拒绝。§1–§9 的规则、阈值与名单不变。
+**估值程序：DRAFT**。两方审计已通过；在主目录重跑 `reproduce` 并通过之后改为 REGISTERED，在那之前 `value` 一律拒绝。§1–§9 的规则、阈值与名单不变。
 
 | 项目 | 值 |
 |---|---|
-| `scripts/fund_forward_value.py` sha256（命令：`value`、`reproduce`、`seam`） | `2621760832e576f14dd56ba5e4ebcdfec3e5374478150a894f0fe2f7dfb264e9` |
+| `scripts/fund_forward_value.py` sha256（命令：`value`、`reproduce`、`seam`） | `158060d063302bcf59bb2ded72ce7938eeb569e43a797f8a5b51f98e98e02616` |
 | `scripts/fund_value_book.py` sha256（一本书一个进程，只调用规范评估器） | `83a9d44de10c97a0975b856aa1df92568f582d97ef7077f7f0334a4dbc4477f1` |
-| `src/quantagent/research/fund_value.py` sha256（离市股票、缺口、区间、查看） | `5d1ace7f64e64d55049d8aa5e4f0577ffc7e47eff6ed534ad3b49e99a47650e8` |
-| 用已知数字证明 | PASS：FUND_C33 登记的名单与认证面板 r29（至 2025-08-28）经同一程序，两本书各 2,327 个交易日的净值与登记的文件逐日完全相等（相差 0 天），主终点 4.520321571931617 pp（登记 4.5203）；提交 `55e44185`（另三次在更早的提交上，同样通过），账本 `runtime/archives/audits/cycle33/fund_value/proofs.jsonl`，record_hash `3d8ee9aed5aafa3e98becd683b2ddfb2caec9ea29383193982c7aae31c3d7e8d` |
+| `src/quantagent/research/fund_value.py` sha256（离市股票、缺口、区间、查看） | `e3d2f88887b3cdff1652059aa4c766fe447056a568e77e7399bbfc43e8b81cc5` |
+| 用已知数字证明 | PASS：FUND_C33 登记的名单与认证面板 r29（至 2025-08-28）经同一程序，两本书各 2,327 个交易日的净值与登记的文件逐日完全相等（相差 0 天），主终点 4.520321571931617 pp（登记 4.5203）；提交 `255e830c`（另四次在更早的提交上，同样通过），账本 `runtime/archives/audits/cycle33/fund_value/proofs.jsonl`，record_hash `5f64459086279cd5a61f2bf51a12520562a819cd94f3702994759b87d42036f4` |
 | 接缝 | 续接执行面板 2026-12-22 v3 与认证面板 r33 共有的一天（2026-07-24）：4,855 只，开高低收、停牌、涨跌停、分红现金、送转、核销 0 处不同 |
 | 离市规则在真实股票上 | 认证面板 r33 中 2016 至 2025-08 被吸收合并或现金退出的 17 只 A 股，逐只处理，没有一只被拒，处理后的面板通过评估器的校验；只看价格，不算收益。同目录 `leavers_r33.txt` |
 | 账本 | `runtime/paper/fund_forward/value.jsonl`：每次计算写明时刻、代码提交、库版本、证明的 record_hash、面板、结果表、公告分红表（现在的与面板所用的）、交易日历、所有者答复的提交、每份名单及其推送记录、结果的 sha256；文件先落盘，再写账本，再放到位，最后才显示。中途结束的运行，下次启动时列名并清除 |
-| 统计审计 / 代码审计 | 2026-12-26 对 `c7979e92`：都是 APPROVE WITH CONDITIONS；条件已照改，改动部分待两方复查 |
+| 统计审计 | math-stat-auditor，2026-12-26：对 `c7979e92` APPROVE WITH CONDITIONS（七项，已照改）；对 `bb5f87fb` APPROVE；对 `bc41abed` APPROVE，没有未了的条件。未重跑 `reproduce`，未在真实名单上运行 `value`，未核对退市公告原文 |
+| 代码审计 | code-security-auditor，2026-12-26：对 `c7979e92` APPROVE WITH CONDITIONS（已照改）；对 `bb5f87fb` APPROVE；对 `bc41abed` APPROVE（只看 `bb5f87fb` 之后的改动）；REGISTERED 生效前须在主文件夹重跑 `reproduce` 并通过 |
 
 **什么时候算。** 所有者的答复按 `configs/register.json` 已提交的版本读：`forward-book-view` 的答案恰为“同意”、有日期且不在将来，则任何已结束的月份都可以算；否则只有第 36、60 个月。没有参数能绕过。
 还须：代码已提交、本节写有三个文件的 sha256、评估器各文件与库版本同最近一次通过的证明。月末的价值要等下一个交易日收盘并进入面板后才能算。每月只算到该月最后一个交易日。
@@ -162,7 +163,7 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 **四处读法，统计方 2026-12-26 已定**（各是 `fund_value.py` 中的一行）：
 1. `BEFORE_THE_FIRST_LIST`：第二个结果中，第一份有外部时间的名单之前，两本书都是现金，`d_m` 记 0 并计入月数。
 2. `LOSS_BOUND_ENDS_THE_BOOK = True`：随时有效区间上限 < 0（两个结果中较差的一个）时账本即告结束，裁决记关闭。
-3. `A_LOOK_IS_JUDGED_ONCE = True`：查看只裁决一次；之后的面板更正改月份，不改裁决，按更正后的数重算的估计、L、U 与裁决并列显示（`look_recomputed`）。流程不合格时一律记无法判定，先于任何查看。
+3. `A_LOOK_IS_JUDGED_ONCE = True`：查看只裁决一次；之后的面板更正改月份，不改裁决，按更正后的数重算的估计、L、U 与裁决并列显示（`look_recomputed`）。流程不合格时一律记无法判定，先于任何查看。若只有第二个结果（没有外部时间的当作缺月）流程不合格，而主结果已判关闭，则按较差者记关闭；主结果流程不合格时一律记无法判定。
 4. `ROUNDING = 0.02`：上面除权参考价的容差。
 
 **它不说明什么。** 证明只说明同样的名单与价格得出同样的净值；不说明前向面板的价格与分红正确，也不说明策略有收益。每次结果的信任标记仍为 `contaminated_holdout_forensics`（评估器对封存窗的固定标记）。证明核对 83 个仓库文件（评估器进程载入的与本程序所用的；其中有数据包的联网模块，改动较多）；任何一个或库版本改动之后，须在有 30 GB 可用内存时重跑 `reproduce`（约 8 分钟，实测 15 GB）。

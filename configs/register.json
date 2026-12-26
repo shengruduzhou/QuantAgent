@@ -322,6 +322,15 @@
       "source": "docs/research/preregistrations/ALPHA_C34_preregistration.md"
     },
     {
+      "id": "ALPHA_C35",
+      "kind": "edge",
+      "question": "因子研究：信号出来的第二天上午就成交，而不是等到收盘，能不能多赚？",
+      "status": "preparing",
+      "result": "时段（10:00 到 11:00）、数据的合格标准，以及每种结论之后跑不跑，都在因子研究第一轮出结果之前写定。时段只按成交量和买卖价差选。还没有算过任何收益。",
+      "registration": null,
+      "source": "docs/research/preregistrations/ALPHA_C35_preregistration.md"
+    },
+    {
       "id": "FUND_F33",
       "kind": "edge",
       "question": "通过了回测的财报组合，从现在起每月按时选股，在没有人见过的日子里还能不能跑赢？",

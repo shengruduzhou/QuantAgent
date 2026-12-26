@@ -1,6 +1,7 @@
 """Forward extension of the U0 raw panel: universe, quota window, resume safety."""
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import importlib.util
 import json
@@ -1142,6 +1143,19 @@ def test_versions_go_on_after_a_deleted_one_and_a_lost_race_leaves_nothing(evide
     assert not list(folder.glob(".execution*")) and (folder / "execution_v4/file").read_text() == "theirs"
 
 
+def uses_the_valuation(text: str) -> bool:
+    """Does code name one of its two programs, in an import of any form or in a string that is no docstring?"""
+    tree = ast.parse(text)
+    docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    said = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+            said.append(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            said += [getattr(node, "module", None) or "", *(alias.name for alias in node.names)]
+    return any(re.search(r"\bfund_(forward_value|value_book)\b", one) for one in said)
+
+
 def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
     import baseline_protocol
     from quantagent.backtest.quarantine import QuarantineViolation, check_window
@@ -1161,4 +1175,8 @@ def test_no_study_may_open_the_forward_execution_panel(evidence, monkeypatch):
     assert {name for name, text in code.items() if "load_forward_panel" in text} == {module, value}
     assert {name for name, text in code.items() if "forward_execution" in text} == {module, value, "scripts/u0_extend_panel.py"}
     # Its functions compute a value without asking for the owner's yes, which only its command does: nobody may import them.
-    assert not [name for name, text in code.items() if name != value and re.search(r"import\s.*\bfund_(forward_value|value_book)\b|from\s+\S*\bfund_(forward_value|value_book)\s", text)]
+    assert [name for name, text in code.items() if "fund_" in text and uses_the_valuation(text)] == [value]       # its own child
+    for text in ("from scripts import (\n    a,\n    fund_forward_value as v,\n)", "import importlib\nimportlib.import_module('scripts.fund_forward_value')",
+                 "import scripts.fund_value_book", "from fund_value_book import one_book", "run(['python', 'scripts/fund_forward_value.py'])"):
+        assert uses_the_valuation(text), text
+    assert not uses_the_valuation('"""See scripts/fund_forward_value.py."""\nfrom quantagent.research import fund_value  # fund_forward_value')

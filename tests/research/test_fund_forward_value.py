@@ -94,7 +94,7 @@ class World:
         monkeypatch.setattr(app.delisting_outcomes, "load_delisting_outcomes", lambda: O_LOAD(root / "outcomes.json"))
         (root / "u0/pit").mkdir(parents=True)
         pd.DataFrame({"trade_date": CALENDAR, "is_open": True}).to_parquet(root / "u0/pit/trading_calendar.parquet")
-        self.bars_status = "COMPLETE"
+        self.bars_status, self.notices = "COMPLETE", app.hash_file(app.NOTICES)
         self.proof, self.clock = None, pd.Timestamp("2025-09-10 12:00", tz="Asia/Shanghai")
         real = app.simulate
 
@@ -142,7 +142,7 @@ class World:
         missing.to_parquet(folder / P.MISSING_FILE)
         differ.to_parquet(folder / P.DIFFERENCES_FILE)
         manifest = {"dataset": P.DATASET, "window": ["2024-10-01", "2025-08-29"], "without_listing_date": self.unlisted, "bars_status": self.bars_status,
-                    "not_compared": [], "files": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.iterdir()}}
+                    "not_compared": [], "distributions_from_notices": {"table_sha256": self.notices}, "files": {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.iterdir()}}
         manifest["status"] = "INCOMPLETE" if P.gaps(missing, differ, manifest) else "COMPLETE"
         (folder / P.MANIFEST_FILE).write_text(json.dumps(manifest))
         table = [*self.outcomes, outcome("worthless_rule", "600998.SH")]
@@ -419,7 +419,7 @@ def test_a_flagged_name_on_a_signal_day(world, monkeypatch):
 def test_the_first_months_are_too_early_and_show_no_distance(world, capsys):
     price(world.bars, rows(world.bars, LEAVER, "2024-11-20"), 12.0)
     said = world.value("2024-12")
-    assert said["note"] == app.NOTE and "不说明选股好坏" in said["note"]
+    assert "不说明选股好坏；与对照的距离约从 2025 年 1 月底起显示" in said["note"]
     assert said["distance"] == {"too_early": True, "months": 2} and "active_return_by_month" not in said
     text = capsys.readouterr().out + (app.value_ledger()).read_text() + json.dumps(said)
     assert "benchmark_value" not in text and "main_figure" not in text and "anytime" not in text
@@ -509,6 +509,51 @@ def test_a_planned_look_needs_no_answer_and_comes_in_order(world, monkeypatch):
     assert again["look_recomputed"]["estimate"] == pytest.approx(again["distance"]["main_figure_pp_a_year"]) != said["looks"]["3"]["estimate"]
 
 
+def test_the_month_from_which_the_distance_is_shown_follows_the_first_list():
+    calendar = pd.bdate_range("2026-12-01", "2027-12-31")
+    calendar = calendar[~calendar.isin(["2027-01-01", *pd.bdate_range("2027-02-05", "2027-02-11"), "2027-04-05", "2027-05-03"])]
+    ends = pd.Series(calendar, index=calendar.to_period("M")).groupby(level=0).max().tolist()
+    assert [V.distance_from(day(d), ends, calendar).month for d in ("2027-01-04", "2027-02-01")] == [4, 5]
+
+
+def test_a_look_that_closed_the_book_ends_it_also_when_the_run_died_after_it(world, monkeypatch):
+    monkeypatch.setattr(V, "LOOKS", {3: 2.188, 5: 1.695})
+    monkeypatch.setattr(V, "TRACKING_ERROR", 0.01)                                         # so that a book without a distance is closed
+    real = app.record
+
+    def full(ledger, kind, *rest):
+        if kind == "value":
+            raise OSError(28, "No space left on device")
+        return real(ledger, kind, *rest)
+    monkeypatch.setattr(app, "record", full)
+    with pytest.raises(OSError):
+        world.value("2025-01")
+    assert [e["verdict"] for e in app.entries(app.value_ledger(), "look")] == [V.CLOSED] and not app.entries(app.value_ledger(), "value")
+    monkeypatch.setattr(app, "record", real)
+    world.refuses("2025-02", "ended with 2025-01: CLOSED")
+    assert world.value("2025-01")["ended"] == V.CLOSED
+
+
+def test_the_books_go_even_when_the_ledger_cannot_be_read(world):
+    world.value("2024-12")
+    with app.value_ledger().open("a") as handle:
+        handle.write('{"torn')
+    left = app.book.BOOK / "value/.2025-01_x.partial"
+    (left / "main/strategy").mkdir(parents=True)
+    (left / "main/strategy/nav.parquet").write_text("figures")
+    with pytest.raises(Exception, match="(?i)ledger|torn|json"):
+        app.tidy(left)
+    assert not list(left.iterdir())
+
+
+def test_another_notice_table_than_that_of_the_panel_is_said(world, capsys):
+    world.value("2024-12")
+    assert "another file" not in capsys.readouterr().out
+    world.notices = "0" * 64
+    world.value("2024-12")
+    assert "notice_distributions.json is another file now" in capsys.readouterr().out
+
+
 def test_a_month_that_is_not_over_and_a_panel_that_ends_too_soon(world):
     world.clock = pd.Timestamp("2025-02-03 14:00", tz="Asia/Shanghai")
     world.refuses("2025-01", "is over, with the session after it, on 2025-02-03")
@@ -547,18 +592,18 @@ def test_a_result_whose_entry_was_written_gets_its_place_at_the_next_start(world
         world.value("2024-12")
     left, = app.unfinished()
     monkeypatch.setattr(app, "tidy", real)
-    assert "its entry was in the ledger" in app.tidy(left)
+    assert "the folder is in its place now" in app.tidy(left)
     folder = app.book.BOOK / app.entries(app.value_ledger(), "value")[0]["metrics"]["folder"]
     assert app.hash_file(folder / "nav.parquet") == app.entries(app.value_ledger(), "value")[0]["metrics"]["nav_sha256"] and not app.unfinished()
     left.mkdir()                               # killed between the last step and the clean-up: the result is in its place already
-    app.tidy(left)
+    assert "in its place already" in app.tidy(left)
     assert (folder / "nav.parquet").exists() and not app.unfinished()
 
 
 def test_the_entry_names_every_input(world):
     world.value("2024-12")
     begun, done = (app.entries(app.value_ledger(), kind)[0]["metrics"] for kind in ("begun", "value"))
-    assert begun["inputs"] == done["inputs"] and None not in [v for k, v in done["inputs"].items() if k != "notice_distributions_of_the_panel_sha256"]
+    assert begun["inputs"] == done["inputs"] and None not in [v for k, v in done["inputs"].items() ]
     folder = app.panel_folder(None)
     assert done["inputs"]["panel_sha256"] == app.hash_file(folder / P.PANEL_FILE)
     assert done["inputs"]["trading_calendar_sha256"] == app.hash_file(world.root / "u0/pit/trading_calendar.parquet")
@@ -734,6 +779,7 @@ def test_the_worse_of_two_results_counts():
     passed, closed = one(9.0, look={"verdict": V.PASSED}), one(1.0, look={"verdict": V.CLOSED}, ended=V.CLOSED)
     assert V.worse(passed, closed) is closed and V.worse(closed, passed) is closed
     assert V.worse(one(2.0), one(1.0))["distance"]["main_figure_pp_a_year"] == 1.0
+    assert V.worse(one(1.0, look={"verdict": V.CANNOT_TELL}), one(2.0, ended=V.CANNOT_TELL, look={"verdict": V.CANNOT_TELL})).get("ended") == V.CANNOT_TELL
     assert V.worse(passed, one(9.5, ended=V.CANNOT_TELL)).get("ended") == V.CANNOT_TELL
 
 
