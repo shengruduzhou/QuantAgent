@@ -648,6 +648,18 @@ def test_a_revised_bylaw_is_no_hit_unless_the_amounts_of_its_company_changed(mon
     assert len(pd.read_csv(kept)) == len(found) == 5
 
 
+def _eastmoney(folder, amounts: dict[tuple[str, str, str], float | None] | None = None) -> None:
+    """Eastmoney's tables of three names, whose quarters have no cost and 5 of profit on 100 of equity; ``amounts``: what is different."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for quarter in ("2024-12-31", *program.RENEWED_QUARTERS):
+        for report, columns in (program.INCOME, *program.BALANCES):
+            names = NAMES[:3] if report in (program.INCOME[0], program.BALANCES[0][0]) else ["other"]
+            rows = [{c: {"SECUCODE": s, "CURRENCY": "CNY", "NETPROFIT": 5.0, "PARENT_NETPROFIT": 5.0, "OPERATE_INCOME": 100.0,
+                         "TOTAL_PARENT_EQUITY": 100.0, "OPERATE_COST": 98.0}.get(c, quarter)
+                     for c in columns} | {c: v for (s_, q, c), v in (amounts or {}).items() if (s_, q) == (s, quarter) and c in columns} for s in names]
+            (folder / f"{report}_{quarter}.json.gz").write_bytes(gzip.compress(json.dumps({"rows": rows}).encode()))
+
+
 @pytest.fixture
 def built(tmp_path, monkeypatch) -> dict:
     """A built file up to 24 December, a panel up to the 28th, and nothing found by the queries."""
@@ -663,6 +675,10 @@ def built(tmp_path, monkeypatch) -> dict:
     monkeypatch.setattr(program, "PANEL", tmp_path / "panel.parquet")
     monkeypatch.setattr(program, "NOTICES", tmp_path / "notices.csv")
     monkeypatch.setattr(program, "coverage", lambda daily: {})
+    monkeypatch.setattr(program, "RAW", tmp_path / "raw")
+    _eastmoney(tmp_path / "raw")
+    for day in (DAY, DAY + pd.Timedelta(days=1), pd.Timestamp("2026-12-28")):
+        _eastmoney(tmp_path / f"raw/renewal/{day.date()}")
     found: list[tuple[str, str, str]] = []
     monkeypatch.setattr(program, "look", lambda day: pd.DataFrame(
         [(s, ref, None if ref == "query" else "2026-12-28", what, "query" if ref == "query" else "hit") for s, ref, what in found],
@@ -873,3 +889,62 @@ def test_a_panel_that_ends_before_the_file_is_refused(built):
     panel[panel["trade_date"] < "2026-12-24"].to_parquet(program.PANEL)
     with pytest.raises(SystemExit, match="ends before the file"):
         program.renew(built["base"], built["out"], DAY)
+
+
+INCOME_TABLE, BALANCE_TABLE = program.INCOME[0], program.BALANCES[0][0]
+
+
+def _changed(built: dict, amounts: dict) -> list[str]:
+    """Eastmoney's tables change for the first name; the references under which the look lists it."""
+    _eastmoney(program.RAW / f"renewal/{DAY.date()}", {(NAMES[0], q, c): v for (q, c), v in amounts.items()})
+    references = sorted({f"{BALANCE_TABLE if c == 'TOTAL_PARENT_EQUITY' else INCOME_TABLE}_{q}_abc" for q, c in amounts})
+    built["found"][:] = [(NAMES[0], "900", "更正公告"), *((NAMES[0], ref, "changed") for ref in references)]
+    return references
+
+
+SEPTEMBER = {("2026-09-30", "NETPROFIT"): 10.0, ("2026-09-30", "PARENT_NETPROFIT"): 10.0, ("2026-09-30", "OPERATE_COST"): 40.0,
+             ("2025-12-31", "TOTAL_PARENT_EQUITY"): 200.0, ("2026-09-30", "TOTAL_PARENT_EQUITY"): 200.0}
+OTHER_QUARTERS = [f"{NAMES[0]},900,read,2025-12-31,2026-12-28,5,5,100,98,100,200", f"{NAMES[0]},900,read,2026-06-30,2026-12-28,5,5,100,98,200,100"]
+
+
+@pytest.mark.parametrize("entry, quarters", [
+    ([READ, *OTHER_QUARTERS], []),
+    ([READ.replace(",10,10,", ",10,10.0999,"), *OTHER_QUARTERS], []),                               # 0.04995 points of roe
+    ([READ.replace(",10,10,", ",10,10.2,"), *OTHER_QUARTERS], ["2026-09-30"]),
+    ([READ.replace(",10,10,", ",10,1,"), *OTHER_QUARTERS], ["2026-09-30"]),                         # a digit lost
+    ([READ.replace(",40,", ",41,"), *OTHER_QUARTERS], ["2026-09-30"]),
+    ([READ], ["2025-12-31", "2026-06-30"]),                                                        # June opens with the changed equity
+    (OTHER_QUARTERS, ["2026-09-30"]),
+    ([], ["2025-12-31", "2026-06-30", "2026-09-30"])])
+def test_a_quarter_that_changed_at_eastmoney_is_entered_with_its_figures(built, capsys, entry, quarters):
+    references = _changed(built, SEPTEMBER)
+    _enter(built, *entry, f"{NAMES[0]},900,read,,,,,,,,", *(f"{NAMES[0]},{ref},see 900,,,,,,,," for ref in references))
+    assert program.renew(built["base"], built["out"], DAY) == (3 if quarters else 0)
+    printed = capsys.readouterr().out
+    assert [line.split(",")[1] for line in printed.splitlines() if line.startswith(NAMES[0])] == quarters
+    assert built["out"].exists() is not bool(quarters)
+
+
+def test_the_newest_entry_of_a_quarter_is_the_one_that_must_agree(built):
+    references = _changed(built, {("2026-09-30", "OPERATE_COST"): 90.0})
+    first, second = (f"{NAMES[0]},900,read,2026-09-30,2026-12-{day},5,5,100,{cost},100,100" for day, cost in ((28, 80), (29, 90)))
+    for rows, code in (([second, first], 0), ([second.replace("12-29", "12-28"), first.replace("12-28", "12-29")], 3)):
+        _enter(built, *rows, *(f"{NAMES[0]},{ref},see 900,,,,,,,," for ref in references))
+        out = built["out"].with_name(f"out {code}")
+        assert program.renew(built["base"], out, DAY) == code
+
+
+def test_figures_unlike_eastmoneys_need_the_reason_at_every_changed_table_of_the_quarter(built):
+    income, balance = f"{INCOME_TABLE}_2026-09-30_abc", f"{BALANCE_TABLE}_2026-09-30_abc"
+    assert _changed(built, {("2026-09-30", "PARENT_NETPROFIT"): 10.0, ("2026-09-30", "TOTAL_PARENT_EQUITY"): 200.0}) == [balance, income]
+    why = f"{program.NOT_AS_EASTMONEY}the notice prints other amounts"
+    for number, (of_income, of_balance, code) in enumerate((
+            (why, "see 900", 3), ("see 900", why, 3), (program.NOT_AS_EASTMONEY, why, 3), (f"not {why}", why, 3), (why, why, 0))):
+        _enter(built, f"{NAMES[0]},900,read,,,,,,,,", f"{NAMES[0]},{income},{of_income},,,,,,,,", f"{NAMES[0]},{balance},{of_balance},,,,,,,,")
+        assert program.renew(built["base"], built["out"].with_name(f"out {number}"), DAY) == code
+
+
+def test_a_later_print_of_the_same_amounts_needs_no_figures(built):
+    references = _changed(built, {("2026-09-30", "UPDATE_DATE"): "2026-12-28"})
+    _enter(built, f"{NAMES[0]},900,read,,,,,,,,", *(f"{NAMES[0]},{ref},the same amounts,,,,,,,," for ref in references))
+    assert program.renew(built["base"], built["out"], DAY) == 0
