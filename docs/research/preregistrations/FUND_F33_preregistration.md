@@ -102,6 +102,7 @@ FUND_C33 于 2026-12-26 PASS（+4.52 pp/年，90% [2.21, 6.85]），登记的后
 |---|---|
 | 规则文件 `src/quantagent/research/fund_c33.py` sha256 | 待填 |
 | `src/quantagent/research/fund_forward.py` sha256 | 待填 |
+| `scripts/fund_forward.py` sha256 | 待填 |
 | 同一性证明 | 待填 |
 | 账本 | `runtime/paper/fund_forward/ledger.jsonl` |
 | 统计审计 / 代码审计 | 待填 |

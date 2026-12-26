@@ -179,6 +179,21 @@ AI_quant_venv/bin/python3 scripts/u0_quality_features.py renew --base <旧文件
 - 写到 `<新文件夹>.partial`，清单最后写，全部写好才改名；中断留下的 `.partial` 查明后自行移开。旧文件夹不改。
 - 新文件用于 S4：改 `scripts/s4_batch_replay.py` 的 `QUALITY` 并提交，再出证书。
 
+**FUND_F33 的月末名单（人工运行；登记之前只能做练习名单）。** 规则：`docs/research/preregistrations/FUND_F33_preregistration.md`。时间均为日本时间，用时为 2026-12-26 实测。
+
+```bash
+AI_quant_venv/bin/python3 scripts/u0_eod_snapshot.py capture --allow-network                    # 每个交易日 17:20 → 次日 01:00，约 15 秒，联网
+AI_quant_venv/bin/python3 scripts/fund_forward.py inputs --signal 2026-12-31 --allow-network    # 月末当晚，约 13 分钟（股本 12 分钟），联网
+AI_quant_venv/bin/python3 scripts/fund_forward.py list --signal 2026-12-31                      # 约 30 秒，不联网
+AI_quant_venv/bin/python3 scripts/fund_forward.py status                                        # 约 1 秒；最后提交并推送末条哈希
+```
+
+- **信号日当晚的快照不能补**：错过即没有这个月的名单。之前 19 个交易日缺快照时，可用续接面板 `panel/extended/` 的日线代替；两者都没有就拒绝。
+- 2026-12-31 需要 12-28、12-29、12-30、12-31 四晚的快照（12-22 → 12-25 已有）；名单截止 2027-01-04 10:15。
+- `inputs` 中断或某个来源不应答时重跑同一命令，做完的部分保留；行业与股本表失败时可用 35 天内的旧表，财报读不全则不出名单。
+- 计数的名单要求：文件已登记且写有三个程序文件的 sha256、改动已提交、`prove` 已对同一份代码通过（24 个月约 4 分钟，不联网）。改了代码或库版本，先重跑 `prove`。
+- 没有定时任务。若项目所有者同意，应为：交易日 17:30 取快照、20:30 重试；月末最后一个交易日 21:00 依次运行 `inputs`、`list`、`status`。
+
 **第二来源写入盲测面板那一天的命令（D-F10；准备好，未运行）。** 前提：代码已并入 main；项目所有者已同意，决定写入 `configs/second_source_apply.json` 并提交（格式见“第二来源写入盲测面板与撤回”一段，在 `cycle33/second-source` 分支上，随它并入）。
 在每日任务之外的时段做（06:00 链与 08:00 守护都已结束，离 16:30 至少一小时；周末最好），显存至少空 3 GB。在 `/home/shanhefu/QuantAgent` 依次运行，任何一步失败就停下：
 

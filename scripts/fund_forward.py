@@ -491,13 +491,13 @@ def checks(market: rules.Market, books: rules.Books, evidence: pd.DataFrame, tab
     register = tables["st"][(pd.to_datetime(tables["st"]["start_date"]) <= signal) & (pd.to_datetime(tables["st"]["end_date"]) >= signal)]
     state = register.drop_duplicates("symbol", keep="last").set_index("symbol")["is_st"].reindex(market.symbols)
     known = state.notna().to_numpy() & market.listed[0]
-    differ = known & (state.fillna(False).astype(bool).to_numpy() != facts["risk_warning"].fillna(False).astype(bool).to_numpy())
-    dying = facts["delisting_period"].fillna(False).astype(bool).to_numpy()
+    by_name, dying = (facts[c].eq(True).to_numpy() for c in ("risk_warning", "delisting_period"))
+    differ = known & (state.eq(True).to_numpy() != by_name)
     names = lambda mask: market.symbols[mask].tolist()[:20]  # noqa: E731
     return {"shares": {"compared": int(both.sum()), "differ": int(off.sum()), "differ_among_eligible": int((off & market.eligible[0]).sum()),
                        "differ_by_over_1_percent": names(both & (np.abs(captured / ours - 1) > 0.01)),
                        "listed_without_a_record": names(market.listed[0] & ~np.isfinite(ours))},
-            "st": {"by_name": int(facts["risk_warning"].fillna(False).astype(bool).sum()), "register_knows": int(known.sum()), "differ": names(differ)},
+            "st": {"by_name": int(by_name.sum()), "register_knows": int(known.sum()), "differ": names(differ)},
             "in_delisting_period": {"listed": int(dying.sum()), "selected": names(dying & books.chosen[0])},
             "suspect_rows_among_scored": int((facts["quality_status"].ne("OK").to_numpy() & books.use[0]).sum())}
 
