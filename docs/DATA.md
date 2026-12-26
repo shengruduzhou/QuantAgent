@@ -158,7 +158,7 @@ v7 银层面板 runtime/data/v7/silver/market_panel（qlib_rescaled + akshare qf
 名单在 `src/quantagent/factors/price_inputs.py`，由测试逐个因子验证。r33 的 `price_factor_build_report.json` 漏了 alpha094（成交量决定它在哪里缺失），更正见同目录的 `price_factor_build_report.note_20261226.json`。
 用过旧文件的结果：E1_ECON_C32（158 个特征中 36 个读均价）、因子实验室的 82 个读数（30 个读均价，另外 32 个只读成交量）、两个因子族的第一次筛选（2026-08-20）。这些裁决照旧成立，但只说明当时存下的特征；
 更正后的因子是新因子，每次读数都算新的试验。
-`vwap_or_unknown`（`cicc_ashare80` 的 alpha102–181 与 `cicc_high_freq`）在复权价格上仍有这个错误，这两库读的成交量也没有调整：改正之前，不得用它们在 r33 上计算因子（现在没有代码这样做）。
+`cicc_ashare80`（alpha102–181）与 `cicc_high_freq` 原先有同样的错误，现在与上两库一样经 `factors.vwap.on_one_scale` 读调整后的均价与成交量，复权价格而缺这两列时拒绝计算；读均价的 7 个、读成交量的 23 个在复权价格上是新因子，名单同在 `price_inputs.py`。
 
 ### 收盘快照与 U0 续接 / EOD snapshot and forward extension（ENG_EOD4，2026-12-23）
 
