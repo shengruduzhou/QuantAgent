@@ -35,7 +35,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     register.parent.mkdir(parents=True)
     register.write_text(json.dumps({"questions": [
         {"id": "FUND_C33", "question": "只用财报选股？", "status": "passed", "result": "通过，但有限制。", "comparison": "同一批股票等权"},
-        {"id": "ALPHA_C33", "question": "搜索出的新因子？", "status": "running", "result": "有结果。", "comparison": "可交易股票的等权组合"}]}))
+        {"id": "ALPHA_C33", "question": "搜索出的新因子？", "status": "running", "result": "有结果。", "comparison": "可交易股票的等权组合"},
+        {"id": "ALPHA_C34", "question": "第二轮？", "status": "closed", "result": "第二轮的结果。", "comparison": "可交易股票的等权组合"}]}))
     monkeypatch.setattr(publish, "REGISTER", register)
     return home
 
@@ -47,20 +48,21 @@ def said(home: Path, status: str) -> None:
 
 def sealed(home: Path, days: pd.DatetimeIndex = DAYS) -> tuple[Path, dict[str, str]]:
     folder = home / "archives" / "run" / "sealed" / "attempt1"
-    hashes = {}
-    for name, cash, grown in (("strategy", 2e8, 1.2), ("benchmark", 1e9, 1.1)):
-        (folder / name).mkdir(parents=True)
-        names = home / "archives" / "run" / f"{name}.parquet"
-        pd.DataFrame({"trade_date": days[[0, 0, 1]], "symbol": ["a", "b", "a"]}).to_parquet(names)
-        nav = pd.Series([cash, cash * 0.9, cash * grown], index=days, name="nav")
-        nav.to_frame().to_parquet(folder / name / "nav.parquet")
-        own = _compute_metrics(nav, pd.DataFrame(), initial_nav=cash)
-        (folder / name / "result.json").write_text(json.dumps({
-            "bench_ann": 0.0974, "predictions": str(names), "weighting": "all_eligible_equal", "initial_cash": cash, "start": "2016-01-29", "end": "2025-08-29",
-            "execution_timing_semantics": EXECUTION_TIMING_SEMANTICS,
-            "variants": {publish.VARIANT: {"ann": round(own.annualized_return, 4), "total": round(own.total_return, 4), "sharpe": round(own.sharpe, 3), "maxDD": round(own.max_drawdown, 4), "turnover": 0.02, "total_cost_cny": 9.0, "slippage_cost_cny": 4.0}}}))
-        hashes[name] = hash_file(folder / name / "nav.parquet")
-    return folder, hashes
+    return folder, {name: priced(folder / name, home / "archives" / "run" / f"{name}.parquet", cash, grown, days) for name, cash, grown in (("strategy", 2e8, 1.2), ("benchmark", 1e9, 1.1))}
+
+
+def priced(book: Path, names: Path, cash: float, grown: float, days: pd.DatetimeIndex) -> str:
+    """A book as the evaluator leaves it, and the hash of its net values."""
+    book.mkdir(parents=True)
+    pd.DataFrame({"trade_date": days[[0, 0, 1]], "symbol": ["a", "b", "a"]}).to_parquet(names)
+    nav = pd.Series([cash, cash * 0.9, cash * grown], index=days, name="nav")
+    nav.to_frame().to_parquet(book / "nav.parquet")
+    own = _compute_metrics(nav, pd.DataFrame(), initial_nav=cash)
+    (book / "result.json").write_text(json.dumps({
+        "bench_ann": 0.0974, "predictions": str(names), "weighting": "all_eligible_equal", "initial_cash": cash, "start": "2016-01-29", "end": "2025-08-29",
+        "execution_timing_semantics": EXECUTION_TIMING_SEMANTICS,
+        "variants": {publish.VARIANT: {"ann": round(own.annualized_return, 4), "total": round(own.total_return, 4), "sharpe": round(own.sharpe, 3), "maxDD": round(own.max_drawdown, 4), "turnover": 0.02, "total_cost_cny": 9.0, "slippage_cost_cny": 4.0}}}))
+    return hash_file(book / "nav.parquet")
 
 
 def log(kind: str, metrics: dict, outcome: str) -> None:
@@ -254,6 +256,45 @@ def test_every_verdict_of_the_factor_study_has_its_own_word(home: Path, capsys, 
     publish.main(["ALPHA_C33"])
     row = page(home)["main_0_8"]
     assert (row["standing"], row["preregistration"]["inconclusive"]) == (standing, inconclusive)
+
+
+def second_round(home: Path) -> Path:
+    """The second round as its runner leaves it: its own main book, and no benchmark: it took over the one the first round had priced."""
+    searched(home, "EFFECTIVE")
+    first, window = TrialLedger().read("alpha_discovery")[-1]["metrics"], {"start": "2019-01-01", "end": "2025-08-29"}
+    folder = home / "archives/second/sealed/attempt1"
+    (folder.parent / "lists").mkdir(parents=True)
+    days = pd.to_datetime(["2019-01-03", "2022-01-04", "2025-08-28"])
+    nav = priced(folder / "main_0_8", folder.parent / "lists/main_0.parquet", 3e7, 1.7, days)
+    found = {**first, "net excess a year, pp": {"estimate": 7.0, "low": 2.0, "high": 12.0}, "folder": str(folder), "net values": {"main_0_8": nav, "first_0_8": "0" * 64}}
+    lists = {"main_0": hash_file(folder.parent / "lists/main_0.parquet")}
+    TrialLedger().record_trials([TrialRecord("alpha_discovery", f"ALPHA_C34:round2:{kind}#1", "run", "c0ffee", "config", window, metrics, said, trials=0)
+                                 for kind, metrics, said in (("books", {"folder": str(folder), "lists": lists}, "started"), ("verdict", found, "EFFECTIVE"))])
+    register = home.parent / "configs/register.json"
+    register.write_text(register.read_text().replace('"status": "closed"', '"status": "effective"'))
+    return folder
+
+
+def test_the_second_round_stands_beside_the_benchmark_of_the_first(home: Path) -> None:
+    second_round(home)
+    publish.main(["ALPHA_C34"])
+    rows = page(home)
+    strategy, control = rows["main_0_8"], rows["everyone_0_8"]
+    assert (strategy["title"], strategy["conclusion"], strategy["initialCash"], control["initialCash"]) == ("第二轮？", "第二轮的结果。", 3e7, 1e9)
+    assert strategy["annualReturn"] > 0.08 > control["annualReturn"] > 0 and (control["standing"], control["isReference"]) == ("control", True)
+    judged = strategy["preregistration"]
+    assert judged["excess"] == {"point": 7.0, "low": 2.0, "high": 12.0} and judged["measure"] and len(judged["criteria"]) == 16
+    assert not (home / "research/ALPHA_C34" / "against_indexes.json").exists()      # only the registration of the first round promises it
+
+
+@pytest.mark.parametrize("change, why", [("the first round", "net values or the list of everyone_0_8"), ("the second round", "net values or the list of main_0_8")])
+def test_a_second_round_with_a_changed_book_on_either_side_is_not_shown(home: Path, capsys, change: str, why: str) -> None:
+    folder = second_round(home)
+    book = folder / "main_0_8" if change == "the second round" else home / "archives/alpha/sealed/attempt1/everyone_0_8"
+    pd.DataFrame({"nav": [2e8, 3e8, 4e8]}, index=DAYS).to_parquet(book / "nav.parquet")
+    with pytest.raises(SystemExit) as stopped:
+        publish.main(["ALPHA_C34"])
+    assert stopped.value.code == 3 and why in capsys.readouterr().err and not list((home / "research").glob("*"))
 
 
 def test_a_round_that_broke_off_has_nothing_to_show(home: Path, capsys) -> None:
