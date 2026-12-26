@@ -343,8 +343,8 @@ def _others(out: dict[str, float], s: Stock, j: int, stocks: list[Stock], indust
     peers = [x for x, name in zip(stocks, industries) if mine is not None and name == mine and x.universe[j]]
     sizes = [log(x.cap[j]) for x in peers if not isnan(x.cap[j])]
     out["size_ia"] = log(s.cap[j]) - mean(sizes) if len(sizes) >= 5 else NONE
-    year = [x.close[j] / x.close[j - 250] - 1 for x in peers if j >= 250 and not isnan(x.close[j - 250]) and trades(x, j - 249, j) >= 187.5]
-    out["industry_250"] = mean(year) if len(year) >= 5 else NONE
+    year = [x.close[j - 20] / x.close[j - 240] - 1 for x in peers if j >= 240 and not isnan(x.close[j - 240]) and trades(x, j - 239, j - 20) >= 165]
+    out["industry_240_20"] = mean(year) if len(year) >= 5 else NONE
     for name, k in (("industry_120", 120), ("industry_leaders_20", 20)):
         found = [(x.cap[j - k], x.close[j] / x.close[j - k] - 1) for x in peers if j >= k and not isnan(x.cap[j - k] + x.close[j - k]) and trades(x, j - k + 1, j) >= 0.75 * k]
         if len(found) >= 5:
@@ -429,7 +429,8 @@ def _world() -> dict:
     rows += [(MOVED, "SW:B", SESSIONS[0], SESSIONS[1149], SESSIONS[0]), (MOVED, "SW:A", SESSIONS[1150], pd.NaT, SESSIONS[1160])]
     listed = pd.Series({s: SESSIONS[0] - pd.Timedelta(days=40 * n + 200) for n, s in enumerate(NAMES)})
     listed[YOUNG] = pd.Timestamp("2015-10-12")
-    return dict(panel=pd.concat(panel, ignore_index=True), shares=pd.concat(shares, ignore_index=True),
+    panel = pd.concat(panel, ignore_index=True)
+    return dict(panel=panel.assign(available_at=panel["trade_date"] + pd.Timedelta(hours=15)), shares=pd.concat(shares, ignore_index=True),
                 membership=pd.DataFrame(rows, columns=["symbol", "industry", "start_date", "end_date", "available_at"]), listed=listed, calendar=CALENDAR)
 
 
@@ -566,9 +567,10 @@ FAULTS = {
     "dividends on the shares after the ex-day": ("cash * _before(total)", "cash * total", {"dividend_yield"}, False),
     "the size of the universe for that of the market": ("value[j] = now[np.isfinite(now)].sum()", "value[j] = now[p.universe[:, j] & np.isfinite(now)].sum()", {"beta_lcc", "beta_lrc", "beta_net"}, False),
     "the median of the industry": (
-        "= _of_industry(p, j, past[YEAR][:, j])", "= [np.median(v) if c >= 0 and len(v := past[YEAR][(p.industry[:, j] == c) & p.universe[:, j] & np.isfinite(past[YEAR][:, j]), j]) >= 5 else np.nan "
-        "for c in p.industry[:, j]]", {"industry_250"}, False),
-    "the year of an industry weighted by value": ("_of_industry(p, j, past[YEAR][:, j])", "_of_industry(p, j, past[YEAR][:, j], p.market_cap[:, j - YEAR])", {"industry_250"}, False),
+        "= _of_industry(p, j, months[:, j])", "= [np.median(v) if c >= 0 and len(v := months[(p.industry[:, j] == c) & p.universe[:, j] & np.isfinite(months[:, j]), j]) >= 5 else np.nan "
+        "for c in p.industry[:, j]]", {"industry_240_20"}, False),
+    "the year of an industry weighted by value": ("_of_industry(p, j, months[:, j])", "_of_industry(p, j, months[:, j], p.market_cap[:, j - 240])", {"industry_240_20"}, False),
+    "the year of an industry with the newest month": ('_past(p.close, p.traded, *PAST["r_240_20"])', "_past(p.close, p.traded, 240, 0)", {"industry_240_20"}, False),
     "the shares of the start of the window": ("/ p.tradable[i, first:]", "/ _shift(p.tradable[i], QUARTER - 1)[first:]", {"turn_60_now"}, False),
     "mean turnover for volume over the shares of today": ("window(p.volume[i], QUARTER), 0.0)) / _enough(usable, QUARTER) / p.tradable[i, first:]",
                                                           "window(turnover, QUARTER), 0.0)) / _enough(usable, QUARTER)", {"turn_60_now"}, False),
@@ -615,7 +617,12 @@ def files(tmp_path, world, monkeypatch):
     monkeypatch.setattr(table, "LAST_DAY", str(SESSIONS[-1].date()))
     monkeypatch.setattr(table.read, "__defaults__", (table.LAST_DAY, pi.COLUMNS))
     monkeypatch.setattr(table, "code_state", lambda: {"commit": "none"})
-    return types.SimpleNamespace(data=data, out=data / pi.FOLDER, workers=1, cuts=("2016-08-31",), pairs=25)
+    return types.SimpleNamespace(data=data, out=data / pi.FOLDER, workers=1, cuts=("2016-08-31",), pairs=25, catalogue=_catalogue(tmp_path / "table.csv", pi.ITEMS))
+
+
+def _catalogue(path: Path, names) -> Path:
+    path.write_text("\n".join(["verdict,group,columns", f"in,乙,{' '.join(names)}", "out,乙,no_item", "in,甲,another_group"]), encoding="utf-8")
+    return path
 
 
 def test_the_table_is_written_checked_and_loaded(files, built, monkeypatch):
@@ -627,6 +634,10 @@ def test_the_table_is_written_checked_and_loaded(files, built, monkeypatch):
     assert items.sessions.equals(SESSIONS[FIRST:]) and items.symbols.tolist() == NAMES and dict(items.inputs) == table.INPUTS
     assert all(np.array_equal(items.values[name], x, equal_nan=True) for name, x in built[1].items())
     checks = table.json.loads((files.out / "checks.json").read_text())
+    kept, last = pd.read_parquet(files.out / table.REBUILT), SESSIONS[FIRST:].get_loc("2016-08-31")
+    assert checks["P2"]["rebuilt_values"] == {"file": table.REBUILT, "sha256": table.hash_file(files.out / table.REBUILT), "rows": 17} and kept.columns.tolist() == ["symbol", "trade_date", *pi.ITEMS]
+    assert (kept["trade_date"] == "2016-08-31").all() and all(np.array_equal(kept[name], x[:, last], equal_nan=True) for name, x in built[1].items())
+    assert list(checks)[-1] == "limit" and {"scripts/u0_published_items.py", "src/quantagent/factors/published_items.py"} <= set(checks["code_sha256"])
     assert checks["P0"]["different_cells"]["close"] == 0 and checks["P1"]["pairs"] == 25 and checks["P2"]["cuts"]["2016-08-31"]["sessions"] > 100
     assert checks["P3"]["turn_20"]["by_year"]["2016"] > 0.9 and len(checks["P4"]["price"]["extremes"]) == 17 and checks["cost_cap"]["cut"] > 0
     for again in (table.cmd_build, table.cmd_check):
@@ -640,6 +651,21 @@ def test_the_table_is_written_checked_and_loaded(files, built, monkeypatch):
     (files.data / table.SHARES).write_bytes(b"another")
     with pytest.raises(SystemExit, match="share_capital"):
         table.pinned(files.data)
+
+
+def test_a_program_with_other_items_than_the_table_builds_nothing(files, tmp_path):
+    files.catalogue = _catalogue(tmp_path / "other.csv", [*list(pi.ITEMS)[1:], "industry_250"])
+    with pytest.raises(SystemExit, match="industry_250"):
+        table.cmd_build(files)
+    assert not files.out.parent.exists() or not files.out.exists()
+
+
+def test_what_was_not_known_at_22_o_clock_of_the_day_is_cut_off(world):
+    day, hours = pd.Timestamp("2016-08-31"), pd.to_timedelta([15, 22, 23], unit="h")
+    some = world["panel"][world["panel"]["trade_date"] == day].iloc[:3]
+    late = {**world, "panel": some.assign(available_at=day + hours), "shares": world["shares"].iloc[:3].assign(available_at=day + hours),
+            "membership": world["membership"].iloc[:3].assign(available_at=day + hours)}
+    assert [len(until(late, day)[name]) for name in ("panel", "shares", "membership")] == [2, 2, 2]
 
 
 def test_a_table_that_fails_a_check_gets_no_manifest(files, monkeypatch):

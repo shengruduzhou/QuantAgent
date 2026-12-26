@@ -1,18 +1,21 @@
 """The table of the published trading characteristics (``factors.published_items``) and its checks.
 
-  build   one float32 array for each item, stocks x sessions from 2016-01-04 to 2025-08-29, into <data>/u0/published_items_v1/
+  build   one float32 array for each item, stocks x sessions from 2016-01-04 to 2025-08-29, into <data>/u0/published_items_v1/;
+          refused when the names are not those of the item-by-item table (--catalogue)
   check   P0 to P4 and P6 to checks.json beside them; when P0, P1 and P2 pass, the manifest without which nothing can be loaded
 
 P0 the inputs are those of ``fields.build`` · P1 the plain program of tests/factors/test_published_items.py on random stock-days · P2 the same from
-truncated files · P3 coverage · P4 quantiles and extremes · P5 companies by hand, in the tests · P6 items that say the same.
+files cut on four days, whose values are kept in cut_days.parquet: control 3 of ALPHA_C37 ranks and scores those · P3 coverage · P4 quantiles and extremes · P5 companies by hand, in the tests · P6 items that say the same.
 No return after a signal day is read, nothing is judged. Nothing is overwritten.
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import resource
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
@@ -36,7 +39,8 @@ INPUTS = {fields.PANELS["2012-01-04"]: "183026a2c512155fe1422b2102179bb49c9a39ec
 CUTS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30")
 PAIRS, SEED, WORKERS = 400, 37, 8
 QUANTILES, EXTREMES, LEAST_COVERAGE, ALIKE, EVERY = (0.001, 0.01, 0.5, 0.99, 0.999), 20, 0.6, 0.99, 5
-UNCHECKED, STOCKS, SESSIONS = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet"
+UNCHECKED, STOCKS, SESSIONS, REBUILT = "manifest.unchecked.json", "symbols.parquet", "sessions.parquet", "cut_days.parquet"
+LIMIT = "This shows that the builders do not look ahead. It does not show that the rows of panel r33 were never revised."
 
 
 def pinned(data: Path) -> dict[str, str]:
@@ -46,20 +50,40 @@ def pinned(data: Path) -> dict[str, str]:
     return found
 
 
+def named_in(catalogue: Path) -> set[str]:
+    """The columns that the item-by-item table takes into this group."""
+    with catalogue.open(encoding="utf-8", newline="") as f:
+        return {name for row in csv.DictReader(f) if row["verdict"] == "in" and row["group"] == "乙" for name in row["columns"].split()}
+
+
+def code_files() -> dict[str, str]:
+    """sha256 of every file of this repository that is loaded."""
+    repo = Path(__file__).resolve().parents[1]
+    files = {Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
+    return {str(f.relative_to(repo)): hash_file(f) for f in sorted(files) if f.is_relative_to(repo) and f.suffix == ".py"}
+
+
 def until(world: dict, day: pd.Timestamp) -> dict:
-    """What was on file on a day. That a membership ended is known when the next one is."""
-    members, unknown = (world["membership"][x] for x in (world["membership"]["available_at"] <= day, world["membership"]["available_at"] > day))
+    """What was known at 22:00 of a day, by ``available_at`` where a source has it. That a membership ended is known when the next one is."""
+    known = world["membership"]["available_at"] <= day + fields.DECISION
+    members, unknown = world["membership"][known], world["membership"][~known]
     following = members["symbol"].map(unknown.groupby("symbol")["start_date"].min())
     end = members["end_date"].where((members["end_date"] <= day) & (following.isna() | (members["end_date"] >= following)))
-    return dict(panel=world["panel"][world["panel"]["trade_date"] <= day], shares=world["shares"][world["shares"]["available_at"] <= day],
+    panel = world["panel"][world["panel"]["trade_date"] <= day]
+    if "available_at" in panel:
+        panel = panel[panel["available_at"] <= day + fields.DECISION].drop(columns="available_at")
+    return dict(panel=panel, shares=world["shares"][world["shares"]["available_at"] <= day + fields.DECISION],
                 membership=members.assign(end_date=end), listed=world["listed"].where(world["listed"] <= day), calendar=world["calendar"][world["calendar"] <= day])
 
 
 def read(data: Path, last: str = LAST_DAY, columns: list[str] = pi.COLUMNS) -> dict:
-    """The arguments of ``published_items.trading``, with the rows that were on file on the day ``last``."""
+    """The arguments of ``published_items.trading``, with the rows that were known at 22:00 of the day ``last``.
+
+    The day of a listing and of a session stand for themselves: in the master and in the calendar ``available_at`` is that day.
+    """
     master = pd.read_parquet(data / MASTER, columns=["symbol", "listing_date"]).drop_duplicates("symbol")
     days = pd.read_parquet(data / CALENDAR, columns=["trade_date", "is_open"]).query("is_open")["trade_date"]
-    world = dict(panel=fields.panel_rows(data, HISTORY, last, columns), shares=pd.read_parquet(data / SHARES), membership=pd.read_parquet(data / INDUSTRIES),
+    world = dict(panel=fields.panel_rows(data, HISTORY, last, [*columns, "available_at"]), shares=pd.read_parquet(data / SHARES), membership=pd.read_parquet(data / INDUSTRIES),
                  listed=pd.to_datetime(master.set_index("symbol")["listing_date"]), calendar=pd.DatetimeIndex(days).sort_values().unique())
     return until(world, pd.Timestamp(last))
 
@@ -80,6 +104,8 @@ def write_json(path: Path, content: object) -> None:
 
 
 def cmd_build(args: argparse.Namespace) -> None:
+    if other := named_in(args.catalogue) ^ set(pi.ITEMS):
+        raise SystemExit(f"refusing to build: only one of the program and {args.catalogue} has {sorted(other)}")
     before, code, started = pinned(args.data), code_state(), perf_counter()
     unfinished = args.out.with_name(f".{args.out.name}.unfinished")
     if args.out.exists() or unfinished.exists():
@@ -103,7 +129,7 @@ def cmd_build(args: argparse.Namespace) -> None:
         symbols=tuple(p.symbols), universe="Shanghai and Shenzhen A shares of the certified panels, delisted ones included", raw_paths=tuple(INPUTS),
         output_paths=tuple(hashes), row_count=int(np.isfinite(p.close[:, first:]).sum()), column_count=len(pi.ITEMS), content_hashes=hashes,
         warnings=("no_predictive_statistic_was_computed_first_look_must_be_preregistered",),
-        extra={**code, "file_sha256": hashes, "inputs": before, "gates": {}, "items": {k: vars(v) for k, v in pi.ITEMS.items()}, "build": usage(started)},
+        extra={**code, "code_sha256": code_files(), "catalogue_sha256": hash_file(args.catalogue), "file_sha256": hashes, "inputs": before, "gates": {}, "items": {k: vars(v) for k, v in pi.ITEMS.items()}, "build": usage(started)},
     ).write(unfinished / UNCHECKED)
     os.replace(unfinished, args.out)
     print(f"{args.out}: {len(p.symbols)} stocks x {len(p.sessions) - first} sessions x {len(hashes) - 2} items", usage(started))
@@ -158,9 +184,9 @@ def against_the_plain_program(items: pi.Items, world: dict, universe: np.ndarray
     return {"passed": all(x["both"] and not x["disagree"] for x in out.values()), "pairs": len(pick), "seed": SEED, "items": out, "disagreements": worst[:200]}
 
 
-def from_truncated_files(items: pi.Items, world_until: Callable[[str], dict], cuts: tuple[str, ...], workers: int) -> dict:
-    """P2: bit for bit."""
-    out = {}
+def from_truncated_files(items: pi.Items, world_until: Callable[[str], dict], cuts: tuple[str, ...], workers: int, keep: Path) -> dict:
+    """P2: every session up to each cut, bit for bit. The values of the four days themselves, all stocks and items, go into ``keep``."""
+    out, days = {}, []
     for cut in cuts:
         p = pi.trading(**world_until(cut))
         first = first_of(p.sessions)
@@ -172,8 +198,13 @@ def from_truncated_files(items: pi.Items, world_until: Callable[[str], dict], cu
             filled[name] = int(np.isfinite(x).sum())
             if count := int((~((whole[rows] == x) | np.isnan(whole[rows]) & np.isnan(x))).sum()) + int(np.isfinite(whole[other]).sum()):
                 different[name] = count
-        out[cut] = {"sessions": n, "stocks": len(rows), "different_cells": different, "filled": filled}
-    return {"passed": bool(out) and all(not x["different_cells"] and all(x["filled"].values()) for x in out.values()), "cuts": out}
+        if p.sessions[-1] != pd.Timestamp(cut):
+            raise SystemExit(f"{cut} is no session")
+        days.append(pd.DataFrame({"symbol": p.symbols, "trade_date": p.sessions[-1], **{name: x[:, -1] for name, x in then.items()}}))
+        out[cut] = {"sessions": n, "stocks": len(rows), "cells_compared": n * len(items.symbols) * len(then), "different_cells": different, "filled": filled}
+    pd.concat(days, ignore_index=True).to_parquet(keep, index=False)
+    return {"passed": bool(out) and all(not x["different_cells"] and all(x["filled"].values()) for x in out.values()), "columns": list(pi.ITEMS),
+            "rebuilt_values": {"file": keep.name, "sha256": hash_file(keep), "rows": sum(map(len, days))}, "cuts": out}
 
 
 def described(items: pi.Items, p: pi.Trading, first: int) -> tuple[dict, dict]:
@@ -238,9 +269,9 @@ def cap_binds(p: pi.Trading, first: int) -> dict:
 
 
 def cmd_check(args: argparse.Namespace) -> None:
-    out, manifest = args.out / "checks.json", args.out / "manifest.json"
-    if out.exists() or manifest.exists():
-        raise SystemExit(f"refusing to overwrite {out} or {manifest}")
+    out, manifest, rebuilt = (args.out / name for name in ("checks.json", "manifest.json", REBUILT))
+    if there := [str(x) for x in (out, manifest, rebuilt) if x.exists()]:
+        raise SystemExit(f"refusing to overwrite {there}")
     before, code, started = pinned(args.data), code_state(), perf_counter()
     about = json.loads((args.out / UNCHECKED).read_text(encoding="utf-8"))
     items = pi.load(args.out, hash_file(args.out / UNCHECKED), UNCHECKED)
@@ -249,9 +280,9 @@ def cmd_check(args: argparse.Namespace) -> None:
     first = first_of(p.sessions)
     if not (p.symbols.equals(items.symbols) and p.sessions[first:].equals(items.sessions)):
         raise SystemExit("the table has another grid than its inputs")
-    result = {"unchecked_manifest_sha256": hash_file(args.out / UNCHECKED), "inputs": before, **code}
+    result = {"unchecked_manifest_sha256": hash_file(args.out / UNCHECKED), "inputs": before, "table_sha256": about["extra"]["file_sha256"], **code}
     for name, gate in (("P0", lambda: same_inputs(p, world)), ("P1", lambda: against_the_plain_program(items, world, p.universe[:, first:], args.pairs)),
-                       ("P2", lambda: from_truncated_files(items, lambda day: read(args.data, day), args.cuts, args.workers))):
+                       ("P2", lambda: from_truncated_files(items, lambda day: read(args.data, day), args.cuts, args.workers, rebuilt))):
         result[name] = gate()
         print(name, result[name]["passed"], usage(started), flush=True)
         if name == "P1":
@@ -259,7 +290,7 @@ def cmd_check(args: argparse.Namespace) -> None:
     result["P3"], result["P4"] = described(items, p, first)
     result["P6"], result["cost_cap"] = alike(items, p.universe[:, first:]), cap_binds(p, first)
     result["below_least_coverage"] = [name for name, x in result["P3"].items() if not x["enough"]]
-    result["runtime"] = usage(started)
+    result["code_sha256"], result["runtime"], result["limit"] = code_files(), usage(started), LIMIT
     if before != pinned(args.data):
         raise SystemExit("an input changed during the checks; nothing was written")
     write_json(out, result)
@@ -279,9 +310,12 @@ def main() -> None:
     parser.add_argument("command", choices=("build", "check"))
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--out", type=Path, default=DATA / pi.FOLDER)
+    parser.add_argument("--catalogue", type=Path, help="build: configs/alpha_c37_catalogue.csv, the item-by-item table")
     parser.add_argument("--workers", type=int, default=WORKERS)
     parser.set_defaults(cuts=CUTS, pairs=PAIRS)
     args = parser.parse_args()
+    if args.command == "build" and args.catalogue is None:
+        parser.error("build needs --catalogue")
     {"build": cmd_build, "check": cmd_check}[args.command](args)
 
 

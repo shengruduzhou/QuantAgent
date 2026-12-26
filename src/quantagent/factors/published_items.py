@@ -117,8 +117,8 @@ ITEMS: dict[str, Item] = {
                          "HQZ B.1.3.4", "financial industries kept; the paper drops them"),
     "industry_leaders_20": Item("the same with r(20>0) and the value 20 sessions ago, over the 30% of the stocks with the largest value", "return",
                                 "HQZ B.1.3.5", "financial industries kept; the paper drops them"),
-    "industry_250": Item("mean r(250>0) of the universe's stocks of the industry, at least five, equally weighted", "return", "Green, Hand & Zhang 2017, indmom",
-                         "neither HQZ nor LWZ have it; the industry is the Shenwan level-1 industry"),
+    "industry_240_20": Item("mean r(240>20) of the universe's stocks of the industry, the stock itself included, at least five with a value, equally weighted", "return",
+                            "Green, Hand & Zhang 2017, indmom (months t-12 to t-2)", "Shenwan level-1 industry instead of the two-digit SIC code"),
     "high_250": Item("close / highest close of 250 sessions", "ratio", "HQZ B.1.3.8"),
     "max5_20": Item("mean of the five highest ret1 of 20 sessions", "return", "Bali, Brown, Murray & Tang 2017; HQZ B.1.3.9"),
     "max1_20": Item("highest ret1 of 20 sessions", "return", "Bali, Cakici & Whitelaw 2011; LWZ 40"),
@@ -520,10 +520,11 @@ def compute(p: Trading, first: int, make: Callable[[str, tuple[int, int]], np.nd
         for k, most in largest.items():
             out[f"lm_{k}"][:] = parts[f"_few_{k}"] + parts[f"_rest_{k}"] / (most + 1)
         size = np.log(p.market_cap)
-        past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH, YEAR)}
+        past = {k: _past(p.close, p.traded, k, 0) for k in (HALF_YEAR, MONTH)}
+        months = _past(p.close, p.traded, *PAST["r_240_20"])
         for n, j in enumerate(range(first, len(p.sessions))):
             out["size_ia"][:, n] = size[:, j] - _of_industry(p, j, size[:, j])
-            out["industry_250"][:, n] = _of_industry(p, j, past[YEAR][:, j])
+            out["industry_240_20"][:, n] = _of_industry(p, j, months[:, j])
             for name, k in (("industry_120", HALF_YEAR), ("industry_leaders_20", MONTH)):
                 then = p.market_cap[:, j - k] if j >= k else np.full(shape[0], np.nan)
                 out[name][:, n] = _of_industry(p, j, past[k][:, j], then, leaders=k == MONTH)
