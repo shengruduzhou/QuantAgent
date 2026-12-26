@@ -1,7 +1,7 @@
 """ALPHA_C33: from scores to lists of stocks, and what the lists look like (section 6 of the pre-registration)."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +13,7 @@ from quantagent.research.alpha_steps import EVERY, TEST_YEARS, Store
 from quantagent.research.alpha_study import BETA
 
 NAMES, BONUS, INDUSTRY_SLACK, SIZE_SLACK, BETA_RANGE = 250, 0.30, 0.05, 0.10, (0.9, 1.1)
+TILT_GAP = 1e-3                                  # with limits on tilts the best list may take over ten minutes to prove; this costs at most 0.001 of a mean percentile
 PARTICIPATION, ADV_SESSIONS = 0.10, 20           # GOVERNANCE R4
 
 
@@ -36,16 +37,18 @@ def betas(store: Store, device: str = "cuda") -> np.ndarray:
     return store.engine(first, last, 1, device, ("ret1", "market_ret1")).signals(parse(BETA)).cpu().numpy()
 
 
-def lists(store: Store, scores: np.ndarray, beta: np.ndarray, days: Sequence[int], *, names: int = NAMES) -> dict[int, np.ndarray]:
-    """Positions of the stocks to hold after each day, one list after the other. ``scores`` and ``beta``: stocks x sessions
-    of the test years."""
+def lists(store: Store, scores: np.ndarray, beta: np.ndarray, days: Sequence[int], *, names: int = NAMES,
+          tilts: Mapping[str, np.ndarray] | None = None, slack: float = 0.0) -> dict[int, np.ndarray]:
+    """Positions of the stocks to hold after each day, one list after the other. ``scores``, ``beta`` and each of ``tilts``:
+    stocks x sessions of the test years. ``slack`` limits the tilts; the first round has none."""
     first, held, out = store.windows[TEST_YEARS[0]].test[0], np.zeros(len(scores), bool), {}
     industry, cap = store["industry"], store["market_cap"]
     for t in days:
         there = eligible(store, t)
         tercile = pd.qcut(pd.Series(cap[there, t]).rank(method="first"), 3, labels=False).to_numpy()
         chosen = select(scores[there, t - first], held[there], {"industry": (industry[there, t], INDUSTRY_SLACK), "size": (tercile, SIZE_SLACK)},
-                        beta[there, t - first], names=names, bonus=BONUS, beta_range=BETA_RANGE)
+                        beta[there, t - first], names=names, bonus=BONUS, beta_range=BETA_RANGE,
+                        tilts={name: (x[there, t - first], slack) for name, x in (tilts or {}).items()}, gap=TILT_GAP if tilts else 0.0)
         held = np.zeros(len(scores), bool)
         held[there[chosen]] = True
         out[int(t)] = there[chosen]
