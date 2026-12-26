@@ -177,6 +177,10 @@ test("raw prices show no line or mark of a formula on the price, and say why; th
   const candle = () => (series()[0].data as unknown as number[][])[0];
   expect(candle()).toEqual([10, 11, 8, 12]);
   expect(axis().type).toBeUndefined();
+  // room under the lowest candle for the words of a buy mark, and over the highest for a sell mark
+  const reach = axis() as unknown as { min: (extent: { min: number; max: number }) => number; max: (extent: { min: number; max: number }) => number };
+  expect(reach.min({ min: 10, max: 20 })).toBeCloseTo(8.6);
+  expect(reach.max({ min: 10, max: 20 })).toBeCloseTo(21);
   fireEvent.click(screen.getByRole("button", { name: "不复权" }));
   expect(candle()).toEqual([20, 22, 16, 24]); // as traded: price over the factor
   expect(series().some((one) => one.name === "操盘线" || one.type === "scatter")).toBe(false);

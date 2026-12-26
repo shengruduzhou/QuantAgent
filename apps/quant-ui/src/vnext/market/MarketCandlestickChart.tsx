@@ -53,6 +53,29 @@ function traded(bars: KlineBar[]): KlineBar[] {
 /** What the pane of the workstation shows at once; the window where the chart stands in none. */
 const visibleHeight = (element: HTMLElement): number => element.closest(".vnext-workspace-pane")?.clientHeight || window.innerHeight;
 
+/** The price axis. Marks of a formula stand under and over the candles, so room is kept for them: without it the words
+ *  of a buy mark at the lowest price fall on the dates. */
+function priceAxis(log: boolean, marked: boolean) {
+  type Extent = { min: number; max: number };
+  const below = marked ? 0.14 : 0;
+  const above = marked ? 0.1 : 0;
+  const ends = { showMinLabel: false, showMaxLabel: false };
+  if (log) {
+    return {
+      type: "log" as const, splitArea: { show: false },
+      min: ({ min, max }: Extent) => min * 0.97 / (max / min) ** below,
+      max: ({ min, max }: Extent) => max * 1.03 * (max / min) ** above,
+      axisLabel: { formatter: (value: number) => formatNumber(value), ...(marked ? ends : {}) },
+    };
+  }
+  if (!marked) return { scale: true, splitArea: { show: false } };
+  return {
+    scale: true, splitArea: { show: false }, axisLabel: ends,
+    min: ({ min, max }: Extent) => Math.max(0, min - (max - min) * below),
+    max: ({ min, max }: Extent) => max + (max - min) * above,
+  };
+}
+
 const matches = (media: string): boolean => typeof window.matchMedia === "function" && window.matchMedia(media).matches;
 
 export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE }: { bars: KlineBar[]; symbol: string; formulas?: FormulaResult[] }): JSX.Element {
@@ -166,10 +189,7 @@ export function MarketCandlestickChart({ bars: adjusted, symbol, formulas = NONE
         ...(index ? { gridIndex: index, axisLabel: { show: false } } : {}),
       })),
       yAxis: [
-        log
-          ? { type: "log" as const, min: ({ min }: { min: number }) => min * 0.97, max: ({ max }: { max: number }) => max * 1.03,
-              axisLabel: { formatter: (value: number) => formatNumber(value) }, splitArea: { show: false } }
-          : { scale: true, splitArea: { show: false } },
+        priceAxis(log, drawnOnPrice.some(({ result }) => result.marks.length > 0)),
         ...(volume ? [{ min: 0, gridIndex: 1, splitNumber: 2, axisLabel: { showMaxLabel: false, formatter: compact } }] : []),
         // room above the values for the arrows and words of the marks
         ...shown.map(({ result }, index) => ({

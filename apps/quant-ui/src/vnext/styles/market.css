@@ -56,6 +56,9 @@
   /* one line, moved sideways by a finger */
   .vnext-shell .kline-title { flex-wrap: nowrap; }
   .vnext-shell .kline-title > span { white-space: nowrap; }
+  /* the buttons above the chart too, so that the chart starts on the first screen of a phone */
+  .vnext-shell .kline > .kline-range, .vnext-shell .formula-picker:not(:has(p)) { flex-wrap: nowrap; overflow-x: auto; }
+  .vnext-shell .kline > .kline-range > *, .vnext-shell .formula-picker:not(:has(p)) > * { flex: none; white-space: nowrap; }
 }
 
 /* The owner's chart formulas: the picker, the values of the pointed day, and what each one cannot say. */
