@@ -526,9 +526,14 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
     (once, twice), (kept, lost) = twice_in_a_list(rows, summary), only_in_the_second(rows, summary)
     capital = pd.read_parquet(capital_file(), columns=["symbol", "effective_date", "total_shares"])
     capital = capital.dropna().astype({"effective_date": "datetime64[ns]"}).sort_values("effective_date")
+    by_company = capital.groupby("symbol")["total_shares"]
+    capital = capital.assign(before=by_company.shift(1), after=by_company.shift(-1))
     known = summary[summary["implied_total_shares"].notna() & summary["listed_at_period_end"]].astype({"report_period": "datetime64[ns]"})
-    beside = pd.merge_asof(known[["symbol", "report_period", "implied_total_shares"]].sort_values("report_period"), capital,
-                           left_on="report_period", right_on="effective_date", by="symbol").dropna(subset=["total_shares"])
+    beside = pd.merge_asof(known[["announcement_id", "symbol", "report_period", "implied_total_shares"]].sort_values("report_period"),
+                           capital, left_on="report_period", right_on="effective_date", by="symbol").dropna(subset=["total_shares"])
+    # counted and without a limit: many reports print percentages of an earlier total or of the freely tradable shares
+    away = beside[~np.logical_or.reduce([(beside["implied_total_shares"].astype(float) / beside[c].astype(float) - 1).abs() <= 0.01
+                                         for c in ("total_shares", "before", "after")])]
     near = (beside["implied_total_shares"].astype(float) / beside["total_shares"].astype(float) - 1).abs() <= 0.03
     found = {"percent_agrees_with_shares": _share(off <= np.maximum(0.0101, 1.01 * step)),
              "ten_percent_at_most_100": _share(summary["all_ten_percent"].dropna() <= 100.05),
@@ -544,6 +549,8 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
             "holders_only_in_the_second": kept | {"rows": len(lost), "reports_named": sorted(set(lost["announcement_id"]))},
             "rows_with_a_number_of_a_state": len(printed), "rows_with_a_state_above_the_holding": int((~within).sum()),
             "restricted_above_the_holding": over, "rows": len(first), "rows_off_by_more_than_0.0101": int((off > 0.0101).sum()), "rows_in_both_lists": len(both), "reports_beside_registered_shares": len(beside),
+            "total_more_than_1_percent_from_the_registered_and_its_neighbours": {
+                "reports": len(away), "companies": int(away["symbol"].nunique()), "reports_named": sorted(away["announcement_id"])},
             "status": judged(found, ARITHMETIC)}
 
 
@@ -1083,13 +1090,19 @@ def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, af
     was, now = both["state_old"].fillna("").to_numpy(), both["state_new"].fillna("").to_numpy()
     inside |= np.array([isinstance(a, str) and isinstance(b, str) and b != "" and name_key(b) in name_key(a) for a, b in zip(both["name_old"], both["name_new"])])
     restricted = differ["restricted_shares"] & ~differ["shares"] & ~differ["percent"] & both["_merge"].eq("both").to_numpy()
+    # "7.5 / 4 5,495,850" is 7.54 and no 4 restricted shares; "112,262,400 (2) 84,196,800" none of 2
+    longer = both[["percent_old", "percent_new"]].astype(float)
+    digit = numbers & ~differ["shares"] & (longer["percent_new"] - longer["percent_old"]).between(0.0099, 0.0901).to_numpy() & (
+        (longer["percent_old"] * 10 % 1).round(6).isin([0, 1])).to_numpy()
+    note = restricted & both["restricted_shares_old"].astype(float).between(1, 9).to_numpy()
     basis = both["class_basis_new"].fillna("").to_numpy() if "class_basis_new" in both else np.full(len(both), "")
     house = both["holder_class_new"].isin(HONG_KONG).to_numpy() & both["holder_class_old"].isin(HONG_KONG).to_numpy()
-    cause = np.select([quality[0] != quality[1], repeated, numbers & beijing, restricted, numbers, differ["name"] & inside, differ["name"],
+    cause = np.select([quality[0] != quality[1], repeated, digit, note, numbers & beijing, restricted, numbers, differ["name"] & inside, differ["name"],
                        states & (now == "contradictory"), states & (was == "blank"), states & (was == "no_column"), states & beijing, states & ~differ["state"], states,
                        differ["name_sure"], differ["nature"], house, basis == "earlier_report", basis == "nature", basis == "default"],
                       ["the list is read otherwise: " + pd.Series(quality[0]).astype(str) + " -> " + pd.Series(quality[1]).astype(str),
-                       "a holder on several lines counts once", "Beijing: numbers of the start of the period or of the next row",
+                       "a holder on several lines counts once", "the last digit of the percentage, on the next line", "restricted shares: a footnote's mark or a digit of the percentage",
+                       "Beijing: numbers of the start of the period or of the next row",
                        "restricted shares: a word in the column of the change, or the column of the pledge",
                        "other rows or numbers in a list of the same quality", "marks beside the name taken off", "another name",
                        "none printed with a number", "a state behind a mark, or broken in two", "Beijing: the answer below the list", "Beijing: the number of the next row was a pledge",

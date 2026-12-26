@@ -1004,6 +1004,32 @@ def test_h_shares_behind_a_page_end_and_a_list_with_a_nameless_line() -> None:
         assert sum(bool(r.name) for r in found.rows[:10]) == named
 
 
+def test_a_piece_of_a_broken_number_is_no_percentage() -> None:
+    """002073: "1.23% 1 1,724,800" is 11,724,800, not 1 % and 1,724,800; 688468: "45,42 / 1,070" is not 4 % and 5,421,070."""
+    big = people(0, 4, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,} 0\n")
+    text = big + "".join(f"某某{c}有限公司 境内非国有法人 1.23% 1 ,230,000 0\n" for c in "一二三四五六").replace("1 ,230,000", "1 1,230,000").replace("1.23%", "11.23%")
+    rows = read_top_holders(table(text, "股东名称 股东性质 持股比例 持股数量 持有有限售条件的股份数量"))["all"].rows
+    assert [(r.shares, r.percent) for r in rows[4:]] == [(11_230_000, 11.23)] * 6
+    text = "".join(f"某某{c}有限公司\n境内\n法人\n45,42\n1,070\n11.\n33\n45,421,07\n0 无 0\n" for c in "一二三四五六七八九十")
+    found = read_top_holders(table(text, "股东名称 股东性质 持股数量 持股比例(%) 持有有限售条件股份数量 质押、标记或冻结情况"))["all"]
+    assert not [r for r in found.rows if r.shares not in (None, 45_421_070)]
+
+
+def test_the_last_digit_of_a_percentage_and_the_mark_of_a_footnote_are_no_restricted_shares() -> None:
+    """688071 "7.5 / 4 5,495,850", 603158 "51.0 / 0 / 54,400,000", and "112,262,400 (3) 35,081,100" with the mark as a number."""
+    header = "股东名称 股东性质 持股数量 持股比例(%) 持有有限售条件股份数量 质押、标记或冻结情况"
+    text = "某甲 境内自然人 51,000,000 51.0\n0 \n50,000,000 无 0\n某乙 境内自然人 15,540,000 15.5\n4 15,540,000 无 0\n某丙 境内自然人 9,870,000 9.87\n3 \n9,000,000 无 0\n"
+    rows = read_top_holders(table(text + people(3, 7, lambda n, s: f"{n} 境内自然人 {s:,} {s / 1e6:.2f} 0 无 0\n"), header))["all"].rows
+    assert [(r.percent, r.restricted) for r in rows[:4]] == [(51.0, 50_000_000), (15.54, 15_540_000), (9.87, 9_000_000), (rows[3].percent, 0)]
+
+
+def test_a_state_broken_over_lines_is_no_part_of_a_name() -> None:
+    """920690: "未质押或司法 0 / 有法 / 人 / 冻结"."""
+    text = people(0, 9, lambda n, s: f"{n} 境内自然人 {s / 1e6:.2f}% {s:,} 无\n") + "瑞众投资或司法 境内非国有法人 0.10% 100,000 无\n"
+    last = read_top_holders(table(text, "股东名称 股东性质 持股比例 持股数量 质押或冻结情况"))["all"].rows[-1]
+    assert (last.name, last.name_sure) == ("瑞众投资", True)
+
+
 def test_the_number_of_the_next_row_is_no_percentage() -> None:
     """920942: "5,508,000 1,836,000" ends the second row, and the 3 of the third stands alone on its line."""
     line = lambda n, name, s: f"{n}\n{name} \n境内非国有法人 {s:,} 0 {s:,} {s / 1e6:.2f}% {s - 3_000_000:,} 3,000,000\n"  # noqa: E731

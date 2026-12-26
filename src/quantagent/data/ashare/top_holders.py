@@ -332,6 +332,7 @@ class _Pair:
     decimals: int
     order: str            # "ps" percent first, "sp" shares first
     broken: bool = False  # its first digits stand on another line than the rest
+    piece: bool = False   # its percentage may be a footnote or the first digit of a broken number: it has no vote on the total
 
 
 #: a number whose first digits, or a percentage whose first or last digit, stand on another line
@@ -379,7 +380,10 @@ def _pairs(text: str) -> list[_Pair]:
             if not m["pc"] and decimals == 0 and "," not in m["s"]:
                 place = m.start("s") if order == "ps" else m.end("s")
                 continue                            # two bare whole numbers
-            found.append(_Pair(m.start(), m.end(), shares, value, decimals, order))
+            piece = not m["pc"] and decimals == 0 and (
+                m.start("s") == m.end("p") or m.start("p") == m.end("s")                # "45,42 / 1,070" is no 4 and 5,421,070
+                or order == "ps" and bool(re.search(r"\d\s*%\s*$", text[max(0, m.start() - 8):m.start()])))   # "1.23% 1 1,724,800"
+            found.append(_Pair(m.start(), m.end(), shares, value, decimals, order, piece=piece))
             if order == "sp":
                 place = m.start("p")
     return found
@@ -448,9 +452,10 @@ def _choose_pairs(table: Table) -> tuple[list[_Pair], float | None, float]:
         mine = [p for p in pairs if p.order == order]
         if not mine:
             continue
-        steps = sorted(p.decimals for p in mine)
+        voters = [p for p in mine if not p.piece] or mine
+        steps = sorted(p.decimals for p in voters)
         unit = 10.0 ** -max(2 if steps[-1] >= 2 else steps[-1], steps[len(steps) // 2])
-        total, votes = _total(mine, unit)
+        total, votes = _total(voters, unit)
         header = table.columns.index("percent") < table.columns.index("shares") if {"percent", "shares"} <= set(
             table.columns) else None
         options.append((votes, header == (order == "ps"), order, mine, total, unit))
@@ -478,7 +483,26 @@ def _choose_pairs(table: Table) -> tuple[list[_Pair], float | None, float]:
     if len(fitting) >= 10:                          # what does not fit before and behind the rows is another table
         low, high = min(p.start for p in fitting), max(p.start for p in fitting)
         mine = [p for p in mine if low <= p.start <= high]
+    whole = [_with_last_digit(p, table.text) for p in mine] if order == "sp" and unit == 0.01 else mine
+    if whole != mine:                               # 33.3 for 33.34 has moved the total as well
+        other = _total([p for p in whole if not p.piece] or whole, unit)[0]
+        whole = [new if _fits(new, other, unit) else old for new, old in zip(whole, mine)]
+        if sum(_fits(p, other, unit) for p in whole) >= sum(_fits(p, total, unit) for p in mine):
+            return whole, other, unit
     return mine, total, unit
+
+
+def _with_last_digit(pair: _Pair, text: str) -> _Pair:
+    """The pair with the last digit of its percentage, which stands alone on the next line: "7.5 / 4 5,495,850" is 7.54.
+
+    Otherwise that digit is taken for the restricted shares, a 0 among them. Where a table leaves out a zero at the end and
+    the next column is 0, both readings give the same restricted shares.
+    """
+    printed = pair.start + len(text[pair.start:pair.end].rstrip())      # a pair may end behind the end of its line
+    m = re.match(r"[^\S\n]*\n\s*(\d)(?=\s)(?=(\s+[\d-])?)", text[printed:]) if pair.decimals == 1 and not pair.broken else None
+    if not m or m[1] == "0" and not m[2]:
+        return pair
+    return replace(pair, end=printed + m.end(1), percent=round(pair.percent + int(m[1]) / 100, 2), decimals=2)
 
 
 @dataclass
@@ -738,6 +762,8 @@ def _assign(holder: Holder, tail: _Tail, columns: tuple[str, ...], lead: list) -
     numbers = tail.numbers
     if after_pair[:2] == ["restricted", "unrestricted"] and numbers and numbers[0] == -(holder.shares or 0):
         numbers = [None, holder.shares, *numbers[1:]]       # "-  3,095,205": none restricted, all free
+    if after_pair[:1] == ["restricted"] and numbers and numbers[0] in range(1, 10):     # the mark of a footnote, or a misprint
+        numbers = numbers[1:] if len(numbers) > 1 else [None]
     got, rest = {}, []                              # fewer numbers than columns: which cell is blank is not known
     if len(numbers) >= len(after_pair):
         got, rest = dict(zip(after_pair, numbers)), numbers[len(after_pair):]
@@ -1387,6 +1413,9 @@ def _grade(reading: Reading, rows: list[Holder]) -> None:
     for row in rows:
         row.nature = re.sub(r"(?<=法人)股$", "", row.nature or "") or None
         clean_name(row)
+        if left := re.search(r"(?:或司法|^不适用)$", row.name or ""):     # "未质押或司法 / 冻结", a state broken over lines
+            row.name = row.name[:left.start()]
+            row.name_sure = row.name_sure and bool(row.name)
         if name_doubt(row.name):
             row.name_sure = False
     _count_once(reading, rows)
