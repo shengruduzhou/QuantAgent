@@ -274,9 +274,25 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
   $PY scripts/u0_extend_panel.py execution            # 用最新的 panel/extended/<截止日>/ 与最新的 pit_<日期>/
   ```
 
-  先后顺序：`fetch` 与 `assemble` 到最后交易日 → 因子与分红送转（下一条）→ 等平日 06:00 链续上沪市、北交所的 ST 证据 → 本命令。
+  **每月（下一次 2027-01）依次输入**（`<日>` = 最后一个已收盘的交易日；`<今>` = 当天日期）：
+
+  ```bash
+  $PY scripts/u0_extend_panel.py fetch --allow-network --through <日>      # 要 TICKFLOW_API_KEY（环境变量，或 --env-file）；约 5,600 只、每分钟 8 个，约 12 小时
+  $PY scripts/u0_extend_panel.py assemble --through <日>                   # 不联网，写 panel/extended/<日>/
+  $PY scripts/u0_pit_intervals.py factors   --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<今>
+  $PY scripts/u0_pit_intervals.py dividends --allow-network --max-minutes 300 --out-dir runtime/data/u0/pit_<今>
+  $PY scripts/u0_extend_panel.py execution
+  ```
+
+  - 时间：`fetch` 在工作日 05:45–13:10 JST 自行停下，把配额让给 06:00 链，其间也拒绝启动；周五晚上开始最省事。`<日>` 必须已收盘。
+  - `fetch` 退出码：0 全部有回答；2 没写 `--allow-network`；1 拒绝（让出时段内、`<日>` 未收盘，屏幕写明）；73 另一个取数程序占着配额；75 还有剩余（中断、到时）⇒ 原样再运行，已取的不重取。0 之前不要 `assemble`。
+  - `assemble`、`execution` 退出码：0 `COMPLETE`；4 已写出但 `INCOMPLETE`，缺口按类列在 manifest（`gaps`）；其他为拒绝，屏幕写明原因。
+  - 因子与分红送转在 `<日>` 收盘（北京 15:00）之后读才算知道当天；沪市、北交所的 ST 证据由平日 06:00 链续到前一交易日，所以 `execution` 放在下一个 06:00 链之后。
+  - **新退市**：看 manifest 的 `written_off`；某只的 `kind` 是 `unknown`（不当作零）时，查巨潮公告，在 `configs/delisting_outcomes.json` 加一行（换股与现金类须附公告、sha256 与原文；同时改 `counts`、`register` 与登记表副本），再运行。表中退市日与登记表不同则拒绝。
+  - **689009.SH**：在巨潮查它有没有新的权益分派公告，写入 `configs/notice_distributions.json`，并把 `searched_at` 改成查询的时间；不改，它在旧时间之后重新变为不可买。
+
   每次写入新文件夹 `execution_v<n>/`，从不覆盖；所用输入的 sha256 在 `execution_panel_manifest.json`，生成期间输入有变动则拒绝写出。
-  退出码 4 = `INCOMPLETE`：看 manifest 的 `missing` 与 `published_differences`，缺什么补什么后再运行，得到下一版。
+  退出码 4 = `INCOMPLETE`：看 manifest 的 `gaps` 与 `missing`，缺什么补什么后再运行，得到下一版。读取只经 `load_forward_panel`（DATA.md“续接执行面板”）。
   `--through <日>` 或 `--start <日>` 只供核对，必须同时用 `--out` 写到别处。
   两次之间上市的股票没有复权页面，面板不允许买入它们。只补缺页、不重取全市场：`$PY scripts/u0_pit_intervals.py factors --allow-network --continues <最新的 pit_<日期>> --out-dir runtime/data/u0/pit_<日期>b`，
   `dividends` 同样（约 2 分钟）；沿用的页面保留各自的读取时间。`failed` 不为 0 就原样再运行，只重问失败的页面；不为 0 的文件夹面板拒绝使用。
