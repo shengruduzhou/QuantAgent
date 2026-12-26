@@ -486,6 +486,10 @@ describe("sources", () => {
     await waitFor(() => expect(within(panel).getAllByRole("status")[1]).toHaveTextContent("已复制"));
     expect(copied).toHaveBeenCalledWith("cd /srv/quant && python3 scripts/panel.py assemble");
     expect(within(panel).getAllByRole("status")[0]).toBeEmptyDOMElement();
+    cleanup();
+    // Before anything is due, the next one still shows its command.
+    await show(undefined, undefined, "2026-12-24T04:00:00Z");
+    expect(within(screen.getByRole("region", { name: "要你做的" })).getAllByRole("group").map((group) => (group as HTMLDetailsElement).open)).toEqual([true, false]);
   });
 
   test("work that is late says since when, a day that nobody can compute is not made up, and without work by hand there is no box", async () => {
