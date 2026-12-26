@@ -453,9 +453,8 @@ def test_the_kept_state_is_written_once_and_only_for_the_live_scores(tmp_path, m
     longer = pd.concat([new, new.tail(1).assign(trade_date=pd.Timestamp("2026-06-01"))])
     longer.to_parquet(tmp_path / "new.parquet")
     monkeypatch.setattr("sys.argv", ["x", "--again", str(first), "--new", str(tmp_path / "new.parquet"), "--scores", str(scores), "--out", str(out)])
-    with pytest.raises(ValueError, match="rescore the live window first"):
+    with pytest.raises(SystemExit, match="rescore the live window first"):
         source.main()
-    (tmp_path / "out.partial").rename(tmp_path / "aside3")
     for name in source.FILES[2:]:
         longer[["symbol", "trade_date"]].assign(value=1.0, scored_to=longer["trade_date"].max()).to_parquet(scores / name)
     assert source.main() == 0 and scored[-1]["is_st"].sum() == 1 and len(scored[-1]) == 23

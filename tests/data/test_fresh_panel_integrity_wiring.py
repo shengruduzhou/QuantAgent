@@ -353,7 +353,7 @@ def test_the_files_say_which_sessions_were_scored_by_segments(scoring, tmp_path)
     assert segments.not_by_segments(scoring.outputs, panel) == 0
     assert [pd.read_parquet(path)["scored_to"].dt.day.tolist() for path in scoring.outputs] == [[11, 11, 13, 13, 15, 15]] * 2
     scoring.panel({**BARS, "A": [*BARS["A"], "2026-05-18"]})
-    assert segments.not_by_segments(scoring.outputs, panel) == 0                                      # a new session, no new limit
+    assert segments.not_by_segments(scoring.outputs, panel) == 1                                      # a new session without scores
     daily.step_score()                                                                               # what a daily run adds
     assert segments.not_by_segments(scoring.outputs, panel) == 1 and not segments.whole(scoring.outputs[0])
     assert daily.step_score(rescore=True)["kept_old_scores"] is None and segments.not_by_segments(scoring.outputs, panel) == 0
@@ -363,9 +363,12 @@ def test_the_files_say_which_sessions_were_scored_by_segments(scoring, tmp_path)
     assert segments.whole(scoring.outputs[1]) and segments.not_by_segments(scoring.outputs, panel) == 7
     scoring.outputs[1].write_bytes(b"")
     assert segments.not_by_segments(scoring.outputs, panel) is None
-    for path in scoring.outputs:
-        pd.DataFrame(columns=["trade_date", "scored_to"]).to_parquet(path)
-    assert segments.not_by_segments(scoring.outputs, panel) is None
+    daily.step_score(rescore=True)
+    good = pd.read_parquet(scoring.outputs[1])
+    assert segments.not_by_segments(scoring.outputs, panel) == 0
+    for rows, count in ((good[:0], 7), (good[:-1], 1), (good[2:5], 4), (good.assign(trade_date=good["trade_date"] + pd.Timedelta(days=70)), 14)):
+        rows.to_parquet(scoring.outputs[1])                          # sessions that only one file holds, or that the panel does not
+        assert segments.not_by_segments(scoring.outputs, panel) == count
 
 
 def test_scores_made_in_one_piece_are_kept_when_only_the_method_changes(scoring) -> None:

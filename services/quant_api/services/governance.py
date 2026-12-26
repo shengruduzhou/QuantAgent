@@ -74,9 +74,11 @@ CONDITIONS: tuple[Condition, ...] = (
     Condition("frozen", "冻结的预测文件没有被改动", ((r"^frozen predictions missing or changed", "文件缺失，或者被改动过"),),
               AGENTS, "从归档里找回原文件并核对哈希。找不回来就不能揭盲。"),
     Condition("segments", "每天的分数只用到那一天为止有过行情的股票", (
-        (r"^the scores of unknown sessions", "读不到分数文件"),
-        (r"^the scores of (\d+) sessions were not made by segments", "还有 {0} 个交易日的分数不是这样打的")),
+        (r"^unknown sessions have no scores", "读不到分数文件"),
+        (r"^(\d+) sessions have no scores made by segments", "还有 {0} 个交易日没有这样打的分数")),
               AGENTS, "揭盲之前把整个窗口分段重新打一遍分，约 50 分钟。"),
+    Condition("rescore", "行情改动之后已经重新打过分", ((r"^a rescore of the whole window is due", "还没有"),),
+              AUTOMATIC, "下一次每日运行会重新打整个窗口的分，约 45 分钟。一直没有成功时，原因写在首页的每日流水线里。"),
     Condition("ledger", "每日记录没有被改动", ((r"^the ledger chain is broken", "记录的哈希链断开"),),
               AGENTS, "查清哪一条被改动过。查清之前不能揭盲。"),
     Condition("access", "没有登记过提前揭盲", (

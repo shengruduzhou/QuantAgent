@@ -75,18 +75,21 @@ def whole(path: Path) -> bool:
 
 
 def not_by_segments(files: list[Path], panel: Path) -> int | None:
-    """How many sessions have scores that were not made by segments, or with other limits than the panel has now.
+    """How many sessions of the window have no scores made by segments, with the limits the panel has now, in every file.
 
-    None if a file or the panel cannot be read, or holds nothing."""
+    None if a file or the panel cannot be read."""
     try:
-        rows = pd.concat([_scored_to(path) for path in files]).drop_duplicates()
-        if rows.empty:
-            return None
-        begins = limits(panel)[1]
+        sessions, begins = limits(panel)
+        good, every = set(sessions), set(sessions)
+        for path in files:
+            rows = _scored_to(path)
+            days, made = rows["trade_date"], rows[SCORED_TO]
+            same = begins.searchsorted(days, side="right") == begins.searchsorted(made.fillna(pd.Timestamp.min), side="right")
+            every |= set(days)
+            good &= set(days) - set(days[made.isna() | ~same])
     except (OSError, ValueError, KeyError):
         return None
-    same = begins.searchsorted(rows["trade_date"], side="right") == begins.searchsorted(rows[SCORED_TO].fillna(pd.Timestamp.min), side="right")
-    return int(rows.loc[~same | rows[SCORED_TO].isna(), "trade_date"].nunique())
+    return len(every - good) if every else None
 
 
 def _scored_to(path: Path) -> pd.DataFrame:
