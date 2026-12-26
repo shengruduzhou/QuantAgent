@@ -244,3 +244,14 @@ def test_an_unlisted_company_may_have_a_handful_of_holders():
 def test_an_a_share_count_is_taken_when_it_and_the_other_class_make_the_total(text, total, a):
     got = read_holders(text, date(2023, 12, 31))
     assert (got.holders, got.holders_a) == (total, a)
+
+
+HEADING = "(3)以方框图形式披露公司与实际控制人之间的产权及控制关系 \n \n"
+
+
+def test_a_heading_with_a_word_of_publication_before_the_period_end_is_the_period_end():
+    reading = read(HEADING + "报告期末股东总数 51,060 年度报告披露日前第 5 个交易日末股东总数 52,901 \n")
+    assert (reading.holders, reading.holders_later, reading.later_date_kind) == (
+        51060, 52901, "fifth_session_before_publication")
+    reading = read(HEADING + "报告期末普通股股东总数 22,836 年度报告披露日前上一月末普通股股东总数 22,359 ")
+    assert (reading.holders, reading.holders_later) == (22836, 22359)

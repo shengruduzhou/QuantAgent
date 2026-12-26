@@ -59,7 +59,9 @@ _OTHER_NUMBER = re.compile(
     r"优先股|特别表决|表决权恢复|恢复表决权|表决权差异|出席|参加|参会|与会|列席|投票|机构|限售|激励|持股计划|员工|超过|超出|不超|上市前|发行前|"
     r"认购|发行对象|获配|网上发行|存托凭证|可转|转债|债券|子公司|控股股东|新增|增加|减少|变动|变化|前次|法人股东|自然人股东|个人股东|中小")
 _PREVIOUS = re.compile(r"上(?:一)?(?:个)?(?:年度?|期|季度?|报告期)(?:末|底)|期初|年初")
-_LATER = re.compile(r"披露|公告|公布|刊登|发布|报出|报送|批准|董事会|报告日|月末|月底|日末|交易日|工作日|最新")
+_LATER = re.compile(r"披露|公告|公布|刊登|发布|报出|报送|批准|签署|出具|目前|董事会|报告日|月末|月底|日末|交易日|工作日|最新")
+#: behind a word of a later date these name the period end again: "...披露公司与实际控制人...报告期末股东总数"
+_END_AGAIN = re.compile(r"报告期末|本期末|期末(?:普通股)?股东")
 _PERIOD_END = re.compile(r"期末|报告期|季末|年末|半年度末|中期末")
 #: a count on another basis than the one of the report's table (margin accounts merged or taken apart)
 _OTHER_BASIS = re.compile(r"信用账户|融资融券|分拆|未合并|穿透")
@@ -223,7 +225,8 @@ def _when(label: str, period: date) -> str | None:
             return None
         return "month_end_before_publication" if month_end else \
             "fifth_session_before_publication" if fifth else "stated_date"
-    if not _LATER.search(label):
+    said = list(_LATER.finditer(label))
+    if not said or any(m.start() >= said[-1].end() for m in _END_AGAIN.finditer(label)):
         return "end"
     if month_end:
         return "month_end_before_publication"
