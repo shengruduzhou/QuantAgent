@@ -171,9 +171,11 @@
 .vnext-shell .ops-columns { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: var(--vnx-space-4); align-items: start; }
 
 .vnext-shell .ops-deadlines { margin: 0; padding: 0; list-style: none; }
-.vnext-shell .ops-deadlines li { display: flex; flex-direction: column; gap: var(--vnx-space-1); padding: var(--vnx-space-3) var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); font-size: var(--vnx-text-body); color: var(--vnx-text-soft); }
-.vnext-shell .ops-deadlines li:first-child { border-top: 0; }
-.vnext-shell .ops-deadlines li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--vnx-space-2); color: var(--vnx-text); }
+.vnext-shell .ops-deadlines > li { display: flex; flex-direction: column; gap: var(--vnx-space-1); padding: var(--vnx-space-3) var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); font-size: var(--vnx-text-body); color: var(--vnx-text-soft); }
+.vnext-shell .ops-deadlines > li:first-child { border-top: 0; }
+/* It fills its panel, whose edge would cut the line at both sides. */
+.vnext-shell .ops-deadlines > li:focus-visible { outline-offset: -2px; }
+.vnext-shell .ops-deadlines > li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--vnx-space-2); color: var(--vnx-text); }
 .vnext-shell .ops-deadlines .atlas-action { align-self: flex-start; }
 .vnext-shell .ops-deadlines .ops-state { margin-right: var(--vnx-space-1); }
 
@@ -183,8 +185,8 @@
 .vnext-shell .ops-choices dt { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--vnx-space-2); color: var(--vnx-text); }
 .vnext-shell .ops-choices dt small { color: var(--vnx-text-soft); font-size: var(--vnx-text-small); }
 .vnext-shell .ops-choices dd { margin: 0; }
-.vnext-shell .ops-deadlines li > [role="status"] { margin: 0; color: var(--vnx-text); }
-.vnext-shell .ops-deadlines li > [role="status"]:empty { display: none; }
+.vnext-shell .ops-deadlines > li > [role="status"] { margin: 0; color: var(--vnx-text); }
+.vnext-shell .ops-deadlines > li > [role="status"]:empty { display: none; }
 
 .vnext-shell .ops-research { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
 .vnext-shell .ops-research p strong { margin-right: var(--vnx-space-1); color: var(--vnx-text-bright); }
