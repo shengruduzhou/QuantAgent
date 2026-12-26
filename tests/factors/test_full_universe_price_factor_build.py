@@ -214,7 +214,7 @@ def test_a_build_that_breaks_off_leaves_no_file_behind(quick, panel, monkeypatch
     monkeypatch.setitem(build.FAMILIES, "alpha101", (breaks_off, build.FAMILIES["alpha101"][1]))
     with pytest.raises(MemoryError):
         _run(monkeypatch, "--panel", quick / "scoring_panel.parquet")
-    monkeypatch.setattr(build.pq.ParquetWriter, "write_table", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(build.pa, "table", lambda *a, **k: 1 / 0)  # while the parts are joined
     calls[:] = [0] * 3
     with pytest.raises(ZeroDivisionError):
         build.write_family(panel, "alpha101", quick / "factors_alpha101.parquet")
