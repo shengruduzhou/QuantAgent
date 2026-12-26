@@ -138,7 +138,7 @@ function LiveChip({ account, state, onOpen }: { account?: PaperAccount; state: "
   }
   return live
     ? <span className="vnext-status-chip state-error vnext-safety-chip">{tx("{0} 实盘可用", <WarningCircle size={14} />)}</span>
-    : <button type="button" className="vnext-status-chip vnext-status-button state-ready vnext-safety-chip" onClick={onOpen} title={t("这个版本没有实盘功能。点开看实盘之前还缺什么")}><LockKey size={14} /> {t("实盘已禁用")}</button>;
+    : <button type="button" className="vnext-status-chip vnext-status-button state-ready vnext-safety-chip" onClick={onOpen} title={t("这个版本没有实盘功能。点开看实盘之前还缺什么")}><LockKey size={14} /> <span className="chip-constant">{t("实盘已禁用")}</span></button>;
 }
 
 function KillSwitchChip({ account, state, onOpen }: { account?: PaperAccount; state: "loading" | "ready" | "error"; onOpen: () => void }): JSX.Element {
