@@ -6,7 +6,7 @@ import type { JobSummary } from "../../api/types";
 import { cleanHealthcheck, healthyPipeline, operationsHealth } from "../../test/operationsHealth";
 import { paperAccount } from "../../test/paperAccount";
 import { REGISTER } from "../../test/register";
-import { recentFailures } from "../../domain/jobs";
+import { jobLine, recentFailures } from "../../domain/jobs";
 import { VNextDashboard } from "./VNextDashboard";
 
 afterEach(() => {
@@ -92,6 +92,24 @@ describe("landing page", () => {
     expect(region).toHaveTextContent("状态未知");
     expect(within(region).getByRole("alert")).toHaveTextContent("不要当作正常处理");
     expect(region).not.toHaveTextContent("正常。");
+  });
+
+  test("a recent job opens its run, under the name of the run and with the time it was started", async () => {
+    // Five rows named "策略全流程" that did nothing when pressed, each a minute later than in the drawer of jobs.
+    const run = (id: string, over: Partial<JobSummary> = {}): JobSummary => ({
+      id, runId: `run_${id}`, type: "strategy-pipeline", status: "succeeded", commandId: "run-full-real-training-v7", createdAt: "2026-08-01T03:38:57+00:00", finishedAt: "2026-08-01T03:39:39+00:00",
+      elapsedSeconds: 41, outputPaths: [], labels: { strategyName: "候选对照 · 短周期" }, ...over,
+    });
+    const jobs = [run("a"), run("b", { runId: null, labels: { strategyName: "端到端旅程" } }), run("c", { status: "failed", labels: {}, createdAt: "2026-07-31T21:52:54+00:00", failure: { code: "x", title: "可选的股票太少", detail: "", remediation: "", retryable: false, logTail: [] } })];
+    serve({ "/jobs": jobs });
+    const panel = within(await screen.findByRole("region", { name: "最近的任务" }));
+    const [first, second, third] = (await panel.findAllByRole("listitem"));
+    expect(within(first).getByRole("link")).toHaveAttribute("href", "/runs?run=run_a");
+    expect(first).toHaveTextContent("候选对照 · 短周期2026-08-01 11:38 · 用时 41 秒完成");
+    expect(first).toHaveTextContent(jobLine(jobs[0])); // the line that the drawer shows
+    expect(within(second).queryByRole("link")).toBeNull();
+    expect(second).toHaveTextContent("端到端旅程2026-08-01 11:38 · 用时 41 秒没有可以打开的页面，日志在底部的“任务”里完成");
+    expect(third).toHaveTextContent("策略全流程2026-08-01 05:52 · 可选的股票太少 · 用时 41 秒失败");
   });
 
   test("a failed refresh replaces the last healthy answer with unknown", async () => {

@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { JobSummary } from "../api/types";
 import { t } from "../i18n";
+import { chinaTime, formatDuration } from "../utils/format";
 
 /** What every list of jobs reads: `/jobs`, the one source of a job, in the language of the page. */
 export const JOBS_QUERY = ["global-activity-jobs"];
@@ -53,6 +54,15 @@ export function recentFailures(jobs: JobSummary[], now = Date.now()): JobSummary
 }
 
 export const jobProgress = (job: JobSummary): string => (job.progress == null ? "" : `${Math.round(job.progress * 100)}%`);
+
+/** When it was started, then how far it is, or why it ended and how long it took: one line for every list of jobs, so that two of them
+ *  never tell another time. "Done" and "stopped" need no reason. */
+export function jobLine(job: JobSummary): string {
+  const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
+  const took = job.elapsedSeconds == null ? null : t("用时 {0}", formatDuration(job.elapsedSeconds));
+  const rest = isActive(job) ? [job.stages?.at(-1)?.label ?? job.stage, jobProgress(job)] : [reason, took];
+  return [chinaTime(job.createdAt), ...rest].filter(Boolean).join(" · ");
+}
 
 /** China time to the second, so every run gets a directory of its own. */
 export const chinaStamp = (now: Date): string =>
