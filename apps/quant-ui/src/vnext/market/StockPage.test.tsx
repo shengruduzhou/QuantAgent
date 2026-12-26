@@ -73,6 +73,26 @@ test("a full code or a name with one match opens at once; several matches are li
   expect(input).toHaveValue("300750.SZ");
 });
 
+test("an address that holds a code without its exchange, or a name, is looked up like something typed", async () => {
+  const stock = (id: string, name: string) => ({ id, type: "stock", label: `${name} ${id}` });
+  const found = (...items: unknown[]) => ({ groups: [{ type: "stock", items }] });
+  const asked = (term: string): string => `q=${encodeURIComponent(term)}`;
+  const answers = { [asked("600519")]: found(stock("600519.SH", "贵州茅台")), [asked("银行")]: found(stock("600000.SH", "浦发银行"), stock("000001.SZ", "平安银行")), [asked("999999")]: found(), "/market/stocks/": overview };
+  const fetchMock = open("?symbol=600519", answers);
+  await vi.waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("?symbol=600519.SH"));
+  expect(await screen.findByRole("heading", { name: /贵州茅台/ })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/market/stocks/600519/"))).toBe(false);
+  cleanup();
+
+  open(`?symbol=${encodeURIComponent("银行")}`, answers);
+  fireEvent.click(await screen.findByRole("button", { name: "平安银行 000001.SZ" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("?symbol=000001.SZ");
+  cleanup();
+
+  open("?symbol=999999", answers);
+  expect((await screen.findByText("没有找到「999999」。")).parentElement).toHaveTextContent(/^没有找到「999999」。$/);
+});
+
 test("windows the history does not cover, and valuations the vendor omits, are missing", async () => {
   open("?symbol=600519.SH", { "/market/stocks/": overview });
   const strip = await screen.findByLabelText("决策指标");

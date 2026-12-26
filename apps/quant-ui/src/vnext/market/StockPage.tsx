@@ -11,7 +11,7 @@ import { ActionableState, WorkbenchMetricStrip } from "../workbench/Institutiona
 import { FormulaCautions, FormulaPicker, FormulaResults, useFormulas } from "./FormulaSection";
 import { amounts, MarketCandlestickChart, type ExDate } from "./MarketCandlestickChart";
 import { SignalTable } from "./SignalTable";
-import { StockSearch } from "./StockSearch";
+import { FULL_CODE, StockSearch } from "./StockSearch";
 import { buildMarketAnalytics } from "./marketAnalytics";
 import { SourceState, percentPoints } from "./marketUi";
 import { t, tx } from "../../i18n";
@@ -183,15 +183,16 @@ function StockView({ symbol, head }: { symbol: string; head: HTMLElement | null 
 export function StockPage(): JSX.Element {
   const [params, setParams] = useSearchParams();
   const symbol = params.get("symbol")?.trim().toUpperCase() ?? "";
+  const full = FULL_CODE.test(symbol);
   const [head, setHead] = useState<HTMLElement | null>(null);
   return (
     <div className="page institutional-workbench market-page">
       <h1 className="sr-only">{t("个股图表")}</h1>
       <div className="stock-bar">
         <div className="stock-head" ref={setHead} />
-        <div className="stock-find"><StockSearch symbol={symbol} onPick={(next) => setParams({ symbol: next })} /></div>
+        <div className="stock-find"><StockSearch symbol={symbol} onPick={(next) => setParams({ symbol: next }, { replace: symbol !== "" && !full })} /></div>
       </div>
-      {symbol ? <StockView key={symbol} symbol={symbol} head={head} /> : <ActionableState icon={ChartLine} title={t("选择一只股票")} detail={t("输入代码或名称，查看日线、区间收益和估值。")} />}
+      {full ? <StockView key={symbol} symbol={symbol} head={head} /> : symbol ? null : <ActionableState icon={ChartLine} title={t("选择一只股票")} detail={t("输入代码或名称，查看日线、区间收益和估值。")} />}
     </div>
   );
 }
