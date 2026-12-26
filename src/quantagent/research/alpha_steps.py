@@ -63,8 +63,8 @@ def windows(sessions: pd.DatetimeIndex) -> dict[int, Window]:
     return out
 
 
-def label_rows(rows: pd.DataFrame, symbols: pd.Index, sessions: pd.DatetimeIndex) -> dict[str, np.ndarray]:
-    """Both labels and the position of their exits as stocks x sessions; missing where the row is no training row.
+def label_rows(rows: pd.DataFrame, symbols: pd.Index, sessions: pd.DatetimeIndex, horizons: Sequence[int] = (5, 20)) -> dict[str, np.ndarray]:
+    """The labels and the position of their exits as stocks x sessions; missing where the row is no training row.
 
     An exit is the later of the calendar's and the stock's own. Without an issued exit there is no label.
     """
@@ -74,7 +74,7 @@ def label_rows(rows: pd.DataFrame, symbols: pd.Index, sessions: pd.DatetimeIndex
     cells = place[inside] * len(sessions) + day[inside]
     if len(np.unique(cells)) != len(cells):
         raise ValueError("two label rows for one stock and session")
-    for h in (5, 20):
+    for h in horizons:
         own = sessions.searchsorted(pd.to_datetime(rows[f"label_end_{h}d"]).to_numpy())       # after the last session: beyond
         exit_ = np.where(rows[f"label_end_{h}d"].notna(), np.maximum(own, day + h + 1), len(sessions))
         label = np.where(exit_ < len(sessions), rows[f"forward_return_{h}d"].to_numpy(float), np.nan)
@@ -153,14 +153,16 @@ def fill(store: Store, data: Path, flows: Path, labels: Path, library: Mapping[P
 
 
 class Training:
-    """The training window of one test year. Labels count when both their exits lie at or before the cutoff."""
+    """The training window of one test year. Labels count when both their exits lie at or before the cutoff.
 
-    def __init__(self, store: Store, year: int, device: str = "cuda"):
+    ``horizons``: the target is the mean rank of these two labels, the shorter first."""
+
+    def __init__(self, store: Store, year: int, device: str = "cuda", horizons: tuple[int, int] = (5, 20)):
         self.store, self.window, self.device = store, store.windows[year], device
         w = self.window
         days = np.arange(w.first, w.cutoff + 1, EVERY)
-        labels = {name: store[name][:, days] for name in ("y5", "exit5", "y20", "exit20")}
-        y5, y20 = (np.where(labels[f"exit{h}"] <= w.cutoff, labels[f"y{h}"], np.nan) for h in (5, 20))
+        labels = {name: store[name][:, days] for h in horizons for name in (f"y{h}", f"exit{h}")}
+        y5, y20 = (np.where(labels[f"exit{h}"] <= w.cutoff, labels[f"y{h}"], np.nan) for h in horizons)
         labelled = np.isfinite(y5).any(0)
         self.days = days[:int(np.flatnonzero(labelled)[-1]) + 1]                            # the last ones have no label yet
         if not labelled[:len(self.days)].all():
