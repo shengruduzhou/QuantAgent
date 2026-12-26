@@ -12,9 +12,12 @@ none stated is asked once more at the end. Raw files that are replaced are kept 
 raw/superseded/.
 
 ``--tab relation`` fetches the site's second tab (records of meetings with investors) into
-raw_relation/. On that tab the plate values "sh" and "sz" return nothing (measured
-2026-12-26), so it is asked for all exchanges at once, one window a month ("all_YYYYMM").
-The stamp is the time of publication; the day of a meeting in a title is not.
+raw_relation/. On that tab the plate values "sh" and "sz" return nothing, and an empty
+plate returns Shenzhen only: Beijing has to be asked by name (measured 2026-12-27, when the
+first pass turned out to hold no Beijing record). So a month is two windows: "all_YYYYMM"
+(plate empty; the name is older than the finding) and "bj_YYYYMM". No Shanghai record was
+found under any plate or column. The stamp is the time of publication; the day of a meeting
+in a title is not.
 
 One process, one connection, at most 2 requests a second. No requests on weekdays
 05:45-08:00 Tokyo time or while the morning job needs cninfo. A 403 or 429, or five
@@ -54,7 +57,7 @@ PLATES = ("sh", "sz", "bj")
 PREFIXES = {"sh": ("60", "68", "90"), "sz": ("0", "2", "3"), "bj": ("4", "8", "92")}
 PREFIXES["all"] = PREFIXES["sh"] + PREFIXES["sz"] + PREFIXES["bj"]
 #: tab of the site -> (raw folder, exchanges asked one by one)
-TABS = {"fulltext": ("raw", PLATES), "relation": ("raw_relation", ("all",))}
+TABS = {"fulltext": ("raw", PLATES), "relation": ("raw_relation", ("all", "bj"))}
 PAGE_SIZE = 30
 MAX_PAGES = 100
 REACHABLE = PAGE_SIZE * MAX_PAGES

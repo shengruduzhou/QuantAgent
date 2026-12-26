@@ -47,7 +47,8 @@ class FakeSite:
         lo, hi = data["seDate"].split("~")
         rows = [n for n in self.notices
                 if n.get("tab", "fulltext") == data["tabName"] and lo <= n["day"] <= hi
-                and (data["plate"] == n["plate"] or (data["tabName"] == "relation" and not data["plate"]))]
+                and (data["plate"] == n["plate"]
+                     or (data["tabName"] == "relation" and not data["plate"] and n["plate"] == "sz"))]
         wanted = [s for s in data["stock"].split(";") if s]
         if 0 < len(wanted) <= 50:
             codes = {s.split(",")[0] for s in wanted}
@@ -281,12 +282,16 @@ def test_companies_of_the_seed_are_asked(ni, tmp_path):
     assert got == {("600000", "gssh0600000"), ("000001", "a")}
 
 
-def test_the_second_tab_has_its_own_folder_and_is_asked_for_all_exchanges(ni, tmp_path):
+def test_the_second_tab_has_its_own_folder_and_asks_beijing_by_name(ni, tmp_path):
+    """An empty plate returns Shenzhen only there; without a second question Beijing is lost."""
     rows = [dict(r, tab="relation", announcementId="r" + r["announcementId"]) for r in notices("2012-01-05", 5, 2)]
-    fake = FakeSite(rows + notices("2012-01-05", 3, 2))
+    beijing = [dict(r, tab="relation", announcementId="b" + r["announcementId"])
+               for r in notices("2012-01-05", 2, 1, plate="bj")]
+    fake = FakeSite(rows + beijing + notices("2012-01-05", 3, 2))
     ni.fetch(site_of(ni, fake, tmp_path), tmp_path, dt.date(2012, 1, 1), dt.date(2012, 1, 31), seed=None,
              tab="relation")
     got = json.loads((tmp_path / "raw_relation/all_201201.json").read_text())
     assert (got["stated"], got["unique_ids"], got["tab"]) == (5, 5, "relation")
+    assert json.loads((tmp_path / "raw_relation/bj_201201.json").read_text())["unique_ids"] == 2
     assert not (tmp_path / "raw").exists()
-    assert {(q["tabName"], q["plate"]) for q in fake.sent if q} == {("relation", "")}
+    assert {(q["tabName"], q["plate"]) for q in fake.sent if q} == {("relation", ""), ("relation", "bj")}

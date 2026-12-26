@@ -114,7 +114,7 @@ def build_relation(root: Path, out: Path, notices: Path, maps: tuple[dict, dict]
     frame = pd.read_parquet(table, columns=["announcement_id", "sec_code", "symbol", "published_at", "dated",
                                             "time_known"])
     ids = pd.read_parquet(notices, columns=["announcement_id"])["announcement_id"]
-    gate = ni.gate_relation(frame, ids, records, ni.expected_windows(plates=("all",)), stats)
+    gate = ni.gate_relation(frame, ids, records, ni.expected_windows(plates=ni.RELATION_PLATES), stats)
     return gate, {"rows": len(frame), "content_sha256": ni.file_sha256(table), "windows": sorted(records),
                   "raw_sha256": {n: r["raw_sha256"] for n, r in sorted(records.items())}}
 
@@ -223,7 +223,8 @@ def vendor_inputs(root: Path, tag: str, exclude: list[str]) -> tuple[pd.DataFram
                        for name in ("notices", "relation")], ignore_index=True)
     records = ni.finished_windows(root / "raw")
     built = ni.built_months({n: records[n] for n in manifest["raw_sha256"]})
-    relation = {month for _, month in ni.built_months(dict.fromkeys(manifest["relation_tab"]["windows"]))}
+    second = ni.built_months(dict.fromkeys(manifest["relation_tab"]["windows"]))
+    relation = {month for _, month in second if all((p, month) in second for p in ni.RELATION_PLATES)}
     used = set()
     for other in exclude:
         used |= ni.built_months(json.loads((root / other / "notices.manifest.json").read_text())["raw_sha256"])

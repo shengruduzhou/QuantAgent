@@ -50,6 +50,8 @@ import pyarrow.parquet as pq
 from quantagent.data.ashare.notice_classes import Rules
 
 PLATES = ("sh", "sz", "bj")
+#: the second tab's windows of a month: the empty plate (Shenzhen) and Beijing by name
+RELATION_PLATES = ("all", "bj")
 SPAN = (dt.date(2012, 1, 1), dt.date(2026, 12, 25))
 STATIC_URL = "https://static.cninfo.com.cn/"
 ENDPOINT = "https://www.cninfo.com.cn/new/hisAnnouncement/query"

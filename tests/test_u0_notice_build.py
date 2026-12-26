@@ -215,7 +215,7 @@ def test_the_comparison_draws_only_from_windows_with_the_second_tab_and_not_used
     columns = {"master_symbol": ["000001.SZ"], "name": ["甲"], "title": ["公告"], "dated": pd.to_datetime(["2019-01-09"])}
     for tag, windows, relation in (("old", ["sz_201901"], {}),
                                    ("new", ["sz_201901", "sz_201902", "sz_201903"],
-                                    {"windows": ["all_201901", "all_201902"]})):
+                                    {"windows": ["all_201901", "bj_201901", "all_201902", "bj_201902", "all_201903"]})):
         out = tmp_path / tag
         out.mkdir()
         for name in ("notices", "relation"):
