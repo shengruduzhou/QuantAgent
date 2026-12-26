@@ -244,7 +244,7 @@ def _table_end(flat: str, start: int, limit: int) -> int:
     return limit
 
 
-_COLUMN_WORDS = (("change", r"增减|变动"), ("restricted", r"有限售|非流通|受限|限售条件|限售股"), ("unrestricted", r"无限售|非限售"),
+_COLUMN_WORDS = (("change", r"增减|变动"), ("restricted", r"有限售|持有有限(?!公司|责任)|非流通|受限|限售条件|限售股"), ("unrestricted", r"无限售|非限售"),
                  ("state", r"质押|冻结|标记"), ("nature", r"性质"), ("percent", r"比例|占比|占总股本|\(%\)|持股比"),
                  ("start", r"期初|年初"))
 
@@ -695,11 +695,11 @@ def _assign(holder: Holder, tail: _Tail, columns: tuple[str, ...], lead: list) -
         else:
             holder.state = "blank" if "state" in columns else "no_column"
     else:
-        numbers_left = [n for n in rest if n]
-        if numbers_left:
+        rest = [n for n in rest if not n or n >= 1000]      # "2": the number in front of the next row
+        if rest and not rest[-1] and ("state" in columns or rest[-1] == 0):
+            holder.state = "none"                   # a dash or 0 in the column of the state
+        elif numbers_left := [n for n in rest if n]:
             holder.state, holder.state_shares = "number_without_a_word", numbers_left[0]
-        elif rest and rest[0] == 0:
-            holder.state = "none"
         else:
             holder.state = "blank" if "state" in columns else "no_column"
     for name in ("pledged", "frozen", "marked", "state_shares"):

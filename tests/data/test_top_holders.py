@@ -344,3 +344,16 @@ def test_the_h_shares_of_a_holder_below_its_a_shares() -> None:
     plain_rows = read_top_holders(table(people(0, 10, line), "股东名称 股东性质 股份类别 持股数量 持股比例 质押、标记或冻结的股份数量"))["all"]
     assert read.quality == "complete" and read.rows[0].shares == plain_rows.rows[0].shares + 5_000_000
     assert [r.name for r in read.rows] == [r.name for r in plain_rows.rows]
+
+
+def test_a_dash_in_the_column_of_the_state_is_none() -> None:
+    header = "股东名称 股东性质 持股比例 持股数量 持有有限 质押或冻结情况 \n\f某某公司第三季度报告 5\n售条件的\n股份数量 股份状态 数量"
+    read = read_top_holders(table(people(0, 10, lambda n, s: f"{n} 国有法人 {s / 1e6:.2f}% {s:,} {s:,} -- --"), header))["all"]
+    assert read.quality == "complete" and {(r.state, r.state_shares, r.restricted == r.shares) for r in read.rows} == {("none", None, True)}
+
+
+def test_the_number_of_the_next_row_is_no_pledge() -> None:
+    names = iter(range(2, 12))
+    rows = "1 " + people(0, 10, lambda n, s: f"{n} 国有法人 {s:,} {s / 1e6:.2f} 0 - {next(names)}")
+    read = read_top_holders(table(rows, "序号 股东名称 股东性质 持股数量 持股比例 持有有限售条件股份数量 质押或冻结的股份数量"))["all"]
+    assert {r.state for r in read.rows[:9]} == {"none"} and not any(r.state_shares for r in read.rows)

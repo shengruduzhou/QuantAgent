@@ -3,7 +3,7 @@
   build          holders.parquet and summary.parquet with the gates that need no other source, to <root>/top_holders_<tag>/
   second-source  a random sample against Eastmoney's lists of holders (asks for them only with --allow-network)
   sheet          60 random reports for readers who do not see the table, and the program's answers in another folder
-  read           compares the readers' answers (--answers) with the table (gate 5)
+  read           compares what two readers (--answers) and the third (--arbiter) read with the table (gate 5)
   differences    every row that differs from an earlier version (--against), by cause
 
 ``holders.parquet`` has one row per report, list (``all``: the ten largest holders, ``free``: the ten largest holders of
@@ -58,6 +58,7 @@ SECOND_SOURCE = {"reports_the_vendor_has": 0.9, "all_shares_equal": 0.995, "all_
                  "free_shares_equal": 0.99, "free_names_equal": 0.98}
 #: G5  60 reports x 10 rows read by people who do not see the table: wrong rows allowed
 MAX_WRONG_NUMBERS, MAX_WRONG_NAMES, MAX_WRONG_STATES = 2, 6, 6
+MAX_UNREADABLE = 12     # rows that the third reader cannot read either: with more of them the reading has not been done
 #: G6  the history columns rebuilt from what was public by these days
 CUTS = ("2016-08-31", "2019-04-26", "2021-10-29", "2024-04-30")
 #: G7  how much more often a first list may be missing in a group than among the other companies (share of reports; samples: up to 0.026)
@@ -615,15 +616,17 @@ def pages_for_readers(text: str, symbol: str) -> str:
 READERS = """Each file R##.txt holds the pages of one periodic report of a Chinese listed company on which its ten largest
 shareholders are printed (前10名股东持股情况), as text: a table cell may be broken over several lines and over a page end.
 Fill answers.csv from these files alone, the first ten rows of each list in their order:
-  name      the whole name as printed, its lines joined
+  name      the whole name as printed, its lines joined, without marks of notes such as （注1） or a trailing /
   shares    the number of shares held at the end of the period, digits only
             (a table in 万股: multiplied by 10,000)
   percent   the percentage as printed
-  state     pledged, frozen, marked, several joined with "+", none (无 or 不适用), unknown (未知), or blank (nothing printed)
+  state     pledged, frozen, marked, several joined with "+", none (无, 不适用 or a dash), unknown (未知),
+            other (another word, such as 托管), or blank (nothing at all printed in the cell; or a number without a word)
   pledged   the pledged number, digits only, if one is printed; several pledges of one holder: their sum
   note      anything not clear; write "unreadable" rather than guess
 The list of the ten largest holders of freely tradable shares (无限售条件) is another table: do not use it.
-Where one holder has two lines for two classes of shares, write the sum.
+Where one holder has two lines for two classes of shares, write the sums in one row; the next holder follows in the next row.
+Leave the rows empty for which the table has no holder.
 """
 
 
@@ -658,49 +661,115 @@ def cmd_sheet(args) -> int:
     return 0
 
 
-def compare_readers(key: pd.DataFrame, answers: pd.DataFrame) -> tuple[dict, pd.DataFrame]:
-    both = key.merge(answers, on=["row_id", "rank"], suffixes=("", "_read"), how="left")
-    digits = lambda s: re.sub(r"[^\d.]", "", str(s)) or None  # noqa: E731
-    both["pledged_read"] = both.pop("pledged")
-    problems = []
-    for row in both.itertuples():
-        read, percent = digits(row.shares_read), digits(row.percent_read)
-        if read is None and percent is None:
+FIELDS = ["name", "shares", "percent", "state", "pledged", "note"]
+
+
+def _digits(value) -> float | None:
+    text = re.sub(r"[^\d.]", "", "" if pd.isna(value) else str(value))
+    return float(text) if re.search(r"\d", text) else None
+
+
+def _states(value) -> frozenset:
+    named = "blank" if pd.isna(value) or not str(value).strip() else str(value).strip().lower()
+    named = {"no_column": "blank", "number_without_a_word": "blank"}.get(named, named)
+    return frozenset(part.strip() for part in named.split("+"))
+
+
+def reading_of(row) -> dict | None:
+    """What one answer says, in the spelling in which answers are compared; None where it is marked unreadable."""
+    if any("unreadable" in str(getattr(row, field)).lower() for field in FIELDS):
+        return None
+    name = "" if pd.isna(row.name) else name_key(str(row.name))
+    return {"numbers": (_digits(row.shares), _digits(row.percent)), "names": name, "states": (_states(row.state), _digits(row.pledged) or None)}
+
+
+def load_answers(path: Path, wanted: pd.DataFrame) -> dict:
+    """{(row_id, rank): answer} of one filled sheet, which must hold every row asked for exactly once."""
+    filled = pd.read_csv(path, dtype=str)
+    filled.columns = [c.strip() for c in filled.columns]
+    if lacking := {"row_id", "rank", *FIELDS} - set(filled.columns):
+        raise SystemExit(f"{path} has no column {sorted(lacking)}")
+    filled["rank"] = filled["rank"].astype(int)
+    asked, got = set(zip(wanted["row_id"], wanted["rank"].astype(int))), list(zip(filled["row_id"], filled["rank"]))
+    if len(got) != len(set(got)) or asked - set(got):
+        raise SystemExit(f"{path}: {len(asked - set(got))} rows asked for are missing, {len(got) - len(set(got))} stand twice")
+    # "name" is a column here and an attribute of every pandas row
+    return {(r["row_id"], r["rank"]): argparse.Namespace(**{f: r[f] for f in FIELDS}) for r in filled.to_dict("records") if (r["row_id"], r["rank"]) in asked}
+
+
+def judge_reading(key: pd.DataFrame, readings: dict) -> tuple[dict, pd.DataFrame]:
+    """(how many rows of the table differ from the ``readings``, those rows). A row we did not read is lacking, not wrong."""
+    wrong, listed = {"numbers": 0, "names": 0, "states": 0}, []
+    counts = {"rows_judged": 0, "rows_we_did_not_read": 0, "names_we_call_unsure": 0}
+    ours = {(r["row_id"], int(r["rank"])): r for r in key.to_dict("records")}
+    for place, read in readings.items():
+        row, there = ours.get(place), read["numbers"] != (None, None) or bool(read["names"])
+        if row is None or pd.isna(row["shares"]):
+            counts["rows_we_did_not_read"] += there
             continue
-        numbers = pd.notna(row.shares) and (read is None or float(read) != float(row.shares) or (
-            percent is not None and abs(float(percent) - float(row.percent)) > 1e-9))
-        name = bool(row.name_sure) and name_key(str(row.name_read)) != name_key(str(row.name))
-        ours, theirs = str(row.state), str(row.state_read).strip()
-        pledged, told = row.pledged_shares, digits(row.pledged_read)
-        state = pd.notna(row.shares) and ({"no_column": "blank"}.get(ours, ours).split("+") != theirs.split("+") and set(
-            ours.split("+")) != set(theirs.split("+")) or (pd.notna(pledged) and (told is None or float(told) != float(pledged))))
-        problems.append((numbers, name, bool(state)))
-    found = pd.DataFrame(problems, columns=["numbers", "names", "states"])
-    filled = both[[digits(a) is not None or digits(b) is not None for a, b in zip(both["shares_read"], both["percent_read"])]].reset_index(drop=True)
-    filled = filled.assign(wrong_numbers=found["numbers"], wrong_name=found["names"], wrong_state=found["states"])
-    return ({"rows_read_by_people": len(found), "wrong": {c: int(found[c].sum()) for c in found}},
-            filled[found.any(axis=1).to_numpy()] if len(found) else filled)
+        counts["rows_judged"] += 1
+        counts["names_we_call_unsure"] += not row["name_sure"]
+        mine = {"numbers": (float(row["shares"]), float(row["percent"])), "names": name_key(str(row["name"])),
+                "states": (_states(row["state"]), _digits(row["pledged_shares"]) or None)}
+        differs = {k: mine[k] != read[k] and (k != "names" or bool(row["name_sure"])) for k in wrong}
+        for k in wrong:
+            wrong[k] += differs[k]
+        if any(differs.values()):
+            listed.append({"row_id": place[0], "rank": place[1], "announcement_id": row["announcement_id"], "wrong": "+".join(k for k in wrong if differs[k]),
+                           **{f"table_{k}": row[k] for k in ("name", "shares", "percent", "state", "pledged_shares")},
+                           **{f"read_{k}": str(read[k]) for k in wrong}})
+    return counts | {"wrong": wrong}, pd.DataFrame(listed)
 
 
 def cmd_read(args) -> int:
-    """Gate 5 from the filled answers. A difference is a question for a third look, not yet the program's mistake."""
+    """Gate 5 from two readers who do not know of each other.
+
+    A row on which both agree is the reading. Where they differ, or one calls the row unreadable, a third reader decides, who
+    gets the excerpts and an empty ``arbiter.csv`` (``..._for_arbiter/``), neither the two answers nor the table's values.
+    """
     out, checks, *_ = finished(args)
-    key = pd.read_csv(out.with_name(f"{out.name}_reader_key") / "key.csv", dtype={"announcement_id": str})
-    found, differ = [], []
-    for path in args.answers or []:
-        one, bad = compare_readers(key, pd.read_csv(path, dtype=str).astype({"rank": int}))
-        found.append({"answers": str(path), "sha256": hash_file(path), **one})
-        differ.append(bad.assign(answers=path.name))
-    if not found:
-        raise SystemExit("read needs --answers")
+    folder, key_folder, third = (out.with_name(f"{out.name}_{end}") for end in ("for_readers", "reader_key", "for_arbiter"))
+    if len(args.answers or []) != 2:
+        raise SystemExit("read needs --answers with the files of two readers")
+    drawn = json.loads((key_folder / "key.json").read_text(encoding="utf-8"))
+    if hash_file(key_folder / "key.csv") != drawn["key_sha256"] or drawn["table_sha256"] != hash_file(out / "holders.parquet"):
+        raise SystemExit("the key is not the one that was drawn from this table")
+    key = pd.read_csv(key_folder / "key.csv", dtype={"announcement_id": str})
+    sheet = pd.read_csv(folder / "answers.csv", dtype=str)[["row_id", "rank"]]
+    one, two = (load_answers(path, sheet) for path in args.answers)
+    first, second = ({place: reading_of(row) for place, row in answers.items()} for answers in (one, two))
+    open_rows = [place for place in first if first[place] is None or first[place] != second[place]]
+    differ = {k: sum(bool(first[p] and second[p]) and first[p][k] != second[p][k] for p in first) for k in ("numbers", "names", "states")}
     limits = {"numbers": MAX_WRONG_NUMBERS, "names": MAX_WRONG_NAMES, "states": MAX_WRONG_STATES}
-    few = min(f["rows_read_by_people"] for f in found) < 0.9 * len(key)
-    bad = any(f["wrong"][name] > limit for f in found for name, limit in limits.items())
-    gate = {"readers": found, "wrong_rows_allowed": limits, "status": "NOT_RUN" if few else "FAIL" if bad else "PASS"}
-    pd.concat(differ).to_csv(out / "reader_differences.csv", index=False, encoding="utf-8-sig")
+    gate = {"rows": len(first), "wrong_rows_allowed": limits, "readers": [{"answers": str(p), "sha256": hash_file(p)} for p in args.answers],
+            "rows_for_the_third_reader": len(open_rows), "rows_in_which_the_two_differ": differ,
+            "rows_one_of_them_calls_unreadable": sum(first[p] is None or second[p] is None for p in first)}
+    readings = {place: read for place, read in first.items() if place not in set(open_rows)}
+    if open_rows and not args.arbiter:
+        if not third.exists():
+            third.mkdir()
+            for row_id in sorted({place[0] for place in open_rows}):
+                (third / f"{row_id}.txt").write_bytes((folder / f"{row_id}.txt").read_bytes())
+            (third / "README.txt").write_text(READERS.replace("answers.csv", "arbiter.csv"), encoding="utf-8")
+            pd.DataFrame([{"row_id": a, "rank": b, **dict.fromkeys(FIELDS, "")} for a, b in sorted(open_rows)]).to_csv(
+                third / "arbiter.csv", index=False, encoding="utf-8-sig")
+        gate |= {"status": "NOT_RUN", "waits_for": str(third / "arbiter.csv")}
+    else:
+        unreadable = []
+        if open_rows:
+            asked = pd.DataFrame(open_rows, columns=["row_id", "rank"])
+            decided = {place: reading_of(row) for place, row in load_answers(args.arbiter, asked).items()}
+            unreadable = sorted(place for place, read in decided.items() if read is None)
+            readings |= {place: read for place, read in decided.items() if read is not None}
+            gate["third_reader"] = {"answers": str(args.arbiter), "sha256": hash_file(args.arbiter)}
+        found, bad = judge_reading(key, readings)
+        bad.to_csv(out / "reader_differences.csv", index=False, encoding="utf-8-sig")
+        gate |= found | {"unreadable_for_the_third_too": [f"{a} {b}" for a, b in unreadable], "unreadable_rows_allowed": MAX_UNREADABLE}
+        gate["status"] = "NOT_RUN" if len(unreadable) > MAX_UNREADABLE else (
+            "FAIL" if any(found["wrong"][k] > limit for k, limit in limits.items()) else "PASS")
     record(out, checks, "G5_blind_reading", gate)
     print(json.dumps(gate, ensure_ascii=False))
-    return 0 if gate["status"] == "PASS" else 4
+    return 4 if gate["status"] == "FAIL" else 0
 
 
 def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, after: pd.DataFrame) -> pd.DataFrame:
@@ -757,7 +826,8 @@ def main() -> int:
     parser.add_argument("--sample-seed", type=int, default=SAMPLE_SEED, help="second-source: another sample than the gate's")
     parser.add_argument("--allow-network", action="store_true", help="second-source: allow the requests")
     parser.add_argument("--against", help="differences: the tag of the earlier version")
-    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of each reader")
+    parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers")
+    parser.add_argument("--arbiter", type=Path, help="read: the filled arbiter.csv of the third reader")
     args = parser.parse_args()
     return COMMANDS[args.command](args) or 0
 

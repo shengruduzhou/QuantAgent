@@ -257,17 +257,65 @@ def test_the_readers_do_not_get_the_answers_or_the_company(root):
     answers = pd.read_csv(folder / "answers.csv", dtype=str)
     assert answers[["name", "shares", "percent", "state"]].isna().all(axis=None)
 
-    truth = pd.read_csv(key, dtype={"announcement_id": str})
-    filled = truth[["row_id", "rank", "name", "shares", "percent", "state"]].assign(pledged=truth["pledged_shares"], note="").astype({"shares": "Int64"})
-    path = root / "read.csv"
-    filled.to_csv(path, index=False)
-    assert build.cmd_read(_args(root, answers=[path])) == 0
-    filled.loc[filled["rank"].eq(1), "shares"] += 1
-    filled.to_csv(path, index=False)
-    assert build.cmd_read(_args(root, answers=[path])) == 4
-    gates = json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]
-    assert gates["G5_blind_reading"]["readers"][0]["wrong"]["numbers"] == truth["row_id"].nunique()
-    assert gates["G5_blind_reading"]["status"] == "FAIL"
+
+def _filled(root):
+    """The answers of a reader who reads what the table has."""
+    truth = pd.read_csv(root / "top_holders_v1_reader_key" / "key.csv", dtype={"announcement_id": str})
+    sheet = pd.read_csv(root / "top_holders_v1_for_readers" / "answers.csv", dtype=str)[["row_id", "rank"]].astype({"rank": int})
+    got = sheet.merge(truth[["row_id", "rank", "name", "shares", "percent", "state", "pledged_shares"]], how="left", on=["row_id", "rank"])
+    return got.rename(columns={"pledged_shares": "pledged"}).assign(note="").astype({"shares": "Int64"})
+
+
+def _read(root, one, two, third=None):
+    paths = [root / f"{name}.csv" for name in ("one", "two", "third")]
+    for frame, path in zip((one, two, third), paths):
+        if frame is not None:
+            frame.to_csv(path, index=False)
+    code = build.cmd_read(_args(root, answers=paths[:2], arbiter=paths[2] if third is not None else None))
+    return code, json.loads((root / "top_holders_v1" / "checks.json").read_text())["gates"]["G5_blind_reading"]
+
+
+def test_what_two_readers_agree_on_is_the_reading(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    good = _filled(root)
+    code, gate = _read(root, good, good)
+    assert (code, gate["status"], gate["rows_for_the_third_reader"], gate["wrong"]["numbers"]) == (0, "PASS", 0, 0)
+    bad = good.copy()
+    bad.loc[bad["rank"].eq(1), "shares"] += 1
+    code, gate = _read(root, bad, bad)
+    assert (code, gate["status"], gate["wrong"]["numbers"]) == (4, "FAIL", good["row_id"].nunique())
+
+
+def test_one_careless_reader_is_settled_by_the_third(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    good = _filled(root)
+    careless = good.copy()
+    careless.loc[careless["rank"].le(3), "percent"] = 99.0
+    careless.loc[careless["rank"].eq(4), "note"] = "unreadable"
+    code, gate = _read(root, good, careless)
+    asked = 4 * good["row_id"].nunique()
+    assert (code, gate["status"], gate["rows_for_the_third_reader"]) == (0, "NOT_RUN", asked)
+    assert gate["rows_in_which_the_two_differ"]["numbers"] == 3 * good["row_id"].nunique()
+    folder = root / "top_holders_v1_for_arbiter"
+    sheet = pd.read_csv(folder / "arbiter.csv", dtype=str)
+    assert len(sheet) == asked and sheet[build.FIELDS].isna().all(axis=None) and list(sheet.columns) == ["row_id", "rank", *build.FIELDS]
+    assert {path.stem for path in folder.glob("R*.txt")} - {"README"} == set(sheet["row_id"])
+    third = good[good["rank"].le(4)]
+    code, gate = _read(root, good, careless, third)
+    assert (code, gate["status"], gate["wrong"]) == (0, "PASS", {"numbers": 0, "names": 0, "states": 0})
+    assert _read(root, good, careless, third.assign(shares=third["shares"] + 1))[1]["status"] == "FAIL"
+    _, gate = _read(root, good, careless, third.assign(note="unreadable"))
+    assert len(gate["unreadable_for_the_third_too"]) == asked and gate["status"] == ("NOT_RUN" if asked > 12 else "PASS")
+
+
+def test_an_answer_that_lacks_rows_is_refused(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    good = _filled(root)
+    with pytest.raises(SystemExit, match="missing"):
+        _read(root, good, good.iloc[1:])
 
 
 @pytest.mark.parametrize("found, limits, status", [
