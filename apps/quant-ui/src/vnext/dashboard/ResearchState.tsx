@@ -4,7 +4,7 @@ import { goalFor, latestMeasured, useRegister, type QuestionStatus, type Researc
 import type { BacktestSummary, IndexState, ModelSummary, ResultStanding, StandingFields } from "../../api/types";
 import { untilIndexed, useApi } from "../../hooks/useApi";
 import { STANDING, countByStanding, unfinished } from "../research/standing";
-import { Limits, QUESTION, expectedBy } from "../runs/ResearchQuestions";
+import { Limits, NOTHING_TO_DO, QUESTION, expectedBy } from "../runs/ResearchQuestions";
 import { GoalInterval } from "./GoalInterval";
 import { DataTable } from "../workbench/DataTable";
 import { gap, t, tx } from "../../i18n";
@@ -70,7 +70,8 @@ export function ResearchState(): JSX.Element {
         {going.length ? (
           <div>
             <h3>{t("正在做的收益检验")}</h3>
-            <ul className="reason-list">{going.map(({ id, question, expected, status }) => <li key={id}>{question} <strong>{QUESTION[status].label}{expected ? t("，{0}", expectedBy(expected)) : ""}</strong></li>)}</ul>
+            <ul className="reason-list">{going.map(({ id, question, expected, status }) => <li key={id}>{question} <strong>{[QUESTION[status].label, expected ? expectedBy(expected) : ""].filter(Boolean).map((part) => t("{0}。", part)).join(gap)}</strong>{status === "running" ? <small>{NOTHING_TO_DO}</small> : null}</li>)}</ul>
+            {going.some(({ status }) => status === "running") ? <p>{t("检验程序在工作台以外运行，这里看不到进度。")}</p> : null}
           </div>
         ) : null}
         <Questions title={t("收益检验：能不能比等权组合多赚")} questions={edges} />

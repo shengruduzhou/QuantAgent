@@ -188,7 +188,7 @@
 
 .vnext-shell .ops-research { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
 .vnext-shell .ops-research p strong { margin-right: var(--vnx-space-1); color: var(--vnx-text-bright); }
-.vnext-shell .ops-research p code { display: block; }
+.vnext-shell .ops-research :is(p code, li small) { display: block; }
 .vnext-shell .ops-research td.num { font-size: var(--vnx-text-lead); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research [data-zero="true"] { color: var(--vnx-muted); }
 

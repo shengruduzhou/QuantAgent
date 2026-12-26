@@ -285,7 +285,12 @@ test("what limits a passed test stands beside its number, and a running one says
   await waitFor(() => expect(tile).toHaveTextContent("+4.52回测通过，有限制：2021 年以来只有 2.2。"));
   const region = screen.getByRole("region", { name: "研究结论" });
   expect(within(region).getByRole("list", { name: "限制" })).toHaveTextContent("2021 年以来只有 2.2。没有过多重检验。");
-  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中，预计 2099-12-27 有结论");
+  expect(region).toHaveTextContent("每周选 50 只能不能跑赢等权？ 进行中。预计 2099-12-27 有结论。不用你做什么，结果出来后会写在这里。检验程序在工作台以外运行，这里看不到进度。");
+  cleanup();
+  serve({ "/register": { ...REGISTER, questions: [{ ...first, status: "registered", expected: "2099-12-27" }] } }); // nothing runs yet
+  const waiting = await screen.findByRole("region", { name: "研究结论" });
+  await waitFor(() => expect(waiting).toHaveTextContent("已登记，未运行。预计 2099-12-27 有结论。"));
+  expect(waiting).not.toHaveTextContent(/不用你做什么|看不到进度/);
 });
 
 test.each([

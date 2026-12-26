@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
+import type { ResearchQuestion } from "../../api/register";
 import type { JobSummary, JudgedRun, RunComparison, RunResult } from "../../api/types";
 import { REGISTER } from "../../test/register";
 import { JOB, RESULT, RUN, WITHDRAWN_RUN } from "../../test/run";
@@ -14,12 +15,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-interface Scenario { runs: JudgedRun[]; result?: Partial<RunResult>; job?: JobSummary; comparison?: RunComparison; path?: string }
+interface Scenario { runs: JudgedRun[]; questions?: ResearchQuestion[] | null; result?: Partial<RunResult>; job?: JobSummary; comparison?: RunComparison; path?: string }
 
-function open({ runs, result, job, comparison, path = "/runs" }: Scenario): ReturnType<typeof vi.fn> {
+function open({ runs, questions = REGISTER.questions, result, job, comparison, path = "/runs" }: Scenario): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    const data = url.includes("/register") ? REGISTER : url.includes("/strategies/runs/compare") ? comparison
+    const data = url.includes("/register") ? { ...REGISTER, questions } : url.includes("/strategies/runs/compare") ? comparison
       : url.includes("/strategies/runs/") ? { ...runs.find((run) => url.includes(run.runId)), job: job ?? JOB, result: { ...RESULT, ...result } }
         : runs;
     return new Response(JSON.stringify({ status: "ready", data, issues: [] }), { headers: { "Content-Type": "application/json" } });
@@ -121,4 +122,12 @@ test("every registered question is listed with its answer, the open ones as open
   expect(within(rows[0]).getByRole("link", { name: "每周选 50 只能不能跑赢等权？" })).toHaveAttribute("href", "/backtests?run=bt_e1");
   expect(within(rows[1]).queryByRole("link")).toBeNull(); // nothing was run
   expect(rows[1]).toHaveTextContent("准备中还没有结果");
+  expect(screen.queryByText("不用你做什么，结果出来后会写在这里。")).toBeNull();
+});
+
+test("a study that is running says that the reader has nothing to do", async () => {
+  open({ runs: [], questions: [{ ...REGISTER.questions![0], status: "running", expected: "2099-12-27", result: "12 月 26 日开始。" }, REGISTER.questions![1]] });
+  const rows = within(await screen.findByRole("table", { name: "研究问题" })).getAllByRole("row").slice(1);
+  expect(rows[0]).toHaveTextContent("进行中预计 2099-12-27 有结论12 月 26 日开始。不用你做什么，结果出来后会写在这里。");
+  expect(rows[1]).not.toHaveTextContent("不用你做什么");
 });
