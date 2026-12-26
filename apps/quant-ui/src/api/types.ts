@@ -426,10 +426,12 @@ export interface AgainstIndexes {
     maxDrawdown: number;
     /** Percentage points per year over the index, with the 95% interval. */
     excess: { point: number; low: number; high: number };
-    /** How far the book once fell behind the index: a positive magnitude. */
+    /** Largest fall of the book's value relative to the index: a positive magnitude. */
     behind: number;
     beta: number;
   }>;
+  /** Not hedged, but with as much cash as a hedged account keeps. */
+  sameCash: { annualReturn: number; maxDrawdown: number };
   /** `discount` and `fees` in percentage points of the whole account per year; below zero is a cost. */
   hedged: Array<{ id: string; annualReturn: number; maxDrawdown: number; beta: number; discount: number; fees: number }>;
 }

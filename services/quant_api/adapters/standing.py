@@ -206,6 +206,7 @@ def described_beside_indexes(folder: Path, book: str) -> dict[str, Any] | None:
                 "excess": {name: row["excess_a_year_pp"][key] for name, key in (("point", "estimate"), ("low", "low"), ("high", "high"))},
                 "behind": row["largest_fall_of_the_excess_pct"] / 100, "beta": row["beta"],
             } for code, row in found["beside"].items()],
+            "sameCash": {"annualReturn": found["same_cash"]["yearly_growth_pct"] / 100, "maxDrawdown": found["same_cash"]["largest_fall_pct"] / 100},
             "hedged": [{
                 "id": name, "annualReturn": row["yearly_growth_pct"] / 100, "maxDrawdown": row["largest_fall_pct"] / 100, "beta": row["beta_left"],
                 "discount": row["points_a_year"]["discount"], "fees": row["points_a_year"]["fees"] + row["points_a_year"]["stock_trades"],

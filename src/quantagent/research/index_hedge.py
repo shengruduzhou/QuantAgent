@@ -106,13 +106,15 @@ def account(nav: pd.Series, cash: float, contracts: pd.DataFrame, indexes: Mappi
 
 def against_indexes(books: Mapping[str, pd.Series], cash: Mapping[str, float], indexes: pd.DataFrame, contracts: pd.DataFrame,
                     settled: Mapping[str, str], beside: Sequence[str], hedges: Mapping[str, Sequence[str]]) -> dict:
-    """Every book beside each index with its dividends, and with its beta sold in each way of ``hedges``. ``settled``: product -> index."""
+    """Every book beside each index with its dividends, with its beta sold in each way of ``hedges``, and with the cash of a hedged
+    account but no hedge: only that shows what the hedge itself does. ``settled``: product -> index."""
     by_code = {code: rows.set_index("trade_date")[["close", "total_return_close"]] for code, rows in indexes.groupby("index_code")}
     levels = {product: by_code[code] for product, code in settled.items()}
     found: dict = {}
     for name, nav in books.items():
         own, sessions = daily_log(nav, cash[name]), pd.DatetimeIndex(nav.index)
-        found[name] = {"beside": {}, "hedged": {}}
+        part = np.log1p(np.expm1(own) / (1 + RESERVE))                              # as much cash as a hedged account keeps, and nothing sold
+        found[name] = {"beside": {}, "hedged": {}, "same_cash": {"yearly_growth_pct": yearly_growth(part), "largest_fall_pct": fall(part)}}
         for code in beside:
             total = by_code[code]["total_return_close"].reindex(sessions)
             index = daily_log(total, float(total.iloc[0]))                          # bought when the book is: at the first close

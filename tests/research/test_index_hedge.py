@@ -141,3 +141,13 @@ def test_beside_an_index_with_its_dividends() -> None:
     beside = found["beside"]["000300"]
     assert beside["excess_a_year_pp"]["estimate"] == pytest.approx(5 - 3, abs=0.1) and beside["beta"] == pytest.approx(1, abs=0.01)
     assert beside["yearly_growth_pct"]["benchmark"] < beside["yearly_growth_pct"]["strategy"] and found["hedged"]["IC"]["beta_left"] == pytest.approx(0, abs=0.02)
+
+
+def test_the_same_cash_without_a_hedge_shows_what_the_hedge_does() -> None:
+    index, contracts = market(discount=0.08)
+    indexes = index.assign(index_code="000905").rename_axis("trade_date").reset_index()
+    nav = book(index, extra=0.05 / 252)
+    found = hedge.against_indexes({"main": nav}, {"main": CASH}, indexes, contracts, {"IC": "000905"}, ["000905"], {"IC": ["IC"]})["main"]["same_cash"]
+    value = pd.concat([pd.Series([1.0]), (1 + nav.pct_change().fillna(nav.iloc[0] / CASH - 1) * 0.8).cumprod()])           # four fifths in stocks, set right every day
+    years = ((DAYS[-1] - DAYS[0]).days + 1) / 365.25
+    assert found["yearly_growth_pct"] == pytest.approx((value.iloc[-1] ** (1 / years) - 1) * 100) and found["largest_fall_pct"] == pytest.approx((1 - value / value.cummax()).max() * 100)

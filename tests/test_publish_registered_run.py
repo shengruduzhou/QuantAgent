@@ -357,6 +357,7 @@ def test_the_factor_study_is_described_beside_three_indexes_and_with_its_market_
     assert rows["everyone_0_8"]["againstIndexes"] is None and [row["code"] for row in shown["beside"]] == publish.BESIDE and shown["reserve"] == 0.25
     assert shown["beside"][0]["excess"] == {"point": index["excess_a_year_pp"]["estimate"], "low": index["excess_a_year_pp"]["low"], "high": index["excess_a_year_pp"]["high"]}
     assert shown["beside"][0]["annualReturn"] == pytest.approx(index["yearly_growth_pct"]["benchmark"] / 100) and shown["beside"][0]["behind"] >= 0
+    assert shown["sameCash"] == {"annualReturn": main["same_cash"]["yearly_growth_pct"] / 100, "maxDrawdown": main["same_cash"]["largest_fall_pct"] / 100}
     assert (shown["hedged"][1]["id"], shown["hedged"][1]["discount"], shown["hedged"][1]["fees"]) == ("IM_then", parts["discount"], parts["fees"] + parts["stock_trades"])
 
 
