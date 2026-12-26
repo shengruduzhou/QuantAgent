@@ -210,7 +210,7 @@ $PY scripts/fund_forward.py pushed --signal <日> --run-id <CI 编号> --created
 出错时：
 
 - **`inputs` 停在某一项**：重跑同一命令，做完的项目保留。股本表中断后从头开始（约 12 分钟）。只缺行业或股本表时，可直接运行 `list --signal <日>`，它会用 35 天内的旧表。
-- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。
+- **“stored announcements” 不再列出**：先重跑一次；仍如此就到巨潮网站查这几条，确已撤下的用 `--withdrawn <编号> …` 指名重跑，原读数不变。程序不记住这个答复：只要那条公告的日期还在重问的 70 天之内，以后每次 `inputs` 和 `month-end` 都要再写一次，否则拒绝。
 - **`HOST_REFUSED.json`**（退出码 5）：巨潮拒绝了本机。看过原因、停止其他下载、隔一段时间之后，人工删去 `status` 指出的那个文件再重跑。
 - **退出码 73**：另一个 `fund_forward` 正在运行。等它结束，不要删锁文件；锁随进程结束而消失。
 - **“was changed after it was written”**：那个输入文件夹与清单不符。改名移开（不删），重跑 `inputs`。
