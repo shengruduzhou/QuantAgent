@@ -364,18 +364,33 @@ def cmd_pit(args) -> None:
          extra={"counts": counts, "symbols_with_first_report_by_year": coverage})
 
 
+def notices(ann: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """Every preview and flash notice of a company in ``ann``, announced from ``start`` to ``end``."""
+    return ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
+               & ann["ann_date"].between(start, end)]
+
+
 def cmd_fetch_notices(args) -> None:
-    """Every guidance and flash notice of delisted names, plus a survivor sample for error rates."""
+    """Every guidance and flash notice of delisted names, plus a survivor sample for error rates.
+
+    With ``--every-notice FROM TO``: those of all Shanghai and Shenzhen names announced in that time, into a
+    store of its own (``notices_all.sqlite``), which the event tables of ``build`` do not read.
+    """
     ann = pd.read_parquet(args.root / args.version / "announcements.parquet")
-    gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
-    ann = ann[ann["category"].eq("guidance") & ann["symbol"].notna() & ann["doc_kind"].ne("foreign")
-              & (ann["ann_date"] >= "2010-01-01")]
-    mine = ann[ann["symbol"].isin(gone)]
-    check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=20261223)
-    chosen = pd.concat([mine, check])
-    print(f"delisted notices={len(mine)} survivor check={len(check)}")
+    if args.every_notice:
+        chosen = notices(ann, *args.every_notice)
+        chosen = chosen[chosen["symbol"].str.endswith((".SH", ".SZ"))].sort_values("ann_date", ascending=False)
+        store = "notices_all.sqlite"
+        print(f"notices of all names={len(chosen)}")
+    else:
+        gone = set(load_master().loc[lambda m: m["delisting_date"].notna(), "symbol"])
+        ann = notices(ann, "2010-01-01", "2100-01-01")
+        mine = ann[ann["symbol"].isin(gone)]
+        check = ann[~ann["symbol"].isin(gone)].sample(600, random_state=20261223)
+        chosen, store = pd.concat([mine, check]), "notices.sqlite"
+        print(f"delisted notices={len(mine)} survivor check={len(check)}")
     jobs = [(a, u, "annual") for a, u in zip(chosen["announcementId"], chosen["adjunctUrl"])]
-    guarded_fetch(args, jobs, args.root / "_raw" / "notices.sqlite")
+    guarded_fetch(args, jobs, args.root / "_raw" / store)
 
 
 def read_events(root: Path, kind: str) -> list[dict]:
@@ -664,6 +679,8 @@ def main() -> int:
     parser.add_argument("--tag", default="v1")
     parser.add_argument("--since", default="2010-12-31", help="fetch-filings: earliest report period")
     parser.add_argument("--cuts", default="2017-06-30,2019-04-26,2021-10-29,2024-05-10")
+    parser.add_argument("--every-notice", nargs=2, metavar=("FROM", "TO"),
+                        help="fetch-notices: previews and flash results of all names in this time")
     args = parser.parse_args()
     HOST_MIN_INTERVAL["static.cninfo.com.cn"] = 1.0 / args.per_second
     COMMANDS[args.command](args)

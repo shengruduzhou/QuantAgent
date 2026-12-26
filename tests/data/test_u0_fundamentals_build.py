@@ -277,3 +277,21 @@ def test_corrections_and_a_document_of_another_company_reach_the_tables(built, t
     row = kept["frame"].set_index("announcementId").loc[FY2017]
     assert row["quality_status"] == "OTHER_COMPANY" and row[list(build.FIELDS)].isna().all()
     assert [d["announcementId"] for d in kept["documents_of_another_company"]] == [FY2017]
+
+
+def test_every_notice_of_every_name_goes_into_a_store_of_its_own(tmp_path, monkeypatch):
+    """Survivors and delisted names alike, only previews and flash results, only of the time asked for."""
+    rows = [("1", "000001.SZ", "guidance", "", "2018-09-30"), ("2", "000001.SZ", "guidance", "", "2018-10-01"),
+            ("3", "600001.SH", "guidance", "", "2020-01-20"), ("4", "600001.SH", "periodic", "", "2020-01-20"),
+            ("5", "600002.SH", "guidance", "foreign", "2020-01-20"), ("6", None, "guidance", "", "2020-01-20"),
+            ("7", "830001.BJ", "guidance", "", "2020-01-20"), ("8", "600002.SH", "guidance", "", "2025-08-30")]
+    ann = pd.DataFrame(rows, columns=["announcementId", "symbol", "category", "doc_kind", "ann_date"])
+    ann["ann_date"], ann["adjunctUrl"] = pd.to_datetime(ann["ann_date"]), "finalpage/" + ann["announcementId"] + ".PDF"
+    (tmp_path / "v0").mkdir()
+    ann.to_parquet(tmp_path / "v0" / "announcements.parquet")
+    asked = {}
+    monkeypatch.setattr(build, "guarded_fetch", lambda args, jobs, store: asked.update(jobs=jobs, store=store))
+    monkeypatch.setattr(build, "load_master", lambda: pytest.fail("who was delisted must not matter"))
+    build.cmd_fetch_notices(_args(tmp_path, every_notice=["2018-10-01", "2025-08-29"]))
+    assert [job[0] for job in asked["jobs"]] == ["3", "2"]
+    assert asked["store"] == tmp_path / "_raw" / "notices_all.sqlite"
