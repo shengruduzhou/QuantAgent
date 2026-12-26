@@ -379,7 +379,12 @@ def test_nothing_is_built_over_a_folder_or_after_a_failed_rule(sound, tmp_path, 
     monkeypatch.setattr(program, "sha256", lambda path: "x")
     monkeypatch.setattr(program, "load", lambda: _break(sound, "community differs in June"))
     assert program.build(tmp_path / "new") == 3 and not (tmp_path / "new").exists()
-    assert "NOT BUILT: R2" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "NOT BUILT: R2" in printed and "0 sessions of the panel after 2026-12-24 are left out\n" in printed
+    more = _break(sound, "community differs in June")
+    later = more["sessions"].tail(3).assign(trade_date=pd.to_datetime(["2026-12-25", "2026-12-28", "2026-12-28"]))
+    monkeypatch.setattr(program, "load", lambda: more | {"sessions": pd.concat([more["sessions"], later])})
+    assert program.build(tmp_path / "new") == 3 and "2 sessions of the panel after 2026-12-24 are left out, to 2026-12-28" in capsys.readouterr().out
 
 
 STATEMENTS = """合并利润表
@@ -530,7 +535,7 @@ def test_five_failed_queries_in_a_row_end_the_run(monkeypatch, tmp_path, capsys)
     assert len(answer["600001.SH"]["notices"]) == 31 and answer["600001.SH"]["notices"]["30"] == ["2026-12-15", "a notice"]
 
 
-def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(monkeypatch):
+def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(monkeypatch, capsys):
     answer, slept = type("Answer", (), {"raise_for_status": lambda self: None})(), []
     monkeypatch.setattr(program, "SECONDS_BETWEEN_FILINGS", 1.0)
     monkeypatch.setattr(program.time, "sleep", slept.append)
@@ -544,8 +549,9 @@ def test_cninfo_is_asked_once_a_second_and_never_while_the_daily_jobs_ask_it(mon
         if open_:
             program.cninfo(lambda: answer)
             continue
-        with pytest.raises(SystemExit, match="daily jobs"):
+        with pytest.raises(SystemExit) as stop:
             program.cninfo(lambda: pytest.fail("asked"))
+        assert stop.value.code == 3 and "daily jobs" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("command", [["fetch"], ["filings", "needed"], ["filings", "sample"], ["renew", "--base", "a", "--out", "b"]])

@@ -111,7 +111,8 @@ def cninfo(call, *args, **kwargs):
     global _last_request
     now = tokyo_time()
     if now.dayofweek < 5 and "05:45" <= f"{now:%H:%M}" < "08:00":
-        raise SystemExit("cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later")
+        print("STOPPED: cninfo is left to the daily jobs on weekdays from 05:45 to 08:00 JST; start again later", flush=True)
+        raise SystemExit(3)
     time.sleep(max(0.0, _last_request + SECONDS_BETWEEN_FILINGS - time.monotonic()))
     _last_request = time.monotonic()
     answer = call(*args, **kwargs)
@@ -499,7 +500,11 @@ def build(out: Path) -> int:
     free(out)
     inputs = {str(p): sha256(p) for p in (FROZEN, PANEL, READINGS, FIRST_FILINGS, NOTICES, *(FILED / f"{n}.parquet" for n in (
         "periodic_reports", "vendor_income_latest_vintage", "vendor_balance_latest_vintage")))}
-    rules, events, daily = check(load())
+    data = load()
+    later = sorted(data["sessions"].loc[data["sessions"]["trade_date"] > LAST_BUILT, "trade_date"].unique())
+    print(f"{len(later)} sessions of the panel after {LAST_BUILT.date()} are left out"
+          f"{f', to {pd.Timestamp(later[-1]).date()}; renew adds them' if later else ''}")
+    rules, events, daily = check(data)
     failed = [name for name, r in rules.items() if not r["passed"]]
     if failed:
         print(json.dumps(rules, ensure_ascii=False, indent=1))
