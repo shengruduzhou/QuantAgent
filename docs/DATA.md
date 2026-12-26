@@ -24,10 +24,10 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 | 认证面板 r29、r33 | 2026-07-24 | 冻结；研究只用 ≤ 2025-08-29（隔离窗见 GOVERNANCE） |
 | v7 银层面板（含盲测窗） | 每日 06:00 追加 | INCOMPLETE（ROADMAP P0-4）；沪市 2026-05-19→07-24 的 ST 没有带日期证据（§5） |
 | 续接日线与续接执行面板 `panel/extended/` | 2026-12-22 | INCOMPLETE；在 FRESH 窗内，只许校验 |
-| 复权因子、分红送转 `pit/` | 除权日至 2026-08-03 | 认证面板所用，不得覆盖 |
-| 续到前向期的同两张表 `u0/pit_2026-12-26b/` | 2026-12-25；已公告的除权日至 2027-01-04 | 只有续接执行面板读；盲测评估未接入 |
+| 复权因子、分红送转 `pit/` | 因子至 2026-07-24；分红送转的除权日至 2026-08-03 | 认证面板所用，不得覆盖 |
+| 续到前向期的同两张表 `u0/pit_2026-12-26b/` | 2026-12-25；已公告的除权日至 2027-01-06 | 续接执行面板与网页纸面账户读（`paper_market.py`，每个完整的 `u0/pit*/`）；盲测评估未接入 |
 | ST 区间 `pit/st_pit_evidence.parquet` | 每日 06:00 | 深市 2016 起；沪/北 2026-07-27 起 |
-| 退市 `pit/delisting_fresh/`，停复牌 `pit/suspension_exchange/` | 每日 06:00 | 退市 371 条（冻结表 `pit/delisting_intervals.parquet` 361 条）；深市停牌登记没有完整读过（§5） |
+| 退市 `pit/delisting_fresh/`，停复牌 `pit/suspension_exchange/` | 每日 06:00 | 退市 371 条（冻结表 `pit/delisting_intervals.parquet` 361 只、367 行）；深市停牌登记没有完整读过（§5） |
 | 交易日历 `pit/trading_calendar.parquet` | 2027-12-31 | 2027 年的 243 日由上交所通知推导，待新浪核对（§5） |
 | 股本 `pit/share_capital/`、申万行业 `pit/industry_sw/` | 2025-08-29 | 按需运行 `u0_share_capital.py`、`u0_industry_sw.py` |
 | 旧行业图 sector_map | 2026-05-31 快照 | 缺 1,924 个认证证券；当期快照 = 前视，只可用于归因 |
@@ -41,7 +41,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
 - `rights_ratio` 列是**转增**（免费的股份），不是配股。
 - **记录与因子对不上时按因子入账**，规则同认证面板。2026-07-24 之后可比的 1,249 条中 1,242 条相差在 0.2% 以内；按记录入账而相差更多的：000703.SZ 0.50%、688663.SH 0.42%、603093.SH 0.29%；
   按因子入账的：300980.SZ、301237.SZ、000972.SZ（2026-12-14 重整转增，股份不归原股东）。
-- 北交所的分红行约八成没有数值（旧表也是）⇒ 除权按因子计（`ca_basis = factor_value_equivalent`）。
+- 北交所的分红行约八成没有数值，表中写作 0（来源页面给 0，`quality_status` 仍为 OK），不是零分红（旧表也是）⇒ 除权按因子计（`ca_basis = factor_value_equivalent`）。
 
 **FUND_F33 每月输入**：2026-07-26 以后上市的公司，其 2026 年中报与三季报不在 `v6_20261226a`，由 `inputs` 补入（301699.SZ 没读出净利润）。巨潮会在原日期下给公告换编号（688012.SH、000761.SZ 三季报），程序列名并保留原读数。
 
@@ -51,7 +51,7 @@ v7 银层面板 `runtime/data/v7/silver/market_panel`：盲测流程、旧 v8.9 
   缺行即拒绝，不把“没有记录”读成“不是 ST”。默认 `pit/st_pit_evidence.parquet`，`QUANTAGENT_HISTORICAL_ST_PATH` 可覆盖。
 - **深市**：交易所简称变更登记（`akshare.stock_info_sz_change_name`，2016 起），`scripts/u0_st_announcements.py refresh-szse` 每日重取；认证用的 `pit/st_intervals.parquet` 不改动。
 - **沪/北，2026-07-27 起**（`scripts/u0_st_forward.py`，ENG_ST31）：从带日期的 TickFlow 全市场名称快照（A0 = 2026-07-26 19:39 CST，此后每日 05:00 CST）出发，按巨潮公告向前推进；快照和巨潮当日简称都须与推进状态一致，否则自上次确认起记 UNKNOWN（没有证据行）。
-  `publish` 每天用同一方法重算深市并与当天登记对比：V1/V2/V5 低于阈值或 V4 超界即撤下沪/北行，撤下后须重新预注册。
+  `publish` 每天用同一方法重算深市并与当天登记对比：V1/V2/V5 低于阈值或 V4 超界即撤下沪/北行，撤下后须有新的带日期修订或预注册（ENG_ST31 §7）。
 - **沪/北，2026-07-27 之前**：公告重建的历史未过登记（ENG_ST30，M5b 0.924 < 0.98），不得写入，缓存在 `pit/_st_announcements/`。沪市历史另有已验收的证据（见“第二来源对照”）；北交所仍为 BLOCKED_BY_DATA。
 - **刷新**：`scripts/u0_st_register_refresh.sh`（06:00 `catchup_supervisor.sh` 调用），先发深市，再追加沪/北。超出交易日历的构建拒绝运行。
 - **时点**：05:00 的读取不含当天生效的变更，只能证明前一交易日；证据表里读取当天那一行尚未定论。
@@ -330,7 +330,7 @@ PYTHONPATH=src:. python scripts/u0_fundamentals_build.py build --since 2013-12-3
 `days_since_report`（最新报告公布后的日历天数）与 `report_overdue`。`daily_v1` 至 `daily_v3` 勿用。
 
 - **读取**：研究只能经 `factors/company_fields_loader.load`。它核对表、核对表（`reading/sheet.csv`）、核对记录（`g5_reading.json`）与面板的 sha256，每个所需股票日都有行，且核对记录为 PASS（两名读者、两份不同的答案、各读完全部行），缺一即拒绝。
-  重建表之后要重新核对并记录（`daily-read`），再改这个文件里的三个 sha256。
+  重建表之后要重新核对并记录（`daily-read`），再改这个文件里的三个 sha256。两名没有建表的人各自对照原文填完；彼此相差不超过 0.5 元、且都与本表相符才算 PASS；读者只拿 `for_readers/`。
 - **原文核对（G5，PASS）**：120 个与供应商相差 5 倍以上或符号相反的读数，两名读者各 120/120。**两名读者都是语言模型，不是人。** 两批要分开报告：seed 33 的 60 个在 `daily_v2` 上已被读过，不是第一次核对；seed 34 的 60 个是。
 - **与 FUND_C33 的定义不同的五处**：
   1. 补入 77 份定期报告（`addendum_20261226b/`，名单 `configs/fundamentals_addendum_20261226.csv`，只有本表读取）：索引按巨潮的四个定期报告类别抓取，漏了 83 份（归入别的类别、标题写错或认不出），另 6 份巨潮也没有。缺报告时，上一份旧报告会冒充最新的。

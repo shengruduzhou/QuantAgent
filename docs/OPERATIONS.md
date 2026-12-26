@@ -22,9 +22,9 @@
 
 | 时间（JST，工作日） | 脚本 | 作用 | 状态 |
 |---|---|---|---|
-| 06:00 | `scripts/catchup_supervisor.sh` | 每日数据链（见下） | 2026-11-25 起每日补齐；以 `runtime/logs` 当日日志与 `health.json` 为准 |
+| 06:00 | `scripts/catchup_supervisor.sh` | 每日数据链（见下） | 2026-11-25 起每日补齐；以 `runtime/paper/fresh_blind/catchup_supervisor.log` 与 `health.json` 为准 |
 | 08:00 | `scripts/coverage_guard.sh` | 等 06:00 链结束；末日若是收盘前取的则删去并整窗重打分；健康检查；`market_panel.pre_*` 只留三份 | 正常 |
-| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 → 12-24 的运行日没有盲测下单（HISTORY Cycle 32–33）；12-25 起恢复 |
+| 16:30 | `scripts/fresh_blind_daily.py` | FRESH 窗盲测纸面日志；S1/S2/S3 各自独立运行、各记状态 | 2026-08-10 → 12-24 的运行日没有盲测下单（HISTORY Cycle 32–33）；12-25 起恢复：S1–S3 有下单，但整次运行仍记失败（`panel_integrity`：240 个空洞、70,224 行 ST），所以 `daily_run` 仍是 FAIL |
 | 16:40 | `scripts/run_dot_fundflow_daily.sh` | 做 T 资金流监控 | **从未运行**（文件无执行位）；建议删除该 cron 行，待所有者决定 |
 | 17:30 | `scripts/stage10_daily.sh` | 概念链日扫 | **数据停在旧日期**：概念板块停在 2026-06-30，概念强度停在 2026-11-30，记录却仍写 `concept_board_ok: true`（ROADMAP P2） |
 | 18:30 | `scripts/fresh_blind_healthcheck.py` | 健康检查 | FAIL 写 `ALERT.txt`，全部检查写 `health.json`（见下） |
@@ -152,7 +152,7 @@ $PY scripts/fresh_blind_status.py --i-am-the-preregistered-first-read           
 - 完成后把第 1、2、4 步的 sha256 与账本记录的哈希补入 EXPERIMENT_LEDGER 的 D-F10，状态改为“已应用”，并提交。
 - **应用之后每次再整窗重打分**，旧日子的分数可能随之移动，证书便以 “other scores” 拒绝：把 `second_source_before` 改名移开，运行 `$PY scripts/state_before_second_source.py --again <移开的文件夹>`，再出证书。
 
-**撤回**，依次：
+**撤回**，依次（新的 shell 先输入 `PY=AI_quant_venv/bin/python3; K=runtime/archives/audits/cycle33/second_source_scores_before`）：
 
 1. 另存现在的分数：`U=runtime/archives/audits/cycle33/second_source_scores_undone_<日期>; mkdir $U && cp -p runtime/paper/fresh_blind/daily/{composite_forward,sleeve_scores}.parquet $U/ && sha256sum $U/*.parquet > $U/sha256.txt`。
 2. 把 `configs/second_source_apply.json` 的 `enabled` 改为 `false`（或删去该文件）并提交：否则 `--apply` 不经新的决定就能再写一次。
@@ -167,7 +167,7 @@ flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging
 ```
 
 4. 把 `runtime/archives/audits/cycle33/second_source_before` 改名为 `second_source_undone_<日期>`（不删；留在原名证书就不出）。
-5. 再运行上面第 3、5、6 步。面板与当时相同、`$K` 又是按段的分数时，应与 `$K` 相同（网络的分批误差已见最大 1.5e-7）。
+5. 再运行上面第 3、5、6 步。备份之后已补进新交易日时，只做第 3 步（现用分数会变短），5、6 等 06:00 链补齐并再整窗重打分之后。面板与当时相同、`$K` 又是按段的分数时，应与 `$K` 相同（网络的分批误差已见最大 1.5e-7）。
 
 - **备份之后的每一次补齐与更正一并丢失**（06:00 链、16:30、空洞修复、部分交易日删除、涨跌停重算）：缺的交易日等 06:00 链重新抓取、再整窗重打分，人工更正须重做。到那时为止不得出 S4 证书，也不得首读。
 - **再次应用**（须有项目所有者新的决定）：先把旧的 `$K` 改名为 `second_source_scores_before_<当时的日期>`（不删，也不覆盖），再从第 1 步开始。
@@ -175,7 +175,7 @@ flock -n runtime/paper/fresh_blind/.catchup_supervisor.lock flock -n $d/_staging
 ### 首读之前的分红送转
 
 盲测面板没有分红、送转或复权的列，模拟器只在面板有 `ca_cash_per_share` / `ca_share_ratio` 时才记入现金与红股，所以持有的股票除权除息那天，候选与 S0 都记成亏损。
-须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。认证面板用的 `u0/pit/corporate_actions.parquet` 止于 2026-08-03，不得覆盖；续好的表在 `u0/pit_2026-12-26b/`（DATA.md §0），盲测评估还没有读它，只有续接执行面板读。
+须把分红送转与复权因子续到最后交易日、接入评估，并单独登记为一条偏离；没有做到，不得首读（D-F9 的顺序；“首读十三道闸门的算法”第 1 点）。认证面板用的 `u0/pit/corporate_actions.parquet` 止于 2026-08-03，不得覆盖；续好的表在 `u0/pit_2026-12-26b/`（DATA.md §0），续接执行面板与网页纸面账户读（`paper_market.py`，每个完整的 `u0/pit*/`）；盲测评估未接入。
 首读第 ① 步之前最后一次打分，用按段的整窗重打分（`--rescore`）；`state_before_second_source.py` 随后用同样的分段重做。
 
 ### 续接执行面板（每月一次；内容与缺口见 DATA.md“续接执行面板”）
