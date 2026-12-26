@@ -51,6 +51,7 @@ from quantagent.research import alpha_result as result  # noqa: E402
 from quantagent.research.trial_ledger import FAMILY_ALPHA_DISCOVERY, TrialLedger, TrialRecord, config_hash, current_git_hash  # noqa: E402
 
 DATA = Path("/home/shanhefu/QuantAgent/runtime/data")
+LEDGER = DATA.parent / "state/trial_ledger.jsonl"
 FLOWS, PANEL = DATA / "u0/flows/v1", DATA / fields.PANELS["2016-01-04"]
 GOLD = PANEL.parent                              # one version of the panel for prices, labels, library and evaluator
 LABELS, CALENDAR = GOLD / "dataset.parquet", DATA / "u0/alpha_c33/trading_calendar.parquet"        # a copy: the daily job rewrites the original
@@ -112,7 +113,9 @@ class Study:
         if self.real:
             if args.ledger or (os.environ.get("QUANTAGENT_HOME") and args.command not in ("step", "book")):       # those have a home in the seal
                 raise guard.Refused("the study uses the ledger of section 11: no --ledger, and QUANTAGENT_HOME unset")
-            self.ledger = TrialLedger(guard.ledger_path(DOC.read_text()))
+            if guard.ledger_path(DOC.read_text()) != LEDGER:
+                raise guard.Refused(f"section 11 names another ledger than {LEDGER}")
+            self.ledger = TrialLedger(LEDGER)
         elif not args.ledger or "runtime" in args.ledger.resolve().parts:
             raise guard.Refused("a rehearsal needs a --ledger file of its own, outside runtime")
         else:
@@ -163,10 +166,11 @@ class Study:
         """What keeps the study from running; empty when nothing does."""
         text, given = DOC.read_text(), self.made_from["inputs"]
         found = guard.unregistered(text, given) + guard.ledger_continues(text, self.ledger)
+        panels = {name: digest for name, digest in given.items() if name.startswith("panel")}
         for path, names in CHECKS.items():
             said = read_json(path) if path.exists() else {}
-            passed = (said.get("tables") or {"minute bars": said.get("table")}) if said.get("passed") is True else {}
-            found += [f"the data gates of section 2 have not passed for this file: {name}" for name in names if not given[name] or passed.get(name) != given[name]]
+            passed = said.get("tables", {}) if said.get("passed") is True and said.get("panels") == panels else {}
+            found += [f"the data gates of section 2 have not passed for this file against these panels: {name}" for name in names if not given[name] or passed.get(name) != given[name]]
         if subprocess.run(["git", "status", "--porcelain", "--", str(DOC), "src", "scripts", "configs", "tests"], cwd=REPO, capture_output=True, text=True,
                           check=True).stdout:
             found.append("the text or the code has changes that are not committed")
@@ -214,12 +218,11 @@ class Study:
         rules = config_hash({"text": [guard.section(DOC.read_text(), n) for n in range(1, 11)], "inputs": self.made_from["inputs"]})
         if told and told[0]["metrics"]["sections 1 to 10 and inputs"] != rules:
             raise guard.Refused("sections 1 to 10 of the text or an input were changed after the start; only errors of the program may be corrected")
+        if not told:                             # first: a run killed after its start must find them
+            self.log("rules", {"sections 1 to 10 and inputs": rules}, "registered")
         if not before:
             self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/alpha_c33.py run", git_hash=current_git_hash(), config_hash=now,
                                   window=WINDOW, planned_trials=len(MODELS))
-        if not told:
-            self.log("rules", {"sections 1 to 10 and inputs": rules}, "registered")
-        if not before:
             return
         if changed and not self.args.because:
             raise guard.Refused("the code or the versions are not those the ledger names; after a corrected error of the program give --because REASON")
@@ -251,7 +254,7 @@ class Study:
             self.set_aside(step, done)           # made before a correction: once more, and the old result stays
         began, number = time.time(), len(list((self.out / "logs").glob(f"{step}_*"))) + 1
         if code := guard.sealed(self.command("step", step), self.out / f"logs/{step}_{number}"):
-            if (why := self.kept / "no_list.json").exists():
+            if step == "lists" and (why := self.kept / "no_list.json").exists():
                 self.log("verdict", read_json(why), "BLOCKED")
                 print("BLOCKED: no list meets the limits of section 6; this round has no verdict and its trials count")
                 raise SystemExit(3)
@@ -305,6 +308,7 @@ class Study:
         return whole if self.real else {model: books.random_scores(shape, self.rehearsal + n) for n, model in enumerate(MODELS)}
 
     def make_lists(self) -> None:
+        (self.kept / "no_list.json").unlink(missing_ok=True)                    # what an earlier try found does not count for this one
         beta, first = books.betas(self.store), self.store.windows[steps.TEST_YEARS[0]].test[0]
         whole = self.scores(beta.shape)
         wanted, shapes = sorted({(who, phase) for who, phase, _ in BOOKS.values()}), {}

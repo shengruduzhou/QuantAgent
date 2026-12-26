@@ -1,7 +1,8 @@
 """A fixed number of stocks at equal weight, best scores first, near the benchmark in industry, size and beta.
 
 The benchmark holds every eligible stock at equal weight (R0 of ``docs/GOVERNANCE.md``). An integer programme picks the
-names; when no list meets the limits it raises, and no limit is widened to get one.
+names; when no list meets the limits it raises, and no limit is widened to get one. A solver that runs out of time says
+nothing about the lists: that is another error, and the same call on a machine with less to do gives the answer.
 """
 from __future__ import annotations
 
@@ -10,11 +11,11 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array
 
 
-SECONDS = 60.0                                   # for one list
+SECONDS = 600.0                                  # for one list
 
 
 class NoList(ValueError):
-    """No list meets the limits, or none was found in time."""
+    """No list meets the limits."""
 
 
 def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarray, float]], beta: np.ndarray, *, names: int,
@@ -46,8 +47,10 @@ def select(score: np.ndarray, held: np.ndarray, groups: dict[str, tuple[np.ndarr
     high.append(names * beta_range[1])
     found = milp(-(percentile + bonus * held), integrality=np.ones(len(score)), bounds=Bounds(0, usable.astype(float)),
                  constraints=LinearConstraint(csr_array(np.stack(rows)), low, high), options={"time_limit": SECONDS, "mip_rel_gap": 0.0})
-    if found.status != 0:
+    if found.status in (2, 4) and "infeasible" in found.message.lower():       # 4 says "unbounded or infeasible": nothing here is unbounded
         raise NoList(f"no list of {names} stocks within the limits: {found.message}")
+    if found.status != 0:
+        raise RuntimeError(f"no answer about the lists of {names} stocks: {found.message}")
     return found.x > 0.5
 
 

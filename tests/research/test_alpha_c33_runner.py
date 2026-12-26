@@ -37,6 +37,7 @@ class Bench:
         self.input.write_text("prices")
         monkeypatch.setattr(runner.Study, "inputs", lambda study: {"panel": self.input})
         monkeypatch.setattr(runner, "CHECKS", {self.checks: ("panel",)})
+        monkeypatch.setattr(runner, "LEDGER", self.path)
         monkeypatch.setattr(runner, "SEARCH_CODE", {str(runner.REPO / "src/quantagent/factors/search.py")})     # here another test may have loaded more
         monkeypatch.setattr(runner.guard, "sealed", self.child)
         monkeypatch.setattr(runner, "DOC", tmp_path / "text.md")
@@ -49,17 +50,18 @@ class Bench:
         if not self.path.exists():
             TrialLedger(self.path).record_trials([runner.TrialRecord("other", "x", "c", "g", "h", {}, {}, "not_used", trials=1)])
         first, digest = TrialLedger(self.path).read()[0]["record_hash"], digest or runner.hash_file(self.input)
-        runner.keep_json(self.checks, {"passed": True, "tables": {"panel": digest}})
+        runner.keep_json(self.checks, {"passed": True, "tables": {"panel": digest}, "panels": {"panel": digest}})
         rules = "".join(f"\n## {n}. rule {n}\n\n{self.rules}\n" for n in range(1, 11))
         runner.DOC.write_text(TEXT.format(status=status, rules=rules, inputs=f"| panel | {digest} |", ledger=self.path, entries=1, last=first, fixes=""))
 
     def child(self, command, folder):
         what, name = command[2], command[4]
         self.calls.append((what, name))
-        self.shown.append(self.capfd.readouterr().out)
+        if what == "step":                       # the books run in threads, and what they print is looked at with the verdict
+            self.shown.append(self.capfd.readouterr().out)
         kinds = [r["trial_id"].split(":")[-1].split("#")[0] for r in TrialLedger(self.path).read()[1:]]
         since = kinds[max(n for n, kind in enumerate(kinds) if kind in ("start", "continue")):]
-        assert kinds[0] == "start" and "verdict" not in kinds and (what == "step") == ("books" not in since)
+        assert kinds[:2] == ["rules", "start"] and "verdict" not in kinds and (what == "step") == ("books" not in since)
         assert ("--rehearsal" in command) != self.real and "--made-from" in command
         if name == self.fails:
             return 1
@@ -112,7 +114,7 @@ def test_nothing_runs_before_the_registration(bench, command) -> None:
     assert bench.calls == [] and bench.ledger() == [] and not (bench.out / "store").exists()
 
 
-def test_the_real_study_has_one_ledger_and_a_rehearsal_its_own(bench, monkeypatch) -> None:
+def test_the_real_study_has_one_ledger_and_a_rehearsal_its_own(bench, monkeypatch, capfd) -> None:
     bench.write_text()
     with pytest.raises(runner.guard.Refused):
         runner.main(["run", "--out", str(bench.out), "--ledger", str(bench.path)])
@@ -122,6 +124,12 @@ def test_the_real_study_has_one_ledger_and_a_rehearsal_its_own(bench, monkeypatc
     for ledger in ([], ["--ledger", str(bench.tmp / "runtime/state/ledger.jsonl")]):
         with pytest.raises(runner.guard.Refused):
             runner.main(["run", "--out", str(bench.out), "--rehearsal", "1", *ledger])
+    monkeypatch.delenv("QUANTAGENT_HOME")
+    runner.main(["check", "--out", str(bench.out)])
+    monkeypatch.setattr(runner, "LEDGER", bench.tmp / "the ledger of the house.jsonl")        # a copy made before the start would allow a second verdict
+    with pytest.raises(runner.guard.Refused):
+        runner.main(["check", "--out", str(bench.out)])
+    assert "another ledger" in capfd.readouterr().out
 
 
 @pytest.mark.parametrize("real, trials", [(False, 5), (True, 317)])
@@ -135,7 +143,7 @@ def test_the_order_of_a_round_and_nothing_shown_before_its_verdict(bench, capfd,
     assert sum(name.startswith("null_") for name in done) * size.batch == 100 and sorted(n for w, n in bench.calls if w == "book") == sorted(runner.BOOKS)
     assert all(line.split(": ")[1].startswith("done in") for line in "".join(bench.shown).splitlines())
     said, kinds = json.loads(capfd.readouterr().out[len(""):].split("s\n")[-1]), [(r["trial_id"].split(":")[-1].split("#")[0], r["trials"]) for r in bench.ledger()]
-    assert kinds == [("start", 5), ("rules", 0), ("books", 0), ("verdict", 0)] and said["trials"] == trials
+    assert kinds == [("rules", 0), ("start", 5), ("books", 0), ("verdict", 0)] and said["trials"] == trials
     assert said["verdict"] == bench.ledger()[-1]["verdict"] and len(said["gates"]) == 14
     assert 0 <= said["described"]["probability of overfitting, five models"] <= 1
     assert abs(said["net excess a year, pp"]["estimate"] - 20) < 6 and said["net excess a year, pp"]["low"] > 0
@@ -187,7 +195,7 @@ def test_a_stopped_round_goes_on_and_a_correction_needs_a_reason(bench, monkeypa
     assert ("year_2019", "2019.json") in old and ("year_2019", "2019.npz") in old and ("lists", "shapes.json") in old and ("store", "store.json") in old
     bench.fails, bench.calls = "", []
     bench("run")                                                 # nothing changed since: no reason needed
-    assert {what for what, _ in bench.calls} == {"book"} and [r["trials"] for r in bench.ledger()] == [5, 0, 0, 0, 0, 0, 0, 0]
+    assert {what for what, _ in bench.calls} == {"book"} and [r["trials"] for r in bench.ledger()] == [0, 5, 0, 0, 0, 0, 0, 0]
     assert (bench.sealed / "attempt3/main_0_8/nav.parquet").exists()
 
 
@@ -199,7 +207,7 @@ def test_the_program_may_be_corrected_twice(bench, monkeypatch, capfd) -> None:
         monkeypatch.setattr(runner.Study, "made_from", prop)
         with pytest.raises(SystemExit if n < 3 else runner.guard.Refused):
             bench("run", *(["--because", f"reason {n}"] if n else []))
-    assert "corrected 2 times" in capfd.readouterr().out and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["start", "rules", "continue", "continue"]
+    assert "corrected 2 times" in capfd.readouterr().out and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["rules", "start", "continue", "continue"]
 
 
 def test_after_the_start_neither_the_rules_nor_an_input_may_change(bench, capfd) -> None:
@@ -219,8 +227,30 @@ def test_after_the_start_neither_the_rules_nor_an_input_may_change(bench, capfd)
     assert capfd.readouterr().out.count("were changed after the start") == 2 and len(bench.ledger()) == 2
 
 
+def test_a_start_that_was_killed_half_way_is_bound_to_its_rules(bench, monkeypatch, capfd) -> None:
+    bench.real, begin = True, TrialLedger.begin_run
+    bench.write_text()
+
+    def killed(*args, **how):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(TrialLedger, "begin_run", killed)
+    with pytest.raises(KeyboardInterrupt):
+        bench("run")
+    monkeypatch.setattr(TrialLedger, "begin_run", begin)
+    bench.rules = "easier"
+    bench.write_text()
+    with pytest.raises(runner.guard.Refused):
+        bench("run")
+    assert "were changed after the start" in capfd.readouterr().out
+    bench.rules = "as it is"
+    bench.write_text()
+    bench("run")
+    assert [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["rules", "start", "books", "verdict"]
+
+
 @pytest.mark.parametrize("what, says", [("uncommitted", "not committed"), ("gates", "data gates of section 2"), ("another table", "data gates of section 2"),
-                                        ("no gates", "data gates of section 2"), ("ledger", "does not begin with the 1 entries"), ("no input", "file missing")])
+                                        ("another panel", "against these panels"), ("no gates", "data gates of section 2"), ("ledger", "does not begin with the 1 entries"), ("no input", "file missing")])
 def test_the_real_study_needs_everything_in_place(bench, capfd, what, says) -> None:
     bench.real = True
     bench.write_text()
@@ -233,7 +263,8 @@ def test_the_real_study_needs_everything_in_place(bench, capfd, what, says) -> N
     elif what in ("no gates", "no input"):
         (bench.checks if what == "no gates" else bench.input).unlink()
     else:
-        runner.keep_json(bench.checks, {"passed": what != "gates", "tables": {"panel": "0" * 64 if what == "another table" else runner.hash_file(bench.input)}})
+        held = {name: {"panel": "0" * 64 if what == name else runner.hash_file(bench.input)} for name in ("another table", "another panel")}
+        runner.keep_json(bench.checks, {"passed": what != "gates", "tables": held["another table"], "panels": held["another panel"]})
     bench("check")
     assert says in capfd.readouterr().out
     with pytest.raises(runner.guard.Refused):
@@ -293,8 +324,10 @@ def test_the_whole_library_and_the_four_scripts_are_part_of_the_basis(bench, mon
     assert {n for n in code if n.startswith("scripts")} == {f"scripts/{n}.py" for n in ("alpha_c33", "fund_c33", "e1_econ_test", "baseline_protocol")}
     assert set(study.made_from["library"]) == {*runner.BASE_FEATURES, *runner.ALPHA_FEATURES, *runner.GTJA_FEATURES}
     before = {step: study.basis(step) for step in ("year_2019", "lists")}
-    monkeypatch.setattr(runner, "cards", lambda: {})
-    assert study.basis("year_2019") != before["year_2019"] and study.basis("lists") == before["lists"]
+    for owner, part in ((runner.Study, "make_store"), (runner.Study, "make_null"), (runner.Study, "make_year"), (runner, "cards"), (runner, "keep"), (runner, "keep_json")):
+        with monkeypatch.context() as other:
+            other.setattr(owner, part, lambda *args: {})
+            assert study.basis("year_2019") != before["year_2019"] and study.basis("lists") == before["lists"], part
 
 
 def test_the_code_of_the_searches_is_what_a_fresh_process_loads_for_them() -> None:
@@ -319,6 +352,22 @@ def test_a_rehearsal_lists_random_numbers_only(bench) -> None:
     assert len(np.unique(every)) == every.size                                      # neither a searched score nor the same random one twice
     with pytest.raises(ValueError, match="a score is missing"):
         runner.Study(SimpleNamespace(rehearsal=1, ledger=bench.path, **given)).scores((6, 1))
+
+
+def test_what_an_earlier_try_said_about_the_lists_does_not_end_the_round(bench, monkeypatch) -> None:
+    said, bench.fails = bench.sealed / "no_list.json", "year_2021"
+    runner.keep_json(said, {"book": "main_0", "why": "an earlier try"})
+    with pytest.raises(SystemExit) as stop:
+        bench("run")
+    assert stop.value.code == 4 and [r["trial_id"].split(":")[-1].split("#")[0] for r in bench.ledger()] == ["rules", "start"]
+
+    def broken(store):
+        raise KeyError("beta")
+
+    monkeypatch.setattr(runner.books, "betas", broken)
+    with pytest.raises(KeyError):
+        runner.Study.make_lists(SimpleNamespace(kept=bench.sealed, store=None))
+    assert not said.exists()
 
 
 def test_without_a_list_within_the_limits_the_round_ends_blocked(bench, capfd) -> None:

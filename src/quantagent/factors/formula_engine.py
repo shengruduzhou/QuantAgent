@@ -98,7 +98,7 @@ class Engine:
         x = xs[0]
         if op in ("delay", "delta", "change"):
             old = pad(x, (w, 0), value=NAN)[:, :x.shape[1]]
-            return self._pick(old if op == "delay" else x - old if op == "delta" else x / torch.where(old == 0, NAN, old) - 1, daily)
+            return self._pick(old if op == "delay" else x - old if op == "delta" else x / old - 1, daily)
         if op == "since":                        # sessions since the last value other than zero, at most the window
             day = torch.arange(x.shape[1], device=x.device, dtype=torch.float32)
             last = torch.where(x.nan_to_num() != 0, day, -torch.inf).cummax(1).values

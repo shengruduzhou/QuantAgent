@@ -153,7 +153,10 @@ def test_only_the_early_panel_may_lack_the_mark(tmp_path, monkeypatch):
     rows = F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", columns)
     assert list(rows) == columns and rows["buy_excluded"].tolist() == [False, True]
     assert list(F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", ["symbol", "trade_date", "close"])) == ["symbol", "trade_date", "close"]
+    before = F.panel_hashes(tmp_path)
+    assert before == {"panel from 2015-01-05": F.hash_file(tmp_path / "early.parquet"), "panel from 2016-01-04": F.hash_file(tmp_path / "late.parquet")}
     pd.DataFrame([row | {"trade_date": pd.Timestamp("2016-01-04")}]).to_parquet(tmp_path / "late.parquet")
+    assert {day for day, digest in F.panel_hashes(tmp_path).items() if digest != before[day]} == {"panel from 2016-01-04"}
     with pytest.raises(Exception, match="buy_excluded"):
         F.panel_rows(tmp_path, "2015-12-01", "2016-02-01", columns)
 

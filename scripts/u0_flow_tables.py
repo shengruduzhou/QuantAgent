@@ -38,7 +38,7 @@ from quantagent.data.ashare.datacenter import MAX_PAGE_BYTES, DatacenterError  #
 from quantagent.data.ashare.flow_tables import SHANGHAI_FILE, TABLES, fetch, fill_gap, normalise, shanghai_rows, windows  # noqa: E402
 from quantagent.data.ashare.http import HttpClient, utc_now  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
-from quantagent.factors.fields import panel_rows  # noqa: E402
+from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
 
 RAW = REPO / "runtime/data/u0/flows/_raw"
 CALENDAR = REPO / "runtime/data/u0/pit/trading_calendar.parquet"
@@ -168,7 +168,7 @@ def check(out: Path, data: Path, raw: Path, sessions: pd.DatetimeIndex, start: s
         found[f"{name} delisted present"] = flow_checks.delisted_present(table, TABLES[name].columns[TABLES[name].date], panel, delisted)
     passed = all(gate["passed"] for gate in found.values())
     (out / "checks.json").write_text(json.dumps({"passed": passed, "tables": {p.stem: hash_file(p) for p in sorted(out.glob("*.parquet"))},
-                                                 "gates": found}, indent=1, ensure_ascii=False))
+                                                 "panels": panel_hashes(data), "gates": found}, indent=1, ensure_ascii=False))
     for name, gate in found.items():
         print("PASS " if gate["passed"] else "FAIL ", name, {k: v for k, v in gate.items() if k != "passed"})
     return 0 if passed else 4

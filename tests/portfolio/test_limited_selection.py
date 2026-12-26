@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from itertools import combinations
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from quantagent.portfolio.limited_selection import select
+from quantagent.portfolio import limited_selection
+from quantagent.portfolio.limited_selection import NoList, select
 
 HOW = dict(names=4, bonus=0.1, beta_range=(0.9, 1.1))
 
@@ -29,7 +31,7 @@ def test_no_list_within_the_limits_scores_higher(seed):
         if near and 0.9 <= beta[chosen].mean() <= 1.1:
             best = max(best, percentile[chosen].sum() + 0.1 * held[chosen].sum())
     if np.isinf(best):
-        with pytest.raises(ValueError, match="within the limits"):
+        with pytest.raises(NoList, match="within the limits"):
             select(score, held, groups, beta, **HOW)
         return
     got = select(score, held, groups, beta, **HOW)
@@ -44,6 +46,23 @@ def test_a_stock_without_a_score_or_a_beta_is_not_bought_but_counts_in_the_bench
     assert np.flatnonzero(got).tolist() == [2, 3, 4, 5]                    # half of each industry, as in the benchmark
     with pytest.raises(ValueError, match="6 stocks with a score"):
         select(score, np.zeros(8, bool), group, beta, names=7, bonus=0.1, beta_range=(0.9, 1.1))
+
+
+def test_a_group_is_not_filled_with_stocks_that_have_no_score():
+    score = np.arange(8.0)
+    score[6:] = np.nan
+    with pytest.raises(NoList, match="within the limits"):
+        select(score, np.zeros(8, bool), {"industry": (np.array([0] * 6 + [1] * 2), 0.0)}, np.ones(8), names=4, bonus=0.1, beta_range=(0.5, 1.5))
+
+
+@pytest.mark.parametrize(("status", "message", "error"), [
+    (1, "Time limit reached. (HiGHS Status 13: primal_status is Infeasible)", RuntimeError), (4, "(HiGHS Status 4: Solve error)", RuntimeError),
+    (2, "(HiGHS Status 2: Model error)", RuntimeError), (2, "The problem is infeasible. (HiGHS Status 8: Infeasible)", NoList),
+    (4, "The problem is unbounded or infeasible. (HiGHS Status 9: Primal infeasible or unbounded)", NoList)])
+def test_a_solver_without_an_answer_is_not_a_missing_list(monkeypatch, status, message, error):
+    monkeypatch.setattr(limited_selection, "milp", lambda *args, **how: SimpleNamespace(status=status, message=message))
+    with pytest.raises(error):
+        select(np.arange(4.0), np.zeros(4, bool), {}, np.ones(4), names=2, bonus=0.1, beta_range=(0.9, 1.1))
 
 
 def test_a_held_stock_stays_until_another_is_ten_places_in_a_hundred_better():

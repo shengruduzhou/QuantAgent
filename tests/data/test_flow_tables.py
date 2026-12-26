@@ -1,6 +1,7 @@
 """Flow tables: complete answers only, dated by when they were public, no figure from after the event."""
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import re
@@ -274,9 +275,32 @@ def test_a_built_folder_and_an_answer_to_another_question_are_refused(script, tm
     with pytest.raises(SystemExit) as refused:
         script.run("build", *period, "--out", str(tmp_path / "v1"))
     assert refused.value.code == 2
+    (path,) = (tmp_path / "raw/margin").glob("*.json.gz")
+    answer = path.read_bytes()
+    path.write_bytes(gzip.compress(json.dumps({**json.loads(gzip.decompress(answer)), "rows": []}).encode()))
+    with pytest.raises(SystemExit, match="an answer without rows"):
+        script.run("build", *period, "--out", str(tmp_path / "v2"))
+    path.write_bytes(answer)
     monkeypatch.delitem(TABLES["margin"].columns, "RQCHL")
     with pytest.raises(SystemExit, match="answers another question"):
-        script.run("build", *period, "--out", str(tmp_path / "v2"))
+        script.run("build", *period, "--out", str(tmp_path / "v3"))
+
+
+def test_a_check_says_which_tables_and_panels_it_was_made_with(script, tmp_path, monkeypatch):
+    out, data = tmp_path / "v1", tmp_path / "data"
+    out.mkdir()
+    (data / "u0").mkdir(parents=True)
+    pd.DataFrame({"symbol": ["600000.SH"], "delisting_date": [pd.NaT]}).to_parquet(data / "u0/security_master.parquet")
+    for name in TABLES:
+        pd.DataFrame({"symbol": ["600000.SH"], "quality_status": ["OK"]}).to_parquet(out / f"{name}.parquet")
+    for gate in ("margin_complete", "same_as_exchange", "same_prices", "delisted_present"):
+        monkeypatch.setattr(script.flow_checks, gate, lambda *args: {"passed": True})
+    monkeypatch.setattr(script, "panel_rows", lambda *args: pd.DataFrame())
+    monkeypatch.setattr(script, "panel_hashes", lambda data: {"panel from 2016-01-04": "its sha256"})
+    assert script.check(out, data, tmp_path / "raw", SESSIONS, "2024-09-30", "2024-10-09") == 0
+    said = json.loads((out / "checks.json").read_text())
+    assert said["passed"] and said["panels"] == {"panel from 2016-01-04": "its sha256"}
+    assert said["tables"] == {name: script.hash_file(out / f"{name}.parquet") for name in TABLES}
 
 
 def test_an_answer_comes_from_the_host_that_was_asked_and_has_a_limit(script, monkeypatch):

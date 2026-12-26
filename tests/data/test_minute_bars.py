@@ -150,6 +150,7 @@ def _store(script, tmp_path, monkeypatch):
     (data / "u0").mkdir(parents=True)
     pd.DataFrame({"symbol": names, "delisting_date": [pd.NaT, pd.Timestamp("2025-01-01"), pd.NaT]}).to_parquet(data / "u0/security_master.parquet")
     monkeypatch.setattr(script, "panel_rows", lambda data, start, end, columns: panel[columns].copy())
+    monkeypatch.setattr(script, "panel_hashes", lambda data: {"panel from 2016-01-04": "its sha256"})
     monkeypatch.setattr(script, "PERIODS", {"a": (2016, 2016), "b": (2024, 2024)})
     monkeypatch.setattr(script, "MIN_DELISTED_NAMES", 1)
     return raw, data, panel
@@ -170,7 +171,9 @@ def test_the_table_is_built_from_the_a_shares_and_checked_against_the_panel(scri
     assert last.loc[["600000.SH", "000001.SZ"]].tolist() == pytest.approx([np.corrcoef(x, sum(five))[0, 1] for x in five], rel=1e-5)
     assert json.loads((tmp_path / "v1/intraday_manifest.json").read_text())["extra"]["rows_by_status"] == {"OK": 8, "OTHER_VOLUME": 1}
     assert script.main(["check", *options]) == 4                                     # a year of an exchange with a third missing
-    assert not json.loads((tmp_path / "v1/checks.json").read_text())["gates"]["covered in every year"]["passed"]
+    said = json.loads((tmp_path / "v1/checks.json").read_text())
+    assert not said["gates"]["covered in every year"]["passed"]
+    assert said["panels"] == {"panel from 2016-01-04": "its sha256"} and said["tables"] == {"minute bars": script.hash_file(tmp_path / "v1/intraday.parquet")}
     monkeypatch.setattr(script, "MIN_COVERED", 0.5)
     assert script.main(["check", *options]) == 0
     monkeypatch.setattr(script, "MIN_DELISTED_NAMES", 2)

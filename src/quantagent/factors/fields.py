@@ -18,6 +18,7 @@ from quantagent.data.ashare.flow_checks import A_SHARE
 from quantagent.data.ashare.industry_sw import industry_codes
 from quantagent.data.ashare.minute_bars import STATISTICS
 from quantagent.data.ashare.share_capital import shares_asof
+from quantagent.data.manifest import hash_file
 from quantagent.factors.formula import MONEY, PRICE, PURE, SHARES
 
 DECISION = pd.Timedelta(hours=22)
@@ -181,6 +182,11 @@ def build(panel: pd.DataFrame, shares: pd.DataFrame, membership: pd.DataFrame, l
     empty = universe.sum(0) == 0
     values = {name: (v[name] if v[name].ndim == 2 else np.where(empty, np.nan, v[name])[None]).astype(np.float32) for name in UNITS}
     return Fields(symbols, sessions, values, universe, industry_codes(membership, sessions, symbols)[0].T.copy())
+
+
+def panel_hashes(data: Path) -> dict[str, str]:
+    """The panels a check was made against; a study accepts it for these only."""
+    return {f"panel from {day}": hash_file(data / path) for day, path in PANELS.items()}
 
 
 def panel_rows(data: Path, first: str, last: str, columns: list[str]) -> pd.DataFrame:

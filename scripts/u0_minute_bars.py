@@ -38,7 +38,7 @@ from quantagent.data.ashare import minute_bars  # noqa: E402
 from quantagent.data.ashare.flow_checks import A_SHARE, MIN_DELISTED_NAMES, PERIODS  # noqa: E402
 from quantagent.data.ashare.http import HttpClient  # noqa: E402
 from quantagent.data.manifest import build_manifest_for_frame, hash_file  # noqa: E402
-from quantagent.factors.fields import panel_rows  # noqa: E402
+from quantagent.factors.fields import panel_hashes, panel_rows  # noqa: E402
 
 REPO = "neigezhu/china-a-share-1min-ohlcv"
 REVISION = "ba589a11534825044fe5a6b84838f50ba8d8d188"
@@ -182,7 +182,8 @@ def check(data: Path, out: Path, start: str, end: str) -> int:
                                          and len(delisted) == len(PERIODS), **delisted},
              "same turnover as the panel": {"passed": bool(same >= MIN_SAME_TURNOVER), "share": round(float(same), 5), "rows": len(known)}}
     passed = all(gate["passed"] for gate in gates.values())
-    (out / "checks.json").write_text(json.dumps({"passed": passed, "table": hash_file(out / "intraday.parquet"), "gates": gates}, indent=1))
+    (out / "checks.json").write_text(json.dumps({"passed": passed, "tables": {"minute bars": hash_file(out / "intraday.parquet")},
+                                                 "panels": panel_hashes(data), "gates": gates}, indent=1))
     for name, gate in gates.items():
         print("PASS " if gate["passed"] else "FAIL ", name, {k: v for k, v in gate.items() if k != "passed"})
     return 0 if passed else 4
