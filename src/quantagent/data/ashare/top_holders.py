@@ -229,7 +229,7 @@ def find_tables(body: str) -> list[Table]:
         end = _table_end(flat, stop, min(limit, stop + 4500))
         a, b = at[start], at[end - 1] + 1 if end - 1 < len(at) else len(text)
         in_wan = re.search(r"单位[:为]?万股|\(万股\)", flat[max(0, start - 90):stop + len(header)])
-        if (re.search(r"境[内外]优先股", flat[stop:min(end, stop + 600)]) or flat[stop:end].count("优先股") > 2
+        if (re.search(r"境[内外]优先股", flat[stop:min(end, stop + 600)]) or len(re.findall(r"[\d%]优先股(?!股东)", flat[stop:end])) > 2
                 or re.search(r"代码:?36\d{4}|(?<!\d)360\d{3}:|" + _TEN + r"优先股(?!.*(?:前(?:10|十)|适用|普通股))", flat[max(0, start - 60):start])):
             continue                                # holders of preferred shares under a title of another table
         found.append(Table(kind, body[a:b], text[a:b], a, _columns(header), 10_000 if in_wan else 1))
@@ -928,7 +928,7 @@ _BAD_NAME = re.compile(r"^(?:[/]|0+[\u4e00-\u9fff]|\(?[ABH]股|其他|其它|未
 
 
 #: names that end inside a word: "中国工商银行股", "…－中欧潜力价值灵", "…集合资金信"
-_CUT_COMPANY = re.compile(r"(?:银行|保险|公司|集团|证券|科技)股$|(?:基金|资产|投资|企业)管$|资金信$|[\u4e00-\u9fff]{6}[的及与和]$")
+_CUT_COMPANY = re.compile(r"有限责$|私募基$|(?:中证|沪深|上证|深证|国证|指数)\d{2,4}$|(?:银行|保险|公司|集团|证券|科技)股$|(?:基金|资产|投资|企业)管$|资金信$|[\u4e00-\u9fff]{6}[的及与和]$")
 _CUT_PRODUCT = re.compile(r"(?:股票型|中证金|[自有客户]资|(?:计划|项目).*单|^(?:汇添|中融|前海|平安|浦发|浦银|中邮|工商|工银|鹏华|南方|嘉实|建设|国投|民生|华安|光大|富国|华泰|摩根|大成|北信|景顺|金鹰|交银|"
                           r"国泰|华润|中欧|万家|易方|招商|广发|博时|华夏|银华|兴全|诺安|长信|长城|中银|建信|宁波|农银|中国|华宝|上投|天弘|国寿|社保|华鑫|云南|粤财)[\u4e00-\u9fff]?|"
                           r"[\u4e00-\u9fff]资产|型证券|证券|[灵混开指定集发起联增优]|(?<!组)合)$")
@@ -937,7 +937,7 @@ _TWO_COMPANIES = re.compile(r"有限(?:责任)?公司[\u4e00-\u9fff]{4,}(?<!分)
 
 
 #: what the cells beside a name leave in front of it: a state broken in two ("质/押"), a line, a class of shares
-_FRONT = re.compile(r"^(?:[(（][ABH、]+或其他[)）]|[有无]限售条件的?[ABH]股-*\d{0,2}(?=\S{3})|(?:国内|境内)非国有法人(?=.{4})|[─—=\\¬|+*]+(?=[^─—=\\¬|+*])|[质押类](?=[\u4e00-\u9fffA-Z]{4})(?!押)|(?:不详)+(?=.)|注\s*\d+(?=\S{4})|情形(?=.{4})|法人股(?=.{4})|"
+_FRONT = re.compile(r"^(?:[(（][ABH、]+或其他[)）]|[。，；：:]+(?=.)|股(?!份)(?=[\u4e00-\u9fff]{4,}公司$)|[有无]限售条件的?[ABH]股-*\d{0,2}(?=\S{3})|(?:国内|境内)非国有法人(?=.{4})|[─—=\\¬|+*]+(?=[^─—=\\¬|+*])|[质押类](?=[\u4e00-\u9fffA-Z]{4})(?!押)|(?:不详)+(?=.)|注\s*\d+(?=\S{4})|情形(?=.{4})|法人股(?=.{4})|"
                     r"A\+H股(?=.)|人民币普通股(?=.{2})|国家(?=[A-Z]{4})|0(?=[\u4e00-\u9fff]))")
 #: and what follows it: the marks of notes, a class of shares, a nature printed without a blank
 _BACK = re.compile(r"(?:\s*[(（\[【]\s*注?\s*\d{0,2}\s*[)）\]】]|(?<=.{4})注\s*\d{0,2}|[⑴-⒇①-⑳]|(?<=[a-zA-Z\u4e00-\u9fff)）])\+|(?<=[A-Z]{3})0|(?<=[公司组合基金）)])(?:国有)?0?A股|"
@@ -971,7 +971,7 @@ def name_doubt(name: str) -> bool:
     last = re.split(r"[-－—]", text)[-1]
     if last != text and (len(last) == 1 or re.search(r"银行|基金|资产|证券", text[:-len(last)]) and _CUT_PRODUCT.search(last)):
         return True
-    if _TAIL_FIRST.match(text) or _CUT_COMPANY.search(text) or _TWO_COMPANIES.search(text):
+    if re.fullmatch(r"[\d\s.,]+", text) or text.startswith("其中") or _TAIL_FIRST.match(text) or _CUT_COMPANY.search(text) or _TWO_COMPANIES.search(text):
         return True
     return not name_key(name) or bool(_CONTINUES.search(text) or _unfinished(name) or _BAD_NAME.search(text) or _OTHER_TABLE.search(text)
                                       or text.count(")") > text.count("(")) or len(text) > 90 or (
@@ -1149,7 +1149,7 @@ def read_free(table: Table, listed: Reading | None = None) -> Reading:
 
 
 #: words of the statements of a company, which stand behind a table that the page end cut
-_MONEY_WORDS = re.compile(r"。|万元|万吨|产量|销量|同比|借款|募集资金|到账|应收|应付|现金|较上年|上年同期|较年初|科目|余额|资产处置|债券|所致|报告期|披露|《|\d月\d")
+_MONEY_WORDS = re.compile(r"。|万元|万吨|产量|销量|同比|借款|募集资金|到账|应收|应付|现金|较上年|上年同期|较年初|科目|余额|资产处置|债券|所致|报告期|备付金|拆出资金|金融资产|公开发行|关联关系|披露|《|\d月\d")
 
 
 def _without_other_rows(rows: list[Holder], listed: Reading | None) -> list[Holder]:
@@ -1176,8 +1176,10 @@ def _without_other_rows(rows: list[Holder], listed: Reading | None) -> list[Hold
     if any(is_loose and ((r.shares or 0) > largest or strange(r)) for r, is_loose in zip(kept, loose)):
         kept = [r for r, is_loose in zip(kept, loose) if not is_loose or (
             r.name and not strange(r) and not re.match(r"[-\d.,]", r.name) and (r.shares or 0) <= largest)]
+    if all(not r.name and not r.share_classes for r in kept):
+        return []
     for row in kept:
-        if row.shares and row.shares > largest:
+        if row.shares and (row.shares > largest or re.fullmatch(r"[\d\s.,]+", row.name)):     # "4 5 2,285,280": digits apart
             row.shares, row.row_quality = None, "arithmetic_fails"
     return kept
 
