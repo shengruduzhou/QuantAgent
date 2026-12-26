@@ -411,7 +411,7 @@ def read_prices(data: Path, last: pd.Timestamp = LAST_DAY) -> Prices:
 
 
 FOLDER = "u0/fundamentals/company_items_v1/r2"   # under runtime/data; the folder above holds the first table, without the columns added on 2026-12-27
-SHA256 = "not built yet"                         # of company_events.parquet
+SHA256 = "2ccfbf79b63b90f5ff42e97fa9b0e3200754ce49619fc811d749474e40e98f8c"                         # of company_events.parquet
 READ_AGAIN = ("u0/pit/share_capital/share_capital.parquet", "u0/pit/industry_sw/industry_sw.parquet", "u0/security_master.parquet", *PANELS.values())
 
 
