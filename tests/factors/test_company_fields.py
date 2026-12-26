@@ -1,14 +1,22 @@
 """The three company items on every session: known when, from which report, and never from a later or an older one."""
 from __future__ import annotations
 
+import hashlib
+import json
+import types
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from quantagent.data.ashare.slow_characteristics import ITEMS
 from quantagent.factors import company_fields as C
-from quantagent.research import fund_c33
+from quantagent.factors import company_fields_loader as L
+from quantagent.factors.fields import PANELS
+from quantagent.research import company_fields_gates as G
 from quantagent.research.fund_c33 import Market
+import scripts.u0_fundamentals_build as script
 
 DAYS = pd.bdate_range("2016-01-04", "2018-12-28")
 #: period, published (2017-04-22 is a Saturday), profit since January, equity, assets
@@ -63,7 +71,7 @@ def test_an_unread_report_leaves_a_gap_that_no_older_report_fills():
         table = C.build(close, shares, reports, given)
         assert _row(table, "2017-08-29")[list(ITEMS)].notna().all() and _row(table, "2017-08-30")[list(ITEMS)].isna().all()
         assert _row(table, "2017-08-30")["report_period"] == pd.Timestamp("2017-06-30")
-    old = C.build(close, shares, reports, readings)
+    old = C.registered_items(C.market_values(close, shares), reports, readings)
     assert _row(old, "2018-04-26")["roe_q"] == 25 / 140 and np.isnan(_row(old, "2018-04-27")["roe_q"])      # 301 days after its period
 
 
@@ -96,76 +104,412 @@ def test_arrays_have_the_order_of_the_grid_and_leave_the_rest_missing():
             np.testing.assert_array_equal(x[i], expected)
 
 
-def test_the_gate_against_the_stored_panel_sees_one_cell():
+def test_a_stock_outside_the_grid_writes_nowhere():
     table = C.build(*_world())
+    symbols, sessions = pd.Index(["600002.SH", "688006.SH"]), DAYS[300:420]                 # the table also has 000001.SZ and earlier days
+    fields = C.arrays(table, symbols, sessions)
+    assert np.isfinite(fields["roe_q"][0]).all() and all(np.isnan(x[1]).all() for x in fields.values())
+
+
+# -- the two rules ----------------------------------------------------------------
+
+def test_a_report_is_due_from_the_session_after_the_last_day_by_law():
+    days = pd.Series(pd.to_datetime(["2017-01-03", "2017-04-30", "2017-05-01", "2017-08-31", "2017-09-01", "2017-10-31", "2017-11-01", "2017-12-29"]))
+    due = [f"{(q // 4)}Q{q % 4 + 1}" for q in C.last_due(days)]
+    assert due == ["2016Q3", "2016Q3", "2017Q1", "2017Q1", "2017Q2", "2017Q2", "2017Q3", "2017Q3"]
+
+
+def test_an_overdue_company_has_no_items_until_it_reports():
+    close, shares, reports, readings = _world()
+    late, after = pd.Timestamp("2017-09-15"), pd.Timestamp("2017-09-18")
+    delay = {"ann_date": late, "available_at": after}
+    half = reports["report_period"].eq("2017-06-30")
+    table = C.build(close, shares, *(f.assign(**{c: f[c].mask(half, d) for c, d in delay.items()}) for f in (reports, readings)))
+    assert _row(table, "2017-08-31")[C.OVERDUE] == 0 and _row(table, "2017-08-31")[list(ITEMS)].notna().all()
+    for day in ("2017-09-01", "2017-09-15"):
+        assert _row(table, day)[C.OVERDUE] == 1 and _row(table, day)[list(ITEMS)].isna().all()
+        assert _row(table, day)["report_period"] == pd.Timestamp("2017-03-31")               # what is known stays visible
+    assert _row(table, "2017-09-18")[C.OVERDUE] == 0 and _row(table, "2017-09-18")["roe_q"] == 25 / 140
+    assert _row(table, "2017-11-01")[C.OVERDUE] == 1                                          # nothing after the half year
+    assert np.isnan(_row(table, "2016-03-30")[C.OVERDUE]) and _row(table, "2016-04-29")[C.OVERDUE] == 0
+    assert C.arrays(table, pd.Index(["000001.SZ"]), pd.DatetimeIndex(["2017-08-31", "2017-09-01"]))[C.OVERDUE].tolist() == [[0, 1]]
+
+
+@pytest.mark.parametrize("times, blank", [(1.99, False), (2.0, True), (0.51, False), (0.5, True)])
+def test_a_quarter_in_which_the_assets_double_or_halve_has_no_return_on_capital(times, blank):
+    close, shares, reports, readings = _world()
+    change = readings["report_period"].ge("2017-03-31") & readings["symbol"].eq("000001.SZ")
+    readings["total_assets"] = readings["total_assets"].mask(change, readings["total_assets"] * times * 13 / 14)
+    first = readings[readings["report_period"].eq("2017-03-31") & readings["symbol"].eq("000001.SZ")]["total_assets"].iloc[0]
+    assert np.isclose(first / 1300, times)
+    table = C.build(close, shares, reports, readings)
+    row = _row(table, "2017-05-02")
+    assert np.isnan(row["roe_q"]) == np.isnan(row["roa_change_4q"]) == blank and row["earnings_yield_q"] > 0
+    assert _row(table, "2017-08-30")[list(ITEMS)].notna().all() and _row(table, "2017-05-02", "600002.SH")[list(ITEMS)].notna().all()
+
+
+def test_the_change_of_return_also_needs_a_whole_quarter_a_year_ago():
+    close, shares, reports, readings = _world()
+    readings["total_assets"] = readings["total_assets"].mask(readings["report_period"].le("2015-12-31"), 100.0)     # 2016-03-31 is ten times it
+    table = C.build(close, shares, reports, readings)
+    assert np.isfinite(_row(table, "2017-05-02")["roe_q"]) and np.isnan(_row(table, "2017-05-02")["roa_change_4q"])
+    assert np.isnan(_row(table, "2016-04-29")["roe_q"]) and np.isfinite(_row(table, "2017-08-30")["roa_change_4q"])
+    unread = readings.assign(total_assets=np.nan)
+    assert np.isfinite(_row(C.build(close, shares, reports, unread), "2017-05-02")["roe_q"])                       # not known is no change
+
+
+# -- gates --------------------------------------------------------------------------
+
+def _registered(world):
+    close, shares, reports, readings = world
+    return C.registered_items(C.market_values(close, shares), reports, readings)
+
+
+def test_the_consistency_check_sees_one_cell_and_an_empty_panel():
+    table = _registered(_world())
     monthly = table[table["trade_date"].isin(pd.to_datetime(["2016-04-29", "2017-08-31"]))].drop(columns=C.AGE)
-    assert C.gate_monthly(table, monthly) == {"passed": True, "days": 2, "rows": 4, "cells_filled": 14, "differences": 0,
-                                              "unequal": dict.fromkeys(["report_period", *ITEMS], 0)}
+    good = G.gate_monthly(table, monthly)
+    assert good["passed"] and good["days"] == 2 and good["rows"] == 4 and good["differences"] == 0 and "consistency" in good["what"]
     for change in (lambda v: np.nextafter(v, 1), lambda v: np.nan):
         wrong = monthly.copy()
         wrong.loc[wrong.index[1], "roe_q"] = change(wrong["roe_q"].iloc[1])
-        assert C.gate_monthly(table, wrong)["differences"] == 1
-    assert not C.gate_monthly(table, monthly.iloc[1:])["passed"] and not C.gate_monthly(table.drop(monthly.index[0]), monthly)["passed"]
-    late = table.assign(**{c: table.groupby("symbol")[c].shift(1) for c in ITEMS})
-    assert not C.gate_monthly(late, monthly)["passed"]
+        assert G.gate_monthly(table, wrong)["differences"] == 1
+    assert not G.gate_monthly(table, monthly.iloc[1:])["passed"] and not G.gate_monthly(table.drop(monthly.index[0]), monthly)["passed"]
+    assert not G.gate_monthly(table, monthly.iloc[:0])["passed"]                       # nothing compared is not a pass
+
+
+CUTS = tuple(map(pd.Timestamp, ("2017-05-31", "2017-08-29")))
 
 
 def test_the_cut_off_gate_sees_a_value_that_came_early():
-    world, cuts = _world(), tuple(map(pd.Timestamp, ("2016-08-29", "2017-08-29")))
+    world = _world()
     table = C.build(*world)
-    found = C.gate_cuts(table, *world, cuts=cuts)
+    found = G.gate_cuts(table, *world, cuts=CUTS)
     assert found["passed"] and [c["differences"] for c in found["cuts"].values()] == [0, 0]
     early = table.assign(roe_q=table.groupby("symbol")["roe_q"].shift(-1))
-    assert not C.gate_cuts(early, *world, cuts=cuts)["passed"]
-    close, shares, reports, readings = world
-    assert not C.gate_cuts(C.build(close, shares.assign(available_at=pd.Timestamp("2010-01-01")), reports, readings), *world, cuts=cuts)["passed"]
+    assert not G.gate_cuts(early, *world, cuts=CUTS)["passed"]
+    assert not G.gate_cuts(table, *world, cuts=())["passed"]
+    for empty in ("2015-12-31", "2016-04-01"):                                          # no row, and rows without an item
+        found = G.gate_cuts(table, *world, cuts=(pd.Timestamp(empty),))
+        assert not found["passed"] and found["cuts"][empty]["differences"] == 0
+
+
+@pytest.mark.parametrize("which", ["shares", "reports", "readings"])
+def test_the_cut_off_gate_takes_each_input_only_as_far_as_it_was_public(which, monkeypatch):
+    """A builder that ignores the dates of one input is seen, because the gate hands it less of that input."""
+    world, real = dict(zip(("close", "shares", "reports", "readings"), _world())), C.build
+    given = {}
+
+    def spy(close, shares, reports, readings):
+        given.update(close=close, shares=shares, reports=reports, readings=readings)
+        return real(close, shares, reports, readings)
+
+    monkeypatch.setattr(G, "build", spy)
+    G.gate_cuts(real(**world), **world, cuts=(pd.Timestamp("2017-05-31"),))
+    day = "available_at" if which == "shares" else "ann_date"
+    assert len(given[which]) < len(world[which]) and given[which][day].max() <= pd.Timestamp("2017-05-31")
 
 
 def test_the_cut_off_gate_sees_a_program_that_looks_ahead(monkeypatch):
     world, panel, week = _world(), C.signal_panel, pd.Timedelta(days=7)
     monkeypatch.setattr(C, "signal_panel", lambda keys, reports, readings: panel(
         keys, *(f.assign(available_at=f["available_at"] - week) for f in (reports, readings))))
-    found = C.gate_cuts(C.build(*world), *world, cuts=(pd.Timestamp("2017-08-28"), pd.Timestamp("2017-10-31")))["cuts"]
+    found = G.gate_cuts(C.build(*world), *world, cuts=(pd.Timestamp("2017-08-28"), pd.Timestamp("2017-10-31")))["cuts"]
     assert found["2017-08-28"]["differences"] > 0 and found["2017-10-31"]["differences"] == 0     # nothing is published after the second
 
 
-def test_an_item_may_move_only_with_a_report():
-    table, reports = C.build(*_world()), _world()[2]
-    found = C.gate_changes(table, reports)
-    assert found["passed"] and found["roe_q"] == {"changes": 14, "violations": 0}       # six reports and the end after 300 days, twice
-    late = table.assign(roe_q=table.groupby("symbol")["roe_q"].shift(1))
-    assert C.gate_changes(late, reports)["roe_q"]["violations"] == 14
+def test_an_item_may_move_only_with_a_report_or_when_one_is_overdue():
+    world = _world()
+    table, reports, keys = C.build(*world), world[2], C.market_values(*world[:2])
+    found = G.gate_changes(table, reports, keys)
+    assert found["passed"] and all(found[name]["changes"] > 0 and found[name]["violations"] == 0 for name in ITEMS)
+    assert found["roe_q"]["changes"] == 14                                                # six reports and the end when the third quarter is due, twice
+    for name in ITEMS[1:]:
+        late = table.assign(**{name: table.groupby("symbol")[name].shift(1)})
+        assert G.gate_changes(late, reports, keys)[name]["violations"] > 0
     gap = table.assign(roa_change_4q=table["roa_change_4q"].mask(table["trade_date"].eq("2017-06-20")))
-    assert C.gate_changes(gap, reports)["roa_change_4q"]["violations"] == 4             # away and back, twice
+    assert G.gate_changes(gap, reports, keys)["roa_change_4q"]["violations"] == 4         # away and back, twice
+    one = table["trade_date"].eq("2017-06-20")
+    price = table.assign(earnings_yield_q=table["earnings_yield_q"].mask(one, table["earnings_yield_q"] * 1.001))
+    assert G.gate_changes(price, reports, keys)["earnings_yield_q"]["violations"] == 4
+    frozen = table.assign(**{name: 1.0 for name in ITEMS[1:]})
+    assert not G.gate_changes(frozen, reports, keys)["passed"]                            # nothing moves at all
 
 
-def test_coverage_follows_the_registered_limits():
-    table, names = C.build(*_world()), pd.Index(["000001.SZ", "600002.SH"])
-    signals = pd.DatetimeIndex(["2017-05-31", "2017-06-30", "2017-07-31", "2017-08-28"])
-    shape = (4, 2)
+def test_cells_from_before_their_publication_are_counted():
+    world = _world()
+    table = C.build(*world)
+    assert set(G.early_cells(table, *world[2:]).values()) == {0}
+    first = {name: int(table[name].first_valid_index()) for name in ITEMS}
+    for name, at in first.items():
+        early = table.copy()
+        early.loc[at - 1, ["report_period", name]] = early.loc[at, ["report_period", name]]
+        found = G.early_cells(early, *world[2:])
+        assert found[name] >= 1 and found["report_period"] == 1
+    unread = world[3].assign(equity_parent=np.nan)
+    assert G.early_cells(table, world[2], unread)["roe_q"] == table["roe_q"].notna().sum()
+    later = pd.concat([table, table.tail(1).assign(trade_date=pd.Timestamp("2025-09-01"))])
+    assert G.early_cells(later, *world[2:])["after_the_last_day"] == 1
+
+
+def _coverage(broken=lambda table: table, gone="2019-06-28", signals=("2017-05-31", "2017-06-30", "2017-07-31", "2017-08-28")):
+    table, names, shape = C.build(*_world()), pd.Index(["000001.SZ", "600002.SH"]), (len(signals), 2)
+    signals = pd.DatetimeIndex(signals)
     market = Market(signals, signals, names, np.ones(shape), np.zeros(shape, int), ("x",), np.ones(shape, bool), np.ones(shape, bool), DAYS)
-    master = pd.DataFrame({"symbol": names, "delisting_date": pd.to_datetime([None, "2019-06-28"])})
-    table = table[table["trade_date"] <= "2017-08-29"]
-    good = C.gate_coverage(table, {"main": market}, master)
-    assert good["passed"] and good["main"]["years"][2017]["SZ"] == 1 and good["main"]["lowest_session"][1] == 1
+    master = pd.DataFrame({"symbol": names, "delisting_date": pd.to_datetime([None, gone])})
+    table = broken(table[table["trade_date"].between("2016-01-04", "2017-08-29")])
+    scoring = table[["symbol", "trade_date"]].assign(mask_is_suspended="FALSE", mask_is_st="FALSE", mask_seasoning="FALSE", buy_excluded=False)
+    return G.gate_coverage(table, {"2016-2025": market}, master, scoring), market, master, scoring, table
+
+
+def _without(table, rows):
+    return table.assign(**{c: table[c].mask(rows) for c in ITEMS})
+
+
+def test_coverage_follows_the_registered_limits(monkeypatch):
+    good, *_ = _coverage()
+    main, study = good["2016-2025"], good["universe of the factor study (r33 scoring panel), reported"]
+    assert good["passed"] and main["years"][2017]["SZ"] == 1 and main["lowest_session"][1] == 1 and good["failed_but_only_reported"] == []
     assert good["limits"] == {"every_session": 0.85, "every_part": 0.70, "name_months_of_a_year": 200}
     assert good["all listed stocks before the first signal"][2016]["SH"] < 1
-    one = table["symbol"].eq("600002.SH") & table["trade_date"].eq("2017-06-20")        # not a signal day
-    bad = C.gate_coverage(table.assign(**{c: table[c].mask(one) for c in ITEMS}), {"main": market}, master)
-    assert not bad["passed"] and bad["main"]["checks"] == {"registered_gate_on_signal_days": True, "every_session": False,
-                                                          "every_exchange_year": True, "later_delisted_every_year": True}
+    assert study[2017]["rows"] == 2 * len(DAYS[(DAYS >= "2017-01-01") & (DAYS <= "2017-08-29")]) and study[2016]["scored"] < study[2017]["scored"] <= 1
+    all_passed = dict.fromkeys(main["checks"], True)
+
+    def failing(rows) -> dict:
+        return {k: v for k, v in _coverage(lambda t: _without(t, rows(t)))[0]["2016-2025"]["checks"].items() if v != all_passed[k]}
+
+    assert failing(lambda t: t["symbol"].eq("600002.SH") & t["trade_date"].eq("2017-06-20")) == {"every_session": False}            # not a signal day
+    assert failing(lambda t: t["symbol"].eq("600002.SH") & t["trade_date"].eq("2017-06-30")) == {"registered_gate_on_signal_days": False, "every_session": False}
+    assert "every_exchange_year" in failing(lambda t: t["symbol"].eq("600002.SH") & t["trade_date"].ge("2017-05-31"))
+    assert "later_delisted_every_year" not in failing(lambda t: t["symbol"].eq("600002.SH") & t["trade_date"].ge("2017-05-31"))     # four name-months
+    monkeypatch.setattr(G, "MIN_YEAR_NAMES", 3)
+    assert "later_delisted_every_year" in failing(lambda t: t["symbol"].eq("600002.SH") & t["trade_date"].ge("2017-05-31"))
+
+
+def test_only_the_main_years_decide_and_a_failed_other_one_is_named():
+    _, market, master, scoring, table = _coverage(lambda t: _without(t, t["symbol"].eq("600002.SH") & t["trade_date"].lt("2017-05-31")))
+    signals = pd.DatetimeIndex(["2016-09-30", "2016-10-31"])
+    early = Market(signals, signals, market.symbols, *(x[:2] for x in (market.cap, market.industry)),
+                   market.industries, *(x[:2] for x in (market.eligible, market.eligible)), market.sessions)
+    found = G.gate_coverage(table, {"2014-2015": early, "2016-2025": market}, master, scoring)
+    assert found["passed"] and found["failed_but_only_reported"] == ["2014-2015"] and not found["2014-2015"]["passed"]
+
+
+def test_the_studys_universe_leaves_out_what_the_study_does_not_score():
+    row = {"symbol": "000001.SZ", "mask_is_suspended": "FALSE", "mask_is_st": "FALSE", "mask_seasoning": "FALSE", "buy_excluded": False}
+    others = [{"symbol": "430001.BJ"}, {"mask_is_suspended": "TRUE"}, {"mask_is_st": "UNKNOWN"}, {"mask_is_st": "TRUE"}, {"mask_seasoning": "TRUE"}, {"buy_excluded": True}]
+    assert G.study_universe(pd.DataFrame([row, *(row | o for o in others)])).tolist() == [True] + [False] * len(others)
+
+
+def test_the_changes_are_counted_by_their_cause():
+    close, shares, reports, readings = _world()
+    keys, listed = C.market_values(close, shares), ~reports["report_period"].eq("2017-06-30")
+    old = C.registered_items(keys, reports[listed], readings[listed])
+    found = G.changes_by_rule(old, C.registered_items(keys, reports, readings), readings)
+    after = int(((DAYS >= "2017-08-30") & (DAYS.year == 2017)).sum())
+    late = int(((DAYS >= "2017-11-01") & (DAYS.year == 2017)).sum())
+    assert found["addendum"][2017] == 2 * after and found["overdue_blanked"][2017] == 2 * late and found["asset_jump_blanked"] == {}
+    assert found["cells_blanked"]["roe_q"]["asset_jump"] == 0
 
 
 def test_the_largest_cells_come_with_their_readings():
-    _, _, _, readings = _world()
-    found = C.values_to_read(C.build(*_world()), readings)
-    top = found["roe_q"]["largest"][0]
-    assert found["passed"] == "TO BE READ" and top["value"] == 35 / 120 and top["report_period"] == "2016-12-31"
+    readings = _world()[3]
+    top = G.described(C.build(*_world()), readings)["roe_q"]["largest"][0]
+    assert top["value"] == 35 / 120 and top["report_period"] == "2016-12-31"
     assert [(f, p, v) for f, p, v, _ in top["readings"]] == [
         ("net_profit_parent", "2016-12-31", 80 * (1 + (top["symbol"] > "6"))), ("net_profit_parent", "2016-09-30", 45 * (1 + (top["symbol"] > "6"))),
         ("equity_parent", "2016-09-30", 120 * (1 + (top["symbol"] > "6")))]
 
 
-def test_the_definitions_and_the_last_day_are_those_of_the_registered_test():
-    assert C.LAST_DAY == fund_c33.LAST_DAY == pd.Timestamp("2025-08-29") and C.build.__globals__["signal_panel"].__module__.endswith("slow_characteristics")
-    assert set(C.UNITS) == {*ITEMS, C.AGE} and len(C.CUTS) == 6 and max(C.CUTS) < C.LAST_DAY
+# -- the reading of the filings ------------------------------------------------------
+
+def _sheet(monkeypatch, rows=3):
+    readings = _world()[3].assign(report_type="q1", document_url="u")
+    vendor = readings.drop(columns="announcementId").assign(net_profit_parent=readings["net_profit_parent"] * -1, total_assets=readings["total_assets"] * 4.9)
+    monkeypatch.setattr(G, "SHEET_ROWS", rows)
+    return lambda read=frozenset(): G.reading_sheet(readings, vendor, vendor, set(read))
+
+
+def test_the_sheet_holds_distant_readings_that_nobody_has_read(monkeypatch):
+    draw = _sheet(monkeypatch)
+    sheet, candidates = draw()
+    assert candidates == 14 and len(sheet) == 3 and set(sheet["item"]) == {"net_profit_parent"} and draw()[0].equals(sheet)
+    assert sheet[G.ANSWERS].eq("").all(axis=None) and draw(sheet["row_id"])[1] == 11 and not set(draw(sheet["row_id"])[0]["row_id"]) & set(sheet["row_id"])
+
+
+def test_the_readings_pass_only_when_another_person_read_them_all(monkeypatch):
+    sheet = _sheet(monkeypatch)()[0]
+    full = sheet.assign(filing_value=sheet["our_value"].astype(str))
+    assert G.gate_readings(sheet, full, "reader", "builder")["status"] == "PASS"
+    for part in (full.iloc[1:], sheet, full.assign(filing_value=[*full["filing_value"][:2], "illegible"])):
+        assert G.gate_readings(sheet, part, "reader", "builder")["status"] == "PARTLY READ"
+    wrong = G.gate_readings(sheet, full.assign(filing_value=[*full["filing_value"][:2], "7000"]), "reader", "builder")
+    assert wrong["status"] == "FAIL" and len(wrong["wrong"]) == 1
+    for reader in ("", " ", "builder"):
+        with pytest.raises(ValueError, match="reader"):
+            G.gate_readings(sheet, full, reader, "builder")
+    for other in (pd.concat([full, full.head(1)]), full.assign(row_id=["x", *full["row_id"][1:]])):
+        with pytest.raises(ValueError, match="not those of the sheet"):
+            G.gate_readings(sheet, other, "reader", "builder")
+
+
+# -- the loader ----------------------------------------------------------------------
+
+@pytest.fixture
+def stored(tmp_path):
+    """A table as the study finds it, and the arguments of a call that is allowed."""
+    table, folder = C.build(*_world()), tmp_path / L.FOLDER
+    folder.mkdir(parents=True)
+
+    def put(table: pd.DataFrame, status="PASS", read_sha=None) -> str:
+        table.to_parquet(folder / "company_fields.parquet", index=False)
+        sha = hashlib.sha256((folder / "company_fields.parquet").read_bytes()).hexdigest()
+        (folder / "company_fields.manifest.json").write_text(json.dumps(
+            {"content_hashes": {"p": sha}, "extra": {"inputs_sha256": {**dict.fromkeys(PANELS.values(), "a"), "other": "b"}}}))
+        (folder / "g5_reading.json").write_text(json.dumps({"status": status, "table_sha256": read_sha or sha}))
+        return sha
+
+    symbols, sessions = pd.Index(["600002.SH", "000001.SZ"]), DAYS[300:420]
+    given = dict(data=tmp_path, symbols=symbols, sessions=sessions, asked=np.ones((2, 120), bool), panels=dict.fromkeys(PANELS.values(), "a"), sha256=put(table))
+    return types.SimpleNamespace(table=table, folder=folder, put=put, given=given)
+
+
+def test_the_loader_gives_the_arrays_of_the_table(stored):
+    found = L.load(**stored.given)
+    expected = C.arrays(stored.table, stored.given["symbols"], stored.given["sessions"])
+    assert set(found) == {*ITEMS, C.AGE, C.OVERDUE} and all(np.array_equal(found[k], expected[k], equal_nan=True) for k in found)
+
+
+def test_the_loader_refuses_what_was_not_checked(stored):
+    given, sessions = stored.given, stored.given["sessions"]
+    more = pd.Index(["600002.SH", "688006.SH"])
+    refused = [
+        ({"sha256": "0" * 64}, "sha256"), ({"panels": {**given["panels"], next(iter(PANELS.values())): "c"}}, "the study reads"), ({"panels": {}}, "the study reads"),
+        ({"sessions": sessions.tz_localize("Asia/Shanghai")}, "time zone"), ({"sessions": sessions + pd.Timedelta(hours=15)}, "time zone"),
+        ({"symbols": pd.Index(["600002.SH", "600002.SH"])}, "repeats"), ({"sessions": sessions[:-1].append(sessions[:1])}, "repeats"),
+        ({"asked": np.ones((2, 119), bool)}, "asked for"), ({"asked": np.ones((2, 120))}, "asked for"), ({"symbols": more}, "120 stock-sessions asked for have no row")]
+    for change, message in refused:
+        with pytest.raises(ValueError, match=message):
+            L.load(**{**given, **change})
+    assert np.isnan(L.load(**{**given, "symbols": more, "asked": np.array([[True], [False]]).repeat(120, 1)})["roe_q"][1]).all()
+    for table, status, sha, message in ((stored.table, "PARTLY READ", None, "PARTLY READ"), (stored.table, "FAIL", None, "FAIL"), (stored.table, "PASS", "1" * 64, "reading gate"),
+                                        (pd.concat([stored.table, stored.table[stored.table["trade_date"].eq("2017-06-20")]]), "PASS", None, "repeats a stock-session")):
+        with pytest.raises(ValueError, match=message):
+            L.load(**{**given, "sha256": stored.put(table, status, sha)})
+    good = stored.put(stored.table)
+    (stored.folder / "g5_reading.json").unlink()
+    with pytest.raises(ValueError, match="PARTLY READ"):
+        L.load(**{**given, "sha256": good})
+
+
+def test_the_loader_refuses_by_default_until_the_table_is_pinned_and_read(stored):
+    with pytest.raises(ValueError, match="sha256"):
+        L.load(**{k: v for k, v in stored.given.items() if k != "sha256"})
+
+
+# -- the command -----------------------------------------------------------------------
+
+def test_the_closes_are_those_of_the_study_days(monkeypatch):
+    asked = {}
+    monkeypatch.setattr(C, "panel_rows", lambda data, first, last, columns: asked.update(first=first, last=last))
+    C.closes(Path("x"))
+    assert asked == {"first": "2012-01-04", "last": "2025-08-29"} and C.LAST_DAY == G.LAST_DAY == script.fund_c33.LAST_DAY
+
+
+@pytest.fixture
+def command(tmp_path, monkeypatch):
+    """``daily`` on small files; only the coverage gate is replaced, because its markets are whole panels."""
+    close, shares, reports, readings = _world()
+    data, root = tmp_path / "data/u0", tmp_path / "data/u0/fundamentals"
+    readings = readings.assign(report_type="q1", document_url="u")
+    added = readings["report_period"].eq("2016-06-30") & readings["symbol"].eq("000001.SZ")
+    keys = C.market_values(close, shares)
+    monthly = C.registered_items(keys, reports[~added], readings[~added])
+    vendor = readings.assign(net_profit_parent=readings["net_profit_parent"] * -1)
+    files = {f"{script.VERSION}/periodic_reports": reports[~added], f"{script.VERSION}/first_reported_values": readings[~added],
+             f"{script.VERSION}/{script.PANEL}": monthly[monthly["trade_date"].eq("2017-05-31")], f"{script.VERSION}/vendor_income_latest_vintage": vendor,
+             f"{script.VERSION}/vendor_balance_latest_vintage": vendor, f"{script.ADDENDUM}/periodic_reports": reports[added],
+             f"{script.ADDENDUM}/first_reported_values": readings[added], "../pit/share_capital/share_capital": shares,
+             "../pit/industry_sw/industry_sw": shares, "../security_master": pd.DataFrame({"symbol": ["000001.SZ", "600002.SH"], "name": "n"}),
+             **{f"../../{p[:-8]}": shares for p in {*PANELS.values(), script.fund_c33.MAIN.panel, script.fund_c33.EARLY.panel}},
+             f"../../{script.STUDY_PANEL[:-8]}": close.assign(mask_is_suspended="FALSE", mask_is_st="FALSE", mask_seasoning="FALSE", buy_excluded=False)}
+    for name, frame in files.items():
+        path = (root / f"{name}.parquet").resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path, index=False)
+    (tmp_path / "checked.csv").write_text("row_id\nx\n")
+    for name, value in (("DATA", data), ("READ_ALREADY", tmp_path / "checked.csv"), ("load_master", lambda: None),
+                        ("code_state", lambda: {"commit": "c", "versions": {}})):
+        monkeypatch.setattr(script, name, value)
+    monkeypatch.setattr(script.fund_c33, "load_market", lambda *a: None)
+    monkeypatch.setattr(C, "closes", lambda data: close)
+    monkeypatch.setattr(script.checks, "gate_coverage", lambda *a: {"passed": True})
+    monkeypatch.setattr(script.checks, "gate_cuts", lambda *a, real=G.gate_cuts, **k: real(*a, **k, cuts=CUTS))
+    monkeypatch.setattr(script.filing_store, "stored_texts", lambda store, ids: {str(i): "text" for i in ids})
+    return types.SimpleNamespace(args=types.SimpleNamespace(root=root, version=script.VERSION), out=root / script.DAILY)
+
+
+def test_the_command_writes_the_table_the_sheet_and_the_manifest(command, tmp_path):
+    script.cmd_daily(command.args)
+    table = pd.read_parquet(command.out / "company_fields.parquet")
+    pd.testing.assert_frame_equal(table, C.build(*_world()))                              # with the report of the addendum
+    manifest = json.loads((command.out / "company_fields.manifest.json").read_text())
+    assert manifest["pit_violation_count"] == 0 and manifest["extra"]["G5"]["status"] == "PARTLY READ" and manifest["extra"]["commit"] == "c"
+    assert manifest["extra"]["changes_against_daily_v1"]["addendum"][str(2016)] > 0
+    sheet = pd.read_csv(command.out / "reading/sheet.csv", dtype=str, keep_default_na=False)
+    assert len(sheet) == 14 and all(Path(p).read_text() == "text" for p in sheet["filing_text"]) and not list(command.out.glob(".*"))
+    command.args.reader, command.args.answers = "someone else", tmp_path / "answers.csv"
+    sheet.assign(filing_value=sheet["our_value"]).to_csv(command.args.answers, index=False)
+    script.cmd_daily_read(command.args)
+    said = json.loads((command.out / "g5_reading.json").read_text())
+    assert said["status"] == "PASS" and said["table_sha256"] == next(iter(manifest["content_hashes"].values()))
+    for again in (script.cmd_daily, script.cmd_daily_read):
+        with pytest.raises(SystemExit, match="refusing"):
+            again(command.args)
+
+
+@pytest.mark.parametrize("gate", ["gate_monthly", "gate_cuts", "gate_coverage", "gate_changes", "early_cells"])
+def test_a_failed_gate_writes_nothing(command, monkeypatch, gate):
+    monkeypatch.setattr(script.checks, gate, lambda *a, **k: {"passed": False} if gate != "early_cells" else {"roe_q": 1})
+    with pytest.raises(SystemExit, match="failed; nothing was written"):
+        script.cmd_daily(command.args)
+    assert not command.out.exists()
+
+
+def test_a_changed_input_writes_nothing(command, monkeypatch):
+    real = script.checks.gate_changes
+
+    def gate(*a):
+        with (command.args.root / script.ADDENDUM / "periodic_reports.parquet").open("ab") as f:
+            f.write(b"x")
+        return real(*a)
+
+    monkeypatch.setattr(script.checks, "gate_changes", gate)
+    with pytest.raises(SystemExit, match="an input changed"):
+        script.cmd_daily(command.args)
+    assert not command.out.exists()
+
+
+def test_changed_files_or_a_package_from_elsewhere_build_nothing(monkeypatch, tmp_path):
+    answers = {"status": " M src/x.py\n", "rev-parse": "abc\n"}
+    monkeypatch.setattr(script.subprocess, "run", lambda command, **k: types.SimpleNamespace(stdout=answers[command[1]]))
+    with pytest.raises(SystemExit, match="commit first"):
+        script.code_state()
+    answers["status"] = ""
+    state = script.code_state()
+    assert state["commit"] == "abc" and set(state["versions"]) == {"python", "pandas", "numpy", "pyarrow"}
+    monkeypatch.setattr(script.quantagent, "__file__", str(tmp_path / "quantagent/__init__.py"))
+    with pytest.raises(SystemExit, match="was imported from"):
+        script.code_state()
+
+
+def test_a_table_is_renamed_when_it_is_whole_and_its_manifest_comes_last(monkeypatch, tmp_path):
+    frame, seen = pd.DataFrame({"symbol": ["a"], "trade_date": [DAYS[0]]}), []
+    real = script.os.replace
+    monkeypatch.setattr(script.os, "replace", lambda a, b: (seen.append((Path(a).name, Path(b).name)), real(a, b)))
+    script.save(frame, tmp_path / "t.parquet", vendor="v", pit_violations=0)
+    assert [b for _, b in seen] == ["t.parquet", "t.manifest.json"] and all(a.startswith(".") and "unfinished" in a for a, _ in seen)
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", lambda self, path, **k: Path(path).write_bytes(b"half") and 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        script.save(frame, tmp_path / "u.parquet", vendor="v", pit_violations=0)
+    assert not (tmp_path / "u.parquet").exists()
