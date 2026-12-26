@@ -2,8 +2,10 @@
 
   build          holders.parquet and summary.parquet with the gates that need no other source, to <root>/top_holders_<tag>/
   second-source  a random sample against Eastmoney's lists of holders (asks for them only with --allow-network)
-  sheet          60 random reports for readers who do not see the table, and the program's answers in another folder
-  read           compares what two readers (--answers) and the third (--arbiter) read with the table (gate 5)
+  sheet          60 random reports for readers who do not see the table, and the program's answers in another folder;
+                 with --against: 20 whose first list differs from that version and 20 with a pledge or freeze near the top
+  read           compares what two readers (--answers) and the third (--arbiter) read with the table (gate 5); --sheet-of
+                 takes the sheet of an earlier version, whose readers did not see any table either
   differences    every row that differs from an earlier version (--against), by cause
 
 ``holders.parquet`` has one row per report, list (``all``: the ten largest holders, ``free``: the ten largest holders of
@@ -50,12 +52,16 @@ MIN_COMPLETE, MIN_COMPLETE_CELL, MIN_COMPLETE_ANNUAL_CELL = 0.96, 0.93, 0.92
 MIN_COMPLETE_FREE_CELL = 0.92
 #: G3  shares of the rows or reports that must pass each arithmetic check; the last two compare with other numbers:
 #: the second list of the same report (samples 0.989, 0.991) and the register of share capital (0.990, 0.988)
+#: v5 added two and wrote them down before its build: a holder may stand once in a complete list, and a holder of the second
+#: list with more shares than the tenth of the first must stand in the first (v4: 0.9992 and 0.9989)
 ARITHMETIC = {"percent_agrees_with_shares": 1.0, "ten_percent_at_most_100": 1.0, "states_within_the_holding": 1.0,
+              "no_holder_twice_in_a_complete_list": 1.0, "no_larger_holder_only_in_the_second_list": 0.998,
               "in_descending_order": 0.99, "holding_less_restricted_is_the_free_holding": 0.98, "total_near_the_registered_shares": 0.97}
 #: G4  against the second source: rows with equal shares, percentage and name (names only of rows with name_sure).
 #: 200 reports of a sample had 1.000, 1.000 and 0.989; 0.998 and 0.997 in the second list
 SECOND_SOURCE = {"reports_the_vendor_has": 0.9, "all_shares_equal": 0.995, "all_percent_equal": 0.99, "all_names_equal": 0.98,
                  "free_shares_equal": 0.99, "free_names_equal": 0.98}
+MIN_SAMPLE = 500        # with fewer reports the second source has not been asked
 #: G5  60 reports x 10 rows read by people who do not see the table: wrong rows allowed
 MAX_WRONG_NUMBERS, MAX_WRONG_NAMES, MAX_WRONG_STATES = 2, 6, 6
 MAX_UNREADABLE = 12     # rows that the third reader cannot read either: with more of them the reading has not been done
@@ -66,6 +72,9 @@ MAX_MISSING_GAP = 0.04
 
 SAMPLE_SEED, SAMPLE_REPORTS = 20261226, 2000
 SHEET_SEED, SHEET_REPORTS = 20261228, 60
+#: the sheet drawn against an earlier version: so many reports of each of its two groups, and the limits for its rows
+SECOND_SHEET_SEED, SECOND_SHEET_REPORTS = 20261229, 20
+SECOND_MAX_WRONG = {"numbers": 1, "names": 4, "states": 4}
 VENDOR = {"all": "RPT_F10_EH_HOLDERS", "free": "RPT_F10_EH_FREEHOLDERS"}
 VENDOR_RATIO = {"all": "HOLD_NUM_RATIO", "free": "FREE_HOLDNUM_RATIO"}
 
@@ -99,8 +108,8 @@ def share_of(part: float | None, whole: float | None) -> float | None:
 def held_in(row, state: str) -> float | None:
     """Percent of the holder's own shares in ``state``: empty where the report does not say, 0 where it says none."""
     number = getattr(row, state)
-    if number:
-        return share_of(number, row.shares)
+    if number:                                      # more than the holder has: one of the two numbers is a misprint
+        return share_of(number, row.shares) if row.shares and number <= row.shares else None
     named = (row.state or "").split("+")
     return 0.0 if state not in named and named[0] in ("none", "pledged", "frozen", "marked", "other") else None
 
@@ -121,10 +130,11 @@ def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
                          "holder_class": classes[r.rank], "class_basis": basis, "shares": r.shares, "percent": r.percent,
                          "restricted_shares": r.restricted, "change_in_period": r.change, "state": r.state,
                          "pledged_shares": r.pledged, "frozen_shares": r.frozen, "marked_shares": r.marked,
-                         "state_shares": r.state_shares, "share_classes": r.share_classes, "row_quality": r.row_quality,
+                         "state_shares": r.state_shares, "state_above_holding": r.above_holding, "share_classes": r.share_classes, "row_quality": r.row_quality,
                          "printed": r.printed if r.shares is None else None})
         out |= {f"{kind}_quality": reading.quality, f"{kind}_note": reading.note, f"{kind}_rows_read": len(have),
-                f"{kind}_rows_printed": reading.rows_printed, f"{kind}_order_kept": reading.order_kept,
+                f"{kind}_rows_printed": reading.rows_printed, f"{kind}_lines_repeated": reading.repeated,
+                f"{kind}_tie_at_tenth": reading.tie_at_tenth, f"{kind}_order_kept": reading.order_kept,
                 f"{kind}_names_unsure": sum(not r.name_sure for r in reading.rows)}
         complete = reading.quality == "complete"
         held = {r.rank: r.percent if kind == "all" else share_of(r.shares, total) for r in have}
@@ -141,6 +151,15 @@ def describe(read: dict[str, Reading]) -> tuple[list[dict], dict]:
                 "first_shares": first.shares, "first_percent": first.percent, "first_state": first.state,
                 "first_pledged_percent_of_stake": held_in(first, "pledged"),
                 "first_frozen_percent_of_stake": held_in(first, "frozen")}
+        # who holds for clients in Hong Kong is no holder of its own; a row that could not be read may be the real first
+        for r in read["all"].rows:
+            if r.shares is None:
+                break
+            kind = classify(r.name, r.nature)[0]
+            if kind not in ("h_share_nominee", "northbound"):
+                out |= {"first_real_rank": r.rank, "first_real_name": r.name, "first_real_class": kind, "first_real_percent": r.percent,
+                        "first_real_state": r.state, "first_real_pledged_percent_of_stake": held_in(r, "pledged")}
+                break
     return rows, out
 
 
@@ -178,10 +197,11 @@ COUNTS = [f"{kind}_n_{name}" for kind in LISTS for name in KINDS]
 PERCENTS = [f"{kind}_percent_{name}" for kind in LISTS for name in KINDS]
 FROM_THE_LIST = [*COUNTS, *PERCENTS, *(f"{kind}_ten_percent" for kind in LISTS)]
 FIRST = ["first_name", "first_name_sure", "first_class", "first_shares", "first_percent", "first_state",
-         "first_pledged_percent_of_stake", "first_frozen_percent_of_stake"]
-READ = [c for kind in LISTS for c in (f"{kind}_quality", f"{kind}_note", f"{kind}_rows_read", f"{kind}_rows_printed",
-                                      f"{kind}_order_kept", f"{kind}_names_unsure")]
-HISTORY = [*(f"{kind}_{c}" for kind in LISTS for c in ("previous_period", "names_new", "names_gone")),
+         "first_pledged_percent_of_stake", "first_frozen_percent_of_stake",
+         *(f"first_real_{c}" for c in ("rank", "name", "class", "percent", "state", "pledged_percent_of_stake"))]
+READ = [f"{kind}_{c}" for kind in LISTS for c in ("quality", "note", "rows_read", "rows_printed", "lines_repeated", "tie_at_tenth",
+                                                  "order_kept", "names_unsure")]
+HISTORY = [*(f"{kind}_{c}" for kind in LISTS for c in ("previous_period", "days_since_previous", "total_shares_ratio", "names_new", "names_gone")),
            *(f"change_{c}" for c in (*PERCENTS, "all_ten_percent", "free_ten_percent", "first_percent"))]
 KEY = ["symbol", "report_period", "report_type", "ann_date", "available_at", "announcement_id"]
 
@@ -191,7 +211,9 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
 
     "By then" is the row's own ``available_at``; a report published later is never used, whatever its period.
     ``names_new`` counts names absent from the earlier list and ``names_gone`` those of it that are absent now; both are
-    empty where the end of a name in either list is not certain.
+    empty where the end of a name in either list is not certain. ``days_since_previous`` is the time between the two
+    periods, and ``total_shares_ratio`` the total of shares of this list over that of the earlier one: percentages also
+    move when new shares are issued. The change of a class is empty where neither list has a holder of it.
     """
     summary = summary.sort_values(["symbol", "report_period"]).reset_index(drop=True)
     names = {key: (frozenset(map(name_key, group["name"])), bool(group["name_sure"].all()))
@@ -205,6 +227,8 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
         complete = summary[f"{kind}_quality"].eq("complete").to_numpy()
         columns = [f"{kind}_percent_{name}" for name in KINDS] + [f"{kind}_ten_percent"] + ["first_percent"] * (kind == "all")
         values = summary[columns].to_numpy(dtype=float)
+        held = summary[[f"{kind}_n_{name}" for name in KINDS]].fillna(0).to_numpy(dtype=float) > 0
+        totals = summary["implied_total_shares"].to_numpy(dtype=float)
         now, then = [], []
         for places in groups:
             places = [i for i in places if complete[i]]
@@ -216,7 +240,10 @@ def add_history(summary: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
         if not now:
             continue
         before[f"{kind}_previous_period"][now] = period[then]
+        found[f"{kind}_days_since_previous"][now] = (period[now] - period[then]) / np.timedelta64(1, "D")
+        found[f"{kind}_total_shares_ratio"][now] = np.round(totals[now] / totals[then], 6)
         change = np.round(values[now] - values[then], 4)
+        change[:, :len(KINDS)][~(held[now] | held[then])] = np.nan
         for k, column in enumerate(columns):
             found[f"change_{column}"][now] = change[:, k]
         for i, j in zip(now, then):
@@ -258,7 +285,8 @@ def tables(args) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         summary.loc[wrong, columns] = None
         summary.loc[wrong, [f"{kind}_quality" for kind in LISTS]] = quality
         rows = rows[~rows["announcement_id"].isin(summary.loc[wrong, "announcement_id"])]
-    whole = [*COUNTS, "first_shares", *(f"{kind}_{c}" for kind in LISTS for c in ("rows_read", "rows_printed", "names_unsure"))]
+    whole = [*COUNTS, "first_shares", "first_real_rank",
+             *(f"{kind}_{c}" for kind in LISTS for c in ("rows_read", "rows_printed", "lines_repeated", "names_unsure"))]
     summary = summary.astype({c: "Int64" for c in whole})
     summary["listed_at_period_end"] = base.listed_at_period_end(summary, base.load_master())
     summary = add_history(summary, rows)
@@ -310,6 +338,58 @@ def gate_complete(summary: pd.DataFrame) -> dict:
     return {**out, "status": "FAIL" if out["failed_cells"] or overall < MIN_COMPLETE else "PASS"}
 
 
+#: accounts that companies leave out of the first list and print in the second
+_NOT_IN_THE_FIRST = re.compile(r"信用交易|客户信用|回购|购回|转融通")
+
+
+def twice_in_a_list(rows: pd.DataFrame, summary: pd.DataFrame) -> tuple[dict, pd.DataFrame]:
+    """(share of complete lists that name nobody twice with the same shares and class, the rows that do).
+
+    Allowed, and counted: two rows next to each other, equal in every state, in a table of just ten lines.
+    """
+    lists = pd.concat([summary[["announcement_id", f"{k}_quality", f"{k}_rows_printed"]].set_axis(["announcement_id", "quality", "lines"], axis=1).assign(
+        list=k) for k in LISTS])
+    lists = lists[lists["quality"].eq("complete")]
+    key = ["announcement_id", "list", "key", "shares", "share_classes"]
+    mine = rows[rows["shares"].notna() & rows["name"].fillna("").ne("")].merge(lists, on=["announcement_id", "list"])
+    mine = mine[mine.duplicated(["announcement_id", "list", "shares"], keep=False)]
+    mine = mine.assign(key=mine["name"].map(name_key), share_classes=mine["share_classes"].fillna(""))
+    mine = mine[mine.duplicated(key, keep=False)].sort_values([*key, "rank"])
+    state = ["state", "pledged_shares", "frozen_shares", "marked_shares"]
+    groups = mine.groupby(key, sort=False)
+    allowed = mine["lines"].le(10) & (groups["rank"].transform("max") - groups["rank"].transform("min")).eq(1)
+    for column in state:
+        allowed &= groups[column].transform(lambda s: s.nunique(dropna=False)).eq(1)
+    bad = mine[~allowed]
+    found = {"complete_lists": len(lists), "lists_with_two_equal_rows_allowed": len(mine.loc[allowed, ["announcement_id", "list"]].drop_duplicates()),
+             "share": round(1 - len(bad[["announcement_id", "list"]].drop_duplicates()) / len(lists), 5) if len(lists) else None}
+    return found, bad
+
+
+def only_in_the_second(rows: pd.DataFrame, summary: pd.DataFrame) -> tuple[dict, pd.DataFrame]:
+    """(share of reports without one, holders of the second list with more shares than the tenth of the first, and not in it).
+
+    The first list names the ten largest, so such a holder was lost by the company or by the reader. Allowed: margin and
+    buy-back accounts, which companies leave out of the first list; a holder with the same shares under another spelling;
+    a name that is part of a name of the first list, or the other way round.
+    """
+    both = summary.loc[summary["all_quality"].eq("complete") & summary["free_quality"].isin(["complete", "fewer_than_ten"]), "announcement_id"]
+    mine = rows[rows["announcement_id"].isin(both) & rows["shares"].notna()]
+    first, second = mine[mine["list"].eq("all")], mine[mine["list"].eq("free")]
+    second = second.merge(first.groupby("announcement_id")["shares"].min().rename("tenth"), on="announcement_id")
+    second = second[second["shares"].gt(second["tenth"]) & ~second["name"].fillna("").str.contains(_NOT_IN_THE_FIRST)]
+    first = first[first["announcement_id"].isin(second["announcement_id"])]
+    held = {aid: (set(part["shares"]), [name_key(n or "") for n in part["name"]]) for aid, part in first.groupby("announcement_id")}
+
+    def lost(row) -> bool:
+        shares, names = held[row.announcement_id]
+        key = name_key(row.name or "")
+        return row.shares not in shares and not any(a and key and (a in key or key in a) for a in names)
+
+    bad = second[[lost(row) for row in second.itertuples()]] if len(second) else second
+    return {"reports": len(both), "share": round(1 - bad["announcement_id"].nunique() / len(both), 5) if len(both) else None}, bad
+
+
 def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
     """Computed again from the finished tables, not taken from the reader."""
     first = rows[rows["list"].eq("all") & rows["shares"].notna()].merge(
@@ -323,7 +403,10 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
     both = first[first["restricted_shares"].notna()].assign(key=first["name"].map(name_key)).merge(
         rows[rows["list"].eq("free") & rows["shares"].notna()].assign(key=lambda f: f["name"].map(name_key))[
             ["announcement_id", "key", "shares"]].drop_duplicates(["announcement_id", "key"]), on=["announcement_id", "key"], suffixes=("", "_free"))
-    states = [rows[c].isna() | rows["shares"].isna() | rows[c].le(rows["shares"]).fillna(True) for c in ("pledged_shares", "frozen_shares", "restricted_shares")]
+    # a state printed above the holding stays as printed and must carry its mark
+    states = [rows[c].isna() | rows["shares"].isna() | rows[c].le(rows["shares"]).fillna(True) | (rows["state_above_holding"].eq(True) & (c != "restricted_shares"))
+              for c in ("pledged_shares", "frozen_shares", "marked_shares", "restricted_shares")]
+    (once, twice), (kept, lost) = twice_in_a_list(rows, summary), only_in_the_second(rows, summary)
     capital = pd.read_parquet(base.DATA / "pit" / "share_capital" / "share_capital.parquet", columns=["symbol", "effective_date", "total_shares"])
     capital = capital.dropna().astype({"effective_date": "datetime64[ns]"}).sort_values("effective_date")
     known = summary[summary["implied_total_shares"].notna() & summary["listed_at_period_end"]].astype({"report_period": "datetime64[ns]"})
@@ -333,11 +416,15 @@ def gate_arithmetic(rows: pd.DataFrame, summary: pd.DataFrame) -> dict:
     found = {"percent_agrees_with_shares": _share(off <= np.maximum(0.0101, 1.01 * step)),
              "ten_percent_at_most_100": _share(summary["all_ten_percent"].dropna() <= 100.05),
              "states_within_the_holding": _share(np.logical_and.reduce(states)),
+             "no_holder_twice_in_a_complete_list": once["share"],
+             "no_larger_holder_only_in_the_second_list": kept["share"],
              "in_descending_order": _share(ranked),
              "holding_less_restricted_is_the_free_holding": _share(
                  (both["shares"] - both["restricted_shares"]).astype(float) == both["shares_free"].astype(float)),
              "total_near_the_registered_shares": _share(near)}
-    return {**found, "limits": ARITHMETIC, "rows": len(first), "rows_off_by_more_than_0.0101": int((off > 0.0101).sum()), "rows_in_both_lists": len(both), "reports_beside_registered_shares": len(beside),
+    return {**found, "limits": ARITHMETIC, "holders_twice": once | {"reports": sorted(set(twice["announcement_id"]))[:50]},
+            "holders_only_in_the_second": kept | {"rows": len(lost), "reports_named": sorted(set(lost["announcement_id"]))},
+            "rows_with_a_state_above_the_holding": int(rows["state_above_holding"].eq(True).sum()), "rows": len(first), "rows_off_by_more_than_0.0101": int((off > 0.0101).sum()), "rows_in_both_lists": len(both), "reports_beside_registered_shares": len(beside),
             "status": judged(found, ARITHMETIC)}
 
 
@@ -386,8 +473,8 @@ def gate_missing(summary: pd.DataFrame) -> dict:
 
 
 def gates_of(rows: pd.DataFrame, summary: pd.DataFrame, first: pd.DataFrame) -> dict:
-    rows = rows[["announcement_id", "list", "rank", "name", "name_sure", "shares", "percent", "restricted_shares",
-                 "pledged_shares", "frozen_shares"]]        # the whole table several times over would not fit
+    rows = rows[["announcement_id", "list", "rank", "name", "name_sure", "shares", "percent", "restricted_shares", "state",
+                 "pledged_shares", "frozen_shares", "marked_shares", "state_above_holding", "share_classes"]]        # the whole table several times over would not fit
     key = ["symbol", "report_period"]
     lacking = first[key].merge(summary[key], on=key, how="left", indicator=True)["_merge"].ne("both")
     twice = int(summary.duplicated(key).sum()) + int(rows.duplicated(["announcement_id", "list", "rank"]).sum())
@@ -589,7 +676,9 @@ def cmd_second_source(args) -> int:
         raise SystemExit(f"{len(wanted) - len(answers)} of {len(wanted)} questions are not answered; give --allow-network")
     found, differ = compare_vendor(rows, summary, answers)
     differ.to_csv(differences, index=False, encoding="utf-8-sig")
-    gate = {**found, "limits": SECOND_SOURCE, "status": judged(found, SECOND_SOURCE)}
+    asked = sum(kind == VENDOR["all"] for kind, _, _ in wanted)
+    gate = {**found, "limits": SECOND_SOURCE, "reports_in_the_sample": asked, "at_least": MIN_SAMPLE,
+            "status": judged(found, SECOND_SOURCE) if asked >= MIN_SAMPLE else "NOT_RUN"}
     record(out, "G4_second_source" if not end else f"G4_second_source{end}", gate)
     write_json(result, {"table_sha256": checks["table_sha256"], "sample": args.sample, "seed": args.sample_seed, "store": str(store),
                         "store_sha256": hash_file(store), "differences_sha256": hash_file(differences), **gate})
@@ -631,13 +720,32 @@ Leave the rows empty for which the table has no holder.
 """
 
 
+def sheet_folders(out: Path) -> tuple[Path, Path]:
+    return out.with_name(f"{out.name}_for_readers"), out.with_name(f"{out.name}_reader_key")
+
+
+#: causes for which nothing changed that a reader of the report could see
+_NOT_TO_BE_SEEN = ("nature", "class of the holder", "whether the name is sure")
+
+
+def second_sheet(out: Path, rows: pd.DataFrame, pool: pd.DataFrame, against: str) -> pd.DataFrame:
+    """Reports whose first list this version reads otherwise, and others with a pledge or freeze on one of the first three holders."""
+    changes = pd.read_csv(out / f"changes_against_{against}.csv", dtype={"announcement_id": str}, usecols=["announcement_id", "list", "cause"])
+    changed = set(changes.loc[changes["list"].eq("all") & ~changes["cause"].isin(_NOT_TO_BE_SEEN), "announcement_id"])
+    near = rows[rows["list"].eq("all") & rows["rank"].le(3) & rows["state"].fillna("").str.contains("pledged|frozen")]
+    groups = {"changed": pool["announcement_id"].isin(changed), "pledged_or_frozen": pool["announcement_id"].isin(set(near["announcement_id"]) - changed)}
+    drawn = [pool[mask].sample(min(SECOND_SHEET_REPORTS, int(mask.sum())), random_state=SECOND_SHEET_SEED).assign(group=name) for name, mask in groups.items()]
+    return pd.concat(drawn).sample(frac=1, random_state=SECOND_SHEET_SEED)      # the readers do not know which is which
+
+
 def cmd_sheet(args) -> int:
     """``top_holders_<tag>_for_readers/`` for blind readers; the program's answers go to ``..._reader_key``."""
     out, _, rows, summary = finished(args)
-    folder, key = (out.with_name(f"{out.name}_{end}") for end in ("for_readers", "reader_key"))
+    folder, key = sheet_folders(out)
     partial_folder, partial_key = (base.unfinished_folder(path, "move it aside") for path in (folder, key))
     pool = summary[summary["listed_at_period_end"] & summary["all_rows_read"].gt(0)].sort_values(["symbol", "report_period"])
-    picked = pool.sample(min(SHEET_REPORTS, len(pool)), random_state=SHEET_SEED)
+    picked = second_sheet(out, rows, pool, args.against) if args.against else pool.sample(
+        min(SHEET_REPORTS, len(pool)), random_state=SHEET_SEED).assign(group="random")
     picked = picked.assign(row_id=[f"R{n:02d}" for n in range(1, len(picked) + 1)],
                            read_from=["stored" if s == "stored" else "fetched" for s in picked["read_from"]])
     texts = base.holder_read_texts(args.root, picked)
@@ -651,10 +759,11 @@ def cmd_sheet(args) -> int:
     pd.DataFrame([{"row_id": r, "rank": k, "name": "", "shares": "", "percent": "", "state": "", "pledged": "", "note": ""}
                   for r in picked["row_id"] for k in range(1, 11)]).to_csv(partial_folder / "answers.csv", index=False, encoding="utf-8-sig")
     (partial_folder / "README.txt").write_text(READERS, encoding="utf-8")
-    answers = picked[["row_id", "announcement_id", "symbol", "report_period", "report_type"]].merge(
+    answers = picked[["row_id", "group", "announcement_id", "symbol", "report_period", "report_type"]].merge(
         rows[rows["list"].eq("all")].drop(columns=["symbol", "report_period", "report_type"]), on="announcement_id")
     answers.to_csv(partial_key / "key.csv", index=False, encoding="utf-8-sig")
-    write_json(partial_key / "key.json", {"seed": SHEET_SEED, "reports": len(picked), "table": str(out), "without_an_excerpt": empty,
+    write_json(partial_key / "key.json", {"seed": SECOND_SHEET_SEED if args.against else SHEET_SEED, "reports": len(picked),
+                                          "drawn": picked["group"].value_counts().to_dict(), "table": str(out), "without_an_excerpt": empty,
                                           "table_sha256": hash_file(out / "holders.parquet"), "key_sha256": hash_file(partial_key / "key.csv")})
     partial_key.rename(key)
     partial_folder.rename(folder)                   # the readers' folder appears last, and complete
@@ -728,21 +837,25 @@ def cmd_read(args) -> int:
     A row on which both agree is the reading. Where they differ, or one calls the row unreadable, a third reader decides, who
     gets the excerpts and an empty ``arbiter.csv`` (``..._for_arbiter/``), neither the two answers nor the table's values.
     """
-    out, *_ = finished(args)
-    folder, key_folder, third = (out.with_name(f"{out.name}_{end}") for end in ("for_readers", "reader_key", "for_arbiter"))
+    out, _, rows, _ = finished(args)
+    drawn_from = out.with_name(f"top_holders_{args.sheet_of}") if args.sheet_of else out
+    (folder, key_folder), third = sheet_folders(drawn_from), out.with_name(f"{out.name}_for_arbiter")
     if len(args.answers or []) != 2:
         raise SystemExit("read needs --answers with the files of two readers")
     drawn = json.loads((key_folder / "key.json").read_text(encoding="utf-8"))
-    if hash_file(key_folder / "key.csv") != drawn["key_sha256"] or drawn["table_sha256"] != hash_file(out / "holders.parquet"):
+    if hash_file(key_folder / "key.csv") != drawn["key_sha256"] or drawn["table_sha256"] != hash_file(drawn_from / "holders.parquet"):
         raise SystemExit("the key is not the one that was drawn from this table")
     key = pd.read_csv(key_folder / "key.csv", dtype={"announcement_id": str})
+    if args.sheet_of:                               # the same reports with the values of this version
+        key = key[["row_id", "announcement_id"]].drop_duplicates().merge(rows[rows["list"].eq("all")], on="announcement_id")
+    chosen = "drawn" in drawn and "random" not in drawn["drawn"]
     sheet = pd.read_csv(folder / "answers.csv", dtype=str)[["row_id", "rank"]]
     one, two = (load_answers(path, sheet) for path in args.answers)
     first, second = ({place: reading_of(row) for place, row in answers.items()} for answers in (one, two))
     open_rows = [place for place in first if first[place] is None or first[place] != second[place]]
     differ = {k: sum(bool(first[p] and second[p]) and first[p][k] != second[p][k] for p in first) for k in ("numbers", "names", "states")}
-    limits = {"numbers": MAX_WRONG_NUMBERS, "names": MAX_WRONG_NAMES, "states": MAX_WRONG_STATES}
-    gate = {"rows": len(first), "wrong_rows_allowed": limits, "readers": [{"answers": str(p), "sha256": hash_file(p)} for p in args.answers],
+    limits = SECOND_MAX_WRONG if chosen else {"numbers": MAX_WRONG_NUMBERS, "names": MAX_WRONG_NAMES, "states": MAX_WRONG_STATES}
+    gate = {"sheet": str(folder), "rows": len(first), "wrong_rows_allowed": limits, "readers": [{"answers": str(p), "sha256": hash_file(p)} for p in args.answers],
             "rows_for_the_third_reader": len(open_rows), "rows_in_which_the_two_differ": differ,
             "rows_one_of_them_calls_unreadable": sum(first[p] is None or second[p] is None for p in first)}
     readings = {place: read for place, read in first.items() if place not in set(open_rows)}
@@ -764,11 +877,11 @@ def cmd_read(args) -> int:
             readings |= {place: read for place, read in decided.items() if read is not None}
             gate["third_reader"] = {"answers": str(args.arbiter), "sha256": hash_file(args.arbiter)}
         found, bad = judge_reading(key, readings)
-        bad.to_csv(out / "reader_differences.csv", index=False, encoding="utf-8-sig")
+        bad.to_csv(out / f"reader_differences{'_chosen' if chosen else ''}.csv", index=False, encoding="utf-8-sig")
         gate |= found | {"unreadable_for_the_third_too": [f"{a} {b}" for a, b in unreadable], "unreadable_rows_allowed": MAX_UNREADABLE}
         gate["status"] = "NOT_RUN" if len(unreadable) > MAX_UNREADABLE else (
             "FAIL" if any(found["wrong"][k] > limit for k, limit in limits.items()) else "PASS")
-    record(out, "G5_blind_reading", gate)
+    record(out, "G5_blind_reading_of_chosen_lists" if chosen else "G5_blind_reading", gate)
     print(json.dumps(gate, ensure_ascii=False))
     return 4 if gate["status"] == "FAIL" else 0
 
@@ -786,14 +899,22 @@ def why_different(old: pd.DataFrame, new: pd.DataFrame, before: pd.DataFrame, af
     for summary in (before, after):
         long = pd.concat([summary[["announcement_id", f"{k}_quality"]].set_axis(["announcement_id", "quality"], axis=1).assign(list=k) for k in LISTS])
         quality.append(both[["announcement_id", "list"]].merge(long, on=["announcement_id", "list"], how="left")["quality"].to_numpy())
-    numbers = np.logical_or.reduce([differ[c] for c in ("shares", "percent", "restricted_shares")])
+    more = pd.concat([after[["announcement_id", f"{k}_lines_repeated", "symbol"]].set_axis(["announcement_id", "repeated", "symbol"], axis=1).assign(list=k)
+                      for k in LISTS]) if "all_lines_repeated" in after else pd.DataFrame(columns=["announcement_id", "list", "repeated", "symbol"])
+    more = both[["announcement_id", "list"]].merge(more, on=["announcement_id", "list"], how="left")
+    repeated, beijing = more["repeated"].fillna(0).gt(0).to_numpy(), more["symbol"].fillna("").str.endswith(".BJ").to_numpy()
+    numbers = np.logical_or.reduce([differ[c] for c in ("shares", "percent", "restricted_shares")]) | both["_merge"].ne("both").to_numpy()
     states = np.logical_or.reduce([differ[c] for c in columns if c.startswith("state") or c.split("_")[0] in ("pledged", "frozen", "marked")])
     inside = np.array([isinstance(a, str) and isinstance(b, str) and b != "" and b in a for a, b in zip(both["name_old"], both["name_new"])])
-    cause = np.select([quality[0] != quality[1], both["_merge"].ne("both").to_numpy() | numbers, differ["name"] & inside, differ["name"], states,
-                       differ["name_sure"]],
+    was, now = both["state_old"].fillna("").to_numpy(), both["state_new"].fillna("").to_numpy()
+    cause = np.select([quality[0] != quality[1], repeated, numbers & beijing, numbers, differ["name"] & inside, differ["name"],
+                       states & (now == "contradictory"), states & (was == "blank"), states & beijing, states & ~differ["state"], states,
+                       differ["name_sure"], differ["nature"]],
                       ["the list is read otherwise: " + pd.Series(quality[0]).astype(str) + " -> " + pd.Series(quality[1]).astype(str),
+                       "a holder on several lines counts once", "Beijing: numbers of the start of the period or of the next row",
                        "other rows or numbers in a list of the same quality", "marks beside the name taken off", "another name",
-                       "state of the pledge", "whether the name is sure"], "nature or class")
+                       "none printed with a number", "a state behind a mark, or broken in two", "Beijing: the number of the next row was a pledge",
+                       "number of the state", "state of the pledge", "whether the name is sure", "nature"], "class of the holder")
     return both.drop(columns="_merge").assign(cause=cause)
 
 
@@ -826,7 +947,8 @@ def main() -> int:
     parser.add_argument("--sample", type=int, default=SAMPLE_REPORTS, help="second-source: reports to compare")
     parser.add_argument("--sample-seed", type=int, default=SAMPLE_SEED, help="second-source: another sample than the gate's")
     parser.add_argument("--allow-network", action="store_true", help="second-source: allow the requests")
-    parser.add_argument("--against", help="differences: the tag of the earlier version")
+    parser.add_argument("--against", help="differences, sheet: the tag of the earlier version")
+    parser.add_argument("--sheet-of", help="read: the tag of the earlier version for which the sheet was drawn")
     parser.add_argument("--answers", type=Path, nargs="*", help="read: the filled answers.csv of the two readers")
     parser.add_argument("--arbiter", type=Path, help="read: the filled arbiter.csv of the third reader")
     args = parser.parse_args()

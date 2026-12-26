@@ -74,7 +74,7 @@ def root(tmp_path, monkeypatch):
 
 def _args(root, **changes) -> Namespace:
     return Namespace(**{"root": root, "version": "v0", "tag": "v1", "workers": 1, "allow_network": False, "rehearse": None,
-                        "seed": 0, "out": None, "sample": 2000, "sample_seed": build.SAMPLE_SEED, "answers": None, **changes})
+                        "seed": 0, "out": None, "sample": 2000, "sample_seed": build.SAMPLE_SEED, "answers": None, "against": None, "sheet_of": None, **changes})
 
 
 def _summary(root) -> pd.DataFrame:
@@ -104,7 +104,9 @@ def test_the_limits_of_the_gates_do_not_move():
     """Written before the first full build: a later version may be stricter, never looser."""
     assert build.MIN_COMPLETE >= 0.96 and build.MIN_COMPLETE_CELL >= 0.93 and build.MIN_COMPLETE_ANNUAL_CELL >= 0.92
     assert build.MIN_COMPLETE_FREE_CELL >= 0.92 and build.MAX_MISSING_GAP <= 0.04
-    assert min(build.ARITHMETIC.values()) >= 0.97 and len(build.ARITHMETIC) == 6
+    assert min(build.ARITHMETIC.values()) >= 0.97 and len(build.ARITHMETIC) == 8
+    assert build.ARITHMETIC["no_holder_twice_in_a_complete_list"] == 1.0 and build.ARITHMETIC["no_larger_holder_only_in_the_second_list"] >= 0.998
+    assert build.MIN_SAMPLE >= 500 and build.SECOND_MAX_WRONG == {"numbers": 1, "names": 4, "states": 4}
     assert min(v for k, v in build.SECOND_SOURCE.items() if k != "reports_the_vendor_has") >= 0.98 and len(build.SECOND_SOURCE) == 6
     assert (build.MAX_WRONG_NUMBERS, build.MAX_WRONG_NAMES, build.MAX_WRONG_STATES) == (2, 6, 6)
 
@@ -123,6 +125,7 @@ def test_what_is_not_read_is_empty_and_never_zero(root):
     build.cmd_build(_args(root))
     table = _summary(root)
     for aid in ("a3", "b2"):
+        assert table.loc[aid, ["first_real_rank" if aid == "a3" else "all_total_shares_ratio", "all_days_since_previous"]].isna().all()
         assert table.loc[aid, build.COUNTS + build.PERCENTS + build.HISTORY].isna().all()
         assert pd.isna(table.loc[aid, "all_ten_percent"])
     assert table.loc["a3", "quality_status"] == "NO_VALUE" and table.loc["b2", "quality_status"] == "PARTLY"
@@ -140,6 +143,9 @@ def test_changes_use_only_what_was_public_on_the_day(root):
     assert row["all_previous_period"] == pd.Timestamp("2016-03-31")
     assert (row["change_first_percent"], row["change_all_percent_northbound"]) == (-2.0, 1.0)
     assert (row["all_names_new"], row["all_names_gone"]) == (1, 1)
+    assert row["all_days_since_previous"] == 91 and row["all_total_shares_ratio"] == pytest.approx(1, rel=1e-3)
+    # a class of which neither list has a holder did not change: that is not a change of 0
+    assert row["all_n_insurer"] == 0 and pd.isna(row["change_all_percent_insurer"]) and row["change_all_percent_social_security"] == 0
     # the annual report of 2015 was not out when the first quarter's was
     assert pd.isna(table.loc["b1", "all_previous_period"]) and pd.isna(table.loc["b1", "change_first_percent"])
 
@@ -204,6 +210,10 @@ def test_second_source_needs_the_network_flag_or_all_answers(root, monkeypatch):
                 for k, (name, n) in enumerate(zip(NAMES, shares[period]))]
     _answer(root, rows_of)
     monkeypatch.setattr(build, "SECOND_SOURCE", {"all_shares_equal": 0.95})
+    # a sample of a few reports proves nothing, whatever it shows
+    assert build.cmd_second_source(_args(root, sample_seed=1)) == 4
+    assert json.loads((root / "top_holders_v1" / "second_source_seed_1.json").read_text())["status"] == "NOT_RUN"
+    monkeypatch.setattr(build, "MIN_SAMPLE", 5)
     assert build.cmd_second_source(_args(root)) == 4
     found = json.loads((root / "top_holders_v1" / "second_source.json").read_text())
     assert found["all_shares_equal"] == round(1 - 5 / found["all_rows"], 5) and found["status"] == "FAIL"
@@ -337,3 +347,97 @@ def test_every_row_that_differs_from_an_earlier_version_has_a_cause(root):
     found = build.why_different(old, rows, before, summary)
     assert found["cause"].value_counts().to_dict() == {
         "the list is read otherwise: unreadable -> complete": 10, "marks beside the name taken off": 1, "state of the pledge": 1}
+
+
+def test_the_first_holder_that_is_no_nominee_and_its_pledge():
+    line = "{} {} {:.2f}% {:,} 0 {}\n".format
+    text = HEAD + line("香港中央结算（代理人）有限公司", "境外法人", 40, 40_000_000, "未知") + line("香港中央结算有限公司", "境外法人", 30, 30_000_000, "") + "".join(
+        line(name, "境内自然人", n / 1e6, n, state) for name, n, state in (
+            ("张大山", 9_000_000, "质押 4,500,000"), ("王小明", 8_000_000, "质押 80,000,000"), ("李国有", 7_000_000, "无 3,000,000")))
+    read = build.read_top_holders(text)
+    rows, out = build.describe(read)
+    assert (out["first_class"], out["first_state"], out["first_pledged_percent_of_stake"]) == ("h_share_nominee", "unknown", None)
+    assert (out["first_real_rank"], out["first_real_name"], out["first_real_percent"], out["first_real_pledged_percent_of_stake"]) == (3, "张大山", 9.0, 50.0)
+    assert [r["state_above_holding"] for r in rows] == [False, False, False, True, False]
+    # a pledge above the holding and a number behind 无 give no share of the stake, and no 0 either
+    assert [build.held_in(r, "pledged") for r in read["all"].rows[3:]] == [None, None]
+
+
+def _two_lists(root):
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    free = rows[rows["announcement_id"].eq("a1")].assign(list="free", share_classes="人民币普通股")
+    summary = summary.astype({"free_quality": object})
+    summary.loc[summary["announcement_id"].eq("a1"), ["free_quality", "free_rows_printed"]] = ["complete", 10]
+    return pd.concat([rows, free], ignore_index=True), summary
+
+
+def test_the_gate_sees_a_holder_that_stands_twice(root):
+    rows, summary = _two_lists(root)
+    found, bad = build.twice_in_a_list(rows, summary)
+    assert (found["share"], found["lists_with_two_equal_rows_allowed"], len(bad)) == (1.0, 0, 0)
+    second = rows["announcement_id"].eq("a1") & rows["list"].eq("all") & rows["rank"].eq(2)
+    first = rows["announcement_id"].eq("a1") & rows["list"].eq("all") & rows["rank"].eq(1)
+    rows.loc[second, ["name", "shares"]] = rows.loc[first, ["name", "shares"]].to_numpy()
+    found, bad = build.twice_in_a_list(rows, summary)
+    assert found["share"] < 1 and set(bad["announcement_id"]) == {"a1"}
+    assert build.gate_arithmetic(rows, summary)["status"] == "FAIL"
+    # allowed only where nothing in the two rows differs, side by side in a table of ten lines
+    rows.loc[second, ["state", "pledged_shares"]] = rows.loc[first, ["state", "pledged_shares"]].to_numpy()
+    assert build.twice_in_a_list(rows, summary)[0]["lists_with_two_equal_rows_allowed"] == 1
+    longer = summary.assign(all_rows_printed=11)
+    assert build.twice_in_a_list(rows, longer)[0]["share"] < 1
+
+
+def test_the_gate_sees_a_larger_holder_that_only_the_second_list_has(root):
+    rows, summary = _two_lists(root)
+    assert build.only_in_the_second(rows, summary)[0] == {"reports": 1, "share": 1.0}
+    third = rows["list"].eq("free") & rows["rank"].eq(3)
+    lost = rows.assign(name=rows["name"].mask(third, "周七八"), shares=rows["shares"].mask(third, 4_100_000))
+    found, bad = build.only_in_the_second(lost, summary)
+    assert (found["share"], list(bad["name"])) == (0.0, ["周七八"])
+    allowed = lost.assign(name=lost["name"].mask(third, "某某证券股份有限公司客户信用交易担保证券账户"))
+    assert build.only_in_the_second(allowed, summary)[0]["share"] == 1.0
+    smaller = lost.assign(shares=lost["shares"].mask(third, 1_400_000))
+    assert build.only_in_the_second(smaller, summary)[0]["share"] == 1.0
+
+
+def test_a_state_above_the_holding_needs_its_mark(root):
+    build.cmd_build(_args(root))
+    rows, summary = _rows(root), _summary(root).reset_index()
+    first = rows["announcement_id"].eq("a1") & rows["rank"].eq(1)
+    rows.loc[first, "pledged_shares"] = 90_000_000
+    assert build.gate_arithmetic(rows, summary)["states_within_the_holding"] < 1
+    rows.loc[first, "state_above_holding"] = True
+    found = build.gate_arithmetic(rows, summary)
+    assert (found["states_within_the_holding"], found["rows_with_a_state_above_the_holding"]) == (1.0, 1)
+
+
+def test_the_sheet_of_an_earlier_version_and_the_second_sheet(root):
+    build.cmd_build(_args(root))
+    build.cmd_sheet(_args(root))
+    good = _filled(root)
+    build.cmd_build(_args(root, tag="v2"))
+    paths = [root / "one.csv", root / "two.csv"]
+    for path in paths:
+        good.to_csv(path, index=False)
+    assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None, sheet_of="v1")) == 0
+    gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
+    assert (gates["G5_blind_reading"]["status"], gates["G5_blind_reading"]["wrong"]["numbers"]) == ("PASS", 0)
+    # the second sheet: lists that changed, and lists with a pledge near the top
+    old = _rows(root)
+    old.loc[old["announcement_id"].eq("a2") & old["rank"].eq(2), "name"] = "另一个名字"
+    old.to_parquet(root / "top_holders_v1" / "holders.parquet", index=False)
+    build.cmd_differences(_args(root, tag="v2", against="v1"))
+    build.cmd_sheet(_args(root, tag="v2", against="v1"))
+    key = pd.read_csv(root / "top_holders_v2_reader_key" / "key.csv", dtype={"announcement_id": str})
+    assert key.groupby("group")["announcement_id"].agg(set).to_dict() == {"changed": {"a2"}, "pledged_or_frozen": {"a1", "b1", "b0", "b2"} & set(key["announcement_id"])}
+    assert "group" not in pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv")
+    filled = pd.read_csv(root / "top_holders_v2_for_readers" / "answers.csv", dtype=str)[["row_id", "rank"]].astype({"rank": int}).merge(
+        key[["row_id", "rank", "name", "shares", "percent", "state", "pledged_shares"]], how="left", on=["row_id", "rank"]).rename(columns={"pledged_shares": "pledged"})
+    filled = filled.assign(note="").astype({"shares": "Int64"})
+    for path in paths:
+        filled.to_csv(path, index=False)
+    assert build.cmd_read(_args(root, tag="v2", answers=paths, arbiter=None)) == 0
+    gates = json.loads((root / "top_holders_v2" / "checks.json").read_text())["gates"]
+    assert gates["G5_blind_reading_of_chosen_lists"]["status"] == "PASS" and gates["G5_blind_reading"]["wrong_rows_allowed"]["numbers"] == 2
