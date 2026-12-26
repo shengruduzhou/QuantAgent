@@ -60,10 +60,13 @@ function isTab(value: unknown): value is WorkspaceTab {
   return typeof tab.id === "string" && typeof tab.path === "string" && typeof tab.moduleId === "string";
 }
 
+/** A pinned tab keeps its address: another one of its page opens beside it. The start page, pinned from the beginning, has one tab. */
+const keeps = (tab: WorkspaceTab): boolean => tab.pinned && tab.moduleId !== moduleForVNextPath("/").id;
+
 /** One tab for a page, with the page's last address. Copies, pinned tabs and the one in the second pane stay. */
 function onePerPage(tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | undefined): WorkspaceTab[] {
   return tabs.filter((tab, index) => tab.id === activeTabId || tab.id === splitTabId || tab.copy || tab.pinned
-    || !tabs.some((other, at) => other.moduleId === tab.moduleId && !other.copy && (at > index || other.id === activeTabId)));
+    || !tabs.some((other, at) => other.moduleId === tab.moduleId && !other.copy && !keeps(other) && (at > index || other.id === activeTabId)));
 }
 
 function normalizeTab(tab: WorkspaceTab): WorkspaceTab {
@@ -143,8 +146,8 @@ export function useWorkspaceStore() {
       if (existing) return existing.id === current.activeTabId ? current : { ...current, activeTabId: existing.id };
       // Another address of a page that is open: the tab being read, or else the one this page has. The second pane keeps its own.
       const page = moduleForVNextPath(routePath).id;
-      const open = current.tabs.find((tab) => tab.id === current.activeTabId && tab.moduleId === page)
-        ?? current.tabs.find((tab) => tab.moduleId === page && !tab.copy && tab.id !== current.split?.tabId);
+      const free = current.tabs.filter((tab) => tab.moduleId === page && !keeps(tab));
+      const open = free.find((tab) => tab.id === current.activeTabId) ?? free.find((tab) => !tab.copy && tab.id !== current.split?.tabId);
       if (open) return { ...current, activeTabId: open.id, tabs: current.tabs.map((tab) => tab.id === open.id ? { ...tab, path: routePath } : tab) };
       const tab = createTab(routePath, routePath === "/");
       return { ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id };
@@ -185,6 +188,14 @@ export function useWorkspaceStore() {
     setState((current) => ({ ...current, tabs: limitTabs([...current.tabs, tab]), activeTabId: tab.id }));
     navigate(tab.path);
   }, [navigate]);
+
+  /** A page from the side bar: its tab as it was left. */
+  const openPage = useCallback((path: string) => {
+    const tabs = state.tabs.filter((tab) => tab.moduleId === moduleForVNextPath(path).id);
+    const open = tabs.find((tab) => tab.id === state.activeTabId) ?? tabs.find((tab) => !tab.copy && !keeps(tab)) ?? tabs[0];
+    if (open) activateTab(open.id);
+    else navigate(path);
+  }, [activateTab, navigate, state.activeTabId, state.tabs]);
 
   const closeTab = useCallback((tabId: string) => {
     setState((current) => {
@@ -273,6 +284,7 @@ export function useWorkspaceStore() {
     splitTab,
     activateTab,
     openPath,
+    openPage,
     closeTab,
     togglePin,
     duplicateTab,

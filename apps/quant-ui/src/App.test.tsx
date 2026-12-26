@@ -186,6 +186,42 @@ test("a page has one tab, which keeps its last address; what an older version sa
   expect(screen.getByTitle("/backtests?workspaceInstance=1")).toBeInTheDocument(); // a copy was asked for
 });
 
+test("a pinned tab keeps its address, and the side bar returns to a page as it was left", async () => {
+  // A stock pinned to be kept showed the next one that was opened, and one press in the side bar cleared the search on a page.
+  installFetchMock([{ type: "artifact", label: "产物", items: [{ id: "a1", label: "电子", detail: "", path: "/?industry=x" }] }]);
+  const tab = (id: string, path: string, pinned = false): object => ({ id, path, moduleId: "x", title: "x", pinned, createdAt: 1 });
+  window.localStorage.setItem("quantagent.workstation.vnext.v2", JSON.stringify({ version: 3, activeTabId: "home", tabs: [
+    tab("home", "/", true), tab("kept", "/stock-replay?symbol=600519.SH", true), tab("left", "/factors?query=vwap")] }));
+  renderApp("/");
+  const open = (): string[] => [...document.querySelectorAll<HTMLElement>(".vnext-tab-main")].map((button) => button.title);
+  const find = async (text: string): Promise<void> => {
+    fireEvent.click(await screen.findByRole("button", { name: /^搜索股票/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: /^搜索股票/ }), { target: { value: text } });
+  };
+  await find("920819");
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /^搜索股票/ }), { key: "Enter" });
+  const four = ["/", "/stock-replay?symbol=600519.SH", "/factors?query=vwap", "/stock-replay?symbol=920819.BJ"];
+  await waitFor(() => expect(open()).toEqual(four));
+  fireEvent.click(screen.getByTitle(four[1])); // read the pinned one, and open another from there: its own tab takes it
+  await find("920002");
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /^搜索股票/ }), { key: "Enter" });
+  await waitFor(() => expect(open()).toEqual([...four.slice(0, 3), "/stock-replay?symbol=920002.BJ"]));
+
+  fireEvent.click(within(await screen.findByLabelText("QuantAgent 模块栏")).getByTitle(/^因子实验室 · /));
+  await waitFor(() => expect(document.title).toBe("因子实验室 · QuantAgent"));
+  expect(open()).toContain("/factors?query=vwap");
+
+  await find("电子"); // the start page is pinned from the beginning and has one tab all the same
+  fireEvent.click(await screen.findByRole("option", { name: /电子/ }));
+  await waitFor(() => expect(open()).toEqual(["/?industry=x", four[1], four[2], "/stock-replay?symbol=920002.BJ"]));
+  const before = open();
+  fireEvent.click(screen.getByTitle(four[1]));
+  await waitFor(() => expect(document.title).toBe("个股图表 · QuantAgent"));
+  cleanup();
+  renderApp(four[1]);
+  await waitFor(() => expect(open()).toEqual(before)); // and all of it is there after a reload
+});
+
 test("supports duplicate workspace instances and a real split pane", async () => {
   installFetchMock();
   renderApp("/");
