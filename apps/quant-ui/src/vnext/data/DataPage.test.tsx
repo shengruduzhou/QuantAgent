@@ -253,7 +253,7 @@ describe("files", () => {
   });
 
   test("after an attempt to read the folder again that failed, the list says from when it is", async () => {
-    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }) });
+    open("/runtime?view=files", { "/system/runtime-index": index([file("weights.pt")], { refreshFailed: true }), "/system/runtime-index/": TABLE });
     expect(await screen.findByText("上一次更新失败，列表停在 2026-12-23 09:00（北京时间），可能缺最新的文件")).toBeInTheDocument();
     expect(screen.queryByText(/列表更新于/)).toBeNull();
   });
