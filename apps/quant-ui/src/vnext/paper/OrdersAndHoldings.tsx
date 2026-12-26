@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { cancelPaperOrder, inWords, stockWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
+import { cancelPaperOrder, inWords, refuses, standsAgainst, stockWords, unanswered, type PaperAccount, type PaperCorporateAction, type PaperHolding, type PaperSubmission } from "../../api/paperAccount";
 import { StateView } from "../../components/StateView";
 import { PAPER_ACCOUNT_QUERY_KEY, PAPER_SUBMISSIONS_QUERY_KEY, usePaperSubmissions } from "../../hooks/usePaperAccount";
-import { chinaTime, formatNumber, formatPercent, signed } from "../../utils/format";
+import { chinaTime, chinaToday, formatNumber, formatPercent, signed } from "../../utils/format";
 import { gap, t } from "../../i18n";
 import { DataTable, type Column } from "../workbench/DataTable";
 import { Command, Fact } from "../workbench/parts";
@@ -18,24 +18,22 @@ const STATE: Record<PaperSubmission["state"], { label: string; tone?: "success" 
 };
 
 /** When a waiting order comes to its end, and whether it can still be taken back. */
-function waitLine({ state, session, sessionOver, resultOn, cancellable }: PaperSubmission): string | null {
+function waitLine({ session, sessionOver, resultOn, cancellable }: PaperSubmission): string | null {
+  if (!resultOn) return null;
   if (sessionOver) {
-    if (!resultOn) return t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般是下一个工作日中午（北京时间 12 点，日本时间 13 点左右）。", session);
-    return (chinaTime(Date.now()) ?? "").slice(0, 10) > resultOn ? t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn)
+    return chinaToday() > resultOn ? t("{0} 已收盘，不能再撤回。本该在 {1} 中午入账，还没有：当天的行情没有到，或者账户停在更早的一天。", session, resultOn)
       : t("{0} 已收盘，不能再撤回。当天行情到达后入账，一般在 {1} 中午（北京时间 12 点，日本时间 13 点左右）。", session, resultOn);
   }
-  if (state !== "waiting") return null;
-  return [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), resultOn ? t("结果在 {0} 中午前后（北京时间）能看到。", resultOn) : ""].filter(Boolean).join(gap);
+  return [cancellable ? "" : t("收盘集合竞价已经开始，不能再撤回。"), t("结果在 {0} 中午前后（北京时间）能看到。", resultOn)].filter(Boolean).join(gap);
 }
 
 function Outcome({ row, children }: { row: PaperSubmission; children?: ReactNode }): JSX.Element {
-  const against = row.expected?.map(({ text }) => text).join(t("；"));
   const wait = waitLine(row);
   return (
     <span className="paper-outcome">
-      <span className="atlas-chip" data-tone={against ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
+      <span className="atlas-chip" data-tone={row.expected && refuses(row.expected) ? "warning" : STATE[row.state].tone}>{row.sessionOver ? t("等待入账") : STATE[row.state].label}</span>
       {children}
-      {against ? <small>{t("按最近的收盘价会被拒绝：{0}。", against)}</small> : against === undefined ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
+      {row.expected?.length ? <small>{standsAgainst(row.expected)}</small> : !row.expected ? <small>{t("要用的数据现在读不出来，不知道会不会被拒绝。")}</small> : null}
       {wait ? <small>{wait}</small> : null}
       {row.fill ? <small>{t("{0} 股，每股 {1}，已含滑点，整笔合计 {2}", formatNumber(row.filledQuantity, 0), formatNumber(row.fill.price, 3), formatNumber(row.fill.costs.slippage))}</small> : null}
       {row.fill ? <small>{t("另付费用 {0}：{1}", formatNumber(paid(row.fill.costs)), paidKinds(row.fill.costs))}</small> : null}

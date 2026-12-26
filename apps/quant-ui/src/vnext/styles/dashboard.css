@@ -139,7 +139,11 @@
 .vnext-shell .ops-schedule, .vnext-shell .ops-list, .vnext-shell .ops-agents, .vnext-shell .ops-meters { margin: 0; padding: 0; list-style: none; }
 .vnext-shell :is(.ops-schedule, .ops-list) li { display: flex; align-items: center; gap: var(--vnx-space-3); padding: var(--vnx-space-2) var(--vnx-space-4); border-top: 1px solid var(--vnx-line-soft); }
 .vnext-shell :is(.ops-schedule, .ops-list) li:first-child { border-top: 0; }
-.vnext-shell :is(.ops-schedule, .ops-list) li > div { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.vnext-shell .ops-list li:has(> a) { padding: 0; }
+.vnext-shell .ops-list li > a { display: flex; flex: 1; align-items: center; gap: var(--vnx-space-3); min-width: 0; padding: var(--vnx-space-2) var(--vnx-space-4); }
+.vnext-shell .ops-list a strong { color: var(--vnx-primary); }
+.vnext-shell .ops-list li > a:hover { background: color-mix(in srgb, var(--vnx-primary) 6%, transparent); }
+.vnext-shell :is(.ops-schedule li, .ops-list li, .ops-list a) > div { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .vnext-shell :is(.ops-schedule, .ops-list, .ops-agents) strong { color: var(--vnx-text); font-size: var(--vnx-text-body); font-weight: 600; }
 .vnext-shell .ops-schedule time { width: 3em; color: var(--vnx-muted); font-size: var(--vnx-text-small); }
 .vnext-shell .ops-schedule { font-variant-numeric: tabular-nums; }
@@ -184,7 +188,7 @@
 
 .vnext-shell .ops-research { display: flex; flex-direction: column; gap: var(--vnx-space-3); padding: var(--vnx-space-4); }
 .vnext-shell .ops-research p strong { margin-right: var(--vnx-space-1); color: var(--vnx-text-bright); }
-.vnext-shell .ops-research p code { display: block; }
+.vnext-shell .ops-research :is(p code, li small) { display: block; }
 .vnext-shell .ops-research td.num { font-size: var(--vnx-text-lead); color: var(--vnx-text-bright); }
 .vnext-shell .ops-research [data-zero="true"] { color: var(--vnx-muted); }
 

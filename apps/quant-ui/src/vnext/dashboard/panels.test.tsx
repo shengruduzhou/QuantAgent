@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { farBelow } from "../../test/farBelow";
 import { healthyPipeline, operationsHealth } from "../../test/operationsHealth";
@@ -41,7 +41,7 @@ const DAY = {
   date: "2026-12-21", sessions: [session, { ...session, date: "2026-12-21", up: 2, down: 1, limitUp: null, limitDown: 1, median: 0.0123, valueTraded: 1.1e12 }],
   industries: { rows: [{ name: "银行", label: "银行", stocks: 2, up: 1, median: -0.02, valueTraded: 1e9 }, { name: "综合", label: "综合", stocks: 1, up: 0, median: null, valueTraded: null }], unclassified: 0, asOf: "2025-08-29" },
   mostTraded: [{ symbol: "600519.SH", name: "贵州茅台", close: 1500, change: 0.015, valueTraded: 5e9 }], sourcePath: "runtime/panel.parquet",
-  tracked: { date: "2026-12-21", sessionsBehind: 0, stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
+  tracked: { date: "2026-12-21", sessionsBehind: 0, pricesOn: "2026-12-22", stocks: 3, without: ["科创板", "2020-09-25 以后上市的股票"] }, wholeMarket: null,
 };
 const WHOLE = { ...session, date: "2026-12-21", stocks: 5573, up: 2943, down: 2383, median: 0.0015, valueTraded: 1.2e12, valueTradedBefore: 1.6e12, sourcePath: "runtime/eod/daily_bars.parquet" };
 
@@ -72,11 +72,12 @@ test("the headline is the whole market's where the day has a snapshot, and each 
 });
 
 test.each([
-  [1, "到 2026-12-21。2026-12-22 的行情在下一个工作日中午补进来。"],
-  [3, "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。"], // no promise for the next noon
-  [null, "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
-])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind", async (sessionsBehind, said) => {
-  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
+  [1, "2099-12-23", "到 2026-12-21。2026-12-22 的行情在 2099-12-23 中午补进来。"],
+  [1, "2026-12-23", "到 2026-12-21。2026-12-22 的行情本该在 2026-12-23 中午补进来，还没有；原因见每日流水线。"], // a day that has passed is no promise
+  [3, "2099-12-23", "到 2026-12-21，缺最近 3 个交易日。平时只缺最近一个；原因见每日流水线。"], // nor is there one for a habit that broke
+  [null, "2099-12-23", "到 2026-12-21。本机的交易日历不含 2026-12-22，不知道缺几个交易日。"],
+])("the newest closing snapshot leads, and the tracked stocks say how far they reach: %s behind, due %s", async (sessionsBehind, pricesOn, said) => {
+  show(<MarketToday />, { "/market/day": { ...DAY, date: "2026-12-22", tracked: { ...DAY.tracked, sessionsBehind, pricesOn }, wholeMarket: { ...WHOLE, date: "2026-12-22" }, industries: { ...DAY.industries, unclassified: 2 } } });
   const panel = await screen.findByRole("region", { name: "市场" });
   await waitFor(() => expect(within(panel).getByRole("heading", { level: 2 }).parentElement).toHaveTextContent("市场2026-12-22"));
   expect(within(panel).getByText(said)).toBeInTheDocument();
@@ -101,17 +102,18 @@ test("an industry opens its stocks, and closes again", async () => {
 });
 
 const InPane = ({ children }: { children: ReactNode }): JSX.Element => <main className="pane" style={{ overflowY: "auto" }}>{children}</main>;
+const BANKS_WITH_TURNOVER = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: 5e8 }], "/market/day": DAY };
 const BANKS = { "/market/industries/": [{ symbol: "600000.SH", name: "浦发银行", close: 8.1, change: -0.02, valueTraded: null }], "/market/day": DAY };
 
 test("the stocks of a pressed industry come into view with the focus; closed, the focus is back on the tile", async () => {
   farBelow(["industry-stocks"]);
   show(<InPane><VNextDashboard /></InPane>, BANKS);
   fireEvent.click(await screen.findByRole("button", { name: /银行/ }));
-  const stocks = await screen.findByRole("group", { name: "银行的股票，涨幅大的在前" });
+  const stocks = await screen.findByRole("group", { name: "银行的股票" });
   await waitFor(() => expect(stocks).toHaveFocus());
   expect(document.querySelector(".pane")!.scrollTop).toBeGreaterThan(1_900);
   fireEvent.click(within(stocks).getByRole("button", { name: "收起" }));
-  expect(screen.queryByRole("group", { name: "银行的股票，涨幅大的在前" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "银行的股票" })).toBeNull();
   expect(screen.getByRole("button", { name: /银行/ })).toHaveFocus();
 });
 
@@ -127,13 +129,41 @@ test("a link from a stock opens its industry: the first ten stocks, then all of 
   const stocks = Array.from({ length: 12 }, (_, index) => ({ symbol: `6000${10 + index}.SH`, name: `第 ${index + 1} 只`, close: 8, change: 0.01, valueTraded: 1e8 }));
   show(<MarketToday />, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行#industries");
   const table = await screen.findByRole("table", { name: "银行的股票" });
-  expect(screen.getByText("银行的股票，涨幅大的在前")).toBeInTheDocument();
   expect(document.getElementById("industries")).toHaveTextContent("涨跌幅中位数，点开看股票"); // the block the address names, or nothing scrolls there
   expect(within(table).getAllByRole("rowheader")).toHaveLength(10);
   fireEvent.click(screen.getByRole("button", { name: "显示全部 12 只" }));
   expect(within(table).getAllByRole("rowheader")).toHaveLength(12);
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   expect(screen.queryByRole("table", { name: "银行的股票" })).toBeNull();
+});
+
+const Address = (): JSX.Element => <output data-testid="address">{decodeURIComponent(useLocation().search)}</output>;
+
+test("the stocks that fell most stand first when asked for, and the order stays for the next industry", async () => {
+  // On a day of falls they were row 130 of 130, or 590 of 590.
+  const changes: Array<[string, number | null]> = [["涨的", 0.02], ["跌的", -0.03], ["跌得最多的", -0.1], ["没有前收盘的", null]];
+  const stocks = changes.map(([name, change], at) => ({ symbol: `60000${at}.SH`, name, close: 8, change, valueTraded: 1e8 }));
+  show(<><MarketToday /><Address /></>, { "/market/industries/": stocks, "/market/day": DAY }, "/?industry=银行");
+  const names = async (): Promise<(string | null)[]> => within(await screen.findByRole("table", { name: /^(银行|综合)的股票$/ })).getAllByRole("link").map(({ textContent }) => textContent);
+  expect(await names()).toEqual(["涨的", "跌的", "跌得最多的", "没有前收盘的"]);
+  const order = screen.getByRole("navigation", { name: "排列顺序" });
+  expect(within(order).getByRole("button", { name: "涨幅大的在前" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(within(order).getByRole("button", { name: "跌幅大的在前" }));
+  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  fireEvent.click(screen.getByRole("button", { name: /^综合/ }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合&order=fall");
+  expect(await names()).toEqual(["跌得最多的", "跌的", "涨的", "没有前收盘的"]);
+  fireEvent.click(screen.getByRole("button", { name: "涨幅大的在前" }));
+  expect(screen.getByTestId("address")).toHaveTextContent("?industry=综合");
+  expect(screen.getByTestId("address")).not.toHaveTextContent("order");
+});
+
+test("on a phone the turnover of a stock stands under its name, and not past the edge", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(330);
+  show(<MarketToday />, BANKS_WITH_TURNOVER, "/?industry=银行");
+  const table = await screen.findByRole("table", { name: "银行的股票" });
+  await waitFor(() => expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual(["股票", "收盘价", "涨跌幅"]));
+  expect(within(table).getByRole("rowheader")).toHaveTextContent("浦发银行 600000.SH 成交额（元） 5.00亿");
 });
 
 test("no panel on the machine is said, not drawn as a quiet market", async () => {
@@ -276,4 +306,25 @@ test("a comment nobody has dealt with can be taken back, an answered one cannot"
   fireEvent.click(await screen.findByRole("button", { name: "收回：写错了" }));
   expect(screen.queryByRole("button", { name: "收回：显示行业分布" })).toBeNull();
   await waitFor(() => expect(String(fetch.mock.calls.find(([, init]) => (init as RequestInit)?.method === "DELETE")?.[0])).toMatch(/\/feedback\/a1$/));
+});
+
+test("the feedback panel says what was done last: saved, taken back, saved again", async () => {
+  // A remark that was gone again still stood under "Saved. The answer will appear below."
+  const note = { id: "a1", createdAt: "2026-12-25T01:00:00+00:00", page: "/paper", kind: "wish", text: "写错了", state: "open", answer: null, answeredAt: null };
+  show(<Feedback page="/paper" />, { "/feedback": [note] });
+  fireEvent.click(screen.getByRole("button", { name: "写反馈" }));
+  const field = screen.getByRole("textbox", { name: "内容" });
+  const save = async (text: string): Promise<void> => {
+    fireEvent.change(field, { target: { value: text } });
+    expect(screen.queryByRole("status")).toBeNull(); // what is being written has not been saved
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/^已保存。处理后在下面答复。$/);
+  };
+  await save("图太小");
+  const back = screen.getByRole("button", { name: "收回：写错了" });
+  back.focus();
+  fireEvent.click(back);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^已收回。$/));
+  expect(field).toHaveFocus();
+  await save("字太小");
 });

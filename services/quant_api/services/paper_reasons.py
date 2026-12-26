@@ -34,6 +34,10 @@ REASONS: dict[str, str] = {
     "suspended": "当天停牌",
     "st_buy": "ST 股票不允许买入",
     "limit_not_reached": "那天的成交价没有达到限价",
+    "price_above_limit": "那天的成交价高于限价，没有买到",
+    "price_below_limit": "那天的成交价低于限价，没有卖出",
+    "estimate_above_limit": "估计成交价 {0} 元高于限价 {1} 元，按这个价不会成交",
+    "estimate_below_limit": "估计成交价 {0} 元低于限价 {1} 元，按这个价不会成交",
     "volume_cap": "超过当天成交量的 10%，只成交了一部分，其余作废",
     "no_liquidity": "那天几乎没有成交量",
     "limit_outside_band": "限价超出当天的涨跌停范围",
@@ -109,6 +113,8 @@ _MEASURED: dict[str, tuple[str, Callable[[float], str]]] = {
     "industry_weight": ("超过一个行业占净值的上限：成交后占 {0}，上限 {1}", _percent),
     "daily_turnover": ("超过当日换手上限：当天合计为净值的 {0}，上限 {1}", _percent),
 }
+#: Refuses nothing: the order waits, and fills only when the price comes to its limit.
+SHORT_OF_LIMIT = "limit_not_reached"
 #: What fewer shares would cure.
 AMOUNTS = frozenset({*_MEASURED, "participation"} - {"fat_finger"})
 
@@ -116,6 +122,24 @@ AMOUNTS = frozenset({*_MEASURED, "participation"} - {"fat_finger"})
 def reason(code: str, *values: str) -> dict[str, str]:
     """``{"code", "text"}`` with its values: the numbers somebody needs to do better."""
     return {"code": code, "text": REASONS[code].format(*values)}
+
+
+def short_of_limit(side: str, price: float, limit: float) -> list[dict[str, str]]:
+    """Whether the estimated price is on the wrong side of the limit, with both numbers; empty when it is not.
+    "Does not reach its limit" was read the wrong way round for a purchase, whose price is above it."""
+    if price <= limit if side == "BUY" else price >= limit:
+        return []
+    digits = next((digits for digits in range(3, 16) if round(price, digits) != limit), 16)  # more than three where three read like the limit
+    text = "estimate_above_limit" if side == "BUY" else "estimate_below_limit"
+    return [reason(text, f"{price:,.{digits}f}", _money(limit)) | {"code": SHORT_OF_LIMIT}]
+
+
+def recorded(said: str | None, side: str) -> dict[str, str] | None:
+    """The reason an order ended with, in words: of a limit it says on which side of it the price was."""
+    why = reason_of(said)
+    if why and why["code"] == SHORT_OF_LIMIT:
+        why |= {"text": REASONS["price_above_limit" if side.upper() == "BUY" else "price_below_limit"]}
+    return why
 
 
 def reason_of(said: str | None, figures: Mapping[str, tuple[float, float]] = {}) -> dict[str, str] | None:

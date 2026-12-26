@@ -5,10 +5,11 @@ import { useIndustry, useMarketDay, type MarketDay, type MarketSession, type Sto
 import { EChart } from "../../components/EChart";
 import { tooltipLines } from "../../components/tooltip";
 import { gap, t } from "../../i18n";
-import { formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
+import { chinaToday, formatAmount, formatCompact, formatNumber, signed } from "../../utils/format";
 import { useVNextChartPalette, type VNextChartPalette } from "../theme";
 import { useOpened } from "../workbench/bring";
 import { DataTable } from "../workbench/DataTable";
+import { SegmentedTabs } from "../workbench/InstitutionalWorkbench";
 import { Path } from "../workbench/parts";
 import { Panel } from "./Panel";
 
@@ -76,7 +77,7 @@ function StockTable({ label, rows }: { label: string; rows: StockDay[] }): JSX.E
         { header: t("股票"), cell: ({ name, symbol }) => <Link to={`/stock-replay?symbol=${symbol}`}>{name ?? symbol}</Link> },
         { header: t("收盘价"), numeric: true, cell: ({ close }) => formatNumber(close) },
         { header: t("涨跌幅"), numeric: true, cell: ({ change }) => <span data-market={direction(change)}>{move(change)}</span> },
-        { header: t("成交额（元）"), numeric: true, cell: ({ valueTraded }) => formatAmount(valueTraded) },
+        { header: t("成交额（元）"), numeric: true, minor: true, cell: ({ valueTraded }) => formatAmount(valueTraded) },
       ]}
     />
     {rows.length > FIRST && !all ? <button type="button" className="atlas-action" onClick={() => setAll(true)}>{t("显示全部 {0} 只", rows.length)}</button> : null}
@@ -84,23 +85,31 @@ function StockTable({ label, rows }: { label: string; rows: StockDay[] }): JSX.E
   );
 }
 
+const ORDERS = [{ id: "gain", label: t("涨幅大的在前") }, { id: "fall", label: t("跌幅大的在前") }] as const;
+
+/** They come with the largest gain first. A stock without a change stands last in both orders. */
+function fallsFirst(rows: StockDay[]): StockDay[] {
+  return [...rows.filter(({ change }) => change !== null).reverse(), ...rows.filter(({ change }) => change === null)];
+}
+
 function Industries({ industries }: { industries: MarketDay["industries"] }): JSX.Element {
   const [search, setSearch] = useSearchParams(); // a stock's page leads to its industry here
   const open = search.get("industry");
-  const setOpen = (name: string | null): void => setSearch((last) => { const next = new URLSearchParams(last); if (name) next.set("industry", name); else next.delete("industry"); return next; }, { replace: true });
+  const order = search.get("order") === "fall" ? "fall" : "gain"; // stays for the next industry
+  const put = (field: "industry" | "order", value: string | null): void => setSearch((last) => { const next = new URLSearchParams(last); if (value) next.set(field, value); else next.delete(field); return next; }, { replace: true });
   const stocks = useIndustry(open);
   const pressed = useOpened("industry-stocks", open);
   const tiles = useRef<HTMLUListElement>(null);
   if (!industries) return <p>{t("读不到行业分类，不显示行业涨跌。")}</p>;
   const label = industries.rows.find(({ name }) => name === open)?.label ?? open;
-  const title = t("{0}的股票，涨幅大的在前", label);
+  const title = t("{0}的股票", label);
   const press = (name: string, tile: Element): void => {
-    setOpen(open === name ? null : name);
+    put("industry", open === name ? null : name);
     if (open !== name) pressed(name, tile);
   };
   const close = (): void => {
     tiles.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus(); // the button that was pressed goes away
-    setOpen(null);
+    put("industry", null);
   };
   return (
     <>
@@ -116,8 +125,12 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
       </ul>
       {open ? (
         <div id="industry-stocks" role="group" aria-label={title}>
-          <p className="ops-whom"><strong>{title}</strong> <button type="button" className="atlas-action" onClick={close}>{t("收起")}</button></p>
-          {stocks.data?.data ? <StockTable key={open} label={t("{0}的股票", label)} rows={stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>}
+          <div className="ops-whom atlas-row">
+            <strong>{title}</strong>
+            <SegmentedTabs label={t("排列顺序")} items={[...ORDERS]} active={order} onChange={(next) => put("order", next === "fall" ? next : null)} />
+            <button type="button" className="atlas-action" onClick={close}>{t("收起")}</button>
+          </div>
+          {stocks.data?.data ? <StockTable key={open} label={title} rows={order === "fall" ? fallsFirst(stocks.data.data) : stocks.data.data} /> : <p role={stocks.error ? "alert" : "status"}>{stocks.isPending ? t("正在读取。") : t("读不到{0}：{1}", label, stocks.error?.message ?? t("没有股票"))}</p>}
         </div>
       ) : null}
     </>
@@ -125,10 +138,11 @@ function Industries({ industries }: { industries: MarketDay["industries"] }): JS
 }
 
 /** How far the tracked stocks reach. They are a session behind every evening; more than that is no habit but a fault. */
-function behindBy({ date, sessionsBehind }: MarketDay["tracked"], newest: string): string {
-  if (sessionsBehind === 1) return t("到 {0}。{1} 的行情在下一个工作日中午补进来。", date, newest);
-  return sessionsBehind === null ? t("到 {0}。本机的交易日历不含 {1}，不知道缺几个交易日。", date, newest)
-    : t("到 {0}，缺最近 {1} 个交易日。平时只缺最近一个，下一个工作日中午补上；原因见每日流水线。", date, sessionsBehind);
+function behindBy({ date, sessionsBehind, pricesOn }: MarketDay["tracked"], newest: string): string {
+  if (sessionsBehind === null) return t("到 {0}。本机的交易日历不含 {1}，不知道缺几个交易日。", date, newest);
+  if (sessionsBehind > 1) return t("到 {0}，缺最近 {1} 个交易日。平时只缺最近一个；原因见每日流水线。", date, sessionsBehind);
+  return chinaToday() > pricesOn ? t("到 {0}。{1} 的行情本该在 {2} 中午补进来，还没有；原因见每日流水线。", date, newest, pricesOn)
+    : t("到 {0}。{1} 的行情在 {2} 中午补进来。", date, newest, pricesOn);
 }
 
 /** What the market did on its newest session: the whole market where that has a closing snapshot, else the stocks tracked here;

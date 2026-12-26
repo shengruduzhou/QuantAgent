@@ -75,8 +75,7 @@ function AccountView({ account }: { account: PaperAccount }): JSX.Element {
   const { riskState: risk, progress } = account;
   const blockers = accountBlockers(account);
   const { nextSession, resultOn } = progress;
-  const possible = !nextSession ? null : resultOn ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。结果在 {1} 中午前后（北京时间）能看到。", nextSession, resultOn)
-    : t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交，下一个工作日中午看到结果。", nextSession);
+  const possible = nextSession && resultOn ? t("现在提交的委托算 {0} 的：能成交的话，按当天收盘价成交。结果在 {1} 中午前后（北京时间）能看到。", nextSession, resultOn) : null;
   return (
     <>
       {blockers.length ? (

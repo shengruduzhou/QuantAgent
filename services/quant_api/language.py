@@ -67,7 +67,9 @@ def _keep_up() -> None:
 
 @lru_cache(maxsize=1)
 def _book() -> tuple[dict[str, str], list[tuple[str, re.Pattern[str], str, list[int]]]]:
-    words: dict[str, str] = dict(_learned or json.loads(ENGLISH.read_text(encoding="utf-8")))
+    if not _learned:
+        _keep_up()
+    words = dict(_learned)
     for note in factor_notes().values():
         words |= {note["zh"]: note["en"], **dict([*note["rises"].values(), *note["falls"].values()])}
     patterns = []

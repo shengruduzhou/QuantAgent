@@ -94,6 +94,8 @@ def test_the_page_shows_the_judged_strategy_beside_its_own_comparison(home: Path
     assert (strategy["trustClass"], strategy["validationStatus"]) == ("research_certified_panel_st_incomplete", "verified")
     said = strategy["preregistration"]
     assert said["excess"] == {"point": 4.5203, "low": 1.7258, "high": 7.3053} and not said["inconclusive"] and "control" not in said
+    # The two annualised returns differ by 4.65 here: the page names the measure that gives 4.52.
+    assert said["measure"] == "每月对数收益之差的平均，乘以 12"
     assert [(item["passed"], item["measured"]) for item in said["criteria"]] == [(True, "区间下限 2.21"), (True, "区间上限 6.85"), (False, "DSR 0.73（同类试验），0.54（全部试验）")]
     publish.main(["FUND_C33"])  # a second call finds it there
     assert "already published" in capsys.readouterr().out
@@ -233,7 +235,8 @@ def test_the_factor_study_shows_every_condition_in_plain_words(home: Path) -> No
     measured = {item["id"]: item["measured"] for item in judged["criteria"]}
     assert len(measured) == 16 and None not in measured.values()
     assert (measured["growth_10_above"], measured["capacity"], measured["names"], measured["turnover"]) == ("与对照相差 6.50 个百分点", "约 456.79 百万元", "最少 196 只", "换手 2.14%")
-    words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"]
+    assert judged["measure"] == f"每日对数收益之差的平均，乘以 {publish.alpha_result.SESSIONS}"
+    words = [text for item in judged["criteria"] for text in (item["label"], item["measured"])] + strategy["standingReasons"] + [judged["measure"]]
     assert [text for text in words if CHINESE.search(translate(text))] == []
     assert not {item["id"] for item in judged["criteria"]} & {item["label"] for item in judged["criteria"]}
 

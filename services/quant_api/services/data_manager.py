@@ -52,7 +52,7 @@ class DataManagerService:
             _stamp(date_column, schema[date_column]).alias("stamp"),
         ).filter(pl.col("symbol").str.len_chars() > 0, pl.col("stamp").is_not_null())
         symbols, days = pl.collect_all([
-            keys.group_by("symbol").agg(pl.len().alias("rows"), pl.col("stamp").n_unique().alias("unique")),
+            keys.group_by("symbol").agg(pl.len().alias("rows"), pl.col("stamp").n_unique().alias("unique"), pl.col("stamp").max().dt.date().alias("last")),
             keys.group_by(pl.col("stamp").dt.date().alias("day")).agg(pl.len().alias("rows")).sort("day"),
         ])
         if days.is_empty():
@@ -69,6 +69,7 @@ class DataManagerService:
             "rows": rows,
             "unreadableRows": rows - int(symbols["rows"].sum()),
             "symbolCount": symbols.height,
+            "lastDaySymbols": int((symbols["last"] == observed[-1]).sum()),
             "dateStart": observed[0].isoformat(),
             "dateEnd": observed[-1].isoformat(),
             "lastDayRows": per_day[-1],
@@ -81,7 +82,7 @@ class DataManagerService:
 
 
 def _days(values: list[date]) -> dict[str, Any]:
-    return {"count": len(values), "latest": [day.isoformat() for day in reversed(values[-_LISTED_DAYS:])]}
+    return {"count": len(values), "first": values[0].isoformat() if values else None, "latest": [day.isoformat() for day in reversed(values[-_LISTED_DAYS:])]}
 
 
 def _scan(path: Path) -> pl.LazyFrame:

@@ -101,6 +101,10 @@ def cards() -> dict[str, int]:
 
 
 class Study:
+    #: what a later round has of its own (scripts/alpha_c34.py); the properties are read at every call
+    script, run_id, models, at_a_time = "alpha_c33", RUN_ID, MODELS, (4, 2)    # a list takes 11 GB of memory, the benchmark 21
+    doc, wanted, checks = property(lambda self: DOC), property(lambda self: BOOKS), property(lambda self: CHECKS)
+
     def __init__(self, args: argparse.Namespace):
         self.args, self.rehearsal, self.out = args, args.rehearsal, args.out.resolve()
         self.real = self.rehearsal is None
@@ -113,7 +117,7 @@ class Study:
         if self.real:
             if args.ledger or (os.environ.get("QUANTAGENT_HOME") and args.command not in ("step", "book")):       # those have a home in the seal
                 raise guard.Refused("the study uses the ledger of section 11: no --ledger, and QUANTAGENT_HOME unset")
-            if guard.ledger_path(DOC.read_text()) != LEDGER:
+            if guard.ledger_path(self.doc.read_text()) != LEDGER:
                 raise guard.Refused(f"section 11 names another ledger than {LEDGER}")
             self.ledger = TrialLedger(LEDGER)
         elif not args.ledger or "runtime" in args.ledger.resolve().parts:
@@ -164,23 +168,23 @@ class Study:
 
     def problems(self) -> list[str]:
         """What keeps the study from running; empty when nothing does."""
-        text, given = DOC.read_text(), self.made_from["inputs"]
+        text, given = self.doc.read_text(), self.made_from["inputs"]
         found = guard.unregistered(text, given) + guard.ledger_continues(text, self.ledger)
         panels = {name: digest for name, digest in given.items() if name.startswith("panel")}
-        for path, names in CHECKS.items():
+        for path, names in self.checks.items():
             said = read_json(path) if path.exists() else {}
             passed = said.get("tables", {}) if said.get("passed") is True and said.get("panels") == panels else {}
             found += [f"the data gates of section 2 have not passed for this file against these panels: {name}" for name in names if not given[name] or passed.get(name) != given[name]]
-        if subprocess.run(["git", "status", "--porcelain", "--", str(DOC), "src", "scripts", "configs", "tests"], cwd=REPO, capture_output=True, text=True,
+        if subprocess.run(["git", "status", "--porcelain", "--", str(self.doc), "src", "scripts", "configs", "tests"], cwd=REPO, capture_output=True, text=True,
                           check=True).stdout:
             found.append("the text or the code has changes that are not committed")
         return found
 
     def entries(self, kind: str) -> list[dict]:
-        return [r for r in self.ledger.read(self.family) if r["trial_id"].split("#")[0] == f"{RUN_ID}:{kind}"]
+        return [r for r in self.ledger.read(self.family) if r["trial_id"].split("#")[0] == f"{self.run_id}:{kind}"]
 
     def log(self, kind: str, metrics: dict, outcome: str) -> None:
-        self.ledger.record_trials([TrialRecord(self.family, f"{RUN_ID}:{kind}#{len(self.entries(kind)) + 1}", "scripts/alpha_c33.py run", current_git_hash(),
+        self.ledger.record_trials([TrialRecord(self.family, f"{self.run_id}:{kind}#{len(self.entries(kind)) + 1}", f"scripts/{self.script}.py run", current_git_hash(),
                                                config_hash(self.made_from), WINDOW, metrics, outcome, trials=0)])
 
     # -- the whole ----------------------------------------------------------------------
@@ -215,14 +219,14 @@ class Study:
         """The first call reserves the trials; a later one needs the code and versions of the last, or a reason, and always the first one's text and inputs."""
         now, before, told = config_hash(self.made_from), [*self.entries("start"), *self.entries("continue")], self.entries("rules")
         changed = bool(before) and before[-1]["config_hash"] != now
-        rules = config_hash({"text": [guard.section(DOC.read_text(), n) for n in range(1, 11)], "inputs": self.made_from["inputs"]})
+        rules = config_hash({"text": [guard.section(self.doc.read_text(), n) for n in range(1, 11)], "inputs": self.made_from["inputs"]})
         if told and told[0]["metrics"]["sections 1 to 10 and inputs"] != rules:
             raise guard.Refused("sections 1 to 10 of the text or an input were changed after the start; only errors of the program may be corrected")
         if not told:                             # first: a run killed after its start must find them
             self.log("rules", {"sections 1 to 10 and inputs": rules}, "registered")
         if not before:
-            self.ledger.begin_run(self.family, run_id=RUN_ID, command="scripts/alpha_c33.py run", git_hash=current_git_hash(), config_hash=now,
-                                  window=WINDOW, planned_trials=len(MODELS))
+            self.ledger.begin_run(self.family, run_id=self.run_id, command=f"scripts/{self.script}.py run", git_hash=current_git_hash(), config_hash=now,
+                                  window=WINDOW, planned_trials=len(self.models))
             return
         if changed and not self.args.because:
             raise guard.Refused("the code or the versions are not those the ledger names; after a corrected error of the program give --because REASON")
@@ -242,7 +246,7 @@ class Study:
 
     def command(self, what: str, name: str) -> list[str]:
         rehearsal = [] if self.real else ["--rehearsal", str(self.rehearsal), "--ledger", str(self.ledger.path)]
-        return [sys.executable, str(Path(__file__).resolve()), what, "--name", name, "--out", str(self.out), "--made-from", str(self.out / "made_from.json"),
+        return [sys.executable, str(REPO / f"scripts/{self.script}.py"), what, "--name", name, "--out", str(self.out), "--made-from", str(self.out / "made_from.json"),
                 *rehearsal]
 
     def child(self, step: str) -> None:
@@ -276,7 +280,7 @@ class Study:
             path.replace(to / path.name)
 
     def step(self) -> None:
-        if self.real and (not self.entries("start") or guard.unregistered(DOC.read_text(), self.made_from["inputs"])):
+        if self.real and (not self.entries("start") or guard.unregistered(self.doc.read_text(), self.made_from["inputs"])):
             raise guard.NotAuthorised("the ledger holds no start of this round, or the text is not registered")
         what, *numbers = self.args.name.split("_")
         getattr(self, f"make_{what}")(*map(int, numbers))
@@ -332,8 +336,8 @@ class Study:
         folder.mkdir(parents=True, mode=0o700)
         self.log("books", {"folder": str(folder), "lists": {p.stem: hash_file(p) for p in sorted((self.kept / "lists").glob("*.parquet"))}}, "started")
         codes = {}
-        for everyone, at_a_time in ((False, 4), (True, 2)):                    # a list takes 11 GB of memory, the benchmark 21
-            names = [name for name, (who, _, _) in BOOKS.items() if (who == EVERYONE) is everyone]
+        for everyone, at_a_time in zip((False, True), self.at_a_time):
+            names = [name for name, (who, _, _) in self.wanted.items() if (who == EVERYONE) is everyone]
             with ThreadPoolExecutor(at_a_time) as pool:
                 codes |= dict(zip(names, pool.map(lambda name: guard.sealed(self.command("book", name), folder / name), names)))
         if any(codes.values()):
@@ -343,11 +347,11 @@ class Study:
 
     def book(self) -> None:
         """Child process: one list through the canonical evaluator, variant C; everything goes to the sealed folder."""
-        (who, phase, bps), order = BOOKS[self.args.name], self.entries("books")
+        (who, phase, bps), order = self.wanted[self.args.name], self.entries("books")
         names = self.kept / f"lists/{who}_{phase}.parquet"
         if not order or order[-1]["config_hash"] != config_hash(self.made_from) or order[-1]["metrics"]["lists"].get(names.stem) != hash_file(names):
             raise guard.NotAuthorised("the last ledger entry does not name this list with these inputs and this code")
-        if self.real and guard.unregistered(DOC.read_text(), self.made_from["inputs"]):
+        if self.real and guard.unregistered(self.doc.read_text(), self.made_from["inputs"]):
             raise guard.NotAuthorised("the text is not registered")
         out = Path(order[-1]["metrics"]["folder"]) / self.args.name
         if (out / "nav.parquet").exists():

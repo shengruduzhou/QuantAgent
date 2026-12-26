@@ -157,7 +157,7 @@ export interface PaperCostRates { slippage: number; commission: number; leastCom
 export interface PaperProgress {
   /** The session an order entered now is for. */
   nextSession: string | null;
-  /** The session after it: around its noon the prices come in and the order is worked off. Null where the calendar does not say. */
+  /** The weekday after it: around its noon the prices come in and the order is worked off, on a holiday too. Null without a session. */
   resultOn: string | null;
   calendarError: string | null;
   panelSession: string | null;
@@ -197,7 +197,7 @@ export interface PaperPreview {
   limitPrice: number | null;
   session: string;
   sendable: boolean;
-  /** What would refuse the order at that price. */
+  /** What would keep the order from filling at that price. */
   refusals: PaperReason[];
   /** The daily prices, by which everything here is estimated and checked. */
   last: { close: number; date: string } | null;
@@ -231,9 +231,9 @@ export interface PaperSubmission {
   cancellable: boolean;
   /** It still waits, for the prices of a session that has ended. */
   sessionOver: boolean;
-  /** The session around whose noon a waiting order is worked off; null where the calendar does not say. */
+  /** The day around whose noon a waiting order is worked off; null once it waits no more. */
   resultOn: string | null;
-  /** What would refuse a waiting order at the last close, without the other waiting ones; null while nobody can tell. */
+  /** What would keep a waiting order from filling at the last close, without the other waiting ones; null while nobody can tell. */
   expected: PaperReason[] | null;
   fill: PaperEconomics | null;
 }
@@ -308,6 +308,12 @@ const REASON_TEXT: Array<[prefix: string, text: string]> = [
 export const unanswered = (error: Error): boolean => !(error instanceof ApiError) || error.status === 0 || error.status >= 500;
 /** "平安银行（000001.SZ）", in a sentence: the name alone does not say which stock it is. */
 export const stockWords = ({ symbol, name }: { symbol: string; name: string | null }): string => (name ? t("{0}（{1}）", name, symbol) : symbol);
+/** Whether one of these refuses the order. A limit away from the market does not: the order waits, and fills if the price comes to it. */
+export const refuses = (reasons: PaperReason[]): boolean => reasons.some(({ code }) => code !== "limit_not_reached");
+export const inOneLine = (reasons: PaperReason[]): string => reasons.map(({ text }) => text).join(t("；"));
+/** What stands against an order that was sent; nothing where nothing does. */
+export const standsAgainst = (reasons: PaperReason[]): string =>
+  (!reasons.length ? "" : refuses(reasons) ? t("按最近的收盘价会被拒绝：{0}。", inOneLine(reasons)) : t("{0}。", inOneLine(reasons)));
 /** "invalid_lot: 股数不合规" without the code of the reason. */
 export const inWords = (error: Error): string => error.message.replace(/^[a-z_]+: /, "");
 

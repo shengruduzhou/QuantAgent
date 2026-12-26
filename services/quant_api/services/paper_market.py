@@ -85,10 +85,6 @@ class PaperMarket:
             raise CalendarUnreadable("交易日历里没有下一个交易日")
         return sessions[at]
 
-    def session_after(self, day: str) -> str | None:
-        """The session after a day, on which its prices come in; None where the calendar does not say."""
-        return next((each.isoformat() for each in read_sessions(self.root)[0] if each.isoformat() > day), None)
-
     def closing_auction_begun(self, session: str) -> bool:
         return self.now() >= datetime.combine(date.fromisoformat(session), CLOSING_AUCTION, BEIJING)
 

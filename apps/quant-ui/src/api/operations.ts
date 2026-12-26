@@ -31,6 +31,7 @@ export interface Healthcheck {
   reason: string | null;
   generatedAt: string | null;
   lastWithoutFailures: string | null;
+  /** Without the ones that only repeat what the stages of the run say. */
   checks: number;
   findings: HealthFinding[];
   /** The names of the checks without a finding: passed, or repeating the stages of the run, or out of date. */
@@ -81,6 +82,10 @@ export interface DatasetHealth {
   updatedBy: string;
   /** What a person has to run, ready to paste; null when there is nothing to do by hand. */
   command: string | null;
+  /** The checks of the healthcheck that judge these rows, by their ids. */
+  checks: string[];
+  /** The first day the daily scoring reads of a table that goes back further. */
+  scoredFrom: string | null;
   coveredThrough: string | null;
   sessionsBehind: number | null;
   sourcePath: string | null;

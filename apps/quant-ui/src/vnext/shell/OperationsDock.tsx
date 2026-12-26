@@ -3,11 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CaretDown, CaretUp, ChartBar, ListMagnifyingGlass, TerminalWindow, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { apiDelete } from "../../api/client";
 import type { JobSummary, SystemResources } from "../../api/types";
-import { commandName, isActive, jobProgress, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
+import { commandName, isActive, jobLine, jobStatus, recentFailures, refreshJobs } from "../../domain/jobs";
 import { StandingChip } from "../research/standing";
 import { useApi } from "../../hooks/useApi";
 import type { OperationsHealthView } from "../../hooks/useOperationsHealth";
-import { chinaTime, formatDuration, formatNumber } from "../../utils/format";
+import { chinaTime, formatNumber } from "../../utils/format";
 import { JobControls } from "../operations/JobControls";
 import { JobFailure } from "../operations/JobReport";
 import { PIPELINE } from "../operations/labels";
@@ -56,15 +56,11 @@ function JobRow({ job, selected, select, openPath }: { job: JobSummary; selected
   };
   const [explained, setExplained] = useState(false);
   const active = isActive(job);
-  const stage = job.stages?.at(-1)?.label ?? job.stage;
-  // The chip already says "done" or "stopped"; what is left to add is a reason, or how long it took.
-  const reason = ["succeeded", "cancelled"].includes(job.status) ? null : job.failure?.title ?? job.message;
-  const took = job.elapsedSeconds == null ? null : t("用时 {0}", formatDuration(job.elapsedSeconds));
   return (
     <li className="dock-job" aria-current={selected || undefined}>
       <button type="button" className="dock-job-main" onClick={select}>
         <JobStatus job={job} />
-        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{[chinaTime(job.createdAt), ...(active ? [stage, jobProgress(job)] : [reason, took])].filter(Boolean).join(" · ")}</small></span>
+        <span><strong>{commandName(job.commandId)}</strong>{job.labels?.strategyName ? ` ${job.labels.strategyName}` : ""}<small>{jobLine(job)}</small></span>
       </button>
       {/* Two keys, so that neither set of buttons takes over an element, and the focus, of the other. */}
       {removal === "asked" ? (

@@ -35,6 +35,9 @@ REASON_LEGACY_PANEL = "使用已被证伪的 v7 数据（把当前 ST 名单套�
 REASON_INVALID_RUN = "该运行已被标记为无效"
 REASON_CHANGED = "登记过的文件缺失或读不出来，或内容和清单里的校验码不一致"
 
+#: How a registration measures "more a year", where that is not the difference of the two compounded yearly returns.
+_MEASURES = {"FUND_C33": "每月对数收益之差的平均，乘以 12", "ALPHA_C33": "每日对数收益之差的平均，乘以 252"}
+
 #: A registered criterion in plain words, what it measures (or a sentence with {0} for the value), and the key of each
 #: measured value (with what it was measured on, if there are several) where
 #: that is not the usual ``point`` with ``ci95``.
@@ -188,6 +191,7 @@ def preregistered_verdict(directory: Path) -> dict[str, Any] | None:
             "inconclusive": unclear if isinstance(unclear, bool) else any(item.get("pass") is False and _spans_zero(item.get("ci95")) for item in items.values()),
             "criteria": [_criterion(name, item) for name, item in items.items()],
             "excess": _excess(items.get("a_excess_cagr_ci_lower_gt_0") or payload.get("excess")),
+            "measure": _MEASURES.get(str(payload["experiment"])),
             "control": payload.get("control"),
             "path": path,
         }

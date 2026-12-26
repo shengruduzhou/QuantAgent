@@ -17,7 +17,7 @@ interface PanelSpec { id: string; column: Column; title: string; show: (operatio
 const PANELS: PanelSpec[] = [
   { id: "market", column: "main", title: t("市场"), show: () => <MarketToday link={["/market-intelligence", t("市场情报")]} /> },
   { id: "research", column: "main", title: t("研究结论"), show: () => <ResearchState /> },
-  { id: "data", column: "main", title: t("数据新鲜度"), show: ({ health }) => (health ? <DatasetFreshness datasets={health.datasets} /> : null) },
+  { id: "data", column: "main", title: t("数据新鲜度"), show: ({ health }) => (health ? <DatasetFreshness datasets={health.datasets} findings={health.pipeline.healthcheck.findings} /> : null) },
   { id: "council", column: "main", title: t("决策议事会的智能体"), show: () => <CouncilCard /> },
   { id: "decisions", column: "side", title: t("等你决定"), show: () => <OpenDecisions /> },
   { id: "blind", column: "side", title: t("盲测"), show: () => <BlindTestBrief /> },

@@ -109,6 +109,25 @@ test("content that arrives late is brought back into view, until the reader acts
   expect(pane().scrollTop).toBe(0);
 });
 
+test("after five seconds the page has settled, and what still arrives moves nothing", async () => {
+  vi.useFakeTimers();
+  try {
+    farBelow(["detail"]);
+    render(<List />);
+    press("b");
+    const arrivesAfter = async (ms: number): Promise<number> => {
+      vi.advanceTimersByTime(ms);
+      pane().scrollTop = 0;
+      await act(async () => document.getElementById("grows")!.append("more"));
+      return pane().scrollTop;
+    };
+    expect(await arrivesAfter(4_900)).toBe(1_992);
+    expect(await arrivesAfter(200)).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test.each([[false, "smooth"], [true, "auto"]])("the way there can be seen, unless the reader wants less motion (%s)", (reduce, behavior) => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduce && query.includes("reduced-motion") }));
   farBelow(["detail"]);
